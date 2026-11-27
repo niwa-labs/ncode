@@ -19,6 +19,8 @@ import {
   type NormalizedLLMError,
 } from '@mavis/shared/llm-error-classifier';
 
+import { RetryBudget } from './retry-budget.js';
+
 function isByokProvider(provider: string): boolean {
   return provider === 'minimax_api' || provider.startsWith('custom_provider:');
 }
@@ -276,10 +278,11 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
     const callId = input.generateCallId?.() ?? defaultCallId();
     const callIdentity = {};
     const callState: RetryCallState = { retryTriggered: false, requestAttempts: 0 };
-    let retryStartedAtMs: number | undefined;
+    // One budget for every automatic retry of this call (see retry-budget.ts).
+    const budget = new RetryBudget<'empty_response'>(policy, {
+      empty_response: emptyResponseRetries,
+    });
     let requestAttempt = 1;
-    let transientRetries = 0;
-    let emptyRetries = 0;
     let lastFailure: RetryableFailure | undefined;
 
     while (true) {
@@ -291,7 +294,6 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         );
         throw error;
       }
-      const emptyResponseRetriesLeft = emptyResponseRetries - emptyRetries;
       const preflight = await preflightAttempt(
         inner,
         model,
@@ -302,7 +304,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         isByokProvider(model.provider),
         requestAttempt,
         requestSettledObserver(options),
-        emptyResponseRetriesLeft > 0 && transientRetries < policy.maxRetries,
+        budget.hasRetriesLeft('empty_response'),
       );
       callState.requestAttempts = requestAttempt;
       if (preflight.kind === 'committed') {
@@ -362,7 +364,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
             notifyCallSettled({ input, model, callId, state: callState, signal: options?.signal }, error);
             throw error;
           }
-          retryStartedAtMs = undefined;
+          budget.restartWindow();
           requestAttempt += 1;
           continue;
         }
@@ -396,13 +398,14 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
       }
 
       lastFailure = preflight.failure;
-      const retryAttempt = ++transientRetries;
-      const delayMs = retryDelayMs(lastFailure.retryAfterMs, retryAttempt, policy, random);
+      const delayMs = retryDelayMs(lastFailure.retryAfterMs, budget.nextRetry, policy, random);
       const failureAtMs = nowMs();
-      retryStartedAtMs ??= failureAtMs;
-      const retryDeadlineExceeded =
-        failureAtMs + delayMs - retryStartedAtMs > policy.maxRetryElapsedMs;
-      if (transientRetries > policy.maxRetries || retryDeadlineExceeded) {
+      const granted = budget.tryConsume({
+        failedAtMs: failureAtMs,
+        delayMs,
+        ...(lastFailure.emptyResponse ? { kind: 'empty_response' as const } : {}),
+      });
+      if (!granted) {
         if (lastFailure.emptyResponse) {
           // Out of budget: an empty reply is still a reply, not an error.
           if (requestAttempt > 1) {
@@ -447,7 +450,6 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
 
       callState.retryTriggered = true;
       callState.retryReason ??= lastFailure.retryReason;
-      if (lastFailure.emptyResponse) emptyRetries += 1;
       discardAttempt(lastFailure);
       await notify(input.observer, {
         sessionId: input.sessionId,
@@ -455,7 +457,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         callId,
         scope: input.scope,
         status: 'waiting',
-        retryAttempt,
+        retryAttempt: budget.retriesUsed,
         maxRetries: policy.maxRetries,
         requestAttempt: requestAttempt + 1,
         delayMs,
@@ -471,7 +473,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
           callId,
           scope: input.scope,
           status: 'cancelled',
-          retryAttempt,
+          retryAttempt: budget.retriesUsed,
           maxRetries: policy.maxRetries,
           requestAttempt: requestAttempt + 1,
           error: lastFailure.error,

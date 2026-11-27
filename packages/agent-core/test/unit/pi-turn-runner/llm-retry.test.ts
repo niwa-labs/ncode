@@ -1611,6 +1611,105 @@ describe("empty reply re-ask", () => {
   });
 });
 
+describe("one retry budget per logical call", () => {
+  it("keeps the retry policy values", () => {
+    expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
+      maxRetries: 100,
+      baseDelayMs: 1_000,
+      maxDelayMs: 30_000,
+      maxRetryElapsedMs: 3_600_000,
+    });
+  });
+
+  it("measures the elapsed window across transport retries and re-asks", async () => {
+    let attempts = 0;
+    let now = 0;
+    const observed: LLMRetryEvent[] = [];
+    const inner = (async () => {
+      attempts += 1;
+      return attempts === 1 ? errorStream("[Error] 529 overloaded") : emptyReplyStream().stream;
+    }) as StreamFn;
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        // The first failure opens the window at t=0; the empty reply arrives at
+        // t=400 and would have to wait 1_000 ms, ending at 1_400 > 1_000.
+        nowMs: () => now,
+        sleep: vi.fn(async () => {
+          now += 400;
+        }),
+        policy: { maxRetryElapsedMs: 1_000 },
+        observer: (event: LLMRetryEvent) => observed.push(event),
+      }),
+    );
+
+    const result = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(result);
+
+    expect(attempts).toBe(2);
+    expect(await result.result()).toMatchObject({ stopReason: "stop", content: [] });
+    expect(observed.map((event) => event.status)).toEqual(["waiting", "recovered"]);
+  });
+
+  it("reports the shared retry count in each waiting event", async () => {
+    let attempts = 0;
+    const observed: LLMRetryEvent[] = [];
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts === 1) return errorStream("[Error] 529 overloaded");
+      if (attempts === 2) return emptyReplyStream().stream;
+      return successStream("done");
+    }) as StreamFn;
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({ observer: (event: LLMRetryEvent) => observed.push(event) }),
+    );
+
+    await collectEvents(await wrapped(fakeModel(), CONTEXT, {}));
+
+    expect(
+      observed
+        .filter((event) => event.status === "waiting")
+        .map((event) => [event.retryAttempt, event.requestAttempt, event.error?.reason]),
+    ).toEqual([
+      [1, 2, "overloaded"],
+      [2, 3, "empty_response"],
+    ]);
+  });
+
+  it("does not spend retries on a quota wait, and restarts the window after it", async () => {
+    let attempts = 0;
+    let now = 0;
+    const sleep = vi.fn(async (delayMs: number) => {
+      now += delayMs;
+    });
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts === 1) return errorStream("status_code: 42212 usage limit exceeded");
+      if (attempts === 2) return errorStream("[Error] 529 overloaded");
+      return successStream("ok");
+    }) as StreamFn;
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        nowMs: () => now,
+        sleep,
+        policy: { maxRetries: 1, maxRetryElapsedMs: 1_000 },
+        subscriptionQuota: async () => ({}),
+      }),
+    );
+
+    const result = await wrapped(fakeModel("minimax"), CONTEXT, {});
+    await collectEvents(result);
+
+    // The 5 minute quota wait is outside the 1 s window, and the only retry
+    // was still available for the 529 that followed it.
+    expect(attempts).toBe(3);
+    expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual([300_000, 500]);
+    expect((await result.result()).content).toEqual([{ type: "text", text: "ok" }]);
+  });
+});
+
 describe("isEmptyResponse", () => {
   const text = (value: string) => [{ type: "text" as const, text: value }];
   const used = { input: 3, output: 5 };

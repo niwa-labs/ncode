@@ -18,6 +18,7 @@
       "packages/agent-core/test/unit/pi-turn-runner/llm-stream-timeout.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/request-image-limit.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/response-control-discard.test.ts",
+      "packages/agent-core/test/unit/pi-turn-runner/retry-budget.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/w04-turn-loop.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/w06-wrap-stream-fn.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/wire-body-anthropic.test.ts",
