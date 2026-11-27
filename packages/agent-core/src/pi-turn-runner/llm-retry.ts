@@ -53,6 +53,19 @@ export const DEFAULT_LLM_RETRY_POLICY: Readonly<LLMRetryPolicy> = {
   maxRetryElapsedMs: 3_600_000,
 };
 
+/** A third empty reply is accepted as the model's answer. */
+export const DEFAULT_EMPTY_RESPONSE_RETRIES = 2;
+
+const EMPTY_RESPONSE_DETAIL =
+  'LLM provider returned an empty response: the reply ended without text or a tool call';
+
+/** APIs whose providers report usage even when the reply is only hidden reasoning. */
+const USAGE_EXEMPT_APIS = new Set([
+  'anthropic-messages',
+  'openai-responses',
+  'openai-codex-responses',
+]);
+
 export interface LLMRetryError {
   reason: LLMMetricErrorKind;
   code?: number;
@@ -154,6 +167,12 @@ export interface LLMRetryOptions {
    * stands (the pre-В1 behavior, never regressed).
    */
   contextOverflowRecovery?: LLMContextOverflowRecovery;
+  /**
+   * How many times a reply that ended without text or a tool call is asked
+   * for again. Each re-ask uses the same retry accounting as a transport
+   * retry. Defaults to {@link DEFAULT_EMPTY_RESPONSE_RETRIES}; 0 turns it off.
+   */
+  emptyResponseRetries?: number;
 }
 
 /**
@@ -196,6 +215,8 @@ interface RetryFailure {
   buffered: AssistantMessageEvent[];
   thrown?: unknown;
   retryAfterMs?: number;
+  /** The provider answered normally but the reply had no text and no tool call. */
+  emptyResponse?: boolean;
 }
 
 interface RetryableFailure extends RetryFailure {
@@ -246,6 +267,10 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
   const nowMs = input.nowMs ?? Date.now;
   const random = input.random ?? Math.random;
   const sleep = input.sleep ?? abortableSleep;
+  const emptyResponseRetries = Math.max(
+    0,
+    input.emptyResponseRetries ?? DEFAULT_EMPTY_RESPONSE_RETRIES,
+  );
 
   return (async (model, context, options) => {
     const callId = input.generateCallId?.() ?? defaultCallId();
@@ -254,6 +279,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
     let retryStartedAtMs: number | undefined;
     let requestAttempt = 1;
     let transientRetries = 0;
+    let emptyRetries = 0;
     let lastFailure: RetryableFailure | undefined;
 
     while (true) {
@@ -265,6 +291,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         );
         throw error;
       }
+      const emptyResponseRetriesLeft = emptyResponseRetries - emptyRetries;
       const preflight = await preflightAttempt(
         inner,
         model,
@@ -275,6 +302,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         isByokProvider(model.provider),
         requestAttempt,
         requestSettledObserver(options),
+        emptyResponseRetriesLeft > 0 && transientRetries < policy.maxRetries,
       );
       callState.requestAttempts = requestAttempt;
       if (preflight.kind === 'committed') {
@@ -375,6 +403,28 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
       const retryDeadlineExceeded =
         failureAtMs + delayMs - retryStartedAtMs > policy.maxRetryElapsedMs;
       if (transientRetries > policy.maxRetries || retryDeadlineExceeded) {
+        if (lastFailure.emptyResponse) {
+          // Out of budget: an empty reply is still a reply, not an error.
+          if (requestAttempt > 1) {
+            await notify(input.observer, {
+              sessionId: input.sessionId,
+              turnId: input.turnId,
+              callId,
+              scope: input.scope,
+              status: 'recovered',
+              retryAttempt: requestAttempt - 1,
+              maxRetries: policy.maxRetries,
+              requestAttempt,
+            });
+          }
+          return observeTerminalFailure(lastFailure, {
+            input,
+            model,
+            callId,
+            state: callState,
+            signal: options?.signal,
+          });
+        }
         await notify(input.observer, {
           sessionId: input.sessionId,
           turnId: input.turnId,
@@ -397,6 +447,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
 
       callState.retryTriggered = true;
       callState.retryReason ??= lastFailure.retryReason;
+      if (lastFailure.emptyResponse) emptyRetries += 1;
       discardAttempt(lastFailure);
       await notify(input.observer, {
         sessionId: input.sessionId,
@@ -446,6 +497,7 @@ async function preflightAttempt(
   retryAllErrors: boolean,
   requestAttempt: number,
   onRequestSettled: LLMRequestSettledObserver | undefined,
+  emptyRetry: boolean,
 ): Promise<PreflightResult> {
   let response: ProviderResponse | undefined;
   const callerOnResponse = options?.onResponse;
@@ -504,6 +556,9 @@ async function preflightAttempt(
           });
         }
         notifyRequestSettled(onRequestSettled, requestAttempt, final, undefined, options?.signal);
+        if (emptyRetry && isEmptyResponse(final)) {
+          return emptyResponseFailure({ stream, iterator, buffered });
+        }
         return { kind: 'committed', stream: replayStream(stream, iterator, buffered) };
       } catch (thrown) {
         notifyRequestSettled(onRequestSettled, requestAttempt, undefined, thrown, options?.signal);
@@ -537,6 +592,16 @@ async function preflightAttempt(
         nowMs,
         retryAllErrors,
       });
+    }
+    if (next.value.type === 'done' && emptyRetry && isEmptyResponse(next.value.message)) {
+      notifyRequestSettled(
+        onRequestSettled,
+        requestAttempt,
+        next.value.message,
+        undefined,
+        options?.signal,
+      );
+      return emptyResponseFailure({ stream, iterator, buffered });
     }
     // A visible delta is the retry commit boundary for every provider. Once
     // callers can observe output, silently replacing the physical request
@@ -642,6 +707,56 @@ function observeRequestSettlement(
     },
     result: () => result,
   } as unknown as AssistantMessageEventStream;
+}
+
+/**
+ * A reply that ended normally without text or a tool call. Hidden reasoning
+ * alone counts as empty, except on APIs whose providers report usage for it:
+ * there, a reply that billed tokens is a real answer.
+ */
+export function isEmptyResponse(message: AssistantMessage | undefined): boolean {
+  if (!message || typeof message !== 'object' || !Array.isArray(message.content)) return false;
+  if (message.stopReason !== 'stop') return false;
+  if (
+    message.content.some(
+      (block) => block.type === 'toolCall' || (block.type === 'text' && block.text.trim().length > 0),
+    )
+  ) {
+    return false;
+  }
+  return !(USAGE_EXEMPT_APIS.has(String(message.api)) && hasReportedUsage(message));
+}
+
+function hasReportedUsage(message: AssistantMessage): boolean {
+  const usage = message.usage;
+  if (!usage) return false;
+  return (
+    finiteTokens(usage.input) +
+      finiteTokens(usage.output) +
+      finiteTokens(usage.cacheRead) +
+      finiteTokens(usage.cacheWrite) >
+    0
+  );
+}
+
+function emptyResponseFailure(input: {
+  stream: AssistantMessageEventStream;
+  iterator: AsyncIterator<AssistantMessageEvent>;
+  buffered: AssistantMessageEvent[];
+}): PreflightResult {
+  const normalized = normalizeLLMError({ errorMessage: EMPTY_RESPONSE_DETAIL });
+  return {
+    kind: 'failure',
+    failure: {
+      normalized,
+      error: publicRetryError(normalized, 'empty_response'),
+      retryReason: 'network',
+      stream: input.stream,
+      iterator: input.iterator,
+      buffered: input.buffered,
+      emptyResponse: true,
+    },
+  };
 }
 
 function failureResult(input: {

@@ -17,6 +17,7 @@ import {
 import {
   DEFAULT_LLM_RETRY_POLICY,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
+  isEmptyResponse,
   withLLMRetry,
   type LLMCallSettledEvent,
   type LLMRequestSettledEvent,
@@ -1399,3 +1400,256 @@ it('clears subscription waiting when a later attempt ends with an authentication
   expect(observed.map((event) => event.status)).toEqual(['waiting', 'exhausted']);
   expect(observed.at(-1)?.error?.reason).toBe('auth');
 });
+
+function emptyReplyStream(
+  content: AssistantMessage["content"] = [],
+  overrides: { api?: string; usage?: Partial<AssistantMessage["usage"]> } = {},
+): { stream: AssistantMessageEventStream; final: AssistantMessage } {
+  const final = {
+    ...assistant("stop", content, undefined, overrides.usage),
+    ...(overrides.api ? { api: overrides.api } : {}),
+  } as AssistantMessage;
+  const start = assistant("stop", []);
+  return {
+    final,
+    stream: stream(
+      [
+        { type: "start", partial: start },
+        { type: "done", reason: "stop", message: final },
+      ],
+      final,
+    ),
+  };
+}
+
+describe("empty reply re-ask", () => {
+  it("asks again for a reply with no text or tool call and returns the next real reply", async () => {
+    let attempts = 0;
+    const observed: LLMRetryEvent[] = [];
+    const settled: LLMCallSettledEvent[] = [];
+    const sleep = vi.fn(async () => {});
+    const inner = (async () => {
+      attempts += 1;
+      return attempts === 1 ? emptyReplyStream().stream : successStream("hello");
+    }) as StreamFn;
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        sleep,
+        observer: (event: LLMRetryEvent) => observed.push(event),
+        onCallSettled: (event: LLMCallSettledEvent) => settled.push(event),
+      }),
+    );
+
+    const result = await wrapped(fakeModel(), CONTEXT, {});
+    const events = await collectEvents(result);
+    await result.result();
+
+    expect(attempts).toBe(2);
+    expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual([500]);
+    expect(events.some((event) => event.type === "text_delta")).toBe(true);
+    expect(observed).toMatchObject([
+      {
+        status: "waiting",
+        retryAttempt: 1,
+        requestAttempt: 2,
+        error: { reason: "empty_response", message: "LLM provider returned an empty response" },
+      },
+      { status: "recovered", retryAttempt: 1, requestAttempt: 2 },
+    ]);
+    expect(settled).toMatchObject([
+      {
+        final: { outcome: "success" },
+        retryTriggered: true,
+        retryReason: "network",
+        requestAttempts: 2,
+      },
+    ]);
+  });
+
+  it("accepts the third empty reply as the answer", async () => {
+    let attempts = 0;
+    const observed: LLMRetryEvent[] = [];
+    const inner = (async () => {
+      attempts += 1;
+      return emptyReplyStream().stream;
+    }) as StreamFn;
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({ observer: (event: LLMRetryEvent) => observed.push(event) }),
+    );
+
+    const result = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(result);
+    const final = await result.result();
+
+    expect(attempts).toBe(3);
+    expect(final).toMatchObject({ stopReason: "stop", content: [] });
+    expect(observed.filter((event) => event.status === "waiting")).toHaveLength(2);
+    expect(observed.some((event) => event.status === "exhausted")).toBe(false);
+  });
+
+  it("charges re-asks to the same budget as transport retries", async () => {
+    let attempts = 0;
+    const inner = (async () => {
+      attempts += 1;
+      return attempts === 1 ? errorStream("[Error] 529 overloaded") : emptyReplyStream().stream;
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions({ policy: { maxRetries: 2 } }));
+
+    const result = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(result);
+
+    // One transport retry plus one re-ask spend both retries; the next empty
+    // reply is accepted instead of being asked for a third time.
+    expect(attempts).toBe(3);
+    expect(await result.result()).toMatchObject({ stopReason: "stop", content: [] });
+  });
+
+  it("does not re-ask when the budget for retries is already spent", async () => {
+    let attempts = 0;
+    const inner = (async () => {
+      attempts += 1;
+      return emptyReplyStream().stream;
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions({ policy: { maxRetries: 0 } }));
+
+    const result = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(result);
+
+    expect(attempts).toBe(1);
+  });
+
+  it("can be turned off", async () => {
+    let attempts = 0;
+    const inner = (async () => {
+      attempts += 1;
+      return emptyReplyStream().stream;
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions({ emptyResponseRetries: 0 }));
+
+    await collectEvents(await wrapped(fakeModel(), CONTEXT, {}));
+
+    expect(attempts).toBe(1);
+  });
+
+  it("hands the empty reply over, without an error, when the retry window is spent", async () => {
+    let attempts = 0;
+    const observed: LLMRetryEvent[] = [];
+    const sleep = vi.fn(async () => {});
+    const inner = (async () => {
+      attempts += 1;
+      return emptyReplyStream().stream;
+    }) as StreamFn;
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        sleep,
+        observer: (event: LLMRetryEvent) => observed.push(event),
+        policy: { maxRetryElapsedMs: 499 },
+      }),
+    );
+
+    const result = await wrapped(fakeModel(), CONTEXT, {});
+    const events = await collectEvents(result);
+
+    expect(attempts).toBe(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(observed).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "done" });
+    expect(await result.result()).toMatchObject({ stopReason: "stop", content: [] });
+  });
+
+  it("re-asks when the provider stream ends without a done event", async () => {
+    let attempts = 0;
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts > 1) return successStream("hello");
+      const final = assistant("stop", []);
+      return stream([{ type: "start", partial: final }], final);
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions());
+
+    const events = await collectEvents(await wrapped(fakeModel(), CONTEXT, {}));
+
+    expect(attempts).toBe(2);
+    expect(events.some((event) => event.type === "text_delta")).toBe(true);
+  });
+
+  it("re-asks BYOK providers too", async () => {
+    let attempts = 0;
+    const inner = (async () => {
+      attempts += 1;
+      return attempts === 1 ? emptyReplyStream().stream : successStream("hello");
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions());
+
+    await collectEvents(await wrapped(fakeModel("custom_provider:gateway"), CONTEXT, {}));
+
+    expect(attempts).toBe(2);
+  });
+
+  it("does not re-ask once reasoning has been shown", async () => {
+    let attempts = 0;
+    const inner = (async () => {
+      attempts += 1;
+      const final = assistant("stop", [{ type: "thinking", thinking: "hmm" }]);
+      return stream(
+        [
+          { type: "start", partial: assistant("stop", []) },
+          { type: "thinking_delta", contentIndex: 0, delta: "hmm", partial: final },
+          { type: "done", reason: "stop", message: final },
+        ],
+        final,
+      );
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions());
+
+    await collectEvents(await wrapped(fakeModel(), CONTEXT, {}));
+
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("isEmptyResponse", () => {
+  const text = (value: string) => [{ type: "text" as const, text: value }];
+  const used = { input: 3, output: 5 };
+
+  it("treats a normal stop without text or tool calls as empty", () => {
+    expect(isEmptyResponse(assistant("stop", []))).toBe(true);
+    expect(isEmptyResponse(assistant("stop", text(" \n\t")))).toBe(true);
+    expect(isEmptyResponse(assistant("stop", [{ type: "thinking", thinking: "plan" }]))).toBe(true);
+  });
+
+  it("does not treat visible text, a tool call, or another stop reason as empty", () => {
+    expect(isEmptyResponse(assistant("stop", text("hi")))).toBe(false);
+    expect(
+      isEmptyResponse(
+        assistant("stop", [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]),
+      ),
+    ).toBe(false);
+    expect(isEmptyResponse(assistant("length", []))).toBe(false);
+    expect(isEmptyResponse(assistant("toolUse", []))).toBe(false);
+    expect(isEmptyResponse(undefined)).toBe(false);
+  });
+
+  it.each(["anthropic-messages", "openai-responses", "openai-codex-responses"])(
+    "accepts a hidden-reasoning reply that reported usage on %s",
+    (api) => {
+      expect(isEmptyResponse(emptyReplyStreamFinal(api, used))).toBe(false);
+      expect(isEmptyResponse(emptyReplyStreamFinal(api, {}))).toBe(true);
+      expect(isEmptyResponse(emptyReplyStreamFinal(api, { cacheRead: 1 }))).toBe(false);
+    },
+  );
+
+  it("ignores reported usage on other APIs", () => {
+    expect(isEmptyResponse(emptyReplyStreamFinal("openai-completions", used))).toBe(true);
+  });
+});
+
+function emptyReplyStreamFinal(
+  api: string,
+  usage: Partial<AssistantMessage["usage"]>,
+): AssistantMessage {
+  return emptyReplyStream([], { api, usage }).final;
+}
