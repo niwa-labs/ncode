@@ -454,7 +454,9 @@ async function recallAssistantAttempt(
     sessionId: input.sessionId,
     turnId: input.turnId,
     kind: 'messages-rewound',
-    data: { messageIds },
+    // A recalled attempt is replaced by a retry; consumers must not treat the
+    // rewind as the turn being withheld.
+    data: { messageIds, messagesOnly: true },
   });
   await options.conversationFacts.handle({
     kind: 'attempt-recalled',
@@ -500,7 +502,9 @@ async function projectCommittedConversation(
     sessionId: input.context.sessionId,
     turnId: input.context.turnId,
     kind: 'messages-rewound',
-    data: { messageIds },
+    // Which review outcome withdrew the turn: the reply was blocked (content),
+    // the review service did not answer (network) or the login expired (auth).
+    data: { messageIds, variant: input.change.operation.variant ?? 'content' },
   });
   await options.conversationFacts.handle({
     kind: 'turn-retracted',

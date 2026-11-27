@@ -549,6 +549,40 @@ function questionnaireContinuationError(): TuiTurnRunError {
   };
 }
 
+/** The frame fields; on the wire they arrive under `data`, in-process they may sit at the top. */
+function rewindPayload(data: Record<string, unknown>): Record<string, unknown> {
+  const nested = data.data;
+  return typeof nested === 'object' && nested !== null && !Array.isArray(nested)
+    ? (nested as Record<string, unknown>)
+    : data;
+}
+
+/** Why the review withdrew the turn: it blocked it, did not answer, or the login expired. */
+function contentReviewError(variant: unknown): TuiTurnRunError {
+  if (variant === 'network') {
+    return {
+      category: 'runtime',
+      code: 'CONTENT_REVIEW_UNAVAILABLE',
+      message: 'Content review did not return a usable result, so the response was withheld.',
+      retryable: true,
+    };
+  }
+  if (variant === 'auth') {
+    return {
+      category: 'runtime',
+      code: 'CONTENT_REVIEW_AUTH_EXPIRED',
+      message: 'Content review authentication expired. Sign in again, then retry.',
+      retryable: true,
+    };
+  }
+  return {
+    category: 'runtime',
+    code: 'CONTENT_REVIEW_BLOCKED',
+    message: 'Content review blocked the request.',
+    retryable: true,
+  };
+}
+
 function failureFromEvent(event: TuiStreamEvent):
   | {
       readonly status: TuiTurnRunStatus;
@@ -556,15 +590,10 @@ function failureFromEvent(event: TuiStreamEvent):
     }
   | undefined {
   if (event.type === 'generic' && event.eventType === 'messages-rewound') {
-    return {
-      status: 'failed',
-      error: {
-        category: 'runtime',
-        code: 'CONTENT_REVIEW_BLOCKED',
-        message: 'Content review blocked the request.',
-        retryable: true,
-      },
-    };
+    const payload = rewindPayload(event.data);
+    // A recalled attempt is replaced by a retry; only a withdrawn turn fails.
+    if (payload.messagesOnly === true) return undefined;
+    return { status: 'failed', error: contentReviewError(payload.variant) };
   }
   if (event.type === 'error') {
     return {

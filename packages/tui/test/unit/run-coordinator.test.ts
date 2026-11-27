@@ -707,6 +707,75 @@ describe('TuiRunCoordinator', () => {
     });
   });
 
+  it.each([
+    { name: 'nested under data, as on the wire', data: (variant: string) => ({ data: { messageIds: ['m1'], variant } }) },
+    { name: 'at the top level', data: (variant: string) => ({ messageIds: ['m1'], variant }) },
+  ])('maps the review variant of a Runtime rewind, $name', async ({ data }) => {
+    const expected = {
+      network: {
+        code: 'CONTENT_REVIEW_UNAVAILABLE',
+        message: 'Content review did not return a usable result, so the response was withheld.',
+      },
+      auth: {
+        code: 'CONTENT_REVIEW_AUTH_EXPIRED',
+        message: 'Content review authentication expired. Sign in again, then retry.',
+      },
+      content: {
+        code: 'CONTENT_REVIEW_BLOCKED',
+        message: 'Content review blocked the request.',
+      },
+    } as const;
+    for (const variant of ['network', 'auth', 'content'] as const) {
+      const runtime = createRuntime(async function* () {
+        yield { type: 'generic', eventType: 'messages-rewound', data: data(variant) } as const;
+        yield { type: 'session-status', status: 'finished' } as const;
+        yield { type: 'done' } as const;
+      });
+
+      await expect(
+        new TuiRunCoordinator(runtime).execute(request(`turn-review-${variant}`)),
+      ).resolves.toMatchObject({
+        status: 'failed',
+        outcome: { error: { ...expected[variant], category: 'runtime', retryable: true } },
+      });
+    }
+  });
+
+  it('treats an unknown review variant as a block', async () => {
+    const runtime = createRuntime(async function* () {
+      yield {
+        type: 'generic',
+        eventType: 'messages-rewound',
+        data: { data: { messageIds: [], variant: 'something-new' } },
+      } as const;
+      yield { type: 'session-status', status: 'finished' } as const;
+      yield { type: 'done' } as const;
+    });
+
+    await expect(
+      new TuiRunCoordinator(runtime).execute(request('turn-review-unknown')),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      outcome: { error: { code: 'CONTENT_REVIEW_BLOCKED' } },
+    });
+  });
+
+  it('does not fail the turn when only an attempt was recalled for a retry', async () => {
+    const runtime = createRuntime(async function* () {
+      yield {
+        type: 'generic',
+        eventType: 'messages-rewound',
+        data: { data: { messageIds: ['attempt-1'], messagesOnly: true } },
+      } as const;
+      yield { type: 'session-status', status: 'finished' } as const;
+      yield { type: 'done' } as const;
+    });
+
+    await expect(
+      new TuiRunCoordinator(runtime).execute(request('turn-attempt-recalled')),
+    ).resolves.toMatchObject({ status: 'succeeded' });
+  });
+
   it('maps a Runtime rewind during Headless execution to a content-review block', async () => {
     const runtime = createRuntime(async function* () {
       yield { type: 'generic', eventType: 'messages-rewound', data: {} } as const;

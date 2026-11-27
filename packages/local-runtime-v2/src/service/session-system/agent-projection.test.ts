@@ -68,3 +68,78 @@ describe('compaction display completion', () => {
     });
   });
 });
+
+describe('messages-rewound frames', () => {
+  function rewindSetup() {
+    const write = vi.fn();
+    const handle = vi.fn(async () => undefined);
+    const rewind = vi.fn(async () => undefined);
+    const projection = createSessionSystemAgentProjection({
+      messages: {
+        upsert: vi.fn(async () => undefined),
+        listTurn: vi.fn(async () => [
+          { role: 'user', msg_id: 'user-1' },
+          { role: 'assistant', msg_id: 'assistant-1' },
+        ]),
+        rewind,
+      },
+      stream: { write },
+      conversationFacts: { handle },
+      nowMs: () => 100,
+    } as never);
+    const context = { sessionId: 's1', turnId: 't1', turnSequence: 1, agentName: 'mavis' } as never;
+    return { projection, write, handle, rewind, context };
+  }
+
+  it.each(['content', 'network', 'auth'] as const)(
+    'carries the %s review variant when a turn is withdrawn',
+    async (variant) => {
+      const { projection, write, handle, context } = rewindSetup();
+
+      await projection.messages.projectHistoryCommitted({
+        context,
+        change: { operation: { kind: 'output-recall', variant } },
+      });
+
+      expect(write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'messages-rewound',
+          data: { messageIds: ['user-1', 'assistant-1'], variant },
+        }),
+      );
+      expect(handle).toHaveBeenCalledWith(expect.objectContaining({ kind: 'turn-retracted', variant }));
+    },
+  );
+
+  it('reports content when the recall names no variant', async () => {
+    const { projection, write, context } = rewindSetup();
+
+    await projection.messages.projectHistoryCommitted({
+      context,
+      change: { operation: { kind: 'output-recall' } },
+    });
+
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ variant: 'content' }) }),
+    );
+  });
+
+  it('marks a recalled attempt as messages only, so it is not a withdrawn turn', async () => {
+    const { projection, write, rewind } = rewindSetup();
+
+    await projection.attemptRecall.recallAssistantAttempt({
+      sessionId: 's1',
+      turnId: 't1',
+      attempt: 1,
+      messageIds: [],
+    });
+
+    expect(rewind).toHaveBeenCalledWith({ sessionId: 's1', messageIds: ['assistant-1'] });
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'messages-rewound',
+        data: { messageIds: ['assistant-1'], messagesOnly: true },
+      }),
+    );
+  });
+});
