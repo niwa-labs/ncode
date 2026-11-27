@@ -22,7 +22,7 @@ export interface ExecModelIdentity {
 }
 
 export interface ExecTokenUsage {
-  /** Input plus output; cache buckets are separate and reasoning may overlap output. */
+  /** Input, output, cache read and cache write; reasoning is already part of output. */
   readonly totalTokens?: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
@@ -47,6 +47,11 @@ export interface ExecResult {
   readonly usage?: ExecTokenUsage;
   readonly usageSource?: ExecUsageSource;
   readonly usageIncomplete?: boolean;
+  /**
+   * Present with `usage`. `true` means `usage.totalTokens` includes cache read
+   * and cache write tokens, which older versions left out of the total.
+   */
+  readonly usageTotalIncludesCacheRead?: boolean;
   readonly durationMs: number;
 }
 
@@ -94,6 +99,7 @@ export function createExecResult(
     readonly usage?: ExecTokenUsage;
     readonly usageSource?: ExecUsageSource;
     readonly usageIncomplete?: boolean;
+    readonly usageTotalIncludesCacheRead?: boolean;
     readonly validation?: OutputValidation;
   },
 ): ExecResult {
@@ -115,6 +121,9 @@ export function createExecResult(
     ...(options.usage ? { usage: { ...options.usage } } : {}),
     ...(options.usageSource !== undefined ? { usageSource: options.usageSource } : {}),
     ...(options.usageIncomplete !== undefined ? { usageIncomplete: options.usageIncomplete } : {}),
+    ...(options.usage && options.usageTotalIncludesCacheRead !== undefined
+      ? { usageTotalIncludesCacheRead: options.usageTotalIncludesCacheRead }
+      : {}),
     durationMs: normalized.durationMs,
   };
 }
@@ -137,6 +146,8 @@ export function isExecResult(value: unknown): value is ExecResult {
       value.usageSource === 'analytics_fallback' ||
       value.usageSource === 'unavailable') &&
     (value.usageIncomplete === undefined || typeof value.usageIncomplete === 'boolean') &&
+    (value.usageTotalIncludesCacheRead === undefined ||
+      typeof value.usageTotalIncludesCacheRead === 'boolean') &&
     isError(value.error)
   );
 }

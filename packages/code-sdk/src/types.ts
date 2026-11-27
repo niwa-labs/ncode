@@ -26,8 +26,9 @@ export interface ModelIdentity {
 }
 
 /**
- * Token usage. `totalTokens = inputTokens + outputTokens`; cache buckets are reported separately
- * and are not included in `totalTokens`. `reasoningTokens` may overlap `outputTokens`.
+ * Token usage. `totalTokens` is input, output, cache read and cache write tokens when
+ * `usageTotalIncludesCacheRead` is `true`; earlier versions left the cache buckets out of it.
+ * `reasoningTokens` is already part of `outputTokens`.
  */
 export interface Usage {
   readonly totalTokens?: number;
@@ -55,6 +56,8 @@ export interface ExecResult {
   readonly usage?: Usage;
   readonly usageSource?: UsageSource;
   readonly usageIncomplete?: boolean;
+  /** `true` when `usage.totalTokens` includes cache read and cache write tokens. */
+  readonly usageTotalIncludesCacheRead?: boolean;
   readonly durationMs: number;
 }
 
@@ -113,6 +116,8 @@ export type TurnCompletedEvent = ThreadEventBase & {
   readonly usage?: Usage;
   readonly usageSource?: UsageSource;
   readonly usageIncomplete?: boolean;
+  /** `true` when `usage.totalTokens` includes cache read and cache write tokens. */
+  readonly usageTotalIncludesCacheRead?: boolean;
   readonly durationMs: number;
 };
 export type TurnFailedEvent = ThreadEventBase & {

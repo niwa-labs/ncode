@@ -50,6 +50,30 @@ describe('mcode exec result contract', () => {
     expect(isExecResult(result)).toBe(true);
   });
 
+  it('carries usageTotalIncludesCacheRead only with usage and validates its type', () => {
+    const outcome = {
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      status: 'succeeded' as const,
+      answer: 'done',
+      durationMs: 1,
+    };
+    const withUsage = createExecResult(outcome, {
+      runId: 'run-1',
+      usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, totalTokens: 6 },
+      usageTotalIncludesCacheRead: true,
+    });
+    const withoutUsage = createExecResult(outcome, {
+      runId: 'run-1',
+      usageTotalIncludesCacheRead: true,
+    });
+
+    expect(withUsage).toMatchObject({ usageTotalIncludesCacheRead: true });
+    expect(isExecResult(withUsage)).toBe(true);
+    expect(withoutUsage).not.toHaveProperty('usageTotalIncludesCacheRead');
+    expect(isExecResult({ ...withUsage, usageTotalIncludesCacheRead: 'yes' })).toBe(false);
+  });
+
   it('fails closed when a Provider claims success with invalid structured output', () => {
     expect(
       createExecResult(

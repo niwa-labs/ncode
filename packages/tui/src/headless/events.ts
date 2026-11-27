@@ -36,6 +36,7 @@ export type ExecEvent = ExecEventBase &
         readonly usage?: ExecTokenUsage;
         readonly usageSource?: ExecUsageSource;
         readonly usageIncomplete?: boolean;
+        readonly usageTotalIncludesCacheRead?: boolean;
         readonly durationMs: number;
       }
     | {
@@ -85,6 +86,9 @@ export class ExecEventProjector {
             ...(result.usageSource !== undefined ? { usageSource: result.usageSource } : {}),
             ...(result.usageIncomplete !== undefined
               ? { usageIncomplete: result.usageIncomplete }
+              : {}),
+            ...(result.usageTotalIncludesCacheRead !== undefined
+              ? { usageTotalIncludesCacheRead: result.usageTotalIncludesCacheRead }
               : {}),
             durationMs: result.durationMs,
           })

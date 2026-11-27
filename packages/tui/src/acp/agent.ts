@@ -49,6 +49,7 @@ import {
 } from './legacy-history.js';
 import { modelSupportsVariant } from './model-selection.js';
 import { TuiAcpPromptContinuation } from './prompt-continuation.js';
+import { buildAcpPromptResponse } from './prompt-response.js';
 import { summarizeSessionHealth } from './session-history-health.js';
 import {
   bindAcpSessionToolPolicy,
@@ -1468,6 +1469,27 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       }
     };
 
+    const promptStartedAt = Date.now();
+    const respond = async (
+      stopReason: 'end_turn' | 'cancelled' | 'max_turn_requests',
+      outcome: TuiRunResult['outcome'],
+      continuationTurnIds: readonly string[] = [],
+    ): Promise<acp.PromptResponse> => {
+      try {
+        return await buildAcpPromptResponse({
+          runtime: options.runtime,
+          sessionId: context.params.sessionId,
+          stopReason,
+          outcome,
+          continuationTurnIds,
+          durationMs: Date.now() - promptStartedAt,
+        });
+      } catch {
+        // Usage is an extra. A failure to read it must never fail the prompt.
+        return { stopReason };
+      }
+    };
+
     try {
       if (promptController.signal.aborted) return { stopReason: 'cancelled' };
       const result = await executeTuiInteractiveTurn({
@@ -1494,7 +1516,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       });
       activePrompt.steerableTurnId = undefined;
       if (isQuestionnaireContinuation(result)) {
-        const stopReason = await followQuestionnaireContinuations({
+        const followed = await followQuestionnaireContinuations({
           runtime: options.runtime,
           sessionId: active.session.sessionId,
           initialTurnId: turnId,
@@ -1508,12 +1530,12 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           },
         });
         await Promise.all(pendingUpdates);
-        return { stopReason };
+        return respond(followed.stopReason, result.outcome, followed.continuationTurnIds);
       }
       await Promise.all(pendingUpdates);
-      if (result.status === 'succeeded') return { stopReason: 'end_turn' };
-      if (result.status === 'cancelled') return { stopReason: 'cancelled' };
-      if (result.status === 'limit_exceeded') return { stopReason: 'max_turn_requests' };
+      if (result.status === 'succeeded') return respond('end_turn', result.outcome);
+      if (result.status === 'cancelled') return respond('cancelled', result.outcome);
+      if (result.status === 'limit_exceeded') return respond('max_turn_requests', result.outcome);
       const failure = result.outcome.error;
       // Wave 2 (incident 2026-11-05, verdict §2.2в): the turn window closed
       // before the turn ended and the reattach failed. The turn may STILL be
@@ -2947,17 +2969,19 @@ async function followQuestionnaireContinuations(options: {
   readonly continuation: TuiAcpPromptContinuation;
   readonly onSessionEvent: (event: TuiStreamEvent) => void;
   readonly onSteerableTurnChange: (turnId: string | undefined) => void;
-}): Promise<'end_turn' | 'cancelled'> {
+}): Promise<{ stopReason: 'end_turn' | 'cancelled'; continuationTurnIds: readonly string[] }> {
   let turnId = options.initialTurnId;
   let requireQuestion = true;
+  // Turns the prompt followed after the first one; they belong to this response.
+  const continuationTurnIds: string[] = [];
   try {
     while (!options.signal.aborted) {
       const transition = await options.continuation.waitForTransition(turnId, options.signal, {
         requireQuestion,
       });
       requireQuestion = false;
-      if (transition.kind === 'end') return 'end_turn';
-      if (transition.kind === 'cancelled') return 'cancelled';
+      if (transition.kind === 'end') return { stopReason: 'end_turn', continuationTurnIds };
+      if (transition.kind === 'cancelled') return { stopReason: 'cancelled', continuationTurnIds };
       if (transition.kind === 'failed') {
         throw acp.RequestError.internalError(
           undefined,
@@ -2968,6 +2992,7 @@ async function followQuestionnaireContinuations(options: {
       }
 
       turnId = transition.turnId;
+      continuationTurnIds.push(turnId);
       options.onSteerableTurnChange(turnId);
       try {
         for await (const event of options.runtime.watchSessionTurn(
@@ -2982,9 +3007,9 @@ async function followQuestionnaireContinuations(options: {
         options.onSteerableTurnChange(undefined);
       }
     }
-    return 'cancelled';
+    return { stopReason: 'cancelled', continuationTurnIds };
   } catch (error) {
-    if (options.signal.aborted) return 'cancelled';
+    if (options.signal.aborted) return { stopReason: 'cancelled', continuationTurnIds };
     if (error instanceof acp.RequestError) throw error;
     throw acp.RequestError.internalError(
       undefined,

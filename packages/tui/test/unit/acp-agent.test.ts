@@ -388,7 +388,7 @@ describe('MiniMax Code ACP agent', () => {
             sessionId,
             prompt: [{ type: 'text', text: '/matt:review focus on error handling' }],
           }),
-        ).resolves.toEqual({ stopReason: 'end_turn' });
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
         expect(sendMessage).toHaveBeenCalledWith(
           expect.objectContaining({
             id: sessionId,
@@ -1014,7 +1014,7 @@ describe('MiniMax Code ACP agent', () => {
           sessionId: session.sessionId,
           prompt: [{ type: 'text', text: 'Continue in the existing session' }],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
     expect(createSession).toHaveBeenCalledOnce();
@@ -1135,10 +1135,11 @@ describe('MiniMax Code ACP agent', () => {
           sessionId: session.sessionId,
           prompt: [{ type: 'text', text: '/not-advertised keep this' }],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
-    expect(listModels).toHaveBeenCalledOnce();
+    // Once for the session setup and once to name the model in the prompt response.
+    expect(listModels).toHaveBeenCalledTimes(2);
     expect(sendMessage).toHaveBeenCalledWith(
       {
         id: 'session-1',
@@ -1147,6 +1148,107 @@ describe('MiniMax Code ACP agent', () => {
       },
       expect.any(AbortSignal),
     );
+  });
+
+  it('returns the Turn usage and identity with the prompt response', async () => {
+    const { runtime, listMessagePage } = createRuntime([
+      { type: 'delta', messageId: 'message-usage', role: 'assistant', content: 'Done.' },
+      { type: 'session-status', status: 'finished' },
+    ]);
+    listMessagePage.mockResolvedValue({
+      messages: [
+        {
+          id: 'message-usage',
+          role: 'assistant',
+          turnId: 'turn-usage',
+          content: 'Done.',
+          usage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            reasoningTokens: 3,
+            cacheReadTokens: 100,
+            cacheWriteTokens: 7,
+          },
+        },
+      ],
+      hasMore: false,
+    } as never);
+    const agent = createTuiAcpAgent({
+      runtime,
+      version: '1.2.3',
+      createTurnId: () => 'turn-usage',
+    });
+    const client = acp.client({ name: 'test-client' });
+
+    await client.connectWith(agent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+
+      const response = await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'Count tokens' }],
+      });
+
+      expect(response.stopReason).toBe('end_turn');
+      // The total counts cache reads and writes; reasoning is part of output.
+      expect(response.usage).toEqual({
+        totalTokens: 122,
+        inputTokens: 10,
+        outputTokens: 5,
+        thoughtTokens: 3,
+        cachedReadTokens: 100,
+        cachedWriteTokens: 7,
+      });
+      const meta = response._meta?.['minimax-code/turn'] as Record<string, unknown>;
+      expect(meta).toMatchObject({
+        runId: 'acp_turn-usage',
+        turnId: 'turn-usage',
+        usageIncomplete: false,
+      });
+      expect(meta).not.toHaveProperty('continuationTurnIds');
+      expect(typeof meta.durationMs).toBe('number');
+    });
+  });
+
+  it('leaves usage out and says so when the Runtime reports none', async () => {
+    const { runtime } = createRuntime([
+      { type: 'delta', messageId: 'message-no-usage', role: 'assistant', content: 'Done.' },
+      { type: 'session-status', status: 'finished' },
+    ]);
+    const agent = createTuiAcpAgent({
+      runtime,
+      version: '1.2.3',
+      createTurnId: () => 'turn-no-usage',
+    });
+    const client = acp.client({ name: 'test-client' });
+
+    await client.connectWith(agent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+
+      const response = await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'Quiet turn' }],
+      });
+
+      expect(response).not.toHaveProperty('usage');
+      expect(response._meta?.['minimax-code/turn']).toMatchObject({
+        runId: 'acp_turn-no-usage',
+        usageIncomplete: true,
+      });
+    });
   });
 
   it('keeps ACP Session creation in standard mode and runs a prompt through the local Runtime', async () => {
@@ -1247,7 +1349,7 @@ describe('MiniMax Code ACP agent', () => {
             },
           ],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
     expect(createSession).toHaveBeenCalledWith({ workspaceDir: '/workspace' });
@@ -1504,7 +1606,7 @@ describe('MiniMax Code ACP agent', () => {
           sessionId: 'session-existing',
           prompt: [{ type: 'text', text: 'Continue' }],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
 
       await expect(
         connection.request(acp.methods.agent.session.close, {
@@ -1709,7 +1811,7 @@ describe('MiniMax Code ACP agent', () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       const settledBeforeAcknowledgement = settled;
       acknowledge();
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
       expect(settledBeforeAcknowledgement).toBe(false);
     });
   });
@@ -1741,7 +1843,7 @@ describe('MiniMax Code ACP agent', () => {
           sessionId: session.sessionId,
         }),
       ).resolves.toEqual({});
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     });
 
     expect(abortSession).toHaveBeenCalledWith(
@@ -1793,7 +1895,7 @@ describe('MiniMax Code ACP agent', () => {
       releaseCloseCleanup();
       await expect(close).resolves.toEqual({});
       await expect(resume).resolves.toMatchObject({ modes: { currentModeId: 'default' } });
-      await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
     expect(clearSessionMcpServers).toHaveBeenCalledTimes(2);
@@ -3479,7 +3581,10 @@ describe('MiniMax Code ACP agent', () => {
       expect(steer).not.toHaveBeenCalled();
       releaseBlockedRun?.();
 
-      await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' });
+      await expect(prompt).resolves.toMatchObject({
+        stopReason: 'end_turn',
+        _meta: { 'minimax-code/turn': { turnId: 'turn-1', continuationTurnIds: ['turn-2'] } },
+      });
     });
 
     expect(updates).toContainEqual({
@@ -3687,7 +3792,7 @@ describe('MiniMax Code ACP agent', () => {
 
       await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
 
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     });
 
     expect(abortSession).toHaveBeenCalledWith({
@@ -3989,7 +4094,7 @@ describe('MiniMax Code ACP agent', () => {
 
       cancellation.abort();
 
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     });
 
     expect(abortSession).toHaveBeenCalledWith({
@@ -4240,7 +4345,7 @@ describe('MiniMax Code ACP agent', () => {
           sessionId: session.sessionId,
           prompt: [{ type: 'text', text: 'Make a plan' }],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
     // §2: the ACP option is session-scoped — the process mode stays untouched.
@@ -4988,7 +5093,7 @@ describe('MiniMax Code ACP agent', () => {
         }),
       ).resolves.toEqual({ turnId: 'turn-active', mode: 'steered' });
       await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
       await expect(
         connection.request(acp.methods.agent.session.close, { sessionId: session.sessionId }),
       ).resolves.toEqual({});
@@ -5106,7 +5211,7 @@ describe('MiniMax Code ACP agent', () => {
       expect(steer).not.toHaveBeenCalled();
 
       await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     });
   });
 
@@ -5178,7 +5283,7 @@ describe('MiniMax Code ACP agent', () => {
       ).rejects.toThrow('steer result did not match the active ACP prompt Turn');
 
       await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     });
   });
 
@@ -5275,7 +5380,7 @@ describe('MiniMax Code ACP agent', () => {
       ).rejects.toThrow('Internal error: daemon socket is not answering');
 
       await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     });
   });
 
@@ -6649,7 +6754,7 @@ describe('MiniMax Code ACP agent', () => {
       });
       releaseBlockedRun();
 
-      await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' });
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
     expect(dismissQuestionnaire).not.toHaveBeenCalledWith('mcode', 'questionnaire-expired');
@@ -6722,13 +6827,13 @@ describe('MiniMax Code ACP agent', () => {
         }),
       ).resolves.toEqual({ _meta: { 'minimax-code/transition': 'next_prompt' } });
       releaseFirst();
-      await expect(firstPrompt).resolves.toEqual({ stopReason: 'end_turn' });
+      await expect(firstPrompt).resolves.toMatchObject({ stopReason: 'end_turn' });
       await expect(
         connection.request(acp.methods.agent.session.prompt, {
           sessionId: session.sessionId,
           prompt: [{ type: 'text', text: 'Stay in default mode' }],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
     expect(requests.map(({ clientIntent }) => clientIntent)).toEqual(['plan-entry', 'plan-exit']);

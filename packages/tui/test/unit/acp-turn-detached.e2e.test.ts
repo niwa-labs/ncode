@@ -423,7 +423,7 @@ describe('ACP session/prompt = the true end of the turn (wave 2 gate)', () => {
             sessionId: session.sessionId,
             prompt: [{ type: 'text', text: 'a normal turn' }],
           }),
-        ).resolves.toEqual({ stopReason: 'end_turn' });
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
         // The sawTerminal net accepted the turn ONLY because the terminal
         // marker crossed the wire: the answer is the full final text.
         expect(assistantTexts()).toContain('the whole answer in one message');

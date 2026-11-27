@@ -37,7 +37,12 @@ class ModelIdentity(TypedDict):
 
 
 class Usage(TypedDict, total=False):
-    """Token usage. ``totalTokens = inputTokens + outputTokens``; cache buckets are separate."""
+    """Token usage.
+
+    ``totalTokens`` includes cache read and cache write tokens when
+    ``usageTotalIncludesCacheRead`` is true; earlier versions left them out. Reasoning
+    is already part of ``outputTokens``.
+    """
 
     totalTokens: int
     inputTokens: int
@@ -63,6 +68,7 @@ class ExecResult(TypedDict):
     usage: NotRequired[Usage]
     usageSource: NotRequired[UsageSource]
     usageIncomplete: NotRequired[bool]
+    usageTotalIncludesCacheRead: NotRequired[bool]
 
 
 RawToolCall = dict[str, Any]
@@ -99,6 +105,7 @@ class ThreadEvent(TypedDict):
     usage: NotRequired[Usage]
     usageSource: NotRequired[UsageSource]
     usageIncomplete: NotRequired[bool]
+    usageTotalIncludesCacheRead: NotRequired[bool]
     status: NotRequired[str]
     error: NotRequired[ExecError]
     durationMs: NotRequired[int]

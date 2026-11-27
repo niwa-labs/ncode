@@ -109,9 +109,10 @@ describe('runTuiExec response usage', () => {
     )).resolves.toBe(0);
 
     expect(JSON.parse(stdout.mock.calls[0]?.[0] ?? '')).toMatchObject({
-      usage: { inputTokens: 30, outputTokens: 5, cacheReadTokens: 50, totalTokens: 35 },
+      usage: { inputTokens: 30, outputTokens: 5, cacheReadTokens: 50, totalTokens: 85 },
       usageSource: 'completed_responses',
       usageIncomplete: false,
+      usageTotalIncludesCacheRead: true,
     });
   });
 
@@ -120,7 +121,7 @@ describe('runTuiExec response usage', () => {
     runtime.listMessagePage.mockResolvedValue({ messages: [{ ...completed, usage: { inputTokens: 6 } }], hasMore: false } as never);
 
     expect(await resultFor(runtime)).toMatchObject({
-      usage: { inputTokens: 6, outputTokens: 4, reasoningTokens: 2, cacheReadTokens: 50, totalTokens: 10 },
+      usage: { inputTokens: 6, outputTokens: 4, reasoningTokens: 2, cacheReadTokens: 50, totalTokens: 60 },
       usageSource: 'completed_responses', usageIncomplete: false,
     });
   });
@@ -136,7 +137,7 @@ describe('runTuiExec response usage', () => {
 
       expect(await resultFor(usageRuntime([completed, partial]))).toMatchObject({
         status: 'succeeded',
-        usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+        usage: { inputTokens: 10, outputTokens: 4, totalTokens: 64 },
         usageSource: 'completed_responses',
         usageIncomplete: true,
       });
@@ -158,7 +159,7 @@ describe('runTuiExec response usage', () => {
     const runtime = usageRuntime([second]);
     runtime.listMessagePage.mockResolvedValueOnce({ messages: [second], hasMore: true, nextCursor: 'older' } as never)
       .mockResolvedValueOnce({ messages: [completed, { ...completed, id: 'old-turn', turnId: 'turn-old' }], hasMore: false } as never);
-    expect(await resultFor(runtime)).toMatchObject({ usage: { inputTokens: 30, outputTokens: 7, cacheReadTokens: 50, totalTokens: 37 }, usageIncomplete: false });
+    expect(await resultFor(runtime)).toMatchObject({ usage: { inputTokens: 30, outputTokens: 7, cacheReadTokens: 50, totalTokens: 87 }, usageIncomplete: false });
     expect(runtime.listMessagePage).toHaveBeenCalledTimes(2);
     expect(runtime.listMessagePage).toHaveBeenLastCalledWith('session-1', { limit: 200, before: 'older' });
   });
@@ -171,7 +172,7 @@ describe('runTuiExec response usage', () => {
     runtime.getActiveRun.mockResolvedValue({ schemaVersion: 1, sessionId: 'session-1', state: 'idle', actions: {} } as never);
     runtime.getSession.mockResolvedValue({ sessionId: 'session-1', workspaceDir: '/tmp/workspace', status: 'idle' } as never);
     runtime.listMessagePage.mockResolvedValue({ messages: [completed], hasMore: false } as never);
-    expect(await resultFor(runtime)).toMatchObject({ usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 }, usageIncomplete: false });
+    expect(await resultFor(runtime)).toMatchObject({ usage: { inputTokens: 10, outputTokens: 4, totalTokens: 64 }, usageIncomplete: false });
   });
 
   it.each([
@@ -188,7 +189,7 @@ describe('runTuiExec response usage', () => {
   it.each(['aborted', 'error'] as const)('keeps completed usage after an %s terminal without claiming complete billing', async (status) => {
     expect(await resultFor(usageRuntime([completed], { type: 'session-status', status }))).toMatchObject({
       status: status === 'aborted' ? 'cancelled' : 'failed',
-      usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+      usage: { inputTokens: 10, outputTokens: 4, totalTokens: 64 },
       usageSource: 'completed_responses', usageIncomplete: true,
     });
   });
@@ -196,7 +197,7 @@ describe('runTuiExec response usage', () => {
   it('keeps known stream usage when final history inspection fails', async () => {
     const runtime = usageRuntime([completed]);
     runtime.listMessagePage.mockRejectedValue(new Error('inspection unavailable'));
-    expect(await resultFor(runtime)).toMatchObject({ usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 }, usageSource: 'completed_responses', usageIncomplete: true });
+    expect(await resultFor(runtime)).toMatchObject({ usage: { inputTokens: 10, outputTokens: 4, totalTokens: 64 }, usageSource: 'completed_responses', usageIncomplete: true });
   });
 
   it('bounds final inspection time and does not let stalled analytics hide stream usage', async () => {
@@ -208,7 +209,7 @@ describe('runTuiExec response usage', () => {
       runtime.getSessionUsage.mockImplementation(() => new Promise(() => undefined));
       const result = resultFor(runtime);
       await vi.advanceTimersByTimeAsync(1_001);
-      expect(await result).toMatchObject({ status: 'succeeded', usage: { totalTokens: 14 }, usageSource: 'completed_responses', usageIncomplete: true });
+      expect(await result).toMatchObject({ status: 'succeeded', usage: { totalTokens: 64 }, usageSource: 'completed_responses', usageIncomplete: true });
       finishPage({ messages: [completed], hasMore: true, nextCursor: 'late-page' });
       await vi.advanceTimersByTimeAsync(0);
       expect(runtime.listMessagePage).toHaveBeenCalledTimes(1);
@@ -220,7 +221,7 @@ describe('runTuiExec response usage', () => {
   it('does not claim completeness when history pagination stalls', async () => {
     const runtime = usageRuntime([completed]);
     runtime.listMessagePage.mockResolvedValue({ messages: [completed], hasMore: true, nextCursor: 'same' } as never);
-    expect(await resultFor(runtime)).toMatchObject({ usage: { totalTokens: 14 }, usageIncomplete: true });
+    expect(await resultFor(runtime)).toMatchObject({ usage: { totalTokens: 64 }, usageIncomplete: true });
     expect(runtime.listMessagePage).toHaveBeenCalledTimes(2);
   });
 
@@ -229,7 +230,7 @@ describe('runTuiExec response usage', () => {
       const runtime = usageRuntime([completed]);
       let page = 0;
       runtime.listMessagePage.mockImplementation(async () => ({ messages: [completed], hasMore: true, ...(mode === 'page-limit' ? { nextCursor: String(++page) } : {}) }) as never);
-      expect(await resultFor(runtime)).toMatchObject({ usage: { totalTokens: 14 }, usageIncomplete: true });
+      expect(await resultFor(runtime)).toMatchObject({ usage: { totalTokens: 64 }, usageIncomplete: true });
       expect(runtime.listMessagePage).toHaveBeenCalledTimes(mode === 'page-limit' ? 100 : 1);
     }
   });
@@ -253,6 +254,19 @@ describe('runTuiExec response usage', () => {
     expect(result.usage).not.toHaveProperty('outputTokens');
   });
 
+  it('counts cache reads and writes in the total and says so', async () => {
+    const response = { ...completed, usage: { inputTokens: 10, outputTokens: 4, reasoningTokens: 2, cacheReadTokens: 50, cacheWriteTokens: 6 } };
+    const result = await resultFor(usageRuntime([response]));
+    // Reasoning is part of output, so it is not added again.
+    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 4, reasoningTokens: 2, cacheReadTokens: 50, cacheWriteTokens: 6, totalTokens: 70 });
+    expect(result.usageTotalIncludesCacheRead).toBe(true);
+  });
+
+  it('leaves the flag out when there is no usage', async () => {
+    const result = await resultFor(runtimeWith());
+    expect(result).not.toHaveProperty('usageTotalIncludesCacheRead');
+  });
+
   it('leaves unavailable usage absent instead of fabricating zero', async () => {
     const result = await resultFor(runtimeWith());
     expect(result).toMatchObject({ usageSource: 'unavailable', usageIncomplete: true });
@@ -261,8 +275,8 @@ describe('runTuiExec response usage', () => {
 
   it('preserves usage completeness metadata in both JSONL terminal records', async () => {
     const records = await resultFor(usageRuntime([completed]), 'stream-json');
-    expect(records.find((record: { type: string }) => record.type === 'turn.completed')).toMatchObject({ usage: { totalTokens: 14 }, usageSource: 'completed_responses', usageIncomplete: false });
-    expect(records.at(-1).result).toMatchObject({ usage: { totalTokens: 14 }, usageSource: 'completed_responses', usageIncomplete: false });
+    expect(records.find((record: { type: string }) => record.type === 'turn.completed')).toMatchObject({ usage: { totalTokens: 64 }, usageSource: 'completed_responses', usageIncomplete: false, usageTotalIncludesCacheRead: true });
+    expect(records.at(-1).result).toMatchObject({ usage: { totalTokens: 64 }, usageSource: 'completed_responses', usageIncomplete: false, usageTotalIncludesCacheRead: true });
   });
 
   it.each(['stream', 'history'] as const)('marks compaction usage unavailable through %s without changing response totals', async (source) => {
@@ -272,7 +286,7 @@ describe('runTuiExec response usage', () => {
 
     const result = await resultFor(runtime);
     expect(result).toMatchObject({ status: 'succeeded', usageSource: 'completed_responses', usageIncomplete: true });
-    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 50, reasoningTokens: 2, totalTokens: 14 });
+    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 50, reasoningTokens: 2, totalTokens: 64 });
   });
 });
 
@@ -549,7 +563,7 @@ describe('runTuiExec', () => {
           outputTokens: 4,
           reasoningTokens: 2,
           cacheReadTokens: 3,
-          totalTokens: 14,
+          totalTokens: 17,
         },
       });
     } finally {
