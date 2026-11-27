@@ -82,6 +82,8 @@ export type LocalRuntimeTurnRunnerInput<
   readonly onOutputRecall?: (input: {
     readonly attempt: number;
     readonly messageIds: readonly string[];
+    /** The recalled attempt is followed by a retry; the turn is not being withdrawn. */
+    readonly replacedByRetry?: boolean;
   }) => void | Promise<void>;
   readonly onInputReviewResolved?: (rejected: boolean) => void;
   readonly persistApprovedPartialOnNetworkStop?: boolean;
@@ -339,6 +341,7 @@ export interface LocalRuntimeTurnExecutorOptions<
       readonly turnId: string;
       readonly attempt: number;
       readonly messageIds: readonly string[];
+      readonly replacedByRetry?: boolean;
     }): Promise<void>;
   };
   /** Shared command-line product policy selected by CLI and TUI compositions. */

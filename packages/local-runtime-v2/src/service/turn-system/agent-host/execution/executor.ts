@@ -524,6 +524,7 @@ export class LocalRuntimeTurnExecutor<
             turnId: input.lease.turnId,
             attempt: recall.attempt,
             messageIds: recall.messageIds,
+            ...(recall.replacedByRetry ? { replacedByRetry: true } : {}),
           });
         },
         ...(this.options.captureToolTiming?.(input) ? { captureToolTiming: true } : {}),

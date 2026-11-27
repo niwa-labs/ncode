@@ -298,6 +298,7 @@
       "packages/local-runtime/test/unit/child-bash-lifecycle.test.ts",
       "packages/local-runtime/test/unit/hosted-agent-permission-session-mode.test.ts",
       "packages/local-runtime/test/unit/background-delivery-body.test.ts",
+      "packages/local-runtime/test/unit/local-agent-turn-runner-recall-flag.test.ts",
       "packages/local-runtime/test/unit/local-background-task-owner-input-wake.test.ts",
       "packages/local-runtime/test/unit/background-delivery-coalescing.test.ts",
       "packages/local-runtime/test/unit/content-safety-api-fail-policy.test.ts",

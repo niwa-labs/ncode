@@ -419,6 +419,8 @@ export interface SessionAssistantAttemptRecallInput {
   readonly turnId: string;
   readonly attempt: number;
   readonly messageIds: readonly string[];
+  /** A retry follows, so the rewind frame is marked messages-only. */
+  readonly replacedByRetry?: boolean;
 }
 
 async function recallAssistantAttempt(
@@ -454,9 +456,10 @@ async function recallAssistantAttempt(
     sessionId: input.sessionId,
     turnId: input.turnId,
     kind: 'messages-rewound',
-    // A recalled attempt is replaced by a retry; consumers must not treat the
-    // rewind as the turn being withheld.
-    data: { messageIds, messagesOnly: true },
+    // Only an attempt that a retry replaces is marked messages-only, so that
+    // consumers do not report the turn as withheld. The rewind itself covers
+    // the same messages on every path.
+    data: { messageIds, ...(input.replacedByRetry ? { messagesOnly: true } : {}) },
   });
   await options.conversationFacts.handle({
     kind: 'attempt-recalled',

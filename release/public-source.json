@@ -3286,6 +3286,7 @@
     "packages/local-runtime/test/unit/cron/once-time.test.ts",
     "packages/local-runtime/test/unit/error-reporting-privacy.test.ts",
     "packages/local-runtime/test/unit/hosted-agent-permission-session-mode.test.ts",
+    "packages/local-runtime/test/unit/local-agent-turn-runner-recall-flag.test.ts",
     "packages/local-runtime/test/unit/local-background-task-owner-input-wake.test.ts",
     "packages/local-runtime/test/unit/local-background-task-task-output-polling-reminder.test.ts",
     "packages/local-runtime/test/unit/local-background-task-user-stop-cascade.test.ts",

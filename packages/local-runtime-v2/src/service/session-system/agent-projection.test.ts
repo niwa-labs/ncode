@@ -124,7 +124,10 @@ describe('messages-rewound frames', () => {
     );
   });
 
-  it('marks a recalled attempt as messages only, so it is not a withdrawn turn', async () => {
+  it.each([
+    ['a retry follows', true, { messageIds: ['assistant-1'], messagesOnly: true }],
+    ['the turn is withdrawn', undefined, { messageIds: ['assistant-1'] }],
+  ])('marks a recalled attempt messages-only only when %s', async (_name, replacedByRetry, data) => {
     const { projection, write, rewind } = rewindSetup();
 
     await projection.attemptRecall.recallAssistantAttempt({
@@ -132,14 +135,11 @@ describe('messages-rewound frames', () => {
       turnId: 't1',
       attempt: 1,
       messageIds: [],
+      ...(replacedByRetry ? { replacedByRetry } : {}),
     });
 
+    // The rewind covers the turn's assistant messages on both paths.
     expect(rewind).toHaveBeenCalledWith({ sessionId: 's1', messageIds: ['assistant-1'] });
-    expect(write).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'messages-rewound',
-        data: { messageIds: ['assistant-1'], messagesOnly: true },
-      }),
-    );
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ kind: 'messages-rewound', data }));
   });
 });

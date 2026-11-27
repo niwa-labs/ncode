@@ -760,6 +760,27 @@ describe('TuiRunCoordinator', () => {
     });
   });
 
+  it('still reports a blocked turn when a recall is followed by a safety replacement, not a retry', async () => {
+    // The frame of a recall that ends the turn carries no messagesOnly mark,
+    // and the turn then completes with the replacement text.
+    const runtime = createRuntime(async function* () {
+      yield {
+        type: 'generic',
+        eventType: 'messages-rewound',
+        data: { data: { messageIds: ['draft-1'] } },
+      } as const;
+      yield { type: 'session-status', status: 'finished' } as const;
+      yield { type: 'done' } as const;
+    });
+
+    await expect(
+      new TuiRunCoordinator(runtime).execute(request('turn-safety-replacement')),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      outcome: { error: { code: 'CONTENT_REVIEW_BLOCKED', retryable: true } },
+    });
+  });
+
   it('does not fail the turn when only an attempt was recalled for a retry', async () => {
     const runtime = createRuntime(async function* () {
       yield {

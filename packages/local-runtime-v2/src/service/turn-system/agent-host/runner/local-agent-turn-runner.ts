@@ -377,7 +377,8 @@ export class LocalAgentTurnRunner implements LocalRuntimeTurnRunnerPort {
       return 'break';
     }
     state.pendingRevisionInstruction = safetyWriter.guidePrompt;
-    await recallAttempt(input, safetyWriter, attemptIndex + 1);
+    // Regeneration: the recalled attempt is replaced by the next one.
+    await recallAttempt(input, safetyWriter, attemptIndex + 1, true);
     return 'continue';
   }
 
@@ -620,6 +621,7 @@ async function recallAttempt(
   input: LocalRuntimeTurnRunnerInput,
   safetyWriter: LocalOutputSafetyEventWriter,
   attempt: number,
+  replacedByRetry = false,
 ): Promise<void> {
   if (!input.onOutputRecall) {
     throw new Error('Output recall Display retraction is unavailable.');
@@ -627,7 +629,11 @@ async function recallAttempt(
   if (!input.recallOutputAttemptHistory) {
     throw new Error('Output recall canonical history retraction is unavailable.');
   }
-  await input.onOutputRecall({ attempt, messageIds: safetyWriter.getAttemptMessageIds() });
+  await input.onOutputRecall({
+    attempt,
+    messageIds: safetyWriter.getAttemptMessageIds(),
+    ...(replacedByRetry ? { replacedByRetry: true } : {}),
+  });
   await input.recallOutputAttemptHistory(attempt);
 }
 
@@ -642,7 +648,10 @@ async function settleInputCorrection(
   if (!state.replacementText && safetyWriter.immediateBlock) {
     return undefined;
   }
-  await recallAttempt(input, safetyWriter, attempt);
+  // Only a correction that goes back to the model is a retry. One that ends
+  // the turn with a safety replacement withdraws the answer: it must still
+  // read as withheld content, not as a recalled attempt.
+  await recallAttempt(input, safetyWriter, attempt, !state.replacementText);
   state.inputCorrectionPending = false;
   if (input.signal?.aborted) {
     await appendCancelledTurn(input, state);
