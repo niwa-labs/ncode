@@ -12,7 +12,9 @@ export async function loadTuiRuntimeConfig(
   options: LoadConfigFromFileOptions,
 ): Promise<Config> {
   try {
-    return loadConfigFromFile(configPath, options);
+    // An explicit config is a statement of intent, often in CI: a section that
+    // cannot be used is an error, not a quiet fallback to defaults.
+    return loadConfigFromFile(configPath, { ...options, invalidSections: 'reject' });
   } catch (error) {
     const message =
       error instanceof ConfigFileError

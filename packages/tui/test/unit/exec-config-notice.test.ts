@@ -5,6 +5,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runTuiExecCommand } from '../../src/cli/run-exec-command.js';
+import { loadTuiRuntimeConfig } from '../../src/headless/config.js';
+import { TuiExecError } from '../../src/headless/exit-policy.js';
 
 let dataDir: string;
 beforeEach(() => {
@@ -41,5 +43,44 @@ describe('exec configuration notice', () => {
     const written: string[] = [];
     await runExec((value) => written.push(value));
     expect(written).toEqual([]);
+  });
+});
+
+describe('explicit exec --config', () => {
+  it('rejects a section it cannot use instead of running with defaults', async () => {
+    const file = path.join(dataDir, 'ci.yaml');
+    fs.writeFileSync(file, 'plugins: nope\n');
+
+    const failure = await loadTuiRuntimeConfig(file, { dataDir }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(TuiExecError);
+    expect(failure).toMatchObject({
+      kind: 'config',
+      message: expect.stringContaining('Config has invalid settings'),
+      cause: { code: 'CONFIG_SECTION_INVALID' },
+    });
+  });
+
+  it('stops for an invalid sandbox section even when it asks for the sandbox', async () => {
+    const file = path.join(dataDir, 'ci.yaml');
+    fs.writeFileSync(file, 'sandbox:\n  enabled: true\n  bogusKey: 1\n');
+
+    await expect(loadTuiRuntimeConfig(file, { dataDir })).rejects.toMatchObject({
+      kind: 'config',
+      message: expect.stringContaining('Invalid sandbox settings'),
+    });
+  });
+
+  it('still loads a valid file', async () => {
+    const file = path.join(dataDir, 'ci.yaml');
+    fs.writeFileSync(file, 'logLevel: debug\n');
+
+    await expect(loadTuiRuntimeConfig(file, { dataDir })).resolves.toMatchObject({
+      logLevel: 'debug',
+      configIssues: [],
+    });
   });
 });
