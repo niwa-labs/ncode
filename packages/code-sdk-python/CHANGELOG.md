@@ -4,6 +4,15 @@ All notable changes to the `minimax-code-sdk` Python package are documented here
 versioned independently of the MiniMax Code CLI and of the TypeScript SDK. The first
 `## X.Y.Z · YYYY-MM-DD` heading is the version being released; see [RELEASING.md](RELEASING.md).
 
+## Unreleased
+
+### Changed
+
+- `Usage`, `ExecResult` and `ThreadEvent` describe `usageTotalIncludesCacheRead`. When the CLI
+  reports it as `true`, `usage["totalTokens"]` includes `cacheReadTokens` and `cacheWriteTokens`.
+  CLIs that omit the flag leave the cache buckets out of the total, so check the flag before
+  comparing totals across CLI versions. `reasoningTokens` is part of `outputTokens`.
+
 ## 0.1.1 · 2026-11-04
 
 ### Fixed
