@@ -53,8 +53,10 @@ import type { SkillEvolveConfig } from "./skill-evolve-config.js";
 import {
   createFailClosedResolver,
   createSectionResolver,
+  maskConfigErrorMessage,
   readConfigDocumentLenient,
   type ConfigIssue,
+  type SectionResolver,
 } from "./config-issues.js";
 import {
   failClosedPluginsConfig,
@@ -2188,7 +2190,7 @@ export function resolveConfigFromRaw(
     promptConfig: resolve("promptConfig", (r) => resolvePromptConfig(r.promptConfig)),
     goal: goalParsed.config,
     goalWarnings: goalParsed.warnings,
-    sandbox: resolve("sandbox", (r) => parseSandboxConfig(r.sandbox)),
+    sandbox: resolveSandbox(raw, resolve),
     configIssues: [],
   };
   const issues = [...fileIssues, ...sectionIssues];
@@ -2198,6 +2200,34 @@ export function resolveConfigFromRaw(
     config.plugins = failClosedPluginsConfig();
   }
   return config;
+}
+
+/**
+ * The sandbox is a safety setting, so a section that cannot be read must not
+ * quietly turn it off. Only a section that plainly says `enabled: false` may
+ * be reset to its default; anything else stops startup with the parse error.
+ */
+function resolveSandbox(
+  raw: Record<string, unknown>,
+  resolve: SectionResolver,
+): SandboxConfig {
+  try {
+    return parseSandboxConfig(raw.sandbox);
+  } catch (error) {
+    const section = raw.sandbox;
+    const saysDisabled =
+      typeof section === "object" &&
+      section !== null &&
+      !Array.isArray(section) &&
+      (section as Record<string, unknown>).enabled === false;
+    if (!saysDisabled) {
+      throw new Error(
+        `Invalid sandbox settings in config.yaml, so Ncode will not start with the sandbox possibly off: ${maskConfigErrorMessage(error)}`,
+        { cause: error },
+      );
+    }
+    return resolve("sandbox", (r) => parseSandboxConfig(r.sandbox));
+  }
 }
 
 function disableSkillEvolve(value: SkillEvolveConfig): SkillEvolveConfig {

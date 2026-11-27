@@ -566,7 +566,7 @@ describe("createTuiApp", () => {
       app.showConfigNotice();
       const warnings = app.transcript
         .snapshot()
-        .filter((cell) => cell.kind === "warning" && cell.content?.includes("sandbox was reset"));
+        .filter((cell) => cell.kind === "warning" && cell.content?.includes("sandbox settings were invalid"));
       expect(warnings).toHaveLength(1);
       expect(warnings[0]?.content).toContain("Fix /data/config.yaml");
       expect(readConfigIssues).toHaveBeenCalledTimes(1);

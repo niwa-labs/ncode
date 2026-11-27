@@ -169,13 +169,16 @@ export function readConfigDocumentLenient(configPath: string): ConfigDocument {
 }
 
 const FILE_PROBLEM_SUFFIX =
-  '; the plugin deny-list could not be read, so only official plugins load this time';
+  ', so the sandbox is off for this start; the plugin deny-list could not be read, so only official plugins load this time';
 
 /** One line of the user notice for one issue. */
 export function formatConfigIssue(issue: ConfigIssue): string {
   switch (issue.kind) {
     case 'invalid_section': {
       const name = issue.section ?? 'A setting';
+      if (issue.section === 'sandbox') {
+        return `sandbox settings were invalid and were reset (the section said enabled: false): the sandbox is off for this start: ${issue.message}`;
+      }
       if (!issue.failClosed) return `${name} was reset to its default: ${issue.message}`;
       if (issue.section === 'plugins') {
         return `plugins could not be read, so only official plugins are loaded this time (readable forbidden names still apply): ${issue.message}`;

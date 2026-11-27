@@ -84,7 +84,7 @@ describe("resolveConfigFromRaw", () => {
 
   it("resets an invalid section to its default instead of throwing", () => {
     const config = resolveConfigFromRaw(
-      { sandbox: { filesystem: { policy: { mode: "bogus" } } }, logLevel: "debug" },
+      { sandbox: { enabled: false, filesystem: { policy: { mode: "bogus" } } }, logLevel: "debug" },
       dir,
     );
     expect(config.logLevel).toBe("debug");
@@ -96,6 +96,53 @@ describe("resolveConfigFromRaw", () => {
         message: 'Invalid sandbox.filesystem.policy.mode "bogus"',
       },
     ]);
+  });
+
+  describe("an invalid sandbox section never turns the sandbox off by itself", () => {
+    it.each([
+      ["a bad list value", { enabled: true, filesystem: { denyWrite: "x" } }],
+      ["an unknown key", { enabled: true, bogusKey: 1 }],
+      ["a mistyped policy mode", { enabled: true, filesystem: { policy: { mode: "bogus" } } }],
+      ["no enabled flag", { bogusKey: 1 }],
+      ["a non-object section", "yes"],
+      ["an array section", [1]],
+      ["enabled set to a string", { enabled: "false", bogusKey: 1 }],
+    ])("stops startup for %s", (_name, sandbox) => {
+      expect(() => resolveConfigFromRaw({ sandbox }, dir)).toThrow(
+        /Invalid sandbox settings in config\.yaml/,
+      );
+    });
+
+    it("keeps the cause out of the notice text but still names the problem", () => {
+      expect(() =>
+        resolveConfigFromRaw(
+          { sandbox: { enabled: true, network: { deniedDomains: ["secret.example"], bogus: 1 } } },
+          dir,
+        ),
+      ).toThrow(/Unknown sandbox\.network\.bogus/);
+    });
+
+    it("resets only when the section plainly says enabled: false, and reports it", () => {
+      const config = resolveConfigFromRaw({ sandbox: { enabled: false, bogusKey: 1 } }, dir);
+
+      expect(config.sandbox.enabled).toBe(false);
+      expect(config.configIssues).toMatchObject([
+        { kind: "invalid_section", section: "sandbox", message: "Unknown sandbox.bogusKey" },
+      ]);
+    });
+
+    it("accepts a valid enabled sandbox as before", () => {
+      const config = resolveConfigFromRaw({ sandbox: { enabled: true } }, dir);
+
+      expect(config.sandbox.enabled).toBe(true);
+      expect(config.configIssues).toEqual([]);
+    });
+
+    it("stops an explicit config file the same way", () => {
+      const file = writeConfig("sandbox:\n  enabled: true\n  bogusKey: 1\n");
+
+      expect(() => loadConfigFromFile(file, { dataDir: dir })).toThrow(/Invalid sandbox settings/);
+    });
   });
 
   it("turns skillEvolve off when its section is invalid", () => {
@@ -133,7 +180,9 @@ describe("resolveConfigFromRaw", () => {
     const fileIssues: ConfigIssue[] = [
       { kind: "invalid_yaml", line: 2, message: "", failClosed: true },
     ];
-    const config = resolveConfigFromRaw({ sandbox: 1 }, dir, { fileIssues });
+    const config = resolveConfigFromRaw({ sandbox: { enabled: false, bogusKey: 1 } }, dir, {
+      fileIssues,
+    });
     expect(config.plugins).toEqual({ forbidden: [], onlyOfficial: true });
     expect(config.configIssues.map((issue) => issue.kind)).toEqual([
       "invalid_yaml",
@@ -176,7 +225,9 @@ describe("inspectConfigIssues and loadConfigFromFile", () => {
   });
 
   it("tolerates an invalid section by default and rejects it on request", () => {
-    const file = writeConfig("sandbox:\n  network:\n    policy:\n      mode: bogus\n");
+    const file = writeConfig(
+      "sandbox:\n  enabled: false\n  network:\n    policy:\n      mode: bogus\n",
+    );
     expect(loadConfigFromFile(file, { dataDir: dir }).configIssues).toMatchObject([
       { section: "sandbox" },
     ]);
@@ -211,10 +262,14 @@ describe("formatConfigIssueNotice", () => {
       ],
       "/x/config.yaml",
     );
-    expect(text).toContain("- sandbox was reset to its default: bad");
+    expect(text).toContain(
+      "- sandbox settings were invalid and were reset (the section said enabled: false): the sandbox is off for this start: bad",
+    );
     expect(text).toContain("- plugins could not be read, so only official plugins are loaded this time");
     expect(text).toContain("- skillEvolve is invalid and is off this time: off");
-    expect(text).toContain("- The file is not valid YAML (line 3); all settings use defaults;");
+    expect(text).toContain(
+      "- The file is not valid YAML (line 3); all settings use defaults, so the sandbox is off for this start; the plugin deny-list could not be read, so only official plugins load this time",
+    );
     expect(text?.split("\n").at(-1)).toBe("Fix /x/config.yaml, save it, and restart to apply it.");
   });
 });

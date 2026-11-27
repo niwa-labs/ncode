@@ -28,12 +28,12 @@ describe('exec configuration notice', () => {
   it('writes the notice to stderr when a section had to be reset', async () => {
     fs.writeFileSync(
       path.join(dataDir, 'config.yaml'),
-      'sandbox:\n  filesystem:\n    policy:\n      mode: bogus\n',
+      'sandbox:\n  enabled: false\n  filesystem:\n    policy:\n      mode: bogus\n',
     );
     const written: string[] = [];
     await runExec((value) => written.push(value));
     const output = written.join('');
-    expect(output).toContain('sandbox was reset to its default');
+    expect(output).toContain('the sandbox is off for this start');
     expect(output).toContain(`Fix ${path.join(dataDir, 'config.yaml')}`);
   });
 
