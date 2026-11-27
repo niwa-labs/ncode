@@ -181,6 +181,68 @@ describe('write guard through the local tools', () => {
   });
 });
 
+describe('write guard and the file mutation queue', () => {
+  class GatedRegistry extends FileReadRegistry {
+    gate: Promise<void> | undefined;
+    entered: (() => void) | undefined;
+
+    override async assertWritable(sessionId: string, path: string) {
+      if (sessionId === 'other' && this.gate) {
+        this.entered?.();
+        await this.gate;
+      }
+      return super.assertWritable(sessionId, path);
+    }
+  }
+
+  it('judges an edit against the file as the queue hands it over, not as it was when the edit was submitted', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'write-guard-queue-'));
+    try {
+      const registry = new GatedRegistry();
+      const read = new LocalReadTool(directory, registry);
+      const write = new LocalWriteTool(directory, registry);
+      const edit = new LocalEditTool(directory, registry);
+      const file = join(directory, 'a.txt');
+      await writeFile(file, 'alpha\nbeta\n');
+      await read.execute(context('mine'), { path: 'a.txt' });
+      await read.execute(context('other'), { path: 'a.txt' });
+
+      // The other session's write takes the file's queue slot and holds it.
+      let release!: () => void;
+      registry.gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const held = new Promise<void>((resolve) => {
+        registry.entered = resolve;
+      });
+      const otherWrite = write.execute(context('other'), {
+        path: 'a.txt',
+        content: 'alpha\nbeta\nadded by the other session\n',
+      });
+      await held;
+      // My edit is submitted while the file still looks unchanged to me.
+      const myEdit = edit.execute(context('mine'), {
+        file_path: 'a.txt',
+        old_string: 'alpha',
+        new_string: 'ALPHA',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      release();
+      await otherWrite;
+      expect((await myEdit).isError).toBeUndefined();
+      expect(await readFile(file, 'utf8')).toBe('ALPHA\nbeta\nadded by the other session\n');
+
+      // The edit must not have absorbed the other session's change.
+      const result = await write.execute(context('mine'), { path: 'a.txt', content: 'mine\n' });
+
+      expect(result.details).toMatchObject({ error_code: 'WRITE_STALE_READ' });
+      expect(await readFile(file, 'utf8')).toBe('ALPHA\nbeta\nadded by the other session\n');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('FileReadRegistry limits', () => {
   let directory: string;
 

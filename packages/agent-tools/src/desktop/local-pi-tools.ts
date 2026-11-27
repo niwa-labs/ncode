@@ -352,14 +352,15 @@ export class LocalEditTool implements ToolImpl<
     // through the line-number-retry wrapper so a model that pasted read's
     // `N→` prefixes into old_string still recovers (CR !4027 P1).
     const piInput = await buildPiEditInput(input, this.workspaceRoot);
-    // An edit changes the file's identity. Keep a read that was still current
+    // An edit changes the file's identity. A read that was still current stays
     // current, so the session's own edit does not make a later write look stale.
-    const editedAbs = resolveLocalCandidatePath(input.file_path, this.workspaceRoot);
-    const wasCurrent = await this.readRegistry.isCurrent(ctx.sessionId, editedAbs);
-    const capture = createCapturingEditOperations();
+    // Both steps run inside the mutation-queue slot of the edit itself.
+    const capture = createCapturingEditOperations({
+      isCurrent: (absolutePath) => this.readRegistry.isCurrent(ctx.sessionId, absolutePath),
+      refresh: (absolutePath) => this.readRegistry.record(ctx.sessionId, absolutePath),
+    });
     const tool = createEditTool(this.workspaceRoot, { operations: capture.operations });
     const res = await executeEditWithLineNumberRetry(tool, piInput, signal);
-    if (wasCurrent) await this.readRegistry.record(ctx.sessionId, editedAbs);
     const result = toToolResult(LocalEditToolDef.name, res);
     const editCapture = capture.takeCapture(
       resolveLocalCandidatePath(input.file_path, this.workspaceRoot),
