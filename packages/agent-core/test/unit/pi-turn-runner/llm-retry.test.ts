@@ -1753,6 +1753,10 @@ function emptyReplyStreamFinal(
   return emptyReplyStream([], { api, usage }).final;
 }
 
+// These pin what the retry layer does with the hints it is given. They do not
+// show that a built-in provider supplies them: the vendored pi-ai never calls
+// onProviderError, and it reports SDK errors in the stream as an errorMessage.
+// Only the cooldown-from-message floor is live for those providers.
 describe("backoff hints from the provider error", () => {
   const retryDelays = async (
     first: (options: Parameters<StreamFn>[2], model: Model<any>) => Promise<AssistantMessageEventStream>,
