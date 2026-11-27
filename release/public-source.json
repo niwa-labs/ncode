@@ -3315,6 +3315,7 @@
     "packages/local-runtime/test/unit/thread-goal/host-integration-verifier-charge-rearm.test.ts",
     "packages/local-runtime/test/unit/token-counter-adapter-routing.test.ts",
     "packages/local-runtime/test/unit/turn-reminder-context.test.ts",
+    "packages/local-runtime/test/unit/v2-migration-db-identity.test.ts",
     "packages/local-runtime/test/unit/v2-migration-paging.test.ts",
     "packages/local-runtime/tsconfig.json",
     "packages/local-runtime/vitest.config.ts",

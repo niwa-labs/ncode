@@ -56,6 +56,11 @@ export interface V2MigrationManifest {
 }
 
 export interface V2MigrationDbIdentity {
+  /**
+   * Recorded for diagnostics only. The device number of a volume can change
+   * between boots (observed on macOS), so it must never decide whether the
+   * database is the one that was migrated.
+   */
   dev: number;
   ino: number;
   birthtimeMs: number;
@@ -387,10 +392,7 @@ function isSameDbIdentity(
   current: V2MigrationDbIdentity,
 ): boolean {
   return Boolean(
-    previous &&
-    previous.dev === current.dev &&
-    previous.ino === current.ino &&
-    previous.birthtimeMs === current.birthtimeMs,
+    previous && previous.ino === current.ino && previous.birthtimeMs === current.birthtimeMs,
   );
 }
 
