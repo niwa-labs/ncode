@@ -4131,6 +4131,7 @@
     "packages/tui/test/unit/subscription-quota.test.ts",
     "packages/tui/test/unit/system-prompt-options.test.ts",
     "packages/tui/test/unit/terminal-colors.test.ts",
+    "packages/tui/test/unit/tui-acp-anonymous-tool-calls.test.ts",
     "packages/tui/test/unit/tui-acp-tool-input-bare-delta.test.ts",
     "packages/tui/test/unit/tui-acp-turn-status.test.ts",
     "packages/tui/test/unit/tui-activity-line.test.ts",

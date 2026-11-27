@@ -460,6 +460,7 @@
       "packages/tui/test/unit/runtime-remote-host.test.ts",
       "packages/tui/test/unit/system-prompt-options.test.ts",
       "packages/tui/test/unit/terminal-colors.test.ts",
+      "packages/tui/test/unit/tui-acp-anonymous-tool-calls.test.ts",
       "packages/tui/test/unit/tui-activity-line.test.ts",
       "packages/tui/test/unit/tui-app.test.ts",
       "packages/tui/test/unit/tui-assistant-content.test.ts",
