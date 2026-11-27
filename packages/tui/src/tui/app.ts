@@ -1,3 +1,5 @@
+import { formatConfigIssueNotice } from '@mavis/config';
+
 import { disposeComponents } from './rendering/component.js';
 import {
   checkTuiApplicationUpdate,
@@ -120,6 +122,18 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     isStopped: () => stopped,
     onChanged: () => tui.requestRender(),
   });
+  let configNoticeShown = false;
+  const showConfigNotice = () => {
+    if (configNoticeShown) return;
+    configNoticeShown = true;
+    try {
+      const report = options.readConfigIssues?.();
+      const text = report && formatConfigIssueNotice(report.issues, report.configPath);
+      if (text) appendLocalCell(text, 'warning');
+    } catch {
+      // A broken notice must not stop the TUI from starting.
+    }
+  };
   const bashFlow = new TuiBashFlow({
     transcript,
     onChanged: () => {
@@ -1065,6 +1079,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     resume,
     openSession,
     continueLatestSession,
+    showConfigNotice,
     async runStartupCheckin() {
       if (stopped || !options.dataDir || !shouldAutoCheckin(options.dataDir)) return;
       if (controller.snapshot().account?.managedTokenPresent === false) return;

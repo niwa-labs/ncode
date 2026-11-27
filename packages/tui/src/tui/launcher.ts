@@ -60,6 +60,7 @@ import type { McodeUpdateApplication } from '../update/application.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
   getConfig,
+  inspectConfigIssues,
   isValidProfileName,
   PROFILE_ENV_VAR,
   resetConfig,
@@ -113,6 +114,7 @@ type LaunchApp = Pick<TuiApp, 'ready' | 'firstFrame' | 'start' | 'stop' | 'stopp
   readonly editor?: Pick<TuiApp['editor'], 'disableSubmit'>;
   readonly setStartupStatus?: TuiApp['setStartupStatus'];
   readonly runStartupCheckin?: TuiApp['runStartupCheckin'];
+  readonly showConfigNotice?: TuiApp['showConfigNotice'];
   readonly controller?: Pick<TuiApp['controller'], 'snapshot'> &
     Partial<Pick<TuiApp['controller'], 'ensureSession'>>;
   readonly openSession?: TuiApp['openSession'];
@@ -461,6 +463,10 @@ export async function launchTui(
         persistTheme: (value) =>
           (dependencies.writeTuiTheme ?? writeTuiThemeSetting)(dataDir, value),
         persistStatusLineItems: (items) => writeTuiStatusLineSetting(dataDir, items),
+        readConfigIssues: () => {
+          const configPath = path.join(dataDir, 'config.yaml');
+          return { issues: inspectConfigIssues(configPath, dataDir), configPath };
+        },
         externalEditorCommand: options.externalEditorCommand,
         observability,
         incidentReporter,
@@ -622,6 +628,9 @@ export async function launchTui(
     incidentReporter.breadcrumb('cli.first-frame.rendered');
 
     const initialPrompt = initialStateReady ? options.initialPrompt?.trim() : undefined;
+    // Restoring a session replaces its transcript, so the configuration notice
+    // is appended only after that restore.
+    app.showConfigNotice?.();
     // Restoring a session replaces its transcript. Append the server's daily
     // reward status only after that restore, without delaying the first prompt.
     if (initialStateReady && initialPrompt !== '/checkin') void app.runStartupCheckin?.();

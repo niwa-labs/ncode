@@ -305,9 +305,14 @@ export type {
 } from './config.js';
 export {
   ConfigFileError,
+  inspectConfigIssues,
   loadConfigFromFile,
   readExplicitBetaFeatureFromFile,
 } from './file-loader.js';
+export { formatConfigIssue, formatConfigIssueNotice } from './config-issues.js';
+export type { ConfigIssue, ConfigIssueKind } from './config-issues.js';
+export { failClosedPluginsConfig, parsePluginsConfig } from './plugins-config.js';
+export type { PluginsConfig } from './plugins-config.js';
 export type { ConfigFileErrorCode, LoadConfigFromFileOptions } from './file-loader.js';
 export type {
   PermissionConfig,

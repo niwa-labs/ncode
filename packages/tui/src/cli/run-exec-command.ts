@@ -1,4 +1,8 @@
+import path from 'node:path';
+
 import {
+  formatConfigIssueNotice,
+  inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
   sessionMcpOnlyFromEnv,
@@ -27,6 +31,7 @@ export interface RunTuiExecCommandDependencies {
   readonly resolveInvocation?: typeof resolveTuiExecInvocation;
   readonly resolveDataDir?: () => string | Promise<string>;
   readonly loadConfig?: typeof loadTuiRuntimeConfig;
+  readonly inspectConfigIssues?: typeof inspectConfigIssues;
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly runExec?: typeof runTuiExec;
@@ -44,6 +49,7 @@ export async function runTuiExecCommand(
   const resolveInvocation = dependencies.resolveInvocation ?? resolveTuiExecInvocation;
   const resolveDataDir = dependencies.resolveDataDir ?? prepareTuiDataDir;
   const loadConfig = dependencies.loadConfig ?? loadTuiRuntimeConfig;
+  const inspectIssues = dependencies.inspectConfigIssues ?? inspectConfigIssues;
   const createRuntime = dependencies.createRuntime ?? createTuiRuntime;
   const shutdownRuntime = dependencies.shutdownRuntime ?? shutdownTuiRuntime;
   const runExec = dependencies.runExec ?? runTuiExec;
@@ -72,6 +78,15 @@ export async function runTuiExecCommand(
       ? await loadConfig(invocation.configPath, { dataDir })
       : undefined;
     assertNotCancelled();
+    // The notice is advisory: reading it must never stop the invocation.
+    try {
+      const configPath = invocation.configPath ?? path.join(dataDir, 'config.yaml');
+      const issues = explicitConfig?.configIssues ?? inspectIssues(configPath, dataDir);
+      const notice = formatConfigIssueNotice(issues, configPath);
+      if (notice) writeError(`${notice}\n`);
+    } catch {
+      // Ignore a failing writer or reader.
+    }
     if (invocation.noBuiltinTools) {
       // The runtime reads the mode from the environment (NO_BUILTIN_TOOLS_ENV),
       // so the flag's whole job is to publish it before the runtime exists.

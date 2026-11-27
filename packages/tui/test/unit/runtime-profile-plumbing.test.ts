@@ -14,7 +14,7 @@
  * @module
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -236,5 +236,46 @@ describe('profile plumbing: launcher → lifecycle → remote-host → resolveDa
     expect(targetsOptions.profile).toBeUndefined();
     // A foreign dataDir without a flag infers nothing: the default profile.
     expect(targets.profile).toBeNull();
+  });
+});
+
+describe('launcher configuration notice', () => {
+  it('reads the data directory config and shows the notice after the session restore', async () => {
+    const home = tempHomes.at(-1) as string;
+    const dataDir = join(home, 'notice-data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'config.yaml'), 'plugins: nope\n');
+
+    const calls: string[] = [];
+    let readConfigIssues: (() => unknown) | undefined;
+    let closeWindow!: () => void;
+    const stopped = new Promise<void>((resolve) => { closeWindow = resolve; });
+    const dependencies = chainDependencies();
+    await launchTui(
+      {
+        version: 'test', dataDir, workspaceDir: home, terminal: new StubTerminal(),
+        sessionId: 'mvs_example',
+      },
+      {
+        ...dependencies,
+        createApp: ((appOptions: { readConfigIssues?: () => unknown }) => {
+          readConfigIssues = appOptions.readConfigIssues;
+          return {
+            ready: Promise.resolve(), firstFrame: Promise.resolve(), start: () => undefined,
+            stop: () => Promise.resolve(), stopped, submit: async () => undefined,
+            openSession: async () => { calls.push('openSession'); },
+            showConfigNotice: () => { calls.push('showConfigNotice'); },
+            runStartupCheckin: () => { calls.push('runStartupCheckin'); closeWindow(); },
+            controller: { snapshot: () => ({ session: { sessionId: 'mvs_example' } }) },
+          };
+        }) as never,
+      },
+    );
+
+    expect(calls).toEqual(['openSession', 'showConfigNotice', 'runStartupCheckin']);
+    expect(readConfigIssues?.()).toMatchObject({
+      configPath: join(dataDir, 'config.yaml'),
+      issues: [{ kind: 'invalid_section', section: 'plugins', failClosed: true }],
+    });
   });
 });

@@ -544,6 +544,58 @@ function createRuntime(): TuiRuntime {
 }
 
 describe("createTuiApp", () => {
+  it("shows configuration problems once as a warning cell that survives session restore", async () => {
+    const readConfigIssues = vi.fn(() => ({
+      issues: [{ kind: "invalid_section" as const, section: "sandbox", message: "bad value" }],
+      configPath: "/data/config.yaml",
+    }));
+    const app = createTuiApp({
+      runtime: createRuntime(),
+      terminal: new FakeTerminal(),
+      version: "test",
+      workspaceDir: "/workspace",
+      readConfigIssues,
+    });
+    app.start();
+
+    try {
+      await app.ready;
+      await app.openSession("session-1");
+      expect(readConfigIssues).not.toHaveBeenCalled();
+      app.showConfigNotice();
+      app.showConfigNotice();
+      const warnings = app.transcript
+        .snapshot()
+        .filter((cell) => cell.kind === "warning" && cell.content?.includes("sandbox was reset"));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.content).toContain("Fix /data/config.yaml");
+      expect(readConfigIssues).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it("starts without a notice when the config issue reader fails", async () => {
+    const app = createTuiApp({
+      runtime: createRuntime(),
+      terminal: new FakeTerminal(),
+      version: "test",
+      workspaceDir: "/workspace",
+      readConfigIssues: () => {
+        throw new Error("boom");
+      },
+    });
+    app.start();
+
+    try {
+      await app.ready;
+      app.showConfigNotice();
+      expect(app.transcript.snapshot().some((cell) => cell.kind === "warning")).toBe(false);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it("force-follows user submissions, /new, and Session transitions", async () => {
     const forceFollowBottom = vi.spyOn(TuiChatLayout.prototype, "forceFollowBottom");
     const app = createTuiApp({

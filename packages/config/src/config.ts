@@ -51,6 +51,17 @@ import {
 
 import type { SkillEvolveConfig } from "./skill-evolve-config.js";
 import {
+  createFailClosedResolver,
+  createSectionResolver,
+  readConfigDocumentLenient,
+  type ConfigIssue,
+} from "./config-issues.js";
+import {
+  failClosedPluginsConfig,
+  parsePluginsConfig,
+  type PluginsConfig,
+} from "./plugins-config.js";
+import {
   REQUEST_MEDIA_DEFAULTS,
   parseRequestMediaConfig,
   type RequestMediaSettings,
@@ -1020,6 +1031,10 @@ export interface Config {
   memory: MemoryConfig;
   /** Skill self-evolution configuration. */
   skillEvolve: SkillEvolveConfig;
+  /** Plugin policy. Fails closed (official plugins only) when the section is unreadable. */
+  plugins: PluginsConfig;
+  /** Problems found while resolving this config; the affected settings use defaults. */
+  configIssues: ConfigIssue[];
   /** Session rotation configuration. */
   sessionRotate: SessionRotateConfig;
   /** AgentStop detector tunables (debounce, active-span backstop). */
@@ -1667,7 +1682,7 @@ function syncManagedPresetBaseUrl(configPath: string): void {
     return;
   }
 
-  const raw = readConfigFile(configPath);
+  const { raw } = readConfigDocumentLenient(configPath);
   const { provider } = raw;
   if (
     provider == null ||
@@ -1751,6 +1766,8 @@ export const DEFAULT_MODEL_PRESETS: Record<
 
 const DEFAULTS: Omit<
   Config,
+  | "plugins"
+  | "configIssues"
   | "dataDir"
   | "agentsDir"
   | "sessionsDir"
@@ -1911,23 +1928,6 @@ function ensureConfigFile(): void {
   writePrivateConfigFileSync(configPath, content, true);
 }
 
-function readConfigFile(configPath = getConfigPath()): Record<string, unknown> {
-  try {
-    const raw = fs.readFileSync(configPath, "utf-8");
-    const parsed = yaml.load(raw);
-    if (
-      parsed != null &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed)
-    ) {
-      return parsed as Record<string, unknown>;
-    }
-    return {};
-  } catch {
-    return {};
-  }
-}
-
 let _cached: Config | null = null;
 
 function parseNotificationsConfig(
@@ -1983,15 +1983,31 @@ export function getConfig(): Config {
   if (_cached) return _cached;
 
   ensureConfigFile();
-  const raw = readConfigFile();
-  _cached = resolveConfigFromRaw(raw, getDataDir());
+  const document = readConfigDocumentLenient(getConfigPath());
+  _cached = resolveConfigFromRaw(document.raw, getDataDir(), {
+    fileIssues: document.issues,
+  });
   return _cached;
+}
+
+export interface ResolveConfigOptions {
+  /**
+   * Problems with the file itself, found before parsing. Any fail-closed one
+   * restricts plugins to official ones for this start.
+   */
+  fileIssues?: readonly ConfigIssue[];
 }
 
 export function resolveConfigFromRaw(
   raw: Record<string, unknown>,
   dataDir: string,
+  options: ResolveConfigOptions = {},
 ): Config {
+  const sectionIssues: ConfigIssue[] = [];
+  const resolve = createSectionResolver(raw, sectionIssues);
+  const resolveFailClosed = createFailClosedResolver(resolve, sectionIssues);
+  const fileIssues = options.fileIssues ?? [];
+
   const rawSSEErrorPush = raw.sseErrorPush;
   const sseErrorPush =
     rawSSEErrorPush != null &&
@@ -2009,7 +2025,7 @@ export function resolveConfigFromRaw(
       devPort = gitInfo.uiPort;
     }
   }
-  const goalParsed = parseGoalConfig(raw.goal);
+  const goalParsed = resolve("goal", (r) => parseGoalConfig(r.goal));
   const managedProvider = applyRequiredProviderOverrides(
     {
       provider:
@@ -2026,9 +2042,9 @@ export function resolveConfigFromRaw(
   const minimaxModelContextLimits = parseModelContextLimits(
     raw.minimaxModelContextLimits,
   );
-  const beta = parseBetaConfig(raw);
+  const beta = resolve("beta", parseBetaConfig);
 
-  return {
+  const config: Config = {
     logLevel:
       typeof raw.logLevel === "string" ? raw.logLevel : DEFAULTS.logLevel,
     devPort,
@@ -2106,7 +2122,7 @@ export function resolveConfigFromRaw(
       )
         ? (raw.permissionMode as PermissionMode)
         : DEFAULTS.permissionMode,
-    permission: parsePermissionConfig(raw),
+    permission: resolve("permission", parsePermissionConfig),
     sseErrorPush: {
       history:
         typeof sseErrorPush?.history === "boolean"
@@ -2117,7 +2133,7 @@ export function resolveConfigFromRaw(
           ? (sseErrorPush.stream as boolean)
           : DEFAULTS.sseErrorPush.stream,
     },
-    notifications: parseNotificationsConfig(raw.notifications),
+    notifications: resolve("notifications", (r) => parseNotificationsConfig(r.notifications)),
     dataDir,
     agentsDir: path.join(dataDir, "agents"),
     sessionsDir: path.join(dataDir, "sessions"),
@@ -2130,38 +2146,66 @@ export function resolveConfigFromRaw(
     harnessesDir: path.join(dataDir, "harnesses"),
     subAgentsDir: path.join(dataDir, "subagents"),
     beta,
-    agents: parseAgentsConfig(raw.agents),
-    memory: parseMemoryConfig(raw),
-    skillEvolve: parseSkillEvolveConfig(raw, beta),
-    sessionRotate: parseSessionRotateConfig(raw),
-    agentStop: parseAgentStopDetectorConfig(raw),
-    asr: parseAsrConfig(raw),
-    skills: parseSkillsConfig(raw),
-    askUser: parseAskUserConfig(raw, DEFAULTS.askUser),
-    sessionTitle: parseSessionTitleConfig(raw),
-    requestMedia: parseRequestMediaConfig(raw.requestMedia),
-    promptSuggestion: parsePromptSuggestionConfig(raw),
-    cli: parseCliConfig(raw),
-    browser: parseBrowserConfig(raw.browser),
-    tui: parseTuiConfig(raw),
-    telemetry: parseTelemetryConfig(raw.telemetry),
-    opencode: parseOpenCodeAdapterConfig(raw, DEFAULTS.opencode),
-    contextManagement: parseContextManagementConfig(raw),
-    runawayGuard: resolveRunawayGuardConfig(raw.runawayGuard),
-    toolResultCompaction: parseToolResultCompactionConfig(
-      raw.toolResultCompaction,
+    agents: resolve("agents", (r) => parseAgentsConfig(r.agents)),
+    memory: resolve("memory", parseMemoryConfig),
+    skillEvolve: resolveFailClosed(
+      "skillEvolve",
+      (r) => parseSkillEvolveConfig(r, beta),
+      disableSkillEvolve,
+      () => structuredClone(DEFAULTS.skillEvolve),
     ),
-    agentRuntime: parseAgentRuntimeConfig(raw.agentRuntime),
-    logRetentionDays: parseLogRetentionDays(raw),
-    contentReview: parseContentReviewConfig(raw),
-    mcpToolSearch: parseMcpToolSearchConfig(raw),
-    cuBackend: parseCuBackend(raw.cuBackend),
-    review: parseReviewConfig(raw.review, DEFAULTS.review),
+    plugins: resolveFailClosed(
+      "plugins",
+      (r) => parsePluginsConfig(r.plugins),
+      () => failClosedPluginsConfig(raw.plugins),
+      () => failClosedPluginsConfig(raw.plugins),
+    ),
+    sessionRotate: resolve("sessionRotate", parseSessionRotateConfig),
+    agentStop: resolve("agentStop", parseAgentStopDetectorConfig),
+    asr: resolve("asr", parseAsrConfig),
+    skills: resolve("skills", parseSkillsConfig),
+    askUser: resolve("askUser", (r) => parseAskUserConfig(r, DEFAULTS.askUser)),
+    sessionTitle: resolve("sessionTitle", parseSessionTitleConfig),
+    requestMedia: resolve("requestMedia", (r) => parseRequestMediaConfig(r.requestMedia)),
+    promptSuggestion: resolve("promptSuggestion", parsePromptSuggestionConfig),
+    cli: resolve("cli", parseCliConfig),
+    browser: resolve("browser", (r) => parseBrowserConfig(r.browser)),
+    tui: resolve("tui", parseTuiConfig),
+    telemetry: resolve("telemetry", (r) => parseTelemetryConfig(r.telemetry)),
+    opencode: resolve("opencode", (r) => parseOpenCodeAdapterConfig(r, DEFAULTS.opencode)),
+    contextManagement: resolve("contextManagement", parseContextManagementConfig),
+    runawayGuard: resolve("runawayGuard", (r) => resolveRunawayGuardConfig(r.runawayGuard)),
+    toolResultCompaction: resolve("toolResultCompaction", (r) =>
+      parseToolResultCompactionConfig(r.toolResultCompaction),
+    ),
+    agentRuntime: resolve("agentRuntime", (r) => parseAgentRuntimeConfig(r.agentRuntime)),
+    logRetentionDays: resolve("logRetentionDays", parseLogRetentionDays),
+    contentReview: resolve("contentReview", parseContentReviewConfig),
+    mcpToolSearch: resolve("mcpToolSearch", parseMcpToolSearchConfig),
+    cuBackend: resolve("cuBackend", (r) => parseCuBackend(r.cuBackend)),
+    review: resolve("review", (r) => parseReviewConfig(r.review, DEFAULTS.review)),
     worktreeRefreshBeforeCreate: raw.worktreeRefreshBeforeCreate !== false,
-    promptConfig: resolvePromptConfig(raw.promptConfig),
+    promptConfig: resolve("promptConfig", (r) => resolvePromptConfig(r.promptConfig)),
     goal: goalParsed.config,
     goalWarnings: goalParsed.warnings,
-    sandbox: parseSandboxConfig(raw.sandbox),
+    sandbox: resolve("sandbox", (r) => parseSandboxConfig(r.sandbox)),
+    configIssues: [],
+  };
+  const issues = [...fileIssues, ...sectionIssues];
+  config.configIssues = issues;
+  // An unreadable file also hides the plugin deny-list, so only official plugins may load.
+  if (fileIssues.some((issue) => issue.failClosed)) {
+    config.plugins = failClosedPluginsConfig();
+  }
+  return config;
+}
+
+function disableSkillEvolve(value: SkillEvolveConfig): SkillEvolveConfig {
+  return {
+    ...structuredClone(value),
+    enabled: false,
+    builtinMrEnabled: false,
+    proposal: { ...structuredClone(value.proposal), enabled: false },
   };
 }
 

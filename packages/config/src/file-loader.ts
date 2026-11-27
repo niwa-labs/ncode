@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import yaml from 'js-yaml';
 
 import { prepareConfigFileForRead, resolveConfigFromRaw, type Config } from './config.js';
+import { readConfigDocumentLenient, type ConfigIssue } from './config-issues.js';
 
 export type ConfigFileErrorCode =
   | 'CONFIG_READ_FAILED'
   | 'CONFIG_PARSE_FAILED'
-  | 'CONFIG_ROOT_INVALID';
+  | 'CONFIG_ROOT_INVALID'
+  | 'CONFIG_SECTION_INVALID';
 
 export class ConfigFileError extends Error {
   readonly code: ConfigFileErrorCode;
@@ -27,6 +29,12 @@ export class ConfigFileError extends Error {
 
 export interface LoadConfigFromFileOptions {
   dataDir: string;
+  /**
+   * What to do with a section that cannot be parsed. `reset` (the default)
+   * uses the section's default and records it in `configIssues`; `reject`
+   * throws `CONFIG_SECTION_INVALID`. An unusable file always throws.
+   */
+  invalidSections?: 'reset' | 'reject';
 }
 
 function readConfigDocument(configPath: string): Record<string, unknown> {
@@ -67,7 +75,35 @@ function readConfigDocument(configPath: string): Record<string, unknown> {
 export function loadConfigFromFile(configPath: string, options: LoadConfigFromFileOptions): Config {
   if (fs.existsSync(configPath)) prepareConfigFileForRead(configPath);
 
-  return resolveConfigFromRaw(readConfigDocument(configPath), options.dataDir);
+  const config = resolveConfigFromRaw(readConfigDocument(configPath), options.dataDir);
+  if (options.invalidSections === 'reject') {
+    const invalid = config.configIssues.filter((issue) => issue.kind === 'invalid_section');
+    if (invalid.length > 0) {
+      const detail = invalid
+        .map((issue) => `${issue.section ?? 'setting'}: ${issue.message}`)
+        .join('; ');
+      throw new ConfigFileError(
+        'CONFIG_SECTION_INVALID',
+        configPath,
+        `Config has invalid settings: ${configPath} (${detail})`,
+      );
+    }
+  }
+  return config;
+}
+
+/**
+ * Report the problems the runtime would hit reading `configPath`, without
+ * caching, writing, or migrating anything. Never throws.
+ */
+export function inspectConfigIssues(configPath: string, dataDir: string): ConfigIssue[] {
+  try {
+    const document = readConfigDocumentLenient(configPath);
+    return resolveConfigFromRaw(document.raw, dataDir, { fileIssues: document.issues })
+      .configIssues;
+  } catch {
+    return [];
+  }
 }
 
 export function readExplicitBetaFeatureFromFile(
