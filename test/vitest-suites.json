@@ -288,6 +288,7 @@
       "packages/local-runtime-v2/test/unit/plugin/plugin-agent-delegation.test.ts",
       "packages/local-runtime-v2/test/unit/plugin/plugin-agent-snapshot.test.ts",
       "packages/local-runtime-v2/test/unit/plugin/plugin-agents.test.ts",
+      "packages/local-runtime-v2/test/unit/plugin/plugin-policy.test.ts",
       "packages/local-runtime-v2/test/unit/turn-system/compaction-continuation-reminder.test.ts",
       "packages/local-runtime-v2/test/unit/turn-system/compaction-wall-stop.test.ts",
       "packages/local-runtime-v2/test/unit/turn-system/local-turn-permission-gate-approval.test.ts",

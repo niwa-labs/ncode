@@ -117,6 +117,7 @@ export function initializePluginService(
   );
   const system = new PluginSystem({
     mcpNames: compatibility.mcp.getRuntimeNameRegistry(),
+    ...(compatibility.pluginPolicy ? { pluginPolicy: compatibility.pluginPolicy } : {}),
     dataDir: compatibility.dataDir,
     officialCacheRoot,
     repository,

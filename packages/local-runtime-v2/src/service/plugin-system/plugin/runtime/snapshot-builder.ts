@@ -8,6 +8,7 @@ import type {
 import type { AgentHostTurnHostBinding as DesktopTurnHostBinding } from '../../../turn-system/agent-host/assembly/turn-capability-lifecycle.js';
 import { McpNameRegistry, configuredMcpNameKey, pluginMcpNameKey } from '@mavis/mcp';
 import { buildPluginSkillRuntimeName } from '@mavis/shared';
+import { pluginPolicyBlock, type PluginPolicy } from './plugin-policy.js';
 
 import type {
   PluginAgent,
@@ -126,11 +127,45 @@ interface SnapshotBuildState {
 }
 
 export class PluginSnapshotBuilder {
-  constructor(private readonly names = new McpNameRegistry()) {}
+  /**
+   * `policy` is read at every build, so a changed config applies to the next
+   * snapshot. A blocked plugin contributes no capabilities and leaves a
+   * diagnostic.
+   */
+  constructor(
+    private readonly names = new McpNameRegistry(),
+    private readonly policy?: () => PluginPolicy | undefined,
+  ) {}
   build(input: BuildPluginSnapshotInput): PluginSnapshot {
     const state = createSnapshotBuildState(input.reservations);
-    appendOfficialPackages(input.officialPackages, state);
-    appendLocalPackages(input, state);
+    const policy = this.policy?.();
+    appendOfficialPackages(
+      input.officialPackages.filter((entry) => {
+        const block = pluginPolicyBlock(policy, entry.plugin.name, 'official');
+        if (block) {
+          state.diagnostics.push(
+            freeze({ code: 'OFFICIAL_PLUGIN_BLOCKED_BY_POLICY', pluginName: entry.plugin.name }),
+          );
+        }
+        return block === undefined;
+      }),
+      state,
+    );
+    const blockedLocalRoots = new Set<string>();
+    for (const entry of input.localPackages) {
+      if (pluginPolicyBlock(policy, entry.plugin.name, 'local')) {
+        blockedLocalRoots.add(entry.plugin.rootPath);
+        state.diagnostics.push(
+          freeze({ code: 'LOCAL_PLUGIN_BLOCKED_BY_POLICY', pluginName: entry.plugin.name }),
+        );
+      }
+    }
+    appendLocalPackages(
+      blockedLocalRoots.size === 0
+        ? input
+        : { ...input, isLocalEnabled: (root) => !blockedLocalRoots.has(root) && input.isLocalEnabled(root) },
+      state,
+    );
     const allocated = this.names.assignServers([
       ...input.reservations.mcpServerNames.map((name) => ({
         key: configuredMcpNameKey(name),

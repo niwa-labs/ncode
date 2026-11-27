@@ -134,6 +134,8 @@ export interface LocalConversationRuntimeConfig extends LocalRuntimeConfig {
   readonly requestMedia?: Config['requestMedia'];
   /** Post-turn next-message suggestion opt-in — see @mavis/config PromptSuggestionConfig. */
   readonly promptSuggestion?: Config['promptSuggestion'];
+  /** Plugin policy (deny-list, official-only) resolved from config.yaml. */
+  readonly plugins?: Config['plugins'];
   /** Runaway Guard local policy resolved from config.yaml. */
   readonly runawayGuard?: Config['runawayGuard'];
   /** ToolResult compaction values resolved from config.yaml. */

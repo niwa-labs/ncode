@@ -849,6 +849,7 @@ async function initializeRuntimeServiceOwners(
         ),
         database: input.options.db,
         logger: pluginLogger,
+        pluginPolicy: () => input.product.preparation.configBuilder.config().plugins,
       },
       input.turnCapabilities,
       deactivateLocalPluginHooks,

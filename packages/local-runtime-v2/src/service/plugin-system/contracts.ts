@@ -1,4 +1,5 @@
 import type { McpNameRegistry } from "@mavis/mcp";
+import type { PluginPolicy } from './plugin/runtime/plugin-policy.js';
 import type { LocalMcpService } from "../mcp/index.js";
 import type {
   CreatedLocalRuntimeHost,
@@ -77,6 +78,8 @@ interface PluginSystemAuthContext {
 
 export interface PluginSystemOptions {
   readonly mcpNames?: McpNameRegistry;
+  /** Config `plugins` policy, read at every snapshot build. */
+  readonly pluginPolicy?: () => PluginPolicy | undefined;
   readonly dataDir: string;
   readonly officialCacheRoot: string;
   readonly repository: SqlitePluginRepository;
@@ -254,6 +257,8 @@ export interface PluginServiceCompatibility {
   readonly database: AppDb;
   readonly logger: PluginServiceLogger;
   readonly authContextGetter: () => PluginSystemAuthContext | undefined;
+  /** Config `plugins` policy: names that must not load, and official-only mode. */
+  readonly pluginPolicy?: () => PluginPolicy | undefined;
   readonly fetchImpl: typeof fetch;
   readonly appVersion?: string;
   readonly metrics: CreatedLocalRuntimeHost["metricsClient"];
