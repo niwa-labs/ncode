@@ -233,8 +233,10 @@ protocol error.
   internal numeric enum) and `input` / `output` are tool-specific structures. Neither is covered by
   the compatibility promise.
 
-`usage.totalTokens = inputTokens + outputTokens` and **excludes** `cacheReadTokens` /
-`cacheWriteTokens`; `reasoningTokens` may overlap `outputTokens`.
+`usage.totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens` when the
+CLI reports `usageTotalIncludesCacheRead: true` on the Turn. Older CLIs omit that flag and their
+`totalTokens` leaves the two cache buckets out, so check the flag before comparing totals across
+CLI versions. `reasoningTokens` is already part of `outputTokens`; do not add it again.
 
 ## Errors
 

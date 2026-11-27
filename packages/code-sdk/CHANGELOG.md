@@ -23,6 +23,12 @@ First public release.
   budget) and a `timeoutMs` backstop of `timeoutMs + 90s`.
 - ESM with a `require()`-compatible export condition; no runtime dependencies.
 
+### Notes
+
+- `usage.totalTokens` includes `cacheReadTokens` and `cacheWriteTokens` when the CLI reports
+  `usageTotalIncludesCacheRead: true`. CLIs that omit the flag leave the cache buckets out of the
+  total. `reasoningTokens` is part of `outputTokens`.
+
 ### Not yet available
 
 - `outputSchema`, approvals, steering and forking.
