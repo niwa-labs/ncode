@@ -1752,3 +1752,101 @@ function emptyReplyStreamFinal(
 ): AssistantMessage {
   return emptyReplyStream([], { api, usage }).final;
 }
+
+describe("backoff hints from the provider error", () => {
+  const retryDelays = async (
+    first: (options: Parameters<StreamFn>[2], model: Model<any>) => Promise<AssistantMessageEventStream>,
+  ) => {
+    let attempts = 0;
+    const sleep = vi.fn(async () => {});
+    const inner = (async (model, _context, options) => {
+      attempts += 1;
+      return attempts === 1 ? first(options, model as Model<any>) : successStream("ok");
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions({ sleep }));
+    await collectEvents(await wrapped(fakeModel(), CONTEXT, {}));
+    return sleep.mock.calls.map(([delayMs]) => delayMs);
+  };
+
+  it("reads Retry-After from the headers of a thrown error", async () => {
+    const delays = await retryDelays(async () => {
+      throw Object.assign(new Error("429 Too Many Requests"), {
+        headers: { "Retry-After": "7" },
+      });
+    });
+
+    expect(delays).toEqual([7_000]);
+  });
+
+  it("reads Retry-After from a Headers object on the raw provider error", async () => {
+    const delays = await retryDelays(async (options, model) => {
+      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
+        { status: 429, headers: new Headers({ "retry-after-ms": "2500" }) },
+        model,
+      );
+      return errorStream("[Error] 429 Too Many Requests");
+    });
+
+    expect(delays).toEqual([2_500]);
+  });
+
+  it("still passes the raw provider error on to the caller", async () => {
+    const seen: unknown[] = [];
+    const providerError = { status: 429 };
+    const inner = (async (model, _context, options) => {
+      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
+        providerError,
+        model,
+      );
+      return successStream("ok");
+    }) as StreamFn;
+    const wrapped = withLLMRetry(inner, retryOptions());
+
+    await collectEvents(
+      await wrapped(fakeModel(), CONTEXT, {
+        onProviderError: (error: unknown) => seen.push(error),
+      } as never),
+    );
+
+    expect(seen).toEqual([providerError]);
+  });
+
+  it("prefers the response headers over the error's headers", async () => {
+    const delays = await retryDelays(async (options, model) => {
+      await options?.onResponse?.({ status: 429, headers: { "retry-after": "3" } }, model);
+      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
+        { headers: { "retry-after": "9" } },
+        model,
+      );
+      return errorStream("[Error] 429 Too Many Requests");
+    });
+
+    expect(delays).toEqual([3_000]);
+  });
+
+  it("uses a cooldown stated in the message as a floor for the backoff", async () => {
+    const delays = await retryDelays(async () =>
+      errorStream("[Error] 429 cooling down after refusal, please retry after 12.2 seconds"),
+    );
+
+    // The schedule alone would wait 500 ms; the gateway asked for 12.2 s.
+    expect(delays).toEqual([12_200]);
+  });
+
+  it("does not shorten a longer backoff to the stated cooldown", async () => {
+    const delays = await retryDelays(async (options, model) => {
+      await options?.onResponse?.({ status: 429, headers: { "retry-after": "20" } }, model);
+      return errorStream("[Error] 429 cooling down after refusal, retry after 5s");
+    });
+
+    expect(delays).toEqual([20_000]);
+  });
+
+  it("ignores text that only resembles a cooldown", async () => {
+    const delays = await retryDelays(async () =>
+      errorStream("[Error] 429 cooling down, retry after 12s"),
+    );
+
+    expect(delays).toEqual([500]);
+  });
+});

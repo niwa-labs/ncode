@@ -217,6 +217,8 @@ interface RetryFailure {
   buffered: AssistantMessageEvent[];
   thrown?: unknown;
   retryAfterMs?: number;
+  /** Floor for the backoff taken from a "cooling down ... retry after N s" message. */
+  cooldownMs?: number;
   /** The provider answered normally but the reply had no text and no tool call. */
   emptyResponse?: boolean;
 }
@@ -398,7 +400,10 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
       }
 
       lastFailure = preflight.failure;
-      const delayMs = retryDelayMs(lastFailure.retryAfterMs, budget.nextRetry, policy, random);
+      const delayMs = Math.max(
+        retryDelayMs(lastFailure.retryAfterMs, budget.nextRetry, policy, random),
+        lastFailure.cooldownMs ?? 0,
+      );
       const failureAtMs = nowMs();
       const granted = budget.tryConsume({
         failedAtMs: failureAtMs,
@@ -502,13 +507,29 @@ async function preflightAttempt(
   emptyRetry: boolean,
 ): Promise<PreflightResult> {
   let response: ProviderResponse | undefined;
+  let providerError: unknown;
   const callerOnResponse = options?.onResponse;
-  const attemptOptions: SimpleStreamOptions = {
+  const callerOnProviderError = (
+    options as { readonly onProviderError?: (error: unknown, model: unknown) => void } | undefined
+  )?.onProviderError;
+  const attemptOptions: SimpleStreamOptions & {
+    onProviderError?: (error: unknown, model: unknown) => void;
+  } = {
     ...(options ?? {}),
     maxRetries: 0,
     onResponse: async (value, responseModel) => {
       response = value;
       await callerOnResponse?.(value, responseModel);
+    },
+    // The raw provider error often carries the rate-limit headers that the
+    // response callback never saw. Observe it, and still pass it on.
+    onProviderError: (error, errorModel) => {
+      providerError = error;
+      try {
+        callerOnProviderError?.(error, errorModel);
+      } catch {
+        // A caller's observer must not change retry behavior.
+      }
     },
   };
   Object.defineProperty(attemptOptions, LLM_RETRY_CALL_IDENTITY, {
@@ -522,7 +543,7 @@ async function preflightAttempt(
     stream = await inner(model, context, attemptOptions);
   } catch (thrown) {
     notifyRequestSettled(onRequestSettled, requestAttempt, undefined, thrown, options?.signal);
-    return failureResult({ thrown, response, buffered: [], nowMs, retryAllErrors });
+    return failureResult({ thrown, response, providerError, buffered: [], nowMs, retryAllErrors });
   }
 
   let iterator: AsyncIterator<AssistantMessageEvent>;
@@ -530,7 +551,7 @@ async function preflightAttempt(
     iterator = stream[Symbol.asyncIterator]();
   } catch (thrown) {
     notifyRequestSettled(onRequestSettled, requestAttempt, undefined, thrown, options?.signal);
-    return failureResult({ thrown, response, stream, buffered: [], nowMs, retryAllErrors });
+    return failureResult({ thrown, response, providerError, stream, buffered: [], nowMs, retryAllErrors });
   }
 
   const buffered: AssistantMessageEvent[] = [];
@@ -540,7 +561,16 @@ async function preflightAttempt(
       next = await iterator.next();
     } catch (thrown) {
       notifyRequestSettled(onRequestSettled, requestAttempt, undefined, thrown, options?.signal);
-      return failureResult({ thrown, response, stream, iterator, buffered, nowMs, retryAllErrors });
+      return failureResult({
+        thrown,
+        response,
+        providerError,
+        stream,
+        iterator,
+        buffered,
+        nowMs,
+        retryAllErrors,
+      });
     }
     if (next.done) {
       try {
@@ -550,6 +580,7 @@ async function preflightAttempt(
           return failureResult({
             final,
             response,
+            providerError,
             stream,
             iterator,
             buffered,
@@ -567,6 +598,7 @@ async function preflightAttempt(
         return failureResult({
           thrown,
           response,
+          providerError,
           stream,
           iterator,
           buffered,
@@ -588,6 +620,7 @@ async function preflightAttempt(
       return failureResult({
         final: next.value.error,
         response,
+        providerError,
         stream,
         iterator,
         buffered,
@@ -765,6 +798,7 @@ function failureResult(input: {
   final?: AssistantMessage;
   thrown?: unknown;
   response?: ProviderResponse;
+  providerError?: unknown;
   stream?: AssistantMessageEventStream;
   iterator?: AsyncIterator<AssistantMessageEvent>;
   buffered: AssistantMessageEvent[];
@@ -822,7 +856,16 @@ function failureResult(input: {
       iterator: input.iterator,
       buffered: input.buffered,
       thrown: input.thrown,
-      retryAfterMs: parseRetryAfterMs(input.response?.headers, input.nowMs()),
+      retryAfterMs: retryAfterFromFailure(
+        input.response?.headers,
+        [input.providerError, input.thrown],
+        input.nowMs(),
+      ),
+      ...cooldownFromMessages(
+        input.final?.errorMessage,
+        normalized.sanitizedMessage,
+        input.thrown,
+      ),
     },
   };
 }
@@ -1127,6 +1170,63 @@ function parseRetryAfterMs(
   if (Number.isFinite(parsedSeconds)) return Math.max(0, parsedSeconds * 1_000);
   const parsedDate = Date.parse(retryAfter);
   return Number.isNaN(parsedDate) ? undefined : Math.max(0, parsedDate - nowMs);
+}
+
+/**
+ * Retry-After from the response headers, else from the headers carried by the
+ * raw provider error or the thrown error.
+ */
+function retryAfterFromFailure(
+  responseHeaders: Record<string, string> | undefined,
+  errors: readonly unknown[],
+  nowMs: number,
+): number | undefined {
+  const fromResponse = parseRetryAfterMs(responseHeaders, nowMs);
+  if (fromResponse !== undefined) return fromResponse;
+  for (const error of errors) {
+    const fromError = parseRetryAfterMs(headersOf(error), nowMs);
+    if (fromError !== undefined) return fromError;
+  }
+  return undefined;
+}
+
+/** String headers of an error object; accepts a plain record or a Headers-like object. */
+function headersOf(error: unknown): Record<string, string> | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const headers = (error as { headers?: unknown }).headers;
+  if (typeof headers !== 'object' || headers === null) return undefined;
+  const result: Record<string, string> = {};
+  const forEach = (headers as { forEach?: unknown }).forEach;
+  if (typeof forEach === 'function') {
+    (forEach as (callback: (value: unknown, name: unknown) => void) => void).call(
+      headers,
+      (value, name) => {
+        if (typeof name === 'string' && typeof value === 'string') result[name] = value;
+      },
+    );
+  } else {
+    for (const [name, value] of Object.entries(headers)) {
+      if (typeof value === 'string') result[name] = value;
+    }
+  }
+  return result;
+}
+
+const COOLDOWN_PATTERN =
+  /cooling\s+down\s+after\s+refusal\b[\s\S]{0,80}?retry\s+after\s+(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b/iu;
+
+/**
+ * Some gateways answer "cooling down after refusal ... retry after 20s".
+ * That is a floor for the next attempt, not an exact Retry-After.
+ */
+function cooldownFromMessages(...sources: readonly unknown[]): { cooldownMs?: number } {
+  for (const source of sources) {
+    const text =
+      source instanceof Error ? source.message : typeof source === 'string' ? source : undefined;
+    const seconds = text ? Number(COOLDOWN_PATTERN.exec(text)?.[1]) : Number.NaN;
+    if (Number.isFinite(seconds) && seconds >= 0) return { cooldownMs: Math.ceil(seconds * 1_000) };
+  }
+  return {};
 }
 
 function publicRetryError(
