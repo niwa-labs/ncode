@@ -4160,6 +4160,7 @@
     "packages/tui/test/unit/tui-model-picker.test.ts",
     "packages/tui/test/unit/tui-plugin-manager.test.ts",
     "packages/tui/test/unit/tui-plugin-mentions.test.ts",
+    "packages/tui/test/unit/tui-process-guards.test.ts",
     "packages/tui/test/unit/tui-provider-editor.test.ts",
     "packages/tui/test/unit/tui-provider-manager.test.ts",
     "packages/tui/test/unit/tui-provider-onboarding.test.ts",

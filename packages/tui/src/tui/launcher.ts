@@ -745,7 +745,8 @@ function captureProcessFailure(
   error: unknown,
   context: TuiProcessFailureContext,
 ): void {
-  const terminalFailure = context.origin === 'stdout' || context.origin === 'stderr';
+  const terminalFailure =
+    context.origin === 'stdin' || context.origin === 'stdout' || context.origin === 'stderr';
   const shutdownFailure = context.origin === 'shutdown';
   captureTuiIncidentBestEffort(incidentReporter, {
     eventType: terminalFailure

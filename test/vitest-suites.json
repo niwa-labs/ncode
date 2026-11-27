@@ -474,6 +474,7 @@
       "packages/tui/test/unit/tui-daemon-connection-bridge.test.ts",
       "packages/tui/test/unit/tui-daemon-status-line.test.ts",
       "packages/tui/test/unit/tui-delegation-flow.test.ts",
+      "packages/tui/test/unit/tui-process-guards.test.ts",
       "packages/tui/test/unit/tui-task-panel-work-summary.test.ts",
       "packages/tui/test/unit/tui-duration.test.ts",
       "packages/tui/test/unit/tui-engine-local-deltas.test.ts",

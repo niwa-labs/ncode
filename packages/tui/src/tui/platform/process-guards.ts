@@ -8,6 +8,8 @@ import {
 type GuardEventSource = Pick<EventEmitter, 'on' | 'off'>;
 
 export interface TuiProcessLike extends GuardEventSource {
+  /** Optional so process doubles without an input stream stay valid. */
+  readonly stdin?: GuardEventSource;
   readonly stdout: GuardEventSource;
   readonly stderr: GuardEventSource;
   // `null` is part of Node's own `Process.exitCode` surface (@types/node 22);
@@ -34,6 +36,7 @@ export interface TuiProcessFailureContext {
   readonly origin:
     | 'uncaughtException'
     | 'unhandledRejection'
+    | 'stdin'
     | 'stdout'
     | 'stderr'
     | 'suspend'
@@ -154,14 +157,14 @@ export function installTuiProcessGuards(options: TuiProcessGuardOptions): () => 
     fail('uncaughtException', 'uncaughtException', error);
   const onUnhandledRejection = (error: unknown): void =>
     fail('unhandledRejection', 'unhandledRejection', error);
-  const onOutputError = (source: 'stdout.error' | 'stderr.error', error: unknown): void => {
+  const onStreamError = (stream: 'stdin' | 'stdout' | 'stderr', error: unknown): void => {
+    const source = `${stream}.error` as const;
     const cause = {
       source,
       error,
       terminalDead: isDeadTerminalFailure(source, error),
     } satisfies TuiProcessStopCause;
-    const origin = source === 'stdout.error' ? 'stdout' : 'stderr';
-    capture(error, { origin, ...(cause.terminalDead ? { terminalDead: true } : {}) });
+    capture(error, { origin: stream, ...(cause.terminalDead ? { terminalDead: true } : {}) });
     if (!cause.terminalDead) {
       options.process.exitCode = 1;
       stop(cause, error);
@@ -170,8 +173,9 @@ export function installTuiProcessGuards(options: TuiProcessGuardOptions): () => 
     options.process.exitCode = 1;
     stop(cause, undefined, true);
   };
-  const onStdoutError = (error: unknown): void => onOutputError('stdout.error', error);
-  const onStderrError = (error: unknown): void => onOutputError('stderr.error', error);
+  const onStdinError = (error: unknown): void => onStreamError('stdin', error);
+  const onStdoutError = (error: unknown): void => onStreamError('stdout', error);
+  const onStderrError = (error: unknown): void => onStreamError('stderr', error);
 
   options.process.on('SIGINT', onSigint);
   options.process.on('SIGTERM', onSigterm);
@@ -183,6 +187,7 @@ export function installTuiProcessGuards(options: TuiProcessGuardOptions): () => 
   }
   options.process.on('uncaughtException', onUncaughtException);
   options.process.on('unhandledRejection', onUnhandledRejection);
+  options.process.stdin?.on('error', onStdinError);
   options.process.stdout.on('error', onStdoutError);
   options.process.stderr.on('error', onStderrError);
 
@@ -199,6 +204,7 @@ export function installTuiProcessGuards(options: TuiProcessGuardOptions): () => 
     }
     options.process.off('uncaughtException', onUncaughtException);
     options.process.off('unhandledRejection', onUnhandledRejection);
+    options.process.stdin?.off('error', onStdinError);
     options.process.stdout.off('error', onStdoutError);
     options.process.stderr.off('error', onStderrError);
   };

@@ -4,6 +4,7 @@ export type TuiProcessStopSource =
   | 'signal'
   | 'uncaughtException'
   | 'unhandledRejection'
+  | 'stdin.error'
   | 'stdout.error'
   | 'stderr.error'
   | 'suspend.failure'
@@ -45,6 +46,15 @@ function hasDeadTerminalCode(error: unknown): boolean {
   );
 }
 
+/**
+ * Streams of the controlling terminal. The input side counts too: when the
+ * terminal window closes, stdin fails with `read EIO`.
+ */
 function isTerminalOutputSource(source: TuiProcessStopSource): boolean {
-  return source === 'stdout.error' || source === 'stderr.error' || source.startsWith('terminal.');
+  return (
+    source === 'stdin.error' ||
+    source === 'stdout.error' ||
+    source === 'stderr.error' ||
+    source.startsWith('terminal.')
+  );
 }
