@@ -209,9 +209,16 @@ export interface LocalMcpServiceOptions {
    * identity headers / env at spawn time (e.g. archon parent user id).
    */
   connectionPool?: McpConnectionPool;
-  /** Fast budget for already-running or remote MCP discovery during turn assembly. */
+  /**
+   * Discovery budget for remote servers (and for stdio when no stdio budget is
+   * set) during turn assembly. Overrides MCODE_MCP_REMOTE_DISCOVERY_TIMEOUT_MS;
+   * the default is 30 s.
+   */
   turnDiscoveryTimeoutMs?: number;
-  /** Larger first-connect budget for stdio servers that may cold-start through npx/uvx. */
+  /**
+   * Discovery budget for stdio servers, which may cold-start through npx/uvx.
+   * Overrides MCODE_MCP_STDIO_DISCOVERY_TIMEOUT_MS; the default is 30 s.
+   */
   turnStdioDiscoveryTimeoutMs?: number;
   builtinMatrix?: LocalMcpBuiltinMatrixOptions;
   resolveTokenOverrides?: (

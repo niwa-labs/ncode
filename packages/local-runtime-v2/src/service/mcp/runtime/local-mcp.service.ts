@@ -52,6 +52,7 @@ import {
   readStringArray,
 } from './config.js';
 import { isRetiredLegacyCuMcpServerConfig } from './retired-cu.js';
+import { resolveTurnDiscoveryTimeoutMs } from './discovery-budget.js';
 
 import type {
   ConfiguredMcpConnectionTestResult,
@@ -760,14 +761,16 @@ export class LocalMcpService {
     const pool = this.options.connectionPool;
     const transport = configToTransportConfig(config);
     if (!pool || !transport) return [];
-    const turnDiscoveryTimeoutMs = this.options.turnDiscoveryTimeoutMs ?? 2_000;
-    const discoveryTimeoutMs =
-      transport.type === 'stdio'
-        ? (this.options.turnStdioDiscoveryTimeoutMs ??
-          this.options.turnDiscoveryTimeoutMs ??
-          15_000)
-        : turnDiscoveryTimeoutMs;
-    const timeoutMs = Math.min(configuredTimeout(config), discoveryTimeoutMs);
+    const timeoutMs = resolveTurnDiscoveryTimeoutMs({
+      transportType: transport.type,
+      serverTimeoutMs: configuredTimeout(config),
+      ...(this.options.turnDiscoveryTimeoutMs !== undefined
+        ? { turnDiscoveryTimeoutMs: this.options.turnDiscoveryTimeoutMs }
+        : {}),
+      ...(this.options.turnStdioDiscoveryTimeoutMs !== undefined
+        ? { turnStdioDiscoveryTimeoutMs: this.options.turnStdioDiscoveryTimeoutMs }
+        : {}),
+    });
     const controller = new AbortController();
     try {
       const tools = await withConfiguredConnectionTimeout(

@@ -283,6 +283,7 @@
       "packages/local-runtime-v2/test/unit/agent/storage/agent.repository.test.ts",
       "packages/local-runtime-v2/test/unit/agent/storage/canonical-agent-config.test.ts",
       "packages/local-runtime-v2/test/unit/compat/v1/runtime.test.ts",
+      "packages/local-runtime-v2/test/unit/mcp/discovery-budget.test.ts",
       "packages/local-runtime-v2/test/unit/mcp/result-mapping.test.ts",
       "packages/local-runtime-v2/test/unit/plugin/plugin-agent-delegation.test.ts",
       "packages/local-runtime-v2/test/unit/plugin/plugin-agent-snapshot.test.ts",
