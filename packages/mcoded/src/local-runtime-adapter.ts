@@ -48,6 +48,7 @@ import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 
 import { createLogger } from '@mavis/logging';
+import { readConfigNotice } from './config-notice.js';
 import {
 	DEFAULT_MODEL_PRESETS,
 	ensureDurableLayout,
@@ -431,6 +432,8 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 			mkdirSync(this.dataDir, { recursive: true });
 		}
 		mkdirSync(this.workspaceDir, { recursive: true });
+		const configNotice = readConfigNotice(this.dataDir);
+		if (configNotice) log.warn('config-issues', { notice: configNotice });
 		// Inherit the profile OAuth lease BEFORE the host boots: the model
 		// resolver reads it lazily at first turn, but an early sync means the
 		// managed bearer is already in place (and a signed-out profile degrades

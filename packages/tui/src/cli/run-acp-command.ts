@@ -1,7 +1,10 @@
 import { Console } from 'node:console';
+import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
 import {
+  formatConfigIssueNotice,
+  inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
   SESSION_MCP_ONLY_ENV,
@@ -32,6 +35,7 @@ export interface RunTuiAcpCommandDependencies {
   readonly processRef?: TuiAcpProcess;
   readonly workspaceDir?: () => string;
   readonly prepareDataDir?: typeof prepareTuiDataDir;
+  readonly inspectConfigIssues?: typeof inspectConfigIssues;
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly serve?: typeof serveTuiAcpStdio;
@@ -71,6 +75,18 @@ export async function runTuiAcpCommand(
     const createRuntime = dependencies.createRuntime ?? lifecycle.createTuiRuntime;
     shutdownRuntime ??= lifecycle.shutdownTuiRuntime;
     const dataDir = await (dependencies.prepareDataDir ?? prepareTuiDataDir)();
+    // stdout is the protocol channel, so the notice goes to stderr. It is
+    // advisory: reading it must never stop the adapter.
+    try {
+      const configPath = path.join(dataDir, 'config.yaml');
+      const notice = formatConfigIssueNotice(
+        (dependencies.inspectConfigIssues ?? inspectConfigIssues)(configPath, dataDir),
+        configPath,
+      );
+      if (notice) processRef.stderr.write(`${notice}\n`);
+    } catch {
+      // Ignore a failing reader or writer.
+    }
     if (noBuiltinTools) {
       // The runtime reads the mode from the environment (NO_BUILTIN_TOOLS_ENV),
       // so the flag's whole job is to publish it before the runtime exists.
