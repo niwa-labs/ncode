@@ -6097,6 +6097,7 @@
     "third_party/pi-mono/packages/ai/test/openai-completions-retry.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-thinking-as-text.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-thinking-token-budget.test.ts",
+    "third_party/pi-mono/packages/ai/test/openai-completions-tool-call-delta-continuation.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-tool-choice.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-tool-result-images.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-vllm-priority.test.ts",

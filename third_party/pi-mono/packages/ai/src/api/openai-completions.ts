@@ -398,6 +398,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			let hasFinishReason = false;
 			const toolCallBlocksByIndex = new Map<number, ToolCall>();
 			const toolCallBlocksById = new Map<string, ToolCall>();
+			let lastToolCallBlock: ToolCall | undefined;
 			const toolCallStates = new Map<ToolCall, ToolCallState>();
 			const blocks = output.content as StreamingBlock[];
 			const getContentIndex = (block: StreamingBlock) => blocks.indexOf(block);
@@ -477,6 +478,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				if (!block && toolCall.id) {
 					block = toolCallBlocksById.get(toolCall.id);
 				}
+				// Gemini's OpenAI-compatible endpoint sends the id and name in the first delta
+				// only; later argument deltas carry neither an index nor an id. They continue
+				// the call that was touched last instead of opening a new empty one.
+				if (!block && streamIndex === undefined && !toolCall.id) {
+					block = lastToolCallBlock;
+				}
 				if (!block) {
 					// Note: the "input" fallback here should/must not be taken.  in case the LLM makes up
 					// a tool we don't knwo about, we at least have a place to stash our stuff.
@@ -508,6 +515,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						partial: output,
 					});
 				}
+				lastToolCallBlock = block;
 				const state = toolCallStates.get(block)!;
 				if (streamIndex !== undefined && state.streamIndex === undefined) {
 					state.streamIndex = streamIndex;

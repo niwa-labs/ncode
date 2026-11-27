@@ -29,6 +29,13 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-11-27 — tool call deltas without index or id continue the last tool call (`api/openai-completions.ts`)
+
+- Reason: Gemini's OpenAI-compatible endpoint sends a tool call's id and name in its first delta and the argument fragments afterwards with neither `index` nor `id`. `ensureToolCallBlock` found no block for them and opened a new, empty tool call per fragment, so one call arrived as several (the first with partial arguments, the rest nameless).
+- Change: when a delta has no `index` and no `id`, it continues the tool call block touched last (`lastToolCallBlock`, set on every path through `ensureToolCallBlock`). A delta with an `index` or an `id` resolves exactly as before, and a delta that arrives when no block exists still opens one.
+- Test: `test/openai-completions-tool-call-delta-continuation.test.ts`, selected in the `ai` suite and frozen in the inventory of `test/port-conformance-suites.json`.
+- Removal condition: upstream adopts an equivalent fallback, superseded by its own test.
+
 ### 2026-10-24 — reapply №6 empty-tools omission onto the pin (W06 part A; registry PR-05, verdict take)
 
 - Reason: the pin still sends `tools: []` when a conversation has tool history but no request tools (`api/openai-completions.ts` `else if (hasToolHistory(...)) params.tools = []`, comment "Anthropic (via LiteLLM/proxy) requires tools param"). Registry PR-05 №6 (original in-repo fix `bf3916f` "omit empty tools from OpenAI compaction requests"): OpenAI-compatible backends (DashScope/Qwen compatible-mode) reject `tools: []` with HTTP 400 `"[] is too short - 'tools'"`.
