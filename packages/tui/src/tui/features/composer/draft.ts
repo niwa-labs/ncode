@@ -332,7 +332,7 @@ export class TuiComposerDraft {
     if (current.length >= MINIMAX_CODE_MAX_ATTACHMENT_COUNT) {
       if (warn) {
         this.options.append(
-          'You can attach up to 10 files. Remove one before adding another.',
+          `You can attach up to ${String(MINIMAX_CODE_MAX_ATTACHMENT_COUNT)} files. Remove one before adding another.`,
           'warning',
         );
       }

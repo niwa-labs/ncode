@@ -1,4 +1,4 @@
-export const MINIMAX_CODE_MAX_ATTACHMENT_COUNT = 10;
+export const MINIMAX_CODE_MAX_ATTACHMENT_COUNT = 20;
 export const MINIMAX_CODE_MAX_TOTAL_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 
 export type TuiAttachmentLimitViolation = 'count' | 'total-bytes';
