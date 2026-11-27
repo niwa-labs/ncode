@@ -188,7 +188,14 @@ async function probeOldFile(absolutePath: string): Promise<OldFileProbe> {
  * abstains when several entries are pending — the caller then degrades to pi's
  * own result text rather than risking a cross-file mixup.
  */
-export function createCapturingWriteOperations(): {
+export interface WriteGuardHooks {
+  /** Runs before an existing or new target is written; throw to refuse the write. */
+  beforeWrite?(absolutePath: string): Promise<unknown>;
+  /** Runs after the bytes are on disk. */
+  afterWrite?(absolutePath: string): Promise<unknown>;
+}
+
+export function createCapturingWriteOperations(hooks: WriteGuardHooks = {}): {
   operations: WriteOperations;
   takeCapture(absoluteHint: string): WriteCapture | undefined;
 } {
@@ -197,6 +204,7 @@ export function createCapturingWriteOperations(): {
   const operations: WriteOperations = {
     mkdir: (dir) => fsMkdir(dir, { recursive: true }).then(() => {}),
     async writeFile(absolutePath, content) {
+      await hooks.beforeWrite?.(absolutePath);
       let probe: OldFileProbe | undefined;
       try {
         probe = await probeOldFile(absolutePath);
@@ -213,6 +221,7 @@ export function createCapturingWriteOperations(): {
       const bom = (probe?.srcBom ?? false) || nextBom;
       const buffer = encodeText(body, encoding, bom);
       await fsWriteFile(absolutePath, buffer);
+      await hooks.afterWrite?.(absolutePath);
 
       if (!probe) return;
       if (captures.size >= MAX_PENDING_CAPTURES) {

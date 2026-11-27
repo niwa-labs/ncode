@@ -49,6 +49,7 @@
       "packages/agent-tools/src/desktop/local-pi-tools-spill.test.ts",
       "packages/agent-tools/src/shared/cron-schedule-input.test.ts",
       "packages/agent-tools/src/shared/replace-all-edit.test.ts",
+      "packages/agent-tools/src/shared/write-guard.test.ts",
       "packages/agent-tools/src/truncation/cas-spill.test.ts",
       "packages/agent-tools/src/truncation/tool-result.test.ts",
       "packages/agent-tools/src/truncation/truncate.test.ts",

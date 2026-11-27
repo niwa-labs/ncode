@@ -80,6 +80,12 @@ import {
 } from '../plugin-hooks/vendor-tool-response.js';
 import { buildWriteToolResult, createCapturingWriteOperations } from '../shared/write-capture.js';
 import {
+  sharedFileReadRegistry,
+  WriteGuardRejectedError,
+  writeGuardRejectedResult,
+  type FileReadRegistry,
+} from '../shared/write-guard.js';
+import {
   applyDesktopTextLimit,
   DESKTOP_BASH_MAX_BYTES,
   DESKTOP_BASH_PREVIEW_BYTES,
@@ -118,7 +124,10 @@ export class LocalReadTool implements ToolImpl<
 > {
   private readonly tool: AgentTool<any>;
 
-  constructor(private readonly workspaceRoot: string) {
+  constructor(
+    private readonly workspaceRoot: string,
+    private readonly readRegistry: FileReadRegistry = sharedFileReadRegistry,
+  ) {
     this.tool = createReadTool(workspaceRoot);
   }
 
@@ -129,6 +138,20 @@ export class LocalReadTool implements ToolImpl<
   ): Promise<ToolResult> {
     if (signal?.aborted) throw new Error('Operation aborted');
     const readAbs = await resolveLocalReadPath(input.path, this.workspaceRoot);
+    // Snapshot before reading: a change made during the read then counts as
+    // newer than what the session saw. A failed read teaches the guard nothing.
+    const snapshot = await this.readRegistry.capture(readAbs);
+    const result = await this.readResolved(ctx, input, readAbs, signal);
+    if (result.isError !== true) this.readRegistry.remember(ctx.sessionId, snapshot);
+    return result;
+  }
+
+  private async readResolved(
+    ctx: LocalRuntimeToolContext,
+    input: LocalReadToolInput,
+    readAbs: string,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
 
     // Guard order (design doc §3): the device check comes first because
     // every later step that opens the file (binary sampling, PDF/notebook
@@ -249,10 +272,13 @@ export class LocalWriteTool implements ToolImpl<
   typeof LocalWriteToolDef.schema,
   LocalRuntimeToolContext
 > {
-  constructor(private readonly workspaceRoot: string) {}
+  constructor(
+    private readonly workspaceRoot: string,
+    private readonly readRegistry: FileReadRegistry = sharedFileReadRegistry,
+  ) {}
 
   async execute(
-    _ctx: LocalRuntimeToolContext,
+    ctx: LocalRuntimeToolContext,
     input: LocalWriteToolInput,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
@@ -264,9 +290,20 @@ export class LocalWriteTool implements ToolImpl<
     // writeFile still runs inside pi's withFileMutationQueue slot: it captures
     // the old file (BOM/encoding/content) and writes with the preserved
     // encoding — see write-capture.ts / design doc.
-    const { operations, takeCapture } = createCapturingWriteOperations();
+    const { operations, takeCapture } = createCapturingWriteOperations({
+      // Runs inside the mutation-queue slot, so the check and the write cannot
+      // be separated by another write through this tool.
+      beforeWrite: (absolutePath) => this.readRegistry.assertWritable(ctx.sessionId, absolutePath),
+      afterWrite: (absolutePath) => this.readRegistry.record(ctx.sessionId, absolutePath),
+    });
     const tool = createWriteTool(this.workspaceRoot, { operations });
-    const res = await tool.execute('', input, signal);
+    let res;
+    try {
+      res = await tool.execute('', input, signal);
+    } catch (error) {
+      if (!(error instanceof WriteGuardRejectedError)) throw error;
+      return writeGuardRejectedResult(LocalWriteToolDef.name, input.path, error.code);
+    }
     const capture = takeCapture(resolveLocalCandidatePath(input.path, this.workspaceRoot));
     const converted = toToolResult(LocalWriteToolDef.name, res);
     const result = buildWriteToolResult(
@@ -295,10 +332,13 @@ export class LocalEditTool implements ToolImpl<
   typeof LocalEditToolDef.schema,
   LocalRuntimeToolContext
 > {
-  constructor(private readonly workspaceRoot: string) {}
+  constructor(
+    private readonly workspaceRoot: string,
+    private readonly readRegistry: FileReadRegistry = sharedFileReadRegistry,
+  ) {}
 
   async execute(
-    _ctx: LocalRuntimeToolContext,
+    ctx: LocalRuntimeToolContext,
     input: LocalEditToolInput,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
@@ -312,9 +352,14 @@ export class LocalEditTool implements ToolImpl<
     // through the line-number-retry wrapper so a model that pasted read's
     // `N→` prefixes into old_string still recovers (CR !4027 P1).
     const piInput = await buildPiEditInput(input, this.workspaceRoot);
+    // An edit changes the file's identity. Keep a read that was still current
+    // current, so the session's own edit does not make a later write look stale.
+    const editedAbs = resolveLocalCandidatePath(input.file_path, this.workspaceRoot);
+    const wasCurrent = await this.readRegistry.isCurrent(ctx.sessionId, editedAbs);
     const capture = createCapturingEditOperations();
     const tool = createEditTool(this.workspaceRoot, { operations: capture.operations });
     const res = await executeEditWithLineNumberRetry(tool, piInput, signal);
+    if (wasCurrent) await this.readRegistry.record(ctx.sessionId, editedAbs);
     const result = toToolResult(LocalEditToolDef.name, res);
     const editCapture = capture.takeCapture(
       resolveLocalCandidatePath(input.file_path, this.workspaceRoot),
