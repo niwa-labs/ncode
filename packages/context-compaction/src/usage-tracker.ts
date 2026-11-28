@@ -277,6 +277,13 @@ export class WindowUsageTracker {
   /** Resets every counter and rebuilds them from one slow `projectContext` pass. */
   private resync(entries: readonly LogEntry[]): void {
     this.clearCounters();
+    // The slow pass covers the WHOLE log, so the cursor must say so. Left
+    // where the incremental loop stopped, the next ingest re-consumed every
+    // entry past the one that forced the re-sync: a reseeded log leads with
+    // its checkpoint, which an empty window cannot mirror, so the kept tail
+    // was counted once more on every later read. After a shrink the stale
+    // cursor sat beyond the log and skipped the entries appended next.
+    this.consumed = entries.length;
     const projected = projectContext(entries);
 
     // Members in log order first; the winning checkpoint member is re-queued

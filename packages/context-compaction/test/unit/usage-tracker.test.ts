@@ -330,6 +330,60 @@ describe('WindowUsageTracker equals the slow reference on every prefix', () => {
     expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(replacement).tokens);
     expect(tracker.usage().bytes).toBe(windowManifestBytes(replacement));
   });
+
+  it('a log that leads with its checkpoint reads the same on every later ingest of the unchanged log', () => {
+    // The log a reseeded pipeline holds after a compaction: the checkpoint,
+    // then the kept tail. A fresh tracker cannot mirror the leading
+    // checkpoint incrementally (its window is empty, nothing names the kept
+    // entry), so the first ingest re-syncs. The scheduler reads usage()
+    // several times per notification; each later ingest must consume nothing.
+    const kept = [
+      messageEntry(userMessage('kept question')),
+      messageEntry(assistantMessage(filler(4_000))),
+      messageEntry(toolResultMessage('kept result')),
+    ];
+    const reseeded: LogEntry[] = [
+      checkpointEntry(1, kept[0]!.id, null, 1),
+      ...kept.map((entry, index) => ({ ...entry, seq: (index + 2) as LogEntry['seq'] })),
+    ];
+    const tracker = new WindowUsageTracker();
+    tracker.ingest(reseeded);
+    const firstRead = tracker.usage();
+    expect(firstRead.tokens).toBe(estimateProjectedContextTokens(reseeded).tokens);
+    expect(firstRead.bytes).toBe(windowManifestBytes(reseeded));
+    // The same log again: the kept tail must not be counted a second time.
+    tracker.ingest(reseeded);
+    expect(tracker.usage()).toEqual(firstRead);
+    // Growth afterwards adds exactly the appended entries.
+    reseeded.push(messageEntry(userMessage(filler(400))));
+    tracker.ingest(reseeded);
+    expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(reseeded).tokens);
+    expect(tracker.usage().bytes).toBe(windowManifestBytes(reseeded));
+  });
+
+  it('a shrunk log re-syncs, and the growth that follows consumes only the new entries', () => {
+    const tracker = new WindowUsageTracker();
+    tracker.ingest([
+      messageEntry(userMessage(filler(400))),
+      messageEntry(userMessage(filler(400))),
+      messageEntry(userMessage(filler(400))),
+      messageEntry(userMessage(filler(400))),
+    ]);
+    // The binding rebuilds its live log in place (a replacement), then the
+    // turn keeps appending to it.
+    const rebuilt: LogEntry[] = [messageEntry(userMessage(filler(800)))];
+    tracker.ingest(rebuilt);
+    expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(rebuilt).tokens);
+    rebuilt.push(
+      messageEntry(userMessage(filler(400))),
+      messageEntry(userMessage(filler(400))),
+      messageEntry(userMessage(filler(400))),
+      messageEntry(userMessage(filler(400))),
+    );
+    tracker.ingest(rebuilt);
+    expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(rebuilt).tokens);
+    expect(tracker.usage().bytes).toBe(windowManifestBytes(rebuilt));
+  });
 });
 
 describe('review round 3 regressions', () => {
