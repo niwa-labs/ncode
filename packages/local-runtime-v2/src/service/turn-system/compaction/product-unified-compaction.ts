@@ -985,6 +985,16 @@ function createPreparationSummaryTransport(
     if (!streamFn) {
       throw new Error(`Unified compaction transport: session ${sessionId} resolved no streamFn`);
     }
+    // The model and the thinking the request goes out with. The daemon log
+    // names them: on 2026-11-28 the attempt key named the turn's model while
+    // the request itself went to another one, visible only in the provider's
+    // refusal.
+    log.info('compaction cold request', {
+      session_id: sessionId,
+      model: `${resolved.model.provider}/${resolved.model.id}`,
+      reasoning: request.reasoning,
+      max_output_tokens: request.maxOutputTokens,
+    });
     const streamOptions: Record<string, unknown> = {
       maxTokens: request.maxOutputTokens,
       ...(request.reasoning !== 'off' ? { reasoning: request.reasoning } : {}),
