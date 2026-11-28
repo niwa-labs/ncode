@@ -32,6 +32,8 @@ export interface CredentialStore {
   get(key: CredentialKey): Promise<StoredCredential | null>;
   put(key: CredentialKey, credential: StoredCredential): Promise<void>;
   delete(key: CredentialKey): Promise<void>;
+  /** Removes the whole store file; what cannot be read cannot be deleted record by record. */
+  clear(): Promise<void>;
   healthCheck(): Promise<void>;
 }
 
@@ -51,6 +53,13 @@ export class CredentialStorePermissionError extends Error {
     super('The OAuth credential file permissions are not private.', options);
     this.name = 'CredentialStorePermissionError';
   }
+}
+
+/** True for the two failures that mean the stored credentials cannot be used as they are. */
+export function isCredentialStoreError(error: unknown): boolean {
+  return (
+    error instanceof CredentialStorePermissionError || error instanceof CredentialRecordCorruptError
+  );
 }
 
 /** On POSIX a file the process may not access is as unsafe as one that is too open. */

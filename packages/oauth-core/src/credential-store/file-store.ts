@@ -1,5 +1,5 @@
 import { constants, type Stats } from 'node:fs';
-import { open, readFile, type FileHandle } from 'node:fs/promises';
+import { open, readFile, type FileHandle, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { atomicWritePrivateFile, ensurePrivateDirectory } from '../fs/atomic-write.js';
@@ -104,6 +104,15 @@ export class FileStore implements CredentialStore {
     const payload = await this.readPayload();
     delete payload.records[recordKey(key)];
     await this.writePayload(payload);
+  }
+
+  async clear(): Promise<void> {
+    if (!(await ensurePrivateDirectory(this.authHome, { root: this.root }))) return;
+    try {
+      await unlink(this.path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw toStoreError(error);
+    }
   }
 
   async healthCheck(): Promise<void> {

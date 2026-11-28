@@ -588,6 +588,7 @@
       "packages/oauth-core/test/unit/refresh-owner.test.ts",
       "packages/oauth-core/test/unit/watch.test.ts",
       "packages/oauth-core/test/unit/credential-permissions.test.ts",
+      "packages/oauth-core/test/unit/logout-reset.test.ts",
       "packages/agent-tools/src/desktop/browser-provider-input.test.ts",
       "packages/config/test/prompt-suggestion-config.test.ts",
       "packages/config/test/session-tool-policy.test.ts",

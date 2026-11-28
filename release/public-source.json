@@ -3448,6 +3448,7 @@
     "packages/oauth-core/src/token-provider.ts",
     "packages/oauth-core/test/helpers/local-auth.ts",
     "packages/oauth-core/test/unit/credential-permissions.test.ts",
+    "packages/oauth-core/test/unit/logout-reset.test.ts",
     "packages/oauth-core/test/unit/refresh-owner.test.ts",
     "packages/oauth-core/test/unit/watch.test.ts",
     "packages/oauth-lease-protocol/README.md",
