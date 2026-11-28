@@ -165,8 +165,10 @@ describe.skipIf(process.platform === 'win32')('credential file permissions', () 
       await rm(namespace.credentialPath);
       await symlink(target, namespace.credentialPath);
 
-      for (const operation of [store.get(KEY), store.healthCheck()]) {
-        const error = await rejection(operation);
+      // One read at a time: a refusal that starts before it is awaited is rejected
+      // with no handler attached, which Node reports as an unhandled rejection.
+      for (const read of [() => store.get(KEY), () => store.healthCheck()]) {
+        const error = await rejection(read());
         expect(error).toBeInstanceOf(CredentialStorePermissionError);
         expect((error as CredentialStorePermissionError).cause).toMatchObject({ code: 'ELOOP' });
       }
