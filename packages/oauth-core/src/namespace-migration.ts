@@ -1,4 +1,5 @@
 import { CrossProcessAuthLock } from './cross-process-lock.js';
+import { CredentialStorePermissionError } from './credential-store/types.js';
 import type { AuthNamespace } from './namespace.js';
 import {
   AUTH_STATE_SCHEMA_VERSION,
@@ -7,9 +8,16 @@ import {
 } from './state-store.js';
 
 export async function migrateLegacyAuthNamespace(namespace: AuthNamespace): Promise<void> {
-  const legacyState = await retireMatchingLegacyRootState(namespace);
-  const targetStore = new AuthStateStore(namespace.statePath);
-  const targetLock = new CrossProcessAuthLock(namespace.lockPath);
+  // A legacy root state that cannot be read cannot be retired either; the
+  // target namespace then stands on its own.
+  const legacyState = await retireMatchingLegacyRootState(namespace).catch((error: unknown) => {
+    if (error instanceof CredentialStorePermissionError) return null;
+    throw error;
+  });
+  const targetStore = new AuthStateStore(namespace.statePath, namespace.authHome);
+  const targetLock = new CrossProcessAuthLock(namespace.lockPath, {
+    root: namespace.authHome,
+  });
 
   await targetLock.withLock(async () => {
     const targetState = await targetStore.read();
@@ -21,8 +29,10 @@ export async function migrateLegacyAuthNamespace(namespace: AuthNamespace): Prom
 }
 
 async function retireMatchingLegacyRootState(namespace: AuthNamespace): Promise<AuthState | null> {
-  const legacyStore = new AuthStateStore(namespace.legacyStatePath);
-  const legacyLock = new CrossProcessAuthLock(namespace.legacyLockPath);
+  const legacyStore = new AuthStateStore(namespace.legacyStatePath, namespace.authHome);
+  const legacyLock = new CrossProcessAuthLock(namespace.legacyLockPath, {
+    root: namespace.authHome,
+  });
 
   return legacyLock.withLock(async () => {
     const legacyState = await legacyStore.read();

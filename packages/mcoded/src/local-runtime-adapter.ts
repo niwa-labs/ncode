@@ -1037,7 +1037,10 @@ export function createProfileOAuthCore(
 	return new MCodeOAuthCore({
 		namespace,
 		oauthClient: new HttpOAuthClient(endpoints),
-		credentialStore: createCredentialStore({ authHome: namespace.namespaceHome }),
+		credentialStore: createCredentialStore({
+			authHome: namespace.namespaceHome,
+			root: namespace.authHome,
+		}),
 		initialize: () => migrateLegacyAuthNamespace(namespace),
 	});
 }

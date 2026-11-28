@@ -37,7 +37,10 @@ export function createFakeOAuthSessionRecorder(captured: CapturedSharedAuthSessi
     });
     return new MCodeOAuthCore({
       namespace,
-      credentialStore: new FileStore({ authHome: namespace.namespaceHome }),
+      credentialStore: new FileStore({
+        authHome: namespace.namespaceHome,
+        root: namespace.authHome,
+      }),
       oauthClient: new HttpOAuthClient({
         ...(options.oauthEndpoints ?? {}),
         fetchImpl: async (url, init) => {

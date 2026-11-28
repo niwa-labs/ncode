@@ -195,11 +195,14 @@ export class MCodeOAuthCore {
   private pendingRefreshInvalidation: RefreshInvalidation | undefined;
 
   constructor(private readonly options: MCodeOAuthCoreOptions) {
-    this.stateStore = new AuthStateStore(options.namespace.statePath);
-    this.lock = new CrossProcessAuthLock(options.namespace.lockPath);
+    this.stateStore = new AuthStateStore(options.namespace.statePath, options.namespace.authHome);
+    this.lock = new CrossProcessAuthLock(options.namespace.lockPath, {
+      root: options.namespace.authHome,
+    });
     // Keep the existing auth.json privacy/exclusion contract for this journal.
     this.refreshStore = new FileStore({
       authHome: join(options.namespace.namespaceHome, 'refresh'),
+      root: options.namespace.authHome,
     });
     this.now = options.now ?? Date.now;
     this.sleep =
