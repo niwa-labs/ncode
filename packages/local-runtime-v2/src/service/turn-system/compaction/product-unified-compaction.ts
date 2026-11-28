@@ -467,9 +467,12 @@ function rebuildSessionLog(
   sessionLog.entries.length = 0;
   sessionLog.counts.clear();
   sessionLog.canonicalEntryIds.length = 0;
+  let cutAtMs: number | undefined;
   for (const message of messages) {
-    const entry = compactionEntryOf(sessionLog, message, timestamp);
-    if (entry !== undefined) sessionLog.entries.push(entry);
+    const entry = compactionEntryOf(sessionLog, message, timestamp, cutAtMs);
+    if (entry === undefined) continue;
+    sessionLog.entries.push(entry);
+    if (entry.kind === COMPACTION_ENTRY_KIND) cutAtMs = cutBoundaryOf(message);
   }
   // A canonical compactionSummary projects to a checkpoint entry whose
   // first-kept is the NEXT entry (the retained tail — the summary covers
@@ -502,8 +505,9 @@ function compactionEntryOf(
   sessionLog: SessionCompactionLog,
   message: unknown,
   timestamp: number,
+  cutAtMs?: number,
 ): LogEntry | undefined {
-  const projection = projectionOf(message, timestamp);
+  const projection = projectionOf(message, timestamp, cutAtMs);
   const entry = projection === undefined ? undefined : logEntry(sessionLog, projection.kind, projection.payload);
   sessionLog.canonicalEntryIds.push(entry?.id);
   return entry;
@@ -514,11 +518,13 @@ function compactionEntryOf(
  * payload only, no identity. Shared by the log projection and by the
  * commit-time cut resolution ({@link resolveCanonicalCutIndex}), which must
  * recompute the SAME content-addressed ids over the CURRENT canonical
- * messages the projection was folded from.
+ * messages the projection was folded from. `cutAtMs` is the commit time of the
+ * last cut behind `message`; an answer carries its usage only past it.
  */
 function projectionOf(
   message: unknown,
   timestamp: number,
+  cutAtMs?: number,
 ): { readonly kind: string; readonly payload: unknown } | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
   const role = Reflect.get(message, 'role');
@@ -563,7 +569,49 @@ function projectionOf(
     setString(payload, 'toolName', Reflect.get(message, 'toolName'));
     if (Reflect.get(message, 'isError') === true) payload.isError = true;
   }
+  if (role === 'assistant') {
+    // The stop reason and the provider usage make the entry a usage anchor for the
+    // compaction package (`estimate.ts` `validUsageAnchor`): the trigger then measures
+    // the window by what the provider counted. Estimated from the transcript alone it
+    // counted neither the system prompt, the tool declarations nor the real tokenizer.
+    setString(payload, 'stopReason', Reflect.get(message, 'stopReason'));
+    // An answer anchors only when it closed AFTER the last cut of the history: one
+    // that closed before it measured the window the cut summarized away. The package
+    // invalidates such a usage through a checkpoint entry after it; this log places
+    // the checkpoint first, so the usage stays out.
+    const answeredAtMs = readNumber(Reflect.get(message, 'timestamp'));
+    if (cutAtMs === undefined || (answeredAtMs !== undefined && answeredAtMs > cutAtMs)) {
+      const usage = readUsageAnchor(Reflect.get(message, 'usage'));
+      if (usage !== undefined) payload.usage = usage;
+    }
+  }
   return { kind: MESSAGE_ENTRY_KIND, payload };
+}
+
+/**
+ * The provider usage in the package's anchor shape (`calculateUsageTokens`:
+ * `totalTokens`, else the sum of its parts). Only finite non-negative counters are
+ * carried, in a fixed key order: the entry id is the digest of the payload, so it must
+ * not depend on the source object's key order or on fields the anchor never reads.
+ */
+function readUsageAnchor(value: unknown): Record<string, number> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const usage: Record<string, number> = {};
+  for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const) {
+    const counter = readNumber(Reflect.get(value, key));
+    if (counter !== undefined && counter >= 0) usage[key] = counter;
+  }
+  return Object.keys(usage).length > 0 ? usage : undefined;
+}
+
+/**
+ * The commit time of a canonical compaction summary: the boundary past which an
+ * answer was measured on the cut window. The minimal legacy form has no timestamp;
+ * nothing behind it is known to be that fresh.
+ */
+function cutBoundaryOf(summary: unknown): number {
+  if (typeof summary !== 'object' || summary === null) return Number.POSITIVE_INFINITY;
+  return readNumber(Reflect.get(summary, 'timestamp')) ?? Number.POSITIVE_INFINITY;
 }
 
 function logEntry(sessionLog: SessionCompactionLog, kind: string, payload: unknown): LogEntry {
@@ -797,8 +845,13 @@ function resolveCanonicalCutIndex(
   const [, kind, digest, occurrenceRaw] = match;
   const occurrence = occurrenceRaw === undefined ? 0 : Number(occurrenceRaw) - 1;
   let seen = 0;
+  let cutAtMs: number | undefined;
   for (let index = 0; index < messages.length; index += 1) {
-    const projection = projectionOf(messages[index], 0);
+    const message = messages[index];
+    const projection = projectionOf(message, 0, cutAtMs);
+    if (projection !== undefined && projection.kind === COMPACTION_ENTRY_KIND) {
+      cutAtMs = cutBoundaryOf(message);
+    }
     if (projection === undefined || projection.kind !== kind) continue;
     const projectionDigest = createHash('sha256')
       .update(JSON.stringify(projection.payload), 'utf-8')

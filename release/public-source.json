@@ -2096,6 +2096,7 @@
     "packages/local-runtime-v2/test/unit/turn-system/runaway-guard-reminder-slot.test.ts",
     "packages/local-runtime-v2/test/unit/turn-system/runaway-guard-tool-policy.test.ts",
     "packages/local-runtime-v2/test/unit/turn-system/unified-binding-staleness.test.ts",
+    "packages/local-runtime-v2/test/unit/turn-system/unified-binding-usage-anchor.test.ts",
     "packages/local-runtime-v2/tsconfig.json",
     "packages/local-runtime-v2/vitest.config.ts",
     "packages/local-runtime/assets/prompts/code-review/review-candidates.md",

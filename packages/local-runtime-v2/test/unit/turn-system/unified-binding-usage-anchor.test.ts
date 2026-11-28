@@ -1,0 +1,336 @@
+import { describe, expect, it } from 'vitest';
+
+import { estimateProjectedContextTokens } from '@mavis/context-compaction';
+
+import { createProductUnifiedCompaction } from '../../../src/service/turn-system/compaction/product-unified-compaction.js';
+import { createTurnContextWire } from '../../../src/service/turn-system/compaction/context-wire.js';
+import type { TurnContextWire } from '../../../src/service/turn-system/compaction/context-wire.js';
+
+/**
+ * The usage anchor of the unified compaction in the product composition.
+ *
+ * The compaction package anchors its window estimate on a successful answer's
+ * provider usage (`estimate.ts` `validUsageAnchor`); the Context Usage meter
+ * shows the same measurement. The log projection decides whether that anchor
+ * exists. Without the answer's stop reason and usage the trigger estimated
+ * the transcript with `chars/4`, which counts neither the system prompt, the
+ * tool declarations nor the real tokenizer: it started a summary on a window
+ * the provider measured at 9 % (an evicted image is charged a flat 1200
+ * tokens) and never reached its blocking line on a window the provider
+ * measured at 94 %.
+ *
+ * An answer anchors only when it closed after the last cut: the kept tail of
+ * a cut still holds answers that measured the window the cut summarized away.
+ */
+
+interface ProviderUsage {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+}
+
+interface Composed {
+  readonly binding: ReturnType<typeof createProductUnifiedCompaction>;
+  readonly wire: TurnContextWire;
+  readonly model: { readonly provider: string; readonly modelId: string; readonly contextWindowTokens: number };
+  readonly commits: { readonly method: string; readonly messages: readonly unknown[] }[];
+  readonly progress: string[];
+}
+
+/** The production assembly: the product binding, the context wire and the feed glue between them. */
+function compose(window: number): Composed {
+  const commits: Composed['commits'] = [];
+  const progress: string[] = [];
+  const canonical: { messages: unknown[] } = { messages: [] };
+  const binding = createProductUnifiedCompaction({
+    sessions: {
+      get: async () =>
+        ({
+          sessionId: 's',
+          agentName: 'fixture',
+          workspaceDir: '/tmp/unified-binding-fixture',
+          runtime: 'v2',
+          sessionType: 'standard',
+          sessionKind: 'session',
+          archived: false,
+          status: 'active',
+          effectiveModel: 'p/m',
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        }) as never,
+    },
+    agents: { getExecutionSnapshot: async () => ({ agentName: 'fixture', systemPrompt: 'fixture prompt' }) } as never,
+    preparation: {
+      buildAgentConfig: async () => ({}),
+      resolveModel: async () => ({
+        model: { id: 'm', provider: 'p', contextWindow: window, maxTokens: 4096 },
+        streamFn: async () => ({
+          result: async () => ({
+            content: [{ type: 'text', text: 'SUMMARY OF THE EARLIER CONVERSATION' }],
+            stopReason: 'stop',
+            usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15 },
+            api: 'anthropic-messages',
+            provider: 'p',
+            model: 'm',
+            timestamp: 1,
+          }),
+        }),
+      }),
+    } as never,
+    canonicalHistory: {
+      readActive: async () => ({ messages: [...canonical.messages], identityVector: [] }),
+      compact: async (change) => {
+        commits.push({ method: change.method, messages: change.messages });
+        canonical.messages = [...change.messages];
+        return change;
+      },
+    },
+    onProgress: (_sessionId, stage) => {
+      if (stage !== 'installed') progress.push(stage);
+    },
+  });
+  const wire = createTurnContextWire({ compactionFor: binding.compactionFor });
+  const contextWire: TurnContextWire = {
+    ...wire,
+    seed: (input) => {
+      canonical.messages = [...input.messages];
+      binding.observeSeed(input);
+      wire.seed(input);
+    },
+    observeCommit: (change) => {
+      canonical.messages =
+        change.reason === 'replaceMessages' ? [...change.messages] : [...canonical.messages, ...change.messages];
+      binding.observeCommit(change);
+      wire.observeCommit(change);
+    },
+  };
+  return {
+    binding,
+    wire: contextWire,
+    model: { provider: 'p', modelId: 'm', contextWindowTokens: window },
+    commits,
+    progress,
+  };
+}
+
+function canonicalUser(text: string, timestamp: number): unknown {
+  return { role: 'user', content: text, timestamp };
+}
+
+/** A canonical pi AssistantMessage: the shape the runner commits, usage included. */
+function canonicalAnswer(timestamp: number, usage: ProviderUsage, text = 'answer'): unknown {
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: 'anthropic-messages',
+    provider: 'p',
+    model: 'm',
+    stopReason: 'stop',
+    timestamp,
+    usage: {
+      ...usage,
+      totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+}
+
+function evictedImage(index: number): { readonly type: 'image'; readonly mimeType: string; readonly sha256: string; readonly artifact: string; readonly bytes: number } {
+  return {
+    type: 'image',
+    mimeType: 'image/png',
+    sha256: index.toString(16).padStart(64, '0'),
+    artifact: `/tmp/artifacts/shot-${index}.png`,
+    bytes: 150_000,
+  };
+}
+
+describe('the product binding projects the usage anchor of the unified compaction', () => {
+  it('a projected answer carries its stop reason and its provider usage', () => {
+    const { binding, model } = compose(512_000);
+    binding.observeSeed({
+      sessionId: 's',
+      messages: [
+        canonicalUser('question', 1),
+        canonicalAnswer(2, { input: 8_000, output: 2_000, cacheRead: 240_000, cacheWrite: 2_000 }),
+      ],
+      model,
+    });
+    const entries = binding.compactionFor('s')!.entries();
+    expect(entries[1]!.payload).toEqual({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'answer' }],
+      timestamp: 2,
+      stopReason: 'stop',
+      usage: { input: 8_000, output: 2_000, cacheRead: 240_000, cacheWrite: 2_000, totalTokens: 252_000 },
+    });
+
+    // An answer without a measurement carries no usage; a failed one keeps its stop reason.
+    binding.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [{ ...canonicalAnswer(3, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), usage: undefined }],
+    });
+    binding.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [
+        { ...canonicalAnswer(4, { input: 12, output: 0, cacheRead: 0, cacheWrite: 0 }), stopReason: 'error' },
+      ],
+    });
+    const appended = binding.compactionFor('s')!.entries().slice(2);
+    expect(appended[0]!.payload).not.toHaveProperty('usage');
+    expect(appended[1]!.payload).toMatchObject({ stopReason: 'error', usage: { input: 12, totalTokens: 12 } });
+  });
+
+  it('the trigger measures the window by the provider usage, not by the transcript', () => {
+    const { binding, wire, model } = compose(512_000);
+    // 200_000 characters of transcript estimate to 50_000 tokens; the provider counted 252_000.
+    wire.seed({
+      sessionId: 's',
+      messages: [
+        canonicalUser('question', 1),
+        canonicalAnswer(2, { input: 8_000, output: 2_000, cacheRead: 240_000, cacheWrite: 2_000 }, 'a'.repeat(200_000)),
+      ],
+      model,
+    });
+    const measure = wire.contextMeasure('s')!;
+    const entries = binding.compactionFor('s')!.entries();
+    expect(measure.estimated).toBe(false);
+    expect(measure.usageAnchorTokens).toBe(252_000);
+    expect(measure.tokens).toBe(estimateProjectedContextTokens(entries).tokens);
+    expect(measure.tokens).toBe(252_000);
+  });
+
+  it('messages after the answer add their estimate until the next answer re-anchors', () => {
+    const { wire, model } = compose(512_000);
+    wire.seed({
+      sessionId: 's',
+      messages: [canonicalUser('question', 1), canonicalAnswer(2, { input: 250_000, output: 2_000, cacheRead: 0, cacheWrite: 0 })],
+      model,
+    });
+    wire.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'r'.repeat(4_000) }], timestamp: 3 }],
+    });
+    expect(wire.contextMeasure('s')!.tokens).toBe(253_000);
+    wire.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [canonicalAnswer(4, { input: 260_000, output: 2_000, cacheRead: 0, cacheWrite: 0 })],
+    });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 262_000, estimated: false, usageAnchorTokens: 262_000 });
+  });
+
+  it('a window of evicted images the provider measured at 9 % does not start a summary', () => {
+    const window = 512_000;
+    const { wire, model, progress } = compose(window);
+    wire.seed({ sessionId: 's', messages: [canonicalUser('start', 1)], model });
+    // Durable history stores an offloaded image as a reference block; the wire renders
+    // it as a one-line stub. Each round adds one answer and a tool result with two images.
+    for (let round = 0; round < 120; round += 1) {
+      const timestamp = 10 + round * 2;
+      wire.observeCommit({
+        sessionId: 's',
+        reason: 'messageDelta',
+        messages: [
+          {
+            ...canonicalAnswer(timestamp, { input: 20_000, output: 500, cacheRead: 24_000, cacheWrite: 1_000 }),
+            stopReason: 'toolUse',
+          },
+          {
+            role: 'toolResult',
+            toolCallId: `call-${round}`,
+            toolName: 'read',
+            content: [{ type: 'text', text: `screenshot ${round}` }, evictedImage(round * 2), evictedImage(round * 2 + 1)],
+            timestamp: timestamp + 1,
+          },
+        ],
+      });
+    }
+    expect(wire.contextMeasure('s')!.tokens).toBe(47_904);
+    expect(wire.contextMeasure('s')!.estimated).toBe(false);
+    expect(wire.compactionBarrier('s')!.evaluate()).toMatchObject({ level: 'none', reasons: [] });
+    expect(progress).toEqual([]);
+  });
+
+  it('a window the provider measured past the blocking line blocks', () => {
+    const window = 200_000;
+    const { wire, model } = compose(window);
+    // 480_000 characters estimate to 120_000 tokens (60 %, a background crossing);
+    // the provider counted 160_400 (80 %, the blocking line).
+    wire.seed({
+      sessionId: 's',
+      messages: [
+        canonicalUser('question', 1),
+        canonicalAnswer(2, { input: 160_000, output: 400, cacheRead: 0, cacheWrite: 0 }, 't'.repeat(480_000)),
+      ],
+      model,
+    });
+    expect(wire.contextMeasure('s')!.tokens).toBe(160_400);
+    expect(wire.compactionBarrier('s')!.evaluate()).toMatchObject({ level: 'blocking' });
+  });
+
+  it('an answer that closed before a cut does not anchor the cut window', async () => {
+    const window = 200_000;
+    const { binding, wire, model, commits } = compose(window);
+    // Ten-thousand-token messages: the cut keeps the last user turn (20_000 tokens).
+    const text = 'm'.repeat(40_000);
+    wire.seed({
+      sessionId: 's',
+      messages: [
+        canonicalUser(`first ${text}`, 1),
+        canonicalAnswer(2, { input: 100_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
+        canonicalUser(`second ${text}`, 3),
+        canonicalAnswer(4, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
+        canonicalUser(`third ${text}`, 5),
+        // Answered on the uncut window: 190_800 tokens.
+        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, text),
+      ],
+      model,
+    });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 190_800, estimated: false });
+
+    const checkpoint = (await wire.compactionBarrier('s')!.runBlocking())!;
+    expect(commits).toHaveLength(1);
+    expect(commits[0]!.method).toBe('llm_checkpoint');
+    expect(commits[0]!.messages.map((message) => (message as { role: string }).role)).toEqual([
+      'compactionSummary',
+      'user',
+      'assistant',
+    ]);
+    // The canonical answer keeps its usage; only the log projection leaves it out.
+    expect(commits[0]!.messages[2]).toMatchObject({ usage: { totalTokens: 190_800 } });
+
+    // The runner delivers the replacement; the history hook feeds the bridge.
+    wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: checkpoint.replacement });
+    const measure = wire.contextMeasure('s')!;
+    expect(measure.estimated).toBe(true);
+    expect(measure.tokens).toBeLessThan(30_000);
+    expect(measure.tokens).toBe(estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens);
+
+    // The first answer of the new window measured that window.
+    wire.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [canonicalAnswer(7, { input: 30_000, output: 400, cacheRead: 0, cacheWrite: 0 })],
+    });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 30_400, estimated: false, usageAnchorTokens: 30_400 });
+  });
+
+  it('an answer keeps its entry id through the JSON round trip of its message', () => {
+    const { binding, model } = compose(512_000);
+    const answer = canonicalAnswer(2, { input: 8_000, output: 2_000, cacheRead: 240_000, cacheWrite: 2_000 });
+    binding.observeSeed({ sessionId: 's', messages: [canonicalUser('question', 1), answer], model });
+    const stored = binding.compactionFor('s')!.entries()[1]!.id;
+    // The durable store hands the message back as JSON, with the usage keys in storage order.
+    binding.observeSeed({
+      sessionId: 's',
+      messages: [canonicalUser('question', 1), JSON.parse(JSON.stringify({ usage: { cacheRead: 240_000, cost: { total: 0 }, input: 8_000, totalTokens: 252_000, cacheWrite: 2_000, output: 2_000 }, ...answer }))],
+      model,
+    });
+    expect(binding.compactionFor('s')!.entries()[1]!.id).toBe(stored);
+  });
+});
