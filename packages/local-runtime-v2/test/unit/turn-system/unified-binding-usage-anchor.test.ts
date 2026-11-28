@@ -320,6 +320,60 @@ describe('the product binding projects the usage anchor of the unified compactio
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: 30_400, estimated: false, usageAnchorTokens: 30_400 });
   });
 
+  it("a later cut still resolves when its first kept entry is an answer of the previous cut's tail", async () => {
+    const window = 200_000;
+    const { wire, model, commits } = compose(window);
+    const rolesOf = (messages: readonly unknown[]) =>
+      messages.map((message) => (message as { role: string }).role);
+    const text = 'm'.repeat(40_000);
+    wire.seed({
+      sessionId: 's',
+      messages: [
+        canonicalUser(`first ${text}`, 1),
+        canonicalAnswer(2, { input: 100_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
+        canonicalUser(`second ${text}`, 3),
+        canonicalAnswer(4, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
+        // 5 000 then 19 500 estimated tokens: the first cut keeps the user turn.
+        canonicalUser(`third ${'u'.repeat(20_000)}`, 5),
+        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, 'n'.repeat(78_000)),
+      ],
+      model,
+    });
+    const first = (await wire.compactionBarrier('s')!.runBlocking())!;
+    wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: first.replacement });
+    expect(rolesOf(commits[0]!.messages)).toEqual(['compactionSummary', 'user', 'assistant']);
+
+    // New input crosses the keep budget inside the previous tail's answer, then an
+    // answer measured on the cut window is past the blocking line again.
+    wire.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [canonicalUser(`continue ${'v'.repeat(2_400)}`, Date.now() + 500)],
+    });
+    wire.observeCommit({
+      sessionId: 's',
+      reason: 'messageDelta',
+      messages: [
+        canonicalAnswer(Date.now() + 1_000, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }),
+      ],
+    });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 150_400, estimated: false });
+    expect(wire.compactionBarrier('s')!.evaluate()).toMatchObject({ level: 'blocking' });
+
+    // The second cut keeps the previous tail's answer first. That answer's id was
+    // projected without its stale usage; the commit-time cut resolution must read it
+    // the same way, or the round is cancelled and nothing is committed.
+    const second = (await wire.compactionBarrier('s')!.runBlocking())!;
+    expect(second).not.toBeNull();
+    expect(commits).toHaveLength(2);
+    expect(rolesOf(commits[1]!.messages)).toEqual([
+      'compactionSummary',
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+  });
+
   it('an answer keeps its entry id through the JSON round trip of its message', () => {
     const { binding, model } = compose(512_000);
     const answer = canonicalAnswer(2, { input: 8_000, output: 2_000, cacheRead: 240_000, cacheWrite: 2_000 });
