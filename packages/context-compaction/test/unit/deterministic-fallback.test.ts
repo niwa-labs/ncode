@@ -18,8 +18,9 @@ import {
   createBackgroundCompactionScheduler,
   createDeterministicSummaryProducer,
   compact,
+  SummaryRejectedError,
 } from '../../src/index.js';
-import type { BackgroundCompactionScheduler, LogEntry } from '../../src/index.js';
+import type { BackgroundCompactionScheduler, LogEntry, Summarizer } from '../../src/index.js';
 import { MemoryLog, assistantMessage, filler, messageEntry, toolResultMessage, userMessage } from './helpers.js';
 
 
@@ -79,6 +80,8 @@ function createFallbackFixture(
     readonly failFirstAppendWith?: () => unknown;
     /** Budget override: the fixture window measures a fixed 95k tokens. */
     readonly tokenBudget?: number;
+    /** Replaces the summarizer. */
+    readonly summarizer?: Summarizer;
   },
 ): FallbackFixture {
   const log = new MemoryLog();
@@ -97,8 +100,9 @@ function createFallbackFixture(
         await log.append(drafts);
       },
     },
-    summarizer: async () => {
+    summarizer: async (prompt, fork) => {
       providerCalls += 1;
+      if (overrides?.summarizer !== undefined) return overrides.summarizer(prompt, fork);
       return 'LLM SUMMARY';
     },
     deterministicSummary: createDeterministicSummaryProducer(),
@@ -269,6 +273,38 @@ describe('the scheduler routes the open breaker through the fallback (canon §2.
     expect(suppressed.started).toBe(false);
     expect(suppressed.skippedReason).toBe('breaker-open');
     expect(fixture.providerCalls()).toBe(1);
+  });
+
+  it('a summary request the provider rejected outright opens the breaker at once: the blocking edge cuts through the fallback with no second request', async () => {
+    // Live on 2026-11-28: the provider refused the summary request of a
+    // blocking compaction (`400 invalid params ... requires adaptive
+    // thinking`). The rejection is not transient, and no retry of the same
+    // request can change the answer.
+    const fixture = createFallbackFixture(richWindow(), {
+      summarizer: async () => {
+        throw new SummaryRejectedError('Summarization failed: 400 invalid params', {
+          text: '',
+          stopReason: 'error',
+          errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params"}}',
+        });
+      },
+    });
+    const first = fixture.scheduler.notify();
+    await expect(first.job).rejects.toThrow(SummaryRejectedError);
+    expect(fixture.providerCalls()).toBe(1);
+    const status = fixture.scheduler.failureStatus();
+    expect(status.breakerOpen).toBe(true);
+    expect(status.lastFailure).toMatchObject({ className: 'provider_rejection', retrySameSnapshot: 'never' });
+    expect(status.lastFailure?.nextRetryAtMs).toBeUndefined(); // no backoff tick will ask again
+
+    // The blocking edge: the deterministic fallback commits the cut, the
+    // provider is not asked a second time, and the cut resets the breaker.
+    const outcome = await fixture.scheduler.runBlocking();
+    expect(outcome).toMatchObject({ deterministic: true });
+    expect(fixture.providerCalls()).toBe(1);
+    expect(fixture.log.entries.at(-1)!.kind).toBe(COMPACTION_ENTRY_KIND);
+    expect(fixture.scheduler.usage().tokens).toBeLessThan(90_000);
+    expect(fixture.scheduler.failureStatus().breakerOpen).toBe(false);
   });
 
   it('with the breaker closed the blocking edge still uses the LLM summarizer', async () => {

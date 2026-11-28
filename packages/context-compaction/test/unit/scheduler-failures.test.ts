@@ -17,6 +17,7 @@ import {
   ineffectiveCompactionFailure,
   transientBackoffMs,
   CompactionBreaker,
+  SummaryRejectedError,
 } from '../../src/index.js';
 import type {
   BackgroundCompactionScheduler,
@@ -111,6 +112,50 @@ describe('failure classification (canon 05 §2.4)', () => {
     expect(failure.retrySameSnapshot).toBe('after-backoff');
   });
 
+  it('classifies a summary request the provider rejected outright as provider_rejection: breaker class, never retried (incident 2026-11-28)', () => {
+    // The live provider answered every summary request of a blocking
+    // compaction with `400 invalid params, model "MiniMax-M3.1-Flash"
+    // requires adaptive thinking`; the error text starts with the HTTP
+    // status. Classed as transient, the rejection kept its backoff loop,
+    // never reached the breaker, and the deterministic fallback never ran.
+    const rejected = (errorMessage: string): SummaryRejectedError =>
+      new SummaryRejectedError(`Summarization failed: ${errorMessage}`, {
+        text: '',
+        stopReason: 'error',
+        errorMessage,
+      });
+    const failure = classifyCompactionFailure(
+      rejected(
+        '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, model "MiniMax-M3.1-Flash" requires adaptive thinking; thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)"}}',
+      ),
+    );
+    expect(failure.className).toBe('provider_rejection');
+    expect(failure.countsTowardBreaker).toBe(true);
+    expect(failure.retrySameSnapshot).toBe('never');
+
+    // A server failure, a network failure, a rate limit and a timeout are
+    // answers a retry can change: they stay transient.
+    for (const errorMessage of [
+      '503 {"type":"error","error":{"type":"overloaded_error"}}',
+      'fetch failed: ECONNRESET',
+      '429 {"type":"error","error":{"type":"rate_limit_error"}}',
+      '408 Request timed out.',
+    ]) {
+      expect(classifyCompactionFailure(rejected(errorMessage)).className, errorMessage).toBe('transient');
+    }
+    // Any other unusable summary keeps its class.
+    for (const response of [
+      { text: 'partial', stopReason: 'length' },
+      { text: 'partial', stopReason: 'aborted' },
+      { text: '', stopReason: 'stop' },
+    ] as const) {
+      expect(
+        classifyCompactionFailure(new SummaryRejectedError('Summarization failed', response)).className,
+        response.stopReason,
+      ).toBe('transient');
+    }
+  });
+
   it('builds the ineffective class for a committed no-op cut', () => {
     const failure = ineffectiveCompactionFailure(90_000, 90_000);
     expect(failure.className).toBe('ineffective');
@@ -155,6 +200,19 @@ describe('circuit breaker', () => {
     const breaker = new CompactionBreaker(3);
     const violation = classifyCompactionFailure(new TypeError('bad shape'));
     expect(breaker.record(violation)).toBe(true);
+    expect(breaker.consecutiveFailures).toBe(3);
+  });
+
+  it('a provider rejection opens the breaker immediately, like a contract violation', () => {
+    const breaker = new CompactionBreaker(3);
+    const rejection = classifyCompactionFailure(
+      new SummaryRejectedError('Summarization failed: 400 invalid params', {
+        text: '',
+        stopReason: 'error',
+        errorMessage: '400 invalid params',
+      }),
+    );
+    expect(breaker.record(rejection)).toBe(true);
     expect(breaker.consecutiveFailures).toBe(3);
   });
 

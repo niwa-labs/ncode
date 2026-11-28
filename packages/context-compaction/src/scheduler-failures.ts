@@ -17,16 +17,21 @@
  * | `ineffective`      | committed but the window is still above target — +1   |
  * | `contract_violation` | the commit contract refused the plan — breaker opens at once |
  * | `no_cut`           | the window offers the protocol nothing expressible to cut (the durable seam's honest pre-write refusal, incident 2026-11-07 mvs_70b7f22) — no breaker, one attempt per snapshot |
+ * | `provider_rejection` | the provider refused the summary request for a reason a retry cannot change (incident 2026-11-28: `requires adaptive thinking`) — breaker opens at once, one attempt per snapshot |
  *
  * The breaker counts consecutive classified failures; `threshold` in a row
  * (default 3) pauses the AUTO trigger (`notify()` stops starting jobs) until a
- * successful compaction or an explicit manual run resets it. The visible
+ * successful compaction or an explicit manual run resets it. A contract
+ * violation and a provider rejection open it with the first failure: nothing
+ * changes between one attempt and the next. The visible
  * status (`SchedulerFailureStatus`) is what the product surfaces to the owner.
  *
  * @module
  */
 
-/** Failure classes of one compaction attempt (canon 05 §2.4 + the `no_cut` refusal). */
+import { SummaryRejectedError } from './summarize.js';
+
+/** Failure classes of one compaction attempt (canon 05 §2.4 + the `no_cut` refusal and the provider rejection). */
 export type CompactionFailureClass =
   | 'aborted'
   | 'stale'
@@ -34,13 +39,20 @@ export type CompactionFailureClass =
   | 'invalid_output'
   | 'ineffective'
   | 'contract_violation'
-  | 'no_cut';
+  | 'no_cut'
+  | 'provider_rejection';
 
 /** Transient backoff schedule (canon 05 §2.4): 30s → 2m → 5m. */
 export const TRANSIENT_BACKOFF_MS: readonly [number, number, number] = [30_000, 120_000, 300_000];
 
 /** Consecutive classified failures that open the breaker (canon §2.4: 3). */
 export const DEFAULT_BREAKER_THRESHOLD = 3;
+
+/** The classes that open the breaker with one failure instead of `threshold`. */
+const OPENS_BREAKER_AT_ONCE: ReadonlySet<CompactionFailureClass> = new Set<CompactionFailureClass>([
+  'contract_violation',
+  'provider_rejection',
+]);
 
 /** One classified failure with its attempt identity and timing facts. */
 export interface ClassifiedCompactionFailure {
@@ -64,6 +76,36 @@ export interface ClassifiedCompactionFailure {
 
 /** Message marker the append-side validator uses for a stale plan refusal. */
 const STALE_PLAN_MARKER = 'plan is stale';
+
+/**
+ * An HTTP status at the start of a provider's error text. The provider SDKs
+ * prefix the error with the status (`400 {"type":"error",...}`); a text with
+ * no such prefix names none.
+ */
+const ERROR_STATUS = /^(\d{3})\b/;
+
+/**
+ * Whether the provider's error text reports a client error that a retry
+ * cannot change: a 4xx answer that is neither a timeout (408) nor a rate
+ * limit (429). Incidents of 2026-11-28: `400 invalid params, model
+ * "MiniMax-M3.1-Flash" requires adaptive thinking`.
+ */
+function isProviderRejectionMessage(errorMessage: string | undefined): boolean {
+  const status = ERROR_STATUS.exec(errorMessage ?? '')?.[1];
+  return status !== undefined && status.startsWith('4') && status !== '408' && status !== '429';
+}
+
+/**
+ * A summary request the provider refused outright: the summarizer rejected an
+ * error stop whose text carries such a status.
+ */
+function isProviderRejection(error: unknown): error is SummaryRejectedError {
+  return (
+    error instanceof SummaryRejectedError &&
+    error.response.stopReason === 'error' &&
+    isProviderRejectionMessage(error.response.errorMessage)
+  );
+}
 
 /**
  * Error name the durable compaction seam refuses a degenerate window with
@@ -123,6 +165,15 @@ export function classifyCompactionFailure(
     // never a retry of the same broken plan.
     return { className: 'contract_violation', message, countsTowardBreaker: true, retrySameSnapshot: 'never' };
   }
+  if (isProviderRejection(error)) {
+    // The provider refused the request itself, and the same request will be
+    // refused again: no backoff tick has a chance. The breaker opens with
+    // this failure, so the blocking edge cuts through the deterministic
+    // fallback instead of repeating the request (incident 2026-11-28: the
+    // turn failed on a window that could not fit while four refused summary
+    // requests were classed transient).
+    return { className: 'provider_rejection', message, countsTowardBreaker: true, retrySameSnapshot: 'never' };
+  }
   return { className: 'transient', message, countsTowardBreaker: false, retrySameSnapshot: 'after-backoff' };
 }
 
@@ -167,8 +218,9 @@ export class CompactionBreaker {
   /** Records one classified failure. Returns the (possibly newly) open state. */
   record(failure: ClassifiedCompactionFailure): boolean {
     if (!failure.countsTowardBreaker) return this.open;
-    // A contract violation opens the breaker at once — no retries, no counting.
-    this.count = failure.className === 'contract_violation' ? this.threshold : this.count + 1;
+    // A contract violation or a provider rejection opens the breaker at once:
+    // a retry of the same plan or the same request cannot succeed.
+    this.count = OPENS_BREAKER_AT_ONCE.has(failure.className) ? this.threshold : this.count + 1;
     return this.open;
   }
 
