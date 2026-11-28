@@ -39,11 +39,12 @@ interface Composed {
 }
 
 /** The production assembly: the product binding, the context wire and the feed glue between them. */
-function compose(window: number): Composed {
+function compose(window: number, nowMs?: () => number): Composed {
   const commits: Composed['commits'] = [];
   const progress: string[] = [];
   const canonical: { messages: unknown[] } = { messages: [] };
   const binding = createProductUnifiedCompaction({
+    ...(nowMs !== undefined ? { nowMs } : {}),
     sessions: {
       get: async () =>
         ({
@@ -331,13 +332,49 @@ describe('the product binding projects the usage anchor of the unified compactio
     expect(measure.tokens).toBeLessThan(30_000);
     expect(measure.tokens).toBe(estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens);
 
-    // The first answer of the new window measured that window.
+    // The first answer of the new window measured that window; it is stamped after the cut.
     wire.observeCommit({
       sessionId: 's',
       reason: 'messageDelta',
-      messages: [canonicalAnswer(7, { input: 30_000, output: 400, cacheRead: 0, cacheWrite: 0 })],
+      messages: [canonicalAnswer(Date.now() + 500, { input: 30_000, output: 400, cacheRead: 0, cacheWrite: 0 })],
     });
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: 30_400, estimated: false, usageAnchorTokens: 30_400 });
+  });
+
+  it('an answer whose request started before a cut does not anchor the cut window when it lands after the cut', async () => {
+    const window = 200_000;
+    const clock = 1_000;
+    const { binding, wire, model } = compose(window, () => clock);
+    // The cut test's layout; the cut is committed at 1000.
+    const text = 'm'.repeat(40_000);
+    wire.seed({
+      sessionId: 's',
+      messages: [
+        canonicalUser(`first ${text}`, 1),
+        canonicalAnswer(2, { input: 100_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
+        canonicalUser(`second ${text}`, 3),
+        canonicalAnswer(4, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
+        canonicalUser(`third ${text}`, 5),
+        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, text),
+      ],
+      model,
+    });
+    const checkpoint = (await wire.compactionBarrier('s')!.runBlocking())!;
+    wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: checkpoint.replacement });
+
+    // A request that started before the cut (stamped 900) lands now. The provider
+    // measured the uncut window; the turn appends the answer through `messageDelta`.
+    const late = canonicalAnswer(900, { input: 190_000, output: 400, cacheRead: 0, cacheWrite: 0 }, 'late answer');
+    wire.observeCommit({ sessionId: 's', reason: 'messageDelta', messages: [late] });
+    const appended = wire.contextMeasure('s')!;
+    const appendedId = binding.compactionFor('s')!.entries().at(-1)!.id;
+    expect(appended.estimated).toBe(true);
+    expect(wire.compactionBarrier('s')!.evaluate()).toMatchObject({ level: 'none' });
+
+    // The same history through the rebuild path reads the same and names the answer the same.
+    wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: [...checkpoint.replacement, late] });
+    expect(wire.contextMeasure('s')).toEqual(appended);
+    expect(binding.compactionFor('s')!.entries().at(-1)!.id).toBe(appendedId);
   });
 
   it("a later cut still resolves when its first kept entry is an answer of the previous cut's tail", async () => {

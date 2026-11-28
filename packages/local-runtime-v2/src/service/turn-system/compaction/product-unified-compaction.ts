@@ -214,6 +214,13 @@ interface SessionCompactionLog {
   /** В1: facts of the last committed checkpoint; absent until the first cut. */
   lastCheckpoint?: LastCompactionCheckpoint;
   /**
+   * The commit time of the last canonical summary of the log (Infinity behind
+   * one without a timestamp); absent until the log holds a cut. The append
+   * path reads it where the rebuild tracks `cutAtMs` locally: an answer
+   * appended after a cut carries its usage only when stamped later than it.
+   */
+  lastCutAtMs?: number;
+  /**
    * В1: the CURRENT turn's abort signal for the summary request. Registered
    * by the barrier admission point and SELF-CLEARING on abort: a background
    * job may outlive the turn that registered the signal, and a stale aborted
@@ -415,7 +422,7 @@ export function createProductUnifiedCompaction<
         return;
       }
       for (const message of change.messages) {
-        const entry = compactionEntryOf(sessionLog, message, nowMs());
+        const entry = compactionEntryOf(sessionLog, message, nowMs(), sessionLog.lastCutAtMs);
         if (entry !== undefined) sessionLog.entries.push(entry);
       }
     },
@@ -474,6 +481,7 @@ function rebuildSessionLog(
     sessionLog.entries.push(entry);
     if (entry.kind === COMPACTION_ENTRY_KIND) cutAtMs = cutBoundaryOf(message);
   }
+  sessionLog.lastCutAtMs = cutAtMs;
   // A canonical compactionSummary projects to a checkpoint entry whose
   // first-kept is the NEXT entry (the retained tail — the summary covers
   // everything before it). The projection builds it with an empty reference
