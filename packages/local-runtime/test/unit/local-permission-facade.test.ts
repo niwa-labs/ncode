@@ -19,6 +19,8 @@
  *     askPolicy and runs BEFORE the gate, so the gate cannot weaken it
  *   - designated skill assets remain readable; private runtime state and
  *     directory-wide searches require approval, including aliases.
+ *   - a write, edit or append into protected service state under the data
+ *     directory is refused ahead of every mode, rule and hook
  *   - rewrittenInput (rm → mavis-trash) survives the ask branch
  *   - localeHint is derived from inline latestUserMessages
  *   - cloud-gateway timeout / block / confirm route to ask-user with
@@ -70,6 +72,8 @@ function freshFacade(
     seedPosixTrash?: boolean;
     dataDirParent?: string;
     dangerousCommandGateEnabled?: boolean;
+    /** Session record returned by `getSessionById`; absent means no Session. */
+    session?: object | ((dataDir: string) => object);
   } = {},
 ): {
   facade: LocalPermissionFacade;
@@ -98,11 +102,13 @@ function freshFacade(
   }
   const ruleStore = new LocalPermissionRuleStore(() => dataDir);
   const pluginHookPermissionStore = new LocalPluginHookPermissionStore({ dataDir });
+  const session =
+    typeof opts.session === 'function' ? opts.session(dataDir) : opts.session;
   const deps: LocalPermissionFacadeDeps = {
     ruleStore,
     pluginHookPermissionStore,
     configGetter: () => config,
-    getSessionById: async () => undefined,
+    getSessionById: async () => session as unknown as SessionRecord,
     getLocalAgent: async () =>
       opts.workspaceDir ? { defaultWorkspaceDir: opts.workspaceDir } : undefined,
     cloudGateway: opts.cloudGateway,
@@ -124,6 +130,8 @@ function seedWindowsTrashRuntime(dataDir: string): void {
   writeFileSync(path.join(binDir, 'mavis-trash.js'), TRASH_SCRIPT_WIN_CONTENT, 'utf8');
   writeFileSync(path.join(binDir, 'mavis-trash.cmd'), TRASH_CMD_LAUNCHER_CONTENT, 'utf8');
 }
+
+type SessionRecord = Awaited<ReturnType<LocalPermissionFacadeDeps['getSessionById']>>;
 
 function sandboxConfig(
   enabled: boolean,
@@ -2147,6 +2155,8 @@ describe('LocalPermissionFacade', () => {
             trustedExactWritePaths: [planPath],
           }),
         ).resolves.toMatchObject({ behavior: 'allow' });
+        // The sibling is service state under the Session's v2 tree: the
+        // trust covers the exact file only, so it is refused outright.
         await expect(
           facade.checkPermission({
             toolName: 'write',
@@ -2154,8 +2164,308 @@ describe('LocalPermissionFacade', () => {
             sessionId: 'session-a',
             trustedExactWritePaths: [planPath],
           }),
-        ).resolves.toMatchObject({ behavior: 'ask' });
+        ).resolves.toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
         await expect(ruleStore.listRules({ sessionId: 'session-a' })).resolves.toEqual([]);
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+  });
+
+  describe('protected service state', () => {
+    const protectedTargets = [
+      'v2/sessions/session-a/artifacts/plan.md.bak',
+      'v2/sqlite/runtime-state.sqlite-wal',
+      'auth/prod/cn/client/auth.json',
+      'background-tasks/task-1/state.json',
+      'cli-auth/prod/cn/identity.json',
+      'credentials/agent/platform.json',
+      'local-runtime.auth.json',
+      'codex-auth.json',
+      'sqlite.db',
+    ];
+
+    function under(dataDir: string, relativePath: string): string {
+      return path.join(dataDir, ...relativePath.split('/'));
+    }
+
+    it.each(protectedTargets)('refuses a write into %s without a prompt', async (relativePath) => {
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        const result = await facade.checkPermission({
+          toolName: 'write',
+          input: { path: under(dataDir, relativePath), content: '# synthetic' },
+        });
+        expect(result).toMatchObject({
+          behavior: 'deny',
+          denySource: 'safety-immune',
+          decidedBy: 'rule',
+          ruleKind: 'builtin',
+        });
+        expect(result.reason).toContain('Local hard safety policy blocked write');
+        // The refusal names the protected directory and the way out.
+        expect(result.reason).toContain(`under "${dataDir}"`);
+        expect(result.reason).toMatch(
+          /No Session may write, move or delete it, in any permission mode/,
+        );
+        expect(result.reason).toMatch(/Reading it is fine.*quit Ncode and do it themselves/);
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it.each([
+      ['edit', 'file_path', 'auth/prod/cn/client/auth.json'],
+      ['append', 'filePath', 'v2/sessions/session-a/history.jsonl'],
+    ] as const)('refuses %s (target in %s)', async (toolName, field, relativePath) => {
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        const result = await facade.checkPermission({
+          toolName,
+          input: { [field]: under(dataDir, relativePath), content: '# synthetic' },
+        });
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it.each(['default', 'auto', 'bypassPermissions', 'off'] as const)(
+      'refuses it in %s mode',
+      async (permissionMode) => {
+        const { facade, dataDir } = freshFacade({ permissionMode });
+        try {
+          const target = under(dataDir, 'auth/prod/cn/client/auth.json');
+          const result = await facade.checkPermission({
+            toolName: 'write',
+            input: { path: target, content: '# synthetic' },
+          });
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        } finally {
+          cleanup(dataDir);
+        }
+      },
+    );
+
+    it('is not allowed by a whole-tool allow rule', async () => {
+      const { facade, ruleStore, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        await ruleStore.applyUpdate({
+          type: 'addRules',
+          source: 'global',
+          destination: 'global',
+          behavior: 'allow',
+          rules: [{ tool_name: 'write' }],
+        });
+        // Control: the rule does allow an ordinary write outside the workspace.
+        const ordinary = await facade.checkPermission({
+          toolName: 'write',
+          input: { path: path.join(tmpdir(), 'aa-outside', 'notes.md'), content: '# synthetic' },
+        });
+        expect(ordinary.behavior).toBe('allow');
+
+        const result = await facade.checkPermission({
+          toolName: 'write',
+          input: {
+            path: under(dataDir, 'v2/sessions/session-a/history.jsonl'),
+            content: '# synthetic',
+          },
+        });
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it('refuses the default data directory under the home directory, tilde included', async () => {
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      const homeDataDir = path.join(homedir(), '.minimax');
+      try {
+        for (const target of [
+          path.join(homeDataDir, 'v2', 'sessions', 'session-b', 'history.jsonl'),
+          '~/.minimax/auth/prod/cn/client/auth.json',
+        ]) {
+          const result = await facade.checkPermission({
+            toolName: 'write',
+            input: { path: target, content: '# synthetic' },
+          });
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+          expect(result.reason).toContain(`under "${homeDataDir}"`);
+        }
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it('refuses a relative target that lands under the data directory', async () => {
+      const workspaceDir = mkdtempSync(path.join(tmpdir(), 'aa-protected-ws-'));
+      const request = {
+        toolName: 'write',
+        sessionId: 'session-a',
+        input: { path: 'notes.md', content: '# synthetic' },
+      } as const;
+      // The Session workspace sits inside the v2 tree, so a relative target reaches it.
+      const { facade, dataDir } = freshFacade({
+        session: (dir) => ({
+          id: 'session-a',
+          agentName: 'fixture-agent',
+          workspaceDir: under(dir, 'v2/worktrees/wt'),
+        }),
+      });
+      try {
+        const result = await facade.checkPermission(request);
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        expect(result.reason).toContain(`under "${dataDir}"`);
+      } finally {
+        cleanup(dataDir);
+      }
+
+      // Control: the same relative write from a workspace outside the data
+      // directory is an ordinary in-workspace write.
+      const { facade: ordinaryFacade, dataDir: ordinaryDataDir } = freshFacade({
+        session: { id: 'session-a', agentName: 'fixture-agent', workspaceDir },
+      });
+      try {
+        expect((await ordinaryFacade.checkPermission(request)).behavior).toBe('allow');
+      } finally {
+        cleanup(ordinaryDataDir);
+        cleanup(workspaceDir);
+      }
+    });
+
+    it('resolves a relative target under the run location too', async () => {
+      const workspaceDir = mkdtempSync(path.join(tmpdir(), 'aa-protected-ws-'));
+      const session = { id: 'session-a', agentName: 'fixture-agent', workspaceDir };
+      const request = {
+        toolName: 'write',
+        sessionId: 'session-a',
+        input: { path: 'auth.json', content: '# synthetic' },
+      } as const;
+
+      // Without a run location the target is an ordinary workspace file.
+      const { facade, dataDir } = freshFacade({ session });
+      try {
+        expect((await facade.checkPermission(request)).behavior).toBe('allow');
+      } finally {
+        cleanup(dataDir);
+      }
+
+      // The run location is a base of its own, even though the workspace is elsewhere.
+      const { facade: runFacade, dataDir: runDataDir } = freshFacade({
+        session: (dir) => ({
+          ...session,
+          runLocation: {
+            mode: 'worktree',
+            resolvedDir: under(dir, 'v2/worktrees/wt'),
+            createdAt: 0,
+          },
+        }),
+      });
+      try {
+        const result = await runFacade.checkPermission(request);
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        expect(result.reason).toContain(`under "${runDataDir}"`);
+      } finally {
+        cleanup(runDataDir);
+        cleanup(workspaceDir);
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'refuses a workspace link that leads into service state',
+      async () => {
+        const workspaceDir = mkdtempSync(path.join(tmpdir(), 'aa-protected-ws-'));
+        const { facade, dataDir } = freshFacade({ workspaceDir });
+        try {
+          mkdirSync(path.join(dataDir, 'auth'), { recursive: true });
+          symlinkSync(path.join(dataDir, 'auth'), path.join(workspaceDir, 'link'), 'dir');
+          const result = await facade.checkPermission({
+            toolName: 'write',
+            agentName: 'fixture-agent',
+            input: { path: path.join(workspaceDir, 'link', 'token.json'), content: '# synthetic' },
+          });
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+
+          // Control: a link to a harmless directory is an ordinary workspace write.
+          const elsewhere = path.join(workspaceDir, 'elsewhere');
+          mkdirSync(elsewhere);
+          symlinkSync(elsewhere, path.join(workspaceDir, 'other'), 'dir');
+          const ordinary = await facade.checkPermission({
+            toolName: 'write',
+            agentName: 'fixture-agent',
+            input: { path: path.join(workspaceDir, 'other', 'token.json'), content: '# synthetic' },
+          });
+          expect(ordinary.behavior).toBe('allow');
+        } finally {
+          cleanup(dataDir);
+          cleanup(workspaceDir);
+        }
+      },
+    );
+
+    it.each([
+      ['read', { path: 'v2/sessions/session-a/artifacts/plan.md.bak' }],
+      ['grep', { path: 'v2', pattern: 'synthetic' }],
+    ] as const)('does not refuse %s: private runtime data still asks', async (toolName, input) => {
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        const result = await facade.checkPermission({
+          toolName,
+          input: { ...input, path: under(dataDir, input.path) },
+        });
+        expect(result.behavior).toBe('ask');
+        expect(result.bypassImmune).toBe(true);
+        expect(result.denySource).toBeUndefined();
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it.each([
+      // Excluded from the refusal, but still a private runtime mutation.
+      ['v2/observability/logs/run.log', true],
+      // An agent-authored asset keeps its ordinary boundary ask.
+      ['skills/generated/SKILL.md', undefined],
+    ] as const)('keeps the ordinary ask for %s', async (relativePath, bypassImmune) => {
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        const result = await facade.checkPermission({
+          toolName: 'write',
+          input: { path: under(dataDir, relativePath), content: '# synthetic' },
+        });
+        expect(result.behavior).toBe('ask');
+        expect(result.bypassImmune).toBe(bypassImmune);
+        expect(result.denySource).toBeUndefined();
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it('keeps the ordinary boundary ask outside the data directory', async () => {
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        const result = await facade.checkPermission({
+          toolName: 'write',
+          input: { path: path.join(tmpdir(), 'aa-outside', 'notes.md'), content: '# synthetic' },
+        });
+        expect(result).toMatchObject({ behavior: 'ask', hookAutoApprovalEligible: true });
+        expect(result.denySource).toBeUndefined();
+      } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it('leaves a bash command to the ordinary pipeline', async () => {
+      // How bash commands are checked is a separate change; only the file
+      // tools are refused here.
+      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      try {
+        const result = await facade.checkPermission({
+          toolName: 'bash',
+          input: { command: `echo synthetic > ${under(dataDir, 'auth/prod/cn/client/auth.json')}` },
+        });
+        expect(result.behavior).toBe('ask');
+        expect(result.denySource).toBeUndefined();
       } finally {
         cleanup(dataDir);
       }

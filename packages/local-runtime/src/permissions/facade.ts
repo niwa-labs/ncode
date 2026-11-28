@@ -57,6 +57,9 @@ import {
   isRmCommand,
   splitCommand,
   parseWindowsNativeDelete,
+  isProtectedServiceWriteTool,
+  protectedServiceWrite,
+  formatProtectedServiceWriteRefusal,
 } from '@mavis/permission';
 import type { AgentMessageProtocol } from '@mavis/agent-core/protocol/agent-message';
 import type { RuntimePermissionMark } from '@mavis/agent-core/protocol/runtime-event';
@@ -782,6 +785,18 @@ export class LocalPermissionFacade {
       }
     }
 
+    // The runtime's own service state is refused here as well, so no
+    // permission mode, rule or plugin hook is ever consulted for it.
+    const protectedServiceState = await this.evaluateProtectedServiceWrite(
+      params,
+      rawMode,
+      workingDirectory,
+    );
+    if (protectedServiceState.denial) {
+      return protectedServiceState.denial;
+    }
+    workingDirectory = protectedServiceState.workingDirectory;
+
     // Off mode skips permission review, but recoverable deletion still needs the engine rewrite.
     const windowsDeleteNeedsRewrite =
       !nativeDelete &&
@@ -1346,6 +1361,46 @@ export class LocalPermissionFacade {
     if (!metrics) return;
     metrics.histogram('permission_llm_check_duration_ms', Date.now() - startedAtMs);
     metrics.counter('permission_llm_check_total', 1, { verdict });
+  }
+
+  /**
+   * Refuse a write, edit or append into the runtime's own service state ahead
+   * of the off-mode short-circuit: no permission mode, rule or plugin hook can
+   * allow it. The resolved workspace is handed back so the engine below does
+   * not look the Session up again.
+   */
+  private async evaluateProtectedServiceWrite(
+    params: LocalPermissionCheckParams,
+    rawMode: PermissionMode,
+    workingDirectory: string | undefined,
+  ): Promise<{ denial?: LocalPermissionCheckResult; workingDirectory?: string }> {
+    if (!isProtectedServiceWriteTool(params.toolName)) return { workingDirectory };
+    const resolvedWorkingDirectory =
+      workingDirectory ?? (await this.resolveWorkingDirectory(params.sessionId, params.agentName));
+    const session = params.sessionId ? await this.deps.getSessionById(params.sessionId) : undefined;
+    const refusal = protectedServiceWrite({
+      toolName: params.toolName,
+      toolInput: params.input,
+      dataDir: this.deps.configGetter().dataDir,
+      homeDir: homedir(),
+      // A relative target lands under the Session workspace, or under its run location.
+      relativeBases: [resolvedWorkingDirectory, session?.runLocation?.resolvedDir].filter(
+        (base): base is string => typeof base === 'string' && base.length > 0,
+      ),
+      trustedExactWritePaths: params.trustedExactWritePaths,
+    });
+    if (!refusal) return { workingDirectory: resolvedWorkingDirectory };
+    return {
+      workingDirectory: resolvedWorkingDirectory,
+      denial: {
+        behavior: 'deny',
+        reason: formatProtectedServiceWriteRefusal(params.toolName, refusal.rootDirectory),
+        denySource: 'safety-immune',
+        decidedBy: 'rule',
+        ruleKind: 'builtin',
+        mode: rawMode,
+      },
+    };
   }
 
   private async resolveWorkingDirectory(

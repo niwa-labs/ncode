@@ -651,7 +651,7 @@ export function isTempDirectory(resolvedPath: string): boolean {
 // ---------------------------------------------------------------------------
 
 /** Resolve existing parents too, so a directory alias cannot hide a protected read. */
-function resolveExistingPath(filePath: string): string {
+export function resolveExistingPath(filePath: string): string {
   try {
     return fs.realpathSync(filePath);
   } catch {
