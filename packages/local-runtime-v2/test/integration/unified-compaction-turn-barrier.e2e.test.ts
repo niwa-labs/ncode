@@ -21,6 +21,7 @@ import {
   type AgentHostCompactionHookDependencies,
 } from '../../src/service/turn-system/agent-host/compaction/context-compaction.js';
 import type { PiBeforeLlmCallHookDecision } from '@mavis/agent-core/pi-turn-runner';
+import { createLlmContextOverflowRecovery } from '../../src/service/turn-system/agent-host/execution/llm-overflow-recovery.js';
 import type { AgentEventContext } from '../../src/service/turn-system/agent-host/events/contracts.js';
 import type { AgentExecutionSource } from '../../src/service/turn-system/agent-host/preparation/contracts.js';
 import type { CanonicalHistoryMessage } from '../../src/service/turn-system/agent-host/history/contracts.js';
@@ -327,7 +328,184 @@ function composeTurnCompactionPath(
   };
 }
 
+/**
+ * A summary request the provider refuses outright: the live answer of
+ * 2026-11-28 to every summary of a blocking compaction (`400 invalid params,
+ * model "MiniMax-M3.1-Flash" requires adaptive thinking`). Through the real
+ * summarizer it is a `SummaryRejectedError` whose text starts with the status.
+ */
+const refusedStreamFn = async () => ({
+  result: async () => ({
+    content: [],
+    stopReason: 'error',
+    errorMessage:
+      '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, model "fixture-model" requires adaptive thinking; thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)"}}',
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+    api: FIXTURE_MODEL.api,
+    provider: FIXTURE_MODEL.provider,
+    model: FIXTURE_MODEL.id,
+    timestamp: 1,
+  }),
+}) as unknown as typeof fixtureStreamFn;
+
+/** A provider outage: an error stop with no status, transient by shape. */
+const outageStreamFn = async () => ({
+  result: async () => ({
+    content: [],
+    stopReason: 'error',
+    errorMessage: 'fixture summarizer outage',
+    usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10 },
+    api: FIXTURE_MODEL.api,
+    provider: FIXTURE_MODEL.provider,
+    model: FIXTURE_MODEL.id,
+    timestamp: 1,
+  }),
+}) as unknown as typeof fixtureStreamFn;
+
+/** A turn seeded and fed up to a single commit that crosses the blocking line. */
+function turnAtTheBlockingLine(path: TurnCompactionPath): number {
+  const tailTimestamp = PHASE1_MESSAGES + 2;
+  path.contextWire.seed({
+    sessionId: SESSION,
+    messages: [userMessage('fixture seed history', 1)],
+    model: {
+      provider: FIXTURE_MODEL.provider,
+      modelId: FIXTURE_MODEL.id,
+      contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+      maxOutputTokens: MODEL_MAX_TOKENS,
+    },
+  });
+  const feed = (text: string, timestamp: number): void => {
+    path.contextWire.observeCommit({
+      sessionId: SESSION,
+      reason: 'messageDelta',
+      messages: [userMessage(text, timestamp)],
+    });
+  };
+  for (let turn = 1; turn <= PHASE1_MESSAGES; turn += 1) {
+    feed(`chunk-${turn}-${'x'.repeat(PHASE1_CHARS)}`, turn + 1);
+  }
+  feed(`tail-${'x'.repeat(PHASE2_CHARS)}`, tailTimestamp);
+  expect(path.contextWire.windowBytes(SESSION) ?? 0).toBeGreaterThanOrEqual(
+    MAX_BYTES * path.blockingBudgetRatio(),
+  );
+  return tailTimestamp;
+}
+
 describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the production composition', () => {
+  it('a summary the provider refuses outright gives way to the deterministic cut: the request goes on, on a window that fits', { timeout: 60_000 }, async () => {
+    // Live on 2026-11-28 (a 200 000-token window at 256 039 tokens): the
+    // refusal was classed transient, the barrier failed open, the main
+    // request went out on a window that could not fit, and the turn failed.
+    // The same request is refused again on every retry, so the breaker opens
+    // with the refusal and the blocking edge cuts through the deterministic
+    // summary, which asks nothing of the provider.
+    const path = composeTurnCompactionPath({ streamFn: refusedStreamFn });
+    const tailTimestamp = turnAtTheBlockingLine(path);
+    // The crossing commit's notification asked the provider once; it refused.
+    await path.contextWire.whenCompactionIdle(SESSION);
+    expect(path.compactCommits).toHaveLength(0);
+
+    const decision = await path.runBeforeLlmCompactionHook([
+      userMessage('tail', tailTimestamp),
+    ]);
+
+    expect(decision?.type, 'the blocking barrier must hand over the deterministic cut').toBe(
+      'replaceMessages',
+    );
+    expect(path.compactCommits.map((commit) => commit.method)).toEqual([
+      'deterministic_fallback',
+    ]);
+    const summary = path.compactCommits[0]!.messages[0] as { role?: string; summary?: string };
+    expect(summary.role).toBe('compactionSummary');
+    expect(summary.summary).toContain('## Recent Assistant Progress');
+    // The request goes on a window below the blocking line.
+    expect(path.contextWire.windowBytes(SESSION) ?? 0).toBeLessThan(
+      MAX_BYTES * path.blockingBudgetRatio(),
+    );
+    const prepared = path.contextWire.projection(SESSION)?.project();
+    expect(prepared).toBeDefined();
+    expect(prepared!.records.length).toBeGreaterThan(0);
+  });
+
+  it('after a refused summary fails the barrier open, the overflow recovery cuts through the deterministic summary and the turn goes on', { timeout: 60_000 }, async () => {
+    // The sequence of 2026-11-28: an outage first (the barrier fails open on
+    // a transient answer), then the provider refuses the summary the barrier
+    // itself asked for; the main request overflows; the recovery compacts
+    // once and retries once.
+    const answers: Array<typeof fixtureStreamFn> = [outageStreamFn, refusedStreamFn];
+    const unexpected = async () => {
+      throw new Error('the provider must not be asked for a summary again');
+    };
+    let providerCalls = 0;
+    const streamFn = (async (...args: Parameters<typeof fixtureStreamFn>) => {
+      providerCalls += 1;
+      const next = answers.shift() ?? unexpected;
+      return next(...args);
+    }) as unknown as typeof fixtureStreamFn;
+    const path = composeTurnCompactionPath({ streamFn });
+    const tailTimestamp = turnAtTheBlockingLine(path);
+    // The crossing commit's notification: the outage. The barrier then asks
+    // itself, is refused, and fails open: the request proceeds on the window
+    // that cannot fit.
+    await path.contextWire.whenCompactionIdle(SESSION);
+    const decision = await path.runBeforeLlmCompactionHook([
+      userMessage('tail', tailTimestamp),
+    ]);
+    expect(decision?.type, 'the refused barrier fails open').toBe('continue');
+    expect(path.compactCommits).toHaveLength(0);
+    expect(providerCalls).toBe(2);
+
+    // The request overflows; its failed response is committed, as the runner
+    // commits it, and the recovery compacts once and retries once
+    // (production-composition.ts: createLlmContextOverflowRecovery over the
+    // session's barrier and the wire reseed).
+    path.contextWire.observeCommit({
+      sessionId: SESSION,
+      reason: 'messageDelta',
+      messages: [
+        {
+          role: 'assistant',
+          content: [],
+          api: FIXTURE_MODEL.api,
+          provider: FIXTURE_MODEL.provider,
+          model: FIXTURE_MODEL.id,
+          stopReason: 'error',
+          errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, context window exceeds limit (2013)"}}',
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          timestamp: tailTimestamp + 1,
+        } as unknown as CanonicalHistoryMessage,
+      ],
+    });
+    let continuations = 0;
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: SESSION,
+      barrier: () => path.contextWire.compactionBarrier(SESSION),
+      reseed: (messages) => path.contextWire.reseed(SESSION, messages),
+    });
+    await recovery.recover(async () => {
+      continuations += 1;
+    }, {
+      error: new Error(
+        '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, context window exceeds limit (2013)"}}',
+      ),
+    });
+
+    expect(continuations, 'exactly one retried request').toBe(1);
+    expect(path.compactCommits.map((commit) => commit.method)).toEqual([
+      'deterministic_fallback',
+    ]);
+    // The outage and the refusal: the provider was not asked a third time.
+    expect(providerCalls).toBe(2);
+    // The retried request compiles a window that starts with the summary and
+    // sits below the blocking line.
+    const records = path.contextWire.projection(SESSION)?.project()?.records ?? [];
+    expect(records.length).toBeGreaterThan(0);
+    expect(path.contextWire.windowBytes(SESSION) ?? 0).toBeLessThan(
+      MAX_BYTES * path.blockingBudgetRatio(),
+    );
+  });
+
   it('a blocking crossing mid-turn must cut the window BEFORE the next project() (fact 1: falls until the В1 hook lands)', { timeout: 60_000 }, async () => {
     const path = composeTurnCompactionPath();
 
