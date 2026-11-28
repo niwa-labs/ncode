@@ -13,6 +13,7 @@ import {
   hasMinimaxApiKey,
   listByokRuntimeModels,
   modelConfigForRef,
+  modelThinkingAcceptance,
   normalizeModelThinkingConfig,
   normalizeSupportedVariants,
   routeModelEntries,
@@ -156,6 +157,38 @@ describe('model catalog helpers', () => {
     );
     expect(defaultThinkingVariant({ mode: 'switchable' }, 'none-thinking')).toBe('');
     expect(defaultThinkingVariant({ mode: 'hidden' }, undefined)).toBeUndefined();
+  });
+
+  it("reads the thinking a model accepts from the catalog's thinking mode", () => {
+    // The entries mirror the bundled catalog (`@mavis/config`
+    // minimax-model-catalog.ts). The provider refused a request with thinking
+    // disabled on M3.1-Flash on 2026-11-28, although its variants list a
+    // `none-thinking` entry: only `thinking_config.mode` says what it accepts.
+    expect(
+      modelThinkingAcceptance({
+        reasoning: true,
+        thinking: {
+          effortOptions: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+          defaultEffort: 'default',
+        },
+        thinking_config: { mode: 'forced_on' },
+        variants: { 'none-thinking': { thinking: { type: 'disabled' } } },
+      }),
+    ).toEqual({
+      forcedOn: true,
+      efforts: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+      defaultEffort: 'default',
+    });
+    // A model whose thinking switches off, a model without thinking settings
+    // and a model absent from the catalog: nothing is known.
+    expect(
+      modelThinkingAcceptance({
+        reasoning: true,
+        thinking_config: { mode: 'switchable', default_value: 'true' },
+      }),
+    ).toBeUndefined();
+    expect(modelThinkingAcceptance({ reasoning: true })).toBeUndefined();
+    expect(modelThinkingAcceptance(undefined)).toBeUndefined();
   });
 });
 

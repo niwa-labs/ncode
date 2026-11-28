@@ -9,6 +9,7 @@ import { normalizeContext } from '@earendil-works/pi-ai';
 import type {
   DurableEntryDraft,
   LogEntry,
+  SummaryModelThinking,
   SummaryRequest,
   SummaryResponse,
   SummaryTransport,
@@ -107,6 +108,13 @@ export interface WireSeedModelContext {
   readonly maxOutputTokens?: number;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly thinkingLevel?: string;
+  /** The model the request named for the turn, when it named one; absent when the request named none. */
+  readonly selection?: {
+    readonly providerId?: string;
+    readonly modelId?: string;
+    /** The context window the request chose, when it chose one. */
+    readonly contextLimit?: number;
+  };
 }
 
 export interface ProductUnifiedCompactionOptions<
@@ -146,6 +154,17 @@ export interface ProductUnifiedCompactionOptions<
   readonly requestFork?: boolean;
   readonly operations?: ContextOperationStore;
   readonly onProgress?: (sessionId: string, stage: import('@mavis/context-compaction').CompactionProgressStage) => void;
+  /**
+   * The thinking the model catalog says a model accepts (its
+   * `thinking_config`), read for the seed model when the session's summarizer
+   * is built. The summary request asks for no thinking wherever the model
+   * accepts that; a model that thinks on every request gets its cheapest
+   * effort instead. Absent: nothing is known and the request asks for none.
+   */
+  readonly modelThinking?: (model: {
+    readonly provider: string;
+    readonly modelId: string;
+  }) => SummaryModelThinking | undefined;
   readonly nowMs?: () => number;
 }
 
@@ -214,6 +233,13 @@ interface SessionCompactionLog {
   /** В1: facts of the last committed checkpoint; absent until the first cut. */
   lastCheckpoint?: LastCompactionCheckpoint;
   /**
+   * The commit time of the last canonical summary of the log (Infinity behind
+   * one without a timestamp); absent until the log holds a cut. The append
+   * path reads it where the rebuild tracks `cutAtMs` locally: an answer
+   * appended after a cut carries its usage only when stamped later than it.
+   */
+  lastCutAtMs?: number;
+  /**
    * В1: the CURRENT turn's abort signal for the summary request. Registered
    * by the barrier admission point and SELF-CLEARING on abort: a background
    * job may outlive the turn that registered the signal, and a stale aborted
@@ -250,28 +276,30 @@ export function createProductUnifiedCompaction<
     settings: () => ({}),
     resolveSessionModel: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);
-      return sessionLog.model === undefined
-        ? undefined
-        : {
-            modelKey: {
-              provider: sessionLog.model.provider,
-              modelId: sessionLog.model.modelId,
-            },
-            contextWindowTokens: sessionLog.model.contextWindowTokens,
-            ...(sessionLog.model.maxOutputTokens !== undefined
-              ? { summaryModel: {
-                  provider: sessionLog.model.provider,
-                  modelId: sessionLog.model.modelId,
-                  maxTokens: sessionLog.model.maxOutputTokens,
-                  ...(sessionLog.model.thinkingLevel !== undefined
-                    ? { reasoning: true as const }
-                    : {}),
-                } }
-              : {}),
-            ...(sessionLog.model.thinkingLevel !== undefined
-              ? { summaryThinkingLevel: sessionLog.model.thinkingLevel }
-              : {}),
-          };
+      const seed = sessionLog.model;
+      if (seed === undefined) return undefined;
+      const thinking = options.modelThinking?.({ provider: seed.provider, modelId: seed.modelId });
+      return {
+        modelKey: {
+          provider: seed.provider,
+          modelId: seed.modelId,
+        },
+        contextWindowTokens: seed.contextWindowTokens,
+        ...(seed.maxOutputTokens !== undefined || thinking !== undefined
+          ? { summaryModel: {
+              provider: seed.provider,
+              modelId: seed.modelId,
+              maxTokens: seed.maxOutputTokens ?? seed.contextWindowTokens,
+              ...(seed.maxOutputTokens !== undefined && seed.thinkingLevel !== undefined
+                ? { reasoning: true as const }
+                : {}),
+              ...(thinking !== undefined ? { thinking } : {}),
+            } }
+          : {}),
+        ...(seed.thinkingLevel !== undefined
+          ? { summaryThinkingLevel: seed.thinkingLevel }
+          : {}),
+      };
     },
     summaryTransport: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);
@@ -415,7 +443,7 @@ export function createProductUnifiedCompaction<
         return;
       }
       for (const message of change.messages) {
-        const entry = compactionEntryOf(sessionLog, message, nowMs());
+        const entry = compactionEntryOf(sessionLog, message, nowMs(), sessionLog.lastCutAtMs);
         if (entry !== undefined) sessionLog.entries.push(entry);
       }
     },
@@ -467,10 +495,14 @@ function rebuildSessionLog(
   sessionLog.entries.length = 0;
   sessionLog.counts.clear();
   sessionLog.canonicalEntryIds.length = 0;
+  let cutAtMs: number | undefined;
   for (const message of messages) {
-    const entry = compactionEntryOf(sessionLog, message, timestamp);
-    if (entry !== undefined) sessionLog.entries.push(entry);
+    const entry = compactionEntryOf(sessionLog, message, timestamp, cutAtMs);
+    if (entry === undefined) continue;
+    sessionLog.entries.push(entry);
+    if (entry.kind === COMPACTION_ENTRY_KIND) cutAtMs = cutBoundaryOf(message);
   }
+  sessionLog.lastCutAtMs = cutAtMs;
   // A canonical compactionSummary projects to a checkpoint entry whose
   // first-kept is the NEXT entry (the retained tail — the summary covers
   // everything before it). The projection builds it with an empty reference
@@ -502,8 +534,9 @@ function compactionEntryOf(
   sessionLog: SessionCompactionLog,
   message: unknown,
   timestamp: number,
+  cutAtMs?: number,
 ): LogEntry | undefined {
-  const projection = projectionOf(message, timestamp);
+  const projection = projectionOf(message, timestamp, cutAtMs);
   const entry = projection === undefined ? undefined : logEntry(sessionLog, projection.kind, projection.payload);
   sessionLog.canonicalEntryIds.push(entry?.id);
   return entry;
@@ -514,11 +547,13 @@ function compactionEntryOf(
  * payload only, no identity. Shared by the log projection and by the
  * commit-time cut resolution ({@link resolveCanonicalCutIndex}), which must
  * recompute the SAME content-addressed ids over the CURRENT canonical
- * messages the projection was folded from.
+ * messages the projection was folded from. `cutAtMs` is the commit time of the
+ * last cut behind `message`; an answer carries its usage only past it.
  */
 function projectionOf(
   message: unknown,
   timestamp: number,
+  cutAtMs?: number,
 ): { readonly kind: string; readonly payload: unknown } | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
   const role = Reflect.get(message, 'role');
@@ -563,7 +598,49 @@ function projectionOf(
     setString(payload, 'toolName', Reflect.get(message, 'toolName'));
     if (Reflect.get(message, 'isError') === true) payload.isError = true;
   }
+  if (role === 'assistant') {
+    // The stop reason and the provider usage make the entry a usage anchor for the
+    // compaction package (`estimate.ts` `validUsageAnchor`): the trigger then measures
+    // the window by what the provider counted. Estimated from the transcript alone it
+    // counted neither the system prompt, the tool declarations nor the real tokenizer.
+    setString(payload, 'stopReason', Reflect.get(message, 'stopReason'));
+    // An answer anchors only when it closed AFTER the last cut of the history: one
+    // that closed before it measured the window the cut summarized away. The package
+    // invalidates such a usage through a checkpoint entry after it; this log places
+    // the checkpoint first, so the usage stays out.
+    const answeredAtMs = readNumber(Reflect.get(message, 'timestamp'));
+    if (cutAtMs === undefined || (answeredAtMs !== undefined && answeredAtMs > cutAtMs)) {
+      const usage = readUsageAnchor(Reflect.get(message, 'usage'));
+      if (usage !== undefined) payload.usage = usage;
+    }
+  }
   return { kind: MESSAGE_ENTRY_KIND, payload };
+}
+
+/**
+ * The provider usage in the package's anchor shape (`calculateUsageTokens`:
+ * `totalTokens`, else the sum of its parts). Only finite non-negative counters are
+ * carried, in a fixed key order: the entry id is the digest of the payload, so it must
+ * not depend on the source object's key order or on fields the anchor never reads.
+ */
+function readUsageAnchor(value: unknown): Record<string, number> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const usage: Record<string, number> = {};
+  for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const) {
+    const counter = readNumber(Reflect.get(value, key));
+    if (counter !== undefined && counter >= 0) usage[key] = counter;
+  }
+  return Object.keys(usage).length > 0 ? usage : undefined;
+}
+
+/**
+ * The commit time of a canonical compaction summary: the boundary past which an
+ * answer was measured on the cut window. The minimal legacy form has no timestamp;
+ * nothing behind it is known to be that fresh.
+ */
+function cutBoundaryOf(summary: unknown): number {
+  if (typeof summary !== 'object' || summary === null) return Number.POSITIVE_INFINITY;
+  return readNumber(Reflect.get(summary, 'timestamp')) ?? Number.POSITIVE_INFINITY;
 }
 
 function logEntry(sessionLog: SessionCompactionLog, kind: string, payload: unknown): LogEntry {
@@ -797,8 +874,13 @@ function resolveCanonicalCutIndex(
   const [, kind, digest, occurrenceRaw] = match;
   const occurrence = occurrenceRaw === undefined ? 0 : Number(occurrenceRaw) - 1;
   let seen = 0;
+  let cutAtMs: number | undefined;
   for (let index = 0; index < messages.length; index += 1) {
-    const projection = projectionOf(messages[index], 0);
+    const message = messages[index];
+    const projection = projectionOf(message, 0, cutAtMs);
+    if (projection !== undefined && projection.kind === COMPACTION_ENTRY_KIND) {
+      cutAtMs = cutBoundaryOf(message);
+    }
     if (projection === undefined || projection.kind !== kind) continue;
     const projectionDigest = createHash('sha256')
       .update(JSON.stringify(projection.payload), 'utf-8')
@@ -875,10 +957,24 @@ function createPreparationSummaryTransport(
     if (!session) throw new Error(`Unified compaction transport: session ${sessionId} not found`);
     const agent = await readSessionAgentExecutionSnapshot(options.agents, session);
     if (!agent) throw new Error(`Unified compaction transport: agent of ${sessionId} not found`);
+    const selection = sessionLog.model?.selection;
     const agentConfig = await options.preparation.buildAgentConfig({
       session,
       agent,
       isSessionFirstTurn: false,
+      // The summarizer is bound to the turn's model (its budgets, its attempt
+      // key and its billing attribution name it), so the request reaches that
+      // model: the one the request named for the turn, else the session's own.
+      // No thinking selection rides along: the summary carries its own.
+      ...(selection === undefined
+        ? {}
+        : {
+            model: {
+              ...(selection.providerId === undefined ? {} : { provider_id: selection.providerId }),
+              ...(selection.modelId === undefined ? {} : { model_id: selection.modelId }),
+              ...(selection.contextLimit === undefined ? {} : { contextLimit: selection.contextLimit }),
+            },
+          }),
     });
     const resolved = await options.preparation.resolveModel({
       sessionId,
@@ -889,6 +985,16 @@ function createPreparationSummaryTransport(
     if (!streamFn) {
       throw new Error(`Unified compaction transport: session ${sessionId} resolved no streamFn`);
     }
+    // The model and the thinking the request goes out with. The daemon log
+    // names them: on 2026-11-28 the attempt key named the turn's model while
+    // the request itself went to another one, visible only in the provider's
+    // refusal.
+    log.info('compaction cold request', {
+      session_id: sessionId,
+      model: `${resolved.model.provider}/${resolved.model.id}`,
+      reasoning: request.reasoning,
+      max_output_tokens: request.maxOutputTokens,
+    });
     const streamOptions: Record<string, unknown> = {
       maxTokens: request.maxOutputTokens,
       ...(request.reasoning !== 'off' ? { reasoning: request.reasoning } : {}),

@@ -26,7 +26,10 @@ import {
   minimaxApiBaseUrl,
   minimaxApiModels,
 } from './minimax-api.js';
-import { normalizeModelThinkingEffortOptions } from '../resolution/model-ref.js';
+import {
+  normalizeModelThinkingEffort,
+  normalizeModelThinkingEffortOptions,
+} from '../resolution/model-ref.js';
 
 export {
   MINIMAX_API_DEFAULT_BASE_URL,
@@ -144,6 +147,36 @@ function normalizeThinkingMode(value: unknown): ModelThinkingConfigView['mode'] 
   if (typeof value !== 'string') return undefined;
   const mode = value as ModelThinkingConfigView['mode'];
   return MODEL_THINKING_MODES.has(mode) ? mode : undefined;
+}
+
+/** The thinking a model accepts on a request that brings no thinking selection of its own. */
+export interface ModelThinkingAcceptance {
+  /** The provider runs the model with thinking on every request and refuses to disable it. */
+  readonly forcedOn: true;
+  /** The efforts the model allows. */
+  readonly efforts?: readonly string[];
+  /** The model's own default effort. */
+  readonly defaultEffort?: string;
+}
+
+/**
+ * The catalog's word on whether a request may disable a model's thinking. Only
+ * `thinking_config.mode` decides: `forced_on` names a model the provider runs
+ * with thinking on every request (the variants list of such a model still
+ * shows a `none-thinking` entry the provider refuses). Any other model, and
+ * one absent from the catalog, yield `undefined`: nothing is known.
+ */
+export function modelThinkingAcceptance(
+  model: LocalModelConfig | undefined,
+): ModelThinkingAcceptance | undefined {
+  if (model?.thinking_config?.mode !== 'forced_on') return undefined;
+  const efforts = normalizeModelThinkingEffortOptions(model.thinking?.effortOptions);
+  const defaultEffort = normalizeModelThinkingEffort(model.thinking?.defaultEffort);
+  return {
+    forcedOn: true,
+    ...(efforts === undefined ? {} : { efforts }),
+    ...(defaultEffort === undefined ? {} : { defaultEffort }),
+  };
 }
 
 export function normalizeSupportedVariants(value: unknown): string[] | undefined {

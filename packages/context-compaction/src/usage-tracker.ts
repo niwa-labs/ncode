@@ -151,24 +151,30 @@ export class WindowUsageTracker {
   private checkpointMemberId: string | null = null;
   /** Entries already consumed from the ingested log. */
   private consumed = 0;
+  /**
+   * The first entry of the log the counters were built from. An append-only
+   * log keeps it; a log rebuilt in place replaces every entry object.
+   */
+  private head: LogEntry | undefined;
 
   /**
    * Consumes every entry appended since the last call. `entries` must be the
-   * live append-only session log, oldest first. A shrunk log (never legal)
-   * forces a full re-sync instead of miscounting.
+   * live append-only session log, oldest first. A shrunk log (never legal) or
+   * one rebuilt in place forces a full re-sync instead of miscounting.
    *
    * Every exit path prunes the measurement memos down to the live window, so
    * a scheduler that lives across a whole agent session holds O(window)
    * memoized state, not O(log).
    */
   ingest(entries: readonly LogEntry[]): void {
-    if (entries.length < this.consumed) {
+    if (entries.length < this.consumed || this.isRebuilt(entries)) {
       this.resync(entries);
       this.pruneMemos();
       return;
     }
     while (this.consumed < entries.length) {
       const entry = entries[this.consumed]!;
+      if (this.consumed === 0) this.head = entry;
       this.consumed += 1;
       try {
         this.consume(entry);
@@ -182,6 +188,17 @@ export class WindowUsageTracker {
       }
     }
     this.pruneMemos();
+  }
+
+  /**
+   * Whether the log was rebuilt in place since the counters were built. A
+   * shorter log is one sign; the same length is none: a cut that summarizes
+   * one entry replaces it with a checkpoint, and the count does not say that
+   * the window changed. An append-only log keeps its first entry object; a
+   * rebuilt one does not.
+   */
+  private isRebuilt(entries: readonly LogEntry[]): boolean {
+    return this.consumed > 0 && entries[0] !== this.head;
   }
 
   /**
@@ -277,6 +294,14 @@ export class WindowUsageTracker {
   /** Resets every counter and rebuilds them from one slow `projectContext` pass. */
   private resync(entries: readonly LogEntry[]): void {
     this.clearCounters();
+    // The slow pass covers the WHOLE log, so the cursor must say so. Left
+    // where the incremental loop stopped, the next ingest re-consumed every
+    // entry past the one that forced the re-sync: a reseeded log leads with
+    // its checkpoint, which an empty window cannot mirror, so the kept tail
+    // was counted once more on every later read. After a shrink the stale
+    // cursor sat beyond the log and skipped the entries appended next.
+    this.consumed = entries.length;
+    this.head = entries[0];
     const projected = projectContext(entries);
 
     // Members in log order first; the winning checkpoint member is re-queued

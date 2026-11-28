@@ -27,6 +27,16 @@ const log = createLogger('mcode:compaction');
  */
 export const DEFAULT_SUMMARY_OUTPUT_HOST_CAP = 65536;
 
+/** What a model accepts as a thinking setting, when its catalog says. */
+export interface SummaryModelThinking {
+  /** The provider runs the model with thinking on every request and refuses `'off'`. */
+  readonly forcedOn: true;
+  /** The efforts the model allows. */
+  readonly efforts?: readonly string[];
+  /** The model's own default effort. */
+  readonly defaultEffort?: string;
+}
+
 /** What the compaction core needs to know about the resolved summarizer model. */
 export interface SummaryModel {
   readonly provider: string;
@@ -38,6 +48,11 @@ export interface SummaryModel {
   readonly maxTokens?: number;
   /** Whether the model supports reasoning/thinking at all. */
   readonly reasoning?: boolean;
+  /**
+   * The thinking the model accepts; absent when nothing is known. A model
+   * that thinks on every request cannot be sent `'off'`.
+   */
+  readonly thinking?: SummaryModelThinking;
 }
 
 /** Stop reasons the summary response carries. */
@@ -76,7 +91,7 @@ export interface SummaryRequest {
    * for this summary (never shared with the session route by accident).
    */
   readonly sessionId: string;
-  /** Thinking level of the summarizer; `'off'` unless the model reasons. */
+  /** Thinking level of the summarizer: `'off'` wherever the model accepts it (see {@link resolveSummaryReasoning}). */
   readonly reasoning: 'off' | string;
   readonly signal?: AbortSignal;
 }
@@ -88,11 +103,57 @@ export type SummaryTransport = (request: SummaryRequest) => Promise<SummaryRespo
 export interface ModelSummarizerOptions {
   /** Routing id forwarded when present; otherwise each call gets a fresh one. */
   readonly sessionId?: string;
-  /** Thinking level of the summarizer; `undefined` = `'off'`. */
+  /** Thinking level offered to the summarizer; `undefined` = `'off'`. */
   readonly thinkingLevel?: 'off' | string;
   /** Explicit host cap; default {@link DEFAULT_SUMMARY_OUTPUT_HOST_CAP}. */
   readonly hostOutputCapTokens?: number;
   readonly signal?: AbortSignal;
+}
+
+/** Thinking efforts by rising cost; an effort outside this order has no known rank. */
+const THINKING_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * The effort of the lowest known rank among the allowed efforts and the
+ * model's default. An effort outside {@link THINKING_EFFORT_ORDER} ranks last,
+ * and the first of equal rank wins.
+ */
+function cheapestEffort(thinking: SummaryModelThinking): string | undefined {
+  let cheapest: string | undefined;
+  let cheapestRank = THINKING_EFFORT_ORDER.length;
+  for (const effort of [...(thinking.efforts ?? []), thinking.defaultEffort]) {
+    if (effort === undefined) continue;
+    const rank = THINKING_EFFORT_ORDER.indexOf(effort);
+    if (rank !== -1 && rank < cheapestRank) {
+      cheapest = effort;
+      cheapestRank = rank;
+    } else if (cheapest === undefined) {
+      cheapest = effort;
+    }
+  }
+  return cheapest;
+}
+
+/**
+ * The thinking a summary request asks for. A summary needs no reasoning, so
+ * the request asks for `'off'` wherever the model accepts it. A model that
+ * thinks on every request refuses that (the provider on 2026-11-28: `requires
+ * adaptive thinking; thinking.type="disabled" ... is not allowed`), so its
+ * request carries the model's default effort or the lowest effort it allows,
+ * whichever ranks lower. Any other reasoning model keeps the level a caller
+ * passes; nothing else changes for it.
+ */
+export function resolveSummaryReasoning(
+  model: SummaryModel,
+  thinkingLevel?: 'off' | string,
+): 'off' | string {
+  if (model.thinking?.forcedOn === true) {
+    const cheapest = cheapestEffort(model.thinking);
+    if (cheapest !== undefined) return cheapest;
+  }
+  return model.reasoning === true && thinkingLevel !== undefined && thinkingLevel !== 'off'
+    ? thinkingLevel
+    : 'off';
 }
 
 /**
@@ -152,7 +213,8 @@ export class SummaryRejectedError extends Error {
 /**
  * Adapter turning a provider transport into the pipeline's `Summarizer`:
  * applies the output limit, the routing rules (`cacheRetention: 'none'`,
- * fresh id when absent) and the thinking policy, and rejects unusable
+ * fresh id when absent) and the thinking policy
+ * ({@link resolveSummaryReasoning}), and rejects unusable
  * responses with {@link SummaryRejectedError} BEFORE any checkpoint exists.
  *
  * Each SUCCESSFUL call answers in the {@link SummaryResult} form — the text
@@ -171,10 +233,7 @@ export function createModelSummarizer(
 ): Summarizer {
   const hostCap = options.hostOutputCapTokens ?? DEFAULT_SUMMARY_OUTPUT_HOST_CAP;
   const maxOutputTokens = resolveSummaryMaxOutputTokens(model, hostCap);
-  const reasoning: 'off' | string =
-    model.reasoning === true && options.thinkingLevel !== undefined && options.thinkingLevel !== 'off'
-      ? options.thinkingLevel
-      : 'off';
+  const reasoning = resolveSummaryReasoning(model, options.thinkingLevel);
   return async (prompt: string, fork?: SummaryForkTask): Promise<SummaryResult> => {
     const request: SummaryRequest = {
       prompt,

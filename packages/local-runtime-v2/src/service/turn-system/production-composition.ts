@@ -93,6 +93,7 @@ import type {
   RequiredAgentRuntimeProjector,
 } from './agent-host/events/required-agent-event-delivery.js';
 import { readCompactionCommitMetadata } from './agent-host/compaction/context-compaction.js';
+import { modelConfigForRef, modelThinkingAcceptance } from '../model-system/index.js';
 import {
   createTurnContextWire,
   resolveContextWireEnabled,
@@ -476,6 +477,12 @@ export async function createLocalAgentHost<
         agents: options.product.agents,
         preparation: options.preparation,
         canonicalHistory: options.sessions.canonicalHistory,
+        // The seed model's thinking, read from the live model catalog: a model
+        // that thinks on every request cannot be summarized with thinking off.
+        modelThinking: (model) =>
+          modelThinkingAcceptance(
+            modelConfigForRef(options.product.preparation.configBuilder.config(), model.provider, model.modelId),
+          ),
       })
     : undefined;
   // Fixed one-turn image residency (owner decision 2026-11-08): batch

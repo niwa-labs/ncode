@@ -1382,6 +1382,81 @@ describe("LocalRuntimeTurnExecutor", () => {
       `event:terminal-${RuntimeEventStatus.COMPLETED}`,
     ]);
   });
+
+  it("seeds the context wire with the model the request named for the turn", async () => {
+    // A turn started with an explicit model runs on it instead of the session's
+    // own model. The summary request of the unified compaction reads the seed:
+    // without the selection it reached the session's default model (live on
+    // 2026-11-28: the turn ran on MiniMax-M2.7, the summary named M3.1-Flash).
+    const seed = vi.fn();
+    const runner = new LocalRuntimeTurnExecutor({
+      ...options(async (runInput) => {
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+      contextWire: {
+        seed,
+        projection: () => undefined,
+        observeCommit: vi.fn(),
+        markStale: vi.fn(),
+      } as never,
+    });
+    const base = executionInput();
+    await runner.execute(
+      executionInput({
+        request: {
+          ...base.request,
+          input: {
+            ...base.request.input,
+            model: { providerId: "provider", modelId: "run-model", contextLimit: 120_000 },
+          },
+        },
+      }),
+    );
+
+    expect(seed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "session-1",
+        model: expect.objectContaining({
+          provider: "provider",
+          modelId: "model",
+          selection: { providerId: "provider", modelId: "run-model", contextLimit: 120_000 },
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    { name: "no model", model: undefined },
+    // A selection may adjust a context window or an effort without naming a model.
+    { name: "a context window alone", model: { contextLimit: 120_000 } },
+    { name: "an effort alone", model: { thinking: { effort: "low" } } },
+  ])("seeds no model selection for a turn whose request names $name", async ({ model }) => {
+    const seed = vi.fn();
+    const runner = new LocalRuntimeTurnExecutor({
+      ...options(async (runInput) => {
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+      contextWire: {
+        seed,
+        projection: () => undefined,
+        observeCommit: vi.fn(),
+        markStale: vi.fn(),
+      } as never,
+    });
+    const base = executionInput();
+    await runner.execute(
+      executionInput(
+        model === undefined
+          ? {}
+          : { request: { ...base.request, input: { ...base.request.input, model } as never } },
+      ),
+    );
+
+    expect(seed).toHaveBeenCalledWith(
+      expect.objectContaining({ model: expect.objectContaining({ provider: "provider", modelId: "model" }) }),
+    );
+    expect(seed.mock.calls[0]![0].model).not.toHaveProperty("selection");
+  });
 });
 
 describe("LocalRuntimeTurnExecutor runtime contracts", () => {

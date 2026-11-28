@@ -280,6 +280,50 @@ describe('BackgroundCompactionScheduler triggers', () => {
     expect(outcome).toBeNull();
     expect(summarizer.callCount).toBe(0);
   });
+
+  it('a background crossing whose only large message lies inside the kept tail asks nothing of the summarizer, on every later crossing', async () => {
+    // Live on 2026-11-28 (turn A): a 500 KB prompt on a 200 000-token
+    // window. Two background cycles started (`compaction cycle start
+    // entries=2`, then `entries=3`) and no summary was requested, stored or
+    // refused. The cut keeps the 20 000 most recent tokens; the prompt is
+    // that tail, so nothing older remains to summarize. Each later crossing
+    // costs a local cycle over the window and no provider request.
+    const log = new MemoryLog();
+    log.entries.push(messageEntry(userMessage(filler(500_000))));
+    const summarizer = new RecordingSummarizer('S');
+    let stored: import('../../src/index.js').ReadyCompaction | undefined;
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 200_000 },
+      session: {
+        entries: log.entries,
+        append: async (drafts) => {
+          await log.append(drafts);
+        },
+      },
+      summarizer: summarizer.call,
+      readyStore: {
+        load: async () => stored,
+        save: async (candidate: import('../../src/index.js').ReadyCompaction) => { stored = candidate; },
+        clear: async () => { stored = undefined; },
+      },
+    });
+
+    const first = scheduler.notify();
+    expect(first.level).toBe('background');
+    expect(first.started).toBe(true);
+    expect(await first.job).toBeNull();
+
+    log.entries.push(messageEntry(assistantMessage('an answer to the prompt')));
+    const second = scheduler.notify();
+    expect(second.level).toBe('background');
+    expect(second.started).toBe(true);
+    expect(await second.job).toBeNull();
+
+    expect(summarizer.callCount).toBe(0);
+    expect(stored).toBeUndefined();
+    // Nothing failed either: no failure is counted and no backoff is set.
+    expect(scheduler.failureStatus()).toEqual({ breakerOpen: false, consecutiveFailures: 0 });
+  });
 });
 
 describe('BackgroundCompactionScheduler writer discipline', () => {
