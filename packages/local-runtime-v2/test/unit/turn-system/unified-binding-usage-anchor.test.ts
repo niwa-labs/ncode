@@ -136,7 +136,16 @@ function canonicalAnswer(timestamp: number, usage: ProviderUsage, text = 'answer
   };
 }
 
-function evictedImage(index: number): { readonly type: 'image'; readonly mimeType: string; readonly sha256: string; readonly artifact: string; readonly bytes: number } {
+/** The reference block the durable history stores for an offloaded image (`image-offload.ts`). */
+interface EvictedImage {
+  readonly type: 'image';
+  readonly mimeType: string;
+  readonly sha256: string;
+  readonly artifact: string;
+  readonly bytes: number;
+}
+
+function evictedImage(index: number): EvictedImage {
   return {
     type: 'image',
     mimeType: 'image/png',
@@ -207,13 +216,24 @@ describe('the product binding projects the usage anchor of the unified compactio
     const { wire, model } = compose(512_000);
     wire.seed({
       sessionId: 's',
-      messages: [canonicalUser('question', 1), canonicalAnswer(2, { input: 250_000, output: 2_000, cacheRead: 0, cacheWrite: 0 })],
+      messages: [
+        canonicalUser('question', 1),
+        canonicalAnswer(2, { input: 250_000, output: 2_000, cacheRead: 0, cacheWrite: 0 }),
+      ],
       model,
     });
     wire.observeCommit({
       sessionId: 's',
       reason: 'messageDelta',
-      messages: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'r'.repeat(4_000) }], timestamp: 3 }],
+      messages: [
+        {
+          role: 'toolResult',
+          toolCallId: 'c1',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'r'.repeat(4_000) }],
+          timestamp: 3,
+        },
+      ],
     });
     expect(wire.contextMeasure('s')!.tokens).toBe(253_000);
     wire.observeCommit({
@@ -379,10 +399,22 @@ describe('the product binding projects the usage anchor of the unified compactio
     const answer = canonicalAnswer(2, { input: 8_000, output: 2_000, cacheRead: 240_000, cacheWrite: 2_000 });
     binding.observeSeed({ sessionId: 's', messages: [canonicalUser('question', 1), answer], model });
     const stored = binding.compactionFor('s')!.entries()[1]!.id;
-    // The durable store hands the message back as JSON, with the usage keys in storage order.
+    // The durable store hands the message back as JSON, with the usage keys in
+    // storage order and a cost the anchor does not read.
+    const readBack = {
+      ...answer,
+      usage: {
+        cacheRead: 240_000,
+        cost: { total: 0 },
+        input: 8_000,
+        totalTokens: 252_000,
+        cacheWrite: 2_000,
+        output: 2_000,
+      },
+    };
     binding.observeSeed({
       sessionId: 's',
-      messages: [canonicalUser('question', 1), JSON.parse(JSON.stringify({ usage: { cacheRead: 240_000, cost: { total: 0 }, input: 8_000, totalTokens: 252_000, cacheWrite: 2_000, output: 2_000 }, ...answer }))],
+      messages: [canonicalUser('question', 1), JSON.parse(JSON.stringify(readBack))],
       model,
     });
     expect(binding.compactionFor('s')!.entries()[1]!.id).toBe(stored);
