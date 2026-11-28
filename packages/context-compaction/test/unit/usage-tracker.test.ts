@@ -384,6 +384,39 @@ describe('WindowUsageTracker equals the slow reference on every prefix', () => {
     expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(rebuilt).tokens);
     expect(tracker.usage().bytes).toBe(windowManifestBytes(rebuilt));
   });
+
+  it('a log rebuilt in place to the same length re-syncs instead of miscounting', () => {
+    const tracker = new WindowUsageTracker();
+    // The binding's live log before a cut that summarizes one entry: the kept
+    // tail reaches back into the long answer, so only the first entry goes.
+    const log: LogEntry[] = [
+      messageEntry(userMessage('start')),
+      messageEntry(assistantMessage(filler(4_000), { totalTokens: 95_000 })),
+      messageEntry(userMessage('continue')),
+    ];
+    tracker.ingest(log);
+    expect(tracker.usage().tokens).toBe(95_002);
+    // The cut commits into the SAME array: the checkpoint takes the summarized
+    // entry's place and the kept tail is projected again, without the usage the
+    // answer measured before the cut (a changed payload is another entry id).
+    // Nothing was appended; the length is the same.
+    const kept = [
+      messageEntry(assistantMessage(filler(4_000))),
+      messageEntry(userMessage('continue'), log[2]!.id),
+    ];
+    log.length = 0;
+    log.push(checkpointEntry(1, kept[0]!.id, null, 1), ...kept);
+    tracker.ingest(log);
+    // The pre-cut anchor no longer labels the cut window.
+    expect(tracker.usage().tokens).toBe(1_020);
+    expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(log).tokens);
+    expect(tracker.usage().bytes).toBe(windowManifestBytes(log));
+    // Growth after the rebuild consumes only the appended entries.
+    log.push(messageEntry(userMessage(filler(400))));
+    tracker.ingest(log);
+    expect(tracker.usage().tokens).toBe(estimateProjectedContextTokens(log).tokens);
+    expect(tracker.usage().bytes).toBe(windowManifestBytes(log));
+  });
 });
 
 describe('review round 3 regressions', () => {

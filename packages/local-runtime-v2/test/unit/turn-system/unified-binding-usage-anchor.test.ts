@@ -331,6 +331,8 @@ describe('the product binding projects the usage anchor of the unified compactio
     expect(measure.estimated).toBe(true);
     expect(measure.tokens).toBeLessThan(30_000);
     expect(measure.tokens).toBe(estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens);
+    // The completed fact carries the estimate of the cut window (four entries were summarized).
+    expect(checkpoint.contextUsage).toMatchObject({ usedTokens: measure.tokens, totalCountSource: 'LOCAL_ESTIMATE' });
 
     // The first answer of the new window measured that window; it is stamped after the cut.
     wire.observeCommit({
@@ -339,6 +341,32 @@ describe('the product binding projects the usage anchor of the unified compactio
       messages: [canonicalAnswer(Date.now() + 500, { input: 30_000, output: 400, cacheRead: 0, cacheWrite: 0 })],
     });
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: 30_400, estimated: false, usageAnchorTokens: 30_400 });
+  });
+
+  it('the completed fact carries the estimate of the cut window when the cut summarizes one entry', async () => {
+    const window = 200_000;
+    const { binding, wire, model } = compose(window);
+    // The kept tail (20 000 recent tokens) reaches back into the long answer, so
+    // only the first message is summarized and the log keeps its length.
+    wire.seed({
+      sessionId: 's',
+      messages: [
+        canonicalUser('start', 1),
+        canonicalAnswer(2, { input: 5_000, output: 800, cacheRead: 185_000, cacheWrite: 0 }, 'x'.repeat(600_000)),
+        canonicalUser('continue', 3),
+      ],
+      model,
+    });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 190_802, estimated: false });
+
+    const checkpoint = (await wire.compactionBarrier('s')!.runBlocking())!;
+    expect(checkpoint).toMatchObject({ messagesBefore: 3, messagesAfter: 3 });
+    // The binding rebuilt its log in place; the cut window estimates at 150 025 tokens.
+    const cutWindow = estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens;
+    expect(cutWindow).toBe(150_025);
+    // The fact must not carry the pre-cut reading of the pipeline that ran the job.
+    expect(checkpoint.contextUsage).toMatchObject({ usedTokens: cutWindow, totalCountSource: 'LOCAL_ESTIMATE' });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: cutWindow, estimated: true });
   });
 
   it('an answer whose request started before a cut does not anchor the cut window when it lands after the cut', async () => {
