@@ -2072,6 +2072,7 @@
     "packages/local-runtime-v2/test/integration/steering-delegation.e2e.test.ts",
     "packages/local-runtime-v2/test/integration/turn-done-inventory.e2e.test.ts",
     "packages/local-runtime-v2/test/integration/unified-compaction-turn-barrier.e2e.test.ts",
+    "packages/local-runtime-v2/test/integration/unified-summary-request.integration.test.ts",
     "packages/local-runtime-v2/test/integration/w04-v-l10-parent-input-compaction.e2e.test.ts",
     "packages/local-runtime-v2/test/integration/w10-durable-composition.integration.test.ts",
     "packages/local-runtime-v2/test/unit/agent/agent-import.test.ts",

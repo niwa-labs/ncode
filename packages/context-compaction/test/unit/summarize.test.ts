@@ -127,6 +127,62 @@ describe('createModelSummarizer (routing + rejection, V-K04)', () => {
     expect(reasoning.requests[0]!.reasoning).toBe('high');
   });
 
+  it('a model that thinks on every request gets its cheapest effort, never off', async () => {
+    // The live provider refused the summary request of 2026-11-28: `invalid
+    // params, model "MiniMax-M3.1-Flash" requires adaptive thinking;
+    // thinking.type="disabled" ... is not allowed`. The catalog marks that
+    // model as thinking on every request, with efforts `default` to `max`.
+    const forcedOn = transportReturning({ text: 's', stopReason: 'stop' });
+    await createModelSummarizer(
+      {
+        provider: 'p',
+        modelId: 'm',
+        reasoning: true,
+        thinking: { forcedOn: true, efforts: ['default', 'low', 'medium', 'high', 'max'], defaultEffort: 'default' },
+      },
+      forcedOn.transport,
+      // The turn's own level does not make the summary more expensive.
+      { thinkingLevel: 'high' },
+    )('p');
+    expect(forcedOn.requests[0]!.reasoning).toBe('low');
+
+    // Without the requested level the answer is the same.
+    const unqualified = transportReturning({ text: 's', stopReason: 'stop' });
+    await createModelSummarizer(
+      { provider: 'p', modelId: 'm', thinking: { forcedOn: true, efforts: ['low', 'high'] } },
+      unqualified.transport,
+    )('p');
+    expect(unqualified.requests[0]!.reasoning).toBe('low');
+
+    // A default effort below every other allowed effort is the cheapest.
+    const lowDefault = transportReturning({ text: 's', stopReason: 'stop' });
+    await createModelSummarizer(
+      { provider: 'p', modelId: 'm', thinking: { forcedOn: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'low' } },
+      lowDefault.transport,
+    )('p');
+    expect(lowDefault.requests[0]!.reasoning).toBe('low');
+
+    // An effort outside the known order ranks last; with nothing else known it is still taken.
+    const unranked = transportReturning({ text: 's', stopReason: 'stop' });
+    await createModelSummarizer(
+      { provider: 'p', modelId: 'm', thinking: { forcedOn: true, efforts: ['deep'], defaultEffort: 'deep' } },
+      unranked.transport,
+    )('p');
+    expect(unranked.requests[0]!.reasoning).toBe('deep');
+
+    // A model that accepts disabled thinking keeps off: the request builder
+    // turns a missing level into `thinking: { type: "disabled" }`.
+    const accepting = transportReturning({ text: 's', stopReason: 'stop' });
+    await createModelSummarizer(
+      { provider: 'p', modelId: 'm', reasoning: true, thinking: { forcedOn: false } },
+      accepting.transport,
+    )('p');
+    expect(accepting.requests[0]!.reasoning).toBe('off');
+    const unknown = transportReturning({ text: 's', stopReason: 'stop' });
+    await createModelSummarizer({ provider: 'p', modelId: 'm' }, unknown.transport)('p');
+    expect(unknown.requests[0]!.reasoning).toBe('off');
+  });
+
   it('a rejected response throws SummaryRejectedError BEFORE any caller can publish', async () => {
     const { transport } = transportReturning({ text: 'partial', stopReason: 'length' });
     const summarizer = createModelSummarizer({ provider: 'p', modelId: 'm' }, transport);

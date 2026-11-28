@@ -9,6 +9,7 @@ import { normalizeContext } from '@earendil-works/pi-ai';
 import type {
   DurableEntryDraft,
   LogEntry,
+  SummaryModelThinking,
   SummaryRequest,
   SummaryResponse,
   SummaryTransport,
@@ -146,6 +147,17 @@ export interface ProductUnifiedCompactionOptions<
   readonly requestFork?: boolean;
   readonly operations?: ContextOperationStore;
   readonly onProgress?: (sessionId: string, stage: import('@mavis/context-compaction').CompactionProgressStage) => void;
+  /**
+   * The thinking the model catalog says a model accepts (its
+   * `thinking_config`), read for the seed model when the session's summarizer
+   * is built. The summary request asks for no thinking wherever the model
+   * accepts that; a model that thinks on every request gets its cheapest
+   * effort instead. Absent: nothing is known and the request asks for none.
+   */
+  readonly modelThinking?: (model: {
+    readonly provider: string;
+    readonly modelId: string;
+  }) => SummaryModelThinking | undefined;
   readonly nowMs?: () => number;
 }
 
@@ -257,28 +269,30 @@ export function createProductUnifiedCompaction<
     settings: () => ({}),
     resolveSessionModel: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);
-      return sessionLog.model === undefined
-        ? undefined
-        : {
-            modelKey: {
-              provider: sessionLog.model.provider,
-              modelId: sessionLog.model.modelId,
-            },
-            contextWindowTokens: sessionLog.model.contextWindowTokens,
-            ...(sessionLog.model.maxOutputTokens !== undefined
-              ? { summaryModel: {
-                  provider: sessionLog.model.provider,
-                  modelId: sessionLog.model.modelId,
-                  maxTokens: sessionLog.model.maxOutputTokens,
-                  ...(sessionLog.model.thinkingLevel !== undefined
-                    ? { reasoning: true as const }
-                    : {}),
-                } }
-              : {}),
-            ...(sessionLog.model.thinkingLevel !== undefined
-              ? { summaryThinkingLevel: sessionLog.model.thinkingLevel }
-              : {}),
-          };
+      const seed = sessionLog.model;
+      if (seed === undefined) return undefined;
+      const thinking = options.modelThinking?.({ provider: seed.provider, modelId: seed.modelId });
+      return {
+        modelKey: {
+          provider: seed.provider,
+          modelId: seed.modelId,
+        },
+        contextWindowTokens: seed.contextWindowTokens,
+        ...(seed.maxOutputTokens !== undefined || thinking !== undefined
+          ? { summaryModel: {
+              provider: seed.provider,
+              modelId: seed.modelId,
+              maxTokens: seed.maxOutputTokens ?? seed.contextWindowTokens,
+              ...(seed.maxOutputTokens !== undefined && seed.thinkingLevel !== undefined
+                ? { reasoning: true as const }
+                : {}),
+              ...(thinking !== undefined ? { thinking } : {}),
+            } }
+          : {}),
+        ...(seed.thinkingLevel !== undefined
+          ? { summaryThinkingLevel: seed.thinkingLevel }
+          : {}),
+      };
     },
     summaryTransport: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);

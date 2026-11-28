@@ -78,6 +78,7 @@ export {
 export type {
   ModelSummarizerOptions,
   SummaryModel,
+  SummaryModelThinking,
   SummaryRequest,
   SummaryResponse,
   SummaryStopReason,
