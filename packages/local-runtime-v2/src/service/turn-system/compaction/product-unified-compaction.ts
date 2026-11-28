@@ -108,6 +108,13 @@ export interface WireSeedModelContext {
   readonly maxOutputTokens?: number;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly thinkingLevel?: string;
+  /** The model the request named for the turn, when it named one; absent when the request named none. */
+  readonly selection?: {
+    readonly providerId?: string;
+    readonly modelId?: string;
+    /** The context window the request chose, when it chose one. */
+    readonly contextLimit?: number;
+  };
 }
 
 export interface ProductUnifiedCompactionOptions<
@@ -950,10 +957,24 @@ function createPreparationSummaryTransport(
     if (!session) throw new Error(`Unified compaction transport: session ${sessionId} not found`);
     const agent = await readSessionAgentExecutionSnapshot(options.agents, session);
     if (!agent) throw new Error(`Unified compaction transport: agent of ${sessionId} not found`);
+    const selection = sessionLog.model?.selection;
     const agentConfig = await options.preparation.buildAgentConfig({
       session,
       agent,
       isSessionFirstTurn: false,
+      // The summarizer is bound to the turn's model (its budgets, its attempt
+      // key and its billing attribution name it), so the request reaches that
+      // model: the one the request named for the turn, else the session's own.
+      // No thinking selection rides along: the summary carries its own.
+      ...(selection === undefined
+        ? {}
+        : {
+            model: {
+              ...(selection.providerId === undefined ? {} : { provider_id: selection.providerId }),
+              ...(selection.modelId === undefined ? {} : { model_id: selection.modelId }),
+              ...(selection.contextLimit === undefined ? {} : { contextLimit: selection.contextLimit }),
+            },
+          }),
     });
     const resolved = await options.preparation.resolveModel({
       sessionId,

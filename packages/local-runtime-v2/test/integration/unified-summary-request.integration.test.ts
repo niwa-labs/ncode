@@ -62,7 +62,7 @@ interface Fixture {
   readonly commits: string[];
 }
 
-function fixtureSession(): SessionRecord {
+function fixtureSession(modelId: string): SessionRecord {
   return {
     sessionId: SESSION,
     agentName: "fixture",
@@ -72,7 +72,7 @@ function fixtureSession(): SessionRecord {
     sessionKind: "session",
     archived: false,
     status: "active",
-    effectiveModel: "fixture/default-model",
+    effectiveModel: `fixture/${modelId}`,
     createdAtMs: 1,
     updatedAtMs: 1,
   } as unknown as SessionRecord;
@@ -141,19 +141,10 @@ describe("the cold summary request of the unified compaction", () => {
     );
   });
 
-  /**
-   * The production assembly over the canonical `compact` port (recording). The
-   * preparation port resolves the real pi-ai transport against the fixture.
-   */
-  function compose(options: {
-    readonly modelId: string;
-    /** The catalog fact of the seed model, as the production composition reads it. */
-    readonly thinking?: { readonly forcedOn: boolean };
-    /** The model the turn runs on; the default one is what the session record names. */
-    readonly seedThinkingLevel?: string;
-  }): Fixture {
-    const model: Model<"anthropic-messages"> = {
-      id: options.modelId,
+  /** One provider model of the fixture; `modelId` is what a request body names. */
+  function providerModel(modelId: string): Model<"anthropic-messages"> {
+    return {
+      id: modelId,
       name: "Fixture model",
       api: "anthropic-messages",
       provider: "fixture",
@@ -165,20 +156,51 @@ describe("the cold summary request of the unified compaction", () => {
       maxTokens: MODEL_MAX_TOKENS,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     };
+  }
+
+  /**
+   * The production assembly over the canonical `compact` port (recording). The
+   * preparation port resolves the real pi-ai transport against the fixture,
+   * and it picks the model the way a turn does (`selectRequestedModel`,
+   * session-model-selection.ts): the model the request named, else the
+   * session's own model.
+   */
+  function compose(options: {
+    /** The model the turn runs on (the wire seed's model). */
+    readonly modelId: string;
+    /** The session's own model; the turn's model when the request named none. */
+    readonly sessionModelId?: string;
+    /** The model the request named for the turn, when it named one. */
+    readonly selection?: {
+      readonly providerId: string;
+      readonly modelId: string;
+      readonly contextLimit?: number;
+    };
+    /** The catalog fact of the seed model, as the production composition reads it. */
+    readonly thinking?: { readonly forcedOn: boolean };
+    /** The thinking level the turn runs with. */
+    readonly seedThinkingLevel?: string;
+  }): Fixture {
+    const model = providerModel(options.modelId);
+    const sessionModelId = options.sessionModelId ?? options.modelId;
     const requestedModels: unknown[] = [];
     const commits: string[] = [];
     const canonicalStore: { messages: unknown[] } = { messages: [] };
     const unifiedCompaction = createProductUnifiedCompaction({
-      sessions: { get: async (id) => (id === SESSION ? fixtureSession() : undefined) },
+      sessions: { get: async (id) => (id === SESSION ? fixtureSession(sessionModelId) : undefined) },
       agents: {
         getExecutionSnapshot: async () => ({ agentName: "fixture", systemPrompt: "fixture prompt" }),
       } as AgentExecutionSource,
       preparation: {
-        buildAgentConfig: async (input: { readonly model?: unknown }) => {
+        buildAgentConfig: async (input: { readonly model?: { readonly model_id?: string } }) => {
           requestedModels.push(input.model);
-          return {};
+          return { model: input.model };
         },
-        resolveModel: async () => ({ model, apiKey: "synthetic-key", streamFn: streamSimple }),
+        resolveModel: async ({ agentConfig }: { agentConfig: { model?: { model_id?: string } } }) => ({
+          model: providerModel(agentConfig.model?.model_id ?? sessionModelId),
+          apiKey: "synthetic-key",
+          streamFn: streamSimple,
+        }),
       } as unknown as ProductionAgentPreparation,
       canonicalHistory: {
         readActive: async () => ({ messages: [...canonicalStore.messages], identityVector: [] }),
@@ -236,6 +258,7 @@ describe("the cold summary request of the unified compaction", () => {
         modelId: model.id,
         contextWindowTokens: CONTEXT_WINDOW_TOKENS,
         maxOutputTokens: MODEL_MAX_TOKENS,
+        ...(options.selection === undefined ? {} : { selection: options.selection }),
         ...(options.seedThinkingLevel === undefined ? {} : { thinkingLevel: options.seedThinkingLevel }),
       },
     });
@@ -276,5 +299,34 @@ describe("the cold summary request of the unified compaction", () => {
     expect(fixture.requests[0]!.thinking).toEqual({ type: "disabled" });
     expect(fixture.requests[0]).not.toHaveProperty("output_config");
     expect(fixture.commits).toEqual(["llm_checkpoint"]);
+  });
+
+  it("goes to the model the request named for the turn, not to the session's default model", async () => {
+    // Live on 2026-11-28: the turn ran on MiniMax-M2.7 (`--model`), the
+    // attempt key named M2.7, and the summary request named the profile's
+    // default model, MiniMax-M3.1-Flash. The summarizer is bound to the turn's
+    // model by its budgets, its attempt key and its billing attribution; the
+    // request has to reach that model.
+    const fixture = compose({
+      modelId: "fixture-run-model",
+      sessionModelId: "default-model",
+      selection: { providerId: "fixture", modelId: "fixture-run-model", contextLimit: CONTEXT_WINDOW_TOKENS },
+    });
+    await fixture.contextWire.compactionBarrier(SESSION)!.runBlocking();
+
+    expect(fixture.requestedModels).toEqual([
+      { provider_id: "fixture", model_id: "fixture-run-model", contextLimit: CONTEXT_WINDOW_TOKENS },
+    ]);
+    expect(fixture.requests).toHaveLength(1);
+    expect(fixture.requests[0]!.model).toBe("fixture-run-model");
+    expect(fixture.commits).toEqual(["llm_checkpoint"]);
+  });
+
+  it("a turn on the session's own model keeps summarizing on it", async () => {
+    const fixture = compose({ modelId: "default-model" });
+    await fixture.contextWire.compactionBarrier(SESSION)!.runBlocking();
+
+    expect(fixture.requestedModels).toEqual([undefined]);
+    expect(fixture.requests[0]!.model).toBe("default-model");
   });
 });

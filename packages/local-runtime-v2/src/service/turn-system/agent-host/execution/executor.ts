@@ -31,7 +31,11 @@ import { piCompatibleTurnHistory } from '../history/canonical-history-validation
 import type { CanonicalHistoryMessage } from '../history/contracts.js';
 import type { TurnWireModelContext } from '../../compaction/context-wire.js';
 import { createLogger } from '@mavis/logging';
-import type { AgentExecutionSnapshot, TurnOutputContract } from '../preparation/contracts.js';
+import type {
+  AgentExecutionSnapshot,
+  AgentHostUserInput,
+  TurnOutputContract,
+} from '../preparation/contracts.js';
 import type {
   AgentHostSteeringMessage,
   AgentHostTurnOutcome,
@@ -707,7 +711,11 @@ export class LocalRuntimeTurnExecutor<
     this.options.contextWire?.seed({
       sessionId: input.lease.sessionId,
       messages: providerHistory(input) as readonly CanonicalHistoryMessage[],
-      ...turnWireModelContext(input.preparation.llm.model, input.preparation.llm.thinkingLevel),
+      ...turnWireModelContext(
+        input.preparation.llm.model,
+        input.preparation.llm.thinkingLevel,
+        input.request.input.model,
+      ),
     });
     const contextWireProjection = this.options.contextWire?.projection(input.lease.sessionId);
     const batchMessages = prepareInitialImmediateSendBatch(
@@ -1268,15 +1276,35 @@ function describeUnknownError(error: unknown): string {
 }
 
 /**
+ * The model identity a turn's request named, when it named one. A selection
+ * that names none (a context window or an effort alone) leaves the turn on its
+ * model, and so leaves the summary request.
+ */
+function namedModelSelection(
+  selection: AgentHostUserInput['model'],
+): TurnWireModelContext['selection'] {
+  if (selection?.providerId === undefined && selection?.modelId === undefined) return undefined;
+  return {
+    providerId: selection?.providerId,
+    modelId: selection?.modelId,
+    contextLimit: selection?.contextLimit,
+  };
+}
+
+/**
  * W10: the resolved model facts a turn's context-wire seed carries for the
  * unified compaction seam. A model without a context window yields no model
  * context — that session's pipeline keeps the wire guard alone (never a
- * silently wrong budget).
+ * silently wrong budget). A model the request named for the turn rides along:
+ * the turn runs on it in place of the session's model, and the summary request
+ * of the unified compaction has to reach the same model.
  */
 function turnWireModelContext(
   model: LLMModelConfig['model'],
   thinkingLevel: string | undefined,
+  requestSelection: AgentHostUserInput['model'],
 ): { readonly model?: TurnWireModelContext } {
+  const selection = namedModelSelection(requestSelection);
   const contextWindowTokens = model.contextWindow;
   if (
     typeof contextWindowTokens !== 'number' ||
@@ -1296,6 +1324,7 @@ function turnWireModelContext(
       ...(thinkingLevel !== undefined && thinkingLevel !== 'off'
         ? { thinkingLevel }
         : {}),
+      ...(selection === undefined ? {} : { selection }),
     },
   };
 }

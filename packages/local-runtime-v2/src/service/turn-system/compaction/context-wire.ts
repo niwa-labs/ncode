@@ -1123,6 +1123,20 @@ export interface TurnWireModelContext {
   readonly maxOutputTokens?: number;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly thinkingLevel?: string;
+  /**
+   * The model the request named for this turn, when it named one (an explicit
+   * `--model`, a client's selection): the turn then runs on it instead of the
+   * session's own model, and so does the summary request of the unified
+   * compaction. A selection may name part of the identity; the rest falls
+   * back to the default model, as it does for the turn. Absent when the
+   * request named no model.
+   */
+  readonly selection?: {
+    readonly providerId?: string;
+    readonly modelId?: string;
+    /** The context window the request chose, when it chose one. */
+    readonly contextLimit?: number;
+  };
 }
 
 /** One canonical history commit as the executor's history hook observes it. */
