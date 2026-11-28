@@ -20,7 +20,8 @@
  *   - designated skill assets remain readable; private runtime state and
  *     directory-wide searches require approval, including aliases.
  *   - a write, edit or append into protected service state under the data
- *     directory is refused ahead of every mode, rule and hook
+ *     directory, and a bash command that would change it, is refused ahead
+ *     of every mode, rule, hook and the guard-off early-allow
  *   - rewrittenInput (rm → mavis-trash) survives the ask branch
  *   - localeHint is derived from inline latestUserMessages
  *   - cloud-gateway timeout / block / confirm route to ask-user with
@@ -2455,20 +2456,192 @@ describe('LocalPermissionFacade', () => {
       }
     });
 
-    it('leaves a bash command to the ordinary pipeline', async () => {
-      // How bash commands are checked is a separate change; only the file
-      // tools are refused here.
-      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
-      try {
-        const result = await facade.checkPermission({
-          toolName: 'bash',
-          input: { command: `echo synthetic > ${under(dataDir, 'auth/prod/cn/client/auth.json')}` },
-        });
-        expect(result.behavior).toBe('ask');
-        expect(result.denySource).toBeUndefined();
-      } finally {
-        cleanup(dataDir);
+    describe('bash', () => {
+      // The same roots and names as the file tools, read from a command.
+      const refusals = [
+        ['an output redirect', 'echo synthetic > $/auth/prod/cn/client/auth.json'],
+        ['an append', 'echo synthetic >> $/v2/sessions/session-a/history.jsonl'],
+        ['tee', 'echo synthetic | tee $/sqlite.db'],
+        ['rm', 'rm -rf $/background-tasks/task-1'],
+        ['mv', 'mv ./token.json $/credentials/agent/platform.json'],
+        ['sed -i', 'sed -i s/a/b/ $/v2/sessions/session-a/history.jsonl'],
+        ['chmod', 'chmod -R 000 $/cli-auth'],
+        ['an in-place idiom', "find $/v2 -name '*.json' -delete"],
+        ['an SQL write', 'sqlite3 $/sqlite.db "delete from sessions"'],
+        ['a nested script', 'bash -c "rm -rf $/v2"'],
+        ['eval', 'eval "rm -rf $/v2"'],
+        ['a command behind sudo', 'sudo rm -rf $/v2'],
+      ] as const;
+
+      function refusalResult(
+        command: string,
+        options: Parameters<typeof freshFacade>[0] = {},
+        sessionScope?: 'main',
+      ) {
+        const { facade, dataDir } = freshFacade(options);
+        return facade
+          .checkPermission({
+            toolName: 'bash',
+            input: { command: command.replace('$', dataDir) },
+            ...(sessionScope ? { sessionScope } : {}),
+          })
+          .finally(() => cleanup(dataDir));
       }
+
+      it.each(refusals)('refuses %s without a prompt', async (_label, command) => {
+        const result = await refusalResult(command);
+        expect(result).toMatchObject({
+          behavior: 'deny',
+          denySource: 'safety-immune',
+          decidedBy: 'rule',
+          ruleKind: 'builtin',
+        });
+        expect(result.reason).toContain('Local hard safety policy blocked bash');
+        expect(result.reason).toMatch(
+          /No Session may write, move or delete it, in any permission mode, and no rule can allow it/,
+        );
+        expect(result.reason).toMatch(
+          /A command or script that names it next to a file-writing call counts as writing it/,
+        );
+      });
+
+      it.each(['default', 'auto', 'bypassPermissions', 'off'] as const)(
+        'refuses it in %s mode',
+        async (permissionMode) => {
+          const result = await refusalResult('echo synthetic > $/auth/prod/cn/client/auth.json', {
+            permissionMode,
+          });
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        },
+      );
+
+      it('is not allowed by a whole-tool allow rule', async () => {
+        const { facade, ruleStore, dataDir } = freshFacade({ permissionMode: 'default' });
+        try {
+          await ruleStore.applyUpdate({
+            type: 'addRules',
+            source: 'global',
+            destination: 'global',
+            behavior: 'allow',
+            rules: [{ tool_name: 'bash' }],
+          });
+          // Control: the rule does allow an ordinary write outside the workspace.
+          const ordinary = await facade.checkPermission({
+            toolName: 'bash',
+            input: { command: `echo synthetic > ${path.join(tmpdir(), 'aa-outside', 'bash.md')}` },
+          });
+          expect(ordinary.behavior).toBe('allow');
+
+          const result = await facade.checkPermission({
+            toolName: 'bash',
+            input: { command: `echo synthetic > ${under(dataDir, 'local-runtime.auth.json')}` },
+          });
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        } finally {
+          cleanup(dataDir);
+        }
+      });
+
+      it('is refused with the destructive-delete guard disabled', async () => {
+        // The switch only says whether a delete is recoverable; it does not
+        // reach the runtime's own state.
+        const options = { permissionMode: 'default' as const, dangerousCommandGateEnabled: false };
+        const result = await refusalResult('rm -rf $/v2', options, 'main');
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+
+        // Control: an ordinary delete still runs as written.
+        const ordinary = await refusalResult('rm -rf ./tmp-build', options, 'main');
+        expect(ordinary.behavior).toBe('allow');
+        expect(ordinary.reason).toMatch(/destructive-delete guard is disabled/);
+      });
+
+      it('refuses the default data directory under the home directory, tilde included', async () => {
+        const homeDataDir = path.join(homedir(), '.minimax');
+        const result = await refusalResult('rm -rf ~/.minimax/v2');
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        expect(result.reason).toContain(`under "${homeDataDir}"`);
+      });
+
+      it('refuses a relative target that lands under the data directory', async () => {
+        const workspaceDir = mkdtempSync(path.join(tmpdir(), 'aa-protected-bash-ws-'));
+        const request = {
+          toolName: 'bash',
+          sessionId: 'session-a',
+          input: { command: 'rm -rf session-b' },
+        } as const;
+        // The Session workspace sits inside the v2 tree, so a relative target reaches it.
+        const { facade, dataDir } = freshFacade({
+          session: (dir) => ({
+            id: 'session-a',
+            agentName: 'fixture-agent',
+            workspaceDir: under(dir, 'v2/worktrees/wt'),
+          }),
+        });
+        try {
+          const result = await facade.checkPermission(request);
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+          expect(result.reason).toContain(`under "${dataDir}"`);
+        } finally {
+          cleanup(dataDir);
+        }
+
+        // Control: from a workspace outside the data directory the same command
+        // gets its ordinary decision.
+        const { facade: ordinaryFacade, dataDir: ordinaryDataDir } = freshFacade({
+          session: { id: 'session-a', agentName: 'fixture-agent', workspaceDir },
+        });
+        try {
+          const ordinary = await ordinaryFacade.checkPermission(request);
+          expect(ordinary.denySource).toBeUndefined();
+        } finally {
+          cleanup(ordinaryDataDir);
+          cleanup(workspaceDir);
+        }
+      });
+
+      it('refuses a relative target from the home directory', async () => {
+        // Without a Session the command runs in the home directory.
+        const result = await refusalResult('rm -rf .minimax/v2');
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+      });
+
+      it('leaves a target the runtime issued to the ordinary pipeline', async () => {
+        const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+        const plan = under(dataDir, 'v2/sessions/session-a/artifacts/plan.md');
+        try {
+          const result = await facade.checkPermission({
+            toolName: 'bash',
+            input: { command: `echo synthetic > ${plan}` },
+            trustedExactWritePaths: [plan],
+          });
+          // The ordinary pipeline allows a write to the exact target it was
+          // handed, as it does for the write tool.
+          expect(result).toMatchObject({ behavior: 'allow' });
+          expect(result.denySource).toBeUndefined();
+        } finally {
+          cleanup(dataDir);
+        }
+      });
+
+      it('keeps the ordinary decision outside the protected locations', async () => {
+        // The command runs in the home directory, so this is a workspace boundary write.
+        const result = await refusalResult('echo synthetic > /opt/ncode-fixture/outside/notes.md');
+        expect(result).toMatchObject({ behavior: 'ask', hookAutoApprovalEligible: true });
+        expect(result.denySource).toBeUndefined();
+
+        // A copy out of service state only reads it.
+        const copy = await refusalResult(
+          'cp $/auth/prod/cn/client/auth.json ' + path.join(tmpdir(), 'aa-outside', 'copy.json'),
+        );
+        expect(copy.denySource).toBeUndefined();
+      });
+
+      it('still asks for reading private runtime data', async () => {
+        const result = await refusalResult('cat $/auth/prod/cn/client/auth.json');
+        expect(result.behavior).toBe('ask');
+        expect(result.bypassImmune).toBe(true);
+        expect(result.denySource).toBeUndefined();
+      });
     });
   });
 

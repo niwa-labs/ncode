@@ -10,13 +10,16 @@
  * Port of the MiniMax Code 0.7.8 protected-state rule. The reference matches
  * the literal target only; here `~` is expanded and symlinks are resolved
  * too, because the built-in file tools do both.
+ *
+ * `bash` is checked against the same roots and names by
+ * `protected-service-bash.ts`.
  */
 
 import path from 'node:path';
 import { resolveExistingPath } from './fs-permission.js';
 import { isSameResolvedPath } from './path-identity.js';
 
-/** File tools whose target is checked. `bash` gets its own check. */
+/** File tools whose target is checked. `bash` has its own check against the same roots. */
 const PROTECTED_SERVICE_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'append']);
 
 /** Input fields that carry a file tool's target. Each of them is checked. */
@@ -98,6 +101,49 @@ export function protectedServiceRoots(dataDir: string, homeDir: string): Protect
 }
 
 /**
+ * The roots of one request, with the exact targets the runtime issued for it.
+ * A candidate that is one of those targets is never protected; the ordinary
+ * pipeline decides about it. The file-tool rule and the bash rule share it,
+ * so there is one list of roots and one exemption.
+ */
+export type ProtectedServiceMatcher = {
+  readonly roots: readonly ProtectedServiceRoot[];
+  /** Whether `candidate`, as written or with its links resolved, is a target the runtime issued. */
+  isTrusted(candidate: string, canonical?: string): boolean;
+  /**
+   * The root whose protected state `candidate` lies in, as written or with
+   * its links resolved, or `undefined` when it is none of them.
+   */
+  rootFor(candidate: string, canonical?: string): ProtectedServiceRoot | undefined;
+};
+
+export function protectedServiceMatcher(
+  dataDir: string,
+  homeDir: string,
+  trustedExactWritePaths: readonly string[] = [],
+): ProtectedServiceMatcher {
+  const roots = protectedServiceRoots(dataDir, homeDir);
+  const trusted = trustedExactWritePaths.map((trustedPath) => path.resolve(trustedPath));
+  const isTrusted = (candidate: string, canonical: string = candidate): boolean =>
+    trusted.some(
+      (trustedPath) =>
+        isSameResolvedPath(trustedPath, candidate) || isSameResolvedPath(trustedPath, canonical),
+    );
+  return {
+    roots,
+    isTrusted,
+    rootFor(candidate, canonical = candidate) {
+      if (isTrusted(candidate, canonical)) return undefined;
+      return roots.find(
+        (root) =>
+          isProtectedServicePath(root.resolvedRoot, candidate) ||
+          isProtectedServicePath(root.canonicalRoot, canonical),
+      );
+    },
+  };
+}
+
+/**
  * Whether `candidatePath` is a protected name inside `rootDirectory`.
  *
  * Only the first-level name is examined: a protected directory is protected
@@ -134,26 +180,20 @@ export function protectedServiceWrite(
 ): { readonly rootDirectory: string } | undefined {
   if (!isProtectedServiceWriteTool(input.toolName)) return undefined;
 
-  const trusted = (input.trustedExactWritePaths ?? []).map((trustedPath) =>
-    path.resolve(trustedPath),
+  const matcher = protectedServiceMatcher(
+    input.dataDir,
+    input.homeDir,
+    input.trustedExactWritePaths,
   );
 
-  for (const root of protectedServiceRoots(input.dataDir, input.homeDir)) {
+  for (const root of matcher.roots) {
     for (const field of TARGET_FIELDS) {
       const target = input.toolInput[field];
       if (typeof target !== 'string' || !target) continue;
 
       for (const candidate of candidatePaths(target, input.relativeBases, input.homeDir)) {
         const canonical = resolveExistingPath(candidate);
-        if (
-          trusted.some(
-            (trustedPath) =>
-              isSameResolvedPath(trustedPath, candidate) ||
-              isSameResolvedPath(trustedPath, canonical),
-          )
-        ) {
-          continue;
-        }
+        if (matcher.isTrusted(candidate, canonical)) continue;
         if (
           isProtectedServicePath(root.resolvedRoot, candidate) ||
           isProtectedServicePath(root.canonicalRoot, canonical)
@@ -175,13 +215,37 @@ export function formatProtectedServiceWriteRefusal(
   toolName: string,
   rootDirectory: string,
 ): string {
+  return formatRefusal(toolName, rootDirectory, 'this path is', '');
+}
+
+/**
+ * The refusal for a bash command that would change protected service state.
+ * Besides the directory it says why a command that only names the path next
+ * to a write is refused.
+ */
+export function formatProtectedServiceBashRefusal(rootDirectory: string): string {
+  return formatRefusal(
+    'bash',
+    rootDirectory,
+    'this command targets',
+    ' A command or script that names it next to a file-writing call counts as writing it.',
+  );
+}
+
+function formatRefusal(
+  toolName: string,
+  rootDirectory: string,
+  subject: string,
+  commandNote: string,
+): string {
   return (
-    `Local hard safety policy blocked ${toolName}: this path is the running Ncode app's own state ` +
+    `Local hard safety policy blocked ${toolName}: ${subject} the running Ncode app's own state ` +
     `under "${rootDirectory}" (its databases, sign-in credentials, session history or ` +
     'background-task records). No Session may write, move or delete it, in any permission mode, ' +
-    'and no rule can allow it. Reading it is fine: to work on a copy, copy it out with one plain ' +
-    'cp, Copy-Item or robocopy command and point the script at the copy. Do not try another way ' +
-    'to change it; if the user needs it changed, ask them to quit Ncode and do it themselves.'
+    `and no rule can allow it.${commandNote} Reading it is fine: to work on a copy, copy it out ` +
+    'with one plain cp, Copy-Item or robocopy command and point the script at the copy. Do not ' +
+    'try another way to change it; if the user needs it changed, ask them to quit Ncode and do ' +
+    'it themselves.'
   );
 }
 

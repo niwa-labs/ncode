@@ -40,6 +40,7 @@
       "packages/agent-modules/mcp/test/transport-factory.test.ts",
       "packages/agent-modules/permission/test/unit/permission/bash-policy-regressions.test.ts",
       "packages/agent-modules/permission/test/unit/permission/cloud-classify-client.test.ts",
+      "packages/agent-modules/permission/test/unit/permission/protected-service-bash.test.ts",
       "packages/agent-modules/permission/test/unit/permission/protected-service-paths.test.ts",
       "packages/agent-modules/runaway-guard/test/guard.test.ts",
       "packages/agent-modules/system-reminder/test/todo-snapshot-key.test.ts",
