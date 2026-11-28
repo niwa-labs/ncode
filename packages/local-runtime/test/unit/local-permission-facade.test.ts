@@ -2605,6 +2605,33 @@ describe('LocalPermissionFacade', () => {
         expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
       });
 
+      it('refuses the deletion of a directory that holds a root', async () => {
+        const result = await refusalResult('rm -rf $');
+        expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+      });
+
+      it('keeps the bash checker\'s reason for a dangerous removal that it refuses itself', async () => {
+        // `/` and `~` are refused by the bash checker; its reason is the one kept.
+        for (const command of ['rm -rf /', 'rm -rf ~']) {
+          const result = await refusalResult(command);
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+          expect(result.reason).not.toMatch(/the running Ncode app's own state/);
+          expect(result.reason).toMatch(/recursive deletion targets a root or home directory/);
+        }
+      });
+
+      it('refuses a root deletion itself when the early-allow would skip that refusal', async () => {
+        // With the guard disabled for the main window, a delete-shaped command
+        // is allowed as written before the bash checker's own refusal of `/`
+        // and `~` is reached. The service state inside them is still refused.
+        const options = { permissionMode: 'default' as const, dangerousCommandGateEnabled: false };
+        for (const command of ['rm -rf /', 'rm -rf ~']) {
+          const result = await refusalResult(command, options, 'main');
+          expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+          expect(result.reason).toMatch(/this command targets the running Ncode app's own state/);
+        }
+      });
+
       it('leaves a target the runtime issued to the ordinary pipeline', async () => {
         const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
         const plan = under(dataDir, 'v2/sessions/session-a/artifacts/plan.md');

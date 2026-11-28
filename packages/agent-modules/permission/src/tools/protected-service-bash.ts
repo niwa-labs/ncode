@@ -249,6 +249,12 @@ export type ProtectedServiceBashInput = {
   readonly relativeBases: readonly string[];
   /** Exact files the runtime issued to the caller; a target that is one of them is not refused. */
   readonly trustedExactWritePaths?: readonly string[];
+  /**
+   * Whether the bash checker refuses a dangerous removal (`/`, `~`) on its own.
+   * Where it does, such a deletion keeps that refusal and its reason. Off
+   * only when the owner of the pipeline lets a delete run as written anyway.
+   */
+  readonly dangerousRemovalRefused?: boolean;
 };
 
 type MentionPattern = {
@@ -272,6 +278,8 @@ type CheckContext = {
   readonly homeDir: string;
   /** The Session's directories: a relative path lands under one of them. */
   readonly bases: readonly string[];
+  /** Whether the bash checker refuses `/`, `~` and the like on its own. */
+  readonly dangerousRemovalRefused: boolean;
   /** Directories a `cd` in the command reaches that lie in, or around, a root. */
   protectedDirectories: readonly ProtectedDirectory[];
 };
@@ -337,6 +345,7 @@ export async function protectedServiceBashWrite(
     }),
     homeDir: input.homeDir,
     bases: [...new Set(input.relativeBases.filter((base) => Boolean(base)))],
+    dangerousRemovalRefused: input.dangerousRemovalRefused !== false,
     protectedDirectories: [],
   };
   const root = await shellHits(context, input.command, true);
@@ -907,12 +916,16 @@ function skipPrivilegeWrapper(words: readonly string[], index: number): number {
  * Whether an intent changes protected state: its target as written and with
  * its links resolved, the part after a wildcard, and — for a deletion — a
  * directory that holds the root.
+ *
+ * `refusedAsDangerous` marks a target of `rm` or `mv`: when the bash checker
+ * refuses it as a dangerous removal, this check stands back and keeps that
+ * reason. The commands added below have no such refusal.
  */
 function intentHitsRoot(
   context: CheckContext,
   intent: PathCapabilityIntent,
   bases: readonly string[],
-  dangerousRemovalRefused: boolean,
+  refusedAsDangerous: boolean,
 ): ProtectedServiceRoot | undefined {
   const target = intent.path;
   if (!target) return undefined;
@@ -942,11 +955,15 @@ function intentHitsRoot(
       if (expanded) return expanded;
     }
     // Deleting a directory deletes the root with it. `/`, `~` and the other
-    // dangerous removals are refused by the bash checker with their own reason.
+    // dangerous removals keep the bash checker's own refusal, where it has one.
     if (
       intent.action === 'delete' &&
       !rest &&
-      !(dangerousRemovalRefused && isDangerousRemovalPath(candidate, context.homeDir)) &&
+      !(
+        refusedAsDangerous &&
+        context.dangerousRemovalRefused &&
+        isDangerousRemovalPath(candidate, context.homeDir)
+      ) &&
       !context.matcher.isTrusted(candidate, canonical)
     ) {
       const holder = context.matcher.roots.find(

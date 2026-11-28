@@ -1399,7 +1399,15 @@ export class LocalPermissionFacade {
     const refusal =
       command === undefined
         ? protectedServiceWrite({ ...common, toolName: params.toolName, toolInput: params.input })
-        : await protectedServiceBashWrite({ ...common, command });
+        : await protectedServiceBashWrite({
+            ...common,
+            command,
+            // The bash checker's own refusal of `/` and `~` is not reached when
+            // the guard-off early-allow lets a delete run as written instead.
+            dangerousRemovalRefused:
+              resolveDeleteGuardEnforced(this.deps.configGetter(), params.sessionScope) ||
+              !isDeleteLikeCommand(command),
+          });
     if (!refusal) return { workingDirectory: resolvedWorkingDirectory };
     return {
       workingDirectory: resolvedWorkingDirectory,

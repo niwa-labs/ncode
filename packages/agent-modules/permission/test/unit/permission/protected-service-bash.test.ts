@@ -134,6 +134,20 @@ describe('protectedServiceBashWrite: targets the command writes or deletes', () 
     await allows('rm -rf /synthetic/home');
   });
 
+  it('refuses a dangerous removal itself where the bash checker does not', async () => {
+    // The owner of the pipeline says that refusal is not reached: a directory
+    // that holds a root is then refused here, whatever else it is.
+    const overrides = { dangerousRemovalRefused: false };
+    await refuses('rm -rf /', overrides);
+    await refuses('rm -rf ~', overrides);
+    await refuses('rm -rf /synthetic', overrides);
+    await refuses('rm -rf /synthetic/home', overrides);
+    await refuses('rm -rf /synthetic/home/', overrides);
+    // It still only refuses what holds a root.
+    await allows('rm -rf /synthetic/workspace', overrides);
+    await allows('rm -rf /elsewhere', overrides);
+  });
+
   it('reads a relative target after the cd before it', async () => {
     await refuses(`cd ${dataDir} && rm -rf v2`);
     await refuses(`cd ${dataDir}/v2/sessions; rm -rf session-a`);
