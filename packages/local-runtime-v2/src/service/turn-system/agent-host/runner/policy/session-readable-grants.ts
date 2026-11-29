@@ -1,0 +1,209 @@
+import path from 'node:path';
+import type { PiTurnRunnerLogger } from '@mavis/agent-core/pi-turn-runner';
+
+import type {
+  FrozenPluginAgentSource,
+  SessionAgentDefinition,
+} from '../../../../session-system/index.js';
+import {
+  pluginAgentKey,
+  type AgentHostTurnCapabilityLifecycle,
+  type AgentHostTurnPluginAgent,
+  type AgentHostTurnSkillCapability,
+} from '../../assembly/turn-capability-lifecycle.js';
+
+/** Maximum parent/side-chat hops walked when collecting Session readable grants. */
+export const MAX_LINEAGE_DEPTH = 8;
+
+export interface SessionReadableGrantLineageNode {
+  readonly parentSessionId?: string | null;
+  readonly sideChatOrigin?: {
+    readonly mainSessionId?: string | null;
+  } | null;
+}
+
+export interface SessionReadableGrantSource {
+  readonly kind: string;
+  resolve(lineage: readonly string[]): Promise<readonly string[]> | readonly string[];
+}
+
+export interface SessionReadableGrantResolverOptions {
+  readonly loadSession: (
+    sessionId: string,
+  ) => Promise<SessionReadableGrantLineageNode | null | undefined>;
+  readonly sources: readonly SessionReadableGrantSource[];
+  readonly logger?: PiTurnRunnerLogger;
+}
+
+/**
+ * Resolves host-trusted readable paths inside the private runtime root for the
+ * active Session and its ancestor/main-chat lineage. Source failures fail open
+ * to an empty grant list so a transient lookup error never blocks a tool call.
+ */
+export function createSessionReadableGrantResolver(
+  options: SessionReadableGrantResolverOptions,
+): (sessionId: string) => Promise<readonly string[]> {
+  return async (sessionId: string): Promise<readonly string[]> => {
+    const startId = sessionId.trim();
+    if (!startId || options.sources.length === 0) return [];
+    const lineage = await collectSessionLineage(startId, options.loadSession, options.logger);
+    const results = await Promise.all(
+      options.sources.map(async (source) => {
+        try {
+          return await source.resolve(lineage);
+        } catch (error) {
+          options.logger?.warn?.(
+            {
+              session_id: startId,
+              source: source.kind,
+              error: describeGrantError(error),
+            },
+            'permission.session_readable_grant_source_failed',
+          );
+          return [];
+        }
+      }),
+    );
+    const granted = new Set<string>();
+    for (const paths of results) {
+      for (const candidate of paths) {
+        const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+        if (trimmed) granted.add(trimmed);
+      }
+    }
+    return [...granted];
+  };
+}
+
+/** Grants read access to each captured plugin skill's directory (`dirname(location)`). */
+export function pluginSkillsGrantSource(options: {
+  readonly capturedSkills: (
+    sessionId: string,
+  ) => readonly Pick<AgentHostTurnSkillCapability, 'location'>[];
+}): SessionReadableGrantSource {
+  return {
+    kind: 'plugin-skills',
+    resolve: (lineage) => {
+      const dirs: string[] = [];
+      for (const sessionId of lineage) {
+        for (const skill of options.capturedSkills(sessionId)) {
+          const location = typeof skill.location === 'string' ? skill.location.trim() : '';
+          if (location) dirs.push(path.dirname(location));
+        }
+      }
+      return dirs;
+    },
+  };
+}
+
+/**
+ * Grants read access to a loaded plugin agent's package root when a Session in
+ * the lineage is bound to that plugin agent by both normalized `scopedName` and
+ * `packageDigest`.
+ */
+export function pluginAgentPackageGrantSource(options: {
+  readonly capturedAgents: (
+    sessionId: string,
+  ) => readonly Pick<AgentHostTurnPluginAgent, 'scopedName' | 'packageDigest' | 'pluginRoot'>[];
+  readonly pluginAgentOf: (
+    sessionId: string,
+  ) =>
+    | Promise<Pick<FrozenPluginAgentSource, 'scopedName' | 'packageDigest'> | undefined>
+    | Pick<FrozenPluginAgentSource, 'scopedName' | 'packageDigest'>
+    | undefined;
+}): SessionReadableGrantSource {
+  return {
+    kind: 'plugin-agent-package',
+    resolve: async (lineage) => {
+      const agents = lineage.flatMap((sessionId) => options.capturedAgents(sessionId));
+      if (agents.length === 0) return [];
+      const roots: string[] = [];
+      for (const sessionId of lineage) {
+        const matching = await options.pluginAgentOf(sessionId);
+        if (!matching) continue;
+        const matchingKey = pluginAgentKey(matching.scopedName);
+        for (const agent of agents) {
+          if (
+            pluginAgentKey(agent.scopedName) === matchingKey &&
+            agent.packageDigest === matching.packageDigest
+          ) {
+            const pluginRoot =
+              typeof agent.pluginRoot === 'string' ? agent.pluginRoot.trim() : '';
+            if (pluginRoot) roots.push(pluginRoot);
+          }
+        }
+      }
+      return roots;
+    },
+  };
+}
+
+/** Builds the plugin-backed readable grant sources from the active turn capability lease. */
+export function createPluginReadableGrantSources(
+  turnCapabilities: Pick<AgentHostTurnCapabilityLifecycle, 'capturedCapabilities'> | undefined,
+  options: {
+    readonly getSessionAgentDefinition: (
+      sessionId: string,
+    ) => Promise<SessionAgentDefinition | undefined>;
+  },
+): readonly SessionReadableGrantSource[] {
+  if (!turnCapabilities) return [];
+  return [
+    pluginSkillsGrantSource({
+      capturedSkills: (sessionId) =>
+        turnCapabilities.capturedCapabilities(sessionId).flatMap((view) => view.skills),
+    }),
+    pluginAgentPackageGrantSource({
+      capturedAgents: (sessionId) =>
+        turnCapabilities.capturedCapabilities(sessionId).flatMap((view) => view.agents ?? []),
+      pluginAgentOf: async (sessionId) => {
+        const record = await options.getSessionAgentDefinition(sessionId);
+        return record?.definition.definitionVersion === 2
+          ? record.definition.pluginSource
+          : undefined;
+      },
+    }),
+  ];
+}
+
+async function collectSessionLineage(
+  startId: string,
+  loadSession: SessionReadableGrantResolverOptions['loadSession'],
+  logger?: PiTurnRunnerLogger,
+): Promise<readonly string[]> {
+  const lineage: string[] = [];
+  const visited = new Set<string>([startId]);
+  const queue: Array<{ readonly sessionId: string; readonly depth: number }> = [
+    { sessionId: startId, depth: 0 },
+  ];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    lineage.push(current.sessionId);
+    if (current.depth >= MAX_LINEAGE_DEPTH) continue;
+    let session: SessionReadableGrantLineageNode | null | undefined;
+    try {
+      session = await loadSession(current.sessionId);
+    } catch (error) {
+      logger?.warn?.(
+        {
+          session_id: current.sessionId,
+          error: describeGrantError(error),
+        },
+        'permission.session_readable_grant_lineage_load_failed',
+      );
+      continue;
+    }
+    if (!session) continue;
+    for (const candidate of [session.parentSessionId, session.sideChatOrigin?.mainSessionId]) {
+      const nextId = typeof candidate === 'string' ? candidate.trim() : '';
+      if (!nextId || visited.has(nextId)) continue;
+      visited.add(nextId);
+      queue.push({ sessionId: nextId, depth: current.depth + 1 });
+    }
+  }
+  return lineage;
+}
+
+function describeGrantError(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 1_024);
+}

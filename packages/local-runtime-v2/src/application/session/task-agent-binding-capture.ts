@@ -24,6 +24,7 @@ import { toLegacyTaskSessionBinding } from '../../service/session-system/index.j
 import type {
   CapturedTaskAgentBinding,
   FrozenAgentExecutionDefinition,
+  FrozenPluginAgentSource,
   LegacyFrozenAgentExecutionDefinition,
   SessionRecord,
   SessionAgentDefinitionBackfill,
@@ -200,6 +201,7 @@ async function captureDefinition(
     variant,
     thinking,
     ownerInstanceId,
+    ...(input.pluginAgent ? { pluginSource: buildFrozenPluginAgentSource(input.pluginAgent) } : {}),
   });
 }
 
@@ -306,6 +308,7 @@ function buildCapturedDefinition(input: {
   readonly variant?: string;
   readonly thinking?: ConversationModelThinkingSelection;
   readonly ownerInstanceId?: string;
+  readonly pluginSource?: FrozenPluginAgentSource;
 }) {
   const agentDefinition = buildAgentDefinition(input);
   return {
@@ -334,12 +337,14 @@ function buildAgentDefinition(input: {
   readonly variant?: string;
   readonly thinking?: ConversationModelThinkingSelection;
   readonly ownerInstanceId?: string;
+  readonly pluginSource?: FrozenPluginAgentSource;
 }) {
   return {
     definition: {
       definitionVersion: 2 as const,
       exactOwnerName: input.profile.exactOwnerName,
       ...(input.ownerInstanceId ? { ownerInstanceId: input.ownerInstanceId } : {}),
+      ...(input.pluginSource ? { pluginSource: input.pluginSource } : {}),
       systemPrompt: input.frozenSurface.systemPrompt,
       ...(input.frozenSurface.promptSnapshot
         ? { promptSnapshot: input.frozenSurface.promptSnapshot }
@@ -365,6 +370,28 @@ function buildAgentDefinition(input: {
         isDefaultWorkspace: input.session.isDefaultWorkspace === true,
       },
     },
+  };
+}
+
+function buildFrozenPluginAgentSource(
+  declaration: ConversationTaskPluginAgent,
+): FrozenPluginAgentSource {
+  const rawFormat = Reflect.get(declaration, 'sourceFormat');
+  const format: FrozenPluginAgentSource['format'] =
+    rawFormat === '\u0063\u006c\u0061\u0075\u0064\u0065'
+      ? '\u0063\u006c\u0061\u0075\u0064\u0065'
+      : 'minimax';
+  const rawOrigin = Reflect.get(declaration, 'origin') ?? declaration.sourceKind;
+  const origin: FrozenPluginAgentSource['origin'] =
+    rawOrigin === 'official' || rawOrigin === 'local' ? rawOrigin : undefined;
+  return {
+    kind: 'plugin',
+    pluginName: declaration.pluginName,
+    format,
+    agentName: declaration.agentName,
+    scopedName: declaration.name,
+    packageDigest: declaration.packageDigest,
+    ...(origin ? { origin } : {}),
   };
 }
 

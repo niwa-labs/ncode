@@ -120,6 +120,7 @@ export interface LocalTurnPermissionDecisionSource {
     readonly signal?: AbortSignal;
     readonly channelContext?: AgentHostChannelContext;
     readonly trustedExactWritePaths: readonly string[];
+    readonly sessionOwnedReadablePaths?: readonly string[];
   }): Promise<LocalTurnPermissionDecision>;
 }
 
@@ -174,6 +175,12 @@ export interface LocalTurnPermissionGateOptions {
   readonly sideSessions?: {
     isSideSession(sessionId: string): Promise<boolean>;
   };
+  /**
+   * Resolves host-trusted read grants inside private runtime roots for the
+   * active Session (for example, loaded plugin skill directories and delegated
+   * plugin agent package roots).
+   */
+  readonly resolveSessionOwnedReadablePaths?: (sessionId: string) => Promise<readonly string[]>;
 }
 
 type PermissionExecutionPlanPort = NonNullable<LocalTurnPermissionGateOptions['executionPlans']>;
@@ -196,6 +203,7 @@ interface BeforeToolCallInput {
   readonly signal?: AbortSignal;
   readonly channelContext?: AgentHostChannelContext;
   readonly trustedExactWritePaths?: readonly string[];
+  readonly sessionOwnedReadablePaths?: readonly string[];
   /** Per-turn §4 mark sink; absent hosts get no wire marks. */
   readonly permissionMarks?: LocalTurnPermissionMarkSink;
   /** Compatible-compatible PreToolUse permission request. Policy deny always wins. */
@@ -259,7 +267,8 @@ export class LocalTurnPermissionGate {
       const blocked = await this.resolveSideSessionApproval(input, request);
       return blocked ? { ...blocked, blockedBy: 'permission' } : undefined;
     }
-    let decision = await checkPermissionDecision(this.options.decisions, input, request);
+    const callInput = await this.withSessionOwnedReadablePaths(input);
+    let decision = await checkPermissionDecision(this.options.decisions, callInput, request);
     if (sideApprovalRequired && decision.behavior === 'allow') {
       // A policy or mode auto-approval is not enough inside a side Session:
       // downgrade it to an ordinary ask so exactly one user approval happens.
@@ -277,9 +286,40 @@ export class LocalTurnPermissionGate {
       request.toolInput,
       this.options.executionPlans?.validate,
     );
-    const blocked = await this.resolveCheckedPermission(input, request, decision, executionPlan);
+    const blocked = await this.resolveCheckedPermission(
+      callInput,
+      request,
+      decision,
+      executionPlan,
+    );
     // This trusted marker describes admission, not an error produced by tool execution.
     return blocked ? { ...blocked, blockedBy: 'permission' } : undefined;
+  }
+
+  private async withSessionOwnedReadablePaths(
+    input: BeforeToolCallInput,
+  ): Promise<BeforeToolCallInput> {
+    const resolve = this.options.resolveSessionOwnedReadablePaths;
+    if (!resolve) return input;
+    let resolved: readonly string[];
+    try {
+      resolved = await resolve(input.sessionId);
+    } catch (error) {
+      this.options.logger?.warn?.(
+        {
+          session_id: input.sessionId,
+          turn_id: input.turnId,
+          error: boundedPermissionError(error),
+        },
+        'permission.session_owned_readable_paths_unavailable',
+      );
+      return input;
+    }
+    if (resolved.length === 0) return input;
+    const merged = input.sessionOwnedReadablePaths?.length
+      ? [...new Set([...input.sessionOwnedReadablePaths, ...resolved])]
+      : [...resolved];
+    return { ...input, sessionOwnedReadablePaths: merged };
   }
 
   private async resolveSideSessionApprovalRequirement(
@@ -890,6 +930,9 @@ async function checkPermissionDecision(
       toolName: request.toolName,
       toolInput: request.toolInput,
       trustedExactWritePaths: [...(input.trustedExactWritePaths ?? [])],
+      ...(input.sessionOwnedReadablePaths?.length
+        ? { sessionOwnedReadablePaths: [...input.sessionOwnedReadablePaths] }
+        : {}),
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.channelContext ? { channelContext: input.channelContext } : {}),
     }),

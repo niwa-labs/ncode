@@ -2141,6 +2141,231 @@ describe('LocalPermissionFacade', () => {
         cleanup(dataDir);
       }
     });
+
+    describe('plugin skill and agent package read grants', () => {
+      it.each(['default', 'auto'] as const)(
+        '%s mode auto-allows reading files inside a granted plugin skill dir or agent package without cloud calls',
+        async (permissionMode) => {
+          const classify = vi.fn(async (): Promise<CloudClassifyVerdict> => ({
+            kind: 'allow',
+            reasonLocalized: 'ok',
+          }));
+          const { facade, dataDir } = freshFacade({
+            permissionMode,
+            cloudGateway: { classify },
+            dataDirParent: homedir(),
+          });
+          try {
+            const skillDir = path.join(dataDir, 'plugins', 'acme', 'skills', 'lint');
+            const skillRef = path.join(skillDir, 'references', 'rules.md');
+            const agentPkgRoot = path.join(dataDir, 'plugins', 'acme');
+            const agentRef = path.join(agentPkgRoot, 'prompts', 'guide.md');
+            mkdirSync(path.dirname(skillRef), { recursive: true });
+            mkdirSync(path.dirname(agentRef), { recursive: true });
+            writeFileSync(skillRef, 'synthetic skill ref');
+            writeFileSync(agentRef, 'synthetic agent ref');
+
+            const skillRead = await facade.checkPermission({
+              toolName: 'read',
+              agentName: 'fixture-agent',
+              input: { path: skillRef },
+              sessionOwnedReadablePaths: [skillDir],
+            });
+            expect(skillRead.behavior).toBe('allow');
+
+            const agentRead = await facade.checkPermission({
+              toolName: 'read',
+              agentName: 'fixture-agent',
+              input: { path: agentRef },
+              sessionOwnedReadablePaths: [agentPkgRoot],
+            });
+            expect(agentRead.behavior).toBe('allow');
+            expect(classify).not.toHaveBeenCalled();
+          } finally {
+            cleanup(dataDir);
+          }
+        },
+      );
+
+      it('asks for files one level outside the granted plugin dir and for unloaded plugins', async () => {
+        const { facade, dataDir } = freshFacade({
+          permissionMode: 'default',
+          dataDirParent: homedir(),
+        });
+        try {
+          const skillDir = path.join(dataDir, 'plugins', 'acme', 'skills', 'lint');
+          const parentLevelFile = path.join(dataDir, 'plugins', 'acme', 'skills', 'sibling.md');
+          const unloadedFile = path.join(dataDir, 'plugins', 'unloaded', 'skills', 'x', 'SKILL.md');
+          mkdirSync(skillDir, { recursive: true });
+          mkdirSync(path.dirname(unloadedFile), { recursive: true });
+          writeFileSync(parentLevelFile, 'synthetic parent level');
+          writeFileSync(unloadedFile, 'synthetic unloaded');
+
+          const outsideGrant = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: parentLevelFile },
+            sessionOwnedReadablePaths: [skillDir],
+          });
+          expect(outsideGrant.behavior).toBe('ask');
+          expect(outsideGrant.bypassImmune).toBe(true);
+
+          const unloaded = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: unloadedFile },
+          });
+          expect(unloaded.behavior).toBe('ask');
+          expect(unloaded.bypassImmune).toBe(true);
+        } finally {
+          cleanup(dataDir);
+        }
+      });
+
+      it.each(['write', 'edit'] as const)(
+        'keeps %s inside a granted plugin dir prompting (grants are read-only)',
+        async (toolName) => {
+          const { facade, dataDir } = freshFacade({
+            permissionMode: 'default',
+            dataDirParent: homedir(),
+          });
+          try {
+            const pluginRoot = path.join(dataDir, 'plugins', 'acme');
+            const target = path.join(pluginRoot, 'notes.md');
+            mkdirSync(pluginRoot, { recursive: true });
+            writeFileSync(target, 'synthetic');
+
+            const result = await facade.checkPermission({
+              toolName,
+              agentName: 'fixture-agent',
+              input: { path: target, content: 'updated' },
+              sessionOwnedReadablePaths: [pluginRoot],
+            });
+            expect(result.behavior).toBe('ask');
+          } finally {
+            cleanup(dataDir);
+          }
+        },
+      );
+
+      it('does not grant protected runtime dirs, recursive grep at dataDir, or symlink escapes', async () => {
+        const { facade, dataDir } = freshFacade({
+          permissionMode: 'default',
+          dataDirParent: homedir(),
+        });
+        try {
+          const pluginRoot = path.join(dataDir, 'plugins', 'acme');
+          const authFile = path.join(dataDir, 'auth', 'token.json');
+          const sqliteFile = path.join(dataDir, 'v2', 'sqlite', 'state.db');
+          mkdirSync(pluginRoot, { recursive: true });
+          mkdirSync(path.dirname(authFile), { recursive: true });
+          mkdirSync(path.dirname(sqliteFile), { recursive: true });
+          writeFileSync(authFile, '{"token":"synthetic"}');
+          writeFileSync(sqliteFile, 'synthetic-db');
+
+          for (const protectedPath of [authFile, sqliteFile]) {
+            const result = await facade.checkPermission({
+              toolName: 'read',
+              agentName: 'fixture-agent',
+              input: { path: protectedPath },
+              sessionOwnedReadablePaths: [pluginRoot],
+            });
+            expect(result.behavior).toBe('ask');
+            expect(result.bypassImmune).toBe(true);
+          }
+
+          const recursiveGrep = await facade.checkPermission({
+            toolName: 'grep',
+            agentName: 'fixture-agent',
+            input: { path: dataDir, pattern: 'synthetic' },
+            sessionOwnedReadablePaths: [pluginRoot],
+          });
+          expect(recursiveGrep.behavior).toBe('ask');
+          expect(recursiveGrep.bypassImmune).toBe(true);
+
+          // Symlink inside the granted dir escaping to auth/
+          const fileEscape = path.join(pluginRoot, 'escape.json');
+          symlinkSync(authFile, fileEscape);
+          const escapeRead = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: fileEscape },
+            sessionOwnedReadablePaths: [pluginRoot],
+          });
+          expect(escapeRead.behavior).toBe('ask');
+          expect(escapeRead.bypassImmune).toBe(true);
+
+          // Granted root itself reached via a symlink under dataDir pointing to auth/
+          const symlinkedRoot = path.join(dataDir, 'plugins', 'linked-auth');
+          symlinkSync(path.dirname(authFile), symlinkedRoot, 'dir');
+          const symlinkedRootRead = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: path.join(symlinkedRoot, 'token.json') },
+            sessionOwnedReadablePaths: [symlinkedRoot],
+          });
+          expect(symlinkedRootRead.behavior).toBe('ask');
+          expect(symlinkedRootRead.bypassImmune).toBe(true);
+        } finally {
+          cleanup(dataDir);
+        }
+      });
+
+      it('exempts ptc and agents/<agent>/miniapps from privateRuntimeData protection', async () => {
+        const { facade, dataDir } = freshFacade({
+          permissionMode: 'bypassPermissions',
+          dataDirParent: homedir(),
+        });
+        try {
+          const ptcFile = path.join(dataDir, 'ptc', 'script.js');
+          const ownMiniappFile = path.join(
+            dataDir,
+            'agents',
+            'fixture-agent',
+            'miniapps',
+            'demo',
+            'index.html',
+          );
+          const otherMiniappFile = path.join(
+            dataDir,
+            'agents',
+            'other-agent',
+            'miniapps',
+            'demo',
+            'index.html',
+          );
+          for (const target of [ptcFile, ownMiniappFile, otherMiniappFile]) {
+            mkdirSync(path.dirname(target), { recursive: true });
+            writeFileSync(target, 'synthetic');
+          }
+
+          const ptcResult = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: ptcFile },
+          });
+          expect(ptcResult.behavior).toBe('allow');
+
+          const ownMiniappResult = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: ownMiniappFile },
+          });
+          expect(ownMiniappResult.behavior).toBe('allow');
+
+          // Other agent's miniapps remain protected private runtime data even under bypassPermissions.
+          const otherMiniappResult = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: otherMiniappFile },
+          });
+          expect(otherMiniappResult.behavior).toBe('ask');
+          expect(otherMiniappResult.bypassImmune).toBe(true);
+        } finally {
+          cleanup(dataDir);
+        }
+      });
+    });
   });
 
   describe('turn-scoped trusted exact writes', () => {

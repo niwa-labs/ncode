@@ -6,9 +6,11 @@ import type {
   LocalAgentService,
 } from '../../service/agent/index.js';
 import type { LocalConversationRuntimeConfig } from '../../service/model-system/index.js';
-import type {
-  FrozenAgentExecutionDefinition,
-  SessionRecord,
+import {
+  decodeSessionAgentDefinition,
+  serializeSessionAgentDefinition,
+  type FrozenAgentExecutionDefinition,
+  type SessionRecord,
 } from '../../service/session-system/index.js';
 import { createTaskAgentBindingCaptureCoordinator, type TaskAgentBindingCaptureCoordinator } from './task-agent-binding-capture.js';
 import { bindTaskAgentBindingCapture } from './task-agent-ready-inventory.js';
@@ -215,12 +217,38 @@ describe('task agent binding capture model group', () => {
     );
     expect(captured.agentDefinition.definition).toMatchObject({
       exactOwnerName: 'fixture:probe',
+      pluginSource: {
+        kind: 'plugin',
+        pluginName: 'fixture',
+        format: 'minimax',
+        agentName: 'probe',
+        scopedName: 'fixture:probe',
+        packageDigest: 'digest',
+        origin: 'local',
+      },
       systemPrompt: 'PLUGIN_PROMPT',
       capabilities: {
         skills: ['fixture:probe-skill'],
         extensionSkills: ['fixture:probe-skill'],
       },
     });
+    const serialized = serializeSessionAgentDefinition(captured.agentDefinition);
+    const decoded = decodeSessionAgentDefinition({
+      sessionId: taskSession.sessionId,
+      definitionJson: serialized.definitionJson,
+    });
+    expect(decoded.definition.definitionVersion).toBe(2);
+    if (decoded.definition.definitionVersion === 2) {
+      expect(decoded.definition.pluginSource).toEqual({
+        kind: 'plugin',
+        pluginName: 'fixture',
+        format: 'minimax',
+        agentName: 'probe',
+        scopedName: 'fixture:probe',
+        packageDigest: 'digest',
+        origin: 'local',
+      });
+    }
     expect(release).toHaveBeenCalledOnce();
   });
 
