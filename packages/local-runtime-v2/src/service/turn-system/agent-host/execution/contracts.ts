@@ -454,6 +454,11 @@ export interface LocalRuntimeTurnExecutorOptions<
     readonly message: AgentHostSteeringMessage;
   }) => void | Promise<void>;
   readonly onInputReviewResolved?: InputReviewResolvedObserver;
+  readonly onTurnCommitted?: (input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly replyMessageId?: string;
+  }) => void;
   readonly resolveLlmRetry?: (
     input: LocalTurnExecutionInput<TAgent>,
   ) => Promise<NonNullable<RunTurnInput['llmRetry']>> | NonNullable<RunTurnInput['llmRetry']>;

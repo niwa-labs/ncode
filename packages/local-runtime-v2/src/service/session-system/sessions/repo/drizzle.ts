@@ -64,6 +64,7 @@ import type {
   SessionStaleOptions,
   SessionUpdateFields,
   SessionModelSnapshot,
+  SessionExpectedTitleGuard,
   StaleSessionCandidate,
   SessionRecord,
   SessionWriteRecord,
@@ -217,6 +218,33 @@ function alreadyInInteractionMode(
   if (mode === 'plan') return 'already-plan';
   if (mode === 'goal') return 'already-goal';
   return 'already-default';
+}
+
+function assertExpectedTitle(
+  current: SessionRecord,
+  expectedTitle: SessionExpectedTitleGuard | undefined,
+): void {
+  if (expectedTitle === undefined) return;
+  if (expectedTitle === null || typeof expectedTitle === 'string') {
+    if ((current.title ?? null) !== expectedTitle) {
+      throw new SessionTitleConflictError();
+    }
+    return;
+  }
+  const actualSource =
+    current.titleSource ??
+    (current.title?.trim() && !current.title.trim().endsWith('...') ? 'manual' : 'default');
+  const checks: ReadonlyArray<readonly [unknown, unknown]> = [
+    [current.title ?? null, expectedTitle.title],
+    [actualSource, expectedTitle.source],
+    [current.titleReviewState, expectedTitle.reviewState],
+    [current.titleReviewTurnId ?? null, expectedTitle.reviewTurnId],
+  ];
+  for (const [actual, expected] of checks) {
+    if (expected !== undefined && actual !== expected) {
+      throw new SessionTitleConflictError();
+    }
+  }
 }
 
 class DrizzleSessionRepository implements SessionRepository {
@@ -413,16 +441,14 @@ class DrizzleSessionRepository implements SessionRepository {
     sessionId: string,
     fields: SessionUpdateFields,
     expectedModel?: SessionModelSnapshot,
-    expectedTitle?: string | null,
+    expectedTitle?: SessionExpectedTitleGuard,
   ): Promise<SessionRecord | undefined> {
     return this.options.db.transaction(
       (tx) => {
         const row = selectRow(tx, sessionId);
         if (!row) return undefined;
         const current = decodeSessionRow(row);
-        if (expectedTitle !== undefined && (current.title ?? null) !== expectedTitle) {
-          throw new SessionTitleConflictError();
-        }
+        assertExpectedTitle(current, expectedTitle);
         assertSessionModelSnapshot(current, expectedModel);
         const modelFields = normalizeSessionModelUpdate(current, fields);
         const record = withoutRootAppMode(applySessionUpdate(current, modelFields, this.nowMs()));

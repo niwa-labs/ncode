@@ -178,6 +178,7 @@
       "packages/local-runtime-v2/src/application/session/content-timing.test.ts",
       "packages/local-runtime-v2/src/application/session/process-local-application.test.ts",
       "packages/local-runtime-v2/src/application/session/session-title-policy.test.ts",
+      "packages/local-runtime-v2/src/service/session-system/sessions/title/session-title-review.test.ts",
       "packages/local-runtime-v2/src/application/session/task-agent-binding-capture.test.ts",
       "packages/local-runtime-v2/src/compat/v1/agent-host.test.ts",
       "packages/local-runtime-v2/src/infra/db/ncode-migrate.test.ts",

@@ -86,6 +86,7 @@ import {
   createConsumedSteeringHandler,
   createQueueWakeFailureReporter,
   createTurnSystemMessageDelivery,
+  createTurnTitleReviewHandler,
   describeError,
   reportRootBestEffortFailure,
 } from "./application/session/turn-message-delivery.js";
@@ -1262,6 +1263,14 @@ async function initializeRuntimeTurnSystem(
           (input.product.preparation.configBuilder.config().sessionTitle
             ?.enabled ?? true)
             ? createApprovedTitleHandler(
+                input.sessionSystem,
+                input.product.executor.reportFailure,
+              )
+            : () => {},
+        onTurnCommitted:
+          (input.product.preparation.configBuilder.config().sessionTitle
+            ?.enabled ?? true)
+            ? createTurnTitleReviewHandler(
                 input.sessionSystem,
                 input.product.executor.reportFailure,
               )

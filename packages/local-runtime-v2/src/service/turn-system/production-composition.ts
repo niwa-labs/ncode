@@ -278,6 +278,10 @@ export interface CreateLocalAgentHostOptions<
   readonly onInputReviewResolved: NonNullable<
     LocalRuntimeTurnExecutorOptions<TAgent, LocalRuntimeTurnToolContext>['onInputReviewResolved']
   >;
+  readonly onTurnCommitted?: LocalRuntimeTurnExecutorOptions<
+    TAgent,
+    LocalRuntimeTurnToolContext
+  >['onTurnCommitted'];
   readonly resolveLlmRetry?: LocalRuntimeTurnExecutorOptions<
     TAgent,
     LocalRuntimeTurnToolContext
@@ -655,6 +659,7 @@ export async function createLocalAgentHost<
       ],
       onSteeringConsumed: options.onSteeringConsumed,
       onInputReviewResolved: options.onInputReviewResolved,
+      ...(options.onTurnCommitted ? { onTurnCommitted: options.onTurnCommitted } : {}),
       resolveLlmRetry: options.resolveLlmRetry,
       // Reactive subagents §1.7 (wave 3): the yield-to-owner-input probe of
       // the sequential executor, resolved per turn from the native wait

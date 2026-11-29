@@ -14,6 +14,8 @@ import {
   type SessionInteractionMode,
   type SessionRecord,
   type SessionRunLocation,
+  type SessionTitleReviewState,
+  type SessionTitleSource,
   type SessionWriteRecord,
 } from '../contract.js';
 import { normalizePersistedSessionKind, normalizeSessionType } from './normalization.js';
@@ -41,6 +43,10 @@ export interface SessionExtraData {
   readonly origin?: SessionOrigin;
   readonly sessionDataVersion?: number;
   readonly sessionOrigin?: SessionDataOrigin;
+  readonly titleSource?: SessionTitleSource;
+  readonly titleReviewState?: SessionTitleReviewState;
+  readonly titleReviewTurnId?: string;
+  readonly titleReviewAttempts?: number;
 }
 
 export function encodeSessionRow(
@@ -165,6 +171,10 @@ export function sessionExtraDataFromRecord(record: SessionRecord): SessionExtraD
     origin: record.origin,
     sessionDataVersion: record.sessionDataVersion,
     sessionOrigin: record.sessionOrigin,
+    titleSource: record.titleSource,
+    titleReviewState: record.titleReviewState,
+    titleReviewTurnId: record.titleReviewTurnId,
+    titleReviewAttempts: record.titleReviewAttempts,
   });
 }
 
@@ -226,8 +236,46 @@ export function parseSessionExtraData(raw: string): SessionExtraData {
       ['local-runtime', 'legacy-opencode', 'unknown'],
       'extra_data_json',
     ),
+    titleSource: readOptionalEnum(
+      record,
+      'titleSource',
+      ['default', 'auto', 'manual'],
+      'extra_data_json',
+    ),
+    titleReviewState: readOptionalTitleReviewState(record),
+    titleReviewTurnId: readOptionalString(record, 'titleReviewTurnId', 'extra_data_json'),
+    titleReviewAttempts: readOptionalNonNegativeSafeInteger(
+      record,
+      'titleReviewAttempts',
+      'extra_data_json',
+    ),
     toolCallMode: readToolCallMode(record.toolCallMode),
   });
+}
+
+function readOptionalTitleReviewState(
+  record: Record<string, unknown>,
+): SessionTitleReviewState | undefined {
+  const value = readOptionalEnum(
+    record,
+    'titleReviewState',
+    ['pending', 'deferred', 'completed'],
+    'extra_data_json',
+  );
+  if (value === undefined) return undefined;
+  return value === 'deferred' ? 'pending' : value;
+}
+
+function readOptionalNonNegativeSafeInteger(
+  record: Record<string, unknown>,
+  key: string,
+  field: string,
+): number | undefined {
+  const value = readOptionalSafeInteger(record, key, field);
+  if (value !== undefined && value < 0) {
+    throw new Error(`${field}.${key} must be a non-negative safe integer`);
+  }
+  return value;
 }
 
 /**
@@ -261,6 +309,12 @@ function validateExtraData(data: SessionExtraData): void {
   );
   if (data.memoryPolicy) {
     readSessionMemoryPolicy(data.memoryPolicy, 'extra_data_json.memoryPolicy');
+  }
+  if (data.titleReviewAttempts !== undefined) {
+    assertSafeInteger(data.titleReviewAttempts, 'extra_data_json.titleReviewAttempts');
+    if (data.titleReviewAttempts < 0) {
+      throw new Error('extra_data_json.titleReviewAttempts must be a non-negative safe integer');
+    }
   }
 }
 

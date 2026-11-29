@@ -50,6 +50,7 @@ export * from './root/root-archive-title-model.js';
 export * from './root/root-archive-title-service.js';
 export * from './root/root-invariant-service.js';
 export * from './title/session-title-model-adapter.js';
+export * from './title/session-title-review-service.js';
 export * from './title/session-title-service.js';
 export * from './support/artifact-service.js';
 export * from './support/conversation-mutation-eligibility.js';

@@ -178,6 +178,10 @@ const DEFINED_UPDATE_FIELDS = [
 const OWNED_UPDATE_FIELDS = [
   'isDefaultWorkspace',
   'title',
+  'titleSource',
+  'titleReviewState',
+  'titleReviewTurnId',
+  'titleReviewAttempts',
   'parentSessionId',
   'purpose',
   'runLocation',

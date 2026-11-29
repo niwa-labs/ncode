@@ -168,6 +168,10 @@ export class LocalRuntimeTurnExecutor<
   private readonly promptSuggestions = new PromptSuggestionCommitRelay(
     () => this.options.promptSuggestion,
   );
+  private readonly committedTitleReviews = new WeakMap<
+    AgentHostTurnOutcome,
+    { readonly sessionId: string; readonly turnId: string; readonly replyMessageId?: string }
+  >();
   constructor(private readonly options: LocalRuntimeTurnExecutorOptions<TAgent, TContext>) {
     validateOptions(options);
   }
@@ -573,6 +577,15 @@ export class LocalRuntimeTurnExecutor<
         settled.readTaskOutputTaskIds,
       );
       this.promptSuggestions.remember(committed, settled.promptSuggestion);
+      if (committed.status === 'completed') {
+        this.committedTitleReviews.set(committed, {
+          sessionId: input.lease.sessionId,
+          turnId: input.lease.turnId,
+          ...(settled.runnerResult?.outcome?.messageId
+            ? { replyMessageId: settled.runnerResult.outcome.messageId }
+            : {}),
+        });
+      }
       return committed;
     } catch (error) {
       return this.throwWithFileFailure(input, error);
@@ -581,9 +594,18 @@ export class LocalRuntimeTurnExecutor<
     }
   }
 
-  /** Fires the optional next-message suggestion once the Host durably committed the Turn. */
+  /** Fires optional post-commit hooks once the Host durably committed the Turn. */
   afterSuccessfulCommit(outcome: AgentHostTurnOutcome): void {
     this.promptSuggestions.committed(outcome);
+    const titleReview = this.committedTitleReviews.get(outcome);
+    if (titleReview) {
+      this.committedTitleReviews.delete(outcome);
+      try {
+        this.options.onTurnCommitted?.(titleReview);
+      } catch {
+        // Best-effort post-commit hook cannot fail the committed Turn.
+      }
+    }
   }
 
   private async throwWithFileFailure(

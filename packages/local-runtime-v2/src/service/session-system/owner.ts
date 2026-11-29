@@ -100,9 +100,11 @@ import {
   type RootAgentPort,
 } from './sessions/root/root-invariant-service.js';
 import {
+  SessionTitleReviewService,
   SessionTitleService,
   type SessionFactSink,
   type SessionRecordServiceDeps,
+  type SessionTitleReviewServiceOptions,
   type SessionTitleServiceOptions,
 } from './sessions/index.js';
 import { SessionStreamService } from './stream/session-stream-service.js';
@@ -137,7 +139,13 @@ export interface InitializeSessionSystemOptions {
   readonly compactionMetrics?: Parameters<
     typeof createSessionSystemAgentProjection
   >[0]['compactionMetrics'];
-  readonly title: Pick<SessionTitleServiceOptions, 'model' | 'onOutcome' | 'onFailure'>;
+  readonly title: Pick<
+    SessionTitleServiceOptions,
+    'model' | 'promptSnapshots' | 'locale' | 'onOutcome' | 'onFailure'
+  > & {
+    readonly reviewPromptSnapshots?: SessionTitleReviewServiceOptions['promptSnapshots'];
+    readonly onReviewOutcome?: SessionTitleReviewServiceOptions['onOutcome'];
+  };
   readonly queueFacts: QueueCommittedFactSink;
   readonly resolveQueueModel?: QueueServiceOptions['resolveModel'];
   readonly legacyMigration: {
@@ -268,7 +276,23 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
   const titles = new SessionTitleService({
     sessions,
     commitTitle: createTitleCommitter(records, options.facts),
-    ...options.title,
+    model: options.title.model,
+    ...(options.title.promptSnapshots ? { promptSnapshots: options.title.promptSnapshots } : {}),
+    ...(options.title.locale ? { locale: options.title.locale } : {}),
+    ...(options.title.onOutcome ? { onOutcome: options.title.onOutcome } : {}),
+    ...(options.title.onFailure ? { onFailure: options.title.onFailure } : {}),
+  });
+  const titleReviews = new SessionTitleReviewService({
+    sessions,
+    model: options.title.model,
+    waitForGeneration: (sessionId) => titles.waitForPending(sessionId),
+    commitTitle: createTitleReviewCommitter(records, options.facts),
+    ...(options.title.reviewPromptSnapshots ?? options.title.promptSnapshots
+      ? { promptSnapshots: options.title.reviewPromptSnapshots ?? options.title.promptSnapshots }
+      : {}),
+    ...(options.title.locale ? { locale: options.title.locale } : {}),
+    ...(options.title.onReviewOutcome ? { onOutcome: options.title.onReviewOutcome } : {}),
+    ...(options.title.onFailure ? { onFailure: options.title.onFailure } : {}),
   });
   const sessionDomain = initializeSessionDomain({ repository: sessions, discovery: legacy });
   const recovery = new SessionRecoveryService({ sessions });
@@ -367,6 +391,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
       commits: usageCommits,
     },
     titles,
+    titleReviews,
     stream,
     canonicalHistory,
     historyLocations,
@@ -383,7 +408,12 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     /** W1: the continuous durable→jsonl publisher; undefined in jsonl mode. */
     durableJsonlPublisher,
     close: () => {
-      closePromise ??= closeSessionSystem(titles, stream, options.durableHistory, durableJsonlPublisher);
+      closePromise ??= closeSessionSystem(
+        [titles, titleReviews],
+        stream,
+        options.durableHistory,
+        durableJsonlPublisher,
+      );
       return closePromise;
     },
   };
@@ -926,12 +956,12 @@ function isCanonicalHistoryMessage(value: unknown): value is CanonicalHistoryMes
 export type SessionSystemOwner = ReturnType<typeof initializeSessionSystem>;
 
 async function closeSessionSystem(
-  titles: Pick<SessionTitleService, 'close'>,
+  closables: ReadonlyArray<{ close(): Promise<void> }>,
   stream: Pick<SessionStreamService, 'dispose'>,
   durableHistory?: DurableHistoryStorage,
   durableJsonlPublisher?: DurableJsonlPublisher,
 ): Promise<void> {
-  const [titleResult] = await Promise.allSettled([titles.close()]);
+  const results = await Promise.allSettled(closables.map((entry) => entry.close()));
   stream.dispose();
   // W1: drain the jsonl publisher (flush dirty sessions) while the worker is
   // still open, then dispose the ONE durable storage it rode.
@@ -939,15 +969,40 @@ async function closeSessionSystem(
   // Ш1: the runtime's single durable storage rides the session-system close
   // (turn-system owners close before the session system in the lifecycle).
   await durableHistory?.dispose();
-  if (titleResult?.status === 'rejected') throw titleResult.reason;
+  const failure = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected',
+  );
+  if (failure) throw failure.reason;
 }
 
 function createTitleCommitter(
   records: Pick<ReturnType<typeof createNativeSessionRecordService>, 'mutateSession'>,
   facts: SessionFactSink,
 ): SessionTitleServiceOptions['commitTitle'] {
-  return async (sessionId, title, expectedTitle) => {
-    const updated = await records.mutateSession(sessionId, { title }, undefined, expectedTitle);
+  return async (sessionId, title, expectedTitle, outcome) => {
+    const updated = await records.mutateSession(
+      sessionId,
+      outcome === 'success' || outcome === undefined
+        ? { title, titleSource: 'auto', titleReviewState: 'pending' }
+        : { title, titleSource: 'default', titleReviewState: 'pending' },
+      undefined,
+      { title: expectedTitle, source: 'default' },
+    );
+    facts.handle({ kind: 'title-updated', session: updated, title });
+  };
+}
+
+function createTitleReviewCommitter(
+  records: Pick<ReturnType<typeof createNativeSessionRecordService>, 'mutateSession'>,
+  facts: SessionFactSink,
+): SessionTitleReviewServiceOptions['commitTitle'] {
+  return async (sessionId, title, expected) => {
+    const updated = await records.mutateSession(
+      sessionId,
+      { title, titleSource: 'auto', titleReviewState: 'completed' },
+      undefined,
+      expected,
+    );
     facts.handle({ kind: 'title-updated', session: updated, title });
   };
 }

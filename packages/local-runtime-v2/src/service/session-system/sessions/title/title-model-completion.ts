@@ -88,6 +88,7 @@ export async function completeTitleModelResponse<TAgentConfig, TModel>(
     readonly userPrompt: string;
     readonly maxTokens: number;
     readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
     readonly tools?: readonly Tool[];
   },
 ): Promise<TitleModelResponse> {
@@ -97,6 +98,8 @@ export async function completeTitleModelResponse<TAgentConfig, TModel>(
     turnId: input.turnId,
     agentConfig,
   });
+  const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
+  const signal = input.signal ? AbortSignal.any([timeoutSignal, input.signal]) : timeoutSignal;
   const response = await (resolved.stream ?? options.stream)(
     resolved.model,
     {
@@ -112,7 +115,7 @@ export async function completeTitleModelResponse<TAgentConfig, TModel>(
         : {}),
       maxTokens: input.maxTokens,
       timeoutMs: input.timeoutMs,
-      signal: AbortSignal.timeout(input.timeoutMs),
+      signal,
     },
   );
   const result = await response.result();
