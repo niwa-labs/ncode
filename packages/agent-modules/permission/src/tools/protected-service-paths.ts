@@ -72,6 +72,12 @@ export type ProtectedServiceRoot = {
   readonly resolvedRoot: string;
   /** `resolvedRoot` with symlinks resolved, so an alias cannot hide the root. */
   readonly canonicalRoot: string;
+  /**
+   * When true, every path at or below this root is protected (used for
+   * `~/.mcode-durable` and the active daemon control root, which hold only
+   * runtime databases, CAS blobs, sockets and locks).
+   */
+  readonly wholeTree?: boolean;
 };
 
 export type ProtectedServiceWriteInput = {
@@ -83,6 +89,8 @@ export type ProtectedServiceWriteInput = {
   readonly relativeBases: readonly string[];
   /** Exact files the runtime issued to the caller; a target that is one of them is not refused. */
   readonly trustedExactWritePaths?: readonly string[];
+  /** Additional whole-tree durable control roots (e.g. `~/.mcode-durable-<profile>`). */
+  readonly durableRoots?: readonly string[];
 };
 
 /** Whether `toolName` is one of the file tools whose targets are always checked. */
@@ -90,14 +98,51 @@ export function isProtectedServiceWriteTool(toolName: string): boolean {
   return PROTECTED_SERVICE_WRITE_TOOLS.has(toolName);
 }
 
-/** The roots that hold service state: the data directory and `~/.minimax`, without duplicates. */
-export function protectedServiceRoots(dataDir: string, homeDir: string): ProtectedServiceRoot[] {
-  const roots = [dataDir, path.join(homeDir, '.minimax')]
+/**
+ * The roots that hold service state: the data directory, `~/.minimax`,
+ * `~/.mcode-durable`, and any additional whole-tree durable control roots,
+ * without duplicates.
+ */
+export function protectedServiceRoots(
+  dataDir: string,
+  homeDir: string,
+  durableRoots: readonly string[] = [],
+): ProtectedServiceRoot[] {
+  const dataCandidates = [dataDir, homeDir ? path.join(homeDir, '.minimax') : '']
     .filter((root) => Boolean(root))
     .map((root) => path.resolve(root));
-  return roots
-    .filter((root, index) => roots.findIndex((other) => isSameResolvedPath(other, root)) === index)
-    .map((resolvedRoot) => ({ resolvedRoot, canonicalRoot: resolveExistingPath(resolvedRoot) }));
+  const uniqueDataRoots = dataCandidates
+    .filter(
+      (root, index) => dataCandidates.findIndex((other) => isSameResolvedPath(other, root)) === index,
+    )
+    .map((resolvedRoot): ProtectedServiceRoot => ({
+      resolvedRoot,
+      canonicalRoot: resolveExistingPath(resolvedRoot),
+    }));
+
+  const durableCandidates = [homeDir ? path.join(homeDir, '.mcode-durable') : '', ...durableRoots]
+    .filter((root) => Boolean(root))
+    .map((root) => path.resolve(root));
+  const uniqueDurableResolved = durableCandidates.filter(
+    (root, index) =>
+      durableCandidates.findIndex((other) => isSameResolvedPath(other, root)) === index,
+  );
+  // Drop any durable root already nested inside a broader durable root (such as
+  // `~/.mcode-durable/dd-<hash>` when `~/.mcode-durable` is already protected).
+  const minimalDurableRoots = uniqueDurableResolved
+    .filter(
+      (root) =>
+        !uniqueDurableResolved.some(
+          (other) => !isSameResolvedPath(other, root) && isPathAtOrWithin(other, root),
+        ),
+    )
+    .map((resolvedRoot): ProtectedServiceRoot => ({
+      resolvedRoot,
+      canonicalRoot: resolveExistingPath(resolvedRoot),
+      wholeTree: true,
+    }));
+
+  return [...uniqueDataRoots, ...minimalDurableRoots];
 }
 
 /**
@@ -121,8 +166,9 @@ export function protectedServiceMatcher(
   dataDir: string,
   homeDir: string,
   trustedExactWritePaths: readonly string[] = [],
+  durableRoots: readonly string[] = [],
 ): ProtectedServiceMatcher {
-  const roots = protectedServiceRoots(dataDir, homeDir);
+  const roots = protectedServiceRoots(dataDir, homeDir, durableRoots);
   const trusted = trustedExactWritePaths.map((trustedPath) => path.resolve(trustedPath));
   const isTrusted = (candidate: string, canonical: string = candidate): boolean =>
     trusted.some(
@@ -134,13 +180,30 @@ export function protectedServiceMatcher(
     isTrusted,
     rootFor(candidate, canonical = candidate) {
       if (isTrusted(candidate, canonical)) return undefined;
-      return roots.find(
-        (root) =>
-          isProtectedServicePath(root.resolvedRoot, candidate) ||
-          isProtectedServicePath(root.canonicalRoot, canonical),
+      return roots.find((root) =>
+        root.wholeTree
+          ? isPathAtOrWithin(root.resolvedRoot, candidate) ||
+            isPathAtOrWithin(root.canonicalRoot, canonical)
+          : isProtectedServicePath(root.resolvedRoot, candidate) ||
+            isProtectedServicePath(root.canonicalRoot, canonical),
       );
     },
   };
+}
+
+/**
+ * Whether `candidatePath` is `rootDirectory` itself or lies below it.
+ * Uses the win32 path API for a drive-letter root, matching `isProtectedServicePath`.
+ */
+function isPathAtOrWithin(rootDirectory: string, candidatePath: string): boolean {
+  const pathApi = /^[A-Za-z]:[\\/]/.test(rootDirectory) ? path.win32 : path;
+  const relativePath = pathApi.relative(rootDirectory, candidatePath);
+  return (
+    relativePath === '' ||
+    (relativePath !== '..' &&
+      !relativePath.startsWith(`..${pathApi.sep}`) &&
+      !pathApi.isAbsolute(relativePath))
+  );
 }
 
 /**
@@ -184,23 +247,17 @@ export function protectedServiceWrite(
     input.dataDir,
     input.homeDir,
     input.trustedExactWritePaths,
+    input.durableRoots,
   );
 
-  for (const root of matcher.roots) {
-    for (const field of TARGET_FIELDS) {
-      const target = input.toolInput[field];
-      if (typeof target !== 'string' || !target) continue;
+  for (const field of TARGET_FIELDS) {
+    const target = input.toolInput[field];
+    if (typeof target !== 'string' || !target) continue;
 
-      for (const candidate of candidatePaths(target, input.relativeBases, input.homeDir)) {
-        const canonical = resolveExistingPath(candidate);
-        if (matcher.isTrusted(candidate, canonical)) continue;
-        if (
-          isProtectedServicePath(root.resolvedRoot, candidate) ||
-          isProtectedServicePath(root.canonicalRoot, canonical)
-        ) {
-          return { rootDirectory: root.resolvedRoot };
-        }
-      }
+    for (const candidate of candidatePaths(target, input.relativeBases, input.homeDir)) {
+      const canonical = resolveExistingPath(candidate);
+      const matched = matcher.rootFor(candidate, canonical);
+      if (matched) return { rootDirectory: matched.resolvedRoot };
     }
   }
 

@@ -26,6 +26,7 @@ import {
 const dataDir = '/synthetic/data';
 const homeDir = '/synthetic/home';
 const homeDataDir = path.join(homeDir, '.minimax');
+const homeDurableDir = path.join(homeDir, '.mcode-durable');
 
 function writeRequest(toolInput: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return {
@@ -137,12 +138,25 @@ describe('isProtectedServicePath', () => {
 });
 
 describe('protectedServiceRoots', () => {
-  it('is the data directory and ~/.minimax, without duplicates', () => {
+  it('is the data directory, ~/.minimax, and ~/.mcode-durable, without duplicates', () => {
     const roots = protectedServiceRoots(dataDir, homeDir);
-    expect(roots.map((root) => root.resolvedRoot)).toEqual([dataDir, homeDataDir]);
+    expect(roots.map((root) => root.resolvedRoot)).toEqual([dataDir, homeDataDir, homeDurableDir]);
+    expect(roots[2]?.wholeTree).toBe(true);
     expect(protectedServiceRoots(homeDataDir, homeDir).map((root) => root.resolvedRoot)).toEqual([
       homeDataDir,
+      homeDurableDir,
     ]);
+    // A per-data-dir control root inside ~/.mcode-durable collapses into ~/.mcode-durable.
+    expect(
+      protectedServiceRoots(dataDir, homeDir, [path.join(homeDurableDir, 'dd-0123456789abcdef')]).map(
+        (root) => root.resolvedRoot,
+      ),
+    ).toEqual([dataDir, homeDataDir, homeDurableDir]);
+    // A named-profile durable root is kept alongside ~/.mcode-durable.
+    const profileDurable = path.join(homeDir, '.mcode-durable-work');
+    expect(
+      protectedServiceRoots(dataDir, homeDir, [profileDurable]).map((root) => root.resolvedRoot),
+    ).toEqual([dataDir, homeDataDir, homeDurableDir, profileDurable]);
   });
 
   it('resolves the root with its symlinks', () => {
@@ -211,6 +225,32 @@ describe('protectedServiceWrite', () => {
       protectedServiceWrite(
         writeRequest({ path: path.join(dataDir, 'v2', 'observability', 'logs', 'run.log') }),
       ),
+    ).toBeUndefined();
+  });
+
+  it('refuses writes anywhere under ~/.mcode-durable or an active profile durable root', () => {
+    for (const target of [
+      '~/.mcode-durable/runtime.db',
+      '~/.mcode-durable/sessions.g1.db',
+      '~/.mcode-durable/cas/ab/cd',
+      '~/.mcode-durable/mcoded.sock',
+      '~/.mcode-durable/dd-0123456789abcdef/sessions.g1.db',
+    ]) {
+      expect(protectedServiceWrite(writeRequest({ path: target }))).toEqual({
+        rootDirectory: homeDurableDir,
+      });
+    }
+    const profileDurable = path.join(homeDir, '.mcode-durable-work');
+    expect(
+      protectedServiceWrite(
+        writeRequest(
+          { path: path.join(profileDurable, 'cas', 'blob') },
+          { durableRoots: [profileDurable] },
+        ),
+      ),
+    ).toEqual({ rootDirectory: profileDurable });
+    expect(
+      protectedServiceWrite(writeRequest({ path: path.join(homeDir, '.mcode-durable-other', 'x') })),
     ).toBeUndefined();
   });
 

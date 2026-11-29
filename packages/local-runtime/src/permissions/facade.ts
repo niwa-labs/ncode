@@ -63,6 +63,7 @@ import {
   formatProtectedServiceWriteRefusal,
   formatProtectedServiceBashRefusal,
 } from '@mavis/permission';
+import { resolveDaemonControlRoot } from '@mavis/config';
 import type { AgentMessageProtocol } from '@mavis/agent-core/protocol/agent-message';
 import type { RuntimePermissionMark } from '@mavis/agent-core/protocol/runtime-event';
 
@@ -1395,11 +1396,15 @@ export class LocalPermissionFacade {
     const relativeBases = [resolvedWorkingDirectory, session?.runLocation?.resolvedDir].filter(
       (base): base is string => typeof base === 'string' && base.length > 0,
     );
+    const dataDir = this.deps.configGetter().dataDir;
+    const homeDir = homedir();
+    const controlRoot = dataDir ? resolveDaemonControlRoot({ dataDir, homeDir }) : undefined;
     const common = {
-      dataDir: this.deps.configGetter().dataDir,
-      homeDir: homedir(),
+      dataDir,
+      homeDir,
       relativeBases,
       trustedExactWritePaths: params.trustedExactWritePaths,
+      ...(controlRoot ? { durableRoots: [controlRoot] } : {}),
     };
     const refusal =
       command === undefined

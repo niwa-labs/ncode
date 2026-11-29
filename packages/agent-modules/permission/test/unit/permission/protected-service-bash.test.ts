@@ -159,6 +159,23 @@ describe('protectedServiceBashWrite: targets the command writes or deletes', () 
     await refuses(`cat <<'EOF' | sh\nrm -rf ~\nEOF`);
   });
 
+  it('refuses bash writes targeting ~/.mcode-durable or an active profile durable root', async () => {
+    const homeDurableDir = path.join(homeDir, '.mcode-durable');
+    expect(await refuses('rm -rf ~/.mcode-durable/cas')).toBe(homeDurableDir);
+    expect(await refuses('echo x > ~/.mcode-durable/runtime.db')).toBe(homeDurableDir);
+    expect(await refuses('sqlite3 ~/.mcode-durable/sessions.g1.db "DELETE FROM turns"')).toBe(
+      homeDurableDir,
+    );
+    expect(await refuses('cd ~/.mcode-durable && rm -rf cas')).toBe(homeDurableDir);
+    expect(await refuses('cd ~/.mcode-durable && find ./cas -delete')).toBe(homeDurableDir);
+    const profileDurable = path.join(homeDir, '.mcode-durable-work');
+    expect(
+      await refuses(`rm -rf ${profileDurable}/sessions.g1.db`, {
+        durableRoots: [profileDurable],
+      }),
+    ).toBe(profileDurable);
+  });
+
   it('reads a relative target after the cd before it', async () => {
     await refuses(`cd ${dataDir} && rm -rf v2`);
     await refuses(`cd ${dataDir}/v2/sessions; rm -rf session-a`);

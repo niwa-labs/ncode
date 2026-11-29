@@ -249,6 +249,8 @@ export type ProtectedServiceBashInput = {
   readonly relativeBases: readonly string[];
   /** Exact files the runtime issued to the caller; a target that is one of them is not refused. */
   readonly trustedExactWritePaths?: readonly string[];
+  /** Additional whole-tree durable control roots (e.g. `~/.mcode-durable-<profile>`). */
+  readonly durableRoots?: readonly string[];
   /**
    * Whether the bash checker refuses a dangerous removal (`/`, `~`) on its own.
    * Where it does, such a deletion keeps that refusal and its reason. Off
@@ -307,6 +309,7 @@ export async function protectedServiceBashWrite(
     input.dataDir,
     input.homeDir,
     input.trustedExactWritePaths,
+    input.durableRoots,
   );
   if (matcher.roots.length === 0) return undefined;
 
@@ -1167,7 +1170,7 @@ function relativeOperandHits(
       if (
         containsOrEquals(root.canonicalRoot, joined) &&
         !context.matcher.isTrusted(joined) &&
-        isProtectedServicePath(root.canonicalRoot, joined)
+        (root.wholeTree === true || isProtectedServicePath(root.canonicalRoot, joined))
       ) {
         return root;
       }
