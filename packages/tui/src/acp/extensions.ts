@@ -67,12 +67,20 @@ export interface RegisterTuiAcpExtensionsOptions {
   readonly activateSession: (sessionId: string) => void;
   readonly extensionNotificationsEnabled: () => boolean;
   readonly activePromptTurnId: (sessionId: string) => string | undefined;
+  readonly isRuntimeSessionPending?: (sessionId: string) => boolean;
+  readonly ensureRuntimeSession?: (sessionId: string) => Promise<void>;
   readonly createRequestId?: () => string;
 }
 
 export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOptions): void {
   const createRequestId = options.createRequestId ?? randomUUID;
   const resolve = (sessionId: string) => requireSession(options.resolveSession, sessionId);
+  const isPending = (sessionId: string) => options.isRuntimeSessionPending?.(sessionId) === true;
+  const ensureIfPending = async (sessionId: string): Promise<void> => {
+    if (isPending(sessionId)) {
+      await options.ensureRuntimeSession?.(sessionId);
+    }
+  };
   /**
    * Durable session resolution for the queue family. Queue operations are
    * session-id operations against the Runtime's durable queue — they must
@@ -186,7 +194,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
       }
       return { turnId: result.turnId, mode: result.mode };
     }
-    if (!params.clientRequestId) {
+    if (!params.clientRequestId || isPending(params.sessionId)) {
       throw acp.RequestError.invalidParams(
         undefined,
         'Steering requires an admitted, active ACP prompt Turn for this Session.',
@@ -211,16 +219,19 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   });
 
   options.app.onRequest('mcode/session/queue/list', parseSessionRequest, async ({ params }) => {
+    if (isPending(params.sessionId)) return { items: [] };
     await resolvePersisted(params.sessionId);
     return { items: await options.runtime.listQueuedMessages(params.sessionId) };
   });
 
   options.app.onRequest('mcode/session/queue/enqueue', parseTextRequest, async ({ params }) => {
+    await ensureIfPending(params.sessionId);
     await resolvePersisted(params.sessionId);
     return options.runtime.enqueueMessage(params.sessionId, params.text);
   });
 
   options.app.onRequest('mcode/session/queue/update', parseQueueTextRequest, async ({ params }) => {
+    if (isPending(params.sessionId)) return { item: null };
     await resolvePersisted(params.sessionId);
     return {
       item:
@@ -233,6 +244,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   });
 
   options.app.onRequest('mcode/session/queue/delete', parseQueueItemRequest, async ({ params }) => {
+    if (isPending(params.sessionId)) return { item: null };
     await resolvePersisted(params.sessionId);
     return {
       item: (await options.runtime.deleteQueuedMessage(params.sessionId, params.itemId)) ?? null,
@@ -240,6 +252,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   });
 
   options.app.onRequest('mcode/session/queue/steer', parseQueueItemRequest, async ({ params }) => {
+    await ensureIfPending(params.sessionId);
     await resolvePersisted(params.sessionId);
     return options.runtime.steerQueuedMessage(params.sessionId, params.itemId);
   });
@@ -251,6 +264,13 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   // another process created — and answers with the admitted active Turn,
   // the latest durable turn activity, and the queue depth in one read.
   options.app.onRequest('mcode/session/turn_status', parseSessionRequest, async ({ params }) => {
+    if (isPending(params.sessionId)) {
+      return {
+        activeTurn: null,
+        latestActivity: null,
+        queue: { pendingCount: 0, paused: false },
+      };
+    }
     await resolvePersisted(params.sessionId);
     const [turnStatus, queue] = await Promise.all([
       options.runtime.getTurnStatus?.(params.sessionId),
@@ -270,6 +290,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
       turnId: requireText(record.turnId, 'turnId'),
     };
   }, async ({ params }) => {
+    if (isPending(params.sessionId)) return { status: 'missing' };
     const session = await resolvePersisted(params.sessionId);
     const status = await options.runtime.getTurnStatus?.(params.sessionId, params.turnId);
     const activity = status?.latestActivity;
@@ -297,12 +318,14 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   options.app.onRequest('mcode/session/goal/get', parseSessionRequest, async ({ params }) => {
     requireGoalEnabled();
     resolve(params.sessionId);
+    if (isPending(params.sessionId)) return { goal: null };
     return { goal: (await options.runtime.getGoal(params.sessionId)) ?? null };
   });
 
   options.app.onRequest('mcode/session/goal/create', parseGoalCreateRequest, async ({ params }) => {
     requireGoalEnabled();
     resolve(params.sessionId);
+    await ensureIfPending(params.sessionId);
     return {
       goal: await options.runtime.createGoal({
         sessionId: params.sessionId,
@@ -315,6 +338,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   options.app.onRequest('mcode/session/goal/patch', parseGoalPatchRequest, async ({ params }) => {
     requireGoalEnabled();
     resolve(params.sessionId);
+    await ensureIfPending(params.sessionId);
     return {
       goal: await options.runtime.patchGoal(params.sessionId, {
         ...(params.status !== undefined ? { status: params.status } : {}),
@@ -327,11 +351,21 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   options.app.onRequest('mcode/session/goal/clear', parseSessionRequest, async ({ params }) => {
     requireGoalEnabled();
     resolve(params.sessionId);
+    if (isPending(params.sessionId)) return { cleared: false };
     return { cleared: await options.runtime.clearGoal(params.sessionId) };
   });
 
   options.app.onRequest('mcode/session/delegation/get', parseSessionRequest, async ({ params }) => {
     const session = resolve(params.sessionId);
+    if (isPending(params.sessionId)) {
+      return {
+        snapshot: {
+          schemaVersion: 1 as const,
+          rootSessionId: session.sessionId,
+          members: [],
+        },
+      };
+    }
     const rootSessionId = await resolveRootSessionId(options.runtime, session);
     return { snapshot: await options.runtime.getDelegationSnapshot(rootSessionId) };
   });
@@ -341,6 +375,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     parseSessionRequest,
     async ({ params }) => {
       const session = resolve(params.sessionId);
+      await ensureIfPending(params.sessionId);
       const rootSessionId = await resolveRootSessionId(options.runtime, session);
       return { receipt: await options.runtime.stopDelegation(rootSessionId) };
     },

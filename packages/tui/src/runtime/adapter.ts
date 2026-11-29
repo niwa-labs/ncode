@@ -223,6 +223,10 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     return this.conversationAccess.steer(input);
   }
 
+  newSessionId(): string {
+    return this.sessionAccess.newSessionId();
+  }
+
   async createSession(input: CreateTuiSessionInput): Promise<TuiSession> {
     const sessionInput =
       this.contextMode === "lightweight" && !input.parentSessionId && !input.purpose

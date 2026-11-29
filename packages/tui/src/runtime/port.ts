@@ -188,6 +188,7 @@ export interface TuiSessionModelSelection {
 }
 
 export interface CreateTuiSessionInput {
+  sessionId?: string;
   workspaceDir: string;
   title?: string;
   mcpServers?: readonly TuiSessionMcpServer[];
@@ -253,6 +254,7 @@ export interface TuiMessagePage {
 }
 
 export interface TuiSessionPort {
+  newSessionId?(): string;
   createSession(input: CreateTuiSessionInput): Promise<TuiSession>;
   configureSessionMcpServers(
     sessionId: string,

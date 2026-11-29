@@ -23,7 +23,9 @@ export interface TuiAcpSessionControlState {
 export async function getTuiAcpSessionControlState(
   runtime: TuiAcpRuntime,
   session: TuiSession,
+  options: { readonly persisted?: boolean } = {},
 ): Promise<TuiAcpSessionControlState> {
+  const persisted = options.persisted ?? true;
   const [planCapabilities, sessionMode, processMode, models] = await Promise.all([
     runtime.getPlanModeCapabilities().catch(() => ({ entryEnabled: false })),
     // §2.2: ACP Sessions report their OWN bound mode; the process mode is
@@ -32,7 +34,9 @@ export async function getTuiAcpSessionControlState(
       .getSessionPermissionMode?.(session.sessionId)
       .catch(() => undefined),
     runtime.getPermissionMode().catch(() => undefined),
-    runtime.listModels(session.sessionId).catch(() => [] as TuiModel[]),
+    (persisted ? runtime.listModels(session.sessionId) : runtime.listModels()).catch(
+      () => [] as TuiModel[],
+    ),
   ]);
   return {
     modes: modeState(session, planCapabilities.entryEnabled),

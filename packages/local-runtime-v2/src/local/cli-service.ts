@@ -95,6 +95,7 @@ import type {
 } from "../application/conversation/conversation-application.js";
 import type { TurnStatusSnapshot } from "../application/conversation/conversation-application.js";
 import type { RuntimeApplications } from "../application/initialize.js";
+import type { CreateSessionOptions } from "../application/session/lifecycle-application.js";
 import type { LocalRuntimeApplication } from "../application/session/process-local-application-contract.js";
 import type { SessionActivityApplication } from "../application/session/session-activity-application.js";
 import type {
@@ -138,17 +139,23 @@ export class CliService {
     return this.options.applications.session.query.listSessions(ctx, req);
   }
 
+  newSessionId(): string {
+    return this.options.applications.session.lifecycle.newSessionId();
+  }
+
   createSession(
     req: CreateSessionReq,
     ctx: ProcessLocalContext = {},
+    options: CreateSessionOptions = {},
   ): Promise<CreateSessionResp> {
     if (req.workspaceDir?.trim()) {
       return this.options.applications.session.lifecycle.createExplicitWorkspaceSession(
         ctx,
         req,
+        options,
       );
     }
-    return this.options.applications.session.lifecycle.createSession(ctx, req);
+    return this.options.applications.session.lifecycle.createSession(ctx, req, options);
   }
 
   async configureSessionMcpServers(

@@ -159,8 +159,11 @@ export class CliBridge {
 			const fn = cli[method as CallMethod] as (
 				req: unknown,
 				ctx?: ProcessLocalContext,
+				...rest: unknown[]
 			) => Promise<unknown>;
-			return fn.call(cli, list[0], { signal: context.signal });
+			return list.length > 1
+				? fn.call(cli, list[0], { signal: context.signal }, ...list.slice(1))
+				: fn.call(cli, list[0], { signal: context.signal });
 		}
 		const fn = cli[method as CallMethod] as (...args: unknown[]) => Promise<unknown>;
 		return fn.apply(cli, list);

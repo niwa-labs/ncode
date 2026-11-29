@@ -556,14 +556,26 @@ export class TuiRemoteCliService {
     return await (this.remote.listSessionInputSummaries as (r: unknown) => Promise<unknown>)(req);
   }
 
+  newSessionId(): string {
+    return `mvs_${randomUUID().replaceAll('-', '')}`;
+  }
+
   /** A created session is attached immediately (its first turn routes to us). */
-  async createSession(req: Record<string, unknown>): Promise<unknown> {
-    const response = (await (this.remote.createSession as (r: unknown) => Promise<unknown>)(
-      req,
-    )) as {
-      session?: { id?: unknown };
+  async createSession(
+    req: Record<string, unknown>,
+    _ctx?: { signal?: AbortSignal },
+    options?: { readonly sessionId?: string },
+  ): Promise<unknown> {
+    const response = (await (
+      this.remote.createSession as (
+        r: unknown,
+        o?: { readonly sessionId?: string },
+      ) => Promise<unknown>
+    )(req, ...(options ? [options] : []))) as {
+      sessionId?: unknown;
+      session?: { id?: unknown; sessionId?: unknown };
     };
-    const id = response.session?.id;
+    const id = response.sessionId ?? response.session?.sessionId ?? response.session?.id;
     if (typeof id === 'string' && id.length > 0) await this.attachBestEffort(id);
     return response;
   }

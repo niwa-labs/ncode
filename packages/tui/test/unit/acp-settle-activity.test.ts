@@ -46,10 +46,13 @@ function createSettleRuntime(options: {
   );
 
   const runtime = {
-    createSession: vi.fn(async ({ workspaceDir }: { workspaceDir: string }) => ({
-      sessionId: 'session-1',
-      workspaceDir,
-    })),
+    newSessionId: vi.fn(() => 'session-1'),
+    createSession: vi.fn(
+      async ({ workspaceDir, sessionId }: { workspaceDir: string; sessionId?: string }) => ({
+        sessionId: sessionId ?? 'session-1',
+        workspaceDir,
+      }),
+    ),
     getSession: vi.fn(async (sessionId: string) => ({
       sessionId,
       workspaceDir: '/workspace',
@@ -466,7 +469,7 @@ describe('ACP end_turn settle catch-up loop', () => {
     });
   });
 
-  it('fails open to end_turn if getSessionActivity throws on first read', async () => {
+  it('fails open to end_turn if getSessionActivity throws or returns undefined on first read', async () => {
     const harness = createSettleRuntime({
       getSessionActivity: async () => {
         throw new Error('unsupported');
@@ -496,6 +499,32 @@ describe('ACP end_turn settle catch-up loop', () => {
       });
       expect(response.stopReason).toBe('end_turn');
       expect(harness.getSessionActivity).toHaveBeenCalledTimes(1);
+    });
+
+    const undefinedHarness = createSettleRuntime({
+      getSessionActivity: async () => undefined as never,
+    });
+    const undefinedAgent = createTuiAcpAgent({
+      runtime: undefinedHarness.runtime,
+      version: '1.0.0',
+      createTurnId: () => 'turn-2',
+      settle: { maxWaitMs: 5_000, pollMs: 15 },
+    });
+    await acp.client({ name: 'test' }).connectWith(undefinedAgent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const created = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      const response = await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: created.sessionId,
+        prompt: [{ type: 'text', text: 'fail open on undefined' }],
+      });
+      expect(response.stopReason).toBe('end_turn');
+      expect(undefinedHarness.getSessionActivity).toHaveBeenCalledTimes(1);
     });
   });
 });
