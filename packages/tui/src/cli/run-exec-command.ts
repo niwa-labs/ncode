@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import {
+  acknowledgeConfigIssues,
   formatConfigIssueNotice,
   inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
@@ -83,7 +84,10 @@ export async function runTuiExecCommand(
       const configPath = invocation.configPath ?? path.join(dataDir, 'config.yaml');
       const issues = explicitConfig?.configIssues ?? inspectIssues(configPath, dataDir);
       const notice = formatConfigIssueNotice(issues, configPath);
-      if (notice) writeError(`${notice}\n`);
+      if (notice) {
+        writeError(`${notice}\n`);
+        acknowledgeConfigIssues(configPath, issues);
+      }
     } catch {
       // Ignore a failing writer or reader.
     }

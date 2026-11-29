@@ -638,6 +638,7 @@
     "packages/config/src/browser-config.ts",
     "packages/config/src/byok-config.ts",
     "packages/config/src/config-issues.ts",
+    "packages/config/src/config-state.ts",
     "packages/config/src/config.ts",
     "packages/config/src/conversation-config.ts",
     "packages/config/src/cu-backend-io.ts",

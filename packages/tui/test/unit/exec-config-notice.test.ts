@@ -44,6 +44,22 @@ describe('exec configuration notice', () => {
     await runExec((value) => written.push(value));
     expect(written).toEqual([]);
   });
+
+  it('reports and acknowledges a pending config reset once across consecutive exec runs', async () => {
+    fs.writeFileSync(
+      path.join(dataDir, '.config-state.json'),
+      `${JSON.stringify({ hadUserSettings: true, lastUserSha256: 'abc' })}\n`,
+    );
+    fs.writeFileSync(path.join(dataDir, '.config-reset-pending'), 'reset-tok-1\n');
+
+    const first: string[] = [];
+    await runExec((value) => first.push(value));
+    expect(first.join('')).toContain('Settings in config.yaml were lost.');
+
+    const second: string[] = [];
+    await runExec((value) => second.push(value));
+    expect(second).toEqual([]);
+  });
 });
 
 describe('explicit exec --config', () => {

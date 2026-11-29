@@ -41,4 +41,16 @@ describe('daemon configuration notice', () => {
 			}),
 		).toBeUndefined();
 	});
+
+	it('formats localized zh notices and acknowledges missing/empty state once', () => {
+		const dir = dataDirWith('');
+		writeFileSync(
+			join(dir, '.config-state.json'),
+			JSON.stringify({ hadUserSettings: true, lastUserSha256: 'abc' }) + '\n',
+		);
+
+		const zhNotice = readConfigNotice(dir, undefined, 'zh-CN');
+		expect(zhNotice).toContain('文件内容为空，全部配置已改用默认值');
+		expect(readConfigNotice(dir, undefined, 'zh-CN')).toBeUndefined();
+	});
 });

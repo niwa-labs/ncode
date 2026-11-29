@@ -129,7 +129,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     try {
       const report = options.readConfigIssues?.();
       const text = report && formatConfigIssueNotice(report.issues, report.configPath);
-      if (text) appendLocalCell(text, 'warning');
+      if (text) {
+        appendLocalCell(text, 'warning');
+        report.acknowledge?.();
+      }
     } catch {
       // A broken notice must not stop the TUI from starting.
     }

@@ -3,6 +3,7 @@ import yaml from 'js-yaml';
 
 import { prepareConfigFileForRead, resolveConfigFromRaw, type Config } from './config.js';
 import { readConfigDocumentLenient, type ConfigIssue } from './config-issues.js';
+import { inspectPendingConfigStateIssues } from './config-state.js';
 
 export type ConfigFileErrorCode =
   | 'CONFIG_READ_FAILED'
@@ -99,8 +100,10 @@ export function loadConfigFromFile(configPath: string, options: LoadConfigFromFi
 export function inspectConfigIssues(configPath: string, dataDir: string): ConfigIssue[] {
   try {
     const document = readConfigDocumentLenient(configPath);
-    return resolveConfigFromRaw(document.raw, dataDir, { fileIssues: document.issues })
-      .configIssues;
+    const stateIssues = inspectPendingConfigStateIssues(configPath, document);
+    return resolveConfigFromRaw(document.raw, dataDir, {
+      fileIssues: [...stateIssues, ...document.issues],
+    }).configIssues;
   } catch {
     return [];
   }

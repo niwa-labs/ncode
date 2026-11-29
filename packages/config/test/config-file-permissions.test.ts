@@ -14,6 +14,7 @@ import { updateLocalByokConfig } from "../src/local-model-provider-write.js";
 import { writeTuiStatusLineSetting } from "../src/tui-status-line-write.js";
 import { setCuBackend } from "../src/cu-backend-io.js";
 import { writePrivateConfigFileSync } from "../src/private-config-file.js";
+import { isConfigStateArtifactName } from "../src/config-state.js";
 import { migrateLegacyByokProvidersOnDisk } from "../src/byok-config.js";
 import {
   updateLocalConfigFile,
@@ -106,7 +107,9 @@ describe.skipIf(process.platform === "win32")(
         expect(temporaryMode).toBe(0o600);
         expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
         expect(fs.readFileSync(configPath, "utf8")).toBe(document);
-        expect(fs.readdirSync(dataDir)).toEqual(["config.yaml"]);
+        expect(
+          fs.readdirSync(dataDir).filter((name) => !isConfigStateArtifactName(name)),
+        ).toEqual(["config.yaml"]);
       },
     );
 
@@ -119,7 +122,9 @@ describe.skipIf(process.platform === "win32")(
         );
         await expect(write()).rejects.toThrow();
         expect(fs.readFileSync(configPath, "utf8")).toBe(document);
-        expect(fs.readdirSync(dataDir)).toEqual(["config.yaml"]);
+        expect(
+          fs.readdirSync(dataDir).filter((name) => !isConfigStateArtifactName(name)),
+        ).toEqual(["config.yaml"]);
       },
     );
 

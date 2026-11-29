@@ -5,6 +5,15 @@ import {
 } from "./runaway-guard-config.js";
 import fs from "node:fs";
 import { restrictConfigFileSync, writePrivateConfigFileSync } from "./private-config-file.js";
+import {
+  acknowledgeConfigStateIssues,
+  captureConfigExistenceBeforeEnsure,
+  collectStateResetIssueFlags,
+  readConfigFileHashInfo,
+  reconcileConfigState,
+  sha256Text,
+  type ConfigEnsureMetadata,
+} from "./config-state.js";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
@@ -1890,15 +1899,56 @@ const DEFAULTS: Omit<
   promptSuggestion: {},
 };
 
-function ensureConfigFile(): void {
+function buildManagedDefaultConfigPayload(
+  presetKey: PresetKey = getRuntimePresetKey(),
+  includeProvider = managedPresetBaseUrlSyncEnabled,
+): Record<string, unknown> {
+  const preset = DEFAULT_MODEL_PRESETS[presetKey];
+  return {
+    logLevel: DEFAULTS.logLevel,
+    ...(includeProvider ? { provider: preset.provider } : {}),
+    defaultModel: preset.defaultModel,
+  };
+}
+
+let cachedDefaultSerializedConfigs: ReadonlyArray<string> | undefined;
+
+function getManagedDefaultSerializedConfigs(): ReadonlyArray<string> {
+  cachedDefaultSerializedConfigs ??= (
+    Object.keys(DEFAULT_MODEL_PRESETS) as PresetKey[]
+  ).flatMap((presetKey) =>
+    [true, false].map((includeProvider) =>
+      yaml.dump(buildManagedDefaultConfigPayload(presetKey, includeProvider)),
+    ),
+  );
+  return cachedDefaultSerializedConfigs;
+}
+
+function ensureConfigFile(): ConfigEnsureMetadata {
   const configPath = getConfigPath();
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
   if (fs.existsSync(configPath)) {
+    const beforeSha256 = readConfigFileHashInfo(configPath).sha256;
     prepareConfigFileForRead(configPath);
-    return;
+    const after = readConfigFileHashInfo(configPath);
+    const matchesDefaults =
+      after.text !== undefined &&
+      isManagedRuntime() &&
+      getManagedDefaultSerializedConfigs().includes(after.text);
+    return {
+      ...(after.sha256 !== beforeSha256
+        ? {
+            rewrite: {
+              fromSha256: beforeSha256,
+              toSha256: after.sha256,
+            },
+          }
+        : {}),
+      ...(matchesDefaults && after.sha256 ? { matchesDefaultsSha256: after.sha256 } : {}),
+    };
   }
 
   // In non-managed runtime (pnpm dev / npm package), the UI onboarding flow
@@ -1917,17 +1967,14 @@ function ensureConfigFile(): void {
     if (configPath !== defaultConfigPath && fs.existsSync(defaultConfigPath)) {
       restrictConfigFileSync(defaultConfigPath);
       writePrivateConfigFileSync(configPath, fs.readFileSync(defaultConfigPath), true);
+      return { copied: true };
     }
-    return;
+    return {};
   }
 
-  const preset = DEFAULT_MODEL_PRESETS[getRuntimePresetKey()];
-  const content = yaml.dump({
-    logLevel: DEFAULTS.logLevel,
-    provider: managedPresetBaseUrlSyncEnabled ? preset.provider : undefined,
-    defaultModel: preset.defaultModel,
-  });
+  const content = yaml.dump(buildManagedDefaultConfigPayload());
   writePrivateConfigFileSync(configPath, content, true);
+  return { generatedSha256: sha256Text(content) };
 }
 
 let _cached: Config | null = null;
@@ -1984,12 +2031,43 @@ export function resetConfig(): void {
 export function getConfig(): Config {
   if (_cached) return _cached;
 
-  ensureConfigFile();
-  const document = readConfigDocumentLenient(getConfigPath());
+  const configPath = getConfigPath();
+  const beforeEnsure = captureConfigExistenceBeforeEnsure(configPath);
+  const ensureMeta = ensureConfigFile();
+  const document = readConfigDocumentLenient(configPath);
+  const stateIssues = reconcileConfigState(configPath, beforeEnsure, ensureMeta, document);
   _cached = resolveConfigFromRaw(document.raw, getDataDir(), {
-    fileIssues: document.issues,
+    fileIssues: [...stateIssues, ...document.issues],
   });
   return _cached;
+}
+
+export interface ProfileConfigNotice {
+  readonly issues: readonly ConfigIssue[];
+  readonly configPath: string;
+  readonly acknowledge: () => void;
+}
+
+export function acknowledgeConfigIssues(
+  configPath: string = getConfigPath(),
+  issues?: readonly ConfigIssue[],
+): void {
+  const flags = issues ? collectStateResetIssueFlags(issues) : { missing: true };
+  if (!flags.missing && !flags.empty) return;
+  acknowledgeConfigStateIssues(configPath, flags);
+  if (path.resolve(configPath) === path.resolve(getConfigPath())) {
+    resetConfig();
+  }
+}
+
+export function readProfileConfigNotice(): ProfileConfigNotice {
+  const configPath = getConfigPath();
+  const issues = getConfig().configIssues;
+  return {
+    issues,
+    configPath,
+    acknowledge: () => acknowledgeConfigIssues(configPath, issues),
+  };
 }
 
 export interface ResolveConfigOptions {

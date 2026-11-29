@@ -15,6 +15,8 @@ export {
   getConfig,
   resolvePromptConfig,
   resetConfig,
+  acknowledgeConfigIssues,
+  readProfileConfigNotice,
   setLegacyByokProviderMigrationEnabled,
   setManagedPresetBaseUrlSyncEnabled,
   getProfile,
@@ -302,6 +304,7 @@ export type {
   PresetKey,
   PromptConfig,
   TuiCustomStatusLineConfig,
+  ProfileConfigNotice,
 } from './config.js';
 export {
   ConfigFileError,
@@ -309,8 +312,19 @@ export {
   loadConfigFromFile,
   readExplicitBetaFeatureFromFile,
 } from './file-loader.js';
-export { formatConfigIssue, formatConfigIssueNotice } from './config-issues.js';
-export type { ConfigIssue, ConfigIssueKind } from './config-issues.js';
+export {
+  buildConfigNotice,
+  formatConfigIssue,
+  formatConfigIssueNotice,
+  resolveConfigNoticeLocale,
+} from './config-issues.js';
+export type {
+  ConfigIssue,
+  ConfigIssueKind,
+  ConfigNoticeBlock,
+  ConfigNoticeLocale,
+} from './config-issues.js';
+export { isConfigStateArtifactName } from './config-state.js';
 export { failClosedPluginsConfig, parsePluginsConfig } from './plugins-config.js';
 export type { PluginsConfig } from './plugins-config.js';
 export type { ConfigFileErrorCode, LoadConfigFromFileOptions } from './file-loader.js';

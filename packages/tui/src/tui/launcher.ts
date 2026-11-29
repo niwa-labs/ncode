@@ -60,6 +60,7 @@ import { resolveMcodeStartupUpdateNotice } from '../update/startup-notice.js';
 import type { McodeUpdateApplication } from '../update/application.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
+  acknowledgeConfigIssues,
   getConfig,
   inspectConfigIssues,
   isValidProfileName,
@@ -470,7 +471,12 @@ export async function launchTui(
         persistStatusLineItems: (items) => writeTuiStatusLineSetting(dataDir, items),
         readConfigIssues: () => {
           const configPath = path.join(dataDir, 'config.yaml');
-          return { issues: inspectConfigIssues(configPath, dataDir), configPath };
+          const issues = inspectConfigIssues(configPath, dataDir);
+          return {
+            issues,
+            configPath,
+            acknowledge: () => acknowledgeConfigIssues(configPath, issues),
+          };
         },
         externalEditorCommand: options.externalEditorCommand,
         observability,

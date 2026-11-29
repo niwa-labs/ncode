@@ -1,6 +1,10 @@
 import path from 'node:path';
 
-import { formatConfigIssueNotice, inspectConfigIssues } from '@mavis/config';
+import {
+  acknowledgeConfigIssues,
+  formatConfigIssueNotice,
+  inspectConfigIssues,
+} from '@mavis/config';
 
 /**
  * The text to log once when the daemon starts if its `config.yaml` has
@@ -11,10 +15,14 @@ import { formatConfigIssueNotice, inspectConfigIssues } from '@mavis/config';
 export function readConfigNotice(
   dataDir: string,
   inspect: typeof inspectConfigIssues = inspectConfigIssues,
+  locale?: string,
 ): string | undefined {
   try {
     const configPath = path.join(dataDir, 'config.yaml');
-    return formatConfigIssueNotice(inspect(configPath, dataDir), configPath);
+    const issues = inspect(configPath, dataDir);
+    const notice = formatConfigIssueNotice(issues, configPath, locale);
+    if (notice) acknowledgeConfigIssues(configPath, issues);
+    return notice;
   } catch {
     return undefined;
   }
