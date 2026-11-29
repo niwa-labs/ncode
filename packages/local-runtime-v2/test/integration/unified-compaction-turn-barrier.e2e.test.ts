@@ -453,6 +453,41 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
     expect(prepared!.records.length).toBeGreaterThan(0);
   });
 
+  it('stops at the Context compaction wall when a refused summary leaves the deterministic cut above the blocking line', { timeout: 60_000 }, async () => {
+    // Round-3 review MINOR 1: when a provider refusal opens the breaker and
+    // the kept tail itself exceeds the blocking line (~480 KB on a 600 KB
+    // budget), the deterministic cut commits and the barrier stops the turn
+    // at the Context compaction wall instead of sending a doomed request.
+    const path = composeTurnCompactionPath({ streamFn: refusedStreamFn });
+    path.contextWire.seed({
+      sessionId: SESSION,
+      messages: [userMessage('fixture seed history', 1)],
+      model: {
+        provider: FIXTURE_MODEL.provider,
+        modelId: FIXTURE_MODEL.id,
+        contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+        maxOutputTokens: MODEL_MAX_TOKENS,
+      },
+    });
+    path.contextWire.observeCommit({
+      sessionId: SESSION,
+      reason: 'messageDelta',
+      messages: [userMessage(`oversized-tail-${'x'.repeat(480_000)}`, 2)],
+    });
+    await path.contextWire.whenCompactionIdle(SESSION);
+    expect(path.compactCommits).toHaveLength(0);
+
+    const decision = await path.runBeforeLlmCompactionHook([
+      userMessage('oversized-tail', 2),
+    ]);
+
+    expect(decision?.type).toBe('abort');
+    expect(decision?.reason).toContain('Context compaction wall');
+    expect(path.compactCommits.map((commit) => commit.method)).toEqual([
+      'deterministic_fallback',
+    ]);
+  });
+
   it('after a refused summary fails the barrier open, the overflow recovery cuts through the deterministic summary and the turn goes on', { timeout: 60_000 }, async () => {
     // The sequence of 2026-11-28: an outage first (the barrier fails open on
     // a transient answer), then the provider refuses the summary the barrier
