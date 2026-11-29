@@ -74,6 +74,7 @@ export * from './local-task.js';
 export * from './local-task-append.js';
 export * from './task-verification.js';
 export * from './local-todowrite.js';
+export * from './ptc-scripts.js';
 export * from './local-webfetch.js';
 export * from './local-web-search.js';
 export * from './local-website-deploy.js';

@@ -1,3 +1,4 @@
+import { formatSavedPtcScriptsBlock } from './ptc-scripts.js';
 import type { LocalTaskRunResult, ModelVerdict } from './types.js';
 
 interface VerdictCandidate {
@@ -121,6 +122,7 @@ export function formatLocalTaskParentReport(result: LocalTaskRunResult): string 
   const changedFiles = verification?.changedFiles ?? [];
   const observationNotes = verification?.observationNotes ?? [];
 
+  const savedScriptsBlock = formatSavedPtcScriptsBlock(result.savedPtcScripts);
   return [
     `run_status: ${result.status}`,
     `requested_agent_name: ${result.requestedAgentName}`,
@@ -133,5 +135,6 @@ export function formatLocalTaskParentReport(result: LocalTaskRunResult): string 
     'final_text:',
     result.finalText ?? '',
     `error_message: ${result.errorMessage ?? ''}`,
+    ...(savedScriptsBlock ? ['', savedScriptsBlock] : []),
   ].join('\n');
 }

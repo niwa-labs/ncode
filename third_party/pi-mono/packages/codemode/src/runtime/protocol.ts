@@ -1,4 +1,4 @@
-import type { CodemodeDuring, CodemodeOutputItem } from "../types.ts";
+import type { CodemodeDuring, CodemodeOutputItem, CodemodeScriptRoots } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 
 /**
@@ -19,6 +19,8 @@ export interface VmStartData {
 	memoryLimitBytes: number | undefined;
 	/** Snapshot for `load()`: key to JSON text. */
 	store: Record<string, string>;
+	/** Optional local script roots for `import(...)` inside the VM. */
+	scriptRoots?: CodemodeScriptRoots;
 	/**
 	 * Run deterministically (`CodemodeSandboxBase.start()`): UTC, a virtual clock starting at `startedAt` (ms since
 	 * the epoch) that moves only with delivered results, randomness from `seed`, no `WeakRef`, results applied in

@@ -135,6 +135,9 @@ import { ToolOutputArtifactRepository } from './persistence/tool-output-artifact
 import type { MessagesFileApiPatcherLogger } from './agent-host/assembly/messages-file-api-patcher.js';
 import { isProductionRuntimeErrorRetryable } from './runtime-error-retry-policy.js';
 import { createTodoCadenceReminderHook } from './execution/reminder/todo-cadence-reminder.js';
+import { createPtcScriptCatalogReminderHook } from './execution/reminder/ptc-script-catalog-reminder.js';
+import { isPtcScriptsEnabled } from './agent-host/codemode-gate.js';
+import path from 'node:path';
 import { createBackgroundCadenceReminder } from './execution/reminder/background-cadence-reminder.js';
 import { createSessionIdentityReminderHook } from './execution/reminder/session-identity-reminder.js';
 import { createCompactionContinuationReminderHook } from './execution/reminder/compaction-continuation-reminder.js';
@@ -574,6 +577,26 @@ export async function createLocalAgentHost<
       // K2: the run_code gate reads the conversation beta per catalog build,
       // the same fact the profile render turns into the prompt section.
       beta: () => options.product.preparation.configBuilder.config().beta,
+      resolvePtcScripts: (input) => {
+        const config = options.product.preparation.configBuilder.config();
+        const dataDir = config.dataDir;
+        if (!dataDir) return undefined;
+        return {
+          workspaceDir: input.workspaceDir,
+          dataDir,
+          skillRoots: [
+            path.join(dataDir, 'skills'),
+            ...(input.workspaceDir
+              ? [
+                  {
+                    rootPath: path.join(input.workspaceDir, '.minimax', 'skills'),
+                    workspaceBoundary: input.workspaceDir,
+                  },
+                ]
+              : []),
+          ],
+        };
+      },
       resolveSources: async (input) => {
         const session = await requireExecutionSession(options.sessions, input);
         return options.product.toolSources.resolve({
@@ -664,6 +687,34 @@ export async function createLocalAgentHost<
         createAutomaticContextRequestFilterHook(),
         createSessionIdentityReminderHook(contextUsageAnchor),
         createTodoCadenceReminderHook(contextUsageAnchor),
+        createPtcScriptCatalogReminderHook({
+          isEnabled: () =>
+            !noBuiltinToolsFromEnv(process.env) &&
+            isPtcScriptsEnabled(options.product.preparation.configBuilder.config().beta),
+          resolveRootsInput: async (sessionId) => {
+            const config = options.product.preparation.configBuilder.config();
+            if (!config.dataDir) return undefined;
+            const session =
+              await options.sessions.sessions.execution.getExecutionSnapshot(sessionId);
+            const workspaceDir = session?.workspaceDir ?? '';
+            return {
+              workspaceDir,
+              dataDir: config.dataDir,
+              skillRoots: [
+                path.join(config.dataDir, 'skills'),
+                ...(workspaceDir
+                  ? [
+                      {
+                        rootPath: path.join(workspaceDir, '.minimax', 'skills'),
+                        workspaceBoundary: workspaceDir,
+                      },
+                    ]
+                  : []),
+              ],
+            };
+          },
+          usageAnchor: contextUsageAnchor,
+        }),
         // Wave 3 (item 3.5, canon 05 §2.4): the continuation reminder —
         // exactly one per compaction.id, delivered after the compaction
         // hook's cut reached the canonical history.

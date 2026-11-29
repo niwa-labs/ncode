@@ -42,3 +42,4 @@ export {
   type ReplayVerdict,
 } from './replay.js';
 export { CODEMODE_TOOL_NAME, createCodemodeRuntimeTool, type CodemodeRuntimeToolDeps } from './tool.js';
+export type { CodemodeScriptRoots } from '@earendil-works/pi-codemode';

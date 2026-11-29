@@ -2,8 +2,14 @@ import type { RuntimeTool, RuntimeToolSource } from '@mavis/agent-core/tools';
 import { attachRuntimeToolMcpServer } from '@mavis/agent-core/tools';
 import {
   createLocalBashToolDefinition,
+  createPtcScriptSaveSupport,
+  createSaveRunCodeScriptTool,
+  expandRunCodeScriptArguments,
   isSessionHistoryOnlyTool,
+  resolveImportablePtcScriptRoots,
   resolveLocalBashShell,
+  withDefaultRunCodeDescription,
+  type BuildPtcScriptRootsInput,
 } from '@mavis/agent-tools/desktop';
 import {
   filterCanonicalNativeToolCeiling,
@@ -22,12 +28,17 @@ import {
   AGENT_BUILTIN_MCP_TOOL_IDS,
   AGENT_BUILTIN_TOOL_IDS,
 } from '@mavis/config';
+import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Type } from '@sinclair/typebox';
 import { createCodemodeRuntimeTool } from '@mavis/codemode-host';
 import type { NestedToolInvoker } from '@mavis/codemode-host';
-import { isRunCodeEnabled } from '../codemode-gate.js';
+import {
+  isPtcScriptsEnabled,
+  isRunCodeEnabled,
+  type CodemodeBetaFlags,
+} from '../codemode-gate.js';
 import type { IModelCapabilities } from '@mavis/protocol';
 import type { AgentHostTurnCapabilityView } from './turn-capability-lifecycle.js';
 import type { HostCapabilityResolver } from './host-capability/contracts.js';
@@ -112,8 +123,10 @@ export interface BuildLocalTurnToolCatalogInput {
   readonly modelCapabilities?: IModelCapabilities;
   readonly agentProfile?: LocalTurnAgentProfileFacts;
   readonly config?: LocalMcpToolSearchConfig;
-  /** Resolved `beta` of the owning conversation config; the `run_code` gate reads only `runCode`. */
-  readonly beta?: { runCode?: boolean };
+  /** Resolved `beta` of the owning conversation config (`runCode`, `ptcScripts`, `ptcStore`). */
+  readonly beta?: CodemodeBetaFlags;
+  /** Script roots context for `beta.ptcScripts` (`save_run_code_script`, `run_code({ path, args })`, `import()`). */
+  readonly ptcScripts?: BuildPtcScriptRootsInput;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly emitDiagnostic?: (type: string, payload: Readonly<Record<string, unknown>>) => void;
   readonly desktopCapabilities?: AgentHostTurnCapabilityView;
@@ -353,27 +366,66 @@ export function buildLocalTurnToolCatalog(
     sessionPolicyAllows(input.builtinToolAllowlist, 'run_code') &&
     isRunCodeEnabled(input.beta)
   ) {
-    const callable = finalTools.filter((tool) => tool.def.name !== 'run_code');
-    const runCode: RuntimeTool = {
+    const scriptRoots =
+      isPtcScriptsEnabled(input.beta) && input.ptcScripts
+        ? resolveImportablePtcScriptRoots(input.ptcScripts)
+        : undefined;
+    const callable: RuntimeTool[] = finalTools.filter((tool) => tool.def.name !== 'run_code');
+    if (scriptRoots && input.ptcScripts) {
+      const saveTool = createSaveRunCodeScriptTool(createPtcScriptSaveSupport(input.ptcScripts));
+      const saveAllowed =
+        sessionPolicyAllows(input.builtinToolAllowlist, saveTool.def.name) &&
+        isReadyTurnToolAllowed({
+          tool: saveTool,
+          source: 'builtin',
+          options: {},
+          excludedNames,
+          cuRuntimeAvailable: input.sources.cuRuntimeAvailable,
+          selector: inventory.selector,
+          profile: input.agentProfile,
+        });
+      if (saveAllowed && !callable.some((tool) => tool.def.name === saveTool.def.name)) {
+        callable.push(saveTool);
+      }
+    }
+    const runCodeSchema = Type.Object(
+      {
+        code: Type.String({
+          description: 'Raw JavaScript source (not JSON, no code fence).',
+        }),
+        description: Type.Optional(
+          Type.String({
+            description: 'Short description of what this run_code call does.',
+          }),
+        ),
+      },
+      { additionalProperties: false },
+    );
+    const prepareRunCodeArgs = (raw: unknown) => {
+      const withDesc = withDefaultRunCodeDescription(raw);
+      return scriptRoots ? expandRunCodeScriptArguments(withDesc) : withDesc;
+    };
+    const runCode: RuntimeTool<typeof runCodeSchema> = {
       def: {
         name: 'run_code',
         description:
           'Run JavaScript that calls other tools. `code` is raw JavaScript run as an async function body in a QuickJS sandbox: top-level await and return work. No Node, file system, network, or timers; only the injected tools are callable via `tools.<name>({...})`. Only the script output reaches the model.',
-        schema: Type.Object(
-          {
-            code: Type.String({
-              description: 'Raw JavaScript source (not JSON, no code fence).',
-            }),
-          },
-          { additionalProperties: false },
-        ),
+        schema: runCodeSchema,
+        prepareArguments: prepareRunCodeArgs as (args: unknown) => {
+          code: string;
+          description?: string;
+        },
       },
       impl: {
         execute: async (
           ctx: import('@mavis/agent-core/tools').ToolExecutionContext,
-          input: { code: string },
+          rawInput: { code?: string; description?: string; path?: string; args?: unknown },
           signal?: AbortSignal,
         ) => {
+          const preparedInput =
+            scriptRoots && rawInput && typeof rawInput === 'object' && 'path' in rawInput
+              ? (expandRunCodeScriptArguments(rawInput) as { code: string; description?: string })
+              : (rawInput as { code: string; description?: string });
           let nestedIndex = 0;
           const invoker: NestedToolInvoker = {
             invoke: async (name, args, options) => {
@@ -464,6 +516,9 @@ export function buildLocalTurnToolCatalog(
             },
           };
           const entryDirectory = path.dirname(process.argv[1] ?? '');
+          const bundledWorkerPath = path.join(entryDirectory, 'codemode-worker.js');
+          const bundledWasmPath = path.join(entryDirectory, 'quickjs.wasm');
+          const hasBundledWorker = existsSync(bundledWorkerPath) && existsSync(bundledWasmPath);
           const codemode = createCodemodeRuntimeTool({
             resolveCallableTools: () =>
               callable.map((tool) => ({
@@ -473,13 +528,18 @@ export function buildLocalTurnToolCatalog(
               })),
             invoker,
             sandboxMode: 'worker',
+            ...(scriptRoots ? { scriptRoots } : {}),
             // esbuild's source plugin rewrites import.meta.url to the original
             // .ts path, so anchor the bundled worker at the running entry
             // (dist/mcoded.js | dist/cli.js -> dist/codemode-worker.js).
-            workerUrl: pathToFileURL(path.join(entryDirectory, 'codemode-worker.js')),
-            wasmPath: path.join(entryDirectory, 'quickjs.wasm'),
+            ...(hasBundledWorker
+              ? {
+                  workerUrl: pathToFileURL(bundledWorkerPath),
+                  wasmPath: bundledWasmPath,
+                }
+              : {}),
           });
-          return await codemode.impl.execute(ctx, input as never, signal);
+          return await codemode.impl.execute(ctx, preparedInput as never, signal);
         },
       },
     };

@@ -31,7 +31,7 @@
  * a microtask, after the VM has returned, so host code (tool calls, `finish()`, disposal) never
  * runs inside a VM callback and never re-enters the VM.
  */
-import type { CodemodeSandboxBaseOptions } from "../types.ts";
+import type { CodemodeModuleLoader, CodemodeSandboxBaseOptions } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 import { CodemodeSandboxBase, errorMessage, type VmLauncher } from "./execution.ts";
 import { startVm } from "./vm.ts";
@@ -52,11 +52,14 @@ export interface InlineCodemodeSandboxOptions extends CodemodeSandboxBaseOptions
 	 * a script that computes without awaiting a tool. Default: {@link DEFAULT_INTERRUPT_BUDGET}.
 	 */
 	interruptBudget?: number;
+	/** Optional synchronous ES module loader for `import(...)` inside the inline VM. */
+	moduleLoader?: CodemodeModuleLoader;
 }
 
 export function inlineLauncher(
 	wasm: CodemodeWasmModule | Promise<CodemodeWasmModule>,
 	interruptBudget: number = DEFAULT_INTERRUPT_BUDGET,
+	moduleLoader?: CodemodeModuleLoader,
 ): VmLauncher {
 	return async (data, events) => {
 		let module: CodemodeWasmModule;
@@ -74,6 +77,7 @@ export function inlineLauncher(
 			wasm: module,
 			maxStackSize: INLINE_MAX_STACK_SIZE,
 			interruptBudget,
+			...(moduleLoader ? { moduleLoader } : {}),
 			shouldInterrupt: () => {
 				if (stopped || settled || exhausted) return true;
 				if (++polls <= interruptBudget) return false;
@@ -121,6 +125,6 @@ export function inlineLauncher(
  */
 export class InlineCodemodeSandbox extends CodemodeSandboxBase {
 	constructor(options: InlineCodemodeSandboxOptions) {
-		super(options, inlineLauncher(options.wasm, options.interruptBudget));
+		super(options, inlineLauncher(options.wasm, options.interruptBudget, options.moduleLoader));
 	}
 }

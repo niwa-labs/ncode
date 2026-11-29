@@ -34,6 +34,16 @@ export {
 	serveCodemodeRemote,
 } from "./runtime/remote.ts";
 export {
+	createPtcScriptModuleLoader,
+	type CreatePtcScriptModuleLoaderOptions,
+	type LoadedPtcScript,
+	PtcScriptLoadError,
+	type PtcScriptLoadStatus,
+	type PtcScriptScope,
+	readPtcScript,
+	resolvePtcScriptSpecifier,
+} from "./runtime/script-loader.ts";
+export {
 	CODEMODE_OPTIONS_PREFIX,
 	CODEMODE_SOURCE_GRAMMAR,
 	CodemodeSourceError,
@@ -52,6 +62,7 @@ export type {
 	CodemodeExecuteOptions,
 	CodemodeHostCall,
 	CodemodeJsonSchema,
+	CodemodeModuleLoader,
 	CodemodeOutcome,
 	CodemodeOutputItem,
 	CodemodeResult,
@@ -59,6 +70,7 @@ export type {
 	CodemodeRunOptions,
 	CodemodeSandboxBaseOptions,
 	CodemodeSandboxOptions,
+	CodemodeScriptRoots,
 	CodemodeStoreWrites,
 	CodemodeTool,
 	CodemodeToolContext,

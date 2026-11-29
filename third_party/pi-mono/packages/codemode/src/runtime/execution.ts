@@ -36,6 +36,7 @@ import type {
 	CodemodeRun,
 	CodemodeRunOptions,
 	CodemodeSandboxBaseOptions,
+	CodemodeScriptRoots,
 	CodemodeStoreWrites,
 	CodemodeTool,
 } from "../types.ts";
@@ -179,6 +180,7 @@ interface ExecutionOptions {
 	signal: AbortSignal | undefined;
 	memoryLimitBytes: number | undefined;
 	store: Record<string, string>;
+	scriptRoots?: CodemodeScriptRoots;
 	deterministic?: { startedAt: number; seed: number };
 	control?: Control;
 	launch: VmLauncher;
@@ -236,6 +238,7 @@ class Execution {
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			memoryLimitBytes: options.memoryLimitBytes,
 			store: options.store,
+			...(options.scriptRoots ? { scriptRoots: options.scriptRoots } : {}),
 			...(options.deterministic ? { deterministic: options.deterministic } : {}),
 		};
 		const events: VmEvents = {
@@ -462,6 +465,7 @@ export class CodemodeSandboxBase {
 	private readonly globalsByName = new Map<string, CodemodeTool>();
 	private readonly timeoutMs: number;
 	private readonly memoryLimitBytes: number | undefined;
+	private readonly scriptRoots: CodemodeScriptRoots | undefined;
 	private readonly launch: VmLauncher;
 	private readonly running = new Set<Execution>();
 	private closed = false;
@@ -469,6 +473,7 @@ export class CodemodeSandboxBase {
 	constructor(options: CodemodeSandboxBaseOptions, launch: VmLauncher) {
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.memoryLimitBytes = options.memoryLimitBytes;
+		this.scriptRoots = options.scriptRoots;
 		this.launch = launch;
 		for (const tool of options.tools ?? []) this.registerTool(tool);
 		checkGlobals(options.globals ?? []);
@@ -510,6 +515,7 @@ export class CodemodeSandboxBase {
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
 			store: serializeStore(options.store),
+			...(this.scriptRoots ? { scriptRoots: this.scriptRoots } : {}),
 			launch: this.launch,
 		});
 		this.running.add(execution);

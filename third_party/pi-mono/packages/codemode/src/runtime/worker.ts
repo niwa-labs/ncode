@@ -12,6 +12,7 @@
  */
 import { parentPort, workerData } from "node:worker_threads";
 import { isHostToWorkerMessage, type WorkerData, type WorkerToHostMessage } from "./protocol.ts";
+import { createPtcScriptModuleLoader } from "./script-loader.ts";
 import { startVm } from "./vm.ts";
 
 function post(message: WorkerToHostMessage): void {
@@ -24,6 +25,7 @@ async function main(data: WorkerData): Promise<void> {
 	const session = await startVm({
 		data,
 		wasm: data.wasm,
+		...(data.scriptRoots ? { moduleLoader: createPtcScriptModuleLoader(data.scriptRoots) } : {}),
 		post,
 		shouldInterrupt: () => Atomics.load(interrupt, 0) !== 0,
 	});

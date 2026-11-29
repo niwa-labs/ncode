@@ -305,6 +305,12 @@ export interface LocalTaskRunResult {
   errorMessage?: string;
   eventCount?: number;
   verification?: VerificationReport;
+  savedPtcScripts?: readonly {
+    readonly path: string;
+    readonly scope: 'project' | 'user';
+    readonly overwritten: boolean;
+    readonly description?: string;
+  }[];
 }
 
 export interface LocalTaskBackgroundStartResult {

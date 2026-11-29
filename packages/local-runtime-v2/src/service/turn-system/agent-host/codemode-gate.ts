@@ -8,6 +8,20 @@
  * parse time (configuredBetaValue in @mavis/config), where "absent" is still
  * distinguishable from an owner's explicit `false`.
  */
-export function isRunCodeEnabled(beta: { runCode?: boolean } | undefined): boolean {
+export interface CodemodeBetaFlags {
+  readonly runCode?: boolean;
+  readonly ptcScripts?: boolean;
+  readonly ptcStore?: boolean;
+}
+
+export function isRunCodeEnabled(beta: CodemodeBetaFlags | undefined): boolean {
   return beta?.runCode === true;
+}
+
+export function isPtcScriptsEnabled(beta: CodemodeBetaFlags | undefined): boolean {
+  return isRunCodeEnabled(beta) && beta?.ptcScripts === true;
+}
+
+export function isPtcStoreEnabled(beta: CodemodeBetaFlags | undefined): boolean {
+  return isRunCodeEnabled(beta) && beta?.ptcStore === true;
 }

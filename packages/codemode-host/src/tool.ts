@@ -11,6 +11,7 @@
  */
 
 import { Type } from '@sinclair/typebox';
+import type { CodemodeScriptRoots } from '@earendil-works/pi-codemode';
 import type { RuntimeTool, ToolExecutionContext, ToolResult } from '@mavis/agent-core/tools';
 
 import { executeCodemodeScript, type CodemodeSandboxMode } from './host.js';
@@ -33,6 +34,8 @@ export interface CodemodeRuntimeToolDeps {
   readonly wasmPath?: string;
   readonly timeoutMs?: number;
   readonly maxOutputTokens?: number;
+  /** Allowed local directories for `await import(...)` inside scripts. */
+  readonly scriptRoots?: CodemodeScriptRoots;
   /** Session store for `load()`; `store()` writes are handed back in details. */
   readonly readStore?: (ctx: ToolExecutionContext) => Readonly<Record<string, unknown>> | undefined;
   readonly onCallsChanged?: (calls: readonly CodemodeNestedCall[]) => void;
@@ -58,6 +61,7 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           invoker: deps.invoker,
           signal,
           ...(deps.readStore ? { store: deps.readStore(ctx) ?? {} } : {}),
+          ...(deps.scriptRoots ? { scriptRoots: deps.scriptRoots } : {}),
           ...(deps.sandboxMode !== undefined ? { sandboxMode: deps.sandboxMode } : {}),
           ...(deps.workerUrl !== undefined ? { workerUrl: deps.workerUrl } : {}),
           ...(deps.wasmPath !== undefined ? { wasmPath: deps.wasmPath } : {}),

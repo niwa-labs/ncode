@@ -108,6 +108,21 @@ export type CodemodeResult =
 			during?: CodemodeDuring;
 	  };
 
+/** Allowed local script directories for `await import(...)` inside `run_code`. */
+export interface CodemodeScriptRoots {
+	readonly project?: string;
+	readonly user: string;
+	readonly skills: readonly string[];
+	readonly homeDir: string;
+	readonly workspaceDir: string;
+}
+
+/** Synchronous QuickJS ES module resolver/loader passed into `QuickJS.create`. */
+export interface CodemodeModuleLoader {
+	readonly normalize?: (baseName: string, specifier: string) => string;
+	readonly load: (moduleName: string) => string;
+}
+
 /** Options every sandbox accepts, wherever its VM runs. */
 export interface CodemodeSandboxBaseOptions {
 	tools?: CodemodeTool[];
@@ -129,6 +144,10 @@ export interface CodemodeSandboxBaseOptions {
 	 * `InternalError: out of memory`. Default: no limit beyond wasm32's 4 GiB address space.
 	 */
 	memoryLimitBytes?: number;
+	/**
+	 * Allowed local directories for `import(...)` inside scripts (used by worker threads).
+	 */
+	scriptRoots?: CodemodeScriptRoots;
 }
 
 /** Options of `CodemodeSandbox`, which runs each VM in a Node or Bun worker thread. */

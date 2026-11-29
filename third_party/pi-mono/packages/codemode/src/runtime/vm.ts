@@ -36,6 +36,7 @@
  * after each drain, so the host can check a replay step by step.
  */
 import { Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
+import type { CodemodeModuleLoader } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 import { PRELUDE_SOURCE } from "./prelude-source.ts";
 import type { HostToWorkerMessage, VmStartData, WorkerToHostMessage } from "./protocol.ts";
@@ -58,6 +59,8 @@ export interface StartVmOptions {
 	maxStackSize?: number;
 	/** Interrupt polls this VM may use, if the launcher counts them; part of the fingerprint. */
 	interruptBudget?: number;
+	/** Optional synchronous ES module loader for `import(...)` inside the VM. */
+	moduleLoader?: CodemodeModuleLoader;
 	post(message: WorkerToHostMessage): void;
 	shouldInterrupt(): boolean;
 }
@@ -175,6 +178,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		maxStackSize,
 		interruptHandler: options.shouldInterrupt,
 		wasi: clock ? deterministicWasi(clock) : discardOutput,
+		...(options.moduleLoader ? { moduleLoader: options.moduleLoader } : {}),
 		...(clock ? { timezoneOffset: 0, intrinsics: Intrinsics.ALL & ~Intrinsics.WEAK_REF } : {}),
 	});
 	if (clock) clock.creating = false;

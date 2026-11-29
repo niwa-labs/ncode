@@ -1,6 +1,8 @@
 import { createAgentRuntime, type AgentExtension, type AgentRuntime } from '@mavis/agent-runtime';
 import { getLocalBashEnvironment } from '@mavis/agent-tools';
+import type { BuildPtcScriptRootsInput } from '@mavis/agent-tools/desktop';
 import type { ResolvedAgentCapabilities } from '@mavis/config';
+import type { CodemodeBetaFlags } from './codemode-gate.js';
 
 import type {
   LocalModelResolverLike,
@@ -71,7 +73,11 @@ export interface NativeLocalTurnToolCatalogOptions {
   }) => Promise<LocalTurnRawToolSources>;
   readonly config?: LocalMcpToolSearchConfig;
   /** Resolved `beta` of the owning conversation config, read per catalog build. */
-  readonly beta?: () => { runCode?: boolean } | undefined;
+  readonly beta?: () => CodemodeBetaFlags | undefined;
+  /** Optional PTC script root context resolver for `beta.ptcScripts`. */
+  readonly resolvePtcScripts?: (
+    input: LocalTurnToolCatalogBuildInput,
+  ) => BuildPtcScriptRootsInput | undefined;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly emitDiagnostic?: (type: string, payload: Readonly<Record<string, unknown>>) => void;
   readonly hostCapabilityRegistry?: HostCapabilityResolver;
@@ -309,6 +315,7 @@ async function buildToolCatalog(
 ) {
   const policyReader = options.sessionToolPolicy;
   const policy = policyReader?.get(input.sessionId);
+  const ptcScripts = options.resolvePtcScripts?.(input);
   return buildLocalTurnToolCatalog({
     sessionId: input.sessionId,
     sources: await options.resolveSources(toolCatalogSourceInput(input)),
@@ -316,6 +323,7 @@ async function buildToolCatalog(
     effectivePluginSkills: input.effectivePluginSkills,
     userText: input.userText,
     ...(options.beta ? { beta: options.beta() } : {}),
+    ...(ptcScripts ? { ptcScripts } : {}),
     ...toolCatalogBuildOptions(options, input),
     ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
     ...(policy ? { builtinToolServers: policy.servers } : {}),

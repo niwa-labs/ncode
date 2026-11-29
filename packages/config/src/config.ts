@@ -548,6 +548,16 @@ export interface BetaConfig {
    * opts in. `MCODE_CODEMODE=1` keeps working as a dev/probe escape hatch.
    */
   runCode: boolean;
+  /**
+   * Reusable saved `run_code` scripts (`save_run_code_script`, `run_code({ path, args })`,
+   * relative `import()` inside `run_code`, and `<run-code-scripts>` catalog reminder).
+   */
+  ptcScripts: boolean;
+  /**
+   * Session-local persistent `store(key, value, desc?)` / `load(key)` inside `run_code`,
+   * backed by `<sessionTempDir>/ptc-var/store.jsonl` until runtime restart.
+   */
+  ptcStore: boolean;
 }
 
 export type FeatureVisibility = "none" | "test" | "internal" | "online";
@@ -698,6 +708,16 @@ export const BETA_FEATURE_DEFS = {
     configurableVisibility: "online",
   },
   runCode: { defaultVisibility: "none", configurableVisibility: "online" },
+  ptcScripts: {
+    defaultVisibility: "test",
+    defaultBuildVariants: ["internal", "inside"],
+    configurableVisibility: "online",
+  },
+  ptcStore: {
+    defaultVisibility: "test",
+    defaultBuildVariants: ["internal", "inside"],
+    configurableVisibility: "online",
+  },
 } satisfies Record<keyof BetaConfig, BetaFeatureDef>;
 
 assertBetaFeatureDefinitions(BETA_FEATURE_DEFS);

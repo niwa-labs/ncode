@@ -18,6 +18,8 @@ import {
   CodemodeSandbox,
   InlineCodemodeSandbox,
   type CodemodeSandboxOptions,
+  type CodemodeScriptRoots,
+  createPtcScriptModuleLoader,
   loadQuickJSWasm,
   parseCodemodeSource,
 } from '@earendil-works/pi-codemode';
@@ -46,6 +48,8 @@ export interface CodemodeExecuteInput {
   readonly signal?: AbortSignal;
   /** Values the script reads with `load(key)`. */
   readonly store?: Readonly<Record<string, unknown>>;
+  /** Allowed local directories for `await import(...)` inside the script. */
+  readonly scriptRoots?: CodemodeScriptRoots;
   readonly sandboxMode?: CodemodeSandboxMode;
   readonly maxOutputTokens?: number;
   readonly timeoutMs?: number;
@@ -156,6 +160,7 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
     tools: nested.sandboxTools,
     timeoutMs: sourceOptions.timeoutMs ?? input.timeoutMs ?? Number.POSITIVE_INFINITY,
     memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
+    ...(input.scriptRoots ? { scriptRoots: input.scriptRoots } : {}),
     // Bundled-daemon support: the worker file must exist beside the host chunk
     // (the source tree resolves it next to pi-codemode's dist automatically).
     ...(input.workerUrl ? { workerUrl: input.workerUrl } : {}),
@@ -164,7 +169,11 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
 
   let result: CodemodeResult;
   if (input.sandboxMode === 'inline') {
-    const sandbox = new InlineCodemodeSandbox({ ...sandboxOptions, wasm: sandboxOptions.wasm ?? loadQuickJSWasm() });
+    const sandbox = new InlineCodemodeSandbox({
+      ...sandboxOptions,
+      wasm: sandboxOptions.wasm ?? loadQuickJSWasm(),
+      ...(input.scriptRoots ? { moduleLoader: createPtcScriptModuleLoader(input.scriptRoots) } : {}),
+    });
     try {
       result = await sandbox.execute(code, { signal: input.signal, store: input.store });
     } finally {
