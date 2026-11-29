@@ -11,7 +11,7 @@ import {
   parseSourceQualifiedModelKey,
 } from '../resolution/model-key.js';
 import { defaultByokKeyPool, type ByokKeyPool } from '../resolution/byok-key-pool.js';
-import { maskStoredApiKey, normalizeApiKeys } from '../management/api-keys.js';
+import { enabledApiKeys, maskStoredApiKey, normalizeApiKeys } from '../management/api-keys.js';
 import type {
   ApiKeyInfo,
   LocalCustomProviderConfig,
@@ -251,12 +251,13 @@ function customModelFingerprint(
   modelId: string,
   model: LocalModelConfig,
 ): string | undefined {
+  const rawApiKey = enabledApiKeys(provider)[0]?.key ?? provider.options?.apiKey;
   const inspected = inspectProviderSecret({
     field: 'custom_provider options.apiKey',
     provider: provider.name ?? 'custom_provider',
-    value: provider.options?.apiKey,
+    value: rawApiKey,
   });
-  const apiKey = (inspected.configured ? inspected.secret : undefined) ?? provider.options?.apiKey?.trim();
+  const apiKey = (inspected.configured ? inspected.secret : undefined) ?? rawApiKey?.trim();
   const baseUrl = provider.options?.baseURL?.trim();
   if (!apiKey || !baseUrl) return undefined;
   const api = (provider.api?.trim() || 'anthropic-messages') as ModelProviderApi;

@@ -210,6 +210,7 @@ async function runAttempt(
       }
     }
   } catch (error) {
+    void stream.result().catch(() => {});
     return {
       kind: 'failed',
       errorMessage: errorMessageOf(error),

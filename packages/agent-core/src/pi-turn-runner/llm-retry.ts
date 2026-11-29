@@ -1655,6 +1655,7 @@ function guardedReplayStream(
   options: ReplayStreamOptions,
 ): AssistantMessageEventStream {
   const queue: AssistantMessageEvent[] = [...buffered];
+  void options.pending?.catch(() => undefined);
   let pumpDone = false;
   let consumerClosed = false;
   let pumpError: { error: unknown } | undefined;

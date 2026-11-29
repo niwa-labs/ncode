@@ -36,6 +36,7 @@ import {
 } from './service-input.js';
 import {
   applyKeyList,
+  enabledApiKeys,
   mergeApiKeyDrafts,
   normalizeApiKeys,
   replaceFirstApiKey,
@@ -211,12 +212,13 @@ function requireCustomProviderCredentials(
   apiKeyOverride: string | undefined,
   providerLabel: string,
 ): { apiKey: string; baseUrl: string } {
+  const primaryRawKey = enabledApiKeys(provider)[0]?.key ?? provider?.options?.apiKey;
   const apiKey =
     apiKeyOverride?.trim() ||
     resolveProviderSecret({
       field: 'custom_provider options.apiKey',
       provider: providerLabel,
-      value: provider?.options?.apiKey,
+      value: primaryRawKey,
     });
   if (!apiKey) {
     throw new LocalModelProviderError(400, 'Provider API key is not configured', 'NO_API_KEY');
@@ -323,10 +325,11 @@ export class ModelProviderServiceContext {
     provider: LocalCustomProviderConfig,
     providerLabel = provider.name ?? 'custom_provider',
   ): ModelDiscoveryTarget {
+    const primaryRawKey = enabledApiKeys(provider)[0]?.key ?? provider.options?.apiKey;
     const apiKey = resolveProviderSecret({
       field: 'custom_provider options.apiKey',
       provider: providerLabel,
-      value: provider.options?.apiKey,
+      value: primaryRawKey,
     });
     if (!apiKey) {
       throw new LocalModelProviderError(400, 'Provider API key is not configured', 'NO_API_KEY');

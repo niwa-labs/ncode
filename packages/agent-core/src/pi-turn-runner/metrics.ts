@@ -680,6 +680,9 @@ export class TurnMetricsRecorder {
 
   forgetLLMFailureObservation(): void {
     this.llmFailure = undefined;
+    if (this.terminalFailure?.errorSource === 'llm') {
+      this.terminalFailure = this.firstNonLlmTerminalFailure;
+    }
   }
 
   tryRecordTerminalFailure(provenance: TurnFailureProvenance): boolean {

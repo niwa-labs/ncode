@@ -80,6 +80,16 @@ export class ModelDiscoveryClient implements ModelDiscoveryClientLike {
           };
         }
         const payload = await readJson(response);
+        if (
+          page === 0 &&
+          payload &&
+          typeof payload === 'object' &&
+          !Array.isArray(payload) &&
+          !Object.hasOwn(payload, 'models')
+        ) {
+          const openAiModels = readModels(payload);
+          if (openAiModels) return { ok: true, models: openAiModels };
+        }
         const parsed = readGeminiModelsPage(payload);
         if (!parsed) {
           return {

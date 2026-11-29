@@ -2717,4 +2717,36 @@ describe('connection tests', () => {
     await h.service.deleteUserProvider({ providerId: provider.providerId });
     expect(pool.resting(providerKey, secondKeyId)).toBe(false);
   });
+
+  it('uses the first enabled apiKeys entry for test and discovery when legacy options.apiKey is absent', async () => {
+    const h = makeHarness({
+      custom_provider: {
+        keylist: {
+          enabled: true,
+          api: 'openai-completions',
+          options: {
+            baseURL: 'https://pool.example/v1',
+            apiKeys: [
+              { key: 'sk-disabled-key-0000', enabled: false },
+              { key: 'sk-enabled-primary-1111', enabled: true },
+            ],
+          },
+          models: { 'm-1': { name: 'Model One' } },
+        },
+      },
+    });
+
+    const tested = await h.service.testModel('custom_provider:keylist', 'm-1');
+    expect(tested.ok).toBe(true);
+    expect(h.testCalls[0]?.target.apiKey).toBe('sk-enabled-primary-1111');
+
+    const discovered = await h.service.discoverModels('custom_provider:keylist');
+    expect(Array.isArray(discovered)).toBe(true);
+    expect(h.discoverCalls[0]?.apiKey).toBe('sk-enabled-primary-1111');
+
+    const view = h.service
+      .listUserProviders()
+      .find((entry) => entry.providerId === 'custom_provider:keylist');
+    expect(view?.models[0]?.status?.state).toBe('available');
+  });
 });

@@ -390,4 +390,51 @@ describe('ModelDiscoveryClient Google Gemini pagination', () => {
       expect(result.models[19]?.modelId).toBe('gemini-page-20');
     }
   });
+
+  it('stops Gemini pagination immediately on repeated nextPageToken and supports OpenAI-style data payloads', async () => {
+    const repeatedFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+          nextPageToken: 'stuck-token',
+        }),
+        { status: 200 },
+      ),
+    );
+    const repeatedClient = new ModelDiscoveryClient(repeatedFetch as unknown as typeof fetch);
+    const repeatedResult = await repeatedClient.discover({
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'goog-secret',
+    });
+    expect(repeatedFetch).toHaveBeenCalledTimes(2);
+    expect(repeatedResult).toEqual({
+      ok: true,
+      models: [{ modelId: 'gemini-2.5-pro' }],
+    });
+
+    const openAiCompatFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const compatClient = new ModelDiscoveryClient(openAiCompatFetch as unknown as typeof fetch);
+    const compatResult = await compatClient.discover({
+      api: 'google-generative-ai',
+      baseUrl: 'https://proxy.example.com/v1beta',
+      apiKey: 'goog-secret',
+    });
+    expect(compatResult).toEqual({
+      ok: true,
+      models: [{ modelId: 'gemini-3-flash', displayName: 'Gemini 3 Flash' }],
+    });
+  });
 });

@@ -13,6 +13,7 @@ import {
   fingerprintMedia,
   withMediaRejectionRetry,
 } from '../../../src/pi-turn-runner/media-rejection-retry.js';
+import { PiTurnMetrics } from '../../../src/pi-turn-runner/metrics.js';
 import {
   MAX_VIDEOS_PER_REQUEST,
   detectVideoContainerProblem,
@@ -449,5 +450,126 @@ describe('pure-JS video-container validator and 20-video ceiling', () => {
     });
     expect(blocks[2]).toMatchObject({ type: 'text' });
     expect(blocks.slice(3).every((b) => b.type === 'image')).toBe(true);
+  });
+
+  it('terminates safely on malformed MP4 box sizes (0, 1, truncated extended header, and tiny boxes)', () => {
+    // Top-level box with size=0 (extends to EOF) and no moov
+    const zeroSizeFtyp = Buffer.alloc(16);
+    zeroSizeFtyp.writeUInt32BE(0, 0);
+    zeroSizeFtyp.write('ftyp', 4, 'latin1');
+    expect(detectVideoContainerProblem(zeroSizeFtyp)).toBe('missing_moov');
+
+    // Top-level box with size=1 and truncated extended header (< 16 bytes)
+    const truncatedExt = Buffer.alloc(12);
+    truncatedExt.writeUInt32BE(1, 0);
+    truncatedExt.write('ftyp', 4, 'latin1');
+    expect(detectVideoContainerProblem(truncatedExt)).toBe('missing_moov');
+
+    // Top-level box with size=1 and extendedSize=0 (invalid < 16)
+    const zeroExt = Buffer.alloc(16);
+    zeroExt.writeUInt32BE(1, 0);
+    zeroExt.write('ftyp', 4, 'latin1');
+    zeroExt.writeBigUInt64BE(0n, 8);
+    expect(detectVideoContainerProblem(zeroExt)).toBe('missing_moov');
+
+    // Top-level box with invalid small size (2..7)
+    const tinyBox = Buffer.alloc(16);
+    tinyBox.writeUInt32BE(4, 0);
+    tinyBox.write('ftyp', 4, 'latin1');
+    expect(detectVideoContainerProblem(tinyBox)).toBe('missing_moov');
+
+    // Nested child box inside moov with size=0 (extends to moov end) and size=1 truncated
+    const ftyp = makeIsoBox('ftyp', Buffer.from('isom\x00\x00\x02\x00isom', 'latin1'));
+    const childZero = Buffer.alloc(12);
+    childZero.writeUInt32BE(0, 0);
+    childZero.write('free', 4, 'latin1');
+    const moovWithZeroChild = makeIsoBox('moov', childZero);
+    expect(detectVideoContainerProblem(Buffer.concat([ftyp, moovWithZeroChild]))).toBe(
+      'no_video_track',
+    );
+
+    const childExtInvalid = Buffer.alloc(16);
+    childExtInvalid.writeUInt32BE(1, 0);
+    childExtInvalid.write('trak', 4, 'latin1');
+    childExtInvalid.writeBigUInt64BE(8n, 8);
+    const moovWithInvalidExtChild = makeIsoBox('moov', childExtInvalid);
+    // Fails open when moov children cannot be parsed cleanly
+    expect(detectVideoContainerProblem(Buffer.concat([ftyp, moovWithInvalidExtChild]))).toBeUndefined();
+  });
+
+  it('clears stale LLM terminal failure metrics on media-rejection recovery without losing non-LLM failures', async () => {
+    const counters: Array<{ name: string; value: number; labels?: Record<string, string> }> = [];
+    const metricsHost = new PiTurnMetrics(
+      {
+        counter: (name, value, labels) => counters.push({ name, value, labels }),
+        histogram: () => {},
+        gauge: () => {},
+      },
+      () => 1_000,
+    );
+    const logger = { warn: vi.fn() };
+    const turnMetrics = metricsHost.beginTurn('cli', MODEL, {
+      sessionId: 's-metrics',
+      turnId: 't-metrics',
+      logger,
+    });
+    const registry = new MediaRejectionRegistry();
+    let callCount = 0;
+    const baseInner = vi.fn(async () => {
+      callCount += 1;
+      return callCount === 1 ? errorStream('invalid params, 410 (2013)') : okStream('fixed');
+    }) as StreamFn;
+    const logical = turnMetrics.wrapLogicalStreamFn(baseInner, { recordTerminalFailure: true });
+    const wrapped = withMediaRejectionRetry(logical, {
+      logger,
+      sessionId: 's-metrics',
+      turnId: 't-metrics',
+      registry,
+      beforeResend: () => turnMetrics.forgetLLMFailureObservation(),
+    });
+    const context = {
+      systemPrompt: 'sys',
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image', data: 'CORRUPT', mimeType: 'image/png' }],
+          timestamp: 1,
+        },
+      ],
+    } as Parameters<StreamFn>[1];
+
+    const stream = await wrapped(MODEL, context);
+    await drain(stream);
+    await turnMetrics.settle();
+    expect(turnMetrics.getLLMFailureObservation()).toBeUndefined();
+    turnMetrics.finish({ kind: 'completed' });
+    expect(counters.filter((c) => c.name === 'pi_turn_error_total')).toEqual([]);
+    expect(counters.filter((c) => c.name === 'pi_turn_failure_total')).toEqual([]);
+
+    // Non-LLM terminal failure is preserved if forgetLLMFailureObservation() runs
+    const counters2: Array<{ name: string; value: number; labels?: Record<string, string> }> = [];
+    const metricsHost2 = new PiTurnMetrics(
+      {
+        counter: (name, value, labels) => counters2.push({ name, value, labels }),
+        histogram: () => {},
+        gauge: () => {},
+      },
+      () => 1_000,
+    );
+    const turnMetrics2 = metricsHost2.beginTurn('cli', MODEL, {
+      sessionId: 's-metrics-2',
+      turnId: 't-metrics-2',
+      logger,
+    });
+    turnMetrics2.tryRecordTerminalFailure({ errorSource: 'tool', errorKind: 'tool_error' });
+    turnMetrics2.forgetLLMFailureObservation();
+    turnMetrics2.finish({ kind: 'failed' });
+    expect(counters2.filter((c) => c.name === 'pi_turn_failure_total')).toEqual([
+      {
+        name: 'pi_turn_failure_total',
+        value: 1,
+        labels: { caller: 'cli', errorSource: 'tool', errorKind: 'tool_error' },
+      },
+    ]);
   });
 });

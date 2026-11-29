@@ -1,6 +1,7 @@
 import { inspectProviderSecret } from '@mavis/config';
 
 import type { LocalModelConfig, LocalRuntimeConfig } from '../contracts.js';
+import { enabledApiKeys } from '../management/api-keys.js';
 import { MINIMAX_API_PROVIDER_ID, parseProviderId } from '../resolution/model-key.js';
 import { minimaxApiBaseUrl, minimaxApiModels } from './minimax-api.js';
 import {
@@ -73,8 +74,9 @@ function customModelTestStatus(input: {
 }): ModelCacheStatusEntry | undefined {
   const { config, cache, providerId, modelId } = input;
   const provider = config.custom_provider?.[input.providerKey];
+  const primaryRawKey = enabledApiKeys(provider)[0]?.key ?? provider?.options?.apiKey;
   const apiKey = fingerprintSecret(
-    provider?.options?.apiKey,
+    primaryRawKey,
     'custom_provider options.apiKey',
     providerId,
   );
