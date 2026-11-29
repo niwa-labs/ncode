@@ -181,6 +181,7 @@
       "packages/local-runtime-v2/src/application/session/task-agent-binding-capture.test.ts",
       "packages/local-runtime-v2/src/compat/v1/agent-host.test.ts",
       "packages/local-runtime-v2/src/infra/db/ncode-migrate.test.ts",
+      "packages/local-runtime-v2/src/infra/db/turn-ingress-allocator-repair.test.ts",
       "packages/local-runtime-v2/src/infra/file/jsonl.test.ts",
       "packages/local-runtime-v2/src/infra/runtime-owner/identity.test.ts",
       "packages/local-runtime-v2/src/service/browser-use/headless/headless-chrome-transport.test.ts",

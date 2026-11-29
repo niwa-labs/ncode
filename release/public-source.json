@@ -1189,6 +1189,7 @@
     "packages/local-runtime-v2/src/infra/db/schema/turn.ts",
     "packages/local-runtime-v2/src/infra/db/schema/usage.ts",
     "packages/local-runtime-v2/src/infra/db/sql-contract.ts",
+    "packages/local-runtime-v2/src/infra/db/turn-ingress-allocator-repair.test.ts",
     "packages/local-runtime-v2/src/infra/db/write-transaction.ts",
     "packages/local-runtime-v2/src/infra/event-bus/index.ts",
     "packages/local-runtime-v2/src/infra/file/canonical-history-artifact.ts",

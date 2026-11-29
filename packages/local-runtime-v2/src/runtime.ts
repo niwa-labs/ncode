@@ -389,6 +389,7 @@ async function createLocalRuntimeHostV2Internal(
       skippedSessionProjectRepairCount:
         initialization.skippedSessionProjectRepairCount,
     });
+    reportTurnIngressAllocatorRepair(initialization);
     agentOwner = await measureStageAsync("agent_composition_ms", () =>
       createRuntimeAgentComposition({
         db: resolvedDatabase.db,
@@ -829,6 +830,24 @@ function reportProjectMigrationRecovery(result: {
     result,
     "local-runtime-v2 skipped malformed Project migration data",
   );
+}
+
+function reportTurnIngressAllocatorRepair(result: {
+  readonly repairedTurnIngressAllocator?: DatabaseInitializationResult["repairedTurnIngressAllocator"];
+  readonly turnIngressAllocatorRepairError?: DatabaseInitializationResult["turnIngressAllocatorRepairError"];
+}): void {
+  if (result.repairedTurnIngressAllocator) {
+    logger.warn(
+      { ...result.repairedTurnIngressAllocator },
+      "local-runtime-v2 raised a lagging Turn sequence allocator high-water",
+    );
+  }
+  if (result.turnIngressAllocatorRepairError) {
+    logger.warn(
+      { error: result.turnIngressAllocatorRepairError },
+      "local-runtime-v2 could not repair the Turn sequence allocator; retrying on next startup",
+    );
+  }
 }
 
 function reportAgentCutover(event: AgentCutoverLogEvent): void {
