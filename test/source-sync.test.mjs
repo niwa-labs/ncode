@@ -425,7 +425,7 @@ test('npm release manifests require native SQLite and pin installed external dep
   assert.equal(manifest.dependencies['better-sqlite3'], '1.2.3');
   assert.equal(manifest.dependencies['@vscode/ripgrep'], '1.2.3');
   assert.equal(manifest.optionalDependencies['@mariozechner/clipboard'], '1.2.3');
-  assert.equal(manifest.scripts, undefined);
+  assert.deepEqual(manifest.scripts, { postinstall: 'node ./verify-native-install.mjs' });
   assert.match(manifest.description, /Niwa Labs/);
   assert.deepEqual(manifest.repository, { type: 'git', url: 'git+https://github.com/niwa-labs/ncode.git' });
   const conflicting = path.join(f.source, 'node_modules/better-sqlite3');
@@ -1299,4 +1299,117 @@ test('TUI lint failure stops full and platform verification before compilation o
     assert.equal(report.gates.find(gate => gate.name === 'lint:tui').exitCode, 17);
     assert.equal(report.gates.find(gate => gate.name === 'build').status, 'NOT_RUN');
   }
+});
+
+test('verify-native-install validates Node/glibc compatibility, trusted prebuild swap, and smoke checks', async t => {
+  const mod = await import('../scripts/verify-native-install.mjs');
+  assert.equal(mod.TRUSTED_BETTER_SQLITE3_PREBUILD_SHA256['12.11.1'].length, 16);
+
+  // Node version & broken ObjectWrap header checks
+  assert.equal(mod.isSupportedMcodeNodeVersion('22.18.0'), false);
+  assert.equal(mod.isSupportedMcodeNodeVersion('22.19.0'), true);
+  assert.equal(mod.isSupportedMcodeNodeVersion('23.1.0'), false);
+  assert.equal(mod.isSupportedMcodeNodeVersion('24.2.0'), true);
+  assert.equal(mod.isSupportedMcodeNodeVersion('26.0.0'), true);
+  assert.equal(mod.isSupportedMcodeNodeVersion('27.0.0'), false);
+
+  assert.equal(mod.hasBrokenObjectWrapHeaders('24.18.0'), false);
+  assert.equal(mod.hasBrokenObjectWrapHeaders('24.19.0'), true);
+  assert.equal(mod.hasBrokenObjectWrapHeaders('25.2.0'), false);
+  assert.equal(mod.hasBrokenObjectWrapHeaders('26.0.1'), true);
+
+  // Compatibility detection + Ncode-branded messages
+  assert.deepEqual(
+    mod.detectNativeInstallCompatibility({ platform: 'linux', arch: 'x64', nodeVersion: '23.0.0', modulesAbi: '131', glibcVersion: '2.39' }),
+    { type: 'unsupported-node' },
+  );
+  const nodeMsg = mod.formatNativeInstallCompatibilityFailure(
+    { type: 'unsupported-node' },
+    { platform: 'linux', arch: 'x64', nodeVersion: '23.0.0', modulesAbi: '131', glibcVersion: '2.39' },
+  );
+  assert.match(nodeMsg, /\[Ncode\] Unsupported Node\.js environment/);
+
+  const glibcIssue = mod.detectNativeInstallCompatibility({
+    platform: 'linux', arch: 'x64', nodeVersion: '25.1.0', modulesAbi: '141', glibcVersion: '2.31',
+  });
+  assert.deepEqual(glibcIssue, { type: 'glibc', requiredGlibc: '2.34', recommendedNode: '24' });
+  assert.match(
+    mod.formatNativeInstallCompatibilityFailure(glibcIssue, {
+      platform: 'linux', arch: 'x64', nodeVersion: '25.1.0', modulesAbi: '141', glibcVersion: '2.31',
+    }),
+    /Switch to Node 24/,
+  );
+
+  // preferBetterSqlite3Prebuild swap behavior
+  const dir = mkdtempSync(path.join(tmpdir(), 'ncode-native-prebuild-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'better-sqlite3', version: '12.11.1' }));
+  // No build/config.gypi => already prebuilt
+  assert.equal(mod.preferBetterSqlite3Prebuild(dir, { nodeVersion: '24.19.0', env: {} }), 'prebuilt');
+
+  mkdirSync(path.join(dir, 'build', 'Release'), { recursive: true });
+  writeFileSync(path.join(dir, 'build', 'config.gypi'), '{}');
+  writeFileSync(path.join(dir, 'build', 'Release', 'better_sqlite3.node'), 'local-binary');
+
+  // Non-broken headers or explicit build_from_source stay local-build
+  assert.equal(mod.preferBetterSqlite3Prebuild(dir, { nodeVersion: '24.18.0', env: {} }), 'local-build');
+  assert.equal(
+    mod.preferBetterSqlite3Prebuild(dir, { nodeVersion: '24.19.0', env: { npm_config_build_from_source: 'true' } }),
+    'local-build',
+  );
+
+  // Untrusted digest rejects swap and preserves local build
+  const fakePayload = Buffer.from('mirror-prebuilt-binary');
+  const fakeSha = createHash('sha256').update(fakePayload).digest('hex');
+  assert.equal(
+    mod.preferBetterSqlite3Prebuild(dir, {
+      nodeVersion: '24.19.0',
+      env: {},
+      trusted: { '12.11.1': ['0'.repeat(64)] },
+      download: (_m, tmp) => {
+        mkdirSync(path.join(tmp, 'build', 'Release'), { recursive: true });
+        writeFileSync(path.join(tmp, 'build', 'Release', 'better_sqlite3.node'), fakePayload);
+        return true;
+      },
+      loads: () => true,
+    }),
+    'local-build',
+  );
+  assert.equal(readFileSync(path.join(dir, 'build', 'Release', 'better_sqlite3.node'), 'utf8'), 'local-binary');
+
+  // Trusted digest + passing smoke test swaps atomically
+  assert.equal(
+    mod.preferBetterSqlite3Prebuild(dir, {
+      nodeVersion: '26.1.0',
+      env: {},
+      trusted: { '12.11.1': [fakeSha] },
+      download: (_m, tmp) => {
+        mkdirSync(path.join(tmp, 'build', 'Release'), { recursive: true });
+        writeFileSync(path.join(tmp, 'build', 'Release', 'better_sqlite3.node'), fakePayload);
+        return true;
+      },
+      loads: () => true,
+    }),
+    'mirror-prebuilt',
+  );
+  assert.equal(readFileSync(path.join(dir, 'build', 'Release', 'better_sqlite3.node'), 'utf8'), 'mirror-prebuilt-binary');
+
+  // verifyBetterSqlite3 & failure formatting
+  assert.deepEqual(
+    mod.verifyBetterSqlite3(() => class FakeDb {
+      prepare() { return { get: () => ({ value: 1 }) }; }
+      close() {}
+    }),
+    { ok: true },
+  );
+  const fail = mod.verifyBetterSqlite3(() => { throw new Error('Could not locate the bindings file'); });
+  assert.equal(fail.ok, false);
+  const formatted = mod.formatNativeInstallFailure(fail.error, {
+    platform: 'darwin', arch: 'arm64', nodeVersion: '24.19.0', modulesAbi: '137',
+    npmRegistry: 'https://registry.npmmirror.com/', packageVersion: '0.1.4',
+  });
+  assert.match(formatted, /\[Ncode\] Native SQLite installation failed\./);
+  assert.match(formatted, /@niwa-labs\/ncode@0\.1\.4/);
+  assert.match(formatted, /--allow-scripts=@niwa-labs\/ncode,better-sqlite3/);
+  assert.match(formatted, /--registry https:\/\/registry\.npmmirror\.com\//);
 });

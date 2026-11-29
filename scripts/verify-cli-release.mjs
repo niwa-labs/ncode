@@ -39,7 +39,7 @@ try {
   delete env.NODE_OPTIONS;
   execFileSync('npm', ['install', '--global', '--prefix', prefix,
     '--registry=https://registry.npmjs.org/', '--include=optional', '--ignore-scripts=false',
-    '--allow-scripts=better-sqlite3', '--no-audit', '--no-fund', archive],
+    `--allow-scripts=${ncodeReleaseIdentity.packageName},better-sqlite3`, '--no-audit', '--no-fund', archive],
   { cwd: home, env, stdio: 'inherit', timeout: 300000 });
   const installed = path.join(prefix, 'lib/node_modules', ncodeReleaseIdentity.packageName);
   const release = JSON.parse(readFileSync(path.join(installed, 'release.json'), 'utf8'));

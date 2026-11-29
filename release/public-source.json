@@ -4331,6 +4331,7 @@
     "scripts/verify-acp-off-mode.mjs",
     "scripts/verify-acp-session-mode.mjs",
     "scripts/verify-cli-release.mjs",
+    "scripts/verify-native-install.mjs",
     "scripts/verify-per-session-stores.mjs",
     "scripts/verify.mjs",
     "test-vectors/plugins/content-digest-v1.expected.json",
