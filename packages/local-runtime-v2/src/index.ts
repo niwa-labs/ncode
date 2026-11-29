@@ -1,5 +1,10 @@
 export { createLocalRuntimeHost, createLocalRuntimeHostV2 } from './runtime.js';
 export {
+  HARD_LINK_UNSUPPORTED_CODE,
+  HardLinkUnsupportedError,
+  isHardLinkUnsupportedError,
+} from './infra/file/jsonl.js';
+export {
   createSessionPermissionModeRegistry,
   type AcpPermissionMode,
   type SessionPermissionModeEntry,

@@ -22,6 +22,14 @@ const PRE_SESSION_BACKFILL_MIGRATIONS = ALL_MIGRATIONS.filter((migration) => mig
 const PRE_SESSION_PROJECT_REPAIR_MIGRATIONS = ALL_MIGRATIONS.filter(
   (migration) => migration.version < 15,
 );
+const TURN_INGRESS_SEQUENCE_TABLE = 'local_runtime_turn_ingress_sequences';
+const SQLITE_SEQUENCE_RESUME_EXPR = 'COALESCE(CAST(seq AS INTEGER), 0)';
+
+export interface TurnIngressAllocatorRepairResult {
+  readonly previousState: 'missing' | 'behind' | 'malformed';
+  readonly previousHighWater?: number;
+  readonly repairedHighWater: number;
+}
 
 /**
  * Wall-clock cost of each blocking stage of database initialization.
@@ -59,6 +67,8 @@ export interface DatabaseInitializationResult {
   readonly degradedLegacySessionCount: number;
   readonly recoveredProjectPreferenceCount: number;
   readonly skippedSessionProjectRepairCount: number;
+  readonly repairedTurnIngressAllocator?: TurnIngressAllocatorRepairResult;
+  readonly turnIngressAllocatorRepairError?: string;
 }
 
 export async function initializeDatabase(options: {
@@ -114,6 +124,7 @@ export async function initializeDatabase(options: {
     });
     runMigrations(options.database.rawDb, ALL_MIGRATIONS);
     runNcodeMigrations(options.database.rawDb, NCODE_MIGRATIONS);
+    const turnIngressAllocatorRepair = reportTurnIngressAllocatorRepair(options.database);
     const migrationsMs = Math.max(0, Date.now() - migrationsStartedAtMs);
     const schemaCheckStartedAtMs = Date.now();
     assertDatabaseSchemaConsistent(options.database.rawDb);
@@ -145,6 +156,7 @@ export async function initializeDatabase(options: {
       degradedLegacySessionCount: sessionRecovery.degradedCount,
       recoveredProjectPreferenceCount,
       skippedSessionProjectRepairCount,
+      ...turnIngressAllocatorRepair,
     };
   } catch (error) {
     reportDatabaseMigration(
@@ -264,5 +276,135 @@ function reportDatabaseMigration(
     );
   } catch {
     // Synchronous notification only: never wait for delivery or replace a DB error.
+  }
+}
+
+interface TurnIngressAllocatorInspection {
+  readonly previousState: 'missing' | 'behind' | 'malformed';
+  readonly previousHighWater?: number;
+  readonly highWater: number;
+}
+
+function safeHighWater(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function readMaxHighWater(database: DatabaseClient, sql: string): number {
+  const row = database.rawDb.prepare(sql).get() as { readonly high_water?: unknown } | undefined;
+  return safeHighWater(row?.high_water);
+}
+
+function inspectTurnIngressAllocator(
+  database: DatabaseClient,
+): TurnIngressAllocatorInspection | undefined {
+  const sequencesHighWater = readMaxHighWater(
+    database,
+    `SELECT MAX(sequence) AS high_water FROM ${TURN_INGRESS_SEQUENCE_TABLE}`,
+  );
+  const ingressHighWater = readMaxHighWater(
+    database,
+    'SELECT MAX(accepted_sequence) AS high_water FROM local_runtime_turn_ingress',
+  );
+  const hasAgentStateTurnSequence = Boolean(
+    database.rawDb
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('local_runtime_session_agent_state') WHERE name = 'turn_sequence'",
+      )
+      .get(),
+  );
+  const agentStateHighWater = hasAgentStateTurnSequence
+    ? readMaxHighWater(
+        database,
+        'SELECT MAX(turn_sequence) AS high_water FROM local_runtime_session_agent_state',
+      )
+    : 0;
+  const highWater = Math.max(sequencesHighWater, ingressHighWater, agentStateHighWater);
+  if (highWater <= 0) return undefined;
+
+  const rows = database.rawDb
+    .prepare('SELECT seq FROM sqlite_sequence WHERE name = ?')
+    .all(TURN_INGRESS_SEQUENCE_TABLE) as Array<{ readonly seq?: unknown }>;
+  if (rows.length === 0) {
+    return { previousState: 'missing', highWater };
+  }
+  if (rows.length > 1) {
+    const maxValidSeq = rows.reduce((max, row) => Math.max(max, safeHighWater(row.seq)), 0);
+    return { previousState: 'malformed', highWater: Math.max(highWater, maxValidSeq) };
+  }
+  const rawSeq = rows[0]?.seq;
+  if (typeof rawSeq !== 'number' || !Number.isSafeInteger(rawSeq) || rawSeq < 0) {
+    return { previousState: 'malformed', highWater };
+  }
+  if (rawSeq >= highWater) return undefined;
+  return {
+    previousState: 'behind',
+    previousHighWater: rawSeq,
+    highWater,
+  };
+}
+
+function repairTurnIngressAllocator(
+  database: DatabaseClient,
+): TurnIngressAllocatorRepairResult | undefined {
+  if (
+    !tableExists(database, TURN_INGRESS_SEQUENCE_TABLE) ||
+    !tableExists(database, 'local_runtime_turn_ingress') ||
+    !tableExists(database, 'sqlite_sequence')
+  ) {
+    return undefined;
+  }
+  // Read-only pre-check outside a transaction so a healthy database takes zero write lock.
+  if (!inspectTurnIngressAllocator(database)) return undefined;
+
+  return database.rawDb
+    .transaction((): TurnIngressAllocatorRepairResult | undefined => {
+      const inspection = inspectTurnIngressAllocator(database);
+      if (!inspection) return undefined;
+      if (inspection.previousState === 'missing' || inspection.previousState === 'malformed') {
+        if (inspection.previousState === 'malformed') {
+          database.rawDb
+            .prepare('DELETE FROM sqlite_sequence WHERE name = ?')
+            .run(TURN_INGRESS_SEQUENCE_TABLE);
+        }
+        database.rawDb
+          .prepare('INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)')
+          .run(TURN_INGRESS_SEQUENCE_TABLE, inspection.highWater);
+        return {
+          previousState: inspection.previousState,
+          repairedHighWater: inspection.highWater,
+        };
+      }
+      const update = database.rawDb
+        .prepare(
+          `UPDATE sqlite_sequence
+           SET seq = ?
+           WHERE name = ? AND ${SQLITE_SEQUENCE_RESUME_EXPR} < ?`,
+        )
+        .run(inspection.highWater, TURN_INGRESS_SEQUENCE_TABLE, inspection.highWater);
+      if (update.changes === 0) return undefined;
+      return {
+        previousState: inspection.previousState,
+        ...(inspection.previousHighWater === undefined
+          ? {}
+          : { previousHighWater: inspection.previousHighWater }),
+        repairedHighWater: inspection.highWater,
+      };
+    })
+    .immediate();
+}
+
+function reportTurnIngressAllocatorRepair(
+  database: DatabaseClient,
+): Pick<
+  DatabaseInitializationResult,
+  'repairedTurnIngressAllocator' | 'turnIngressAllocatorRepairError'
+> {
+  try {
+    const repaired = repairTurnIngressAllocator(database);
+    return repaired ? { repairedTurnIngressAllocator: repaired } : {};
+  } catch (error) {
+    return {
+      turnIngressAllocatorRepairError: error instanceof Error ? error.message : String(error),
+    };
   }
 }

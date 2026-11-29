@@ -32,6 +32,7 @@ import {
   initializeDatabase,
   type DatabaseInitializationResult,
 } from "./infra/db/initialize.js";
+import { assertDataDirSupportsHardLinks } from "./infra/file/jsonl.js";
 import { createCliService } from "./local/app.js";
 import { resolveHistoryProviderMode } from "./service/session-system/messages/history/durable-canonical-history-provider.js";
 import type {
@@ -272,6 +273,7 @@ async function createLocalRuntimeHostV2Internal(
   options: LocalRuntimeProductHostOptions,
   overrides: LocalRuntimeV2TestOverrides,
 ): Promise<CreatedLocalRuntimeHost> {
+  await assertDataDirSupportsHardLinks(options.dataDir);
   const compatibility = createV1Compatibility(isV2RuntimeOwner(options));
   // Out-of-the-box Browser tooling (owner bug 2026-11-07): a host that does
   // not inject its own Browser adapter — the mcoded daemon surface has no
@@ -387,6 +389,7 @@ async function createLocalRuntimeHostV2Internal(
       skippedSessionProjectRepairCount:
         initialization.skippedSessionProjectRepairCount,
     });
+    reportTurnIngressAllocatorRepair(initialization);
     agentOwner = await measureStageAsync("agent_composition_ms", () =>
       createRuntimeAgentComposition({
         db: resolvedDatabase.db,
@@ -827,6 +830,24 @@ function reportProjectMigrationRecovery(result: {
     result,
     "local-runtime-v2 skipped malformed Project migration data",
   );
+}
+
+function reportTurnIngressAllocatorRepair(result: {
+  readonly repairedTurnIngressAllocator?: DatabaseInitializationResult["repairedTurnIngressAllocator"];
+  readonly turnIngressAllocatorRepairError?: DatabaseInitializationResult["turnIngressAllocatorRepairError"];
+}): void {
+  if (result.repairedTurnIngressAllocator) {
+    logger.warn(
+      { ...result.repairedTurnIngressAllocator },
+      "local-runtime-v2 raised a lagging Turn sequence allocator high-water",
+    );
+  }
+  if (result.turnIngressAllocatorRepairError) {
+    logger.warn(
+      { error: result.turnIngressAllocatorRepairError },
+      "local-runtime-v2 could not repair the Turn sequence allocator; retrying on next startup",
+    );
+  }
 }
 
 function reportAgentCutover(event: AgentCutoverLogEvent): void {

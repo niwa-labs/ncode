@@ -86,7 +86,7 @@ export function createPluginAgentRoster(
   });
 }
 
-function pluginAgentKey(name: string): string {
+export function pluginAgentKey(name: string): string {
   return name.trim().normalize('NFKC').toLowerCase();
 }
 
@@ -206,6 +206,12 @@ export class AgentHostTurnCapabilityLifecycle {
       ...(capabilities ? { capabilities } : {}),
       release: () => this.release(token, turn),
     };
+  }
+
+  capturedCapabilities(sessionId: string): readonly AgentHostTurnCapabilityView[] {
+    return [...this.inFlight.values()].flatMap((turn) =>
+      turn.sessionId === sessionId && turn.capabilities ? [turn.capabilities] : [],
+    );
   }
 
   private release(token: object, turn: InFlightTurn): boolean {

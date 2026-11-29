@@ -80,6 +80,10 @@ import {
 } from './agent-host/index.js';
 import type { AgentExecutionSnapshot, AgentHost, AgentHostDependencies } from './agent-host/contracts.js';
 import type { SessionCacheWarming } from './agent-host/runner/index.js';
+import {
+  createPluginReadableGrantSources,
+  createSessionReadableGrantResolver,
+} from './agent-host/runner/policy/session-readable-grants.js';
 import { resolveExecutorCheckpointBarrier } from './agent-host/execution/turn-checkpoint-policy.js';
 import { createLlmContextOverflowRecovery } from './agent-host/execution/llm-overflow-recovery.js';
 import type { StorageWorker } from '@mavis/storage-worker';
@@ -405,8 +409,31 @@ export function createProductionRootArchiveTitleModel<
 function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
 ) {
+  const grantSources = createPluginReadableGrantSources(options.turnCapabilities, {
+    getSessionAgentDefinition: (id) =>
+      options.sessions.repositories.sessions.getSessionAgentDefinition(id),
+  });
+  const resolvePluginGrants =
+    grantSources.length > 0
+      ? createSessionReadableGrantResolver({
+          loadSession: (id) => options.sessions.sessions.execution.getExecutionSnapshot(id),
+          sources: grantSources,
+          logger: options.product.permission.logger ?? options.product.runner.logger,
+        })
+      : undefined;
+  const baseResolve = options.product.permission.resolveSessionOwnedReadablePaths;
+  const resolveSessionOwnedReadablePaths =
+    baseResolve && resolvePluginGrants
+      ? async (sessionId: string) => [
+          ...new Set([
+            ...(await baseResolve(sessionId)),
+            ...(await resolvePluginGrants(sessionId)),
+          ]),
+        ]
+      : (resolvePluginGrants ?? baseResolve);
   return {
     ...options.product.permission,
+    ...(resolveSessionOwnedReadablePaths ? { resolveSessionOwnedReadablePaths } : {}),
     sideSessions: {
       isSideSession: async (sessionId: string) => {
         const session = await options.sessions.sessions.execution.getExecutionSnapshot(sessionId);

@@ -651,7 +651,7 @@ export function isTempDirectory(resolvedPath: string): boolean {
 // ---------------------------------------------------------------------------
 
 /** Resolve existing parents too, so a directory alias cannot hide a protected read. */
-function resolveExistingPath(filePath: string): string {
+export function resolveExistingPath(filePath: string): string {
   try {
     return fs.realpathSync(filePath);
   } catch {
@@ -679,6 +679,7 @@ function isProtectedRuntimeRead(
     const readableAsset =
       isPathWithin(canonicalPath, path.join(canonicalRoot, 'skills')) ||
       isPathWithin(canonicalPath, path.join(canonicalRoot, '.builtin-skills')) ||
+      isPathWithin(canonicalPath, path.join(canonicalRoot, 'ptc')) ||
       (context.agentName != null &&
         (isPathWithin(
           canonicalPath,
@@ -687,6 +688,10 @@ function isProtectedRuntimeRead(
           isPathWithin(
             canonicalPath,
             path.join(canonicalRoot, 'agents', context.agentName, 'skills'),
+          ) ||
+          isPathWithin(
+            canonicalPath,
+            path.join(canonicalRoot, 'agents', context.agentName, 'miniapps'),
           ))) ||
       matchesSessionOwnedReadableRoot(canonicalPath, scope) ||
       matchesTrustedExactWriteTarget(canonicalPath, scope) ||

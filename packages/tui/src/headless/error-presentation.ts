@@ -1,5 +1,10 @@
 
 import {
+  isHardLinkUnsupportedError,
+  type HardLinkUnsupportedError,
+} from '@mavis/local-runtime-v2';
+
+import {
   isOutputLimitExhaustedFailure,
   OUTPUT_LIMIT_EXHAUSTED_SUMMARY,
   tuiErrorDiagnostic,
@@ -10,6 +15,8 @@ import { TuiExecError } from './exit-policy.js';
 const OUTPUT_LIMIT_EXHAUSTED_GUIDANCE = `${OUTPUT_LIMIT_EXHAUSTED_SUMMARY} Lower the effort level, then retry.`;
 
 export function formatTuiExecFailure(error: TuiExecError): string {
+  const hardLinkError = findHardLinkUnsupportedError(error);
+  if (hardLinkError) return tuiErrorDiagnostic(hardLinkError);
   if (
     error.kind === 'invocation' ||
     error.kind === 'config' ||
@@ -50,4 +57,18 @@ export function formatTuiExecResultFailure(result: ExecResult): string {
 
 function asSentence(value: string): string {
   return /[.!?…]$/u.test(value) ? value : `${value}.`;
+}
+
+function findHardLinkUnsupportedError(error: unknown): HardLinkUnsupportedError | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    if (isHardLinkUnsupportedError(current)) return current;
+    seen.add(current);
+    current =
+      typeof current === 'object' && 'cause' in current
+        ? (current as { readonly cause?: unknown }).cause
+        : undefined;
+  }
+  return undefined;
 }

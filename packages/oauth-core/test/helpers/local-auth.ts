@@ -34,7 +34,10 @@ export async function createLocalAuthFixture(
     new MCodeOAuthCore({
       namespace,
       onDiagnostic: options.onDiagnostic,
-      credentialStore: new FileStore({ authHome: namespace.namespaceHome }),
+      credentialStore: new FileStore({
+        authHome: namespace.namespaceHome,
+        root: namespace.authHome,
+      }),
       now: () => now,
       oauthClient: new HttpOAuthClient({
         deviceAuthorizationEndpoint: 'https://account.example.test/device',

@@ -213,6 +213,10 @@ export function createTurnRepository(options: TurnRepositoryOptions): TurnReposi
       return result;
     },
     readSessionDeletion: async (sessionId) => readSessionDeletionState(options.db, sessionId),
+    abandonSessionDeletion: async (sessionId) =>
+      options.db.transaction((tx) => abandonSessionDeletionInTransaction(tx, sessionId), {
+        behavior: 'immediate',
+      }),
     isSessionDeleting: async (sessionId) =>
       options.sessionAdmission.rejectionInTransaction(options.db, { sessionId }) ===
         'session-deleting' ||
@@ -982,7 +986,7 @@ function recoverExpiredDeletionTurnInTransaction(
 }
 
 function readSessionDeletionState(
-  db: TurnRepositoryOptions['db'],
+  db: RepositoryDb,
   sessionId: string,
 ): Awaited<ReturnType<TurnRepository['readSessionDeletion']>> {
   const lock = findSessionLock(db, sessionId);
@@ -990,6 +994,33 @@ function readSessionDeletionState(
   if (lock.ownerKind === SESSION_DELETION_OWNER_KIND) return { status: 'quiescent' };
   if (lock.ownerKind === MAINTENANCE_DELETING_OWNER_KIND) return { status: 'maintenance' };
   return { status: 'active', turnId: requireAcceptedTurnId(db, sessionId) };
+}
+
+/**
+ * Hands a Session back the lock its deletion took over: a Turn, compaction or
+ * maintenance lock that entered deletion gets its kind back, under the same
+ * owner. A plain deletion fence took nothing over and is left as it is.
+ */
+function abandonSessionDeletionInTransaction(
+  tx: Transaction,
+  sessionId: string,
+): Awaited<ReturnType<TurnRepository['readSessionDeletion']>> {
+  const lock = findSessionLock(tx, sessionId);
+  const previousOwnerKind = lock ? ownerKindBeforeDeletion(lock.ownerKind) : undefined;
+  if (lock && previousOwnerKind) {
+    tx.update(sessionLocks)
+      .set({ ownerKind: previousOwnerKind })
+      .where(and(eq(sessionLocks.sessionId, sessionId), eq(sessionLocks.ownerId, lock.ownerId)))
+      .run();
+  }
+  return readSessionDeletionState(tx, sessionId);
+}
+
+function ownerKindBeforeDeletion(ownerKind: string): string | undefined {
+  if (ownerKind === TURN_DELETING_OWNER_KIND) return 'turn';
+  if (ownerKind === COMPACTION_DELETING_OWNER_KIND) return 'compaction';
+  if (ownerKind === MAINTENANCE_DELETING_OWNER_KIND) return MAINTENANCE_OWNER_KIND;
+  return undefined;
 }
 
 function findSessionLock(db: RepositoryDb, sessionId: string) {

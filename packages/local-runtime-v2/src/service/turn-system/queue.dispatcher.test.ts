@@ -930,6 +930,54 @@ describe("QueueDispatcher lifecycle fencing", () => {
     await expect(dispatcher.dispatch("session-1")).resolves.toBeUndefined();
     expect(queue.claimNext).toHaveBeenCalledTimes(1);
   });
+
+  it("resumes a quiesced Session: lifts its block and drains its queue again", async () => {
+    const queue = dispatchQueue([]);
+    const reason = "policy:cloud-handoff:denied:already-handed-off" as const;
+    const dispatcher = createQueueDispatcher({
+      queue,
+      recoverState: noop,
+      executor: {
+        execute: vi.fn(async () => ({
+          accepted: false as const,
+          reason,
+          queueDisposition: "cancel" as const,
+        })),
+      },
+    });
+    await dispatcher.quiesceSession("session-1");
+    await dispatcher.dispatch("session-1");
+    expect(queue.claimNext).not.toHaveBeenCalled();
+
+    await expect(dispatcher.resumeSession("session-1")).resolves.toBeUndefined();
+
+    // The queued item the block was holding back is handled by the new drain.
+    expect(queue.reject).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      claimId: "claim-1",
+      reason,
+    });
+    // The block is gone for later wakes too, not merely skipped once.
+    const claimsAfterResume = queue.claimNext.mock.calls.length;
+    await expect(dispatcher.dispatch("session-1")).resolves.toBeUndefined();
+    expect(queue.claimNext.mock.calls.length).toBe(claimsAfterResume + 1);
+  });
+
+  it("resumes a quiesced Session on a closed dispatcher without draining", async () => {
+    const queue = dispatchQueue([]);
+    const execute = vi.fn();
+    const dispatcher = createQueueDispatcher({
+      queue,
+      recoverState: noop,
+      executor: { execute },
+    });
+    await dispatcher.quiesceSession("session-1");
+    await dispatcher.close();
+
+    await expect(dispatcher.resumeSession("session-1")).resolves.toBeUndefined();
+    expect(queue.claimNext).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
 });
 
 describe("QueueDispatcher claim validation and startup recovery", () => {

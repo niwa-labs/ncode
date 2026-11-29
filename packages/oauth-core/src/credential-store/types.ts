@@ -32,6 +32,8 @@ export interface CredentialStore {
   get(key: CredentialKey): Promise<StoredCredential | null>;
   put(key: CredentialKey, credential: StoredCredential): Promise<void>;
   delete(key: CredentialKey): Promise<void>;
+  /** Removes the whole store file; what cannot be read cannot be deleted record by record. */
+  clear(): Promise<void>;
   healthCheck(): Promise<void>;
 }
 
@@ -47,10 +49,25 @@ export class CredentialRecordCorruptError extends Error {
 export class CredentialStorePermissionError extends Error {
   readonly code = 'AUTH_CREDENTIAL_STORE_PERMISSION';
 
-  constructor() {
-    super('The OAuth credential file permissions are not private.');
+  constructor(options?: ErrorOptions) {
+    super('The OAuth credential file permissions are not private.', options);
     this.name = 'CredentialStorePermissionError';
   }
+}
+
+/** True for the two failures that mean the stored credentials cannot be used as they are. */
+export function isCredentialStoreError(error: unknown): boolean {
+  return (
+    error instanceof CredentialStorePermissionError || error instanceof CredentialRecordCorruptError
+  );
+}
+
+/** On POSIX a file the process may not access is as unsafe as one that is too open. */
+export function toStoreError(error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return process.platform !== 'win32' && (code === 'EACCES' || code === 'EPERM')
+    ? new CredentialStorePermissionError({ cause: error })
+    : error;
 }
 
 function isOptionalString(value: unknown): boolean {
