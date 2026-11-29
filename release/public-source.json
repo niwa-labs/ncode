@@ -6099,6 +6099,7 @@
     "third_party/pi-mono/packages/ai/test/openai-codex-stream.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-cache-control-format.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-empty-tools.test.ts",
+    "third_party/pi-mono/packages/ai/test/openai-completions-mistral-compat.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-non-null-assistant-content.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-prompt-cache.test.ts",
     "third_party/pi-mono/packages/ai/test/openai-completions-provider-stream-event.test.ts",

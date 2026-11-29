@@ -808,12 +808,13 @@ function buildParams(
 			(model.baseUrl.includes("api.openai.com") ||
 				(cacheRetention === "long" && compat.supportsLongCacheRetention)));
 
+	const isMistral = isMistralModel(model);
 	const params: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
 		model: model.id,
 		messages,
 		stream: true,
 		prompt_cache_key:
-			cacheRetention !== "none" && supportsPromptCacheKey
+			!isMistral && cacheRetention !== "none" && supportsPromptCacheKey
 				? clampOpenAIPromptCacheKey(options?.sessionId)
 				: undefined,
 		prompt_cache_retention: cacheRetention === "long" && compat.supportsLongCacheRetention ? "24h" : undefined,
@@ -841,7 +842,7 @@ function buildParams(
 	}
 
 	if (transcriptTools.requestTools.length > 0) {
-		params.tools = convertTools(transcriptTools.requestTools, compat);
+		params.tools = convertTools(transcriptTools.requestTools, compat, isMistral);
 		if (compat.zaiToolStream) {
 			(params as any).tool_stream = true;
 		}
@@ -1473,6 +1474,7 @@ export function convertMessages(
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompletionsCompat,
+	stripSchemaKeywords = false,
 ): OpenAI.Chat.Completions.ChatCompletionTool[] {
 	return tools.map((tool) => {
 		const grammar = resolveGrammarConstrainedSampling(tool, compat.supportsOpenAIGrammarTools);
@@ -1494,12 +1496,18 @@ function convertTools(
 		}
 
 		const strict = resolveJsonSchemaStrictSampling(tool, compat.supportsStrictMode !== false);
+		const rawParameters = getJsonSchemaToolParameters(tool, strict) as Record<string, unknown>;
+		let parameters = rawParameters;
+		if (stripSchemaKeywords && rawParameters && typeof rawParameters === "object") {
+			const { $schema: _schema, $id: _id, ...rest } = rawParameters;
+			parameters = rest;
+		}
 		return {
 			type: "function",
 			function: {
 				name: tool.name,
 				description: tool.description,
-				parameters: getJsonSchemaToolParameters(tool, strict) as Record<string, unknown>,
+				parameters,
 				// Only include strict if provider supports it. Some reject unknown fields.
 				...(compat.supportsStrictMode !== false && { strict: strict ?? false }),
 			},
@@ -1582,6 +1590,17 @@ function mapStopReason(reason: ChatCompletionChunk.Choice["finish_reason"] | str
 	}
 }
 
+function isMistralModel(model: Model<"openai-completions">): boolean {
+	if (model.provider.toLowerCase() === "mistral") {
+		return true;
+	}
+	try {
+		return new URL(model.baseUrl).hostname.toLowerCase() === "api.mistral.ai";
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Auto-detect compatibility settings from provider name and baseUrl.
  * Used as the base when model.compat is not set; explicit model.compat
@@ -1606,6 +1625,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 	const isAntLing = provider === "ant-ling" || baseUrl.includes("api.ant-ling.com");
 	const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
 	const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
+	const isMistral = isMistralModel(model);
 
 	const isNonStandard =
 		isNvidia ||
@@ -1621,7 +1641,8 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		baseUrl.includes("opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
-		isAntLing;
+		isAntLing ||
+		isMistral;
 
 	const useMaxTokens =
 		baseUrl.includes("chutes.ai") ||
@@ -1631,7 +1652,8 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		isTogether ||
 		isNvidia ||
 		isAntLing ||
-		isZai;
+		isZai ||
+		isMistral;
 
 	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
 	// The developer role is OpenAI's. Other hosts' chat templates often reject it (#10741),
@@ -1643,8 +1665,15 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		supportsStore: !isNonStandard,
 		supportsDeveloperRole: isOpenAI,
 		supportsReasoningEffort:
-			!isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,
-		supportsUsageInStreaming: true,
+			!isGrok &&
+			!isZai &&
+			!isMoonshot &&
+			!isTogether &&
+			!isCloudflareAiGateway &&
+			!isNvidia &&
+			!isAntLing &&
+			!isMistral,
+		supportsUsageInStreaming: !isMistral,
 		supportsFinishReason: true,
 		maxTokensField: useMaxTokens ? "max_tokens" : "max_completion_tokens",
 		requiresToolResultName: false,
@@ -1684,7 +1713,8 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 			isCloudflareWorkersAI ||
 			isCloudflareAiGateway ||
 			isNvidia ||
-			isAntLing
+			isAntLing ||
+			isMistral
 		),
 	};
 }
