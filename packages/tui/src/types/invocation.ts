@@ -3,6 +3,10 @@ interface TuiAttachmentMetadata {
   fileName: string;
   mimeType: string;
   sizeBytes?: number;
+  readonly pastedText?: {
+    readonly lineCount: number;
+    readonly charCount: number;
+  };
 }
 
 export type TuiTransportAttachment = TuiAttachmentMetadata &

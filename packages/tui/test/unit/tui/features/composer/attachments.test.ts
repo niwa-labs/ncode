@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatTuiAttachments,
   resolveTuiAttachment,
+  tuiAttachmentLabel,
 } from '../../../../../src/tui/features/composer/attachments.js';
 
 describe('Minimax Code TUI attachments', () => {
@@ -145,5 +146,30 @@ describe('Minimax Code TUI attachments', () => {
         },
       ]),
     ).toBe('1. diagram.png · image/png · 2 KB');
+  });
+
+  it('formats pasted text attachment chip labels for single-line and multi-line pastes', () => {
+    expect(
+      tuiAttachmentLabel(
+        {
+          type: 'file',
+          fileName: 'pasted-text.txt',
+          mimeType: 'text/plain',
+          pastedText: { lineCount: 1, charCount: 5200 },
+        },
+        0,
+      ),
+    ).toBe('[Pasted text #1 5200 chars]');
+    expect(
+      tuiAttachmentLabel(
+        {
+          type: 'file',
+          fileName: 'pasted-text.txt',
+          mimeType: 'text/plain',
+          pastedText: { lineCount: 42, charCount: 6000 },
+        },
+        1,
+      ),
+    ).toBe('[Pasted text #2 +42 lines]');
   });
 });

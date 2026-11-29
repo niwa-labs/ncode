@@ -1,6 +1,19 @@
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProcessTerminal, StdinBuffer } from '../../src/tui/engine/public.js';
+import {
+  ClipboardImageDraft,
+  createPastedTextLease,
+} from '../../src/tui/features/composer/clipboard-image-draft.js';
+import { TuiComposerDraft } from '../../src/tui/features/composer/draft.js';
+import { TuiComposerImagePreview } from '../../src/tui/features/composer/image-preview.js';
+import { resolveTuiAttachment } from '../../src/tui/features/composer/attachments.js';
+import { TuiInputFlow } from '../../src/tui/controller/interaction/input-flow.js';
+import { parseTuiBashInput } from '../../src/tui/commands/bash-input.js';
+import { stripAnsi } from '../../src/tui/rendering/text.js';
 import { Editor } from '../../src/tui/widgets/editor/editor.js';
 
 const startPaste = '\x1b[200~';
@@ -143,5 +156,249 @@ describe('terminal text paste', () => {
       buffer.destroy();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('long text paste attachment (>= 5000 chars)', () => {
+  it('creates a mode 0o600 pasted-text.txt lease and cleans it up on dispose', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'ncode-paste-test-'));
+    try {
+      const payload = `${'a'.repeat(2500)}\n${'b'.repeat(2500)}`;
+      const lease = await createPastedTextLease(payload, { tempRoot });
+      expect(lease.attachment).toMatchObject({
+        type: 'file',
+        fileName: 'pasted-text.txt',
+        mimeType: 'text/plain',
+        sizeBytes: Buffer.byteLength(payload, 'utf8'),
+        pastedText: { lineCount: 2, charCount: 5001 },
+      });
+      expect(basename(dirname(lease.attachment.filePath))).toMatch(/^minimax-code-clipboard-/u);
+      expect(await readFile(lease.attachment.filePath, 'utf8')).toBe(payload);
+      if (process.platform !== 'win32') {
+        const info = await stat(lease.attachment.filePath);
+        expect(info.mode & 0o777).toBe(0o600);
+      }
+      await lease.dispose();
+      await expect(stat(lease.attachment.filePath)).rejects.toThrow();
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('attaches clipboard paste >= 5000 chars as pasted-text.txt and keeps < 5000 chars inline', async () => {
+    const inserted: string[] = [];
+    const warnings: string[] = [];
+    const placeholdersHistory: Array<readonly { id: string; label: string }[]> = [];
+    const shortText = 'x'.repeat(4_999);
+    const longText = `${'line\n'.repeat(1_000)}`; // 5000 chars, 1001 lines
+    let clipboardText = shortText;
+
+    const draft = new TuiComposerDraft({
+      workspaceDir: process.cwd(),
+      resolveAttachment: resolveTuiAttachment,
+      readClipboardText: async () => clipboardText,
+      insertTextAtCursor: (text) => inserted.push(text),
+      append: (msg) => warnings.push(msg),
+      onChanged: () => undefined,
+      onAttachmentPlaceholdersChanged: (p) => placeholdersHistory.push(p),
+    });
+
+    await draft.pasteClipboard();
+    expect(inserted).toEqual([shortText]);
+    expect(draft.snapshot().attachments).toHaveLength(0);
+
+    clipboardText = longText;
+    await draft.pasteClipboard();
+    await vi.waitFor(() => {
+      expect(draft.snapshot().attachments).toHaveLength(1);
+    });
+    const attachment = draft.snapshot().attachments[0]!;
+    expect(attachment.fileName).toBe('pasted-text.txt');
+    expect(attachment.pastedText).toEqual({ lineCount: 1001, charCount: 5000 });
+    expect(placeholdersHistory.at(-1)?.[0]?.label).toBe('[Pasted text #1 +1001 lines]');
+    expect(inserted).toEqual([shortText]);
+    expect(warnings).toEqual([]);
+
+    const savedPath = attachment.filePath;
+    await draft.discard();
+    await expect(stat(savedPath)).rejects.toThrow();
+  });
+
+  it('keeps long pastes inline when composer is in bash mode', async () => {
+    const inserted: string[] = [];
+    let editorText = '! echo ';
+    const draft = new TuiComposerDraft({
+      workspaceDir: process.cwd(),
+      resolveAttachment: resolveTuiAttachment,
+      acceptsPastedTextAttachment: () => !parseTuiBashInput(editorText),
+      append: () => undefined,
+      onChanged: () => undefined,
+    });
+
+    const longText = 'z'.repeat(5_500);
+    expect(draft.pasteLongText(longText, (text) => inserted.push(text))).toBe(false);
+    expect(draft.snapshot().attachments).toHaveLength(0);
+
+    editorText = 'normal prompt ';
+    expect(draft.pasteLongText(longText, (text) => inserted.push(text))).toBe(true);
+    await vi.waitFor(() => {
+      expect(draft.snapshot().attachments).toHaveLength(1);
+    });
+    await draft.discard();
+  });
+
+  it('warns and falls back to inline insertion when creating the pasted-text lease fails', async () => {
+    const warnings: Array<{ message: string; kind?: string }> = [];
+    const inlineFallback: string[] = [];
+    const clipboard = new ClipboardImageDraft(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error('disk full');
+      },
+    );
+    const draft = new TuiComposerDraft({
+      workspaceDir: process.cwd(),
+      resolveAttachment: resolveTuiAttachment,
+      clipboard,
+      append: (message, kind) => warnings.push({ message, kind }),
+      onChanged: () => undefined,
+    });
+
+    const longText = 'w'.repeat(5_001);
+    expect(draft.pasteLongText(longText, (text) => inlineFallback.push(text))).toBe(true);
+    await vi.waitFor(() => {
+      expect(inlineFallback).toEqual([longText]);
+    });
+    expect(warnings).toEqual([
+      {
+        message:
+          "Couldn't save the long paste as an attachment. It was kept in the message instead.",
+        kind: 'warning',
+      },
+    ]);
+    expect(draft.snapshot().attachments).toHaveLength(0);
+  });
+
+  it('renders a 3-line preview for pasted-text attachments and dismisses it on Esc via TuiInputFlow', async () => {
+    const editor = new Editor(
+      { terminal: { rows: 24 }, requestRender: vi.fn() },
+      {
+        borderColor: identity,
+        selectList: {
+          selectedPrefix: identity,
+          selectedText: identity,
+          description: identity,
+          scrollInfo: identity,
+          noMatch: identity,
+        },
+      },
+    );
+    editor.focused = true;
+    const draft = new TuiComposerDraft({
+      workspaceDir: process.cwd(),
+      resolveAttachment: resolveTuiAttachment,
+      append: () => undefined,
+      onChanged: () => undefined,
+      onAttachmentPlaceholdersChanged: (placeholders) =>
+        editor.syncAttachmentPlaceholders(placeholders),
+    });
+
+    let inputListener: ((data: string) => unknown) | undefined;
+    const flow = new TuiInputFlow({
+      tui: {
+        requestRender: vi.fn(),
+        addInputListener: (fn: (data: string) => unknown) => {
+          inputListener = fn;
+          return () => {
+            inputListener = undefined;
+          };
+        },
+      } as never,
+      editor,
+      workspaceDir: process.cwd(),
+      interaction: { isActive: () => false, scrollByPage: () => undefined } as never,
+      interactionSurface: { show: vi.fn(), close: vi.fn() } as never,
+      interactionFlow: { hasPending: () => false, showPending: vi.fn() } as never,
+      featureFlow: {
+        isFeatureScreenActive: () => false,
+        toggleTranscriptDetails: vi.fn(),
+      } as never,
+      commandFlow: {
+        catalog: { resolve: () => undefined },
+        captureSubmissionSeed: vi.fn(),
+        submit: vi.fn(),
+        restoreFailedSeed: vi.fn(),
+      } as never,
+      permissionModeFlow: { cycle: vi.fn() } as never,
+      composerDraft: draft,
+      liveRunId: () => undefined,
+      hasWaitingMessage: () => false,
+      restoreWaitingMessage: async () => false,
+      openQueueManager: vi.fn(),
+      toggleTasks: vi.fn(),
+      isStopped: () => false,
+      abortLiveTurn: async () => false,
+      leaveUi: async () => undefined,
+      append: vi.fn(),
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+      requestInteractionRender: vi.fn(),
+    });
+    const detach = flow.attach();
+    try {
+      const longText = `${'abcde'.repeat(1000)}\nsecond line`;
+      editor.handleInput(`${startPaste}${longText}${endPaste}`);
+      await vi.waitFor(() => {
+        expect(draft.snapshot().attachments).toHaveLength(1);
+      });
+      expect(editor.getText()).toContain('[Pasted text #1 +2 lines]');
+
+      const preview = new TuiComposerImagePreview({
+        editor,
+        terminalRows: () => 24,
+        requestRender: vi.fn(),
+      });
+      preview.setAttachmentSource(() => draft.snapshot().attachments);
+      const rendered = preview.render(80).map(stripAnsi);
+      expect(rendered).toHaveLength(3);
+      expect(rendered[0]).toContain('[Pasted text #1 +2 lines]');
+      expect(rendered[1]).toContain('text/plain');
+      expect(rendered[1]).toContain('2 lines');
+      expect(rendered[2]).toContain('Sent as a text file');
+
+      // Esc dismisses pasted-text preview
+      const handled = inputListener?.('\x1b');
+      expect(handled).toEqual({ consume: true });
+      expect(preview.render(80)).toEqual([]);
+      preview.dispose();
+    } finally {
+      detach();
+      await draft.discard();
+    }
+  });
+
+  it('pasteInline bypasses onPaste so fallback inserts text inline without recursing', () => {
+    const editor = new Editor(
+      { terminal: { rows: 24 }, requestRender: vi.fn() },
+      {
+        borderColor: identity,
+        selectList: {
+          selectedPrefix: identity,
+          selectedText: identity,
+          description: identity,
+          scrollInfo: identity,
+          noMatch: identity,
+        },
+      },
+    );
+    const onPaste = vi.fn(() => true);
+    editor.onPaste = onPaste;
+    editor.pasteInline('hello\nworld');
+    expect(onPaste).not.toHaveBeenCalled();
+    expect(editor.getExpandedText()).toBe('hello\nworld');
+    expect(editor.onPaste).toBe(onPaste);
   });
 });

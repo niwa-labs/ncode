@@ -11,10 +11,21 @@ import { getTuiTerminalImagePasteFallbackPath } from './terminal-image-paste.js'
 export type { TuiAttachment } from '../../../application/invocation.js';
 
 export function tuiAttachmentLabel(
-  attachment: { type: 'image' | 'file'; mimeType: string; fileName: string },
+  attachment: {
+    type: 'image' | 'file';
+    mimeType: string;
+    fileName: string;
+    readonly pastedText?: { readonly lineCount: number; readonly charCount: number };
+  },
   index: number,
 ): string {
   if (attachment.type === 'image') return `[Image #${index + 1}]`;
+  if (attachment.pastedText) {
+    const { lineCount, charCount } = attachment.pastedText;
+    return lineCount > 1
+      ? `[Pasted text #${index + 1} +${lineCount} lines]`
+      : `[Pasted text #${index + 1} ${charCount} chars]`;
+  }
   if (!attachment.mimeType.startsWith('video/')) return `[File #${index + 1}]`;
   const name = attachment.fileName.replaceAll(/[\u0000-\u001F\u007F[\]]/gu, '_').trim();
   return `[Video #${index + 1} ${name || 'video'}]`;

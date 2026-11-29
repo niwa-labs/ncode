@@ -1,5 +1,6 @@
 import type { CreateTuiAppOptions } from '../types/tui-app.js';
 import { readTuiClipboardText } from '../host/clipboard-text.js';
+import { parseTuiBashInput } from './commands/bash-input.js';
 import type { TuiChatController } from './controller/chat-controller.js';
 import type { TuiChromeFlow } from './controller/product/chrome-flow.js';
 import { TuiGoalFlow } from './controller/product/goal-flow.js';
@@ -42,6 +43,7 @@ export function createTuiGoalComposition(options: TuiGoalCompositionOptions): {
       : {}),
     readClipboardText: options.app.readClipboardText ?? readTuiClipboardText,
     insertTextAtCursor: (text) => options.editor.insertTextAtCursor(text),
+    acceptsPastedTextAttachment: () => !parseTuiBashInput(options.editor.getText()),
     ...(options.app.dataDir ? { draftRecoveryDataDir: options.app.dataDir } : {}),
     append: options.append,
     onAttachmentPlaceholdersChanged: (placeholders) =>
