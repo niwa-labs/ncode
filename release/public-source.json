@@ -4086,6 +4086,7 @@
     "packages/tui/test/helpers/virtual-terminal.ts",
     "packages/tui/test/pi-084-upstream/virtual-terminal.ts",
     "packages/tui/test/unit/acp-agent.test.ts",
+    "packages/tui/test/unit/acp-auth-region.test.ts",
     "packages/tui/test/unit/acp-config-notice.test.ts",
     "packages/tui/test/unit/acp-model-context-meta.test.ts",
     "packages/tui/test/unit/acp-permission-mark.test.ts",

@@ -7,11 +7,17 @@ import {
   inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
+  resetConfig,
   SESSION_MCP_ONLY_ENV,
   sessionMcpOnlyFromEnv,
+  type MavisRegion,
 } from '@mavis/config';
 
+import { takeAcpApiKey } from '../acp/agent.js';
+import type { TuiAcpRuntime } from '../acp/runtime.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
+import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
+import { writeTuiRegionPreference } from '../auth/region-preference.js';
 import { prepareTuiDataDir } from '../runtime/data-dir.js';
 import type { SystemPromptOverrides } from './system-prompt-options.js';
 import type {
@@ -36,6 +42,8 @@ export interface RunTuiAcpCommandDependencies {
   readonly workspaceDir?: () => string;
   readonly prepareDataDir?: typeof prepareTuiDataDir;
   readonly inspectConfigIssues?: typeof inspectConfigIssues;
+  readonly resetConfig?: typeof resetConfig;
+  readonly writeRegionPreference?: typeof writeTuiRegionPreference;
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly serve?: typeof serveTuiAcpStdio;
@@ -61,6 +69,7 @@ export async function runTuiAcpCommand(
   const restoreConsole = redirectConsoleOutputToStderr(processRef.stderr);
   let runtime: CreatedTuiRuntime | undefined;
   let shutdownRuntime = dependencies.shutdownRuntime;
+  let regionSwitch: Promise<void> = Promise.resolve();
   processRef.once('SIGINT', cancel);
   processRef.once('SIGTERM', cancel);
   processRef.once('SIGHUP', cancel);
@@ -74,6 +83,7 @@ export async function runTuiAcpCommand(
         : await (dependencies.loadRuntimeLifecycle ?? (() => import('../runtime/lifecycle.js')))();
     const createRuntime = dependencies.createRuntime ?? lifecycle.createTuiRuntime;
     shutdownRuntime ??= lifecycle.shutdownTuiRuntime;
+    const authApiKey = takeAcpApiKey();
     const dataDir = await (dependencies.prepareDataDir ?? prepareTuiDataDir)();
     // stdout is the protocol channel, so the notice goes to stderr. It is
     // advisory: reading it must never stop the adapter.
@@ -104,22 +114,59 @@ export async function runTuiAcpCommand(
       sessionMcpOnly === true ||
       noBuiltinToolsFromEnv(process.env) ||
       sessionMcpOnlyFromEnv(process.env);
-    runtime = await createRuntime({
+    const runtimeOptions = {
       dataDir,
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
       version,
-      surface: 'acp',
+      surface: 'acp' as const,
       ...(lane ? { lane } : {}),
       ...(profile ? { profile } : {}),
       ...(noDaemon || externalToolsOnly ? { noDaemon: true } : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
-    });
+    };
+    runtime = await createRuntime(runtimeOptions);
+    const shutdown = shutdownRuntime;
+    const resetRuntimeConfig = dependencies.resetConfig ?? resetConfig;
+    const writeRegionPref = dependencies.writeRegionPreference ?? writeTuiRegionPreference;
+    const switchRegion = (region: MavisRegion): Promise<TuiAcpRuntime> => {
+      const next = regionSwitch.then(async () => {
+        if (runtime && process.env.MAVIS_REGION === region) return runtime.adapter;
+        const previous = runtime;
+        runtime = undefined;
+        if (previous && shutdown) await shutdown(previous);
+        process.env.MAVIS_REGION = region;
+        resetRuntimeConfig();
+        runtime = await createRuntime(runtimeOptions);
+        return runtime.adapter;
+      });
+      regionSwitch = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
+    const rememberRegion = (region: MavisRegion): void => {
+      try {
+        writeRegionPref(dataDir, {
+          region,
+          buildEnv: resolveMcodeAuthEnvironment().buildEnv,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        processRef.stderr.write(
+          `[minimax-code] Could not remember the account region for the next start: ${message}\n`,
+        );
+      }
+    };
     await (dependencies.serve ?? serveTuiAcpStdio)({
       runtime: runtime.adapter,
       version,
       input: processRef.stdin,
       output: processRef.stdout,
       signal: controller.signal,
+      switchRegion,
+      rememberRegion,
+      ...(authApiKey ? { authApiKey } : {}),
     });
   } catch (startupError) {
     // Startup failures (daemon env mismatch, dead daemon, auth) used to die
@@ -136,6 +183,7 @@ export async function runTuiAcpCommand(
     processRef.off('SIGTERM', cancel);
     processRef.off('SIGHUP', cancel);
     try {
+      await regionSwitch;
       if (runtime && shutdownRuntime) await shutdownRuntime(runtime);
     } finally {
       restoreConsole();
