@@ -108,6 +108,7 @@ interface FinishResolveInput extends ModelIdentity {
   readonly baseUrl: string;
   readonly contextWindow: number;
   readonly maxTokens: number;
+  readonly thinkingCapable?: boolean;
   readonly managedProvider: boolean;
   readonly byokProvider: boolean;
   readonly customProvider: boolean;
@@ -403,6 +404,7 @@ async function resolveByokResolutionPlan(
 
 interface ResolvedThinking {
   readonly enabled: boolean;
+  readonly transportDisablesThinking?: boolean;
   readonly openPlatform: boolean;
   readonly exposedLevel?: PiThinkingLevel;
   readonly maxLevel?: string;
@@ -429,8 +431,13 @@ function resolveThinking(
   implicitCustomProviderThinking: boolean,
 ): ResolvedThinking {
   const context = resolveThinkingContext(input, implicitCustomProviderThinking);
+  const transportDisablesThinking =
+    input.api === 'google-generative-ai' &&
+    !context.enabled &&
+    (context.protocolThinking?.enabled === false || input.thinkingCapable === true);
   return {
     enabled: context.enabled,
+    ...(transportDisablesThinking ? { transportDisablesThinking: true } : {}),
     openPlatform: context.openPlatform,
     ...exposedThinkingLevel(context),
     ...thinkingLevelMapFields(context),
@@ -582,7 +589,8 @@ function exposedThinkingLevel(
 function thinkingLevelMapFields(
   context: ThinkingResolutionContext,
 ): Pick<ResolvedThinking, 'thinkingLevelMap'> {
-  return context.enabled && context.protocolThinking
+  return (context.enabled || context.protocolThinking?.enabled === false) &&
+    context.protocolThinking
     ? { thinkingLevelMap: context.protocolThinking.thinkingLevelMap }
     : {};
 }
@@ -640,7 +648,7 @@ function buildResolvedModel(scope: {
     api: input.api,
     provider: input.runtimeProvider ?? input.provider,
     baseUrl,
-    reasoning: thinking.enabled,
+    reasoning: thinking.enabled || thinking.transportDisablesThinking === true,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: deriveModelInput(input.modelRef),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

@@ -30,6 +30,7 @@ export interface ByokResolutionPlan {
   readonly baseUrl: string;
   readonly contextWindow: number;
   readonly maxTokens: number;
+  readonly thinkingCapable?: boolean;
   readonly configHeaders?: Record<string, string>;
   readonly modelCompat?: LocalModelCompatOverrides;
 }
@@ -90,6 +91,7 @@ export function planCustomProviderResolution(input: {
     api: resolveCustomProviderApi(config.api),
     ...credentials,
     ...customProviderLimits(modelConfig),
+    ...(modelConfig.reasoning === true ? { thinkingCapable: true } : {}),
     ...(configHeaders ? { configHeaders } : {}),
     ...(modelCompat ? { modelCompat } : {}),
   };

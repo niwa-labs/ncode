@@ -33,8 +33,14 @@ type GoogleApiType = "google-generative-ai" | "google-vertex";
  * Thinking level for Gemini 3 models.
  * Mirrors Google's ThinkingLevel enum values.
  */
-export type GoogleApiThinkingLevel = "THINKING_LEVEL_UNSPECIFIED" | "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
-export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "xhigh" | "max">;
+export type GoogleApiThinkingLevel =
+	| "THINKING_LEVEL_UNSPECIFIED"
+	| "MINIMAL"
+	| "LOW"
+	| "MEDIUM"
+	| "HIGH"
+	| "XHIGH";
+export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "max">;
 
 const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThinkingLevel> = {
 	THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
@@ -42,7 +48,10 @@ const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThi
 	LOW: GoogleSdkThinkingLevel.LOW,
 	MEDIUM: GoogleSdkThinkingLevel.MEDIUM,
 	HIGH: GoogleSdkThinkingLevel.HIGH,
+	XHIGH: "XHIGH" as GoogleSdkThinkingLevel,
 };
+
+const GEMINI_LATEST_THINKING_LEVEL_PATTERN = /gemini-(?:flash|pro)(?:-lite)?-latest/;
 
 /** Resolve a supported pi level or model-specific Google mapping to a standard Google level. */
 export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
@@ -56,6 +65,7 @@ export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
 		case "low":
 		case "medium":
 		case "high":
+		case "xhigh":
 			return resolvedLevel;
 		default:
 			throw new Error(
@@ -77,8 +87,7 @@ export function usesGoogleThinkingLevel<T extends GoogleApiType>(model: Model<T>
 		/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
 		// Match Gemini 4 and later, such as gemini-4-argon (#10890).
 		(getGeminiMajorVersion(id) ?? 0) >= 4 ||
-		id === "gemini-flash-latest" ||
-		id === "gemini-flash-lite-latest" ||
+		GEMINI_LATEST_THINKING_LEVEL_PATTERN.test(id) ||
 		// Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
 		/gemma-?4/.test(id)
 	);
@@ -94,6 +103,8 @@ export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): Googl
 			return "MEDIUM";
 		case "high":
 			return "HIGH";
+		case "xhigh":
+			return "XHIGH";
 	}
 }
 
@@ -102,10 +113,19 @@ export function toGoogleSdkThinkingLevel(level: GoogleApiThinkingLevel): GoogleS
 }
 
 export function getDisabledGoogleThinkingConfig<T extends GoogleApiType>(model: Model<T>): ThinkingConfig {
-	if (!usesGoogleThinkingLevel(model)) return { thinkingBudget: 0 };
+	const id = model.id.toLowerCase();
+	if (!usesGoogleThinkingLevel(model)) {
+		return id.includes("2.5-pro") ? { thinkingBudget: 128 } : { thinkingBudget: 0 };
+	}
 
 	const fallback = clampThinkingLevel(model, "off");
-	if (fallback === "off") return { thinkingBudget: 0 };
+	if (fallback === "off") {
+		if (/gemma-?4/.test(id)) return { thinkingBudget: 0 };
+		if ((getGeminiMajorVersion(id) ?? 0) >= 3 || GEMINI_LATEST_THINKING_LEVEL_PATTERN.test(id)) {
+			return { thinkingLevel: GoogleSdkThinkingLevel.LOW };
+		}
+		return { thinkingBudget: 0 };
+	}
 
 	const resolvedLevel = resolveGoogleThinkingLevel(model, fallback);
 	const apiLevel = toGoogleThinkingLevel(resolvedLevel);

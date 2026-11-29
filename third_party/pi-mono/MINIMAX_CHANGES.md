@@ -29,6 +29,13 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-11-29 — Gemini `xhigh` thinking level, disabled thinking defaults, and exported `buildGoogleThinkingConfig` (`api/google-shared.ts`, `api/google-generative-ai.ts`, `api/google-vertex.ts`)
+
+- Reason: Gemini models with `xhigh` thinking levels, `gemini-pro-latest` / `gemini-flash-latest` aliases, Gemini 2.5 Pro minimum thinking budget (128), and Gemini 3+/latest disabled fallback (`LOW` rather than `thinkingBudget: 0`) require accurate wire `thinkingConfig` serialization, and host connection testing needs the same `thinkingConfig` builder without going through `completeSimple`.
+- Change: added `"xhigh"` -> `"XHIGH"` support across `GoogleApiThinkingLevel`, `ResolvedGoogleThinkingLevel`, `resolveGoogleThinkingLevel`, `toGoogleThinkingLevel`, and `toGoogleSdkThinkingLevel`; broadened `usesGoogleThinkingLevel` latest matching to `/gemini-(?:flash|pro)(?:-lite)?-latest/`; updated `getDisabledGoogleThinkingConfig` to return `{ thinkingBudget: 128 }` for Gemini 2.5 Pro, `{ thinkingBudget: 0 }` for Gemma 4 and non-level models, and `{ thinkingLevel: LOW }` for Gemini 3+ and latest aliases; clamped `xhigh` to `high` in `getGoogleBudget` for 2.5 budget models; extracted and exported `buildGoogleThinkingConfig` from `api/google-generative-ai.ts` and reused it in `streamSimple`/`buildParams`.
+- Test: covered by `packages/local-runtime-v2/src/service/model-system/resolution/local-model-resolver.test.ts` and `connectivity/test-connection.test.ts`, plus `third_party/pi-mono/packages/ai/test/google-thinking-level-map.test.ts`.
+- Removal condition: upstream adds `xhigh` thinking level support, equivalent disabled-thinking defaults, and an exported `buildGoogleThinkingConfig` helper.
+
 ### 2026-11-29 — strip Mistral-rejected OpenAI parameters and JSON Schema keywords (`api/openai-completions.ts`)
 
 - Reason: Mistral's OpenAI-compatible chat completions endpoint (`api.mistral.ai`) returns HTTP 422 when requests include OpenAI-specific parameters (`store`, `stream_options`, `max_completion_tokens`, `reasoning_effort`, `prompt_cache_key`, `prompt_cache_retention`) or top-level JSON Schema `$schema` / `$id` keywords on tool parameter schemas.

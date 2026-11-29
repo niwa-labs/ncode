@@ -3,6 +3,7 @@ import { getRuntimeRegion } from '@mavis/config';
 import type { ByokProviderPresetView, UserModelInputView } from '../../contracts.js';
 import { normalizeProviderBaseUrl } from '../../connectivity/provider-request.js';
 import type { ModelProviderApi } from '../../identity.js';
+import { isUnsupportedProviderEffortOption } from '../../resolution/model-ref.js';
 import {
   fetchModelsDevCatalog,
   fetchPinnedProviderIdsConfig,
@@ -127,7 +128,7 @@ function parseProvider(
   const transport = resolveTransport(providerId, value);
   if (!transport) return undefined;
   const models = Object.entries(value.models)
-    .map(([modelId, model]) => parseModel(modelId, model))
+    .map(([modelId, model]) => parseModel(modelId, model, transport.apiFormat))
     .filter((model): model is UserModelInputView => model !== undefined)
     .sort((left, right) =>
       (left.displayName ?? left.modelId).localeCompare(right.displayName ?? right.modelId),
@@ -171,13 +172,17 @@ function resolveTransport(
   return { baseUrl: normalizeProviderBaseUrl(apiFormat, baseUrl), apiFormat };
 }
 
-function parseModel(modelId: string, value: unknown): UserModelInputView | undefined {
+function parseModel(
+  modelId: string,
+  value: unknown,
+  api: ModelProviderApi,
+): UserModelInputView | undefined {
   if (!modelId.trim() || !isRecord(value) || value.tool_call !== true) return undefined;
   return {
     modelId,
     displayName: stringValue(value.name) ?? modelId,
     ...parseModelCapabilities(value),
-    ...parseModelEffortOptions(value),
+    ...parseModelEffortOptions(value, api),
     ...parseModelModalities(value),
     ...parseModelLimit(value),
   };
@@ -201,7 +206,10 @@ function parseModelCapabilities(value: Record<string, unknown>): Partial<UserMod
  * are preserved as-is (trimmed, de-duplicated, in catalog order) so levels the
  * CLI does not know about still reach validation and the wire unchanged.
  */
-function parseModelEffortOptions(value: Record<string, unknown>): Partial<UserModelInputView> {
+function parseModelEffortOptions(
+  value: Record<string, unknown>,
+  api: ModelProviderApi,
+): Partial<UserModelInputView> {
   if (!Array.isArray(value.reasoning_options)) return {};
   for (const option of value.reasoning_options) {
     if (!isRecord(option) || option.type !== 'effort' || !Array.isArray(option.values)) continue;
@@ -210,7 +218,7 @@ function parseModelEffortOptions(value: Record<string, unknown>): Partial<UserMo
     for (const candidate of option.values) {
       if (typeof candidate !== 'string') continue;
       const effort = candidate.trim();
-      if (!effort || seen.has(effort)) continue;
+      if (!effort || seen.has(effort) || isUnsupportedProviderEffortOption(api, effort)) continue;
       seen.add(effort);
       effortOptions.push(effort);
     }

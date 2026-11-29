@@ -11,6 +11,7 @@ import type {
 	AssistantMessage,
 	FetchFunction,
 	Model,
+	ModelThinkingLevel,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
@@ -297,6 +298,64 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 	return stream;
 };
 
+function resolveGoogleThinkingOption(
+	model: Model<"google-generative-ai">,
+	reasoning?: ModelThinkingLevel,
+	thinkingBudgets?: ThinkingBudgets,
+): NonNullable<GoogleOptions["thinking"]> {
+	if (!reasoning || reasoning === "off") {
+		return { enabled: false };
+	}
+
+	const clampedReasoning = clampThinkingLevel(model, reasoning);
+	if (clampedReasoning === "off") {
+		return { enabled: false };
+	}
+	const resolvedLevel = resolveGoogleThinkingLevel(model, clampedReasoning);
+
+	if (usesGoogleThinkingLevel(model)) {
+		return {
+			enabled: true,
+			level: toGoogleThinkingLevel(resolvedLevel),
+		};
+	}
+
+	return {
+		enabled: true,
+		budgetTokens: getGoogleBudget(model, resolvedLevel, thinkingBudgets),
+	};
+}
+
+function toGoogleThinkingConfig(
+	model: Model<"google-generative-ai">,
+	thinking: GoogleOptions["thinking"],
+): ThinkingConfig | undefined {
+	if (!model.reasoning || !thinking) return undefined;
+	if (thinking.enabled) {
+		const thinkingConfig: ThinkingConfig = { includeThoughts: true };
+		if (thinking.level !== undefined) {
+			thinkingConfig.thinkingLevel = toGoogleSdkThinkingLevel(thinking.level);
+		} else if (thinking.budgetTokens !== undefined) {
+			thinkingConfig.thinkingBudget = thinking.budgetTokens;
+		}
+		return thinkingConfig;
+	}
+	return getDisabledGoogleThinkingConfig(model);
+}
+
+/**
+ * Build the Google Generative AI `thinkingConfig` for a model and requested
+ * reasoning level. Returns `undefined` when `model.reasoning` is false.
+ */
+export function buildGoogleThinkingConfig(
+	model: Model<"google-generative-ai">,
+	reasoning?: ModelThinkingLevel,
+	thinkingBudgets?: ThinkingBudgets,
+): ThinkingConfig | undefined {
+	if (!model.reasoning) return undefined;
+	return toGoogleThinkingConfig(model, resolveGoogleThinkingOption(model, reasoning, thinkingBudgets));
+}
+
 export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOptions> = (
 	model: Model<"google-generative-ai">,
 	context: TranscriptContext,
@@ -311,32 +370,9 @@ export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOp
 		...buildBaseOptions(model, context, options, apiKey),
 		toolChoice: options?.toolChoice,
 	} satisfies GoogleOptions;
-	if (!options?.reasoning) {
-		return stream(model, context, { ...base, thinking: { enabled: false } } satisfies GoogleOptions);
-	}
-
-	const clampedReasoning = clampThinkingLevel(model, options.reasoning);
-	if (clampedReasoning === "off") {
-		return stream(model, context, { ...base, thinking: { enabled: false } } satisfies GoogleOptions);
-	}
-	const resolvedLevel = resolveGoogleThinkingLevel(model, clampedReasoning);
-
-	if (usesGoogleThinkingLevel(model)) {
-		return stream(model, context, {
-			...base,
-			thinking: {
-				enabled: true,
-				level: toGoogleThinkingLevel(resolvedLevel),
-			},
-		} satisfies GoogleOptions);
-	}
-
 	return stream(model, context, {
 		...base,
-		thinking: {
-			enabled: true,
-			budgetTokens: getGoogleBudget(model, resolvedLevel, options.thinkingBudgets),
-		},
+		thinking: resolveGoogleThinkingOption(model, options?.reasoning, options?.thinkingBudgets),
 	} satisfies GoogleOptions);
 };
 
@@ -399,16 +435,9 @@ function buildParams(
 		automaticContinuation: false,
 	};
 
-	if (options.thinking?.enabled && model.reasoning) {
-		const thinkingConfig: ThinkingConfig = { includeThoughts: true };
-		if (options.thinking.level !== undefined) {
-			thinkingConfig.thinkingLevel = toGoogleSdkThinkingLevel(options.thinking.level);
-		} else if (options.thinking.budgetTokens !== undefined) {
-			thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
-		}
+	const thinkingConfig = toGoogleThinkingConfig(model, options.thinking);
+	if (thinkingConfig) {
 		config.thinkingConfig = thinkingConfig;
-	} else if (model.reasoning && options.thinking && !options.thinking.enabled) {
-		config.thinkingConfig = getDisabledGoogleThinkingConfig(model);
 	}
 
 	if (options.signal) {
@@ -432,38 +461,39 @@ function getGoogleBudget(
 	level: ResolvedGoogleThinkingLevel,
 	customBudgets?: ThinkingBudgets,
 ): number {
-	if (customBudgets?.[level] !== undefined) {
-		return customBudgets[level]!;
+	const budgetLevel: keyof ThinkingBudgets = level === "xhigh" ? "high" : level;
+	if (customBudgets?.[budgetLevel] !== undefined) {
+		return customBudgets[budgetLevel]!;
 	}
 
 	if (model.id.includes("2.5-pro")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<keyof ThinkingBudgets, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 32768,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash-lite")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<keyof ThinkingBudgets, number> = {
 			minimal: 512,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<keyof ThinkingBudgets, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	return -1;

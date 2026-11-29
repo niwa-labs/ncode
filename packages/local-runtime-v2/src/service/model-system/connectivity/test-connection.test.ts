@@ -786,7 +786,7 @@ describe('OpenCode Go connection identity', () => {
   });
 });
 
-describe('Google connection tests through Pi', () => {
+describe('Google streaming SSE connection tests', () => {
   const target = {
     api: 'google-generative-ai' as const,
     apiKey: API_KEY,
@@ -795,96 +795,193 @@ describe('Google connection tests through Pi', () => {
     outputLimit: 1024,
   };
 
-  it.each([undefined, 'off', 'high'])('uses Pi with effort %s and the configured output limit', async (effort) => {
-    let request: Request | undefined;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>(async (input, init) => {
-        request = new Request(input, init);
-        return new Response(
-          `data: ${JSON.stringify({
-            candidates: [
-              {
-                content: { role: 'model', parts: [{ text: 'pong' }] },
-                finishReason: 'STOP',
-              },
-            ],
-          })}\n\n`,
-          { headers: { 'content-type': 'text/event-stream' } },
-        );
+  function googleSseResponse(chunks: readonly string[], keepOpen = false): {
+    response: Response;
+    cancelled: () => boolean;
+  } {
+    const encoder = new TextEncoder();
+    let isCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(encoder.encode(chunk));
+        }
+        if (!keepOpen) controller.close();
+      },
+      cancel() {
+        isCancelled = true;
+      },
+    });
+    return {
+      response: new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
       }),
-    );
-    try {
-      expect(await new ModelConnectionTester().test('google', { ...target, effort })).toEqual({
-        ok: true,
-      });
-      expect(request?.url).toBe(
+      cancelled: () => isCancelled,
+    };
+  }
+
+  it.each([
+    [undefined, undefined],
+    ['off', { thinkingLevel: 'LOW' }],
+    ['high', { includeThoughts: true, thinkingLevel: 'HIGH' }],
+    ['xhigh', { includeThoughts: true, thinkingLevel: 'XHIGH' }],
+  ] as const)(
+    'posts SSE streamGenerateContent with effort %s and cancels the reader on the first candidates chunk',
+    async (effort, expectedThinkingConfig) => {
+      const sse = googleSseResponse(
+        [
+          `data: ${JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'pong' }] } }],
+          })}\n\n`,
+        ],
+        true,
+      );
+      const fetchImpl = vi.fn<typeof fetch>(async () => sse.response);
+
+      expect(
+        await new ModelConnectionTester({ fetchImpl }).test(`google-${String(effort)}`, {
+          ...target,
+          effort,
+        }),
+      ).toEqual({ ok: true });
+
+      expect(sse.cancelled()).toBe(true);
+      const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe(
         `${target.baseUrl}/models/${target.modelId}:streamGenerateContent?alt=sse`,
       );
-      expect(request?.headers.get('x-goog-api-key')).toBe(API_KEY);
-      expect(request?.headers.get('x-opencode-session')).toMatch(/^[0-9a-f-]{36}$/u);
-      expect(request?.headers.get('user-agent')).toContain('MiniMaxCode ncode/dev');
-      const body = await request?.json();
+      expect(init.method).toBe('POST');
+      const headers = new Headers(init.headers);
+      expect(headers.get('x-goog-api-key')).toBe(API_KEY);
+      expect(headers.get('x-opencode-session')).toMatch(/^[0-9a-f-]{36}$/u);
+      expect(headers.get('user-agent')).toContain('MiniMaxCode ncode/dev');
+      const body = JSON.parse(String(init.body)) as {
+        contents: unknown;
+        generationConfig: Record<string, unknown>;
+      };
       expect(body).toMatchObject({
         contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
         generationConfig: { maxOutputTokens: 1024 },
       });
-      if (effort === 'high') {
-        expect(body.generationConfig.thinkingConfig).toMatchObject({ includeThoughts: true });
+      if (expectedThinkingConfig) {
+        expect(body.generationConfig.thinkingConfig).toEqual(expectedThinkingConfig);
       } else {
         expect(body.generationConfig).not.toHaveProperty('thinkingConfig');
       }
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+    },
+  );
 
-  it('redacts provider errors returned by Pi', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>(
-        async () =>
-          new Response(
-            JSON.stringify({
-              error: {
-                code: 401,
-                message: `Invalid key ${API_KEY}`,
-                status: 'UNAUTHENTICATED',
-              },
-            }),
-            { status: 401, headers: { 'content-type': 'application/json' } },
-          ),
-      ),
+  it('normalizes root Google base URLs to /v1beta and strips models/ from modelId', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        googleSseResponse([`data: ${JSON.stringify({ candidates: [] })}\n\n`]).response,
     );
-    try {
-      const result = await new ModelConnectionTester().test('google-error', target);
-      expect(result).toMatchObject({ ok: false, errorCode: 'provider_error' });
-      expect(result.errorMessage).toContain('Invalid key');
-      expect(result.errorMessage).not.toContain(API_KEY);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+
+    const result = await new ModelConnectionTester({ fetchImpl }).test('google-root-url', {
+      api: 'google-generative-ai',
+      apiKey: API_KEY,
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      modelId: 'models/gemini-2.5-pro',
+      effort: 'off',
+    });
+
+    expect(result).toEqual({ ok: true });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+    );
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      generationConfig: { thinkingConfig: { thinkingBudget: 128 } },
+    });
   });
 
-  it('honors the caller timeout while Pi is waiting for Google', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>(
-        (input, init) =>
-          new Promise((_resolve, reject) => {
-            const signal = new Request(input, init).signal;
-            signal.addEventListener('abort', () => reject(signal.reason), {
-              once: true,
-            });
+  it('accepts a non-SSE JSON fallback response containing candidates', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'pong' }] } }],
           }),
-      ),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
     );
-    try {
-      expect(
-        await new ModelConnectionTester({ timeoutMs: 50 }).test('google-timeout', target),
-      ).toMatchObject({ ok: false, errorCode: 'timeout' });
-    } finally {
-      vi.unstubAllGlobals();
-    }
+
+    await expect(
+      new ModelConnectionTester({ fetchImpl }).test('google-json-fallback', target),
+    ).resolves.toEqual({ ok: true });
+  });
+
+  it('fails with redacted provider_error when an SSE chunk reports an upstream error', async () => {
+    const sse = googleSseResponse(
+      [`data: ${JSON.stringify({ error: { code: 400, message: `Bad key ${API_KEY}` } })}\n\n`],
+      true,
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () => sse.response);
+
+    const result = await new ModelConnectionTester({ fetchImpl }).test('google-sse-error', target);
+
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'provider_error',
+      errorMessage: 'Bad key ***',
+    });
+    expect(sse.cancelled()).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(API_KEY);
+  });
+
+  it('fails with invalid_response when SSE exceeds 256 KiB without a candidates chunk or ends empty', async () => {
+    const huge = googleSseResponse([`: ${'x'.repeat(257 * 1024)}\n\n`], true);
+    const hugeResult = await new ModelConnectionTester({
+      fetchImpl: vi.fn<typeof fetch>(async () => huge.response),
+    }).test('google-sse-oversize', target);
+    expect(hugeResult).toMatchObject({ ok: false, errorCode: 'invalid_response' });
+    expect(huge.cancelled()).toBe(true);
+
+    const empty = googleSseResponse(['data: [DONE]\n\n']);
+    const emptyResult = await new ModelConnectionTester({
+      fetchImpl: vi.fn<typeof fetch>(async () => empty.response),
+    }).test('google-sse-empty', target);
+    expect(emptyResult).toMatchObject({ ok: false, errorCode: 'invalid_response' });
+  });
+
+  it('maps HTTP 401 to unauthorized without leaking the API key', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 401,
+              message: `Invalid key ${API_KEY}`,
+              status: 'UNAUTHENTICATED',
+            },
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    const result = await new ModelConnectionTester({ fetchImpl }).test('google-401', target);
+
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'unauthorized',
+      errorMessage: 'Authentication failed (HTTP 401)',
+    });
+    expect(JSON.stringify(result)).not.toContain(API_KEY);
+  });
+
+  it('honors the caller timeout while waiting for Google', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+
+    expect(
+      await new ModelConnectionTester({ fetchImpl, timeoutMs: 50 }).test('google-timeout', target),
+    ).toMatchObject({ ok: false, errorCode: 'timeout' });
   });
 });

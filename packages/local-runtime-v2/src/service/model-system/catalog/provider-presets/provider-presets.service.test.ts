@@ -524,6 +524,36 @@ describe('models.dev Provider Presets', () => {
     expect(model('empty-effort')).not.toHaveProperty('effortOptions');
     expect(model('budget-only')).not.toHaveProperty('effortOptions');
   });
+
+  it('preserves minimal effort for non-Google presets and builds Google endpoints accurately', async () => {
+    const [preset] = await parsePresetsForTest({
+      openai: {
+        name: 'OpenAI',
+        npm: '@ai-sdk/openai',
+        models: {
+          'gpt-5': {
+            name: 'GPT-5',
+            tool_call: true,
+            reasoning: true,
+            reasoning_options: [{ type: 'effort', values: ['minimal', 'low', 'high'] }],
+          },
+        },
+      },
+    });
+    expect(preset?.models[0]?.effortOptions).toEqual(['minimal', 'low', 'high']);
+    expect(
+      providerCompletionUrl(
+        'google-generative-ai',
+        'https://generativelanguage.googleapis.com',
+        'gemini-2.5-flash',
+      ),
+    ).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    );
+    expect(
+      providerModelsUrls('google-generative-ai', 'https://generativelanguage.googleapis.com'),
+    ).toEqual(['https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000']);
+  });
 });
 
 describe('models.dev Provider Preset snapshots', () => {

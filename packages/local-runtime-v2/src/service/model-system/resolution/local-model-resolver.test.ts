@@ -1699,7 +1699,7 @@ describe('Google custom providers', () => {
     });
     expect(resolved.model.api).toBe('google-generative-ai');
     expect(resolved.model.baseUrl).toBe('https://example.com/v1beta');
-    expect(resolved.model.thinkingLevelMap).toBeUndefined();
+    expect(resolved.model.thinkingLevelMap).toEqual({ high: 'high' });
     expect(resolved.thinkingLevel).toBe('high');
     let payload: unknown;
     await streamSimple(
@@ -1717,8 +1717,150 @@ describe('Google custom providers', () => {
       },
     ).result();
     expect(payload).toMatchObject({
-      config: { thinkingConfig: { thinkingLevel: 'HIGH' } },
+      config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'HIGH' } },
     });
     expect(payload).not.toHaveProperty('reasoning');
+  });
+
+  it('forwards xhigh thinking level to XHIGH for Gemini 3+ models', async () => {
+    const config: LocalModelConfig = {
+      reasoning: true,
+      thinking: { effortOptions: ['low', 'medium', 'high', 'xhigh'] },
+    };
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          google: {
+            api: 'google-generative-ai',
+            options: {
+              apiKey: 'offline-key',
+              baseURL: 'https://generativelanguage.googleapis.com',
+            },
+            models: { 'gemini-3.1-pro-preview': config },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'google-xhigh-session',
+      turnId: 'google-xhigh-turn',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: modelRefForModel('custom_provider:google', 'gemini-3.1-pro-preview', config, {
+          thinking: { effort: 'xhigh' },
+        }),
+      },
+    });
+    expect(resolved.model.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta');
+    expect(resolved.model.reasoning).toBe(true);
+    expect(resolved.model.thinkingLevelMap).toEqual({ xhigh: 'xhigh' });
+    expect(resolved.thinkingLevel).toBe('xhigh');
+    let payload: unknown;
+    await streamSimple(
+      resolved.model,
+      { messages: [{ role: 'user', content: 'ping', timestamp: 0 }] },
+      {
+        apiKey: 'offline-key',
+        reasoning: resolved.thinkingLevel,
+        onPayload: (value) => {
+          payload = value;
+          throw new Error('stop before network');
+        },
+      },
+    ).result();
+    expect(payload).toMatchObject({
+      config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'XHIGH' } },
+    });
+  });
+
+  it.each([
+    ['gemini-3-pro-preview', { thinkingLevel: 'LOW' }],
+    ['gemini-pro-latest', { thinkingLevel: 'LOW' }],
+    ['gemini-2.5-pro', { thinkingBudget: 128 }],
+    ['gemini-2.5-flash', { thinkingBudget: 0 }],
+    ['gemma-4-31b-it', { thinkingBudget: 0 }],
+  ] as const)(
+    'keeps model.reasoning enabled so Pi sends the disabled thinkingConfig for %s when effort is off',
+    async (modelId, expectedThinkingConfig) => {
+      const config: LocalModelConfig = {
+        reasoning: true,
+        thinking: { effortOptions: ['off', 'low', 'high'] },
+      };
+      const resolver = new LocalModelResolver({
+        byokConfigGetter: () => ({
+          custom_provider: {
+            google: {
+              api: 'google-generative-ai',
+              options: {
+                apiKey: 'offline-key',
+                baseURL: 'https://example.com/v1beta',
+              },
+              models: { [modelId]: config },
+            },
+          },
+        }),
+      });
+      const resolved = await resolver.resolveModel({
+        sessionId: `google-off-${modelId}`,
+        turnId: 'turn-1',
+        agentConfig: {
+          ...AGENT_CONFIG,
+          model: modelRefForModel('custom_provider:google', modelId, config, {
+            thinking: { effort: 'off' },
+          }),
+        },
+      });
+      expect(resolved.model.reasoning).toBe(true);
+      expect(resolved.thinkingLevel).toBeUndefined();
+      expect(resolved.model.thinkingLevelMap).toEqual({ high: 'off' });
+      let payload: unknown;
+      await streamSimple(
+        resolved.model,
+        { messages: [{ role: 'user', content: 'ping', timestamp: 0 }] },
+        {
+          apiKey: 'offline-key',
+          reasoning: resolved.thinkingLevel,
+          onPayload: (value) => {
+            payload = value;
+            throw new Error('stop before network');
+          },
+        },
+      ).result();
+      expect(payload).toMatchObject({
+        config: { thinkingConfig: expectedThinkingConfig },
+      });
+    },
+  );
+
+  it('sets transportDisablesThinking for thinking-capable Google models without effort selection', async () => {
+    const config: LocalModelConfig = { reasoning: true };
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          google: {
+            api: 'google-generative-ai',
+            options: {
+              apiKey: 'offline-key',
+              baseURL: 'https://example.com/v1beta',
+            },
+            models: { 'gemini-2.5-flash': config },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'google-capable-off',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: {
+          provider: 'custom_provider:google',
+          model_id: 'gemini-2.5-flash',
+          thinking_level: ThinkingLevel.OFF,
+        },
+      },
+    });
+    expect(resolved.model.reasoning).toBe(true);
+    expect(resolved.thinkingLevel).toBeUndefined();
   });
 });
