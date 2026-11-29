@@ -32,6 +32,7 @@ import {
   initializeDatabase,
   type DatabaseInitializationResult,
 } from "./infra/db/initialize.js";
+import { assertDataDirSupportsHardLinks } from "./infra/file/jsonl.js";
 import { createCliService } from "./local/app.js";
 import { resolveHistoryProviderMode } from "./service/session-system/messages/history/durable-canonical-history-provider.js";
 import type {
@@ -272,6 +273,7 @@ async function createLocalRuntimeHostV2Internal(
   options: LocalRuntimeProductHostOptions,
   overrides: LocalRuntimeV2TestOverrides,
 ): Promise<CreatedLocalRuntimeHost> {
+  await assertDataDirSupportsHardLinks(options.dataDir);
   const compatibility = createV1Compatibility(isV2RuntimeOwner(options));
   // Out-of-the-box Browser tooling (owner bug 2026-11-07): a host that does
   // not inject its own Browser adapter — the mcoded daemon surface has no

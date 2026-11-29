@@ -1,5 +1,5 @@
 import { constants as fsConstants } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -36,7 +36,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 import { logger } from '../logging/index.js';
-import { appendJsonl, replaceFileAtomically } from './jsonl.js';
+import {
+  appendJsonl,
+  assertDataDirSupportsHardLinks,
+  HARD_LINK_UNSUPPORTED_CODE,
+  HardLinkUnsupportedError,
+  isHardLinkUnsupportedError,
+  publishFileIfAbsent,
+  replaceFileAtomically,
+} from './jsonl.js';
 
 function errnoError(code: string, message = `simulated ${code}`): NodeJS.ErrnoException {
   const error = new Error(message) as NodeJS.ErrnoException;
@@ -255,5 +263,190 @@ describe('jsonl transient file contention retries', () => {
 
     expect(await readFile(filePath, 'utf8')).toBe('{"n":1}\n{"n":2}\n');
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('jsonl hard-link startup probe and error wrapping', () => {
+  let root: string;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    fsOverrides.open = undefined;
+    fsOverrides.rename = undefined;
+    fsOverrides.link = undefined;
+    fsOverrides.mkdir = undefined;
+    root = await mkdtemp(join(tmpdir(), 'jsonl-hardlink-'));
+    warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    warnSpy.mockRestore();
+    fsOverrides.open = undefined;
+    fsOverrides.rename = undefined;
+    fsOverrides.link = undefined;
+    fsOverrides.mkdir = undefined;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('succeeds on a supported directory and removes .hard-link-probe.* files', async () => {
+    await expect(assertDataDirSupportsHardLinks(root)).resolves.toBeUndefined();
+
+    const entries = await readdir(root);
+    expect(entries.filter((name) => name.startsWith('.hard-link-probe.'))).toEqual([]);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EISDIR', 'ENOSYS'] as const)(
+    'throws HardLinkUnsupportedError immediately when link fails with %s',
+    async (code) => {
+      fsOverrides.link = async () => {
+        throw errnoError(code);
+      };
+
+      let caught: unknown;
+      try {
+        await assertDataDirSupportsHardLinks(root);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(HardLinkUnsupportedError);
+      expect(isHardLinkUnsupportedError(caught)).toBe(true);
+      const err = caught as HardLinkUnsupportedError;
+      expect(err.code).toBe(HARD_LINK_UNSUPPORTED_CODE);
+      expect(err.directoryPath).toBe(root);
+      expect(err.linkErrorCode).toBe(code);
+      expect(err.message).toContain(root);
+      expect(err.message).toContain('NTFS');
+
+      const entries = await readdir(root);
+      expect(entries.filter((name) => name.startsWith('.hard-link-probe.'))).toEqual([]);
+    },
+  );
+
+  it('throws HardLinkUnsupportedError when link fails with EPERM after exhausting retries', async () => {
+    let attempts = 0;
+    fsOverrides.link = async () => {
+      attempts += 1;
+      throw errnoError('EPERM');
+    };
+
+    const probePromise = assertDataDirSupportsHardLinks(root);
+    const caughtPromise = probePromise.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    for (const [index, delayMs] of [50, 100, 200, 400, 800].entries()) {
+      await waitFor(() => attempts === index + 1 && vi.getTimerCount() === 1);
+      await vi.advanceTimersByTimeAsync(delayMs);
+    }
+
+    const caught = await caughtPromise;
+    expect(attempts).toBe(6);
+    expect(caught).toBeInstanceOf(HardLinkUnsupportedError);
+    const err = caught as HardLinkUnsupportedError;
+    expect(err.directoryPath).toBe(root);
+    expect(err.linkErrorCode).toBe('EPERM');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'link-probe',
+        code: 'EPERM',
+        attempts: 6,
+        waited_ms: 1550,
+        outcome: 'exhausted',
+      }),
+      '[jsonl] file held by another process',
+    );
+
+    const entries = await readdir(root);
+    expect(entries.filter((name) => name.startsWith('.hard-link-probe.'))).toEqual([]);
+  });
+
+  it('treats mkdir, open, or ENOSPC link failures as inconclusive without stopping startup', async () => {
+    fsOverrides.mkdir = async () => {
+      throw errnoError('EACCES');
+    };
+    await expect(assertDataDirSupportsHardLinks(root)).resolves.toBeUndefined();
+
+    fsOverrides.mkdir = undefined;
+    fsOverrides.open = async () => {
+      throw errnoError('EROFS');
+    };
+    await expect(assertDataDirSupportsHardLinks(root)).resolves.toBeUndefined();
+
+    fsOverrides.open = undefined;
+    fsOverrides.link = async () => {
+      throw errnoError('ENOSPC');
+    };
+    await expect(assertDataDirSupportsHardLinks(root)).resolves.toBeUndefined();
+
+    const entries = await readdir(root);
+    expect(entries.filter((name) => name.startsWith('.hard-link-probe.'))).toEqual([]);
+  });
+
+  it('wraps non-EEXIST link error in publishFileIfAbsent when probe confirms unsupported', async () => {
+    const filePath = join(root, 'published.jsonl');
+    const originalError = errnoError('EXDEV', 'cross-device link not permitted');
+    fsOverrides.link = async () => {
+      throw originalError;
+    };
+
+    let caught: unknown;
+    try {
+      await publishFileIfAbsent(filePath, '{"ok":true}\n');
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(HardLinkUnsupportedError);
+    const err = caught as HardLinkUnsupportedError;
+    expect(err.directoryPath).toBe(root);
+    expect(err.linkErrorCode).toBe('EXDEV');
+    expect(err.cause).toBe(originalError);
+  });
+
+  it('wraps non-EEXIST link error in publishInitialJsonl when probe confirms unsupported', async () => {
+    const filePath = join(root, 'initial.jsonl');
+    const originalError = errnoError('ENOTSUP', 'operation not supported');
+    fsOverrides.link = async () => {
+      throw originalError;
+    };
+
+    let caught: unknown;
+    try {
+      await appendJsonl(filePath, [{ first: true }]);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(HardLinkUnsupportedError);
+    const err = caught as HardLinkUnsupportedError;
+    expect(err.directoryPath).toBe(root);
+    expect(err.linkErrorCode).toBe('ENOTSUP');
+    expect(err.cause).toBe(originalError);
+  });
+
+  it('preserves the raw link error when the follow-up probe is supported or inconclusive', async () => {
+    const filePathA = join(root, 'raw-supported.jsonl');
+    const rawErrorA = errnoError('ENOSPC', 'no space left');
+    let linkCall = 0;
+    fsOverrides.link = async (actualLink: (...args: unknown[]) => Promise<void>, ...args: unknown[]) => {
+      linkCall += 1;
+      if (linkCall === 1) throw rawErrorA;
+      return actualLink(...args);
+    };
+
+    await expect(publishFileIfAbsent(filePathA, '{"a":1}\n')).rejects.toBe(rawErrorA);
+
+    const filePathB = join(root, 'raw-inconclusive.jsonl');
+    const rawErrorB = errnoError('ENOSPC', 'disk full');
+    fsOverrides.link = async () => {
+      throw rawErrorB;
+    };
+
+    await expect(appendJsonl(filePathB, [{ b: 2 }])).rejects.toBe(rawErrorB);
   });
 });

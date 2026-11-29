@@ -442,6 +442,7 @@
       "packages/tui/test/unit/exec-config-notice.test.ts",
       "packages/tui/test/unit/headless-config.test.ts",
       "packages/tui/test/unit/headless-contract.test.ts",
+      "packages/tui/test/unit/headless-error-presentation.test.ts",
       "packages/tui/test/unit/headless-exec-server-mode.e2e.test.ts",
       "packages/tui/test/unit/headless-invocation.test.ts",
       "packages/tui/test/unit/headless-model-selection.test.ts",
