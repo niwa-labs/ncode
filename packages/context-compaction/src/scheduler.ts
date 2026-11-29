@@ -19,7 +19,11 @@ import { createHash } from 'node:crypto';
  * writer held, fire-and-forget — the turn goes on. With readyStore, the paid
  * result is persisted and held until blocking/manual admission; a new owner
  * tail does not invalidate it. Without readyStore the standalone legacy seam
- * remains eager. Only the final append of
+ * remains eager. A background cut that would still leave the window at the
+ * blocking line once the entries appended since its snapshot are counted, with
+ * enough appended that a cut over the current log starts further on, is
+ * declined at admission instead of installed: the admission cuts once over
+ * the current log. Only the final append of
  * the produced batch passes through the writer gate, at background priority
  * (P4), behind every urgent commit: the commit is one append batch (the
  * checkpoint plus its billing mirror), milliseconds under the gate. The
@@ -46,8 +50,10 @@ import { compact } from './compact.js';
 import { createWriterGate, type WriterGate } from './gate.js';
 import {
   DEFAULT_KEEP_RECENT_TOKENS,
+  estimateMessageTokens,
   evaluateTriggers,
 } from './estimate.js';
+import { projectContext } from './project.js';
 import {
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
@@ -399,12 +405,32 @@ export function createBackgroundCompactionScheduler(
       ready = undefined;
     }
     const attempt = currentAppendAttempt();
-    let outcome: CompactionOutcome | null;
-    if (ready) {
-      if (runOptions?.background && !runOptions.anchorWaitSignal?.aborted) return null;
-      outcome = ready.outcome;
-      log.info('adopting ready compaction', { entryId: outcome.entryId });
-    } else {
+    let outcome: CompactionOutcome | null = null;
+    // Phase 1 — the cut: a held summary is adopted, otherwise one is planned
+    // over the current log. A cut prepared for the background line can be too
+    // shallow for the admission about to install it (live 2026-11-29; see
+    // {@link tooShallowForAdmission}). Declined, it is not written: the job
+    // plans once more, over the current log. That plan is current, so nothing
+    // was appended since its snapshot and it is never declined.
+    for (let plan = 0; plan < 2 && outcome === null; plan += 1) {
+      if (ready) {
+        const held = ready;
+        if (runOptions?.background && !runOptions.anchorWaitSignal?.aborted) return null;
+        log.info('adopting ready compaction', { entryId: held.outcome.entryId });
+        const appendedTokens = tokensAppendedSince(session.entries, held.source.length);
+        if (!tooShallowForAdmission(held.outcome, appendedTokens)) {
+          outcome = held.outcome;
+          break;
+        }
+        logDeclinedCut(held.outcome, appendedTokens);
+        ready = undefined;
+        try {
+          await options.readyStore?.clear();
+        } catch {
+          log.warn('a declined ready compaction stayed in the store', { entryId: held.outcome.entryId });
+        }
+        continue;
+      }
       if (options.readyStore?.beginPreparation) await options.readyStore.beginPreparation();
       const entries = [...session.entries];
       const source = options.readyStore ? entries.map((entry) => ({ id: entry.id, digest: sourceDigest(entry) })) : [];
@@ -434,7 +460,12 @@ export function createBackgroundCompactionScheduler(
         log.info('compaction ready; installation deferred until admission', { entryId: outcome.entryId });
         return null;
       }
+      const appendedTokens = tokensAppendedSince(session.entries, entries.length);
+      if (runOptions?.background !== true || !tooShallowForAdmission(outcome, appendedTokens)) break;
+      logDeclinedCut(outcome, appendedTokens);
+      outcome = null;
     }
+    if (outcome === null) return null;
     // Phase 2 — the append is the only writer-held section, at background
     // priority: every queued urgent commit (P0–P3) is granted first. The
     // batch carries the checkpoint AND, when the summarizer reported spend,
@@ -573,6 +604,51 @@ export function createBackgroundCompactionScheduler(
     if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
     const blockingTarget = blockingRatio * budgets.tokenBudget;
     return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget;
+  }
+
+  /** Estimated tokens (`chars/4`, the cut's own estimate) of the entries appended after a cut's snapshot. */
+  function tokensAppendedSince(entries: readonly LogEntry[], snapshotLength: number): number {
+    if (entries.length <= snapshotLength) return 0;
+    return projectContext(entries.slice(snapshotLength)).messages.reduce(
+      (tokens, message) => tokens + estimateMessageTokens(message),
+      0,
+    );
+  }
+
+  /**
+   * Whether a cut prepared for the background line is too shallow for the
+   * admission about to install it.
+   *
+   * The job planned the cut on the log it read. A message that crossed the
+   * blocking line since then is not in its plan, and the cut keeps the message
+   * that crossed `keepRecentTokens` there, however large. Installed, that cut
+   * leaves the window at the blocking line, and on the durable log a second
+   * cut inside its kept tail cannot be expressed (the summary segment leads
+   * the list with the highest seq; local-runtime-v2 `history-event-log.ts`,
+   * `resolveSegmentRange`) — live 2026-11-29, 425 243 tokens of a 512 000
+   * window, then `length`. So the cut is declined when the window it would
+   * leave is still at the blocking line AND the entries appended since its
+   * snapshot reach `keepRecentTokens`: a cut over the current log then starts
+   * further on and keeps less. A cut nothing can improve — the appended tail
+   * is under `keepRecentTokens`, so a fresh pass would keep the same messages —
+   * is installed as before.
+   */
+  function tooShallowForAdmission(outcome: CompactionOutcome, appendedTokens: number): boolean {
+    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
+    return (
+      outcome.estimatedTokensAfter + appendedTokens >= blockingRatio * budgets.tokenBudget &&
+      appendedTokens >= (options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS)
+    );
+  }
+
+  function logDeclinedCut(outcome: CompactionOutcome, appendedTokens: number): void {
+    log.info('background cut declined: it would leave the window at the blocking line', {
+      event: 'context_compaction_background_cut_declined',
+      entryId: outcome.entryId,
+      estimated_tokens_after: outcome.estimatedTokensAfter,
+      appended_tokens: appendedTokens,
+      blocking_target: blockingRatio * budgets.tokenBudget,
+    });
   }
 
   function evaluate(): TriggerEvaluation {

@@ -254,6 +254,103 @@ describe('BackgroundCompactionScheduler triggers', () => {
     expect(log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND)).toHaveLength(1);
   });
 
+  // Live on 2026-11-29: a 1.2 MB message above the background line, its
+  // summary in flight, then a 500 KB message that crosses the blocking line.
+  // The joined cut was planned without the new message and keeps the 1.2 MB
+  // one. Installed, it left the window at the blocking line (425 243 of 512
+  // 000), and on the durable log a second cut inside that kept tail cannot be
+  // expressed (local-runtime-v2 `history-event-log.ts`, `resolveSegmentRange`).
+  it('declines a joined background cut that a later message made too shallow, and cuts once over the current log', async () => {
+    const summarizer = new RecordingSummarizer('S');
+    let release!: () => void;
+    const summarizerGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gated = async (prompt: string): Promise<string> => {
+      await summarizerGate;
+      return summarizer.call(prompt);
+    };
+    const log = new MemoryLog();
+    log.entries.push(
+      messageEntry(userMessage('question')),
+      messageEntry(assistantMessage(filler(240_000), { totalTokens: 60_000 })),
+    );
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: {
+        entries: log.entries,
+        append: async (drafts) => {
+          await log.append(drafts);
+        },
+      },
+      summarizer: gated,
+    });
+
+    // 60k anchored of a 100k budget: the background line. The job reaches the
+    // summarizer; its cut keeps the 60k answer.
+    expect(scheduler.notify().level).toBe('background');
+    // The message that crosses the blocking line lands while the summary is
+    // in flight.
+    const crossing = messageEntry(userMessage(filler(160_000)));
+    log.entries.push(crossing);
+    expect(scheduler.evaluate().level).toBe('blocking');
+
+    const blocking = scheduler.runBlocking();
+    release();
+    const outcome = await blocking;
+
+    expect(outcome).not.toBeNull();
+    expect(summarizer.callCount).toBe(2); // the declined cut, then the admission's own
+    const checkpoints = log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND);
+    expect(checkpoints).toHaveLength(1);
+    expect((checkpoints[0]!.payload as { firstKeptEntryId: string }).firstKeptEntryId).toBe(crossing.id);
+    expect(scheduler.evaluate().level).toBe('none');
+    // A declined cut is not a failure: nothing is counted.
+    expect(scheduler.failureStatus()).toEqual({ breakerOpen: false, consecutiveFailures: 0 });
+  });
+
+  it('declines a held summary the same way when the admission adopts it itself', async () => {
+    const log = new MemoryLog();
+    log.entries.push(
+      messageEntry(userMessage('question')),
+      messageEntry(assistantMessage(filler(240_000), { totalTokens: 60_000 })),
+    );
+    const summarizer = new RecordingSummarizer('HELD SUMMARY', 'FRESH SUMMARY');
+    let stored: import('../../src/index.js').ReadyCompaction | undefined;
+    const readyStore = {
+      load: async () => stored,
+      save: async (candidate: import('../../src/index.js').ReadyCompaction) => { stored = structuredClone(candidate); },
+      clear: async () => { stored = undefined; },
+    };
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: (drafts) => log.append(drafts) },
+      summarizer: summarizer.call,
+      readyStore,
+    });
+    // The background crossing prepares and holds a summary.
+    expect(scheduler.notify().level).toBe('background');
+    await scheduler.whenIdle();
+    expect(stored).toBeDefined();
+    expect(summarizer.callCount).toBe(1);
+
+    const crossing = messageEntry(userMessage(filler(160_000)));
+    log.entries.push(crossing);
+    expect(scheduler.evaluate().level).toBe('blocking');
+    // Nothing is in flight: the admission starts the job that adopts the held
+    // summary, and must still end with a cut over the current log.
+    const installed = await scheduler.runBlocking();
+
+    expect(installed).not.toBeNull();
+    expect(installed!.summary).toContain('FRESH SUMMARY');
+    expect(summarizer.callCount).toBe(2);
+    expect(stored).toBeUndefined();
+    const checkpoints = log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND);
+    expect(checkpoints).toHaveLength(1);
+    expect((checkpoints[0]!.payload as { firstKeptEntryId: string }).firstKeptEntryId).toBe(crossing.id);
+    expect(scheduler.evaluate().level).toBe('none');
+  });
+
   it('runBlocking compacts immediately regardless of the triggers', async () => {
     const summarizer = new RecordingSummarizer('S');
     // 30k anchored tokens: below every trigger, big enough to summarize.

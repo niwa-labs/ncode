@@ -1369,12 +1369,14 @@ describe('the blocking barrier must not release a request on a window it has not
     await first;
 
     expectRequestOnTheCutWindow(path, 'C3');
-    // The background summary served the first cut (the opening exchange only);
-    // the blocking cut asked for the second. Nothing was answered `length`.
+    // The background summary served a cut planned without the new message:
+    // it keeps the 1.2 MB message and would leave the window blocking, so the
+    // admission declines it and asks for its own over the whole history. One
+    // checkpoint lands, the deep one. Nothing was answered `length`.
     const summaries = path.sent.filter((call) => call.turn === 'C3');
     expect(summaries.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
     expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop', 'stop']);
-    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([4, 2]);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
   });
 
   it('a summary held ready: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
@@ -1410,12 +1412,12 @@ describe('the blocking barrier must not release a request on a window it has not
     await path.request({ turn: 'C3', phase: 'initial' });
 
     expectRequestOnTheCutWindow(path, 'C3');
-    // Turn C3 asked one summary, for the blocking cut; the held one was
-    // installed without a request.
+    // Turn C3 asked one summary, for its own cut over the whole history: the
+    // held one keeps the 1.2 MB message and was declined at the admission.
     const summaries = path.sent.filter((call) => call.turn === 'C3');
     expect(summaries.map((call) => call.kind)).toEqual(['summary', 'main']);
     expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop']);
-    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([4, 2]);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
     expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
   });
 
