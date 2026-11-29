@@ -15,7 +15,12 @@ import {
   SourceDriftError,
   verifyHistoryImport,
 } from '../../src/history-import/import-service.js';
-import { durableSessionDirectory, openDurableHistoryStore } from '../../src/history-import/durable-history-store.js';
+import {
+  durableSessionDirectory,
+  openDurableHistoryStore,
+  openHistoryStoreForVerification,
+  readDurableLogEntries,
+} from '../../src/history-import/durable-history-store.js';
 import { receiptPath, readReceipt } from '../../src/history-import/receipt.js';
 import {
   ensureResolvedSessionHistoryPaths,
@@ -566,6 +571,41 @@ describe('durable history store lifecycle', () => {
         () => 'missing',
       );
       expect(raw).toBe('missing');
+    } finally {
+      await paths.dispose();
+    }
+  });
+
+  it('verifies and reads a >256 KiB batch via openHistoryStoreForVerification + readDurableLogEntries', async () => {
+    const paths = await tempPaths('verify-large-batch');
+    const sessionId = 'session-large-verify';
+    const largeText = 'v'.repeat(1_128_000);
+    try {
+      const store = openDurableHistoryStore(paths.durableRoot, { sessionId });
+      try {
+        const commit = await store.backend.appendBatch([
+          {
+            id: `${sessionId}|large-1`,
+            parentId: null,
+            kind: SEED_CHUNK_KIND,
+            payload: { text: largeText },
+          },
+        ]);
+        expect(commit.uncompressedBytes).toBeGreaterThan(256 * 1024);
+      } finally {
+        await store.dispose();
+      }
+
+      const verification = openHistoryStoreForVerification(paths.durableRoot, sessionId);
+      expect(verification).toBeDefined();
+      try {
+        const entries = await readDurableLogEntries(verification!.backend);
+        expect(entries).toHaveLength(1);
+        expect(entries[0]?.id).toBe(`${sessionId}|large-1`);
+        expect((entries[0]?.payload as { text: string }).text.length).toBe(largeText.length);
+      } finally {
+        await verification!.dispose();
+      }
     } finally {
       await paths.dispose();
     }

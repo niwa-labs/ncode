@@ -321,7 +321,10 @@ export async function createDurableHistoryStores(options: {
         // No monolith on this data dir (a fresh install): nothing to read.
         return undefined;
       }
-      legacyBackend = SqliteZstdBackend.open(directory, { readonly: true });
+      legacyBackend = SqliteZstdBackend.open(directory, {
+        readonly: true,
+        maxBatchUncompressedBytes: DURABLE_HISTORY_WORKER_LIMITS.maxBatchUncompressedBytes,
+      });
     } catch (error) {
       // A present-but-unopenable monolith is corruption, not absence — let it
       // surface (the caller's scan fails loudly instead of silently treating

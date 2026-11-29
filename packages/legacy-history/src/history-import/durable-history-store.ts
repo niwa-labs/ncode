@@ -117,7 +117,11 @@ export function openHistoryStoreForVerification(
       throw error;
     }
     if (generation === 0) continue;
-    const backend = SqliteZstdBackend.open(directory, { generation, readonly: true });
+    const backend = SqliteZstdBackend.open(directory, {
+      generation,
+      readonly: true,
+      maxBatchUncompressedBytes: DURABLE_HISTORY_WORKER_LIMITS.maxBatchUncompressedBytes,
+    });
     return { backend, dispose: async () => backend.close() };
   }
   return undefined;

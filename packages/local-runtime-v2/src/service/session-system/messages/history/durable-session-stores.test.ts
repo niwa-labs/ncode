@@ -277,6 +277,41 @@ describe('durable session stores (per-session history)', () => {
     }
   });
 
+  it('reads a >256 KiB batch from the legacy monolith via backendForRead without a torn tail', async () => {
+    const root = tempRoot();
+    const durableDir = join(root, 'durable-history');
+    mkdirSync(durableDir, { recursive: true });
+    const monolith = SqliteZstdBackend.open(durableDir, { maxBatchUncompressedBytes: 8 * 1024 * 1024 });
+    const largeBody = 'z'.repeat(1_128_000);
+    const commit = await monolith.appendBatch([
+      {
+        id: historyEntryId('session-large-legacy', 'big1'),
+        parentId: null,
+        kind: 'test.append',
+        payload: { sessionId: 'session-large-legacy', text: largeBody },
+      },
+    ]);
+    expect(commit.uncompressedBytes).toBeGreaterThan(256 * 1024);
+    await monolith.close();
+
+    const stores: DurableHistoryStores = await createDurableHistoryStores({
+      dataDir: root,
+      ownsSystemRoot: false,
+    });
+    try {
+      const backend = await stores.backendForRead('session-large-legacy');
+      expect(backend).toBeDefined();
+      const checked = backend!.readDeltaChecked(0, 8 * 1024 * 1024);
+      expect(checked.tornTail).toBeNull();
+      expect(checked.entries).toHaveLength(1);
+      expect(checked.entries[0]?.id).toBe(historyEntryId('session-large-legacy', 'big1'));
+      expect((checked.entries[0]?.payload as { text: string }).text.length).toBe(largeBody.length);
+      expect(backend!.verify()).toEqual({ batchesChecked: 1, entriesChecked: 1, issues: [] });
+    } finally {
+      await stores.dispose();
+    }
+  });
+
   it('piOf fails closed for a session that was never opened (composition-order bug surface)', async () => {
     const root = tempRoot();
     const stores: DurableHistoryStores = await createDurableHistoryStores({

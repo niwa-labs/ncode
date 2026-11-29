@@ -366,6 +366,7 @@ export class SqliteZstdBackend {
 	private db: SqliteDatabase | null;
 	private codec: Codec;
 	private batchCapBytes: number;
+	private readonly decodeOutputCapBytes: number;
 	private sealedFlag: boolean;
 	private closedFlag: boolean;
 	private headValue: Seq;
@@ -517,6 +518,18 @@ export class SqliteZstdBackend {
 		this.db = db;
 		this.codec = resolveCodec(options.codec);
 		this.batchCapBytes = options.maxBatchUncompressedBytes ?? MAX_BATCH_UNCOMPRESSED_BYTES;
+		if (
+			options.maxDecodeOutputBytes !== undefined &&
+			(!Number.isSafeInteger(options.maxDecodeOutputBytes) || options.maxDecodeOutputBytes < 0)
+		) {
+			throw new RangeError(
+				`maxDecodeOutputBytes must be a non-negative safe integer, got ${String(options.maxDecodeOutputBytes)}`,
+			);
+		}
+		this.decodeOutputCapBytes =
+			options.maxDecodeOutputBytes !== undefined && options.maxDecodeOutputBytes > 0
+				? options.maxDecodeOutputBytes
+				: DEFAULT_MAX_OUTPUT_LENGTH;
 		this.sealedFlag = sealed;
 		this.closedFlag = false;
 		this.headValue = SEQ_AT_START as Seq;
@@ -1426,9 +1439,17 @@ export class SqliteZstdBackend {
 		});
 	}
 
-	/** Decompression output bound this backend decodes under. */
+	/**
+	 * Decompression output bound this backend decodes under.
+	 *
+	 * Decoupled from the write admission cap (`batchCapBytes`): batches
+	 * legitimately committed under a higher write cap stay readable by any
+	 * handle (including read-only opens with default options) up to the
+	 * decompression-bomb ceiling (`DEFAULT_MAX_OUTPUT_LENGTH`, or an explicit
+	 * `maxDecodeOutputBytes` override).
+	 */
 	private decodeCapBytes(): number {
-		return this.batchCapBytes > 0 ? this.batchCapBytes : DEFAULT_MAX_OUTPUT_LENGTH;
+		return this.decodeOutputCapBytes;
 	}
 
 	/**

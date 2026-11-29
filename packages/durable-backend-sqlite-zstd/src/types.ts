@@ -126,10 +126,19 @@ export type SqliteZstdBackendOptions = {
 	 */
 	readonly codec?: CodecName;
 	/**
-	 * Reject batches whose uncompressed JSON exceeds this many bytes.
-	 * Default `MAX_BATCH_UNCOMPRESSED_BYTES`; `0` disables the cap.
+	 * Reject written batches whose uncompressed JSON exceeds this many bytes.
+	 * Default `MAX_BATCH_UNCOMPRESSED_BYTES`; `0` disables the write cap.
+	 * Does not limit reading already-committed batches — see
+	 * {@link maxDecodeOutputBytes}.
 	 */
 	readonly maxBatchUncompressedBytes?: number;
+	/**
+	 * Decompression output bound (in bytes) when reading stored batch frames.
+	 * Guards against decompression bombs independently of the write admission
+	 * cap (`maxBatchUncompressedBytes`). Default `DEFAULT_MAX_OUTPUT_LENGTH`
+	 * (256 MiB); `0` uses `DEFAULT_MAX_OUTPUT_LENGTH`.
+	 */
+	readonly maxDecodeOutputBytes?: number;
 };
 
 /** Options of {@link SqliteZstdBackend.open}. */

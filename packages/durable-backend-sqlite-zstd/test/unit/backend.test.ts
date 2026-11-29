@@ -568,6 +568,52 @@ describe('torn tail', () => {
 		expect(report).toEqual({ batchesChecked: 2, entriesChecked: 5, issues: [] });
 		await backend.close();
 	});
+
+	it('decodes batches larger than the default write cap on readonly default reopen', async () => {
+		const writer = SqliteZstdBackend.open(workDir, { maxBatchUncompressedBytes: 8 * 1024 * 1024 });
+		const largeText = 'a'.repeat(1_128_000);
+		const commit = await writer.appendBatch([draft('large-entry', { text: largeText })]);
+		expect(commit.uncompressedBytes).toBeGreaterThan(MAX_BATCH_UNCOMPRESSED_BYTES);
+		expect(commit.uncompressedBytes).toBeGreaterThan(1_100_000);
+		await writer.close();
+
+		// Reopen read-only with default options (default write cap is 256 KiB):
+		// the decode bound must stay decoupled from batchCapBytes.
+		const reader = SqliteZstdBackend.open(workDir, { readonly: true });
+		try {
+			expect(reader.maxBatchUncompressedBytes).toBe(MAX_BATCH_UNCOMPRESSED_BYTES);
+
+			const checked = reader.readDeltaChecked(SEQ_AT_START, 8 * 1024 * 1024);
+			expect(checked.tornTail).toBeNull();
+			expect(checked.nextAfterSeq).toBe(commit.seq);
+			expect(checked.entries).toHaveLength(1);
+			expect(checked.entries[0]?.id).toBe('large-entry');
+			expect((checked.entries[0]?.payload as { text: string }).text.length).toBe(largeText.length);
+
+			const point = reader.getEntry('large-entry');
+			expect(point?.id).toBe('large-entry');
+			expect((point?.payload as { text: string }).text.length).toBe(largeText.length);
+
+			expect(reader.verify()).toEqual({ batchesChecked: 1, entriesChecked: 1, issues: [] });
+		} finally {
+			await reader.close();
+		}
+
+		// Explicit maxDecodeOutputBytes still enforces a lower decompression ceiling.
+		const bounded = SqliteZstdBackend.open(workDir, { readonly: true, maxDecodeOutputBytes: 64 * 1024 });
+		try {
+			const checked = bounded.readDeltaChecked(SEQ_AT_START, 8 * 1024 * 1024);
+			expect(checked.tornTail).not.toBeNull();
+			expect(checked.tornTail?.batchId).toBe(commit.seq);
+			expect(checked.tornTail?.reason).toMatch(/above the 65536-byte output limit/);
+			expect(() => bounded.getEntry('large-entry')).toThrow(CorruptFrameError);
+			expect(bounded.verify().issues).toHaveLength(1);
+		} finally {
+			await bounded.close();
+		}
+
+		expect(() => SqliteZstdBackend.open(workDir, { readonly: true, maxDecodeOutputBytes: -1 })).toThrow(RangeError);
+	});
 });
 
 describe('format generations', () => {
