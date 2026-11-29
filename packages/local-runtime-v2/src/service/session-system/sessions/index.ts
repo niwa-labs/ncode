@@ -16,7 +16,7 @@ export {
   SessionRootSwapError,
   SessionUniqueViolation,
 } from './repo/contract.js';
-export type { SessionRecord } from './repo/contract.js';
+export type { SessionAdvisorSelection, SessionRecord } from './repo/contract.js';
 export * from './repo/drizzle.js';
 export * from './repo/agent-binding.js';
 export * from './query/cron-query.js';

@@ -577,6 +577,27 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   setModelFavorite(model: TuiModelSelection, favorite: boolean): Promise<boolean> {
     return this.productAccess.setModelFavorite(model, favorite);
   }
+  getAdvisorEnabled(): Promise<boolean> {
+    return this.productAccess.getAdvisorEnabled();
+  }
+  setAdvisorEnabled(enabled: boolean): Promise<boolean> {
+    return this.productAccess.setAdvisorEnabled(enabled);
+  }
+  getAdvisor(sessionId?: string): Promise<import("./port.js").TuiAdvisorState> {
+    return this.productAccess.getAdvisor(sessionId);
+  }
+  selectAdvisor(
+    selection: import("./port.js").TuiAdvisorSelection,
+    sessionId?: string,
+  ): Promise<import("./port.js").TuiAdvisorState> {
+    return this.productAccess.selectAdvisor(selection, sessionId);
+  }
+  selectSessionAdvisor(
+    selection: import("./port.js").TuiAdvisorSelection,
+    sessionId: string,
+  ): Promise<import("./port.js").TuiAdvisorState> {
+    return this.productAccess.selectSessionAdvisor(selection, sessionId);
+  }
   listUserModelProviders() {
     return this.productAccess.listUserModelProviders();
   }

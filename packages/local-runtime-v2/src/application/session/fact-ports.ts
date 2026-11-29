@@ -1,4 +1,5 @@
 import type {
+  SessionAdvisorSelection,
   SessionCompactionFact,
   SessionSystemFactPorts,
 } from '../../service/session-system/index.js';
@@ -22,6 +23,10 @@ export function createCommittedModelProviderSessionPort<TSession extends ModelPr
   input: {
     readonly get: (sessionId: string) => Promise<TSession | undefined>;
     readonly update: (sessionId: string, fields: ModelProviderSessionUpdate) => Promise<TSession>;
+    readonly updateAdvisor?: (
+      sessionId: string,
+      advisor: SessionAdvisorSelection,
+    ) => Promise<TSession>;
     readonly onCommittedUpdate: (session: TSession) => void;
   },
 ): ModelProviderSessionPort {
@@ -32,6 +37,15 @@ export function createCommittedModelProviderSessionPort<TSession extends ModelPr
       input.onCommittedUpdate(updated);
       return updated;
     },
+    ...(input.updateAdvisor
+      ? {
+          updateAdvisor: async (sessionId: string, advisor: SessionAdvisorSelection) => {
+            const updated = await input.updateAdvisor!(sessionId, advisor);
+            input.onCommittedUpdate(updated);
+            return updated;
+          },
+        }
+      : {}),
   };
 }
 

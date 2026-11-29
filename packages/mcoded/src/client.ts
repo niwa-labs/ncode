@@ -1537,6 +1537,16 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['setSandboxFilesystemMode']>>> {
 		return this.invoke('setSandboxFilesystemMode', ...params);
 	}
+	getAdvisorEnabled(
+		...params: RemoteCallParams<'getAdvisorEnabled'>
+	): Promise<Awaited<ReturnType<CliService['getAdvisorEnabled']>>> {
+		return this.invoke('getAdvisorEnabled', ...params);
+	}
+	setAdvisorEnabled(
+		...params: RemoteCallParams<'setAdvisorEnabled'>
+	): Promise<Awaited<ReturnType<CliService['setAdvisorEnabled']>>> {
+		return this.invoke('setAdvisorEnabled', ...params);
+	}
 	listModels(
 		...params: RemoteCallParams<'listModels'>
 	): Promise<Awaited<ReturnType<CliService['listModels']>>> {
@@ -1551,6 +1561,16 @@ export class RemoteCliService implements RemoteCliSurface {
 		...params: RemoteCallParams<'setModelFavorite'>
 	): Promise<Awaited<ReturnType<CliService['setModelFavorite']>>> {
 		return this.invoke('setModelFavorite', ...params);
+	}
+	getAdvisor(
+		...params: RemoteCallParams<'getAdvisor'>
+	): Promise<Awaited<ReturnType<CliService['getAdvisor']>>> {
+		return this.invoke('getAdvisor', ...params);
+	}
+	selectAdvisor(
+		...params: RemoteCallParams<'selectAdvisor'>
+	): Promise<Awaited<ReturnType<CliService['selectAdvisor']>>> {
+		return this.invoke('selectAdvisor', ...params);
 	}
 	getRuntimeDiagnostics(
 		...params: RemoteCallParams<'getRuntimeDiagnostics'>

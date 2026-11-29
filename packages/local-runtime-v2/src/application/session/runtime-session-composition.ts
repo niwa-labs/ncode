@@ -275,9 +275,14 @@ export function createProductionSessionComposition(
       },
       update: (sessionId, fields) =>
         sessionSystem.sessions.records.mutateSession(sessionId, fields),
+      updateAdvisor: (sessionId, advisor) =>
+        sessionSystem.sessions.records.mutateSession(sessionId, { advisor }),
       onCommittedUpdate: (session) => facts.session.handle({ kind: 'model-updated', session }),
     }),
     setDefaultModel: input.modelConfig.setDefaultModel,
+    ...(input.modelConfig.setDefaultAdvisor
+      ? { setDefaultAdvisor: input.modelConfig.setDefaultAdvisor }
+      : {}),
     refreshOfficialModels: input.refreshOfficialModels,
     ...(tuiProductPolicy ? { implicitCustomProviderThinking: true } : {}),
   });

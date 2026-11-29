@@ -129,6 +129,7 @@ export function createSecretFreeModelContextAssemblyContext<
     agentConfig: {
       ...projectAllowedFields(preparation.agentConfig, AGENT_CONFIG_ALLOWLIST),
       model,
+      ...(preparation.advisor ? { advisor: { ...preparation.advisor } } : {}),
     },
     model,
     history,

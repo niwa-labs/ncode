@@ -4,6 +4,7 @@ import type {
   TaskSessionBindingCreate,
 } from '../repo/agent-binding.js';
 import type {
+  SessionAdvisorSelection,
   SessionExpectedTitleGuard,
   SessionInteractionMode,
   SessionRecord,
@@ -37,6 +38,7 @@ export interface SessionMutationFields {
   readonly interactionMode?: SessionInteractionMode;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly memoryPolicy?: SessionMemoryPolicyPatch;
 }
 

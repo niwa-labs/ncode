@@ -33,6 +33,25 @@ export interface ExecTokenUsage {
 
 export type ExecUsageSource = 'completed_responses' | 'analytics_fallback' | 'unavailable';
 
+export interface ExecAdvisorCallRecord {
+  readonly toolCallId?: string;
+  readonly stepNumber: number;
+  readonly toolCallNumber: number;
+  readonly outcome: string;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly durationMs: number;
+  readonly omittedMessages?: number;
+}
+
+export interface ExecAdvisorSummary {
+  readonly stepCount: number;
+  readonly toolCallCount: number;
+  readonly calls: readonly ExecAdvisorCallRecord[];
+}
+
 /** Stable public result emitted by mcode exec. */
 export interface ExecResult {
   readonly schemaVersion: 1;
@@ -52,6 +71,7 @@ export interface ExecResult {
    * and cache write tokens, which older versions left out of the total.
    */
   readonly usageTotalIncludesCacheRead?: boolean;
+  readonly advisor?: ExecAdvisorSummary;
   readonly durationMs: number;
 }
 
@@ -100,6 +120,7 @@ export function createExecResult(
     readonly usageSource?: ExecUsageSource;
     readonly usageIncomplete?: boolean;
     readonly usageTotalIncludesCacheRead?: boolean;
+    readonly advisor?: ExecAdvisorSummary;
     readonly validation?: OutputValidation;
   },
 ): ExecResult {
@@ -124,6 +145,7 @@ export function createExecResult(
     ...(options.usage && options.usageTotalIncludesCacheRead !== undefined
       ? { usageTotalIncludesCacheRead: options.usageTotalIncludesCacheRead }
       : {}),
+    ...(options.advisor ? { advisor: options.advisor } : {}),
     durationMs: normalized.durationMs,
   };
 }

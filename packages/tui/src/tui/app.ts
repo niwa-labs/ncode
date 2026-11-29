@@ -42,6 +42,7 @@ import { shouldAutoCheckin } from '../checkin/auto-daily.js';
 import { TuiPromptSuggestionStore } from './features/composer/prompt-suggestion.js';
 import { TuiSessionFlow } from './controller/session-flow.js';
 import { TuiCommandFlow } from './controller/product/command-flow.js';
+import { TuiAdvisorFlow } from './controller/product/advisor-flow.js';
 import { TuiInputFlow } from './controller/interaction/input-flow.js';
 import { TuiPermissionModeFlow } from './controller/interaction/permission-mode-flow.js';
 import { TuiSandboxPolicyFlow } from './controller/interaction/sandbox-policy-flow.js';
@@ -661,6 +662,18 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     },
     isStopped: () => stopped,
   });
+  const advisorFlow = new TuiAdvisorFlow({
+    runtime: options.runtime,
+    surface: interactionSurface,
+    currentSessionId: () => controller.snapshot().session?.sessionId,
+    officialModelLoginHint: 'Sign in with /login to use MiniMax models.',
+    isStopped: () => stopped,
+    append: appendLocalCell,
+    onChanged: () => {
+      updateChrome(controller.snapshot());
+      tui.requestRender();
+    },
+  });
   commandFlow = new TuiCommandFlow({
     bashFlow,
     workspaceDir: options.workspaceDir,
@@ -668,6 +681,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     controller,
     activeRunFlow,
     featureFlow,
+    advisorFlow,
+    advisorAvailable: productFeatures.advisor,
     feedbackFlow,
     sessionMutationFlow,
     updateFlow,
@@ -912,6 +927,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     expandedDraft: () => editor.getExpandedText(),
     inputCommands: () => [...commandFlow.catalog.inputCommands, ...featureFlow.skillCommands()],
     selectedModel: () => featureFlow.selectedModel(),
+    selectedAdvisor: () => advisorFlow.state,
     selectedEffort: () => featureFlow.selectedEffort(),
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),
@@ -992,6 +1008,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     themeController.dispose();
     unsubscribeDaemonConnection?.();
     options.daemonConnection?.dispose();
+    advisorFlow.dispose();
     activity.dispose();
     widgets.imagePreview.dispose();
     renderer.prepareTranscriptExit();

@@ -699,6 +699,14 @@ export class LocalRuntimeTurnExecutor<
       ...(input.desktopCapabilities?.agents?.length
         ? { pluginAgents: createPluginAgentRoster(input.desktopCapabilities.agents) }
         : {}),
+      ...(input.control.hasPendingUserSteering
+        ? {
+            userSteering: {
+              pending: () => input.control.hasPendingUserSteering?.() ?? false,
+              changed: () => input.control.steeringSignal?.(),
+            },
+          }
+        : {}),
       // Use admitted tools, including frozen selectors and final routing. A
       // configured/MCP namesake cannot read the native background task store.
       allowBashAutoPromotion: canConsumeBackgroundBashOutput,

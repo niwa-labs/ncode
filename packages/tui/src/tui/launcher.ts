@@ -23,7 +23,10 @@ import {
 import { createTuiApp, type CreateTuiAppOptions, type TuiApp } from './app.js';
 import { createTuiDaemonConnectionSurface } from './daemon-connection-surface.js';
 import type { CreatedTuiRuntime, CreateTuiRuntimeDependencies } from '../runtime/lifecycle.js';
-import { parseHeadlessModelOverride } from '../headless/model-selection.js';
+import {
+  parseHeadlessAdvisorOverride,
+  parseHeadlessModelOverride,
+} from '../headless/model-selection.js';
 import type { TuiRuntime, TuiWorkspaceRoot } from '../runtime/port.js';
 import { createDeferredTuiRuntime } from '../runtime/deferred.js';
 import {
@@ -60,8 +63,10 @@ import type { McodeUpdateApplication } from '../update/application.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
   inspectConfigIssues,
+  isAdvisorReleasedInConfig,
   isValidProfileName,
   PROFILE_ENV_VAR,
+  readExplicitBetaFeatureFromFile,
   readTelemetryConsent,
   resetConfig,
   writeTuiStatusLineSetting,
@@ -89,6 +94,7 @@ export interface LaunchTuiOptions {
   version: string;
   initialPrompt?: string;
   model?: string;
+  advisor?: string;
   sessionId?: string;
   showSessionPicker?: boolean;
   continueLatestSession?: boolean;
@@ -197,6 +203,12 @@ export async function launchTui(
   if (options.model !== undefined && options.showSessionPicker) {
     throw new Error(
       '--model requires a Session id with --session; use --session <id> or --continue.',
+    );
+  }
+  if (options.advisor !== undefined) parseHeadlessAdvisorOverride(options.advisor.trim());
+  if (options.advisor !== undefined && options.showSessionPicker) {
+    throw new Error(
+      '--advisor requires a Session id with --session; use --session <id> or --continue.',
     );
   }
   if (!options.terminal && (!process.stdin.isTTY || !process.stdout.isTTY)) {
@@ -429,8 +441,21 @@ export async function launchTui(
         userOverrides: tuiKeybindingOverrides,
       });
       setKeybindings(keybindings.manager);
+      let explicitAdvisorBeta: boolean | undefined;
+      try {
+        explicitAdvisorBeta = readExplicitBetaFeatureFromFile(
+          path.join(dataDir, 'config.yaml'),
+          'advisor',
+        );
+      } catch {
+        explicitAdvisorBeta = undefined;
+      }
+      const advisorAvailable = isAdvisorReleasedInConfig({
+        beta: explicitAdvisorBeta === undefined ? {} : { advisor: explicitAdvisorBeta },
+      });
       app = (dependencies.createApp ?? createTuiApp)({
         runtime: createDeferredTuiRuntime(initializingRuntime.then((created) => created.adapter)),
+        productFeatures: { advisor: advisorAvailable },
         // W4 (§4.6): the daemon connection surface (server mode only — the
         // lifecycle leaves `connection` undefined on the off path, so the
         // surface adopts nothing and the status line stays silent).
@@ -1063,19 +1088,44 @@ async function prepareInitialTuiState(
       return false;
     }
   }
-  if (options.model !== undefined) {
-    const model = parseHeadlessModelOverride(options.model.trim());
+  if (options.model !== undefined || options.advisor !== undefined) {
+    const model =
+      options.model !== undefined ? parseHeadlessModelOverride(options.model.trim()) : undefined;
+    const advisor =
+      options.advisor !== undefined
+        ? parseHeadlessAdvisorOverride(options.advisor.trim())
+        : undefined;
     if (!app.controller?.ensureSession || !app.openSession) {
       throw new Error('TUI Session model selection is unavailable.');
     }
     const session = await app.controller.ensureSession();
     // The normal model picker also saves the global default. Startup overrides
     // must use the Session-only operation, before login checks or any submission.
-    if (!(await runtime.selectSessionModel(model, session.sessionId))) {
-      throw new Error(`Could not select --model ${options.model}. Check the provider and model id.`);
+    if (model && !(await runtime.selectSessionModel(model, session.sessionId))) {
+      throw new Error(
+        `Could not select --model ${options.model}. Check the provider and model id.`,
+      );
+    }
+    if (advisor) {
+      if (!runtime.selectSessionAdvisor) {
+        throw new Error(
+          `Could not select --advisor ${options.advisor!.trim()}: this Runtime has no advisor.`,
+        );
+      }
+      try {
+        await runtime.selectSessionAdvisor(advisor, session.sessionId);
+      } catch (error) {
+        throw new Error(
+          `Could not select --advisor ${options.advisor!.trim()}: ${tuiErrorDiagnostic(error)}`,
+          { cause: error },
+        );
+      }
     }
     // Rehydrate account status, model/effort and queued-input state from Runtime.
     await app.openSession(session.sessionId);
+    if (advisor?.enabled && (await runtime.getAdvisorEnabled?.().catch(() => undefined)) === false) {
+      await app.submit('/advisor on');
+    }
   }
   if (options.showSessionPicker) await app.submit('/sessions');
   return true;

@@ -43,6 +43,11 @@ export {
   isProposalEligibleAgent,
   parseSmartCleanupConfig,
   parseStorageRetentionConfig,
+  parseAdvisorConfig,
+  parseDefaultAdvisorConfig,
+  isAdvisorReleasedInConfig,
+  resolveAdvisorSwitch,
+  withEffectiveAdvisor,
 } from './config.js';
 export { minimaxApiModels } from './byok-config.js';
 export {
@@ -147,10 +152,12 @@ export {
   removeLocalProviderConfig,
   replaceLocalManagedMinimaxProvider,
   updateLocalByokConfig,
+  updateLocalDefaultAdvisor,
   updateLocalModelSelection,
 } from './local-model-provider-write.js';
 export type {
   LocalByokConfigDraft,
+  LocalDefaultAdvisorWriteInput,
   ManagedMinimaxProviderSnapshot,
   LocalModelContextCompareAndSetResult,
   LocalModelSelectionWriteInput,
@@ -311,6 +318,8 @@ export type {
   SmartCleanupConfig,
   StorageRetentionConfig,
   StorageRetentionSettingKey,
+  AdvisorConfig,
+  DefaultAdvisorConfig,
   TuiCustomStatusLineConfig,
 } from './config.js';
 export {

@@ -3,6 +3,7 @@ import {
   getConfig,
   removeLocalProviderConfig,
   updateLocalByokConfig,
+  updateLocalDefaultAdvisor,
   updateLocalModelSelection,
 } from '@mavis/config';
 
@@ -50,6 +51,9 @@ export function createLocalModelSystemConfigPort(read: () => LocalRuntimeConfig 
         ...selection,
         ...(variant !== undefined ? { variant } : {}),
       });
+    },
+    setDefaultAdvisor: async (input) => {
+      await updateLocalDefaultAdvisor(input);
     },
     removeProvider: removeLocalProviderConfig,
   } satisfies ModelSystemConfigPort;

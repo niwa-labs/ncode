@@ -12,6 +12,14 @@ import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 import { parseTuiConfig, type TuiConfig } from "./tui-config.js";
 import type { PromptSuggestionRemotePolicy } from "./prompt-suggestion-config.js";
+import {
+  CUSTOM_PROVIDER_ID_PREFIX,
+  MANAGED_MINIMAX_PROVIDER_ID,
+  MINIMAX_API_PROVIDER_ID,
+  listRouteModelIds,
+  type ModelAvailabilityConfigView,
+} from "./model-availability.js";
+import { isLegacyManagedMinimaxProvider } from "./provider-auth-mode.js";
 
 // ── Next Prompt Suggestion ───────────────────────────────────────
 
@@ -548,6 +556,11 @@ export interface BetaConfig {
    * opts in. `MCODE_CODEMODE=1` keeps working as a dev/probe escape hatch.
    */
   runCode: boolean;
+  /**
+   * Advisor tool (`advisor`), `--advisor`, and `/advisor` model consultation.
+   * Enabled by default in every channel; set `beta.advisor: false` to hide it.
+   */
+  advisor: boolean;
 }
 
 export type FeatureVisibility = "none" | "test" | "internal" | "online";
@@ -698,6 +711,7 @@ export const BETA_FEATURE_DEFS = {
     configurableVisibility: "online",
   },
   runCode: { defaultVisibility: "none", configurableVisibility: "online" },
+  advisor: { defaultVisibility: "online", configurableVisibility: "online" },
 } satisfies Record<keyof BetaConfig, BetaFeatureDef>;
 
 assertBetaFeatureDefinitions(BETA_FEATURE_DEFS);
@@ -1101,6 +1115,21 @@ export interface Config {
   sandbox: SandboxConfig;
   /** Non-fatal corrections made while parsing Goal policy. */
   goalWarnings: readonly string[];
+  /** User-facing master switch for the advisor feature (`advisor.enabled`). */
+  advisor?: AdvisorConfig;
+  /** Saved default advisor model and parameters (`defaultAdvisor`). */
+  defaultAdvisor?: DefaultAdvisorConfig;
+}
+
+export interface AdvisorConfig {
+  enabled?: boolean;
+}
+
+export interface DefaultAdvisorConfig {
+  enabled: boolean;
+  model?: string;
+  thinking?: { effort: EffortLevel };
+  contextWindow?: number;
 }
 
 export interface SmartCleanupConfig {
@@ -1203,6 +1232,8 @@ export interface ModelConfig {
   provider?: { npm?: string; api?: string };
   variants?: Record<string, { disabled?: boolean; [key: string]: unknown }>;
   defaultVariant?: string;
+  /** Managed catalog hint marking a model as recommended for advisor consultations. */
+  advisorRecommended?: boolean;
 }
 
 // --- Provider ---
@@ -1906,6 +1937,7 @@ const DEFAULTS: Omit<
   sandbox: structuredClone(SANDBOX_CONFIG_DEFAULTS),
   goalWarnings: [],
   promptSuggestion: {},
+  advisor: {},
 };
 
 function ensureConfigFile(): void {
@@ -2212,6 +2244,8 @@ export function resolveConfigFromRaw(
     promptConfig: resolve("promptConfig", (r) => resolvePromptConfig(r.promptConfig)),
     goal: goalParsed.config,
     goalWarnings: goalParsed.warnings,
+    advisor: resolve("advisor", parseAdvisorConfig),
+    defaultAdvisor: resolve("defaultAdvisor", parseDefaultAdvisorConfig),
     sandbox: resolveSandbox(raw, resolve),
     configIssues: [],
   };
@@ -2317,7 +2351,16 @@ function parseBetaConfig(raw: Record<string, unknown>): BetaConfig {
       ? (raw.beta as Record<string, unknown>)
       : {};
 
-  const context: BetaFeatureResolutionContext = {
+  const context = currentBetaResolutionContext();
+  const result = {} as BetaConfig;
+  for (const key of Object.keys(BETA_FEATURE_DEFS) as (keyof BetaConfig)[]) {
+    result[key] = resolveBetaFeature(key, configuredBetaValue(key, obj), context);
+  }
+  return result;
+}
+
+function currentBetaResolutionContext(): BetaFeatureResolutionContext {
+  return {
     buildEnv: getRuntimeBuildEnv(),
     defaultBuildEnvironment: getBetaDefaultBuildEnvironment(),
     internalBuild: isInternalBuild(),
@@ -2327,11 +2370,6 @@ function parseBetaConfig(raw: Record<string, unknown>): BetaConfig {
         ? "published"
         : undefined,
   };
-  const result = {} as BetaConfig;
-  for (const key of Object.keys(BETA_FEATURE_DEFS) as (keyof BetaConfig)[]) {
-    result[key] = resolveBetaFeature(key, configuredBetaValue(key, obj), context);
-  }
-  return result;
 }
 
 /**
@@ -2661,6 +2699,158 @@ function parsePromptSuggestionConfig(raw: Record<string, unknown>): PromptSugges
   // Keep "never chose" distinct from an explicit `false`: the effective default
   // depends on the remote policy, which parsing cannot see.
   return typeof enabled === "boolean" ? { enabled } : {};
+}
+
+// ── advisor config parsing ──────────────────────────────────────
+
+const MAX_ADVISOR_CONTEXT_WINDOW = 2_147_483_647;
+
+function isValidAdvisorModelKey(value: string): boolean {
+  const slash = value.indexOf("/");
+  return slash > 0 && slash < value.length - 1;
+}
+
+function isValidAdvisorContextWindow(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= MAX_ADVISOR_CONTEXT_WINDOW
+  );
+}
+
+export function parseAdvisorConfig(raw: Record<string, unknown>): AdvisorConfig {
+  const value = raw.advisor;
+  const enabled =
+    value != null && typeof value === "object" && !Array.isArray(value)
+      ? Reflect.get(value, "enabled")
+      : undefined;
+  return typeof enabled === "boolean" ? { enabled } : {};
+}
+
+export function parseDefaultAdvisorConfig(
+  raw: Record<string, unknown>,
+): DefaultAdvisorConfig | undefined {
+  const value = raw.defaultAdvisor;
+  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.enabled !== "boolean") return undefined;
+  const model =
+    typeof record.model === "string" && isValidAdvisorModelKey(record.model)
+      ? record.model
+      : undefined;
+  const effort =
+    record.thinking !== null && typeof record.thinking === "object"
+      ? Reflect.get(record.thinking, "effort")
+      : undefined;
+  const contextWindow = record.contextWindow;
+  return {
+    enabled: record.enabled,
+    ...(model ? { model } : {}),
+    ...(typeof effort === "string" && effort.trim() ? { thinking: { effort } } : {}),
+    ...(isValidAdvisorContextWindow(contextWindow) ? { contextWindow } : {}),
+  };
+}
+
+export function isAdvisorReleasedInConfig(
+  config: { readonly beta?: Partial<BetaConfig> },
+): boolean {
+  return (
+    config.beta?.advisor ??
+    resolveBetaFeature("advisor", undefined, currentBetaResolutionContext())
+  );
+}
+
+function readCustomProviderBaseUrl(
+  provider: { readonly options?: { readonly baseURL?: unknown } } | undefined,
+): string | undefined {
+  const baseURL = provider?.options?.baseURL;
+  return typeof baseURL === "string" ? baseURL : undefined;
+}
+
+function toPresetKey(presetOrRegion?: PresetKey | MavisRegion): PresetKey {
+  if (!presetOrRegion) return getRuntimePresetKey();
+  if (presetOrRegion === "cn" || presetOrRegion === "en") {
+    return `${presetOrRegion}-${getRuntimeBuildEnv()}` as PresetKey;
+  }
+  return presetOrRegion;
+}
+
+type AdvisorSwitchConfigView = ModelAvailabilityConfigView & {
+  readonly advisor?: AdvisorConfig;
+  readonly provider?: Record<
+    string,
+    {
+      readonly models?: Record<
+        string,
+        { readonly enabled?: boolean; readonly advisorRecommended?: boolean } | undefined
+      >;
+      readonly model_order?: readonly string[];
+    }
+  >;
+  readonly custom_provider?: Record<
+    string,
+    {
+      readonly enabled?: boolean;
+      readonly options?: { readonly baseURL?: unknown };
+      readonly models?: Record<string, { readonly enabled?: boolean } | undefined>;
+      readonly model_order?: readonly string[];
+    }
+  >;
+};
+
+function hasDefaultAdvisorCandidate(
+  config: AdvisorSwitchConfigView,
+  preset: PresetKey,
+): boolean {
+  const userProviderIds = [
+    ...Object.keys(config.provider ?? {}).filter(
+      (id) => id !== MANAGED_MINIMAX_PROVIDER_ID && id !== MINIMAX_API_PROVIDER_ID,
+    ),
+    ...Object.entries(config.custom_provider ?? {})
+      .map(([key, provider]) => ({
+        id: `${CUSTOM_PROVIDER_ID_PREFIX}${key}`,
+        provider,
+      }))
+      .filter(
+        ({ id, provider }) =>
+          !isLegacyManagedMinimaxProvider(id, readCustomProviderBaseUrl(provider)),
+      )
+      .map(({ id }) => id),
+  ];
+  if (userProviderIds.some((id) => listRouteModelIds(config, id, preset).length > 0)) {
+    return true;
+  }
+  const managedModels = config.provider?.[MANAGED_MINIMAX_PROVIDER_ID]?.models ?? {};
+  return listRouteModelIds(config, MANAGED_MINIMAX_PROVIDER_ID, preset).some(
+    (modelId) => managedModels[modelId]?.advisorRecommended === true,
+  );
+}
+
+export function resolveAdvisorSwitch(
+  config: AdvisorSwitchConfigView,
+  presetOrRegion?: PresetKey | MavisRegion,
+): boolean {
+  const explicit = config.advisor?.enabled;
+  if (typeof explicit === "boolean") return explicit;
+  return hasDefaultAdvisorCandidate(config, toPresetKey(presetOrRegion));
+}
+
+export function withEffectiveAdvisor<
+  T extends AdvisorSwitchConfigView & { readonly beta?: Partial<BetaConfig> },
+>(config: T, presetOrRegion?: PresetKey | MavisRegion): T {
+  const enabled =
+    isAdvisorReleasedInConfig(config) &&
+    resolveAdvisorSwitch(config, presetOrRegion);
+  return {
+    ...config,
+    advisor: {
+      ...config.advisor,
+      enabled,
+    },
+  };
 }
 
 // ── CLI config parsing ──────────────────────────────────────────

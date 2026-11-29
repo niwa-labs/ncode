@@ -25,6 +25,7 @@ export type {
   ToolExecutionContext,
   ToolExecutionMode,
   ToolOperationClassifier,
+  ToolUserSteeringPort,
   RuntimeTool,
   RuntimeToolSource,
   ToolCallProvenanceResolutionInput,
@@ -40,7 +41,14 @@ export {
   recordImageEncodedContent,
   withProgrammaticResult,
 } from './programmatic.js';
-export { defineRuntimeTool, type RuntimeToolDeclaration } from './define.js';
+export {
+  defineRuntimeTool,
+  TOOL_STEER_INTERRUPTION_ERROR_NAME,
+  createToolSteerInterruptionError,
+  isToolSteerInterruptionSignal,
+  createSteerInterruptibleSignal,
+  type RuntimeToolDeclaration,
+} from './define.js';
 export { bindTool, toRuntimeTool } from './bind.js';
 export {
   attachRuntimeToolMcpServer,

@@ -1,4 +1,11 @@
-import type { AsrConfig, Config, ModelConfig, ProviderAuthMode } from '@mavis/config';
+import type {
+  AdvisorConfig,
+  AsrConfig,
+  Config,
+  DefaultAdvisorConfig,
+  ModelConfig,
+  ProviderAuthMode,
+} from '@mavis/config';
 
 type LocalModelLimit = Partial<NonNullable<ModelConfig['limit']>>;
 type LocalModelModalities = Partial<NonNullable<ModelConfig['modalities']>>;
@@ -73,6 +80,8 @@ export interface LocalRuntimeConfig {
   minimaxModelSource?: 'token_plan' | 'minimax_api_key';
   defaultModel?: string;
   defaultModelVariant?: string;
+  advisor?: AdvisorConfig;
+  defaultAdvisor?: DefaultAdvisorConfig;
   permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | 'off';
   /** Permission policy rollout; omitted local views inherit the config default. */
   permission?: Partial<Config['permission']>;

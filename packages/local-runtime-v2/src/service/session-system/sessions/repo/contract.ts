@@ -53,6 +53,13 @@ export interface SessionRunLocation {
 export type SessionTitleSource = 'default' | 'auto' | 'manual';
 export type SessionTitleReviewState = 'pending' | 'completed';
 
+export interface SessionAdvisorSelection {
+  readonly enabled: boolean;
+  readonly model?: string;
+  readonly thinking?: ConversationModelThinkingSelection;
+  readonly contextWindow?: number;
+}
+
 export interface SessionExpectedTitle {
   readonly title?: string | null;
   readonly source?: SessionTitleSource;
@@ -101,6 +108,7 @@ export interface SessionRecord {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly scratchpadPath?: string;
   readonly origin?: SessionOrigin;
   readonly sessionDataVersion?: number;
@@ -155,6 +163,7 @@ export interface SessionCreateInput {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly memoryPolicy?: SessionMemoryPolicy;
   readonly origin?: SessionOrigin;
   readonly sessionOrigin?: SessionDataOrigin;

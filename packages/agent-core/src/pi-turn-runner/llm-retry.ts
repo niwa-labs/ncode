@@ -25,7 +25,7 @@ function isByokProvider(provider: string): boolean {
   return provider === 'minimax_api' || provider.startsWith('custom_provider:');
 }
 
-export type LLMCallScope = 'agent' | 'compaction' | 'title';
+export type LLMCallScope = 'agent' | 'compaction' | 'title' | 'advisor';
 export type LLMRetryStatus = 'waiting' | 'recovered' | 'exhausted' | 'cancelled';
 export type LLMCallOutcome = 'success' | 'error' | 'abort';
 export type LLMCallErrorKind = LLMMetricErrorKind | 'none';

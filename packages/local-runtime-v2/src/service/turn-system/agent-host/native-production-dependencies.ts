@@ -344,6 +344,7 @@ async function buildToolCatalog(
     effectivePluginSkills: input.effectivePluginSkills,
     userText: input.userText,
     ...(options.beta ? { beta: options.beta() } : {}),
+    ...(input.advisorBound ? { advisorBound: true } : {}),
     ...toolCatalogBuildOptions(options, input),
     ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
     ...(policy ? { builtinToolServers: policy.servers } : {}),

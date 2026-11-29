@@ -179,6 +179,10 @@ export class LocalAgentConfigBuilder {
     this.taskSessionBindings = bindings;
   }
 
+  readRuntimeConfig(): LocalConversationRuntimeConfig {
+    return this.options.config();
+  }
+
   async build(input: AgentConfigBuildInput): Promise<IAgentConfig> {
     return (await this.buildPrepared(input)).agentConfig;
   }

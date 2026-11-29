@@ -849,6 +849,20 @@ export class CliService {
     );
   }
 
+  async getAdvisorEnabled(): Promise<boolean> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.getAdvisorEnabled) return false;
+    return config.getAdvisorEnabled();
+  }
+
+  async setAdvisorEnabled(input: { enabled: boolean }): Promise<boolean> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.setAdvisorEnabled) {
+      throw new Error("Runtime does not support toggling advisor.enabled.");
+    }
+    return config.setAdvisorEnabled(input);
+  }
+
   listModels(
     input?: Parameters<
       NonNullable<LocalRuntimeApplication["models"]>["list"]
@@ -876,6 +890,30 @@ export class CliService {
     const models = this.requireCapability("models", "Model");
     if (!models.setFavorite) return false;
     return models.setFavorite(input);
+  }
+
+  getAdvisor(
+    input?: Parameters<
+      NonNullable<NonNullable<LocalRuntimeApplication["models"]>["getAdvisor"]>
+    >[0],
+  ) {
+    const models = this.requireCapability("models", "Model");
+    if (!models.getAdvisor) {
+      throw new Error("Runtime does not expose advisor state.");
+    }
+    return models.getAdvisor(input);
+  }
+
+  selectAdvisor(
+    input: Parameters<
+      NonNullable<NonNullable<LocalRuntimeApplication["models"]>["selectAdvisor"]>
+    >[0],
+  ) {
+    const models = this.requireCapability("models", "Model");
+    if (!models.selectAdvisor) {
+      throw new Error("Runtime does not expose advisor selection.");
+    }
+    return models.selectAdvisor(input);
   }
 
   listUserModelProviders() {

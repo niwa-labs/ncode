@@ -22,6 +22,15 @@ import type {
   ModelProviderSessionView,
   SelectRuntimeModelInput,
 } from './model-provider-contracts.js';
+import {
+  isActiveAdvisorSelection,
+  readAdvisorSelectionView,
+  resolveAdvisorSelectionWrite,
+  toDefaultAdvisorWriteInput,
+  type AdvisorSelectionView,
+  type SelectRuntimeAdvisorInput,
+} from './advisor-selection.js';
+import type { SessionAdvisorSelection } from '../../service/session-system/index.js';
 
 /** Cross-capability model catalog and selection workflow owned by Runtime V2. */
 export class ModelProviderApplication {
@@ -50,6 +59,107 @@ export class ModelProviderApplication {
     )
       return catalog;
     return projectStoredParameters(catalog, stored);
+  }
+
+  async readAdvisor(input: { readonly sessionId?: string } = {}): Promise<AdvisorSelectionView> {
+    const config = this.deps.config();
+    if (!input.sessionId) {
+      return readAdvisorSelectionView(config, config.defaultAdvisor, { applyReleaseGate: true });
+    }
+    const session = await this.deps.sessions.get(input.sessionId);
+    return readAdvisorSelectionView(config, session?.advisor);
+  }
+
+  async selectAdvisor(input: SelectRuntimeAdvisorInput): Promise<AdvisorSelectionView> {
+    const session = input.sessionId ? await this.deps.sessions.get(input.sessionId) : undefined;
+    if (input.sessionId && !session) {
+      throw new LocalModelProviderError(404, 'Session not found', 'SESSION_NOT_FOUND');
+    }
+    if (session?.sessionKind === 'channel') {
+      throw new LocalModelProviderError(
+        409,
+        'The advisor is not available for IM channel Sessions.',
+        'ADVISOR_SESSION_UNSUPPORTED',
+      );
+    }
+    const config = this.deps.config();
+    const next = this.resolveAdvisorWrite(
+      session ? session.advisor : config.defaultAdvisor,
+      input,
+    );
+    if (input.sessionId) {
+      if (!this.deps.sessions.updateAdvisor) {
+        throw new LocalModelProviderError(
+          501,
+          'Session advisor updates are not supported',
+          'NOT_IMPLEMENTED',
+        );
+      }
+      await this.deps.sessions.updateAdvisor(input.sessionId, next);
+      return readAdvisorSelectionView(this.deps.config(), next);
+    }
+    await this.selectDefaultAdvisor(next);
+    return readAdvisorSelectionView(this.deps.config(), next, { applyReleaseGate: true });
+  }
+
+  resolveAdvisorWrite(
+    existing: SessionAdvisorSelection | undefined,
+    input: SelectRuntimeAdvisorInput,
+  ): SessionAdvisorSelection {
+    const config = this.deps.config();
+    const next = resolveAdvisorSelectionWrite(config, existing, input);
+    if (isActiveAdvisorSelection(next)) {
+      this.assertAdvisorUsable(next, input.contextLimit);
+    }
+    return next;
+  }
+
+  private assertAdvisorUsable(
+    selection: SessionAdvisorSelection,
+    requestedContextLimit: number | undefined,
+  ): void {
+    const parsed = parseSourceQualifiedModelKey(selection.model);
+    if (!parsed) {
+      throw new LocalModelProviderError(
+        400,
+        `Unknown advisor model ${String(selection.model)}`,
+        'MODEL_NOT_AVAILABLE_FOR_ROUTE',
+      );
+    }
+    const { providerId, modelId } = parsed;
+    this.assertModelAvailable(providerId, modelId);
+    this.deps.providers.assertModelSelectable(providerId, modelId);
+    const config = this.deps.config();
+    if (requestedContextLimit !== undefined) {
+      const catalogEntry = listLocalRuntimeModels(config, undefined, {
+        cache: this.deps.providers.loadCacheData(),
+      }).find((entry) => entry.providerId === providerId && entry.modelId === modelId);
+      validateContextLimit(
+        { contextLimit: requestedContextLimit },
+        catalogEntry,
+        modelConfigForRef(config, providerId, modelId),
+      );
+    }
+  }
+
+  private async selectDefaultAdvisor(selection: SessionAdvisorSelection): Promise<void> {
+    if (!this.deps.setDefaultAdvisor) {
+      throw new LocalModelProviderError(
+        501,
+        'Default advisor persistence is not configured',
+        'NOT_IMPLEMENTED',
+      );
+    }
+    try {
+      await this.deps.setDefaultAdvisor(toDefaultAdvisorWriteInput(selection));
+    } catch (error) {
+      throw new LocalModelProviderError(
+        400,
+        error instanceof Error ? error.message : String(error),
+        'CONFIG_WRITE_FAILED',
+      );
+    }
+    this.publishDefaultModelChanged();
   }
 
   private resolveLegacySelection(
@@ -432,7 +542,7 @@ function modelSelectionFromSession(session: ModelProviderSessionView | undefined
 }
 
 function validateContextLimit(
-  input: SelectRuntimeModelInput,
+  input: Pick<SelectRuntimeModelInput, 'contextLimit'>,
   catalogEntry: ModelProviderModelEntry | undefined,
   modelConfig?: ReturnType<typeof modelConfigForRef>,
 ): void {

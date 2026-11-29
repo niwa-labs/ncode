@@ -170,6 +170,8 @@ export interface AgentHostScopedTurnControl {
   readonly drainSteering: () => readonly AgentHostSteeringMessage[];
   /** Snapshot before draining; aborts when new ordinary steering is admitted. */
   readonly steeringSignal?: () => AbortSignal | undefined;
+  /** True when ordinary user steering is queued for this turn. */
+  readonly hasPendingUserSteering?: () => boolean;
   /** Releases an ordinary claim only after required consumption projection succeeds. */
   readonly ackSteering: (messages: readonly AgentHostSteeringMessage[]) => void;
   /** Restores a failed ordinary claim ahead of newer FIFO input. */

@@ -131,6 +131,7 @@ export async function runTuiExecCommand(
         attachments: invocation.attachments,
         format: invocation.format,
         ...(invocation.model ? { model: invocation.model } : {}),
+        ...(invocation.advisor ? { advisor: invocation.advisor } : {}),
         ...(invocation.effort ? { effort: invocation.effort } : {}),
         ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
         continueSession: invocation.continueSession,

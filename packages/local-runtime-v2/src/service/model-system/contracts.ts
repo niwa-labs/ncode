@@ -2,9 +2,12 @@ import type { Api } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { LLMModelConfig } from '@mavis/agent-core/pi-turn-runner';
 import type {
+  AdvisorConfig,
   AgentCapabilityConfig,
   Config,
+  DefaultAdvisorConfig,
   LocalByokConfigDraft,
+  LocalDefaultAdvisorWriteInput,
   ModelConfig,
   ProviderAuthMode,
   ResolvedAgentCapabilities,
@@ -117,6 +120,8 @@ export interface LocalRuntimeConfig {
   defaultModelVariant?: string;
   defaultModelThinking?: { effort?: string };
   defaultModelContextWindow?: number;
+  advisor?: AdvisorConfig;
+  defaultAdvisor?: DefaultAdvisorConfig;
   permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | 'off';
   dataDir: string;
   beta?: LocalBetaConfig;
@@ -188,6 +193,7 @@ export interface ModelSystemConfigPort {
       readonly thinking?: { readonly effort?: string };
     },
   ) => Promise<void>;
+  readonly setDefaultAdvisor?: (input: LocalDefaultAdvisorWriteInput) => Promise<void>;
   readonly removeProvider: (providerId: string) => Promise<unknown>;
 }
 

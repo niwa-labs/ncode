@@ -609,7 +609,11 @@
       "packages/tui/test/unit/no-builtin-tools-cli.test.ts",
       "packages/agent-modules/permission/test/unit/permission/bypass-immune-asks.test.ts",
       "packages/local-runtime-v2/test/unit/turn-system/local-turn-permission-gate-bypass-immune.test.ts",
-      "packages/local-runtime-v2/test/unit/turn-system/local-turn-permission-gate-marks.test.ts"
+      "packages/local-runtime-v2/test/unit/turn-system/local-turn-permission-gate-marks.test.ts",
+      "packages/config/test/advisor-config.test.ts",
+      "packages/local-runtime-v2/src/service/turn-system/agent-host/advisor/advisor.test.ts",
+      "packages/tui/test/unit/headless-advisor.test.ts",
+      "packages/tui/test/unit/tui/advisor-flow.test.ts"
     ],
     "status-contract": [
       "packages/tui/test/unit/tui-build-mode-contract.test.ts"

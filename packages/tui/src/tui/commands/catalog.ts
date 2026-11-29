@@ -28,6 +28,8 @@ export interface TuiCommandContext {
   readonly canRetry: boolean;
   /** True when the paired temporary BTW side projection is visible. */
   readonly sideMode?: boolean;
+  /** False when `beta.advisor: false` hides the advisor feature. */
+  readonly advisorAvailable?: boolean;
 }
 
 /**
@@ -297,6 +299,18 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     category: 'Runtime',
     readiness: 'controller',
     preparingHint: 'Loading account status…',
+  },
+  {
+    name: 'advisor',
+    description: 'Choose or switch the advisor model',
+    category: 'Runtime',
+    argumentHint: '[on | off]',
+    visibleWhen: (context) => context.advisorAvailable !== false,
+    unavailableReason: 'The advisor is turned off (beta.advisor: false in config.yaml).',
+    getArgumentCompletions: argumentCompleter([
+      ['on', 'Turn the advisor on for all sessions'],
+      ['off', 'Turn the advisor off for all sessions; their choices are kept'],
+    ]),
   },
   {
     name: 'tasks',

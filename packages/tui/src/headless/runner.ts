@@ -36,7 +36,12 @@ import {
   type TuiOutputWrite,
 } from "./output.js";
 import type { TuiPermissionPolicy } from "./invocation.js";
-import { resolveHeadlessModelSelection, parseHeadlessModelOverride } from "./model-selection.js";
+import {
+  ADVISOR_AUTO_ENABLE_NOTICE,
+  parseHeadlessAdvisorOverride,
+  parseHeadlessModelOverride,
+  resolveHeadlessModelSelection,
+} from "./model-selection.js";
 import { TuiFailure } from "../failure.js";
 import {
   formatTuiExecFailure,
@@ -51,6 +56,8 @@ import { resolveExecutionFacts } from "./execution-facts.js";
 import {
   createExecResult,
   validateExecOutput,
+  type ExecAdvisorCallRecord,
+  type ExecAdvisorSummary,
   type ExecResult,
 } from "./contract.js";
 import { ExecEventProjector } from "./events.js";
@@ -85,6 +92,7 @@ export interface TuiExecInput {
   attachments?: readonly TuiAttachment[];
   format?: TuiExecFormat;
   model?: string;
+  advisor?: string;
   effort?: string;
   sessionId?: string;
   continueSession?: boolean;
@@ -122,7 +130,14 @@ export type TuiHeadlessRuntime = Pick<
     TuiInteractionPort,
     "getPendingQuestionnaire" | "listPendingPermissions"
   > &
-  Pick<TuiConfigurationPort, "getAccountStatus" | "listModels"> &
+  Pick<
+    TuiConfigurationPort,
+    | "getAccountStatus"
+    | "listModels"
+    | "selectSessionAdvisor"
+    | "getAdvisorEnabled"
+    | "setAdvisorEnabled"
+  > &
   // Lifetime projection (§5.4 №20): the drain reads owned background work
   // (all kinds, subagents included) before the process may exit.
   Partial<Pick<TuiBackgroundTaskCapability, "listBackgroundTasks">>;
@@ -226,6 +241,16 @@ export async function runTuiExec(
       runtime: dependencies.runtime,
     });
     assertNotCancelled();
+    if (input.advisor !== undefined) {
+      await applyHeadlessAdvisorSelection({
+        advisor: input.advisor,
+        sessionId: session.sessionId,
+        runtime: dependencies.runtime,
+        stderr,
+      });
+      assertNotCancelled();
+    }
+    const advisorTracker = new ExecAdvisorTracker();
     const turnId = createTurnId();
     const runId = `exec_${turnId}`;
     executionMetadata = {
@@ -298,6 +323,7 @@ export async function runTuiExec(
           }
         }
         progress?.observe(event);
+        advisorTracker.observe(event);
         if (event.type === "session-status") {
           evidence?.record({ kind: "session_status", status: event.status });
         } else if (
@@ -375,6 +401,7 @@ export async function runTuiExec(
             usageIncomplete: facts.usageIncomplete,
           }
         : {}),
+      ...(advisorTracker.summary() ? { advisor: advisorTracker.summary() } : {}),
     };
     const execResult = createExecResult(outcome, resultOptions);
     const result: ExecResult = reviewResult
@@ -812,4 +839,93 @@ function summarizePrompt(prompt: string, attachmentCount: number): string {
       ? "Attachment run"
       : `${attachmentCount} attachments`;
   return normalized.length <= 80 ? normalized : `${normalized.slice(0, 77)}...`;
+}
+
+async function applyHeadlessAdvisorSelection(input: {
+  readonly advisor: string;
+  readonly sessionId: string;
+  readonly runtime: TuiHeadlessRuntime;
+  readonly stderr: TuiOutputWrite;
+}): Promise<void> {
+  const selection = parseHeadlessAdvisorOverride(input.advisor);
+  if (!input.runtime.selectSessionAdvisor) {
+    throw new TuiExecError(
+      "config",
+      `Could not select --advisor ${input.advisor.trim()}: this Runtime has no advisor.`,
+    );
+  }
+  try {
+    await input.runtime.selectSessionAdvisor(selection, input.sessionId);
+  } catch (error) {
+    throw new TuiExecError(
+      "config",
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
+  if (selection.enabled) {
+    const enabled = await input.runtime.getAdvisorEnabled?.().catch(() => undefined);
+    if (enabled === false) {
+      try {
+        await input.runtime.setAdvisorEnabled?.(true);
+      } catch (error) {
+        throw new TuiExecError(
+          "config",
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
+      }
+      await writeDiagnostic(input.stderr, `${ADVISOR_AUTO_ENABLE_NOTICE}\n`);
+    }
+  }
+}
+
+class ExecAdvisorTracker {
+  private stepCount = 0;
+  private toolCallCount = 0;
+  private readonly seenMessages = new Set<string>();
+  private readonly seenCalls = new Set<string>();
+  private readonly calls: ExecAdvisorCallRecord[] = [];
+
+  observe(event: TuiStreamEvent): void {
+    if (event.type !== "message" || event.message.role !== "assistant") return;
+    const messageId = event.message.id;
+    if (messageId) {
+      if (this.seenMessages.has(messageId)) return;
+      this.seenMessages.add(messageId);
+    }
+    this.stepCount += 1;
+    const stepNumber = this.stepCount;
+    for (const toolCall of event.message.toolCalls ?? []) {
+      this.toolCallCount += 1;
+      const toolCallNumber = this.toolCallCount;
+      if (toolCall.name !== "advisor" || !toolCall.advisor) continue;
+      const dedupeKey = toolCall.id ?? `${stepNumber}:${toolCallNumber}`;
+      if (this.seenCalls.has(dedupeKey)) continue;
+      this.seenCalls.add(dedupeKey);
+      this.calls.push({
+        ...(toolCall.id ? { toolCallId: toolCall.id } : {}),
+        stepNumber,
+        toolCallNumber,
+        outcome: toolCall.advisor.outcome,
+        ...(toolCall.advisor.providerId ? { providerId: toolCall.advisor.providerId } : {}),
+        ...(toolCall.advisor.modelId ? { modelId: toolCall.advisor.modelId } : {}),
+        inputTokens: toolCall.advisor.inputTokens,
+        outputTokens: toolCall.advisor.outputTokens,
+        durationMs: toolCall.advisor.durationMs,
+        ...(toolCall.advisor.omittedMessages !== undefined
+          ? { omittedMessages: toolCall.advisor.omittedMessages }
+          : {}),
+      });
+    }
+  }
+
+  summary(): ExecAdvisorSummary | undefined {
+    if (this.calls.length === 0) return undefined;
+    return {
+      stepCount: this.stepCount,
+      toolCallCount: this.toolCallCount,
+      calls: [...this.calls],
+    };
+  }
 }

@@ -147,6 +147,8 @@ export interface BuildLocalTurnToolCatalogInput {
    * before executing each concrete target.
    */
   readonly liveSessionToolPolicy?: (tool: RuntimeTool) => boolean;
+  /** True when the current turn has a resolved advisor model binding. */
+  readonly advisorBound?: boolean;
 }
 
 /** The already-gated inventory shared by Turn assembly and Task capture. */
@@ -171,6 +173,7 @@ export function filterLocalTurnCapabilityInventory(input: {
   readonly hostCapabilityRegistry?: HostCapabilityResolver;
   readonly builtinToolAllowlist?: ReadonlySet<string>;
   readonly builtinToolServers?: ReadonlySet<string>;
+  readonly advisorBound?: boolean;
 }): FilteredLocalTurnCapabilityInventory {
   const excludedNames = getSuppressedToolNamesForModelCapabilities(input.modelCapabilities);
   const profile = input.agentProfile;
@@ -206,6 +209,7 @@ export function filterLocalTurnCapabilityInventory(input: {
   const nativeTools = filterCanonicalNativeToolCeiling(
     input.sources.nativeTools.filter(
       (tool) =>
+        (tool.def.name !== 'advisor' || input.advisorBound === true) &&
         sessionPolicyAllows(input.builtinToolAllowlist, tool.def.name) &&
         keep(
           tool,

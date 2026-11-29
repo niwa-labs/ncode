@@ -118,6 +118,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
       launchTui: async ({
         initialPrompt,
         model,
+        advisor,
         sessionId,
         showSessionPicker,
         continueLatestSession,
@@ -134,6 +135,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
           version: MINIMAX_CODE_VERSION,
           ...(initialPrompt ? { initialPrompt } : {}),
           ...(model ? { model } : {}),
+          ...(advisor ? { advisor } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(showSessionPicker ? { showSessionPicker: true } : {}),
           ...(continueLatestSession ? { continueLatestSession: true } : {}),

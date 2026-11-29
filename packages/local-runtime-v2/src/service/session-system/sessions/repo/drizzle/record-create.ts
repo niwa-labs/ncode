@@ -96,6 +96,7 @@ function recordModelFields(
   | 'effectiveModelThinking'
   | 'effectiveModelContextWindow'
   | 'effectiveModelMaxOutputTokens'
+  | 'advisor'
 > {
   return {
     effectiveModel: input.effectiveModel,
@@ -103,6 +104,7 @@ function recordModelFields(
     effectiveModelThinking: input.effectiveModelThinking,
     effectiveModelContextWindow: input.effectiveModelContextWindow,
     effectiveModelMaxOutputTokens: input.effectiveModelMaxOutputTokens,
+    ...(input.advisor ? { advisor: input.advisor } : {}),
   };
 }
 

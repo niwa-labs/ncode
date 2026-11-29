@@ -736,6 +736,15 @@ function createPeripheralApplication(
         host.apiHost.getProcessLocalSandboxFilesystemMode(),
       setSandboxFilesystemMode: ({ mode }) =>
         host.apiHost.setProcessLocalSandboxFilesystemMode(mode),
+      getAdvisorEnabled: async () =>
+        host.apiHost.configGetter().advisor?.enabled === true,
+      setAdvisorEnabled: async ({ enabled }) => {
+        await host.apiHost.updateConfig({
+          field: "advisor.enabled",
+          set: enabled,
+        });
+        return host.apiHost.configGetter().advisor?.enabled === true;
+      },
     },
     backgroundTasks: {
       list: async ({

@@ -7,6 +7,7 @@ import type {
   ToolExecutionContext,
   ToolImpl,
   ToolResult,
+  ToolUserSteeringPort,
 } from './types.js';
 
 export type RuntimeToolDeclaration<
@@ -33,6 +34,7 @@ export function defineRuntimeTool<
     promptGuidelines,
     prepareArguments,
     executionMode,
+    interruptOnSteer,
     operationClassifier,
     source,
     execute,
@@ -48,6 +50,7 @@ export function defineRuntimeTool<
       ? { prepareArguments: prepareArguments as (args: unknown) => Static<S> }
       : {}),
     ...(executionMode !== undefined ? { executionMode } : {}),
+    ...(interruptOnSteer !== undefined ? { interruptOnSteer } : {}),
     ...(operationClassifier !== undefined ? { operationClassifier } : {}),
   };
 
@@ -56,4 +59,36 @@ export function defineRuntimeTool<
     impl: { execute },
     ...(source !== undefined ? { source } : {}),
   };
+}
+
+export const TOOL_STEER_INTERRUPTION_ERROR_NAME = 'ToolSteerInterruption';
+
+export function createToolSteerInterruptionError(): Error {
+  const error = new Error('The user sent a new message.');
+  error.name = TOOL_STEER_INTERRUPTION_ERROR_NAME;
+  return error;
+}
+
+export function isToolSteerInterruptionSignal(signal: AbortSignal | undefined): boolean {
+  const reason = signal?.aborted === true ? signal.reason : undefined;
+  return reason instanceof Error && reason.name === TOOL_STEER_INTERRUPTION_ERROR_NAME;
+}
+
+export function createSteerInterruptibleSignal(
+  baseSignal: AbortSignal | undefined,
+  userSteering: ToolUserSteeringPort,
+  cleanupSignal: AbortSignal,
+): AbortSignal {
+  const controller = new AbortController();
+  const check = (): void => {
+    if (cleanupSignal.aborted || controller.signal.aborted) return;
+    const changed = userSteering.changed();
+    if (userSteering.pending()) {
+      controller.abort(createToolSteerInterruptionError());
+      return;
+    }
+    changed?.addEventListener('abort', check, { once: true, signal: cleanupSignal });
+  };
+  check();
+  return baseSignal ? AbortSignal.any([baseSignal, controller.signal]) : controller.signal;
 }

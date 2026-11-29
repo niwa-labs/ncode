@@ -384,6 +384,27 @@ export interface TuiConfigurationPort extends McodeProviderRuntimePort {
   selectSessionModel(model: TuiModelSelection, sessionId: string): Promise<boolean>;
   /** Stars or unstars a model; resolves false when favorites are unavailable. */
   setModelFavorite?(model: TuiModelSelection, favorite: boolean): Promise<boolean>;
+  getAdvisorEnabled?(): Promise<boolean>;
+  setAdvisorEnabled?(enabled: boolean): Promise<boolean>;
+  getAdvisor?(sessionId?: string): Promise<TuiAdvisorState>;
+  selectAdvisor?(selection: TuiAdvisorSelection, sessionId?: string): Promise<TuiAdvisorState>;
+  selectSessionAdvisor?(selection: TuiAdvisorSelection, sessionId: string): Promise<TuiAdvisorState>;
+}
+
+export interface TuiAdvisorState {
+  readonly enabled: boolean;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly thinking?: { readonly effort: string };
+  readonly contextLimit?: number;
+}
+
+export interface TuiAdvisorSelection {
+  readonly enabled: boolean;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly thinking?: { readonly effort?: string } | null;
+  readonly contextLimit?: number;
 }
 
 export interface TuiAccountStatusOptions {
