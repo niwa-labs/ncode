@@ -118,6 +118,9 @@ export interface LocalRuntimeConfig {
     topKMax?: number;
     systemHint?: boolean;
     maxSchemaTextLen?: number;
+    perServerMaxInlineTools?: number;
+    servers?: Record<string, 'inline' | 'deferred'>;
+    deferExternalToolsOnly?: boolean;
   };
   memory?: {
     enabled?: boolean;

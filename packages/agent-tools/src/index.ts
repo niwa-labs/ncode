@@ -5,6 +5,8 @@ export {
 
 export {
   buildOrReuseIndex,
+  DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
+  MAX_INLINE_CONFIGURED_TOOLS,
   planMcpDisclosure,
   modelInWhitelist,
   createToolSearchTool,
@@ -16,6 +18,10 @@ export {
   type McpInvokeReferenceTarget,
   type McpInvokeTargetResolution,
   renderMcpToolSearchHintBlock,
+  summarizeDeferredMcpServers,
+  type McpDeferredServerOutline,
+  type McpServerDisclosureMode,
+  type McpToolSearchHintOptions,
   type McpToolEntry,
   type McpModelIdentity,
   type McpDisclosureOptions,

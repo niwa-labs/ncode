@@ -12,6 +12,7 @@ import {
   type BuildPtcScriptRootsInput,
 } from '@mavis/agent-tools/desktop';
 import {
+  DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
   filterCanonicalNativeToolCeiling,
   createMcpInvokeTool,
   isMcpInvokeTool,
@@ -22,6 +23,8 @@ import {
   planMcpDisclosure,
   renderMcpToolSearchHintBlock,
   type McpDisclosureOptions,
+  type McpDisclosurePlan,
+  type McpServerDisclosureMode,
   type McpToolEntry,
 } from '@mavis/agent-tools';
 import {
@@ -91,6 +94,9 @@ export interface LocalMcpToolSearchConfig {
   readonly topKMax?: number;
   readonly systemHint?: boolean;
   readonly maxSchemaTextLen?: number;
+  readonly perServerMaxInlineTools?: number;
+  readonly servers?: Readonly<Record<string, McpServerDisclosureMode>>;
+  readonly deferExternalToolsOnly?: boolean;
 }
 
 export interface LocalTurnToolCatalog {
@@ -302,7 +308,8 @@ export function buildLocalTurnToolCatalog(
   const excludedNames = getSuppressedToolNamesForModelCapabilities(input.modelCapabilities);
   const inventory = filterLocalTurnCapabilityInventory(input);
   const { nativeTools, mcpEntries, threadGoalTools } = inventory;
-  // Keep external tools directly callable without adding built-in lookup tools.
+  // Keep small external harness MCP servers inline by default, while still
+  // allowing large or explicitly-deferred session MCP servers to defer via tool_search.
   const externalOnly = input.sources.externalToolsOnly === true;
   // Composite callers pass a LIVE reader; the snapshots above stay Turn-stable.
   const liveSessionToolPolicy = input.liveSessionToolPolicy;
@@ -311,9 +318,12 @@ export function buildLocalTurnToolCatalog(
     !externalOnly &&
     sessionPolicyAllows(input.builtinToolAllowlist, 'run_code') &&
     isRunCodeEnabled(input.beta);
-  const plan = externalOnly
-    ? { deferred: false as const, inlineTools: mcpEntries.map((entry) => entry.tool) }
-    : planMcpDisclosure({ entries: mcpEntries, model, options });
+  const plan = planMcpDisclosure({
+    entries: mcpEntries,
+    model,
+    options,
+    ...(externalOnly && !options.deferExternalToolsOnly ? { skipTokenThreshold: true } : {}),
+  });
   const tools = plan.deferred
     ? [
         ...nativeTools,
@@ -630,8 +640,9 @@ export function buildLocalTurnToolCatalog(
     tools: finalTools,
     userPromptPrefix: renderUserPromptPrefix(
       merged.reminder,
-      merged.plan.deferred,
+      merged.plan,
       options.systemHint,
+      ptcTurn,
     ),
   };
 }
@@ -886,10 +897,19 @@ function resolveThreadGoalTools(
 /** Joins the plugin reminder with the MCP tool-search hint when both apply. */
 function renderUserPromptPrefix(
   reminder: string | undefined,
-  deferred: boolean,
+  plan: McpDisclosurePlan,
   systemHint: boolean,
+  ptc: boolean,
 ): string {
-  return [reminder, deferred && systemHint ? renderMcpToolSearchHintBlock() : '']
+  return [
+    reminder,
+    plan.deferred && systemHint
+      ? renderMcpToolSearchHintBlock({
+          ...(ptc ? { ptc: true } : {}),
+          ...(plan.deferredServers?.length ? { deferredServers: plan.deferredServers } : {}),
+        })
+      : '',
+  ]
     .filter(Boolean)
     .join('\n\n');
 }
@@ -926,6 +946,8 @@ export function resolveLocalMcpDisclosureOptions(
   raw: LocalMcpToolSearchConfig | undefined,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): McpDisclosureOptions {
+  const serverDisclosure =
+    raw?.servers && Object.keys(raw.servers).length > 0 ? { ...raw.servers } : undefined;
   return {
     enabled: resolveOption(env.MAVIS_MCP_TOOL_SEARCH_ENABLED, raw?.enabled, true, parseBoolean),
     modelWhitelist: resolveModelWhitelist(env.MAVIS_MCP_TOOL_SEARCH_WHITELIST, raw),
@@ -960,6 +982,19 @@ export function resolveLocalMcpDisclosureOptions(
       4_096,
       parseNumber,
     ),
+    perServerMaxInlineTools: resolveOption(
+      env.MAVIS_MCP_TOOL_SEARCH_PER_SERVER_MAX_INLINE,
+      raw?.perServerMaxInlineTools,
+      DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
+      parseNumber,
+    ),
+    deferExternalToolsOnly: resolveOption(
+      env.MAVIS_MCP_TOOL_SEARCH_DEFER_EXTERNAL_TOOLS_ONLY ?? env.MCODE_DEFER_MCP,
+      raw?.deferExternalToolsOnly,
+      false,
+      parseBoolean,
+    ),
+    ...(serverDisclosure ? { serverDisclosure } : {}),
   };
 }
 
@@ -978,7 +1013,7 @@ function resolveModelWhitelist(
 ): string[] {
   const parsed = parseStringList(envValue);
   if (parsed) return parsed;
-  return raw?.modelWhitelist ? [...raw.modelWhitelist] : [];
+  return raw?.modelWhitelist ? [...raw.modelWhitelist] : ['*'];
 }
 
 function parseBoolean(value: string | undefined): boolean | undefined {

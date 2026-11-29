@@ -66,7 +66,10 @@ export function normalizeServerConfig(config: Record<string, unknown>): LocalMcp
   };
 }
 function normalizeServerMetadata(config: Record<string, unknown>): Partial<LocalMcpServerConfig> {
+  const disclosure = readDisclosure(config['disclosure']);
   return {
+    ...(typeof config['defer'] === 'boolean' ? { defer: config['defer'] } : {}),
+    ...(disclosure ? { disclosure } : {}),
     ...(readString(config['description'])
       ? { description: readString(config['description']) }
       : {}),
@@ -75,6 +78,18 @@ function normalizeServerMetadata(config: Record<string, unknown>): Partial<Local
     ...(readRecord(config['headers']) ? { headers: readStringRecord(config['headers']) } : {}),
     ...(Array.isArray(config['tools']) ? { tools: normalizeTools(config['tools']) } : {}),
   };
+}
+
+export function resolveServerDisclosure(
+  config: LocalMcpServerConfig,
+): LocalMcpServerConfig['disclosure'] {
+  if (config.disclosure === 'inline' || config.disclosure === 'deferred') return config.disclosure;
+  if (typeof config.defer === 'boolean') return config.defer ? 'deferred' : 'inline';
+  return undefined;
+}
+
+function readDisclosure(value: unknown): LocalMcpServerConfig['disclosure'] {
+  return value === 'inline' || value === 'deferred' ? value : undefined;
 }
 
 export function readConfiguredTools(config: LocalMcpServerConfig): LocalMcpToolInfo[] {

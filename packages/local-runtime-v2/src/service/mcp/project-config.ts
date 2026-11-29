@@ -90,11 +90,15 @@ function parseServer(value: unknown, env: NodeJS.ProcessEnv): LocalMcpServerConf
   if (!['stdio', 'http', 'streamable-http', 'sse'].includes(String(type))) {
     throw new Error('Unsupported MCP transport.');
   }
-  const common = {
+  const common: LocalMcpServerConfig = {
     enabled: raw['enabled'] !== false,
     configured: true,
     builtin: false,
     ...(raw['timeout'] === undefined ? {} : { timeout: positiveTimeout(raw['timeout']) }),
+    ...(raw['defer'] === undefined ? {} : { defer: parseDeferFlag(raw['defer']) }),
+    ...(raw['disclosure'] === undefined
+      ? {}
+      : { disclosure: parseDisclosureMode(raw['disclosure']) }),
   };
   if (type === 'stdio') {
     if (raw['oauth'] !== undefined) {
@@ -165,6 +169,20 @@ function expandRecord(value: unknown, env: NodeJS.ProcessEnv): Record<string, st
 function positiveTimeout(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
     throw new Error('MCP timeout must be a positive integer.');
+  }
+  return value;
+}
+
+function parseDeferFlag(value: unknown): boolean {
+  if (typeof value !== 'boolean') {
+    throw new Error('MCP defer must be a boolean.');
+  }
+  return value;
+}
+
+function parseDisclosureMode(value: unknown): 'inline' | 'deferred' {
+  if (value !== 'inline' && value !== 'deferred') {
+    throw new Error('MCP disclosure must be "inline" or "deferred".');
   }
   return value;
 }

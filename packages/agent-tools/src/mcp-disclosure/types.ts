@@ -2,6 +2,15 @@ import type { RuntimeTool, RuntimeToolSource, ToolDefinition } from '@mavis/agen
 
 export type McpToolSource = RuntimeToolSource;
 
+export type McpServerDisclosureMode = 'inline' | 'deferred';
+
+export interface McpDeferredServerOutline {
+  readonly serverName: string;
+  readonly toolCount: number;
+  readonly groups: readonly string[];
+  readonly hasMoreGroups?: boolean;
+}
+
 export interface McpToolEntry {
   readonly tool: RuntimeTool;
   readonly source: McpToolSource;
@@ -11,6 +20,12 @@ export interface McpToolEntry {
    * selector deliberately fails closed for entries without this provenance.
    */
   readonly serverName?: string;
+  /**
+   * Optional per-server disclosure override from the MCP server configuration
+   * (`defer: true` -> `'deferred'`, `defer: false` -> `'inline'`, or explicit
+   * `disclosure: 'inline' | 'deferred'`).
+   */
+  readonly disclosure?: McpServerDisclosureMode;
 }
 
 export interface McpModelIdentity {
@@ -28,6 +43,20 @@ export interface McpDisclosureOptions {
   readonly topKMax: number;
   readonly systemHint: boolean;
   readonly maxSchemaTextLen: number;
+  /**
+   * Auto-defer any configured MCP server whose tool count exceeds this limit
+   * (defaults to `DEFAULT_PER_SERVER_MAX_INLINE_TOOLS`). Set `<= 0` or `Infinity`
+   * to disable per-server count deferral.
+   */
+  readonly perServerMaxInlineTools?: number;
+  /** Explicit per-server disclosure overrides keyed by server name. */
+  readonly serverDisclosure?: Readonly<Record<string, McpServerDisclosureMode>>;
+  /**
+   * When true, apply the full token-budget threshold even in `externalToolsOnly`
+   * (`--no-builtin-tools`) sessions. Without it, `externalToolsOnly` keeps small
+   * harness servers inline and only defers large or explicitly-deferred servers.
+   */
+  readonly deferExternalToolsOnly?: boolean;
   readonly estimateTokens?: (def: ToolDefinition) => number;
 }
 
@@ -69,6 +98,7 @@ export interface McpDisclosureStats {
   readonly indexedCount: number;
   readonly estTokens: number;
   readonly thresholdTokens: number;
+  readonly deferredServerCount?: number;
 }
 
 export type McpDisclosurePlan =
@@ -78,6 +108,8 @@ export type McpDisclosurePlan =
       readonly inlineTools: readonly RuntimeTool[];
       readonly deferredRegistry: ReadonlyMap<string, RuntimeTool>;
       readonly index: McpToolIndex;
+      readonly deferredEntries?: readonly McpToolEntry[];
+      readonly deferredServers?: readonly McpDeferredServerOutline[];
       readonly systemHintBlock?: string;
       readonly stats: McpDisclosureStats;
     };

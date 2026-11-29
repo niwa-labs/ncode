@@ -196,6 +196,9 @@ export interface LocalConversationRuntimeConfig extends LocalRuntimeConfig {
     readonly topKMax?: number;
     readonly systemHint?: boolean;
     readonly maxSchemaTextLen?: number;
+    readonly perServerMaxInlineTools?: number;
+    readonly servers?: Readonly<Record<string, 'inline' | 'deferred'>>;
+    readonly deferExternalToolsOnly?: boolean;
   };
 }
 

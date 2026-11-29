@@ -13,11 +13,13 @@ import {
   createToolSearchTool,
   revokeMcpInvokeReferenceAuthorization,
   resolveMcpInvokeTarget,
+  summarizeDeferredMcpServers,
   type McpDisclosureOptions,
   type McpDisclosurePlan,
   type McpModelIdentity,
   type McpInvokeReferenceTarget,
   type McpInvokeTargetResolution,
+  type McpToolEntry,
 } from '@mavis/agent-tools';
 import {
   buildPluginReferenceReminder,
@@ -138,6 +140,7 @@ export function mergeAgentHostTurnCapabilities(
     deferredToolNames: new Set(
       attributed.plan.deferred ? attributed.plan.deferredRegistry.keys() : [],
     ),
+    ...(input.ptc ? { ptc: true } : {}),
   });
   const delegable = delegablePluginIds(capabilities.agents, merged.tools);
   const unavailable = [
@@ -376,13 +379,22 @@ function mergeSearchableTools(
     input.plan.deferred ? input.plan.deferredRegistry : [],
   );
   for (const tool of selected.searchable) deferredRegistry.set(tool.def.name, tool);
-  const index = buildOrReuseIndex(
-    [...deferredRegistry.values()].map((tool) => ({
-      tool,
-      source: 'configured' as const,
-    })),
-    { maxSchemaTextLen: input.options.maxSchemaTextLen },
+  const existingEntriesByName = new Map<string, McpToolEntry>(
+    input.plan.deferred && input.plan.deferredEntries
+      ? input.plan.deferredEntries.map((entry) => [entry.tool.def.name, entry])
+      : [],
   );
+  const deferredEntries: McpToolEntry[] = [...deferredRegistry.values()].map(
+    (tool) =>
+      existingEntriesByName.get(tool.def.name) ?? {
+        tool,
+        source: 'configured' as const,
+      },
+  );
+  const deferredServers = summarizeDeferredMcpServers(deferredEntries);
+  const index = buildOrReuseIndex(deferredEntries, {
+    maxSchemaTextLen: input.options.maxSchemaTextLen,
+  });
   const estimate = input.options.estimateTokens ?? estimateToolTokens;
   const forcedEstimate = selected.searchable.reduce((total, tool) => total + estimate(tool.def), 0);
   const plan: McpDisclosurePlan = {
@@ -390,6 +402,8 @@ function mergeSearchableTools(
     inlineTools: input.plan.inlineTools,
     deferredRegistry,
     index,
+    deferredEntries,
+    deferredServers,
     stats: {
       candidateCount:
         (input.plan.deferred ? input.plan.stats.candidateCount : 0) + selected.searchable.length,
@@ -398,6 +412,7 @@ function mergeSearchableTools(
       thresholdTokens: input.plan.deferred
         ? input.plan.stats.thresholdTokens
         : input.options.thresholdPct * input.model.contextWindow,
+      deferredServerCount: deferredServers.length,
     },
   };
   const baseTools = input.tools.filter(
@@ -426,11 +441,12 @@ function buildCapabilityInventory(input: {
   }[];
   readonly finalTools: readonly RuntimeTool[];
   readonly deferredToolNames: ReadonlySet<string>;
+  readonly ptc?: boolean;
 }): EffectivePluginCapabilityInventory[] {
   const finalTools = new Set(input.finalTools);
   const searchableToolsAvailable =
     input.finalTools.some((tool) => tool.def.name === 'tool_search') &&
-    input.finalTools.some((tool) => tool.def.name === 'mcp_invoke');
+    (input.ptc === true || input.finalTools.some((tool) => tool.def.name === 'mcp_invoke'));
   return input.capabilities.plugins.map((plugin) => ({
     name: plugin.name,
     pluginId: buildPluginId(plugin.name, plugin.source),
