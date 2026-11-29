@@ -25,6 +25,7 @@ import {
   type LLMMetricErrorKind,
   type NormalizedLLMError,
 } from '@mavis/shared/llm-error-classifier';
+import { readStreamFailureCode } from './reply-loop-guard.js';
 import type { TurnTerminationReason } from '../event-bridge/types.js';
 import type { RuntimeTool, ToolOperationClassifier } from '../tools/index.js';
 import type { LLMCallSettledEvent, LLMRetryEvent } from './llm-retry.js';
@@ -479,16 +480,7 @@ export class TurnMetricsRecorder {
       }
       let providerError: unknown;
       let hasProviderError = false;
-      // Patch registry PR-02 (ledger №18, verdict `take` — zero hits in the
-      // pin): `onProviderError(error, model)` is the minimax raw-error seam,
-      // not yet reapplied onto the pin's `SimpleStreamOptions`. Read it
-      // structurally so the raw observation lights up the moment the seam
-      // lands (W01-C/W06) without widening the pin type from product code.
-      const callerOnProviderError = (
-        streamOptions as {
-          readonly onProviderError?: (error: unknown, providerModel: typeof model) => void;
-        } | undefined
-      )?.onProviderError;
+      const callerOnProviderError = streamOptions?.onProviderError;
       const observedStreamOptions = {
         ...streamOptions,
         onProviderError(error: unknown, observedModel: typeof model): void {
@@ -684,6 +676,13 @@ export class TurnMetricsRecorder {
 
   getLLMFailureObservation(): LLMFailureObservation | undefined {
     return this.llmFailure;
+  }
+
+  forgetLLMFailureObservation(): void {
+    this.llmFailure = undefined;
+    if (this.terminalFailure?.errorSource === 'llm') {
+      this.terminalFailure = this.firstNonLlmTerminalFailure;
+    }
   }
 
   tryRecordTerminalFailure(provenance: TurnFailureProvenance): boolean {
@@ -1085,7 +1084,11 @@ function observeLLMFailure(
     ...(final?.rawStopReason ? { rawStopReason: final.rawStopReason } : {}),
     explicitAbort: final?.stopReason === 'aborted',
   });
-  return { normalized, metricKind: toLLMMetricErrorKind(normalized.facts) };
+  let metricKind = toLLMMetricErrorKind(normalized.facts);
+  if (metricKind !== 'abort' && readStreamFailureCode({ final, thrown }) === 'llm_reply_loop') {
+    metricKind = 'reply_loop';
+  }
+  return { normalized, metricKind };
 }
 
 function emitTokens(

@@ -5,6 +5,7 @@ import type {
   CliService,
   ConversationSteerInput,
   ConversationSteerResult,
+  GetSessionActivityResp,
 } from "@mavis/local-runtime-v2/cli-service";
 import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from "../product-context.js";
 import { TuiEventAccess } from "./adapters/event-access.js";
@@ -220,6 +221,10 @@ export class TuiRuntimeAdapter implements TuiRuntime {
 
   steer(input: ConversationSteerInput): Promise<ConversationSteerResult> {
     return this.conversationAccess.steer(input);
+  }
+
+  newSessionId(): string {
+    return this.sessionAccess.newSessionId();
   }
 
   async createSession(input: CreateTuiSessionInput): Promise<TuiSession> {
@@ -658,8 +663,19 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   testUserModel(providerId: string, modelId: string) {
     return this.productAccess.testUserModel(providerId, modelId);
   }
+  testUserModelApiKey(
+    input: import("../provider/contract.js").McodeTestProviderApiKeyInput,
+  ) {
+    return this.productAccess.testUserModelApiKey(input);
+  }
+  unrestUserModelApiKey(providerId: string, keyId: string) {
+    return this.productAccess.unrestUserModelApiKey(providerId, keyId);
+  }
   getSessionUsage(sessionId: string): Promise<TuiSessionUsage> {
     return this.productAccess.getSessionUsage(sessionId);
+  }
+  getSessionActivity(sessionId: string): Promise<GetSessionActivityResp> {
+    return this.cliService.getSessionActivity({ id: sessionId });
   }
   getSessionUsageSummary(sessionId: string) {
     return this.productAccess.getSessionUsageSummary(sessionId);
@@ -939,8 +955,11 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       }));
   }
 
-  stopDelegation(rootSessionId: string): Promise<TuiDelegationStopReceipt> {
-    return this.delegationAccess.stop(rootSessionId);
+  stopDelegation(
+    rootSessionId: string,
+    options?: Parameters<TuiDelegationAccess['stop']>[1],
+  ): Promise<TuiDelegationStopReceipt> {
+    return this.delegationAccess.stop(rootSessionId, options);
   }
 }
 

@@ -1,10 +1,13 @@
 export {
+  backgroundTaskNotificationReceiptId,
   createUserStopCascade,
   FsLocalTaskOutputStore,
+  isTaskDeliverySuppressed,
   scheduleLocalBackgroundTaskDelivery,
   SqliteLocalBackgroundTaskStore,
   type UserStopCascade,
 } from "./background-task/index.js";
+export { isLocalChildWorkerSession } from "./sessions/session-policy.js";
 export { resolveAgentBashEnvPolicy } from "./infra/ensure-rm-shim.js";
 export {
   ManagedWorktreeService,

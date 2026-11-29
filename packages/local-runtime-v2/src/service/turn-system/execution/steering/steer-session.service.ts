@@ -191,6 +191,7 @@ async function deliverToKnownActive(
     input.sessionId,
     clientRequestId,
     activeTurnId,
+    input.receiptAliases,
   );
   if (reservation.kind === 'duplicate') {
     return { delivered: true, mode: 'duplicate', turnId: reservation.turnId };
@@ -209,12 +210,14 @@ async function reserveActiveDeliveryReceipt(
   sessionId: string,
   clientRequestId: string | undefined,
   turnId: string,
+  receiptAliases?: readonly string[],
 ): Promise<ActiveDeliveryReservation> {
   if (!clientRequestId) return { kind: 'deliver', receiptReserved: false };
   const receipt = await options.receipts.reserveSteeringReceipt({
     sessionId,
     clientRequestId,
     turnId,
+    ...(receiptAliases?.length ? { receiptAliases } : {}),
   });
   if (receipt.status === 'duplicate') return { kind: 'duplicate', turnId: receipt.turnId };
   if (receipt.status === 'not-accepted') return { kind: 'not-accepted' };
@@ -301,6 +304,7 @@ async function releaseReservedReceipt(
     delivery.input.sessionId,
     delivery.clientRequestId,
     delivery.activeTurnId,
+    delivery.input.receiptAliases,
   );
 }
 
@@ -403,6 +407,7 @@ function steerActivationInput(
     sessionId: input.sessionId,
     input: input.input,
     clientRequestId: clientRequestId ?? input.idempotencyKey,
+    ...(input.receiptAliases?.length ? { receiptAliases: input.receiptAliases } : {}),
     provenance: input.provenance,
     ...(input.clientIntent ? { clientIntent: input.clientIntent } : {}),
     ...(input.resumePausedQueue
@@ -501,9 +506,15 @@ async function releaseKnownUndeliveredReceipt(
   sessionId: string,
   clientRequestId: string,
   turnId: string,
+  receiptAliases?: readonly string[],
 ): Promise<void> {
   try {
-    await options.receipts.releaseSteeringReceipt({ sessionId, clientRequestId, turnId });
+    await options.receipts.releaseSteeringReceipt({
+      sessionId,
+      clientRequestId,
+      turnId,
+      ...(receiptAliases?.length ? { receiptAliases } : {}),
+    });
   } catch {
     // The receipt stays durable on a compensation write failure. Replaying it
     // is less safe than accepting the documented at-most-once loss boundary.

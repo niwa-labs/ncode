@@ -94,16 +94,10 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
     if (checkpoint.type === 'requestOnly') {
       return [...systemBlock, ...checkpoint.messages];
     }
-    if (checkpoint.type !== 'replace' && checkpoint.type !== 'append') return messages;
+    if (checkpoint.type !== 'commit') return messages;
 
-    const replacement =
-      checkpoint.type === 'replace'
-        ? {
-            messages: checkpoint.durableMessages,
-            metadata: checkpoint.metadata,
-            ...(checkpoint.afterCommit ? { afterCommit: checkpoint.afterCommit } : {}),
-          }
-        : checkpoint.durableReplacement;
+    let requestMessages = checkpoint.messages;
+    const replacement = checkpoint.durableReplacement;
     if (replacement) {
       // Pi passes the provider-bound context array into transformContext, but
       // Agent.state.messages is the transcript later event reducers read. A
@@ -125,7 +119,7 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
             timestamp: current.timestamp };
           const at = replacement.messages[0]?.role === 'compactionSummary' ? 1 : 0;
           replacement.messages = [...replacement.messages.slice(0, at), baseline, ...replacement.messages.slice(at)];
-          checkpoint.messages = [...checkpoint.messages.slice(0, at), baseline, ...checkpoint.messages.slice(at)];
+          requestMessages = [...requestMessages.slice(0, at), baseline, ...requestMessages.slice(at)];
         }
       }
       const transcriptReplacement = [...systemBlock, ...replacement.messages];
@@ -152,17 +146,23 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
         if (invalidAppendReason) {
           throw new Error(`after_commit append message invalid: ${invalidAppendReason}`);
         }
-        const appendMessage = checkpoint.type === 'append' ? checkpoint.messages.at(-1) : undefined;
-        checkpoint.messages = appendMessage
-          ? [...checkpoint.messages.slice(0, -1), postCommitMessage, appendMessage]
-          : [...checkpoint.messages, postCommitMessage];
+        const tailMarkers = new Set<AgentMessage>(checkpoint.tailMessages);
+        const firstTailIndex = requestMessages.findIndex((message) => tailMarkers.has(message));
+        requestMessages =
+          firstTailIndex < 0
+            ? [...requestMessages, postCommitMessage]
+            : [
+                ...requestMessages.slice(0, firstTailIndex),
+                postCommitMessage,
+                ...requestMessages.slice(firstTailIndex),
+              ];
         messages.push(postCommitMessage);
         agent.state.messages = [...agent.state.messages, postCommitMessage];
         await history.flushTail();
       }
     }
 
-    if (checkpoint.type === 'replace') return [...systemBlock, ...checkpoint.messages];
+    if (checkpoint.tailMessages.length === 0) return [...systemBlock, ...requestMessages];
 
     messages.push(...checkpoint.tailMessages);
     agent.state.messages = [...agent.state.messages, ...checkpoint.tailMessages];
@@ -172,7 +172,7 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
       const message = err instanceof Error ? err.message : String(err);
       throw new Error(`before_llm_append_persistence_failed: ${message}`);
     }
-    return [...systemBlock, ...checkpoint.messages];
+    return [...systemBlock, ...requestMessages];
   };
 }
 
@@ -185,17 +185,9 @@ async function runBeforeLLM(
   | { type: 'unchanged'; messages: AgentMessage[] }
   | { type: 'requestOnly'; messages: AgentMessage[] }
   | {
-      type: 'replace';
+      type: 'commit';
       messages: AgentMessage[];
-      durableMessages: AgentMessage[];
-      metadata: PiBeforeLlmCallReplaceMetadata;
-      afterCommit?: PiAfterLlmReplacementCommit;
-    }
-  | {
-      type: 'append';
-      messages: AgentMessage[];
-      message: PiBeforeLlmCallAppendMessage;
-      tailMessages: AgentMessage[];
+      tailMessages: PiBeforeLlmCallAppendMessage[];
       durableReplacement?: {
         messages: AgentMessage[];
         metadata: PiBeforeLlmCallReplaceMetadata;
@@ -216,6 +208,8 @@ async function runBeforeLLM(
         afterCommit?: PiAfterLlmReplacementCommit;
       }
     | undefined;
+  const tailMessages: PiBeforeLlmCallAppendMessage[] = [];
+  let appendCount = 0;
   for (const hook of turn.hooks.beforeLLM) {
     let decision: Awaited<ReturnType<typeof hook>>;
     try {
@@ -353,11 +347,12 @@ async function runBeforeLLM(
         };
       }
       if (decision.placement === 'before-current-user') {
+        const tailSet = new Set<AgentMessage>(tailMessages);
         const placement = placeBeforeCurrentUser({
           phase,
           initialMessages: messages,
           initialCurrentUser,
-          currentMessages,
+          currentMessages: currentMessages.filter((message) => !tailSet.has(message)),
           durableReplacement,
           marker: decision.message,
         });
@@ -375,24 +370,43 @@ async function runBeforeLLM(
         }
         if (placement.type === 'defer') continue;
         if (placement.type === 'placed') {
-          return {
-            type: 'append',
-            messages: placement.messages,
-            message: decision.message,
-            tailMessages: [],
-            durableReplacement: placement.durableReplacement,
+          currentMessages = [
+            ...placement.messages,
+            ...currentMessages.filter((message) => tailSet.has(message)),
+          ];
+          durableReplacement = {
+            ...placement.durableReplacement,
+            ...(durableReplacement?.afterCommit
+              ? { afterCommit: durableReplacement.afterCommit }
+              : {}),
           };
+          canonicalMessages = [...durableReplacement.messages, ...tailMessages];
+          appendCount += 1;
+          logAppendRegistered(turn, phase, decision.reason, 'before-current-user');
+          continue;
         }
         // 'tail': a continuation has no current user to precede, so the ordinary
         // tail append already keeps real user input last.
       }
-      return {
-        type: 'append',
-        messages: [...currentMessages, decision.message],
-        message: decision.message,
-        tailMessages: [decision.message],
-        ...(durableReplacement ? { durableReplacement } : {}),
-      };
+      tailMessages.push(decision.message);
+      currentMessages = [...currentMessages, decision.message];
+      canonicalMessages = [...canonicalMessages, decision.message];
+      appendCount += 1;
+      logAppendRegistered(turn, phase, decision.reason, 'tail');
+      continue;
+    }
+    if (appendCount > 0) {
+      const reason = 'beforeLlmCall durable replacement after a pending appendMessage is unsupported';
+      turn.logger.error(
+        {
+          session_id: turn.input.sessionId,
+          turn_id: turn.input.turnId,
+          phase,
+          reason,
+        },
+        '[pi-turn-runner] beforeLlmCall replacement rejected',
+      );
+      return { type: 'abort', reason };
     }
     const invalidReplacementReason = validReplacement(decision.metadata);
     if (invalidReplacementReason) {
@@ -440,18 +454,35 @@ async function runBeforeLLM(
       '[pi-turn-runner] beforeLlmCall replaced context messages',
     );
   }
-  if (durableReplacement) {
+  if (durableReplacement || tailMessages.length > 0) {
     return {
-      type: 'replace',
+      type: 'commit',
       messages: currentMessages,
-      durableMessages: durableReplacement.messages,
-      metadata: durableReplacement.metadata,
-      ...(durableReplacement.afterCommit ? { afterCommit: durableReplacement.afterCommit } : {}),
+      tailMessages,
+      ...(durableReplacement ? { durableReplacement } : {}),
     };
   }
   return requestMessagesReplaced
     ? { type: 'requestOnly', messages: currentMessages }
     : { type: 'unchanged', messages };
+}
+
+function logAppendRegistered(
+  turn: turnState,
+  phase: 'initial' | 'iteration',
+  reason: string,
+  placement: 'before-current-user' | 'tail',
+): void {
+  turn.logger.info(
+    {
+      session_id: turn.input.sessionId,
+      turn_id: turn.input.turnId,
+      phase,
+      reason,
+      placement,
+    },
+    '[pi-turn-runner] beforeLlmCall registered hidden context message',
+  );
 }
 
 function captureInitialCurrentUser(

@@ -167,6 +167,14 @@ export interface ListCronRunsQuery {
   readonly limit?: number;
 }
 
+export type CronSessionWake =
+  | { readonly cronId: string; readonly kind: "run" }
+  | {
+      readonly cronId: string;
+      readonly kind: "schedule";
+      readonly nextRunAtMs: number;
+    };
+
 /** Shared Cron business entry point for HTTP, Agent cleanup, and other callers. */
 export interface CronService {
   listDefinitions(
@@ -191,6 +199,7 @@ export interface CronService {
     context?: CronManualTriggerMetricContext,
   ): Promise<CronRunView>;
   listRuns(query: ListCronRunsQuery): CronPage<CronRunView>;
+  listSessionWakes(sessionId: string): CronSessionWake[];
 }
 
 export interface CronSessionCreationRequest {
@@ -329,6 +338,7 @@ export interface CronDefinitionRepository {
 
 export interface CronDefinitionPageQuery {
   readonly agentName?: string;
+  readonly sessionId?: string;
   readonly includeDeleted?: boolean;
   readonly before?: { readonly createdAtMs: number; readonly cronId: string };
   readonly take: number;

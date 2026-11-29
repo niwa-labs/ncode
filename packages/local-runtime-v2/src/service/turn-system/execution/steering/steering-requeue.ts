@@ -11,7 +11,7 @@ import type {
   QueueMessageAttachment,
   QueueModelOverride,
 } from '../../../session-system/index.js';
-import { isUserSteeringProducer } from '../../agent-host/contracts.js';
+import { isRoutableDiscardedSteeringProducer } from '../../agent-host/contracts.js';
 import type { AgentHostSteeringMessage } from '../../agent-host/contracts.js';
 import type { TurnReleasedSignal } from '../../lifecycle/turn-released-signal.js';
 
@@ -62,6 +62,8 @@ export interface DiscardedSteeringBatch {
   readonly cause?: DiscardedSteeringCause;
   /** Raw abort reason when the discard came from an abort; closes carry none. */
   readonly abortReason?: string;
+  /** True when the Turn's work window was closed at exit-close time. */
+  readonly workClosed?: boolean;
   /** Resolves once the aborted Turn's Session ownership is settled and released. */
   readonly turnReleased: Promise<void>;
 }
@@ -211,7 +213,9 @@ export function createSteeringRequeue(options: SteeringRequeueOptions): Steering
     discard(batch) {
       const messages = batch.messages
         .flatMap((message) => message.batchMembers ?? [message])
-        .filter((message) => isUserSteeringProducer(message.producerId))
+        .filter((message) =>
+          isRoutableDiscardedSteeringProducer(message.producerId, batch.workClosed === true),
+        )
         .map((message) => ({ ...message, createdAt: message.createdAt ?? Date.now() }));
       if (messages.length === 0) return;
       const key = batchIdentity(batch, messages);

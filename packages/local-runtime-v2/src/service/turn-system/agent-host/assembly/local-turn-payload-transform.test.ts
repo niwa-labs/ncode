@@ -328,3 +328,103 @@ it('builds a stable prefix without losing scoped instructions, memory or skills'
   expect(custom.cacheablePrompt.projectContext).not.toContain('Excluded project rules');
   expect(custom.cacheablePrompt.projectContext).toContain('Memory fact');
 });
+
+describe('OpenAI and Anthropic video payload transforms', () => {
+  const videoAgentConfig = {
+    model: {
+      capabilities: {
+        support_image: true,
+        support_video: true,
+      },
+    },
+  };
+
+  it('rewrites image_url video data URLs to video_url and normalizes video/mkv on openai-completions', async () => {
+    const transform = buildLocalTurnPayloadTransform(videoAgentConfig);
+    const payload = {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: 'data:video/mp4;base64,AAAA' } },
+            { type: 'image_url', image_url: { url: 'data:video/mkv;base64,BBBB' } },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,CCCC' } },
+          ],
+        },
+      ],
+    };
+    const result = await transform(payload, {
+      id: 'gpt-4o',
+      api: 'openai-completions',
+      provider: 'openai',
+    } as never);
+    expect(result).toBe(payload);
+    expect(payload.messages[0]!.content).toEqual([
+      { type: 'video_url', video_url: { url: 'data:video/mp4;base64,AAAA' } },
+      { type: 'video_url', video_url: { url: 'data:video/x-matroska;base64,BBBB' } },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,CCCC' } },
+    ]);
+  });
+
+  it('rewrites input_image video parts in content and function_call_output on openai-responses', async () => {
+    const transform = buildLocalTurnPayloadTransform(videoAgentConfig);
+    const payload = {
+      input: [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_image', image_url: 'data:video/mkv;base64,AAAA', detail: 'auto' },
+            { type: 'input_image', image_url: 'data:image/png;base64,BBBB', detail: 'auto' },
+          ],
+        },
+        {
+          type: 'function_call_output',
+          output: [
+            { type: 'input_image', image_url: { url: 'data:video/mp4;base64,CCCC' }, detail: 'high' },
+          ],
+        },
+      ],
+    };
+    const result = await transform(payload, {
+      id: 'gpt-5',
+      api: 'openai-responses',
+      provider: 'openai',
+    } as never);
+    expect(result).toBe(payload);
+    expect(payload.input[0]!.content).toEqual([
+      { type: 'input_video', video_url: 'data:video/x-matroska;base64,AAAA' },
+      { type: 'input_image', image_url: 'data:image/png;base64,BBBB', detail: 'auto' },
+    ]);
+    expect(payload.input[1]!.output).toEqual([
+      { type: 'input_video', video_url: 'data:video/mp4;base64,CCCC' },
+    ]);
+  });
+
+  it('normalizes video/mkv to video/x-matroska on anthropic-messages', async () => {
+    const transform = buildLocalTurnPayloadTransform(videoAgentConfig);
+    const payload = {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'video/mkv', data: 'AAAA' },
+            },
+          ],
+        },
+      ],
+    };
+    await transform(payload, {
+      id: 'MiniMax-M2.5',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+    } as never);
+    expect(payload.messages[0]!.content).toEqual([
+      {
+        type: 'video',
+        source: { type: 'base64', media_type: 'video/x-matroska', data: 'AAAA' },
+      },
+    ]);
+  });
+});

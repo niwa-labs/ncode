@@ -5,10 +5,14 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message, Model, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { projectAgentMessagesForModel } from "../../../src/pi-turn-runner/outbound-message-normalizer.js";
+import {
+  imageDataRejectionReason,
+  projectAgentMessagesForModel,
+} from "../../../src/pi-turn-runner/outbound-message-normalizer.js";
 import { PiTurnRunner } from "../../../src/pi-turn-runner/pi-turn-runner.js";
 import {
   DEFAULT_MAX_IMAGES_PER_REQUEST,
+  keepsRequestImages,
   limitRequestImages,
   normalizeMaxImagesPerRequest,
   resolveMaxImagesPerRequest,
@@ -278,6 +282,159 @@ describe("projectAgentMessagesForModel image ceiling", () => {
     const projected = projectAgentMessagesForModel(history, model({ maxImagesPerRequest: 2 }));
     expect(imageCount(projected.messages)).toBe(2);
     expect(projected.omittedImageCount).toBe(0);
+  });
+
+  it("honours explicit thinkingPrefixBinding on keepsRequestImages", () => {
+    expect(keepsRequestImages({ id: "plain-model", thinkingPrefixBinding: true })).toBe(true);
+    expect(keepsRequestImages({ id: "\x63\x6c\x61\x75\x64\x65-sonnet", thinkingPrefixBinding: false })).toBe(false);
+  });
+
+  it("omits inline PDF and audio blocks for non-Google APIs and keeps them on google-generative-ai", () => {
+    const history: AgentMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "docs" },
+          { type: "image", data: "JVBERi0=", mimeType: "application/pdf" },
+          { type: "image", data: "UklGRg==", mimeType: "audio/wav" },
+        ],
+        timestamp: 1,
+      },
+    ];
+    const openai = projectAgentMessagesForModel(history, model({ api: "openai-completions" }));
+    expect(texts(openai.messages[0]!)).toEqual([
+      "docs",
+      "[PDF omitted: the current model cannot read application/pdf inline]",
+      "[audio omitted: the current model cannot read audio/wav inline]",
+    ]);
+    expect(openai.undeterminedImageMimeTypes).toEqual({});
+
+    const google = projectAgentMessagesForModel(history, model({ api: "google-generative-ai" }));
+    expect(imageCount(google.messages)).toBe(2);
+    expect(google.undeterminedImageMimeTypes).toEqual({});
+  });
+
+  it("omits unsupported image and video blocks and deduplicates adjacent placeholders", () => {
+    const history: AgentMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "image", data: NORMAL_40X24_PNG, mimeType: "image/png" },
+          { type: "image", data: NORMAL_40X24_PNG, mimeType: "image/png" },
+          { type: "image", data: "AAAAIGZ0eXA=", mimeType: "video/mp4" },
+        ],
+        timestamp: 1,
+      },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "/tmp/a.mp4" } }],
+        api: "openai-completions",
+        provider: "custom_provider:fixture",
+        model: "fixture-model",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "toolUse",
+        timestamp: 2,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "read",
+        isError: false,
+        content: [
+          { type: "image", data: NORMAL_40X24_PNG, mimeType: "image/png" },
+          { type: "image", data: "AAAAIGZ0eXA=", mimeType: "video/mp4" },
+        ],
+        timestamp: 3,
+      },
+    ];
+    const projected = projectAgentMessagesForModel(
+      history,
+      model({ supportsImageInput: false, supportsVideoInput: false }),
+    );
+    expect(texts(projected.messages[0]!)).toEqual([
+      "(image omitted: model does not support images)",
+      "(video omitted: model does not support video)",
+    ]);
+    expect(texts(projected.messages[2]!)).toEqual([
+      "(tool image omitted: model does not support images)",
+      "(tool video omitted: model does not support video)",
+    ]);
+  });
+
+  it("rejects extreme aspect ratios (> 200:1) on both base64 and Uint8Array inputs", () => {
+    const pngHeader = (width: number, height: number): Buffer => {
+      const buf = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.write("IHDR", 12, "latin1");
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf;
+    };
+    const wide = pngHeader(2010, 10);
+    const ok = pngHeader(2000, 10);
+    expect(imageDataRejectionReason(wide, "image/png")).toContain("aspect ratio of 201:1");
+    expect(imageDataRejectionReason(wide.toString("base64"), "image/png")).toContain("above the 200:1 maximum");
+    expect(imageDataRejectionReason(ok, "image/png")).toBeUndefined();
+
+    const projected = projectAgentMessagesForModel(
+      [
+        {
+          role: "user",
+          content: [{ type: "image", data: wide.toString("base64"), mimeType: "image/png" }],
+          timestamp: 1,
+        },
+      ],
+      model(),
+    );
+    expect(texts(projected.messages[0]!)[0]).toContain("[image omitted: 2010x10 px has an aspect ratio of 201:1");
+  });
+
+  it("replaces images inside failed tool results on anthropic-messages only", () => {
+    const history: AgentMessage[] = [
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-err", name: "read", arguments: {} }],
+        api: "anthropic-messages",
+        provider: "custom_provider:fixture",
+        model: "fixture-model",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "toolUse",
+        timestamp: 1,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-err",
+        toolName: "read",
+        isError: true,
+        content: [
+          { type: "text", text: "boom" },
+          { type: "image", data: NORMAL_40X24_PNG, mimeType: "image/png" },
+        ],
+        timestamp: 2,
+      },
+    ];
+    const anthropic = projectAgentMessagesForModel(history, model({ api: "anthropic-messages" }));
+    expect(texts(anthropic.messages[1]!)).toEqual([
+      "boom",
+      "[image omitted: the model provider accepts only text in a failed tool result]",
+    ]);
+
+    const openai = projectAgentMessagesForModel(history, model({ api: "openai-completions" }));
+    expect(imageCount(openai.messages)).toBe(1);
   });
 });
 

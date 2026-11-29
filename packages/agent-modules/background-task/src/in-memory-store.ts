@@ -117,6 +117,7 @@ function matchesQuery(task: BackgroundTask, query: TaskQuery): boolean {
   if (query.createdBefore !== undefined && task.createdAt > query.createdBefore) return false;
   if (query.updatedAfter !== undefined && task.updatedAt < query.updatedAfter) return false;
   if (query.updatedBefore !== undefined && task.updatedAt > query.updatedBefore) return false;
+  if (query.excludeDeliveryDeferred && task.metadata?.deliveryDeferred === true) return false;
   return true;
 }
 

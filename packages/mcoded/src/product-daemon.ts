@@ -61,7 +61,12 @@ import {
 	setSessionToolEnvProvider,
 } from '@mavis/local-runtime-v2/turn-system';
 
-import { McodedDaemon, McodedDaemonError } from './daemon.js';
+import {
+	McodedDaemon,
+	McodedDaemonError,
+	probeSocketOccupied,
+	readInheritedListenFd,
+} from './daemon.js';
 import { CliBridge } from './cli-bridge.js';
 import {
 	FileLockHeldError,
@@ -575,6 +580,24 @@ export async function startProductDaemon(
 		throw error;
 	}
 
+	const inheritedListenFd = readInheritedListenFd(env);
+	const socketPath = resolveMcodedSocketPath(controlRoot);
+	if (inheritedListenFd === null && fs.existsSync(socketPath)) {
+		let occupied = false;
+		try {
+			occupied = await probeSocketOccupied(socketPath);
+		} catch {
+			occupied = false;
+		}
+		if (occupied) {
+			lock.release();
+			throw new McodedDaemonError(
+				'daemon-alive',
+				`another listener owns ${socketPath}; refusing to start mcoded`,
+			);
+		}
+	}
+
 	// §4.7: 32 random bytes, 0600, a new one on every start — written under
 	// the lock, so the token on disk always belongs to the live daemon.
 	// Publication is atomic and private (astra T1 п.5): the token is fully
@@ -696,6 +719,7 @@ export async function startProductDaemon(
 		const daemon = new McodedDaemon({
 			root: controlRoot,
 			adapter: runtimeAdapter,
+			...(inheritedListenFd !== null ? { listenFd: inheritedListenFd } : {}),
 			// The `dd-<hash>` branch is a PURE control root: a `cas/` there would
 			// be an orphan — the tool-spill CAS lives in the profile durable root
 			// (arch §2.2) and `openCas` creates its layout on demand. The default

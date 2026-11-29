@@ -232,6 +232,11 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Adapter support is explicit; unsupported adapters do not invoke it.
 	 */
 	onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/**
+	 * Optional observer for raw provider errors before the adapter formats `output.errorMessage`.
+	 * Observer exceptions are isolated and never affect provider error handling.
+	 */
+	onProviderError?: (error: unknown, model: Model<Api>) => void;
 	temperature?: number;
 	/**
 	 * Arbitrary sampling parameters merged into the request body as-is, after the named request

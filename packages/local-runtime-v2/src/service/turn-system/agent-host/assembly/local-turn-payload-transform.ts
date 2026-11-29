@@ -253,6 +253,10 @@ async function transformLocalTurnPayload(input: {
       ? patchManagedThinkingPayload(input.payload, input.thinking, input.managedThinking)
       : patchThinkingPayload(input.payload, input.thinking, input.model, input.selectedEffort);
     changed = videoChanged || fileApiChanged || thinkingChanged;
+  } else if (input.model.api === 'openai-completions') {
+    changed = patchChatCompletionsVideoPayload(input.payload, input.videoEnabled);
+  } else if (input.model.api === 'openai-responses') {
+    changed = patchResponsesVideoPayload(input.payload, input.videoEnabled);
   }
   const cachePrefixChanged = patchCacheablePrompt(input.payload, input.model, input.agentConfig);
   const requestPatchChanged = patchRequestPayload(input.payload, input.thinkingRequestPatch);
@@ -594,6 +598,9 @@ function resolveFileApiTtlSec(value: unknown): number {
     : DEFAULT_FILE_API_TTL_SEC;
 }
 
+const VIDEO_MIME_ALIASES = new Map<string, string>([['video/mkv', 'video/x-matroska']]);
+const DATA_URL_MEDIA_TYPE_RE = /^data:([^;,]+)/i;
+
 function patchVideoMessage(value: unknown): boolean {
   if (!isRecord(value) || !Array.isArray(value.content)) return false;
   return value.content.reduce((mutated, block) => patchVideoBlock(block) || mutated, false);
@@ -601,14 +608,7 @@ function patchVideoMessage(value: unknown): boolean {
 
 function patchVideoBlock(value: unknown): boolean {
   if (!isRecord(value)) return false;
-  let mutated = false;
-  if (value.type === 'image' && isRecord(value.source)) {
-    const mediaType = value.source.media_type;
-    if (typeof mediaType === 'string' && mediaType.startsWith('video/')) {
-      value.type = 'video';
-      mutated = true;
-    }
-  }
+  let mutated = patchAnthropicVideoBlock(value);
   if (Array.isArray(value.content)) {
     mutated = value.content.reduce(
       (changed, nested) => patchVideoBlock(nested) || changed,
@@ -616,6 +616,91 @@ function patchVideoBlock(value: unknown): boolean {
     );
   }
   return mutated;
+}
+
+function patchAnthropicVideoBlock(value: Record<string, unknown>): boolean {
+  const source = value.source;
+  if (!isRecord(source)) return false;
+  const mediaType = source.media_type;
+  if (typeof mediaType !== 'string') return false;
+  let mutated = false;
+  if (value.type === 'image' && mediaType.startsWith('video/')) {
+    value.type = 'video';
+    mutated = true;
+  }
+  const aliased = VIDEO_MIME_ALIASES.get(mediaType.trim().toLowerCase());
+  if (aliased && value.type === 'video') {
+    source.media_type = aliased;
+    mutated = true;
+  }
+  return mutated;
+}
+
+function patchChatCompletionsVideoPayload(
+  payload: Record<string, unknown>,
+  enabled: boolean,
+): boolean {
+  if (!enabled || !Array.isArray(payload.messages)) return false;
+  let mutated = false;
+  for (const message of payload.messages) {
+    if (!isRecord(message) || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      mutated = patchChatCompletionsVideoPart(part) || mutated;
+    }
+  }
+  return mutated;
+}
+
+function patchChatCompletionsVideoPart(part: unknown): boolean {
+  if (!isRecord(part) || part.type !== 'image_url' || !isRecord(part.image_url)) return false;
+  const url = videoDataUrl(part.image_url.url);
+  if (!url) return false;
+  part.type = 'video_url';
+  part.video_url = { url };
+  delete part.image_url;
+  return true;
+}
+
+function patchResponsesVideoPayload(
+  payload: Record<string, unknown>,
+  enabled: boolean,
+): boolean {
+  if (!enabled || !Array.isArray(payload.input)) return false;
+  let mutated = false;
+  for (const item of payload.input) {
+    for (const part of responsesInputParts(item)) {
+      mutated = patchResponsesVideoPart(part) || mutated;
+    }
+  }
+  return mutated;
+}
+
+function responsesInputParts(item: unknown): unknown[] {
+  if (!isRecord(item)) return [];
+  if (Array.isArray(item.content)) return item.content;
+  if (item.type === 'function_call_output' && Array.isArray(item.output)) return item.output;
+  return [];
+}
+
+function patchResponsesVideoPart(part: unknown): boolean {
+  if (!isRecord(part) || part.type !== 'input_image') return false;
+  const rawUrl = isRecord(part.image_url) ? part.image_url.url : part.image_url;
+  const url = videoDataUrl(rawUrl);
+  if (!url) return false;
+  part.type = 'input_video';
+  part.video_url = url;
+  delete part.image_url;
+  delete part.detail;
+  return true;
+}
+
+function videoDataUrl(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const match = DATA_URL_MEDIA_TYPE_RE.exec(url);
+  const mime = match?.[1]?.trim().toLowerCase();
+  if (!match || !mime?.startsWith('video/')) return undefined;
+  const aliased = VIDEO_MIME_ALIASES.get(mime);
+  return aliased ? `data:${aliased}${url.slice(match[0].length)}` : url;
 }
 
 function readThinkingVariants(

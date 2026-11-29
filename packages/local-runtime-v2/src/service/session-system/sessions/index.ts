@@ -28,7 +28,12 @@ export * from './lifecycle/deletion-gate.js';
 export * from './lifecycle/lifecycle-contract.js';
 export * from './lifecycle/lifecycle-service.js';
 export * from './lifecycle/maintenance-service.js';
-export { SessionRecordService } from './lifecycle/record-service.js';
+export {
+  createSessionId,
+  isValidReservedSessionId,
+  RESERVED_SESSION_ID_PATTERN,
+  SessionRecordService,
+} from './lifecycle/record-service.js';
 export type {
   CapturedTaskAgentBinding,
   InternalSessionCreateInput,

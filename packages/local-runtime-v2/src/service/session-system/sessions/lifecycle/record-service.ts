@@ -74,7 +74,18 @@ export interface CapturedTaskAgentBinding {
   readonly effectiveModelMaxOutputTokens?: number;
 }
 
+export const RESERVED_SESSION_ID_PATTERN = /^mvs_[0-9a-f]{32}$/u;
+
+export function isValidReservedSessionId(value: string): boolean {
+  return RESERVED_SESSION_ID_PATTERN.test(value);
+}
+
+export function createSessionId(): string {
+  return `mvs_${randomUUID().replaceAll('-', '')}`;
+}
+
 export interface SessionCreateInput {
+  readonly sessionId?: string;
   readonly agentName: string;
   readonly taskPluginAgent?: ConversationTaskPluginAgent;
   readonly workspaceDir?: string;
@@ -262,7 +273,7 @@ export class SessionRecordService
   private taskAgentBindingCapture: SessionRecordServiceDeps['taskAgentBindingCapture'];
 
   constructor(private readonly deps: SessionRecordServiceDeps) {
-    this.makeSessionId = deps.makeSessionId ?? (() => `mvs_${randomUUID().replaceAll('-', '')}`);
+    this.makeSessionId = deps.makeSessionId ?? createSessionId;
     this.taskAgentBindingCapture = deps.taskAgentBindingCapture;
   }
 
@@ -432,7 +443,7 @@ export class SessionRecordService
   }
 
   private async prepareSessionCreate(requested: SessionCreateInput): Promise<CreateMetadataContext> {
-    const sessionId = this.makeSessionId();
+    const sessionId = requested.sessionId ?? this.makeSessionId();
     const agent = await this.requireAgentDefaults(requested.agentName);
     const parent = await this.resolveParent(requested.parentSessionId);
     const input = this.resolveCreateModel(requested);

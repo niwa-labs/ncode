@@ -25,6 +25,54 @@ export const TurnContinuationState = {
 export type TurnContinuationState =
   (typeof TurnContinuationState)[keyof typeof TurnContinuationState];
 
+export const SessionActivityState = {
+  Idle: 0,
+  Running: 1,
+  WaitingForUser: 2,
+  Scheduled: 3,
+} as const;
+
+export type SessionActivityState =
+  (typeof SessionActivityState)[keyof typeof SessionActivityState];
+
+export const SessionActivityItemKind = {
+  Turn: 1,
+  QueuedMessages: 2,
+  BackgroundTask: 3,
+  TaskNotification: 4,
+  ThreadGoal: 5,
+  TeamPlan: 6,
+  CronRun: 7,
+  CronSchedule: 8,
+  Questionnaire: 9,
+  Permission: 10,
+  PausedQueue: 11,
+} as const;
+
+export type SessionActivityItemKind =
+  (typeof SessionActivityItemKind)[keyof typeof SessionActivityItemKind];
+
+export interface GetSessionActivityInput {
+  id: string;
+}
+
+export interface SessionActivityItem {
+  kind: SessionActivityItemKind;
+  sessionId: string;
+  refId?: string;
+  status?: string;
+  detail?: string;
+  atMs?: number;
+}
+
+export interface GetSessionActivityResult {
+  state: SessionActivityState;
+  items?: SessionActivityItem[];
+  sessionCount?: number;
+  truncated?: boolean;
+  checkedAtMs?: number;
+}
+
 export const SessionTypeView = {
   Branch: 0,
   Root: 1,

@@ -21,6 +21,18 @@ export interface ExecModelIdentity {
   readonly structuredOutputMode?: 'native_strict';
 }
 
+export type ExecModelReplacementTier = 'runtime_selection' | 'runtime_fallback';
+export type ExecModelReplacementReason =
+  | 'runtime_selected_different_effective_model'
+  | 'requested_model_not_in_runtime_catalog';
+
+export interface ExecModelReplacement {
+  readonly requestedModel: ExecModelIdentity;
+  readonly actualModel: ExecModelIdentity;
+  readonly tier: ExecModelReplacementTier;
+  readonly reason: ExecModelReplacementReason;
+}
+
 export interface ExecTokenUsage {
   /** Input, output, cache read and cache write; reasoning is already part of output. */
   readonly totalTokens?: number;
@@ -63,6 +75,8 @@ export interface ExecResult {
   readonly output?: unknown;
   readonly error?: ExecError;
   readonly model?: ExecModelIdentity;
+  readonly requestedModel?: ExecModelIdentity;
+  readonly modelReplacement?: ExecModelReplacement;
   readonly usage?: ExecTokenUsage;
   readonly usageSource?: ExecUsageSource;
   readonly usageIncomplete?: boolean;
@@ -116,6 +130,8 @@ export function createExecResult(
     readonly runId: string;
     readonly outputSchema?: Readonly<Record<string, unknown>>;
     readonly model?: ExecModelIdentity;
+    readonly requestedModel?: ExecModelIdentity;
+    readonly modelReplacement?: ExecModelReplacement;
     readonly usage?: ExecTokenUsage;
     readonly usageSource?: ExecUsageSource;
     readonly usageIncomplete?: boolean;
@@ -139,6 +155,17 @@ export function createExecResult(
     ...(normalized.status === 'succeeded' && validation?.ok ? { output: validation.value } : {}),
     ...(normalized.error ? { error: { ...normalized.error } } : {}),
     ...(options.model ? { model: { ...options.model } } : {}),
+    ...(options.requestedModel ? { requestedModel: { ...options.requestedModel } } : {}),
+    ...(options.modelReplacement
+      ? {
+          modelReplacement: {
+            requestedModel: { ...options.modelReplacement.requestedModel },
+            actualModel: { ...options.modelReplacement.actualModel },
+            tier: options.modelReplacement.tier,
+            reason: options.modelReplacement.reason,
+          },
+        }
+      : {}),
     ...(options.usage ? { usage: { ...options.usage } } : {}),
     ...(options.usageSource !== undefined ? { usageSource: options.usageSource } : {}),
     ...(options.usageIncomplete !== undefined ? { usageIncomplete: options.usageIncomplete } : {}),
@@ -162,6 +189,8 @@ export function isExecResult(value: unknown): value is ExecResult {
     Number.isFinite(value.durationMs) &&
     isExecStatus(value.status) &&
     isModel(value.model) &&
+    isModel(value.requestedModel) &&
+    isModelReplacement(value.modelReplacement) &&
     isUsage(value.usage) &&
     (value.usageSource === undefined ||
       value.usageSource === 'completed_responses' ||
@@ -228,6 +257,20 @@ function isModel(value: unknown): boolean {
     optionalString(value.providerKind) &&
     optionalString(value.protocol) &&
     (value.structuredOutputMode === undefined || value.structuredOutputMode === 'native_strict')
+  );
+}
+
+function isModelReplacement(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isRecord(value)) return false;
+  return (
+    value.requestedModel !== undefined &&
+    isModel(value.requestedModel) &&
+    value.actualModel !== undefined &&
+    isModel(value.actualModel) &&
+    (value.tier === 'runtime_fallback' || value.tier === 'runtime_selection') &&
+    (value.reason === 'requested_model_not_in_runtime_catalog' ||
+      value.reason === 'runtime_selected_different_effective_model')
   );
 }
 

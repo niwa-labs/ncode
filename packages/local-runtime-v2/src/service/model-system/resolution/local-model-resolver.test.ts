@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { streamSimple } from '@earendil-works/pi-ai/compat';
 
+import { ByokKeyPool } from './byok-key-pool.js';
 import { LocalModelResolver, lookupLocalModelLimits } from './local-model-resolver.js';
 import { OPENPLATFORM_THINKING_VARIANTS_CAPABILITY } from './openplatform-thinking.js';
 import { capabilitiesFromModelConfig, modelRefForModel } from './model-ref.js';
@@ -1699,7 +1700,7 @@ describe('Google custom providers', () => {
     });
     expect(resolved.model.api).toBe('google-generative-ai');
     expect(resolved.model.baseUrl).toBe('https://example.com/v1beta');
-    expect(resolved.model.thinkingLevelMap).toBeUndefined();
+    expect(resolved.model.thinkingLevelMap).toEqual({ high: 'high' });
     expect(resolved.thinkingLevel).toBe('high');
     let payload: unknown;
     await streamSimple(
@@ -1717,8 +1718,237 @@ describe('Google custom providers', () => {
       },
     ).result();
     expect(payload).toMatchObject({
-      config: { thinkingConfig: { thinkingLevel: 'HIGH' } },
+      config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'HIGH' } },
     });
     expect(payload).not.toHaveProperty('reasoning');
+  });
+
+  it('forwards xhigh thinking level to XHIGH for Gemini 3+ models', async () => {
+    const config: LocalModelConfig = {
+      reasoning: true,
+      thinking: { effortOptions: ['low', 'medium', 'high', 'xhigh'] },
+    };
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          google: {
+            api: 'google-generative-ai',
+            options: {
+              apiKey: 'offline-key',
+              baseURL: 'https://generativelanguage.googleapis.com',
+            },
+            models: { 'gemini-3.1-pro-preview': config },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'google-xhigh-session',
+      turnId: 'google-xhigh-turn',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: modelRefForModel('custom_provider:google', 'gemini-3.1-pro-preview', config, {
+          thinking: { effort: 'xhigh' },
+        }),
+      },
+    });
+    expect(resolved.model.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta');
+    expect(resolved.model.reasoning).toBe(true);
+    expect(resolved.model.thinkingLevelMap).toEqual({ xhigh: 'xhigh' });
+    expect(resolved.thinkingLevel).toBe('xhigh');
+    let payload: unknown;
+    await streamSimple(
+      resolved.model,
+      { messages: [{ role: 'user', content: 'ping', timestamp: 0 }] },
+      {
+        apiKey: 'offline-key',
+        reasoning: resolved.thinkingLevel,
+        onPayload: (value) => {
+          payload = value;
+          throw new Error('stop before network');
+        },
+      },
+    ).result();
+    expect(payload).toMatchObject({
+      config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'XHIGH' } },
+    });
+  });
+
+  it.each([
+    ['gemini-3-pro-preview', { thinkingLevel: 'LOW' }],
+    ['gemini-pro-latest', { thinkingLevel: 'LOW' }],
+    ['gemini-2.5-pro', { thinkingBudget: 128 }],
+    ['gemini-2.5-flash', { thinkingBudget: 0 }],
+    ['gemma-4-31b-it', { thinkingBudget: 0 }],
+  ] as const)(
+    'keeps model.reasoning enabled so Pi sends the disabled thinkingConfig for %s when effort is off',
+    async (modelId, expectedThinkingConfig) => {
+      const config: LocalModelConfig = {
+        reasoning: true,
+        thinking: { effortOptions: ['off', 'low', 'high'] },
+      };
+      const resolver = new LocalModelResolver({
+        byokConfigGetter: () => ({
+          custom_provider: {
+            google: {
+              api: 'google-generative-ai',
+              options: {
+                apiKey: 'offline-key',
+                baseURL: 'https://example.com/v1beta',
+              },
+              models: { [modelId]: config },
+            },
+          },
+        }),
+      });
+      const resolved = await resolver.resolveModel({
+        sessionId: `google-off-${modelId}`,
+        turnId: 'turn-1',
+        agentConfig: {
+          ...AGENT_CONFIG,
+          model: modelRefForModel('custom_provider:google', modelId, config, {
+            thinking: { effort: 'off' },
+          }),
+        },
+      });
+      expect(resolved.model.reasoning).toBe(true);
+      expect(resolved.thinkingLevel).toBeUndefined();
+      expect(resolved.model.thinkingLevelMap).toEqual({ high: 'off' });
+      let payload: unknown;
+      await streamSimple(
+        resolved.model,
+        { messages: [{ role: 'user', content: 'ping', timestamp: 0 }] },
+        {
+          apiKey: 'offline-key',
+          reasoning: resolved.thinkingLevel,
+          onPayload: (value) => {
+            payload = value;
+            throw new Error('stop before network');
+          },
+        },
+      ).result();
+      expect(payload).toMatchObject({
+        config: { thinkingConfig: expectedThinkingConfig },
+      });
+    },
+  );
+
+  it('sets transportDisablesThinking for thinking-capable Google models without effort selection', async () => {
+    const config: LocalModelConfig = { reasoning: true };
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          google: {
+            api: 'google-generative-ai',
+            options: {
+              apiKey: 'offline-key',
+              baseURL: 'https://example.com/v1beta',
+            },
+            models: { 'gemini-2.5-flash': config },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'google-capable-off',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: {
+          provider: 'custom_provider:google',
+          model_id: 'gemini-2.5-flash',
+          thinking_level: ThinkingLevel.OFF,
+        },
+      },
+    });
+    expect(resolved.model.reasoning).toBe(true);
+    expect(resolved.thinkingLevel).toBeUndefined();
+  });
+
+  it('attaches callLifecycle and picks the first healthy key from byokKeyPool for multi-key providers', async () => {
+    const pool = new ByokKeyPool(() => 1_750_000_000_000);
+    const key1 = 'sk-pool-key-one-11111111';
+    const key2 = 'sk-pool-key-two-22222222';
+    const resolver = new LocalModelResolver({
+      byokKeyPool: pool,
+      byokConfigGetter: () => ({
+        custom_provider: {
+          pool: {
+            api: 'openai-completions',
+            options: {
+              apiKey: key1,
+              apiKeys: [
+                { key: key1, enabled: true },
+                { key: key2, enabled: true },
+              ],
+              baseURL: 'https://pool.example/v1',
+            },
+            models: { 'gpt-test': {} },
+          },
+        },
+      }),
+    });
+
+    const first = await resolver.resolveModel({
+      sessionId: 'pool-s1',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'custom_provider:pool', model_id: 'gpt-test' },
+      },
+    });
+    expect(first.apiKey).toBe(key1);
+    expect(first.callLifecycle).toBeDefined();
+
+    // Rest key1 in the shared pool and confirm resolver now picks key2.
+    const { apiKeyId } = await import('../management/api-keys.js');
+    pool.restKey('pool', apiKeyId(key1), 'rate', { status: 429 });
+    const second = await resolver.resolveModel({
+      sessionId: 'pool-s1',
+      turnId: 'turn-2',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'custom_provider:pool', model_id: 'gpt-test' },
+      },
+    });
+    expect(second.apiKey).toBe(key2);
+    expect(second.callLifecycle).toBeDefined();
+  });
+
+  it('propagates media support and thinkingPrefixBinding flags onto resolved Model', async () => {
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          mm: {
+            api: 'openai-completions',
+            options: { apiKey: 'sk-test', baseURL: 'https://mm.example/v1' },
+            models: { 'mm-1': {} },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'mm-s1',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: {
+          provider: 'custom_provider:mm',
+          model_id: 'mm-1',
+          capabilities: {
+            support_image: true,
+            support_video: false,
+            support_audio: true,
+            thinking_prefix_binding: true,
+          },
+        },
+      },
+    });
+    expect(resolved.model).toMatchObject({
+      supportsImageInput: true,
+      supportsVideoInput: false,
+      audioInput: true,
+      thinkingPrefixBinding: true,
+    });
   });
 });

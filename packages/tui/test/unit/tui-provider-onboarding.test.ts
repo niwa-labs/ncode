@@ -774,3 +774,19 @@ it("keeps the imported list after a failed connection test and saves only once w
     }),
   );
 });
+
+it("describes the Google Generative AI custom format with /models/{id}:streamGenerateContent", () => {
+  const onboarding = new TuiProviderOnboarding({
+    templates: [],
+    onSave: vi.fn(async () => ({ success: true })),
+    onComplete: vi.fn(),
+    onCancel: vi.fn(),
+    requestRender: vi.fn(),
+  });
+  for (const input of ["\r", "Gemini", "\r", "https://generativelanguage.googleapis.com", "\r"]) {
+    onboarding.handleInput(input);
+  }
+  const rendered = stripAnsi(onboarding.render(120).join("\n"));
+  expect(rendered).toContain("Google Generative AI");
+  expect(rendered).toContain("/models/{id}:streamGenerateContent");
+});

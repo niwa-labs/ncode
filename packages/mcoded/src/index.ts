@@ -173,9 +173,11 @@ export { McodedHub } from './hub.js';
 export type { McodedHubOptions } from './hub.js';
 
 export {
+	DEFAULT_SOCKET_PROBE_TIMEOUT_MS,
 	LISTEN_FD_START,
 	McodedDaemon,
 	McodedDaemonError,
+	probeSocketOccupied,
 	readInheritedListenFd,
 } from './daemon.js';
 export type {

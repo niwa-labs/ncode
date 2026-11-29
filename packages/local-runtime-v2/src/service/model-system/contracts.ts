@@ -9,14 +9,29 @@ import type {
   LocalByokConfigDraft,
   LocalDefaultAdvisorWriteInput,
   ModelConfig,
+  ProviderApiKeyConfig,
   ProviderAuthMode,
   ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
 
 import type { ModelProviderApi, ModelProviderSource } from './identity.js';
+import type {
+  ApiKeyProbeResult,
+  ApiKeyRestReason,
+  ApiKeyRestState,
+  ByokKeyPool,
+  ResolvedPoolApiKey,
+} from './resolution/byok-key-pool.js';
 
-export type { LocalByokConfigDraft };
+export type {
+  ApiKeyProbeResult,
+  ApiKeyRestReason,
+  ApiKeyRestState,
+  LocalByokConfigDraft,
+  ProviderApiKeyConfig,
+  ResolvedPoolApiKey,
+};
 export type { ModelProviderSource } from './identity.js';
 
 type LocalModelLimit = Partial<NonNullable<ModelConfig['limit']>>;
@@ -78,10 +93,27 @@ export interface LocalModelConfig extends Omit<
 
 export interface LocalProviderOptions {
   apiKey?: string;
+  apiKeys?: ProviderApiKeyConfig[];
   baseURL?: string;
   authMode?: ProviderAuthMode;
   headers?: Record<string, string>;
   [key: string]: unknown;
+}
+
+export interface ApiKeyDraft {
+  readonly id?: string;
+  readonly name?: string;
+  readonly key?: string;
+  readonly enabled: boolean;
+}
+
+export interface ApiKeyInfo {
+  readonly id: string;
+  readonly name?: string;
+  readonly masked: string;
+  readonly enabled: boolean;
+  readonly rest?: ApiKeyRestState;
+  readonly lastProbe?: ApiKeyProbeResult;
 }
 
 export interface LocalProviderConfig {
@@ -240,6 +272,7 @@ export interface LocalModelResolverOptions {
   readonly streamFn?: StreamFn;
   readonly fetchImpl?: LLMModelConfig['fetch'];
   readonly logger?: LocalModelResolverLogger;
+  readonly byokKeyPool?: ByokKeyPool;
   /** Enables metadata-free custom-provider thinking only for the new TUI product. */
   readonly implicitCustomProviderThinking?: boolean;
 }
@@ -360,6 +393,7 @@ export interface ModelProviderView {
   apiFormat?: string;
   hasApiKey: boolean;
   maskedApiKey?: string;
+  apiKeys?: ApiKeyInfo[];
   headerNames?: string[];
   configRevision?: string;
   models: ModelProviderModelEntry[];
@@ -456,6 +490,7 @@ export interface UserModelProviderCandidateView {
   name?: string;
   baseUrl: string;
   apiKey?: string;
+  apiKeys?: ApiKeyDraft[];
   apiFormat?: string;
   models?: UserModelInputView[];
   headers?: Record<string, string>;
@@ -500,6 +535,7 @@ export interface LocalModelProviderServiceDeps {
   selectModel: (modelKey: string) => Promise<void>;
   now?: () => number;
   randomHex?: () => string;
+  byokKeyPool?: ByokKeyPool;
   /** Enables metadata-free thinking defaults only for the new TUI product. */
   implicitCustomProviderThinking?: boolean;
 }

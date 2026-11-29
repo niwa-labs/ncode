@@ -863,3 +863,27 @@ it("forwards saved-credential discovery and revision-checked model-only updates"
     saveAndUse: false,
   });
 });
+
+it("marks getActiveRun as runningElsewhere when the active turn is owned by another runtime", async () => {
+  const service = cliServiceFixture();
+  (service.getActiveTurn as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+    turnId: "turn-remote",
+    busyReason: "turn" as const,
+    locallyOwned: false,
+    ownedByOtherRuntime: true as const,
+  });
+  const adapter = new TuiRuntimeAdapter(service);
+  const run = await adapter.getActiveRun("session-1");
+  expect(run).toMatchObject({
+    schemaVersion: 1,
+    sessionId: "session-1",
+    state: "running",
+    turnId: "turn-remote",
+    runningElsewhere: true,
+    actions: { steer: false },
+  });
+
+  const localRun = await adapter.getActiveRun("session-1");
+  expect(localRun.runningElsewhere).toBeUndefined();
+  expect(localRun.actions.steer).toBe(true);
+});

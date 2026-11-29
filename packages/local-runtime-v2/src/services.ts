@@ -76,6 +76,7 @@ import {
   type ProductionSessionComposition,
 } from "./application/session/runtime-session-composition.js";
 import { createRuntimeUserApplications } from "./application/session/runtime-user-applications.js";
+import { SessionActivityApplication } from "./application/session/session-activity-application.js";
 import { bindTaskAgentBindingCapture } from "./application/session/task-agent-ready-inventory.js";
 import {
   createSessionTurnLifecycleEvents,
@@ -298,6 +299,7 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly applications: RuntimeApplications;
   /** Process-local product surface implemented by the v2 owner. */
   readonly application: LocalRuntimeApplication;
+  readonly sessionActivity?: SessionActivityApplication;
   readonly plugin: InitializedPluginService["plugin"];
   readonly mcp: McpSettingsService;
   readonly mcpRuntime: InitializedMcpService["runtime"];
@@ -746,6 +748,13 @@ export async function createRuntimeServices(
     lifecycle,
   });
   ownerLifecycle.bind(promptLifecycle);
+  const sessionActivity = createOptionalSessionActivity({
+    owners,
+    sessionSystem,
+    application,
+    goals: options.compatibility.sessionV2.goals,
+    nowMs,
+  });
   return {
     agent: owners.agentApplication,
     safety,
@@ -768,6 +777,7 @@ export async function createRuntimeServices(
     conversation,
     applications: owners.applications,
     application,
+    ...(sessionActivity ? { sessionActivity } : {}),
     plugin: owners.plugin.plugin,
     mcp: owners.mcp.service,
     mcpRuntime: owners.mcp.runtime,
@@ -797,6 +807,33 @@ export async function createRuntimeServices(
         }
       : owners.miniAppComposition.close,
   };
+}
+
+function createOptionalSessionActivity(input: {
+  readonly owners: {
+    readonly turnSystem: TurnSystemOwner;
+    readonly cron?: InitializedCronService;
+  };
+  readonly sessionSystem: SessionSystemOwner;
+  readonly application: LocalRuntimeApplication;
+  readonly goals: V1ServiceCompatibility["sessionV2"]["goals"];
+  readonly nowMs: () => number;
+}): SessionActivityApplication | undefined {
+  const turns = input.owners.turnSystem.inspection;
+  if (!turns) return undefined;
+  const { backgroundTasks, questionnaires, permissions } = input.application;
+  const cron = input.owners.cron?.service;
+  return new SessionActivityApplication({
+    sessions: input.sessionSystem.sessions.repository,
+    turns,
+    queue: input.sessionSystem.queue.committed,
+    ...(backgroundTasks ? { backgroundTasks } : {}),
+    ...(questionnaires ? { questionnaires } : {}),
+    ...(permissions ? { permissions } : {}),
+    goals: input.goals,
+    ...(cron ? { cron } : {}),
+    nowMs: input.nowMs,
+  });
 }
 
 function createRuntimeGlobalEventSubscription(
@@ -1627,6 +1664,9 @@ async function initializeRuntimeTurnSystem(
       // W10: the warmer status rides the owner (`/session`-status surface)
       // and every warmed run cancels with the turn system even when the
       // durable steering composition is absent (default jsonl mode).
+      input.options.compatibility.backgroundTasks.bindNotificationReceipts?.(
+        owner.receipts,
+      );
       const closeTurnSystemPlain = owner.close.bind(owner);
       return {
         ...owner,
@@ -1643,6 +1683,9 @@ async function initializeRuntimeTurnSystem(
     // The composition closes with the turn system — before the session-system
     // close disposes the shared storage worker and backend (lifecycle order:
     // turnSystem.close() runs first in the runtime services lifecycle).
+    input.options.compatibility.backgroundTasks.bindNotificationReceipts?.(
+      owner.receipts,
+    );
     const closeTurnSystem = owner.close.bind(owner);
     return {
       ...owner,

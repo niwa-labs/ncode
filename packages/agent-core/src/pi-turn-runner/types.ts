@@ -25,7 +25,7 @@ import type {
 import type { TSchema } from '@sinclair/typebox';
 import type { ContextWireProjection } from './context-wire.js';
 import type { PiBeforeLlmCallAppendMessage, PiTurnHooks } from './hooks.js';
-import type { LLMRetryOptions } from './llm-retry.js';
+import type { LLMCallLifecycle, LLMRetryOptions } from './llm-retry.js';
 import type { PrepareRequestSnapshotSupplier } from './request-snapshot.js';
 
 export type RuntimeEvent = IRuntimeEvent;
@@ -78,6 +78,8 @@ export interface LLMModelConfig {
    */
   auxiliaryPayloadTransform?: SimpleStreamOptions['onPayload'];
   responseObserver?: SimpleStreamOptions['onResponse'];
+  /** Per-call lifecycle hook (e.g. multi-API-key pool rotation). */
+  callLifecycle?: LLMCallLifecycle;
 }
 
 export interface ToolConfig<TCtx extends ToolExecutionContext = ToolExecutionContext> {
@@ -162,6 +164,7 @@ export function normalizeAbortSource(value: unknown): AbortSource {
  */
 export interface SteeringPollContext {
   readonly boundary: 'mid-turn' | 'exit';
+  readonly workClosed?: boolean;
 }
 
 export interface RunTurnInput<TCtx extends ToolExecutionContext = ToolExecutionContext> {
@@ -239,6 +242,8 @@ export interface RunTurnInput<TCtx extends ToolExecutionContext = ToolExecutionC
   }) => boolean | Promise<boolean>;
   /** Text returned when a provider emits a tool call the host intentionally did not expose. */
   unexpectedToolCallFallback?: string;
+  /** True once the Turn's work window is closed so exit-boundary steering defers cleanly. */
+  isWorkClosed?: () => boolean | Promise<boolean>;
   /**
    * Atomically seals external continuation acceptance once steering is empty.
    * `false` means work won the close race and the runner must poll once more.
@@ -246,6 +251,8 @@ export interface RunTurnInput<TCtx extends ToolExecutionContext = ToolExecutionC
   tryBeginClose?: (context: {
     /** Text from the most recent assistant message at this close boundary. */
     readonly lastAssistantMessage?: string;
+    readonly workClosed?: boolean;
+    readonly final?: boolean;
   }) => boolean | Promise<boolean>;
   /**
    * W04 canonical request-snapshot bridge (W03 C3 RequestSnapshot over the

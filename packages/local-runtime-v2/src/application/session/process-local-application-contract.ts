@@ -68,7 +68,12 @@ type LocalRuntimeBackgroundTaskStatus =
   | "canceled"
   | "lost";
 
-interface LocalRuntimeBackgroundTaskView {
+export interface LocalRuntimeBackgroundTaskNotificationView {
+  readonly state: "pending" | "settled";
+  readonly turnId?: string;
+}
+
+export interface LocalRuntimeBackgroundTaskView {
   readonly taskId: string;
   readonly kind: "bash" | "subagent" | "workflow" | "custom";
   readonly status: LocalRuntimeBackgroundTaskStatus;
@@ -82,13 +87,16 @@ interface LocalRuntimeBackgroundTaskView {
   readonly endedAt?: number;
   readonly deliveredAt?: number;
   readonly lastError?: { readonly message: string };
+  readonly notification?: LocalRuntimeBackgroundTaskNotificationView;
 }
 
-interface LocalRuntimeBackgroundTaskQuery {
+export interface LocalRuntimeBackgroundTaskQuery {
   readonly ownerSessionId: string;
   readonly statuses?: readonly LocalRuntimeBackgroundTaskStatus[];
   readonly kinds?: readonly LocalRuntimeBackgroundTaskView["kind"][];
   readonly undeliveredOnly?: boolean;
+  readonly excludeDeliveryDeferred?: boolean;
+  readonly includeNotification?: boolean;
   readonly limit?: number;
 }
 
@@ -330,6 +338,12 @@ export interface LocalRuntimeApplication {
         name?: string;
         baseUrl: string;
         apiKey?: string;
+        apiKeys?: readonly {
+          readonly id?: string;
+          readonly name?: string;
+          readonly key?: string;
+          readonly enabled: boolean;
+        }[];
         apiFormat?: string;
         models?: readonly ProcessLocalModelInput[];
       };
@@ -340,6 +354,41 @@ export interface LocalRuntimeApplication {
       success: boolean;
       status?: Record<string, unknown>;
       provider?: Record<string, unknown>;
+    }>;
+    testApiKey(input: {
+      candidate: {
+        providerId?: string;
+        expectedRevision?: string;
+        name?: string;
+        baseUrl: string;
+        apiKey?: string;
+        apiKeys?: readonly {
+          readonly id?: string;
+          readonly name?: string;
+          readonly key?: string;
+          readonly enabled: boolean;
+        }[];
+        apiFormat?: string;
+        models?: readonly ProcessLocalModelInput[];
+      };
+      keyIndex: number;
+      modelId?: string;
+    }): Promise<{
+      readonly ok: boolean;
+      readonly status?: number;
+      readonly error?: string;
+      readonly ms?: number;
+      readonly modelId?: string;
+      readonly at: number;
+    }>;
+    unrestApiKey(input: {
+      providerId: string;
+      keyId: string;
+    }): Promise<{
+      readonly id: string;
+      readonly name?: string;
+      readonly masked: string;
+      readonly enabled: boolean;
     }>;
     update(input: {
       providerId: string;

@@ -174,11 +174,12 @@ export function createProcessLocalApplication(
         }),
       discoverCandidate: (candidate) =>
         options.modelProvider.providers.discoverUserModelsCandidate(candidate),
-      saveCandidate: async ({ candidate: { models, ...candidate }, ...request }) => {
+      saveCandidate: async ({ candidate: { models, apiKeys, ...candidate }, ...request }) => {
         const outcome = await options.modelProvider.providers.saveUserModelProviderCandidate({
           ...request,
           candidate: {
             ...candidate,
+            ...(apiKeys ? { apiKeys: apiKeys.map((entry) => ({ ...entry })) } : {}),
             ...(models ? { models: toUserModelInputs(models) } : {}),
           },
         });
@@ -188,6 +189,18 @@ export function createProcessLocalApplication(
           ...(outcome.provider ? { provider: toProviderRecord(outcome.provider) } : {}),
         };
       },
+      testApiKey: async ({ candidate: { models, apiKeys, ...candidate }, keyIndex, modelId }) =>
+        options.modelProvider.providers.testUserModelApiKey({
+          candidate: {
+            ...candidate,
+            ...(apiKeys ? { apiKeys: apiKeys.map((entry) => ({ ...entry })) } : {}),
+            ...(models ? { models: toUserModelInputs(models) } : {}),
+          },
+          keyIndex,
+          ...(modelId !== undefined ? { modelId } : {}),
+        }),
+      unrestApiKey: async ({ providerId, keyId }) =>
+        options.modelProvider.providers.unrestUserModelApiKey({ providerId, keyId }),
       update: async ({ models, ...request }) =>
         options.modelProvider.providers.updateUserProvider({
           ...request,

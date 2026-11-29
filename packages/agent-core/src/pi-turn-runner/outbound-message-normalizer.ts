@@ -40,6 +40,14 @@ const SIBLING_NATIVE_THINKING_APIS = new Set<string>([
 // the only job is "do not get the whole request rejected", and wrongly dropping
 // genuine content costs more than letting a small image through.
 const MIN_PROVIDER_IMAGE_EDGE_PX = 8;
+const MAX_PROVIDER_IMAGE_ASPECT_RATIO = 200;
+
+const UNSUPPORTED_IMAGE_TEXT = '(image omitted: model does not support images)';
+const UNSUPPORTED_TOOL_IMAGE_TEXT = '(tool image omitted: model does not support images)';
+const UNSUPPORTED_VIDEO_TEXT = '(video omitted: model does not support video)';
+const UNSUPPORTED_TOOL_VIDEO_TEXT = '(tool video omitted: model does not support video)';
+
+const INLINE_DOCUMENT_APIS = new Set<string>(['google-generative-ai']);
 
 /**
  * Build the exact temporary message list sent to a target model.
@@ -69,14 +77,16 @@ export function projectAgentMessagesForModel(
   );
   const normalized = normalizeOutboundMessagesForModel(compatible.messages, targetModel);
   const undetermined = new Map<string, number>();
+  const mediaSupport = providerMediaSupport(targetModel);
   // Order matters: projectVideoBlocks turns `video` blocks into `image` blocks,
-  // so the size filter has to run after it or it would miss every
-  // video-derived image.
+  // so inline-document, unsupported-media, size/aspect-ratio, and error-tool-result
+  // filters all run after it on a uniform representation.
   const projected = normalized
     .map(projectVideoBlocks)
-    .map((message) => projectUndersizedImageBlocks(message, undetermined));
-  // Last, so the ceiling counts exactly the images that would be sent: video
-  // frames projected to images count, undersized placeholders do not.
+    .map((message) => projectInlineDocumentBlocks(message, targetModel))
+    .map((message) => projectUnsupportedMediaBlocks(message, mediaSupport))
+    .map((message) => projectUndersizedImageBlocks(message, undetermined))
+    .map((message) => projectErrorToolResultImages(message, targetModel));
   // Last, so the ceiling counts exactly the images that would be sent: video
   // frames projected to images count, undersized placeholders do not. Models
   // that cache by prefix keep every image; compaction removes them instead.
@@ -272,6 +282,130 @@ function projectVideoBlocks(message: Message): Message {
   return changed ? ({ ...message, content } as Message) : message;
 }
 
+interface ProviderMediaSupport {
+  readonly image: boolean;
+  readonly video: boolean;
+}
+
+function providerMediaSupport(model: Model<Api>): ProviderMediaSupport {
+  const flagged = model as {
+    readonly supportsImageInput?: boolean;
+    readonly supportsVideoInput?: boolean;
+  };
+  const fallback = Array.isArray(model.input) ? model.input.includes('image') : true;
+  return {
+    image: flagged.supportsImageInput ?? fallback,
+    video: flagged.supportsVideoInput ?? fallback,
+  };
+}
+
+function isInlineDocumentMime(mimeType: unknown): mimeType is string {
+  if (typeof mimeType !== 'string') return false;
+  const normalized = mimeType.toLowerCase();
+  return normalized.startsWith('audio/') || normalized === 'application/pdf';
+}
+
+function isNonImageMediaMime(mimeType: string): boolean {
+  return mimeType.toLowerCase().startsWith('video/') || isInlineDocumentMime(mimeType);
+}
+
+function projectInlineDocumentBlocks(message: Message, model: Model<Api>): Message {
+  if (
+    INLINE_DOCUMENT_APIS.has(model.api) ||
+    typeof message.content === 'string' ||
+    !Array.isArray(message.content)
+  ) {
+    return message;
+  }
+  let changed = false;
+  const content = message.content.map((block) => {
+    if (!block || typeof block !== 'object') return block;
+    const candidate = block as { type?: unknown; mimeType?: unknown };
+    if (candidate.type !== 'image' || !isInlineDocumentMime(candidate.mimeType)) return block;
+    changed = true;
+    const label = candidate.mimeType.toLowerCase() === 'application/pdf' ? 'PDF' : 'audio';
+    return {
+      type: 'text' as const,
+      text: `[${label} omitted: the current model cannot read ${candidate.mimeType} inline]`,
+    };
+  });
+  return changed ? ({ ...message, content } as Message) : message;
+}
+
+function projectUnsupportedMediaBlocks(message: Message, support: ProviderMediaSupport): Message {
+  if (
+    (support.image && support.video) ||
+    (message.role !== 'user' && message.role !== 'toolResult') ||
+    typeof message.content === 'string' ||
+    !Array.isArray(message.content)
+  ) {
+    return message;
+  }
+  const isTool = message.role === 'toolResult';
+  let changed = false;
+  const content: typeof message.content = [];
+  for (const block of message.content) {
+    const replacement = unsupportedMediaPlaceholder(block, support, isTool);
+    if (replacement === undefined) {
+      content.push(block);
+      continue;
+    }
+    changed = true;
+    const last = content.at(-1);
+    if (last?.type === 'text' && last.text === replacement) continue;
+    content.push({ type: 'text', text: replacement });
+  }
+  return changed ? ({ ...message, content } as Message) : message;
+}
+
+function unsupportedMediaPlaceholder(
+  block: unknown,
+  support: ProviderMediaSupport,
+  isTool: boolean,
+): string | undefined {
+  if (!block || typeof block !== 'object') return undefined;
+  const candidate = block as { type?: unknown; mimeType?: unknown };
+  if (candidate.type !== 'image') return undefined;
+  const mime = typeof candidate.mimeType === 'string' ? candidate.mimeType.toLowerCase() : '';
+  if (mime.startsWith('video/')) {
+    return support.video ? undefined : isTool ? UNSUPPORTED_TOOL_VIDEO_TEXT : UNSUPPORTED_VIDEO_TEXT;
+  }
+  if (!(mime.startsWith('audio/') || mime === 'application/pdf') && !support.image) {
+    return isTool ? UNSUPPORTED_TOOL_IMAGE_TEXT : UNSUPPORTED_IMAGE_TEXT;
+  }
+  return undefined;
+}
+
+/**
+ * Reason the model provider would reject an image's pixel dimensions, or
+ * `undefined` when the image is acceptable or its dimensions cannot be read.
+ */
+export function imageDataRejectionReason(data: unknown, mimeType?: unknown): string | undefined {
+  const size = imageDimensions(data, mimeType);
+  return size ? providerImageDimensionRejectionReason(size.width, size.height) : undefined;
+}
+
+function providerImageDimensionPlaceholder(width: number, height: number): string | undefined {
+  const reason = providerImageDimensionRejectionReason(width, height);
+  return reason === undefined ? undefined : `[image omitted: ${reason}]`;
+}
+
+function providerImageDimensionRejectionReason(width: number, height: number): string | undefined {
+  const minEdge = Math.min(width, height);
+  if (minEdge < MIN_PROVIDER_IMAGE_EDGE_PX) {
+    return `${width}x${height} px is below the ${MIN_PROVIDER_IMAGE_EDGE_PX} px minimum edge required by the model provider`;
+  }
+  const ratio = Math.max(width, height) / minEdge;
+  if (ratio > MAX_PROVIDER_IMAGE_ASPECT_RATIO) {
+    return `${width}x${height} px has an aspect ratio of ${formatAspectRatio(ratio)}:1, above the ${MAX_PROVIDER_IMAGE_ASPECT_RATIO}:1 maximum the model provider accepts. Crop it into less elongated pieces to send it again`;
+  }
+  return undefined;
+}
+
+function formatAspectRatio(ratio: number): string {
+  return String(Math.floor(ratio * 100) / 100);
+}
+
 /**
  * Replace images the provider would reject for being degenerate with a text
  * placeholder, on the temporary request copy only.
@@ -295,21 +429,45 @@ function projectUndersizedImageBlocks(
     const size = imageDimensions(candidate.data, candidate.mimeType);
     if (!size) {
       // The size check itself still ran above and still applies: only the
-      // telemetry skips blocks projected from `video`, which keep their
-      // `video/*` mimeType and are unparseable by design. Counting them would
-      // pre-pollute the very signal this counter exists to surface.
+      // telemetry skips blocks projected from video, audio or PDF, which keep
+      // their source mimeType and are unparseable by design. Counting them
+      // would pre-pollute the very signal this counter exists to surface.
       const mimeType = typeof candidate.mimeType === 'string' ? candidate.mimeType : 'unknown';
-      if (!mimeType.toLowerCase().startsWith('video/')) {
+      if (!isNonImageMediaMime(mimeType)) {
         undetermined.set(mimeType, (undetermined.get(mimeType) ?? 0) + 1);
       }
       return block;
     }
-    if (Math.min(size.width, size.height) >= MIN_PROVIDER_IMAGE_EDGE_PX) return block;
+    const placeholder = providerImageDimensionPlaceholder(size.width, size.height);
+    if (placeholder === undefined) return block;
     changed = true;
     return {
       type: 'text' as const,
-      text: `[image omitted: ${size.width}x${size.height} px is below the ${MIN_PROVIDER_IMAGE_EDGE_PX} px minimum edge required by the model provider]`,
+      text: placeholder,
     };
   });
   return changed ? ({ ...message, content } as Message) : message;
+}
+
+function projectErrorToolResultImages(message: Message, model: Model<Api>): Message {
+  if (
+    model.api !== 'anthropic-messages' ||
+    message.role !== 'toolResult' ||
+    !message.isError ||
+    !Array.isArray(message.content) ||
+    !message.content.some((block) => block.type === 'image')
+  ) {
+    return message;
+  }
+  return {
+    ...message,
+    content: message.content.map((block) =>
+      block.type === 'image'
+        ? {
+            type: 'text' as const,
+            text: '[image omitted: the model provider accepts only text in a failed tool result]',
+          }
+        : block,
+    ),
+  };
 }

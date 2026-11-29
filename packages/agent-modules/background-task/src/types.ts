@@ -107,6 +107,8 @@ export interface TaskQuery {
   includeArchived?: boolean;
   /** When true, only return tasks whose completion has not yet been delivered. */
   undeliveredOnly?: boolean;
+  /** When true, exclude tasks whose completion delivery was explicitly deferred. */
+  excludeDeliveryDeferred?: boolean;
 }
 
 export interface TaskListResult {

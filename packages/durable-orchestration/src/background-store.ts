@@ -488,6 +488,9 @@ function matchesQuery(task: BackgroundTask, query: TaskQuery): boolean {
 		if (task.endedAt === undefined) return false;
 		if (task.deliveredAt !== undefined) return false;
 	}
+	if (query.excludeDeliveryDeferred === true && task.metadata?.deliveryDeferred === true) {
+		return false;
+	}
 	return true;
 }
 

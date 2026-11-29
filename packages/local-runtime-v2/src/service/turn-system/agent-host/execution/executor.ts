@@ -498,6 +498,7 @@ export class LocalRuntimeTurnExecutor<
             const notice = await childBash?.poll({
               wait:
                 context?.boundary === 'exit' &&
+                context?.workClosed !== true &&
                 messages.length === 0 &&
                 !continuation.shouldStopAfterSteering?.(),
               readTaskIds: terminalTaskOutputReadIds,
@@ -508,6 +509,15 @@ export class LocalRuntimeTurnExecutor<
           }
         },
         shouldStopAfterSteering: continuation.shouldStopAfterSteering,
+        ...(this.options.resolveIsWorkClosed
+          ? (() => {
+              const isWorkClosed = this.options.resolveIsWorkClosed({
+                sessionId: input.lease.sessionId,
+                turnId: input.lease.turnId,
+              });
+              return isWorkClosed ? { isWorkClosed } : {};
+            })()
+          : {}),
         tryBeginClose: continuation.tryBeginClose,
         // Reactive subagents §1.7 (wave 3): the accepted-owner-input
         // generation probe of the steering composition's native wait binding;
@@ -1020,11 +1030,10 @@ function pluginHookTranscriptCleanup(
 }
 
 /**
- * Order is load-bearing: `runBeforeLLM` ends the before-LLM decision pipeline
- * as soon as a hook returns `appendMessage`, so a request-only reminder placed
- * after an appending hook is silently skipped for that request. The budget
- * reminder is request-only and therefore always precedes the background
- * cadence reminder, which appends.
+ * Combine durable hidden reminder hooks that run after compaction hooks.
+ * `runBeforeLLM` supports multiple `appendMessage` hooks in sequence, so both
+ * the execution budget reminder and background cadence reminder can append on
+ * the same request without shadowing each other.
  */
 function afterCompactionReminderHooks(
   budgetReminder: PiBeforeLlmCallHook | undefined,

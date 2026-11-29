@@ -83,6 +83,7 @@ export function createTurnSystemMessageDelivery(
                 ? { userMessageId: input.userMessageId ?? input.delivery?.userMessageId }
                 : {}),
               ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
+              ...(input.receiptAliases?.length ? { receiptAliases: input.receiptAliases } : {}),
               ...(input.admissionPriority ? { admissionPriority: input.admissionPriority } : {}),
               ...(input.resume ? { resume: input.resume } : {}),
               ...(input.delivery?.preDelivery ? { preDelivery: input.delivery.preDelivery } : {}),

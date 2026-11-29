@@ -33,6 +33,7 @@ export const LLM_ERROR_REASONS = [
   'overloaded',
   'network',
   'empty_response',
+  'reply_loop',
   'unknown',
   'length',
 ] as const;
@@ -220,7 +221,18 @@ const CHROMIUM_TIMEOUT_MESSAGE_RE = /\bnet::ERR_(?:TIMED_OUT|CONNECTION_TIMED_OU
  * always fails again, so this is never a transient condition.
  */
 const LLM_IMAGE_LIMIT_MESSAGE_RE =
-  /\btoo many images\b|\b(?:max|maximum) (?:number of |of \d+ )?images\b|\bnumber of images\b[^.]{0,40}\bexceed|\bimages? (?:count |limit )?exceed(?:s|ed)?\b|\bat most \d+ images?\b/i;
+  /\btoo many images\b|\b(?:max|maximum) (?:number of |of \d+ )?images\b|\bnumber of images\b[^.]{0,40}\bexceed|\bimages? (?:count |limit )?exceed(?:s|ed)?\b|\bat most \d+ images?\b|\bImageCountLimitExceeded/i;
+/**
+ * Provider rejected media content attached to the request (e.g. corrupt or
+ * undecodable image/video with MiniMax error code 2013).
+ */
+const LLM_MEDIA_REJECTION_RES: readonly RegExp[] = [
+  /\binvalid params?,\s*\d{3}\s*\(2013\)/i,
+  /\binvalid params?\b[^()]{0,300}?\b(?:video|image)(?:'s|s)?\b[^()]{0,300}?\(2013\)/i,
+];
+/** Provider rejected the request for carrying more videos or images than allowed. */
+const LLM_MEDIA_COUNT_LIMIT_RE =
+  /\bthe num of (video|image)s? is larger than the limit:\s*(\d+)/i;
 /** OpenAI/Anthropic-style error type for a request the provider will never accept as sent. */
 const LLM_INVALID_REQUEST_MESSAGE_RE = /\binvalid_request_error\b/i;
 /**
@@ -232,22 +244,41 @@ const LLM_INVALID_REQUEST_MESSAGE_RE = /\binvalid_request_error\b/i;
  * rejected again on every resend; fewer or smaller images may fit.
  */
 const LLM_REQUEST_TOO_LARGE_MESSAGE_RES: readonly RegExp[] = [
-  /\brequest_too_large\b|\bREQUEST_BODY_TOO_LARGE\b/i,
+  /\brequest_too_large\b|\bREQUEST_BODY_TOO_LARGE\b|\bpayload_too_large\b|\bimage_too_large\b/i,
   /\brequest entity too large\b|\bpayload too large\b/i,
   /\binput is too long\b/i,
   /\b(?:request|body)(?: body)? (?:is )?too large\b/i,
   /\bexceeds? (?:the )?max(?:imum)? (?:allowed )?(?:request |body |payload )?size\b/i,
+  /\blength limit exceeded\b/i,
+  /\brequest payload size exceeds the limit\b/i,
+  /\bRequestSizeLimitExceeded\b|\brequest size exceeds? max\b/i,
+  /\btotal message size \d+ exceeds limit\b/i,
+  /\binvalid '(?:messages|input)\b[^']*': string too long\b/i,
   /\b413\b/,
   /\bimages? (?:exceeds?|is too large|too large)\b/i,
   /\bimage dimensions? exceeds?\b/i,
+  /\bexceeded limit on max bytes per data-uri item\b|\bmultimodal file size is too large\b/i,
+  /\bimage size must be greater than zero and cannot exceed\b|\bimage is below \d+ ?MB\b/i,
+  /\bmaximum of \d+ PDF pages\b/i,
 ];
 /**
  * The prompt is over the model context window. Kept to unambiguous provider
  * shapes; MiniMax reports it as `invalid params, context window exceeds limit
  * (2013)`, so the bare 2013 code (a generic invalid-params code) is not used.
  */
-const LLM_CONTEXT_OVERFLOW_MESSAGE_RE =
-  /\bprompt is too long\b|\bcontext window exceeds limit\b|\bexceeds the context window\b|\bmaximum context length\b|\binput is too long for requested model\b|\bcontext[_ ]length[_ ]exceeded\b|\bmodel_context_window_exceeded\b/i;
+const LLM_CONTEXT_OVERFLOW_MESSAGE_RES: readonly RegExp[] = [
+  /\bprompt is too long\b|\bexceeds? (?:the )?context limit\b/i,
+  /\bcontext window exceeds limit\b/i,
+  /\bexceeds the context window\b|\binput tokens exceed the configured limit\b/i,
+  /\bmaximum context length\b|\bmodel'?s maximum context limit\b/i,
+  /\binput is too long for requested model\b|\bprompt tokens \(\d+\) exceed model maximum\b/i,
+  /\bcontext[_ ]length[_ ]exceeded\b|\bmodel_context_window_exceeded\b/i,
+  /\bexceeds the maximum number of tokens allowed\b|\binput token count is \d+ but model only supports up to\b/i,
+  /\bexceeded model token limit\b|\bsupports only \d+k context\b|\bmodel max length exceeded\b/i,
+  /\bprompt exceeds max(?:imum)? length\b|prompt\s*超长|\btokens in request more than max tokens allowed\b/i,
+  /\brange of input length should be\b|\btotal message token length exceeds? model limit\b/i,
+  /\bis longer than the model'?s context length\b|\bexceeds the available context size\b/i,
+];
 const LLM_USAGE_LIMIT_UPSTREAM_STATUS_CODES = [2056, 2067] as const;
 const LLM_USAGE_LIMIT_UPSTREAM_STATUS_CODE_SET = new Set<number>(
   LLM_USAGE_LIMIT_UPSTREAM_STATUS_CODES,
@@ -318,7 +349,7 @@ export function normalizeLLMError(input: LLMErrorInput): NormalizedLLMError {
       if (LLM_IMAGE_LIMIT_MESSAGE_RE.test(boundedVisible)) signals.add('image_limit');
       if (LLM_INVALID_REQUEST_MESSAGE_RE.test(boundedVisible)) signals.add('invalid_request');
       if (isLLMRequestTooLargeMessage(boundedVisible)) signals.add('request_too_large');
-      if (LLM_CONTEXT_OVERFLOW_MESSAGE_RE.test(boundedVisible)) signals.add('context_overflow');
+      if (isLLMContextOverflowMessage(boundedVisible)) signals.add('context_overflow');
     }
     applyNumericSignals(facts, signals);
     return { facts, ...(message ? { sanitizedMessage: message } : {}) };
@@ -336,6 +367,36 @@ export function isLLMImageLimitMessage(message: string | undefined): boolean {
 }
 
 /**
+ * True when an LLM error message reports that the provider rejected attached
+ * media content (e.g. corrupt/undecodable image or video) rather than context
+ * overflow, request size, or an explicit media count limit.
+ */
+export function isLLMMediaRejectionMessage(value: string | undefined): boolean {
+  if (typeof value !== 'string' || !value) return false;
+  if (LLM_MEDIA_COUNT_LIMIT_RE.test(value)) return false;
+  if (isLLMContextOverflowMessage(value) || isLLMRequestTooLargeMessage(value)) return false;
+  return LLM_MEDIA_REJECTION_RES.some((re) => re.test(value));
+}
+
+/**
+ * Parse a provider error reporting that the request carried more images or
+ * videos than allowed, returning the media kind and numeric ceiling.
+ */
+export function parseLLMMediaCountLimit(
+  value: string | undefined,
+): { readonly media: 'image' | 'video'; readonly limit: number } | undefined {
+  if (typeof value !== 'string') return undefined;
+  const match = LLM_MEDIA_COUNT_LIMIT_RE.exec(value);
+  if (!match?.[1] || !match[2]) return undefined;
+  const limit = Number(match[2]);
+  if (!Number.isSafeInteger(limit) || limit < 0) return undefined;
+  return {
+    media: match[1].toLowerCase() === 'image' ? 'image' : 'video',
+    limit,
+  };
+}
+
+/**
  * True when an LLM error message reports a request over a size limit. Retry
  * classification and request media recovery both read it, so a rejection is
  * either recovered at once or not treated as a size rejection at all.
@@ -346,6 +407,14 @@ export function isLLMRequestTooLargeMessage(message: string | undefined): boolea
   return (
     typeof message === 'string' &&
     LLM_REQUEST_TOO_LARGE_MESSAGE_RES.some((pattern) => pattern.test(message))
+  );
+}
+
+/** True when an LLM error message reports a prompt exceeding the model context window. */
+export function isLLMContextOverflowMessage(message: string | undefined): boolean {
+  return (
+    typeof message === 'string' &&
+    LLM_CONTEXT_OVERFLOW_MESSAGE_RES.some((pattern) => pattern.test(message))
   );
 }
 
@@ -745,7 +814,7 @@ function applyMessageSignals(
   if (LLM_IMAGE_LIMIT_MESSAGE_RE.test(message)) signals.add('image_limit');
   if (LLM_INVALID_REQUEST_MESSAGE_RE.test(message)) signals.add('invalid_request');
   if (isLLMRequestTooLargeMessage(message)) signals.add('request_too_large');
-  if (LLM_CONTEXT_OVERFLOW_MESSAGE_RE.test(message)) signals.add('context_overflow');
+  if (isLLMContextOverflowMessage(message)) signals.add('context_overflow');
   const hasStructuredError =
     facts.existingProtocolCode !== undefined || effectiveHttpStatus(facts) !== undefined;
   if (!hasStructuredError && /\b(content.?filter|content.?policy|safety|blocked)\b/i.test(message))

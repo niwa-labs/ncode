@@ -5,6 +5,8 @@ import type {
   McodeCreateProviderInput,
   McodeDiscoverProviderModelsInput,
   McodeMiniMaxModelSource,
+  McodeProviderApiKey,
+  McodeProviderApiKeyProbeResult,
   McodeProviderRuntimePort,
   McodeSaveProviderCandidateInput,
   McodeSaveProviderCandidateResult,
@@ -12,6 +14,7 @@ import type {
   McodeProviderTestResult,
   McodeProviderView,
   McodeRuntimeProviderView,
+  McodeTestProviderApiKeyInput,
   McodeUpdateProviderInput,
 } from './contract.js';
 import { isModelProviderApiFormat } from './contract.js';
@@ -151,6 +154,20 @@ export class McodeProviderApplication {
       ? this.port.testUserModel(providerId, modelId)
       : this.port.testUserModelProvider(providerId);
   }
+
+  testApiKey(input: McodeTestProviderApiKeyInput): Promise<McodeProviderApiKeyProbeResult> {
+    if (!this.port.testUserModelApiKey) {
+      return Promise.reject(new Error('API key testing is unavailable in this host.'));
+    }
+    return this.port.testUserModelApiKey(input);
+  }
+
+  unrestApiKey(providerId: string, keyId: string): Promise<McodeProviderApiKey> {
+    if (!this.port.unrestUserModelApiKey) {
+      return Promise.reject(new Error('API key unresting is unavailable in this host.'));
+    }
+    return this.port.unrestUserModelApiKey(providerId, keyId);
+  }
 }
 
 function normalizeCodexOAuthProvider(status: McodeCodexOAuthStatus): McodeProviderView {
@@ -190,6 +207,26 @@ function normalizeCustomProvider(provider: McodeRuntimeProviderView): McodeProvi
     ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
     hasApiKey: Boolean(provider.hasApiKey),
     ...(provider.maskedApiKey ? { maskedApiKey: provider.maskedApiKey } : {}),
+    ...(provider.apiKeys && provider.apiKeys.length > 0
+      ? {
+          apiKeys: provider.apiKeys.map((entry) => ({
+            id: entry.id,
+            ...(entry.name ? { name: entry.name } : {}),
+            masked: entry.masked,
+            enabled: entry.enabled,
+            ...(entry.rest
+              ? {
+                  rest: {
+                    reason: entry.rest.reason,
+                    until: entry.rest.until,
+                    ...(entry.rest.status !== undefined ? { status: entry.rest.status } : {}),
+                  },
+                }
+              : {}),
+            ...(entry.lastProbe ? { lastProbe: { ...entry.lastProbe } } : {}),
+          })),
+        }
+      : {}),
     models: (provider.models ?? []).map((model) => ({
       modelId: model.modelId,
       ...(model.displayName ? { displayName: model.displayName } : {}),

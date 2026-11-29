@@ -8,10 +8,16 @@ import type { TuiTurnRunOutcome } from "../application/turn-run-outcome.js";
 import type {
   TuiConfigurationPort,
   TuiInspectionPort,
+  TuiSession,
   TuiSessionPort,
 } from "../runtime/port.js";
 import type { TuiModel, TuiSessionUsageRow } from "../types/runtime-models.js";
-import type { ExecModelIdentity, ExecResult, ExecTokenUsage } from "./contract.js";
+import type {
+  ExecModelIdentity,
+  ExecModelReplacement,
+  ExecResult,
+  ExecTokenUsage,
+} from "./contract.js";
 import { loadTurnHistory } from "./supervisor.js";
 
 /** What reading a Turn's model and usage needs from the Runtime. */
@@ -19,10 +25,43 @@ export type ExecutionFactsRuntime = Pick<TuiSessionPort, "listMessagePage"> &
   Pick<TuiInspectionPort, "getSessionUsage"> &
   Pick<TuiConfigurationPort, "listModels">;
 
+export type ModelReplacementFactsRuntime = Pick<TuiInspectionPort, "getSessionUsage"> &
+  Pick<TuiConfigurationPort, "listModels">;
+
+export interface RequestedModelReference {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly variant?: string;
+}
+
 export type ExecutionFacts = Pick<
   ExecResult,
-  "model" | "usage" | "usageSource" | "usageIncomplete"
+  | "model"
+  | "requestedModel"
+  | "modelReplacement"
+  | "usage"
+  | "usageSource"
+  | "usageIncomplete"
 >;
+
+export type ModelReplacementFacts = Pick<
+  ExecResult,
+  "requestedModel" | "modelReplacement"
+>;
+
+export function sessionExplicitModel(
+  session: Pick<TuiSession, "model"> | undefined,
+): RequestedModelReference | undefined {
+  const providerId = session?.model?.providerId?.trim();
+  const modelId = session?.model?.modelId?.trim();
+  if (!providerId || !modelId) return undefined;
+  const variant = session?.model?.variant;
+  return {
+    providerId,
+    modelId,
+    ...(variant !== undefined ? { variant } : {}),
+  };
+}
 
 /**
  * The model that answered and the token usage of one Turn, read from the
@@ -34,6 +73,7 @@ export async function resolveExecutionFacts(
   sessionId: string,
   turnId: string,
   outcome: Pick<TuiTurnRunOutcome, "status" | "model" | "usage" | "usageResponses" | "usageIncomplete">,
+  requestedModel?: RequestedModelReference,
 ): Promise<ExecutionFacts> {
   // Diagnostics must not hold the terminal result open when an inspection RPC stalls.
   const controller = new AbortController();
@@ -56,22 +96,18 @@ export async function resolveExecutionFacts(
     ),
   ]).finally(() => clearTimeout(timer));
   const rows = usage?.rows?.filter((row) => row.turnId === turnId) ?? [];
-  const actualModel = [...rows]
-    .reverse()
-    .find((row) => row.model?.trim())
-    ?.model?.trim();
-  const fallbackModel = outcome.model
-    ? `${outcome.model.providerId}/${outcome.model.modelId}`
+  const model = resolveActualModel(rows, models, outcome);
+  const requestedIdentity = requestedModel
+    ? resolveModelIdentity(
+        `${requestedModel.providerId}/${requestedModel.modelId}`,
+        models,
+        requestedModel.variant,
+      )
     : undefined;
-  const selectedModel = models.find((candidate) => candidate.selected === true);
-  const selectedReference = selectedModel
-    ? `${selectedModel.providerId}/${selectedModel.modelId}`
-    : undefined;
-  const model = resolveModelIdentity(
-    actualModel ?? fallbackModel ?? selectedReference,
-    models,
-    outcome.model?.variant,
-  );
+  const modelReplacement =
+    requestedModel && requestedIdentity && model
+      ? buildModelReplacement(requestedModel, requestedIdentity, model, models)
+      : undefined;
   const responses = [...(outcome.usageResponses ?? [])];
   const historyIds = new Set<string>();
   for (const message of history?.messages ?? []) {
@@ -110,6 +146,8 @@ export async function resolveExecutionFacts(
       false);
   return {
     ...(model ? { model } : {}),
+    ...(requestedIdentity ? { requestedModel: requestedIdentity } : {}),
+    ...(modelReplacement ? { modelReplacement } : {}),
     ...(tokenUsage ? { usage: tokenUsage } : {}),
     usageSource: responseUsage
       ? "completed_responses"
@@ -117,6 +155,100 @@ export async function resolveExecutionFacts(
         ? "analytics_fallback"
         : "unavailable",
     usageIncomplete: !responseUsage || usageIncomplete,
+  };
+}
+
+export async function resolveModelReplacementFacts(
+  runtime: ModelReplacementFactsRuntime,
+  sessionId: string,
+  turnId: string,
+  outcome: Pick<TuiTurnRunOutcome, "model">,
+  requestedModel?: RequestedModelReference,
+): Promise<ModelReplacementFacts> {
+  if (!requestedModel) return {};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1_000);
+  const [usage, models] = await Promise.all([
+    readExecutionFact(
+      () => runtime.getSessionUsage(sessionId),
+      undefined,
+      controller.signal,
+    ),
+    readExecutionFact(
+      () => runtime.listModels(sessionId),
+      [],
+      controller.signal,
+    ),
+  ]).finally(() => clearTimeout(timer));
+  const rows = usage?.rows?.filter((row) => row.turnId === turnId) ?? [];
+  const actual = resolveActualModel(rows, models, outcome);
+  const requestedIdentity = resolveModelIdentity(
+    `${requestedModel.providerId}/${requestedModel.modelId}`,
+    models,
+    requestedModel.variant,
+  );
+  if (!actual || !requestedIdentity) {
+    return requestedIdentity ? { requestedModel: requestedIdentity } : {};
+  }
+  const modelReplacement = buildModelReplacement(
+    requestedModel,
+    requestedIdentity,
+    actual,
+    models,
+  );
+  return {
+    requestedModel: requestedIdentity,
+    ...(modelReplacement ? { modelReplacement } : {}),
+  };
+}
+
+function resolveActualModel(
+  rows: readonly TuiSessionUsageRow[],
+  models: readonly TuiModel[],
+  outcome: Pick<TuiTurnRunOutcome, "model">,
+): ExecModelIdentity | undefined {
+  const actualModel = [...rows]
+    .reverse()
+    .find((row) => row.model?.trim())
+    ?.model?.trim();
+  const fallbackModel = outcome.model
+    ? `${outcome.model.providerId}/${outcome.model.modelId}`
+    : undefined;
+  const selectedModel = models.find((candidate) => candidate.selected === true);
+  const selectedReference = selectedModel
+    ? `${selectedModel.providerId}/${selectedModel.modelId}`
+    : undefined;
+  return resolveModelIdentity(
+    actualModel ?? fallbackModel ?? selectedReference,
+    models,
+    outcome.model?.variant,
+  );
+}
+
+export function buildModelReplacement(
+  requested: RequestedModelReference,
+  requestedIdentity: ExecModelIdentity,
+  actual: ExecModelIdentity,
+  models: readonly TuiModel[],
+): ExecModelReplacement | undefined {
+  if (
+    requested.providerId === actual.providerId &&
+    requested.modelId === actual.modelId
+  ) {
+    return undefined;
+  }
+  const inCatalog = models.some(
+    (candidate) =>
+      candidate.providerId === requested.providerId &&
+      candidate.modelId === requested.modelId,
+  );
+  return {
+    requestedModel: requestedIdentity,
+    actualModel: actual,
+    tier: inCatalog ? "runtime_selection" : "runtime_fallback",
+    reason: inCatalog
+      ? "runtime_selected_different_effective_model"
+      : "requested_model_not_in_runtime_catalog",
   };
 }
 

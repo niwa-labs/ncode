@@ -284,3 +284,157 @@ function discoveredUrls(fetchImpl: unknown): string[] {
   const calls = (fetchImpl as { mock: { calls: unknown } }).mock.calls;
   return (calls as Array<[string, RequestInit]>).map(([url]) => url);
 }
+
+describe('ModelDiscoveryClient Google Gemini pagination', () => {
+  it('uses x-goog-api-key without Bearer/x-api-key, paginates nextPageToken, strips models/, and filters generateContent', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url === 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000') {
+        return new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedGenerationMethods: ['generateContent', 'countTokens'],
+              },
+              {
+                name: 'models/text-embedding-004',
+                displayName: 'Text Embedding 004',
+                supportedGenerationMethods: ['embedContent'],
+              },
+            ],
+            nextPageToken: 'page-2',
+          }),
+          { status: 200 },
+        );
+      }
+      if (
+        url ===
+        'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=page-2'
+      ) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-3.1-pro-preview',
+                displayName: 'Gemini 3.1 Pro Preview',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'gemini-custom-proxy',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('unexpected', { status: 404 });
+    });
+    const client = new ModelDiscoveryClient(fetchImpl as unknown as typeof fetch);
+
+    const result = await client.discover({
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/models?key=ignored',
+      apiKey: 'goog-secret',
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      models: [
+        { modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
+        { modelId: 'gemini-3.1-pro-preview', displayName: 'Gemini 3.1 Pro Preview' },
+        { modelId: 'gemini-custom-proxy' },
+      ],
+    });
+    expect(discoveredUrls(fetchImpl)).toEqual([
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000',
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=page-2',
+    ]);
+    const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
+    const headers = new Headers(calls[0]?.[1]?.headers);
+    expect(headers.get('x-goog-api-key')).toBe('goog-secret');
+    expect(headers.get('authorization')).toBeNull();
+    expect(headers.get('x-api-key')).toBeNull();
+  });
+
+  it('caps Gemini model pagination at 20 pages', async () => {
+    let page = 0;
+    const fetchImpl = vi.fn(async () => {
+      page += 1;
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: `models/gemini-page-${page}`,
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+          nextPageToken: `token-${page + 1}`,
+        }),
+        { status: 200 },
+      );
+    });
+    const client = new ModelDiscoveryClient(fetchImpl as unknown as typeof fetch);
+
+    const result = await client.discover({
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/',
+      apiKey: 'goog-secret',
+    });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(20);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.models).toHaveLength(20);
+      expect(result.models[0]?.modelId).toBe('gemini-page-1');
+      expect(result.models[19]?.modelId).toBe('gemini-page-20');
+    }
+  });
+
+  it('stops Gemini pagination immediately on repeated nextPageToken and supports OpenAI-style data payloads', async () => {
+    const repeatedFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+          nextPageToken: 'stuck-token',
+        }),
+        { status: 200 },
+      ),
+    );
+    const repeatedClient = new ModelDiscoveryClient(repeatedFetch as unknown as typeof fetch);
+    const repeatedResult = await repeatedClient.discover({
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'goog-secret',
+    });
+    expect(repeatedFetch).toHaveBeenCalledTimes(2);
+    expect(repeatedResult).toEqual({
+      ok: true,
+      models: [{ modelId: 'gemini-2.5-pro' }],
+    });
+
+    const openAiCompatFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const compatClient = new ModelDiscoveryClient(openAiCompatFetch as unknown as typeof fetch);
+    const compatResult = await compatClient.discover({
+      api: 'google-generative-ai',
+      baseUrl: 'https://proxy.example.com/v1beta',
+      apiKey: 'goog-secret',
+    });
+    expect(compatResult).toEqual({
+      ok: true,
+      models: [{ modelId: 'gemini-3-flash', displayName: 'Gemini 3 Flash' }],
+    });
+  });
+});

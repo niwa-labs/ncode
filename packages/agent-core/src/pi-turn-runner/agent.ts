@@ -10,6 +10,7 @@ import { createRequestSnapshotBoundary, type RequestSnapshotBoundary } from './r
 import { failureReason } from './terminal.js';
 import type { turnState } from './turn.js';
 import type { UserMessageInput } from './types.js';
+import { MAX_VIDEOS_PER_REQUEST, validateRequestVideos } from './video-container.js';
 
 type PiUserMessage = UserMessage &
   Pick<UserMessageInput, 'canonicalTextRange' | 'genuineUserQueryText' | 'hostMetadata'>;
@@ -161,7 +162,34 @@ export function newAgent(turn: turnState, runLoop?: typeof runAgentLoop): Agent 
           '[pi-turn-runner] replaced older provider-bound images with placeholders',
         );
       }
-      return outbound.messages;
+      const videos = validateRequestVideos(outbound.messages);
+      if (videos.brokenCount > 0) {
+        turn.logger.warn(
+          {
+            event: 'outbound_broken_videos_omitted',
+            session_id: turn.input.sessionId,
+            turn_id: turn.input.turnId,
+            provider: turn.llm.model.provider,
+            omitted_video_count: videos.brokenCount,
+            video_container_problems: videos.containerProblems,
+          },
+          '[pi-turn-runner] replaced provider-bound videos with a broken container with placeholders',
+        );
+      }
+      if (videos.limitedCount > 0) {
+        turn.logger.info(
+          {
+            event: 'outbound_videos_limited',
+            session_id: turn.input.sessionId,
+            turn_id: turn.input.turnId,
+            provider: turn.llm.model.provider,
+            omitted_video_count: videos.limitedCount,
+            max_videos_per_request: MAX_VIDEOS_PER_REQUEST,
+          },
+          '[pi-turn-runner] replaced older provider-bound videos with placeholders',
+        );
+      }
+      return videos.messages;
     },
     streamFn: turn.streamFn,
     getApiKey: (provider) => (provider === turn.llm.model.provider ? turn.llm.apiKey : undefined),

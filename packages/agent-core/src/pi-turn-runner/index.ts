@@ -40,18 +40,27 @@ export {
 } from './llm-stream-timeout.js';
 export { normalizeAbortSource } from './types.js';
 export {
+  DEFAULT_LLM_REPLY_GUARD_POLICY,
   DEFAULT_LLM_RETRY_POLICY,
   LLM_RETRY_CALL_IDENTITY,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
+  LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE,
+  ReplyLoopGuard,
+  readStreamFailureCode,
   withLLMRetry,
   type LLMContextOverflowRecovery,
   type LLMFailedOverflowAttempt,
   type LLMCallErrorKind,
+  type LLMCallLease,
+  type LLMCallLifecycle,
+  type LLMCallLifecycleDecision,
+  type LLMCallLifecycleFailureInput,
   type LLMCallOutcome,
   type LLMCallScope,
   type LLMCallSettledEvent,
   type LLMCallUsage,
   type LLMExpectedToolIdentity,
+  type LLMReplyGuardPolicy,
   type LLMRequestSettledEvent,
   type LLMRequestSettledObserver,
   type LLMRetryError,
@@ -59,6 +68,8 @@ export {
   type LLMRetryOptions,
   type LLMRetryPolicy,
   type LLMRetryStatus,
+  type LLMStreamFailureCode,
+  type ReplyLoopHit,
 } from './llm-retry.js';
 export type { LlmCaptureAgentEventSource, LlmCaptureRecorder } from './turn.js';
 export { createPiTurnHistogramBucketsByName, recordPiLLMCallMetrics } from './metrics.js';
@@ -72,9 +83,29 @@ export type {
   PiLLMRequestStartedInfo,
 } from './metrics.js';
 export {
+  imageDataRejectionReason,
   projectAgentMessagesForModel,
   removeOrphanToolResults,
 } from './outbound-message-normalizer.js';
+export {
+  MAX_VIDEOS_PER_REQUEST,
+  detectVideoContainerProblem,
+  validateRequestVideos,
+  validateVideoData,
+  videoContainerProblemReason,
+  type RequestVideoValidationResult,
+  type VideoContainerProblem,
+  type VideoValidationRejection,
+} from './video-container.js';
+export {
+  MAX_MEDIA_REJECTION_RETRIES,
+  MediaRejectionRegistry,
+  fingerprintMedia,
+  withMediaRejectionRetry,
+  type MediaKind,
+  type MediaRejectionRetryOptions,
+  type MediaRejectionVerdict,
+} from './media-rejection-retry.js';
 export {
   DEFAULT_MAX_IMAGES_PER_REQUEST,
   keepsRequestImages,
@@ -90,7 +121,13 @@ export type {
   RequestImage,
   RequestImageLimitResult,
 } from './request-image-limit.js';
-export { isLLMImageLimitMessage, isLLMRequestTooLargeMessage } from '@mavis/shared/llm-error-classifier';
+export {
+  isLLMContextOverflowMessage,
+  isLLMImageLimitMessage,
+  isLLMMediaRejectionMessage,
+  isLLMRequestTooLargeMessage,
+  parseLLMMediaCountLimit,
+} from '@mavis/shared/llm-error-classifier';
 export { toPiUserMessage } from './agent.js';
 export {
   contextWireMessages,

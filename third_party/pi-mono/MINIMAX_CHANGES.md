@@ -29,6 +29,27 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-11-29 — Gemini `xhigh` thinking level, disabled thinking defaults, and exported `buildGoogleThinkingConfig` (`api/google-shared.ts`, `api/google-generative-ai.ts`, `api/google-vertex.ts`)
+
+- Reason: Gemini models with `xhigh` thinking levels, `gemini-pro-latest` / `gemini-flash-latest` aliases, Gemini 2.5 Pro minimum thinking budget (128), and Gemini 3+/latest disabled fallback (`LOW` rather than `thinkingBudget: 0`) require accurate wire `thinkingConfig` serialization, and host connection testing needs the same `thinkingConfig` builder without going through `completeSimple`.
+- Change: added `"xhigh"` -> `"XHIGH"` support across `GoogleApiThinkingLevel`, `ResolvedGoogleThinkingLevel`, `resolveGoogleThinkingLevel`, `toGoogleThinkingLevel`, and `toGoogleSdkThinkingLevel`; broadened `usesGoogleThinkingLevel` latest matching to `/gemini-(?:flash|pro)(?:-lite)?-latest/`; updated `getDisabledGoogleThinkingConfig` to return `{ thinkingBudget: 128 }` for Gemini 2.5 Pro, `{ thinkingBudget: 0 }` for Gemma 4 and non-level models, and `{ thinkingLevel: LOW }` for Gemini 3+ and latest aliases; clamped `xhigh` to `high` in `getGoogleBudget` for 2.5 budget models; extracted and exported `buildGoogleThinkingConfig` from `api/google-generative-ai.ts` and reused it in `streamSimple`/`buildParams`.
+- Test: covered by `packages/local-runtime-v2/src/service/model-system/resolution/local-model-resolver.test.ts` and `connectivity/test-connection.test.ts`, plus `third_party/pi-mono/packages/ai/test/google-thinking-level-map.test.ts`.
+- Removal condition: upstream adds `xhigh` thinking level support, equivalent disabled-thinking defaults, and an exported `buildGoogleThinkingConfig` helper.
+
+### 2026-11-29 — strip Mistral-rejected OpenAI parameters and JSON Schema keywords (`api/openai-completions.ts`)
+
+- Reason: Mistral's OpenAI-compatible chat completions endpoint (`api.mistral.ai`) returns HTTP 422 when requests include OpenAI-specific parameters (`store`, `stream_options`, `max_completion_tokens`, `reasoning_effort`, `prompt_cache_key`, `prompt_cache_retention`) or top-level JSON Schema `$schema` / `$id` keywords on tool parameter schemas.
+- Change: added `isMistralModel(model)` matching `provider.toLowerCase() === "mistral"` or exact hostname `api.mistral.ai`; updated `detectCompat` to mark Mistral models as non-standard (`supportsStore: false`, `maxTokensField: "max_tokens"`, `supportsReasoningEffort: false`, `supportsUsageInStreaming: false`, `supportsLongCacheRetention: false`) while preserving explicit `model.compat` override precedence; gated `prompt_cache_key` in `buildParams` with `!isMistralModel(model)`; and added `stripSchemaKeywords` to `convertTools` to strip top-level `$schema` and `$id` for Mistral requests.
+- Test: `test/openai-completions-mistral-compat.test.ts`, selected in the `ai` suite and frozen in the inventory of `test/port-conformance-suites.json`.
+- Removal condition: upstream adopts equivalent Mistral compatibility detection in `openai-completions.ts`, superseded by a target-tree test.
+
+### 2026-11-29 — reapply №18 `onProviderError` raw provider error observer seam (`packages/ai`)
+
+- Reason: provider adapters catch SDK and transport errors and report them as formatted `output.errorMessage` strings, discarding raw error metadata such as `Retry-After` headers needed by retry backoff and failure diagnostics (`packages/agent-core/src/pi-turn-runner/llm-retry.ts` and `metrics.ts`).
+- Change: added `onProviderError?: (error: unknown, model: Model<Api>) => void` to `StreamOptions` (`src/types.ts`), forwarded it in `buildBaseOptions` (`src/api/simple-options.ts`), added isolated helper `notifyProviderError` (`src/utils/provider-error.ts`), and invoked it at the top of `catch (error)` before formatting `output.errorMessage` across all 11 streaming adapters (`openai-completions`, `anthropic-messages`, `google-generative-ai`, `google-vertex`, `openai-responses`, `openai-codex-responses`, `azure-openai-responses`, `bedrock-converse-stream`, `mistral-conversations`, `pi-messages`, and `providers/faux`). Removed temporary structural casts in `agent-core`.
+- Test: `test/provider-error-observer.test.ts`, selected in the `ai` suite and frozen in the inventory of `test/port-conformance-suites.json`.
+- Removal condition: upstream adds an equivalent raw error observer on `StreamOptions`, superseded by a target-tree test.
+
 ### 2026-11-27 — tool call deltas without index or id continue the last tool call (`api/openai-completions.ts`)
 
 - Reason: Gemini's OpenAI-compatible endpoint sends a tool call's id and name in its first delta and the argument fragments afterwards with neither `index` nor `id`. `ensureToolCallBlock` found no block for them and opened a new, empty tool call per fragment, so one call arrived as several (the first with partial arguments, the rest nameless).

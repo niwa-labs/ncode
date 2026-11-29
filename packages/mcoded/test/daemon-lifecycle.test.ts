@@ -18,7 +18,12 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { resolveMcodedSocketPath } from '@mavis/config';
 
-import { McodedDaemon, McodedDaemonError, readInheritedListenFd } from '../src/daemon.js';
+import {
+	McodedDaemon,
+	McodedDaemonError,
+	probeSocketOccupied,
+	readInheritedListenFd,
+} from '../src/daemon.js';
 import { mcodedMain, parseMcodedArgs } from '../src/main.js';
 import { makeCheckpoint } from '../src/checkpoint.js';
 import { hello, waitForResponse, connectClient } from './helpers.js';
@@ -392,5 +397,25 @@ describe('argv surface (platform-independent)', () => {
 		client.close();
 		await daemon.shutdown();
 		expect(logs.some((line) => line.includes('listening'))).toBe(true);
+	});
+
+	it('probeSocketOccupied detects live vs stale sockets and enforces timeout', async () => {
+		const root = freshRoot();
+		const sockPath = path.join(root, 'probe.sock');
+
+		expect(await probeSocketOccupied(sockPath, 100)).toBe(false);
+
+		const server = net.createServer((socket) => socket.destroy());
+		await new Promise<void>((resolve, reject) => {
+			server.once('error', reject);
+			server.listen(sockPath, () => resolve());
+		});
+		try {
+			expect(await probeSocketOccupied(sockPath, 1_000)).toBe(true);
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+
+		expect(await probeSocketOccupied(sockPath, 100)).toBe(false);
 	});
 });

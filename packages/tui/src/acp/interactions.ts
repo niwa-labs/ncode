@@ -44,6 +44,7 @@ class RuntimeInteractionTerminated extends Error {}
 export interface RunTuiAcpInteractionsOptions {
   readonly runtime: TuiAcpRuntime;
   readonly connection: acp.AgentConnection;
+  readonly signal?: AbortSignal;
   readonly resolveSession: (runtimeSessionId: string) => ResolvedInteractionSession | undefined;
   readonly clientCapabilities: () => acp.ClientCapabilities;
   readonly onRuntimeEvent?: (event: TuiRuntimeEvent) => void;
@@ -71,9 +72,12 @@ export async function runTuiAcpInteractions(options: RunTuiAcpInteractionsOption
     options.projectionTimeoutMs ?? 5_000,
   );
   const interactions = createInteractionScheduler(options.connection);
+  const signal = options.signal
+    ? AbortSignal.any([options.connection.signal, options.signal])
+    : options.connection.signal;
   try {
-    for await (const event of options.runtime.watchEvents(options.connection.signal)) {
-      if (options.connection.signal.aborted) return;
+    for await (const event of options.runtime.watchEvents(signal)) {
+      if (signal.aborted) return;
       try {
         options.onRuntimeEvent?.(event);
       } catch {

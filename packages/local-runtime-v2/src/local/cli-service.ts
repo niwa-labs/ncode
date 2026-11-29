@@ -33,6 +33,8 @@ import type {
   GetPeekContextResult as GetPeekContextResp,
   GetQueueItemInput as GetQueueItemReq,
   GetQueueItemResult as GetQueueItemResp,
+  GetSessionActivityInput as GetSessionActivityReq,
+  GetSessionActivityResult as GetSessionActivityResp,
   GetSessionForkOptionsInput as GetSessionForkOptionsReq,
   GetSessionForkOptionsResult as GetSessionForkOptionsResp,
   GetSessionUsageInput as GetSessionUsageReq,
@@ -93,7 +95,9 @@ import type {
 } from "../application/conversation/conversation-application.js";
 import type { TurnStatusSnapshot } from "../application/conversation/conversation-application.js";
 import type { RuntimeApplications } from "../application/initialize.js";
+import type { CreateSessionOptions } from "../application/session/lifecycle-application.js";
 import type { LocalRuntimeApplication } from "../application/session/process-local-application-contract.js";
+import type { SessionActivityApplication } from "../application/session/session-activity-application.js";
 import type {
   AcpPermissionMode,
   SessionPermissionModeEntry,
@@ -120,6 +124,7 @@ export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
   readonly application: LocalRuntimeApplication;
   readonly conversation: ConversationApplication;
+  readonly sessionActivity?: SessionActivityApplication;
   /** §2.1 per-session permission-mode registry (the runtime's ONE instance). */
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
@@ -146,17 +151,23 @@ export class CliService {
     return this.options.applications.session.query.listSessions(ctx, req);
   }
 
+  newSessionId(): string {
+    return this.options.applications.session.lifecycle.newSessionId();
+  }
+
   createSession(
     req: CreateSessionReq,
     ctx: ProcessLocalContext = {},
+    options: CreateSessionOptions = {},
   ): Promise<CreateSessionResp> {
     if (req.workspaceDir?.trim()) {
       return this.options.applications.session.lifecycle.createExplicitWorkspaceSession(
         ctx,
         req,
+        options,
       );
     }
-    return this.options.applications.session.lifecycle.createSession(ctx, req);
+    return this.options.applications.session.lifecycle.createSession(ctx, req, options);
   }
 
   async configureSessionMcpServers(
@@ -1079,6 +1090,28 @@ export class CliService {
     );
   }
 
+  testUserModelApiKey(
+    input: Parameters<
+      NonNullable<LocalRuntimeApplication["modelProviders"]>["testApiKey"]
+    >[0],
+  ) {
+    return this.requireCapability(
+      "modelProviders",
+      "Model Provider",
+    ).testApiKey(input);
+  }
+
+  unrestUserModelApiKey(
+    input: Parameters<
+      NonNullable<LocalRuntimeApplication["modelProviders"]>["unrestApiKey"]
+    >[0],
+  ) {
+    return this.requireCapability(
+      "modelProviders",
+      "Model Provider",
+    ).unrestApiKey(input);
+  }
+
   listSkills(
     input: Parameters<LocalRuntimeApplication["skills"]["listSkills"]>[0],
   ) {
@@ -1103,6 +1136,16 @@ export class CliService {
     return this.requireCapability("backgroundTasks", "Background Task").list(
       input,
     );
+  }
+
+  getSessionActivity(
+    req: GetSessionActivityReq,
+    ctx: ProcessLocalContext = {},
+  ): Promise<GetSessionActivityResp> {
+    if (!this.options.sessionActivity) {
+      throw new Error("Runtime does not expose Session Activity.");
+    }
+    return this.options.sessionActivity.getSessionActivity(ctx, req);
   }
 
   async listMcpServers(input: { keyword?: string; sessionId?: string }) {

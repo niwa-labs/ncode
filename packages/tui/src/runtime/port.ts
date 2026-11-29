@@ -27,6 +27,7 @@ import type {
   CliSendMessageOptions,
   ConversationSteerInput,
   ConversationSteerResult,
+  GetSessionActivityResp,
   SessionPermissionModeEntry,
   SessionToolPolicyOrigin,
   SetModeResult,
@@ -187,6 +188,7 @@ export interface TuiSessionModelSelection {
 }
 
 export interface CreateTuiSessionInput {
+  sessionId?: string;
   workspaceDir: string;
   title?: string;
   mcpServers?: readonly TuiSessionMcpServer[];
@@ -252,6 +254,7 @@ export interface TuiMessagePage {
 }
 
 export interface TuiSessionPort {
+  newSessionId?(): string;
   createSession(input: CreateTuiSessionInput): Promise<TuiSession>;
   configureSessionMcpServers(
     sessionId: string,
@@ -419,6 +422,7 @@ export interface TuiAccountStatusOptions {
 
 export interface TuiInspectionPort {
   getSessionUsage(sessionId: string): Promise<TuiSessionUsage>;
+  getSessionActivity?(sessionId: string): Promise<GetSessionActivityResp>;
   /**
    * Durable liveness probe (incident 2026-11-15): the admitted active Turn
    * and the latest turn activity from the ingress ledger — "is a Turn
@@ -798,15 +802,23 @@ export interface TuiDelegationSnapshot {
 export interface TuiDelegationStopReceipt {
   schemaVersion: 1;
   rootSessionId: string;
+  targetSessionId?: string;
   rootStopped: boolean;
   stoppedSessionIds: string[];
   activeSessionIds: string[];
   failedSessionIds: string[];
 }
 
+export interface TuiStopDelegationOptions {
+  readonly targetSessionId?: string;
+}
+
 export interface TuiDelegationPort {
   getDelegationSnapshot(rootSessionId: string): Promise<TuiDelegationSnapshot>;
-  stopDelegation(rootSessionId: string): Promise<TuiDelegationStopReceipt>;
+  stopDelegation(
+    rootSessionId: string,
+    options?: TuiStopDelegationOptions,
+  ): Promise<TuiDelegationStopReceipt>;
 }
 
 export type TuiBackgroundTaskStatus =
@@ -855,6 +867,7 @@ export interface TuiActiveRunSnapshot {
   sessionId: string;
   state: 'running' | 'decision-blocked' | 'terminal' | 'idle';
   turnId?: string;
+  runningElsewhere?: boolean;
   actions: {
     steer: boolean;
   };

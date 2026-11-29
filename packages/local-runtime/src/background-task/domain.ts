@@ -111,6 +111,7 @@ export interface TaskQuery {
   order?: 'asc' | 'desc';
   includeArchived?: boolean;
   undeliveredOnly?: boolean;
+  excludeDeliveryDeferred?: boolean;
 }
 
 export interface TaskListResult {

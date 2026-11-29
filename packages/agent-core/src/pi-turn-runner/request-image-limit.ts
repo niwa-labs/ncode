@@ -81,8 +81,13 @@ const PREFIX_CACHED_MODEL_ID = /\x63\x6c\x61\x75\x64\x65/iu;
  * every image in history; only context compaction removes images, once,
  * durably.
  */
-export function keepsRequestImages(model: Pick<Model<Api>, 'id'> | undefined): boolean {
-  return model !== undefined && PREFIX_CACHED_MODEL_ID.test(model.id);
+export function keepsRequestImages(
+  model: (Pick<Model<Api>, 'id'> & { readonly thinkingPrefixBinding?: boolean }) | undefined,
+): boolean {
+  if (model === undefined) return false;
+  const binding = model.thinkingPrefixBinding;
+  if (typeof binding === 'boolean') return binding;
+  return PREFIX_CACHED_MODEL_ID.test(model.id);
 }
 
 export interface RequestImageLimitResult {

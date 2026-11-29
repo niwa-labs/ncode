@@ -313,4 +313,43 @@ describe('custom BYOK compat overrides', () => {
       planWithCompat('{"compat":{"__proto__":{"supportsDeveloperRole":false}}}'),
     ).toBeUndefined();
   });
+
+  it('resolves multi-API-key pools and ${ENV} secrets while skipping unset env keys when another resolves', () => {
+    const envKey = 'MCODE_TEST_POOL_KEY_RESOLVER';
+    const prev = process.env[envKey];
+    process.env[envKey] = 'sk-resolved-from-env-1234';
+    try {
+      const plan = planCustomProviderResolution({
+        provider: 'custom_provider:pool',
+        providerKey: 'pool',
+        modelId: 'm-1',
+        byok: {
+          custom_provider: {
+            pool: {
+              api: 'openai-completions',
+              options: {
+                baseURL: 'https://pool.example/v1',
+                apiKeys: [
+                  { name: 'Missing Env', key: '${MCODE_TEST_UNSET_ENV_KEY}', enabled: true },
+                  { name: 'Live Env', key: `\${${envKey}}`, enabled: true },
+                  { name: 'Backup', key: 'sk-backup-plaintext-5678', enabled: true },
+                  { name: 'Disabled', key: 'sk-disabled-9999', enabled: false },
+                ],
+              },
+              models: { 'm-1': {} },
+            },
+          },
+        },
+      });
+      expect(plan?.apiKey).toBe('sk-resolved-from-env-1234');
+      expect(plan?.apiKeys?.providerKey).toBe('pool');
+      expect(plan?.apiKeys?.keys.map((k) => k.value)).toEqual([
+        'sk-resolved-from-env-1234',
+        'sk-backup-plaintext-5678',
+      ]);
+    } finally {
+      if (prev === undefined) delete process.env[envKey];
+      else process.env[envKey] = prev;
+    }
+  });
 });

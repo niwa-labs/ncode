@@ -39,12 +39,18 @@ function createEmbeddedRuntime(processMode: 'default' | 'auto' | 'bypassPermissi
   let active: string | undefined;
   let nextSession = 0;
   const sessions = new Map<string, TuiSession>();
-  const createSession = vi.fn(async ({ workspaceDir }: { workspaceDir: string }) => {
+  const newSessionId = vi.fn(() => {
     nextSession += 1;
-    const session: TuiSession = { sessionId: `session-${nextSession}`, workspaceDir };
-    sessions.set(session.sessionId, session);
-    return session;
+    return `session-${nextSession}`;
   });
+  const createSession = vi.fn(
+    async ({ workspaceDir, sessionId }: { workspaceDir: string; sessionId?: string }) => {
+      const id = sessionId ?? newSessionId();
+      const session: TuiSession = { sessionId: id, workspaceDir };
+      sessions.set(session.sessionId, session);
+      return session;
+    },
+  );
   let currentProcessMode: 'default' | 'auto' | 'bypassPermissions' | 'off' = processMode;
   const getPermissionMode = vi.fn(async () => currentProcessMode);
   const setPermissionMode = vi.fn(async (mode: 'default' | 'auto' | 'bypassPermissions' | 'off') => {
@@ -58,6 +64,7 @@ function createEmbeddedRuntime(processMode: 'default' | 'auto' | 'bypassPermissi
     yield { type: 'done' as const };
   });
   const runtime = {
+    newSessionId,
     createSession,
     getAccountStatus: vi.fn(async () => ({
       status: 'ready' as const,

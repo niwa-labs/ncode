@@ -55,15 +55,22 @@ function createEmbeddedRuntime(dataDirInput?: string): EmbeddedRuntimeHarness {
   });
   let nextSession = 0;
   const sessions = new Map<string, TuiSession>();
-  const createSession = vi.fn(async ({ workspaceDir }: { workspaceDir: string }) => {
+  const newSessionId = vi.fn(() => {
     nextSession += 1;
-    const session: TuiSession = { sessionId: `session-${nextSession}`, workspaceDir };
-    sessions.set(session.sessionId, session);
-    return session;
+    return `session-${nextSession}`;
   });
+  const createSession = vi.fn(
+    async ({ workspaceDir, sessionId }: { workspaceDir: string; sessionId?: string }) => {
+      const id = sessionId ?? newSessionId();
+      const session: TuiSession = { sessionId: id, workspaceDir };
+      sessions.set(session.sessionId, session);
+      return session;
+    },
+  );
   const wireView = (entry: { allow: ReadonlySet<string>; servers: ReadonlySet<string>; origin: string } | undefined) =>
     entry === undefined ? undefined : { allow: [...entry.allow], servers: [...entry.servers], origin: entry.origin };
   const runtime = {
+    newSessionId,
     createSession,
     getAccountStatus: vi.fn(async () => ({
       status: 'ready' as const,

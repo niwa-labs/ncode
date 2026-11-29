@@ -7,6 +7,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { formatDimensionNote, resizeImage } from '@earendil-works/pi-coding-agent';
 import {
+  isLLMContextOverflowMessage,
   isLLMImageLimitMessage,
   isLLMRequestTooLargeMessage,
   listRequestImages,
@@ -115,6 +116,7 @@ export function isRequestMediaRejection(message: AssistantMessage): boolean {
   return (
     message.stopReason === 'error' &&
     (isContextOverflow(message) ||
+      isLLMContextOverflowMessage(message.errorMessage) ||
       isLLMImageLimitMessage(message.errorMessage) ||
       isLLMRequestTooLargeMessage(message.errorMessage))
   );

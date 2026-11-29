@@ -226,17 +226,25 @@ export function subscribeEvents(
       const hasToolCalls = event.message.content.some((block) => block.type === 'toolCall');
       let closeRefused = false;
       for (;;) {
+        const workClosed = (await turn.input.isWorkClosed?.()) === true;
         // The poll reports whether more steps already follow. At an exit
         // boundary the host may withhold messages so the close below hands
         // them back to the session instead of extending a finished answer.
-        const boundary = hasToolCalls || agent.hasQueuedMessages() ? 'mid-turn' : 'exit';
-        const steering = [...((await turn.input.getSteeringMessages?.({ boundary })) ?? [])];
+        const boundary =
+          !workClosed && (hasToolCalls || agent.hasQueuedMessages()) ? 'mid-turn' : 'exit';
+        const steering = [
+          ...((await turn.input.getSteeringMessages?.({
+            boundary,
+            ...(workClosed ? { workClosed: true } : {}),
+          })) ?? []),
+        ];
         enqueueSteering(agent, steering);
         if (steering.length > 0 || hasToolCalls || agent.hasQueuedMessages()) return;
         if (!turn.input.tryBeginClose) return;
         if (
           await turn.input.tryBeginClose({
             ...lastAssistantMessageContext(event.message),
+            ...(workClosed ? { workClosed: true } : {}),
           })
         ) {
           continuationsClosed = true;
@@ -255,10 +263,30 @@ export function subscribeEvents(
   const convergeAtIdle = async (): Promise<void> => {
     if (!turn.input.tryBeginClose || continuationsClosed || cannotContinueAtIdle()) return;
     try {
+      const latestAssistantMessage = () =>
+        [...agent.state.messages]
+          .reverse()
+          .find((message): message is AssistantMessage => message.role === 'assistant');
       let closeRefused = false;
       while (!continuationsClosed && !cannotContinueAtIdle()) {
-        const boundary = agent.hasQueuedMessages() ? 'mid-turn' : 'exit';
-        const steering = [...((await turn.input.getSteeringMessages?.({ boundary })) ?? [])];
+        const workClosed = (await turn.input.isWorkClosed?.()) === true;
+        if (
+          workClosed &&
+          (await turn.input.tryBeginClose({
+            ...lastAssistantMessageContext(latestAssistantMessage()),
+            workClosed: true,
+          }))
+        ) {
+          continuationsClosed = true;
+          return;
+        }
+        const boundary = !workClosed && agent.hasQueuedMessages() ? 'mid-turn' : 'exit';
+        const steering = [
+          ...((await turn.input.getSteeringMessages?.({
+            boundary,
+            ...(workClosed ? { workClosed: true } : {}),
+          })) ?? []),
+        ];
         if (steering.length > 0) {
           enqueueSteering(agent, steering);
           closeRefused = false;
@@ -267,11 +295,8 @@ export function subscribeEvents(
         }
         if (
           await turn.input.tryBeginClose({
-            ...lastAssistantMessageContext(
-              [...agent.state.messages]
-                .reverse()
-                .find((message): message is AssistantMessage => message.role === 'assistant'),
-            ),
+            ...lastAssistantMessageContext(latestAssistantMessage()),
+            ...(workClosed ? { workClosed: true } : {}),
           })
         ) {
           continuationsClosed = true;

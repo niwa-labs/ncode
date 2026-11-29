@@ -130,7 +130,23 @@ const USER_STEERING_PRODUCERS: ReadonlySet<string> = new Set([
   'queue-immediate-send',
   'composer-steer',
   'paused-queue-composer',
+  'miniapp-steer',
 ]);
+
+/** Producers deferred at exit once the current Turn's work window has closed. */
+const WORK_CLOSED_STEERING_PRODUCERS: ReadonlySet<string> = new Set([
+  'mcode',
+  'mcode-acp',
+  'cloud-steer',
+]);
+
+/** Conversational/external-session steering producers that remain routable when discarded. */
+const CONVERSATION_STEERING_PRODUCERS: ReadonlySet<string> = new Set([
+  'questionnaire-reply',
+  'channel-steer',
+]);
+
+const SESSION_SEND_STEERING_PREFIX = 'session-send:';
 
 /**
  * User steering never extends a finished answer and must survive Turn
@@ -139,6 +155,29 @@ const USER_STEERING_PRODUCERS: ReadonlySet<string> = new Set([
  */
 export function isUserSteeringProducer(producerId: string): boolean {
   return USER_STEERING_PRODUCERS.has(producerId);
+}
+
+export function isConversationSteeringProducer(producerId: string): boolean {
+  return (
+    CONVERSATION_STEERING_PRODUCERS.has(producerId) ||
+    producerId.startsWith(SESSION_SEND_STEERING_PREFIX)
+  );
+}
+
+export function shouldDeferSteeringAtExit(producerId: string, workClosed = false): boolean {
+  return (
+    isUserSteeringProducer(producerId) ||
+    (workClosed &&
+      (WORK_CLOSED_STEERING_PRODUCERS.has(producerId) ||
+        isConversationSteeringProducer(producerId)))
+  );
+}
+
+export function isRoutableDiscardedSteeringProducer(
+  producerId: string,
+  workClosed = false,
+): boolean {
+  return shouldDeferSteeringAtExit(producerId, workClosed) || isConversationSteeringProducer(producerId);
 }
 
 export type AgentHostCloseResult =
@@ -176,7 +215,10 @@ export interface AgentHostScopedTurnControl {
   readonly ackSteering: (messages: readonly AgentHostSteeringMessage[]) => void;
   /** Restores a failed ordinary claim ahead of newer FIFO input. */
   readonly restoreSteering: (messages: readonly AgentHostSteeringMessage[]) => void;
-  readonly tryBeginClose: () => AgentHostCloseResult;
+  readonly tryBeginClose: (options?: {
+    readonly workClosed?: boolean;
+    readonly final?: boolean;
+  }) => AgentHostCloseResult;
   readonly sealAbnormalTerminal: () => Promise<void>;
   readonly openToolResultTail: () => boolean;
   /**

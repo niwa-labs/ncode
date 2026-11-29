@@ -19,6 +19,7 @@ import type {
   ByokProviderPresetView,
 } from './contracts.js';
 import { LocalModelProviderService } from './management/service.js';
+import { defaultByokKeyPool } from './resolution/byok-key-pool.js';
 import { LocalModelResolver } from './resolution/local-model-resolver.js';
 
 export interface InitializeModelSystemOptions {
@@ -66,8 +67,10 @@ export function initializeModelSystem(options: InitializeModelSystemOptions): Mo
     previewSecret: process.env.PREVIEW_SECRET,
     lane: process.env.MAVIS_PLUGIN_CLOUD_LANE,
   });
+  const byokKeyPool = options.resolverOptions?.byokKeyPool ?? defaultByokKeyPool();
   const resolver = new LocalModelResolver({
     ...options.resolverOptions,
+    byokKeyPool,
     providerConfigGetter: () => options.config.read().provider,
     byokConfigGetter: () => {
       const config = options.config.read();
@@ -93,6 +96,7 @@ export function initializeModelSystem(options: InitializeModelSystemOptions): Mo
     compareAndSetModelContext: options.config.compareAndSetModelContext,
     removeProviderCredentials: (providerKey) => oauth.removeCredentials(providerKey),
     selectModel: (modelKey) => options.config.setDefaultModel(modelKey),
+    byokKeyPool,
     ...(options.implicitCustomProviderThinking ? { implicitCustomProviderThinking: true } : {}),
   });
   return {

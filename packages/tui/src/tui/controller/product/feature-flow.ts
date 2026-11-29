@@ -980,6 +980,9 @@ export class TuiFeatureFlow {
       },
       onRefreshModels: (provider) => this.providerApplication.refreshModels(provider),
       onSaveCustom: (input) => this.providerApplication.saveCandidate(input),
+      onTestApiKey: (input) => this.providerApplication.testApiKey(input),
+      onUnrestApiKey: (providerId, keyId) =>
+        this.providerApplication.unrestApiKey(providerId, keyId),
       onSetMiniMaxApiKey: (apiKey) => this.providerApplication.setMiniMaxApiKey(apiKey),
       onSetMiniMaxSource: (source) =>
         this.providerApplication.setMiniMaxSource(source).then(() => undefined),

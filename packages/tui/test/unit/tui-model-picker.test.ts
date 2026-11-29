@@ -270,7 +270,7 @@ describe("TuiModelPicker", () => {
     );
   });
 
-  it("keeps Think effort unchanged while left and right move the search cursor", () => {
+  it("switches Think effort and switchable thinking with left/right while a search query is active", () => {
     const onSelect = vi.fn();
     const picker = new TuiModelPicker(
       [
@@ -281,6 +281,12 @@ describe("TuiModelPicker", () => {
           selected: true,
           effortOptions: ["low", "medium", "high"],
         },
+        {
+          providerId: "provider",
+          modelId: "model-b",
+          displayName: "Model B",
+          thinkingConfig: { mode: "switchable", defaultValue: "true" },
+        },
       ],
       onSelect,
       vi.fn(),
@@ -288,15 +294,37 @@ describe("TuiModelPicker", () => {
       "low",
     );
 
-    picker.handleInput("model");
+    picker.handleInput("model-a");
     expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ low ]");
     picker.handleInput("\u001b[C");
-    expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ low ]");
+    expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ medium ]");
 
     picker.handleInput("\r");
     expect(onSelect).toHaveBeenCalledWith(
       expect.objectContaining({ modelId: "model-a" }),
-      "low",
+      "medium",
+    );
+
+    const onSelectSwitchable = vi.fn();
+    const switchablePicker = new TuiModelPicker(
+      [
+        {
+          providerId: "provider",
+          modelId: "model-b",
+          displayName: "Model B",
+          thinkingConfig: { mode: "switchable", defaultValue: "true" },
+        },
+      ],
+      onSelectSwitchable,
+      vi.fn(),
+    );
+    switchablePicker.handleInput("model-b");
+    expect(stripAnsi(switchablePicker.render(90).join("\n"))).toContain("[ On ]");
+    switchablePicker.handleInput("\u001b[D");
+    expect(stripAnsi(switchablePicker.render(90).join("\n"))).toContain("[ Off ]");
+    switchablePicker.handleInput("\r");
+    expect(onSelectSwitchable).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: "model-b", variant: "" }),
     );
   });
 

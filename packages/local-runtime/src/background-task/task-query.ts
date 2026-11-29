@@ -18,6 +18,9 @@ export function matchesQuery(task: BackgroundTask, query: TaskQuery): boolean {
   ) {
     return false;
   }
+  if (query.excludeDeliveryDeferred && task.metadata?.deliveryDeferred === true) {
+    return false;
+  }
   return true;
 }
 

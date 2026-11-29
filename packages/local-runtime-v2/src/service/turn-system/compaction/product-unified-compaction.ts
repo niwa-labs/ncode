@@ -4,7 +4,13 @@ import { captureContextDomainState } from './algorithm/checkpoint-format.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '@mavis/logging';
-import { createRequestFork, RequestForkIneligibleError, type ContextWireProjection, type ContextWireRecord } from '@mavis/agent-core/pi-turn-runner';
+import {
+  createRequestFork,
+  RequestForkIneligibleError,
+  withLLMRetry,
+  type ContextWireProjection,
+  type ContextWireRecord,
+} from '@mavis/agent-core/pi-turn-runner';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type {
   DurableEntryDraft,
@@ -1063,15 +1069,24 @@ function createPreparationSummaryTransport(
             },
           }),
     });
+    const turnId = `unified-compaction:${request.sessionId}`;
     const resolved = await options.preparation.resolveModel({
       sessionId,
-      turnId: `unified-compaction:${request.sessionId}`,
+      turnId,
       agentConfig,
     });
-    const streamFn = resolved.streamFn;
-    if (!streamFn) {
+    const baseStreamFn = resolved.streamFn;
+    if (!baseStreamFn) {
       throw new Error(`Unified compaction transport: session ${sessionId} resolved no streamFn`);
     }
+    const streamFn = resolved.callLifecycle
+      ? withLLMRetry(baseStreamFn, {
+          sessionId,
+          turnId,
+          scope: 'compaction',
+          lifecycle: resolved.callLifecycle,
+        })
+      : baseStreamFn;
     // The model and the thinking the request goes out with. The daemon log
     // names them: on 2026-11-28 the attempt key named the turn's model while
     // the request itself went to another one, visible only in the provider's

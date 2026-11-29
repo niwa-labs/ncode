@@ -9,7 +9,10 @@ import type {
 import type { TranscriptStore } from '../../transcript/store.js';
 import type { TuiTodoItem } from '../../todo/model.js';
 import { hydrateTuiHistory } from './turn-history-projection.js';
-import { projectHookSystemMessage } from './turn-hook-message-projection.js';
+import {
+  projectHookSystemMessage,
+  projectModelReplacementMessage,
+} from './turn-hook-message-projection.js';
 import { TuiLiveTurnProjection } from './turn-live-projection.js';
 import { TuiToolProjection } from './turn-tool-projection.js';
 import { TuiTodoProjection } from './turn-todo-projection.js';
@@ -194,19 +197,31 @@ export class TuiTurnProjection {
       return undefined;
     }
     if (event.type === 'generic') {
+      const eventTurnId = event.turnId ?? turnId;
+      const timestamp = event.timestamp ?? this.now();
       const hookMessage = projectHookSystemMessage({
         ...event,
-        turnId: event.turnId ?? turnId,
-        timestamp: event.timestamp ?? this.now(),
+        turnId: eventTurnId,
+        timestamp,
       });
       if (hookMessage) {
         this.transcript.upsert(hookMessage);
         this.keepPendingSteersTrailing();
         this.onChange();
       }
+      const modelReplacement = projectModelReplacementMessage({
+        ...event,
+        turnId: eventTurnId,
+        timestamp,
+      });
+      if (modelReplacement) {
+        this.transcript.upsert(modelReplacement);
+        this.keepPendingSteersTrailing();
+        this.onChange();
+      }
       if (
         event.eventType === 'todo_updated' &&
-        this.todoProjection.apply(event.turnId ?? turnId, event.data)
+        this.todoProjection.apply(eventTurnId, event.data)
       ) {
         this.onChange();
       }

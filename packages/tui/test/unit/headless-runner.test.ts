@@ -1219,4 +1219,172 @@ describe('runTuiExec', () => {
     expect(runtime.listSessionPage).not.toHaveBeenCalled();
     expect(runtime.sendMessage).not.toHaveBeenCalled();
   });
+
+  describe('model replacement notice', () => {
+    it('writes a stderr warning in text format and reports runtime_selection when requested model is in catalog', async () => {
+      const runtime = runtimeWith();
+      runtime.listModels.mockResolvedValue([
+        {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M2.5',
+          variant: 'balanced',
+          selected: true,
+        },
+        {
+          providerId: 'openai',
+          modelId: 'gpt-5',
+          variant: 'high',
+          selected: false,
+        },
+      ]);
+      runtime.getSessionUsage.mockResolvedValue({
+        rows: [{ turnId: 'turn-1', model: 'minimax/MiniMax-M2.5' }],
+      } as never);
+      const stdout = vi.fn();
+      const stderr = vi.fn();
+
+      const code = await runTuiExec(
+        {
+          prompt: 'Summarize',
+          workspaceDir: '/tmp/workspace',
+          version: 'test',
+          format: 'text',
+          model: 'openai/gpt-5',
+        },
+        {
+          runtime,
+          stdout,
+          stderr,
+          createTurnId: () => 'turn-1',
+          shutdown: async () => undefined,
+        },
+      );
+
+      expect(code).toBe(0);
+      expect(stderr).toHaveBeenCalledWith(
+        'Warning: requested model openai/gpt-5 was replaced with minimax/MiniMax-M2.5 by tier runtime_selection (runtime_selected_different_effective_model).\n',
+      );
+    });
+
+    it('emits requestedModel, modelReplacement, stderr warning, and stream-json model.replaced for runtime_fallback', async () => {
+      const runtime = runtimeWith();
+      runtime.getSession.mockResolvedValue({
+        sessionId: 'session-1',
+        workspaceDir: '/tmp/workspace',
+        archived: false,
+        model: { providerId: 'custom', modelId: 'removed-model' },
+      } as never);
+      runtime.listModels.mockResolvedValue([
+        {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M2.5',
+          selected: true,
+        },
+      ] as never);
+      runtime.getSessionUsage.mockResolvedValue({
+        rows: [{ turnId: 'turn-1', model: 'minimax/MiniMax-M2.5' }],
+      } as never);
+      const stdoutLines: string[] = [];
+      const stderr = vi.fn();
+
+      const code = await runTuiExec(
+        {
+          prompt: 'Summarize',
+          workspaceDir: '/tmp/workspace',
+          version: 'test',
+          sessionId: 'session-1',
+          format: 'stream-json',
+        },
+        {
+          runtime,
+          stdout: (chunk) => {
+            stdoutLines.push(chunk);
+          },
+          stderr,
+          createTurnId: () => 'turn-1',
+          shutdown: async () => undefined,
+        },
+      );
+
+      expect(code).toBe(0);
+      const events = stdoutLines
+        .join('')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const types = events.map((event) => event.type);
+      const turnCompletedIndex = types.indexOf('turn.completed');
+      const modelReplacedIndex = types.indexOf('model.replaced');
+      const execCompletedIndex = types.indexOf('exec.completed');
+      expect(turnCompletedIndex).toBeGreaterThan(-1);
+      expect(modelReplacedIndex).toBe(turnCompletedIndex + 1);
+      expect(execCompletedIndex).toBe(modelReplacedIndex + 1);
+      expect(events[modelReplacedIndex]).toMatchObject({
+        type: 'model.replaced',
+        requestedModel: { providerId: 'custom', modelId: 'removed-model' },
+        actualModel: { providerId: 'minimax', modelId: 'MiniMax-M2.5' },
+        tier: 'runtime_fallback',
+        reason: 'requested_model_not_in_runtime_catalog',
+      });
+      expect(events[execCompletedIndex]?.result).toMatchObject({
+        requestedModel: { providerId: 'custom', modelId: 'removed-model' },
+        modelReplacement: {
+          requestedModel: { providerId: 'custom', modelId: 'removed-model' },
+          actualModel: { providerId: 'minimax', modelId: 'MiniMax-M2.5' },
+          tier: 'runtime_fallback',
+          reason: 'requested_model_not_in_runtime_catalog',
+        },
+      });
+      expect(stderr).toHaveBeenCalledWith(
+        'Warning: requested model custom/removed-model was replaced with minimax/MiniMax-M2.5 by tier runtime_fallback (requested_model_not_in_runtime_catalog).\n',
+      );
+    });
+
+    it('does not warn when no explicit model is requested or when only variant differs', async () => {
+      const runtime = runtimeWith();
+      runtime.listModels.mockResolvedValue([
+        {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M2.5',
+          variant: 'low',
+          selected: true,
+        },
+      ] as never);
+      runtime.getSessionUsage.mockResolvedValue({
+        rows: [{ turnId: 'turn-1', model: 'minimax/MiniMax-M2.5' }],
+      } as never);
+      const stderr = vi.fn();
+
+      // Same providerId + modelId, different variant via --model
+      const stdoutChunks: string[] = [];
+      const code = await runTuiExec(
+        {
+          prompt: 'Summarize',
+          workspaceDir: '/tmp/workspace',
+          version: 'test',
+          format: 'json',
+          model: 'minimax/MiniMax-M2.5',
+        },
+        {
+          runtime,
+          stdout: (chunk) => {
+            stdoutChunks.push(chunk);
+          },
+          stderr,
+          createTurnId: () => 'turn-1',
+          shutdown: async () => undefined,
+        },
+      );
+
+      expect(code).toBe(0);
+      expect(stderr).not.toHaveBeenCalled();
+      const parsed = JSON.parse(stdoutChunks.join('')) as Record<string, unknown>;
+      expect(parsed.modelReplacement).toBeUndefined();
+      expect(parsed.requestedModel).toEqual({
+        providerId: 'minimax',
+        modelId: 'MiniMax-M2.5',
+        variant: 'low',
+      });
+    });
+  });
 });

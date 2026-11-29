@@ -41,11 +41,15 @@ export class TuiSessionAccess {
     private readonly onSessionDeleted?: (sessionId: string) => void | Promise<void>,
   ) {}
 
+  newSessionId(): string {
+    return this.cliService.newSessionId();
+  }
+
   async createSession(
     input: CreateTuiSessionInput,
     defaultModel?: TuiModelSelection,
   ): Promise<TuiSession> {
-    const response = await this.cliService.createSession({
+    const req = {
       name: this.defaultAgentName,
       workspaceDir: input.workspaceDir,
       ...(input.title ? { title: input.title } : {}),
@@ -70,7 +74,10 @@ export class TuiSessionAccess {
             },
           }
         : {}),
-    });
+    };
+    const response = input.sessionId
+      ? await this.cliService.createSession(req, {}, { sessionId: input.sessionId })
+      : await this.cliService.createSession(req);
     const session = normalizeRequiredSession(response.session, response.sessionId);
     if (input.mcpServers?.length) {
       await this.configureSessionMcpServers(session.sessionId, input.mcpServers);

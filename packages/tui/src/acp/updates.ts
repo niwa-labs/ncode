@@ -2,11 +2,32 @@ import type * as acp from '@agentclientprotocol/sdk';
 
 import {
   buildTuiMessageParts,
+  type TuiMessage,
   type TuiStreamEvent,
   type TuiToolCall,
 } from '../runtime/stream-events.js';
 import type { TuiStructuredPreviewBlock } from '../types/runtime-models.js';
 import { isTuiAcpAbsolutePath } from './paths.js';
+
+export function projectTuiAcpHistoryMessage(
+  message: TuiMessage,
+  projector: TuiAcpUpdateProjector,
+): acp.SessionUpdate[] {
+  if (message.role === 'user') {
+    return buildTuiMessageParts(message).flatMap((part): acp.SessionUpdate[] =>
+      part.type === 'text'
+        ? [
+            {
+              sessionUpdate: 'user_message_chunk',
+              ...(message.id ? { messageId: message.id } : {}),
+              content: { type: 'text', text: part.content },
+            },
+          ]
+        : [],
+    );
+  }
+  return projector.project({ type: 'message', message });
+}
 
 export class TuiAcpUpdateProjector {
   private readonly toolIds = new Map<string, string>();
@@ -19,6 +40,7 @@ export class TuiAcpUpdateProjector {
   private nextAnonymousToolId = 1;
 
   project(event: TuiStreamEvent): acp.SessionUpdate[] {
+    if (event.type === 'generic') return this.projectGeneric(event);
     if (event.type === 'message') return this.projectMessage(event.message);
     if (event.type === 'messages-replaced') {
       return event.messages.flatMap((message) => this.projectMessage(message));
@@ -53,6 +75,20 @@ export class TuiAcpUpdateProjector {
       if (update) updates.push(update);
     }
     return updates;
+  }
+
+  private projectGeneric(
+    event: Extract<TuiStreamEvent, { type: 'generic' }>,
+  ): acp.SessionUpdate[] {
+    if (event.eventType !== 'model_replacement') return [];
+    const text = formatAcpModelReplacement(event.data);
+    if (!text) return [];
+    return [
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text },
+      },
+    ];
   }
 
   private projectMessage(
@@ -215,6 +251,31 @@ interface AnonymousToolCall {
   readonly name: string;
   readonly parentToolCallId?: string;
   readonly identityKey?: string;
+}
+
+function formatAcpModelReplacement(data: Readonly<Record<string, unknown>>): string | undefined {
+  const requested = formatAcpModelPair(data.requestedModel);
+  const actual = formatAcpModelPair(data.actualModel);
+  if (!requested || !actual) return undefined;
+  const tier = readNonEmptyAcpString(data.tier);
+  const reason = readNonEmptyAcpString(data.reason);
+  const suffix = [tier, reason].filter((part): part is string => part !== undefined).join(': ');
+  return `Model replacement: requested ${requested}, served by ${actual}${suffix ? ` (${suffix})` : ''}.`;
+}
+
+function formatAcpModelPair(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  const providerId = readNonEmptyAcpString(record.providerId);
+  const modelId = readNonEmptyAcpString(record.modelId);
+  if (!providerId || !modelId) return undefined;
+  return `${providerId}/${modelId}`;
+}
+
+function readNonEmptyAcpString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function hasSettledPayload(tool: TuiToolCall): boolean {

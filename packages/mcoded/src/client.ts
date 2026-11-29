@@ -1163,19 +1163,23 @@ type RemoteReturn<M extends RemoteCliMethod> =
  * {@link TuiCliSurface} and the remote {@link RemoteCliSurface} — deliberately
  * EXACTLY these, no more:
  *
- * - `params:sendMessage` — the trailing `ProcessLocalContext` (AbortSignal
- *   carrier) is stripped: a context never crosses the wire. Same applies to
+ * - `params:createSession` / `params:sendMessage` — the middle
+ *   `ProcessLocalContext` (AbortSignal carrier) is stripped: a context never
+ *   crosses the wire, while trailing options (`CreateSessionOptions`,
+ *   `CliSendMessageOptions`) stay forwarded. Same applies to
  *   `resumeSession`, but its ctx is optional so the tuples stay compatible;
  *   the runtime effect is identical — the only remote in-flight cancel is
  *   `stream.cancel{mode:'abort'}` (REMAPPED IN W4: the TUI port adapter
  *   `packages/tui/src/runtime/remote-host.ts`, `TuiRemoteCliService`,
  *   translates an aborted signal into that cancel).
- * - `ret:getPlanModeCapabilities` / `ret:getSessionCacheWarmingStatus` /
- *   `ret:isGoalEnabled` — locally SYNC CliService methods, `Promise`s on the
- *   wire (a network roundtrip cannot be synchronous). Owned by the W4 port
- *   adapter since W4: the two awaited ones ride async TUI accessors
- *   unchanged; `isGoalEnabled` is served as a cached snapshot refreshed at
- *   connect/reconnect (`TuiRemoteCliService.refreshGoalEnabled`).
+ * - `ret:newSessionId` / `ret:getPlanModeCapabilities` /
+ *   `ret:getSessionCacheWarmingStatus` / `ret:isGoalEnabled` — locally SYNC
+ *   CliService methods, `Promise`s on the wire (a network roundtrip cannot be
+ *   synchronous). Owned by the W4 port adapter since W4: the awaited ones ride
+ *   async TUI accessors unchanged; `isGoalEnabled` is served as a cached
+ *   snapshot refreshed at connect/reconnect (`TuiRemoteCliService.refreshGoalEnabled`),
+ *   and `newSessionId` generates a valid `mvs_<32hex>` ID locally without a
+ *   roundtrip.
  *
  * A future CliService reshape that adds another delta (a newly sync method,
  * a new ctx-taking method) fails THIS compile via {@link AssertNoUndocumentedDelta};
@@ -1188,7 +1192,9 @@ type SurfaceDelta<M extends RemoteCliMethod> = [
 ];
 type SurfaceDeltas = { [M in RemoteCliMethod]: SurfaceDelta<M> }[RemoteCliMethod][number];
 const EXPECTED_SURFACE_DELTAS = [
+	'params:createSession',
 	'params:sendMessage',
+	'ret:newSessionId',
 	'ret:getPlanModeCapabilities',
 	'ret:getSessionCacheWarmingStatus',
 	'ret:isGoalEnabled',
@@ -1275,6 +1281,11 @@ export class RemoteCliService implements RemoteCliSurface {
 		}
 	}
 
+	newSessionId(
+		...params: RemoteCallParams<'newSessionId'>
+	): Promise<Awaited<ReturnType<CliService['newSessionId']>>> {
+		return this.invoke('newSessionId', ...params);
+	}
 	listSessions(
 		...params: RemoteCallParams<'listSessions'>
 	): Promise<Awaited<ReturnType<CliService['listSessions']>>> {
@@ -1449,6 +1460,11 @@ export class RemoteCliService implements RemoteCliSurface {
 		...params: RemoteCallParams<'getSessionCacheWarmingStatus'>
 	): Promise<Awaited<ReturnType<CliService['getSessionCacheWarmingStatus']>>> {
 		return this.invoke('getSessionCacheWarmingStatus', ...params);
+	}
+	getSessionActivity(
+		...params: RemoteCallParams<'getSessionActivity'>
+	): Promise<Awaited<ReturnType<CliService['getSessionActivity']>>> {
+		return this.invoke('getSessionActivity', ...params);
 	}
 	requestCompaction(
 		...params: RemoteCallParams<'requestCompaction'>
@@ -1813,5 +1829,15 @@ export class RemoteCliService implements RemoteCliSurface {
 		...params: RemoteCallParams<'testUserModel'>
 	): Promise<Awaited<ReturnType<CliService['testUserModel']>>> {
 		return this.invoke('testUserModel', ...params);
+	}
+	testUserModelApiKey(
+		...params: RemoteCallParams<'testUserModelApiKey'>
+	): Promise<Awaited<ReturnType<CliService['testUserModelApiKey']>>> {
+		return this.invoke('testUserModelApiKey', ...params);
+	}
+	unrestUserModelApiKey(
+		...params: RemoteCallParams<'unrestUserModelApiKey'>
+	): Promise<Awaited<ReturnType<CliService['unrestUserModelApiKey']>>> {
+		return this.invoke('unrestUserModelApiKey', ...params);
 	}
 }

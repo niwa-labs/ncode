@@ -16,6 +16,7 @@ export class TuiAcpPromptContinuation {
   private readonly questionTurns = new Set<string>();
   private readonly questionTurnByRequestId = new Map<string, string>();
   private readonly questionnaireOutcomes = new Map<string, boolean>();
+  private readonly openQuestionnaires = new Set<string>();
   private readonly nextTurnIds: string[] = [];
   private readonly terminalEvents = new Map<string, TuiRuntimeEvent>();
   private readonly waiters = new Set<() => void>();
@@ -35,6 +36,7 @@ export class TuiAcpPromptContinuation {
     if (eventSessionId !== this.sessionId) return;
 
     if (event.type === 'questionnaire.ask') {
+      this.openQuestionnaires.add(event.request.id);
       this.questionTurns.add(this.observedTurnId);
       this.questionTurnByRequestId.set(event.request.id, this.observedTurnId);
       this.wake();
@@ -65,10 +67,14 @@ export class TuiAcpPromptContinuation {
   }
 
   settleQuestionnaire(requestId: string, continued: boolean): void {
+    this.openQuestionnaires.delete(requestId);
     const turnId = this.questionTurnByRequestId.get(requestId);
-    if (!turnId) return;
-    this.questionnaireOutcomes.set(turnId, continued);
+    if (turnId) this.questionnaireOutcomes.set(turnId, continued);
     this.wake();
+  }
+
+  hasOpenQuestionnaire(): boolean {
+    return this.openQuestionnaires.size > 0;
   }
 
   async waitForTransition(
@@ -82,6 +88,24 @@ export class TuiAcpPromptContinuation {
       await this.waitForChange(signal);
     }
     throw signal.reason ?? new Error('ACP prompt cancelled.');
+  }
+
+  takeStartedTurn(known: ReadonlySet<string>): string | undefined {
+    const index = this.nextTurnIds.findIndex((candidate) => !known.has(candidate));
+    if (index < 0) return undefined;
+    return this.nextTurnIds.splice(index, 1)[0];
+  }
+
+  async waitForEvent(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    const timer = new AbortController();
+    const handle = setTimeout(() => timer.abort(), timeoutMs);
+    try {
+      await this.waitForChange(AbortSignal.any([signal, timer.signal]));
+    } catch {
+      // Abort or timeout simply returns control to the caller's settle loop.
+    } finally {
+      clearTimeout(handle);
+    }
   }
 
   private resolveTransition(

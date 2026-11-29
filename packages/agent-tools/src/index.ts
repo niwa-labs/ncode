@@ -30,6 +30,7 @@ export {
 export {
   normaliseMultimodalMimeType,
   isSupportedNativeVideoMime,
+  nativeMultimodalKindForMime,
   selectMultimodalAttachments,
   type MultimodalAttachmentCapabilities,
   type MultimodalAttachmentKind,

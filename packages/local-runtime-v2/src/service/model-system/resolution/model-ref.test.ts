@@ -5,10 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { isAdaptiveDefaultThinkingModelId } from './adaptive-thinking-models.js';
 import {
   capabilitiesFromModelConfig,
+  isUnsupportedProviderEffortOption,
   modelLimitsFromConfig,
   modelRefForModel,
   readSelectedThinkingEffort,
   resolveByokThinkingProtocol,
+  resolveModelThinkingProtocol,
   resolveThinkingLevel,
 } from './model-ref.js';
 import { OPENPLATFORM_THINKING_VARIANTS_CAPABILITY } from './openplatform-thinking.js';
@@ -907,5 +909,46 @@ describe('isAdaptiveDefaultThinkingModelId (pin catalog metadata)', () => {
     expect(isAdaptiveDefaultThinkingModelId('')).toBe(false);
     expect(isAdaptiveDefaultThinkingModelId(undefined)).toBe(false);
     expect(isAdaptiveDefaultThinkingModelId(42)).toBe(false);
+  });
+});
+
+describe('Google Generative AI thinking protocol and effort options', () => {
+  it('flags minimal effort as unsupported only for google-generative-ai', () => {
+    expect(isUnsupportedProviderEffortOption('google-generative-ai', 'minimal')).toBe(true);
+    expect(isUnsupportedProviderEffortOption('google-generative-ai', ' MINIMAL ')).toBe(true);
+    expect(isUnsupportedProviderEffortOption('google-generative-ai', 'low')).toBe(false);
+    expect(isUnsupportedProviderEffortOption('google-generative-ai', 'xhigh')).toBe(false);
+    expect(isUnsupportedProviderEffortOption('openai-responses', 'minimal')).toBe(false);
+    expect(isUnsupportedProviderEffortOption('openai-completions', 'minimal')).toBe(false);
+    expect(isUnsupportedProviderEffortOption('anthropic-messages', 'minimal')).toBe(false);
+  });
+
+  it('resolves active, uppercase, and disabled thinking protocols with an empty request patch', () => {
+    expect(resolveModelThinkingProtocol('google-generative-ai', 'high', 'gemini-3-pro')).toEqual({
+      effort: 'high',
+      piLevel: 'high',
+      thinkingLevelMap: { high: 'high' },
+      requestPatch: {},
+    });
+    expect(resolveModelThinkingProtocol('google-generative-ai', 'XHIGH', 'gemini-3.1-pro')).toEqual({
+      effort: 'XHIGH',
+      piLevel: 'xhigh',
+      thinkingLevelMap: { xhigh: 'XHIGH' },
+      requestPatch: {},
+    });
+    expect(resolveModelThinkingProtocol('google-generative-ai', 'off', 'gemini-3-pro')).toEqual({
+      effort: 'off',
+      enabled: false,
+      piLevel: 'high',
+      thinkingLevelMap: { high: 'off' },
+      requestPatch: {},
+    });
+    expect(resolveByokThinkingProtocol('google-generative-ai', 'none', 'gemini-2.5-pro')).toEqual({
+      effort: 'none',
+      enabled: false,
+      piLevel: 'high',
+      thinkingLevelMap: { high: 'none' },
+      requestPatch: {},
+    });
   });
 });
