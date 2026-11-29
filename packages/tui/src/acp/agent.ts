@@ -42,6 +42,8 @@ import {
   usageUpdate,
 } from './control-state.js';
 import {
+  acpBusyRequestError,
+  acpDecisionBlockedRequestError,
   registerTuiAcpExtensions,
   resolveRootSessionId,
   supportsTuiAcpExtensionNotifications,
@@ -98,6 +100,7 @@ interface AcpSession {
   coordinator: TuiRunCoordinator;
   readonly attachmentController: AbortController;
   pending?: AcpPendingSession;
+  lastPromptTurnIds?: ReadonlySet<string>;
   pendingModeIntent?: TuiPlanClientIntent;
   subscriptionWaitCallIds?: Set<string>;
   /**
@@ -203,6 +206,9 @@ interface TuiAcpSessionHistoryParams {
 
 const DEFAULT_SETTLE_MAX_WAIT_MS = 600_000;
 const DEFAULT_SETTLE_POLL_MS = 1_000;
+const DEFAULT_PROMPT_ADMISSION_MAX_WAIT_MS = 600_000;
+const DEFAULT_PROMPT_ADMISSION_POLL_INTERVAL_MS = 25;
+const DEFAULT_PROMPT_ADMISSION_MAX_POLL_INTERVAL_MS = 1_000;
 
 export interface CreateTuiAcpAgentOptions {
   readonly runtime: TuiAcpRuntime;
@@ -212,6 +218,11 @@ export interface CreateTuiAcpAgentOptions {
   readonly settle?: {
     readonly maxWaitMs?: number;
     readonly pollMs?: number;
+  };
+  readonly promptAdmission?: {
+    readonly maxWaitMs?: number;
+    readonly pollIntervalMs?: number;
+    readonly maxPollIntervalMs?: number;
   };
 }
 
@@ -233,6 +244,14 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   const runPermissionMutation = createKeyedSerialExecutor();
   const promptCancelEpochs = new Map<string, number>();
   const promptCancelLatches = new Set<string>();
+  const promptAdmissionWaitControllers = new Map<string, AbortController>();
+  const admissionConfig: PromptAdmissionConfig = {
+    maxWaitMs: options.promptAdmission?.maxWaitMs ?? DEFAULT_PROMPT_ADMISSION_MAX_WAIT_MS,
+    pollIntervalMs:
+      options.promptAdmission?.pollIntervalMs ?? DEFAULT_PROMPT_ADMISSION_POLL_INTERVAL_MS,
+    maxPollIntervalMs:
+      options.promptAdmission?.maxPollIntervalMs ?? DEFAULT_PROMPT_ADMISSION_MAX_POLL_INTERVAL_MS,
+  };
   // READ-ONLY `session/history` snapshots (see markSessionHistoryTurnStarted):
   // one full traversal serves every later page request of the same Session
   // until a history commit drops the entry. LRU-bounded, reset per Session on
@@ -406,6 +425,14 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       const prompt = sessions.get(sessionId)?.activePrompt;
       return prompt && !prompt.controller.signal.aborted ? prompt.steerableTurnId : undefined;
     },
+    activePromptState: (sessionId) => {
+      const prompt = sessions.get(sessionId)?.activePrompt;
+      if (!prompt) return 'none';
+      if (prompt.controller.signal.aborted) return 'stopping';
+      return prompt.steerableTurnId ? 'steerable' : 'waiting';
+    },
+    isLastPromptTurn: (sessionId, turnId) =>
+      sessions.get(sessionId)?.lastPromptTurnIds?.has(turnId) === true,
     isRuntimeSessionPending: (sessionId) => sessions.get(sessionId)?.pending !== undefined,
     ensureRuntimeSession: async (sessionId) => {
       await runSessionLifecycle(sessionId, async (signal) => {
@@ -1253,6 +1280,8 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     }
     promptCancelEpochs.delete(params.sessionId);
     promptCancelLatches.delete(params.sessionId);
+    promptAdmissionWaitControllers.get(params.sessionId)?.abort(new Error('ACP session closed.'));
+    promptAdmissionWaitControllers.delete(params.sessionId);
     if (active) {
       active.attachmentController.abort(new Error('ACP Session attachment closed.'));
       active.activePrompt?.controller.abort(new Error('ACP session closed.'));
@@ -1466,6 +1495,28 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         await materializeSession(active);
         if (isCancelled()) return { cancelled: true as const };
       }
+      if (active.lastPromptTurnIds) {
+        const waitController = new AbortController();
+        promptAdmissionWaitControllers.set(context.params.sessionId, waitController);
+        let outcome: TurnSettleOutcome = 'unknown';
+        try {
+          outcome = await waitForTurnSettle(
+            options.runtime,
+            active.session.sessionId,
+            AbortSignal.any([signal, context.signal, waitController.signal]),
+            admissionConfig,
+          );
+        } catch {
+          outcome = 'unknown';
+        } finally {
+          if (promptAdmissionWaitControllers.get(context.params.sessionId) === waitController) {
+            promptAdmissionWaitControllers.delete(context.params.sessionId);
+          }
+        }
+        if (isCancelled()) return { cancelled: true as const };
+        const waitError = admissionWaitError(outcome, admissionConfig.maxWaitMs);
+        if (waitError) throw waitError;
+      }
 
       // A slash command may run a manual compaction, which takes seconds. The
       // Prompt's cancellation must reach it while it runs: the listener for
@@ -1620,29 +1671,50 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
 
     try {
       if (promptController.signal.aborted) return { stopReason: 'cancelled' };
-      const result = await executeTuiInteractiveTurn({
-        request: {
-          turnId,
-          session: Promise.resolve(active.session),
-          content: promptToText(context.params.prompt),
-          workspace: active.session.workspaceDir ?? process.cwd(),
-          version: options.version,
-          ...(submittedModeIntent ? { clientIntent: submittedModeIntent } : {}),
-        },
-        coordinator: active.coordinator,
-        isActive: () =>
-          !promptController.signal.aborted &&
-          sessions.get(context.params.sessionId) === active &&
-          active.activePrompt === activePrompt,
-        onSessionEvent,
-        onRunAccepted: () => {
-          modeIntentAccepted = true;
-          if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
-            activePrompt.steerableTurnId = turnId;
-          }
-        },
-      });
+      const onRunAccepted = () => {
+        modeIntentAccepted = true;
+        if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
+          activePrompt.steerableTurnId = turnId;
+        }
+      };
+      let result: TuiRunResult;
+      let retryWaitOutcome: TurnSettleOutcome | undefined;
+      for (let attempt = 0; ; attempt += 1) {
+        result = await executeTuiInteractiveTurn({
+          request: {
+            turnId,
+            session: Promise.resolve(active.session),
+            content: promptToText(context.params.prompt),
+            workspace: active.session.workspaceDir ?? process.cwd(),
+            version: options.version,
+            ...(submittedModeIntent ? { clientIntent: submittedModeIntent } : {}),
+          },
+          coordinator: active.coordinator,
+          isActive: () =>
+            !promptController.signal.aborted &&
+            sessions.get(context.params.sessionId) === active &&
+            active.activePrompt === activePrompt,
+          onSessionEvent,
+          onRunAccepted,
+        });
+        if (!isSessionBusyResult(result) || attempt >= 1) break;
+        retryWaitOutcome = await waitForTurnSettle(
+          options.runtime,
+          active.session.sessionId,
+          promptController.signal,
+          admissionConfig,
+        );
+        if (promptController.signal.aborted || !canRetryAfterWait(retryWaitOutcome)) break;
+      }
       activePrompt.steerableTurnId = undefined;
+      if (promptController.signal.aborted && isSessionBusyResult(result)) {
+        await Promise.all(pendingUpdates);
+        return respond('cancelled', result.outcome, continuationTurnIds);
+      }
+      if (retryWaitOutcome === 'decision-blocked' && isSessionBusyResult(result)) {
+        await Promise.all(pendingUpdates);
+        throw acpDecisionBlockedRequestError();
+      }
       if (isQuestionnaireContinuation(result)) {
         const followed = await followQuestionnaireContinuations({
           runtime: options.runtime,
@@ -1694,6 +1766,17 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           reason ?? 'MiniMax Code Runtime failed.',
         );
       }
+      const busyDetails = busyErrorDetails(result);
+      if (busyDetails) {
+        throw acp.RequestError.internalError(
+          busyDetails,
+          failure?.code !== undefined
+            ? `MiniMax Code refused the prompt (${failure.code}): ${result.error ?? failure.message}`
+            : result.error
+              ? `MiniMax Code Runtime failed: ${result.error}`
+              : 'MiniMax Code Runtime failed.',
+        );
+      }
       // Structured reason (incident 2026-11-05): an admission-class refusal
       // (e.g. a busy session, `code: 'local_session_busy'`) is NOT a runtime
       // failure — surface its code in `data` and say "refused", keeping the
@@ -1715,6 +1798,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       // A cancelled response must not invite the next prompt into that gap.
       await activePrompt.cancellation;
       context.signal.removeEventListener('abort', cancel);
+      active.lastPromptTurnIds = new Set([turnId, ...continuationTurnIds]);
       markSessionHistoryTurnSettled(
         sessionHistorySnapshots,
         sessionHistoryActiveTurns,
@@ -1752,6 +1836,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     const active = sessions.get(params.sessionId);
     if (!active && !runSessionLifecycle.has(params.sessionId)) return;
     promptCancelEpochs.set(params.sessionId, (promptCancelEpochs.get(params.sessionId) ?? 0) + 1);
+    promptAdmissionWaitControllers
+      .get(params.sessionId)
+      ?.abort(new Error('ACP session cancelled.'));
     if (!active?.activePrompt) {
       // No Turn is admitted yet: a slash command may still be running, and a
       // `/compact` among them is a compaction the cancel must stop now.
@@ -3285,6 +3372,211 @@ function isSessionTurnTerminal(event: TuiStreamEvent): boolean {
       event.status === 'aborted' ||
       event.status === 'interrupted')
   );
+}
+
+interface PromptAdmissionConfig {
+  readonly maxWaitMs: number;
+  readonly pollIntervalMs: number;
+  readonly maxPollIntervalMs: number;
+}
+
+type TurnSettleOutcome =
+  | 'settled'
+  | 'unknown'
+  | 'cancelled'
+  | 'timed-out'
+  | 'running-elsewhere'
+  | 'decision-blocked';
+
+function admissionWaitError(
+  outcome: TurnSettleOutcome,
+  maxWaitMs: number,
+): acp.RequestError | undefined {
+  switch (outcome) {
+    case 'settled':
+    case 'unknown':
+    case 'cancelled':
+      return undefined;
+    case 'timed-out':
+      return acpBusyRequestError(
+        'turn-wait-timeout',
+        `The prompt waited ${maxWaitMs} ms for the active Runtime Turn; nothing was sent.`,
+      );
+    case 'running-elsewhere':
+      return acpBusyRequestError(
+        'turn-running-elsewhere',
+        'Another MiniMax Code process runs this Session Turn; nothing was sent.',
+      );
+    case 'decision-blocked':
+      return acpDecisionBlockedRequestError();
+  }
+}
+
+function canRetryAfterWait(outcome: TurnSettleOutcome): boolean {
+  switch (outcome) {
+    case 'settled':
+    case 'unknown':
+      return true;
+    case 'cancelled':
+    case 'timed-out':
+    case 'running-elsewhere':
+    case 'decision-blocked':
+      return false;
+  }
+}
+
+function isQuestionnaireStreamEvent(event: TuiStreamEvent): boolean {
+  return (
+    event.type === 'generic' &&
+    (event.eventType === 'questionnaire.ask' ||
+      (event.eventType === 'runtime.action-required' && event.data.kind === 'questionnaire'))
+  );
+}
+
+async function waitForTurnSettle(
+  runtime: TuiAcpRuntime,
+  sessionId: string,
+  signal: AbortSignal,
+  config: PromptAdmissionConfig,
+): Promise<TurnSettleOutcome> {
+  if (!runtime.getActiveRun) return 'unknown';
+  const timeout = AbortSignal.timeout(config.maxWaitMs);
+  const combined = AbortSignal.any([signal, timeout]);
+  const abortOutcome = (): 'cancelled' | 'timed-out' | undefined =>
+    signal.aborted ? 'cancelled' : timeout.aborted ? 'timed-out' : undefined;
+  let pollMs = config.pollIntervalMs;
+  while (!combined.aborted) {
+    let run;
+    try {
+      run = await runtime.getActiveRun(sessionId);
+    } catch {
+      return 'unknown';
+    }
+    if (!run.turnId || run.state === 'idle' || run.state === 'terminal') return 'settled';
+    if (run.state === 'decision-blocked') return 'decision-blocked';
+    if (run.runningElsewhere) return 'running-elsewhere';
+    const watch = await watchActiveTurnUntilChange(
+      runtime,
+      sessionId,
+      run.turnId,
+      combined,
+      config.maxPollIntervalMs,
+    );
+    if (watch === 'failed') return abortOutcome() ?? 'unknown';
+    if (combined.aborted) break;
+    if (watch !== 'state-changed') {
+      await delayWithAbort(pollMs, combined);
+      pollMs = Math.min(pollMs * 2, config.maxPollIntervalMs);
+    }
+  }
+  return abortOutcome() ?? 'cancelled';
+}
+
+async function watchActiveTurnUntilChange(
+  runtime: TuiAcpRuntime,
+  sessionId: string,
+  turnId: string,
+  signal: AbortSignal,
+  recheckIntervalMs: number,
+): Promise<'ended' | 'state-changed' | 'failed'> {
+  if (signal.aborted) return 'ended';
+  const local = new AbortController();
+  const onAbort = () => local.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  let iterator: AsyncIterator<TuiStreamEvent> | undefined;
+  let pendingNext: Promise<IteratorResult<TuiStreamEvent>> | undefined;
+  try {
+    iterator = runtime.watchSessionTurn(sessionId, turnId, local.signal)[Symbol.asyncIterator]();
+    for (;;) {
+      if (!pendingNext) {
+        pendingNext = iterator.next();
+        void pendingNext.catch(() => undefined);
+      }
+      const next = await raceWithTimer(pendingNext, recheckIntervalMs);
+      if (next === 'timer') {
+        if (signal.aborted) return 'ended';
+        if (!runtime.getActiveRun) return 'failed';
+        let run;
+        try {
+          run = await runtime.getActiveRun(sessionId);
+        } catch {
+          return 'failed';
+        }
+        if (
+          !(
+            run.turnId === turnId &&
+            run.state !== 'idle' &&
+            run.state !== 'terminal' &&
+            run.state !== 'decision-blocked' &&
+            !run.runningElsewhere
+          )
+        ) {
+          return 'state-changed';
+        }
+        continue;
+      }
+      pendingNext = undefined;
+      if (next.done || isSessionTurnTerminal(next.value) || isQuestionnaireStreamEvent(next.value)) {
+        return 'ended';
+      }
+    }
+  } catch {
+    return 'failed';
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (pendingNext) {
+      local.abort();
+    } else {
+      await iterator?.return?.(undefined).catch(() => undefined);
+    }
+  }
+}
+
+function raceWithTimer<T>(promise: Promise<T>, timeoutMs: number): Promise<T | 'timer'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timer'>((finish) => {
+    timer = setTimeout(() => finish('timer'), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function delayWithAbort(delayMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      done();
+    };
+    const timer = setTimeout(finish, delayMs);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+function isSessionBusyResult(result: TuiRunResult): boolean {
+  return (
+    result.status === 'failed' &&
+    (result.outcome.error?.code === 'local_session_busy' ||
+      result.error?.includes('local_session_busy') === true ||
+      result.error?.includes('Session already has an active Turn') === true)
+  );
+}
+
+function busyErrorDetails(
+  result: TuiRunResult,
+):
+  | { readonly code: 'local_session_busy'; readonly retryable: true; readonly reason: 'runtime-busy' }
+  | { readonly code: 'local_session_queue_paused'; readonly retryable: false }
+  | undefined {
+  if (isSessionBusyResult(result)) {
+    return { code: 'local_session_busy', retryable: true, reason: 'runtime-busy' };
+  }
+  if (result.status === 'failed' && result.outcome.error?.code === 'local_session_queue_paused') {
+    return { code: 'local_session_queue_paused', retryable: false };
+  }
+  return undefined;
 }
 
 function createRuntimeSessionMaterializer(

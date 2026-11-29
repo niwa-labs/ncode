@@ -829,6 +829,7 @@ export interface TurnSystemOwner {
           readonly turnId: string;
           readonly busyReason: 'turn' | 'compaction';
           readonly locallyOwned: boolean;
+          readonly ownedByOtherRuntime?: true;
         }
       | undefined
     >;

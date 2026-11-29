@@ -440,6 +440,9 @@ export class TuiProductAccess {
           ? "terminal"
           : "idle",
       ...(turnId ? { turnId } : {}),
+      ...(started && activeTurn?.ownedByOtherRuntime
+        ? { runningElsewhere: true }
+        : {}),
       actions: { steer: steerable },
     };
   }

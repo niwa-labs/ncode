@@ -4080,6 +4080,7 @@
     "packages/tui/test/helpers/virtual-terminal.ts",
     "packages/tui/test/pi-084-upstream/virtual-terminal.ts",
     "packages/tui/test/unit/acp-agent.test.ts",
+    "packages/tui/test/unit/acp-busy-admission.test.ts",
     "packages/tui/test/unit/acp-config-notice.test.ts",
     "packages/tui/test/unit/acp-lazy-session-new.test.ts",
     "packages/tui/test/unit/acp-model-context-meta.test.ts",

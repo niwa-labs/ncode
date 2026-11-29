@@ -60,6 +60,8 @@ export function tuiAcpExtensionCapabilities(runtime: Pick<TuiAcpRuntime, 'isGoal
   };
 }
 
+export type TuiAcpPromptState = 'stopping' | 'steerable' | 'waiting' | 'none';
+
 export interface RegisterTuiAcpExtensionsOptions {
   readonly app: acp.AgentApp;
   readonly runtime: TuiAcpRuntime;
@@ -67,6 +69,8 @@ export interface RegisterTuiAcpExtensionsOptions {
   readonly activateSession: (sessionId: string) => void;
   readonly extensionNotificationsEnabled: () => boolean;
   readonly activePromptTurnId: (sessionId: string) => string | undefined;
+  readonly activePromptState?: (sessionId: string) => TuiAcpPromptState;
+  readonly isLastPromptTurn?: (sessionId: string, turnId: string) => boolean;
   readonly isRuntimeSessionPending?: (sessionId: string) => boolean;
   readonly ensureRuntimeSession?: (sessionId: string) => Promise<void>;
   readonly createRequestId?: () => string;
@@ -195,10 +199,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
       return { turnId: result.turnId, mode: result.mode };
     }
     if (!params.clientRequestId || isPending(params.sessionId)) {
-      throw acp.RequestError.invalidParams(
-        undefined,
-        'Steering requires an admitted, active ACP prompt Turn for this Session.',
-      );
+      throw await inactiveSteerRequestError(options, params.sessionId);
     }
     // No admitted prompt Turn for a NEW delivery — but a replayed
     // clientRequestId is answered by its durable receipt, which outlives the
@@ -206,16 +207,22 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     // Probe the receipt read-only (receiptLookupOnly can neither deliver nor
     // activate a Turn); with no receipt the request is still refused and
     // consumes nothing.
-    const probed = await steerViaRuntime({
-      sessionId: params.sessionId,
-      source: 'api',
-      message: { content: params.text },
-      producerId: 'mcode-acp',
-      idempotencyKey: params.clientRequestId,
-      receiptLookupOnly: true,
-    });
-    if (probed.mode !== 'duplicate') throw unexpectedSteerResultError(probed);
-    return { turnId: probed.turnId, mode: probed.mode };
+    try {
+      const probed = await steerViaRuntime({
+        sessionId: params.sessionId,
+        source: 'api',
+        message: { content: params.text },
+        producerId: 'mcode-acp',
+        idempotencyKey: params.clientRequestId,
+        receiptLookupOnly: true,
+      });
+      if (probed.mode !== 'duplicate') throw unexpectedSteerResultError(probed);
+      return { turnId: probed.turnId, mode: probed.mode };
+    } catch (error) {
+      const busy = await maybeBusySteerRequestError(options, params.sessionId);
+      if (busy) throw busy;
+      throw error;
+    }
   });
 
   options.app.onRequest('mcode/session/queue/list', parseSessionRequest, async ({ params }) => {
@@ -557,4 +564,68 @@ function requireRecord(value: unknown): Record<string, unknown> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function acpBusyRequestError(reason: string, detail: string): acp.RequestError {
+  return acp.RequestError.internalError(
+    { code: 'local_session_busy', retryable: true, reason },
+    `MiniMax Code Runtime failed: Session already has an active Turn. ${detail}`,
+  );
+}
+
+export function acpDecisionBlockedRequestError(): acp.RequestError {
+  return acp.RequestError.internalError(
+    { code: 'local_session_busy', retryable: false, reason: 'turn-awaiting-decision' },
+    'MiniMax Code Runtime failed: This session is waiting for an answer to a pending question or permission request that this client cannot display. Nothing was sent; send the message again after that request is answered or dismissed.',
+  );
+}
+
+async function maybeBusySteerRequestError(
+  options: Pick<RegisterTuiAcpExtensionsOptions, 'runtime' | 'activePromptState' | 'isLastPromptTurn'>,
+  sessionId: string,
+): Promise<acp.RequestError | undefined> {
+  const state = options.activePromptState?.(sessionId) ?? 'none';
+  if (state === 'stopping') {
+    return acpBusyRequestError(
+      'prompt-turn-stopping',
+      'The cancelled ACP prompt Turn is still stopping; nothing was queued. Send the message as a new session/prompt once the cancelled prompt returns.',
+    );
+  }
+  if (state === 'none' && (await isSettlingLastPromptTurn(options, sessionId))) {
+    return acpBusyRequestError(
+      'prompt-turn-settling',
+      'The Runtime is still settling the last ACP prompt Turn; nothing was queued. Send the message as a new session/prompt; it waits for the settlement.',
+    );
+  }
+  return undefined;
+}
+
+async function inactiveSteerRequestError(
+  options: Pick<RegisterTuiAcpExtensionsOptions, 'runtime' | 'activePromptState' | 'isLastPromptTurn'>,
+  sessionId: string,
+): Promise<acp.RequestError> {
+  return (
+    (await maybeBusySteerRequestError(options, sessionId)) ??
+    acp.RequestError.invalidParams(
+      undefined,
+      'Steering requires an admitted, active ACP prompt Turn for this Session.',
+    )
+  );
+}
+
+async function isSettlingLastPromptTurn(
+  options: Pick<RegisterTuiAcpExtensionsOptions, 'runtime' | 'isLastPromptTurn'>,
+  sessionId: string,
+): Promise<boolean> {
+  if (!options.isLastPromptTurn || !options.runtime.getActiveRun) return false;
+  try {
+    const run = await options.runtime.getActiveRun(sessionId);
+    return (
+      run.turnId !== undefined &&
+      run.state === 'running' &&
+      options.isLastPromptTurn(sessionId, run.turnId)
+    );
+  } catch {
+    return false;
+  }
 }

@@ -4018,16 +4018,21 @@ describe('MiniMax Code ACP agent', () => {
     const { runtime } = createRuntime();
     (runtime as unknown as {
       sendMessage: {
-        mockImplementationOnce: (implementation: () => AsyncGenerator<TuiStreamEvent>) => void;
+        mockImplementation: (implementation: () => AsyncGenerator<TuiStreamEvent>) => void;
       };
-    }).sendMessage.mockImplementationOnce(async function* busyRefusal() {
+    }).sendMessage.mockImplementation(async function* busyRefusal() {
       yield* [];
       throw new TuiFailure('runtime', 'This session already has an active turn.', {
         code: 'local_session_busy',
         retryable: false,
       });
     });
-    const agent = createTuiAcpAgent({ runtime, version: '1.2.3', createTurnId: () => 'turn-1' });
+    const agent = createTuiAcpAgent({
+      runtime,
+      version: '1.2.3',
+      createTurnId: () => 'turn-1',
+      promptAdmission: { maxWaitMs: 50, pollIntervalMs: 5, maxPollIntervalMs: 10 },
+    });
     const client = acp.client({ name: 'test-client' });
 
     await client.connectWith(agent, async (connection) => {
@@ -4049,7 +4054,7 @@ describe('MiniMax Code ACP agent', () => {
         message:
           'Internal error: MiniMax Code refused the prompt (local_session_busy): ' +
           'This session already has an active turn.',
-        data: { code: 'local_session_busy', retryable: false },
+        data: { code: 'local_session_busy', retryable: true, reason: 'runtime-busy' },
       });
     });
   });

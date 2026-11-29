@@ -751,6 +751,7 @@ export interface TuiActiveRunSnapshot {
   sessionId: string;
   state: 'running' | 'decision-blocked' | 'terminal' | 'idle';
   turnId?: string;
+  runningElsewhere?: boolean;
   actions: {
     steer: boolean;
   };
