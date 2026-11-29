@@ -10,6 +10,12 @@ import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext, type Api, type Context, type Model } from '@earendil-works/pi-ai/compat';
 
 import { ContextOperationStore } from '../../src/service/turn-system/compaction/context-operation-store.js';
+import {
+  createDurableHistoryStorage,
+  createDurableSessionSystemCanonicalHistoryProvider,
+} from '../../src/service/session-system/messages/history/durable-canonical-history-provider.js';
+import type { SessionHistoryLocationResolver } from '../../src/service/session-system/messages/history/session-history-location.js';
+import type { SessionHistoryPaths } from '../../src/service/session-system/messages/history/session-history-paths.js';
 import { createProductUnifiedCompaction } from '../../src/service/turn-system/compaction/product-unified-compaction.js';
 import type { ProductUnifiedCompactionOptions } from '../../src/service/turn-system/compaction/product-unified-compaction.js';
 import {
@@ -1033,6 +1039,57 @@ const OVERFLOW_ERROR = new Error(
 
 type BoundProjection = ReturnType<ReturnType<typeof createProductUnifiedCompaction>['bindRequestFork']>;
 
+/**
+ * A real durable canonical-history provider over a temporary data directory,
+ * as the daemon composes it (durable-canonical-history-provider.test.ts
+ * builds its fixture the same way). Its writer validates a compaction plan
+ * against the event log's segments; the in-memory seam of the harness does
+ * not.
+ */
+async function openDurableHistory(sessionId: string): Promise<{
+  readonly provider: ReturnType<typeof createDurableSessionSystemCanonicalHistoryProvider>;
+  readonly dispose: () => Promise<void>;
+}> {
+  const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-history-'));
+  const storage = await createDurableHistoryStorage({ dataDir: root, ownsSystemRoot: true });
+  if (!storage.system) throw new Error('the durable history storage opened without its system log');
+  const pathsFor = (id: string): SessionHistoryPaths => ({
+    sessionDir: join(root, 'sessions', id),
+    manifest: join(root, 'sessions', id, 'manifest.json'),
+    messages: join(root, 'sessions', id, 'messages.jsonl'),
+    snapshots: join(root, 'sessions', id, 'snapshots'),
+    reports: join(root, 'sessions', id, 'reports'),
+  });
+  const session = (id: string) =>
+    ({
+      sessionId: id,
+      createdAtMs: 0,
+      historyRelativeDir: `sessions/${id}`,
+      workspaceDir: join(root, 'workspaces', id),
+      agentName: 'root',
+    }) as unknown as SessionRecord;
+  const locations: SessionHistoryLocationResolver = {
+    resolve: async (record) => pathsFor(record.sessionId),
+    allocate: async (record) => pathsFor(record.sessionId),
+    ensure: async (record) => pathsFor(record.sessionId),
+    inspect: async (record) => pathsFor(record.sessionId),
+    inspectSession: async (id) => ({ session: session(id), paths: pathsFor(id) }),
+    resolveSession: async (id) => ({ session: session(id), paths: pathsFor(id) }),
+  };
+  return {
+    provider: createDurableSessionSystemCanonicalHistoryProvider({
+      storage,
+      dataDir: root,
+      sessions: { get: async (id: string) => session(id) },
+      locations,
+    }),
+    dispose: async () => {
+      await storage.dispose();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
 interface WindowFittingPath {
   readonly contextWire: TurnContextWire;
   readonly operations: ContextOperationStore;
@@ -1055,6 +1112,10 @@ interface WindowFittingPath {
   readonly preparing: Promise<void>;
   /** The fixture store's directory, removed after the test. */
   readonly root: string;
+  /** The messages the durable canonical-history store holds; absent without the durable seam. */
+  readonly durableHistory?: () => Promise<readonly unknown[]>;
+  /** Releases the durable store, when one was composed. */
+  readonly dispose?: () => Promise<void>;
   /** A turn's seed (executor.ts:711): the pre-turn history and the resolved model. */
   seed(messages: readonly CanonicalHistoryMessage[]): void;
   /** A committed delta of the turn, as the runner's history hook feeds it. */
@@ -1072,9 +1133,11 @@ interface WindowFittingPath {
  * The production assembly: the product binding over the durable ready store
  * and the request fork, the context wire at the default guard, the feed glue
  * (production-composition.ts `feedUnifiedCompactionLog`), and the production
- * before-LLM hook over the session's barrier.
+ * before-LLM hook over the session's barrier. The canonical-history seam is an
+ * in-memory mirror; with `durable` it is also a real durable provider, whose
+ * writer validates every compaction plan.
  */
-function composeWindowFittingPath(
+async function composeWindowFittingPath(
   options: {
     readonly holdSummaries?: boolean;
     /** Holds the main requests at the provider until `mainGate.release()`. */
@@ -1085,10 +1148,13 @@ function composeWindowFittingPath(
     readonly windowTokens?: number;
     /** Output tokens a main request asks for; defaults to 128 000. */
     readonly mainMaxTokens?: number;
+    /** Backs the canonical-history seam with a real durable provider. */
+    readonly durable?: boolean;
   } = {},
-): WindowFittingPath {
+): Promise<WindowFittingPath> {
   const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-'));
   const operations = new ContextOperationStore(join(root, 'context-operations'));
+  const durable = options.durable === true ? await openDurableHistory(FIT_SESSION) : undefined;
   const windowTokens = options.windowTokens ?? FIT_WINDOW_TOKENS;
   const mainMaxTokens = options.mainMaxTokens ?? FIT_MAIN_MAX_TOKENS;
   const model: Model<Api> = { ...FIT_MODEL, contextWindow: windowTokens, maxTokens: mainMaxTokens };
@@ -1102,6 +1168,21 @@ function composeWindowFittingPath(
   const preparing = new Promise<void>((resolve) => {
     signalPreparing = resolve;
   });
+  // Canonical writes the durable store must see before its next read. The
+  // mirror records them synchronously (it is the runner's transcript); the
+  // store receives them lazily, before the binding reads or compacts — the
+  // order of production, where the runner's history hook feeds the wire
+  // first and the store second.
+  const pending: Array<() => Promise<void>> = [];
+  let operationsSeen = 0;
+  let seeded = false;
+  const operation = (kind: 'append' | 'replace', id: string) => ({
+    id: `${kind}-${String(++operationsSeen)}-${id}`,
+    kind,
+  });
+  const flush = async (): Promise<void> => {
+    while (pending.length > 0) await pending.shift()!();
+  };
   let contextWire: TurnContextWire;
   let bound: BoundProjection | undefined;
   const provider = (async (
@@ -1180,8 +1261,16 @@ function composeWindowFittingPath(
       resolveModel: async () => ({ model, streamFn: provider }),
     } as unknown as ProductionAgentPreparation,
     canonicalHistory: {
-      readActive: async () => ({ messages: [...canonical.messages], identityVector: [] }),
+      readActive: async () => {
+        await flush();
+        const messages = durable === undefined
+          ? [...canonical.messages]
+          : [...(await durable.provider.readActive(FIT_SESSION)).messages];
+        return { messages, identityVector: [] };
+      },
       compact: async (change) => {
+        await flush();
+        if (durable !== undefined) await durable.provider.compact(change as never);
         canonical.messages = [...change.messages];
         compactCommits.push(change);
         return change;
@@ -1224,7 +1313,31 @@ function composeWindowFittingPath(
     lastDecision: undefined,
     preparing,
     root,
+    ...(durable === undefined
+      ? {}
+      : {
+          durableHistory: async () => {
+            await flush();
+            return [...(await durable.provider.readActive(FIT_SESSION)).messages];
+          },
+          dispose: durable.dispose,
+        }),
     seed: (messages) => {
+      // The first seed is the history the store starts from; a later seed
+      // repeats what the store already holds.
+      if (durable !== undefined && !seeded) {
+        seeded = true;
+        const history = [...messages];
+        pending.push(() =>
+          durable.provider.append({
+            sessionId: FIT_SESSION,
+            turnId: `${FIT_TURN_ID}:seed`,
+            reason: 'messageDelta',
+            messages: history,
+            operation: operation('append', 'seed'),
+          }),
+        );
+      }
       path.contextWire.seed({
         sessionId: FIT_SESSION,
         messages,
@@ -1240,6 +1353,19 @@ function composeWindowFittingPath(
     },
     feed: (messages) => {
       path.contextWire.observeCommit({ sessionId: FIT_SESSION, reason: 'messageDelta', messages });
+      if (durable !== undefined) {
+        const delta = [...messages];
+        const change = operation('append', current.turn);
+        pending.push(() =>
+          durable.provider.append({
+            sessionId: FIT_SESSION,
+            turnId: FIT_TURN_ID,
+            reason: 'messageDelta',
+            messages: delta,
+            operation: change,
+          }),
+        );
+      }
       void bound!.commitResponses?.(messages);
     },
     request: async (input) => {
@@ -1281,6 +1407,19 @@ function composeWindowFittingPath(
           reason: 'replaceMessages',
           messages: decision.messages as unknown as readonly CanonicalHistoryMessage[],
         });
+        if (durable !== undefined) {
+          // The runner's delivery of the decision, as its history hook
+          // commits it: the metadata names the checkpoint already committed.
+          const delivery = {
+            sessionId: FIT_SESSION,
+            turnId: FIT_TURN_ID,
+            reason: 'replaceMessages' as const,
+            messages: [...decision.messages] as unknown as unknown[],
+            operation: { id: `replace-${decision.metadata.replacementId}`, kind: 'replace' as const },
+            metadata: decision.metadata as unknown as Record<string, unknown>,
+          };
+          pending.push(() => durable.provider.replace(delivery as never));
+        }
       }
       // The runner's provider request: the wire projection's payload, hydrated
       // to messages behind the system prompt, through the stream wrapper that
@@ -1332,12 +1471,13 @@ describe('the blocking barrier must not release a request on a window it has not
     // A job the unfixed barrier leaves behind must finish before its store goes.
     for (const path of paths.splice(0)) {
       await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      await path.dispose?.();
       rmSync(path.root, { recursive: true, force: true });
     }
   });
 
   it('a background summary in flight: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
-    const path = composeWindowFittingPath({ holdSummaries: true });
+    const path = await composeWindowFittingPath({ holdSummaries: true });
     paths.push(path);
     // Turns C1 and C2 are history. The provider measured the answer to the
     // 1.2 MB message at 300 009 tokens: above the background line.
@@ -1380,7 +1520,7 @@ describe('the blocking barrier must not release a request on a window it has not
   });
 
   it('a summary held ready: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
-    const path = composeWindowFittingPath();
+    const path = await composeWindowFittingPath();
     paths.push(path);
     // Turn C2: its message crosses the background line. The background job
     // waits for the main request's anchor, then prepares a summary through the
@@ -1427,7 +1567,7 @@ describe('the blocking barrier must not release a request on a window it has not
     // the first turn has nothing older than its own message to summarize — so
     // the checkpoint the barrier joins already brings the window below the
     // blocking line. The barrier must not ask for a second cut.
-    const path = composeWindowFittingPath({
+    const path = await composeWindowFittingPath({
       windowTokens: NARROW_WINDOW_TOKENS,
       mainMaxTokens: NARROW_MAIN_MAX_TOKENS,
     });
@@ -1459,7 +1599,7 @@ describe('the blocking barrier must not release a request on a window it has not
     // promoted, and it commits before the answer returns. The level gate then
     // reads the cut window and asks nothing, while the turn still holds the
     // window that was sent: every later request of the turn carries it.
-    const path = composeWindowFittingPath({ holdSummaries: true, holdMain: true, toolCallAnswers: true });
+    const path = await composeWindowFittingPath({ holdSummaries: true, holdMain: true, toolCallAnswers: true });
     paths.push(path);
     path.seed([
       userMessage('x'.repeat(EARLY_MESSAGE_CHARS), 1),
@@ -1510,7 +1650,7 @@ describe('the blocking barrier must not release a request on a window it has not
     // wire pipeline itself, without the failed response. The hook must not
     // deliver that checkpoint again: its replacement ends with the failed
     // response, which the retry must not re-send.
-    const path = composeWindowFittingPath({ holdSummaries: true });
+    const path = await composeWindowFittingPath({ holdSummaries: true });
     paths.push(path);
     path.seed([
       userMessage('ping', 1),
@@ -1557,7 +1697,7 @@ describe('the blocking barrier must not release a request on a window it has not
     // through the runner's history hook). The canonical writer refuses a
     // delivery of a checkpoint the history no longer holds, and that refusal
     // fails the turn; the stale checkpoint must not be handed over.
-    const path = composeWindowFittingPath({ holdSummaries: true, holdMain: true });
+    const path = await composeWindowFittingPath({ holdSummaries: true, holdMain: true });
     paths.push(path);
     path.seed([
       userMessage('x'.repeat(EARLY_MESSAGE_CHARS), 1),
@@ -1588,5 +1728,42 @@ describe('the blocking barrier must not release a request on a window it has not
     expect(path.lastDecision?.type).toBe('continue');
     expect(path.sent.at(-1)!.userMessageChars).toEqual(['a fresh start'.length]);
     expect(path.compactCommits).toHaveLength(1);
+  });
+
+  it('on the durable log: the third turn commits one cut over the uncut history and its request carries the cut window', { timeout: 60_000 }, async () => {
+    // The first case over a real durable canonical-history provider. A
+    // `compaction.replace` event carries one ascending seq interval, and
+    // after a first cut the summary segment leads the list with the highest
+    // seq: a second cut inside that cut's kept tail is refused by design
+    // (history-event-log.ts `resolveSegmentRange`). Live on 2026-11-29 the
+    // barrier's second summary succeeded and its commit was refused —
+    // "cannot cover 4 envelopes as a contiguous seq range (uncovered segment
+    // 7 sits inside [5..10])" — and the request went out uncut. The
+    // background cut that sets that trap is declined, so the one cut that
+    // lands covers the whole history before the new message.
+    const path = await composeWindowFittingPath({ holdSummaries: true, durable: true });
+    paths.push(path);
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    expect(barrier.evaluate().level).toBe('background');
+    await path.preparing;
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    expect(barrier.evaluate().level).toBe('blocking');
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.gate.requested;
+    path.gate.release();
+    await first;
+
+    expectRequestOnTheCutWindow(path, 'C3');
+    expect(path.sent.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
+    // The store itself holds the cut: the summary, then the new message.
+    const stored = await path.durableHistory!();
+    expect(stored.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
   });
 });
