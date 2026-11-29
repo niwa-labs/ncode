@@ -226,6 +226,10 @@ export class LocalTurnInputPreparer {
       attachments,
       selectedMedia.inlinedKeys,
       capabilities,
+      {
+        dimensionNotes: selectedMedia.dimensionNotes,
+        rejectedReasons: selectedMedia.rejectedReasons,
+      },
     );
     const skillBlock = buildSlashSkillReminder(canonicalUserInput, input.preparation.agentConfig);
     const channelContext = canonicalUserInput.messages.find(
@@ -371,7 +375,10 @@ export class LocalTurnInputPreparer {
       capabilities,
     );
     const reminderBlocks = [
-      buildAttachmentReminder(attachments, selectedMedia.inlinedKeys, capabilities),
+      buildAttachmentReminder(attachments, selectedMedia.inlinedKeys, capabilities, {
+        dimensionNotes: selectedMedia.dimensionNotes,
+        rejectedReasons: selectedMedia.rejectedReasons,
+      }),
       buildSlashSkillReminder(canonical, input.preparation.agentConfig),
     ].filter((block): block is string => Boolean(block));
     const projected = await this.projectCanonicalUserInput({
@@ -656,39 +663,79 @@ function hasValidInlineMedia(media: LocalTurnPreparedAttachment['inlineMedia']):
   );
 }
 
+interface AttachmentReminderOptions {
+  readonly dimensionNotes?: ReadonlyMap<string, string>;
+  readonly rejectedReasons?: ReadonlyMap<string, string>;
+}
+
 function buildAttachmentReminder(
   entries: readonly PreparedAttachmentEntry[],
   inlinedKeys: ReadonlySet<string>,
   capabilities: LocalMultimodalAttachmentCapabilities | undefined,
+  options: AttachmentReminderOptions = {},
 ): string {
   if (entries.length === 0) return '';
+  const state = {
+    inlinedKeys,
+    capabilities,
+    dimensionNotes: options.dimensionNotes ?? new Map<string, string>(),
+    rejectedReasons: options.rejectedReasons ?? new Map<string, string>(),
+    inlineCount: 0,
+  };
   const lines = entries.map(({ messageIndex, prepared }) => {
-    const inline = inlinedKeys.has(attachmentKey(messageIndex, prepared)) ? 'true' : 'false';
+    const key = attachmentKey(messageIndex, prepared);
+    const inlined = state.inlinedKeys.has(key);
+    if (inlined) state.inlineCount += 1;
+    const inline = inlined ? 'true' : 'false';
+    const dimensionNote = state.dimensionNotes.get(key);
+    const rejectedReason = inlined ? undefined : state.rejectedReasons.get(key);
+    const inlineIndex = inlined ? state.inlineCount : undefined;
     return [
       `<attachment name="${escapeAttribute(prepared.fileName)}" mime="${escapeAttribute(prepared.mimeType)}" path="${escapeAttribute(prepared.filePath)}" message_index="${messageIndex + 1}" kind="${prepared.kind}" inline="${inline}">`,
-      attachmentWorkflowInstruction(prepared.kind, inline === 'true', capabilities),
+      rejectedReason !== undefined
+        ? rejectedAttachmentWorkflowInstruction(prepared.kind, rejectedReason)
+        : attachmentWorkflowInstruction(prepared.kind, inlineIndex, state.capabilities),
+      ...(dimensionNote ? [dimensionNote] : []),
       '</attachment>',
     ].join('\n');
   });
   return [
     '<system-reminder>',
     'The user provided local attachments for this turn. Use the exact file paths below and do not guess filenames.',
+    'Attachments marked inline="true" are also attached to this message as media, in the order listed.',
     ...lines,
     '</system-reminder>',
   ].join('\n');
 }
 
+function rejectedAttachmentWorkflowInstruction(
+  kind: LocalTurnPreparedAttachment['kind'],
+  reason: string,
+): string {
+  return kind === 'image'
+    ? `This image is not provided inline because the model provider would reject it: ${reason}. Reading this file is refused for the same reason. If its contents are needed, save a copy inside the workspace that is cropped, padded or scaled to fit and read that, or ask the user for a new file.`
+    : `This video is not provided inline because the model provider would reject it: ${reason}. Reading this file as it is will not show its contents either. If they are needed, make a corrected copy inside the workspace and read that, or ask the user for a new file.`;
+}
+
 function attachmentWorkflowInstruction(
   kind: LocalTurnPreparedAttachment['kind'],
-  inlined: boolean,
+  inlineIndex: number | undefined,
   capabilities: LocalMultimodalAttachmentCapabilities | undefined,
 ): string {
-  if (inlined) return 'This media attachment is also provided inline to the resolved model.';
+  if (inlineIndex !== undefined) {
+    const base = `This media attachment is also provided inline as media item ${inlineIndex} of this message.`;
+    return kind === 'image'
+      ? `${base} The inline copy may be resized or re-encoded; the file at path is the original.`
+      : base;
+  }
   if (kind === 'image' && capabilities?.support_image !== true) {
     return 'The current model cannot read this image inline. Do not use the read tool to infer its visual contents. If images_understand is available, pass the exact path to it; otherwise explain the limitation and ask the user to switch to a multimodal model or provide a text description.';
   }
   if (kind === 'video' && capabilities?.support_video !== true) {
     return 'The current model cannot read this video inline. Do not use the read tool to infer its visual contents. If videos_understand is available, pass the exact path to it; otherwise explain the limitation and ask the user to switch to a multimodal model or provide a text description.';
+  }
+  if (kind === 'image') {
+    return "This image is not provided inline because it exceeds this model's inline media limits or its format is not supported. To view it, use the read tool on the exact path first. If read rejects it as too large or in an unsupported format, save a compressed or converted copy inside the workspace and read that copy.";
   }
   return 'Use the exact local path with an appropriate file/tool workflow when its contents are needed.';
 }

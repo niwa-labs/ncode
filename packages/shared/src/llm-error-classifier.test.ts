@@ -4,8 +4,13 @@ import {
   classifyFinishStepError,
   classifyLLMError,
   classifyLLMErrorToCode,
+  isLLMContextOverflowMessage,
+  isLLMImageLimitMessage,
+  isLLMMediaRejectionMessage,
   isLLMProviderRefusalMessage,
+  isLLMRequestTooLargeMessage,
   normalizeLLMError,
+  parseLLMMediaCountLimit,
   toLLMRetryDecision,
   type LLMErrorInput,
 } from './llm-error-classifier.js';
@@ -244,4 +249,64 @@ it.each([
 ])('classifies %j as an incomplete upstream response', (errorMessage) => {
   expect(normalize({ errorMessage }).facts.signals.has('incomplete_stream')).toBe(true);
   expect(classifyLLMErrorToCode(errorMessage)).toMatchObject({ status_code: 50113 });
+});
+
+describe('llm-error-classifier media rejection, count limit, size, and overflow helpers', () => {
+  it('recognizes media rejection messages and excludes count limits, size, and overflow', () => {
+    expect(isLLMMediaRejectionMessage('invalid params, 410 (2013)')).toBe(true);
+    expect(isLLMMediaRejectionMessage('invalid params, 500 (2013)')).toBe(true);
+    expect(isLLMMediaRejectionMessage('invalid params, failed to decode video frame (2013)')).toBe(true);
+    expect(isLLMMediaRejectionMessage("invalid param: image's bytes are corrupt (2013)")).toBe(true);
+    expect(isLLMMediaRejectionMessage('the num of videos is larger than the limit: 20')).toBe(false);
+    expect(isLLMMediaRejectionMessage('invalid params, context window exceeds limit (2013)')).toBe(false);
+    expect(isLLMMediaRejectionMessage('invalid params, image too large (2013)')).toBe(false);
+    expect(isLLMMediaRejectionMessage(undefined)).toBe(false);
+    expect(isLLMMediaRejectionMessage('')).toBe(false);
+  });
+
+  it('parses image and video media count limits', () => {
+    expect(parseLLMMediaCountLimit('the num of videos is larger than the limit: 20')).toEqual({
+      media: 'video',
+      limit: 20,
+    });
+    expect(parseLLMMediaCountLimit('The num of image is larger than the limit: 8')).toEqual({
+      media: 'image',
+      limit: 8,
+    });
+    expect(parseLLMMediaCountLimit('the num of videos is larger than the limit: 0')).toEqual({
+      media: 'video',
+      limit: 0,
+    });
+    expect(parseLLMMediaCountLimit('invalid params, 410 (2013)')).toBeUndefined();
+    expect(parseLLMMediaCountLimit(undefined)).toBeUndefined();
+  });
+
+  it('matches ImageCountLimitExceeded and expanded request-too-large / overflow patterns', () => {
+    expect(isLLMImageLimitMessage('Error: ImageCountLimitExceeded')).toBe(true);
+    for (const msg of [
+      'payload_too_large',
+      'image_too_large',
+      'length limit exceeded',
+      'request payload size exceeds the limit',
+      'RequestSizeLimitExceeded',
+      'total message size 999999 exceeds limit',
+      "invalid 'messages[0].content': string too long",
+      'exceeded limit on max bytes per data-uri item',
+      'multimodal file size is too large',
+      'image size must be greater than zero and cannot exceed 5MB',
+      'image is below 20MB required',
+      'maximum of 100 PDF pages',
+    ]) {
+      expect(isLLMRequestTooLargeMessage(msg), msg).toBe(true);
+    }
+    for (const msg of [
+      'prompt tokens (210000) exceed model maximum',
+      'exceeded model token limit',
+      'prompt 超长',
+      'total message token length exceeds model limit',
+      'exceeds the available context size',
+    ]) {
+      expect(isLLMContextOverflowMessage(msg), msg).toBe(true);
+    }
+  });
 });

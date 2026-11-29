@@ -219,6 +219,11 @@ function createRuntime(
     listModels,
     selectModel,
     selectSessionModel,
+    upsertMiniMaxApiKey: vi.fn(async () => ({
+      provider: 'minimax',
+      saved: true,
+      active: true,
+    })),
     replyPermission: vi.fn(async () => true),
     replyQuestionnaire: vi.fn(async () => true),
     dismissQuestionnaire: vi.fn(async () => true),
@@ -292,6 +297,8 @@ function createRuntime(
     replyPermission: runtime.replyPermission,
     replyQuestionnaire: runtime.replyQuestionnaire,
     dismissQuestionnaire: runtime.dismissQuestionnaire,
+    upsertMiniMaxApiKey: runtime.upsertMiniMaxApiKey,
+    watchEvents: runtime.watchEvents,
     emitRuntimeEvent(event: TuiRuntimeEvent) {
       const deliver = deliverRuntimeEvent;
       deliverRuntimeEvent = undefined;
@@ -1312,8 +1319,38 @@ describe('MiniMax Code ACP agent', () => {
           {
             type: 'terminal',
             id: 'minimax-code-login',
-            name: 'Sign in to MiniMax Code',
-            args: ['login'],
+            name: 'Sign in to MiniMax Code (Mainland China)',
+            args: ['login', '--region', 'cn'],
+          },
+          {
+            type: 'terminal',
+            id: 'minimax-code-login-global',
+            name: 'Sign in to MiniMax Code (Global)',
+            args: ['login', '--region', 'global'],
+          },
+          {
+            type: 'env_var',
+            id: 'minimax-code-api-key',
+            name: 'Use a MiniMax API key (Mainland China)',
+            vars: [
+              {
+                name: 'MCODE_PROVIDER_API_KEY',
+                label: 'MiniMax API key',
+                secret: true,
+              },
+            ],
+          },
+          {
+            type: 'env_var',
+            id: 'minimax-code-api-key-global',
+            name: 'Use a MiniMax API key (Global)',
+            vars: [
+              {
+                name: 'MCODE_PROVIDER_API_KEY',
+                label: 'MiniMax API key',
+                secret: true,
+              },
+            ],
           },
         ],
         agentInfo: { name: 'minimax-code', title: 'Ncode by Niwa Labs · MiniMax Code fork', version: '1.2.3' },
@@ -2674,8 +2711,38 @@ describe('MiniMax Code ACP agent', () => {
           {
             type: 'terminal',
             id: 'minimax-code-login',
-            name: 'Sign in to MiniMax Code',
-            args: ['login'],
+            name: 'Sign in to MiniMax Code (Mainland China)',
+            args: ['login', '--region', 'cn'],
+          },
+          {
+            type: 'terminal',
+            id: 'minimax-code-login-global',
+            name: 'Sign in to MiniMax Code (Global)',
+            args: ['login', '--region', 'global'],
+          },
+          {
+            type: 'env_var',
+            id: 'minimax-code-api-key',
+            name: 'Use a MiniMax API key (Mainland China)',
+            vars: [
+              {
+                name: 'MCODE_PROVIDER_API_KEY',
+                label: 'MiniMax API key',
+                secret: true,
+              },
+            ],
+          },
+          {
+            type: 'env_var',
+            id: 'minimax-code-api-key-global',
+            name: 'Use a MiniMax API key (Global)',
+            vars: [
+              {
+                name: 'MCODE_PROVIDER_API_KEY',
+                label: 'MiniMax API key',
+                secret: true,
+              },
+            ],
           },
         ]);
       } else {
@@ -7406,5 +7473,160 @@ it('shows subscription waiting as an ACP warning then reports automatic resumpti
     expect(updates.find((u) => u.update._meta?.subscriptionStatus === 'waiting')?.update._meta?.severity).toBe('warning');
     emitRuntimeEvent({ ...event, status: 'recovered' });
     await vi.waitFor(() => expect(updates.some((u) => u.update._meta?.subscriptionStatus === 'recovered')).toBe(true));
+  });
+});
+
+describe('ACP region auth methods and API key login', () => {
+  it('switches region, swaps proxy runtime, aborts old interactions and reattaches new interactions', async () => {
+    const previousRegion = process.env.MAVIS_REGION;
+    delete process.env.MAVIS_REGION;
+    try {
+      const cn = createRuntime();
+      const en = createRuntime();
+      const switchRegion = vi.fn(async (region: 'cn' | 'en') => (region === 'en' ? en.runtime : cn.runtime));
+      const permissionRequests: acp.RequestPermissionRequest[] = [];
+      const agent = createTuiAcpAgent({
+        runtime: cn.runtime,
+        version: '1.2.3',
+        switchRegion,
+      });
+      const client = acp
+        .client({ name: 'test-client' })
+        .onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
+          permissionRequests.push(params);
+          return { outcome: { outcome: 'selected', optionId: 'allow-once' } };
+        });
+
+      await client.connectWith(agent, async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: { auth: { terminal: true } },
+        });
+        await vi.waitFor(() => expect(cn.watchEvents).toHaveBeenCalledTimes(1));
+        const cnWatchSignal = cn.watchEvents.mock.calls[0]?.[0] as AbortSignal;
+        expect(cnWatchSignal.aborted).toBe(false);
+
+        await expect(
+          connection.request(acp.methods.agent.authenticate, { methodId: 'unknown-method' }),
+        ).rejects.toThrow('Unknown authentication method.');
+
+        // Same region (cn) does not invoke switchRegion
+        await connection.request(acp.methods.agent.authenticate, { methodId: 'minimax-code-login' });
+        expect(switchRegion).not.toHaveBeenCalled();
+
+        // Switching to global (en) swaps runtime, aborts cn watchEvents, attaches en watchEvents
+        await connection.request(acp.methods.agent.authenticate, { methodId: 'minimax-code-login-global' });
+        expect(switchRegion).toHaveBeenCalledWith('en');
+        expect(cnWatchSignal.aborted).toBe(true);
+        await vi.waitFor(() => expect(en.watchEvents).toHaveBeenCalledTimes(1));
+        const enWatchSignal = en.watchEvents.mock.calls[0]?.[0] as AbortSignal;
+        expect(enWatchSignal.aborted).toBe(false);
+
+        // Subsequent session creation uses the switched runtime through the proxy (lazy until prompt)
+        const session = await connection.request(acp.methods.agent.session.new, {
+          cwd: '/workspace',
+          mcpServers: [],
+        });
+        expect(en.listModels).toHaveBeenCalled();
+        expect(en.createSession).not.toHaveBeenCalled();
+        expect(cn.createSession).not.toHaveBeenCalled();
+
+        await connection.request(acp.methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'hello' }],
+        });
+        expect(en.createSession).toHaveBeenCalledTimes(1);
+        expect(cn.createSession).not.toHaveBeenCalled();
+
+        // Interactions on the new runtime reach the ACP client
+        en.emitRuntimeEvent({
+          type: 'permission.ask',
+          timestampMs: 1,
+          source: 'runtime',
+          sessionId: session.sessionId,
+          request: {
+            requestId: 'perm-en-1',
+            sessionId: session.sessionId,
+            agentName: 'mcode',
+            toolName: 'bash',
+            description: 'Run command',
+            allowAlwaysSupported: false,
+          },
+        });
+        await vi.waitFor(() => expect(permissionRequests).toHaveLength(1));
+        expect(en.replyPermission).toHaveBeenCalledWith('mcode', 'perm-en-1', 'allowOnce');
+      });
+    } finally {
+      if (previousRegion === undefined) delete process.env.MAVIS_REGION;
+      else process.env.MAVIS_REGION = previousRegion;
+    }
+  });
+
+  it('rejects region change when switchRegion callback is not provided', async () => {
+    const previousRegion = process.env.MAVIS_REGION;
+    delete process.env.MAVIS_REGION;
+    try {
+      const { runtime } = createRuntime();
+      const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+      const client = acp.client({ name: 'test-client' });
+
+      await client.connectWith(agent, async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+        await expect(
+          connection.request(acp.methods.agent.authenticate, { methodId: 'minimax-code-login-global' }),
+        ).rejects.toThrow('Authentication region changed; restart the ACP process before continuing.');
+      });
+    } finally {
+      if (previousRegion === undefined) delete process.env.MAVIS_REGION;
+      else process.env.MAVIS_REGION = previousRegion;
+    }
+  });
+
+  it('handles env_var API key methods by consuming MCODE_PROVIDER_API_KEY, upserting, and remembering region', async () => {
+    const previousRegion = process.env.MAVIS_REGION;
+    const previousKey = process.env.MCODE_PROVIDER_API_KEY;
+    delete process.env.MAVIS_REGION;
+    delete process.env.MCODE_PROVIDER_API_KEY;
+    try {
+      const cn = createRuntime();
+      const en = createRuntime();
+      const rememberRegion = vi.fn();
+      const agent = createTuiAcpAgent({
+        runtime: cn.runtime,
+        version: '1.2.3',
+        switchRegion: async (region) => (region === 'en' ? en.runtime : cn.runtime),
+        rememberRegion,
+      });
+      const client = acp.client({ name: 'test-client' });
+
+      await client.connectWith(agent, async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+        await expect(
+          connection.request(acp.methods.agent.authenticate, { methodId: 'minimax-code-api-key' }),
+        ).rejects.toThrow('MiniMax API key is missing. Set MCODE_PROVIDER_API_KEY for this ACP process.');
+
+        process.env.MCODE_PROVIDER_API_KEY = '  sk-test-global-key  ';
+        await connection.request(acp.methods.agent.authenticate, {
+          methodId: 'minimax-code-api-key-global',
+        });
+        expect(process.env.MCODE_PROVIDER_API_KEY).toBeUndefined();
+        expect(en.upsertMiniMaxApiKey).toHaveBeenCalledWith({
+          apiKey: 'sk-test-global-key',
+          saveAndUse: true,
+        });
+        expect(rememberRegion).toHaveBeenCalledWith('en');
+      });
+    } finally {
+      if (previousRegion === undefined) delete process.env.MAVIS_REGION;
+      else process.env.MAVIS_REGION = previousRegion;
+      if (previousKey === undefined) delete process.env.MCODE_PROVIDER_API_KEY;
+      else process.env.MCODE_PROVIDER_API_KEY = previousKey;
+    }
   });
 });

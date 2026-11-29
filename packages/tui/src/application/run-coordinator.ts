@@ -4,13 +4,20 @@ import type { TuiTransportAttachment } from '../types/invocation.js';
 import { TuiFailure } from '../failure.js';
 import { TurnDeliveryRetired, TurnStreamDetached } from '../runtime/remote-host.js';
 import type {
+  TuiConfigurationPort,
   TuiConversationPort,
   TuiClientIntent,
+  TuiInspectionPort,
   TuiSession,
   TuiPausedQueueSendIntent,
   TuiInteractionPort,
 } from '../runtime/port.js';
 import type { TuiStreamEvent } from '../runtime/stream-events.js';
+import {
+  resolveModelReplacementFacts,
+  sessionExplicitModel,
+  type ModelReplacementFactsRuntime,
+} from '../headless/execution-facts.js';
 import type {
   TuiTurnRunError,
   TuiTurnRunOutcome,
@@ -29,7 +36,9 @@ import {
 } from './pending-questionnaire.js';
 
 export type TuiRunRuntime = TuiConversationPort &
-  Partial<Pick<TuiInteractionPort, 'getPendingQuestionnaire'>>;
+  Partial<Pick<TuiInteractionPort, 'getPendingQuestionnaire'>> &
+  Partial<Pick<TuiInspectionPort, 'getSessionUsage'>> &
+  Partial<Pick<TuiConfigurationPort, 'listModels'>>;
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
@@ -399,6 +408,33 @@ export class TuiRunCoordinator {
       ...(failure ? { error: failure } : {}),
       durationMs: Math.max(0, this.nowMs() - startedAtMs),
     };
+    if (session) {
+      const requestedModel = request.model ?? sessionExplicitModel(session);
+      if (requestedModel && canReadModelReplacement(this.runtime)) {
+        const replacement = await resolveModelReplacementFacts(
+          this.runtime,
+          session.sessionId,
+          request.turnId,
+          outcome,
+          requestedModel,
+        );
+        outcome = {
+          ...outcome,
+          ...(replacement.requestedModel ? { requestedModel: replacement.requestedModel } : {}),
+          ...(replacement.modelReplacement
+            ? { modelReplacement: replacement.modelReplacement }
+            : {}),
+        };
+        if (replacement.modelReplacement) {
+          await observeBestEffort(observe, {
+            type: 'generic',
+            eventType: 'model_replacement',
+            turnId: request.turnId,
+            data: { ...replacement.modelReplacement },
+          });
+        }
+      }
+    }
     if (onOutcome) {
       try {
         await onOutcome(outcome);
@@ -677,6 +713,13 @@ function statusFromStopReason(
   if (reason === 'limit') return 'limit_exceeded';
   if (reason === 'user_stop') return 'cancelled';
   return fallback;
+}
+
+function canReadModelReplacement(runtime: TuiRunRuntime): runtime is TuiRunRuntime & ModelReplacementFactsRuntime {
+  return (
+    typeof runtime.getSessionUsage === 'function' &&
+    typeof runtime.listModels === 'function'
+  );
 }
 
 async function observeBestEffort(observe: TuiRunObserver, event: TuiStreamEvent): Promise<void> {

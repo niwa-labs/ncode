@@ -65,6 +65,8 @@ import {
 } from './model-resolver-helpers.js';
 import { hasOpenPlatformThinkingVariants } from './openplatform-thinking.js';
 import { withByokErrorAttribution } from './byok-error-attribution.js';
+import { defaultByokKeyPool, type ResolvedPoolApiKey } from './byok-key-pool.js';
+import { createByokKeyRotationLifecycle } from './byok-key-rotation.js';
 import { withLocalDynamicMaxTokens } from './dynamic-max-tokens.js';
 import { normalizeLocalMultimodalLimitCapabilities } from './file-api-capabilities.js';
 import { resolveLocalFileApiGatewayAuth } from './file-api-gateway-auth.js';
@@ -108,6 +110,7 @@ interface FinishResolveInput extends ModelIdentity {
   readonly baseUrl: string;
   readonly contextWindow: number;
   readonly maxTokens: number;
+  readonly thinkingCapable?: boolean;
   readonly managedProvider: boolean;
   readonly byokProvider: boolean;
   readonly customProvider: boolean;
@@ -143,9 +146,9 @@ export class LocalModelResolver implements LocalModelResolverLike {
     if (!plan || !selected.route) {
       throw new Error('LocalModelResolver: incomplete BYOK resolution plan');
     }
-    const resolvedPlan = await resolveByokResolutionPlan(plan, this.options);
+    const { apiKeys, ...resolvedPlan } = await resolveByokResolutionPlan(plan, this.options);
     this.logRoute(selected.identity.provider, selected.identity.modelId, selected.route);
-    return this.finishResolve({
+    const resolved = this.finishResolve({
       sessionId: input.sessionId,
       agentConfig: input.agentConfig,
       ...selected.identity,
@@ -159,6 +162,26 @@ export class LocalModelResolver implements LocalModelResolverLike {
         : {}),
       ...resolvedPlan,
     });
+    return apiKeys ? this.withApiKeys(resolved, apiKeys, selected.identity.provider) : resolved;
+  }
+
+  private withApiKeys(
+    resolved: LocalResolvedModelConfig,
+    apiKeys: { readonly providerKey: string; readonly keys: readonly ResolvedPoolApiKey[] },
+    providerName: string,
+  ): LocalResolvedModelConfig {
+    const pool = this.options.byokKeyPool ?? defaultByokKeyPool();
+    const picked = pool.pick(apiKeys.providerKey, apiKeys.keys);
+    return {
+      ...resolved,
+      ...(picked ? { apiKey: picked.value } : {}),
+      callLifecycle: createByokKeyRotationLifecycle({
+        pool,
+        providerKey: apiKeys.providerKey,
+        providerName,
+        keys: apiKeys.keys,
+      }),
+    };
   }
 
   private async resolveManagedModel(
@@ -403,6 +426,7 @@ async function resolveByokResolutionPlan(
 
 interface ResolvedThinking {
   readonly enabled: boolean;
+  readonly transportDisablesThinking?: boolean;
   readonly openPlatform: boolean;
   readonly exposedLevel?: PiThinkingLevel;
   readonly maxLevel?: string;
@@ -429,8 +453,13 @@ function resolveThinking(
   implicitCustomProviderThinking: boolean,
 ): ResolvedThinking {
   const context = resolveThinkingContext(input, implicitCustomProviderThinking);
+  const transportDisablesThinking =
+    input.api === 'google-generative-ai' &&
+    !context.enabled &&
+    (context.protocolThinking?.enabled === false || input.thinkingCapable === true);
   return {
     enabled: context.enabled,
+    ...(transportDisablesThinking ? { transportDisablesThinking: true } : {}),
     openPlatform: context.openPlatform,
     ...exposedThinkingLevel(context),
     ...thinkingLevelMapFields(context),
@@ -582,7 +611,8 @@ function exposedThinkingLevel(
 function thinkingLevelMapFields(
   context: ThinkingResolutionContext,
 ): Pick<ResolvedThinking, 'thinkingLevelMap'> {
-  return context.enabled && context.protocolThinking
+  return (context.enabled || context.protocolThinking?.enabled === false) &&
+    context.protocolThinking
     ? { thinkingLevelMap: context.protocolThinking.thinkingLevelMap }
     : {};
 }
@@ -629,20 +659,33 @@ function buildResolvedModel(scope: {
   readonly thinking: ResolvedThinking;
 }): Model<Api> {
   const { input, contextWindow, maxTokens, baseUrl, thinking } = scope;
+  const capabilities = input.modelRef.capabilities;
   const thinkingLevelMap = resolvedThinkingLevelMap(thinking);
   const compat = resolvedModelCompatibility(input, thinking);
   const maxImagesPerRequest =
-    normalizeMaxImagesPerRequest(input.modelRef.capabilities?.max_images_per_request) ??
+    normalizeMaxImagesPerRequest(capabilities?.max_images_per_request) ??
     knownMaxImagesPerRequestForBaseUrl(baseUrl);
-  const model: Model<Api> & ModelRequestImageLimit = {
+  const model: Model<Api> &
+    ModelRequestImageLimit & {
+      readonly audioInput?: boolean;
+      readonly supportsImageInput?: boolean;
+      readonly supportsVideoInput?: boolean;
+      readonly thinkingPrefixBinding?: boolean;
+    } = {
     id: input.modelId,
     name: input.modelId,
     api: input.api,
     provider: input.runtimeProvider ?? input.provider,
     baseUrl,
-    reasoning: thinking.enabled,
+    reasoning: thinking.enabled || thinking.transportDisablesThinking === true,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: deriveModelInput(input.modelRef),
+    ...(capabilities?.support_audio === true ? { audioInput: true } : {}),
+    supportsImageInput: capabilities?.support_image === true,
+    supportsVideoInput: capabilities?.support_video === true,
+    ...(typeof capabilities?.thinking_prefix_binding === 'boolean'
+      ? { thinkingPrefixBinding: capabilities.thinking_prefix_binding }
+      : {}),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens,

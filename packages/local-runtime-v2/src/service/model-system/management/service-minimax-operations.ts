@@ -1,3 +1,5 @@
+import { inspectProviderSecret } from '@mavis/config';
+
 import { maskSecret } from '../secret.js';
 import { MANAGED_MINIMAX_PROVIDER_ID, MINIMAX_API_PROVIDER_ID } from '../identity.js';
 import type { LocalModelConfig, ModelContextUpdateOutcome } from '../contracts.js';
@@ -38,13 +40,18 @@ export function getMinimaxApiKeyStatus(context: ModelProviderServiceContext): {
   maskedApiKey?: string;
   cachedStatus?: ModelCacheStatusView;
 } {
-  const apiKey = context.deps.configGetter().minimax_api?.apiKey?.trim();
-  if (!apiKey) return { hasApiKey: false };
+  const inspected = inspectProviderSecret({
+    field: 'minimax_api.apiKey',
+    provider: MINIMAX_API_PROVIDER_ID,
+    value: context.deps.configGetter().minimax_api?.apiKey,
+  });
+  if (!inspected.configured) return { hasApiKey: false };
+  if (!inspected.secret) return { hasApiKey: true };
   const cache = context.deps.cache.load();
   const target = context.resolveTestTarget(MINIMAX_API_PROVIDER_ID, undefined);
   return {
     hasApiKey: true,
-    maskedApiKey: maskSecret(apiKey),
+    maskedApiKey: maskSecret(inspected.secret),
     cachedStatus: cacheStatusView(
       modelCacheStatusFor(
         cache,

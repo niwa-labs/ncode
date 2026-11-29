@@ -2,6 +2,7 @@ import type { TuiMessage, TuiStreamEvent, TuiToolCall } from '../runtime/stream-
 import type {
   ExecError,
   ExecModelIdentity,
+  ExecModelReplacement,
   ExecResult,
   ExecTokenUsage,
   ExecUsageSource,
@@ -45,6 +46,7 @@ export type ExecEvent = ExecEventBase &
         readonly error?: ExecError;
         readonly durationMs: number;
       }
+    | ({ readonly type: 'model.replaced' } & ExecModelReplacement)
     | { readonly type: 'exec.completed'; readonly result: ExecResult }
   );
 
@@ -98,7 +100,14 @@ export class ExecEventProjector {
             ...(result.error ? { error: result.error } : {}),
             durationMs: result.durationMs,
           });
-    return [...this.ensureStarted(), terminal, this.event({ type: 'exec.completed', result })];
+    return [
+      ...this.ensureStarted(),
+      terminal,
+      ...(result.modelReplacement
+        ? [this.event({ type: 'model.replaced', ...result.modelReplacement })]
+        : []),
+      this.event({ type: 'exec.completed', result }),
+    ];
   }
 
   private ensureStarted(): ExecEvent[] {

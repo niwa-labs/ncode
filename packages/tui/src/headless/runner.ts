@@ -47,10 +47,15 @@ import { requireTuiAgentAccess } from "../application/login-gate.js";
 import { formatTuiActionFailure } from "../user-facing-failure.js";
 import { isTuiInternalSubagentSession } from "../runtime/delegation.js";
 import { ExecRunSupervisor } from "./supervisor.js";
-import { resolveExecutionFacts } from "./execution-facts.js";
+import {
+  resolveExecutionFacts,
+  resolveModelReplacementFacts,
+  sessionExplicitModel,
+} from "./execution-facts.js";
 import {
   createExecResult,
   validateExecOutput,
+  type ExecModelReplacement,
   type ExecResult,
 } from "./contract.js";
 import { ExecEventProjector } from "./events.js";
@@ -225,6 +230,13 @@ export async function runTuiExec(
       session,
       runtime: dependencies.runtime,
     });
+    const requestedModel = model
+      ? {
+          providerId: model.providerId,
+          modelId: model.modelId,
+          ...(model.variant !== undefined ? { variant: model.variant } : {}),
+        }
+      : sessionExplicitModel(session);
     assertNotCancelled();
     const turnId = createTurnId();
     const runId = `exec_${turnId}`;
@@ -343,15 +355,32 @@ export async function runTuiExec(
       outcome.status === "succeeded"
         ? validateExecOutput(outcome.answer, input.outputSchema)
         : undefined;
-    const facts =
-      isMachineFormat(input.format) || evidence
-        ? await resolveExecutionFacts(
-            dependencies.runtime,
-            session.sessionId,
-            turnId,
-            outcome,
-          )
-        : {};
+    const collectFullFacts = isMachineFormat(input.format) || Boolean(evidence);
+    const facts = collectFullFacts
+      ? await resolveExecutionFacts(
+          dependencies.runtime,
+          session.sessionId,
+          turnId,
+          outcome,
+          requestedModel,
+        )
+      : {};
+    const modelReplacement =
+      facts.modelReplacement ??
+      (!collectFullFacts && requestedModel
+        ? (
+            await resolveModelReplacementFacts(
+              dependencies.runtime,
+              session.sessionId,
+              turnId,
+              outcome,
+              requestedModel,
+            )
+          ).modelReplacement
+        : undefined);
+    if (modelReplacement) {
+      diagnostics.push(formatModelReplacementWarning(modelReplacement));
+    }
     const resultOptions = {
       runId,
       ...(validation ? { validation } : {}),
@@ -366,6 +395,8 @@ export async function runTuiExec(
             },
           }
         : {}),
+      ...(facts.requestedModel ? { requestedModel: facts.requestedModel } : {}),
+      ...(modelReplacement ? { modelReplacement } : {}),
       ...(facts.usage
         ? { usage: facts.usage, usageTotalIncludesCacheRead: true as const }
         : {}),
@@ -682,6 +713,12 @@ async function assertSessionHasNoPendingInteraction(
     "runtime",
     `Session ${session.sessionId} has ${interaction} and requires an interactive host. Continue it in the TUI or ACP.`,
   );
+}
+
+function formatModelReplacementWarning(replacement: ExecModelReplacement): string {
+  const requested = `${replacement.requestedModel.providerId}/${replacement.requestedModel.modelId}`;
+  const actual = `${replacement.actualModel.providerId}/${replacement.actualModel.modelId}`;
+  return `Warning: requested model ${requested} was replaced with ${actual} by tier ${replacement.tier} (${replacement.reason}).\n`;
 }
 
 function isMachineFormat(format: TuiExecFormat | undefined): boolean {

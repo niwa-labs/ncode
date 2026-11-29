@@ -1199,8 +1199,16 @@ export interface ModelConfig {
 
 // --- Provider ---
 
+export interface ProviderApiKeyConfig {
+  id?: string;
+  name?: string;
+  key: string;
+  enabled?: boolean;
+}
+
 export interface ProviderOptions {
   apiKey?: string;
+  apiKeys?: ProviderApiKeyConfig[];
   baseURL?: string;
   authMode?: ProviderAuthMode;
   enterpriseUrl?: string;

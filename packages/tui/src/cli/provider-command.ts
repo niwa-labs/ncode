@@ -175,17 +175,26 @@ async function createProviderCommandContext(
   };
 }
 
-function formatSnapshot(snapshot: McodeProviderSnapshot, json: boolean): string {
+function formatSnapshot(snapshot: McodeProviderSnapshot, json: boolean, now = Date.now()): string {
   if (json) return JSON.stringify(snapshot, null, 2);
   const lines = snapshot.providers.map((provider) => {
     const state = provider.active ? 'active' : provider.enabled ? 'enabled' : 'disabled';
-    const credential =
-      provider.kind === 'minimax-oauth'
-        ? 'managed login'
-        : provider.hasApiKey
-          ? (provider.maskedApiKey ?? 'key saved')
-          : 'no key';
+    const credential = formatProviderCredential(provider, now);
     return `${provider.active ? '*' : ' '} ${provider.providerId}\t${state}\t${credential}`;
   });
   return lines.join('\n');
+}
+
+function formatProviderCredential(
+  provider: McodeProviderSnapshot['providers'][number],
+  now: number,
+): string {
+  if (provider.kind === 'minimax-oauth') return 'managed login';
+  if (provider.apiKeys && provider.apiKeys.length > 1) {
+    const resting = provider.apiKeys.filter(
+      (entry) => entry.enabled && entry.rest && entry.rest.until > now,
+    ).length;
+    return `${provider.apiKeys.length} API keys${resting > 0 ? ` (${resting} resting)` : ''}`;
+  }
+  return provider.hasApiKey ? (provider.maskedApiKey ?? 'key saved') : 'no key';
 }

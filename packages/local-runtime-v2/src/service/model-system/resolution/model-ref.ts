@@ -419,6 +419,10 @@ function resolveMiniMaxM3ModelThinkingProtocol(
   return base;
 }
 
+export function isUnsupportedProviderEffortOption(api: Api, value: string): boolean {
+  return api === 'google-generative-ai' && value.trim().toLowerCase() === 'minimal';
+}
+
 function resolveDisabledThinkingProtocol(
   api: Api,
   effort: string,
@@ -434,6 +438,9 @@ function resolveDisabledThinkingProtocol(
     ModelThinkingProtocolConfig,
     'requestPatch' | 'forceAdaptiveThinking' | 'completionsThinkingFormat'
   >;
+  if (api === 'google-generative-ai') {
+    return { ...base, requestPatch: {} };
+  }
   if (api === 'anthropic-messages') {
     return {
       ...base,
@@ -455,8 +462,6 @@ export function resolveModelThinkingProtocol(
   value: unknown,
   modelId?: unknown,
 ): ModelThinkingProtocolConfig | undefined {
-  // Pi owns Google's model-specific thinking parameters.
-  if (api === 'google-generative-ai') return undefined;
   const effort = normalizeModelThinkingEffort(value);
   if (!effort) return undefined;
 
@@ -466,13 +471,19 @@ export function resolveModelThinkingProtocol(
   const disabledProtocol = resolveDisabledThinkingProtocol(api, effort);
   if (disabledProtocol) return disabledProtocol;
 
-  const piLevel = PI_THINKING_LEVELS.has(effort) ? (effort as PiThinkingLevel) : 'high';
+  const normalizedEffort = effort.toLowerCase();
+  const piLevel = PI_THINKING_LEVELS.has(normalizedEffort)
+    ? (normalizedEffort as PiThinkingLevel)
+    : 'high';
   const base = {
     effort,
     piLevel,
     thinkingLevelMap: { [piLevel]: effort },
   } satisfies Omit<ModelThinkingProtocolConfig, 'requestPatch'>;
 
+  if (api === 'google-generative-ai') {
+    return { ...base, requestPatch: {} };
+  }
   if (api === 'anthropic-messages') {
     const usesDefaultThinking = isAdaptiveDefaultThinkingModelId(modelId);
     return {

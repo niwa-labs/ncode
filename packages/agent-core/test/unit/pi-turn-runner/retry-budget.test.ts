@@ -62,4 +62,23 @@ describe("RetryBudget", () => {
     expect(budget.tryConsume({ failedAtMs: 0, delayMs: 0 })).toBe(false);
     expect(budget.retriesUsed).toBe(0);
   });
+
+  it("shares the total budget across empty_response and reply_loop kinds with distinct caps", () => {
+    const budget = new RetryBudget<"empty_response" | "reply_loop">(
+      { maxRetries: 2, maxRetryElapsedMs: 1_000 },
+      { empty_response: 2, reply_loop: 1 },
+    );
+
+    expect(budget.hasRetriesLeft("reply_loop")).toBe(true);
+    expect(budget.tryConsume({ failedAtMs: 0, delayMs: 10, kind: "reply_loop" })).toBe(true);
+    expect(budget.hasRetriesLeft("reply_loop")).toBe(false);
+    expect(budget.tryConsume({ failedAtMs: 0, delayMs: 10, kind: "reply_loop" })).toBe(false);
+
+    // Remaining total budget (1 left) is still available to empty_response.
+    expect(budget.hasRetriesLeft("empty_response")).toBe(true);
+    expect(budget.tryConsume({ failedAtMs: 0, delayMs: 10, kind: "empty_response" })).toBe(true);
+    expect(budget.retriesUsed).toBe(2);
+    expect(budget.hasRetriesLeft("empty_response")).toBe(false);
+    expect(budget.hasRetriesLeft()).toBe(false);
+  });
 });

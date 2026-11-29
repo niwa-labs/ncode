@@ -46,6 +46,11 @@ export function imageDimensions(data: unknown, mimeType?: unknown): ImageDimensi
 }
 
 function decodeHeaderBytes(data: unknown): Buffer | undefined {
+  if (data instanceof Uint8Array) {
+    return data.length === 0
+      ? undefined
+      : Buffer.from(data.buffer, data.byteOffset, Math.min(data.length, MAX_HEADER_BYTES));
+  }
   if (typeof data !== 'string' || data.length === 0) return undefined;
   // Trim to a whole base64 group so the bounded prefix decodes cleanly.
   const maxChars = Math.ceil((MAX_HEADER_BYTES * 4) / 3);

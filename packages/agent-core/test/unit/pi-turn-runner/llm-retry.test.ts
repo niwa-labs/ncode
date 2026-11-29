@@ -15,9 +15,12 @@ import {
   normalizeLLMError,
 } from "@mavis/shared/llm-error-classifier";
 import {
+  DEFAULT_LLM_REPLY_GUARD_POLICY,
   DEFAULT_LLM_RETRY_POLICY,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
+  LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE,
   isEmptyResponse,
+  readStreamFailureCode,
   withLLMRetry,
   type LLMCallSettledEvent,
   type LLMRequestSettledEvent,
@@ -1755,10 +1758,6 @@ function emptyReplyStreamFinal(
   return emptyReplyStream([], { api, usage }).final;
 }
 
-// These pin what the retry layer does with the hints it is given. They do not
-// show that a built-in provider supplies them: the vendored pi-ai never calls
-// onProviderError, and it reports SDK errors in the stream as an errorMessage.
-// Only the cooldown-from-message floor is live for those providers.
 describe("backoff hints from the provider error", () => {
   const retryDelays = async (
     first: (options: Parameters<StreamFn>[2], model: Model<any>) => Promise<AssistantMessageEventStream>,
@@ -1786,7 +1785,7 @@ describe("backoff hints from the provider error", () => {
 
   it("reads Retry-After from a Headers object on the raw provider error", async () => {
     const delays = await retryDelays(async (options, model) => {
-      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
+      options?.onProviderError?.(
         { status: 429, headers: new Headers({ "retry-after-ms": "2500" }) },
         model,
       );
@@ -1800,10 +1799,7 @@ describe("backoff hints from the provider error", () => {
     const seen: unknown[] = [];
     const providerError = { status: 429 };
     const inner = (async (model, _context, options) => {
-      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
-        providerError,
-        model,
-      );
+      options?.onProviderError?.(providerError, model);
       return successStream("ok");
     }) as StreamFn;
     const wrapped = withLLMRetry(inner, retryOptions());
@@ -1811,7 +1807,7 @@ describe("backoff hints from the provider error", () => {
     await collectEvents(
       await wrapped(fakeModel(), CONTEXT, {
         onProviderError: (error: unknown) => seen.push(error),
-      } as never),
+      }),
     );
 
     expect(seen).toEqual([providerError]);
@@ -1820,10 +1816,7 @@ describe("backoff hints from the provider error", () => {
   it("prefers the response headers over the error's headers", async () => {
     const delays = await retryDelays(async (options, model) => {
       await options?.onResponse?.({ status: 429, headers: { "retry-after": "3" } }, model);
-      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
-        { headers: { "retry-after": "9" } },
-        model,
-      );
+      options?.onProviderError?.({ headers: { "retry-after": "9" } }, model);
       return errorStream("[Error] 429 Too Many Requests");
     });
 
@@ -1854,6 +1847,449 @@ describe("backoff hints from the provider error", () => {
     );
 
     expect(delays).toEqual([500]);
+  });
+});
+
+describe("LLMCallLifecycle integration", () => {
+  it("preserves ncode's DEFAULT_LLM_RETRY_POLICY budget (100 retries / 1 hour)", () => {
+    expect(DEFAULT_LLM_RETRY_POLICY.maxRetries).toBe(100);
+    expect(DEFAULT_LLM_RETRY_POLICY.maxRetryElapsedMs).toBe(3_600_000);
+  });
+
+  it("opens, wraps attempts, rotates via classifyFailure, and closes once on settlement", async () => {
+    const close = vi.fn();
+    let currentKey = "key-1";
+    const seenKeys: string[] = [];
+    const seenProviderErrors: unknown[] = [];
+
+    const inner = (async (model, _context, options) => {
+      seenKeys.push(String(options?.apiKey));
+      if (options?.apiKey === "key-1") {
+        options?.onProviderError?.({ status: 401, message: "Unauthorized" }, model);
+        return errorStream("401 Unauthorized");
+      }
+      return successStream("ok-with-key-2");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        sleep: vi.fn(async () => {}),
+        lifecycle: {
+          async open({ signal }) {
+            return {
+              signal,
+              wrapAttempt(next) {
+                return (model, context, options) =>
+                  next(model, context, { ...(options ?? {}), apiKey: currentKey });
+              },
+              classifyFailure(failure) {
+                seenProviderErrors.push(failure.providerError);
+                if (currentKey === "key-1") {
+                  currentKey = "key-2";
+                  return { kind: "retry", errorKind: "auth", retryAfterMs: 0 };
+                }
+                return undefined;
+              },
+              close,
+            };
+          },
+        },
+      }),
+    );
+
+    const stream = await wrapped(fakeModel(), CONTEXT, {});
+    const events = await collectEvents(stream);
+    const final = await stream.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(events.some((event) => event.type === "done")).toBe(true);
+    expect(seenKeys).toEqual(["key-1", "key-2"]);
+    expect(seenProviderErrors).toEqual([{ status: 401, message: "Unauthorized" }]);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the lease once when a terminal failure stream settles or throws", async () => {
+    const close = vi.fn();
+    const inner = (async () => {
+      throw new Error("400 bad request");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 0 },
+        lifecycle: {
+          async open({ signal }) {
+            return {
+              signal,
+              wrapAttempt: (next) => next,
+              close,
+            };
+          },
+        },
+      }),
+    );
+
+    await expect(wrapped(fakeModel(), CONTEXT, {})).rejects.toThrow("400 bad request");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates errors thrown from lifecycle.open and still notifies onCallSettled", async () => {
+    const onCallSettled = vi.fn();
+    const inner = vi.fn() as unknown as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        onCallSettled,
+        lifecycle: {
+          async open() {
+            throw new Error("BYOK_API_KEYS_RESTING");
+          },
+        },
+      }),
+    );
+
+    await expect(wrapped(fakeModel(), CONTEXT, {})).rejects.toThrow("BYOK_API_KEYS_RESTING");
+    expect(inner).not.toHaveBeenCalled();
+    expect(onCallSettled).toHaveBeenCalledTimes(1);
+  });
+
+  describe("reply loop guard", () => {
+    const REPEATED_THINKING = "Let me check again.\n".repeat(256);
+    const REPEATED_TEXT = "Repeating the same sentence.\n".repeat(256);
+
+    it("auto re-asks once on a pre-commit reasoning loop and recovers on the retry", async () => {
+      const retryEvents: LLMRetryEvent[] = [];
+      const settled: LLMCallSettledEvent[] = [];
+      const abortReasons: unknown[] = [];
+      let attempts = 0;
+
+      const inner = (async (_model, _context, options) => {
+        attempts += 1;
+        options?.signal?.addEventListener("abort", () => {
+          abortReasons.push(options.signal?.reason);
+        });
+        if (attempts === 1) {
+          const empty = assistant("stop", []);
+          const partial = assistant("stop", [{ type: "thinking", thinking: REPEATED_THINKING }]);
+          return stream(
+            [
+              { type: "start", partial: empty },
+              { type: "thinking_start", contentIndex: 0, partial: empty },
+              { type: "thinking_delta", contentIndex: 0, delta: REPEATED_THINKING, partial },
+            ],
+            partial,
+          );
+        }
+        return successStream("Recovered answer");
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          observer: (event) => {
+            retryEvents.push(event);
+          },
+          onCallSettled: (event) => {
+            settled.push(event);
+          },
+        }),
+      );
+
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const events = await collectEvents(resultStream);
+      const final = await resultStream.result();
+
+      expect(attempts).toBe(2);
+      expect(abortReasons).toHaveLength(1);
+      expect(abortReasons[0]).toBeInstanceOf(Error);
+      expect((abortReasons[0] as Error).name).toBe("AbortError");
+      expect(final.stopReason).toBe("stop");
+      expect(events.some((event) => event.type === "done")).toBe(true);
+      expect(retryEvents).toMatchObject([
+        {
+          status: "waiting",
+          retryAttempt: 1,
+          requestAttempt: 2,
+          error: { reason: "reply_loop", message: "LLM request failed" },
+        },
+        {
+          status: "recovered",
+          retryAttempt: 1,
+          requestAttempt: 2,
+        },
+      ]);
+      expect(settled).toHaveLength(1);
+      expect(settled[0]?.final).toEqual({ outcome: "success", errorKind: "none" });
+    });
+
+    it("stops on the second pre-commit reasoning loop with diagnostic and reply_loop attribution", async () => {
+      const retryEvents: LLMRetryEvent[] = [];
+      const settled: LLMCallSettledEvent[] = [];
+      let attempts = 0;
+
+      const inner = (async () => {
+        attempts += 1;
+        const empty = assistant("stop", []);
+        const partial = assistant("stop", [{ type: "thinking", thinking: REPEATED_THINKING }]);
+        return stream(
+          [
+            { type: "start", partial: empty },
+            { type: "thinking_start", contentIndex: 0, partial: empty },
+            { type: "thinking_delta", contentIndex: 0, delta: REPEATED_THINKING, partial },
+          ],
+          partial,
+        );
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          observer: (event) => {
+            retryEvents.push(event);
+          },
+          onCallSettled: (event) => {
+            settled.push(event);
+          },
+        }),
+      );
+
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const events = await collectEvents(resultStream);
+      const final = await resultStream.result();
+
+      expect(attempts).toBe(2);
+      expect(final.stopReason).toBe("error");
+      expect(final.errorMessage).toContain("model's reasoning was stuck in a loop");
+      expect(readStreamFailureCode({ final })).toBe("llm_reply_loop");
+      expect(final.diagnostics?.[0]?.type).toBe(LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE);
+      expect(final.diagnostics?.[0]?.details).toEqual({
+        channel: "reasoning",
+        window: 256,
+        runOn: false,
+      });
+      expect(events.at(-1)).toMatchObject({ type: "error", reason: "error", error: final });
+      expect(retryEvents.map((event) => event.status)).toEqual(["waiting", "exhausted"]);
+      expect(settled).toHaveLength(1);
+      expect(settled[0]?.final).toEqual({ outcome: "error", errorKind: "reply_loop" });
+    });
+
+    it("does not retry a pre-commit text loop, aborts provider, and preserves partial content", async () => {
+      const settled: LLMCallSettledEvent[] = [];
+      let abortedError: unknown;
+      let attempts = 0;
+
+      const inner = (async (_model, _context, options) => {
+        attempts += 1;
+        options?.signal?.addEventListener("abort", () => {
+          abortedError = options.signal?.reason;
+        });
+        const empty = assistant("stop", []);
+        const partial = assistant("stop", [{ type: "text", text: REPEATED_TEXT }]);
+        return stream(
+          [
+            { type: "start", partial: empty },
+            { type: "text_start", contentIndex: 0, partial: empty },
+            { type: "text_delta", contentIndex: 0, delta: REPEATED_TEXT, partial },
+          ],
+          partial,
+        );
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          onCallSettled: (event) => {
+            settled.push(event);
+          },
+        }),
+      );
+
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const events = await collectEvents(resultStream);
+      const final = await resultStream.result();
+
+      expect(attempts).toBe(1);
+      expect(abortedError).toBeInstanceOf(Error);
+      expect((abortedError as Error).name).toBe("AbortError");
+      expect(final.stopReason).toBe("error");
+      expect(final.content).toEqual([{ type: "text", text: REPEATED_TEXT }]);
+      expect(final.errorMessage).toContain("model's text was stuck in a loop");
+      expect(readStreamFailureCode({ final })).toBe("llm_reply_loop");
+      expect(events.some((event) => event.type === "text_delta")).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: "error", reason: "error", error: final });
+      expect(settled[0]?.final).toEqual({ outcome: "error", errorKind: "reply_loop" });
+    });
+
+    it("stops a post-commit streaming loop in replayStream, aborts provider, and reports reply_loop", async () => {
+      const settled: LLMCallSettledEvent[] = [];
+      let abortedError: unknown;
+      let attempts = 0;
+
+      const inner = (async (_model, _context, options) => {
+        attempts += 1;
+        options?.signal?.addEventListener("abort", () => {
+          abortedError = options.signal?.reason;
+        });
+        const empty = assistant("stop", []);
+        const firstPartial = assistant("stop", [{ type: "text", text: "Hello " }]);
+        const loopPartial = assistant("stop", [
+          { type: "text", text: `Hello ${REPEATED_TEXT}` },
+        ]);
+        const doneMsg = assistant("stop", [
+          { type: "text", text: `Hello ${REPEATED_TEXT} trailing` },
+        ]);
+        return stream(
+          [
+            { type: "start", partial: empty },
+            { type: "text_start", contentIndex: 0, partial: empty },
+            { type: "text_delta", contentIndex: 0, delta: "Hello ", partial: firstPartial },
+            { type: "text_delta", contentIndex: 0, delta: REPEATED_TEXT, partial: loopPartial },
+            { type: "done", reason: "stop", message: doneMsg },
+          ],
+          doneMsg,
+        );
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          onCallSettled: (event) => {
+            settled.push(event);
+          },
+        }),
+      );
+
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const events = await collectEvents(resultStream);
+      const final = await resultStream.result();
+
+      expect(attempts).toBe(1);
+      expect(abortedError).toBeInstanceOf(Error);
+      expect((abortedError as Error).name).toBe("AbortError");
+      expect(final.stopReason).toBe("error");
+      expect(readStreamFailureCode({ final })).toBe("llm_reply_loop");
+      expect(events.some((event) => event.type === "done")).toBe(false);
+      expect(events.at(-1)).toMatchObject({ type: "error", reason: "error", error: final });
+      expect(settled[0]?.final).toEqual({ outcome: "error", errorKind: "reply_loop" });
+    });
+
+    it("holds multi-chunk reasoning when holdReasoning is enabled and retries on loop", async () => {
+      let attempts = 0;
+      const chunk = "Let me check again.\n".repeat(64);
+      const inner = (async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          const empty = assistant("stop", []);
+          const partial = assistant("stop", [{ type: "thinking", thinking: chunk }]);
+          return stream(
+            [
+              { type: "start", partial: empty },
+              { type: "thinking_start", contentIndex: 0, partial: empty },
+              { type: "thinking_delta", contentIndex: 0, delta: chunk, partial },
+              { type: "thinking_delta", contentIndex: 0, delta: chunk, partial },
+              { type: "thinking_delta", contentIndex: 0, delta: chunk, partial },
+              { type: "thinking_delta", contentIndex: 0, delta: chunk, partial },
+            ],
+            partial,
+          );
+        }
+        return successStream("Clean response");
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          replyGuard: { holdReasoning: true },
+        }),
+      );
+
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const final = await resultStream.result();
+      expect(attempts).toBe(2);
+      expect(final.stopReason).toBe("stop");
+      expect(final.content).toEqual([{ type: "text", text: "Clean response" }]);
+    });
+
+    it("releases held reasoning on timeout without dropping the in-flight event", async () => {
+      const empty = assistant("stop", []);
+      const thinkPartial = assistant("stop", [{ type: "thinking", thinking: "Step 1\n" }]);
+      const finalMsg = assistant("stop", [
+        { type: "thinking", thinking: "Step 1\n" },
+        { type: "text", text: "Done" },
+      ]);
+      const inner = (async () => {
+        const events: AssistantMessageEvent[] = [
+          { type: "start", partial: empty },
+          { type: "thinking_start", contentIndex: 0, partial: empty },
+          { type: "thinking_delta", contentIndex: 0, delta: "Step 1\n", partial: thinkPartial },
+          { type: "text_delta", contentIndex: 1, delta: "Done", partial: finalMsg },
+          { type: "done", reason: "stop", message: finalMsg },
+        ];
+        return {
+          [Symbol.asyncIterator]() {
+            let index = 0;
+            return {
+              async next() {
+                if (index === 3) {
+                  await new Promise((resolve) => setTimeout(resolve, 40));
+                }
+                if (index < events.length) {
+                  return { value: events[index++], done: false };
+                }
+                return { value: undefined, done: true };
+              },
+            } as AsyncIterableIterator<AssistantMessageEvent>;
+          },
+          async result() {
+            return finalMsg;
+          },
+        } as unknown as AssistantMessageEventStream;
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          replyGuard: { holdReasoning: true, holdReasoningMaxMs: 10 },
+        }),
+      );
+
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const events = await collectEvents(resultStream);
+      const final = await resultStream.result();
+
+      expect(final.stopReason).toBe("stop");
+      expect(events.some((event) => event.type === "thinking_delta")).toBe(true);
+      expect(events.some((event) => event.type === "text_delta" && event.delta === "Done")).toBe(true);
+    });
+
+    it("disables loop detection when replyGuard.loopGuard is false and preserves DEFAULT_LLM_RETRY_POLICY", async () => {
+      expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
+        maxRetries: 100,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxRetryElapsedMs: 3_600_000,
+      });
+      expect(DEFAULT_LLM_REPLY_GUARD_POLICY).toMatchObject({
+        emptyRetries: 2,
+        holdReasoning: false,
+        loopGuard: true,
+        loopRetries: 1,
+      });
+
+      const inner = (async () => successStream(REPEATED_TEXT)) as StreamFn;
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          replyGuard: { loopGuard: false },
+        }),
+      );
+      const resultStream = await wrapped(fakeModel(), CONTEXT, {});
+      const final = await resultStream.result();
+      expect(final.stopReason).toBe("stop");
+    });
   });
 });
 

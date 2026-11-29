@@ -1,16 +1,15 @@
 // Minimal-completion connection tester for BYOK providers. Sends a single
-// ping with the model's configured output limit (Google uses Pi streaming) and normalizes
-// the outcome to `unauthorized` / `timeout` / `network` / `http_<status>` /
-// `provider_error` / `invalid_response`. Structured upstream failures retain
-// their reason after removing configured secrets and common credential shapes.
+// ping with the model's configured output limit (Google uses streaming SSE) and
+// normalizes the outcome to `unauthorized` / `timeout` / `network` /
+// `http_<status>` / `provider_error` / `invalid_response`. Structured upstream
+// failures retain their reason after removing configured secrets and common
+// credential shapes.
 
-// pi 48c8f322: `completeSimple` moved to the pi-ai `./compat` entry.
-import { completeSimple, type ThinkingLevel } from '@earendil-works/pi-ai/compat';
-import { withOpenCodeGoHeaders } from '@mavis/shared';
+import type { Model, ThinkingLevel } from '@earendil-works/pi-ai';
+import { buildGoogleThinkingConfig } from '@earendil-works/pi-ai/api/google-generative-ai';
 
 import { buildProviderHeaders, providerCompletionUrl } from './provider-request.js';
 import {
-  isThinkingEffortDisabled,
   resolveMiniMaxM3ThinkingProtocol,
   resolveModelThinkingProtocol,
 } from '../resolution/model-ref.js';
@@ -26,8 +25,17 @@ export interface ModelConnectionTesterOptions {
   timeoutMs?: number;
 }
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_STREAM_RESPONSE_BYTES = 256 * 1024;
 const MAX_UPSTREAM_ERROR_CHARS = 1_200;
+
+const INVALID_RESPONSE_RESULT: ModelConnectionTestResult = {
+  ok: false,
+  errorCode: 'invalid_response',
+  errorMessage: 'Invalid response from model provider',
+};
+
+class InvalidTestRequestError extends Error {}
 
 export class ModelConnectionTester {
   private readonly fetchImpl: typeof fetch;
@@ -61,12 +69,10 @@ export class ModelConnectionTester {
   }
 
   private async runTest(target: ModelConnectionTestTarget): Promise<ModelConnectionTestResult> {
-    const timeoutMs =
-      this.timeoutMs ?? (target.api === 'google-generative-ai' ? 30_000 : DEFAULT_TIMEOUT_MS);
+    const timeoutMs = this.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      if (target.api === 'google-generative-ai') return await testGoogle(target, controller.signal);
       const { url, init } = buildTestRequest(target);
       const response = await this.fetchImpl(url, { ...init, signal: controller.signal });
       if (response.ok) return await validateSuccessResponse(response, target.api, target);
@@ -91,60 +97,18 @@ export class ModelConnectionTester {
           errorMessage: `Request timed out after ${timeoutMs}ms`,
         };
       }
+      if (err instanceof InvalidTestRequestError) {
+        return {
+          ok: false,
+          errorCode: 'provider_error',
+          errorMessage: redactConnectionTestError(err.message, target) ?? 'Model provider error',
+        };
+      }
       return { ok: false, errorCode: 'network', errorMessage: 'Network error' };
     } finally {
       clearTimeout(timer);
     }
   }
-}
-
-async function testGoogle(
-  target: ModelConnectionTestTarget,
-  signal: AbortSignal,
-): Promise<ModelConnectionTestResult> {
-  const reasoning = isThinkingEffortDisabled(target.effort)
-    ? undefined
-    : (target.effort as ThinkingLevel | undefined);
-  const result = await completeSimple(
-    {
-      id: target.modelId,
-      name: target.modelId,
-      provider: 'google',
-      api: 'google-generative-ai',
-      baseUrl: target.baseUrl,
-      reasoning: Boolean(reasoning),
-      input: ['text'],
-      contextWindow: 200_000,
-      maxTokens: resolveTestOutputLimit(target),
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    },
-    { messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }] },
-    {
-      apiKey: target.apiKey,
-      maxTokens: resolveTestOutputLimit(target),
-      signal,
-      reasoning,
-      headers: withOpenCodeGoHeaders(target.baseUrl, target.headers),
-    },
-  );
-  signal.throwIfAborted();
-  if (result.stopReason === 'error' || result.stopReason === 'aborted') {
-    return {
-      ok: false,
-      errorCode: 'provider_error',
-      errorMessage: redactConnectionTestError(
-        result.errorMessage ?? 'Model provider error',
-        target,
-      ),
-    };
-  }
-  return result.content.length > 0
-    ? { ok: true }
-    : {
-        ok: false,
-        errorCode: 'invalid_response',
-        errorMessage: 'Invalid response from model provider',
-      };
 }
 
 async function readUpstreamErrorReason(
@@ -224,7 +188,7 @@ function redactConnectionTestError(
   message = message
     .replace(/\bsk-[A-Za-z0-9._-]{8,}\b/gu, 'sk-***')
     .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s"',}]+/giu, '$1***')
-    .replace(/((?:api[_-]?key|x-api-key)\s*[:=]\s*)[^\s"',}]+/giu, '$1***')
+    .replace(/((?:api[_-]?key|x-api-key|x-goog-api-key)\s*[:=]\s*)[^\s"',}]+/giu, '$1***')
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/giu, '$1***')
     .slice(0, MAX_UPSTREAM_ERROR_CHARS)
     .trim();
@@ -247,6 +211,34 @@ function resolveTestOutputLimit(target: ModelConnectionTestTarget): number {
   return configured;
 }
 
+function buildGoogleTestThinkingConfig(
+  target: ModelConnectionTestTarget,
+  maxTokens: number,
+  thinking: ReturnType<typeof resolveModelThinkingProtocol>,
+): Record<string, unknown> | undefined {
+  if (!thinking) return undefined;
+  const model: Model<'google-generative-ai'> = {
+    id: target.modelId,
+    name: target.modelId,
+    api: 'google-generative-ai',
+    provider: 'google',
+    baseUrl: target.baseUrl,
+    reasoning: true,
+    thinkingLevelMap: thinking.thinkingLevelMap,
+    input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200_000,
+    maxTokens,
+  };
+  const reasoning = thinking.enabled === false ? undefined : (thinking.piLevel as ThinkingLevel);
+  try {
+    const config = buildGoogleThinkingConfig(model, reasoning);
+    return config ? { ...config } : undefined;
+  } catch (err) {
+    throw new InvalidTestRequestError(err instanceof Error ? err.message : String(err));
+  }
+}
+
 function buildTestRequest(target: ModelConnectionTestTarget): { url: string; init: RequestInit } {
   const messages = [{ role: 'user', content: 'ping' }];
   const thinking = resolveModelThinkingProtocol(target.api, target.effort, target.modelId);
@@ -254,6 +246,23 @@ function buildTestRequest(target: ModelConnectionTestTarget): { url: string; ini
     ? resolveMiniMaxM3ThinkingProtocol(target.api, target.minimaxM3ThinkingMode)
     : (thinking?.requestPatch ?? {});
   const maxTokens = resolveTestOutputLimit(target);
+  if (target.api === 'google-generative-ai') {
+    const thinkingConfig = buildGoogleTestThinkingConfig(target, maxTokens, thinking);
+    return {
+      url: providerCompletionUrl(target.api, target.baseUrl, target.modelId),
+      init: {
+        method: 'POST',
+        headers: buildProviderHeaders(target),
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+          generationConfig: {
+            maxOutputTokens: maxTokens,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+          },
+        }),
+      },
+    };
+  }
   if (target.api === 'anthropic-messages') {
     return {
       url: providerCompletionUrl(target.api, target.baseUrl),
@@ -307,6 +316,9 @@ async function validateSuccessResponse(
   api: ModelProviderTestApi,
   target: ModelConnectionTestTarget,
 ): Promise<ModelConnectionTestResult> {
+  if (api === 'google-generative-ai') {
+    return validateGoogleResponse(response, target);
+  }
   const payload = await readJsonBody(response);
   const providerError = extractExplicitProviderErrorReason(readRecord(payload));
   if (providerError) {
@@ -325,11 +337,197 @@ async function validateSuccessResponse(
   if (api === 'openai-responses' && isOpenAiResponsesResponse(payload)) {
     return { ok: true };
   }
-  return {
-    ok: false,
-    errorCode: 'invalid_response',
-    errorMessage: 'Invalid response from model provider',
+  return INVALID_RESPONSE_RESULT;
+}
+
+async function validateGoogleResponse(
+  response: Response,
+  target: ModelConnectionTestTarget,
+): Promise<ModelConnectionTestResult> {
+  const contentType = response.headers?.get('content-type')?.toLowerCase() ?? '';
+  if (contentType.includes('text/event-stream')) {
+    return validateGoogleSseStream(response, target);
+  }
+  return validateGoogleFallbackBody(response, target);
+}
+
+function evaluateGooglePayload(
+  payload: unknown,
+  target: ModelConnectionTestTarget,
+): ModelConnectionTestResult | undefined {
+  if (Array.isArray(payload)) {
+    for (const item of payload) {
+      const evaluated = evaluateGooglePayload(item, target);
+      if (evaluated) return evaluated;
+    }
+    return undefined;
+  }
+  const record = readRecord(payload);
+  const providerError = extractExplicitProviderErrorReason(record);
+  if (providerError) {
+    return {
+      ok: false,
+      errorCode: 'provider_error',
+      errorMessage: redactConnectionTestError(providerError, target) ?? 'Model provider error',
+    };
+  }
+  if (Array.isArray(record.candidates)) {
+    return { ok: true };
+  }
+  return undefined;
+}
+
+function evaluateSseEventData(
+  dataLines: readonly string[],
+  target: ModelConnectionTestTarget,
+): ModelConnectionTestResult | undefined {
+  if (dataLines.length === 0) return undefined;
+  const raw = dataLines.join('\n').trim();
+  if (!raw || raw === '[DONE]') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  return evaluateGooglePayload(parsed, target);
+}
+
+async function validateGoogleSseStream(
+  response: Response,
+  target: ModelConnectionTestTarget,
+): Promise<ModelConnectionTestResult> {
+  if (!response.body) {
+    return validateGoogleFallbackBody(response, target);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let buffer = '';
+  let dataLines: string[] = [];
+  let finished = false;
+
+  const cancelReader = async (): Promise<void> => {
+    if (finished) return;
+    finished = true;
+    await reader.cancel().catch(() => undefined);
   };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_STREAM_RESPONSE_BYTES) {
+          await cancelReader();
+          return INVALID_RESPONSE_RESULT;
+        }
+        buffer += decoder.decode(value, { stream: true });
+      }
+      if (done) {
+        finished = true;
+        buffer += decoder.decode();
+      }
+
+      const lines = buffer.split(/\r?\n/u);
+      buffer = done ? '' : (lines.pop() ?? '');
+      for (const line of lines) {
+        if (line === '') {
+          const outcome = evaluateSseEventData(dataLines, target);
+          dataLines = [];
+          if (outcome) {
+            await cancelReader();
+            return outcome;
+          }
+          continue;
+        }
+        if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (done) {
+        return evaluateSseEventData(dataLines, target) ?? INVALID_RESPONSE_RESULT;
+      }
+    }
+  } catch (err) {
+    await cancelReader();
+    if (isAbortError(err)) throw err;
+    return INVALID_RESPONSE_RESULT;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
+  if (!response.body) {
+    if (typeof response.text === 'function') {
+      const text = await response.text();
+      return Buffer.byteLength(text, 'utf8') <= maxBytes ? text : undefined;
+    }
+    return undefined;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = '';
+  let finished = false;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          finished = true;
+          await reader.cancel().catch(() => undefined);
+          return undefined;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      if (done) {
+        finished = true;
+        text += decoder.decode();
+        return text;
+      }
+    }
+  } catch (err) {
+    if (!finished) await reader.cancel().catch(() => undefined);
+    throw err;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function validateGoogleFallbackBody(
+  response: Response,
+  target: ModelConnectionTestTarget,
+): Promise<ModelConnectionTestResult> {
+  if (!response.body && typeof response.text !== 'function') {
+    const payload = await readJsonBody(response);
+    return evaluateGooglePayload(payload, target) ?? INVALID_RESPONSE_RESULT;
+  }
+  const raw = await readBoundedText(response, MAX_STREAM_RESPONSE_BYTES);
+  if (raw === undefined) return INVALID_RESPONSE_RESULT;
+  const trimmed = raw.trim();
+  if (!trimmed) return INVALID_RESPONSE_RESULT;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return evaluateGooglePayload(parsed, target) ?? INVALID_RESPONSE_RESULT;
+  } catch {
+    let dataLines: string[] = [];
+    for (const line of raw.split(/\r?\n/u)) {
+      if (line === '') {
+        const outcome = evaluateSseEventData(dataLines, target);
+        dataLines = [];
+        if (outcome) return outcome;
+        continue;
+      }
+      if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    return evaluateSseEventData(dataLines, target) ?? INVALID_RESPONSE_RESULT;
+  }
 }
 
 async function readJsonBody(response: Response): Promise<unknown> {

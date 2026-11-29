@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { TuiRunCoordinator, type TuiRunRuntime } from '../../src/application/run-coordinator.js';
 import { TuiFailure } from '../../src/failure.js';
+import type { TuiStreamEvent } from '../../src/runtime/stream-events.js';
 
 describe('TuiRunCoordinator', () => {
   it.each([
@@ -810,6 +811,112 @@ describe('TuiRunCoordinator', () => {
       status: 'failed',
       outcome: { error: { code: 'CONTENT_REVIEW_BLOCKED' } },
     });
+  });
+
+  it('attaches requestedModel and modelReplacement before onOutcome and emits generic model_replacement event', async () => {
+    const runtime = {
+      ...createRuntime(async function* () {
+        yield {
+          type: 'message',
+          message: { id: 'm1', role: 'assistant', content: 'done' },
+        } as const;
+        yield { type: 'session-status', status: 'finished' } as const;
+        yield { type: 'done' } as const;
+      }),
+      getSessionUsage: vi.fn(async () => ({
+        rows: [{ turnId: 'turn-replaced', model: 'minimax/MiniMax-M2.5' }],
+      })),
+      listModels: vi.fn(async () => [
+        {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M2.5',
+          selected: true,
+        },
+      ]),
+    };
+
+    const observed: TuiStreamEvent[] = [];
+    let outcomeSeenInCallback: unknown;
+    const result = await new TuiRunCoordinator(runtime).execute(
+      {
+        ...request('turn-replaced'),
+        model: { providerId: 'openai', modelId: 'gpt-5' },
+      },
+      (event) => {
+        observed.push(event);
+      },
+      undefined,
+      (outcome) => {
+        outcomeSeenInCallback = outcome;
+      },
+    );
+
+    const expectedReplacement = {
+      requestedModel: { providerId: 'openai', modelId: 'gpt-5' },
+      actualModel: { providerId: 'minimax', modelId: 'MiniMax-M2.5' },
+      tier: 'runtime_fallback',
+      reason: 'requested_model_not_in_runtime_catalog',
+    };
+    expect(outcomeSeenInCallback).toMatchObject({
+      requestedModel: expectedReplacement.requestedModel,
+      modelReplacement: expectedReplacement,
+    });
+    expect(result.outcome.modelReplacement).toEqual(expectedReplacement);
+    expect(observed).toContainEqual({
+      type: 'generic',
+      eventType: 'model_replacement',
+      turnId: 'turn-replaced',
+      data: expectedReplacement,
+    });
+  });
+
+  it('skips model replacement checks when runtime lacks inspection/model ports or when models match', async () => {
+    const bareRuntime = createRuntime(async function* () {
+      yield { type: 'message', message: { id: 'm1', role: 'assistant', content: 'ok' } } as const;
+      yield { type: 'done' } as const;
+    });
+    const observedBare: TuiStreamEvent[] = [];
+    const bareResult = await new TuiRunCoordinator(bareRuntime).execute(
+      {
+        ...request('turn-bare'),
+        model: { providerId: 'openai', modelId: 'gpt-5' },
+      },
+      (event) => {
+        observedBare.push(event);
+      },
+    );
+    expect(bareResult.outcome.modelReplacement).toBeUndefined();
+    expect(observedBare.some((e) => e.type === 'generic' && e.eventType === 'model_replacement')).toBe(false);
+
+    const matchingRuntime = {
+      ...createRuntime(async function* () {
+        yield { type: 'message', message: { id: 'm2', role: 'assistant', content: 'ok' } } as const;
+        yield { type: 'done' } as const;
+      }),
+      getSessionUsage: vi.fn(async () => ({
+        rows: [{ turnId: 'turn-match', model: 'openai/gpt-5' }],
+      })),
+      listModels: vi.fn(async () => [
+        { providerId: 'openai', modelId: 'gpt-5', variant: 'high', selected: true },
+      ]),
+    };
+    const observedMatch: TuiStreamEvent[] = [];
+    const matchResult = await new TuiRunCoordinator(matchingRuntime).execute(
+      {
+        ...request('turn-match'),
+        model: { providerId: 'openai', modelId: 'gpt-5', variant: 'low' },
+      },
+      (event) => {
+        observedMatch.push(event);
+      },
+    );
+    expect(matchResult.outcome.modelReplacement).toBeUndefined();
+    expect(matchResult.outcome.requestedModel).toEqual({
+      providerId: 'openai',
+      modelId: 'gpt-5',
+      variant: 'high',
+    });
+    expect(observedMatch.some((e) => e.type === 'generic' && e.eventType === 'model_replacement')).toBe(false);
   });
 });
 

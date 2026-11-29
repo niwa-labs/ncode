@@ -148,4 +148,60 @@ describe('mcode exec result contract', () => {
     expect(isExecResult({ ...result, usageSource: 'unknown' })).toBe(false);
     expect(isExecResult({ ...result, usageIncomplete: 'false' })).toBe(false);
   });
+
+  it('validates requestedModel and modelReplacement on ExecResult', () => {
+    const replacement = {
+      requestedModel: { providerId: 'openai', modelId: 'gpt-5' },
+      actualModel: { providerId: 'minimax', modelId: 'MiniMax-M2.5' },
+      tier: 'runtime_fallback' as const,
+      reason: 'requested_model_not_in_runtime_catalog' as const,
+    };
+    const result = createExecResult(
+      { sessionId: 'session-1', turnId: 'turn-1', status: 'succeeded', answer: 'ok', durationMs: 25 },
+      {
+        runId: 'run-1',
+        model: replacement.actualModel,
+        requestedModel: replacement.requestedModel,
+        modelReplacement: replacement,
+      },
+    );
+    expect(result.requestedModel).toEqual(replacement.requestedModel);
+    expect(result.modelReplacement).toEqual(replacement);
+    expect(isExecResult(result)).toBe(true);
+    expect(
+      isExecResult({
+        ...result,
+        modelReplacement: {
+          ...replacement,
+          tier: 'runtime_selection',
+          reason: 'runtime_selected_different_effective_model',
+        },
+      }),
+    ).toBe(true);
+    expect(isExecResult({ ...result, requestedModel: { providerId: 'openai' } })).toBe(false);
+    expect(
+      isExecResult({
+        ...result,
+        modelReplacement: { ...replacement, tier: 'other' },
+      }),
+    ).toBe(false);
+    expect(
+      isExecResult({
+        ...result,
+        modelReplacement: { ...replacement, reason: 'other' },
+      }),
+    ).toBe(false);
+    expect(
+      isExecResult({
+        ...result,
+        modelReplacement: { ...replacement, requestedModel: undefined },
+      }),
+    ).toBe(false);
+    expect(
+      isExecResult({
+        ...result,
+        modelReplacement: { ...replacement, actualModel: undefined },
+      }),
+    ).toBe(false);
+  });
 });

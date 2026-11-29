@@ -10,13 +10,17 @@ import {
   tuiColors as colors,
 } from '../../theme/runtime.js';
 import type {
+  McodeProviderApiKey,
+  McodeProviderApiKeyProbeResult,
   McodeProviderSnapshot,
   McodeProviderTestResult,
   McodeProviderView,
   McodeSaveProviderCandidateInput,
   McodeSaveProviderCandidateResult,
+  McodeTestProviderApiKeyInput,
 } from '../../../provider/contract.js';
 import { TuiProviderEditor } from './editor.js';
+import { TuiProviderKeysEditor } from './keys-editor.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
 /**
@@ -37,6 +41,8 @@ export interface TuiProviderManagerOptions {
   onTest(providerId: string, modelId?: string): Promise<McodeProviderTestResult>;
   onConnectCodex?(): void;
   onSaveCustom?(input: McodeSaveProviderCandidateInput): Promise<McodeSaveProviderCandidateResult>;
+  onTestApiKey?(input: McodeTestProviderApiKeyInput): Promise<McodeProviderApiKeyProbeResult>;
+  onUnrestApiKey?(providerId: string, keyId: string): Promise<McodeProviderApiKey>;
   /** Removes a custom connection with its credentials and models. */
   onDelete?(providerId: string): Promise<void>;
   onSetMiniMaxApiKey(apiKey: string): Promise<void>;
@@ -49,6 +55,7 @@ export interface TuiProviderManagerOptions {
 
 export class TuiProviderManager implements Component, Focusable {
   private editor?: TuiProviderEditor;
+  private keysEditor?: TuiProviderKeysEditor;
   private snapshotValue: McodeProviderSnapshot;
   private selectedIndex = 0;
   private mode: ProviderManagerMode = { kind: 'list' };
@@ -79,6 +86,10 @@ export class TuiProviderManager implements Component, Focusable {
     if (this.busy || this.disposed) return;
     if (this.editor) {
       this.editor.handleInput(data);
+      return;
+    }
+    if (this.keysEditor) {
+      this.keysEditor.handleInput(data);
       return;
     }
     if (this.mode.kind === 'minimax-key') {
@@ -113,6 +124,7 @@ export class TuiProviderManager implements Component, Focusable {
     if (key === 'r') void this.refreshSelectedModels();
     else if (key === 't') void this.testSelected();
     else if (key === 'e') this.editSelected();
+    else if (key === 'k') this.manageSelectedKeys();
     else if (key === 'd') this.armDelete();
     else if (key === ' ') void this.useSelected();
   }
@@ -120,11 +132,13 @@ export class TuiProviderManager implements Component, Focusable {
   invalidate(): void {
     this.secretInput.invalidate();
     this.editor?.invalidate();
+    this.keysEditor?.invalidate();
   }
 
   dispose(): void {
     this.disposed = true;
     this.editor?.dispose();
+    this.keysEditor?.dispose();
     this.secretInput.focused = false;
     this.secretInput.setValue('');
   }
@@ -133,6 +147,7 @@ export class TuiProviderManager implements Component, Focusable {
     const safeWidth = Math.max(0, width);
     if (safeWidth === 0) return [];
     if (this.editor) return this.editor.render(safeWidth);
+    if (this.keysEditor) return this.keysEditor.render(safeWidth);
     const lines =
       this.mode.kind === 'minimax-key'
         ? this.renderMiniMaxKey(safeWidth)
@@ -201,7 +216,7 @@ export class TuiProviderManager implements Component, Focusable {
         renderTuiActionHint(
           this.busy
             ? 'Working…'
-            : '↑↓ move · Space use · r refresh models · e edit · t test · d delete · Esc close',
+            : '↑↓ move · Space use · r refresh models · e edit · k keys · t test · d delete · Esc close',
         ),
         width,
       ),
@@ -435,6 +450,47 @@ export class TuiProviderManager implements Component, Focusable {
     this.requestRender();
   }
 
+  private manageSelectedKeys(): void {
+    const provider = this.selectedProvider();
+    if (!provider) return;
+    if (provider.kind !== 'custom' || provider.readOnly) {
+      this.setStatus('Select a custom connection to manage multiple API keys.', 'info');
+      return;
+    }
+    if (!this.options.onSaveCustom) {
+      this.setStatus('This connection cannot be edited in this host.', 'info');
+      return;
+    }
+    if (!provider.configRevision || !provider.baseUrl) {
+      this.setStatus('Connection details are stale. Reopen /provider.', 'error');
+      return;
+    }
+    this.keysEditor = new TuiProviderKeysEditor({
+      provider,
+      onSave: this.options.onSaveCustom,
+      ...(this.options.onTestApiKey ? { onTestKey: this.options.onTestApiKey } : {}),
+      ...(this.options.onUnrestApiKey ? { onUnrestKey: this.options.onUnrestApiKey } : {}),
+      onSaved: (message) => {
+        this.closeKeysEditor();
+        void this.perform(() => this.refresh(message), {
+          summary: 'API keys saved, but the list could not refresh.',
+          nextStep: 'Reopen /provider.',
+        });
+      },
+      onCancel: () => this.closeKeysEditor(),
+      requestRender: () => this.requestRender(),
+    });
+    this.syncFocus();
+    this.requestRender();
+  }
+
+  private closeKeysEditor(): void {
+    this.keysEditor?.dispose();
+    this.keysEditor = undefined;
+    this.syncFocus();
+    this.requestRender();
+  }
+
   private async connectCodex(provider: McodeProviderView): Promise<void> {
     const state = provider.status?.state;
     if (state === 'connected') {
@@ -564,8 +620,10 @@ export class TuiProviderManager implements Component, Focusable {
   }
 
   private syncFocus(): void {
-    this.secretInput.focused = this._focused && this.mode.kind === 'minimax-key' && !this.editor;
+    this.secretInput.focused =
+      this._focused && this.mode.kind === 'minimax-key' && !this.editor && !this.keysEditor;
     if (this.editor) this.editor.focused = this._focused;
+    if (this.keysEditor) this.keysEditor.focused = this._focused;
   }
 
   private requestRender(): void {
@@ -622,9 +680,20 @@ function providerDetail(provider: McodeProviderView): string {
   return [
     provider.enabled ? 'Enabled' : 'Disabled',
     provider.apiFormat ?? 'anthropic-messages',
-    provider.hasApiKey ? (provider.maskedApiKey ?? 'key saved') : 'no key',
+    formatCustomCredential(provider),
     `${provider.models.length} model${provider.models.length === 1 ? '' : 's'}`,
   ].join(' · ');
+}
+
+function formatCustomCredential(provider: McodeProviderView, now = Date.now()): string {
+  const apiKeys = provider.apiKeys;
+  if (!apiKeys || apiKeys.length < 2) {
+    return provider.hasApiKey ? (provider.maskedApiKey ?? 'key saved') : 'no key';
+  }
+  const resting = apiKeys.filter(
+    (entry) => entry.enabled && entry.rest && entry.rest.until > now,
+  ).length;
+  return `${apiKeys.length} API keys${resting ? ` (${resting} resting)` : ''}`;
 }
 
 function providerSummary(provider: McodeProviderView): string {

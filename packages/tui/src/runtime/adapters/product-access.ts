@@ -284,6 +284,9 @@ export class TuiProductAccess {
       .saveUserModelProviderCandidate({
         candidate: {
           ...candidate,
+          ...(candidate.apiKeys
+            ? { apiKeys: candidate.apiKeys.map((entry) => ({ ...entry })) }
+            : {}),
           ...(candidate.models
             ? { models: candidate.models.map((model) => ({ ...model })) }
             : {}),
@@ -324,6 +327,33 @@ export class TuiProductAccess {
     return (await this.context
       .service("provider.test-model")
       .testUserModel({ providerId, modelId })) as McodeProviderTestResult;
+  }
+
+  async testUserModelApiKey(
+    input: import("../../provider/contract.js").McodeTestProviderApiKeyInput,
+  ): Promise<import("../../provider/contract.js").McodeProviderApiKeyProbeResult> {
+    return await this.context.service("provider.test-api-key").testUserModelApiKey({
+      candidate: {
+        ...input.candidate,
+        ...(input.candidate.apiKeys
+          ? { apiKeys: input.candidate.apiKeys.map((entry) => ({ ...entry })) }
+          : {}),
+        ...(input.candidate.models
+          ? { models: input.candidate.models.map((model) => ({ ...model })) }
+          : {}),
+      },
+      keyIndex: input.keyIndex,
+      ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+    });
+  }
+
+  async unrestUserModelApiKey(
+    providerId: string,
+    keyId: string,
+  ): Promise<import("../../provider/contract.js").McodeProviderApiKey> {
+    return await this.context
+      .service("provider.unrest-api-key")
+      .unrestUserModelApiKey({ providerId, keyId });
   }
 
   async getSessionUsage(sessionId: string): Promise<TuiSessionUsage> {

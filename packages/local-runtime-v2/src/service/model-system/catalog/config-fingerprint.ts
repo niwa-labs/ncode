@@ -1,4 +1,7 @@
+import { inspectProviderSecret } from '@mavis/config';
+
 import type { LocalModelConfig, LocalRuntimeConfig } from '../contracts.js';
+import { enabledApiKeys } from '../management/api-keys.js';
 import { MINIMAX_API_PROVIDER_ID, parseProviderId } from '../resolution/model-key.js';
 import { minimaxApiBaseUrl, minimaxApiModels } from './minimax-api.js';
 import {
@@ -33,12 +36,21 @@ export function byokModelTestStatus(
   });
 }
 
+function fingerprintSecret(value: string | undefined, field: string, provider: string): string | undefined {
+  const inspected = inspectProviderSecret({ field, provider, value });
+  return (inspected.configured ? inspected.secret : undefined) ?? value?.trim();
+}
+
 function minimaxModelTestStatus(
   config: LocalRuntimeConfig,
   cache: ModelCacheData,
   modelId: string,
 ): ModelCacheStatusEntry | undefined {
-  const apiKey = config.minimax_api?.apiKey?.trim();
+  const apiKey = fingerprintSecret(
+    config.minimax_api?.apiKey,
+    'minimax_api.apiKey',
+    MINIMAX_API_PROVIDER_ID,
+  );
   const model = minimaxApiModels(config)[modelId];
   if (!apiKey || !model) return undefined;
   const fingerprint = modelConnectionTestFingerprint(
@@ -62,7 +74,12 @@ function customModelTestStatus(input: {
 }): ModelCacheStatusEntry | undefined {
   const { config, cache, providerId, modelId } = input;
   const provider = config.custom_provider?.[input.providerKey];
-  const apiKey = provider?.options?.apiKey?.trim();
+  const primaryRawKey = enabledApiKeys(provider)[0]?.key ?? provider?.options?.apiKey;
+  const apiKey = fingerprintSecret(
+    primaryRawKey,
+    'custom_provider options.apiKey',
+    providerId,
+  );
   const baseUrl = provider?.options?.baseURL?.trim();
   const model = provider?.models?.[modelId];
   if (!provider || provider.enabled === false || !apiKey || !baseUrl || !model) return undefined;

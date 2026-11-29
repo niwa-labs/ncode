@@ -1,4 +1,9 @@
 export type {
+  ApiKeyDraft,
+  ApiKeyInfo,
+  ApiKeyProbeResult,
+  ApiKeyRestReason,
+  ApiKeyRestState,
   LocalByokProviderConfig,
   ByokProviderPresetView,
   LocalBetaConfig,
@@ -21,6 +26,8 @@ export type {
   LocalModelProviderServiceDeps,
   ModelContextUpdateOutcome,
   ModelProviderTestOutcome,
+  ProviderApiKeyConfig,
+  ResolvedPoolApiKey,
   SaveUserModelProviderCandidateOutcome,
   UserModelInputView,
   UserModelProviderCandidateView,
@@ -50,6 +57,7 @@ export * from './catalog/list-models.js';
 export * from './catalog/model-cache.js';
 export * from './catalog/model-favorites.js';
 export * from './catalog/model-selection.js';
+export * from './catalog/official-model-config.js';
 export * from './catalog/provider-views.js';
 export * from './connectivity/discover-models.js';
 export * from './connectivity/provider-request.js';
@@ -57,8 +65,28 @@ export * from './connectivity/test-connection.js';
 // W06 (PORT-PI-1.3): pinned pi-ai classifier surface (JEV / Decisions /
 // llama.cpp) with host request policy.
 export * from './classifier/pi-classifier.js';
+export * from './management/api-keys.js';
 export * from './management/provider-key.js';
 export * from './management/service.js';
+export {
+  ByokKeyPool,
+  defaultByokKeyPool,
+  MAX_POOL_ENTRIES,
+  REPEAT_RESET_WINDOW_MS,
+  REST_AUTH_CAP_MS,
+  REST_BASE_MS,
+  REST_LIMIT_CAP_MS,
+} from './resolution/byok-key-pool.js';
+export {
+  BYOK_API_KEYS_RESTING_CODE,
+  ByokApiKeysRestingError,
+  classifyByokFailure,
+  createByokKeyRotationLifecycle,
+  rotationDecisionForFailure,
+  type ByokFailureCategory,
+  type ByokKeyRotationLifecycleInput,
+  type ClassifiedByokFailure,
+} from './resolution/byok-key-rotation.js';
 export {
   LocalModelResolver,
   lookupLocalModelLimits,

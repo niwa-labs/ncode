@@ -1,3 +1,10 @@
+import { managedBackendRoutingHeaders } from "@mavis/agent-tools/desktop";
+import {
+  getRuntimeBuildEnv,
+  getRuntimeRegion,
+  isManagedRuntime,
+  replaceLocalManagedMinimaxProvider,
+} from "@mavis/config";
 import type {
   InternalTurnPromptReadRegistry,
   PromptSnapshotSource,
@@ -33,6 +40,7 @@ import {
   type CreateLocalRuntimeHostOptions as V1CreateLocalRuntimeHostOptions,
   type LocalRuntimeProductHostOptions as V1LocalRuntimeProductHostOptions,
 } from "@mavis/local-runtime";
+import { createLogger } from "@mavis/logging";
 import type { AgentReferenceResolver } from "@mavis/shared";
 import type {
   GlobalEventInput,
@@ -42,6 +50,12 @@ import type {
   InitializeMcpServiceOptions,
   McpRuntimeCapability,
 } from "../../service/mcp/index.js";
+import {
+  buildOfficialModelConfigUrl,
+  fetchOfficialModelConfigSnapshot,
+  OfficialModelConfigError,
+  OfficialModelConfigRefresher,
+} from "../../service/model-system/index.js";
 
 import type {
   LocalRuntimeApplication,
@@ -460,6 +474,56 @@ export function createV1RuntimeCompatibility(
     }),
     createServiceCompatibility: (host, options) => {
       const api = host.apiHost;
+      if (isManagedRuntime()) {
+        const officialConfigLogger = createLogger("mcode:runtime");
+        const refresher = new OfficialModelConfigRefresher({
+          fetchSnapshot: async () => {
+            const baseUrl = api.configGetter().provider?.minimax?.options?.baseURL;
+            if (typeof baseUrl !== "string" || !baseUrl.trim()) {
+              throw new Error("Managed MiniMax base URL is unavailable");
+            }
+            const region = getRuntimeRegion();
+            const buildEnv = getRuntimeBuildEnv();
+            const url = buildOfficialModelConfigUrl(baseUrl, region, buildEnv);
+            const headers = managedBackendRoutingHeaders(
+              api.routingContextGetter?.(),
+              buildEnv,
+            );
+            const token = api.authContextGetter?.()?.accessToken?.trim();
+            try {
+              return await fetchOfficialModelConfigSnapshot(
+                url,
+                api.fetchImpl,
+                token,
+                headers,
+              );
+            } catch (error) {
+              if (
+                !(error instanceof OfficialModelConfigError) ||
+                (error.status !== 401 && error.status !== 403) ||
+                !token
+              ) {
+                throw error;
+              }
+              return fetchOfficialModelConfigSnapshot(
+                url,
+                api.fetchImpl,
+                undefined,
+                headers,
+              );
+            }
+          },
+          writeProvider: async (provider) => {
+            await replaceLocalManagedMinimaxProvider(provider);
+          },
+          nowMs: api.nowMs,
+          ...(api.metricsClient ? { metrics: api.metricsClient } : {}),
+          logger: {
+            warn: (payload, message) => officialConfigLogger.warn(message, payload),
+          },
+        });
+        api.bindOfficialModelConfigRefresh(() => refresher.refreshIfStale());
+      }
       const notifications = createBackgroundTaskNotificationProjection(api);
       const processLocal = createV1ProcessLocalSupport(host, notifications);
       return {
