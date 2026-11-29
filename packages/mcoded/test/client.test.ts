@@ -127,6 +127,24 @@ describe('McodedClient end-to-end', () => {
 		await remote.getGoal('sess-7' as never);
 		// Raw-plan methods receive the exact argument list.
 		expect(rig.cli.calls.find((call) => call.method === 'getGoal')?.args).toEqual(['sess-7']);
+
+		const activity = await remote.getSessionActivity({ id: 'sess-7' });
+		expect(activity).toMatchObject({ state: 0, sessionCount: 1, truncated: false });
+		const activityArgs = rig.cli.calls.find((call) => call.method === 'getSessionActivity')?.args;
+		expect(activityArgs?.[0]).toEqual({ id: 'sess-7' });
+		expect(activityArgs?.[1]).toMatchObject({ signal: expect.anything() });
+
+		const reservedId = await remote.newSessionId();
+		expect(reservedId).toBe('mvs_0123456789abcdef0123456789abcdef');
+
+		await remote.createSession(
+			{ name: 'default', workspaceDir: '/workspace' } as never,
+			{ sessionId: reservedId },
+		);
+		const createArgs = rig.cli.calls.find((call) => call.method === 'createSession')?.args;
+		expect(createArgs?.[0]).toEqual({ name: 'default', workspaceDir: '/workspace' });
+		expect(createArgs?.[1]).toMatchObject({ signal: expect.anything() });
+		expect(createArgs?.[2]).toEqual({ sessionId: reservedId });
 		client.close();
 	});
 

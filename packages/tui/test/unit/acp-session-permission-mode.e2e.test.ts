@@ -54,10 +54,18 @@ function daemonDouble(events: PushableIterable<unknown>) {
     }
   };
   const cli = {
+    newSessionId: () => {
+      nextSession += 1;
+      return `sess-${nextSession}`;
+    },
     createSession: async (...args: unknown[]) => {
       calls.push({ method: 'createSession', args });
-      nextSession += 1;
-      return { sessionId: `sess-${nextSession}`, workspaceDir: '/tmp/w-acp-mode' };
+      const opts = args[2] as { readonly sessionId?: string } | undefined;
+      if (!opts?.sessionId) nextSession += 1;
+      return {
+        sessionId: opts?.sessionId ?? `sess-${nextSession}`,
+        workspaceDir: '/tmp/w-acp-mode',
+      };
     },
     getSession: async (req: { id?: string }) => ({
       session: {

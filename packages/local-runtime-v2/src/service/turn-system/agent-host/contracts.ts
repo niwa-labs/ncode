@@ -388,4 +388,9 @@ export type {
   AgentHostTurnControl,
   AgentHostTurnOutcome,
 } from './runner/contracts.js';
-export { isUserSteeringProducer } from './runner/contracts.js';
+export {
+  isConversationSteeringProducer,
+  isRoutableDiscardedSteeringProducer,
+  isUserSteeringProducer,
+  shouldDeferSteeringAtExit,
+} from './runner/contracts.js';

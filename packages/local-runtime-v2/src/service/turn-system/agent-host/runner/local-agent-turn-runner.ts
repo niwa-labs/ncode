@@ -814,6 +814,7 @@ function toPiCoreInput(
   | 'shouldStopAfterSteering'
   | 'ownerInputGeneration'
   | 'shouldStopAfterTurn'
+  | 'isWorkClosed'
   | 'tryBeginClose'
 > {
   return {
@@ -870,6 +871,7 @@ function toPiControlInput(
   | 'shouldStopAfterSteering'
   | 'ownerInputGeneration'
   | 'shouldStopAfterTurn'
+  | 'isWorkClosed'
   | 'tryBeginClose'
 > {
   return {
@@ -882,6 +884,7 @@ function toPiControlInput(
     // Reactive subagents §1.7 (wave 3): the yield-to-owner-input probe.
     ...(input.ownerInputGeneration ? { ownerInputGeneration: input.ownerInputGeneration } : {}),
     ...(input.shouldStopAfterTurn ? { shouldStopAfterTurn: input.shouldStopAfterTurn } : {}),
+    ...(input.isWorkClosed ? { isWorkClosed: input.isWorkClosed } : {}),
     ...(input.tryBeginClose ? { tryBeginClose: input.tryBeginClose } : {}),
   };
 }

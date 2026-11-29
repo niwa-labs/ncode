@@ -2989,6 +2989,61 @@ describe("LocalRuntimeTurnExecutor live message recovery", () => {
     expect(restoreSteering).toHaveBeenCalledWith([steering]);
     expect(ackSteering).not.toHaveBeenCalled();
   });
+
+  it("defers mcode-acp and session-send steering at exit when workClosed is true and forwards workClosed to tryBeginClose", async () => {
+    let captured: LocalRuntimeTurnRunnerInput<LocalToolContext> | undefined;
+    const executorOptions = {
+      ...options(async (runInput) => {
+        captured = runInput;
+        await runInput.eventWriter.pushRuntime(
+          terminalEvent(RuntimeEventStatus.COMPLETED),
+        );
+      }),
+      resolveIsWorkClosed: () => () => true,
+    };
+    const acpSteering = {
+      producerId: "mcode-acp",
+      idempotencyKey: "acp-steer-1",
+      message: { text: "late acp steer" },
+      genuineUserQueryText: "late acp steer",
+      provenance: { source: "api", routingFingerprint: "api:acp-steer-1" },
+    } as const;
+    const sessionSendSteering = {
+      producerId: "session-send:sub-1",
+      idempotencyKey: "ss-steer-1",
+      message: { text: "late session_send steer" },
+      genuineUserQueryText: "late session_send steer",
+      provenance: { source: "api", routingFingerprint: "api:ss-steer-1" },
+    } as const;
+    const restoreSteering = vi.fn();
+    const ackSteering = vi.fn();
+    const tryBeginClose = vi.fn(() => ({ closed: true as const }));
+    const input = executionInput({
+      control: {
+        ...executionInput().control,
+        drainSteering: vi.fn(() => [acpSteering, sessionSendSteering]),
+        ackSteering,
+        restoreSteering,
+        tryBeginClose,
+      },
+    });
+
+    await expect(
+      new LocalRuntimeTurnExecutor(executorOptions).execute(input),
+    ).resolves.toEqual({ status: "completed" });
+
+    expect(await captured?.isWorkClosed?.()).toBe(true);
+    const drained = await captured?.getSteeringMessages?.({
+      boundary: "exit",
+      workClosed: true,
+    });
+    expect(drained).toEqual([]);
+    expect(restoreSteering).toHaveBeenCalledWith([acpSteering, sessionSendSteering]);
+    expect(ackSteering).not.toHaveBeenCalled();
+
+    expect(await captured?.tryBeginClose?.({ workClosed: true })).toBe(true);
+    expect(tryBeginClose).toHaveBeenCalledWith({ workClosed: true });
+  });
 });
 
 describe("LocalRuntimeTurnExecutor Plugin lifecycle hooks", () => {

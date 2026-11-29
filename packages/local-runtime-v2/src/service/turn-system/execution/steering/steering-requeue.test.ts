@@ -11,6 +11,7 @@ import {
   type SteeringRequeueOptions,
 } from './steering-requeue.js';
 import { createSteeringTeardownCommit } from './steering-teardown-commit.js';
+import { createTurnController } from '../turn-controller/turn.controller.js';
 
 describe('createSteeringRequeue teardown fallback (Decision v5)', () => {
   it('returns the batch to the queue after bounded teardown retries fail (TS-70)', async () => {
@@ -270,6 +271,112 @@ describe('createSteeringRequeue teardown fallback retries (Decision v5)', () => 
     await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
     // Exit-close keeps the v2 lane: requeue + wake, never a stop pause.
     expect(pauseIfPending).not.toHaveBeenCalled();
+  });
+
+  it('routes mcode/mcode-acp/cloud-steer on workClosed=true and always routes session-send/conversation producers', async () => {
+    const enqueue = enqueueOk();
+    const publish = vi.fn(async (_sessionId: string) => undefined);
+    const requeue = createSteeringRequeue({
+      queue: queuePorts({ enqueue }),
+      released: { publish },
+    });
+
+    // Without workClosed: mcode/mcode-acp are dropped, while session-send:* and
+    // questionnaire-reply/channel-steer remain routable.
+    requeue.discard({
+      ...batch([
+        steering('mcode', 'req-mcode-open', 'should drop when open'),
+        steering('mcode-acp', 'req-acp-open', 'should drop when open'),
+        steering('session-send:agent-7', 'req-ss-open', 'keep session-send'),
+        steering('questionnaire-reply', 'req-q-open', 'keep questionnaire'),
+        steering('channel-steer', 'req-ch-open', 'keep channel'),
+      ]),
+      cause: 'exit-close',
+    });
+    await requeue.drain();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const openBatch = enqueue.mock.calls[0]?.[0]?.message;
+    expect(JSON.stringify(openBatch)).toContain('keep session-send');
+    expect(JSON.stringify(openBatch)).toContain('keep questionnaire');
+    expect(JSON.stringify(openBatch)).toContain('keep channel');
+    expect(JSON.stringify(openBatch)).not.toContain('should drop when open');
+
+    // With workClosed=true: mcode, mcode-acp, cloud-steer, and session-send:* are all requeued.
+    enqueue.mockClear();
+    requeue.discard({
+      ...batch([
+        steering('mcode', 'req-mcode-closed', 'keep mcode'),
+        steering('mcode-acp', 'req-acp-closed', 'keep mcode-acp'),
+        steering('cloud-steer', 'req-cloud-closed', 'keep cloud-steer'),
+        steering('session-send:agent-9', 'req-ss-closed', 'keep session-send closed'),
+        steering('cron-machine', 'req-cron-closed', 'machine stays dropped'),
+      ]),
+      cause: 'exit-close',
+      workClosed: true,
+    });
+    await requeue.drain();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const closedBatch = enqueue.mock.calls[0]?.[0]?.message;
+    expect(JSON.stringify(closedBatch)).toContain('keep mcode');
+    expect(JSON.stringify(closedBatch)).toContain('keep mcode-acp');
+    expect(JSON.stringify(closedBatch)).toContain('keep cloud-steer');
+    expect(JSON.stringify(closedBatch)).toContain('keep session-send closed');
+    expect(JSON.stringify(closedBatch)).not.toContain('machine stays dropped');
+  });
+
+  it('tryBeginClose holds mcode-acp/session-send while work is open and defers them once workClosed or final', async () => {
+    const discarded: Array<{
+      readonly cause: string;
+      readonly workClosed?: boolean;
+      readonly producerIds: string[];
+    }> = [];
+    const controller = createTurnController({
+      renew: async () => true,
+      onSteeringDiscarded: (event) => {
+        discarded.push({
+          cause: event.cause,
+          workClosed: event.workClosed,
+          producerIds: event.messages.map((message) => message.producerId),
+        });
+      },
+    });
+    const turn = controller.register({
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      leaseId: 'lease-1',
+      busyReason: 'turn',
+    });
+    const scope = controller.scope(turn);
+    await expect(
+      controller.steerActiveTurn({
+        sessionId: 'session-1',
+        turnId: 'turn-1',
+        message: steering('mcode-acp', 'req-1', 'follow-up from acp'),
+      }),
+    ).resolves.toEqual({ status: 'accepted', turnId: 'turn-1' });
+    await expect(
+      controller.steerActiveTurn({
+        sessionId: 'session-1',
+        turnId: 'turn-1',
+        message: steering('session-send:child-1', 'req-2', 'follow-up from sibling'),
+      }),
+    ).resolves.toEqual({ status: 'accepted', turnId: 'turn-1' });
+
+    // Work still open: close is held so the runner drains and consumes them.
+    expect(scope.tryBeginClose()).toEqual({ closed: false, reason: 'steer-pending' });
+    expect(discarded).toHaveLength(0);
+
+    // Work closed: close succeeds and hands both messages to exit-close discard with workClosed=true.
+    expect(scope.tryBeginClose({ workClosed: true })).toEqual({ closed: true });
+    expect(discarded).toEqual([
+      {
+        cause: 'exit-close',
+        workClosed: true,
+        producerIds: ['mcode-acp', 'session-send:child-1'],
+      },
+    ]);
+    controller.complete(turn);
+    await controller.close();
   });
 });
 

@@ -49,6 +49,7 @@ import { STREAM_CLI_METHODS } from './protocol.js';
  */
 export const REMOTE_CLI_METHODS = [
 	// SessionPort (task-brief §2.4)
+	'newSessionId',
 	'createSession',
 	'listSessions',
 	'getSession',
@@ -91,6 +92,7 @@ export const REMOTE_CLI_METHODS = [
 	'getSessionUsage',
 	'getSessionUsageSummary',
 	'getSessionCacheWarmingStatus',
+	'getSessionActivity',
 	'requestCompaction',
 	'listSkills',
 	'listRuntimeSkills',
@@ -193,6 +195,7 @@ export const REMOTE_STREAM_METHODS: readonly RemoteCliMethod[] = STREAM_CLI_METH
  */
 export const REMOTE_CALL_PLANS = {
 	// SessionPort
+	newSessionId: { kind: 'raw' },
 	createSession: { kind: 'req-ctx' },
 	listSessions: { kind: 'req-ctx' },
 	getSession: { kind: 'req-ctx' },
@@ -235,6 +238,7 @@ export const REMOTE_CALL_PLANS = {
 	getSessionUsage: { kind: 'req-ctx' },
 	getSessionUsageSummary: { kind: 'req-ctx' },
 	getSessionCacheWarmingStatus: { kind: 'raw' },
+	getSessionActivity: { kind: 'req-ctx' },
 	requestCompaction: { kind: 'req-ctx' },
 	listSkills: { kind: 'raw' },
 	listRuntimeSkills: { kind: 'raw' },

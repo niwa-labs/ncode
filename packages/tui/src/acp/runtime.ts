@@ -1,4 +1,5 @@
 import type {
+  TuiActiveRunControlPort,
   TuiConfigurationPort,
   TuiConversationPort,
   TuiDelegationPort,
@@ -23,4 +24,5 @@ export type TuiAcpRuntime = TuiSessionPort &
   TuiQueuePort &
   TuiGoalPort &
   TuiDelegationPort &
-  TuiSessionForkPort;
+  TuiSessionForkPort &
+  Partial<TuiActiveRunControlPort>;

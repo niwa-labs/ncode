@@ -57,10 +57,17 @@ function createRuntime(
       signal.addEventListener('abort', () => resolve(undefined), { once: true });
     });
   };
-  const createSession = vi.fn(async ({ workspaceDir }: { workspaceDir: string }) => ({
-    sessionId: 'session-1',
-    workspaceDir,
-  }));
+  let nextReservedSession = 0;
+  const newSessionId = vi.fn(() => {
+    nextReservedSession += 1;
+    return `session-${nextReservedSession}`;
+  });
+  const createSession = vi.fn(
+    async ({ workspaceDir, sessionId }: { workspaceDir: string; sessionId?: string }) => ({
+      sessionId: sessionId ?? 'session-1',
+      workspaceDir,
+    }),
+  );
   // §2: the runtime contract carries the per-session permission-mode port;
   // the mock backs it with the REAL registry and mirrors §2.3 (a turn locks).
   const sessionPermissionModeRegistry = createSessionPermissionModeRegistry();
@@ -151,6 +158,7 @@ function createRuntime(
     session: { sessionId: 'session-fork', workspaceDir: '/workspace' },
   }));
   const runtime = {
+    newSessionId,
     createSession,
     configureSessionMcpServers,
     clearSessionMcpServers,
@@ -250,6 +258,7 @@ function createRuntime(
   };
   return {
     runtime: runtime as unknown as TuiAcpRuntime,
+    newSessionId,
     createSession,
     configureSessionMcpServers,
     clearSessionMcpServers,
@@ -617,7 +626,7 @@ describe('MiniMax Code ACP agent', () => {
     });
 
     expect(listModels).toHaveBeenCalledTimes(3);
-    expect(listModels).toHaveBeenNthCalledWith(1, 'session-1');
+    expect(listModels).toHaveBeenNthCalledWith(1);
     expect(listModels).toHaveBeenNthCalledWith(2, 'session-1');
     expect(listModels).toHaveBeenNthCalledWith(3, 'session-1');
     expect(selectModel).toHaveBeenCalledWith(
@@ -1389,7 +1398,10 @@ describe('MiniMax Code ACP agent', () => {
       ).resolves.toMatchObject({ stopReason: 'end_turn' });
     });
 
-    expect(createSession).toHaveBeenCalledWith({ workspaceDir: '/workspace' });
+    expect(createSession).toHaveBeenCalledWith({
+      workspaceDir: '/workspace',
+      sessionId: 'session-1',
+    });
     expect(sendMessage).toHaveBeenCalledWith(
       {
         id: 'session-1',
@@ -1411,12 +1423,9 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('cleans up cancelled new Sessions and bounds stalled creation generations', async () => {
-    const { runtime, createSession, deleteSession, listModels } = createRuntime();
+    const { runtime, newSessionId, createSession, deleteSession, listModels } = createRuntime();
     let nextSession = 0;
-    createSession.mockImplementation(async ({ workspaceDir }: { workspaceDir: string }) => ({
-      sessionId: `session-new-${nextSession++}`,
-      workspaceDir,
-    }));
+    newSessionId.mockImplementation(() => `session-new-${nextSession++}`);
     listModels.mockImplementation(() => new Promise(() => undefined));
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
@@ -1438,7 +1447,8 @@ describe('MiniMax Code ACP agent', () => {
       await vi.waitFor(() => expect(listModels).toHaveBeenCalledTimes(8));
       for (const cancellation of cancellations) cancellation.abort();
       await Promise.all(creations.map((creation) => expect(creation).rejects.toThrow('cancel')));
-      await vi.waitFor(() => expect(deleteSession).toHaveBeenCalledTimes(8));
+      expect(createSession).not.toHaveBeenCalled();
+      expect(deleteSession).not.toHaveBeenCalled();
 
       await expect(
         connection.request(acp.methods.agent.session.new, {
@@ -1523,8 +1533,8 @@ describe('MiniMax Code ACP agent', () => {
 
       cancellation.abort();
       await expect(creation).rejects.toThrow('cancel');
-      await vi.waitFor(() => expect(deleteSession).toHaveBeenCalledWith('session-1'));
       await expect(resume).rejects.toThrow();
+      expect(deleteSession).not.toHaveBeenCalled();
       expect(getSession).toHaveBeenCalledWith('session-1');
     });
   });
@@ -1898,7 +1908,6 @@ describe('MiniMax Code ACP agent', () => {
     const closeCleanup = new Promise<void>((resolve) => {
       releaseCloseCleanup = resolve;
     });
-    clearSessionMcpServers.mockImplementationOnce(() => closeCleanup).mockResolvedValue(undefined);
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -1907,22 +1916,26 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [],
       });
+      clearSessionMcpServers.mockClear();
+      getSession.mockClear();
+      clearSessionMcpServers.mockImplementationOnce(() => closeCleanup).mockResolvedValue(undefined);
       const close = connection.request(acp.methods.agent.session.close, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
       });
       await vi.waitFor(() => expect(clearSessionMcpServers).toHaveBeenCalledOnce());
 
       const resume = connection.request(acp.methods.agent.session.resume, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [],
       });
       const prompt = connection.request(acp.methods.agent.session.prompt, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
         prompt: [{ type: 'text', text: 'Use the replacement attachment' }],
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1946,12 +1959,6 @@ describe('MiniMax Code ACP agent', () => {
       workspaceDir: string;
       interactionMode: 'default';
     }) => void;
-    getSession.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          releaseConfiguration = resolve;
-        }),
-    );
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -1960,20 +1967,28 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [],
       });
+      getSession.mockClear();
+      getSession.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseConfiguration = resolve;
+          }),
+      );
       const configuration = connection.request(acp.methods.agent.session.setMode, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
         modeId: 'plan',
       });
       await vi.waitFor(() => expect(getSession).toHaveBeenCalledOnce());
       const prompt = connection.request(acp.methods.agent.session.prompt, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
         prompt: [{ type: 'text', text: 'Do not start after cancellation' }],
       });
-      await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
+      await connection.notify(acp.methods.agent.session.cancel, { sessionId: 'session-1' });
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       releaseConfiguration({
@@ -1997,12 +2012,6 @@ describe('MiniMax Code ACP agent', () => {
       workspaceDir: string;
       interactionMode: 'default';
     }) => void;
-    getSession.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          releaseConfiguration = resolve;
-        }),
-    );
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -2011,12 +2020,20 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [],
       });
+      getSession.mockClear();
+      getSession.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseConfiguration = resolve;
+          }),
+      );
       const configuration = connection.request(acp.methods.agent.session.setMode, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
         modeId: 'plan',
       });
       await vi.waitFor(() => expect(getSession).toHaveBeenCalledOnce());
@@ -2024,7 +2041,7 @@ describe('MiniMax Code ACP agent', () => {
       const prompt = connection.request(
         acp.methods.agent.session.prompt,
         {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           prompt: [{ type: 'text', text: '/compact' }],
         },
         { cancellationSignal: cancellation.signal },
@@ -2116,7 +2133,6 @@ describe('MiniMax Code ACP agent', () => {
 
   it('bounds normally queued lifecycle operations for one stalled Session', async () => {
     const { runtime, getSession } = createRuntime();
-    getSession.mockImplementation(() => new Promise(() => undefined));
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -2125,13 +2141,16 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [],
       });
+      getSession.mockClear();
+      getSession.mockImplementation(() => new Promise(() => undefined));
       const admitted = Array.from({ length: 64 }, () =>
         connection.request(acp.methods.agent.session.setMode, {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           modeId: 'plan',
         }),
       );
@@ -2140,12 +2159,12 @@ describe('MiniMax Code ACP agent', () => {
 
       await expect(
         connection.request(acp.methods.agent.session.setMode, {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           modeId: 'plan',
         }),
       ).rejects.toThrow('Too many ACP Session operations');
       await connection.request(acp.methods.agent.session.close, {
-        sessionId: session.sessionId,
+        sessionId: 'session-1',
       });
     });
   });
@@ -2377,7 +2396,6 @@ describe('MiniMax Code ACP agent', () => {
       sessionId: 'session-1',
       workspaceDir: '/workspace',
     });
-    configureSessionMcpServers.mockRejectedValueOnce(new Error('MCP configuration failed'));
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -2386,7 +2404,8 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [
           {
@@ -2397,10 +2416,13 @@ describe('MiniMax Code ACP agent', () => {
           },
         ],
       });
+      clearSessionMcpServers.mockClear();
+      configureSessionMcpServers.mockClear();
+      configureSessionMcpServers.mockRejectedValueOnce(new Error('MCP configuration failed'));
 
       await expect(
         connection.request(acp.methods.agent.session.resume, {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           cwd: '/workspace',
           mcpServers: [
             {
@@ -2414,7 +2436,7 @@ describe('MiniMax Code ACP agent', () => {
       ).rejects.toThrow();
       await expect(
         connection.request(acp.methods.agent.session.prompt, {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           prompt: [{ type: 'text', text: 'Must remain detached' }],
         }),
       ).rejects.toThrow();
@@ -3119,12 +3141,9 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('bounds concurrent fail-closed replies before closing an overflowing interaction stream', async () => {
-    const { runtime, createSession, emitRuntimeEvent, replyPermission } = createRuntime();
+    const { runtime, newSessionId, emitRuntimeEvent, replyPermission } = createRuntime();
     let nextSession = 0;
-    createSession.mockImplementation(async ({ workspaceDir }: { workspaceDir: string }) => ({
-      sessionId: `session-${nextSession++}`,
-      workspaceDir,
-    }));
+    newSessionId.mockImplementation(() => `session-${nextSession++}`);
     replyPermission.mockImplementation(async (_agentName, requestId) => {
       if (requestId === 'permission-8') await new Promise(() => undefined);
       return true;
@@ -4066,16 +4085,21 @@ describe('MiniMax Code ACP agent', () => {
     const { runtime } = createRuntime();
     (runtime as unknown as {
       sendMessage: {
-        mockImplementationOnce: (implementation: () => AsyncGenerator<TuiStreamEvent>) => void;
+        mockImplementation: (implementation: () => AsyncGenerator<TuiStreamEvent>) => void;
       };
-    }).sendMessage.mockImplementationOnce(async function* busyRefusal() {
+    }).sendMessage.mockImplementation(async function* busyRefusal() {
       yield* [];
       throw new TuiFailure('runtime', 'This session already has an active turn.', {
         code: 'local_session_busy',
         retryable: false,
       });
     });
-    const agent = createTuiAcpAgent({ runtime, version: '1.2.3', createTurnId: () => 'turn-1' });
+    const agent = createTuiAcpAgent({
+      runtime,
+      version: '1.2.3',
+      createTurnId: () => 'turn-1',
+      promptAdmission: { maxWaitMs: 50, pollIntervalMs: 5, maxPollIntervalMs: 10 },
+    });
     const client = acp.client({ name: 'test-client' });
 
     await client.connectWith(agent, async (connection) => {
@@ -4097,7 +4121,7 @@ describe('MiniMax Code ACP agent', () => {
         message:
           'Internal error: MiniMax Code refused the prompt (local_session_busy): ' +
           'This session already has an active turn.',
-        data: { code: 'local_session_busy', retryable: false },
+        data: { code: 'local_session_busy', retryable: true, reason: 'runtime-busy' },
       });
     });
   });
@@ -4171,13 +4195,14 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const { sessionId } = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [],
       });
-      await expect(connection.request('mcode/session/turn_result', { sessionId, turnId }))
+      await expect(connection.request('mcode/session/turn_result', { sessionId: 'session-1', turnId }))
         .resolves.toEqual({ status: 'completed', answer: 'Recovered answer' });
-      await expect(connection.request('mcode/session/turn_result', { sessionId, turnId: 'different' }))
+      await expect(connection.request('mcode/session/turn_result', { sessionId: 'session-1', turnId: 'different' }))
         .resolves.toEqual({ status: 'missing' });
     });
   });
@@ -4410,7 +4435,7 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('passes client-provided stdio MCP servers into the Runtime session', async () => {
-    const { runtime, createSession } = createRuntime();
+    const { runtime, createSession, configureSessionMcpServers } = createRuntime();
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -4419,41 +4444,46 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      await expect(
-        connection.request(acp.methods.agent.session.new, {
-          cwd: '/workspace',
-          mcpServers: [
-            {
-              name: 'client-tools',
-              command: '/usr/local/bin/client-tools',
-              args: ['serve'],
-              env: [{ name: 'CLIENT_TOKEN', value: 'test-token' }],
-            },
-          ],
-        }),
-      ).resolves.toMatchObject({
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            name: 'client-tools',
+            command: '/usr/local/bin/client-tools',
+            args: ['serve'],
+            env: [{ name: 'CLIENT_TOKEN', value: 'test-token' }],
+          },
+        ],
+      });
+      expect(session).toMatchObject({
         sessionId: 'session-1',
         modes: { currentModeId: 'default' },
         configOptions: expect.arrayContaining([expect.objectContaining({ id: 'permissionMode' })]),
+      });
+      expect(createSession).not.toHaveBeenCalled();
+      await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: '/help' }],
       });
     });
 
     expect(createSession).toHaveBeenCalledWith({
       workspaceDir: '/workspace',
-      mcpServers: [
-        {
-          name: 'client-tools',
-          type: 'stdio',
-          command: '/usr/local/bin/client-tools',
-          args: ['serve'],
-          env: { CLIENT_TOKEN: 'test-token' },
-        },
-      ],
+      sessionId: 'session-1',
     });
+    expect(configureSessionMcpServers).toHaveBeenCalledWith('session-1', [
+      {
+        name: 'client-tools',
+        type: 'stdio',
+        command: '/usr/local/bin/client-tools',
+        args: ['serve'],
+        env: { CLIENT_TOKEN: 'test-token' },
+      },
+    ]);
   });
 
   it('passes client-provided HTTP and SSE MCP servers into the Runtime session', async () => {
-    const { runtime, createSession } = createRuntime();
+    const { runtime, createSession, configureSessionMcpServers } = createRuntime();
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -4462,48 +4492,53 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      await expect(
-        connection.request(acp.methods.agent.session.new, {
-          cwd: '/workspace',
-          mcpServers: [
-            {
-              name: 'http-tools',
-              type: 'http',
-              url: 'https://example.com/mcp',
-              headers: [{ name: 'Authorization', value: 'Bearer http-token' }],
-            },
-            {
-              name: 'sse-tools',
-              type: 'sse',
-              url: 'https://example.com/sse',
-              headers: [{ name: 'X-Client', value: 'acp' }],
-            },
-          ],
-        }),
-      ).resolves.toMatchObject({
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            name: 'http-tools',
+            type: 'http',
+            url: 'https://example.com/mcp',
+            headers: [{ name: 'Authorization', value: 'Bearer http-token' }],
+          },
+          {
+            name: 'sse-tools',
+            type: 'sse',
+            url: 'https://example.com/sse',
+            headers: [{ name: 'X-Client', value: 'acp' }],
+          },
+        ],
+      });
+      expect(session).toMatchObject({
         sessionId: 'session-1',
         modes: { currentModeId: 'default' },
         configOptions: expect.arrayContaining([expect.objectContaining({ id: 'permissionMode' })]),
+      });
+      expect(createSession).not.toHaveBeenCalled();
+      await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: '/help' }],
       });
     });
 
     expect(createSession).toHaveBeenCalledWith({
       workspaceDir: '/workspace',
-      mcpServers: [
-        {
-          name: 'http-tools',
-          type: 'http',
-          url: 'https://example.com/mcp',
-          headers: { Authorization: 'Bearer http-token' },
-        },
-        {
-          name: 'sse-tools',
-          type: 'sse',
-          url: 'https://example.com/sse',
-          headers: { 'X-Client': 'acp' },
-        },
-      ],
+      sessionId: 'session-1',
     });
+    expect(configureSessionMcpServers).toHaveBeenCalledWith('session-1', [
+      {
+        name: 'http-tools',
+        type: 'http',
+        url: 'https://example.com/mcp',
+        headers: { Authorization: 'Bearer http-token' },
+      },
+      {
+        name: 'sse-tools',
+        type: 'sse',
+        url: 'https://example.com/sse',
+        headers: { 'X-Client': 'acp' },
+      },
+    ]);
   });
 
   it('applies mode intent to the next prompt and exposes Runtime-backed configuration', async () => {
@@ -4527,14 +4562,6 @@ describe('MiniMax Code ACP agent', () => {
         },
       );
     getSession
-      .mockResolvedValueOnce({ sessionId: 'session-1', workspaceDir: '/workspace' })
-      .mockResolvedValueOnce({ sessionId: 'session-1', workspaceDir: '/workspace' })
-      .mockResolvedValueOnce({ sessionId: 'session-1', workspaceDir: '/workspace' })
-      .mockResolvedValueOnce({
-        sessionId: 'session-1',
-        workspaceDir: '/workspace',
-        model: { providerId: 'minimax', modelId: 'm3', thinking: { effort: 'low' } },
-      })
       .mockResolvedValueOnce({
         sessionId: 'session-1',
         workspaceDir: '/workspace',
@@ -4544,7 +4571,7 @@ describe('MiniMax Code ACP agent', () => {
         sessionId: 'session-1',
         workspaceDir: '/workspace',
         interactionMode: 'plan',
-        model: { providerId: 'minimax', modelId: 'm3', thinking: { effort: 'low' } },
+        model: { providerId: 'minimax', modelId: 'm3', thinking: { effort: 'high' } },
       });
     const updates: acp.SessionNotification[] = [];
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3', createTurnId: () => 'turn-1' });
@@ -4608,10 +4635,7 @@ describe('MiniMax Code ACP agent', () => {
     // §2: the ACP option is session-scoped — the process mode stays untouched.
     expect(setPermissionMode).not.toHaveBeenCalled();
     expect(setSessionPermissionMode).toHaveBeenCalledWith('session-1', 'auto');
-    expect(selectSessionModel).toHaveBeenCalledWith(
-      { providerId: 'minimax', modelId: 'm3' },
-      'session-1',
-    );
+    expect(selectSessionModel).toHaveBeenCalledOnce();
     expect(selectSessionModel).toHaveBeenCalledWith(
       {
         providerId: 'minimax',
@@ -4902,6 +4926,10 @@ describe('MiniMax Code ACP agent', () => {
           value: 'm:minimax:m3:v:',
         }),
       ).resolves.toEqual(expect.objectContaining({ configOptions: expect.any(Array) }));
+      await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: '/help' }],
+      });
     });
 
     expect(selectSessionModel).toHaveBeenCalledWith(
@@ -4945,6 +4973,10 @@ describe('MiniMax Code ACP agent', () => {
         sessionId: session.sessionId,
         configId: 'model',
         value: 'm:minimax:m3:v:',
+      });
+      await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: '/help' }],
       });
     });
 
@@ -5095,7 +5127,8 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [
           {
@@ -5106,9 +5139,10 @@ describe('MiniMax Code ACP agent', () => {
           },
         ],
       });
+      configureSessionMcpServers.mockClear();
       await expect(
         connection.request(acp.methods.agent.session.fork, {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           cwd: '/workspace',
           mcpServers: [],
         }),
@@ -5121,8 +5155,6 @@ describe('MiniMax Code ACP agent', () => {
   it('deletes a durable fork without waiting for MCP clear after configuration fails', async () => {
     const { runtime, configureSessionMcpServers, clearSessionMcpServers, deleteSession } =
       createRuntime();
-    configureSessionMcpServers.mockRejectedValue(new Error('MCP startup failed'));
-    clearSessionMcpServers.mockImplementation(() => new Promise(() => undefined));
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
 
@@ -5131,7 +5163,8 @@ describe('MiniMax Code ACP agent', () => {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
       });
-      const session = await connection.request(acp.methods.agent.session.new, {
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-1',
         cwd: '/workspace',
         mcpServers: [
           {
@@ -5142,9 +5175,12 @@ describe('MiniMax Code ACP agent', () => {
           },
         ],
       });
+      clearSessionMcpServers.mockClear();
+      configureSessionMcpServers.mockRejectedValue(new Error('MCP startup failed'));
+      clearSessionMcpServers.mockImplementation(() => new Promise(() => undefined));
       await expect(
         connection.request(acp.methods.agent.session.fork, {
-          sessionId: session.sessionId,
+          sessionId: 'session-1',
           cwd: '/workspace',
         }),
       ).rejects.toThrow('Internal error');
@@ -5996,12 +6032,9 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('closes the connection when a required Plan removal expires in the pending queue', async () => {
-    const { runtime, createSession, emitRuntimeEvent, getSession } = createRuntime();
+    const { runtime, newSessionId, emitRuntimeEvent, getSession } = createRuntime();
     let nextSession = 0;
-    createSession.mockImplementation(async ({ workspaceDir }: { workspaceDir: string }) => ({
-      sessionId: `session-${nextSession++}`,
-      workspaceDir,
-    }));
+    newSessionId.mockImplementation(() => `session-${nextSession++}`);
     let settlePlan!: (response: acp.CreateElicitationResponse) => void;
     let planDelivered!: () => void;
     const agent = createTuiAcpAgent({
@@ -6683,28 +6716,18 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('serializes delegation fan-out and reuses one snapshot for a shared root', async () => {
-    const { runtime, createSession, emitRuntimeEvent, getSession, getDelegationSnapshot } =
-      createRuntime();
-    let nextSession = 1;
-    createSession.mockImplementation(async ({ workspaceDir }: { workspaceDir: string }) => ({
-      sessionId: `session-${nextSession++}`,
-      workspaceDir,
-      parentSessionId: 'session-root',
-    }));
-    getSession.mockResolvedValue({ sessionId: 'session-root', workspaceDir: '/workspace' });
+    const { runtime, emitRuntimeEvent, getSession, getDelegationSnapshot } = createRuntime();
+    getSession.mockImplementation(async (sessionId: string) =>
+      sessionId === 'session-root'
+        ? { sessionId: 'session-root', workspaceDir: '/workspace' }
+        : { sessionId, workspaceDir: '/workspace', parentSessionId: 'session-root' },
+    );
     let releaseSnapshot!: () => void;
     const snapshotGate = new Promise<void>((resolve) => {
       releaseSnapshot = resolve;
     });
     let activeSnapshots = 0;
     let peakSnapshots = 0;
-    getDelegationSnapshot.mockImplementation(async (rootSessionId: string) => {
-      activeSnapshots += 1;
-      peakSnapshots = Math.max(peakSnapshots, activeSnapshots);
-      await snapshotGate;
-      activeSnapshots -= 1;
-      return { schemaVersion: 1, rootSessionId, members: [] };
-    });
     const delegationUpdates: unknown[] = [];
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' }).onNotification(
@@ -6720,12 +6743,21 @@ describe('MiniMax Code ACP agent', () => {
           _meta: { 'minimax-code/extensions': { version: 1, notifications: true } },
         },
       });
-      for (let index = 0; index < 3; index += 1) {
-        await connection.request(acp.methods.agent.session.new, {
-          cwd: `/workspace/${index}`,
+      for (let index = 1; index <= 3; index += 1) {
+        await connection.request(acp.methods.agent.session.load, {
+          sessionId: `session-${index}`,
+          cwd: '/workspace',
           mcpServers: [],
         });
       }
+      getDelegationSnapshot.mockClear();
+      getDelegationSnapshot.mockImplementation(async (rootSessionId: string) => {
+        activeSnapshots += 1;
+        peakSnapshots = Math.max(peakSnapshots, activeSnapshots);
+        await snapshotGate;
+        activeSnapshots -= 1;
+        return { schemaVersion: 1, rootSessionId, members: [] };
+      });
       emitRuntimeEvent({
         type: 'session.created',
         timestampMs: 1,
@@ -6747,7 +6779,7 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('rejects a second Client connection to preserve connection-owned ACP state', async () => {
-    const { runtime, createSession } = createRuntime();
+    const { runtime, newSessionId } = createRuntime();
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const firstClient = acp.client({ name: 'first-client' });
     const secondClient = acp.client({ name: 'second-client' });
@@ -6770,7 +6802,7 @@ describe('MiniMax Code ACP agent', () => {
         cwd: '/workspace',
         mcpServers: [],
       });
-      expect(createSession).toHaveBeenCalledOnce();
+      expect(newSessionId).toHaveBeenCalledOnce();
     });
   });
 

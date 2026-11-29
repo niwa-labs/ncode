@@ -835,6 +835,57 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
       client.close();
     }
   }, 60_000);
+
+  it('restart fails fast when spawned child crashes before writing a manifest', async () => {
+    const home = tempHomes.at(-1) as string;
+    const sleep = vi.fn(async () => undefined);
+    const err = await runMcodeDaemonCommand({
+      request: { action: 'restart', waitTimeoutMs: 20_000 },
+      ...commandOptions(home),
+      spawnDaemon: () => ({
+        unref: () => undefined,
+        pid: 99999,
+        once: (
+          event: 'exit' | 'error',
+          listener: ((code: number | null, signal: NodeJS.Signals | null) => void) &
+            ((error: Error) => void),
+        ) => {
+          if (event === 'exit') listener(2, null);
+        },
+      }),
+      sleep,
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err?.message).toContain('mcoded exited with code 2 before it became ready');
+    expect(err?.message).not.toContain('did not become ready within 20000 ms');
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('restart reports signal exit when spawned child dies on a signal before readiness', async () => {
+    const home = tempHomes.at(-1) as string;
+    const sleep = vi.fn(async () => undefined);
+    const err = await runMcodeDaemonCommand({
+      request: { action: 'restart', waitTimeoutMs: 20_000 },
+      ...commandOptions(home),
+      spawnDaemon: () => ({
+        unref: () => undefined,
+        pid: 99998,
+        signalCode: 'SIGKILL',
+      }),
+      sleep,
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err?.message).toContain('mcoded exited on SIGKILL before it became ready');
+    expect(sleep).not.toHaveBeenCalled();
+  });
 });
 
 /**

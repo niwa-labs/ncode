@@ -104,6 +104,10 @@ function reserveActivationTurn(
   return reserveDeliveryActivationTurn(host, ownerSessionId);
 }
 
+export function backgroundTaskNotificationReceiptId(taskId: string): string {
+  return `background-task-notification:${taskId}`;
+}
+
 export function buildBackgroundTaskDeliveryInput(input: {
   ownerSessionId: string;
   tasks: readonly BackgroundTask[];
@@ -118,6 +122,7 @@ export function buildBackgroundTaskDeliveryInput(input: {
     requestedTurnId: input.requestedTurnId,
     producerId: 'background-task-delivery',
     idempotencyKey: batchDeliveryIdentity(input.tasks),
+    receiptAliases: input.tasks.map((task) => backgroundTaskNotificationReceiptId(task.taskId)),
     message: {
       content: buildBackgroundTaskDeliveryPrompt(input.tasks, input.outputs),
       attachments: [],

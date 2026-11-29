@@ -236,7 +236,10 @@ export async function initializeTurnSystem(
       latestTurnActivity: (sessionId, turnId) => repository.findLatestTurnActivity(sessionId, turnId),
     },
     maintenance,
-    receipts: { findReceipt: (turnId) => repository.findReceipt(turnId) },
+    receipts: {
+      findReceipt: (turnId) => repository.findReceipt(turnId),
+      findClientRequestBindings: (input) => repository.findClientRequestBindings(input),
+    },
     trustedEditSubmission,
     ready: () => {
       readyPromise ??= closed ? Promise.resolve() : recovery.recoverPending();

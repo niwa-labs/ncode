@@ -7,7 +7,7 @@ import type {
   AgentHostScopedTurnControl,
   AgentHostSteeringMessage,
 } from '../../agent-host/contracts.js';
-import { isUserSteeringProducer } from '../../agent-host/contracts.js';
+import { isUserSteeringProducer, shouldDeferSteeringAtExit } from '../../agent-host/contracts.js';
 import type {
   AcceptedAgentTurn,
   AcceptedCompactionTurn,
@@ -49,6 +49,7 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
     entry: ActiveTurnEntry,
     messages: readonly AgentHostSteeringMessage[],
     cause: SteeringDiscardCause,
+    workClosed?: boolean,
   ): void => {
     if (messages.length === 0) return;
     try {
@@ -58,6 +59,7 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
         messages,
         cause,
         ...(entry.abortReason ? { abortReason: entry.abortReason } : {}),
+        ...(workClosed ? { workClosed: true } : {}),
         turnReleased: entry.released,
       });
     } catch {
@@ -127,7 +129,7 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
       steeringSignal: () => matchingEntry(entries, lease)?.steeringWake.signal,
       ackSteering: (messages) => ackSteering(entries, lease, messages),
       restoreSteering: (messages) => restoreSteering(entries, lease, messages, discardSteering),
-      tryBeginClose: () => tryBeginClose(entries, lease, discardSteering),
+      tryBeginClose: (closeOptions) => tryBeginClose(entries, lease, discardSteering, closeOptions),
       sealAbnormalTerminal: () => sealAbnormalTerminal(entries, lease, discardSteering),
       openToolResultTail: () => openToolResultTail(entries, lease),
       closeAndClaimToolResultTail: (toolCallId) =>
@@ -315,6 +317,7 @@ type SteeringDiscard = (
   entry: ActiveTurnEntry,
   messages: readonly AgentHostSteeringMessage[],
   cause: SteeringDiscardCause,
+  workClosed?: boolean,
 ) => void;
 
 function restoreSteering(
@@ -375,6 +378,7 @@ function tryBeginClose(
   entries: ReadonlyMap<string, ActiveTurnEntry>,
   lease: AcceptedTurn,
   onDiscarded: SteeringDiscard,
+  options?: { readonly workClosed?: boolean; readonly final?: boolean },
 ): AgentHostCloseResult {
   const entry = matchingEntry(entries, lease);
   if (!entry) return { closed: false, reason: 'stale-lease' };
@@ -385,18 +389,25 @@ function tryBeginClose(
       ...(entry.abortReason ? { abortReason: entry.abortReason } : {}),
     };
   }
-  if (hasInFlightConsumption(entry)) return { closed: false, reason: 'steer-pending' };
-  // Acknowledged non-user steering (cron, communication, task appends) has no
-  // requeue lane: hold the close so the runner polls again and consumes it,
-  // matching the pre-exit-boundary contract. Losing delivered machine input
-  // outweighs finishing the answer one step earlier.
-  if (entry.steering.some((message) => !isUserSteeringProducer(message.producerId))) {
+  const workClosed = options?.workClosed === true;
+  const final = options?.final === true;
+  if (!final && hasInFlightConsumption(entry)) return { closed: false, reason: 'steer-pending' };
+  // Acknowledged non-deferred steering (cron, communication, task appends) has
+  // no requeue lane while work is open: hold the close so the runner polls
+  // again and consumes it. Once work is closed or final, deferable/routable
+  // steering hands off via discard instead of trapping the turn at exit.
+  if (
+    !final &&
+    entry.steering.some((message) => !shouldDeferSteeringAtExit(message.producerId, workClosed))
+  ) {
     return { closed: false, reason: 'steer-pending' };
   }
-  // Exit-boundary rule: user steering that was not consumed by the final step
-  // never extends the finished answer. The batch goes to the discard callback
-  // (user producers are requeued as plain queries) and the close proceeds.
-  if (entry.steering.length > 0) onDiscarded(entry, entry.steering.splice(0), 'exit-close');
+  // Exit-boundary rule: deferred steering that was not consumed by the final
+  // step never extends the finished answer. The batch goes to the discard
+  // callback (routable producers are requeued as plain queries) and the close proceeds.
+  if (entry.steering.length > 0) {
+    onDiscarded(entry, entry.steering.splice(0), 'exit-close', workClosed);
+  }
   entry.phase = 'closing';
   return { closed: true };
 }

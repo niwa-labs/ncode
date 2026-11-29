@@ -477,6 +477,7 @@ export class LocalRuntimeTurnExecutor<
             const notice = await childBash?.poll({
               wait:
                 context?.boundary === 'exit' &&
+                context?.workClosed !== true &&
                 messages.length === 0 &&
                 !continuation.shouldStopAfterSteering?.(),
               readTaskIds: terminalTaskOutputReadIds,
@@ -487,6 +488,15 @@ export class LocalRuntimeTurnExecutor<
           }
         },
         shouldStopAfterSteering: continuation.shouldStopAfterSteering,
+        ...(this.options.resolveIsWorkClosed
+          ? (() => {
+              const isWorkClosed = this.options.resolveIsWorkClosed({
+                sessionId: input.lease.sessionId,
+                turnId: input.lease.turnId,
+              });
+              return isWorkClosed ? { isWorkClosed } : {};
+            })()
+          : {}),
         tryBeginClose: continuation.tryBeginClose,
         // Reactive subagents §1.7 (wave 3): the accepted-owner-input
         // generation probe of the steering composition's native wait binding;

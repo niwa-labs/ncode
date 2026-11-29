@@ -11,7 +11,7 @@ import {
   renderPluginHookRejectionReminder,
 } from '../assembly/local-turn-plugin-hooks.js';
 import type { AgentExecutionSnapshot } from '../preparation/contracts.js';
-import { isUserSteeringProducer } from '../runner/contracts.js';
+import { isUserSteeringProducer, shouldDeferSteeringAtExit } from '../runner/contracts.js';
 import type { AgentHostSteeringMessage, LocalTurnExecutionInput } from '../runner/contracts.js';
 import { AgentHostTurnCloseError } from '../runner/turn-close-error.js';
 import type {
@@ -69,7 +69,12 @@ export function createContinuationControl(
       };
       try {
         for (const [index, message] of messages.entries()) {
-          if (deferUserProducers && isUserSteeringProducer(message.producerId)) continue;
+          if (
+            deferUserProducers &&
+            shouldDeferSteeringAtExit(message.producerId, context?.workClosed === true)
+          ) {
+            continue;
+          }
           const result = await preparePluginSteeringMessage(input, message, prepare);
           if (result.kind === 'stop') {
             stopAfterSteering = true;
@@ -112,9 +117,15 @@ export function createContinuationControl(
     },
     shouldStopAfterSteering: () => stopAfterSteering,
     tryBeginClose: (closeContext) => {
-      const result = control.tryBeginClose();
+      const closeOptions = {
+        ...(closeContext.workClosed === true ? { workClosed: true as const } : {}),
+        ...(closeContext.final === true ? { final: true as const } : {}),
+      };
+      const result = control.tryBeginClose(
+        Object.keys(closeOptions).length > 0 ? closeOptions : undefined,
+      );
       if (result.closed) {
-        if (input.pluginHooks?.length) {
+        if (input.pluginHooks?.length && closeContext.final !== true) {
           return finishPluginStopAndTrack(input, hookFollowUps, closeContext, pluginStopState);
         }
         pluginHookCoordinator.completeTurn(input.lease.sessionId);
@@ -397,7 +408,7 @@ export async function resolveChildBashSteeringContext(
   context: SteeringPollContext | undefined,
   childBash: { hasPending(): Promise<boolean> } | undefined,
 ): Promise<SteeringPollContext | undefined> {
-  if (context?.boundary === 'exit' && (await childBash?.hasPending())) {
+  if (context?.boundary === 'exit' && context.workClosed !== true && (await childBash?.hasPending())) {
     return { boundary: 'mid-turn' };
   }
   return context;

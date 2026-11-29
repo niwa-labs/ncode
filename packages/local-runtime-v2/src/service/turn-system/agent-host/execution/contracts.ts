@@ -77,6 +77,7 @@ export type LocalRuntimeTurnRunnerInput<
   readonly getSteeringMessages?: NonNullable<RunTurnInput['getSteeringMessages']>;
   readonly shouldStopAfterSteering?: NonNullable<RunTurnInput['shouldStopAfterSteering']>;
   readonly shouldStopAfterTurn?: NonNullable<RunTurnInput['shouldStopAfterTurn']>;
+  readonly isWorkClosed?: NonNullable<RunTurnInput['isWorkClosed']>;
   readonly tryBeginClose?: NonNullable<RunTurnInput['tryBeginClose']>;
   readonly recallOutputAttemptHistory?: (attempt: number) => Promise<void>;
   readonly onOutputRecall?: (input: {
@@ -402,6 +403,10 @@ export interface LocalRuntimeTurnExecutorOptions<
     readonly sessionId: string;
     readonly turnId: string;
   }) => (() => number | Promise<number>) | undefined;
+  readonly resolveIsWorkClosed?: (input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+  }) => (() => boolean | Promise<boolean>) | undefined;
   /**
    * Explicit recovery decision of the checkpoint policy: allows re-running a
    * tool call whose earlier recorded outcome was `TOOL_OUTCOME_UNKNOWN`.

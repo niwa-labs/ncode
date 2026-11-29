@@ -24,6 +24,8 @@ export interface TurnControllerOptions {
     readonly cause: SteeringDiscardCause;
     /** Raw abort reason when the discard came from an abort; others carry none. */
     readonly abortReason?: string;
+    /** True when the Turn's work window was already closed at exit-close time. */
+    readonly workClosed?: boolean;
     /** Resolves when the Turn's in-process Session ownership is released. */
     readonly turnReleased: Promise<void>;
   }) => void;

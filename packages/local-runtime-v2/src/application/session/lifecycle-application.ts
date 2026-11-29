@@ -15,6 +15,8 @@ import {
 } from "@mavis/protocol/local";
 
 import {
+  createSessionId,
+  isValidReservedSessionId,
   LocalRunLocationError,
   SESSION_KINDS,
   SessionServiceError,
@@ -184,30 +186,58 @@ export class SessionLifecycleEventProjector implements SessionFactSink {
   }
 }
 
+export interface CreateSessionOptions {
+  readonly sessionId?: string;
+}
+
 /** Owns generated lifecycle mapping and the required fenced deletion workflow. */
 export class SessionLifecycleApplication {
   constructor(private readonly options: SessionLifecycleApplicationOptions) {}
 
+  newSessionId(): string {
+    return createSessionId();
+  }
+
   async createSession(
     context: ApplicationContext,
     req: CreateSessionReq,
+    options: CreateSessionOptions = {},
   ): Promise<CreateSessionResp> {
-    return this.createSessionWithWorkspaceIdentity(context, req);
+    return this.createSessionWithWorkspaceIdentity(context, req, undefined, options);
   }
 
   async createExplicitWorkspaceSession(
     context: ApplicationContext,
     req: CreateSessionReq,
+    options: CreateSessionOptions = {},
   ): Promise<CreateSessionResp> {
-    return this.createSessionWithWorkspaceIdentity(context, req, false);
+    return this.createSessionWithWorkspaceIdentity(context, req, false, options);
   }
 
   private async createSessionWithWorkspaceIdentity(
     _context: ApplicationContext,
     req: CreateSessionReq,
     isDefaultWorkspace?: boolean,
+    options: CreateSessionOptions = {},
   ): Promise<CreateSessionResp> {
     rejectUnsupportedProjectId(req);
+    const reservedSessionId = options.sessionId;
+    if (reservedSessionId !== undefined) {
+      if (!isValidReservedSessionId(reservedSessionId)) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Reserved Session ID has an invalid format",
+        );
+      }
+      if (isBtwSideSessionRequest(req)) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "BTW side sessions cannot use a reserved Session ID",
+        );
+      }
+    }
     return this.countBuiltinCommand("new", () =>
       this.withSessionLifecycle("create", async () => {
         const created = await this.invoke(async () => {
@@ -230,6 +260,7 @@ export class SessionLifecycleApplication {
           const input = toCreateInput(req);
           return this.options.lifecycle.createSession({
             ...input,
+            ...whenDefined("sessionId", reservedSessionId),
             ...whenDefined("isDefaultWorkspace", isDefaultWorkspace),
             agentName: await this.options.resolveAgentWriteTarget(
               input.agentName,

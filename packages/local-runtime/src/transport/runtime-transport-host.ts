@@ -82,6 +82,8 @@ export interface RuntimeTransportHostOptions {
   coalesceIntervalMs?: number;
   /** Flush immediately once this many buffered bytes accumulate. Default 64KiB. */
   maxFrameBytes?: number;
+  /** Optional backpressure gate awaited before pumping finite response chunks onto the wire. */
+  waitForOutputCapacity?: (signal: AbortSignal) => Promise<void>;
   /** Optional diagnostics hook for protocol violations and late failures. */
   onWarning?: (message: string) => void;
 }
@@ -93,6 +95,8 @@ export interface RuntimeTransportHost {
   close(): void;
   /** Number of requests currently being served (diagnostics). */
   inFlightCount(): number;
+  /** Number of in-flight non-SSE requests currently doing work (not awaiting wire capacity). */
+  blockingRequestCount(): number;
 }
 
 const DEFAULT_COALESCE_INTERVAL_MS = 12;
@@ -149,6 +153,12 @@ interface InFlightRequest {
   releaseStream?: () => void;
   /** Aborts this stream and settles its client when a newer stream supersedes it. */
   abortAsSuperseded?: () => void;
+  /** True for GET text/event-stream responses that only deliver events and do not block work. */
+  deliveryOnly?: boolean;
+  /** True for non-SSE responses with a finite body. */
+  finiteResponse?: boolean;
+  /** True while the pump is parked waiting for output wire capacity. */
+  awaitingWire?: boolean;
 }
 
 export function createRuntimeTransportHost(
@@ -338,7 +348,10 @@ export function createRuntimeTransportHost(
       // Only long-lived SSE responses use the v2 credit window. Ordinary
       // JSON/binary fetches preserve native buffering semantics, and legacy
       // raw clients that omit streamWindow remain wire-compatible.
-      if (!isEventStreamResponse(response)) entry.streamCredits = null;
+      const eventStream = isEventStreamResponse(response);
+      entry.deliveryOnly = method.toUpperCase() === 'GET' && eventStream;
+      entry.finiteResponse = !eventStream;
+      if (!eventStream) entry.streamCredits = null;
 
       if (entry.clientAborted) {
         response.body?.cancel().catch(() => {});
@@ -369,18 +382,50 @@ export function createRuntimeTransportHost(
       entry.cancelBody = () => {
         reader.cancel().catch(() => {});
       };
+      const gateForFinite =
+        entry.finiteResponse === true ? options.waitForOutputCapacity : undefined;
+      const stopped = () => closed || entry.clientAborted;
+      const waitForRoom = async (): Promise<boolean> => {
+        if (!gateForFinite) return !stopped();
+        entry.awaitingWire = true;
+        try {
+          await gateForFinite(entry.controller.signal);
+        } finally {
+          entry.awaitingWire = false;
+        }
+        return !stopped();
+      };
+      const feed = async (chunk: Uint8Array): Promise<boolean> => {
+        if (!options.waitForOutputCapacity) {
+          enqueueChunk(chunk);
+          return !stopped();
+        }
+        for (let offset = 0; offset < chunk.byteLength; offset += maxFrameBytes) {
+          if (
+            offset > 0 &&
+            !(await (gateForFinite ? waitForRoom() : waitForReadCapacity()))
+          ) {
+            return false;
+          }
+          enqueueChunk(chunk.subarray(offset, offset + maxFrameBytes));
+        }
+        return !stopped();
+      };
       for (;;) {
-        if (!(await waitForReadCapacity())) {
+        if (!(await waitForReadCapacity()) || !(await waitForRoom())) {
           finalize();
           return;
         }
         const { done, value } = await reader.read();
-        if (entry.clientAborted || closed) {
+        if (stopped()) {
           finalize();
           return;
         }
         if (done) break;
-        if (value) enqueueChunk(value);
+        if (value && !(await feed(value))) {
+          finalize();
+          return;
+        }
       }
       flush();
       finalize();
@@ -468,6 +513,14 @@ export function createRuntimeTransportHost(
 
     inFlightCount(): number {
       return inFlight.size;
+    },
+
+    blockingRequestCount(): number {
+      let count = 0;
+      for (const entry of inFlight.values()) {
+        if (!entry.deliveryOnly && !entry.awaitingWire) count += 1;
+      }
+      return count;
     },
   };
 }

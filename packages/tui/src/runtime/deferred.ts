@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type { TuiRuntime } from './port.js';
 
 const ASYNC_GENERATOR_METHODS = new Set([
@@ -22,6 +24,9 @@ export function createDeferredTuiRuntime(runtimePromise: Promise<TuiRuntime>): T
       if (property === 'then') return undefined;
       if (property === 'isGoalEnabled') {
         return () => resolvedRuntime?.isGoalEnabled() ?? false;
+      }
+      if (property === 'newSessionId') {
+        return () => resolvedRuntime?.newSessionId?.() ?? `mvs_${randomUUID().replaceAll('-', '')}`;
       }
       if (typeof property !== 'string') return undefined;
       if (ASYNC_GENERATOR_METHODS.has(property)) {

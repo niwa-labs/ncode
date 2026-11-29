@@ -1,3 +1,8 @@
+import {
+  SessionActivityItemKind,
+  SessionActivityState,
+  type GetSessionActivityResp,
+} from '@mavis/local-runtime-v2/cli-service';
 import { subscriptionWaitText } from '@mavis/shared/llm-retry-event';
 import { compactionProgressText } from '@mavis/shared/global-events';
 import type { MavisRegion } from '@mavis/config';
@@ -17,12 +22,12 @@ import {
   type TuiPlanClientIntent,
   type TuiRuntimeEvent,
   type TuiModel,
+  type TuiModelSelection,
   type TuiSession,
   type TuiSessionMcpServer,
   type TuiSessionPermissionMode,
   type TuiSessionPermissionModeOrigin,
 } from '../runtime/port.js';
-import { buildTuiMessageParts } from '../runtime/stream-events.js';
 import type { TuiMessage, TuiStreamEvent, TuiToolCall } from '../runtime/stream-events.js';
 import type { TuiAcpRuntime } from './runtime.js';
 import { availableSkillCommands, executeTuiAcpCommand, TUI_ACP_AVAILABLE_COMMANDS } from './commands.js';
@@ -37,6 +42,8 @@ import {
   usageUpdate,
 } from './control-state.js';
 import {
+  acpBusyRequestError,
+  acpDecisionBlockedRequestError,
   registerTuiAcpExtensions,
   resolveRootSessionId,
   supportsTuiAcpExtensionNotifications,
@@ -56,7 +63,7 @@ import {
   bindAcpSessionToolPolicy,
   parseAcpToolPolicyMeta,
 } from './tool-policy.js';
-import { TuiAcpUpdateProjector } from './updates.js';
+import { projectTuiAcpHistoryMessage, TuiAcpUpdateProjector } from './updates.js';
 
 const AUTH_METHOD_LOGIN_CN = 'minimax-code-login';
 const AUTH_METHOD_LOGIN_GLOBAL = 'minimax-code-login-global';
@@ -135,11 +142,20 @@ const MAX_ADMITTED_LIFECYCLES_TOTAL = 256;
 const MAX_ACTIVE_NEW_OPERATIONS = 8;
 const MAX_ACTIVE_FORK_OPERATIONS = 8;
 
+interface AcpPendingSession {
+  readonly workspaceDir: string;
+  model?: TuiModelSelection;
+  written?: boolean;
+  creation?: Promise<TuiSession>;
+}
+
 interface AcpSession {
   session: TuiSession;
   mcpServers: readonly TuiSessionMcpServer[];
   coordinator: TuiRunCoordinator;
   readonly attachmentController: AbortController;
+  pending?: AcpPendingSession;
+  lastPromptTurnIds?: ReadonlySet<string>;
   pendingModeIntent?: TuiPlanClientIntent;
   subscriptionWaitCallIds?: Set<string>;
   /**
@@ -243,6 +259,12 @@ interface TuiAcpSessionHistoryParams {
   readonly limit?: number;
 }
 
+const DEFAULT_SETTLE_MAX_WAIT_MS = 600_000;
+const DEFAULT_SETTLE_POLL_MS = 1_000;
+const DEFAULT_PROMPT_ADMISSION_MAX_WAIT_MS = 600_000;
+const DEFAULT_PROMPT_ADMISSION_POLL_INTERVAL_MS = 25;
+const DEFAULT_PROMPT_ADMISSION_MAX_POLL_INTERVAL_MS = 1_000;
+
 export interface CreateTuiAcpAgentOptions {
   readonly runtime: TuiAcpRuntime;
   readonly version: string;
@@ -251,6 +273,15 @@ export interface CreateTuiAcpAgentOptions {
   readonly switchRegion?: (region: MavisRegion) => Promise<TuiAcpRuntime>;
   readonly rememberRegion?: (region: MavisRegion) => void;
   readonly authApiKey?: string;
+  readonly settle?: {
+    readonly maxWaitMs?: number;
+    readonly pollMs?: number;
+  };
+  readonly promptAdmission?: {
+    readonly maxWaitMs?: number;
+    readonly pollIntervalMs?: number;
+    readonly maxPollIntervalMs?: number;
+  };
 }
 
 export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentApp {
@@ -290,6 +321,14 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   const runPermissionMutation = createKeyedSerialExecutor();
   const promptCancelEpochs = new Map<string, number>();
   const promptCancelLatches = new Set<string>();
+  const promptAdmissionWaitControllers = new Map<string, AbortController>();
+  const admissionConfig: PromptAdmissionConfig = {
+    maxWaitMs: options.promptAdmission?.maxWaitMs ?? DEFAULT_PROMPT_ADMISSION_MAX_WAIT_MS,
+    pollIntervalMs:
+      options.promptAdmission?.pollIntervalMs ?? DEFAULT_PROMPT_ADMISSION_POLL_INTERVAL_MS,
+    maxPollIntervalMs:
+      options.promptAdmission?.maxPollIntervalMs ?? DEFAULT_PROMPT_ADMISSION_MAX_POLL_INTERVAL_MS,
+  };
   // READ-ONLY `session/history` snapshots (see markSessionHistoryTurnStarted):
   // one full traversal serves every later page request of the same Session
   // until a history commit drops the entry. LRU-bounded, reset per Session on
@@ -449,6 +488,8 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     return true;
   };
 
+  const materializeSession = createRuntimeSessionMaterializer(runtime);
+
   registerTuiAcpExtensions({
     app,
     runtime,
@@ -460,6 +501,24 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     activePromptTurnId: (sessionId) => {
       const prompt = sessions.get(sessionId)?.activePrompt;
       return prompt && !prompt.controller.signal.aborted ? prompt.steerableTurnId : undefined;
+    },
+    activePromptState: (sessionId) => {
+      const prompt = sessions.get(sessionId)?.activePrompt;
+      if (!prompt) return 'none';
+      if (prompt.controller.signal.aborted) return 'stopping';
+      return prompt.steerableTurnId ? 'steerable' : 'waiting';
+    },
+    isLastPromptTurn: (sessionId, turnId) =>
+      sessions.get(sessionId)?.lastPromptTurnIds?.has(turnId) === true,
+    isRuntimeSessionPending: (sessionId) => sessions.get(sessionId)?.pending !== undefined,
+    ensureRuntimeSession: async (sessionId) => {
+      await runSessionLifecycle(sessionId, async (signal) => {
+        assertLifecycleActive(signal);
+        const active = requireAttachedSession(sessions, sessionId);
+        if (!active.pending) return;
+        await materializeSession(active);
+        assertLifecycleActive(signal);
+      });
     },
   });
 
@@ -498,6 +557,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         undefined,
         'A prompt is already active for this session.',
       );
+    }
+    if (existing?.pending) {
+      await materializeSession(existing);
+      assertLifecycleActive(signal);
     }
     const session = await getPersistedSession(runtime, params.sessionId);
     assertLifecycleActive(signal);
@@ -771,7 +834,8 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         'ACP Session creation was cancelled or failed.',
         context.client,
       );
-      cleanupPromise = runtime.deleteSession(session.sessionId);
+      // Lazy reservation wrote nothing to durable storage; only detach local state.
+      cleanupPromise = Promise.resolve();
       return cleanupPromise;
     };
     let rejectCancelled!: (error: unknown) => void;
@@ -806,10 +870,12 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         // must refuse the whole creation, never create and then restrict.
         const toolPolicyRequest = parseAcpToolPolicyMeta(params._meta);
         const mcpServers = mapClientMcpServers(params.mcpServers);
-        session = await runtime.createSession({
+        const reservedSessionId =
+          runtime.newSessionId?.() ?? `mvs_${randomUUID().replaceAll('-', '')}`;
+        session = {
+          sessionId: reservedSessionId,
           workspaceDir: params.cwd,
-          ...(mcpServers.length > 0 ? { mcpServers } : {}),
-        });
+        };
         // §2.2: bind BEFORE the Session is attached/answered — a Session the
         // client cannot get in its requested mode is not created at all.
         const requested =
@@ -849,8 +915,11 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           mcpServers,
           coordinator: new TuiRunCoordinator(runtime),
           attachmentController: new AbortController(),
+          pending: { workspaceDir: params.cwd },
         };
-        const control = await getTuiAcpSessionControlState(runtime, session);
+        const control = await getTuiAcpSessionControlState(runtime, session, {
+          persisted: false,
+        });
         assertLifecycleActive(context.signal);
         if (sessions.has(session.sessionId)) {
           throw acp.RequestError.invalidParams(
@@ -946,6 +1015,13 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     parseSessionHistoryRequest,
     async ({ params, signal }) => {
       await assertAuthenticated(runtime);
+      const pendingAttachment = sessions.get(params.sessionId);
+      if (pendingAttachment?.pending) {
+        return sessionHistoryPage(params, pendingAttachment.session, [], {
+          source: 'durable',
+          running: false,
+        });
+      }
       let session: TuiSession | undefined;
       try {
         session = await runtime.getSession(params.sessionId);
@@ -995,6 +1071,18 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       assertNoAdditionalDirectories(params.additionalDirectories);
       await assertAuthenticated(runtime);
       assertLifecycleActive(context.signal);
+      if (sessions.get(params.sessionId)?.pending) {
+        await runSessionLifecycle(params.sessionId, async (lifecycleSignal) => {
+          const requestSignal = AbortSignal.any([lifecycleSignal, context.signal]);
+          assertLifecycleActive(requestSignal);
+          const pendingSource = sessions.get(params.sessionId);
+          if (pendingSource?.pending) {
+            await materializeSession(pendingSource);
+            assertLifecycleActive(requestSignal);
+          }
+        });
+        assertLifecycleActive(context.signal);
+      }
       const source = await getPersistedSession(runtime, params.sessionId);
       assertLifecycleActive(context.signal);
       assertAcpSessionUsable(source);
@@ -1298,6 +1386,8 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     }
     promptCancelEpochs.delete(params.sessionId);
     promptCancelLatches.delete(params.sessionId);
+    promptAdmissionWaitControllers.get(params.sessionId)?.abort(new Error('ACP session closed.'));
+    promptAdmissionWaitControllers.delete(params.sessionId);
     if (active) {
       active.attachmentController.abort(new Error('ACP Session attachment closed.'));
       active.activePrompt?.controller.abort(new Error('ACP session closed.'));
@@ -1305,7 +1395,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       if (sessions.get(params.sessionId) === active) sessions.delete(params.sessionId);
     }
     clearDetachedClientState(params.sessionId, client, active);
-    if (active) {
+    if (active && !active.pending) {
       void runSessionMcpMutation(params.sessionId, async () => {
         await runtime.clearSessionMcpServers(active.session.sessionId);
       }).catch(() => undefined);
@@ -1317,10 +1407,14 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     return runSessionLifecycle(params.sessionId, async (signal) => {
       assertLifecycleActive(signal);
       const active = requireAttachedSession(sessions, params.sessionId);
-      const refreshed = await runtime.getSession(active.session.sessionId);
-      assertLifecycleActive(signal);
-      active.session = refreshed;
-      const state = await getTuiAcpSessionControlState(runtime, refreshed);
+      if (!active.pending) {
+        const refreshed = await runtime.getSession(active.session.sessionId);
+        assertLifecycleActive(signal);
+        active.session = refreshed;
+      }
+      const state = await getTuiAcpSessionControlState(runtime, active.session, {
+        persisted: !active.pending,
+      });
       assertLifecycleActive(signal);
       if (!state.modes.availableModes.some((mode) => mode.id === params.modeId)) {
         throw acp.RequestError.invalidParams(
@@ -1394,12 +1488,16 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
           assertLifecycleActive(signal);
           assertLifecycleActive(mutationSignal);
-          const models = await runtime.listModels(active.session.sessionId);
+          const models = active.pending
+            ? await runtime.listModels()
+            : await runtime.listModels(active.session.sessionId);
           assertLifecycleActive(signal);
           if (!isAdvertisedModelSelection(models, selection)) {
             throw acp.RequestError.invalidParams(undefined, 'Model selection is not advertised.');
           }
-          if (!(await runtime.selectSessionModel(selection, active.session.sessionId))) {
+          if (active.pending) {
+            stagePendingModelSelection(active, selection);
+          } else if (!(await runtime.selectSessionModel(selection, active.session.sessionId))) {
             throw acp.RequestError.invalidParams(
               undefined,
               'Runtime rejected the model selection.',
@@ -1411,7 +1509,13 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
           assertLifecycleActive(signal);
           assertLifecycleActive(mutationSignal);
-          const session = await runtime.getSession(active.session.sessionId);
+          const models = active.pending
+            ? await runtime.listModels()
+            : await runtime.listModels(active.session.sessionId);
+          assertLifecycleActive(signal);
+          const session = active.pending
+            ? sessionWithDefaultModel(active.session, models)
+            : await runtime.getSession(active.session.sessionId);
           assertLifecycleActive(signal);
           if (!session.model?.providerId || !session.model.modelId) {
             throw acp.RequestError.invalidParams(
@@ -1419,8 +1523,6 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               'Select a Session model before changing thinking effort.',
             );
           }
-          const models = await runtime.listModels(session.sessionId);
-          assertLifecycleActive(signal);
           const selectedModel = models.find(
             (model) =>
               model.providerId === session.model?.providerId &&
@@ -1433,17 +1535,15 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               `Thinking effort is not advertised for the selected model: ${params.value}`,
             );
           }
-          if (
-            !(await runtime.selectSessionModel(
-              {
-                providerId: session.model.providerId,
-                modelId: session.model.modelId,
-                ...(session.model.variant !== undefined ? { variant: session.model.variant } : {}),
-                thinking: { effort: params.value },
-              },
-              session.sessionId,
-            ))
-          ) {
+          const selection: TuiModelSelection = {
+            providerId: session.model.providerId,
+            modelId: session.model.modelId,
+            ...(session.model.variant !== undefined ? { variant: session.model.variant } : {}),
+            thinking: { effort: params.value },
+          };
+          if (active.pending) {
+            stagePendingModelSelection(active, selection);
+          } else if (!(await runtime.selectSessionModel(selection, session.sessionId))) {
             throw acp.RequestError.invalidParams(undefined, 'Runtime rejected thinking effort.');
           }
         });
@@ -1455,9 +1555,13 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         );
       }
 
-      active.session = await runtime.getSession(active.session.sessionId);
-      assertLifecycleActive(signal);
-      const control = await getTuiAcpSessionControlState(runtime, active.session);
+      if (!active.pending) {
+        active.session = await runtime.getSession(active.session.sessionId);
+        assertLifecycleActive(signal);
+      }
+      const control = await getTuiAcpSessionControlState(runtime, active.session, {
+        persisted: !active.pending,
+      });
       assertLifecycleActive(signal);
       if (params.configId !== ACP_CONFIG_PERMISSION_MODE) {
         await context.client.notify(acp.methods.client.session.update, {
@@ -1492,6 +1596,32 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           undefined,
           'A prompt is already active for this session.',
         );
+      }
+      if (active.pending) {
+        await materializeSession(active);
+        if (isCancelled()) return { cancelled: true as const };
+      }
+      if (active.lastPromptTurnIds) {
+        const waitController = new AbortController();
+        promptAdmissionWaitControllers.set(context.params.sessionId, waitController);
+        let outcome: TurnSettleOutcome = 'unknown';
+        try {
+          outcome = await waitForTurnSettle(
+            runtime,
+            active.session.sessionId,
+            AbortSignal.any([signal, context.signal, waitController.signal]),
+            admissionConfig,
+          );
+        } catch {
+          outcome = 'unknown';
+        } finally {
+          if (promptAdmissionWaitControllers.get(context.params.sessionId) === waitController) {
+            promptAdmissionWaitControllers.delete(context.params.sessionId);
+          }
+        }
+        if (isCancelled()) return { cancelled: true as const };
+        const waitError = admissionWaitError(outcome, admissionConfig.maxWaitMs);
+        if (waitError) throw waitError;
       }
 
       // A slash command may run a manual compaction, which takes seconds. The
@@ -1620,31 +1750,77 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       }
     };
 
+    const continuationTurnIds: string[] = [];
+    const recordContinuationTurn = (continuationTurnId: string | undefined): void => {
+      if (continuationTurnId && !continuationTurnIds.includes(continuationTurnId)) {
+        continuationTurnIds.push(continuationTurnId);
+      }
+      if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
+        activePrompt.steerableTurnId = continuationTurnId;
+      }
+    };
+    const settlePrompt = async (
+      stopReason: 'end_turn' | 'cancelled',
+    ): Promise<'end_turn' | 'cancelled'> => {
+      if (stopReason !== 'end_turn') return stopReason;
+      return followSettledTurns({
+        runtime,
+        sessionId: active.session.sessionId,
+        followedTurnIds: [turnId, ...continuationTurnIds],
+        signal: promptController.signal,
+        continuation: activePrompt.continuation,
+        onSessionEvent,
+        onFollowTurn: recordContinuationTurn,
+        settle: options.settle ?? {},
+      });
+    };
+
     try {
       if (promptController.signal.aborted) return { stopReason: 'cancelled' };
-      const result = await executeTuiInteractiveTurn({
-        request: {
-          turnId,
-          session: Promise.resolve(active.session),
-          content: promptToText(context.params.prompt),
-          workspace: active.session.workspaceDir ?? process.cwd(),
-          version: options.version,
-          ...(submittedModeIntent ? { clientIntent: submittedModeIntent } : {}),
-        },
-        coordinator: active.coordinator,
-        isActive: () =>
-          !promptController.signal.aborted &&
-          sessions.get(context.params.sessionId) === active &&
-          active.activePrompt === activePrompt,
-        onSessionEvent,
-        onRunAccepted: () => {
-          modeIntentAccepted = true;
-          if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
-            activePrompt.steerableTurnId = turnId;
-          }
-        },
-      });
+      const onRunAccepted = () => {
+        modeIntentAccepted = true;
+        if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
+          activePrompt.steerableTurnId = turnId;
+        }
+      };
+      let result: TuiRunResult;
+      let retryWaitOutcome: TurnSettleOutcome | undefined;
+      for (let attempt = 0; ; attempt += 1) {
+        result = await executeTuiInteractiveTurn({
+          request: {
+            turnId,
+            session: Promise.resolve(active.session),
+            content: promptToText(context.params.prompt),
+            workspace: active.session.workspaceDir ?? process.cwd(),
+            version: options.version,
+            ...(submittedModeIntent ? { clientIntent: submittedModeIntent } : {}),
+          },
+          coordinator: active.coordinator,
+          isActive: () =>
+            !promptController.signal.aborted &&
+            sessions.get(context.params.sessionId) === active &&
+            active.activePrompt === activePrompt,
+          onSessionEvent,
+          onRunAccepted,
+        });
+        if (!isSessionBusyResult(result) || attempt >= 1) break;
+        retryWaitOutcome = await waitForTurnSettle(
+          runtime,
+          active.session.sessionId,
+          promptController.signal,
+          admissionConfig,
+        );
+        if (promptController.signal.aborted || !canRetryAfterWait(retryWaitOutcome)) break;
+      }
       activePrompt.steerableTurnId = undefined;
+      if (promptController.signal.aborted && isSessionBusyResult(result)) {
+        await Promise.all(pendingUpdates);
+        return respond('cancelled', result.outcome, continuationTurnIds);
+      }
+      if (retryWaitOutcome === 'decision-blocked' && isSessionBusyResult(result)) {
+        await Promise.all(pendingUpdates);
+        throw acpDecisionBlockedRequestError();
+      }
       if (isQuestionnaireContinuation(result)) {
         const followed = await followQuestionnaireContinuations({
           runtime,
@@ -1653,17 +1829,18 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           signal: promptController.signal,
           continuation: activePrompt.continuation,
           onSessionEvent,
-          onSteerableTurnChange: (continuationTurnId) => {
-            if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
-              activePrompt.steerableTurnId = continuationTurnId;
-            }
-          },
+          onSteerableTurnChange: recordContinuationTurn,
         });
+        const settledStopReason = await settlePrompt(followed.stopReason);
         await Promise.all(pendingUpdates);
-        return respond(followed.stopReason, result.outcome, followed.continuationTurnIds);
+        return respond(settledStopReason, result.outcome, continuationTurnIds);
+      }
+      if (result.status === 'succeeded') {
+        const settledStopReason = await settlePrompt('end_turn');
+        await Promise.all(pendingUpdates);
+        return respond(settledStopReason, result.outcome, continuationTurnIds);
       }
       await Promise.all(pendingUpdates);
-      if (result.status === 'succeeded') return respond('end_turn', result.outcome);
       if (result.status === 'cancelled') return respond('cancelled', result.outcome);
       if (result.status === 'limit_exceeded') return respond('max_turn_requests', result.outcome);
       const failure = result.outcome.error;
@@ -1695,6 +1872,17 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           reason ?? 'MiniMax Code Runtime failed.',
         );
       }
+      const busyDetails = busyErrorDetails(result);
+      if (busyDetails) {
+        throw acp.RequestError.internalError(
+          busyDetails,
+          failure?.code !== undefined
+            ? `MiniMax Code refused the prompt (${failure.code}): ${result.error ?? failure.message}`
+            : result.error
+              ? `MiniMax Code Runtime failed: ${result.error}`
+              : 'MiniMax Code Runtime failed.',
+        );
+      }
       // Structured reason (incident 2026-11-05): an admission-class refusal
       // (e.g. a busy session, `code: 'local_session_busy'`) is NOT a runtime
       // failure — surface its code in `data` and say "refused", keeping the
@@ -1716,6 +1904,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       // A cancelled response must not invite the next prompt into that gap.
       await activePrompt.cancellation;
       context.signal.removeEventListener('abort', cancel);
+      active.lastPromptTurnIds = new Set([turnId, ...continuationTurnIds]);
       markSessionHistoryTurnSettled(
         sessionHistorySnapshots,
         sessionHistoryActiveTurns,
@@ -1753,6 +1942,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     const active = sessions.get(params.sessionId);
     if (!active && !runSessionLifecycle.has(params.sessionId)) return;
     promptCancelEpochs.set(params.sessionId, (promptCancelEpochs.get(params.sessionId) ?? 0) + 1);
+    promptAdmissionWaitControllers
+      .get(params.sessionId)
+      ?.abort(new Error('ACP session cancelled.'));
     if (!active?.activePrompt) {
       // No Turn is admitted yet: a slash command may still be running, and a
       // `/compact` among them is a compaction the cancel must stop now.
@@ -2033,7 +2225,9 @@ async function notifyPermissionConfigUpdates(
     await notifyWithDeadline(
       (async () => {
         if (sessions.get(sessionId) !== attached) return;
-        const control = await getTuiAcpSessionControlState(runtime, attached.session);
+        const control = await getTuiAcpSessionControlState(runtime, attached.session, {
+          persisted: !attached.pending,
+        });
         if (sessions.get(sessionId) !== attached) return;
         await client.notify(acp.methods.client.session.update, {
           sessionId,
@@ -2852,20 +3046,7 @@ async function replayHistory(
 ): Promise<void> {
   const projector = new TuiAcpUpdateProjector();
   for (const message of messages) {
-    const updates =
-      message.role === 'user'
-        ? buildTuiMessageParts(message).flatMap((part): acp.SessionUpdate[] =>
-            part.type === 'text'
-              ? [
-                  {
-                    sessionUpdate: 'user_message_chunk',
-                    ...(message.id ? { messageId: message.id } : {}),
-                    content: { type: 'text', text: part.content },
-                  },
-                ]
-              : [],
-          )
-        : projector.project({ type: 'message', message });
+    const updates = projectTuiAcpHistoryMessage(message, projector);
     for (const update of updates) {
       assertReplayCurrent(isCurrent);
       await client.notify(acp.methods.client.session.update, { sessionId, update });
@@ -3161,6 +3342,120 @@ function isQuestionnaireContinuation(result: TuiRunResult): boolean {
   );
 }
 
+async function followSettledTurns(input: {
+  readonly runtime: TuiAcpRuntime;
+  readonly sessionId: string;
+  readonly followedTurnIds: readonly string[];
+  readonly signal: AbortSignal;
+  readonly continuation: TuiAcpPromptContinuation;
+  readonly onSessionEvent: (event: TuiStreamEvent) => void;
+  readonly onFollowTurn: (turnId: string | undefined) => void;
+  readonly settle: { readonly maxWaitMs?: number; readonly pollMs?: number };
+  readonly now?: () => number;
+}): Promise<'end_turn' | 'cancelled'> {
+  const now = input.now ?? Date.now;
+  const pollMs = input.settle.pollMs ?? DEFAULT_SETTLE_POLL_MS;
+  const deadline = now() + (input.settle.maxWaitMs ?? DEFAULT_SETTLE_MAX_WAIT_MS);
+  const followed = new Set(input.followedTurnIds);
+  let seenActivity = false;
+
+  while (!input.signal.aborted) {
+    let turnId = input.continuation.takeStartedTurn(followed);
+    if (!turnId) {
+      if (typeof input.runtime.getSessionActivity !== 'function') return 'end_turn';
+      let activity: GetSessionActivityResp | undefined;
+      try {
+        activity = await input.runtime.getSessionActivity(input.sessionId);
+      } catch {
+        if (!seenActivity) return 'end_turn';
+      }
+      if (!activity && !seenActivity) return 'end_turn';
+      seenActivity = true;
+      if (activity) {
+        turnId = activity.items?.find(
+          (item) =>
+            item.kind === SessionActivityItemKind.Turn &&
+            item.sessionId === input.sessionId &&
+            item.refId !== undefined &&
+            !followed.has(item.refId),
+        )?.refId;
+        if (
+          !turnId &&
+          !hasPendingActivity(activity, deadline) &&
+          !input.continuation.hasOpenQuestionnaire()
+        ) {
+          return 'end_turn';
+        }
+      }
+    }
+    if (turnId) {
+      followed.add(turnId);
+      await followTurn(input, turnId);
+      continue;
+    }
+    if (now() >= deadline) return 'end_turn';
+    await input.continuation.waitForEvent(input.signal, pollMs);
+  }
+  return 'cancelled';
+}
+
+async function followTurn(
+  input: {
+    readonly runtime: TuiAcpRuntime;
+    readonly sessionId: string;
+    readonly signal: AbortSignal;
+    readonly onSessionEvent: (event: TuiStreamEvent) => void;
+    readonly onFollowTurn: (turnId: string | undefined) => void;
+  },
+  turnId: string,
+): Promise<void> {
+  input.onFollowTurn(turnId);
+  try {
+    for await (const event of input.runtime.watchSessionTurn(
+      input.sessionId,
+      turnId,
+      input.signal,
+    )) {
+      input.onSessionEvent(event);
+      if (isSessionTurnTerminal(event)) return;
+    }
+  } catch (error) {
+    if (!input.signal.aborted) throw error;
+  } finally {
+    input.onFollowTurn(undefined);
+    if (input.signal.aborted) {
+      await input.runtime
+        .abortSession({ id: input.sessionId, turnId })
+        .catch(() => undefined);
+    }
+  }
+}
+
+function hasPendingActivity(activity: GetSessionActivityResp, deadlineMs: number): boolean {
+  if (activity.truncated === true) return true;
+  const items = activity.items ?? [];
+  switch (activity.state) {
+    case SessionActivityState.Idle:
+      return false;
+    case SessionActivityState.WaitingForUser:
+      return items.some(
+        (item) =>
+          item.kind === SessionActivityItemKind.Questionnaire ||
+          item.kind === SessionActivityItemKind.Permission,
+      );
+    case SessionActivityState.Scheduled:
+      return items.some(
+        (item) =>
+          item.kind === SessionActivityItemKind.CronSchedule &&
+          item.detail === 'self_reminder' &&
+          item.atMs !== undefined &&
+          Number(item.atMs) <= deadlineMs,
+      );
+    default:
+      return true;
+  }
+}
+
 function isSessionTurnTerminal(event: TuiStreamEvent): boolean {
   if (event.type === 'done' || event.type === 'error') return true;
   return (
@@ -3181,6 +3476,317 @@ export function takeAcpApiKey(env: NodeJS.ProcessEnv = process.env): string | un
   if (value === undefined) return undefined;
   delete env[ACP_API_KEY_ENV];
   return value.trim() || undefined;
+}
+
+interface PromptAdmissionConfig {
+  readonly maxWaitMs: number;
+  readonly pollIntervalMs: number;
+  readonly maxPollIntervalMs: number;
+}
+
+type TurnSettleOutcome =
+  | 'settled'
+  | 'unknown'
+  | 'cancelled'
+  | 'timed-out'
+  | 'running-elsewhere'
+  | 'decision-blocked';
+
+function admissionWaitError(
+  outcome: TurnSettleOutcome,
+  maxWaitMs: number,
+): acp.RequestError | undefined {
+  switch (outcome) {
+    case 'settled':
+    case 'unknown':
+    case 'cancelled':
+      return undefined;
+    case 'timed-out':
+      return acpBusyRequestError(
+        'turn-wait-timeout',
+        `The prompt waited ${maxWaitMs} ms for the active Runtime Turn; nothing was sent.`,
+      );
+    case 'running-elsewhere':
+      return acpBusyRequestError(
+        'turn-running-elsewhere',
+        'Another MiniMax Code process runs this Session Turn; nothing was sent.',
+      );
+    case 'decision-blocked':
+      return acpDecisionBlockedRequestError();
+  }
+}
+
+function canRetryAfterWait(outcome: TurnSettleOutcome): boolean {
+  switch (outcome) {
+    case 'settled':
+    case 'unknown':
+      return true;
+    case 'cancelled':
+    case 'timed-out':
+    case 'running-elsewhere':
+    case 'decision-blocked':
+      return false;
+  }
+}
+
+function isQuestionnaireStreamEvent(event: TuiStreamEvent): boolean {
+  return (
+    event.type === 'generic' &&
+    (event.eventType === 'questionnaire.ask' ||
+      (event.eventType === 'runtime.action-required' && event.data.kind === 'questionnaire'))
+  );
+}
+
+async function waitForTurnSettle(
+  runtime: TuiAcpRuntime,
+  sessionId: string,
+  signal: AbortSignal,
+  config: PromptAdmissionConfig,
+): Promise<TurnSettleOutcome> {
+  if (!runtime.getActiveRun) return 'unknown';
+  const timeout = AbortSignal.timeout(config.maxWaitMs);
+  const combined = AbortSignal.any([signal, timeout]);
+  const abortOutcome = (): 'cancelled' | 'timed-out' | undefined =>
+    signal.aborted ? 'cancelled' : timeout.aborted ? 'timed-out' : undefined;
+  let pollMs = config.pollIntervalMs;
+  while (!combined.aborted) {
+    let run;
+    try {
+      run = await runtime.getActiveRun(sessionId);
+    } catch {
+      return 'unknown';
+    }
+    if (!run.turnId || run.state === 'idle' || run.state === 'terminal') return 'settled';
+    if (run.state === 'decision-blocked') return 'decision-blocked';
+    if (run.runningElsewhere) return 'running-elsewhere';
+    const watch = await watchActiveTurnUntilChange(
+      runtime,
+      sessionId,
+      run.turnId,
+      combined,
+      config.maxPollIntervalMs,
+    );
+    if (watch === 'failed') return abortOutcome() ?? 'unknown';
+    if (combined.aborted) break;
+    if (watch !== 'state-changed') {
+      await delayWithAbort(pollMs, combined);
+      pollMs = Math.min(pollMs * 2, config.maxPollIntervalMs);
+    }
+  }
+  return abortOutcome() ?? 'cancelled';
+}
+
+async function watchActiveTurnUntilChange(
+  runtime: TuiAcpRuntime,
+  sessionId: string,
+  turnId: string,
+  signal: AbortSignal,
+  recheckIntervalMs: number,
+): Promise<'ended' | 'state-changed' | 'failed'> {
+  if (signal.aborted) return 'ended';
+  const local = new AbortController();
+  const onAbort = () => local.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  let iterator: AsyncIterator<TuiStreamEvent> | undefined;
+  let pendingNext: Promise<IteratorResult<TuiStreamEvent>> | undefined;
+  try {
+    iterator = runtime.watchSessionTurn(sessionId, turnId, local.signal)[Symbol.asyncIterator]();
+    for (;;) {
+      if (!pendingNext) {
+        pendingNext = iterator.next();
+        void pendingNext.catch(() => undefined);
+      }
+      const next = await raceWithTimer(pendingNext, recheckIntervalMs, signal);
+      if (next === 'aborted') return 'ended';
+      if (next === 'timer') {
+        if (signal.aborted) return 'ended';
+        if (!runtime.getActiveRun) return 'failed';
+        let run;
+        try {
+          run = await runtime.getActiveRun(sessionId);
+        } catch {
+          return 'failed';
+        }
+        if (
+          !(
+            run.turnId === turnId &&
+            run.state !== 'idle' &&
+            run.state !== 'terminal' &&
+            run.state !== 'decision-blocked' &&
+            !run.runningElsewhere
+          )
+        ) {
+          return 'state-changed';
+        }
+        continue;
+      }
+      pendingNext = undefined;
+      if (next.done || isSessionTurnTerminal(next.value) || isQuestionnaireStreamEvent(next.value)) {
+        return 'ended';
+      }
+    }
+  } catch {
+    return 'failed';
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (pendingNext) {
+      local.abort();
+    } else {
+      await iterator?.return?.(undefined).catch(() => undefined);
+    }
+  }
+}
+
+function raceWithTimer<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<T | 'timer' | 'aborted'> {
+  if (signal.aborted) return Promise.resolve('aborted');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const timeout = new Promise<'timer' | 'aborted'>((finish) => {
+    onAbort = () => finish('aborted');
+    signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => finish('timer'), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  });
+}
+
+function delayWithAbort(delayMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      done();
+    };
+    const timer = setTimeout(finish, delayMs);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+function isSessionBusyResult(result: TuiRunResult): boolean {
+  return (
+    result.status === 'failed' &&
+    (result.outcome.error?.code === 'local_session_busy' ||
+      result.error?.includes('local_session_busy') === true ||
+      result.error?.includes('Session already has an active Turn') === true)
+  );
+}
+
+function busyErrorDetails(
+  result: TuiRunResult,
+):
+  | { readonly code: 'local_session_busy'; readonly retryable: true; readonly reason: 'runtime-busy' }
+  | { readonly code: 'local_session_queue_paused'; readonly retryable: false }
+  | undefined {
+  if (isSessionBusyResult(result)) {
+    return { code: 'local_session_busy', retryable: true, reason: 'runtime-busy' };
+  }
+  if (result.status === 'failed' && result.outcome.error?.code === 'local_session_queue_paused') {
+    return { code: 'local_session_queue_paused', retryable: false };
+  }
+  return undefined;
+}
+
+function createRuntimeSessionMaterializer(
+  runtime: TuiAcpRuntime,
+): (attachment: AcpSession) => Promise<TuiSession> {
+  return (attachment) => {
+    const pending = attachment.pending;
+    if (!pending) return Promise.resolve(attachment.session);
+    if (pending.creation) return pending.creation;
+    const creation = materializePendingRuntimeSession(runtime, attachment, pending);
+    pending.creation = creation;
+    void creation.catch(() => {
+      if (attachment.pending === pending && pending.creation === creation) {
+        pending.creation = undefined;
+      }
+    });
+    return creation;
+  };
+}
+
+async function materializePendingRuntimeSession(
+  runtime: TuiAcpRuntime,
+  attachment: AcpSession,
+  pending: AcpPendingSession,
+): Promise<TuiSession> {
+  const sessionId = attachment.session.sessionId;
+  if (attachment.attachmentController.signal.aborted) {
+    throw acp.RequestError.resourceNotFound(sessionId);
+  }
+  const created = pending.written
+    ? await runtime.getSession(sessionId)
+    : await runtime.createSession({ workspaceDir: pending.workspaceDir, sessionId });
+  if (created.sessionId !== sessionId) {
+    throw acp.RequestError.internalError(
+      undefined,
+      `Runtime created Session ${created.sessionId} instead of the reserved ${sessionId}.`,
+    );
+  }
+  pending.written = true;
+  try {
+    if (attachment.mcpServers.length > 0) {
+      await runtime.configureSessionMcpServers(sessionId, attachment.mcpServers);
+    }
+    if (pending.model && !(await runtime.selectSessionModel(pending.model, sessionId))) {
+      throw acp.RequestError.invalidParams(undefined, 'Runtime rejected the model selection.');
+    }
+    const finalSession = pending.model ? await runtime.getSession(sessionId) : created;
+    if (attachment.attachmentController.signal.aborted) {
+      throw acp.RequestError.resourceNotFound(sessionId);
+    }
+    attachment.session = finalSession;
+    attachment.pending = undefined;
+    return finalSession;
+  } catch (error) {
+    try {
+      await runtime.deleteSession(sessionId);
+      pending.written = false;
+    } catch {
+      // Best-effort rollback of a failed lazy materialization.
+    }
+    throw error;
+  }
+}
+
+function stagePendingModelSelection(
+  attachment: AcpSession,
+  selection: TuiModelSelection,
+): void {
+  if (!attachment.pending) return;
+  attachment.pending.model = selection;
+  attachment.session = {
+    ...attachment.session,
+    model: {
+      providerId: selection.providerId,
+      modelId: selection.modelId,
+      ...(selection.variant !== undefined ? { variant: selection.variant } : {}),
+      ...(selection.thinking ? { thinking: selection.thinking } : {}),
+    },
+  };
+}
+
+function sessionWithDefaultModel(
+  session: TuiSession,
+  models: readonly TuiModel[],
+): TuiSession {
+  if (session.model?.providerId && session.model.modelId) return session;
+  const selected = models.find((model) => model.selected);
+  if (!selected) return session;
+  return {
+    ...session,
+    model: {
+      providerId: selected.providerId,
+      modelId: selected.modelId,
+      ...(selected.variant !== undefined ? { variant: selected.variant } : {}),
+    },
+  };
 }
 
 async function assertAuthenticated(runtime: TuiAcpRuntime): Promise<void> {

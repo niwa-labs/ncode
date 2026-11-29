@@ -24,8 +24,10 @@ export type FakeCliService = CliService & {
 	resumeSession: Mock;
 	watchSessionUsageCommits: Mock;
 	abortSession: Mock;
+	newSessionId: Mock;
 	createSession: Mock;
 	getSession: Mock;
+	getSessionActivity: Mock;
 	listPendingPermissions: Mock;
 };
 
@@ -51,9 +53,22 @@ export function makeFakeCliService(): FakeCliService {
 	const fake = {
 		calls,
 		// req-ctx bucket representatives
+		newSessionId: vi.fn((...args: unknown[]) => {
+			record('newSessionId')(...args);
+			return 'mvs_0123456789abcdef0123456789abcdef';
+		}),
 		listSessions: vi.fn(asyncRecord('listSessions', { sessions: [], hasMore: false })),
 		createSession: vi.fn(asyncRecord('createSession', { session: { id: 's-1' } })),
 		getSession: vi.fn(asyncRecord('getSession', { session: undefined })),
+		getSessionActivity: vi.fn(
+			asyncRecord('getSessionActivity', {
+				state: 0,
+				items: [],
+				sessionCount: 1,
+				truncated: false,
+				checkedAtMs: 1_000,
+			}),
+		),
 		getMessages: vi.fn(asyncRecord('getMessages', { messages: [] })),
 		replyPermission: vi.fn(asyncRecord('replyPermission', { success: true })),
 		listPendingPermissions: vi.fn(asyncRecord('listPendingPermissions', { requests: [] })),
