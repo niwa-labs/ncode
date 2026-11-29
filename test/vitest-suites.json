@@ -28,6 +28,7 @@
       "packages/agent-modules/context-manager/test/provider-budget.test.ts",
       "packages/agent-modules/context-manager/test/request-image-encoding.test.ts",
       "packages/agent-modules/context-manager/test/request-image-processor-unavailable.test.ts",
+      "packages/agent-modules/context-manager/test/token-estimator.test.ts",
       "packages/agent-modules/goal/test/unit/thread-goal/continuation.test.ts",
       "packages/agent-modules/goal/test/unit/thread-goal/final-reply.test.ts",
       "packages/agent-modules/goal/test/unit/thread-goal/tool-impls.test.ts",
