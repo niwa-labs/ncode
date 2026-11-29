@@ -1,3 +1,4 @@
+import { createNetworkRecovery } from "@mavis/agent-core/pi-turn-runner";
 import { createMiniAppControlExtension } from "@mavis/agent-extension";
 import type {
   AgentExtension,
@@ -1146,6 +1147,12 @@ async function initializeRuntimeTurnSystem(
   const llmRetryObserver = createSessionLLMRetryEventObserver(
     input.writeGlobalEvent,
   );
+  const networkRecovery = createNetworkRecovery({
+    fetchImpl: globalThis.fetch,
+    onOfflineCheck: (info) => {
+      servicesLog.info("network offline check", { ...info });
+    },
+  });
   let agentRuntime: AgentHostRuntimeLifecycle | undefined;
   input.options.compatibility.backgroundTasks.bindRuntimeOwner({
     ownerId: input.runtimeOwnerIdentity.createOwnerId("background-task"),
@@ -1317,7 +1324,11 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         outputTokenCap: goalVerifierOutputTokenCap,
-        resolveLlmRetry: () => ({ observer: llmRetryObserver, subscriptionQuota: input.options.subscriptionQuota }),
+        resolveLlmRetry: () => ({
+          observer: llmRetryObserver,
+          subscriptionQuota: input.options.subscriptionQuota,
+          networkRecovery,
+        }),
         // Reactive subagents §1.7 (wave 3): the sequential executor's
         // yield-to-owner-input probe over the steering composition's native
         // wait binding. jsonl (no delegationSteering) omits it — the batch

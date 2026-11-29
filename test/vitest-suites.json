@@ -16,6 +16,7 @@
       "packages/agent-core/test/unit/pi-turn-runner/llm-overflow-recovery.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/llm-retry.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/llm-stream-timeout.test.ts",
+      "packages/agent-core/test/unit/pi-turn-runner/network-recovery.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/request-image-limit.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/response-control-discard.test.ts",
       "packages/agent-core/test/unit/pi-turn-runner/retry-budget.test.ts",

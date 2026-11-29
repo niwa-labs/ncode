@@ -131,6 +131,7 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
         requestAttempt: retry.requestAttempt,
         ...(retry.delayMs !== undefined ? { delayMs: retry.delayMs } : {}),
         ...(retry.nextRetryAtMs !== undefined ? { nextRetryAtMs: retry.nextRetryAtMs } : {}),
+        ...(retry.waitingFor ? { waitingFor: retry.waitingFor } : {}),
         ...(retry.error
           ? {
               error: {

@@ -155,6 +155,14 @@ function resolveVisibleActivity(input: ResolveTuiVisiblePresentationInput): TuiA
     // Stopping already consumed the interrupt and refuses new guidance: offer neither.
     return { phase: 'stopping', runId };
   }
+  if (input.llmRetry?.waitingFor === 'network') {
+    return {
+      phase: 'retrying',
+      runId,
+      ...controls,
+      message: 'Network offline · the request resumes automatically once it is back',
+    };
+  }
   if (input.llmRetry) {
     const retryReason = input.llmRetry.error?.reason
       ? formatRetryReason(input.llmRetry.error.reason)

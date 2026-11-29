@@ -20,6 +20,10 @@ import {
 } from '@mavis/shared/llm-error-classifier';
 
 import { RetryBudget } from './retry-budget.js';
+import {
+  RESUME_DRIFT_MS,
+  type LLMNetworkRecovery,
+} from './network-recovery.js';
 
 function isByokProvider(provider: string): boolean {
   return provider === 'minimax_api' || provider.startsWith('custom_provider:');
@@ -87,6 +91,7 @@ export interface LLMRetryEvent {
   requestAttempt: number;
   delayMs?: number;
   nextRetryAtMs?: number;
+  waitingFor?: 'network';
   error?: LLMRetryError;
 }
 
@@ -155,6 +160,8 @@ export interface LLMRetryOptions {
   sleep?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
   /** Product-owned subscription quota probe. Undefined means this provider is not managed. */
   subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number } | undefined>;
+  /** Product-owned offline connectivity probe and sleep/resume wake detector. */
+  networkRecovery?: LLMNetworkRecovery;
   /**
    * В1 (opus-decisions-20261101) context-overflow recovery. A transport
    * retry inside {@link withLLMRetry} re-sends the SAME provider context —
@@ -286,7 +293,11 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
     });
     let requestAttempt = 1;
     let lastFailure: RetryableFailure | undefined;
+    let offlineStartedAtMs: number | undefined;
+    let offlineAttempt = 0;
+    const resumeFlag = createResumeFlag(input.networkRecovery);
 
+    try {
     while (true) {
       if (options?.signal?.aborted) {
         const error = abortError(options.signal);
@@ -310,6 +321,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
       );
       callState.requestAttempts = requestAttempt;
       if (preflight.kind === 'committed') {
+        input.networkRecovery?.markReachable(model.baseUrl);
         if (requestAttempt > 1) {
           await notify(input.observer, {
             sessionId: input.sessionId,
@@ -400,11 +412,126 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
       }
 
       lastFailure = preflight.failure;
+      const failureAtMs = nowMs();
+      const networkRecovery = input.networkRecovery;
+      if (
+        networkRecovery &&
+        !lastFailure.emptyResponse &&
+        !isAbortFailure(lastFailure) &&
+        (await isOfflineFailure(
+          networkRecovery,
+          model.baseUrl,
+          lastFailure.retryReason,
+          options?.signal,
+        ))
+      ) {
+        offlineStartedAtMs ??= failureAtMs;
+        if (failureAtMs - offlineStartedAtMs > networkRecovery.maxOfflineWaitMs) {
+          await notify(input.observer, {
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            callId,
+            scope: input.scope,
+            status: 'exhausted',
+            retryAttempt: budget.retriesUsed,
+            maxRetries: policy.maxRetries,
+            requestAttempt,
+            error: lastFailure.error,
+          });
+          return observeTerminalFailure(lastFailure, {
+            input,
+            model,
+            callId,
+            state: callState,
+            signal: options?.signal,
+          });
+        }
+        budget.restartWindow();
+        offlineAttempt += 1;
+        callState.retryTriggered = true;
+        callState.retryReason ??= lastFailure.retryReason;
+        discardAttempt(lastFailure);
+        if (options?.signal?.aborted) {
+          const error = abortError(options.signal);
+          await notify(input.observer, {
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            callId,
+            scope: input.scope,
+            status: 'cancelled',
+            retryAttempt: 0,
+            maxRetries: policy.maxRetries,
+            requestAttempt: requestAttempt + 1,
+            error: lastFailure.error,
+          });
+          notifyCallSettled(
+            { input, model, callId, state: callState, signal: options.signal },
+            error,
+          );
+          throw error;
+        }
+        const offlineDelayMs = retryDelayMs(
+          undefined,
+          offlineAttempt,
+          offlinePolicy(policy),
+          random,
+        );
+        await notify(input.observer, {
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          callId,
+          scope: input.scope,
+          status: 'waiting',
+          retryAttempt: 0,
+          maxRetries: policy.maxRetries,
+          requestAttempt: requestAttempt + 1,
+          delayMs: offlineDelayMs,
+          nextRetryAtMs: nowMs() + offlineDelayMs,
+          waitingFor: 'network',
+          error: lastFailure.error,
+        });
+        const sleepStart = nowMs();
+        let wokeByResume = false;
+        try {
+          wokeByResume =
+            (await sleepWithNetworkWake(sleep, offlineDelayMs, options?.signal, networkRecovery)) ||
+            sleptTooLong(sleepStart, nowMs(), offlineDelayMs);
+        } catch (error) {
+          await notify(input.observer, {
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            callId,
+            scope: input.scope,
+            status: 'cancelled',
+            retryAttempt: 0,
+            maxRetries: policy.maxRetries,
+            requestAttempt: requestAttempt + 1,
+            error: lastFailure.error,
+          });
+          notifyCallSettled(
+            { input, model, callId, state: callState, signal: options?.signal },
+            error,
+          );
+          throw error;
+        }
+        if (wokeByResume) {
+          offlineStartedAtMs = undefined;
+          offlineAttempt = 0;
+        }
+        requestAttempt += 1;
+        continue;
+      }
+
+      offlineAttempt = 0;
+      if (resumeFlag.take()) {
+        budget.restartWindow();
+      }
+      resumeFlag.arm();
+
       const delayMs = Math.max(
         retryDelayMs(lastFailure.retryAfterMs, budget.nextRetry, policy, random),
         lastFailure.cooldownMs ?? 0,
       );
-      const failureAtMs = nowMs();
       const granted = budget.tryConsume({
         failedAtMs: failureAtMs,
         delayMs,
@@ -469,6 +596,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         nextRetryAtMs: failureAtMs + delayMs,
         error: lastFailure.error,
       });
+      const sleepStart = nowMs();
       try {
         await sleep(delayMs, options?.signal);
       } catch (error) {
@@ -489,7 +617,13 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         );
         throw error;
       }
+      if (sleptTooLong(sleepStart, nowMs(), delayMs)) {
+        resumeFlag.mark();
+      }
       requestAttempt += 1;
+    }
+    } finally {
+      resumeFlag.dispose();
     }
   }) as StreamFn;
 }
@@ -1277,6 +1411,87 @@ function abortError(signal: AbortSignal): Error {
 
 function asError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value ?? 'LLM request failed'));
+}
+
+const OFFLINE_BASE_DELAY_MAX_MS = 1_000;
+
+function offlinePolicy(policy: LLMRetryPolicy): LLMRetryPolicy {
+  return { ...policy, baseDelayMs: Math.min(policy.baseDelayMs, OFFLINE_BASE_DELAY_MAX_MS) };
+}
+
+async function isOfflineFailure(
+  networkRecovery: LLMNetworkRecovery,
+  baseUrl: string | undefined,
+  reason: LLMRetryReason,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if ((reason !== 'network' && reason !== 'timeout') || signal?.aborted) return false;
+  try {
+    return await networkRecovery.isOffline(baseUrl, signal);
+  } catch {
+    return false;
+  }
+}
+
+async function sleepWithNetworkWake(
+  sleep: (delayMs: number, signal?: AbortSignal) => Promise<void>,
+  delayMs: number,
+  signal: AbortSignal | undefined,
+  networkRecovery: LLMNetworkRecovery,
+): Promise<boolean> {
+  const resumeAc = new AbortController();
+  const onlineAc = new AbortController();
+  const unsubResume = networkRecovery.onResume(() => resumeAc.abort());
+  const unsubOnline = networkRecovery.onOnline(() => onlineAc.abort());
+  const signals: AbortSignal[] = [resumeAc.signal, onlineAc.signal];
+  if (signal) signals.push(signal);
+  const wakeSignal = AbortSignal.any(signals);
+  try {
+    await sleep(delayMs, wakeSignal);
+    return resumeAc.signal.aborted;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (resumeAc.signal.aborted) return true;
+    if (onlineAc.signal.aborted) return false;
+    throw error;
+  } finally {
+    unsubResume();
+    unsubOnline();
+  }
+}
+
+function createResumeFlag(networkRecovery: LLMNetworkRecovery | undefined): {
+  arm(): void;
+  mark(): void;
+  take(): boolean;
+  dispose(): void;
+} {
+  let resumed = false;
+  let unsubscribe: (() => void) | undefined;
+  return {
+    arm() {
+      if (!networkRecovery || unsubscribe) return;
+      unsubscribe = networkRecovery.onResume(() => {
+        resumed = true;
+      });
+    },
+    mark() {
+      resumed = true;
+    },
+    take() {
+      const value = resumed;
+      resumed = false;
+      return value;
+    },
+    dispose() {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    },
+  };
+}
+
+function sleptTooLong(startedAtMs: number, endedAtMs: number, delayMs: number): boolean {
+  return endedAtMs - startedAtMs > delayMs + RESUME_DRIFT_MS;
 }
 
 function defaultCallId(): string {

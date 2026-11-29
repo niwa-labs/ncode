@@ -45,6 +45,50 @@ describe("normalizeTuiRuntimeEvent", () => {
     });
   });
 
+  it("preserves waitingFor: 'network' on offline LLM retry events", () => {
+    expect(
+      normalizeTuiRuntimeEvent({
+        type: "session.llm_retry",
+        timestamp: 92,
+        source: "runtime",
+        payload: {
+          schemaVersion: 1,
+          sessionId: "session-1",
+          turnId: "turn-1",
+          callId: "call-1",
+          scope: "agent",
+          status: "waiting",
+          retryAttempt: 0,
+          maxRetries: 100,
+          requestAttempt: 1,
+          delayMs: 1_000,
+          nextRetryAtMs: 1_092,
+          waitingFor: "network",
+          error: {
+            reason: "network",
+            message: "fetch failed",
+          },
+        },
+      }),
+    ).toEqual({
+      type: "session.llm_retry",
+      timestampMs: 92,
+      source: "runtime",
+      sessionId: "session-1",
+      turnId: "turn-1",
+      callId: "call-1",
+      scope: "agent",
+      status: "waiting",
+      retryAttempt: 0,
+      maxRetries: 100,
+      requestAttempt: 1,
+      delayMs: 1_000,
+      nextRetryAtMs: 1_092,
+      waitingFor: "network",
+      error: { reason: "network" },
+    });
+  });
+
   it("rejects a non-object product event payload at the TUI boundary", () => {
     expect(
       normalizeTuiRuntimeEvent({

@@ -25,6 +25,8 @@ import {
 import { composeStreamFn } from "../../../src/pi-turn-runner/llm.js";
 import { withLLMRetry } from "../../../src/pi-turn-runner/llm-retry.js";
 import {
+  LLM_RESUME_STALL_MESSAGE_PREFIX,
+  LLM_RESUME_STALL_TIMEOUT_MS,
   LLM_STREAM_TIMEOUT_MESSAGE_PREFIX,
   resolveLLMStreamTimeouts,
   withLLMStreamTimeouts,
@@ -117,6 +119,75 @@ describe("withLLMStreamTimeouts", () => {
     ]);
     expect(result?.stopReason).toBe("aborted");
     if (!preAborted) expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("aborts a stalled stream after system resume with the network-lost message even when static timeouts are disabled", async () => {
+    expect(LLM_RESUME_STALL_TIMEOUT_MS).toBe(20_000);
+    const listeners = new Set<() => void>();
+    const signals: AbortSignal[] = [];
+    const wrapped = withLLMStreamTimeouts(
+      neverResponding(signals),
+      { firstEventTimeoutMs: 0, idleTimeoutMs: 0 },
+      {
+        onResume(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        stallMs: 40,
+      },
+    );
+
+    const stream = await wrapped(fakeModel(), CONTEXT, {});
+    expect(listeners.size).toBe(1);
+    const collected = collect(stream);
+
+    for (const listener of listeners) listener();
+    const result = await Promise.race([
+      collected.then(() => stream.result()),
+      new Promise<undefined>((resolve) => setTimeout(resolve, 250)),
+    ]);
+
+    expect(result?.stopReason).toBe("error");
+    expect(result?.errorMessage).toBe(
+      `${LLM_RESUME_STALL_MESSAGE_PREFIX}: no provider event within 40ms after the system resumed.`,
+    );
+    expect(signals[0]?.aborted).toBe(true);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("disarms the post-resume stall watchdog when a provider event arrives in time", async () => {
+    const listeners = new Set<() => void>();
+    const innerStream = createAssistantMessageEventStream();
+    const wrapped = withLLMStreamTimeouts(
+      (() => innerStream) as StreamFn,
+      { firstEventTimeoutMs: 0, idleTimeoutMs: 0 },
+      {
+        onResume(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        stallMs: 50,
+      },
+    );
+
+    const stream = await wrapped(fakeModel(), CONTEXT, {});
+    const collected = collect(stream);
+    for (const listener of listeners) listener();
+
+    setTimeout(() => {
+      const partial = assistant("alive", "stop");
+      innerStream.push({ type: "start", partial });
+    }, 15);
+    setTimeout(() => {
+      const final = assistant("alive", "stop");
+      innerStream.push({ type: "done", reason: "stop", message: final });
+      innerStream.end();
+    }, 80);
+
+    const result = await collected.then(() => stream.result());
+    expect(result.stopReason).toBe("stop");
+    expect(result.content).toEqual([{ type: "text", text: "alive" }]);
+    expect(listeners.size).toBe(0);
   });
 
   it("fails a never-answered request as a retryable error within the first-event bound", async () => {

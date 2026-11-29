@@ -23,6 +23,8 @@ import {
   type LLMRequestSettledEvent,
   type LLMRetryEvent,
 } from "../../../src/pi-turn-runner/llm-retry.js";
+import type { LLMNetworkRecovery } from "../../../src/pi-turn-runner/network-recovery.js";
+import { TurnMetricsRecorder } from "../../../src/pi-turn-runner/metrics.js";
 
 function fakeModel(provider = "fake-provider"): Model<any> {
   return {
@@ -1852,5 +1854,350 @@ describe("backoff hints from the provider error", () => {
     );
 
     expect(delays).toEqual([500]);
+  });
+});
+
+describe("withLLMRetry network offline wait and system resume recovery", () => {
+  function fakeNetworkRecovery(overrides: {
+    offline?: boolean | (() => boolean);
+    maxOfflineWaitMs?: number;
+  } = {}) {
+    const resumeListeners = new Set<() => void>();
+    const onlineListeners = new Set<() => void>();
+    const reachableUrls: Array<string | undefined> = [];
+    const recovery: LLMNetworkRecovery = {
+      maxOfflineWaitMs: overrides.maxOfflineWaitMs ?? 6 * 60 * 60 * 1_000,
+      markReachable(url) {
+        reachableUrls.push(url);
+      },
+      async isOffline() {
+        return typeof overrides.offline === "function"
+          ? overrides.offline()
+          : (overrides.offline ?? true);
+      },
+      onResume(listener) {
+        resumeListeners.add(listener);
+        return () => resumeListeners.delete(listener);
+      },
+      onOnline(listener) {
+        onlineListeners.add(listener);
+        return () => onlineListeners.delete(listener);
+      },
+    };
+    return {
+      recovery,
+      reachableUrls,
+      resumeListeners,
+      onlineListeners,
+      fireResume: () => {
+        for (const l of [...resumeListeners]) l();
+      },
+      fireOnline: () => {
+        for (const l of [...onlineListeners]) l();
+      },
+    };
+  }
+
+  it("preserves ncode's extended default retry budget", () => {
+    expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
+      maxRetries: 100,
+      baseDelayMs: 1_000,
+      maxDelayMs: 30_000,
+      maxRetryElapsedMs: 3_600_000,
+    });
+  });
+
+  it("waits in offline mode without consuming maxRetries and recovers once back online", async () => {
+    let now = 1_000;
+    let attempts = 0;
+    const events: LLMRetryEvent[] = [];
+    const { recovery, reachableUrls, resumeListeners } = fakeNetworkRecovery({
+      offline: () => attempts < 4,
+    });
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts <= 3) {
+        return errorStream("TypeError: fetch failed (ENETUNREACH)");
+      }
+      return successStream("back online");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 1, baseDelayMs: 100, maxDelayMs: 500, maxRetryElapsedMs: 5_000 },
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          now += ms;
+        },
+        observer: (event: LLMRetryEvent) => {
+          events.push(event);
+        },
+        networkRecovery: recovery,
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    const collected = await collectEvents(out);
+    const final = await out.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(final.content).toEqual([{ type: "text", text: "back online" }]);
+    expect(attempts).toBe(4);
+    expect(reachableUrls).toEqual(["https://example.invalid"]);
+    expect(resumeListeners.size).toBe(0);
+    expect(collected.at(-1)?.type).toBe("done");
+
+    const waitingEvents = events.filter((e) => e.status === "waiting");
+    expect(waitingEvents).toHaveLength(3);
+    expect(waitingEvents.every((e) => e.waitingFor === "network")).toBe(true);
+    expect(waitingEvents.map((e) => e.retryAttempt)).toEqual([0, 0, 0]);
+    expect(events.at(-1)?.status).toBe("recovered");
+  });
+
+  it("wakes immediately from offline wait when onOnline fires", async () => {
+    let attempts = 0;
+    const { recovery, fireOnline } = fakeNetworkRecovery({ offline: true });
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts === 1) return errorStream("TypeError: fetch failed");
+      return successStream("woke up");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 1, baseDelayMs: 60_000, maxDelayMs: 60_000, maxRetryElapsedMs: 60_000 },
+        sleep: async (_ms: number, signal?: AbortSignal) =>
+          new Promise<void>((_resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new Error("aborted"));
+              return;
+            }
+            signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
+              once: true,
+            });
+          }),
+        networkRecovery: recovery,
+      }),
+    );
+
+    const outPromise = Promise.resolve(wrapped(fakeModel(), CONTEXT, {}));
+    // Give the first attempt + isOffline a tick to enter sleepWithNetworkWake.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    fireOnline();
+    const out = await outPromise;
+    await collectEvents(out);
+    const final = await out.result();
+
+    expect(attempts).toBe(2);
+    expect(final.stopReason).toBe("stop");
+    expect(final.content).toEqual([{ type: "text", text: "woke up" }]);
+  });
+
+  it("resets the offline wait deadline and backoff after system resume", async () => {
+    let now = 0;
+    let attempts = 0;
+    const delays: number[] = [];
+    const { recovery, fireResume } = fakeNetworkRecovery({
+      offline: true,
+      maxOfflineWaitMs: 10_000,
+    });
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts <= 3) return errorStream("TypeError: fetch failed");
+      return successStream("survived sleep");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        random: () => 1,
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          delays.push(ms);
+          if (attempts === 1) {
+            // Simulate sleeping 60s (far past maxOfflineWaitMs=10s) and firing resume.
+            now += 60_000;
+            fireResume();
+          } else {
+            now += ms;
+          }
+        },
+        networkRecovery: recovery,
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(out);
+    const final = await out.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(attempts).toBe(4);
+    // Backoff restarted at 1_000ms after resume instead of escalating from attempt 2.
+    expect(delays).toEqual([1_000, 1_000, 2_000]);
+  });
+
+  it("exhausts offline wait once maxOfflineWaitMs elapses without a system resume", async () => {
+    let now = 0;
+    let attempts = 0;
+    const events: LLMRetryEvent[] = [];
+    const { recovery } = fakeNetworkRecovery({
+      offline: true,
+      maxOfflineWaitMs: 3_500,
+    });
+
+    const inner = (async () => {
+      attempts += 1;
+      return errorStream("TypeError: fetch failed");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        random: () => 1,
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          now += ms;
+        },
+        observer: (event: LLMRetryEvent) => {
+          events.push(event);
+        },
+        networkRecovery: recovery,
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(out);
+    const final = await out.result();
+
+    expect(final.stopReason).toBe("error");
+    // Attempt 1 fails at 0 (waits 1000ms) -> Attempt 2 fails at 1000 (waits 2000ms) ->
+    // Attempt 3 fails at 3000 (waits 4000ms) -> Attempt 4 fails at 7000 (> 3500ms cap) -> exhausted.
+    expect(attempts).toBe(4);
+    expect(events.at(-1)?.status).toBe("exhausted");
+  });
+
+  it("cancels offline wait cleanly when caller aborts", async () => {
+    const controller = new AbortController();
+    const events: LLMRetryEvent[] = [];
+    const { recovery } = fakeNetworkRecovery({ offline: true });
+
+    const inner = (async () => errorStream("TypeError: fetch failed")) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        observer: (event: LLMRetryEvent) => {
+          events.push(event);
+          if (event.status === "waiting" && event.waitingFor === "network") {
+            controller.abort(new Error("user cancelled"));
+          }
+        },
+        sleep: async (_ms: number, signal?: AbortSignal) =>
+          new Promise<void>((_resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new Error("aborted"));
+              return;
+            }
+            signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
+              once: true,
+            });
+          }),
+        networkRecovery: recovery,
+      }),
+    );
+
+    await expect(wrapped(fakeModel(), CONTEXT, { signal: controller.signal })).rejects.toThrow(
+      "user cancelled",
+    );
+    expect(events.at(-1)?.status).toBe("cancelled");
+  });
+
+  it("restarts the normal retry elapsed window when the machine sleeps during backoff", async () => {
+    let now = 0;
+    let attempts = 0;
+    const { recovery, fireResume } = fakeNetworkRecovery({ offline: false });
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts <= 2) return errorStream("[Error] 503 Service Unavailable");
+      return successStream("recovered after sleep");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 5, baseDelayMs: 1_000, maxDelayMs: 5_000, maxRetryElapsedMs: 10_000 },
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          if (attempts === 1) {
+            // Wall clock jumps 2 hours during sleep (well past maxRetryElapsedMs=10s).
+            now += 2 * 60 * 60 * 1_000;
+            fireResume();
+          } else {
+            now += ms;
+          }
+        },
+        networkRecovery: recovery,
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(out);
+    const final = await out.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(final.content).toEqual([{ type: "text", text: "recovered after sleep" }]);
+    expect(attempts).toBe(3);
+  });
+
+  it("records pi_llm_offline_wait_total instead of pi_llm_retry_total for network offline waits", () => {
+    const counters: Array<{ name: string; value: number; labels?: Record<string, string> }> = [];
+    const histograms: Array<{ name: string; value: number; labels?: Record<string, string> }> = [];
+    const recorder = new TurnMetricsRecorder(
+      {
+        client: {
+          counter(name: string, value: number, labels?: Record<string, string>) {
+            counters.push({ name, value, labels });
+          },
+          histogram(name: string, value: number, labels?: Record<string, string>) {
+            histograms.push({ name, value, labels });
+          },
+          gauge() {},
+        },
+        nowMs: () => 1_000,
+        bumpActiveTurns() {},
+      } as never,
+      "tui",
+      fakeModel(),
+      {
+        sessionId: "session-1",
+        turnId: "turn-1",
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+      },
+    );
+
+    recorder.observeRetry({
+      sessionId: "session-1",
+      turnId: "turn-1",
+      callId: "call-1",
+      scope: "agent",
+      status: "waiting",
+      retryAttempt: 0,
+      maxRetries: 100,
+      requestAttempt: 1,
+      delayMs: 1_000,
+      waitingFor: "network",
+      error: { reason: "network", message: "fetch failed" },
+    });
+
+    expect(counters).toHaveLength(1);
+    expect(counters[0]?.name).toBe("pi_llm_offline_wait_total");
+    expect(counters[0]?.labels?.scope).toBe("agent");
+    expect(histograms).toHaveLength(0);
   });
 });

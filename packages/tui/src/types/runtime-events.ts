@@ -158,6 +158,7 @@ export type TuiLlmRetryEvent = TuiRuntimeEventBase & {
   requestAttempt: number;
   delayMs?: number;
   nextRetryAtMs?: number;
+  waitingFor?: 'network';
   error?: {
     reason: SessionLLMRetryReason;
     code?: number;

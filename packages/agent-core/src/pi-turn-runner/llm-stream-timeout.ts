@@ -41,8 +41,18 @@ export interface LLMStreamTimeoutConfig {
   readonly streamIdleTimeoutMs?: number;
 }
 
+export const LLM_RESUME_STALL_TIMEOUT_MS = 20_000;
+
 /** Marker included in every synthesized timeout message; matches the shared timeout classifier. */
 export const LLM_STREAM_TIMEOUT_MESSAGE_PREFIX = 'LLM request timed out';
+
+/** Marker included in synthesized post-resume stalled stream errors; matches the shared network classifier. */
+export const LLM_RESUME_STALL_MESSAGE_PREFIX = 'LLM network connection lost after system resume';
+
+export interface LLMStreamResumeWatch {
+  readonly onResume: (listener: () => void) => () => void;
+  readonly stallMs: number;
+}
 
 /**
  * Resolve effective timeouts. Precedence: explicit host config, then the
@@ -78,9 +88,11 @@ export function resolveLLMStreamTimeouts(
 export function withLLMStreamTimeouts(
   inner: StreamFn | undefined,
   timeouts: LLMStreamTimeouts,
+  resume?: LLMStreamResumeWatch,
 ): StreamFn {
   const base = inner ?? streamSimple;
-  if (timeouts.firstEventTimeoutMs <= 0 && timeouts.idleTimeoutMs <= 0) return base;
+  const resumeWatch = resume && resume.stallMs > 0 ? resume : undefined;
+  if (timeouts.firstEventTimeoutMs <= 0 && timeouts.idleTimeoutMs <= 0 && !resumeWatch) return base;
   return ((model, context, options) => {
     const callerSignal = options?.signal;
     const controller = new AbortController();
@@ -88,6 +100,7 @@ export function withLLMStreamTimeouts(
     let finished = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastPartial: AssistantMessage | undefined;
+    let unsubscribeResume: (() => void) | undefined;
     // Resolves when the wrapper is finished for any reason, so the read loop
     // below stops even if the inner stream ignores the abort and never yields
     // or settles again.
@@ -114,16 +127,21 @@ export function withLLMStreamTimeouts(
       finished = true;
       clearTimer();
       callerSignal?.removeEventListener('abort', onCallerAbort);
+      const unsub = unsubscribeResume;
+      unsubscribeResume = undefined;
+      unsub?.();
       signalStopped();
     };
-    const arm = (ms: number, phase: 'first' | 'idle') => {
+    const arm = (ms: number, phase: 'first' | 'idle' | 'resume') => {
       clearTimer();
       if (ms <= 0 || finished) return;
       timer = setTimeout(() => {
         if (finished || callerSignal?.aborted) return;
         finish();
         const message = timeoutMessage(phase, ms);
-        controller.abort(new LLMStreamTimeoutError(message));
+        controller.abort(
+          phase === 'resume' ? new Error(message) : new LLMStreamTimeoutError(message),
+        );
         const error: AssistantMessage = {
           ...snapshot(lastPartial, model),
           stopReason: 'error',
@@ -142,6 +160,10 @@ export function withLLMStreamTimeouts(
     } else {
       callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
       arm(timeouts.firstEventTimeoutMs, 'first');
+      unsubscribeResume = resumeWatch?.onResume(() => {
+        if (finished || callerSignal?.aborted) return;
+        arm(resumeWatch.stallMs, 'resume');
+      });
     }
 
     void (async () => {
@@ -234,7 +256,10 @@ export class LLMStreamTimeoutError extends Error {
   override readonly name = 'TimeoutError';
 }
 
-function timeoutMessage(phase: 'first' | 'idle', ms: number): string {
+function timeoutMessage(phase: 'first' | 'idle' | 'resume', ms: number): string {
+  if (phase === 'resume') {
+    return `${LLM_RESUME_STALL_MESSAGE_PREFIX}: no provider event within ${ms}ms after the system resumed.`;
+  }
   return phase === 'first'
     ? `${LLM_STREAM_TIMEOUT_MESSAGE_PREFIX}: no response from the provider within ${ms}ms. ` +
         `Raise it with ${LLM_FIRST_EVENT_TIMEOUT_ENV} (milliseconds, 0 disables) or the host's per-model firstEventTimeoutMs.`
