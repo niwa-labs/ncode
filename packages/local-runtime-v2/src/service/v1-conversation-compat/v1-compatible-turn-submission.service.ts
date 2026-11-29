@@ -100,6 +100,7 @@ export function createV1CompatibleTurnSubmission(
             provenance: turnProvenance(input),
             producerId: input.producerId,
             idempotencyKey: input.idempotencyKey,
+            ...(input.receiptAliases?.length ? { receiptAliases: input.receiptAliases } : {}),
             ...(input.requestedTurnId ? { requestedTurnId: input.requestedTurnId } : {}),
             preDelivery: input.preDelivery,
             ...(input.expectActiveTurnId

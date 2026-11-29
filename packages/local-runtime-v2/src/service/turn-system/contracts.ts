@@ -32,6 +32,7 @@ import type {
   TurnAdmissionPolicy,
   TurnAdmissionRejectionReason,
   TurnAdmissionUserInputResume,
+  TurnClientRequestBinding,
   TurnIngressReceipt,
   TurnSessionAdmissionCapability,
 } from './admission-contracts.js';
@@ -156,6 +157,7 @@ export interface TurnMessageSubmission {
   readonly provenance: AgentHostTurnProvenance;
   readonly requestedTurnId?: string;
   readonly clientRequestId?: string;
+  readonly receiptAliases?: readonly string[];
   readonly clientIntent?: string;
   /** Explicit foreground recovery, independent of a one-shot Plan mode change. */
   readonly resumePausedQueue?: boolean;
@@ -844,6 +846,10 @@ export interface TurnSystemOwner {
   readonly maintenance: SessionMaintenanceGuard;
   readonly receipts: {
     findReceipt(turnId: string): Promise<TurnIngressReceipt | undefined>;
+    findClientRequestBindings(input: {
+      readonly sessionId: string;
+      readonly clientRequestIds: readonly string[];
+    }): Promise<readonly TurnClientRequestBinding[]>;
   };
   readonly trustedEditSubmission: {
     submit(input: ConversationEditAdmissionInput): Promise<ConversationEditAdmissionResult>;

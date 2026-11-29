@@ -26,6 +26,7 @@ export type FakeCliService = CliService & {
 	abortSession: Mock;
 	createSession: Mock;
 	getSession: Mock;
+	getSessionActivity: Mock;
 	listPendingPermissions: Mock;
 };
 
@@ -54,6 +55,15 @@ export function makeFakeCliService(): FakeCliService {
 		listSessions: vi.fn(asyncRecord('listSessions', { sessions: [], hasMore: false })),
 		createSession: vi.fn(asyncRecord('createSession', { session: { id: 's-1' } })),
 		getSession: vi.fn(asyncRecord('getSession', { session: undefined })),
+		getSessionActivity: vi.fn(
+			asyncRecord('getSessionActivity', {
+				state: 0,
+				items: [],
+				sessionCount: 1,
+				truncated: false,
+				checkedAtMs: 1_000,
+			}),
+		),
 		getMessages: vi.fn(asyncRecord('getMessages', { messages: [] })),
 		replyPermission: vi.fn(asyncRecord('replyPermission', { success: true })),
 		listPendingPermissions: vi.fn(asyncRecord('listPendingPermissions', { requests: [] })),

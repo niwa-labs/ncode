@@ -64,7 +64,12 @@ type LocalRuntimeBackgroundTaskStatus =
   | "canceled"
   | "lost";
 
-interface LocalRuntimeBackgroundTaskView {
+export interface LocalRuntimeBackgroundTaskNotificationView {
+  readonly state: "pending" | "settled";
+  readonly turnId?: string;
+}
+
+export interface LocalRuntimeBackgroundTaskView {
   readonly taskId: string;
   readonly kind: "bash" | "subagent" | "workflow" | "custom";
   readonly status: LocalRuntimeBackgroundTaskStatus;
@@ -78,13 +83,16 @@ interface LocalRuntimeBackgroundTaskView {
   readonly endedAt?: number;
   readonly deliveredAt?: number;
   readonly lastError?: { readonly message: string };
+  readonly notification?: LocalRuntimeBackgroundTaskNotificationView;
 }
 
-interface LocalRuntimeBackgroundTaskQuery {
+export interface LocalRuntimeBackgroundTaskQuery {
   readonly ownerSessionId: string;
   readonly statuses?: readonly LocalRuntimeBackgroundTaskStatus[];
   readonly kinds?: readonly LocalRuntimeBackgroundTaskView["kind"][];
   readonly undeliveredOnly?: boolean;
+  readonly excludeDeliveryDeferred?: boolean;
+  readonly includeNotification?: boolean;
   readonly limit?: number;
 }
 

@@ -1450,6 +1450,11 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['getSessionCacheWarmingStatus']>>> {
 		return this.invoke('getSessionCacheWarmingStatus', ...params);
 	}
+	getSessionActivity(
+		...params: RemoteCallParams<'getSessionActivity'>
+	): Promise<Awaited<ReturnType<CliService['getSessionActivity']>>> {
+		return this.invoke('getSessionActivity', ...params);
+	}
 	requestCompaction(
 		...params: RemoteCallParams<'requestCompaction'>
 	): Promise<Awaited<ReturnType<CliService['requestCompaction']>>> {

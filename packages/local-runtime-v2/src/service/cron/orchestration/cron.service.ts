@@ -12,6 +12,7 @@ import type {
   CronRunViewStatus,
   CronRunViewTriggerSource,
   CronService,
+  CronSessionWake,
   CronDefinitionRecord,
   CronDefinitionRepository,
   CronRun,
@@ -220,6 +221,37 @@ class SchedulerBackedCronService implements CronService {
       hasMore: page.hasMore,
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
     };
+  }
+
+  listSessionWakes(sessionId: string): CronSessionWake[] {
+    const wakes: CronSessionWake[] = [];
+    let before: { createdAtMs: number; cronId: string } | undefined;
+    do {
+      const page = this.deps.definitions.listPage({
+        sessionId,
+        ...(before ? { before } : {}),
+        take: 100,
+      });
+      for (const definition of page) {
+        if (this.deps.runs.hasPendingForCronId(definition.cronId)) {
+          wakes.push({ cronId: definition.cronId, kind: 'run' });
+        }
+        const job = this.deps.scheduler.inspect(definition.schedulerId);
+        if (job?.state === 'active' && job.nextRunAtMs !== undefined) {
+          wakes.push({
+            cronId: definition.cronId,
+            kind: 'schedule',
+            nextRunAtMs: job.nextRunAtMs,
+          });
+        }
+      }
+      const last = page.at(-1);
+      before =
+        page.length === 100 && last
+          ? { createdAtMs: last.createdAtMs, cronId: last.cronId }
+          : undefined;
+    } while (before);
+    return wakes;
   }
 
   private toDefinitionView(definition: CronDefinitionRecord): CronDefinitionView {

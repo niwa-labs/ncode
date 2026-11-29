@@ -1,3 +1,8 @@
+import {
+  SessionActivityItemKind,
+  SessionActivityState,
+  type GetSessionActivityResp,
+} from '@mavis/local-runtime-v2/cli-service';
 import { subscriptionWaitText } from '@mavis/shared/llm-retry-event';
 import { compactionProgressText } from '@mavis/shared/global-events';
 import { createLogger } from '@mavis/logging';
@@ -187,11 +192,18 @@ interface TuiAcpSessionHistoryParams {
   readonly limit?: number;
 }
 
+const DEFAULT_SETTLE_MAX_WAIT_MS = 600_000;
+const DEFAULT_SETTLE_POLL_MS = 1_000;
+
 export interface CreateTuiAcpAgentOptions {
   readonly runtime: TuiAcpRuntime;
   readonly version: string;
   readonly createTurnId?: () => string;
   readonly runtimeEventProjectionTimeoutMs?: number;
+  readonly settle?: {
+    readonly maxWaitMs?: number;
+    readonly pollMs?: number;
+  };
 }
 
 export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentApp {
@@ -1513,6 +1525,31 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       }
     };
 
+    const continuationTurnIds: string[] = [];
+    const recordContinuationTurn = (continuationTurnId: string | undefined): void => {
+      if (continuationTurnId && !continuationTurnIds.includes(continuationTurnId)) {
+        continuationTurnIds.push(continuationTurnId);
+      }
+      if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
+        activePrompt.steerableTurnId = continuationTurnId;
+      }
+    };
+    const settlePrompt = async (
+      stopReason: 'end_turn' | 'cancelled',
+    ): Promise<'end_turn' | 'cancelled'> => {
+      if (stopReason !== 'end_turn') return stopReason;
+      return followSettledTurns({
+        runtime: options.runtime,
+        sessionId: active.session.sessionId,
+        followedTurnIds: [turnId, ...continuationTurnIds],
+        signal: promptController.signal,
+        continuation: activePrompt.continuation,
+        onSessionEvent,
+        onFollowTurn: recordContinuationTurn,
+        settle: options.settle ?? {},
+      });
+    };
+
     try {
       if (promptController.signal.aborted) return { stopReason: 'cancelled' };
       const result = await executeTuiInteractiveTurn({
@@ -1546,17 +1583,18 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           signal: promptController.signal,
           continuation: activePrompt.continuation,
           onSessionEvent,
-          onSteerableTurnChange: (continuationTurnId) => {
-            if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
-              activePrompt.steerableTurnId = continuationTurnId;
-            }
-          },
+          onSteerableTurnChange: recordContinuationTurn,
         });
+        const settledStopReason = await settlePrompt(followed.stopReason);
         await Promise.all(pendingUpdates);
-        return respond(followed.stopReason, result.outcome, followed.continuationTurnIds);
+        return respond(settledStopReason, result.outcome, continuationTurnIds);
+      }
+      if (result.status === 'succeeded') {
+        const settledStopReason = await settlePrompt('end_turn');
+        await Promise.all(pendingUpdates);
+        return respond(settledStopReason, result.outcome, continuationTurnIds);
       }
       await Promise.all(pendingUpdates);
-      if (result.status === 'succeeded') return respond('end_turn', result.outcome);
       if (result.status === 'cancelled') return respond('cancelled', result.outcome);
       if (result.status === 'limit_exceeded') return respond('max_turn_requests', result.outcome);
       const failure = result.outcome.error;
@@ -3052,6 +3090,119 @@ function isQuestionnaireContinuation(result: TuiRunResult): boolean {
     error?.code === 'QUESTION_REQUIRED' ||
     error?.message.includes('Questionnaire requires user input') === true
   );
+}
+
+async function followSettledTurns(input: {
+  readonly runtime: TuiAcpRuntime;
+  readonly sessionId: string;
+  readonly followedTurnIds: readonly string[];
+  readonly signal: AbortSignal;
+  readonly continuation: TuiAcpPromptContinuation;
+  readonly onSessionEvent: (event: TuiStreamEvent) => void;
+  readonly onFollowTurn: (turnId: string | undefined) => void;
+  readonly settle: { readonly maxWaitMs?: number; readonly pollMs?: number };
+  readonly now?: () => number;
+}): Promise<'end_turn' | 'cancelled'> {
+  const now = input.now ?? Date.now;
+  const pollMs = input.settle.pollMs ?? DEFAULT_SETTLE_POLL_MS;
+  const deadline = now() + (input.settle.maxWaitMs ?? DEFAULT_SETTLE_MAX_WAIT_MS);
+  const followed = new Set(input.followedTurnIds);
+  let seenActivity = false;
+
+  while (!input.signal.aborted) {
+    let turnId = input.continuation.takeStartedTurn(followed);
+    if (!turnId) {
+      if (typeof input.runtime.getSessionActivity !== 'function') return 'end_turn';
+      let activity: GetSessionActivityResp | undefined;
+      try {
+        activity = await input.runtime.getSessionActivity(input.sessionId);
+      } catch {
+        if (!seenActivity) return 'end_turn';
+      }
+      seenActivity = true;
+      if (activity) {
+        turnId = activity.items?.find(
+          (item) =>
+            item.kind === SessionActivityItemKind.Turn &&
+            item.sessionId === input.sessionId &&
+            item.refId !== undefined &&
+            !followed.has(item.refId),
+        )?.refId;
+        if (
+          !turnId &&
+          !hasPendingActivity(activity, deadline) &&
+          !input.continuation.hasOpenQuestionnaire()
+        ) {
+          return 'end_turn';
+        }
+      }
+    }
+    if (turnId) {
+      followed.add(turnId);
+      await followTurn(input, turnId);
+      continue;
+    }
+    if (now() >= deadline) return 'end_turn';
+    await input.continuation.waitForEvent(input.signal, pollMs);
+  }
+  return 'cancelled';
+}
+
+async function followTurn(
+  input: {
+    readonly runtime: TuiAcpRuntime;
+    readonly sessionId: string;
+    readonly signal: AbortSignal;
+    readonly onSessionEvent: (event: TuiStreamEvent) => void;
+    readonly onFollowTurn: (turnId: string | undefined) => void;
+  },
+  turnId: string,
+): Promise<void> {
+  input.onFollowTurn(turnId);
+  try {
+    for await (const event of input.runtime.watchSessionTurn(
+      input.sessionId,
+      turnId,
+      input.signal,
+    )) {
+      input.onSessionEvent(event);
+      if (isSessionTurnTerminal(event)) return;
+    }
+  } catch (error) {
+    if (!input.signal.aborted) throw error;
+  } finally {
+    input.onFollowTurn(undefined);
+    if (input.signal.aborted) {
+      await input.runtime
+        .abortSession({ id: input.sessionId, turnId })
+        .catch(() => undefined);
+    }
+  }
+}
+
+function hasPendingActivity(activity: GetSessionActivityResp, deadlineMs: number): boolean {
+  if (activity.truncated === true) return true;
+  const items = activity.items ?? [];
+  switch (activity.state) {
+    case SessionActivityState.Idle:
+      return false;
+    case SessionActivityState.WaitingForUser:
+      return items.some(
+        (item) =>
+          item.kind === SessionActivityItemKind.Questionnaire ||
+          item.kind === SessionActivityItemKind.Permission,
+      );
+    case SessionActivityState.Scheduled:
+      return items.some(
+        (item) =>
+          item.kind === SessionActivityItemKind.CronSchedule &&
+          item.detail === 'self_reminder' &&
+          item.atMs !== undefined &&
+          Number(item.atMs) <= deadlineMs,
+      );
+    default:
+      return true;
+  }
 }
 
 function isSessionTurnTerminal(event: TuiStreamEvent): boolean {

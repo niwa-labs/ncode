@@ -91,6 +91,10 @@ export class SqliteCronDefinitionRepository implements CronDefinitionRepository 
     if (query.agentName !== undefined) {
       filters.push(eq(cronDefinitions.agentName, text(query.agentName, 'agentName')));
     }
+    if (query.sessionId !== undefined) {
+      filters.push(eq(cronDefinitions.sessionTargetMode, 'sessionId'));
+      filters.push(eq(cronDefinitions.targetSessionId, text(query.sessionId, 'sessionId')));
+    }
     if (query.before) {
       timestamp(query.before.createdAtMs, 'before.createdAtMs');
       text(query.before.cronId, 'before.cronId');

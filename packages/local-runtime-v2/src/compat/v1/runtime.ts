@@ -3,9 +3,11 @@ import type {
   PromptSnapshotSource,
 } from "@mavis/agent-runtime";
 import {
+  backgroundTaskNotificationReceiptId,
   buildCompressedModelImageFromBuffer,
   closeAgentDb,
   createUserStopCascade,
+  isTaskDeliverySuppressed,
   type UserStopCascade,
   createLocalWorkspaceGitFacade,
   emitSubagentTelemetry,
@@ -43,8 +45,11 @@ import type {
 
 import type {
   LocalRuntimeApplication,
+  LocalRuntimeBackgroundTaskNotificationView,
+  LocalRuntimeBackgroundTaskView,
   MiniAppPresenter,
 } from "../../application/session/process-local-application-contract.js";
+import type { TurnClientRequestBinding } from "../../service/turn-system/admission-contracts.js";
 import type {
   AgentStorageLockScope,
   AgentSystemFactCallbacks,
@@ -338,6 +343,7 @@ export interface V1ServiceCompatibility extends V1ProcessLocalSupport {
       readonly ownerId: string;
       isOwnerAlive(ownerId: string): boolean | undefined;
     }): void;
+    bindNotificationReceipts?(receipts: BackgroundTaskNotificationReceiptReader): void;
     recover(recoveredTurnIds: readonly string[]): Promise<boolean | void>;
     pollRecovery(): Promise<boolean>;
     readonly userStop: UserStopCascade;
@@ -454,7 +460,8 @@ export function createV1RuntimeCompatibility(
     }),
     createServiceCompatibility: (host, options) => {
       const api = host.apiHost;
-      const processLocal = createV1ProcessLocalSupport(host);
+      const notifications = createBackgroundTaskNotificationProjection(api);
+      const processLocal = createV1ProcessLocalSupport(host, notifications);
       return {
         ...processLocal,
         sandbox: {
@@ -516,6 +523,7 @@ export function createV1RuntimeCompatibility(
         backgroundTasks: {
           bindRuntimeOwner: (owner) =>
             api.backgroundTaskService.bindRuntimeOwner(owner),
+          bindNotificationReceipts: (receipts) => notifications.bind(receipts),
           recover: async (recoveredTurnIds) => {
             await api.backgroundTaskService.reconcileStartupLostTasks({
               recoveredTurnIds,
@@ -647,15 +655,17 @@ interface V1ProcessLocalSupport {
 
 function createV1ProcessLocalSupport(
   host: CreatedLocalRuntimeHost,
+  notifications: BackgroundTaskNotificationProjection,
 ): V1ProcessLocalSupport {
   return {
-    peripherals: createPeripheralApplication(host),
+    peripherals: createPeripheralApplication(host, notifications),
     skills: host.apiHost.skillService,
   };
 }
 
 function createPeripheralApplication(
   host: CreatedLocalRuntimeHost,
+  notifications: BackgroundTaskNotificationProjection,
 ): V1ProcessLocalPeripheralApplication {
   const questionnaires = new LocalQuestionnaireService(
     host.apiHost.questionnaireServiceDeps(),
@@ -743,21 +753,124 @@ function createPeripheralApplication(
         statuses,
         kinds,
         undeliveredOnly,
+        excludeDeliveryDeferred,
+        includeNotification,
         limit,
-      }) =>
-        (
+      }) => {
+        const items = (
           await host.apiHost.backgroundTaskService.list({
             ownerSessionId,
             ...(statuses ? { statuses: [...statuses] } : {}),
             ...(kinds ? { kinds: [...kinds] } : {}),
             ...(undeliveredOnly !== undefined ? { undeliveredOnly } : {}),
+            ...(excludeDeliveryDeferred !== undefined
+              ? { excludeDeliveryDeferred }
+              : {}),
             limit: Math.min(Math.max(1, limit ?? 50), 100),
             orderBy: "updated_at",
             order: "desc",
           })
-        ).items,
+        ).items;
+        return includeNotification
+          ? notifications.annotate(ownerSessionId, items)
+          : items;
+      },
     },
   };
+}
+
+export interface BackgroundTaskNotificationReceiptReader {
+  findClientRequestBindings(input: {
+    readonly sessionId: string;
+    readonly clientRequestIds: readonly string[];
+  }): Promise<readonly TurnClientRequestBinding[]>;
+}
+
+interface BackgroundTaskNotificationProjection {
+  bind(receipts: BackgroundTaskNotificationReceiptReader): void;
+  annotate(
+    ownerSessionId: string,
+    items: readonly LocalRuntimeBackgroundTaskView[],
+  ): Promise<readonly LocalRuntimeBackgroundTaskView[]>;
+}
+
+const TERMINAL_BACKGROUND_TASK_STATUSES = new Set<
+  LocalRuntimeBackgroundTaskView["status"]
+>(["succeeded", "failed", "canceled", "lost"]);
+
+function createBackgroundTaskNotificationProjection(
+  api: CreatedLocalRuntimeHost["apiHost"],
+): BackgroundTaskNotificationProjection {
+  let receipts: BackgroundTaskNotificationReceiptReader | undefined;
+  return {
+    bind: (next) => {
+      receipts = next;
+    },
+    annotate: async (ownerSessionId, items) => {
+      const terminal = items.filter((task) =>
+        TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status),
+      );
+      if (!receipts || terminal.length === 0) return items;
+      const receiptIds = terminal.map(({ taskId }) =>
+        backgroundTaskNotificationReceiptId(taskId),
+      );
+      let bindings: readonly TurnClientRequestBinding[];
+      try {
+        bindings = await receipts.findClientRequestBindings({
+          sessionId: ownerSessionId,
+          clientRequestIds: receiptIds,
+        });
+      } catch (error) {
+        try {
+          api.matrixLogger?.warn(
+            {
+              sessionId: ownerSessionId,
+              turnId: "background-task-notification",
+            },
+            `Background Task notification receipts could not be read: ${String(error)}`,
+          );
+        } catch {
+          // Diagnostic failures must not fail background task listing.
+        }
+        return items;
+      }
+      const byRequestId = new Map(
+        bindings.map((binding) => [binding.clientRequestId, binding]),
+      );
+      return items.map((task) => {
+        if (!TERMINAL_BACKGROUND_TASK_STATUSES.has(task.status)) return task;
+        const binding = byRequestId.get(
+          backgroundTaskNotificationReceiptId(task.taskId),
+        );
+        return {
+          ...task,
+          notification: resolveBackgroundTaskNotificationState(
+            api,
+            task,
+            binding,
+          ),
+        };
+      });
+    },
+  };
+}
+
+function resolveBackgroundTaskNotificationState(
+  api: CreatedLocalRuntimeHost["apiHost"],
+  task: LocalRuntimeBackgroundTaskView,
+  binding: TurnClientRequestBinding | undefined,
+): LocalRuntimeBackgroundTaskNotificationView {
+  if (binding) {
+    return { state: "settled", turnId: binding.turnId };
+  }
+  if (
+    task.deliveredAt !== undefined ||
+    isTaskDeliverySuppressed(api, task.taskId) ||
+    task.metadata?.deliveryDeferred === true
+  ) {
+    return { state: "settled" };
+  }
+  return { state: "pending" };
 }
 
 type ThreadGoalIntegration = CreatedLocalRuntimeHost["apiHost"]["threadGoal"];

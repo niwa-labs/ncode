@@ -27,6 +27,7 @@ import type {
   CliSendMessageOptions,
   ConversationSteerInput,
   ConversationSteerResult,
+  GetSessionActivityResp,
   SessionPermissionModeEntry,
   SessionToolPolicyOrigin,
   SetModeResult,
@@ -398,6 +399,7 @@ export interface TuiAccountStatusOptions {
 
 export interface TuiInspectionPort {
   getSessionUsage(sessionId: string): Promise<TuiSessionUsage>;
+  getSessionActivity?(sessionId: string): Promise<GetSessionActivityResp>;
   /**
    * Durable liveness probe (incident 2026-11-15): the admitted active Turn
    * and the latest turn activity from the ingress ledger — "is a Turn

@@ -33,6 +33,8 @@ import type {
   GetPeekContextResult as GetPeekContextResp,
   GetQueueItemInput as GetQueueItemReq,
   GetQueueItemResult as GetQueueItemResp,
+  GetSessionActivityInput as GetSessionActivityReq,
+  GetSessionActivityResult as GetSessionActivityResp,
   GetSessionForkOptionsInput as GetSessionForkOptionsReq,
   GetSessionForkOptionsResult as GetSessionForkOptionsResp,
   GetSessionUsageInput as GetSessionUsageReq,
@@ -94,6 +96,7 @@ import type {
 import type { TurnStatusSnapshot } from "../application/conversation/conversation-application.js";
 import type { RuntimeApplications } from "../application/initialize.js";
 import type { LocalRuntimeApplication } from "../application/session/process-local-application-contract.js";
+import type { SessionActivityApplication } from "../application/session/session-activity-application.js";
 import type {
   AcpPermissionMode,
   SessionPermissionModeEntry,
@@ -110,6 +113,7 @@ export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
   readonly application: LocalRuntimeApplication;
   readonly conversation: ConversationApplication;
+  readonly sessionActivity?: SessionActivityApplication;
   /** §2.1 per-session permission-mode registry (the runtime's ONE instance). */
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
@@ -1031,6 +1035,16 @@ export class CliService {
     return this.requireCapability("backgroundTasks", "Background Task").list(
       input,
     );
+  }
+
+  getSessionActivity(
+    req: GetSessionActivityReq,
+    ctx: ProcessLocalContext = {},
+  ): Promise<GetSessionActivityResp> {
+    if (!this.options.sessionActivity) {
+      throw new Error("Runtime does not expose Session Activity.");
+    }
+    return this.options.sessionActivity.getSessionActivity(ctx, req);
   }
 
   async listMcpServers(input: { keyword?: string; sessionId?: string }) {

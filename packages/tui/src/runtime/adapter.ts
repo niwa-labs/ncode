@@ -5,6 +5,7 @@ import type {
   CliService,
   ConversationSteerInput,
   ConversationSteerResult,
+  GetSessionActivityResp,
 } from "@mavis/local-runtime-v2/cli-service";
 import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from "../product-context.js";
 import { TuiEventAccess } from "./adapters/event-access.js";
@@ -639,6 +640,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   }
   getSessionUsage(sessionId: string): Promise<TuiSessionUsage> {
     return this.productAccess.getSessionUsage(sessionId);
+  }
+  getSessionActivity(sessionId: string): Promise<GetSessionActivityResp> {
+    return this.cliService.getSessionActivity({ id: sessionId });
   }
   getSessionUsageSummary(sessionId: string) {
     return this.productAccess.getSessionUsageSummary(sessionId);
