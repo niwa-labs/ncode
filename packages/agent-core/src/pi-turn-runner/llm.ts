@@ -582,6 +582,13 @@ function withCurrentUserTailMetadata(
   messagesAfter: number,
   currentUserSourceIndex: number,
 ): PiBeforeLlmCallReplaceMetadata {
+  const previousPlacedCount =
+    metadata.currentUserSourceIndex !== undefined
+      ? typeof metadata.placedMarkerCount === 'number'
+        ? metadata.placedMarkerCount
+        : 1
+      : 0;
+  const placedMarkerCount = previousPlacedCount + 1;
   const replacementSourceIndexes =
     removedIndex === undefined
       ? metadata.replacementSourceIndexes
@@ -590,6 +597,7 @@ function withCurrentUserTailMetadata(
     ...metadata,
     messagesAfter,
     currentUserSourceIndex,
+    placedMarkerCount,
     ...(replacementSourceIndexes === undefined ? {} : { replacementSourceIndexes }),
   };
 }
@@ -614,6 +622,9 @@ function validReplacement(metadata: PiBeforeLlmCallReplaceMetadata): string | un
   if (!metadata || typeof metadata !== 'object') return 'metadata is required';
   if (Object.hasOwn(metadata, 'currentUserSourceIndex')) {
     return 'currentUserSourceIndex is reserved for placement';
+  }
+  if (Object.hasOwn(metadata, 'placedMarkerCount')) {
+    return 'placedMarkerCount is reserved for placement';
   }
   if (!metadata.replacementId) return 'replacementId is required';
   if (!metadata.strategyVersion) return 'strategyVersion is required';

@@ -1771,14 +1771,17 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
       if (!Number.isSafeInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= state.envelopes.length) {
         throw new TypeError('Canonical current-user tail source lineage is invalid.');
       }
-      if (messages.length < 2) {
+      const markerCount = change.placedMarkerCount ?? 1;
+      if (!Number.isSafeInteger(markerCount) || markerCount < 1) {
+        throw new TypeError('Canonical current-user tail marker count is invalid.');
+      }
+      if (messages.length < 1 + markerCount) {
         throw new TypeError('Canonical current-user tail is incomplete.');
       }
       const source = state.envelopes[sourceIndex];
       if (!source || !isUserMessageId(source.message_id) || source.message.role !== 'user') {
         throw new TypeError('Canonical current-user tail source is not an external user.');
       }
-      const normalizedMarker = normalizeHistoryMessage(messages[messages.length - 2]);
       const normalizedUser = normalizeHistoryMessage(messages[messages.length - 1]);
       if (
         normalizedUser.role !== 'user' ||
@@ -1788,13 +1791,14 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
           `Canonical current-user tail changed external user payload: ${source.message_id}`,
         );
       }
-      if (messages.length > 2) {
+      for (let index = 1; index < messages.length - 1; index += 1) {
+        const normalizedMiddle = normalizeHistoryMessage(messages[index]);
         inserted.push(
           buildCanonicalEnvelope({
             change,
-            message: normalizedMarker,
+            message: normalizedMiddle,
             turnId: `${change.turnId}:compaction`,
-            index: messages.length - 2,
+            index,
           }),
         );
       }

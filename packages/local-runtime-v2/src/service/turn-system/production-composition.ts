@@ -96,7 +96,7 @@ import type {
   RequiredAgentEventProjector,
   RequiredAgentRuntimeProjector,
 } from './agent-host/events/required-agent-event-delivery.js';
-import { readCompactionCommitMetadata } from './agent-host/compaction/context-compaction.js';
+import { readCompactionCommitMetadata } from './agent-host/compaction/compaction-commit-metadata.js';
 import { modelConfigForRef, modelThinkingAcceptance } from '../model-system/index.js';
 import {
   createTurnContextWire,
@@ -1578,6 +1578,9 @@ function adaptCanonicalHistory(
         ...(metadata.currentUserSourceIndex === undefined
           ? {}
           : { currentUserSourceIndex: metadata.currentUserSourceIndex }),
+        ...(metadata.placedMarkerCount === undefined
+          ? {}
+          : { placedMarkerCount: metadata.placedMarkerCount }),
       } as const;
       if (metadata.method !== 'llm_checkpoint') {
         const committed = await provider.compact({

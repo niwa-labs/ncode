@@ -100,6 +100,7 @@ interface SessionCanonicalHistoryCompactionChangeBase extends Omit<
   readonly summary: string;
   /** Source identity for a structurally preserved real-user tail. */
   readonly currentUserSourceIndex?: number;
+  readonly placedMarkerCount?: number;
 }
 
 export type SessionCanonicalHistoryCompactionChange = SessionCanonicalHistoryCompactionChangeBase &
@@ -980,24 +981,31 @@ function readCurrentUserTail(
   if (!Number.isSafeInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= active.length) {
     throw new TypeError('Canonical current-user tail source lineage is invalid.');
   }
-  if (change.messages.length < 2) {
+  const markerCount = change.placedMarkerCount ?? 1;
+  if (!Number.isSafeInteger(markerCount) || markerCount < 1) {
+    throw new TypeError('Canonical current-user tail marker count is invalid.');
+  }
+  if (change.messages.length < markerCount + 1) {
     throw new TypeError('Canonical current-user tail is incomplete.');
   }
-  const marker = change.messages.at(-2);
+  const markers = change.messages.slice(-(markerCount + 1), -1);
   const userMessage = change.messages.at(-1);
   const source = requireExternalCurrentUserSource(active[sourceIndex]);
-  const normalizedMarker = requireHiddenTypedCustom(marker);
+  const normalizedMarkers = markers.map((marker) => requireHiddenTypedCustom(marker));
   const normalizedUser = requireExactCurrentUserMessage(userMessage, source);
+  const markerStartIndex = change.messages.length - 1 - markerCount;
   return {
-    baseMessages: change.messages.slice(0, -2),
+    baseMessages: change.messages.slice(0, -(markerCount + 1)),
     user: source,
     envelopes: [
-      envelope({
-        change,
-        message: normalizedMarker,
-        turnId: `${change.turnId}:compaction`,
-        index: change.messages.length - 2,
-      }),
+      ...normalizedMarkers.map((normalizedMarker, offset) =>
+        envelope({
+          change,
+          message: normalizedMarker,
+          turnId: `${change.turnId}:compaction`,
+          index: markerStartIndex + offset,
+        }),
+      ),
       { ...withoutHistoryArtifact(source), message: normalizedUser },
     ],
   };

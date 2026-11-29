@@ -111,6 +111,7 @@ export interface PiBeforeLlmCallReplaceMetadata {
   replacementSourceIndexes?: number[];
   /** Reserved lineage for a placement-owned exact current-user tail. */
   currentUserSourceIndex?: number;
+  placedMarkerCount?: number;
 }
 
 /**

@@ -1052,7 +1052,9 @@ function cancellationTest(cancellation) {
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line).message?.role);
+      .map((line) => JSON.parse(line).message)
+      .filter((message) => !(message?.role === "custom" && message?.display === false))
+      .map((message) => message?.role);
     assert.deepEqual(
       roles,
       cancellation === "tool" ? ["system", "user", "assistant", "toolResult"] : ["system", "user"],
