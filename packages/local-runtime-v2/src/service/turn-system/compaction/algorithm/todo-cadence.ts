@@ -2,6 +2,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { todoSnapshotKey } from '@mavis/system-reminder';
 
 import {
+  isGenuineUserMessage,
   normalizeTodoItems,
   readCompactionCompatibility,
   TODO_CADENCE_INTERVAL,
@@ -11,11 +12,14 @@ import {
 import { readContextDomainState } from './domain-state.js';
 import { advanceAssistantIterationCadence } from './assistant-iteration-cadence.js';
 
-export const TODO_CADENCE_REMINDER_CUSTOM_TYPE = 'todo_cadence_reminder';
+export const TODO_CADENCE_REMINDER_CUSTOM_TYPE_V1 = 'todo_cadence_reminder';
+export const TODO_REMINDER_CUSTOM_TYPE = 'todo_reminder';
+export const TODO_CADENCE_REMINDER_CUSTOM_TYPE = TODO_REMINDER_CUSTOM_TYPE;
 
 export interface TodoHistoryProjection {
   readonly todoState?: readonly CompactionTodoItem[];
   readonly todoCadence?: CompactionTodoCadence;
+  readonly userMessagesSinceTodoWrite?: number;
   /** Scheduling state follows the todo snapshot across compression/replay. */
   readonly reminderSinceTodoWrite: boolean;
 }
@@ -29,10 +33,15 @@ export function projectTodoHistory(messages: readonly AgentMessage[]): TodoHisto
     assistantIterationsSinceTodoWrite: TODO_CADENCE_INTERVAL,
     assistantIterationsSinceReminder: TODO_CADENCE_INTERVAL,
   };
+  let userMessagesSinceTodoWrite =
+    checkpoint?.userMessagesSinceTodoWrite ?? inherited?.todoUserMessagesSinceWrite ?? 0;
   let reminderSinceTodoWrite = checkpoint?.reminderSinceTodoWrite ?? false;
   const toolNames = new Map<string, string>();
 
   messages.forEach((message) => {
+    if (isGenuineUserMessage(message)) {
+      userMessagesSinceTodoWrite += 1;
+    }
     if (message.role === 'assistant') {
       todoCadence = {
         assistantIterationsSinceTodoWrite: advanceAssistantIterationCadence(
@@ -54,6 +63,7 @@ export function projectTodoHistory(messages: readonly AgentMessage[]): TodoHisto
     if (next !== undefined && todoSnapshotKey(todoState) !== todoSnapshotKey(next)) {
       todoState = next;
       todoCadence = { ...todoCadence, assistantIterationsSinceTodoWrite: 0 };
+      userMessagesSinceTodoWrite = 0;
       reminderSinceTodoWrite = false;
     }
     if (isTodoCadenceReminder(message)) {
@@ -64,19 +74,25 @@ export function projectTodoHistory(messages: readonly AgentMessage[]): TodoHisto
 
   return todoState === undefined
     ? { reminderSinceTodoWrite }
-    : { todoState, todoCadence, reminderSinceTodoWrite };
+    : { todoState, todoCadence, userMessagesSinceTodoWrite, reminderSinceTodoWrite };
 }
 
 function isTodoCadenceReminder(message: AgentMessage): boolean {
   const details = Reflect.get(message, 'details');
+  if (
+    message.role !== 'custom' ||
+    Reflect.get(message, 'display') !== false ||
+    details === null ||
+    typeof details !== 'object' ||
+    !Array.isArray(Reflect.get(details, 'todos'))
+  ) {
+    return false;
+  }
+  const customType = Reflect.get(message, 'customType');
+  const version = Reflect.get(details, 'version');
   return (
-    message.role === 'custom' &&
-    Reflect.get(message, 'customType') === TODO_CADENCE_REMINDER_CUSTOM_TYPE &&
-    Reflect.get(message, 'display') === false &&
-    details !== null &&
-    typeof details === 'object' &&
-    Reflect.get(details, 'version') === 1 &&
-    Array.isArray(Reflect.get(details, 'todos'))
+    (customType === TODO_CADENCE_REMINDER_CUSTOM_TYPE_V1 && version === 1) ||
+    (customType === TODO_REMINDER_CUSTOM_TYPE && version === 2)
   );
 }
 

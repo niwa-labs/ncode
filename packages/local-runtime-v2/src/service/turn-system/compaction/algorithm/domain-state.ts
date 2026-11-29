@@ -36,6 +36,12 @@ export function readContextDomainState(
   )
     return undefined;
   if (
+    todo.userMessagesSinceTodoWrite !== undefined &&
+    (!Number.isSafeInteger(todo.userMessagesSinceTodoWrite) ||
+      Number(todo.userMessagesSinceTodoWrite) < 0)
+  )
+    return undefined;
+  if (
     background.observedTerminalCount !== undefined &&
     (!Number.isSafeInteger(background.observedTerminalCount) ||
       Number(background.observedTerminalCount) < 0)
@@ -61,6 +67,9 @@ export function readContextDomainState(
               assistantIterationsSinceReminder: Number(cadence.assistantIterationsSinceReminder),
             },
           }),
+      ...(todo.userMessagesSinceTodoWrite === undefined
+        ? {}
+        : { userMessagesSinceTodoWrite: Number(todo.userMessagesSinceTodoWrite) }),
     },
     background: {
       hasBackgroundState: background.hasBackgroundState,

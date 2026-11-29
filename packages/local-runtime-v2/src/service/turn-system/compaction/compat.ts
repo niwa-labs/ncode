@@ -5,9 +5,12 @@ const APPENDIX_START_V2 = '<mavis-context-appendix version="2">';
 const APPENDIX_START_V3 = '<mavis-context-appendix version="3">';
 const APPENDIX_START_V4 = '<mavis-context-appendix version="4">';
 const APPENDIX_START_V5 = '<mavis-context-appendix version="5">';
+const APPENDIX_START_V6 = '<mavis-context-appendix version="6">';
 const APPENDIX_END = '</mavis-context-appendix>';
 const APPENDIX_SUFFIX = `\n${APPENDIX_END}`;
 export const TODO_CADENCE_INTERVAL = 15;
+export const TODO_REMINDER_CADENCE_INTERVAL = 10;
+export const TODO_REMINDER_MAX_USER_MESSAGES = 3;
 const APPENDIX_V1_KEYS = new Set(['version', 'recentUserQueries', 'todoState']);
 const APPENDIX_V2_KEYS = new Set([...APPENDIX_V1_KEYS, 'todoCadence']);
 const APPENDIX_V3_KEYS = new Set([...APPENDIX_V2_KEYS, 'subagents']);
@@ -62,6 +65,10 @@ const CADENCE_MARKDOWN_FIELDS = [
   'Assistant iterations since Todo write',
   'Assistant iterations since reminder',
 ] as const;
+const CADENCE_V6_MARKDOWN_FIELDS = [
+  ...CADENCE_MARKDOWN_FIELDS,
+  'User messages since Todo write',
+] as const;
 const BACKGROUND_CADENCE_MARKDOWN_FIELDS = [
   'Assistant iterations since reminder',
   'Observed terminal task count',
@@ -102,6 +109,7 @@ export interface CompactionCompatibility {
   readonly recentUserQueries: readonly CompactionUserQuery[];
   readonly todoState?: readonly CompactionTodoItem[];
   readonly todoCadence?: CompactionTodoCadence;
+  readonly todoUserMessagesSinceWrite?: number;
   readonly backgroundCadence?: CompactionBackgroundCadence;
   readonly subagents?: CompactionSubagentState;
 }
@@ -166,21 +174,27 @@ interface CompactionAppendixV5 extends Omit<CompactionAppendixV3, 'version'> {
   readonly backgroundCadence?: CompactionBackgroundCadence;
 }
 
+interface CompactionAppendixV6 extends Omit<CompactionAppendixV5, 'version'> {
+  readonly version: 6;
+  readonly todoUserMessagesSinceWrite?: number;
+}
+
 type CompactionAppendix =
   | CompactionAppendixV1
   | CompactionAppendixV2
   | CompactionAppendixV3
-  | CompactionAppendixV5;
+  | CompactionAppendixV5
+  | CompactionAppendixV6;
 
 export function appendCompactionState(
   summary: string,
-  state: Omit<CompactionAppendixV5, 'version'>,
+  state: Omit<CompactionAppendixV6, 'version'>,
 ): string {
-  const prefix = `\n\n${APPENDIX_START_V5}\n`;
+  const prefix = `\n\n${APPENDIX_START_V6}\n`;
   return `${summary}${prefix}${renderMarkdownAppendix(state)}${APPENDIX_SUFFIX}`;
 }
 
-function renderMarkdownAppendix(state: Omit<CompactionAppendixV5, 'version'>): string {
+function renderMarkdownAppendix(state: Omit<CompactionAppendixV6, 'version'>): string {
   const sections = [
     renderMarkdownItemsSection(
       'Recent user queries',
@@ -201,9 +215,10 @@ function renderMarkdownAppendix(state: Omit<CompactionAppendixV5, 'version'>): s
   }
   if (state.todoCadence !== undefined) {
     sections.push(
-      renderMarkdownRecordSection('Todo cadence', CADENCE_MARKDOWN_FIELDS, [
+      renderMarkdownRecordSection('Todo cadence', CADENCE_V6_MARKDOWN_FIELDS, [
         state.todoCadence.assistantIterationsSinceTodoWrite,
         state.todoCadence.assistantIterationsSinceReminder,
+        state.todoUserMessagesSinceWrite ?? null,
       ]),
     );
   }
@@ -320,6 +335,10 @@ function readNativeSummary(summary: string): CompactionCompatibility {
     ...('todoCadence' in appendix && appendix.todoCadence !== undefined
       ? { todoCadence: appendix.todoCadence }
       : {}),
+    ...('todoUserMessagesSinceWrite' in appendix &&
+    appendix.todoUserMessagesSinceWrite !== undefined
+      ? { todoUserMessagesSinceWrite: appendix.todoUserMessagesSinceWrite }
+      : {}),
     ...('subagents' in appendix && appendix.subagents !== undefined
       ? { subagents: appendix.subagents }
       : {}),
@@ -333,7 +352,7 @@ function findTrailingAppendix(summary: string):
   | {
       readonly start: number;
       readonly prefix: string;
-      readonly version: 1 | 2 | 3 | 4 | 5;
+      readonly version: 1 | 2 | 3 | 4 | 5 | 6;
     }
   | undefined {
   if (!summary.endsWith(APPENDIX_SUFFIX)) return undefined;
@@ -343,13 +362,17 @@ function findTrailingAppendix(summary: string):
     { prefix: `\n\n${APPENDIX_START_V3}\n`, version: 3 as const },
     { prefix: `\n\n${APPENDIX_START_V4}\n`, version: 4 as const },
     { prefix: `\n\n${APPENDIX_START_V5}\n`, version: 5 as const },
+    { prefix: `\n\n${APPENDIX_START_V6}\n`, version: 6 as const },
   ].map((candidate) => ({ ...candidate, start: summary.lastIndexOf(candidate.prefix) }));
   const match = candidates.sort((left, right) => right.start - left.start)[0];
   return match && match.start >= 0 ? match : undefined;
 }
 
-function parseAppendix(json: string, version: 1 | 2 | 3 | 4 | 5): CompactionAppendix | undefined {
-  if (version === 4 || version === 5) return parseMarkdownAppendix(json, version === 5);
+function parseAppendix(
+  json: string,
+  version: 1 | 2 | 3 | 4 | 5 | 6,
+): CompactionAppendix | undefined {
+  if (version === 4 || version === 5 || version === 6) return parseMarkdownAppendix(json, version);
   const value = parseJsonRecord(json);
   if (!value || value['version'] !== version) return undefined;
   if (version === 1) return parseAppendixV1(value);
@@ -367,15 +390,19 @@ function parseJsonRecord(json: string): Record<string, unknown> | undefined {
 
 function parseMarkdownAppendix(
   markdown: string,
-  allowBackgroundCadence: boolean,
-): CompactionAppendixV5 | undefined {
+  version: 4 | 5 | 6,
+): CompactionAppendixV5 | CompactionAppendixV6 | undefined {
+  const allowBackgroundCadence = version >= 5;
   const sections = parseMarkdownSections(markdown);
   if (!sections) return undefined;
   const queryBody = sections.get('Recent user queries');
   if (queryBody === undefined) return undefined;
   const recentUserQueries = parseMarkdownQueries(queryBody);
   const todoState = parseOptionalMarkdownSection(sections, 'Todo state', parseMarkdownTodos);
-  const todoCadence = parseOptionalMarkdownSection(sections, 'Todo cadence', parseMarkdownCadence);
+  const cadenceFields = version === 6 ? CADENCE_V6_MARKDOWN_FIELDS : CADENCE_MARKDOWN_FIELDS;
+  const todoCadenceSection = parseOptionalMarkdownSection(sections, 'Todo cadence', (body) =>
+    parseMarkdownCadence(body, cadenceFields),
+  );
   const backgroundCadence = parseOptionalMarkdownSection(
     sections,
     'Background cadence',
@@ -384,7 +411,9 @@ function parseMarkdownAppendix(
   const subagents = parseOptionalMarkdownSection(sections, 'Subagents', parseSubagentMarkdown);
   if (!recentUserQueries) return undefined;
   if (
-    ![todoState.valid, todoCadence.valid, backgroundCadence.valid, subagents.valid].every(Boolean)
+    ![todoState.valid, todoCadenceSection.valid, backgroundCadence.valid, subagents.valid].every(
+      Boolean,
+    )
   ) {
     return undefined;
   }
@@ -392,15 +421,28 @@ function parseMarkdownAppendix(
   const base = parseMarkdownAppendixBase(
     recentUserQueries,
     todoState.value,
-    todoCadence.value,
+    todoCadenceSection.value?.cadence,
     subagents.value,
   );
   const background = normalizeParsedMarkdownBackgroundCadence(backgroundCadence.value);
   if (!base || !background.valid) return undefined;
-  return {
+  const withBackground = {
     ...base,
-    version: 5,
     ...(background.value === undefined ? {} : { backgroundCadence: background.value }),
+  };
+  if (version === 6) {
+    const userMessagesSinceWrite = todoCadenceSection.value?.userMessagesSinceWrite;
+    return {
+      ...withBackground,
+      version: 6,
+      ...(userMessagesSinceWrite === undefined
+        ? {}
+        : { todoUserMessagesSinceWrite: userMessagesSinceWrite }),
+    };
+  }
+  return {
+    ...withBackground,
+    version: 5,
   };
 }
 
@@ -438,14 +480,32 @@ function parseMarkdownTodos(body: string): Record<string, unknown>[] | undefined
   );
 }
 
-function parseMarkdownCadence(body: string): Record<string, unknown> | undefined {
-  const values = parseMarkdownRecord(body, CADENCE_MARKDOWN_FIELDS);
-  return values
-    ? {
-        assistantIterationsSinceTodoWrite: values[0],
-        assistantIterationsSinceReminder: values[1],
-      }
-    : undefined;
+function parseMarkdownCadence(
+  body: string,
+  fields: readonly string[],
+):
+  | {
+      readonly cadence: Record<string, unknown>;
+      readonly userMessagesSinceWrite?: number;
+    }
+  | undefined {
+  const values = parseMarkdownRecord(body, fields);
+  if (!values) return undefined;
+  const userMessagesSinceWrite = values[2];
+  if (
+    userMessagesSinceWrite !== undefined &&
+    userMessagesSinceWrite !== null &&
+    !isNonNegativeSafeInteger(userMessagesSinceWrite)
+  ) {
+    return undefined;
+  }
+  return {
+    cadence: {
+      assistantIterationsSinceTodoWrite: values[0],
+      assistantIterationsSinceReminder: values[1],
+    },
+    ...(typeof userMessagesSinceWrite === 'number' ? { userMessagesSinceWrite } : {}),
+  };
 }
 
 function parseMarkdownBackgroundCadence(body: string): Record<string, unknown> | undefined {
@@ -955,4 +1015,51 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function readGenuineUserQueryText(message: AgentMessage): string | undefined {
+  if (Object.hasOwn(message, 'genuineUserQueryText')) {
+    const text = Reflect.get(message, 'genuineUserQueryText');
+    return typeof text === 'string' ? text : undefined;
+  }
+  if (!Object.hasOwn(message, 'canonicalTextRange')) return undefined;
+  return readCanonicalRangeText(message);
+}
+
+export function isGenuineUserMessage(message: AgentMessage): boolean {
+  return (
+    message.role === 'user' &&
+    !Reflect.get(message, 'archonCompaction') &&
+    Boolean(readGenuineUserQueryText(message)?.trim())
+  );
+}
+
+function readCanonicalRangeText(message: AgentMessage): string | undefined {
+  const content = readSingleText(message);
+  const range = Reflect.get(message, 'canonicalTextRange');
+  if (!content || !range || typeof range !== 'object') return undefined;
+  const startOffset = Reflect.get(range, 'startOffset');
+  const endOffset = Reflect.get(range, 'endOffset');
+  if (
+    !Number.isSafeInteger(startOffset) ||
+    !Number.isSafeInteger(endOffset) ||
+    startOffset < 0 ||
+    endOffset < startOffset ||
+    endOffset > content.length
+  ) {
+    return undefined;
+  }
+  return content.slice(startOffset, endOffset);
+}
+
+function readSingleText(message: AgentMessage): string | undefined {
+  const content = Reflect.get(message, 'content');
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  const texts = content.flatMap((block) =>
+    block && typeof block === 'object' && Reflect.get(block, 'type') === 'text'
+      ? [Reflect.get(block, 'text')]
+      : [],
+  );
+  return texts.length === 1 && typeof texts[0] === 'string' ? texts[0] : undefined;
 }
