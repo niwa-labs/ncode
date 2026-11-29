@@ -1,3 +1,5 @@
+import type { ExecModelIdentity, ExecModelReplacement } from '../headless/contract.js';
+
 export type TuiTurnRunStatus =
   | 'succeeded'
   | 'failed'
@@ -47,6 +49,8 @@ export interface TuiTurnRunOutcome {
   readonly status: TuiTurnRunStatus;
   readonly answer?: string | null;
   readonly model?: TuiTurnRunModel;
+  readonly requestedModel?: ExecModelIdentity;
+  readonly modelReplacement?: ExecModelReplacement;
   readonly usage?: TuiTurnRunUsage;
   readonly usageResponses?: readonly TuiTurnResponseUsage[];
   /** Other observed Turn activity has usage outside the completed-response projection. */
