@@ -394,7 +394,8 @@
       "files": [
         "third_party/pi-mono/packages/coding-agent/test/edit-tool-diff-before-write.test.ts",
         "third_party/pi-mono/packages/coding-agent/test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts",
-        "third_party/pi-mono/packages/coding-agent/test/read-truncation-options.test.ts"
+        "third_party/pi-mono/packages/coding-agent/test/read-truncation-options.test.ts",
+        "third_party/pi-mono/packages/coding-agent/test/windows-encoding.test.ts"
       ]
     }
   },
@@ -1353,6 +1354,7 @@
       "third_party/pi-mono/packages/coding-agent/test/user-message.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/version-check.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/virtual-models.test.ts",
+      "third_party/pi-mono/packages/coding-agent/test/windows-encoding.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/windows-shell-config.test.ts",
       "third_party/pi-mono/packages/env/test/conformance.test.ts",
       "third_party/pi-mono/packages/env/test/connection.test.ts",
