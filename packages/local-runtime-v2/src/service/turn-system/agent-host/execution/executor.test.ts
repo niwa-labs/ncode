@@ -4494,6 +4494,7 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
         [479_999, undefined],
         [480_000, "about 120 seconds of 10 minutes total."],
         [485_000, "about 110 seconds of 10 minutes total."],
+        [486_000, undefined],
         [595_000, "under 10 seconds of 10 minutes total."],
       ],
     },
@@ -4502,60 +4503,66 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
       steps: [
         [0, "about 120 seconds of 120 seconds total. Model generation"],
         [1, "about 110 seconds of 120 seconds total.</system-reminder>"],
+        [500, undefined],
         [90_000, "about 30 seconds of 120 seconds total."],
       ],
     },
   ] as const)(
-    "reminds a budgeted run ($durationMs ms) only at thresholds without changing history or the system prompt",
+    "emits hidden durable budget reminders ($durationMs ms) at thresholds and deduplicates against canonical history",
     async ({ durationMs, steps }) => {
       let nowMs = 1_000;
+      const deadlineAtMs = 1_000 + durationMs;
       const executorOptions = options(async (runInput) => {
-        const messages = [
+        const canonicalMessages: AgentMessage[] = [
           { role: "user" as const, content: "hello", timestamp: 1 },
         ];
         // The budget reminder is registered immediately before the background
         // cadence reminder, so it is the second-to-last host hook.
         const hook = runInput.hooks?.beforeLlmCallHook?.at(-2);
-        const hookInput = {
-          sessionId: runInput.sessionId,
-          turnId: runInput.turnId,
-          phase: "initial" as const,
-          messages,
-          canonicalMessages: messages,
-          model: runInput.llm.model,
-          thinkingLevel: "off" as const,
-        };
         for (const [elapsedMs, expected] of steps) {
           nowMs = 1_000 + elapsedMs;
           const decision = await hook?.({
-            ...hookInput,
+            sessionId: runInput.sessionId,
+            turnId: runInput.turnId,
             phase: elapsedMs === 0 ? "initial" : "iteration",
+            messages: [...canonicalMessages],
+            canonicalMessages: [...canonicalMessages],
+            model: runInput.llm.model,
+            thinkingLevel: "off" as const,
           });
           if (expected === undefined) {
             expect(decision).toBeUndefined();
             continue;
           }
           expect(decision).toMatchObject({
-            type: "replaceRequestMessages",
-            reason: "execution-budget-context",
-            messages: [
-              messages[0],
-              {
-                role: "user",
-                content: expect.stringContaining(
-                  `<system-reminder>Execution time remaining: ${expected}`,
-                ),
-              },
-            ],
+            type: "appendMessage",
+            reason: "execution_budget_reminder",
+            message: {
+              role: "custom",
+              customType: "execution_budget_reminder",
+              display: false,
+              details: { deadlineAtMs, level: expect.any(Number) },
+              content: expect.stringContaining(
+                `<system-reminder>Execution time remaining for this turn: ${expected}`,
+              ),
+            },
           });
+          if (decision?.type === "appendMessage") {
+            canonicalMessages.push(decision.message);
+          }
         }
-        nowMs = 1_000 + durationMs;
+        nowMs = deadlineAtMs;
         expect(
-          await hook?.({ ...hookInput, phase: "iteration" }),
+          await hook?.({
+            sessionId: runInput.sessionId,
+            turnId: runInput.turnId,
+            phase: "iteration",
+            messages: [...canonicalMessages],
+            canonicalMessages: [...canonicalMessages],
+            model: runInput.llm.model,
+            thinkingLevel: "off" as const,
+          }),
         ).toBeUndefined();
-        expect(messages).toEqual([
-          { role: "user", content: "hello", timestamp: 1 },
-        ]);
         expect(runInput.systemPrompt).toBe("extension system\n\nbase system");
         await runInput.eventWriter.pushRuntime(
           terminalEvent(RuntimeEventStatus.COMPLETED),
@@ -4571,67 +4578,117 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
         ...input,
         request: {
           ...input.request,
-          executionDeadlineAtMs: 1_000 + durationMs,
+          executionDeadlineAtMs: deadlineAtMs,
         },
       });
-
-      expect(input.onHistoryChanged).not.toHaveBeenCalled();
     },
   );
 
-  it("retries a threshold reminder that admission rejected", async () => {
+  it("retries a threshold reminder that admission rejected and replaces earlier deadlines or clears on unlimited turns", async () => {
     let nowMs = 1_000;
     let admit = false;
+    const deadline1 = 1_000 + 1_800_000;
     const hook = createExecutionBudgetReminder(
-      1_000 + 1_800_000,
+      deadline1,
       () => nowMs,
       () => admit,
     )!;
-    const messages = [{ role: "user" as const, content: "hello", timestamp: 1 }];
-    const hookInput = {
+    const canonicalMessages: AgentMessage[] = [
+      { role: "user" as const, content: "hello", timestamp: 1 },
+    ];
+    const makeInput = () => ({
       sessionId: "session-1",
       turnId: "turn-1",
       phase: "initial" as const,
-      messages,
-      canonicalMessages: messages,
+      messages: [...canonicalMessages],
+      canonicalMessages: [...canonicalMessages],
       model: {} as never,
       thinkingLevel: "off" as const,
-    };
-    expect(await hook(hookInput)).toBeUndefined();
+    });
+    expect(await hook(makeInput())).toBeUndefined();
     admit = true;
     nowMs = 2_000;
-    expect(await hook(hookInput)).toMatchObject({
-      messages: [
-        messages[0],
-        {
-          content:
-            "<system-reminder>Execution time remaining: about 29 minutes of 30 minutes total. Model generation, tools, and waiting all count against it.</system-reminder>",
-        },
-      ],
+    const first = await hook(makeInput());
+    expect(first).toMatchObject({
+      type: "appendMessage",
+      reason: "execution_budget_reminder",
+      message: {
+        role: "custom",
+        customType: "execution_budget_reminder",
+        display: false,
+        details: { deadlineAtMs: deadline1, level: 0 },
+        content:
+          "<system-reminder>Execution time remaining for this turn: about 29 minutes of 30 minutes total. Model generation, tools, and waiting all count against it.</system-reminder>",
+      },
     });
-    nowMs = 1_000 + 1_800_000 - 899_000;
-    expect(await hook(hookInput)).toMatchObject({
-      messages: [
-        messages[0],
-        {
-          content:
-            "<system-reminder>Execution time remaining: about 14 minutes of 30 minutes total.</system-reminder>",
-        },
-      ],
+    if (first?.type === "appendMessage") canonicalMessages.push(first.message);
+
+    nowMs = deadline1 - 899_000;
+    const half = await hook(makeInput());
+    expect(half).toMatchObject({
+      type: "appendMessage",
+      message: {
+        details: { deadlineAtMs: deadline1, level: 1 },
+        content:
+          "<system-reminder>Execution time remaining for this turn: about 14 minutes of 30 minutes total.</system-reminder>",
+      },
     });
+    if (half?.type === "appendMessage") canonicalMessages.push(half.message);
+
     // Jumping straight past 25% and 10% emits once for the deepest threshold.
-    nowMs = 1_000 + 1_800_000 - 179_000;
-    expect(await hook(hookInput)).toMatchObject({
-      messages: [
-        messages[0],
-        {
-          content:
-            "<system-reminder>Execution time remaining: about 2 minutes of 30 minutes total.</system-reminder>",
-        },
-      ],
+    nowMs = deadline1 - 179_000;
+    const deep = await hook(makeInput());
+    expect(deep).toMatchObject({
+      type: "appendMessage",
+      message: {
+        details: { deadlineAtMs: deadline1, level: 3 },
+        content:
+          "<system-reminder>Execution time remaining for this turn: about 2 minutes of 30 minutes total.</system-reminder>",
+      },
     });
+    if (deep?.type === "appendMessage") canonicalMessages.push(deep.message);
     nowMs += 1_000;
-    expect(await hook(hookInput)).toBeUndefined();
+    expect(await hook(makeInput())).toBeUndefined();
+
+    // A new turn with a different numeric deadline announces that it replaces the earlier limit.
+    const deadline2 = nowMs + 600_000;
+    const secondTurnHook = createExecutionBudgetReminder(
+      deadline2,
+      () => nowMs,
+      () => true,
+    )!;
+    const replaced = await secondTurnHook(makeInput());
+    expect(replaced).toMatchObject({
+      type: "appendMessage",
+      message: {
+        details: { deadlineAtMs: deadline2, level: 0 },
+        content:
+          "<system-reminder>Execution time remaining for this turn: about 10 minutes of 10 minutes total. Model generation, tools, and waiting all count against it. This replaces any earlier execution time limit.</system-reminder>",
+      },
+    });
+    if (replaced?.type === "appendMessage") canonicalMessages.push(replaced.message);
+
+    // An unlimited turn following a timed turn emits the clearing marker once, then stays silent.
+    const clearingHook = createExecutionBudgetReminder(
+      undefined,
+      () => nowMs,
+      () => true,
+    )!;
+    const cleared = await clearingHook(makeInput());
+    expect(cleared).toMatchObject({
+      type: "appendMessage",
+      reason: "execution_budget_reminder",
+      message: {
+        role: "custom",
+        customType: "execution_budget_reminder",
+        display: false,
+        details: { deadlineAtMs: null, level: 0 },
+        content:
+          "<system-reminder>No execution time limit applies to this turn. Earlier execution time limits applied only to their own turns.</system-reminder>",
+      },
+    });
+    if (cleared?.type === "appendMessage") canonicalMessages.push(cleared.message);
+    expect(await clearingHook(makeInput())).toBeUndefined();
   });
 
   it("samples budget context while preserving existing request observers", async () => {
@@ -4639,25 +4696,25 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
     const existingObserver = vi.fn();
     const logger = { info: vi.fn() };
     const executorOptions = options(async (runInput) => {
-      const messages = [
+      const canonicalMessages: AgentMessage[] = [
         { role: "user" as const, content: "hello", timestamp: 1 },
       ];
-      const input = {
+      const makeInput = () => ({
         sessionId: runInput.sessionId,
         turnId: runInput.turnId,
         phase: "initial" as const,
-        messages,
-        canonicalMessages: messages,
+        messages: [...canonicalMessages],
+        canonicalMessages: [...canonicalMessages],
         model: runInput.llm.model,
         thinkingLevel: "off" as const,
-      };
-      const initial = await runInput.hooks!.beforeLlmCallHook!.at(-2)!(input);
-      if (initial?.type !== "replaceRequestMessages")
-        throw new Error("Expected initial reminder");
+      });
+      const initial = await runInput.hooks!.beforeLlmCallHook!.at(-2)!(makeInput());
+      if (initial?.type !== "appendMessage")
+        throw new Error("Expected initial durable budget reminder");
+      canonicalMessages.push(initial.message);
       for (const observer of runInput.hooks!.onLlmCallPreparedHook!) {
         await observer({
-          ...input,
-          messages: initial.messages,
+          ...makeInput(),
           scope: "agent",
           systemPrompt: "",
           tools: [],
@@ -4671,15 +4728,17 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
       // 99 seconds later no threshold is crossed, so no tokens are spent.
       nowMs = 100_000;
       expect(
-        await runInput.hooks!.beforeLlmCallHook!.at(-2)!(input),
+        await runInput.hooks!.beforeLlmCallHook!.at(-2)!(makeInput()),
       ).toBeUndefined();
       expect(logger.info).toHaveBeenCalledOnce();
       nowMs = 301_000;
-      const next = await runInput.hooks!.beforeLlmCallHook!.at(-2)!(input);
-      if (next?.type !== "replaceRequestMessages")
+      const next = await runInput.hooks!.beforeLlmCallHook!.at(-2)!(makeInput());
+      if (next?.type !== "appendMessage")
         throw new Error("Expected time context");
-      expect(next.messages.at(-1)).toMatchObject({
-        content: expect.stringContaining("about 5 minutes of 10 minutes total."),
+      expect(next.message).toMatchObject({
+        content: expect.stringContaining(
+          "Execution time remaining for this turn: about 5 minutes of 10 minutes total.",
+        ),
       });
       await runInput.eventWriter.pushRuntime(
         terminalEvent(RuntimeEventStatus.COMPLETED),
@@ -4702,10 +4761,9 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
       },
       request: { ...input.request, executionDeadlineAtMs: 601_000 },
     });
-    expect(input.onHistoryChanged).not.toHaveBeenCalled();
   });
 
-  it("does not add budget context to unbudgeted or already aborted runs", async () => {
+  it("does not add budget context to unbudgeted turns with no prior limit or already aborted runs", async () => {
     for (const aborted of [false, true]) {
       const controller = new AbortController();
       if (aborted) controller.abort();
@@ -4743,12 +4801,7 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
     }
   });
 
-  it("registers the request-only budget reminder before the appending background reminder", async () => {
-    // runBeforeLLM ends the before-LLM decision pipeline as soon as a hook
-    // returns appendMessage. The background cadence reminder appends, so a
-    // budget reminder registered after it would be silently skipped for every
-    // request where the background reminder fires. The relative order is the
-    // only thing keeping the request-only reminder observable.
+  it("registers the durable budget reminder before the appending background reminder", async () => {
     const backgroundHook = vi.fn(() => undefined);
     const executorOptions = options(async (runInput) => {
       const messages = [
@@ -4770,8 +4823,8 @@ describe("LocalRuntimeTurnExecutor execution budget reminders", () => {
       );
       const budgetIndex = decisions.findIndex(
         (decision) =>
-          decision?.type === "replaceRequestMessages" &&
-          decision.reason === "execution-budget-context",
+          decision?.type === "appendMessage" &&
+          decision.reason === "execution_budget_reminder",
       );
       const backgroundIndex = hooks.indexOf(backgroundHook);
       expect(budgetIndex).toBeGreaterThanOrEqual(0);
@@ -4806,7 +4859,7 @@ describe("LocalRuntimeTurnExecutor budget with durable reminders", () => {
     { admission: "allow", mode: "delayed" },
     { admission: "allow", mode: "observed" },
   ] as const)(
-    "preserves durable reminders with request-only time context ($mode, $admission)",
+    "coexists with background cadence and after-compaction append reminders ($mode, $admission)",
     async ({ admission, mode }) => {
       let nowMs = 1_000;
       const marker = {
@@ -4815,6 +4868,13 @@ describe("LocalRuntimeTurnExecutor budget with durable reminders", () => {
         content: "A background result is ready.",
         display: false as const,
         timestamp: 2,
+      };
+      const laterMarker = {
+        role: "custom" as const,
+        customType: "session_identity_reminder",
+        content: "Session reminder appended after budget and background.",
+        display: false as const,
+        timestamp: 3,
       };
       const backgroundHook = vi.fn(() => ({
         type: "appendMessage" as const,
@@ -4845,11 +4905,12 @@ describe("LocalRuntimeTurnExecutor budget with durable reminders", () => {
           };
         },
       });
-      const laterHook = vi.fn(replacement);
+      const laterHook = vi.fn(() => ({
+        type: "appendMessage" as const,
+        reason: "session_identity_reminder",
+        message: laterMarker,
+      }));
       const canAppend = vi.fn((hookInput: PiBeforeLlmCallHookInput) => {
-        // The request-only reminder runs before the appending background
-        // reminder and before any post-commit callback, so it samples the
-        // pre-append request view.
         expect(hookInput.messages.some((message) => message === marker)).toBe(
           false,
         );
@@ -4923,28 +4984,35 @@ describe("LocalRuntimeTurnExecutor budget with durable reminders", () => {
       expect(providerContexts).toEqual(preparedContexts);
       const requestContext = providerContexts[0] ?? "";
       expect(requestContext.includes(marker.content)).toBe(mode !== "defer");
-      // A later durable replaceMessages hook rebuilds the request from canonical
-      // history, which drops an earlier request-only replacement ('defer' runs
-      // laterHook because the background marker cannot be placed).
-      const keepsRequestContext = admission === "allow" && mode !== "defer";
+      expect(requestContext).toContain(laterMarker.content);
+      const keepsBudgetReminder = admission === "allow";
       expect(
-        requestContext.match(/Execution time remaining/g) ?? [],
-      ).toHaveLength(keepsRequestContext ? 1 : 0);
-      if (keepsRequestContext) {
+        requestContext.match(/Execution time remaining for this turn/g) ?? [],
+      ).toHaveLength(keepsBudgetReminder ? 1 : 0);
+      if (keepsBudgetReminder) {
         expect(requestContext).toContain(
-          "Execution time remaining: about 120 seconds of 120 seconds total.",
+          "Execution time remaining for this turn: about 120 seconds of 120 seconds total.",
+        );
+      }
+      if (mode === "delayed") {
+        // postCommitMessage from afterCommit must appear BEFORE the first tail reminder.
+        expect(requestContext.indexOf("Compaction callback finished.")).toBeLessThan(
+          requestContext.indexOf(laterMarker.content),
         );
       }
       expect(canAppend).toHaveBeenCalledOnce();
       expect(backgroundHook).toHaveBeenCalledOnce();
-      expect(laterHook).toHaveBeenCalledTimes(mode === "defer" ? 1 : 0);
+      expect(laterHook).toHaveBeenCalledOnce();
       const historyChanges = vi.mocked(input.onHistoryChanged).mock.calls;
       expect(historyChanges.length).toBeGreaterThan(0);
       const history = historyChanges.flatMap(([change]) => change.messages);
       expect(JSON.stringify(history).includes(marker.content)).toBe(
         mode !== "defer",
       );
-      expect(JSON.stringify(history)).not.toContain("Execution time remaining");
+      expect(JSON.stringify(history)).toContain(laterMarker.content);
+      expect(
+        JSON.stringify(history).includes("Execution time remaining for this turn"),
+      ).toBe(keepsBudgetReminder);
     },
   );
 });

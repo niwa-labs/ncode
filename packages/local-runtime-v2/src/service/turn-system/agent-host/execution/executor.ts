@@ -953,11 +953,10 @@ function pluginHookTranscriptCleanup(
 }
 
 /**
- * Order is load-bearing: `runBeforeLLM` ends the before-LLM decision pipeline
- * as soon as a hook returns `appendMessage`, so a request-only reminder placed
- * after an appending hook is silently skipped for that request. The budget
- * reminder is request-only and therefore always precedes the background
- * cadence reminder, which appends.
+ * Combine durable hidden reminder hooks that run after compaction hooks.
+ * `runBeforeLLM` supports multiple `appendMessage` hooks in sequence, so both
+ * the execution budget reminder and background cadence reminder can append on
+ * the same request without shadowing each other.
  */
 function afterCompactionReminderHooks(
   budgetReminder: PiBeforeLlmCallHook | undefined,

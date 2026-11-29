@@ -156,6 +156,7 @@
     "packages/agent-core/test/unit/event-bridge/permission-marks.test.ts",
     "packages/agent-core/test/unit/image-dimensions.test.ts",
     "packages/agent-core/test/unit/image-fixtures.ts",
+    "packages/agent-core/test/unit/pi-turn-runner/before-llm-multi-append.test.ts",
     "packages/agent-core/test/unit/pi-turn-runner/context-wire.test.ts",
     "packages/agent-core/test/unit/pi-turn-runner/history-delivery-gate.test.ts",
     "packages/agent-core/test/unit/pi-turn-runner/llm-overflow-recovery.test.ts",

@@ -148,7 +148,8 @@ export type PiBeforeLlmCallHookDecision =
   | {
       /**
        * Durably appends one hidden typed context message before the Provider request.
-       * A successful append ends the before-LLM decision pipeline.
+       * Multiple hooks may append messages in order; later hooks see the appended
+       * messages in both `messages` and `canonicalMessages`.
        */
       type: 'appendMessage';
       message: PiBeforeLlmCallAppendMessage;
