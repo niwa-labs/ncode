@@ -524,7 +524,7 @@ export async function createLocalAgentHost<
         if (noBuiltinToolsFromEnv(process.env)) return false;
         if (sessionId && options.sessionToolPolicy) {
           const policy = options.sessionToolPolicy.get(sessionId);
-          if (policy && !policy.allow.includes('advisor')) return false;
+          if (policy && !policy.allow.has('advisor')) return false;
         }
         return true;
       },
