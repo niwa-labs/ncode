@@ -171,7 +171,6 @@ export class TuiModelPicker implements Component, Focusable {
     const query = this.searchInput.getValue();
     if (
       model &&
-      query.trim().length === 0 &&
       (matchesKey(data, 'left') || matchesKey(data, 'right'))
     ) {
       if (supportsTuiEffort(model)) {
