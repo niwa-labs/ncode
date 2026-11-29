@@ -82,6 +82,34 @@ describe('v2 call → CliBridge', () => {
 		expect(failure.errorCode).toBe('RUNTIME_REJECTED');
 		expect(failure.errorName).toBe('TypeError');
 		expect(failure.error).toContain('session exploded');
+		expect(failure.errorData).toBeUndefined();
+		client.close();
+	});
+
+	it('preserves AppError key and status inside errorData across the wire', async () => {
+		const { hub, cli } = await setupV2();
+		const client = attachClient(hub, 'a');
+		await helloV2(client);
+		const appError = Object.assign(new Error('compaction_cancel'), {
+			name: 'ApplicationError',
+			status: 409,
+			key: 'local_compaction_aborted',
+		});
+		(cli.getSession as unknown as RejectableMock).mockRejectedValueOnce(appError);
+		client.send({
+			type: 'call',
+			id: 'c3-app',
+			method: 'getSession',
+			params: [{ id: 's1' }],
+		});
+		const failure = await waitForFailure(client, (frame) => frame.command === 'call');
+		expect(failure.errorCode).toBe('RUNTIME_REJECTED');
+		expect(failure.errorName).toBe('ApplicationError');
+		expect(failure.error).toBe('compaction_cancel');
+		expect(failure.errorData).toEqual({
+			key: 'local_compaction_aborted',
+			status: 409,
+		});
 		client.close();
 	});
 

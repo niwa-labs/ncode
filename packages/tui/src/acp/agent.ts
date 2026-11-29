@@ -86,6 +86,13 @@ interface AcpSession {
   readonly attachmentController: AbortController;
   pendingModeIntent?: TuiPlanClientIntent;
   subscriptionWaitCallIds?: Set<string>;
+  /**
+   * The cancellation of a slash command the Prompt is running before the
+   * Turn is admitted (`executeTuiAcpCommand`). A `/compact` there is a manual
+   * compaction that takes seconds; `session/cancel` must reach it while it
+   * runs, not once it returned.
+   */
+  commandAbort?: AbortController;
   activePrompt?: {
     readonly controller: AbortController;
     readonly continuation: TuiAcpPromptContinuation;
@@ -1380,13 +1387,29 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         );
       }
 
-      const command = await executeTuiAcpCommand({
-        runtime: options.runtime,
-        sessionId: active.session.sessionId,
-        agentName: active.session.agentName,
-        workspaceDir: active.session.workspaceDir,
-        prompt: context.params.prompt,
-      });
+      // A slash command may run a manual compaction, which takes seconds. The
+      // Prompt's cancellation must reach it while it runs: the listener for
+      // the Turn is attached only after admission, so the command phase has
+      // its own.
+      const commandAbort = new AbortController();
+      active.commandAbort = commandAbort;
+      const cancelCommand = () => commandAbort.abort(context.signal.reason);
+      context.signal.addEventListener('abort', cancelCommand, { once: true });
+      if (context.signal.aborted) cancelCommand();
+      let command: Awaited<ReturnType<typeof executeTuiAcpCommand>>;
+      try {
+        command = await executeTuiAcpCommand({
+          runtime: options.runtime,
+          sessionId: active.session.sessionId,
+          agentName: active.session.agentName,
+          workspaceDir: active.session.workspaceDir,
+          prompt: context.params.prompt,
+          signal: commandAbort.signal,
+        });
+      } finally {
+        context.signal.removeEventListener('abort', cancelCommand);
+        if (active.commandAbort === commandAbort) active.commandAbort = undefined;
+      }
       if (isCancelled()) return { cancelled: true as const };
       if (command.handled) {
         await context.client.notify(acp.methods.client.session.update, {
@@ -1624,6 +1647,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     if (!active && !runSessionLifecycle.has(params.sessionId)) return;
     promptCancelEpochs.set(params.sessionId, (promptCancelEpochs.get(params.sessionId) ?? 0) + 1);
     if (!active?.activePrompt) {
+      // No Turn is admitted yet: a slash command may still be running, and a
+      // `/compact` among them is a compaction the cancel must stop now.
+      active?.commandAbort?.abort(new Error('ACP session cancelled.'));
       promptCancelLatches.add(params.sessionId);
       const clear = setImmediate(() => promptCancelLatches.delete(params.sessionId));
       clear.unref();

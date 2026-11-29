@@ -43,7 +43,7 @@ export interface SessionModelContext {
   /** Byte budget override; defaults to the pipeline's wire guard. */
   readonly byteBudget?: number;
   /** The summarizer model (defaults to the session model). */
-  readonly summaryModel?: Pick<SummaryModel, 'provider' | 'modelId' | 'maxTokens' | 'reasoning'>;
+  readonly summaryModel?: Pick<SummaryModel, 'provider' | 'modelId' | 'maxTokens' | 'reasoning' | 'thinking'>;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly summaryThinkingLevel?: string;
 }
@@ -81,6 +81,12 @@ export interface WireCompactionLogBinding {
    * committed; omitting the member disables the barrier for the session.
    */
   readonly checkpointReplacement?: () => WireCompactionCheckpoint | undefined;
+  /**
+   * В1: the last checkpoint committed through `append` that the turn's context
+   * does not hold yet, or `undefined` when nothing is pending. Omitting the
+   * member leaves such a checkpoint with the next turn's seed.
+   */
+  readonly undeliveredCheckpoint?: () => WireCompactionCheckpoint | undefined;
   /**
    * В1: registers the CURRENT turn's abort signal for the summary request
    * (see `ContextWireCompaction.setSummarySignal` — the exec streamFn has no
@@ -179,6 +185,9 @@ export function createUnifiedCompactionComposition(
           : {}),
         ...(binding.checkpointReplacement
           ? { checkpointReplacement: binding.checkpointReplacement }
+          : {}),
+        ...(binding.undeliveredCheckpoint
+          ? { undeliveredCheckpoint: binding.undeliveredCheckpoint }
           : {}),
         ...(binding.setSummarySignal ? { setSummarySignal: binding.setSummarySignal } : {}),
       };

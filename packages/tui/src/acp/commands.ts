@@ -80,6 +80,7 @@ export type TuiAcpCommandResult =
 export async function executeTuiAcpCommand(options: {
   readonly runtime: Pick<
     TuiAcpRuntime,
+    | 'abortSession'
     | 'getAccountStatus'
     | 'getContextSnapshot'
     | 'getRuntimeDiagnostics'
@@ -94,6 +95,12 @@ export async function executeTuiAcpCommand(options: {
   readonly agentName?: string;
   readonly workspaceDir?: string;
   readonly prompt: readonly acp.ContentBlock[];
+  /**
+   * The Prompt's cancellation while the command runs. It reaches a manual
+   * compaction, which takes seconds: the runtime stops its lease, and the
+   * compaction ends as cancelled. No other command is long enough to stop.
+   */
+  readonly signal?: AbortSignal;
 }): Promise<TuiAcpCommandResult> {
   const command = parseCommand(options.prompt);
   if (!command) return { handled: false };
@@ -166,17 +173,57 @@ export async function executeTuiAcpCommand(options: {
     };
   }
   if (command.name === 'compact') {
-    const result = await options.runtime.requestCompaction(
-      options.sessionId,
-      options.agentName,
-      command.input || undefined,
-    );
+    // A manual compaction takes seconds to half a minute. A cancellation
+    // must reach it while it runs: the runtime stops the compaction lease,
+    // and nothing else of the Session (the stop names the kind of entry).
+    const stopCompaction = () => {
+      void options.runtime
+        .abortSession({
+          id: options.sessionId,
+          reason: 'compaction_cancel',
+          busyReason: 'compaction',
+        })
+        .catch(() => false);
+    };
+    options.signal?.addEventListener('abort', stopCompaction, { once: true });
+    if (options.signal?.aborted) stopCompaction();
+    let result: Awaited<ReturnType<TuiAcpRuntime['requestCompaction']>>;
+    try {
+      result = await options.runtime.requestCompaction(
+        options.sessionId,
+        options.agentName,
+        command.input || undefined,
+      );
+    } catch (error) {
+      if (options.signal?.aborted && hasRuntimeErrorCode(error, COMPACTION_ABORTED_CODE)) {
+        return { handled: true, output: COMPACTION_CANCELLED };
+      }
+      if (hasRuntimeErrorCode(error, 'NOTHING_TO_COMPACT')) {
+        return {
+          handled: true,
+          output: 'No compaction is needed for this conversation yet.',
+        };
+      }
+      if (hasRuntimeErrorCode(error, 'LOCAL_COMPACTION_DEFERRED')) {
+        return {
+          handled: true,
+          output:
+            'Compaction is queued behind earlier queued messages and will run when the queue drains.',
+        };
+      }
+      throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', stopCompaction);
+    }
     if (result.success) return { handled: true, output: formatCompaction(result) };
     if (result.code === 'NOTHING_TO_COMPACT' || result.code === 'unchanged') {
       return {
         handled: true,
         output: 'No compaction is needed for this conversation yet.',
       };
+    }
+    if (options.signal?.aborted && result.code === COMPACTION_ABORTED_CODE) {
+      return { handled: true, output: COMPACTION_CANCELLED };
     }
     throw acp.RequestError.internalError(
       undefined,
@@ -199,6 +246,23 @@ export async function executeTuiAcpCommand(options: {
     );
   }
   return { handled: true, output: `Model selected: ${formatModelSelection(selection)}` };
+}
+
+/** The code the runtime reports a stopped manual compaction under (conversation-application.ts `compactionResponse`). */
+const COMPACTION_ABORTED_CODE = 'local_compaction_aborted';
+const COMPACTION_CANCELLED = 'Compaction cancelled.';
+
+function hasRuntimeErrorCode(error: unknown, expected: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (Reflect.get(error, 'code') === expected || Reflect.get(error, 'key') === expected) {
+    return true;
+  }
+  const data = Reflect.get(error, 'data');
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (Reflect.get(data, 'key') === expected || Reflect.get(data, 'code') === expected)
+  );
 }
 
 function formatCompaction(result: Awaited<ReturnType<TuiAcpRuntime['requestCompaction']>>): string {

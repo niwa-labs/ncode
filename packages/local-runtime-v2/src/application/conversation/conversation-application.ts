@@ -422,24 +422,33 @@ export class ConversationApplication {
     req: AbortSessionReq,
   ): Promise<AbortSessionResp> {
     const abortSource = normalizeAbortSource(req.reason);
+    // A stop that names the kind of entry it may touch reaches that entry
+    // only: the Goal stays as it is, whatever the reason says.
+    const kinded = req.busyReason !== undefined;
     const result = await this.withSessionLifecycle("abort", async () => {
       if (!(await this.options.sessionReader.find(req.id)))
         throw sessionNotFound(req.id);
       return this.options.turn.abort({
         sessionId: req.id,
         ...(req.turnId ? { turnId: req.turnId } : {}),
+        ...(req.busyReason ? { busyReason: req.busyReason } : {}),
         reason: req.reason ?? "user",
-        ...(abortSource === "user_stop" || abortSource === "session_leave"
-          ? {
-              onAccepted: () => this.pauseActiveGoalForAbort(req.id),
-            }
-          : {}),
+        ...(kinded
+          ? {}
+          : abortSource === "user_stop" || abortSource === "session_leave"
+            ? {
+                onAccepted: () => this.pauseActiveGoalForAbort(req.id),
+              }
+            : {}),
       });
     });
     if (
       result.status === "aborted" ||
       result.status === "released" ||
-      result.status === "not-running"
+      result.status === "not-running" ||
+      // An entry of another kind holds the Session: there was nothing of the
+      // named kind to stop.
+      (kinded && result.status === "turn-mismatch")
     ) {
       return { success: true };
     }

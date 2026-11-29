@@ -1102,6 +1102,10 @@ function feedUnifiedCompactionLog(
       unifiedCompaction.observeCommit(change);
       contextWire.observeCommit(change);
     },
+    reseed: (sessionId, messages) => {
+      unifiedCompaction.observeReseed(sessionId, messages);
+      contextWire.reseed(sessionId, messages);
+    },
   };
 }
 

@@ -325,6 +325,16 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     estimatedTokensAfter += estimateMessageTokens({ role: 'custom', customType: 'system', text: renderedSystemText });
   }
 
+  let estimatedTokensBefore = 0;
+  for (const message of projected.messages) estimatedTokensBefore += estimateMessageTokens(message);
+  if (renderedSystemText !== null) {
+    estimatedTokensBefore += estimateMessageTokens({
+      role: 'custom',
+      customType: 'system',
+      text: renderedSystemText,
+    });
+  }
+
   // Before-side accounting mirrors the after-side: anchor path (usage
   // totalTokens) already includes the system prompt, the pure path adds it
   // explicitly — same convention as pi's `estimateProjectedContextTokens`.
@@ -372,6 +382,7 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     summaryBytes: Buffer.byteLength(summary, 'utf8'),
     isSplitTurn,
     tokensBefore,
+    estimatedTokensBefore,
     estimatedTokensAfter,
     entryId,
     summaryUsageTokens: summaryUsage === undefined ? 0 : (summaryUsage.usage.totalTokens ?? 0),
@@ -385,6 +396,7 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     firstKeptEntryId: firstKeptEntry.id,
     isSplitTurn,
     tokensBefore,
+    estimatedTokensBefore,
     estimatedTokensAfter,
     systemMessage,
     details,

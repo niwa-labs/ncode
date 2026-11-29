@@ -21,6 +21,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { closeLocalRuntimeDb } from '../../../local-runtime/src/persistence/db.js';
+import type { CliService } from '../../src/local/cli-service.js';
 import { createLocalRuntimeHostV2ForTest } from '../../src/runtime.js';
 
 interface ScriptedTurnInput {
@@ -728,6 +729,73 @@ describe('session stop cascade scope', () => {
         },
         { timeout: 20_000, interval: 100 },
       );
+    },
+    HOST_TEST_TIMEOUT_MS,
+  );
+});
+
+/**
+ * A cancelled `/compact` names the kind of entry it may stop. Through the
+ * real CLI service, application, turn system and controller: a live Turn is
+ * not the entry it may touch — it keeps running and the stop cascade does
+ * not open — and a session without a compaction answers success (there was
+ * nothing to stop). Reaching the compaction lease itself is pinned by the
+ * controller test (turn-execution.service.test.ts) and by the manual
+ * compaction tests over the production composition
+ * (unified-compaction-turn-barrier.e2e.test.ts).
+ */
+describe('a stop that names the kind of entry it stops', () => {
+  it(
+    'a cancelled /compact leaves a live Turn alone and answers success when no compaction runs',
+    async () => {
+      dataDir = await mkdtemp(join(tmpdir(), 'stop-cascade-kinded-'));
+      await mkdir(join(dataDir, 'workspace'), { recursive: true });
+      host = await createHost(dataDir);
+      const conversation = host.apiHost.runtimeConversation!;
+      const cli = host.cliService as CliService;
+      const turnRunning = deferred<void>();
+      const turnAborted = deferred<void>();
+      let aborted = false;
+      harness.scripts = [
+        async (input) => {
+          turnRunning.resolve();
+          await new Promise<void>((resolve) => {
+            input.signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          aborted = true;
+          turnAborted.resolve();
+        },
+      ];
+      const owner = await conversation.lifecycle.createSession({
+        agentName: 'mavis',
+        workspaceDir: join(dataDir, 'workspace'),
+        sessionType: 'root',
+      });
+      const running = await conversation.ingress.submit({
+        sessionId: owner.sessionId,
+        source: 'api',
+        allowQueue: false,
+        message: { content: 'Work until I stop you', attachments: [] },
+      });
+      await turnRunning.promise;
+
+      // No compaction is running. The stop names a compaction lease: the
+      // live Turn is not the entry it may touch.
+      await expect(
+        cli.abortSession({
+          id: owner.sessionId,
+          reason: 'compaction_cancel',
+          busyReason: 'compaction',
+        }),
+      ).resolves.toEqual({ success: true });
+      // Give a (wrong) abort ample time to land before asserting it did not.
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      expect(aborted, 'the live Turn is not touched').toBe(false);
+
+      // The ordinary stop still ends the Turn.
+      await conversation.ingress.abort(owner.sessionId, 'user_stop');
+      await turnAborted.promise;
+      await running.completion.catch(() => undefined);
     },
     HOST_TEST_TIMEOUT_MS,
   );

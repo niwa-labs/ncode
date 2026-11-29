@@ -19,7 +19,11 @@ import { createHash } from 'node:crypto';
  * writer held, fire-and-forget — the turn goes on. With readyStore, the paid
  * result is persisted and held until blocking/manual admission; a new owner
  * tail does not invalidate it. Without readyStore the standalone legacy seam
- * remains eager. Only the final append of
+ * remains eager. A background cut that would still leave the window at the
+ * blocking line once the entries appended since its snapshot are counted, with
+ * enough appended that a cut over the current log starts further on, is
+ * declined at admission instead of installed: the admission cuts once over
+ * the current log. Only the final append of
  * the produced batch passes through the writer gate, at background priority
  * (P4), behind every urgent commit: the commit is one append batch (the
  * checkpoint plus its billing mirror), milliseconds under the gate. The
@@ -46,8 +50,10 @@ import { compact } from './compact.js';
 import { createWriterGate, type WriterGate } from './gate.js';
 import {
   DEFAULT_KEEP_RECENT_TOKENS,
+  estimateMessageTokens,
   evaluateTriggers,
 } from './estimate.js';
+import { projectContext } from './project.js';
 import {
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
@@ -227,8 +233,19 @@ export interface BackgroundCompactionScheduler {
    * RUNNING job — it never starts a duplicate on top of one). With nothing in
    * flight it starts the job; an open breaker routes the job through the
    * deterministic fallback (no provider call).
+   *
+   * `force` marks the manual admission (`/compact`). Its signal is the
+   * compaction lease's, and a stop must reach that admission's own job only:
+   * the request it made, the install of its checkpoint, and nothing a
+   * background job it merely joined does (see {@link holdsForAdmission}).
+   * `onJobStart` runs right before this admission starts a job of its own,
+   * never for a job it joins.
    */
-  runBlocking(input?: { readonly force?: boolean; readonly signal?: AbortSignal }): Promise<CompactionOutcome | null>;
+  runBlocking(input?: {
+    readonly force?: boolean;
+    readonly signal?: AbortSignal;
+    readonly onJobStart?: () => void;
+  }): Promise<CompactionOutcome | null>;
   /** Resolves when no compaction job is running. */
   whenIdle(): Promise<void>;
   /**
@@ -269,6 +286,15 @@ export function createBackgroundCompactionScheduler(
   let installSignal: AbortSignal | undefined;
   let waitingForAnchor: AbortController | undefined;
   let inFlight: Promise<CompactionOutcome | null> | null = null;
+  /**
+   * The manual admission that promoted a background job out of its anchor
+   * wait, by that job's anchor-wait signal. The promotion lasts as long as
+   * the admission waits: a stopped admission gives the job back its hold
+   * (see {@link holdsForAdmission}). A promotion by a blocking-level
+   * notification is not recorded — the window is over the line, and that
+   * promotion stands.
+   */
+  const promotedBy = new WeakMap<AbortSignal, AbortSignal>();
 
   // Wave 3 (item 3.1): the resolved threshold knobs — explicit env knobs
   // (default 65%/90%, canon §2.7), applied only when the budgets carry no
@@ -399,12 +425,32 @@ export function createBackgroundCompactionScheduler(
       ready = undefined;
     }
     const attempt = currentAppendAttempt();
-    let outcome: CompactionOutcome | null;
-    if (ready) {
-      if (runOptions?.background && !runOptions.anchorWaitSignal?.aborted) return null;
-      outcome = ready.outcome;
-      log.info('adopting ready compaction', { entryId: outcome.entryId });
-    } else {
+    let outcome: CompactionOutcome | null = null;
+    // Phase 1 — the cut: a held summary is adopted, otherwise one is planned
+    // over the current log. A cut prepared for the background line can be too
+    // shallow for the admission about to install it (live 2026-11-29; see
+    // {@link tooShallowForAdmission}). Declined, it is not written: the job
+    // plans once more, over the current log. That plan is current, so nothing
+    // was appended since its snapshot and it is never declined.
+    for (let plan = 0; plan < 2 && outcome === null; plan += 1) {
+      if (ready) {
+        const held = ready;
+        if (runOptions?.background && holdsForAdmission(runOptions)) return null;
+        log.info('adopting ready compaction', { entryId: held.outcome.entryId });
+        const appendedTokens = tokensAppendedSince(session.entries, held.source.length);
+        if (!tooShallowForAdmission(held.outcome, appendedTokens)) {
+          outcome = held.outcome;
+          break;
+        }
+        logDeclinedCut(held.outcome, appendedTokens);
+        ready = undefined;
+        try {
+          await options.readyStore?.clear();
+        } catch {
+          log.warn('a declined ready compaction stayed in the store', { entryId: held.outcome.entryId });
+        }
+        continue;
+      }
       if (options.readyStore?.beginPreparation) await options.readyStore.beginPreparation();
       const entries = [...session.entries];
       const source = options.readyStore ? entries.map((entry) => ({ id: entry.id, digest: sourceDigest(entry) })) : [];
@@ -428,13 +474,18 @@ export function createBackgroundCompactionScheduler(
         now,
       });
       if (outcome === null) return null;
-      if (options.readyStore && runOptions?.background && !runOptions.anchorWaitSignal?.aborted) {
+      if (options.readyStore && runOptions?.background && holdsForAdmission(runOptions)) {
         const candidate: ReadyCompaction = { version: 1, outcome, source, identity };
         ready = (await options.readyStore.save(candidate)) ?? candidate;
         log.info('compaction ready; installation deferred until admission', { entryId: outcome.entryId });
         return null;
       }
+      const appendedTokens = tokensAppendedSince(session.entries, entries.length);
+      if (runOptions?.background !== true || !tooShallowForAdmission(outcome, appendedTokens)) break;
+      logDeclinedCut(outcome, appendedTokens);
+      outcome = null;
     }
+    if (outcome === null) return null;
     // Phase 2 — the append is the only writer-held section, at background
     // priority: every queued urgent commit (P0–P3) is granted first. The
     // batch carries the checkpoint AND, when the summarizer reported spend,
@@ -502,26 +553,31 @@ export function createBackgroundCompactionScheduler(
         inFlight = null;
         installSignal = undefined;
         if (outcome === null) return;
+        const comparableBefore = outcome.estimatedTokensBefore ?? outcome.tokensBefore;
         const shrankNothing =
-          outcome.tokensBefore > 0 && outcome.estimatedTokensAfter >= outcome.tokensBefore;
-        const stillAboveGoal = isAboveBlockingGoal(outcome);
+          comparableBefore > 0 && outcome.estimatedTokensAfter >= comparableBefore;
+        const blockingTarget = blockingTargetTokens(outcome);
         if (shrankNothing) {
           // A committed cut that shrank nothing is NOT a success (canon §2.6
           // preview): it counts toward the breaker as `ineffective` while the
           // checkpoint itself stays (already durable, harmless).
           recordFailure(
-            ineffectiveCompactionFailure(outcome.tokensBefore, outcome.estimatedTokensAfter),
+            ineffectiveCompactionFailure(comparableBefore, outcome.estimatedTokensAfter),
             attemptKey,
           );
           return;
         }
-        if (stillAboveGoal) {
+        if (blockingTarget !== undefined) {
           // Wave 3 (item 3.3, canon §2.6): a compaction whose committed window
           // is STILL above the blocking goal did not reach the target — an
           // `ineffective` outcome, never a silent success (the
           // tool_archive-shaped "freed bytes" lie of the incident).
           recordFailure(
-            ineffectiveCompactionFailure(outcome.tokensBefore, outcome.estimatedTokensAfter),
+            ineffectiveCompactionFailure(
+              outcome.tokensBefore,
+              outcome.estimatedTokensAfter,
+              blockingTarget,
+            ),
             attemptKey,
           );
           return;
@@ -569,10 +625,72 @@ export function createBackgroundCompactionScheduler(
    * checkpoint yet. Only the token axis judges: the byte axis is the wire
    * guard's territory, and its checkpoint resets the axis by construction.
    */
-  function isAboveBlockingGoal(outcome: CompactionOutcome): boolean {
-    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
+  function blockingTargetTokens(outcome: CompactionOutcome): number | undefined {
+    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return undefined;
     const blockingTarget = blockingRatio * budgets.tokenBudget;
-    return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget;
+    return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget
+      ? blockingTarget
+      : undefined;
+  }
+
+  /**
+   * Whether a background job still holds its result for a later admission.
+   * It does until something promotes it to install now: a blocking-level
+   * notification (the window is over the line — that promotion stands), or a
+   * manual admission that took it out of its anchor wait to wait for it. The
+   * manual promotion lasts as long as the admission waits: stopped while it
+   * only joined the job, the admission gives the job back its hold, and the
+   * job finishes and holds its summary as it would have alone.
+   */
+  function holdsForAdmission(runOptions: { readonly anchorWaitSignal?: AbortSignal }): boolean {
+    const anchor = runOptions.anchorWaitSignal;
+    if (!anchor?.aborted) return true;
+    return promotedBy.get(anchor)?.aborted === true;
+  }
+
+  /** Estimated tokens (`chars/4`, the cut's own estimate) of the entries appended after a cut's snapshot. */
+  function tokensAppendedSince(entries: readonly LogEntry[], snapshotLength: number): number {
+    if (entries.length <= snapshotLength) return 0;
+    return projectContext(entries.slice(snapshotLength)).messages.reduce(
+      (tokens, message) => tokens + estimateMessageTokens(message),
+      0,
+    );
+  }
+
+  /**
+   * Whether a cut prepared for the background line is too shallow for the
+   * admission about to install it.
+   *
+   * The job planned the cut on the log it read. A message that crossed the
+   * blocking line since then is not in its plan, and the cut keeps the message
+   * that crossed `keepRecentTokens` there, however large. Installed, that cut
+   * leaves the window at the blocking line, and on the durable log a second
+   * cut inside its kept tail cannot be expressed (the summary segment leads
+   * the list with the highest seq; local-runtime-v2 `history-event-log.ts`,
+   * `resolveSegmentRange`) — live 2026-11-29, 425 243 tokens of a 512 000
+   * window, then `length`. So the cut is declined when the window it would
+   * leave is still at the blocking line AND the entries appended since its
+   * snapshot reach `keepRecentTokens`: a cut over the current log then starts
+   * further on and keeps less. A cut nothing can improve — the appended tail
+   * is under `keepRecentTokens`, so a fresh pass would keep the same messages —
+   * is installed as before.
+   */
+  function tooShallowForAdmission(outcome: CompactionOutcome, appendedTokens: number): boolean {
+    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
+    return (
+      outcome.estimatedTokensAfter + appendedTokens >= blockingRatio * budgets.tokenBudget &&
+      appendedTokens >= (options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS)
+    );
+  }
+
+  function logDeclinedCut(outcome: CompactionOutcome, appendedTokens: number): void {
+    log.info('background cut declined: it would leave the window at the blocking line', {
+      event: 'context_compaction_background_cut_declined',
+      entryId: outcome.entryId,
+      estimated_tokens_after: outcome.estimatedTokensAfter,
+      appended_tokens: appendedTokens,
+      blocking_target: blockingRatio * budgets.tokenBudget,
+    });
   }
 
   function evaluate(): TriggerEvaluation {
@@ -678,9 +796,28 @@ export function createBackgroundCompactionScheduler(
     return { evaluation, level: evaluation.level, job, started: true };
   }
 
-  async function runBlocking(input?: { readonly force?: boolean; readonly signal?: AbortSignal }): Promise<CompactionOutcome | null> {
+  async function runBlocking(input?: {
+    readonly force?: boolean;
+    readonly signal?: AbortSignal;
+    readonly onJobStart?: () => void;
+  }): Promise<CompactionOutcome | null> {
     if (input?.signal?.aborted) throw new DOMException('Compaction admission cancelled', 'AbortError');
     installSignal = input?.signal;
+    if (input?.force === true && input.signal !== undefined) {
+      // The manual admission's stop reaches its own job and nothing else.
+      // A job it merely joined keeps its course: its install must not read
+      // the stopped admission's signal, and a job it promoted out of its
+      // anchor wait goes back to the hold.
+      const admission = input.signal;
+      admission.addEventListener(
+        'abort',
+        () => {
+          if (installSignal === admission) installSignal = undefined;
+        },
+        { once: true },
+      );
+      if (waitingForAnchor !== undefined) promotedBy.set(waitingForAnchor.signal, admission);
+    }
     waitingForAnchor?.abort();
     // Join an in-flight background job first — a duplicate checkpoint helps
     // nobody (canon §2.3: before-LLM waits for the ALREADY RUNNING task, it
@@ -698,6 +835,11 @@ export function createBackgroundCompactionScheduler(
         return joined;
       }
     }
+    // The admission was stopped while it waited: nobody is left to take the
+    // result. A fresh pass would be a summary request made for no one — and
+    // one nobody could stop, since a stopped admission's signal no longer
+    // reaches the request.
+    if (input?.signal?.aborted) throw new DOMException('Compaction admission cancelled', 'AbortError');
     // Wave 3 (item 3.2): with the breaker open the fresh pass is the
     // deterministic fallback — the projection drops below the goal with no
     // provider call (canon §2.4), and its success resets the breaker.
@@ -707,6 +849,7 @@ export function createBackgroundCompactionScheduler(
       });
       return startJob({ ...input, deterministic: true });
     }
+    input?.onJobStart?.();
     return startJob(input);
   }
 

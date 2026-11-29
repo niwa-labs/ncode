@@ -254,6 +254,103 @@ describe('BackgroundCompactionScheduler triggers', () => {
     expect(log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND)).toHaveLength(1);
   });
 
+  // Live on 2026-11-29: a 1.2 MB message above the background line, its
+  // summary in flight, then a 500 KB message that crosses the blocking line.
+  // The joined cut was planned without the new message and keeps the 1.2 MB
+  // one. Installed, it left the window at the blocking line (425 243 of 512
+  // 000), and on the durable log a second cut inside that kept tail cannot be
+  // expressed (local-runtime-v2 `history-event-log.ts`, `resolveSegmentRange`).
+  it('declines a joined background cut that a later message made too shallow, and cuts once over the current log', async () => {
+    const summarizer = new RecordingSummarizer('S');
+    let release!: () => void;
+    const summarizerGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gated = async (prompt: string): Promise<string> => {
+      await summarizerGate;
+      return summarizer.call(prompt);
+    };
+    const log = new MemoryLog();
+    log.entries.push(
+      messageEntry(userMessage('question')),
+      messageEntry(assistantMessage(filler(240_000), { totalTokens: 60_000 })),
+    );
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: {
+        entries: log.entries,
+        append: async (drafts) => {
+          await log.append(drafts);
+        },
+      },
+      summarizer: gated,
+    });
+
+    // 60k anchored of a 100k budget: the background line. The job reaches the
+    // summarizer; its cut keeps the 60k answer.
+    expect(scheduler.notify().level).toBe('background');
+    // The message that crosses the blocking line lands while the summary is
+    // in flight.
+    const crossing = messageEntry(userMessage(filler(160_000)));
+    log.entries.push(crossing);
+    expect(scheduler.evaluate().level).toBe('blocking');
+
+    const blocking = scheduler.runBlocking();
+    release();
+    const outcome = await blocking;
+
+    expect(outcome).not.toBeNull();
+    expect(summarizer.callCount).toBe(2); // the declined cut, then the admission's own
+    const checkpoints = log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND);
+    expect(checkpoints).toHaveLength(1);
+    expect((checkpoints[0]!.payload as { firstKeptEntryId: string }).firstKeptEntryId).toBe(crossing.id);
+    expect(scheduler.evaluate().level).toBe('none');
+    // A declined cut is not a failure: nothing is counted.
+    expect(scheduler.failureStatus()).toEqual({ breakerOpen: false, consecutiveFailures: 0 });
+  });
+
+  it('declines a held summary the same way when the admission adopts it itself', async () => {
+    const log = new MemoryLog();
+    log.entries.push(
+      messageEntry(userMessage('question')),
+      messageEntry(assistantMessage(filler(240_000), { totalTokens: 60_000 })),
+    );
+    const summarizer = new RecordingSummarizer('HELD SUMMARY', 'FRESH SUMMARY');
+    let stored: import('../../src/index.js').ReadyCompaction | undefined;
+    const readyStore = {
+      load: async () => stored,
+      save: async (candidate: import('../../src/index.js').ReadyCompaction) => { stored = structuredClone(candidate); },
+      clear: async () => { stored = undefined; },
+    };
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: (drafts) => log.append(drafts) },
+      summarizer: summarizer.call,
+      readyStore,
+    });
+    // The background crossing prepares and holds a summary.
+    expect(scheduler.notify().level).toBe('background');
+    await scheduler.whenIdle();
+    expect(stored).toBeDefined();
+    expect(summarizer.callCount).toBe(1);
+
+    const crossing = messageEntry(userMessage(filler(160_000)));
+    log.entries.push(crossing);
+    expect(scheduler.evaluate().level).toBe('blocking');
+    // Nothing is in flight: the admission starts the job that adopts the held
+    // summary, and must still end with a cut over the current log.
+    const installed = await scheduler.runBlocking();
+
+    expect(installed).not.toBeNull();
+    expect(installed!.summary).toContain('FRESH SUMMARY');
+    expect(summarizer.callCount).toBe(2);
+    expect(stored).toBeUndefined();
+    const checkpoints = log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND);
+    expect(checkpoints).toHaveLength(1);
+    expect((checkpoints[0]!.payload as { firstKeptEntryId: string }).firstKeptEntryId).toBe(crossing.id);
+    expect(scheduler.evaluate().level).toBe('none');
+  });
+
   it('runBlocking compacts immediately regardless of the triggers', async () => {
     const summarizer = new RecordingSummarizer('S');
     // 30k anchored tokens: below every trigger, big enough to summarize.
@@ -483,5 +580,157 @@ describe('durable ready summary', () => {
     await make().runBlocking();
     expect(summarizer.callCount).toBeGreaterThan(calls);
     expect(stored).toBeUndefined();
+  });
+});
+
+// A stop (Esc, a cancelled `/compact`) reaches the admission through its
+// signal. The barrier that waits on `runBlocking` returns at once; what the
+// scheduler owes is that the stop goes no further than the admission's own
+// job. Live on 2026-11-29, a manual `/compact` stopped while it had joined a
+// background job: the job's paid summary was thrown away (`Compaction install
+// cancelled`) and a second summary request was made after the stop.
+describe('a stopped admission and the job it joined', () => {
+  type Ready = import('../../src/index.js').ReadyCompaction;
+
+  function memoryStore() {
+    let stored: Ready | undefined;
+    return {
+      store: {
+        load: async () => stored,
+        save: async (candidate: Ready) => { stored = structuredClone(candidate); },
+        clear: async () => { stored = undefined; },
+      },
+      get stored() { return stored; },
+    };
+  }
+
+  const checkpointsOf = (log: MemoryLog) => log.entries.filter((entry) => entry.kind === COMPACTION_ENTRY_KIND);
+
+  it('starts no job once the job it joined fails under the stop', async () => {
+    const log = new MemoryLog();
+    log.entries.push(...windowAtTokens(60_000));
+    const calls: string[] = [];
+    const admission = new AbortController();
+    // The joined job's request is abandoned when the admission's signal
+    // fires: the transport of the product carries that signal.
+    const summarizer = async (prompt: string): Promise<string> => {
+      calls.push(prompt);
+      await new Promise<void>((_resolve, reject) => {
+        admission.signal.addEventListener('abort', () => reject(admission.signal.reason), { once: true });
+      });
+      return 'S';
+    };
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: async (drafts) => { await log.append(drafts); } },
+      summarizer,
+    });
+    scheduler.notify(); // the background job, its request in flight
+
+    const blocking = scheduler.runBlocking({ signal: admission.signal }); // joins it
+    admission.abort(new DOMException('Compaction admission cancelled', 'AbortError'));
+    await expect(blocking).rejects.toMatchObject({ name: 'AbortError' });
+    await scheduler.whenIdle();
+
+    expect(calls, 'no summary request is made for a stopped admission').toHaveLength(1);
+    expect(checkpointsOf(log)).toHaveLength(0);
+  });
+
+  it('does not cancel the install of the blocking job a manual admission had joined', async () => {
+    const log = new MemoryLog();
+    log.entries.push(...windowAtTokens(91_000));
+    let release!: () => void;
+    const summarizerGate = new Promise<void>((resolve) => { release = resolve; });
+    const summarizer = new RecordingSummarizer('S');
+    const slow = async (prompt: string): Promise<string> => {
+      await summarizerGate;
+      return summarizer.call(prompt);
+    };
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: async (drafts) => { await log.append(drafts); } },
+      summarizer: slow,
+    });
+    scheduler.notify(); // the blocking level: a job in flight that will install
+    const admission = new AbortController();
+    const manual = scheduler.runBlocking({ force: true, signal: admission.signal }); // joins it
+    await Promise.resolve(); // the admission reaches the join
+
+    admission.abort('compaction_cancel');
+    release();
+
+    expect(await manual, 'the joined job records its checkpoint').not.toBeNull();
+    expect(checkpointsOf(log)).toHaveLength(1);
+    expect(summarizer.callCount, 'no request is made after the stop').toBe(1);
+  });
+
+  it('gives the background job a manual admission had joined back its hold', async () => {
+    const log = new MemoryLog();
+    log.entries.push(...windowAtTokens(60_000));
+    const ready = memoryStore();
+    let release!: () => void;
+    const summarizerGate = new Promise<void>((resolve) => { release = resolve; });
+    const summarizer = new RecordingSummarizer('HELD SUMMARY');
+    const slow = async (prompt: string): Promise<string> => {
+      await summarizerGate;
+      return summarizer.call(prompt);
+    };
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: async (drafts) => { await log.append(drafts); } },
+      summarizer: slow,
+      readyStore: ready.store,
+    });
+    scheduler.notify(); // the background job, its request in flight
+    const admission = new AbortController();
+    const manual = scheduler.runBlocking({ force: true, signal: admission.signal }); // joins and promotes it
+    await Promise.resolve();
+
+    admission.abort('compaction_cancel');
+    release();
+
+    await expect(manual, 'the stopped admission starts nothing after the join').rejects.toMatchObject({ name: 'AbortError' });
+    await scheduler.whenIdle();
+    expect(ready.stored, 'the job finishes and holds its summary').toMatchObject({
+      version: 1,
+      outcome: { summary: expect.stringContaining('HELD SUMMARY') },
+    });
+    expect(checkpointsOf(log)).toHaveLength(0);
+    expect(summarizer.callCount).toBe(1);
+  });
+
+  it('an unstopped manual admission still takes the joined job that installs', async () => {
+    // Without the stop nothing changes: the manual admission promotes the
+    // job it joins and takes its checkpoint.
+    const log = new MemoryLog();
+    log.entries.push(...windowAtTokens(60_000));
+    const ready = memoryStore();
+    const summarizer = new RecordingSummarizer('JOINED');
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: async (drafts) => { await log.append(drafts); } },
+      summarizer: summarizer.call,
+      readyStore: ready.store,
+    });
+    scheduler.notify();
+    const admission = new AbortController();
+    const started: number[] = [];
+    const manual = scheduler.runBlocking({ force: true, signal: admission.signal, onJobStart: () => { started.push(Date.now()); } });
+
+    expect((await manual)?.summary).toContain('JOINED');
+    expect(checkpointsOf(log)).toHaveLength(1);
+    expect(ready.stored).toBeUndefined();
+    expect(summarizer.callCount).toBe(1);
+    expect(started, 'a joined job is not the admission\'s own').toHaveLength(0);
+  });
+
+  it('tells a manual admission when its own job starts', async () => {
+    const summarizer = new RecordingSummarizer('S');
+    const { scheduler, log } = createScheduler(windowAtTokens(30_000), summarizer, { tokenBudget: 100_000 });
+    const started: number[] = [];
+    const outcome = await scheduler.runBlocking({ force: true, onJobStart: () => { started.push(1); } });
+    expect(outcome).not.toBeNull();
+    expect(started).toHaveLength(1);
+    expect(log.entries.at(-1)!.kind).toBe(COMPACTION_ENTRY_KIND);
   });
 });

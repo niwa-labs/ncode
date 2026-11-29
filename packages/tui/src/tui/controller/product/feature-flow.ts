@@ -2,6 +2,7 @@ import { markAutoCheckinDone } from '../../../checkin/auto-daily.js';
 import { formatContextWindow } from '../../features/model/context-window.js';
 import type {
   TuiConfigurationPort,
+  TuiConversationPort,
   TuiDailyCheckin,
   TuiInspectionPort,
   TuiInteractionPort,
@@ -89,12 +90,17 @@ const SESSION_EXPORT_PAGE_SIZE = 200;
 
 type FeatureRuntime = TuiSessionPort &
   TuiConfigurationPort &
+  Pick<TuiConversationPort, 'abortSession'> &
   TuiDailyCheckin &
   TuiInspectionPort &
   TuiInteractionPort &
   TuiWorkspaceGitPort &
   McodePluginRuntimeAccess &
   Partial<TuiSessionForkPort>;
+
+/** The code the Runtime reports a stopped manual compaction under (conversation-application.ts `compactionResponse`). */
+const COMPACTION_ABORTED_CODE = 'local_compaction_aborted';
+const COMPACTION_CANCELLED_NOTICE = 'Compaction cancelled. Your messages are unchanged.';
 
 type AppendLocalCell = (
   content: string,
@@ -170,6 +176,8 @@ export class TuiFeatureFlow {
   private sessionManagerLoadSequence = 0;
   private compactionSequence = 0;
   private compacting = false;
+  /** The manual compaction whose Runtime request is in flight; Esc stops it. */
+  private activeCompaction: { readonly sessionId: string } | undefined;
   private stopped = false;
   /** Also carry an in-flight welcome choice into the first Session before its
    * Turn is admitted; the global default is persisted by the same selection. */
@@ -251,6 +259,7 @@ export class TuiFeatureFlow {
   resetSessionState(): void {
     this.invalidateFeatureLoads();
     this.setCompacting(false);
+    this.activeCompaction = undefined;
     this.modelState.reset();
     this.pendingSessionModelSelection = undefined;
     this.welcomeModelSelectionSettlement = Promise.resolve();
@@ -264,7 +273,24 @@ export class TuiFeatureFlow {
     this.invalidateFeatureLoads({ includeSkillRefresh: true });
     this.modelState.stop();
     this.setCompacting(false);
+    this.activeCompaction = undefined;
     this.closeFeatureSurfaces();
+  }
+
+  /**
+   * Esc during a manual compaction stops it the way Esc stops a Turn. The
+   * stop names the compaction lease, so the Runtime aborts that entry and
+   * nothing else of the Session; the request returns within the user-stop
+   * budget and `compactSession` reports the cancellation. False when no
+   * compaction is in progress, so the key keeps its other uses.
+   */
+  cancelCompaction(): boolean {
+    const active = this.activeCompaction;
+    if (!active || this.stopped) return false;
+    void this.options.runtime
+      .abortSession({ id: active.sessionId, reason: 'compaction_cancel', busyReason: 'compaction' })
+      .catch(() => false);
+    return true;
   }
 
   stageCommand(command: TuiCommand): void {
@@ -1380,6 +1406,8 @@ export class TuiFeatureFlow {
     const sessionGeneration = this.sessionGeneration;
     const compactionSequence = ++this.compactionSequence;
     this.setCompacting(true);
+    const active = { sessionId: session.sessionId };
+    this.activeCompaction = active;
     try {
       const result = await this.options.runtime.requestCompaction(
         session.sessionId,
@@ -1388,6 +1416,10 @@ export class TuiFeatureFlow {
       );
       if (!this.isCurrentSession(session.sessionId, sessionGeneration)) return;
       if (result.success) return;
+      if (result.code === COMPACTION_ABORTED_CODE) {
+        this.options.append(COMPACTION_CANCELLED_NOTICE);
+        return;
+      }
       if (result.code === 'NOTHING_TO_COMPACT' || result.code === 'unchanged') {
         this.options.append('No compaction is needed for this conversation yet.');
         return;
@@ -1413,6 +1445,10 @@ export class TuiFeatureFlow {
       );
     } catch (error) {
       if (!this.isCurrentSession(session.sessionId, sessionGeneration)) return;
+      if (isRuntimeErrorCode(error, COMPACTION_ABORTED_CODE)) {
+        this.options.append(COMPACTION_CANCELLED_NOTICE);
+        return;
+      }
       if (isRuntimeErrorCode(error, 'NOTHING_TO_COMPACT')) {
         this.options.append('No compaction is needed for this conversation yet.');
         return;
@@ -1434,6 +1470,7 @@ export class TuiFeatureFlow {
         'error',
       );
     } finally {
+      if (this.activeCompaction === active) this.activeCompaction = undefined;
       if (compactionSequence === this.compactionSequence) this.setCompacting(false);
     }
   }

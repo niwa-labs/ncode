@@ -10,17 +10,26 @@ export function toErrorMessage(error: unknown): string {
 
 export function isRuntimeMethodNotImplemented(error: unknown): boolean {
   if (!isRecord(error)) return false;
+  const data = isRecord(error.data) ? error.data : undefined;
   return (
     error.status === 404 ||
     error.status === 501 ||
     error.statusCode === 404 ||
     error.statusCode === 501 ||
-    error.code === 'NOT_IMPLEMENTED'
+    error.code === 'NOT_IMPLEMENTED' ||
+    error.key === 'NOT_IMPLEMENTED' ||
+    data?.status === 404 ||
+    data?.status === 501 ||
+    data?.code === 'NOT_IMPLEMENTED' ||
+    data?.key === 'NOT_IMPLEMENTED'
   );
 }
 
 export function isRuntimeErrorCode(error: unknown, code: string): boolean {
-  return isRecord(error) && error.code === code;
+  if (!isRecord(error)) return false;
+  if (error.code === code || error.key === code) return true;
+  const data = isRecord(error.data) ? error.data : undefined;
+  return data !== undefined && (data.key === code || data.code === code);
 }
 
 export function delayWithAbort(delayMs: number, signal: AbortSignal): Promise<void> {

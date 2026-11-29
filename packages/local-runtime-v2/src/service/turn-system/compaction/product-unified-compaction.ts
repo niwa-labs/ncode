@@ -20,6 +20,7 @@ import type { SchedulerAppendAttempt, SchedulerAttemptSnapshot } from '@mavis/co
 
 import { createUnifiedCompactionComposition } from './unified-compaction-composition.js';
 import type { UnifiedCompactionComposition } from './unified-compaction-composition.js';
+import type { WireCompactionCheckpoint } from './context-wire.js';
 import type { CanonicalHistoryMessage } from '../agent-host/history/contracts.js';
 import type {
   AgentExecutionSnapshot,
@@ -89,7 +90,13 @@ interface LastCompactionCheckpoint {
   readonly tokensBefore: number;
   readonly tokensAfter: number;
   readonly messagesBefore: number;
-  readonly messagesAfter: number;
+  /**
+   * The canonical history the turn must receive: the cut as committed, then
+   * every delta the turn committed since (a checkpoint can land behind a
+   * running turn — see `SessionCompactionLog.checkpointDelivered`). The
+   * canonical writer accepts the delivery only when it covers every message
+   * the history holds.
+   */
   readonly replacement: readonly unknown[];
   /**
    * Wave 3 (item 3.2): the committed summary came from the deterministic
@@ -188,6 +195,13 @@ export interface ProductUnifiedCompaction extends UnifiedCompactionComposition {
     readonly messages: readonly unknown[];
   }) => void;
   /**
+   * В1 overflow recovery: the turn's request path was reseeded from the
+   * committed cut. The last checkpoint counts as delivered — the retry compiles
+   * the cut window, and the before-LLM hook must not deliver that checkpoint
+   * again.
+   */
+  readonly observeReseed: (sessionId: string, messages: readonly unknown[]) => void;
+  /**
    * В1 overflow recovery: ids of the FAILED attempt's entries in this log's
    * projection — the runWithOverflowRecovery omission targets. The failed
    * request commits exactly its assistant response last (single-writer:
@@ -232,6 +246,13 @@ interface SessionCompactionLog {
   model?: WireSeedModelContext;
   /** В1: facts of the last committed checkpoint; absent until the first cut. */
   lastCheckpoint?: LastCompactionCheckpoint;
+  /**
+   * В1: whether the turn's context holds `lastCheckpoint`. A commit lands
+   * behind the running turn (fact 1: the scheduler's own append never folds
+   * into it); a seed, a replacement the turn delivers, or the В1 recovery's
+   * reseed brings the checkpoint to the context.
+   */
+  checkpointDelivered: boolean;
   /**
    * The commit time of the last canonical summary of the log (Infinity behind
    * one without a timestamp); absent until the log holds a cut. The append
@@ -338,22 +359,14 @@ export function createProductUnifiedCompaction<
         deterministicSummary: createDeterministicSummaryProducer(),
         // В1 barrier read: the last committed checkpoint's canonical
         // replacement — the hook's `replaceMessages` decision source.
-        checkpointReplacement: () => {
-          const checkpoint = sessionLog.lastCheckpoint;
-          if (checkpoint === undefined) return undefined;
-          return {
-            compactionId: checkpoint.compactionId,
-            summary: checkpoint.summary,
-            replacement: checkpoint.replacement as readonly CanonicalHistoryMessage[],
-            tokensBefore: checkpoint.tokensBefore,
-            tokensAfter: checkpoint.tokensAfter,
-            messagesBefore: checkpoint.messagesBefore,
-            messagesAfter: checkpoint.messagesAfter,
-            // Wave 3 (item 3.2): the wall check after the deterministic
-            // fallback judges only fallback commits.
-            ...(checkpoint.deterministic ? { deterministic: true as const } : {}),
-          };
-        },
+        checkpointReplacement: () => readLastCheckpoint(sessionLog),
+        // В1: the last committed checkpoint that has not reached the turn's
+        // context. The before-LLM hook delivers it as the first checkpoint of
+        // its admission.
+        undeliveredCheckpoint: () =>
+          sessionLog.lastCheckpoint !== undefined && !sessionLog.checkpointDelivered
+            ? readLastCheckpoint(sessionLog)
+            : undefined,
         // В1: the turn's abort signal rides the summary request (the exec
         // streamFn carries no idle timeout). Self-clearing on abort.
         setSummarySignal: (signal) => {
@@ -427,6 +440,9 @@ export function createProductUnifiedCompaction<
       sessionLog.requestFork = undefined;
       sessionLog.model = input.model;
       rebuildSessionLog(sessionLog, input.messages, nowMs());
+      // The turn starts from the canonical history: whatever checkpoint it
+      // holds is in the turn's context from here on.
+      reconcileLastCheckpoint(sessionLog, input.messages);
     },
     observeCommit: (change) => {
       const sessionLog = requireSessionLog(sessionLogs, change.sessionId);
@@ -440,12 +456,27 @@ export function createProductUnifiedCompaction<
         // (a harmless bump: the plan it would stale is long settled).
         rebuildSessionLog(sessionLog, change.messages, nowMs());
         sessionLog.generation += 1;
+        reconcileLastCheckpoint(sessionLog, change.messages);
         return;
       }
       for (const message of change.messages) {
         const entry = compactionEntryOf(sessionLog, message, nowMs(), sessionLog.lastCutAtMs);
         if (entry !== undefined) sessionLog.entries.push(entry);
       }
+      // В1: a checkpoint still waiting for the turn's context receives what
+      // the turn commits meanwhile, so its replacement stays the canonical
+      // history. The canonical writer accepts the delivery only when every
+      // message of the history is in it.
+      const checkpoint = sessionLog.lastCheckpoint;
+      if (checkpoint !== undefined && !sessionLog.checkpointDelivered && change.messages.length > 0) {
+        sessionLog.lastCheckpoint = {
+          ...checkpoint,
+          replacement: [...checkpoint.replacement, ...change.messages],
+        };
+      }
+    },
+    observeReseed: (sessionId, messages) => {
+      reconcileLastCheckpoint(requireSessionLog(sessionLogs, sessionId), messages);
     },
     resolveFailedAttemptEntryIds: (sessionId) => {
       const sessionLog = sessionLogs.get(sessionId);
@@ -481,10 +512,64 @@ function requireSessionLog(
 ): SessionCompactionLog {
   let sessionLog = sessionLogs.get(sessionId);
   if (sessionLog === undefined) {
-    sessionLog = { entries: [], requestWaiters: new Set(), canonicalEntryIds: [], counts: new Map(), generation: 0 };
+    sessionLog = {
+      entries: [],
+      requestWaiters: new Set(),
+      canonicalEntryIds: [],
+      counts: new Map(),
+      generation: 0,
+      checkpointDelivered: true,
+    };
     sessionLogs.set(sessionId, sessionLog);
   }
   return sessionLog;
+}
+
+/** В1: the last committed checkpoint in the barrier's shape; `undefined` until the first cut or once the history moved past it. */
+function readLastCheckpoint(sessionLog: SessionCompactionLog): WireCompactionCheckpoint | undefined {
+  const checkpoint = sessionLog.lastCheckpoint;
+  if (checkpoint === undefined) return undefined;
+  return {
+    compactionId: checkpoint.compactionId,
+    summary: checkpoint.summary,
+    replacement: checkpoint.replacement as readonly CanonicalHistoryMessage[],
+    tokensBefore: checkpoint.tokensBefore,
+    tokensAfter: checkpoint.tokensAfter,
+    messagesBefore: checkpoint.messagesBefore,
+    // The list a delivery carries: the cut as committed, then every delta since.
+    messagesAfter: checkpoint.replacement.length,
+    // Wave 3 (item 3.2): the wall check after the deterministic
+    // fallback judges only fallback commits.
+    ...(checkpoint.deterministic ? { deterministic: true as const } : {}),
+  };
+}
+
+/**
+ * В1: the turn's context was rebuilt wholesale — a seed, a replacement the
+ * turn delivered, or the overflow recovery's reseed. Either that context holds
+ * the last committed checkpoint, and it is delivered; or the history no longer
+ * holds it (a repair, a lifecycle replacement), and nothing may deliver it any
+ * more: its replacement would overwrite a history that moved on.
+ */
+function reconcileLastCheckpoint(sessionLog: SessionCompactionLog, messages: readonly unknown[]): void {
+  const checkpoint = sessionLog.lastCheckpoint;
+  if (checkpoint === undefined) return;
+  if (messagesHoldCheckpoint(messages, checkpoint.compactionId)) {
+    sessionLog.checkpointDelivered = true;
+    return;
+  }
+  sessionLog.lastCheckpoint = undefined;
+  sessionLog.checkpointDelivered = true;
+}
+
+function messagesHoldCheckpoint(messages: readonly unknown[], compactionId: string): boolean {
+  return messages.some(
+    (message) =>
+      typeof message === 'object' &&
+      message !== null &&
+      Reflect.get(message, 'role') === 'compactionSummary' &&
+      Reflect.get(message, 'compactionId') === compactionId,
+  );
 }
 
 function rebuildSessionLog(
@@ -835,10 +920,12 @@ async function appendCompactionDrafts(
     tokensAfter:
       typeof payload.estimatedTokensAfter === 'number' ? payload.estimatedTokensAfter : 0,
     messagesBefore: sessionLog.entries.length,
-    messagesAfter: committedReplacement.length,
     replacement: committedReplacement,
     ...(deterministic ? { deterministic: true } : {}),
   };
+  // The cut is canonical now. A turn that is running does not hold it yet
+  // (fact 1): the before-LLM hook delivers it at the turn's next request.
+  sessionLog.checkpointDelivered = false;
   // Apply the cut to THIS projection as well — the same replacement the
   // canonical history now holds (the next replaceMessages observation would
   // rebuild it identically); keeps mid-turn trigger evaluation honest.

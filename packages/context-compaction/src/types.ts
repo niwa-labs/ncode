@@ -535,6 +535,12 @@ export interface CompactionOutcome {
   readonly firstKeptEntryId: string;
   readonly isSplitTurn: boolean;
   readonly tokensBefore: number;
+  /**
+   * Pure chars/4 estimate of the pre-cut projected window on the same scale as
+   * `estimatedTokensAfter`, so `shrankNothing` compares like with like rather
+   * than comparing an estimate against a provider measurement.
+   */
+  readonly estimatedTokensBefore?: number;
   readonly estimatedTokensAfter: number;
   readonly systemMessage: string | null | import('./frozen-system.js').FrozenSystemMessage;
   /** File lists recorded in the checkpoint `details` (read-only/modified). */

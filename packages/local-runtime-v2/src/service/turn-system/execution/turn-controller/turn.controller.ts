@@ -139,10 +139,17 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
   return {
     register,
     scope,
-    abort: async ({ sessionId, turnId, reason, onAccepted }) => {
+    abort: async ({ sessionId, turnId, reason, busyReason, onAccepted }) => {
       const entry = entries.get(sessionId);
       if (!entry) return { status: 'not-running' };
       if (turnId && entry.turn.turnId !== turnId) return { status: 'turn-mismatch' };
+      // A stop that names the kind of entry it may touch leaves an entry of
+      // another kind exactly as it is: the compaction is the Session's entry
+      // while it runs, and a Turn may have taken its place since the client
+      // asked to cancel it.
+      if (busyReason !== undefined && entry.turn.busyReason !== busyReason) {
+        return { status: 'turn-mismatch' };
+      }
       if (entry.phase === 'closing') {
         await onAccepted?.();
         const released = await waitForRelease(entry.released, abortTimeoutMs);

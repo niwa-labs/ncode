@@ -1276,18 +1276,21 @@ function describeUnknownError(error: unknown): string {
 }
 
 /**
- * The model identity a turn's request named, when it named one. A selection
- * that names none (a context window or an effort alone) leaves the turn on its
- * model, and so leaves the summary request.
+ * The model selection a turn's request carried, whenever the request carried
+ * one. `resolveTurnModelSelection` treats any non-undefined `input.requested`
+ * as taking precedence over the session's persisted model (falling back to the
+ * configured default when neither providerId nor modelId is set), so the wire
+ * seed must carry the same selection (including `{ contextLimit }` or `{}` for
+ * effort-only requests) to keep the cold summary on the same model as the turn.
  */
-function namedModelSelection(
+function requestedModelSelection(
   selection: AgentHostUserInput['model'],
 ): TurnWireModelContext['selection'] {
-  if (selection?.providerId === undefined && selection?.modelId === undefined) return undefined;
+  if (selection === undefined) return undefined;
   return {
-    providerId: selection?.providerId,
-    modelId: selection?.modelId,
-    contextLimit: selection?.contextLimit,
+    ...(selection.providerId !== undefined ? { providerId: selection.providerId } : {}),
+    ...(selection.modelId !== undefined ? { modelId: selection.modelId } : {}),
+    ...(selection.contextLimit !== undefined ? { contextLimit: selection.contextLimit } : {}),
   };
 }
 
@@ -1295,16 +1298,16 @@ function namedModelSelection(
  * W10: the resolved model facts a turn's context-wire seed carries for the
  * unified compaction seam. A model without a context window yields no model
  * context — that session's pipeline keeps the wire guard alone (never a
- * silently wrong budget). A model the request named for the turn rides along:
- * the turn runs on it in place of the session's model, and the summary request
- * of the unified compaction has to reach the same model.
+ * silently wrong budget). A model selection the request carried for the turn
+ * rides along so the cold summary request resolves through the same rule as the
+ * turn itself.
  */
 function turnWireModelContext(
   model: LLMModelConfig['model'],
   thinkingLevel: string | undefined,
   requestSelection: AgentHostUserInput['model'],
 ): { readonly model?: TurnWireModelContext } {
-  const selection = namedModelSelection(requestSelection);
+  const selection = requestedModelSelection(requestSelection);
   const contextWindowTokens = model.contextWindow;
   if (
     typeof contextWindowTokens !== 'number' ||

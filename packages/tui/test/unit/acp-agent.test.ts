@@ -2143,6 +2143,196 @@ describe('MiniMax Code ACP agent', () => {
     });
   });
 
+  // Live on 2026-11-29 (case D): a `/compact` cancelled 1.5 s in ran to the
+  // end, installed its checkpoint and answered `end_turn` 34 s later. The
+  // command was awaited before the Prompt's cancellation existed, and the
+  // runtime's compaction lease was never aborted.
+  it.each(['cancel_request', 'session_cancel'] as const)(
+    'stops a /compact that is running when the client cancels the Prompt (%s)',
+    async (how) => {
+      const { runtime, requestCompaction, abortSession } = createRuntime();
+      let leaseStopped: (() => void) | undefined;
+      // The runtime's manual path ends as aborted once the compaction lease is
+      // aborted (agent-host-compaction-executor.ts `failPrepared`); the
+      // application reports it as `local_compaction_aborted`.
+      requestCompaction.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            leaseStopped = () =>
+              reject(Object.assign(new Error('Compaction aborted'), { code: 'local_compaction_aborted' }));
+          }),
+      );
+      abortSession.mockImplementation(async () => {
+        leaseStopped?.();
+        return true;
+      });
+      const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+      const client = acp.client({ name: 'test-client' });
+
+      await client.connectWith(agent, async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+        const session = await connection.request(acp.methods.agent.session.new, {
+          cwd: '/workspace',
+          mcpServers: [],
+        });
+        const cancellation = new AbortController();
+        const prompt = connection.request(
+          acp.methods.agent.session.prompt,
+          { sessionId: session.sessionId, prompt: [{ type: 'text', text: '/compact' }] },
+          { cancellationSignal: cancellation.signal },
+        );
+        await vi.waitFor(() => expect(requestCompaction).toHaveBeenCalledOnce());
+
+        const cancelledAtMs = Date.now();
+        if (how === 'cancel_request') cancellation.abort();
+        else await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
+
+        await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+        expect(Date.now() - cancelledAtMs, 'the Prompt answers within the user-stop budget').toBeLessThan(2_000);
+      });
+
+      expect(abortSession).toHaveBeenCalledWith({
+        id: 'session-1',
+        reason: 'compaction_cancel',
+        busyReason: 'compaction',
+      });
+    },
+  );
+
+  it('answers cancelled when the Runtime reports the stopped compaction as a failed result', async () => {
+    // The port has two shapes for a failed request: a thrown error with the
+    // code, and a resolved result that carries it. Either is a cancellation
+    // when the Prompt was cancelled, never an internal error.
+    const { runtime, requestCompaction } = createRuntime();
+    const cancellation = new AbortController();
+    requestCompaction.mockImplementation(async () => {
+      await new Promise<void>((resolve) => {
+        cancellation.signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return { success: false, code: 'local_compaction_aborted', error: 'compaction_cancel' };
+    });
+    const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+    const client = acp.client({ name: 'test-client' });
+
+    await client.connectWith(agent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      const prompt = connection.request(
+        acp.methods.agent.session.prompt,
+        { sessionId: session.sessionId, prompt: [{ type: 'text', text: '/compact' }] },
+        { cancellationSignal: cancellation.signal },
+      );
+      await vi.waitFor(() => expect(requestCompaction).toHaveBeenCalledOnce());
+      cancellation.abort();
+
+      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+    });
+  });
+
+  it('still reports a compaction the Runtime aborted on its own as a failure', async () => {
+    const { runtime, requestCompaction } = createRuntime();
+    requestCompaction.mockResolvedValueOnce({
+      success: false,
+      code: 'local_compaction_aborted',
+      error: 'lease_lost',
+    });
+    const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+    const client = acp.client({ name: 'test-client' });
+
+    await client.connectWith(agent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      await expect(
+        connection.request(acp.methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: '/compact' }],
+        }),
+      ).rejects.toThrow('lease_lost');
+    });
+  });
+
+  it('recognizes daemon-wrapped local_compaction_aborted and NOTHING_TO_COMPACT errors', async () => {
+    const { runtime, requestCompaction, abortSession } = createRuntime();
+    let leaseStopped: (() => void) | undefined;
+    requestCompaction
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            leaseStopped = () =>
+              reject(
+                Object.assign(new Error('compaction_cancel'), {
+                  name: 'McodedRemoteError',
+                  code: 'RUNTIME_REJECTED',
+                  data: { key: 'local_compaction_aborted', status: 409 },
+                }),
+              );
+          }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Nothing to compact'), {
+          name: 'McodedRemoteError',
+          code: 'RUNTIME_REJECTED',
+          data: { key: 'NOTHING_TO_COMPACT', status: 400 },
+        }),
+      );
+    abortSession.mockImplementation(async () => {
+      leaseStopped?.();
+      return true;
+    });
+    const updates: string[] = [];
+    const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+    const client = acp
+      .client({ name: 'test-client' })
+      .onNotification(acp.methods.client.session.update, ({ params }) => {
+        if (params.update.sessionUpdate === 'agent_message_chunk' && params.update.content.type === 'text') {
+          updates.push(params.update.content.text);
+        }
+      });
+
+    await client.connectWith(agent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      const cancellation = new AbortController();
+      const cancelled = connection.request(
+        acp.methods.agent.session.prompt,
+        { sessionId: session.sessionId, prompt: [{ type: 'text', text: '/compact' }] },
+        { cancellationSignal: cancellation.signal },
+      );
+      await vi.waitFor(() => expect(requestCompaction).toHaveBeenCalledTimes(1));
+      cancellation.abort();
+      await expect(cancelled).resolves.toEqual({ stopReason: 'cancelled' });
+
+      await expect(
+        connection.request(acp.methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: '/compact' }],
+        }),
+      ).resolves.toEqual({ stopReason: 'end_turn' });
+      expect(updates.join('\n')).toContain('No compaction is needed for this conversation yet.');
+    });
+  });
+
   it('detaches a Session when replacing its MCP overlay fails', async () => {
     const { runtime, getSession, configureSessionMcpServers, clearSessionMcpServers } =
       createRuntime();

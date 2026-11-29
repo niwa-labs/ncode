@@ -177,14 +177,23 @@ export function classifyCompactionFailure(
   return { className: 'transient', message, countsTowardBreaker: false, retrySameSnapshot: 'after-backoff' };
 }
 
-/** The `ineffective` outcome: the compaction committed but shrank nothing. */
+/**
+ * The `ineffective` outcome: either the compaction shrank nothing on the
+ * estimate scale, or the post-cut window is still at or above the blocking
+ * target (`blockingTargetTokens`).
+ */
 export function ineffectiveCompactionFailure(
   tokensBefore: number,
   estimatedTokensAfter: number,
+  blockingTargetTokens?: number,
 ): ClassifiedCompactionFailure {
+  const message =
+    blockingTargetTokens !== undefined
+      ? `compaction committed but the projected window is still above target (${estimatedTokensAfter} >= ${Math.round(blockingTargetTokens)} blocking target tokens, before ${tokensBefore})`
+      : `compaction committed but shrank nothing (${estimatedTokensAfter} >= ${tokensBefore} tokens)`;
   return {
     className: 'ineffective',
-    message: `compaction committed but the projected window is still above target (${estimatedTokensAfter} >= ${tokensBefore} tokens)`,
+    message,
     countsTowardBreaker: true,
     retrySameSnapshot: 'never',
   };

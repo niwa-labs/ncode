@@ -181,6 +181,14 @@ export function createTurnExecutionService(
       return result.entered ? result.value : { status: 'closing' };
     },
     abort: async (input) => {
+      if (input.busyReason !== undefined) {
+        // A stop that names the kind of entry it may touch (a cancelled
+        // `/compact` names the compaction lease) goes to that entry alone:
+        // no pending submission is stopped, no delivery window opens and the
+        // stop cascade does not start. The controller answers a mismatch when
+        // the Session's entry is of another kind.
+        return options.controller.abort(input);
+      }
       const activeTurnId = options.controller.activeTurnId(input.sessionId);
       // One identity rule for everything a stop may touch: it targets the current
       // Turn when it names no Turn, nothing is running, or it names the running

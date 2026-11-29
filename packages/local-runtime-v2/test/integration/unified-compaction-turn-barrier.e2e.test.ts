@@ -1,10 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { resolveCompactionBackgroundThresholdRatio } from '@mavis/context-compaction';
 
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Api, Model } from '@earendil-works/pi-ai/compat';
+import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
+import { normalizeContext, type Api, type Context, type Model } from '@earendil-works/pi-ai/compat';
 
+import { ContextOperationStore } from '../../src/service/turn-system/compaction/context-operation-store.js';
+import {
+  createDurableHistoryStorage,
+  createDurableSessionSystemCanonicalHistoryProvider,
+} from '../../src/service/session-system/messages/history/durable-canonical-history-provider.js';
+import type { SessionHistoryLocationResolver } from '../../src/service/session-system/messages/history/session-history-location.js';
+import type { SessionHistoryPaths } from '../../src/service/session-system/messages/history/session-history-paths.js';
 import { createProductUnifiedCompaction } from '../../src/service/turn-system/compaction/product-unified-compaction.js';
 import type { ProductUnifiedCompactionOptions } from '../../src/service/turn-system/compaction/product-unified-compaction.js';
 import {
@@ -12,6 +23,7 @@ import {
   DEFAULT_MAX_PAYLOAD_BYTES,
   type ContextWireCommitInput,
   type TurnContextWire,
+  type WireCompactionBarrier,
 } from '../../src/service/turn-system/compaction/context-wire.js';
 import { AutomaticContextCompactor } from '../../src/service/turn-system/compaction/automatic-context-compactor.js';
 import { ContextUsageAnchorState } from '../../src/service/turn-system/compaction/execution/usage-anchor.js';
@@ -20,7 +32,16 @@ import {
   ContextCompactionAttemptFactory,
   type AgentHostCompactionHookDependencies,
 } from '../../src/service/turn-system/agent-host/compaction/context-compaction.js';
-import type { PiBeforeLlmCallHookDecision } from '@mavis/agent-core/pi-turn-runner';
+import {
+  AgentHostCompactionExecutor,
+  type AgentHostCompactionExecutorDependencies,
+} from '../../src/service/turn-system/agent-host/compaction/agent-host-compaction-executor.js';
+import type { ContextCompactionObservation } from '../../src/service/turn-system/agent-host/compaction/contracts.js';
+import { createTurnController } from '../../src/service/turn-system/execution/turn-controller/turn.controller.js';
+import {
+  contextWireMessages,
+  type PiBeforeLlmCallHookDecision,
+} from '@mavis/agent-core/pi-turn-runner';
 import { createLlmContextOverflowRecovery } from '../../src/service/turn-system/agent-host/execution/llm-overflow-recovery.js';
 import type { AgentEventContext } from '../../src/service/turn-system/agent-host/events/contracts.js';
 import type { AgentExecutionSource } from '../../src/service/turn-system/agent-host/preparation/contracts.js';
@@ -105,9 +126,9 @@ function userMessage(text: string, timestamp: number): CanonicalHistoryMessage {
   } as unknown as CanonicalHistoryMessage;
 }
 
-function fixtureSession(): SessionRecord {
+function fixtureSession(sessionId: string = SESSION): SessionRecord {
   return {
-    sessionId: SESSION,
+    sessionId,
     agentName: 'fixture',
     workspaceDir: '/tmp/unified-barrier-fixture',
     runtime: 'v2',
@@ -253,6 +274,10 @@ function composeTurnCompactionPath(
       }
       unifiedCompaction.observeCommit(change);
       wire.observeCommit(change);
+    },
+    reseed: (sessionId, messages) => {
+      unifiedCompaction.observeReseed(sessionId, messages);
+      wire.reseed(sessionId, messages);
     },
   };
 
@@ -426,6 +451,41 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
     const prepared = path.contextWire.projection(SESSION)?.project();
     expect(prepared).toBeDefined();
     expect(prepared!.records.length).toBeGreaterThan(0);
+  });
+
+  it('stops at the Context compaction wall when a refused summary leaves the deterministic cut above the blocking line', { timeout: 60_000 }, async () => {
+    // Round-3 review MINOR 1: when a provider refusal opens the breaker and
+    // the kept tail itself exceeds the blocking line (~480 KB on a 600 KB
+    // budget), the deterministic cut commits and the barrier stops the turn
+    // at the Context compaction wall instead of sending a doomed request.
+    const path = composeTurnCompactionPath({ streamFn: refusedStreamFn });
+    path.contextWire.seed({
+      sessionId: SESSION,
+      messages: [userMessage('fixture seed history', 1)],
+      model: {
+        provider: FIXTURE_MODEL.provider,
+        modelId: FIXTURE_MODEL.id,
+        contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+        maxOutputTokens: MODEL_MAX_TOKENS,
+      },
+    });
+    path.contextWire.observeCommit({
+      sessionId: SESSION,
+      reason: 'messageDelta',
+      messages: [userMessage(`oversized-tail-${'x'.repeat(480_000)}`, 2)],
+    });
+    await path.contextWire.whenCompactionIdle(SESSION);
+    expect(path.compactCommits).toHaveLength(0);
+
+    const decision = await path.runBeforeLlmCompactionHook([
+      userMessage('oversized-tail', 2),
+    ]);
+
+    expect(decision?.type).toBe('abort');
+    expect(decision?.reason).toContain('Context compaction wall');
+    expect(path.compactCommits.map((commit) => commit.method)).toEqual([
+      'deterministic_fallback',
+    ]);
   });
 
   it('after a refused summary fails the barrier open, the overflow recovery cuts through the deterministic summary and the turn goes on', { timeout: 60_000 }, async () => {
@@ -839,5 +899,1319 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
       .replacementSourceIndexes;
     expect(Array.isArray(sourceIndexes), 'the kept tail carries its source lineage').toBe(true);
     expect(sourceIndexes!.length).toBe(commit.messages.length - 1);
+  });
+});
+
+// ── The blocking barrier against a window that cannot fit ────────────────────
+//
+// Live on 2026-11-29 (default model: window 512 000, 128 000 output tokens per
+// main request, background line 256 000, blocking line 384 000). A session
+// above the background line — a 1.2 MB message the provider measured at
+// 285 844 tokens — and then a 500 KB message that crosses the blocking line.
+// Five runs of seven failed. The barrier at phase `initial` joined the
+// background-level job and took its checkpoint, which keeps the 1.2 MB message
+// (a cut drops what lies before the message that crosses `keepRecentTokens`),
+// logged it as "committed the blocking checkpoint" and released the request.
+// The new prompt was in no measurement of that cut: the next projection read
+// 425 235 tokens, the provider ended the request with `length`, and the three
+// retries went out on the same window after the blocking checkpoint had
+// committed.
+//
+// The composition is the production shape of
+// `unified-compaction-durable-ready.e2e.test.ts` — the durable ready store and
+// the request fork composed, the wire guard at its default so that the byte
+// axis stays quiet and the token axis alone decides — with this file's
+// production before-LLM hook in front of the request. The provider is a
+// fixture that accepts every request and measures one token per four
+// characters of what it is sent. When that input plus the output tokens the
+// request asks for exceed the window, it answers a `length` stop with one
+// output token and no text. It records what it was sent.
+
+const FIT_SESSION = 'session-unified-barrier-fit';
+const FIT_TURN_ID = 'turn-unified-barrier-fit';
+/** The default model's window; a main request asks for 128 000 output tokens. */
+const FIT_WINDOW_TOKENS = 512_000;
+const FIT_MAIN_MAX_TOKENS = 128_000;
+/** Owner default over the window: the blocking line at 75% (384 000); the background line is at 50%. */
+const FIT_BLOCKING_TOKENS = FIT_WINDOW_TOKENS * (3 / 4);
+/** Turn C2's message; turn C3's pushes the projected window past the blocking line. */
+const LONG_MESSAGE_CHARS = 1_200_000;
+const NEW_MESSAGE_CHARS = 500_000;
+/** The provider's measurement of the answer to the 1.2 MB message. */
+const MEASURED_LONG_TURN = 300_009;
+const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
+const FIT_SYSTEM_PROMPT = 'fixture system prompt';
+/** The M2.7 shape of round 3: a 200 000 window and two 500 KB turns. */
+const NARROW_WINDOW_TOKENS = 200_000;
+const NARROW_MAIN_MAX_TOKENS = 4096;
+const NARROW_BLOCKING_TOKENS = NARROW_WINDOW_TOKENS * (3 / 4);
+const HALF_MB_CHARS = 500_000;
+/** The in-flight shape: a large early exchange, a smaller recent one, and a steer that crosses the blocking line. */
+const EARLY_MESSAGE_CHARS = 1_000_000;
+const RECENT_MESSAGE_CHARS = 300_000;
+const SMALL_MESSAGE_CHARS = 10_000;
+const STEER_MESSAGE_CHARS = 300_000;
+/** The provider's measurement of the answer to the recent message. */
+const MEASURED_RECENT_TURN = 325_008;
+
+const FIT_MODEL: Model<Api> = {
+  id: 'fixture-model',
+  name: 'Fixture model',
+  api: 'anthropic-messages',
+  provider: 'fixture',
+  baseUrl: 'http://fixture.invalid',
+  reasoning: false,
+  input: ['text'],
+  contextWindow: FIT_WINDOW_TOKENS,
+  maxTokens: FIT_MAIN_MAX_TOKENS,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+};
+
+/** The Session's own model (`prepareCompaction` resolves it: no per-turn override). */
+const SESSION_MODEL: Model<Api> = { ...FIT_MODEL, id: 'session-model' };
+/** The model a `--model` turn named: the turn and its background summary run on it. */
+const TURN_MODEL: TurnWireModel = {
+  provider: FIT_MODEL.provider,
+  modelId: 'turn-model',
+  contextWindowTokens: FIT_WINDOW_TOKENS,
+  maxOutputTokens: FIT_MAIN_MAX_TOKENS,
+};
+
+/** One request as the fixture provider received it. */
+interface SentRequest {
+  readonly kind: 'main' | 'summary';
+  /** The turn whose request path was running. */
+  readonly turn: string;
+  /** The fixture's measurement: one token per four characters of the request's text. */
+  readonly inputTokens: number;
+  /** Output tokens the request asked for. */
+  readonly maxTokens: number;
+  /** Roles of every message of the request, in order. */
+  readonly roles: readonly string[];
+  /** Characters of every user message, in order. */
+  readonly userMessageChars: readonly number[];
+  readonly stopReason: string;
+  /** The session's unified measure when the request went out. */
+  readonly windowTokens: number;
+  /** Checkpoints committed through the canonical `compact` seam when the request went out. */
+  readonly checkpoints: number;
+  /** The abort signal the request carried, if any. */
+  readonly signal: AbortSignal | undefined;
+  /** The model the request went to. */
+  readonly model: string;
+}
+
+/** Holds the fixture's answers of one kind until released: a request in flight. */
+interface RequestGate {
+  /** Resolves when the first request of that kind has reached the provider. */
+  readonly requested: Promise<void>;
+  /** Records a request and resolves when the gate releases its answers. */
+  arrive(): Promise<void>;
+  release(): void;
+}
+
+function createRequestGate(held: boolean): RequestGate {
+  let release!: () => void;
+  let signalArrival!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise<void>((resolve) => {
+    signalArrival = resolve;
+  });
+  if (!held) release();
+  return {
+    requested,
+    release,
+    arrive: () => {
+      signalArrival();
+      return released;
+    },
+  };
+}
+
+/** Text of a message's content, whatever shape the adapter normalized it to. */
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.reduce<string>((text, block: unknown) => {
+    if (!block || typeof block !== 'object' || Reflect.get(block, 'type') !== 'text') return text;
+    const part = Reflect.get(block, 'text');
+    return text + (typeof part === 'string' ? part : '');
+  }, '');
+}
+
+/** Rejects with the signal's reason when it aborts; never settles without a signal. */
+function rejectOnAbort(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise<never>((_resolve, reject) => {
+    if (signal === undefined) return;
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+/** An answer the provider measured: its usage anchors the trigger once committed. */
+function measuredAnswer(text: string, inputTokens: number, timestamp: number): AgentMessage {
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: FIT_MODEL.api,
+    provider: FIT_MODEL.provider,
+    model: FIT_MODEL.id,
+    stopReason: 'stop',
+    timestamp,
+    usage: {
+      input: inputTokens,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: inputTokens + 1,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  } as unknown as AgentMessage;
+}
+
+/** The result of the tool call a fixture answer makes. */
+function toolResult(timestamp: number): CanonicalHistoryMessage {
+  return {
+    role: 'toolResult',
+    toolCallId: 'fit-call',
+    toolName: 'lookup',
+    content: [{ type: 'text', text: 'found' }],
+    isError: false,
+    timestamp,
+  } as unknown as CanonicalHistoryMessage;
+}
+
+/** A response the provider refused for the size of its window, as the runner commits it. */
+function overflowedAnswer(timestamp: number): CanonicalHistoryMessage {
+  return {
+    role: 'assistant',
+    content: [],
+    api: FIT_MODEL.api,
+    provider: FIT_MODEL.provider,
+    model: FIT_MODEL.id,
+    stopReason: 'error',
+    errorMessage: OVERFLOW_ERROR.message,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+    timestamp,
+  } as unknown as CanonicalHistoryMessage;
+}
+
+const OVERFLOW_ERROR = new Error(
+  '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, context window exceeds limit (2013)"}}',
+);
+
+type BoundProjection = ReturnType<ReturnType<typeof createProductUnifiedCompaction>['bindRequestFork']>;
+
+/**
+ * A real durable canonical-history provider over a temporary data directory,
+ * as the daemon composes it (durable-canonical-history-provider.test.ts
+ * builds its fixture the same way). Its writer validates a compaction plan
+ * against the event log's segments; the in-memory seam of the harness does
+ * not.
+ */
+async function openDurableHistory(sessionId: string): Promise<{
+  readonly provider: ReturnType<typeof createDurableSessionSystemCanonicalHistoryProvider>;
+  readonly dispose: () => Promise<void>;
+}> {
+  const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-history-'));
+  const storage = await createDurableHistoryStorage({ dataDir: root, ownsSystemRoot: true });
+  if (!storage.system) throw new Error('the durable history storage opened without its system log');
+  const pathsFor = (id: string): SessionHistoryPaths => ({
+    sessionDir: join(root, 'sessions', id),
+    manifest: join(root, 'sessions', id, 'manifest.json'),
+    messages: join(root, 'sessions', id, 'messages.jsonl'),
+    snapshots: join(root, 'sessions', id, 'snapshots'),
+    reports: join(root, 'sessions', id, 'reports'),
+  });
+  const session = (id: string) =>
+    ({
+      sessionId: id,
+      createdAtMs: 0,
+      historyRelativeDir: `sessions/${id}`,
+      workspaceDir: join(root, 'workspaces', id),
+      agentName: 'root',
+    }) as unknown as SessionRecord;
+  const locations: SessionHistoryLocationResolver = {
+    resolve: async (record) => pathsFor(record.sessionId),
+    allocate: async (record) => pathsFor(record.sessionId),
+    ensure: async (record) => pathsFor(record.sessionId),
+    inspect: async (record) => pathsFor(record.sessionId),
+    inspectSession: async (id) => ({ session: session(id), paths: pathsFor(id) }),
+    resolveSession: async (id) => ({ session: session(id), paths: pathsFor(id) }),
+  };
+  return {
+    provider: createDurableSessionSystemCanonicalHistoryProvider({
+      storage,
+      dataDir: root,
+      sessions: { get: async (id: string) => session(id) },
+      locations,
+    }),
+    dispose: async () => {
+      await storage.dispose();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+interface WindowFittingPath {
+  /** The session's feed; replaced by `restartWire()`. */
+  readonly contextWire: TurnContextWire;
+  readonly operations: ContextOperationStore;
+  /** The canonical history the commit seam reads and replaces. */
+  readonly canonical: { messages: unknown[] };
+  readonly compactCommits: CompactionCommit[];
+  /** Every request the fixture provider received, in order. */
+  readonly sent: SentRequest[];
+  /** The gate of the summary requests. */
+  readonly gate: RequestGate;
+  /** The gate of the main requests. */
+  readonly mainGate: RequestGate;
+  /** The before-LLM hook's last decision. */
+  lastDecision: PiBeforeLlmCallHookDecision | undefined;
+  /**
+   * Resolves when a job has read the log and asked the provider for a summary
+   * (the production `preparing` progress): everything committed before that
+   * moment is in the job's snapshot, everything after it is not.
+   */
+  readonly preparing: Promise<void>;
+  /** The fixture store's directory, removed after the test. */
+  readonly root: string;
+  /** The messages the durable canonical-history store holds; absent without the durable seam. */
+  readonly durableHistory?: () => Promise<readonly unknown[]>;
+  /** Releases the durable store, when one was composed. */
+  readonly dispose?: () => Promise<void>;
+  /** A turn's seed (executor.ts:711): the pre-turn history and the resolved model. A second argument is the model a `--model` turn named. */
+  seed(messages: readonly CanonicalHistoryMessage[], turnModel?: TurnWireModel): void;
+  /**
+   * A daemon restart between turns, as far as the compaction path sees it:
+   * the session's wire state is gone, while the durable ready store and the
+   * canonical history remain. Returns the fresh feed.
+   */
+  restartWire(): TurnContextWire;
+  /** production-composition.ts `prepareManualWireCompaction`: the route of a Session without wire state. */
+  routeManualCompaction(sessionId: string, turnId: string): Promise<WireCompactionBarrier | undefined>;
+  /** A committed delta of the turn, as the runner's history hook feeds it. */
+  feed(messages: readonly CanonicalHistoryMessage[]): void;
+  /**
+   * One request of the turn the way the runner makes it: the production
+   * before-LLM hook (a `replaceMessages` decision is applied through the same
+   * commit feed the runner's history hook uses), then the provider request over
+   * the wire projection. Resolves the provider's answer.
+   */
+  request(input: { readonly turn: string; readonly phase: 'initial' | 'iteration' }): Promise<AgentMessage>;
+}
+
+/**
+ * The production assembly: the product binding over the durable ready store
+ * and the request fork, the context wire at the default guard, the feed glue
+ * (production-composition.ts `feedUnifiedCompactionLog`), and the production
+ * before-LLM hook over the session's barrier. The canonical-history seam is an
+ * in-memory mirror; with `durable` it is also a real durable provider, whose
+ * writer validates every compaction plan.
+ */
+async function composeWindowFittingPath(
+  options: {
+    readonly holdSummaries?: boolean;
+    /** Holds the main requests at the provider until `mainGate.release()`. */
+    readonly holdMain?: boolean;
+    /** The fixture's main answers make a tool call instead of ending the turn. */
+    readonly toolCallAnswers?: boolean;
+    /** The model's window; defaults to the default model's 512 000. */
+    readonly windowTokens?: number;
+    /** Output tokens a main request asks for; defaults to 128 000. */
+    readonly mainMaxTokens?: number;
+    /** Backs the canonical-history seam with a real durable provider. */
+    readonly durable?: boolean;
+    /** A held summary request is abandoned when the signal it carries fires. */
+    readonly abortableSummaries?: boolean;
+  } = {},
+): Promise<WindowFittingPath> {
+  const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-'));
+  const operations = new ContextOperationStore(join(root, 'context-operations'));
+  const durable = options.durable === true ? await openDurableHistory(FIT_SESSION) : undefined;
+  const windowTokens = options.windowTokens ?? FIT_WINDOW_TOKENS;
+  const mainMaxTokens = options.mainMaxTokens ?? FIT_MAIN_MAX_TOKENS;
+  const model: Model<Api> = { ...FIT_MODEL, contextWindow: windowTokens, maxTokens: mainMaxTokens };
+  /** The model the latest turn's seed named: the summarizer identity of the seam. */
+  let seedModel: TurnWireModel = {
+    provider: SESSION_MODEL.provider,
+    modelId: SESSION_MODEL.id,
+    contextWindowTokens: windowTokens,
+    maxOutputTokens: mainMaxTokens,
+  };
+  const canonical: { messages: unknown[] } = { messages: [] };
+  const compactCommits: CompactionCommit[] = [];
+  const sent: SentRequest[] = [];
+  const gate = createRequestGate(options.holdSummaries === true);
+  const mainGate = createRequestGate(options.holdMain === true);
+  const current = { turn: '' };
+  let signalPreparing!: () => void;
+  const preparing = new Promise<void>((resolve) => {
+    signalPreparing = resolve;
+  });
+  // Canonical writes the durable store must see before its next read. The
+  // mirror records them synchronously (it is the runner's transcript); the
+  // store receives them lazily, before the binding reads or compacts — the
+  // order of production, where the runner's history hook feeds the wire
+  // first and the store second.
+  const pending: Array<() => Promise<void>> = [];
+  let operationsSeen = 0;
+  let seeded = false;
+  const operation = (kind: 'append' | 'replace', id: string) => ({
+    id: `${kind}-${String(++operationsSeen)}-${id}`,
+    kind,
+  });
+  const flush = async (): Promise<void> => {
+    while (pending.length > 0) await pending.shift()!();
+  };
+  let contextWire: TurnContextWire;
+  let bound: BoundProjection | undefined;
+  const provider = (async (
+    model: Model<Api>,
+    context: Context,
+    streamOptions?: {
+      readonly maxTokens?: number;
+      readonly signal?: AbortSignal;
+      readonly onPayload?: (payload: unknown, requestModel: Model<Api>) => Promise<unknown>;
+    },
+  ) => {
+    await streamOptions?.onPayload?.(
+      { model: model.id, max_tokens: streamOptions?.maxTokens, messages: structuredClone(context.messages) },
+      model,
+    );
+    const last = context.messages[context.messages.length - 1];
+    const summary = last?.role === 'user' && /summar/i.test(messageText(last.content));
+    const inputTokens = Math.ceil(
+      context.messages.reduce<number>((chars, message) => chars + messageText(message.content).length, 0) / 4,
+    );
+    const maxTokens = streamOptions?.maxTokens ?? 0;
+    const overflow = inputTokens + maxTokens > windowTokens;
+    const toolCall = !summary && options.toolCallAnswers === true && !overflow;
+    const stopReason = overflow ? 'length' : toolCall ? 'toolUse' : 'stop';
+    sent.push({
+      kind: summary ? 'summary' : 'main',
+      turn: current.turn,
+      inputTokens,
+      maxTokens,
+      roles: context.messages.map((message) => message.role),
+      userMessageChars: context.messages
+        .filter((message) => message.role === 'user')
+        .map((message) => messageText(message.content).length),
+      stopReason,
+      windowTokens: contextWire.contextMeasure(FIT_SESSION)?.tokens ?? 0,
+      checkpoints: compactCommits.length,
+      signal: streamOptions?.signal,
+      model: model.id,
+    });
+    if (summary && options.abortableSummaries === true) {
+      // A held summary request is abandoned when its signal fires, as the
+      // provider transport abandons it.
+      await Promise.race([gate.arrive(), rejectOnAbort(streamOptions?.signal)]);
+    } else {
+      await (summary ? gate : mainGate).arrive();
+    }
+    return {
+      result: async () => ({
+        role: 'assistant',
+        ...(overflow
+          ? { content: [] }
+          : {
+              content: [
+                { type: 'text', text: summary ? FIT_SUMMARY_TEXT : 'pong' },
+                ...(toolCall ? [{ type: 'toolCall', id: 'fit-call', name: 'lookup', arguments: {} }] : []),
+              ],
+            }),
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason,
+        timestamp: 1,
+        usage: {
+          input: inputTokens,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: inputTokens + 1,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      }),
+    };
+  }) as unknown as StreamFn;
+  const preparation = {
+    buildAgentConfig: async () => ({}),
+    // The summary request goes to the model the turn's seed named.
+    resolveModel: async () => ({
+      model: { ...model, provider: seedModel.provider, id: seedModel.modelId },
+      streamFn: provider,
+    }),
+    // local-agent-preparation-service.ts `prepareCompaction`: the Session's
+    // own model, with no per-turn override.
+    prepareCompaction: async () => ({ llm: { model: SESSION_MODEL } }),
+  } as unknown as ProductionAgentPreparation;
+  const unifiedCompaction = createProductUnifiedCompaction({
+    // The production shape (production-composition.ts): the durable ready
+    // store and the request fork are composed.
+    requestFork: true,
+    operations,
+    sessions: { get: async (id) => (id === FIT_SESSION ? fixtureSession(FIT_SESSION) : undefined) },
+    agents: {
+      getExecutionSnapshot: async () => ({ agentName: 'fixture', systemPrompt: FIT_SYSTEM_PROMPT }),
+    } as AgentExecutionSource,
+    preparation,
+    canonicalHistory: {
+      readActive: async () => {
+        await flush();
+        const messages = durable === undefined
+          ? [...canonical.messages]
+          : [...(await durable.provider.readActive(FIT_SESSION)).messages];
+        return { messages, identityVector: [] };
+      },
+      compact: async (change) => {
+        await flush();
+        if (durable !== undefined) await durable.provider.compact(change as never);
+        canonical.messages = [...change.messages];
+        compactCommits.push(change);
+        return change;
+      },
+    },
+    onProgress: (_sessionId, stage) => {
+      if (stage === 'preparing') signalPreparing();
+    },
+  });
+  // production-composition.ts `feedUnifiedCompactionLog`: the feed over the
+  // session's wire; a restart replaces the wire under the same feed.
+  let wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+  contextWire = fedWire();
+  function fedWire(): TurnContextWire {
+    return {
+      ...wire,
+      seed: (input) => {
+        canonical.messages = [...input.messages];
+        unifiedCompaction.observeSeed(input);
+        wire.seed(input);
+      },
+      observeCommit: (change: ContextWireCommitInput) => {
+        canonical.messages =
+          change.reason === 'replaceMessages'
+            ? [...change.messages]
+            : [...canonical.messages, ...change.messages];
+        unifiedCompaction.observeCommit(change);
+        wire.observeCommit(change);
+      },
+      // The В1 overflow recovery's reseed, through the same feed glue.
+      reseed: (sessionId, messages) => {
+        unifiedCompaction.observeReseed(sessionId, messages);
+        wire.reseed(sessionId, messages);
+      },
+    };
+  }
+  const path: WindowFittingPath = {
+    get contextWire() {
+      return contextWire;
+    },
+    operations,
+    canonical,
+    compactCommits,
+    sent,
+    gate,
+    mainGate,
+    lastDecision: undefined,
+    preparing,
+    root,
+    ...(durable === undefined
+      ? {}
+      : {
+          durableHistory: async () => {
+            await flush();
+            return [...(await durable.provider.readActive(FIT_SESSION)).messages];
+          },
+          dispose: durable.dispose,
+        }),
+    seed: (messages, turnModel) => {
+      // The first seed is the history the store starts from; a later seed
+      // repeats what the store already holds.
+      if (durable !== undefined && !seeded) {
+        seeded = true;
+        const history = [...messages];
+        pending.push(() =>
+          durable.provider.append({
+            sessionId: FIT_SESSION,
+            turnId: `${FIT_TURN_ID}:seed`,
+            reason: 'messageDelta',
+            messages: history,
+            operation: operation('append', 'seed'),
+          }),
+        );
+      }
+      seedModel = turnModel ?? {
+        provider: SESSION_MODEL.provider,
+        modelId: SESSION_MODEL.id,
+        contextWindowTokens: windowTokens,
+        maxOutputTokens: mainMaxTokens,
+      };
+      path.contextWire.seed({
+        sessionId: FIT_SESSION,
+        messages,
+        model: seedModel,
+      });
+      // Resolved after the seed, as the executor resolves the runner's port.
+      bound ??= unifiedCompaction.bindRequestFork(FIT_SESSION, wire.projection(FIT_SESSION)!);
+    },
+    restartWire: () => {
+      wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+      contextWire = fedWire();
+      bound = undefined;
+      return contextWire;
+    },
+    // production-composition.ts `prepareManualWireCompaction`: the manual
+    // route of a Session without wire state (a daemon restart) seeds the
+    // Session's wire from the durable history under the Session's model.
+    routeManualCompaction: async (sessionId: string, turnId: string) => {
+      const existing = path.contextWire.compactionBarrier(sessionId);
+      if (existing) return existing;
+      const history = { messages: [...canonical.messages] };
+      const prepared = await preparation.prepareCompaction({
+        session: fixtureSession(sessionId),
+        agent: { agentName: 'fixture' },
+        history,
+        turnId,
+      });
+      const preparedModel = prepared.llm.model;
+      path.seed(history.messages, {
+        provider: preparedModel.provider,
+        modelId: preparedModel.id,
+        contextWindowTokens: preparedModel.contextWindow,
+        maxOutputTokens: preparedModel.maxTokens,
+      });
+      return path.contextWire.compactionBarrier(sessionId);
+    },
+    feed: (messages) => {
+      path.contextWire.observeCommit({ sessionId: FIT_SESSION, reason: 'messageDelta', messages });
+      if (durable !== undefined) {
+        const delta = [...messages];
+        const change = operation('append', current.turn);
+        pending.push(() =>
+          durable.provider.append({
+            sessionId: FIT_SESSION,
+            turnId: FIT_TURN_ID,
+            reason: 'messageDelta',
+            messages: delta,
+            operation: change,
+          }),
+        );
+      }
+      void bound!.commitResponses?.(messages);
+    },
+    request: async (input) => {
+      current.turn = input.turn;
+      // local-agent-host.ts:632 — the production hook, with no legacy
+      // compactor (wire mode composes none) and the session's barrier.
+      const hook = createAutomaticContextCompactionHook(
+        {
+          lifecycle: {
+            completeCommittedHistory: async () => {},
+            failCommittedHistory: async () => {},
+          },
+          wireCompactionBarrier: (sessionId) => path.contextWire.compactionBarrier(sessionId),
+        } as AgentHostCompactionHookDependencies,
+        {
+          sessionId: FIT_SESSION,
+          turnId: FIT_TURN_ID,
+          turnSequence: 1,
+        } as AgentEventContext,
+        'lease-unified-barrier-fit',
+        { attempts: new ContextCompactionAttemptFactory() },
+      );
+      const transcript = [...canonical.messages] as unknown as AgentMessage[];
+      const decision = await hook({
+        sessionId: FIT_SESSION,
+        turnId: FIT_TURN_ID,
+        phase: input.phase,
+        messages: [...transcript],
+        canonicalMessages: [...transcript],
+        model,
+        thinkingLevel: 'off',
+        maxTokens: mainMaxTokens,
+        signal: new AbortController().signal,
+      });
+      path.lastDecision = decision;
+      if (decision?.type === 'replaceMessages') {
+        path.contextWire.observeCommit({
+          sessionId: FIT_SESSION,
+          reason: 'replaceMessages',
+          messages: decision.messages as unknown as readonly CanonicalHistoryMessage[],
+        });
+        if (durable !== undefined) {
+          // The runner's delivery of the decision, as its history hook
+          // commits it: the metadata names the checkpoint already committed.
+          const delivery = {
+            sessionId: FIT_SESSION,
+            turnId: FIT_TURN_ID,
+            reason: 'replaceMessages' as const,
+            messages: [...decision.messages] as unknown as unknown[],
+            operation: { id: `replace-${decision.metadata.replacementId}`, kind: 'replace' as const },
+            metadata: decision.metadata as unknown as Record<string, unknown>,
+          };
+          pending.push(() => durable.provider.replace(delivery as never));
+        }
+      }
+      // The runner's provider request: the wire projection's payload, hydrated
+      // to messages behind the system prompt, through the stream wrapper that
+      // captures the request's fork. The request runs on the model the turn's
+      // seed named, and so does the summary that forks from it.
+      const request = bound!.project();
+      expect(request).toBeDefined();
+      const mainModel: Model<Api> = { ...model, provider: seedModel.provider, id: seedModel.modelId };
+      const context = normalizeContext({
+        messages: [
+          { role: 'system', content: FIT_SYSTEM_PROMPT, timestamp: 0 },
+          ...contextWireMessages(request!, mainModel),
+        ],
+      });
+      const hostStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'agent' });
+      const summaryStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'compaction' });
+      const stream = bound!.wrapStreamFn!(summaryStream, hostStream);
+      return (await (await stream(mainModel, context, { maxTokens: mainMaxTokens })).result()) as never;
+    },
+  };
+  return path;
+}
+
+/**
+ * The verdict on the first main request of a turn: it went out only after the
+ * blocking cut, and it carries the cut window.
+ */
+function expectRequestOnTheCutWindow(path: WindowFittingPath, turn: string): void {
+  const main = path.sent.filter((call) => call.kind === 'main' && call.turn === turn);
+  expect(main, `${turn} makes one main request`).toHaveLength(1);
+  const first = main[0]!;
+  expect(
+    first.windowTokens,
+    `the first main request of ${turn} went out while the session's window measured ${String(first.windowTokens)} tokens ` +
+      `(blocking line ${String(FIT_BLOCKING_TOKENS)}; ${String(first.checkpoints)} checkpoint(s) committed): ` +
+      `the provider received ${String(first.inputTokens)} tokens with ${String(first.maxTokens)} output tokens asked for ` +
+      `and answered "${first.stopReason}"`,
+  ).toBeLessThan(FIT_BLOCKING_TOKENS);
+  expect(first.stopReason, 'the provider ends the request normally').toBe('stop');
+  // The cut window: the summary leads, then the new message. The 1.2 MB
+  // message is gone, and so is the window that could not fit.
+  expect(first.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, NEW_MESSAGE_CHARS]);
+  expect(first.inputTokens).toBeLessThan(FIT_BLOCKING_TOKENS);
+  const committed = path.compactCommits.at(-1)!;
+  expect(committed.messages.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
+}
+
+describe('the blocking barrier must not release a request on a window it has not cut', () => {
+  const paths: WindowFittingPath[] = [];
+  afterEach(async () => {
+    // A job the unfixed barrier leaves behind must finish before its store goes.
+    for (const path of paths.splice(0)) {
+      await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      await path.dispose?.();
+      rmSync(path.root, { recursive: true, force: true });
+    }
+  });
+
+  it('a background summary in flight: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
+    const path = await composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    // Turns C1 and C2 are history. The provider measured the answer to the
+    // 1.2 MB message at 300 009 tokens: above the background line.
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    // Turn C3 starts. The seed's notification crosses the background line and
+    // starts the background job: it reads the history without the new message
+    // and, the request fork composed, waits for the main request's anchor.
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    expect(barrier.evaluate().level).toBe('background');
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.usageAnchorTokens).toBe(MEASURED_LONG_TURN);
+    await path.preparing;
+
+    // The new message pushes the projected window past the blocking line.
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    expect(barrier.evaluate().level).toBe('blocking');
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.tokens).toBeGreaterThanOrEqual(FIT_BLOCKING_TOKENS);
+
+    // The turn's first request. The barrier joins the background job, whose
+    // summary request is at the provider and held there.
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.gate.requested;
+    expect(path.sent.filter((call) => call.kind === 'main'), 'the request waits for the barrier').toHaveLength(0);
+    path.gate.release();
+    await first;
+
+    expectRequestOnTheCutWindow(path, 'C3');
+    // The background summary served a cut planned without the new message:
+    // it keeps the 1.2 MB message and would leave the window blocking, so the
+    // admission declines it and asks for its own over the whole history. One
+    // checkpoint lands, the deep one. Nothing was answered `length`.
+    const summaries = path.sent.filter((call) => call.turn === 'C3');
+    expect(summaries.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
+    expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop', 'stop']);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
+  });
+
+  it('a summary held ready: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
+    const path = await composeWindowFittingPath();
+    paths.push(path);
+    // Turn C2: its message crosses the background line. The background job
+    // waits for the main request's anchor, then prepares a summary through the
+    // request fork; the store holds it.
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('background');
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    expect(second.stopReason).toBe('stop');
+    path.feed([second]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toMatchObject({
+      version: 1,
+      outcome: { summary: FIT_SUMMARY_TEXT },
+    });
+    expect(path.compactCommits, 'a held summary changes no history').toHaveLength(0);
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.usageAnchorTokens).toBe(MEASURED_LONG_TURN);
+
+    // Turn C3 starts on the history above the background line, the summary
+    // still held.
+    path.seed(path.canonical.messages as CanonicalHistoryMessage[]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeDefined();
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('blocking');
+
+    // The crossing commit's notification installs the held summary — the
+    // background-level cut — and the turn's first request finds that job.
+    await path.request({ turn: 'C3', phase: 'initial' });
+
+    expectRequestOnTheCutWindow(path, 'C3');
+    // Turn C3 asked one summary, for its own cut over the whole history: the
+    // held one keeps the 1.2 MB message and was declined at the admission.
+    const summaries = path.sent.filter((call) => call.turn === 'C3');
+    expect(summaries.map((call) => call.kind)).toEqual(['summary', 'main']);
+    expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop']);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+  });
+
+  it('a window no background job cut before the crossing: one summary request and one main request, nothing more', { timeout: 60_000 }, async () => {
+    // The M2.7 shape of round 3: a 200 000 window, two 500 KB turns in one
+    // session. No background-level job cut this window before the crossing —
+    // the first turn has nothing older than its own message to summarize — so
+    // the checkpoint the barrier joins already brings the window below the
+    // blocking line. The barrier must not ask for a second cut.
+    const path = await composeWindowFittingPath({
+      windowTokens: NARROW_WINDOW_TOKENS,
+      mainMaxTokens: NARROW_MAIN_MAX_TOKENS,
+    });
+    paths.push(path);
+    path.seed([]);
+    path.feed([userMessage('a'.repeat(HALF_MB_CHARS), 1)]);
+    const first = await path.request({ turn: 'A', phase: 'initial' });
+    path.feed([first]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    path.seed(path.canonical.messages as CanonicalHistoryMessage[]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    path.feed([userMessage('b'.repeat(HALF_MB_CHARS), 2)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('blocking');
+    await path.request({ turn: 'B', phase: 'initial' });
+
+    expect(path.sent.map((call) => `${call.turn}:${call.kind}`)).toEqual(['A:main', 'B:summary', 'B:main']);
+    expect(path.sent.map((call) => call.stopReason)).toEqual(['stop', 'stop', 'stop']);
+    expect(path.compactCommits).toHaveLength(1);
+    const second = path.sent[2]!;
+    expect(second.windowTokens).toBeLessThan(NARROW_BLOCKING_TOKENS);
+    expect(second.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, HALF_MB_CHARS]);
+  });
+
+  it('a checkpoint committed while a request of the turn is in flight: the next request compiles the cut history', { timeout: 60_000 }, async () => {
+    // The retries of the live turn. The turn's request is out, below the
+    // blocking line. The owner steers while it is in flight; the steer crosses
+    // the line, the background job that waited for the request's anchor is
+    // promoted, and it commits before the answer returns. The level gate then
+    // reads the cut window and asks nothing, while the turn still holds the
+    // window that was sent: every later request of the turn carries it.
+    const path = await composeWindowFittingPath({ holdSummaries: true, holdMain: true, toolCallAnswers: true });
+    paths.push(path);
+    path.seed([
+      userMessage('x'.repeat(EARLY_MESSAGE_CHARS), 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('a'.repeat(RECENT_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_RECENT_TURN - 1, 2),
+    ]);
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    await path.preparing;
+    expect(barrier.evaluate().level).toBe('background');
+    path.feed([userMessage('b'.repeat(SMALL_MESSAGE_CHARS), 3)]);
+    expect(barrier.evaluate().level).toBe('background');
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.mainGate.requested;
+    // The steer, while the request is in flight.
+    path.feed([userMessage('c'.repeat(STEER_MESSAGE_CHARS), 4)]);
+    expect(barrier.evaluate().level).toBe('blocking');
+    await path.gate.requested;
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(path.compactCommits, 'the checkpoint commits before the answer returns').toHaveLength(1);
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.tokens).toBeLessThan(FIT_BLOCKING_TOKENS);
+    expect(path.sent.filter((call) => call.kind === 'main'), 'the request is still in flight').toHaveLength(1);
+
+    // The answer returns with a tool call, the tool result is committed, and
+    // the turn makes its next request.
+    path.mainGate.release();
+    path.feed([await first]);
+    path.feed([toolResult(5)]);
+    await path.request({ turn: 'C3', phase: 'iteration' });
+
+    const next = path.sent.at(-1)!;
+    expect(
+      next.userMessageChars.join(', '),
+      `the next request of the turn must compile the cut history; it went out with these user texts (characters) ` +
+        `and the provider answered "${next.stopReason}"`,
+    ).toBe([FIT_SUMMARY_TEXT.length, RECENT_MESSAGE_CHARS, SMALL_MESSAGE_CHARS, STEER_MESSAGE_CHARS].join(', '));
+    // The cut: the summary, then the recent exchange, the turn's message, the
+    // steer, the answer and its tool result.
+    expect(next.roles).toEqual(['system', 'user', 'user', 'assistant', 'user', 'user', 'assistant', 'toolResult']);
+    expect(next.stopReason).toBe('toolUse');
+    expect(path.sent.map((call) => call.kind)).toEqual(['main', 'summary', 'main']);
+    expect(path.lastDecision?.type).toBe('replaceMessages');
+  });
+
+  it('a checkpoint the overflow recovery already reseeded is not delivered a second time', { timeout: 60_000 }, async () => {
+    // The В1 overflow recovery brings its cut to the turn by reseeding the
+    // wire pipeline itself, without the failed response. The hook must not
+    // deliver that checkpoint again: its replacement ends with the failed
+    // response, which the retry must not re-send.
+    const path = await composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    await path.preparing;
+    // The request overflowed; the runner committed the failed response and
+    // the recovery compacts once (production-composition.ts:
+    // createLlmContextOverflowRecovery over the session's barrier and reseed).
+    path.feed([overflowedAnswer(4)]);
+    let continuations = 0;
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: FIT_SESSION,
+      barrier: () => path.contextWire.compactionBarrier(FIT_SESSION),
+      reseed: (messages) => path.contextWire.reseed(FIT_SESSION, messages),
+    });
+    const recovering = recovery.recover(
+      async () => {
+        continuations += 1;
+      },
+      { error: OVERFLOW_ERROR },
+    );
+    path.gate.release();
+    await recovering;
+    expect(continuations).toBe(1);
+    expect(path.compactCommits).toHaveLength(1);
+
+    // The retry's request goes through the before-LLM hook.
+    await path.request({ turn: 'C3', phase: 'iteration' });
+    expect(path.lastDecision?.type, 'the recovery already brought the cut to the turn').toBe('continue');
+    const retry = path.sent.at(-1)!;
+    expect(retry.roles).toEqual(['system', 'user', 'user']);
+    expect(retry.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, NEW_MESSAGE_CHARS]);
+    expect(retry.stopReason).toBe('stop');
+    expect(path.sent.map((call) => call.kind)).toEqual(['summary', 'main']);
+  });
+
+  it('a checkpoint the history replaced is not delivered', { timeout: 60_000 }, async () => {
+    // A checkpoint lands behind the turn as above, and then a replacement the
+    // turn delivers rewrites the history without it (a lifecycle replacement
+    // through the runner's history hook). The canonical writer refuses a
+    // delivery of a checkpoint the history no longer holds, and that refusal
+    // fails the turn; the stale checkpoint must not be handed over.
+    const path = await composeWindowFittingPath({ holdSummaries: true, holdMain: true });
+    paths.push(path);
+    path.seed([
+      userMessage('x'.repeat(EARLY_MESSAGE_CHARS), 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('a'.repeat(RECENT_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_RECENT_TURN - 1, 2),
+    ]);
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    await path.preparing;
+    path.feed([userMessage('b'.repeat(SMALL_MESSAGE_CHARS), 3)]);
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.mainGate.requested;
+    path.feed([userMessage('c'.repeat(STEER_MESSAGE_CHARS), 4)]);
+    await path.gate.requested;
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(path.compactCommits).toHaveLength(1);
+    path.mainGate.release();
+    await first;
+    expect(barrier.undeliveredCheckpoint?.()).toBeDefined();
+
+    // The replacement: the history without the checkpoint's summary.
+    const replacement = [userMessage('a fresh start', 9)];
+    path.contextWire.observeCommit({ sessionId: FIT_SESSION, reason: 'replaceMessages', messages: replacement });
+    expect(barrier.undeliveredCheckpoint?.(), 'the checkpoint left the history').toBeUndefined();
+
+    await path.request({ turn: 'C3', phase: 'iteration' });
+    expect(path.lastDecision?.type).toBe('continue');
+    expect(path.sent.at(-1)!.userMessageChars).toEqual(['a fresh start'.length]);
+    expect(path.compactCommits).toHaveLength(1);
+  });
+
+  it('on the durable log: the third turn commits one cut over the uncut history and its request carries the cut window', { timeout: 60_000 }, async () => {
+    // The first case over a real durable canonical-history provider. A
+    // `compaction.replace` event carries one ascending seq interval, and
+    // after a first cut the summary segment leads the list with the highest
+    // seq: a second cut inside that cut's kept tail is refused by design
+    // (history-event-log.ts `resolveSegmentRange`). Live on 2026-11-29 the
+    // barrier's second summary succeeded and its commit was refused —
+    // "cannot cover 4 envelopes as a contiguous seq range (uncovered segment
+    // 7 sits inside [5..10])" — and the request went out uncut. The
+    // background cut that sets that trap is declined, so the one cut that
+    // lands covers the whole history before the new message.
+    const path = await composeWindowFittingPath({ holdSummaries: true, durable: true });
+    paths.push(path);
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    expect(barrier.evaluate().level).toBe('background');
+    await path.preparing;
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    expect(barrier.evaluate().level).toBe('blocking');
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.gate.requested;
+    path.gate.release();
+    await first;
+
+    expectRequestOnTheCutWindow(path, 'C3');
+    expect(path.sent.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
+    // The store itself holds the cut: the summary, then the new message.
+    const stored = await path.durableHistory!();
+    expect(stored.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
+  });
+});
+
+// ── The manual `/compact` and its lease ──────────────────────────────────────
+//
+// The runtime's manual path (`AgentHostCompactionExecutor.compact` → the
+// session's barrier, `runBlocking(lease.signal, { force: true })`) over the
+// production composition above. The lease's signal is a real controller
+// entry's (`createTurnController`, registered with `busyReason:
+// 'compaction'`), and the user's stop is the controller's abort of the
+// session's active entry — what `turn-execution.service.ts` `abort` does.
+
+describe('a manual /compact and its lease', () => {
+  const paths: WindowFittingPath[] = [];
+  afterEach(async () => {
+    for (const path of paths.splice(0)) {
+      await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      await path.dispose?.();
+      rmSync(path.root, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * The runtime's manual path: the real executor over the session's barrier,
+   * the lease from a real controller entry. With `cold` the Session has no
+   * wire state (a daemon restart): the route production takes is
+   * `prepareManualWireCompaction` (production-composition.ts), mirrored here.
+   */
+  function manualCompaction(path: WindowFittingPath, options: { readonly cold?: boolean } = {}) {
+    const controller = createTurnController({ renew: async () => true, renewalIntervalMs: 60_000 });
+    const observations: ContextCompactionObservation[] = [];
+    const lease = controller.register({
+      sessionId: FIT_SESSION,
+      turnId: `${FIT_TURN_ID}:compact`,
+      leaseId: 'lease-unified-barrier-fit-compact',
+      acceptedSequence: 1,
+      acceptedAtMs: 1,
+      busyReason: 'compaction',
+    });
+    const executor = new AgentHostCompactionExecutor(
+      {
+        compaction: {
+          control: { beginClose: () => ({ closed: true }) },
+          lifecycle: {
+            completeCommittedHistory: async () => {},
+            failCommittedHistory: async () => {},
+          },
+          observer: {
+            observe: (fact) => {
+              observations.push(fact);
+            },
+          },
+          wireCompactionBarrier: (sessionId) => path.contextWire.compactionBarrier(sessionId),
+          ...(options.cold === true
+            ? { prepareManualWireCompaction: path.routeManualCompaction }
+            : {}),
+        },
+        assertReady: () => {},
+      } as unknown as AgentHostCompactionExecutorDependencies,
+      {} as never,
+    );
+    return {
+      lease,
+      observations,
+      run: () => executor.compact({ lease, reason: 'ui_request' }),
+      /** The user's stop: aborts the session's compaction entry, as a cancelled `/compact` names it. Resolves when the lease closes. */
+      stop: () =>
+        controller.abort({ sessionId: FIT_SESSION, reason: 'compaction_cancel', busyReason: 'compaction' }),
+      /** The execution layer's settlement of the lease (`settleCompaction`). */
+      release: () => controller.complete(lease),
+    };
+  }
+
+  const summaryRequests = (path: WindowFittingPath): SentRequest[] =>
+    path.sent.filter((call) => call.kind === 'summary');
+
+  it('its own summary request is abandoned, nothing is installed, the outcome is aborted and the lease closes', { timeout: 60_000 }, async () => {
+    // Case C of the live report (nothing prepared): the manual cut is the
+    // admission's own summary request.
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(NEW_MESSAGE_CHARS), 2)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('none');
+    const manual = manualCompaction(path);
+
+    const compacting = manual.run();
+    await path.gate.requested;
+    expect(summaryRequests(path)[0]!.signal, 'the summary request carries the lease signal').toBe(
+      manual.lease.signal,
+    );
+
+    const stopping = manual.stop();
+    const stoppedAtMs = Date.now();
+    const outcome = await compacting;
+
+    expect(Date.now() - stoppedAtMs, 'the surface returns within the user-stop budget').toBeLessThan(2_000);
+    expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
+    expect(path.compactCommits).toHaveLength(0);
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(path.compactCommits, 'nothing is installed once the stop landed').toHaveLength(0);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
+    expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
+    expect(manual.observations.map((fact) => fact.status)).toContain('aborted');
+  });
+
+  it('stopped while it only joined a background job whose request is in flight: the wait ends, the job finishes and holds its summary', { timeout: 60_000 }, async () => {
+    // Case B of the live report (a summary in flight): the manual call joins
+    // the background job and makes no request of its own. The stop ends the
+    // wait; the background job finishes and holds its summary as before.
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    // The turn's request settles: the background job forks from it and asks.
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    path.feed([second]);
+    await path.gate.requested;
+    expect(summaryRequests(path)).toHaveLength(1);
+    expect(summaryRequests(path)[0]!.signal).toBeUndefined();
+    const manual = manualCompaction(path);
+
+    // Let the manual call reach the barrier: it joins the in-flight job and
+    // waits there (nothing new reaches the provider).
+    let settled = false;
+    const compacting = manual.run().then((outcome) => {
+      settled = true;
+      return outcome;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled, 'the manual call waits on the job it joined').toBe(false);
+    expect(summaryRequests(path)).toHaveLength(1);
+
+    const stopping = manual.stop();
+    const stoppedAtMs = Date.now();
+    const outcome = await compacting;
+
+    expect(Date.now() - stoppedAtMs, 'the wait ends at once').toBeLessThan(2_000);
+    expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
+    expect(summaryRequests(path), 'the manual admission made no request of its own').toHaveLength(1);
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(
+      await path.operations.readyStore(FIT_SESSION).load(),
+      'the background job finishes and holds its summary',
+    ).toMatchObject({ version: 1, outcome: { summary: FIT_SUMMARY_TEXT } });
+    expect(path.compactCommits, 'a stopped manual call installs nothing').toHaveLength(0);
+    manual.release();
+    expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
+  });
+
+  it('stopped while it only joined a background job parked at the anchor wait: the job goes on, under no signal of the stopped admission', { timeout: 60_000 }, async () => {
+    // The background job asked for its summary and waits for the main
+    // request's anchor. The manual call promotes it (the job makes a cold
+    // request) and joins it. That request is not the admission's: the stop
+    // must neither abandon it nor cancel what it produces.
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    paths.push(path);
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    await path.preparing;
+    expect(summaryRequests(path), 'the background job parks before its request').toHaveLength(0);
+    const manual = manualCompaction(path);
+
+    const compacting = manual.run();
+    await path.gate.requested;
+    expect(
+      summaryRequests(path)[0]!.signal,
+      'a joined job does not make its request under the manual lease',
+    ).toBeUndefined();
+
+    const stopping = manual.stop();
+    const outcome = await compacting;
+    expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(
+      await path.operations.readyStore(FIT_SESSION).load(),
+      'the background job finishes and holds its summary',
+    ).toMatchObject({ version: 1, outcome: { summary: FIT_SUMMARY_TEXT } });
+    expect(path.compactCommits).toHaveLength(0);
+    expect(summaryRequests(path)).toHaveLength(1);
+    manual.release();
+    expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
+  });
+
+  // ── Taking an existing automatic compaction ─────────────────────────────
+  //
+  // The owner's second request: when an automatic compaction already exists,
+  // the manual one should take it quickly. Live on 2026-11-29: 0.133 s with a
+  // held summary (case A), 0.625 s with a summary in flight (case B), against
+  // 10 to 35 s for a cold one.
+
+  /** Case A of the live report: a small turn, a 1.2 MB turn, then the wait until the background job holds its summary. */
+  async function pathWithHeldSummary(turnModel?: TurnWireModel): Promise<WindowFittingPath> {
+    const path = await composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)], turnModel);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    // The turn's request settles: the background job forks from it and asks.
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    path.feed([second]);
+    await path.gate.requested;
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toMatchObject({ version: 1 });
+    expect(path.compactCommits, 'a held summary installs nothing').toHaveLength(0);
+    expect(summaryRequests(path)).toHaveLength(1);
+    return path;
+  }
+
+  const rolesOfLastCommit = (path: WindowFittingPath): string[] =>
+    path.compactCommits.at(-1)!.messages.map((message) => String(Reflect.get(message, 'role')));
+
+  it('takes a held background summary and asks the provider for nothing', { timeout: 60_000 }, async () => {
+    const path = await pathWithHeldSummary();
+    const manual = manualCompaction(path);
+
+    const outcome = await manual.run();
+
+    expect(outcome).toMatchObject({ status: 'completed' });
+    expect(summaryRequests(path), 'no summarizer call for the manual compaction').toHaveLength(1);
+    // The adopted cut keeps the recent messages whole: the summary, then the
+    // 1.2 MB message and the answer to it.
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
+  });
+
+  it('joins a background job whose summary is in flight and takes its checkpoint, with the one summary request', { timeout: 60_000 }, async () => {
+    const path = await composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    path.feed([second]);
+    await path.gate.requested; // the forked summary request is in flight, held
+    const manual = manualCompaction(path);
+
+    let settled = false;
+    const compacting = manual.run().then((value) => {
+      settled = true;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled, 'the manual call waits on the job it joined').toBe(false);
+    path.gate.release();
+
+    expect(await compacting).toMatchObject({ status: 'completed' });
+    expect(summaryRequests(path)).toHaveLength(1);
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
+  });
+
+  // The identity rule of the held summary (scheduler.ts `runCompaction`): it
+  // is discarded when the summarizer identity moved. The identity is the
+  // model of the Session's latest turn seed. A `--model` turn seeds the model
+  // it named; the manual path of a Session without wire state seeds the
+  // Session's own model (`prepareCompaction` has no per-turn override).
+  it('after a turn on another model, a manual /compact still takes the summary that model made', { timeout: 60_000 }, async () => {
+    // The turn's wire state still exists: the manual path reuses it, and the
+    // summarizer identity is the one the background job used.
+    const path = await pathWithHeldSummary(TURN_MODEL);
+    expect(summaryRequests(path)[0]!.model).toBe('turn-model');
+    const manual = manualCompaction(path);
+
+    expect(await manual.run()).toMatchObject({ status: 'completed' });
+
+    expect(summaryRequests(path), 'adopted: no summarizer call').toHaveLength(1);
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    manual.release();
+  });
+
+  it('after a daemon restart, a manual /compact still takes the summary the Session’s own model made', { timeout: 60_000 }, async () => {
+    const path = await pathWithHeldSummary();
+    path.restartWire();
+    expect(path.contextWire.compactionBarrier(FIT_SESSION), 'the Session has no wire state').toBeUndefined();
+    const manual = manualCompaction(path, { cold: true });
+
+    expect(await manual.run()).toMatchObject({ status: 'completed' });
+
+    expect(summaryRequests(path), 'adopted: no summarizer call').toHaveLength(1);
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    manual.release();
+  });
+
+  it('after a daemon restart, the summary a turn on another model made is discarded and the manual cut goes cold on the Session’s model', { timeout: 60_000 }, async () => {
+    // The finding, pinned as it is: the manual route seeds the Session's own
+    // model, the identity of a `--model` turn's summary no longer matches,
+    // and the manual compaction asks the Session's model for a new summary.
+    const path = await pathWithHeldSummary(TURN_MODEL);
+    path.restartWire();
+    const manual = manualCompaction(path, { cold: true });
+
+    expect(await manual.run()).toMatchObject({ status: 'completed' });
+
+    expect(summaryRequests(path).map((call) => call.model)).toEqual(['turn-model', 'session-model']);
+    expect(path.compactCommits).toHaveLength(1);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
   });
 });

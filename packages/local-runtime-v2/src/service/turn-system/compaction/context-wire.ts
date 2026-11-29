@@ -263,8 +263,10 @@ function tailsMemoKey(entryId: string): string {
  * only the canonical commits the executor feeds (`seed` + the history hook),
  * so a mid-turn cut must come back as a `replaceMessages` decision of the
  * before-LLM compaction hook (the runner delivers it → the history hook
- * reseeds this pipeline). {@link ContextWirePipeline.compactionBarrier} is
- * that admission point; the seam therefore also exposes
+ * reseeds this pipeline). A cut committed while a request of the turn is in
+ * flight takes the same road at the turn's next request: `undeliveredCheckpoint`
+ * names it, and the admission delivers it. {@link ContextWirePipeline.compactionBarrier}
+ * is that admission point; the seam therefore also exposes
  * `checkpointReplacement` (the committed replacement, canonical vocabulary)
  * and `setSummarySignal` (the turn's abort signal for the summary request).
  */
@@ -317,6 +319,18 @@ export interface ContextWireCompaction {
    * disabled and the request proceeds on the current window).
    */
   readonly checkpointReplacement?: () => WireCompactionCheckpoint | undefined;
+  /**
+   * В1: the session's committed checkpoint that the turn's context does not
+   * hold yet — one committed while an earlier request of the turn was in
+   * flight (the scheduler's own append never folds into the running turn,
+   * fact 1). The barrier takes it as the first checkpoint of an admission, so
+   * the hook's `replaceMessages` decision delivers it like a cut it awaited
+   * itself. `undefined` when the last checkpoint already reached the turn (a
+   * seed, a replacement the turn delivered or the В1 recovery's reseed brought
+   * it) or when none was committed. Omitting the member leaves such a
+   * checkpoint with the next turn's seed, as before.
+   */
+  readonly undeliveredCheckpoint?: () => WireCompactionCheckpoint | undefined;
   /**
    * В1: registers the CURRENT turn's abort signal as the summary request's
    * signal — the exec streamFn carries no idle timeout (the product
@@ -403,6 +417,13 @@ export interface WireCompactionContextUsage {
 export interface WireCompactionBarrier {
   /** Pure trigger evaluation of the session's unified scheduler. */
   readonly evaluate: () => TriggerEvaluation;
+  /**
+   * The session's committed checkpoint the turn's context does not hold yet,
+   * or `undefined` (see {@link ContextWireCompaction.undeliveredCheckpoint}).
+   * The admission point takes it as its first checkpoint instead of running
+   * the compaction, then measures the window as it does after any checkpoint.
+   */
+  readonly undeliveredCheckpoint?: () => WireCompactionCheckpoint | undefined;
   /**
    * Runs (or joins) the blocking compaction, raced against `signal`.
    * Resolves the committed checkpoint, `null` when nothing was compacted
@@ -617,13 +638,39 @@ export class ContextWirePipeline {
     if (!scheduler || !checkpointReplacement) return undefined;
     return {
       evaluate: () => scheduler.evaluate(),
+      ...(seam?.undeliveredCheckpoint
+        ? {
+            undeliveredCheckpoint: () => {
+              const checkpoint = seam.undeliveredCheckpoint!();
+              // The same post-commit measure `runBlocking` attaches: the
+              // window the triggers evaluate now, which the delivery makes
+              // the turn's.
+              const contextUsage = compactionContextUsageOf(scheduler.measure());
+              return checkpoint === undefined || contextUsage === undefined
+                ? checkpoint
+                : { ...checkpoint, contextUsage };
+            },
+          }
+        : {}),
       runBlocking: async (signal, options) => {
-        // The turn's abort signal rides the summary request too (the exec
-        // streamFn has no idle timeout — see `setSummarySignal`).
-        seam?.setSummarySignal?.(signal);
-        const outcome = await raceWithAbort(scheduler.runBlocking({ ...options, signal }), signal);
-        // The WAIT lost to Esc: return control at once; the job keeps
-        // running in the background and its checkpoint stays harmless.
+        // The admission's abort signal rides the summary request too (the
+        // exec streamFn has no idle timeout — see `setSummarySignal`). The
+        // turn's admission registers it up front: a background job it joins
+        // makes its request under the turn's signal as well, and Esc ends
+        // both. A manual admission (`force`, the `/compact`) registers it
+        // only for the job it starts: stopped while it merely joined a
+        // background job, it leaves that job to finish and hold its summary.
+        const register = () => seam?.setSummarySignal?.(signal);
+        const manual = options?.force === true;
+        if (!manual) register();
+        const outcome = await raceWithAbort(
+          scheduler.runBlocking({ ...options, signal, ...(manual ? { onJobStart: register } : {}) }),
+          signal,
+        );
+        // The WAIT lost to the stop: return control at once. A turn's job
+        // keeps running in the background and its checkpoint stays harmless;
+        // the manual admission's own job goes with its signal (scheduler.ts
+        // `runBlocking`, `force`).
         if (signal?.aborted || outcome === null) return null;
         // Re-resolve the replacement THROUGH the seam (session-scoped), not
         // through this pipeline: the runner's delivery of the returned

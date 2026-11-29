@@ -241,8 +241,9 @@ export class CliBridge {
 		}
 		const name = error instanceof Error ? error.name : 'Error';
 		const message = error instanceof Error ? error.message : String(error);
+		const data = extractAppErrorData(error);
 		log.warn('bridge-call-failed', { err: error });
-		return { message, code: 'RUNTIME_REJECTED', name, data: undefined };
+		return { message, code: 'RUNTIME_REJECTED', name, data };
 	}
 
 	/** §4.5: replying to a permission requires an attach on its session. */
@@ -282,6 +283,36 @@ export class CliBridge {
 		void method;
 		return cli;
 	}
+}
+
+/**
+ * Extract structured application-error metadata (`key`, `code`, `status`,
+ * `retryable`) so typed Runtime errors such as `ApplicationError` survive the
+ * daemon wire boundary inside `errorData` while `errorCode` remains
+ * `RUNTIME_REJECTED`.
+ */
+function extractAppErrorData(error: unknown): Record<string, unknown> | undefined {
+	if (!error || typeof error !== 'object') return undefined;
+	const record = error as Record<string, unknown>;
+	const key = typeof record['key'] === 'string' && record['key'].length > 0 ? record['key'] : undefined;
+	const code =
+		typeof record['code'] === 'string' && record['code'].length > 0 ? record['code'] : undefined;
+	const status =
+		typeof record['status'] === 'number'
+			? record['status']
+			: typeof record['statusCode'] === 'number'
+				? record['statusCode']
+				: undefined;
+	const retryable = typeof record['retryable'] === 'boolean' ? record['retryable'] : undefined;
+	if (key === undefined && code === undefined && status === undefined && retryable === undefined) {
+		return undefined;
+	}
+	return {
+		...(key !== undefined ? { key } : {}),
+		...(code !== undefined ? { code } : {}),
+		...(status !== undefined ? { status } : {}),
+		...(retryable !== undefined ? { retryable } : {}),
+	};
 }
 
 /**
