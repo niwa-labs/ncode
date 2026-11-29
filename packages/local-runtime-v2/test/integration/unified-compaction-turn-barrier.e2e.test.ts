@@ -23,6 +23,7 @@ import {
   DEFAULT_MAX_PAYLOAD_BYTES,
   type ContextWireCommitInput,
   type TurnContextWire,
+  type WireCompactionBarrier,
 } from '../../src/service/turn-system/compaction/context-wire.js';
 import { AutomaticContextCompactor } from '../../src/service/turn-system/compaction/automatic-context-compactor.js';
 import { ContextUsageAnchorState } from '../../src/service/turn-system/compaction/execution/usage-anchor.js';
@@ -931,6 +932,16 @@ const FIT_MODEL: Model<Api> = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 
+/** The Session's own model (`prepareCompaction` resolves it: no per-turn override). */
+const SESSION_MODEL: Model<Api> = { ...FIT_MODEL, id: 'session-model' };
+/** The model a `--model` turn named: the turn and its background summary run on it. */
+const TURN_MODEL: TurnWireModel = {
+  provider: FIT_MODEL.provider,
+  modelId: 'turn-model',
+  contextWindowTokens: FIT_WINDOW_TOKENS,
+  maxOutputTokens: FIT_MAIN_MAX_TOKENS,
+};
+
 /** One request as the fixture provider received it. */
 interface SentRequest {
   readonly kind: 'main' | 'summary';
@@ -951,6 +962,8 @@ interface SentRequest {
   readonly checkpoints: number;
   /** The abort signal the request carried, if any. */
   readonly signal: AbortSignal | undefined;
+  /** The model the request went to. */
+  readonly model: string;
 }
 
 /** Holds the fixture's answers of one kind until released: a request in flight. */
@@ -1111,6 +1124,7 @@ async function openDurableHistory(sessionId: string): Promise<{
 }
 
 interface WindowFittingPath {
+  /** The session's feed; replaced by `restartWire()`. */
   readonly contextWire: TurnContextWire;
   readonly operations: ContextOperationStore;
   /** The canonical history the commit seam reads and replaces. */
@@ -1136,8 +1150,16 @@ interface WindowFittingPath {
   readonly durableHistory?: () => Promise<readonly unknown[]>;
   /** Releases the durable store, when one was composed. */
   readonly dispose?: () => Promise<void>;
-  /** A turn's seed (executor.ts:711): the pre-turn history and the resolved model. */
-  seed(messages: readonly CanonicalHistoryMessage[]): void;
+  /** A turn's seed (executor.ts:711): the pre-turn history and the resolved model. A second argument is the model a `--model` turn named. */
+  seed(messages: readonly CanonicalHistoryMessage[], turnModel?: TurnWireModel): void;
+  /**
+   * A daemon restart between turns, as far as the compaction path sees it:
+   * the session's wire state is gone, while the durable ready store and the
+   * canonical history remain. Returns the fresh feed.
+   */
+  restartWire(): TurnContextWire;
+  /** production-composition.ts `prepareManualWireCompaction`: the route of a Session without wire state. */
+  routeManualCompaction(sessionId: string, turnId: string): Promise<WireCompactionBarrier | undefined>;
   /** A committed delta of the turn, as the runner's history hook feeds it. */
   feed(messages: readonly CanonicalHistoryMessage[]): void;
   /**
@@ -1180,6 +1202,13 @@ async function composeWindowFittingPath(
   const windowTokens = options.windowTokens ?? FIT_WINDOW_TOKENS;
   const mainMaxTokens = options.mainMaxTokens ?? FIT_MAIN_MAX_TOKENS;
   const model: Model<Api> = { ...FIT_MODEL, contextWindow: windowTokens, maxTokens: mainMaxTokens };
+  /** The model the latest turn's seed named: the summarizer identity of the seam. */
+  let seedModel: TurnWireModel = {
+    provider: SESSION_MODEL.provider,
+    modelId: SESSION_MODEL.id,
+    contextWindowTokens: windowTokens,
+    maxOutputTokens: mainMaxTokens,
+  };
   const canonical: { messages: unknown[] } = { messages: [] };
   const compactCommits: CompactionCommit[] = [];
   const sent: SentRequest[] = [];
@@ -1242,6 +1271,7 @@ async function composeWindowFittingPath(
       windowTokens: contextWire.contextMeasure(FIT_SESSION)?.tokens ?? 0,
       checkpoints: compactCommits.length,
       signal: streamOptions?.signal,
+      model: model.id,
     });
     if (summary && options.abortableSummaries === true) {
       // A held summary request is abandoned when its signal fires, as the
@@ -1277,6 +1307,17 @@ async function composeWindowFittingPath(
       }),
     };
   }) as unknown as StreamFn;
+  const preparation = {
+    buildAgentConfig: async () => ({}),
+    // The summary request goes to the model the turn's seed named.
+    resolveModel: async () => ({
+      model: { ...model, provider: seedModel.provider, id: seedModel.modelId },
+      streamFn: provider,
+    }),
+    // local-agent-preparation-service.ts `prepareCompaction`: the Session's
+    // own model, with no per-turn override.
+    prepareCompaction: async () => ({ llm: { model: SESSION_MODEL } }),
+  } as unknown as ProductionAgentPreparation;
   const unifiedCompaction = createProductUnifiedCompaction({
     // The production shape (production-composition.ts): the durable ready
     // store and the request fork are composed.
@@ -1286,10 +1327,7 @@ async function composeWindowFittingPath(
     agents: {
       getExecutionSnapshot: async () => ({ agentName: 'fixture', systemPrompt: FIT_SYSTEM_PROMPT }),
     } as AgentExecutionSource,
-    preparation: {
-      buildAgentConfig: async () => ({}),
-      resolveModel: async () => ({ model, streamFn: provider }),
-    } as unknown as ProductionAgentPreparation,
+    preparation,
     canonicalHistory: {
       readActive: async () => {
         await flush();
@@ -1310,30 +1348,37 @@ async function composeWindowFittingPath(
       if (stage === 'preparing') signalPreparing();
     },
   });
-  const wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
-  contextWire = {
-    ...wire,
-    seed: (input) => {
-      canonical.messages = [...input.messages];
-      unifiedCompaction.observeSeed(input);
-      wire.seed(input);
-    },
-    observeCommit: (change: ContextWireCommitInput) => {
-      canonical.messages =
-        change.reason === 'replaceMessages'
-          ? [...change.messages]
-          : [...canonical.messages, ...change.messages];
-      unifiedCompaction.observeCommit(change);
-      wire.observeCommit(change);
-    },
-    // The В1 overflow recovery's reseed, through the same feed glue.
-    reseed: (sessionId, messages) => {
-      unifiedCompaction.observeReseed(sessionId, messages);
-      wire.reseed(sessionId, messages);
-    },
-  };
+  // production-composition.ts `feedUnifiedCompactionLog`: the feed over the
+  // session's wire; a restart replaces the wire under the same feed.
+  let wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+  contextWire = fedWire();
+  function fedWire(): TurnContextWire {
+    return {
+      ...wire,
+      seed: (input) => {
+        canonical.messages = [...input.messages];
+        unifiedCompaction.observeSeed(input);
+        wire.seed(input);
+      },
+      observeCommit: (change: ContextWireCommitInput) => {
+        canonical.messages =
+          change.reason === 'replaceMessages'
+            ? [...change.messages]
+            : [...canonical.messages, ...change.messages];
+        unifiedCompaction.observeCommit(change);
+        wire.observeCommit(change);
+      },
+      // The В1 overflow recovery's reseed, through the same feed glue.
+      reseed: (sessionId, messages) => {
+        unifiedCompaction.observeReseed(sessionId, messages);
+        wire.reseed(sessionId, messages);
+      },
+    };
+  }
   const path: WindowFittingPath = {
-    contextWire,
+    get contextWire() {
+      return contextWire;
+    },
     operations,
     canonical,
     compactCommits,
@@ -1352,7 +1397,7 @@ async function composeWindowFittingPath(
           },
           dispose: durable.dispose,
         }),
-    seed: (messages) => {
+    seed: (messages, turnModel) => {
       // The first seed is the history the store starts from; a later seed
       // repeats what the store already holds.
       if (durable !== undefined && !seeded) {
@@ -1368,18 +1413,47 @@ async function composeWindowFittingPath(
           }),
         );
       }
+      seedModel = turnModel ?? {
+        provider: SESSION_MODEL.provider,
+        modelId: SESSION_MODEL.id,
+        contextWindowTokens: windowTokens,
+        maxOutputTokens: mainMaxTokens,
+      };
       path.contextWire.seed({
         sessionId: FIT_SESSION,
         messages,
-        model: {
-          provider: model.provider,
-          modelId: model.id,
-          contextWindowTokens: windowTokens,
-          maxOutputTokens: mainMaxTokens,
-        },
+        model: seedModel,
       });
       // Resolved after the seed, as the executor resolves the runner's port.
       bound ??= unifiedCompaction.bindRequestFork(FIT_SESSION, wire.projection(FIT_SESSION)!);
+    },
+    restartWire: () => {
+      wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+      contextWire = fedWire();
+      bound = undefined;
+      return contextWire;
+    },
+    // production-composition.ts `prepareManualWireCompaction`: the manual
+    // route of a Session without wire state (a daemon restart) seeds the
+    // Session's wire from the durable history under the Session's model.
+    routeManualCompaction: async (sessionId: string, turnId: string) => {
+      const existing = path.contextWire.compactionBarrier(sessionId);
+      if (existing) return existing;
+      const history = { messages: [...canonical.messages] };
+      const prepared = await preparation.prepareCompaction({
+        session: fixtureSession(sessionId),
+        agent: { agentName: 'fixture' },
+        history,
+        turnId,
+      });
+      const preparedModel = prepared.llm.model;
+      path.seed(history.messages, {
+        provider: preparedModel.provider,
+        modelId: preparedModel.id,
+        contextWindowTokens: preparedModel.contextWindow,
+        maxOutputTokens: preparedModel.maxTokens,
+      });
+      return path.contextWire.compactionBarrier(sessionId);
     },
     feed: (messages) => {
       path.contextWire.observeCommit({ sessionId: FIT_SESSION, reason: 'messageDelta', messages });
@@ -1453,19 +1527,21 @@ async function composeWindowFittingPath(
       }
       // The runner's provider request: the wire projection's payload, hydrated
       // to messages behind the system prompt, through the stream wrapper that
-      // captures the request's fork.
+      // captures the request's fork. The request runs on the model the turn's
+      // seed named, and so does the summary that forks from it.
       const request = bound!.project();
       expect(request).toBeDefined();
+      const mainModel: Model<Api> = { ...model, provider: seedModel.provider, id: seedModel.modelId };
       const context = normalizeContext({
         messages: [
           { role: 'system', content: FIT_SYSTEM_PROMPT, timestamp: 0 },
-          ...contextWireMessages(request!, model),
+          ...contextWireMessages(request!, mainModel),
         ],
       });
       const hostStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'agent' });
       const summaryStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'compaction' });
       const stream = bound!.wrapStreamFn!(summaryStream, hostStream);
-      return (await (await stream(model, context, { maxTokens: mainMaxTokens })).result()) as never;
+      return (await (await stream(mainModel, context, { maxTokens: mainMaxTokens })).result()) as never;
     },
   };
   return path;
@@ -1817,8 +1893,13 @@ describe('a manual /compact and its lease', () => {
     }
   });
 
-  /** The runtime's manual path: the real executor over the session's barrier, the lease from a real controller entry. */
-  function manualCompaction(path: WindowFittingPath) {
+  /**
+   * The runtime's manual path: the real executor over the session's barrier,
+   * the lease from a real controller entry. With `cold` the Session has no
+   * wire state (a daemon restart): the route production takes is
+   * `prepareManualWireCompaction` (production-composition.ts), mirrored here.
+   */
+  function manualCompaction(path: WindowFittingPath, options: { readonly cold?: boolean } = {}) {
     const controller = createTurnController({ renew: async () => true, renewalIntervalMs: 60_000 });
     const observations: ContextCompactionObservation[] = [];
     const lease = controller.register({
@@ -1843,6 +1924,9 @@ describe('a manual /compact and its lease', () => {
             },
           },
           wireCompactionBarrier: (sessionId) => path.contextWire.compactionBarrier(sessionId),
+          ...(options.cold === true
+            ? { prepareManualWireCompaction: path.routeManualCompaction }
+            : {}),
         },
         assertReady: () => {},
       } as unknown as AgentHostCompactionExecutorDependencies,
@@ -1977,5 +2061,122 @@ describe('a manual /compact and its lease', () => {
     expect(summaryRequests(path)).toHaveLength(1);
     manual.release();
     expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
+  });
+
+  // ── Taking an existing automatic compaction ─────────────────────────────
+  //
+  // The owner's second request: when an automatic compaction already exists,
+  // the manual one should take it quickly. Live on 2026-11-29: 0.133 s with a
+  // held summary (case A), 0.625 s with a summary in flight (case B), against
+  // 10 to 35 s for a cold one.
+
+  /** Case A of the live report: a small turn, a 1.2 MB turn, then the wait until the background job holds its summary. */
+  async function pathWithHeldSummary(turnModel?: TurnWireModel): Promise<WindowFittingPath> {
+    const path = await composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)], turnModel);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    // The turn's request settles: the background job forks from it and asks.
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    path.feed([second]);
+    await path.gate.requested;
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toMatchObject({ version: 1 });
+    expect(path.compactCommits, 'a held summary installs nothing').toHaveLength(0);
+    expect(summaryRequests(path)).toHaveLength(1);
+    return path;
+  }
+
+  const rolesOfLastCommit = (path: WindowFittingPath): string[] =>
+    path.compactCommits.at(-1)!.messages.map((message) => String(Reflect.get(message, 'role')));
+
+  it('takes a held background summary and asks the provider for nothing', { timeout: 60_000 }, async () => {
+    const path = await pathWithHeldSummary();
+    const manual = manualCompaction(path);
+
+    const outcome = await manual.run();
+
+    expect(outcome).toMatchObject({ status: 'completed' });
+    expect(summaryRequests(path), 'no summarizer call for the manual compaction').toHaveLength(1);
+    // The adopted cut keeps the recent messages whole: the summary, then the
+    // 1.2 MB message and the answer to it.
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
+  });
+
+  it('joins a background job whose summary is in flight and takes its checkpoint, with the one summary request', { timeout: 60_000 }, async () => {
+    const path = await composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    path.feed([second]);
+    await path.gate.requested; // the forked summary request is in flight, held
+    const manual = manualCompaction(path);
+
+    let settled = false;
+    const compacting = manual.run().then((value) => {
+      settled = true;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled, 'the manual call waits on the job it joined').toBe(false);
+    path.gate.release();
+
+    expect(await compacting).toMatchObject({ status: 'completed' });
+    expect(summaryRequests(path)).toHaveLength(1);
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
+  });
+
+  // The identity rule of the held summary (scheduler.ts `runCompaction`): it
+  // is discarded when the summarizer identity moved. The identity is the
+  // model of the Session's latest turn seed. A `--model` turn seeds the model
+  // it named; the manual path of a Session without wire state seeds the
+  // Session's own model (`prepareCompaction` has no per-turn override).
+  it('after a turn on another model, a manual /compact still takes the summary that model made', { timeout: 60_000 }, async () => {
+    // The turn's wire state still exists: the manual path reuses it, and the
+    // summarizer identity is the one the background job used.
+    const path = await pathWithHeldSummary(TURN_MODEL);
+    expect(summaryRequests(path)[0]!.model).toBe('turn-model');
+    const manual = manualCompaction(path);
+
+    expect(await manual.run()).toMatchObject({ status: 'completed' });
+
+    expect(summaryRequests(path), 'adopted: no summarizer call').toHaveLength(1);
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    manual.release();
+  });
+
+  it('after a daemon restart, a manual /compact still takes the summary the Session’s own model made', { timeout: 60_000 }, async () => {
+    const path = await pathWithHeldSummary();
+    path.restartWire();
+    expect(path.contextWire.compactionBarrier(FIT_SESSION), 'the Session has no wire state').toBeUndefined();
+    const manual = manualCompaction(path, { cold: true });
+
+    expect(await manual.run()).toMatchObject({ status: 'completed' });
+
+    expect(summaryRequests(path), 'adopted: no summarizer call').toHaveLength(1);
+    expect(rolesOfLastCommit(path)).toEqual(['compactionSummary', 'user', 'assistant']);
+    manual.release();
+  });
+
+  it('after a daemon restart, the summary a turn on another model made is discarded and the manual cut goes cold on the Session’s model', { timeout: 60_000 }, async () => {
+    // The finding, pinned as it is: the manual route seeds the Session's own
+    // model, the identity of a `--model` turn's summary no longer matches,
+    // and the manual compaction asks the Session's model for a new summary.
+    const path = await pathWithHeldSummary(TURN_MODEL);
+    path.restartWire();
+    const manual = manualCompaction(path, { cold: true });
+
+    expect(await manual.run()).toMatchObject({ status: 'completed' });
+
+    expect(summaryRequests(path).map((call) => call.model)).toEqual(['turn-model', 'session-model']);
+    expect(path.compactCommits).toHaveLength(1);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
   });
 });
