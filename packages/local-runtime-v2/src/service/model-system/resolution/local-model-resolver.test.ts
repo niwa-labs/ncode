@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { streamSimple } from '@earendil-works/pi-ai/compat';
 
+import { ByokKeyPool } from './byok-key-pool.js';
 import { LocalModelResolver, lookupLocalModelLimits } from './local-model-resolver.js';
 import { OPENPLATFORM_THINKING_VARIANTS_CAPABILITY } from './openplatform-thinking.js';
 import { capabilitiesFromModelConfig, modelRefForModel } from './model-ref.js';
@@ -1862,5 +1863,55 @@ describe('Google custom providers', () => {
     });
     expect(resolved.model.reasoning).toBe(true);
     expect(resolved.thinkingLevel).toBeUndefined();
+  });
+
+  it('attaches callLifecycle and picks the first healthy key from byokKeyPool for multi-key providers', async () => {
+    const pool = new ByokKeyPool(() => 1_750_000_000_000);
+    const key1 = 'sk-pool-key-one-11111111';
+    const key2 = 'sk-pool-key-two-22222222';
+    const resolver = new LocalModelResolver({
+      byokKeyPool: pool,
+      byokConfigGetter: () => ({
+        custom_provider: {
+          pool: {
+            api: 'openai-completions',
+            options: {
+              apiKey: key1,
+              apiKeys: [
+                { key: key1, enabled: true },
+                { key: key2, enabled: true },
+              ],
+              baseURL: 'https://pool.example/v1',
+            },
+            models: { 'gpt-test': {} },
+          },
+        },
+      }),
+    });
+
+    const first = await resolver.resolveModel({
+      sessionId: 'pool-s1',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'custom_provider:pool', model_id: 'gpt-test' },
+      },
+    });
+    expect(first.apiKey).toBe(key1);
+    expect(first.callLifecycle).toBeDefined();
+
+    // Rest key1 in the shared pool and confirm resolver now picks key2.
+    const { apiKeyId } = await import('../management/api-keys.js');
+    pool.restKey('pool', apiKeyId(key1), 'rate', { status: 429 });
+    const second = await resolver.resolveModel({
+      sessionId: 'pool-s1',
+      turnId: 'turn-2',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'custom_provider:pool', model_id: 'gpt-test' },
+      },
+    });
+    expect(second.apiKey).toBe(key2);
+    expect(second.callLifecycle).toBeDefined();
   });
 });

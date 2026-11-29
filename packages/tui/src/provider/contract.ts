@@ -32,6 +32,37 @@ export interface McodeProviderModel {
   readonly status?: McodeProviderStatus;
 }
 
+export interface McodeProviderApiKeyRest {
+  readonly reason: string;
+  readonly until: number;
+  readonly status?: number;
+}
+
+export interface McodeProviderApiKeyProbeResult {
+  readonly ok: boolean;
+  readonly status?: number;
+  readonly error?: string;
+  readonly ms?: number;
+  readonly modelId?: string;
+  readonly at: number;
+}
+
+export interface McodeProviderApiKey {
+  readonly id: string;
+  readonly name?: string;
+  readonly masked: string;
+  readonly enabled: boolean;
+  readonly rest?: McodeProviderApiKeyRest;
+  readonly lastProbe?: McodeProviderApiKeyProbeResult;
+}
+
+export interface McodeProviderApiKeyDraft {
+  readonly id?: string;
+  readonly name?: string;
+  readonly key?: string;
+  readonly enabled: boolean;
+}
+
 export interface McodeRuntimeProviderView {
   readonly providerId: string;
   readonly name?: string;
@@ -42,6 +73,7 @@ export interface McodeRuntimeProviderView {
   readonly hasApiKey?: boolean;
   readonly maskedApiKey?: string;
   readonly rawApiKey?: string;
+  readonly apiKeys?: readonly McodeProviderApiKey[];
   readonly configRevision?: string;
   readonly models?: readonly McodeProviderModel[];
   readonly status?: McodeProviderStatus;
@@ -59,6 +91,7 @@ export interface McodeProviderView {
   readonly baseUrl?: string;
   readonly hasApiKey: boolean;
   readonly maskedApiKey?: string;
+  readonly apiKeys?: readonly McodeProviderApiKey[];
   readonly models: readonly McodeProviderModel[];
   readonly status?: McodeProviderStatus;
 }
@@ -141,10 +174,20 @@ export interface McodeSaveProviderCandidateInput extends Omit<
   readonly providerId?: string;
   readonly expectedRevision?: string;
   readonly apiKey?: string;
+  readonly apiKeys?: readonly McodeProviderApiKeyDraft[];
   readonly apiFormat?: McodeProviderApiFormat;
   readonly models?: readonly McodeProviderModelInput[];
   readonly modelId: string;
   readonly skipConnectionTest?: boolean;
+}
+
+export interface McodeTestProviderApiKeyInput {
+  readonly candidate: Omit<
+    McodeSaveProviderCandidateInput,
+    'modelId' | 'saveAndUse' | 'skipConnectionTest'
+  >;
+  readonly keyIndex: number;
+  readonly modelId?: string;
 }
 
 export type McodeDiscoverProviderModelsInput = {
@@ -194,4 +237,8 @@ export interface McodeProviderRuntimePort {
   deleteUserModelProvider(providerId: string): Promise<void>;
   testUserModelProvider(providerId: string): Promise<McodeProviderTestResult>;
   testUserModel(providerId: string, modelId: string): Promise<McodeProviderTestResult>;
+  testUserModelApiKey?(
+    input: McodeTestProviderApiKeyInput,
+  ): Promise<McodeProviderApiKeyProbeResult>;
+  unrestUserModelApiKey?(providerId: string, keyId: string): Promise<McodeProviderApiKey>;
 }

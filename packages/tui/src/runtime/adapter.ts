@@ -637,6 +637,14 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   testUserModel(providerId: string, modelId: string) {
     return this.productAccess.testUserModel(providerId, modelId);
   }
+  testUserModelApiKey(
+    input: import("../provider/contract.js").McodeTestProviderApiKeyInput,
+  ) {
+    return this.productAccess.testUserModelApiKey(input);
+  }
+  unrestUserModelApiKey(providerId: string, keyId: string) {
+    return this.productAccess.unrestUserModelApiKey(providerId, keyId);
+  }
   getSessionUsage(sessionId: string): Promise<TuiSessionUsage> {
     return this.productAccess.getSessionUsage(sessionId);
   }

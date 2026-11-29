@@ -25,7 +25,7 @@ import type {
 import type { TSchema } from '@sinclair/typebox';
 import type { ContextWireProjection } from './context-wire.js';
 import type { PiBeforeLlmCallAppendMessage, PiTurnHooks } from './hooks.js';
-import type { LLMRetryOptions } from './llm-retry.js';
+import type { LLMCallLifecycle, LLMRetryOptions } from './llm-retry.js';
 import type { PrepareRequestSnapshotSupplier } from './request-snapshot.js';
 
 export type RuntimeEvent = IRuntimeEvent;
@@ -78,6 +78,8 @@ export interface LLMModelConfig {
    */
   auxiliaryPayloadTransform?: SimpleStreamOptions['onPayload'];
   responseObserver?: SimpleStreamOptions['onResponse'];
+  /** Per-call lifecycle hook (e.g. multi-API-key pool rotation). */
+  callLifecycle?: LLMCallLifecycle;
 }
 
 export interface ToolConfig<TCtx extends ToolExecutionContext = ToolExecutionContext> {

@@ -161,8 +161,11 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       : scopedStreamFn;
     const callerObserver = input.llmRetry?.observer;
     const callerOnCallSettled = input.llmRetry?.onCallSettled;
+    const lifecycle = resolved.callLifecycle ?? input.llmRetry?.lifecycle;
     const retryingStreamFn = withLLMRetry(metricsStreamFn, {
       ...input.llmRetry,
+      ...(!input.llmRetry && resolved.callLifecycle ? { policy: { maxRetries: 0 } } : {}),
+      ...(lifecycle ? { lifecycle } : {}),
       sessionId: input.sessionId,
       turnId: input.turnId,
       scope,
@@ -192,12 +195,13 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       : capturedStreamFn;
   };
   const mainStreamFn =
-    input.llmRetry || deps.llmCapture
+    input.llmRetry || deps.llmCapture || resolved.callLifecycle
       ? retryStream('agent')
       : deps.metrics
         ? deps.metrics.wrapStreamFn(composedStreamFn)
         : composedStreamFn;
-  const auxiliaryStreamFn = input.llmRetry ? retryStream('compaction') : undefined;
+  const auxiliaryStreamFn =
+    input.llmRetry || resolved.callLifecycle ? retryStream('compaction') : undefined;
   const syntheticResponse: turnState['syntheticResponse'] = {};
   let eventSeq = 0;
   let runtimeSeq = 0;

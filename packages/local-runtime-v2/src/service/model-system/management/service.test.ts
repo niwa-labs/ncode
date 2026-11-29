@@ -16,6 +16,7 @@ import { LocalModelCache } from '../catalog/model-cache.js';
 import { MINIMAX_API_DEFAULT_BASE_URL, minimaxApiModels } from '../catalog/minimax-api.js';
 import { listLocalRuntimeModels } from '../catalog/catalog.js';
 import { LocalModelProviderError, LocalModelProviderService } from './service.js';
+import { ByokKeyPool } from '../resolution/byok-key-pool.js';
 
 const RAW_KEY = 'sk-user-minimax-key-12345678';
 const CUSTOM_KEY = 'sk-custom-key-abcdefgh';
@@ -40,7 +41,7 @@ interface Harness {
 
 function makeHarness(
   initial?: Partial<LocalRuntimeConfig>,
-  options: { implicitCustomProviderThinking?: boolean } = {},
+  options: { implicitCustomProviderThinking?: boolean; byokKeyPool?: ByokKeyPool } = {},
 ): Harness {
   const config: LocalRuntimeConfig = {
     dataDir,
@@ -2627,5 +2628,93 @@ describe('connection tests', () => {
     await expect(h.service.testProvider('custom_provider:nope')).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  it('manages multi-API-key drafts, reveals by keyId, tests keys, unrests keys, and clears rests on removal', async () => {
+    let now = 1_750_000_000_000;
+    const pool = new ByokKeyPool(() => now);
+    const h = makeHarness(undefined, { byokKeyPool: pool });
+    const key1 = 'sk-multi-key-one-11111111';
+    const key2 = 'sk-multi-key-two-22222222';
+
+    const saved = await h.service.saveUserModelProviderCandidate({
+      candidate: {
+        name: 'Pool',
+        baseUrl: 'https://pool.example/v1',
+        apiFormat: 'openai-completions',
+        apiKeys: [
+          { name: 'Primary', key: key1, enabled: true },
+          { name: 'Backup', key: key2, enabled: true },
+        ],
+        models: [{ modelId: 'm-1' }],
+      },
+      modelId: 'm-1',
+      skipConnectionTest: true,
+    });
+
+    expect(saved.ok).toBe(true);
+    const provider = saved.provider!;
+    expect(provider.apiKeys).toHaveLength(2);
+    const firstKeyId = provider.apiKeys![0]!.id;
+    const secondKeyId = provider.apiKeys![1]!.id;
+
+    // Reveal specific key by keyId.
+    expect(
+      h.service.revealModelProviderApiKey({ providerId: provider.providerId, keyId: secondKeyId }),
+    ).toBe(key2);
+    expect(() =>
+      h.service.revealModelProviderApiKey({
+        providerId: provider.providerId,
+        keyId: 'k_missing0000',
+      }),
+    ).toThrow('API key not found');
+
+    // Probe key at index 1 and confirm probe is recorded in provider view.
+    const probe = await h.service.testUserModelApiKey({
+      candidate: {
+        providerId: provider.providerId,
+        expectedRevision: provider.configRevision,
+        baseUrl: 'https://pool.example/v1',
+        apiFormat: 'openai-completions',
+      },
+      keyIndex: 1,
+    });
+    expect(probe.ok).toBe(true);
+    expect(probe.modelId).toBe('m-1');
+
+    // Mark second key resting, verify view exposes rest, then unrest it.
+    const providerKey = provider.providerId.replace('custom_provider:', '');
+    pool.restKey(providerKey, secondKeyId, 'rate', { status: 429 });
+    const withRest = h.service
+      .listUserProviders()
+      .find((entry) => entry.providerId === provider.providerId);
+    expect(withRest?.apiKeys?.[1]?.rest).toMatchObject({ reason: 'rate', status: 429 });
+    expect(withRest?.apiKeys?.[1]?.lastProbe?.ok).toBe(true);
+
+    const unrested = h.service.unrestUserModelApiKey({
+      providerId: provider.providerId,
+      keyId: secondKeyId,
+    });
+    expect(unrested.id).toBe(secondKeyId);
+    expect(pool.resting(providerKey, secondKeyId)).toBe(false);
+
+    // Rest first key, remove it via candidate save, and confirm pool cleared it.
+    pool.restKey(providerKey, firstKeyId, 'auth', { status: 401 });
+    await h.service.saveUserModelProviderCandidate({
+      candidate: {
+        providerId: provider.providerId,
+        expectedRevision: withRest!.configRevision,
+        baseUrl: 'https://pool.example/v1',
+        apiKeys: [{ id: secondKeyId, name: 'Backup', enabled: true }],
+      },
+      modelId: 'm-1',
+      skipConnectionTest: true,
+    });
+    expect(pool.resting(providerKey, firstKeyId)).toBe(false);
+
+    // Rest remaining key and delete provider -> pool clears entire provider.
+    pool.restKey(providerKey, secondKeyId, 'quota', { status: 429 });
+    await h.service.deleteUserProvider({ providerId: provider.providerId });
+    expect(pool.resting(providerKey, secondKeyId)).toBe(false);
   });
 });

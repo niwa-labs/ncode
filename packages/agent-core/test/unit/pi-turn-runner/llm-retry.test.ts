@@ -1844,3 +1844,110 @@ describe("backoff hints from the provider error", () => {
     expect(delays).toEqual([500]);
   });
 });
+
+describe("LLMCallLifecycle integration", () => {
+  it("preserves ncode's DEFAULT_LLM_RETRY_POLICY budget (100 retries / 1 hour)", () => {
+    expect(DEFAULT_LLM_RETRY_POLICY.maxRetries).toBe(100);
+    expect(DEFAULT_LLM_RETRY_POLICY.maxRetryElapsedMs).toBe(3_600_000);
+  });
+
+  it("opens, wraps attempts, rotates via classifyFailure, and closes once on settlement", async () => {
+    const close = vi.fn();
+    let currentKey = "key-1";
+    const seenKeys: string[] = [];
+    const seenProviderErrors: unknown[] = [];
+
+    const inner = (async (model, _context, options) => {
+      seenKeys.push(String(options?.apiKey));
+      if (options?.apiKey === "key-1") {
+        options?.onProviderError?.({ status: 401, message: "Unauthorized" }, model);
+        return errorStream("401 Unauthorized");
+      }
+      return successStream("ok-with-key-2");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        sleep: vi.fn(async () => {}),
+        lifecycle: {
+          async open({ signal }) {
+            return {
+              signal,
+              wrapAttempt(next) {
+                return (model, context, options) =>
+                  next(model, context, { ...(options ?? {}), apiKey: currentKey });
+              },
+              classifyFailure(failure) {
+                seenProviderErrors.push(failure.providerError);
+                if (currentKey === "key-1") {
+                  currentKey = "key-2";
+                  return { kind: "retry", errorKind: "auth", retryAfterMs: 0 };
+                }
+                return undefined;
+              },
+              close,
+            };
+          },
+        },
+      }),
+    );
+
+    const stream = await wrapped(fakeModel(), CONTEXT, {});
+    const events = await collectEvents(stream);
+    const final = await stream.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(events.some((event) => event.type === "done")).toBe(true);
+    expect(seenKeys).toEqual(["key-1", "key-2"]);
+    expect(seenProviderErrors).toEqual([{ status: 401, message: "Unauthorized" }]);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the lease once when a terminal failure stream settles or throws", async () => {
+    const close = vi.fn();
+    const inner = (async () => {
+      throw new Error("400 bad request");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 0 },
+        lifecycle: {
+          async open({ signal }) {
+            return {
+              signal,
+              wrapAttempt: (next) => next,
+              close,
+            };
+          },
+        },
+      }),
+    );
+
+    await expect(wrapped(fakeModel(), CONTEXT, {})).rejects.toThrow("400 bad request");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates errors thrown from lifecycle.open and still notifies onCallSettled", async () => {
+    const onCallSettled = vi.fn();
+    const inner = vi.fn() as unknown as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        onCallSettled,
+        lifecycle: {
+          async open() {
+            throw new Error("BYOK_API_KEYS_RESTING");
+          },
+        },
+      }),
+    );
+
+    await expect(wrapped(fakeModel(), CONTEXT, {})).rejects.toThrow("BYOK_API_KEYS_RESTING");
+    expect(inner).not.toHaveBeenCalled();
+    expect(onCallSettled).toHaveBeenCalledTimes(1);
+  });
+});

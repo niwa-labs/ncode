@@ -1752,4 +1752,14 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['testUserModel']>>> {
 		return this.invoke('testUserModel', ...params);
 	}
+	testUserModelApiKey(
+		...params: RemoteCallParams<'testUserModelApiKey'>
+	): Promise<Awaited<ReturnType<CliService['testUserModelApiKey']>>> {
+		return this.invoke('testUserModelApiKey', ...params);
+	}
+	unrestUserModelApiKey(
+		...params: RemoteCallParams<'unrestUserModelApiKey'>
+	): Promise<Awaited<ReturnType<CliService['unrestUserModelApiKey']>>> {
+		return this.invoke('unrestUserModelApiKey', ...params);
+	}
 }

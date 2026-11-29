@@ -156,6 +156,8 @@ export const REMOTE_CLI_METHODS = [
 	'deleteUserModelProvider',
 	'testUserModelProvider',
 	'testUserModel',
+	'testUserModelApiKey',
+	'unrestUserModelApiKey',
 ] as const satisfies readonly (keyof CliService)[];
 
 /** Allowlist method-name union. */
@@ -298,6 +300,8 @@ export const REMOTE_CALL_PLANS = {
 	deleteUserModelProvider: { kind: 'raw' },
 	testUserModelProvider: { kind: 'raw' },
 	testUserModel: { kind: 'raw' },
+	testUserModelApiKey: { kind: 'raw' },
+	unrestUserModelApiKey: { kind: 'raw' },
 } as const satisfies Record<RemoteCliMethod, RemoteCallPlan>;
 
 /** `watchEvents` rides the `subscribe` frame — the allowlist's one exclusion. */

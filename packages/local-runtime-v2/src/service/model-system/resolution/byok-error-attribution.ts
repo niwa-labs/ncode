@@ -11,6 +11,36 @@ import { classifyLLMErrorToCode, LLM_ERROR_CODES } from '@mavis/shared/llm-error
 const BYOK_ERROR_PREFIX = 'BYOK upstream error';
 const MAX_ERROR_MESSAGE_LENGTH = 1_200;
 
+export interface ParsedByokErrorMessage {
+  readonly errorCode?: number;
+  readonly message?: string;
+  readonly errorSource?: string;
+  readonly errorDetail?: string;
+  readonly errorProviderId?: string;
+}
+
+export function parseByokErrorMessage(text: string): ParsedByokErrorMessage | undefined {
+  const prefix = `${BYOK_ERROR_PREFIX}: `;
+  const idx = text.indexOf(prefix);
+  if (idx < 0) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text.slice(idx + prefix.length));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const record = parsed as Record<string, unknown>;
+    return {
+      ...(typeof record.errorCode === 'number' ? { errorCode: record.errorCode } : {}),
+      ...(typeof record.message === 'string' ? { message: record.message } : {}),
+      ...(typeof record.errorSource === 'string' ? { errorSource: record.errorSource } : {}),
+      ...(typeof record.errorDetail === 'string' ? { errorDetail: record.errorDetail } : {}),
+      ...(typeof record.errorProviderId === 'string'
+        ? { errorProviderId: record.errorProviderId }
+        : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function withByokErrorAttribution(input: {
   readonly streamFn?: StreamFn;
   readonly providerId: string;

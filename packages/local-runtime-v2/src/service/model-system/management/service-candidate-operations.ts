@@ -1,18 +1,28 @@
 import { CUSTOM_PROVIDER_ID_PREFIX, formatModelKey } from '../resolution/model-key.js';
+import { defaultByokKeyPool, type ByokKeyPool } from '../resolution/byok-key-pool.js';
 import {
   LocalModelProviderError,
+  type ApiKeyInfo,
+  type ApiKeyProbeResult,
   type LocalByokConfigDraft,
   type LocalCustomProviderConfig,
   type LocalCustomProvidersConfig,
   type LocalModelConfig,
   type LocalRuntimeConfig,
   type ModelCacheStatusView,
+  type ModelConnectionTestResult,
   type ModelProviderTestOutcome,
   type SaveUserModelProviderCandidateOutcome,
   type UserModelProviderCandidateView,
 } from '../contracts.js';
 import type { DiscoveredModel } from '../connectivity/discover-models.js';
 import { modelConfigFingerprint, type ModelCacheStatusEntry } from '../catalog/model-cache.js';
+import {
+  maskStoredApiKey,
+  normalizeApiKeys,
+  resolveStoredApiKey,
+  type StoredApiKey,
+} from './api-keys.js';
 import {
   ModelProviderServiceContext,
   type ResolvedConnectionTestTarget,
@@ -86,6 +96,130 @@ interface ModelParameterRollback {
   error: unknown;
 }
 
+const MAX_PROBE_ERROR_CHARS = 300;
+
+function keyPoolFor(context: ModelProviderServiceContext): ByokKeyPool {
+  return context.deps.byokKeyPool ?? defaultByokKeyPool();
+}
+
+export function clearRemovedKeyRests(
+  context: ModelProviderServiceContext,
+  providerKey: string,
+  previousKeys: readonly StoredApiKey[],
+): void {
+  const currentIds = new Set(
+    normalizeApiKeys(context.deps.configGetter().custom_provider?.[providerKey]).map(
+      (entry) => entry.id,
+    ),
+  );
+  const pool = keyPoolFor(context);
+  for (const prev of previousKeys) {
+    if (!currentIds.has(prev.id)) {
+      pool.clearKey(providerKey, prev.id);
+    }
+  }
+}
+
+function findPersistedApiKey(
+  context: ModelProviderServiceContext,
+  providerKey: string,
+  keyId: string,
+): StoredApiKey | undefined {
+  const provider = context.deps.configGetter().custom_provider?.[providerKey];
+  return provider ? normalizeApiKeys(provider).find((entry) => entry.id === keyId) : undefined;
+}
+
+function firstEnabledOrFirstModel(provider: LocalCustomProviderConfig): string | undefined {
+  const entries = Object.entries(provider.models ?? {});
+  return (entries.find(([, model]) => model.enabled !== false) ?? entries[0])?.[0];
+}
+
+function parseProbeHttpStatus(
+  errorCode: string | undefined,
+  errorMessage: string | undefined,
+): number | undefined {
+  const fromCode = /^http_(\d{3})$/u.exec(errorCode ?? '');
+  if (fromCode) return Number(fromCode[1]);
+  const fromMsg = /\bHTTP (\d{3})\b/u.exec(errorMessage ?? '');
+  return fromMsg ? Number(fromMsg[1]) : undefined;
+}
+
+function toApiKeyProbeResult(
+  result: ModelConnectionTestResult,
+  meta: { readonly ms: number; readonly modelId: string; readonly at: number },
+): ApiKeyProbeResult {
+  if (result.ok) {
+    return { ok: true, ...meta };
+  }
+  const status = parseProbeHttpStatus(result.errorCode, result.errorMessage);
+  return {
+    ok: false,
+    ...(status !== undefined ? { status } : {}),
+    ...(result.errorMessage ? { error: result.errorMessage.slice(0, MAX_PROBE_ERROR_CHARS) } : {}),
+    ...meta,
+  };
+}
+
+export async function testUserModelApiKey(
+  context: ModelProviderServiceContext,
+  input: {
+    readonly candidate: UserModelProviderCandidateView;
+    readonly keyIndex: number;
+    readonly modelId?: string;
+  },
+): Promise<ApiKeyProbeResult> {
+  const resolved = context.resolveUserProviderCandidate(input.candidate);
+  const key = Number.isInteger(input.keyIndex)
+    ? normalizeApiKeys(resolved.provider)[input.keyIndex]
+    : undefined;
+  if (!key) {
+    throw new LocalModelProviderError(404, 'API key not found', 'API_KEY_NOT_FOUND');
+  }
+  const secret = resolveStoredApiKey(key, resolved.providerId);
+  if (!secret) {
+    throw new LocalModelProviderError(400, 'API key is not configured', 'NO_API_KEY');
+  }
+  const modelId = input.modelId?.trim() || firstEnabledOrFirstModel(resolved.provider);
+  const target = context.resolveTestTarget(resolved.providerId, modelId, {
+    customProviderOverride: resolved.provider,
+    apiKeyOverride: secret,
+  });
+  const pool = keyPoolFor(context);
+  const startedAt = pool.now();
+  const result = await context.deps.tester.test(
+    `${target.cacheKey}@${target.fingerprint}#${key.id}`,
+    target.target,
+  );
+  const endedAt = pool.now();
+  const probe = toApiKeyProbeResult(result, {
+    ms: Math.max(0, endedAt - startedAt),
+    modelId: target.target.modelId,
+    at: endedAt,
+  });
+  if (input.candidate.providerId && findPersistedApiKey(context, resolved.providerKey, key.id)) {
+    pool.recordProbe(resolved.providerKey, key.id, probe);
+  }
+  return probe;
+}
+
+export function unrestUserModelApiKey(
+  context: ModelProviderServiceContext,
+  input: { readonly providerId: string; readonly keyId: string },
+): ApiKeyInfo {
+  const providerKey = context.requireExistingProviderKey(input.providerId);
+  const key = findPersistedApiKey(context, providerKey, input.keyId);
+  if (!key) {
+    throw new LocalModelProviderError(404, 'API key not found', 'API_KEY_NOT_FOUND');
+  }
+  keyPoolFor(context).clearKey(providerKey, key.id);
+  return {
+    id: key.id,
+    ...(key.name ? { name: key.name } : {}),
+    masked: maskStoredApiKey(key),
+    enabled: key.enabled,
+  };
+}
+
 export async function testUserModelCandidate(
   context: ModelProviderServiceContext,
   candidate: UserModelProviderCandidateView,
@@ -127,6 +261,9 @@ export async function saveUserModelProviderCandidate(
   input: SaveCandidateInput,
 ): Promise<SaveUserModelProviderCandidateOutcome> {
   const resolved = context.resolveUserProviderCandidate(input.candidate);
+  const previousKeys = normalizeApiKeys(
+    context.deps.configGetter().custom_provider?.[resolved.providerKey],
+  );
   const modelId = input.modelId?.trim();
   const test = await prepareCandidateTest(context, resolved, input, modelId);
   if (test.failed) return { ok: false, status: requirePreparedCandidateStatus(test) };
@@ -140,6 +277,7 @@ export async function saveUserModelProviderCandidate(
     await restoreCandidateAfterFailure(context, transaction, error);
   }
   throwCandidateCommitError(commit.blocked, input.skipConnectionTest === true);
+  clearRemovedKeyRests(context, resolved.providerKey, previousKeys);
   return {
     ok: true,
     ...(test.status ? { status: test.status } : {}),

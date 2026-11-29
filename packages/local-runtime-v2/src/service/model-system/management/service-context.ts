@@ -1,3 +1,5 @@
+import { resolveProviderSecret } from '@mavis/config';
+
 import {
   CUSTOM_PROVIDER_ID_PREFIX,
   MINIMAX_API_PROVIDER_ID,
@@ -32,6 +34,12 @@ import {
   normalizeHeaders,
   removeHeaderCaseInsensitive,
 } from './service-input.js';
+import {
+  applyKeyList,
+  mergeApiKeyDrafts,
+  normalizeApiKeys,
+  replaceFirstApiKey,
+} from './api-keys.js';
 import { customProviderKeyFromId, removeLegacyCustomProviderNpm } from './service-helpers.js';
 import {
   isMiniMaxM3ModelId,
@@ -86,12 +94,23 @@ function candidateOptions(
   baseUrl: string,
 ): NonNullable<LocalCustomProviderConfig['options']> {
   const apiKeyUpdate = normalizeApiKeyUpdate(input.apiKey);
-  const options = { ...(current?.options ?? {}), baseURL: baseUrl, authMode: 'api-key' as const };
-  if (!current && apiKeyUpdate.kind !== 'set') {
+  const options: NonNullable<LocalCustomProviderConfig['options']> = {
+    ...(current?.options ?? {}),
+    baseURL: baseUrl,
+    authMode: 'api-key' as const,
+  };
+  if (!current && apiKeyUpdate.kind !== 'set' && !input.apiKeys?.length) {
     throw new LocalModelProviderError(400, 'API key must not be empty', 'INVALID_API_KEY');
   }
-  if (apiKeyUpdate.kind === 'set') options.apiKey = apiKeyUpdate.apiKey;
-  if (apiKeyUpdate.kind === 'clear') delete options.apiKey;
+  if (input.apiKeys !== undefined) {
+    applyKeyList(options, mergeApiKeyDrafts(normalizeApiKeys(current), input.apiKeys));
+  } else if (apiKeyUpdate.kind === 'set' && current) {
+    applyKeyList(options, replaceFirstApiKey(normalizeApiKeys(current), apiKeyUpdate.apiKey));
+  } else if (apiKeyUpdate.kind === 'clear') {
+    applyKeyList(options, []);
+  } else if (apiKeyUpdate.kind === 'set') {
+    options.apiKey = apiKeyUpdate.apiKey;
+  }
   applyCandidateHeaderUpdates(options, current, input);
   return options;
 }
@@ -190,8 +209,15 @@ function connectionTestFailureMessage(result: ModelConnectionTestResult): string
 function requireCustomProviderCredentials(
   provider: LocalCustomProviderConfig | undefined,
   apiKeyOverride: string | undefined,
+  providerLabel: string,
 ): { apiKey: string; baseUrl: string } {
-  const apiKey = apiKeyOverride?.trim() || provider?.options?.apiKey?.trim();
+  const apiKey =
+    apiKeyOverride?.trim() ||
+    resolveProviderSecret({
+      field: 'custom_provider options.apiKey',
+      provider: providerLabel,
+      value: provider?.options?.apiKey,
+    });
   if (!apiKey) {
     throw new LocalModelProviderError(400, 'Provider API key is not configured', 'NO_API_KEY');
   }
@@ -293,8 +319,15 @@ export class ModelProviderServiceContext {
     return { providerKey, current, expectedRevision };
   }
 
-  discoveryTargetForProvider(provider: LocalCustomProviderConfig): ModelDiscoveryTarget {
-    const apiKey = provider.options?.apiKey?.trim();
+  discoveryTargetForProvider(
+    provider: LocalCustomProviderConfig,
+    providerLabel = provider.name ?? 'custom_provider',
+  ): ModelDiscoveryTarget {
+    const apiKey = resolveProviderSecret({
+      field: 'custom_provider options.apiKey',
+      provider: providerLabel,
+      value: provider.options?.apiKey,
+    });
     if (!apiKey) {
       throw new LocalModelProviderError(400, 'Provider API key is not configured', 'NO_API_KEY');
     }
@@ -375,9 +408,13 @@ export class ModelProviderServiceContext {
       ? customProviderKeyFromId(providerId)
       : this.requireExistingProviderKey(providerId);
     const provider = options.customProviderOverride ?? config.custom_provider?.[providerKey];
-    const { apiKey, baseUrl } = requireCustomProviderCredentials(provider, options.apiKeyOverride);
-    const chosenModelId = requireCustomProviderModelId(provider, modelId);
     const fullProviderId = `${CUSTOM_PROVIDER_ID_PREFIX}${providerKey}`;
+    const { apiKey, baseUrl } = requireCustomProviderCredentials(
+      provider,
+      options.apiKeyOverride,
+      fullProviderId,
+    );
+    const chosenModelId = requireCustomProviderModelId(provider, modelId);
     const api = normalizeApiFormat(provider?.api) ?? 'anthropic-messages';
     const model = provider?.models?.[chosenModelId];
     const effortOptions = normalizeModelThinkingEffortOptions(model?.thinking?.effortOptions);
@@ -404,7 +441,13 @@ export class ModelProviderServiceContext {
     modelId: string | undefined,
     options: ResolveMinimaxTestTargetOptions = {},
   ): ResolvedConnectionTestTarget {
-    const apiKey = options.apiKeyOverride?.trim() || config.minimax_api?.apiKey?.trim();
+    const apiKey =
+      options.apiKeyOverride?.trim() ||
+      resolveProviderSecret({
+        field: 'minimax_api.apiKey',
+        provider: MINIMAX_API_PROVIDER_ID,
+        value: config.minimax_api?.apiKey,
+      });
     if (!apiKey) {
       throw new LocalModelProviderError(400, 'MiniMax API key is not configured', 'NO_API_KEY');
     }
@@ -469,6 +512,8 @@ export class ModelProviderServiceContext {
     if (!provider) {
       throw new LocalModelProviderError(404, 'Model provider not found', 'PROVIDER_NOT_FOUND');
     }
-    return buildCustomProviderView(config, this.deps.cache.load(), providerKey, provider);
+    return buildCustomProviderView(config, this.deps.cache.load(), providerKey, provider, {
+      byokKeyPool: this.deps.byokKeyPool,
+    });
   }
 }

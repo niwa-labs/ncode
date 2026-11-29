@@ -1,5 +1,5 @@
 import type { Api } from '@earendil-works/pi-ai';
-import { minimaxApiModels, getRuntimeRegion } from '@mavis/config';
+import { minimaxApiModels, getRuntimeRegion, resolveProviderSecret } from '@mavis/config';
 
 import type {
   LocalByokProviderConfig,
@@ -7,6 +7,7 @@ import type {
   LocalModelCompatOverrides,
   LocalModelConfig,
   LocalModelsConfig,
+  ResolvedPoolApiKey,
 } from '../contracts.js';
 import { mergeProviderHeaders } from '../connectivity/provider-request.js';
 import {
@@ -14,6 +15,7 @@ import {
   MANAGED_MINIMAX_PROVIDER_ID,
   MINIMAX_API_PROVIDER_ID,
 } from '../identity.js';
+import { enabledApiKeys, resolveStoredApiKey } from '../management/api-keys.js';
 
 const BYOK_FALLBACK_MODEL_LIMITS = {
   contextWindow: 200_000,
@@ -25,6 +27,10 @@ export interface ByokResolutionPlan {
   readonly provider: string;
   readonly api: Api;
   readonly apiKey?: string;
+  readonly apiKeys?: {
+    readonly providerKey: string;
+    readonly keys: readonly ResolvedPoolApiKey[];
+  };
   readonly authProvider?: string;
   readonly runtimeProvider?: string;
   readonly baseUrl: string;
@@ -47,7 +53,11 @@ export function planMinimaxApiResolution(input: {
 }): ByokResolutionPlan | undefined {
   const config = input.byok?.minimax_api;
   if (!config) return undefined;
-  const apiKey = config.apiKey?.trim();
+  const apiKey = resolveProviderSecret({
+    field: 'minimax_api.apiKey',
+    provider: MINIMAX_API_PROVIDER_ID,
+    value: config.apiKey,
+  });
   if (!apiKey) {
     throw new Error('LocalModelResolver: minimax_api apiKey is not configured.');
   }
@@ -100,10 +110,17 @@ export function planCustomProviderResolution(input: {
 function resolveCustomProviderCredentials(
   config: LocalCustomProviderConfig,
   input: { readonly provider: string; readonly providerKey: string },
-): Pick<ByokResolutionPlan, 'apiKey' | 'authProvider' | 'runtimeProvider' | 'baseUrl'> {
+): Pick<ByokResolutionPlan, 'apiKey' | 'apiKeys' | 'authProvider' | 'runtimeProvider' | 'baseUrl'> {
   const authProvider =
     config.kind === 'oauth' || config.options?.authMode === 'oauth' ? input.providerKey : undefined;
-  const apiKey = config.options?.apiKey?.trim();
+  const resolvedKeys = authProvider ? [] : resolveCustomProviderApiKeys(config, input.provider);
+  const apiKey =
+    resolvedKeys[0]?.value ??
+    resolveProviderSecret({
+      field: 'custom_provider options.apiKey',
+      provider: input.provider,
+      value: config.options?.apiKey,
+    });
   if (!apiKey && !authProvider) {
     throw new Error(`LocalModelResolver: api_key not configured for provider "${input.provider}".`);
   }
@@ -116,8 +133,31 @@ function resolveCustomProviderCredentials(
   return {
     ...(apiKey ? { apiKey } : {}),
     ...(authProvider ? { authProvider, runtimeProvider: authProvider } : {}),
+    ...(resolvedKeys.length > 1
+      ? { apiKeys: { providerKey: input.providerKey, keys: resolvedKeys } }
+      : {}),
     baseUrl,
   };
+}
+
+function resolveCustomProviderApiKeys(
+  config: LocalCustomProviderConfig,
+  providerName: string,
+): ResolvedPoolApiKey[] {
+  const resolved: ResolvedPoolApiKey[] = [];
+  let firstError: unknown;
+  for (const entry of enabledApiKeys(config)) {
+    try {
+      const value = resolveStoredApiKey(entry, providerName)?.trim();
+      if (value) resolved.push({ id: entry.id, value });
+    } catch (error) {
+      firstError ??= error;
+    }
+  }
+  if (resolved.length === 0 && firstError !== undefined) {
+    throw firstError;
+  }
+  return resolved;
 }
 
 function customProviderLimits(

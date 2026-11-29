@@ -131,6 +131,16 @@ export {
 } from './durable-paths.js';
 export type { DaemonControlRootOptions, DataDirProfileInference, ServerMode } from './durable-paths.js';
 export {
+  extractEnvVarReference,
+  inspectProviderSecret,
+  isEnvVarReference,
+  resolveProviderSecret,
+} from './provider-secret.js';
+export type {
+  ProviderSecretInspection,
+  ResolveProviderSecretInput,
+} from './provider-secret.js';
+export {
   isLegacyManagedMinimaxProvider,
   isManagedProviderBaseUrl,
   resolveProviderAuthMode,
@@ -289,6 +299,7 @@ export type {
   ModelConfigurationSource,
   ModelContextWindowOptionHint,
   ModelConfig,
+  ProviderApiKeyConfig,
   ProviderOptions,
   ProviderConfig,
   ModelsConfig,

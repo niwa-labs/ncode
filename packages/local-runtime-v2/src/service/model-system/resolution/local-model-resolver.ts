@@ -65,6 +65,8 @@ import {
 } from './model-resolver-helpers.js';
 import { hasOpenPlatformThinkingVariants } from './openplatform-thinking.js';
 import { withByokErrorAttribution } from './byok-error-attribution.js';
+import { defaultByokKeyPool, type ResolvedPoolApiKey } from './byok-key-pool.js';
+import { createByokKeyRotationLifecycle } from './byok-key-rotation.js';
 import { withLocalDynamicMaxTokens } from './dynamic-max-tokens.js';
 import { normalizeLocalMultimodalLimitCapabilities } from './file-api-capabilities.js';
 import { resolveLocalFileApiGatewayAuth } from './file-api-gateway-auth.js';
@@ -144,9 +146,9 @@ export class LocalModelResolver implements LocalModelResolverLike {
     if (!plan || !selected.route) {
       throw new Error('LocalModelResolver: incomplete BYOK resolution plan');
     }
-    const resolvedPlan = await resolveByokResolutionPlan(plan, this.options);
+    const { apiKeys, ...resolvedPlan } = await resolveByokResolutionPlan(plan, this.options);
     this.logRoute(selected.identity.provider, selected.identity.modelId, selected.route);
-    return this.finishResolve({
+    const resolved = this.finishResolve({
       sessionId: input.sessionId,
       agentConfig: input.agentConfig,
       ...selected.identity,
@@ -160,6 +162,26 @@ export class LocalModelResolver implements LocalModelResolverLike {
         : {}),
       ...resolvedPlan,
     });
+    return apiKeys ? this.withApiKeys(resolved, apiKeys, selected.identity.provider) : resolved;
+  }
+
+  private withApiKeys(
+    resolved: LocalResolvedModelConfig,
+    apiKeys: { readonly providerKey: string; readonly keys: readonly ResolvedPoolApiKey[] },
+    providerName: string,
+  ): LocalResolvedModelConfig {
+    const pool = this.options.byokKeyPool ?? defaultByokKeyPool();
+    const picked = pool.pick(apiKeys.providerKey, apiKeys.keys);
+    return {
+      ...resolved,
+      ...(picked ? { apiKey: picked.value } : {}),
+      callLifecycle: createByokKeyRotationLifecycle({
+        pool,
+        providerKey: apiKeys.providerKey,
+        providerName,
+        keys: apiKeys.keys,
+      }),
+    };
   }
 
   private async resolveManagedModel(

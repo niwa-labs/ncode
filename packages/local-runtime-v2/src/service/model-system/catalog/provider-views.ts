@@ -1,6 +1,8 @@
 // Sanitized provider views for the three model sources. Everything returned
 // from here is API-response-safe: keys appear as `maskedApiKey` for display
 // API keys remain write-only across this boundary.
+import { inspectProviderSecret } from '@mavis/config';
+
 import { maskSecret } from '../secret.js';
 import {
   CUSTOM_PROVIDER_ID_PREFIX,
@@ -8,7 +10,10 @@ import {
   formatModelKey,
   parseSourceQualifiedModelKey,
 } from '../resolution/model-key.js';
+import { defaultByokKeyPool, type ByokKeyPool } from '../resolution/byok-key-pool.js';
+import { maskStoredApiKey, normalizeApiKeys } from '../management/api-keys.js';
 import type {
+  ApiKeyInfo,
   LocalCustomProviderConfig,
   LocalModelConfig,
   LocalProviderConfig,
@@ -44,13 +49,25 @@ import {
 
 export type { ModelProviderView } from '../contracts.js';
 
+function inspectKeyFields(
+  value: unknown,
+  field: string,
+  provider: string,
+): { hasApiKey: boolean; maskedApiKey?: string } {
+  const inspected = inspectProviderSecret({ field, provider, value });
+  if (!inspected.configured) return { hasApiKey: false };
+  return inspected.secret
+    ? { hasApiKey: true, maskedApiKey: maskSecret(inspected.secret) }
+    : { hasApiKey: true };
+}
+
 export function buildBuiltinProviderView(
   config: LocalRuntimeConfig,
   cache: ModelCacheData,
   providerId: string,
   provider: LocalProviderConfig,
 ): ModelProviderView {
-  const apiKey = provider.options?.apiKey?.trim();
+  const keyFields = inspectKeyFields(provider.options?.apiKey, 'options.apiKey', providerId);
   const providerName = provider.name ?? providerId;
   const providerKind = builtinProviderKind(config, providerId, provider);
   const models =
@@ -64,8 +81,7 @@ export function buildBuiltinProviderView(
     kind: providerKind,
     enabled: true,
     ...(provider.options?.baseURL ? { baseUrl: provider.options.baseURL } : {}),
-    hasApiKey: Boolean(apiKey),
-    ...(apiKey ? { maskedApiKey: maskSecret(apiKey) } : {}),
+    ...keyFields,
     models: providerModelEntries(config, cache, {
       providerId,
       models,
@@ -83,7 +99,11 @@ export function buildMinimaxProviderView(
   config: LocalRuntimeConfig,
   cache: ModelCacheData,
 ): ModelProviderView {
-  const apiKey = config.minimax_api?.apiKey?.trim();
+  const keyFields = inspectKeyFields(
+    config.minimax_api?.apiKey,
+    'minimax_api.apiKey',
+    MINIMAX_API_PROVIDER_ID,
+  );
   return {
     providerId: MINIMAX_API_PROVIDER_ID,
     name: MINIMAX_API_PROVIDER_NAME,
@@ -92,8 +112,7 @@ export function buildMinimaxProviderView(
     enabled: true,
     baseUrl: minimaxApiBaseUrl(config),
     apiFormat: MINIMAX_API_FORMAT,
-    hasApiKey: Boolean(apiKey),
-    ...(apiKey ? { maskedApiKey: maskSecret(apiKey) } : {}),
+    ...keyFields,
     models: providerModelEntries(config, cache, {
       providerId: MINIMAX_API_PROVIDER_ID,
       models: minimaxApiModels(config),
@@ -110,11 +129,32 @@ export function buildCustomProviderView(
   cache: ModelCacheData,
   providerKey: string,
   provider: LocalCustomProviderConfig,
+  options?: { readonly byokKeyPool?: ByokKeyPool },
 ): ModelProviderView {
   const providerId = `${CUSTOM_PROVIDER_ID_PREFIX}${providerKey}`;
-  const apiKey = provider.options?.apiKey?.trim();
   const providerName = provider.name ?? providerKey;
   const providerKind = customProviderKind(provider);
+  const pool = options?.byokKeyPool ?? defaultByokKeyPool();
+  const storedKeys = normalizeApiKeys(provider);
+  const firstEnabled = storedKeys.find((entry) => entry.enabled);
+  const keyFields = firstEnabled
+    ? inspectKeyFields(firstEnabled.key, 'custom_provider options.apiKeys', providerId)
+    : inspectKeyFields(provider.options?.apiKey, 'custom_provider options.apiKey', providerId);
+  const apiKeys: ApiKeyInfo[] | undefined =
+    storedKeys.length > 0
+      ? storedKeys.map((entry) => {
+          const rest = pool.rest(providerKey, entry.id);
+          const lastProbe = pool.lastProbe(providerKey, entry.id);
+          return {
+            id: entry.id,
+            ...(entry.name ? { name: entry.name } : {}),
+            masked: maskStoredApiKey(entry),
+            enabled: entry.enabled,
+            ...(rest ? { rest } : {}),
+            ...(lastProbe ? { lastProbe } : {}),
+          };
+        })
+      : undefined;
   return {
     providerId,
     name: providerName,
@@ -123,8 +163,8 @@ export function buildCustomProviderView(
     enabled: provider.enabled !== false,
     ...(provider.options?.baseURL ? { baseUrl: provider.options.baseURL } : {}),
     ...(provider.api ? { apiFormat: provider.api } : {}),
-    hasApiKey: Boolean(apiKey),
-    ...(apiKey ? { maskedApiKey: maskSecret(apiKey) } : {}),
+    ...keyFields,
+    ...(apiKeys ? { apiKeys } : {}),
     ...(provider.options?.headers
       ? { headerNames: Object.keys(provider.options.headers).sort() }
       : {}),
@@ -211,7 +251,12 @@ function customModelFingerprint(
   modelId: string,
   model: LocalModelConfig,
 ): string | undefined {
-  const apiKey = provider.options?.apiKey?.trim();
+  const inspected = inspectProviderSecret({
+    field: 'custom_provider options.apiKey',
+    provider: provider.name ?? 'custom_provider',
+    value: provider.options?.apiKey,
+  });
+  const apiKey = (inspected.configured ? inspected.secret : undefined) ?? provider.options?.apiKey?.trim();
   const baseUrl = provider.options?.baseURL?.trim();
   if (!apiKey || !baseUrl) return undefined;
   const api = (provider.api?.trim() || 'anthropic-messages') as ModelProviderApi;

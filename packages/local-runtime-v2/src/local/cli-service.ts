@@ -1007,6 +1007,28 @@ export class CliService {
     );
   }
 
+  testUserModelApiKey(
+    input: Parameters<
+      NonNullable<LocalRuntimeApplication["modelProviders"]>["testApiKey"]
+    >[0],
+  ) {
+    return this.requireCapability(
+      "modelProviders",
+      "Model Provider",
+    ).testApiKey(input);
+  }
+
+  unrestUserModelApiKey(
+    input: Parameters<
+      NonNullable<LocalRuntimeApplication["modelProviders"]>["unrestApiKey"]
+    >[0],
+  ) {
+    return this.requireCapability(
+      "modelProviders",
+      "Model Provider",
+    ).unrestApiKey(input);
+  }
+
   listSkills(
     input: Parameters<LocalRuntimeApplication["skills"]["listSkills"]>[0],
   ) {

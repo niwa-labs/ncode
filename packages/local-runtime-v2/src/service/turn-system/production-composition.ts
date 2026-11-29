@@ -25,7 +25,7 @@ import {
   type ToolOutputArtifact,
   type ToolOutputArtifactInput,
 } from '@mavis/agent-extension';
-import type { LLMRetryOptions } from '@mavis/agent-core/pi-turn-runner';
+import { withLLMRetry, type LLMRetryOptions } from '@mavis/agent-core/pi-turn-runner';
 import { describeLocalBrowserToolInput } from '@mavis/agent-tools/desktop';
 import type { IAgentConfig } from '@mavis/protocol';
 import type { GlobalEventInput } from '@mavis/shared/global-events';
@@ -338,7 +338,15 @@ export function createProductionSessionTitleModel<
     },
     resolveModel: async (input) => {
       const resolved = await preparation.resolveModel(input);
-      const resolvedStream = resolved.streamFn;
+      const baseStream = resolved.streamFn ?? streamSimple;
+      const resolvedStream = resolved.callLifecycle
+        ? withLLMRetry(baseStream, {
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            scope: 'title',
+            lifecycle: resolved.callLifecycle,
+          })
+        : resolved.streamFn;
       return {
         model: resolved.model,
         ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
@@ -380,7 +388,15 @@ export function createProductionRootArchiveTitleModel<
     },
     resolveModel: async (input) => {
       const resolved = await preparation.resolveModel(input);
-      const resolvedStream = resolved.streamFn;
+      const baseStream = resolved.streamFn ?? streamSimple;
+      const resolvedStream = resolved.callLifecycle
+        ? withLLMRetry(baseStream, {
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            scope: 'title',
+            lifecycle: resolved.callLifecycle,
+          })
+        : resolved.streamFn;
       return {
         model: resolved.model,
         ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
