@@ -118,15 +118,15 @@ export function createContinuationControl(
     shouldStopAfterSteering: () => stopAfterSteering,
     tryBeginClose: (closeContext) => {
       const closeOptions = {
-        ...(closeContext.workClosed === true ? { workClosed: true as const } : {}),
-        ...(closeContext.final === true ? { final: true as const } : {}),
+        ...(closeContext?.workClosed === true ? { workClosed: true as const } : {}),
+        ...(closeContext?.final === true ? { final: true as const } : {}),
       };
       const result = control.tryBeginClose(
         Object.keys(closeOptions).length > 0 ? closeOptions : undefined,
       );
       if (result.closed) {
-        if (input.pluginHooks?.length && closeContext.final !== true) {
-          return finishPluginStopAndTrack(input, hookFollowUps, closeContext, pluginStopState);
+        if (input.pluginHooks?.length && closeContext?.final !== true) {
+          return finishPluginStopAndTrack(input, hookFollowUps, closeContext ?? {}, pluginStopState);
         }
         pluginHookCoordinator.completeTurn(input.lease.sessionId);
         return true;

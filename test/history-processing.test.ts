@@ -779,7 +779,7 @@ describe('bounded token count reuse', () => {
     const encode = vi.fn((text: string) => [...text]);
     const estimator = new BpeTokenEstimator(encode);
     estimator.estimateTextTokens('old');
-    for (let i = 0; i < 2048; i++) estimator.estimateTextTokens(`text ${i}`);
+    for (let i = 0; i < 32_768; i++) estimator.estimateTextTokens(`text ${i}`);
     encode.mockClear();
     estimator.estimateTextTokens('old');
     expect(encode).toHaveBeenCalledTimes(1);

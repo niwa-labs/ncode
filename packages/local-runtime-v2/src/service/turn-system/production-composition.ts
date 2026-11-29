@@ -519,7 +519,15 @@ export async function createLocalAgentHost<
   });
   const normalExtensions = [
     createAdvisorExtension(advisorCaptures, {
-      isEnabled: () => process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS !== '1',
+      isEnabled: (sessionId) => {
+        if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
+        if (noBuiltinToolsFromEnv(process.env)) return false;
+        if (sessionId && options.sessionToolPolicy) {
+          const policy = options.sessionToolPolicy.get(sessionId);
+          if (policy && !policy.allow.includes('advisor')) return false;
+        }
+        return true;
+      },
     }),
     ...(createHostNormalExtensions(
       options,
@@ -674,7 +682,7 @@ export async function createLocalAgentHost<
             : { allowedExtensionSkillNames: input.allowedExtensionSkillNames }),
           ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
         });
-        return toolsDisabled
+        return toolsDisabled || resolved.externalToolsOnly === true
           ? resolved
           : { ...resolved, nativeTools: [...resolved.nativeTools, advisorTool] };
       },

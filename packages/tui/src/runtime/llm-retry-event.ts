@@ -6,7 +6,7 @@ import type {
   SessionLLMRetryStatus,
 } from '@mavis/shared/llm-retry-event';
 
-const SCOPES = new Set<SessionLLMRetryScope>(['agent', 'compaction', 'title']);
+const SCOPES = new Set<SessionLLMRetryScope>(['agent', 'compaction', 'title', 'advisor']);
 const STATUSES = new Set<SessionLLMRetryStatus>(['waiting', 'recovered', 'exhausted', 'cancelled']);
 const REASONS = new Set<SessionLLMRetryReason>(LLM_ERROR_REASONS);
 

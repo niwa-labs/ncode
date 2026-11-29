@@ -16,6 +16,7 @@ import {
 } from '@mavis/agent-core/tools';
 import {
   composeStreamFn,
+  LLM_RETRY_REQUEST_SETTLED_OBSERVER,
   withLLMRetry,
   type LLMRequestSettledObserver,
 } from '@mavis/agent-core/pi-turn-runner';
@@ -136,8 +137,8 @@ interface AdvisorAttemptOutcome {
 }
 
 export interface AdvisorExtensionOptions {
-  /** Optional gate (e.g. `MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS !== '1'`) hiding the `<advisor>` prompt when tools are disabled. */
-  readonly isEnabled?: () => boolean;
+  /** Optional gate hiding the `<advisor>` prompt when tools or advisor are disabled for the session. */
+  readonly isEnabled?: (sessionId?: string) => boolean;
 }
 
 export function createAdvisorExtension(
@@ -151,19 +152,23 @@ export function createAdvisorExtension(
       'Tell the main model when to call the advisor, and capture the conversation it sees for those calls.',
     init(api) {
       api.contributeSystemPrompt((ctx) =>
-        isEnabled() && readAdvisorBindingFromAgentConfig(ctx.agentConfig)
+        isEnabled(ctx.sessionId) && readAdvisorBindingFromAgentConfig(ctx.agentConfig)
           ? ADVISOR_SYSTEM_PROMPT_BLOCK
           : undefined,
       );
       api.on('turn_start', (event, ctx) => {
         const isOrdinary =
           (event as { readonly isOrdinaryInputTurn?: boolean }).isOrdinaryInputTurn !== false;
-        if (isOrdinary && isEnabled() && readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
+        if (
+          isOrdinary &&
+          isEnabled(event.sessionId) &&
+          readAdvisorBindingFromAgentConfig(ctx.agentConfig)
+        ) {
           captures.observeUserInput(event.sessionId, event.turnId, event.userInput.text);
         }
       });
       api.on('on_llm_call_prepared', (event, ctx) => {
-        if (isEnabled() && readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
+        if (isEnabled(ctx.sessionId) && readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
           captures.observePrepared({
             sessionId: ctx.sessionId,
             turnId: ctx.turnId,
@@ -399,7 +404,7 @@ async function callAdvisorProviderStream(input: {
   const streamFn = withLLMRetry(composeStreamFn(llm), {
     ...identity,
     scope: 'advisor',
-    ...(observer ? { onRequestSettled: observer } : {}),
+    ...(llm.callLifecycle ? { lifecycle: llm.callLifecycle } : {}),
   });
   const onPayload = deps.buildPayloadTransform?.({
     agentConfig: resolved.agentConfig,
@@ -407,6 +412,21 @@ async function callAdvisorProviderStream(input: {
     sessionId: ctx.sessionId,
     signal,
   });
+  const streamOptions: Record<string | symbol, unknown> = {
+    ...(llm.thinkingLevel && llm.thinkingLevel !== 'off'
+      ? { reasoning: llm.thinkingLevel }
+      : {}),
+    ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
+    ...(llm.headers ? { headers: { ...llm.headers } } : {}),
+    signal,
+    ...(onPayload ? { onPayload: onPayload as never } : {}),
+  };
+  if (observer) {
+    Object.defineProperty(streamOptions, LLM_RETRY_REQUEST_SETTLED_OBSERVER, {
+      value: observer,
+      enumerable: false,
+    });
+  }
   const stream = await streamFn(
     llm.model,
     normalizeContext({
@@ -419,15 +439,7 @@ async function callAdvisorProviderStream(input: {
         },
       ],
     }),
-    {
-      ...(llm.thinkingLevel && llm.thinkingLevel !== 'off'
-        ? { reasoning: llm.thinkingLevel }
-        : {}),
-      ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
-      ...(llm.headers ? { headers: { ...llm.headers } } : {}),
-      signal,
-      ...(onPayload ? { onPayload: onPayload as never } : {}),
-    },
+    streamOptions as Parameters<typeof streamFn>[2],
   );
   return stream.result();
 }
