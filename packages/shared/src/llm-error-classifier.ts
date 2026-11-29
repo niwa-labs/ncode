@@ -33,6 +33,7 @@ export const LLM_ERROR_REASONS = [
   'overloaded',
   'network',
   'empty_response',
+  'reply_loop',
   'unknown',
   'length',
 ] as const;

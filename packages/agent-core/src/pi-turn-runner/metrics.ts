@@ -25,6 +25,7 @@ import {
   type LLMMetricErrorKind,
   type NormalizedLLMError,
 } from '@mavis/shared/llm-error-classifier';
+import { readStreamFailureCode } from './reply-loop-guard.js';
 import type { TurnTerminationReason } from '../event-bridge/types.js';
 import type { RuntimeTool, ToolOperationClassifier } from '../tools/index.js';
 import type { LLMCallSettledEvent, LLMRetryEvent } from './llm-retry.js';
@@ -1076,7 +1077,11 @@ function observeLLMFailure(
     ...(final?.rawStopReason ? { rawStopReason: final.rawStopReason } : {}),
     explicitAbort: final?.stopReason === 'aborted',
   });
-  return { normalized, metricKind: toLLMMetricErrorKind(normalized.facts) };
+  let metricKind = toLLMMetricErrorKind(normalized.facts);
+  if (metricKind !== 'abort' && readStreamFailureCode({ final, thrown }) === 'llm_reply_loop') {
+    metricKind = 'reply_loop';
+  }
+  return { normalized, metricKind };
 }
 
 function emitTokens(

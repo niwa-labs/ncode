@@ -40,9 +40,13 @@ export {
 } from './llm-stream-timeout.js';
 export { normalizeAbortSource } from './types.js';
 export {
+  DEFAULT_LLM_REPLY_GUARD_POLICY,
   DEFAULT_LLM_RETRY_POLICY,
   LLM_RETRY_CALL_IDENTITY,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
+  LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE,
+  ReplyLoopGuard,
+  readStreamFailureCode,
   withLLMRetry,
   type LLMContextOverflowRecovery,
   type LLMFailedOverflowAttempt,
@@ -56,6 +60,7 @@ export {
   type LLMCallSettledEvent,
   type LLMCallUsage,
   type LLMExpectedToolIdentity,
+  type LLMReplyGuardPolicy,
   type LLMRequestSettledEvent,
   type LLMRequestSettledObserver,
   type LLMRetryError,
@@ -63,6 +68,8 @@ export {
   type LLMRetryOptions,
   type LLMRetryPolicy,
   type LLMRetryStatus,
+  type LLMStreamFailureCode,
+  type ReplyLoopHit,
 } from './llm-retry.js';
 export type { LlmCaptureAgentEventSource, LlmCaptureRecorder } from './turn.js';
 export { createPiTurnHistogramBucketsByName, recordPiLLMCallMetrics } from './metrics.js';
