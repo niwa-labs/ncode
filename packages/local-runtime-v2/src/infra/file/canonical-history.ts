@@ -5,8 +5,11 @@ export {
   canonicalHistoryRevision,
   decodeCanonicalHistoryEnvelope,
   inspectCanonicalHistorySequence,
+  publishCanonicalSnapshotFile,
+  readVerifiedCanonicalSnapshot,
   sanitizeCanonicalTurnConfig,
   selectCanonicalHistorySource,
+  streamCanonicalHistoryFile,
 } from './canonical-history-jsonl.js';
 
 export { JsonlAppendCommitUncertainError } from './jsonl.js';
@@ -20,8 +23,10 @@ export type {
   CanonicalHistorySequenceInspection,
   CanonicalHistorySourceReaders,
   CanonicalHistorySourceSelection,
+  CanonicalHistoryStreamResult,
   CanonicalTurnConfig,
   CanonicalTurnConfigTool,
+  JsonlLineLocation,
 } from './canonical-history-jsonl.js';
 
 /** Maps session and snapshot identifiers to the historical on-disk filenames. */

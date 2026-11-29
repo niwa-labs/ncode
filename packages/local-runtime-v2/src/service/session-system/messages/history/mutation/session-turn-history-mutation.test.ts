@@ -1,12 +1,28 @@
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { TOOL_OUTCOME_UNKNOWN } from '@mavis/storage-worker';
 
-import { inspectCanonicalHistorySequence } from '../../../sessions/representation/canonical-history-contract.js';
 import {
+  canonicalHistoryRevision,
+  inspectCanonicalHistorySequence,
+  publishCanonicalSnapshotFile,
+  readVerifiedCanonicalSnapshot,
+  type CanonicalHistoryEnvelope,
+} from '../../../sessions/representation/canonical-history-contract.js';
+import {
+  assertStagedGenerationReachable,
+  scanCanonicalHistoryArtifacts,
+  toCanonicalHistorySnapshotEntry,
+} from './canonical-history-scanner.js';
+import {
+  findRetractTurnSnapshotIndex,
   planCloseReleasedToolRound,
+  planRetractTurn,
   planSettleTurnTail,
   type SettleTurnTailInput,
 } from './session-turn-history-mutation.js';
@@ -288,5 +304,106 @@ describe('planCloseReleasedToolRound: the §1.8 recovery join (wave 3)', () => {
     });
     expect(plan.status).toBe('unchanged');
     expect(plan.closed).toEqual([]);
+  });
+});
+
+describe('Snapshot streaming index and file-to-file publication', () => {
+  it('streams verified snapshots, collects lightweight entries, and validates staged reachability', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ncode-snap-stream-'));
+    try {
+      const snapRecords: CanonicalHistoryEnvelope[] = [
+        envelope('msg-user-v1-1', 'turn-1', { role: 'user', content: 'hello', timestamp: 1 }) as CanonicalHistoryEnvelope,
+        assistantWithCalls('msg-assist-1', [{ id: 'call-1', name: 'bash' }], 'turn-1') as CanonicalHistoryEnvelope,
+        toolResult('msg-res-1', 'call-1', 'bash', 'turn-1') as CanonicalHistoryEnvelope,
+      ];
+      const snapRev = canonicalHistoryRevision(snapRecords);
+      const snapName = 'g000000000000--cmp1.jsonl';
+      const snapshotsDir = join(dir, 'snapshots');
+      const targetSnapshotsDir = join(dir, 'target-snapshots');
+      const snapPath = join(snapshotsDir, snapName);
+      const activePath = join(dir, 'messages.jsonl');
+      const { mkdirSync } = await import('node:fs');
+      mkdirSync(snapshotsDir, { recursive: true });
+      writeFileSync(snapPath, `${snapRecords.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+
+      const activeRecords: CanonicalHistoryEnvelope[] = [
+        {
+          message_id: 'msg-comp-1',
+          turn_id: 'turn-1:compaction',
+          message: { role: 'compactionSummary', summary: 's', tokensBefore: 10, timestamp: 4 },
+          history_artifact: {
+            schemaVersion: 1,
+            generation: 1,
+            producedBy: 'llm_checkpoint',
+            parentSnapshot: { generation: 0, compactionId: 'cmp1', revision: snapRev },
+          },
+        },
+        envelope('msg-user-v1-2', 'turn-2', { role: 'user', content: 'next', timestamp: 5 }) as CanonicalHistoryEnvelope,
+      ];
+      writeFileSync(activePath, `${activeRecords.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+
+      const scanned = await scanCanonicalHistoryArtifacts(
+        { activePath, snapshotsPath: snapshotsDir, sessionId: 'ses-1' },
+        undefined,
+        { collectEntries: true },
+      );
+      const entries = scanned.snapshotEntries?.get(snapName);
+      expect(entries).toEqual([
+        { messageId: 'msg-user-v1-1', turnId: 'turn-1', role: 'user' },
+        { messageId: 'msg-assist-1', turnId: 'turn-1', role: 'assistant', toolCallIds: ['call-1'] },
+        { messageId: 'msg-res-1', turnId: 'turn-1', role: 'toolResult', toolCallId: 'call-1' },
+      ]);
+
+      // Staged reachability passes for contiguous valid chain and rejects missing/mismatched parent.
+      expect(() =>
+        assertStagedGenerationReachable(1, activeRecords, [
+          { generation: 0, fileName: snapName, revision: snapRev },
+        ]),
+      ).not.toThrow();
+      expect(() => assertStagedGenerationReachable(1, activeRecords, [])).toThrow(
+        'Staged canonical history generation is not reachable',
+      );
+      expect(() =>
+        assertStagedGenerationReachable(1, activeRecords, [
+          { generation: 0, fileName: snapName, revision: 'sha256:'.padEnd(71, '0') },
+        ]),
+      ).toThrow('Staged canonical history generation is not reachable');
+
+      // File-to-file publish copies without full decode and rejects tampered conflict.
+      const targetPath = join(targetSnapshotsDir, snapName);
+      expect(await publishCanonicalSnapshotFile(snapPath, targetPath, snapRev)).toBe('published');
+      expect(await publishCanonicalSnapshotFile(snapPath, targetPath, snapRev)).toBe('already-exists');
+      const streamedIds: string[] = [];
+      await readVerifiedCanonicalSnapshot(targetPath, snapRev, (record) => {
+        streamedIds.push(record.message_id);
+      });
+      expect(streamedIds).toEqual(['msg-user-v1-1', 'msg-assist-1', 'msg-res-1']);
+
+      // Retracting active tail turn inspects snapshot entries without decoding snapshots.
+      const history = {
+        activeGeneration: 1,
+        active: activeRecords,
+        snapshots: [
+          {
+            generation: 0,
+            fileName: snapName,
+            revision: snapRev,
+            entries: snapRecords.map(toCanonicalHistorySnapshotEntry),
+          },
+        ],
+      };
+      expect(findRetractTurnSnapshotIndex(history, 'turn-2')).toBe(-1);
+      const retracted = planRetractTurn(history, {
+        sessionId: 'ses-1',
+        turnId: 'turn-2',
+        operationId: 'op-1',
+        reason: { kind: 'fatal' },
+      });
+      expect(retracted.status).toBe('committed');
+      expect(retracted.generation).toBe(1);
+      expect(retracted.deletedMessageIds).toEqual(['msg-user-v1-2']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

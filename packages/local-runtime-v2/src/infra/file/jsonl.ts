@@ -1,13 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
-import { link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { constants as fsConstants, createReadStream } from 'node:fs';
+import { chmod, copyFile, link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { logger } from '../logging/index.js';
 
 const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800] as const;
 const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const STREAM_HIGH_WATER_MARK = 256 * 1024;
 
 export const HARD_LINK_UNSUPPORTED_CODE = 'HARD_LINK_UNSUPPORTED';
 const HARD_LINK_UNSUPPORTED_CODES = new Set([
@@ -208,6 +209,56 @@ async function readCachedJsonl<T>(
   return Object.freeze(records) as T[];
 }
 
+export interface JsonlLineLocation {
+  readonly lineNumber: number;
+  readonly byteOffset: number;
+}
+
+/** Streams a JSONL file strictly line by line without materializing all decoded records. */
+export async function forEachJsonl<T>(
+  filePath: string,
+  decode: (value: unknown) => T,
+  visit: (record: T, index: number, location: JsonlLineLocation) => void | Promise<void>,
+): Promise<number> {
+  let count = 0;
+  let lineNumber = 0;
+  let byteOffset = 0;
+  const processLine = async (line: string): Promise<void> => {
+    lineNumber += 1;
+    const location: JsonlLineLocation = { lineNumber, byteOffset };
+    byteOffset += Buffer.byteLength(line, 'utf8') + 1;
+    let decoded: T;
+    try {
+      if (line.trim().length === 0) throw new Error('blank line');
+      decoded = decode(parseJsonLine(line));
+    } catch (error) {
+      throw malformedLineError({ path: filePath, lineNo: lineNumber, reason: errorReason(error) });
+    }
+    count += 1;
+    await visit(decoded, count - 1, location);
+  };
+  let buffered = '';
+  const stream = createReadStream(filePath, {
+    encoding: 'utf8',
+    highWaterMark: STREAM_HIGH_WATER_MARK,
+  });
+  for await (const chunk of stream) {
+    buffered += String(chunk);
+    let start = 0;
+    let newline = buffered.indexOf('\n');
+    while (newline >= 0) {
+      await processLine(buffered.slice(start, newline));
+      start = newline + 1;
+      newline = buffered.indexOf('\n', start);
+    }
+    buffered = buffered.slice(start);
+  }
+  if (buffered.length > 0) {
+    await processLine(buffered);
+  }
+  return count;
+}
+
 function parseJsonLine(line: string): unknown {
   try {
     return JSON.parse(line) as unknown;
@@ -370,9 +421,58 @@ export async function publishJsonlIfAbsent(
   );
 }
 
+/** Publishes an existing file by cloning/copying to a same-directory staging path and hard-linking. */
+export async function publishCopiedFileIfAbsent(
+  sourcePath: string,
+  targetPath: string,
+  validateTemporary?: (temporaryPath: string) => void | Promise<void>,
+): Promise<FilePublicationOutcome> {
+  return publishStagedFileIfAbsent(
+    targetPath,
+    async (stagingPath) => {
+      await copyFile(sourcePath, stagingPath, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      await chmod(stagingPath, 0o600);
+      await syncFile(stagingPath);
+    },
+    validateTemporary,
+    'copied file',
+  );
+}
+
 async function publishFileIfAbsentWithLabel(
   filePath: string,
   payload: Buffer,
+  validateTemporary: ((temporaryPath: string) => void | Promise<void>) | undefined,
+  label: string,
+): Promise<FilePublicationOutcome> {
+  return publishStagedFileIfAbsent(
+    filePath,
+    async (stagingPath) => {
+      let handle: Awaited<ReturnType<typeof open>> | undefined;
+      try {
+        handle = await open(stagingPath, 'wx', 0o600);
+        const { bytesWritten } = await handle.write(payload);
+        if (bytesWritten !== payload.length) {
+          throw new Error(
+            `Short ${label} publication: wrote ${bytesWritten} of ${payload.length} bytes`,
+          );
+        }
+        await handle.sync();
+        await handle.close();
+        handle = undefined;
+      } catch (error) {
+        if (handle) await closeBestEffort(handle);
+        throw error;
+      }
+    },
+    validateTemporary,
+    label,
+  );
+}
+
+async function publishStagedFileIfAbsent(
+  filePath: string,
+  populateStaging: (stagingPath: string) => Promise<void>,
   validateTemporary: ((temporaryPath: string) => void | Promise<void>) | undefined,
   label: string,
 ): Promise<FilePublicationOutcome> {
@@ -383,22 +483,10 @@ async function publishFileIfAbsentWithLabel(
   );
   await mkdir(parentPath, { recursive: true });
 
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  let stagingCreated = false;
   let outcome: 'published' | 'already-exists' | undefined;
   let failure: unknown;
   try {
-    handle = await open(stagingPath, 'wx', 0o600);
-    stagingCreated = true;
-    const { bytesWritten } = await handle.write(payload);
-    if (bytesWritten !== payload.length) {
-      throw new Error(
-        `Short ${label} publication: wrote ${bytesWritten} of ${payload.length} bytes`,
-      );
-    }
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
+    await populateStaging(stagingPath);
     if (validateTemporary) {
       await validateTemporary(stagingPath);
       await syncFile(stagingPath);
@@ -413,8 +501,7 @@ async function publishFileIfAbsentWithLabel(
   } catch (error) {
     failure = error;
   } finally {
-    if (handle) await closeBestEffort(handle);
-    if (stagingCreated) await removeBestEffort(stagingPath);
+    await removeBestEffort(stagingPath);
   }
   await syncDirectoryBestEffort(parentPath);
   if (failure !== undefined) throw failure;

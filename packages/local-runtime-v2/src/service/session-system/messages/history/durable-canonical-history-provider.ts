@@ -2477,6 +2477,8 @@ export function wrapSessionHistoryMutationForDurable(
   mutation: SessionHistoryMutationCapability,
   durable: DurableSessionSystemCanonicalHistoryProvider,
 ): SessionHistoryMutationCapability {
+  const readSnapshotRecords = mutation.readSnapshotRecords?.bind(mutation);
+  const readFrozen = mutation.readFrozen?.bind(mutation);
   const settleTurnTail = mutation.settleTurnTail?.bind(mutation);
   const closeReleasedToolRound = mutation.closeReleasedToolRound?.bind(mutation);
   const retractTurn = mutation.retractTurn?.bind(mutation);
@@ -2515,6 +2517,22 @@ export function wrapSessionHistoryMutationForDurable(
       await publishBefore(sessionId);
       return mutation.read(sessionId);
     },
+    ...(readSnapshotRecords
+      ? {
+          readSnapshotRecords: async (sessionId, snapshot) => {
+            await publishBefore(sessionId);
+            return readSnapshotRecords(sessionId, snapshot);
+          },
+        }
+      : {}),
+    ...(readFrozen
+      ? {
+          readFrozen: async (sessionId, fn, signal) => {
+            await publishBefore(sessionId);
+            return readFrozen(sessionId, fn, signal);
+          },
+        }
+      : {}),
     ...(settleTurnTail
       ? {
           settleTurnTail: async (input) => {

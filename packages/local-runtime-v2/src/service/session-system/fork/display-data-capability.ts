@@ -1,3 +1,4 @@
+import { logger } from '../../../infra/logging/index.js';
 import type { SessionHistoryMutationCapability } from '../messages/history/mutation/session-history-mutation-adapter.js';
 import type { MessageRepository } from '../messages/repo/contract.js';
 import { resolveForkDisplayBoundary } from './display-boundary.js';
@@ -25,7 +26,12 @@ export function createSessionForkDisplayCapability(
         if (!boundary.assistant || boundary.assistantIndex < 0) return undefined;
         if (sideHistory) {
           const history = await historyMutation.read(sessionId);
-          const messageId = resolveSideHistoryBoundary(history, sideHistory.throughMessageId);
+          const messageId = await resolveSideHistoryBoundaryBestEffort(
+            historyMutation,
+            sessionId,
+            history,
+            sideHistory.throughMessageId,
+          );
           return {
             messages: display,
             assistant: boundary.assistant,
@@ -104,6 +110,31 @@ interface ResolvedCanonicalBoundary {
   >['beforeUserMessageId'];
 }
 
+async function resolveSideHistoryBoundaryBestEffort(
+  historyMutation: SessionHistoryMutationCapability,
+  sessionId: string,
+  history: Awaited<ReturnType<SessionHistoryMutationCapability['read']>>,
+  throughMessageId?: string,
+): Promise<string | undefined> {
+  try {
+    return await resolveSideHistoryBoundary(history, throughMessageId, (snapshot) => {
+      if (!historyMutation.readSnapshotRecords) {
+        throw new Error('Session history adapter does not support lazy snapshot reading');
+      }
+      return historyMutation.readSnapshotRecords(sessionId, snapshot);
+    });
+  } catch (error) {
+    logger.warn(
+      {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      'Side history boundary snapshot could not be read',
+    );
+    return undefined;
+  }
+}
+
 function hasCanonicalBoundary(
   history: Awaited<ReturnType<SessionHistoryMutationCapability['read']>> | undefined,
   messageId: string | undefined,
@@ -112,7 +143,7 @@ function hasCanonicalBoundary(
   return (
     history.active.some((envelope) => envelope.message_id === messageId) ||
     history.snapshots.some((snapshot) =>
-      snapshot.records.some((envelope) => envelope.message_id === messageId),
+      snapshot.entries.some((entry) => entry.messageId === messageId),
     )
   );
 }

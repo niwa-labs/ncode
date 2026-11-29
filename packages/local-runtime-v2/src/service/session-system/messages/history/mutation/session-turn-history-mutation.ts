@@ -7,12 +7,13 @@ import {
   inspectCanonicalHistorySequence,
   type CanonicalHistoryEnvelope,
 } from '../../../sessions/representation/canonical-history-contract.js';
+import type { CanonicalHistorySnapshotEntry } from './canonical-history-scanner.js';
 
 export interface SessionHistorySnapshot {
   readonly generation: number;
   readonly fileName: string;
   readonly revision: string;
-  readonly records: readonly CanonicalHistoryEnvelope[];
+  readonly entries: readonly CanonicalHistorySnapshotEntry[];
 }
 
 export interface SettleTurnTailInput {
@@ -343,25 +344,44 @@ function acceptedToolCalls(
   return calls;
 }
 
+/** Returns the snapshot index containing `turnId`, or -1 when `turnId` is absent from snapshots. */
+export function findRetractTurnSnapshotIndex(
+  history: RetractTurnHistory,
+  turnId: string,
+): number {
+  return history.snapshots.findIndex((snapshot) =>
+    snapshot.entries.some((entry) => entry.turnId === turnId),
+  );
+}
+
 /** Plans a target-Turn suffix removal across the reachable compaction lineage. */
 export function planRetractTurn(
   history: RetractTurnHistory,
   input: RetractTurnInput,
+  targetSnapshotRecords?: readonly CanonicalHistoryEnvelope[],
 ): RetractTurnPlan {
   validateRetractTurnInput(input);
-  const artifacts = [
+  const artifactEntries: readonly {
+    readonly generation: number;
+    readonly entries: readonly { readonly messageId: string; readonly turnId: string }[];
+  }[] = [
     ...history.snapshots.map((snapshot) => ({
       generation: snapshot.generation,
-      records: snapshot.records,
-      snapshot,
+      entries: snapshot.entries,
     })),
-    { generation: history.activeGeneration, records: history.active },
+    {
+      generation: history.activeGeneration,
+      entries: history.active.map((envelope) => ({
+        messageId: envelope.message_id,
+        turnId: envelope.turn_id,
+      })),
+    },
   ];
-  const artifactIndex = artifacts.findIndex(({ records }) =>
-    records.some(({ turn_id }) => turn_id === input.turnId),
+  const artifactIndex = artifactEntries.findIndex(({ entries }) =>
+    entries.some(({ turnId }) => turnId === input.turnId),
   );
   if (artifactIndex < 0) {
-    if (containsCompactionMarker(artifacts, input.turnId)) {
+    if (containsCompactionMarker(artifactEntries, input.turnId)) {
       throw new Error('Retracted Turn source boundary is missing from canonical history');
     }
     return {
@@ -373,25 +393,35 @@ export function planRetractTurn(
     };
   }
   assertTargetIsCurrentTail(history.active, input.turnId);
-  const target = artifacts[artifactIndex];
-  if (!target) throw new Error('Retracted Turn source boundary is missing from canonical history');
-  const firstTargetIndex = target.records.findIndex(({ turn_id }) => turn_id === input.turnId);
-  const targetSuffix = target.records.slice(firstTargetIndex);
+  const targetArtifact = artifactEntries[artifactIndex];
+  if (!targetArtifact) {
+    throw new Error('Retracted Turn source boundary is missing from canonical history');
+  }
+  const targetRecords =
+    artifactIndex < history.snapshots.length ? targetSnapshotRecords : history.active;
+  if (!targetRecords) {
+    throw new Error('Retracted Turn source boundary is missing from canonical history');
+  }
+  const firstTargetIndex = targetRecords.findIndex(({ turn_id }) => turn_id === input.turnId);
+  if (firstTargetIndex < 0) {
+    throw new Error('Retracted Turn source boundary is missing from canonical history');
+  }
+  const targetSuffix = targetRecords.slice(firstTargetIndex);
   if (targetSuffix.some(({ turn_id }) => turn_id !== input.turnId)) {
     throw new Error('Retracted Turn is not the canonical history tail');
   }
-  const active = target.records.slice(0, firstTargetIndex);
+  const active = targetRecords.slice(0, firstTargetIndex);
   assertSettled(active, 'Turn retraction prefix');
-  if (target.generation > 0 && active.length === 0) {
+  if (targetArtifact.generation > 0 && active.length === 0) {
     throw new Error('Turn retraction cannot preserve a non-zero generation without its marker');
   }
   return {
     status: 'committed',
-    generation: target.generation,
+    generation: targetArtifact.generation,
     active,
     snapshots: history.snapshots.slice(0, Math.min(artifactIndex, history.snapshots.length)),
     deletedMessageIds: deletedTurnMessageIds(
-      artifacts.slice(artifactIndex).flatMap(({ records }) => records),
+      artifactEntries.slice(artifactIndex).flatMap(({ entries }) => entries),
       input.turnId,
     ),
   };
@@ -455,11 +485,11 @@ function containsToolCall(content: unknown): boolean {
 }
 
 function containsCompactionMarker(
-  artifacts: readonly { readonly records: readonly CanonicalHistoryEnvelope[] }[],
+  artifacts: readonly { readonly entries: readonly { readonly turnId: string }[] }[],
   turnId: string,
 ): boolean {
   const markerTurnId = `${turnId}:compaction`;
-  return artifacts.some(({ records }) => records.some(({ turn_id }) => turn_id === markerTurnId));
+  return artifacts.some(({ entries }) => entries.some(({ turnId: id }) => id === markerTurnId));
 }
 
 function assertTargetIsCurrentTail(
@@ -479,15 +509,15 @@ function assertTargetIsCurrentTail(
 }
 
 function deletedTurnMessageIds(
-  records: readonly CanonicalHistoryEnvelope[],
+  entries: readonly { readonly messageId: string; readonly turnId: string }[],
   turnId: string,
 ): readonly string[] {
   const markerTurnId = `${turnId}:compaction`;
   return [
     ...new Set(
-      records
-        .filter(({ turn_id }) => turn_id === turnId || turn_id === markerTurnId)
-        .map(({ message_id }) => message_id),
+      entries
+        .filter(({ turnId: id }) => id === turnId || id === markerTurnId)
+        .map(({ messageId }) => messageId),
     ),
   ];
 }

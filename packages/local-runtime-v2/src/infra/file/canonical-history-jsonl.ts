@@ -1,10 +1,15 @@
 import { createHash, type Hash } from 'node:crypto';
+import { lstat, open } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 import {
   appendJsonl,
+  forEachJsonl,
+  publishCopiedFileIfAbsent,
   publishJsonlIfAbsent,
   readJsonl,
   writeJsonlAtomically,
+  type JsonlLineLocation,
   type JsonlMalformedLine,
   type JsonlReadCache,
 } from './jsonl.js';
@@ -24,6 +29,7 @@ export type {
   CanonicalHistorySourceSelection,
 } from './canonical-history-source.js';
 export type { CanonicalHistoryArtifact } from './canonical-history-artifact.js';
+export type { JsonlLineLocation } from './jsonl.js';
 
 // Only records decoded from file contents and recursively frozen here are trusted.
 const ownedEnvelopeJson = new WeakMap<CanonicalHistoryEnvelope, string | undefined>();
@@ -1230,4 +1236,233 @@ function reportActiveMalformedLine(
   observer: CanonicalHistoryJsonlDataSourceOptions['onMalformedLine'],
 ): void {
   (observer ?? ignoreMalformedLine)(line);
+}
+
+export interface CanonicalHistoryStreamResult {
+  readonly revision: string;
+  readonly messageCount: number;
+  readonly inspection: CanonicalHistorySequenceInspection;
+}
+
+const MAX_VERIFIED_SNAPSHOTS = 4_096;
+const FILE_COMPARE_CHUNK_BYTES = 1024 * 1024;
+const verifiedSnapshots = new Map<string, { readonly revision: string; readonly fingerprint: string }>();
+
+function createStreamingRevisionHasher(): {
+  add(envelope: CanonicalHistoryEnvelope): void;
+  digest(): string;
+} {
+  const hash = createHash('sha256').update('[');
+  let count = 0;
+  return {
+    add(envelope) {
+      if (count > 0) hash.update(',');
+      count += 1;
+      hash.update(canonicalJson(envelope), 'utf8');
+    },
+    digest() {
+      return `sha256:${hash.copy().update(']').digest('hex')}`;
+    },
+  };
+}
+
+function finalizeSequenceInspection(
+  state: HistorySequenceState,
+  length: number,
+): CanonicalHistorySequenceInspection {
+  return state.pendingToolCallIds && state.pendingToolCallIds.size > 0
+    ? {
+        status: 'pending-tool-results',
+        settledPrefixLength: state.pendingToolCallStartIndex ?? length,
+        pendingToolCallIds: [...state.pendingToolCallIds],
+      }
+    : { status: 'settled' };
+}
+
+/** Streams a canonical JSONL file strictly without retaining the decoded envelope array. */
+export async function streamCanonicalHistoryFile(
+  filePath: string,
+  options: {
+    readonly sequence: 'settled' | 'active';
+    readonly visit?: (
+      envelope: CanonicalHistoryEnvelope,
+      index: number,
+      location: JsonlLineLocation,
+    ) => void | Promise<void>;
+  },
+): Promise<CanonicalHistoryStreamResult> {
+  const state: HistorySequenceState = {
+    messageIds: new Set(),
+    toolCallIds: new Set(),
+    userTurnIds: new Set(),
+    boundarySeen: false,
+  };
+  const hasher = createStreamingRevisionHasher();
+  const messageCount = await forEachJsonl(
+    filePath,
+    decodeCanonicalHistoryEnvelope,
+    async (envelope, index, location) => {
+      validateSequenceRecord(envelope, index, state);
+      hasher.add(envelope);
+      await options.visit?.(envelope, index, location);
+    },
+  );
+  const inspection = finalizeSequenceInspection(state, messageCount);
+  if (options.sequence === 'settled' && inspection.status !== 'settled') {
+    sequenceError(
+      messageCount,
+      `history ends before tool results: ${inspection.pendingToolCallIds.join(',')}`,
+    );
+  }
+  return {
+    revision: hasher.digest(),
+    messageCount,
+    inspection,
+  };
+}
+
+/** Streams and verifies a canonical snapshot file against its expected revision, caching stat fingerprint. */
+export async function readVerifiedCanonicalSnapshot(
+  filePath: string,
+  expectedRevision: string,
+  visit?: (
+    envelope: CanonicalHistoryEnvelope,
+    index: number,
+    location: JsonlLineLocation,
+  ) => void | Promise<void>,
+): Promise<CanonicalHistoryStreamResult> {
+  const beforeFingerprint = await snapshotFileFingerprint(filePath);
+  const result = await streamCanonicalHistoryFile(filePath, {
+    sequence: 'settled',
+    ...(visit ? { visit } : {}),
+  });
+  if (result.revision !== expectedRevision) {
+    evictVerifiedSnapshot(filePath);
+    throw snapshotRevisionMismatchError(filePath);
+  }
+  const afterFingerprint = await snapshotFileFingerprint(filePath);
+  if (beforeFingerprint !== undefined && beforeFingerprint === afterFingerprint) {
+    rememberVerifiedSnapshot(filePath, {
+      revision: expectedRevision,
+      fingerprint: beforeFingerprint,
+    });
+  } else {
+    evictVerifiedSnapshot(filePath);
+  }
+  return result;
+}
+
+/** Publishes an existing snapshot file to targetPath without full JSON decode or re-serialization. */
+export async function publishCanonicalSnapshotFile(
+  sourcePath: string,
+  targetPath: string,
+  expectedRevision: string,
+): Promise<'published' | 'already-exists'> {
+  const status = await publishCopiedFileIfAbsent(sourcePath, targetPath, async (stagedPath) => {
+    const cached = await readCachedVerifiedSnapshot(sourcePath, expectedRevision);
+    if (!cached) {
+      await readVerifiedCanonicalSnapshot(stagedPath, expectedRevision);
+      return;
+    }
+    if (
+      !(await filesByteEqual(sourcePath, stagedPath)) ||
+      (await snapshotFileFingerprint(sourcePath)) !== cached.fingerprint
+    ) {
+      evictVerifiedSnapshot(sourcePath);
+      throw snapshotRevisionMismatchError(sourcePath);
+    }
+  });
+  if (status === 'already-exists') {
+    await verifyExistingSnapshotConflict(targetPath, expectedRevision);
+  }
+  return status;
+}
+
+function rememberVerifiedSnapshot(
+  filePath: string,
+  entry: { readonly revision: string; readonly fingerprint: string },
+): void {
+  const key = resolve(filePath);
+  verifiedSnapshots.delete(key);
+  verifiedSnapshots.set(key, entry);
+  while (verifiedSnapshots.size > MAX_VERIFIED_SNAPSHOTS) {
+    const oldest = verifiedSnapshots.keys().next().value;
+    if (oldest === undefined) break;
+    verifiedSnapshots.delete(oldest);
+  }
+}
+
+function evictVerifiedSnapshot(filePath: string): void {
+  verifiedSnapshots.delete(resolve(filePath));
+}
+
+async function readCachedVerifiedSnapshot(
+  filePath: string,
+  expectedRevision: string,
+): Promise<{ readonly revision: string; readonly fingerprint: string } | undefined> {
+  const cached = verifiedSnapshots.get(resolve(filePath));
+  if (!cached || cached.revision !== expectedRevision) return undefined;
+  if ((await snapshotFileFingerprint(filePath)) !== cached.fingerprint) {
+    evictVerifiedSnapshot(filePath);
+    return undefined;
+  }
+  return cached;
+}
+
+async function snapshotFileFingerprint(filePath: string): Promise<string | undefined> {
+  try {
+    const info = await lstat(filePath, { bigint: true });
+    return info.isFile()
+      ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function snapshotRevisionMismatchError(filePath: string): Error {
+  return Object.assign(new Error(`Canonical snapshot revision changed: ${filePath}`), {
+    code: 'artifact-revision-mismatch',
+  });
+}
+
+async function filesByteEqual(leftPath: string, rightPath: string): Promise<boolean> {
+  const [left, right] = await Promise.all([open(leftPath, 'r'), open(rightPath, 'r')]);
+  try {
+    const [leftStat, rightStat] = await Promise.all([left.stat(), right.stat()]);
+    if (leftStat.size !== rightStat.size) return false;
+    const leftBuf = Buffer.allocUnsafe(FILE_COMPARE_CHUNK_BYTES);
+    const rightBuf = Buffer.allocUnsafe(FILE_COMPARE_CHUNK_BYTES);
+    for (let offset = 0; offset < leftStat.size; ) {
+      const length = Math.min(FILE_COMPARE_CHUNK_BYTES, leftStat.size - offset);
+      const [leftRead, rightRead] = await Promise.all([
+        left.read(leftBuf, 0, length, offset),
+        right.read(rightBuf, 0, length, offset),
+      ]);
+      if (
+        leftRead.bytesRead !== length ||
+        rightRead.bytesRead !== length ||
+        !leftBuf.subarray(0, length).equals(rightBuf.subarray(0, length))
+      ) {
+        return false;
+      }
+      offset += length;
+    }
+    return true;
+  } finally {
+    await Promise.all([left.close(), right.close()]);
+  }
+}
+
+async function verifyExistingSnapshotConflict(
+  targetPath: string,
+  expectedRevision: string,
+): Promise<void> {
+  try {
+    await readVerifiedCanonicalSnapshot(targetPath, expectedRevision);
+  } catch (error) {
+    throw new Error(`Canonical history snapshot conflict: ${targetPath}`, {
+      cause: error,
+    });
+  }
 }
