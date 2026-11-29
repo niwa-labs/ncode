@@ -7522,10 +7522,18 @@ describe('ACP region auth methods and API key login', () => {
         const enWatchSignal = en.watchEvents.mock.calls[0]?.[0] as AbortSignal;
         expect(enWatchSignal.aborted).toBe(false);
 
-        // Subsequent session creation uses the switched runtime through the proxy
+        // Subsequent session creation uses the switched runtime through the proxy (lazy until prompt)
         const session = await connection.request(acp.methods.agent.session.new, {
           cwd: '/workspace',
           mcpServers: [],
+        });
+        expect(en.listModels).toHaveBeenCalled();
+        expect(en.createSession).not.toHaveBeenCalled();
+        expect(cn.createSession).not.toHaveBeenCalled();
+
+        await connection.request(acp.methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'hello' }],
         });
         expect(en.createSession).toHaveBeenCalledTimes(1);
         expect(cn.createSession).not.toHaveBeenCalled();
