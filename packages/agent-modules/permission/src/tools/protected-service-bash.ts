@@ -287,6 +287,11 @@ type CheckContext = {
 type TextOptions = {
   /** The text is a script the command hands on, not the command itself. */
   readonly isBody: boolean;
+  /**
+   * The text is the top-level shell command seen by the bash checker itself,
+   * not a nested script body, heredoc, or external script file.
+   */
+  readonly topLevel: boolean;
 };
 
 /**
@@ -375,7 +380,10 @@ async function shellHits(
   }
   try {
     for (const [index, text] of texts.entries()) {
-      const root = textHits(context, text, { isBody: index > 0 });
+      const root = textHits(context, text, {
+        isBody: index > 0,
+        topLevel: followScripts && index === 0,
+      });
       if (root) return root;
     }
 
@@ -707,7 +715,7 @@ function textHits(
   if (!text.trim()) return undefined;
 
   // 1. A target the command writes or deletes.
-  const target = shellTargetsHit(context, text);
+  const target = shellTargetsHit(context, text, options.topLevel);
   if (target) return target;
 
   const pieces = buildPieces(text);
@@ -776,12 +784,16 @@ function sqlWritten(text: string): boolean {
 // ---------------------------------------------------------------------------
 
 /** Walks the commands in order, so a relative target is read after the `cd` before it. */
-function shellTargetsHit(context: CheckContext, text: string): ProtectedServiceRoot | undefined {
+function shellTargetsHit(
+  context: CheckContext,
+  text: string,
+  topLevel: boolean,
+): ProtectedServiceRoot | undefined {
   const directories: string[] = [];
   for (const segment of splitCommand(text)) {
     const bases = [...context.bases, ...directories];
     directories.push(...changeDirectoryTargets(segment, bases, context.homeDir));
-    const root = segmentTargetsHit(context, segment, bases);
+    const root = segmentTargetsHit(context, segment, bases, topLevel);
     if (root) return root;
   }
   return undefined;
@@ -791,13 +803,17 @@ function segmentTargetsHit(
   context: CheckContext,
   segment: string,
   bases: readonly string[],
+  topLevel: boolean,
 ): ProtectedServiceRoot | undefined {
   const command = unwrapSegment(segment);
-  // A target of `rm` or `mv` that the bash checker refuses as a dangerous
-  // removal (`/`, `~`) keeps that refusal; the commands added below have none.
+  // Only a top-level, unwrapped target of `rm` or `mv` is guaranteed to be seen
+  // by the bash checker's own dangerous-removal refusal (`/`, `~`). Nested
+  // scripts (`bash -c`, `eval`, heredocs, script files) and privilege wrappers
+  // (`sudo`) are not inspected by that check, so we must refuse them here.
+  const checkerSeesSegment = topLevel && command === segment.trim();
   const intents: Array<[PathCapabilityIntent, boolean]> = [
     ...extractBashPathIntents(command, { retainDynamicTargets: true }).map(
-      (intent): [PathCapabilityIntent, boolean] => [intent, true],
+      (intent): [PathCapabilityIntent, boolean] => [intent, checkerSeesSegment],
     ),
     ...mutatingTargets(command).map((intent): [PathCapabilityIntent, boolean] => [intent, false]),
   ];

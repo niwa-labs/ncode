@@ -148,6 +148,17 @@ describe('protectedServiceBashWrite: targets the command writes or deletes', () 
     await allows('rm -rf /elsewhere', overrides);
   });
 
+  it('refuses nested and privilege-wrapped root removals even when dangerousRemovalRefused is true', async () => {
+    // The bash checker does not inspect `-c`, `eval`, heredocs or `sudo`, so
+    // protectedServiceBashWrite must not stand back for those forms.
+    await refuses('bash -c "rm -rf ~"');
+    await refuses('bash -c "rm -rf /"');
+    await refuses('eval "rm -rf ~"');
+    await refuses('sudo rm -rf ~');
+    await refuses('sudo rm -rf /');
+    await refuses(`cat <<'EOF' | sh\nrm -rf ~\nEOF`);
+  });
+
   it('reads a relative target after the cd before it', async () => {
     await refuses(`cd ${dataDir} && rm -rf v2`);
     await refuses(`cd ${dataDir}/v2/sessions; rm -rf session-a`);

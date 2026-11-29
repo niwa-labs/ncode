@@ -2857,6 +2857,25 @@ describe('LocalPermissionFacade', () => {
         }
       });
 
+      it('refuses nested, wrapped, and off-mode root moves/deletions that would bypass the bash checker', async () => {
+        for (const mode of ['bypassPermissions', 'off'] as const) {
+          for (const command of ['bash -c "rm -rf ~"', 'sudo rm -rf ~', 'eval "rm -rf ~"']) {
+            const result = await refusalResult(command, { permissionMode: mode });
+            expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+            expect(result.reason).toMatch(
+              /this command targets the running Ncode app's own state/,
+            );
+          }
+        }
+        // `mv ~ /tmp/...` is not rewritten as `rm`, so `off` mode would short-circuit
+        // past the engine if the protected-service check stepped back.
+        const moveHome = await refusalResult('mv ~ /tmp/ncode-moved-home', {
+          permissionMode: 'off',
+        });
+        expect(moveHome).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+        expect(moveHome.reason).toMatch(/this command targets the running Ncode app's own state/);
+      });
+
       it('leaves a target the runtime issued to the ordinary pipeline', async () => {
         const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
         const plan = under(dataDir, 'v2/sessions/session-a/artifacts/plan.md');
