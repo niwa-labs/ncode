@@ -766,6 +766,15 @@ export class AgentHostCompactionExecutor<
         ...(checkpoint.contextUsage ? { contextUsage: checkpoint.contextUsage } : {}),
       };
     } catch (error) {
+      if (!input.lease.signal.aborted && isManualNothingToCompactError(error)) {
+        observeCompactionBestEffort(compactionDependencies.observer, {
+          context,
+          attemptId,
+          status: 'unchanged',
+          reason: 'nothing-to-compact',
+        });
+        return { status: 'unchanged', reason: 'nothing-to-compact' };
+      }
       return this.failPrepared({
         context,
         attemptId,
@@ -988,6 +997,34 @@ function captureSession(
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && Boolean(value.trim());
+}
+
+/**
+ * Manual `/compact` on a short conversation can produce a summary that does not
+ * shrink the canonical prefix (`not smaller than its source`) or covers no
+ * cuttable envelopes (`CompactionNothingToCutError`). Treat that as
+ * `nothing-to-compact` (400 `NOTHING_TO_COMPACT`) rather than an internal 500.
+ */
+export function isManualNothingToCompactError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [error];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== 'object' || seen.has(current)) continue;
+    seen.add(current);
+    const name = Reflect.get(current, 'name');
+    if (name === 'CompactionNothingToCutError') return true;
+    const message = Reflect.get(current, 'message');
+    if (typeof message === 'string' && /not smaller than its source/iu.test(message)) {
+      return true;
+    }
+    if (current instanceof AggregateError) {
+      for (const inner of current.errors) stack.push(inner);
+    }
+    const cause = Reflect.get(current, 'cause');
+    if (cause !== undefined) stack.push(cause);
+  }
+  return false;
 }
 
 function abortError(signal: AbortSignal): Error {

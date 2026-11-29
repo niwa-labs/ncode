@@ -22,6 +22,7 @@ import {
   readCompactionTokenUsage,
 } from "./context-compaction.js";
 import { readCompactionCommitMetadata } from "./compaction-commit-metadata.js";
+import { isManualNothingToCompactError } from "./agent-host-compaction-executor.js";
 import { createManualCompactionChange } from "./compaction-history.js";
 import { ContextCompactionError } from "../../compaction/contracts.js";
 
@@ -2036,5 +2037,22 @@ describe("automatic ContextCompactor recovery probe", () => {
     expect(probeBeforeLlm).toHaveBeenCalledWith(
       expect.objectContaining({ recovery }),
     );
+  });
+});
+
+describe("isManualNothingToCompactError", () => {
+  it("recognizes ineffective-size and CompactionNothingToCutError failures for manual /compact", () => {
+    const ineffective = new TypeError(
+      "Canonical compaction summary is not smaller than its source (23118 ≥ 22062 bytes); refusing an ineffective replace.",
+    );
+    expect(isManualNothingToCompactError(ineffective)).toBe(true);
+    expect(isManualNothingToCompactError(new Error("wrapped", { cause: ineffective }))).toBe(true);
+
+    const nothingToCut = new Error("covers no source envelopes");
+    nothingToCut.name = "CompactionNothingToCutError";
+    expect(isManualNothingToCompactError(nothingToCut)).toBe(true);
+
+    expect(isManualNothingToCompactError(new Error("network timeout"))).toBe(false);
+    expect(isManualNothingToCompactError(null)).toBe(false);
   });
 });
