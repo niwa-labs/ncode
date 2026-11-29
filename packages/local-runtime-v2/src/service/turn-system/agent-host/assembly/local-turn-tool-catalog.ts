@@ -416,22 +416,61 @@ export function buildLocalTurnToolCatalog(
         callable.push(saveTool);
       }
     }
-    const runCodeSchema = Type.Object(
-      {
-        code: Type.String({
-          description: 'Raw JavaScript source (not JSON, no code fence).',
-        }),
-        description: Type.Optional(
-          Type.String({
-            description: 'Short description of what this run_code call does.',
-          }),
-        ),
-      },
-      { additionalProperties: false },
-    );
+    const runCodeSchema = scriptRoots
+      ? Type.Object(
+          {
+            code: Type.Optional(
+              Type.String({
+                description:
+                  'Raw JavaScript source (not JSON, no code fence). Omit when calling a saved script via path.',
+              }),
+            ),
+            path: Type.Optional(
+              Type.String({
+                description:
+                  'Path to a saved run_code script (.mjs or .js) to execute instead of inline code.',
+              }),
+            ),
+            args: Type.Optional(
+              Type.Unknown({
+                description:
+                  'JSON-serializable argument passed to the saved script default export when using path.',
+              }),
+            ),
+            description: Type.Optional(
+              Type.String({
+                description: 'Short description of what this run_code call does.',
+              }),
+            ),
+          },
+          { additionalProperties: false },
+        )
+      : Type.Object(
+          {
+            code: Type.String({
+              description: 'Raw JavaScript source (not JSON, no code fence).',
+            }),
+            description: Type.Optional(
+              Type.String({
+                description: 'Short description of what this run_code call does.',
+              }),
+            ),
+          },
+          { additionalProperties: false },
+        );
     const prepareRunCodeArgs = (raw: unknown) => {
       const withDesc = withDefaultRunCodeDescription(raw);
-      return scriptRoots ? expandRunCodeScriptArguments(withDesc) : withDesc;
+      if (!scriptRoots) return withDesc;
+      const expanded = expandRunCodeScriptArguments(withDesc);
+      if (
+        expanded &&
+        typeof expanded === 'object' &&
+        !Array.isArray(expanded) &&
+        typeof (expanded as Record<string, unknown>).code !== 'string'
+      ) {
+        throw new Error('run_code requires either code or path.');
+      }
+      return expanded;
     };
     const runCodeDescription = ptcStore
       ? 'Run JavaScript that calls other tools. `code` is raw JavaScript run as an async function body in a QuickJS sandbox: top-level await and return work. No Node, file system, network, or timers; only the injected tools are callable via `tools.<name>({...})`. Variables do not persist between run_code calls; store(key, value, desc) keeps a JSON-serializable value for later run_code calls in this session, with an optional one-line desc of what it is for, and load(key) returns a copy, or undefined if missing. Values stored in a call are saved when it finishes, including when it throws; if it is stopped or times out they are discarded. Stored values last until the app restarts. Only the script output reaches the model.'
@@ -478,16 +517,17 @@ export function buildLocalTurnToolCatalog(
                   `Tool "${name}" is not part of this session's tool policy`,
                 );
               }
+              const parentToolCallId = ctx.toolCallId ?? ctx.turnId;
               const nestedCtx = {
                 sessionId: ctx.sessionId,
                 turnId: ctx.turnId,
                 // Attribution only: the gateway owns authorization per child.
-                toolCallId: `${ctx.toolCallId ?? ctx.turnId}/${nestedIndex}`,
+                toolCallId: `${parentToolCallId}/${nestedIndex}`,
+                parentToolCallId,
               };
               // Nested-события (§3): ребёнок идёт через тот же STREAM_RESP
               // путь, что и прямые вызовы, с явным parentToolCallId; sink
               // отсутствует в голых тест-хостах — там живём без событий.
-              const parentToolCallId = ctx.toolCallId ?? ctx.turnId;
               const startedMs = Date.now();
               ctx.nestedToolEvents?.start({
                 toolCallId: nestedCtx.toolCallId,
@@ -565,7 +605,9 @@ export function buildLocalTurnToolCatalog(
               ? {
                   readStore: (toolCtx) => ptcStore.snapshot(toolCtx.sessionId),
                   onStoreWrites: (toolCtx, writes) =>
-                    ptcStore.commitCodemodeWrites(toolCtx.sessionId, toolCtx.turnId, writes),
+                    ptcStore.commitCodemodeWrites(toolCtx.sessionId, toolCtx.turnId, writes, {
+                      isStillCommitted: () => !signal?.aborted,
+                    }),
                 }
               : {}),
             // esbuild's source plugin rewrites import.meta.url to the original

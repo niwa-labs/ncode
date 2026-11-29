@@ -193,4 +193,73 @@ describe('Item 26A: PTC Scripts end-to-end in QuickJS worker', () => {
     } as unknown as PiBeforeLlmCallHookInput);
     expect(afterCompaction?.type).toBe('appendMessage');
   });
+
+  it('exposes path/args in run_code schema only when ptcScripts is on and propagates parentToolCallId to nested calls', async () => {
+    const base = makeTempDir('ptc-schema-');
+    const workspaceDir = path.join(base, 'workspace');
+    const dataDir = path.join(base, 'data');
+    mkdirSync(workspaceDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    let observedParentToolCallId: string | undefined;
+    const probeTool: RuntimeTool = {
+      def: {
+        name: 'probe_ctx',
+        description: 'Records parentToolCallId.',
+        schema: Type.Object({}),
+      },
+      impl: {
+        execute: async (ctx) => {
+          observedParentToolCallId = ctx.parentToolCallId;
+          return {
+            tool_name: 'probe_ctx',
+            text: ctx.parentToolCallId ?? 'none',
+            content: [{ type: 'text', text: ctx.parentToolCallId ?? 'none' }],
+          };
+        },
+      },
+    };
+
+    const withScripts = buildLocalTurnToolCatalog({
+      sessionId: 'ses-schema',
+      llmModel: MODEL,
+      sources: {
+        nativeTools: [probeTool],
+        mcpEntries: [],
+        threadGoalTools: [],
+        cuRuntimeAvailable: false,
+      },
+      beta: { runCode: true, ptcScripts: true },
+      ptcScripts: { workspaceDir, dataDir, homeDir: base },
+    });
+    const runCodeWith = withScripts.tools.find((t) => t.def.name === 'run_code')!;
+    const propsWith = (runCodeWith.def.schema as { properties?: Record<string, unknown> }).properties ?? {};
+    expect(Object.keys(propsWith)).toEqual(expect.arrayContaining(['code', 'path', 'args', 'description']));
+    expect(() => runCodeWith.def.prepareArguments!({})).toThrow('run_code requires either code or path.');
+
+    const res = await runCodeWith.impl.execute(
+      { sessionId: 'ses-schema', turnId: 'turn-1', toolCallId: 'rc-parent-42' },
+      { code: 'return await tools.probe_ctx({});' } as never,
+    );
+    expect(res.isError).toBeUndefined();
+    expect(observedParentToolCallId).toBe('rc-parent-42');
+
+    const withoutScripts = buildLocalTurnToolCatalog({
+      sessionId: 'ses-schema-off',
+      llmModel: MODEL,
+      sources: {
+        nativeTools: [probeTool],
+        mcpEntries: [],
+        threadGoalTools: [],
+        cuRuntimeAvailable: false,
+      },
+      beta: { runCode: true, ptcScripts: false },
+      ptcScripts: { workspaceDir, dataDir, homeDir: base },
+    });
+    const runCodeWithout = withoutScripts.tools.find((t) => t.def.name === 'run_code')!;
+    const propsWithout =
+      (runCodeWithout.def.schema as { properties?: Record<string, unknown> }).properties ?? {};
+    expect(propsWithout.path).toBeUndefined();
+    expect(propsWithout.args).toBeUndefined();
+  }, 30_000);
 });

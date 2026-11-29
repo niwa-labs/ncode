@@ -111,6 +111,27 @@ describe("Windows Bash codepage decoder", () => {
 		if (snap.fullOutputPath) {
 			rmSync(snap.fullOutputPath, { force: true });
 		}
+
+		// Truncated readFullOutput on a single long GBK line (no newline) must still decode the head.
+		const singleLineGbk = Buffer.concat(
+			Array.from({ length: 40 }, () => Buffer.from([0xd6, 0xd0])), // 80 bytes of GBK "中"
+		);
+		const longAcc = new OutputAccumulator({
+			maxBytes: 16,
+			fallbackEncoding: "gbk",
+			tempFilePrefix: "win-enc-head-test",
+		});
+		longAcc.append(singleLineGbk, "stdout");
+		longAcc.finish();
+		await longAcc.closeTempFile();
+		const longSnap = longAcc.snapshot({ persistIfTruncated: true });
+		const truncatedFull = await longAcc.readFullOutput(20); // head=10 bytes -> 5 "中"
+		expect(truncatedFull.truncated).toBe(true);
+		expect(truncatedFull.content).toContain("中中中中中");
+		expect(truncatedFull.content).toContain("bytes omitted");
+		if (longSnap.fullOutputPath) {
+			rmSync(longSnap.fullOutputPath, { force: true });
+		}
 	});
 
 	it("sets PYTHONIOENCODING=utf-8:surrogateescape on win32 only when absent (case-insensitive)", () => {

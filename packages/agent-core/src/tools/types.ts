@@ -184,6 +184,8 @@ export interface ToolExecutionContext {
   readonly turnId: string;
   /** Per-call id supplied by the provider loop; absent in older/direct test paths. */
   readonly toolCallId?: string;
+  /** Outer tool call id when invoked as a nested child call (e.g. inside `run_code`). */
+  readonly parentToolCallId?: string;
   /** Assistant message carrying this tool call; supplied by the runtime bridge when available. */
   readonly assistantMessageId?: string;
   /** Present when the host runner can record nested child calls (absent in bare test hosts). */

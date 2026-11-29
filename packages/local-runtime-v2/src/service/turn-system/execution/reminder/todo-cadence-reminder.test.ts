@@ -624,4 +624,115 @@ describe('Back-to-back unchanged latch clearing (M3.1 dupe wave, step 4)', () =>
     runHook(armedSession, history);
     expect(isTodoWriteNoopLatchArmed(armedSession)).toBe(false);
   });
+
+  it('keeps or clears the latch based on the last nested call inside run_code', async () => {
+    _resetLocalTodoWriteStateForTests();
+    const tool = new LocalTodoWriteTool();
+    await tool.execute({ sessionId: armedSession } as LocalRuntimeToolContext, {
+      todos: TODO_SNAPSHOT,
+    });
+    await tool.execute({ sessionId: armedSession } as LocalRuntimeToolContext, {
+      todos: TODO_SNAPSHOT.map((todo) => ({ ...todo })),
+    });
+    expect(isTodoWriteNoopLatchArmed(armedSession)).toBe(true);
+
+    const runCodeEndingInTodo: AgentMessage[] = [
+      user(1),
+      message({
+        role: 'toolResult',
+        toolCallId: 'rc-1',
+        toolName: 'run_code',
+        isError: false,
+        content: [{ type: 'text', text: 'ok' }],
+        details: { calls: [{ id: 'rc-1/1', name: 'read', status: 'ok' }, { id: 'rc-1/2', name: 'todowrite', status: 'ok', todos: TODO_SNAPSHOT }] },
+        timestamp: 2,
+      }),
+    ];
+    runHook(armedSession, runCodeEndingInTodo);
+    expect(isTodoWriteNoopLatchArmed(armedSession)).toBe(true);
+
+    const runCodeEndingInRead: AgentMessage[] = [
+      user(1),
+      message({
+        role: 'toolResult',
+        toolCallId: 'rc-2',
+        toolName: 'run_code',
+        isError: false,
+        content: [{ type: 'text', text: 'ok' }],
+        details: { calls: [{ id: 'rc-2/1', name: 'todowrite', status: 'ok', todos: TODO_SNAPSHOT }, { id: 'rc-2/2', name: 'read', status: 'ok' }] },
+        timestamp: 3,
+      }),
+    ];
+    runHook(armedSession, runCodeEndingInRead);
+    expect(isTodoWriteNoopLatchArmed(armedSession)).toBe(false);
+  });
+});
+
+describe('Nested todowrite inside run_code with v2 todo_reminder and userMessagesSinceTodoWrite', () => {
+  function runCodeTodoPair(timestamp: number, todos = TODO_SNAPSHOT): AgentMessage[] {
+    const callId = `call-rc-todo-${timestamp}`;
+    return [
+      message({
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: callId, name: 'run_code' }],
+        stopReason: 'toolUse',
+        provider: MODEL.provider,
+        api: MODEL.api,
+        model: MODEL.id,
+        timestamp,
+      }),
+      message({
+        role: 'toolResult',
+        toolCallId: callId,
+        toolName: 'run_code',
+        isError: false,
+        content: [{ type: 'text', text: 'Script completed' }],
+        details: {
+          calls: [{ id: `${callId}/1`, name: 'todowrite', status: 'ok', todos }],
+        },
+        timestamp: timestamp + 1,
+      }),
+    ];
+  }
+
+  it('resets userMessagesSinceTodoWrite on a real nested todowrite inside run_code and fires v2 todo_reminder via isPtcTodoSession', () => {
+    const changed = TODO_SNAPSHOT.map((todo, index) =>
+      index === 1 ? { ...todo, status: 'completed' } : todo,
+    );
+    const history = [
+      user(1, 'u0'),
+      ...todoWritePair(2, TODO_SNAPSHOT),
+      user(10, 'u1'),
+      user(11, 'u2'),
+      user(12, 'u3'),
+      // Identical nested write is a no-op and must not reset userMessagesSinceTodoWrite.
+      ...runCodeTodoPair(20, TODO_SNAPSHOT),
+    ];
+    expect(projectTodoHistory(history).userMessagesSinceTodoWrite).toBe(3);
+
+    const afterRealNested = [
+      ...history,
+      ...runCodeTodoPair(30, changed),
+      ...iterations(TODO_REMINDER_CADENCE_INTERVAL, 40),
+    ];
+    const projection = projectTodoHistory(afterRealNested);
+    expect(projection.userMessagesSinceTodoWrite).toBe(0);
+    expect(projection.todoState).toEqual(changed);
+
+    const ptcHook = createTodoCadenceReminderHook(
+      new ContextUsageAnchorState(),
+      (sessionId) => sessionId === 'ses_ptc_only',
+    );
+    const decision = ptcHook({
+      sessionId: 'ses_ptc_only',
+      turnId: 'turn-ptc',
+      phase: 'iteration',
+      messages: afterRealNested,
+      canonicalMessages: afterRealNested,
+      model: MODEL,
+      thinkingLevel: 'off',
+      tools: [{ name: 'run_code' }],
+    } as PiBeforeLlmCallHookInput);
+    expectReminder(decision);
+  });
 });

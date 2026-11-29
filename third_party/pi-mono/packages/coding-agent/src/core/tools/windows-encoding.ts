@@ -45,6 +45,8 @@ const REG_QUERY_OPTIONS = {
 export interface OutputDecoder {
 	write(chunk: Uint8Array): string;
 	end(): string;
+	/** Flush any buffered tail up to a safe character boundary (dropping an incomplete trailing sequence). */
+	flushComplete?(): string;
 	readonly pendingBytes: number;
 }
 
@@ -125,6 +127,20 @@ export function decodeOutputBuffer(
 	return decoder.write(buffer) + decoder.end();
 }
 
+/**
+ * Decode a head slice cut at an arbitrary byte offset, preserving all complete
+ * characters (including a trailing non-ASCII partial line) while dropping any
+ * incomplete trailing multibyte sequence.
+ */
+export function decodeHeadOutputBuffer(
+	buffer: Uint8Array,
+	options: CreateOutputDecoderOptions = {},
+): string {
+	const decoder = createOutputDecoder(options);
+	const written = decoder.write(buffer);
+	return decoder.flushComplete ? written + decoder.flushComplete() : written;
+}
+
 function createDecoderForEncoding(encoding: string | null | undefined): OutputDecoder {
 	if (!encoding) return new Utf8OutputDecoder();
 	let fallback: TextDecoder;
@@ -148,6 +164,11 @@ class DeferredOutputDecoder implements OutputDecoder {
 
 	end(): string {
 		return this.resolve().end();
+	}
+
+	flushComplete(): string {
+		const resolved = this.resolve();
+		return resolved.flushComplete ? resolved.flushComplete() : "";
 	}
 
 	get pendingBytes(): number {
@@ -232,6 +253,14 @@ class CodePageDecoder implements OutputDecoder {
 
 	end(): string {
 		const out = this.decodeSegment(this.held);
+		this.held = Buffer.alloc(0);
+		return out;
+	}
+
+	flushComplete(): string {
+		if (this.held.length === 0) return "";
+		const cut = this.safeCut(this.held);
+		const out = cut > 0 ? this.decodeSegment(this.held.subarray(0, cut)) : "";
 		this.held = Buffer.alloc(0);
 		return out;
 	}

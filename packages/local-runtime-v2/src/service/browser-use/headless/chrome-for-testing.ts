@@ -7,6 +7,7 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -315,6 +316,7 @@ async function extractArchiveSafely(zipPath: string, destinationDir: string): Pr
   const zip = await JSZip.loadAsync(await readFile(zipPath));
   const root = resolve(destinationDir);
   await mkdir(root, { recursive: true });
+  const realRoot = await realpath(root);
   for (const entry of Object.values(zip.files)) {
     const targetPath = resolve(root, entry.name);
     if (!isInsideDirectory(root, targetPath)) {
@@ -322,9 +324,21 @@ async function extractArchiveSafely(zipPath: string, destinationDir: string): Pr
     }
     if (entry.dir) {
       await mkdir(targetPath, { recursive: true });
+      const realDir = await realpath(targetPath);
+      if (!isInsideDirectory(realRoot, realDir)) {
+        throw new Error(`unsafe archive entry ${entry.name}`);
+      }
       continue;
     }
-    await mkdir(dirname(targetPath), { recursive: true });
+    if (targetPath === root) {
+      throw new Error(`unsafe archive entry ${entry.name}`);
+    }
+    const parentDir = dirname(targetPath);
+    await mkdir(parentDir, { recursive: true });
+    const realParent = await realpath(parentDir);
+    if (!isInsideDirectory(realRoot, realParent)) {
+      throw new Error(`unsafe archive entry ${entry.name}`);
+    }
     const unixPermissions =
       typeof entry.unixPermissions === 'number' ? entry.unixPermissions : undefined;
     if (
@@ -332,7 +346,11 @@ async function extractArchiveSafely(zipPath: string, destinationDir: string): Pr
       (unixPermissions & POSIX_FILE_TYPE_MASK) === POSIX_SYMLINK_MODE
     ) {
       const linkTarget = await entry.async('string');
-      if (isAbsolute(linkTarget) || !isInsideDirectory(root, resolve(dirname(targetPath), linkTarget))) {
+      if (
+        isAbsolute(linkTarget) ||
+        !isInsideDirectory(root, resolve(parentDir, linkTarget)) ||
+        !isInsideDirectory(realRoot, resolve(realParent, linkTarget))
+      ) {
         throw new Error(`unsafe archive symlink ${entry.name}`);
       }
       await symlink(linkTarget, targetPath);

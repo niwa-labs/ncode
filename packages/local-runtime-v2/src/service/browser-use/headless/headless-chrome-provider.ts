@@ -1174,6 +1174,7 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
   ): void {
     if (this.browsers.get(sessionId) !== browserPromise) return;
     this.browsers.delete(sessionId);
+    this.clearIdleCloseTimer(sessionId);
     this.browserExitDisposers.get(sessionId)?.();
     this.browserExitDisposers.delete(sessionId);
 
@@ -1210,6 +1211,7 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
     const clipboardProvider = this.clipboardProviders.get(sessionId);
     const exitDisposer = this.browserExitDisposers.get(sessionId);
     this.sessionActivity.delete(sessionId);
+    this.clearIdleCloseTimer(sessionId);
 
     initializationController?.abort();
     if (this.sessionInitializationControllers.get(sessionId) === initializationController) {
@@ -1255,6 +1257,10 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
     this.activitySequence += 1;
     this.sessionActivity.set(sessionId, this.activitySequence);
     this.activeExecutions.set(sessionId, (this.activeExecutions.get(sessionId) ?? 0) + 1);
+    this.clearIdleCloseTimer(sessionId);
+  }
+
+  private clearIdleCloseTimer(sessionId: string): void {
     const existingTimer = this.idleCloseTimers.get(sessionId);
     if (existingTimer) {
       clearTimeout(existingTimer.timer);

@@ -2,7 +2,12 @@ import type { WriteStream } from "node:fs";
 import { open } from "node:fs/promises";
 import { createOutputFileStream } from "../../utils/output-files.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateHead, truncateTail } from "./truncate.ts";
-import { createOutputDecoder, decodeOutputBuffer, type OutputDecoder } from "./windows-encoding.ts";
+import {
+	createOutputDecoder,
+	decodeHeadOutputBuffer,
+	decodeOutputBuffer,
+	type OutputDecoder,
+} from "./windows-encoding.ts";
 
 export interface OutputAccumulatorOptions {
 	maxLines?: number;
@@ -229,10 +234,9 @@ export class OutputAccumulator {
 			const tail = Buffer.alloc(tailBytes);
 			await file.read(head, 0, headBytes, 0);
 			await file.read(tail, 0, tailBytes, size - tailBytes);
-			// Cut at character boundaries: streaming decode holds back an incomplete trailing sequence,
-			// and the tail skips leading UTF-8 continuation bytes.
-			const headDecoder = createOutputDecoder(decoderOpts);
-			const headText = headDecoder.write(head);
+			// Cut at character boundaries: head drops an incomplete trailing sequence while
+			// preserving any non-ASCII partial line, and the tail skips leading UTF-8 continuation bytes.
+			const headText = decodeHeadOutputBuffer(head, decoderOpts);
 			let tailStart = 0;
 			while (tailStart < tail.length && (tail[tailStart]! & 0xc0) === 0x80) tailStart++;
 			const tailText = decodeOutputBuffer(tail.subarray(tailStart), decoderOpts);

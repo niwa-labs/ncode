@@ -392,4 +392,37 @@ describe('Item 26B: run_code store/load, deferred MCP unpacking, hyphen hint, an
     );
     expect(withStore).toContain('store(key, value, desc)');
   });
+
+  it('rolls back deletes in commitCodemodeWrites when isStillCommitted returns false', async () => {
+    const { store } = makeStore();
+    await store.commit('ses-rollback', 'turn-1', [
+      { key: 'keepMe', valueJson: JSON.stringify({ ok: true }) },
+    ]);
+
+    // Pre-cancelled commit must not delete existing keys.
+    const skipped = await store.commitCodemodeWrites(
+      'ses-rollback',
+      'turn-2',
+      { set: { next: 1 }, delete: ['keepMe'] },
+      { isStillCommitted: () => false },
+    );
+    expect(skipped).toEqual({ keys: [], bytes: 0 });
+    expect(await store.snapshot('ses-rollback')).toEqual({ keepMe: { ok: true } });
+
+    // Cancellation mid-commit (after append) must restore deleted keys too.
+    let calls = 0;
+    const midCancelled = await store.commitCodemodeWrites(
+      'ses-rollback',
+      'turn-3',
+      { set: { next: 2 }, delete: ['keepMe'] },
+      {
+        isStillCommitted: () => {
+          calls += 1;
+          return calls <= 3;
+        },
+      },
+    );
+    expect(midCancelled).toEqual({ keys: [], bytes: 0 });
+    expect(await store.snapshot('ses-rollback')).toEqual({ keepMe: { ok: true } });
+  });
 });

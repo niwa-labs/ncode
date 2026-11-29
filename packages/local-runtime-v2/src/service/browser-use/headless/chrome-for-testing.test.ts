@@ -151,6 +151,29 @@ describe('Chrome for Testing installer and launch options', () => {
         fetch: async () => new Response(new Uint8Array(zipBuffer), { status: 200 }),
       }),
     ).rejects.toThrow('unsafe archive entry');
+
+    // Also reject a two-step symlink chain where lexical paths stay inside root
+    // but the resolved realpath escapes the destination directory.
+    const symlinkChainZip = new JSZip();
+    symlinkChainZip.file('dir/sub', '..', { unixPermissions: 0o120777 });
+    symlinkChainZip.file('dir/sub/esc', '..', { unixPermissions: 0o120777 });
+    const chainBuffer = await symlinkChainZip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' });
+    const chainMd5 = createHash('md5').update(chainBuffer).digest('base64');
+    await expect(
+      ensureChromeForTesting({
+        cacheDir,
+        release: {
+          version: '156.0.8078.80',
+          archives: {
+            ...CHROME_FOR_TESTING_RELEASE.archives,
+            linux64: { bytes: chainBuffer.byteLength, md5: chainMd5 },
+          },
+        },
+        platform: 'linux',
+        arch: 'x64',
+        fetch: async () => new Response(new Uint8Array(chainBuffer), { status: 200 }),
+      }),
+    ).rejects.toThrow('unsafe archive symlink');
   });
 
   it('falls back to local Chrome when Chrome for Testing download fails and omits --headless=new in headed mode', async () => {

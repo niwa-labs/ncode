@@ -87,3 +87,45 @@ test('the bundled Codemode worker loads its QuickJS module and calls a tool', { 
   assert.equal(result.ok, true, result.error);
   assert.equal(result.value, '42');
 });
+
+test('the bundled Browser program worker loads quickjs.wasm, runs a page op, and persists state', { timeout: 15000 }, async (t) => {
+  const { Worker } = await import('node:worker_threads');
+  const worker = new Worker(new URL('../dist/browser-program-worker.js', import.meta.url));
+  t.after(() => worker.terminate());
+  const ops = [];
+  const done = await new Promise((resolve, reject) => {
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(new Error(`Browser program worker exited with code ${code}`)));
+    worker.on('message', (message) => {
+      if (message.type === 'op') {
+        const parsed = JSON.parse(message.opJson);
+        ops.push(parsed.op);
+        worker.postMessage({
+          type: 'op_result',
+          id: message.id,
+          resultJson: JSON.stringify({
+            ok: true,
+            value: {
+              currentTabId: 7,
+              panelVisible: false,
+              visibleTabId: null,
+              tabs: [{ tabId: 7, url: 'https://example.com', title: 'Example', owner: 'agent', current: true }],
+            },
+          }),
+        });
+      } else if (message.type === 'done') {
+        resolve(message);
+      }
+    });
+    worker.postMessage({
+      type: 'start',
+      code: 'const page = await browser.page(); state.tabId = page.tabId; return { tabId: page.tabId };',
+      maxHeapBytes: 64 * 1024 * 1024,
+      deadlineAt: Date.now() + 10_000,
+    });
+  });
+  assert.deepEqual(ops, ['tabs']);
+  assert.equal(done.ok, true, done.error?.message);
+  assert.equal(done.valueJson, '{"tabId":7}');
+  assert.equal(done.state?.json, '{"tabId":7}');
+});

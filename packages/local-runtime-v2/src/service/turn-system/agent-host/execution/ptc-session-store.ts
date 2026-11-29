@@ -411,11 +411,8 @@ export class PtcSessionStore {
     writes: CodemodeStoreWrites,
     options: PtcStoreCommitOptions = {},
   ): Promise<PtcStoreCommitResult> {
-    if (writes.delete.length > 0) {
-      const deleted = new Set(writes.delete);
-      await this.#enqueue(sessionId, async (state) => {
-        state.records = state.records.filter((record) => !deleted.has(record.key));
-      });
+    if (options.isStillCommitted && !options.isStillCommitted()) {
+      return { keys: [], bytes: 0 };
     }
     const entries: PtcStoreWriteEntry[] = [];
     for (const [key, value] of Object.entries(writes.set)) {
@@ -424,8 +421,30 @@ export class PtcSessionStore {
       const desc = writes.descriptions?.[key];
       entries.push({ key, valueJson, ...(desc !== undefined ? { desc } : {}) });
     }
+    for (const entry of entries) validatePtcStoreWrite(entry);
+
+    let removedRecords: PtcStoreRecord[] = [];
+    if (writes.delete.length > 0) {
+      const deleted = new Set(writes.delete);
+      await this.#enqueue(sessionId, async (state) => {
+        if (options.isStillCommitted && !options.isStillCommitted()) return;
+        removedRecords = state.records.filter((record) => deleted.has(record.key));
+        state.records = state.records.filter((record) => !deleted.has(record.key));
+      });
+    }
     if (entries.length === 0) return { keys: [], bytes: 0 };
-    return this.commit(sessionId, turnId, entries, options);
+    const committed = await this.commit(sessionId, turnId, entries, options);
+    if (
+      removedRecords.length > 0 &&
+      committed.keys.length === 0 &&
+      options.isStillCommitted &&
+      !options.isStillCommitted()
+    ) {
+      await this.#enqueue(sessionId, async (state) => {
+        state.records = [...state.records, ...removedRecords].sort((a, b) => a.seq - b.seq);
+      });
+    }
+    return committed;
   }
 
   /** Mark session for turn-survival rebuild on next `prepare()` (e.g. after `/rewind`). */

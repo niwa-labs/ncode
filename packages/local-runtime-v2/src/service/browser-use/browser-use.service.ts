@@ -106,8 +106,12 @@ export class LocalBrowserUseService implements BrowserUseService {
   resolveTurnCapability(input: BrowserUseTurnCapabilityInput): BrowserUseTurnCapability {
     const rawDelegate = this.options.adapter;
     const capabilities = rawDelegate?.getCapabilities?.();
+    const exposure =
+      this.options.activationMode === 'desktop-plugin' ? 'compact' : this.options.toolExposure;
     const programMode =
       input.ptc === true &&
+      process.env.ARCHON_BROWSER_PROGRAM !== '0' &&
+      exposure !== 'full' &&
       capabilities?.programOps === true &&
       capabilities.actions.includes('run_script');
     const shortSkill = this.options.readConfig().compactInspect === true;
@@ -147,8 +151,6 @@ export class LocalBrowserUseService implements BrowserUseService {
     });
     const liveAdapter = createLiveBrowserUseAdapter(workspaceAdapter, assertLiveAvailability);
     const receipt = bindTurnSkillReceipt(this.skillSessionStore, requiredSkill);
-    const exposure =
-      this.options.activationMode === 'desktop-plugin' ? 'compact' : this.options.toolExposure;
     const browserTools = buildLocalBrowserRuntimeTools(
       // Keep the live kill switch outside every action-specific adapter so a
       // revoked Turn performs no workspace I/O before failing closed.
