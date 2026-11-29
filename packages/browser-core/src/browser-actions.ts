@@ -1353,6 +1353,35 @@ export abstract class BrowserActionSupport extends BrowserActionTargetSupport {
       await delay(timeoutMs, session.commandSignal);
       return { success: true, kind: 'timeout', waitedMs: timeoutMs };
     }
+    if (kind === 'network') {
+      const filter = asString(input.filter);
+      const afterSequence = asNumber(input.afterSequence, 0);
+      const startedAt = Date.now();
+      const deadline = startedAt + timeoutMs;
+      while (Date.now() <= deadline) {
+        const snapshot = session.cdpHelper.getNetworkDiagnostics({
+          ...(filter ? { filter } : {}),
+          afterSequence,
+          limit: 1,
+        });
+        const entry = snapshot.entries[0];
+        if (entry) {
+          return {
+            success: true,
+            kind: 'network',
+            waitedMs: Date.now() - startedAt,
+            entry,
+            lastSequence: snapshot.lastSequence,
+          };
+        }
+        await delay(50, session.commandSignal);
+      }
+      return {
+        success: false,
+        code: 'ACTION_TIMEOUT',
+        error: 'Browser network wait condition timed out.',
+      };
+    }
     const selector = asString(input.selector);
     const text = asString(input.text);
     const url = asString(input.url);

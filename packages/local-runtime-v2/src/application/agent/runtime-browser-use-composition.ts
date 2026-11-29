@@ -2,7 +2,13 @@ import {
   initializeBrowserUseService,
   type BrowserUseService,
 } from '../../service/browser-use/index.js';
-import { parseRequestMediaConfig, type RequestMediaSettings } from '@mavis/config';
+import {
+  parseRequestMediaConfig,
+  resolveBrowserScreenshotPtcAuto,
+  resolveCompactInspect,
+  type BrowserConfig,
+  type RequestMediaSettings,
+} from '@mavis/config';
 
 type BrowserUseServiceOptions = Parameters<typeof initializeBrowserUseService>[0];
 
@@ -20,6 +26,7 @@ export interface RuntimeBrowserUseOptions {
         readonly configBuilder: {
           config(): {
             readonly beta?: RuntimeBrowserUseBetaConfig;
+            readonly browser?: BrowserConfig;
             /** М1: parsed `requestMedia` block; the screenshot encoder reads its image limits. */
             readonly requestMedia?: RequestMediaSettings;
           };
@@ -51,7 +58,8 @@ export function createRuntimeBrowserUseComposition(
     ...(options.browserUse?.adapter ? { adapter: options.browserUse.adapter } : {}),
     ...(options.browserUse?.toolExposure ? { toolExposure: options.browserUse.toolExposure } : {}),
     readConfig: () => {
-      const beta = options.compatibility.agentHost.preparation.configBuilder.config().beta;
+      const config = options.compatibility.agentHost.preparation.configBuilder.config();
+      const beta = config.beta;
       return {
         ...(beta?.filePanelBrowser === undefined
           ? {}
@@ -61,6 +69,8 @@ export function createRuntimeBrowserUseComposition(
         // an absent `beta.browserUseTooling` is not an opt-out. The e2e
         // "daemon-shape catalog carries the browser tool" pin depends on it.
         browserUseToolingEnabled: beta?.browserUseTooling !== false,
+        compactInspect: resolveCompactInspect(config.browser?.compactInspect),
+        ptcPostActionScreenshot: resolveBrowserScreenshotPtcAuto(config.browser?.screenshot),
       };
     },
     // М1: the user's `requestMedia` block (parsed into the conversation

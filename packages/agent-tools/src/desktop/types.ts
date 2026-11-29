@@ -70,6 +70,8 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
   readonly parentAgentConfig?: IAgentConfig;
   /** Native files explicitly attached by the user in this turn. */
   readonly browserAssets?: readonly LocalBrowserAsset[];
+  /** Marks a Browser call as belonging to an ephemeral subagent session whose pages close on turn_end. */
+  readonly browserEphemeral?: boolean;
   /**
    * Skills successfully read during this turn. The host supplies one mutable
    * set shared by the skill and Browser tools; legacy/test hosts may omit it.
@@ -229,13 +231,17 @@ export type LocalBrowserToolAction =
   | 'query'
   | 'navigate'
   | 'open_tab'
-  | 'return_to_previous_tab'
+  | 'list_tabs'
+  | 'select_tab'
+  | 'close_tab'
+  | 'mark_tab'
   | 'back'
   | 'forward'
   | 'reload'
   | 'click'
   | 'click_and_wait_for_navigation'
   | 'double_click'
+  | 'triple_click'
   | 'drag'
   | 'fill'
   | 'type'
@@ -253,12 +259,24 @@ export type LocalBrowserToolAction =
   | 'paste'
   | 'verify_text'
   | 'inspect_editable_targets'
-  | 'run_script';
+  | 'run_script'
+  | 'get_js_dialog'
+  | 'handle_js_dialog'
+  | 'program_op';
+
+export interface BrowserLifecycleEvent {
+  readonly type: 'turn_end' | 'program_start' | 'program_end';
+  readonly sessionId: string;
+  readonly turnId?: string;
+  readonly ephemeral?: boolean;
+}
 
 export interface LocalBrowserAdapter {
   getCapabilities?(): BrowserProviderCapabilities;
   /** Release provider-owned resources after the logical chat session is deleted. */
-  disposeSession?(sessionId: string): Promise<void>;
+  disposeSession?(sessionId: string, options?: { readonly keepDownloads?: boolean }): Promise<void>;
+  /** Deliver runtime turn/program lifecycle signals so providers can release leases and clean up temporary tabs. */
+  notifyLifecycle?(event: BrowserLifecycleEvent): void;
   execute(
     ctx: LocalRuntimeToolContext,
     action: LocalBrowserToolAction,
@@ -273,6 +291,8 @@ export interface BrowserProviderCapabilities {
   readonly actions: readonly LocalBrowserToolAction[];
   /** Whether a user can safely take over the provider's current visible Browser surface. */
   readonly interactiveTakeover?: boolean;
+  /** Whether the provider handles `program_op` calls for Browser programs (`browser-program-worker`). */
+  readonly programOps?: boolean;
 }
 
 export type ModelVerdict = 'pass' | 'fail' | 'partial';

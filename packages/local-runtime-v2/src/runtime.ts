@@ -1,3 +1,4 @@
+import { resolveBrowserReadV2 } from "@mavis/config";
 import { DeferredRuntimeConversation } from "@mavis/conversation-contract";
 import {
   LocalQuestionnaireService,
@@ -1349,14 +1350,34 @@ function resolveDefaultBrowserProvider(
   options: LocalRuntimeProductHostOptions,
 ): HeadlessChromeBrowserProvider | undefined {
   if (options.browserAdapter) return undefined;
-  const configured = options.configGetter?.().beta?.browserUseTooling;
+  const config = options.configGetter?.();
+  const configured = config?.beta?.browserUseTooling;
   if (configured === false) return undefined;
   const chromePath =
-    options.configGetter?.().browser?.chromePath?.trim() ||
-    process.env.MCODE_CHROME_PATH?.trim();
+    process.env.MCODE_CHROME_PATH?.trim() || config?.browser?.chromePath?.trim();
+  const useSwiftShader =
+    process.env.MCODE_BROWSER_USE_SWIFTSHADER?.trim().toLowerCase() === "true";
+  const headlessEnv = process.env.MCODE_BROWSER_HEADLESS?.trim().toLowerCase();
+  const headless =
+    headlessEnv === "true" || headlessEnv === "false"
+      ? headlessEnv === "true"
+      : config?.browser?.headless;
+  const browserReadV2 = resolveBrowserReadV2(config?.beta?.browserReadV2);
   return new HeadlessChromeBrowserProvider({
-    dataDir: join(options.dataDir, "browser"),
+    dataDir: options.dataDir,
+    chromeForTestingDir: join(options.dataDir, "browser", "chrome-for-testing"),
     ...(chromePath ? { chromePath } : {}),
+    ...(browserReadV2 ? { browserReadV2: true } : {}),
+    ...(headless === false ? { headless: false } : {}),
+    ...(useSwiftShader
+      ? {
+          extraArgs: [
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+          ],
+        }
+      : {}),
   });
 }
 

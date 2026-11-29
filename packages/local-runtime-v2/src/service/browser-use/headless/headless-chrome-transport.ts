@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, chmod, mkdir, readFile, rm } from 'node:fs/promises';
-import { platform } from 'node:os';
+import { access, chmod, mkdir, open, readFile, readlink, rm, statfs } from 'node:fs/promises';
+import { hostname, platform } from 'node:os';
 import { join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -13,6 +13,7 @@ import type {
   BrowserTransportEvent,
   BrowserTransportEventListener,
 } from '@mavis/browser-core';
+import { ensureChromeForTesting, type EnsureChromeForTestingOptions } from './chrome-for-testing.js';
 import { CdpConnection } from './headless-cdp-connection.js';
 
 const DEFAULT_VIEWPORT = { width: 1280, height: 900 };
@@ -20,7 +21,17 @@ const STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 const PROCESS_EXIT_TIMEOUT_MS = 3_000;
+const MIN_SHARED_MEMORY_BYTES = 256 * 1024 * 1024;
+const PREPARED_RELATED_PAGE_EXPIRY_MS = 180_000;
+const MAX_PREPARED_RELATED_PAGES = 8;
 const CHROME_PROFILE_LOCK_NAMES = ['SingletonCookie', 'SingletonLock', 'SingletonSocket'] as const;
+
+export class ChromeStartupError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ChromeStartupError';
+  }
+}
 
 export function resolveChromeSandboxArgs(
   runtimePlatform: NodeJS.Platform,
@@ -30,6 +41,49 @@ export function resolveChromeSandboxArgs(
   // Prefer a usable native-headless provider and scope the compatibility flag
   // strictly to that platform/user combination.
   return runtimePlatform === 'linux' && effectiveUserId === 0 ? ['--no-sandbox'] : [];
+}
+
+/** Add `--disable-dev-shm-usage` on Linux containers with tiny `/dev/shm` (< 256 MiB). */
+export async function resolveChromeSharedMemoryArgs(
+  runtimePlatform: NodeJS.Platform = platform(),
+): Promise<readonly string[]> {
+  if (runtimePlatform !== 'linux') return [];
+  try {
+    const info = await statfs('/dev/shm');
+    const totalBytes = Number(info.bsize) * Number(info.blocks);
+    return Number.isFinite(totalBytes) && totalBytes > 0 && totalBytes < MIN_SHARED_MEMORY_BYTES
+      ? ['--disable-dev-shm-usage']
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function buildChromeLaunchArgs(options: {
+  readonly userDataDir: string;
+  readonly downloadDir: string;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly headless: boolean;
+  readonly platformArgs: readonly string[];
+  readonly extraArgs?: readonly string[];
+}): string[] {
+  return [
+    ...(options.headless ? ['--headless=new'] : []),
+    '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
+    `--user-data-dir=${options.userDataDir}`,
+    `--download-default-directory=${options.downloadDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-sync',
+    '--disable-features=Translate,MediaRouter',
+    ...options.platformArgs,
+    `--window-size=${options.viewport.width},${options.viewport.height}`,
+    'about:blank',
+    ...(options.extraArgs ?? []),
+  ];
 }
 
 /** Create or repair a provider-owned Browser directory as private on POSIX hosts. */
@@ -54,6 +108,44 @@ export async function isChromeExecutableCandidate(
   }
 }
 
+/** Check whether another live Chrome process currently holds this profile directory. */
+export async function isChromeProfileLocked(
+  userDataDir: string,
+  runtimePlatform: NodeJS.Platform = platform(),
+): Promise<boolean> {
+  if (runtimePlatform === 'win32') {
+    try {
+      const handle = await open(join(userDataDir, 'lockfile'), 'r+');
+      await handle.close();
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
+    }
+  }
+  let target: string;
+  try {
+    target = await readlink(join(userDataDir, 'SingletonLock'));
+  } catch {
+    return false;
+  }
+  const separatorIndex = target.lastIndexOf('-');
+  const pid = Number(target.slice(separatorIndex + 1));
+  if (
+    separatorIndex <= 0 ||
+    target.slice(0, separatorIndex) !== hostname() ||
+    !Number.isInteger(pid) ||
+    pid <= 0
+  ) {
+    return true;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code !== 'ESRCH';
+  }
+}
+
 /** Parse the endpoint Chrome writes for its atomically allocated debugging port. */
 export function parseDevToolsActivePort(contents: string): string | null {
   const [portLine, pathLine] = contents.split(/\r?\n/u);
@@ -66,12 +158,103 @@ export function parseDevToolsActivePort(contents: string): string | null {
 
 export interface HeadlessChromeLaunchOptions {
   readonly chromePath?: string;
+  readonly chromeForTestingDir?: string;
   readonly dataDir: string;
   readonly userDataDir?: string;
   readonly downloadDir?: string;
   readonly viewport?: { width: number; height: number };
+  readonly headless?: boolean;
   readonly extraArgs?: readonly string[];
   readonly commandTimeoutMs?: number;
+}
+
+export function resolveHeadlessDownloadDirectory(options: {
+  readonly dataDir: string;
+  readonly downloadDir?: string;
+}): string {
+  return options.downloadDir ?? join(options.dataDir, 'browser', 'headless', 'downloads');
+}
+
+export interface ChromeResolutionStrategy {
+  ensureChromeForTesting(options: EnsureChromeForTestingOptions): Promise<string>;
+  findLocalChrome(): Promise<string | undefined>;
+}
+
+const defaultChromeResolutionStrategy: ChromeResolutionStrategy = {
+  ensureChromeForTesting,
+  findLocalChrome: async () => {
+    for (const candidate of resolveDefaultChromeCandidates()) {
+      if (await isChromeExecutableCandidate(candidate)) return candidate;
+    }
+    return undefined;
+  },
+};
+
+const fallbackLocalChromeByCacheDir = new Map<string, string>();
+
+export function resetChromeResolutionFallbackCacheForTest(): void {
+  fallbackLocalChromeByCacheDir.clear();
+}
+
+export async function resolveChromeExecutable(
+  options: { readonly chromePath?: string; readonly chromeForTestingDir?: string },
+  signal?: AbortSignal,
+  strategy: ChromeResolutionStrategy = defaultChromeResolutionStrategy,
+): Promise<string> {
+  if (options.chromePath?.trim()) return options.chromePath.trim();
+  const cacheDir = options.chromeForTestingDir ?? '';
+  const cachedFallback = fallbackLocalChromeByCacheDir.get(cacheDir);
+  if (cachedFallback) return cachedFallback;
+
+  let cftError: unknown;
+  if (cacheDir) {
+    try {
+      return await strategy.ensureChromeForTesting({
+        cacheDir,
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      throwIfAborted(signal);
+      cftError = error;
+    }
+  }
+
+  const localChrome = await strategy.findLocalChrome();
+  if (localChrome) {
+    if (cacheDir) fallbackLocalChromeByCacheDir.set(cacheDir, localChrome);
+    return localChrome;
+  }
+
+  if (cftError !== undefined) {
+    const reason = cftError instanceof Error ? cftError.message : String(cftError);
+    throw new Error(
+      `Chrome executable not found: Chrome for Testing is unavailable (${reason}) and no local Chrome was found; configure browser.chromePath or set MCODE_CHROME_PATH`,
+      { cause: cftError },
+    );
+  }
+  throw new Error(
+    'Chrome executable not found; configure browser.chromePath or set MCODE_CHROME_PATH',
+  );
+}
+
+async function resolveStartupFallbackChrome(
+  error: unknown,
+  context: {
+    readonly chromePath: string;
+    readonly chromeForTestingDir?: string;
+    readonly userDataDir: string;
+  },
+  signal: AbortSignal | undefined,
+  strategy: ChromeResolutionStrategy,
+): Promise<string | undefined> {
+  if (!(error instanceof ChromeStartupError) || signal?.aborted) return undefined;
+  const cacheKey = context.chromeForTestingDir ?? '';
+  if (fallbackLocalChromeByCacheDir.get(cacheKey) === context.chromePath) return undefined;
+  if (await isChromeProfileLocked(context.userDataDir)) return undefined;
+  const localChrome = await strategy.findLocalChrome();
+  if (!localChrome || localChrome === context.chromePath) return undefined;
+  if (cacheKey) fallbackLocalChromeByCacheDir.set(cacheKey, localChrome);
+  return localChrome;
 }
 
 /** Only the page session or one of its known child-frame sessions is owned by a page. */
@@ -118,6 +301,7 @@ export function isHeadlessSessionAlreadyAbsentError(error: unknown): boolean {
 export interface HeadlessChromePage {
   readonly targetId: string;
   readonly transport: BrowserPageTransport;
+  pendingJavaScriptDialog(): Record<string, unknown> | undefined;
   waitForReady(
     timeoutMs?: number,
     signal?: AbortSignal,
@@ -126,9 +310,18 @@ export interface HeadlessChromePage {
   close(): Promise<void>;
 }
 
-interface RelatedPageTarget {
-  readonly targetId: string;
-  readonly sessionId: string;
+interface PreparedRelatedPage {
+  readonly openerTargetId: string;
+  readonly page: HeadlessChromePageImpl;
+  readonly ready: Promise<void>;
+  readonly sequence: number;
+  readonly expiry?: ReturnType<typeof setTimeout>;
+}
+
+export interface TakeRelatedPageOptions {
+  readonly openedAfter: number;
+  readonly targetId?: string;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -140,6 +333,8 @@ export class HeadlessChromeBrowser {
   private readonly process: ChildProcess;
   private readonly connection: CdpConnection;
   private readonly pages = new Set<HeadlessChromePageImpl>();
+  private readonly preparedRelatedPages = new Map<string, PreparedRelatedPage>();
+  private relatedPageSequence = 0;
   private readonly unexpectedExitListeners = new Set<(error: Error) => void>();
   private closed = false;
   private closePromise: Promise<void> | undefined;
@@ -165,6 +360,7 @@ export class HeadlessChromeBrowser {
     connection: CdpConnection,
     private readonly downloadDir: string,
     private readonly userDataDir: string,
+    private readonly headed = false,
   ) {
     this.process = process;
     this.connection = connection;
@@ -175,37 +371,69 @@ export class HeadlessChromeBrowser {
   static async launch(
     options: HeadlessChromeLaunchOptions,
     signal?: AbortSignal,
+    strategy: ChromeResolutionStrategy = defaultChromeResolutionStrategy,
   ): Promise<HeadlessChromeBrowser> {
     throwIfAborted(signal);
-    const chromePath = await resolveChromePath(options.chromePath);
-    throwIfAborted(signal);
+    const chromePath = await resolveChromeExecutable(
+      {
+        ...(options.chromePath ? { chromePath: options.chromePath } : {}),
+        ...(options.chromeForTestingDir ? { chromeForTestingDir: options.chromeForTestingDir } : {}),
+      },
+      signal,
+      strategy,
+    );
     const userDataDir =
       options.userDataDir ?? join(options.dataDir, 'browser', 'headless', 'profile');
-    const downloadDir =
-      options.downloadDir ?? join(options.dataDir, 'browser', 'headless', 'downloads');
+    try {
+      return await HeadlessChromeBrowser.start(chromePath, userDataDir, options, signal);
+    } catch (error) {
+      if (options.chromePath?.trim()) throw error;
+      const fallbackPath = await resolveStartupFallbackChrome(
+        error,
+        {
+          chromePath,
+          chromeForTestingDir: options.chromeForTestingDir,
+          userDataDir,
+        },
+        signal,
+        strategy,
+      );
+      if (!fallbackPath) throw error;
+      try {
+        return await HeadlessChromeBrowser.start(fallbackPath, userDataDir, options, signal);
+      } catch (fallbackError) {
+        throw new Error(
+          `${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)} (local Chrome ${fallbackPath}, after Chrome for Testing ${chromePath} failed to start: ${error instanceof Error ? error.message : String(error)})`,
+          { cause: error },
+        );
+      }
+    }
+  }
+
+  private static async start(
+    chromePath: string,
+    userDataDir: string,
+    options: HeadlessChromeLaunchOptions,
+    signal?: AbortSignal,
+  ): Promise<HeadlessChromeBrowser> {
+    throwIfAborted(signal);
+    const downloadDir = resolveHeadlessDownloadDirectory(options);
     await ensurePrivateBrowserDirectory(options.dataDir);
     await ensurePrivateBrowserDirectory(userDataDir);
     await ensurePrivateBrowserDirectory(downloadDir);
     const devToolsActivePortPath = join(userDataDir, 'DevToolsActivePort');
     await rm(devToolsActivePortPath, { force: true });
-    const viewport = options.viewport ?? DEFAULT_VIEWPORT;
-    const args = [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      '--remote-debugging-address=127.0.0.1',
-      `--user-data-dir=${userDataDir}`,
-      `--download-default-directory=${downloadDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-sync',
-      '--disable-features=Translate,MediaRouter',
-      ...resolveChromeSandboxArgs(platform(), process.geteuid?.()),
-      `--window-size=${viewport.width},${viewport.height}`,
-      'about:blank',
-      ...(options.extraArgs ?? []),
-    ];
+    const args = buildChromeLaunchArgs({
+      userDataDir,
+      downloadDir,
+      viewport: options.viewport ?? DEFAULT_VIEWPORT,
+      headless: options.headless !== false,
+      platformArgs: [
+        ...resolveChromeSandboxArgs(platform(), process.geteuid?.()),
+        ...(await resolveChromeSharedMemoryArgs(platform())),
+      ],
+      ...(options.extraArgs ? { extraArgs: options.extraArgs } : {}),
+    });
     const child = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'ignore'] });
     try {
       const endpoint = await waitForDevToolsEndpoint(child, devToolsActivePortPath, signal);
@@ -215,7 +443,15 @@ export class HeadlessChromeBrowser {
         signal,
       );
       throwIfAborted(signal);
-      return new HeadlessChromeBrowser(child, connection, downloadDir, userDataDir);
+      const browser = new HeadlessChromeBrowser(
+        child,
+        connection,
+        downloadDir,
+        userDataDir,
+        options.headless === false,
+      );
+      await browser.holdNewPagesUntilEnabled(signal);
+      return browser;
     } catch (error) {
       await terminateChildProcess(child).catch(() => undefined);
       // This launch never acquired ownership when Chrome rejected an already
@@ -275,39 +511,67 @@ export class HeadlessChromeBrowser {
     return this.downloadDir;
   }
 
+  relatedPageCheckpoint(): number {
+    return this.relatedPageSequence;
+  }
+
   async takeRelatedPage(
     openerTargetId: string,
-    signal?: AbortSignal,
+    options: TakeRelatedPageOptions | AbortSignal | undefined,
   ): Promise<HeadlessChromePage | undefined> {
+    const normalized: TakeRelatedPageOptions =
+      options && 'openedAfter' in options
+        ? options
+        : { openedAfter: 0, ...(options ? { signal: options } : {}) };
     this.assertOpen();
-    throwIfAborted(signal);
+    throwIfAborted(normalized.signal);
     if (![...this.pages].some((page) => page.targetId === openerTargetId)) return undefined;
-    const targets = await this.connection.send<{
-      targetInfos?: Array<{
-        targetId?: string;
-        type?: string;
-        openerId?: string;
-      }>;
-    }>('Target.getTargets', undefined, undefined, { signal });
-    const ownedTargetIds = new Set([...this.pages].map((page) => page.targetId));
-    const relatedTarget = targets.targetInfos?.find(
-      (target) =>
-        target.type === 'page' &&
-        target.openerId === openerTargetId &&
-        typeof target.targetId === 'string' &&
-        !ownedTargetIds.has(target.targetId),
+    const prepared = this.findPreparedRelatedPage(
+      openerTargetId,
+      normalized.openedAfter,
+      normalized.targetId,
     );
-    if (!relatedTarget?.targetId) return undefined;
-    const attached = await this.connection.send<{ sessionId: string }>(
-      'Target.attachToTarget',
-      { targetId: relatedTarget.targetId, flatten: true },
-      undefined,
-      { signal },
-    );
-    return this.adoptRelatedPage(
-      { targetId: relatedTarget.targetId, sessionId: attached.sessionId },
-      signal,
-    );
+    if (!prepared) return undefined;
+    this.takePreparedRelatedPage(prepared.page.targetId);
+    this.pages.add(prepared.page);
+    try {
+      await prepared.ready;
+      throwIfAborted(normalized.signal);
+      return prepared.page;
+    } catch (error) {
+      this.pages.delete(prepared.page);
+      await prepared.page.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  watchRelatedPageDialog(
+    openerTargetId: string,
+    openedAfter: number,
+  ): { readonly opened: Promise<string>; readonly dispose: () => void } {
+    let resolveOpened: (targetId: string) => void = () => undefined;
+    const opened = new Promise<string>((resolvePromise) => {
+      resolveOpened = resolvePromise;
+    });
+    const scan = (): void => {
+      for (const prepared of this.preparedRelatedPages.values()) {
+        if (
+          prepared.openerTargetId === openerTargetId &&
+          prepared.sequence > openedAfter &&
+          prepared.page.pendingJavaScriptDialog()
+        ) {
+          resolveOpened(prepared.page.targetId);
+          return;
+        }
+      }
+    };
+    const dispose = this.connection.onEvent((event) => {
+      if (event.method === 'Page.javascriptDialogOpening') {
+        queueMicrotask(scan);
+      }
+    });
+    scan();
+    return { opened, dispose };
   }
 
   onUnexpectedExit(listener: (error: Error) => void): () => void {
@@ -330,10 +594,13 @@ export class HeadlessChromeBrowser {
 
   private async closeOwnedResources(): Promise<void> {
     try {
-      await Promise.allSettled([...this.pages].map((page) => page.close()));
+      const preparedPages = [...this.preparedRelatedPages.keys()].flatMap(
+        (targetId) => this.takePreparedRelatedPage(targetId)?.page ?? [],
+      );
+      await Promise.allSettled([...this.pages, ...preparedPages].map((page) => page.close()));
       await this.connection.close().catch(() => undefined);
       await terminateChildProcess(this.process);
-      await removeChromeProfileLocks(this.userDataDir);
+      await removeChromeProfileLocks(this.userDataDir, this.process.pid);
     } finally {
       this.process.removeListener('error', this.processErrorListener);
       this.process.removeListener('exit', this.processExitListener);
@@ -341,29 +608,100 @@ export class HeadlessChromeBrowser {
     }
   }
 
-  private async adoptRelatedPage(
-    target: RelatedPageTarget,
-    signal?: AbortSignal,
-  ): Promise<HeadlessChromePage> {
-    this.assertOpen();
-    throwIfAborted(signal);
+  private findPreparedRelatedPage(
+    openerTargetId: string,
+    openedAfter: number,
+    targetId?: string,
+  ): PreparedRelatedPage | undefined {
+    for (const prepared of this.preparedRelatedPages.values()) {
+      if (prepared.openerTargetId !== openerTargetId || prepared.sequence <= openedAfter) continue;
+      if (targetId !== undefined && prepared.page.targetId !== targetId) continue;
+      return prepared;
+    }
+    return undefined;
+  }
+
+  private takePreparedRelatedPage(targetId: string): PreparedRelatedPage | undefined {
+    const prepared = this.preparedRelatedPages.get(targetId);
+    if (!prepared) return undefined;
+    this.preparedRelatedPages.delete(targetId);
+    if (prepared.expiry) clearTimeout(prepared.expiry);
+    return prepared;
+  }
+
+  private discardPreparedRelatedPage(targetId: string): void {
+    void this.takePreparedRelatedPage(targetId)?.page.close().catch(() => undefined);
+  }
+
+  private async holdNewPagesUntilEnabled(signal?: AbortSignal): Promise<void> {
+    this.connection.onEvent((event) => this.handleBrowserTargetEvent(event));
+    await this.connection.send(
+      'Target.setAutoAttach',
+      {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{ type: 'page' }],
+      },
+      undefined,
+      signal ? { signal } : undefined,
+    );
+  }
+
+  private handleBrowserTargetEvent(event: BrowserTransportEvent): void {
+    if (event.sessionId) return;
+    const params = asRecord(event.params);
+    if (event.method === 'Target.detachedFromTarget') {
+      const targetId = asString(params.targetId);
+      if (targetId) this.discardPreparedRelatedPage(targetId);
+      return;
+    }
+    if (event.method !== 'Target.attachedToTarget' || params.waitingForDebugger !== true) return;
+    const childSessionId = asString(params.sessionId);
+    const targetInfo = asRecord(params.targetInfo);
+    const targetId = asString(targetInfo.targetId);
+    const openerId = asString(targetInfo.openerId);
+    if (!childSessionId || !targetId) return;
+
+    const resumeTarget = () =>
+      this.connection
+        .send('Runtime.runIfWaitingForDebugger', undefined, childSessionId)
+        .catch(() => undefined);
+
+    if (this.closed || ![...this.pages].some((page) => page.targetId === openerId)) {
+      void resumeTarget().then(() =>
+        this.connection
+          .send('Target.detachFromTarget', { sessionId: childSessionId })
+          .catch(() => undefined),
+      );
+      return;
+    }
+
     const page = new HeadlessChromePageImpl(
       this.connection,
-      target.targetId,
-      target.sessionId,
+      targetId,
+      childSessionId,
       this.downloadDir,
       () => this.pages.size === 1,
       (closedPage) => this.pages.delete(closedPage),
     );
-    this.pages.add(page);
-    try {
-      await page.enable(signal);
-      throwIfAborted(signal);
-      return page;
-    } catch (error) {
-      this.pages.delete(page);
-      await page.close().catch(() => undefined);
-      throw error;
+    const ready = page.enable(undefined, resumeTarget);
+    void ready.catch(() => resumeTarget());
+    this.relatedPageSequence += 1;
+    const expiry = this.headed
+      ? undefined
+      : setTimeout(() => this.discardPreparedRelatedPage(targetId), PREPARED_RELATED_PAGE_EXPIRY_MS);
+    expiry?.unref?.();
+    this.preparedRelatedPages.set(targetId, {
+      openerTargetId: openerId,
+      page,
+      ready,
+      sequence: this.relatedPageSequence,
+      ...(expiry ? { expiry } : {}),
+    });
+    if (!this.headed && this.preparedRelatedPages.size > MAX_PREPARED_RELATED_PAGES) {
+      const [oldest] = this.preparedRelatedPages.keys();
+      if (oldest) this.discardPreparedRelatedPage(oldest);
     }
   }
 
@@ -417,7 +755,13 @@ function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boole
   });
 }
 
-async function removeChromeProfileLocks(userDataDir: string): Promise<void> {
+async function removeChromeProfileLocks(
+  userDataDir: string,
+  ownPid: number | undefined,
+): Promise<void> {
+  const lockTarget = await readlink(join(userDataDir, 'SingletonLock')).catch(() => undefined);
+  const ownedBySelf = ownPid !== undefined && lockTarget === `${hostname()}-${ownPid}`;
+  if (!ownedBySelf && (await isChromeProfileLocked(userDataDir))) return;
   await Promise.all(
     CHROME_PROFILE_LOCK_NAMES.map((name) =>
       rm(join(userDataDir, name), { force: true, recursive: true }).catch(() => undefined),
@@ -429,6 +773,7 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
   private closed = false;
   private readonly attachedFrames = new Map<string, BrowserAttachedFrame>();
   private eventDisposer: (() => void) | undefined;
+  private openDialog: Record<string, unknown> | undefined;
 
   constructor(
     private readonly connection: CdpConnection,
@@ -443,34 +788,42 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
     return this;
   }
 
-  async enable(signal?: AbortSignal): Promise<void> {
+  pendingJavaScriptDialog(): Record<string, unknown> | undefined {
+    return this.openDialog;
+  }
+
+  async enable(signal?: AbortSignal, onEnabled?: () => Promise<unknown>): Promise<void> {
     this.eventDisposer?.();
-    this.eventDisposer = this.connection.onEvent((event) => this.trackAttachedTarget(event));
+    this.eventDisposer = this.connection.onEvent((event) => {
+      this.trackAttachedTarget(event);
+      this.trackOpenDialog(event);
+    });
     const options = signal ? { signal } : undefined;
-    // Keep auto-attach scoped to this already-attached page session. A
-    // browser-level command would also attach unrelated top-level tabs and
-    // would require a second global target demultiplexer in this provider.
-    await this.send(
-      'Target.setAutoAttach',
-      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
-      undefined,
-      options,
-    );
-    await this.send('Page.enable', undefined, undefined, options);
-    await this.send('Runtime.enable', undefined, undefined, options);
-    await this.send('DOM.enable', undefined, undefined, options);
-    await this.send('Network.enable', undefined, undefined, options).catch((error) => {
+    const ignoreUnlessAborted = (error: unknown): void => {
       if (signal?.aborted) throw error;
-    });
-    await this.send('Page.setLifecycleEventsEnabled', { enabled: true }, undefined, options);
-    await this.send(
-      'Page.setDownloadBehavior',
-      { behavior: 'allow', downloadPath: this.downloadDir },
-      undefined,
-      options,
-    ).catch((error) => {
-      if (signal?.aborted) throw error;
-    });
+    };
+    const steps: Promise<unknown>[] = [
+      // Keep auto-attach scoped to this already-attached page session.
+      this.send(
+        'Target.setAutoAttach',
+        { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        undefined,
+        options,
+      ),
+      this.send('Page.enable', undefined, undefined, options),
+      this.send('Runtime.enable', undefined, undefined, options),
+      this.send('DOM.enable', undefined, undefined, options),
+      this.send('Network.enable', undefined, undefined, options).catch(ignoreUnlessAborted),
+      this.send('Page.setLifecycleEventsEnabled', { enabled: true }, undefined, options),
+      this.send(
+        'Page.setDownloadBehavior',
+        { behavior: 'allow', downloadPath: this.downloadDir },
+        undefined,
+        options,
+      ).catch(ignoreUnlessAborted),
+    ];
+    if (onEnabled) steps.push(onEnabled());
+    await Promise.all(steps);
   }
 
   send<T = unknown>(
@@ -535,9 +888,6 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
   onEvent(listener: BrowserTransportEventListener): () => void {
     return this.connection.onEvent((event) => {
       if (isHeadlessBrowserDownloadEvent(event.method, event.sessionId)) {
-        // Browser.download* events have no target session. Until the browser
-        // owner maintains frame/guid ownership, forwarding them while sibling
-        // pages are alive could attribute a background download to this page.
         if (!this.canRouteBrowserDownloadEvent()) return;
       } else if (
         event.sessionId !== this.sessionId &&
@@ -564,9 +914,14 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
     throwIfAborted(signal);
     const deadline = Date.now() + Math.max(1_000, Math.min(120_000, Math.floor(timeoutMs)));
     let navigationFailure: string | undefined;
+    let pollAbort = new AbortController();
     const dispose = this.onEvent((event) => {
-      if (event.method !== 'Network.loadingFailed') return;
       if (!isHeadlessRootSessionEvent(event.sessionId, this.sessionId)) return;
+      if (event.method === 'Page.javascriptDialogOpening') {
+        pollAbort.abort();
+        return;
+      }
+      if (event.method !== 'Network.loadingFailed') return;
       const params = asRecord(event.params);
       if (asString(params.type) !== 'Document' || params.canceled === true) return;
       navigationFailure = asString(params.errorText) || 'Document navigation failed';
@@ -575,12 +930,19 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
       while (Date.now() <= deadline) {
         throwIfAborted(signal);
         if (navigationFailure) throw new Error(`NAVIGATION_FAILED: ${navigationFailure}`);
+        if (this.openDialog) {
+          return {
+            url: asString(this.openDialog.url),
+            readyState: 'dialog',
+          };
+        }
+        pollAbort = new AbortController();
         try {
           const state = await this.evaluate<{ url: string; readyState: string }>(
             '({ url: location.href, readyState: document.readyState })',
             {
               timeoutMs: Math.min(5_000, Math.max(1, deadline - Date.now())),
-              ...(signal ? { signal } : {}),
+              signal: signal ? AbortSignal.any([signal, pollAbort.signal]) : pollAbort.signal,
             },
           );
           if (
@@ -607,10 +969,6 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
     try {
       await this.connection.send('Target.detachFromTarget', { sessionId: previousSessionId });
     } catch (error) {
-      // If Chrome already discarded the old session, isolation is proven and
-      // attaching a replacement is idempotent. Timeouts, socket failures and
-      // all other protocol errors leave the old command uncertain and must
-      // poison the Core session instead of being reported as recovery success.
       if (!isHeadlessSessionAlreadyAbsentError(error)) throw error;
     }
     const attached = await this.connection.send<{ sessionId: string }>('Target.attachToTarget', {
@@ -619,6 +977,7 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
     });
     this.sessionId = attached.sessionId;
     this.attachedFrames.clear();
+    this.openDialog = undefined;
     await this.enable();
   }
 
@@ -639,6 +998,20 @@ class HeadlessChromePageImpl implements HeadlessChromePage {
 
   private assertOpen(): void {
     if (this.closed) throw new Error('Headless Chrome page is closed');
+  }
+
+  private trackOpenDialog(event: BrowserTransportEvent): void {
+    if (!isHeadlessRootSessionEvent(event.sessionId, this.sessionId)) return;
+    if (event.method === 'Page.javascriptDialogOpening') {
+      this.openDialog = asRecord(event.params);
+    } else if (event.method === 'Page.javascriptDialogClosed') {
+      this.openDialog = undefined;
+    } else if (
+      event.method === 'Page.frameNavigated' &&
+      !asRecord(asRecord(event.params).frame).parentId
+    ) {
+      this.openDialog = undefined;
+    }
   }
 
   private trackAttachedTarget(event: BrowserTransportEvent): void {
@@ -703,10 +1076,10 @@ async function waitForDevToolsEndpoint(
     while (Date.now() < deadline) {
       throwIfAborted(signal);
       if (processError) {
-        throw new Error(`CHROME_START_FAILED: ${processError.message}`);
+        throw new ChromeStartupError(`CHROME_START_FAILED: ${processError.message}`);
       }
       if (childProcessExited(child)) {
-        throw new Error(
+        throw new ChromeStartupError(
           `Chrome exited during startup (${child.exitCode !== null ? `code ${child.exitCode}` : `signal ${child.signalCode ?? 'unknown'}`})`,
         );
       }
@@ -719,8 +1092,8 @@ async function waitForDevToolsEndpoint(
       }
       await delay(100);
     }
-    if (processError) throw new Error(`CHROME_START_FAILED: ${processError.message}`);
-    throw new Error(
+    if (processError) throw new ChromeStartupError(`CHROME_START_FAILED: ${processError.message}`);
+    throw new ChromeStartupError(
       `Timed out waiting for Chrome DevTools${lastError ? `: ${String(lastError)}` : ''}`,
     );
   } finally {
@@ -775,17 +1148,6 @@ export function resolveDefaultChromeCandidates(
     );
   }
   return candidates;
-}
-
-async function resolveChromePath(explicit?: string): Promise<string> {
-  if (explicit?.trim()) return explicit;
-  const candidates = resolveDefaultChromeCandidates();
-  for (const candidate of candidates) {
-    if (await isChromeExecutableCandidate(candidate)) return candidate;
-  }
-  throw new Error(
-    'Chrome executable not found; configure browser.chromePath or set MCODE_CHROME_PATH',
-  );
 }
 
 function throwIfAborted(signal?: AbortSignal): void {

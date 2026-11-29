@@ -1,5 +1,9 @@
 import type { LocalBrowserAdapter } from '@mavis/agent-tools/desktop';
-import type { BrowserConfig, Config } from '@mavis/config';
+import {
+  resolveBrowserReadV2,
+  type BrowserConfig,
+  type Config,
+} from '@mavis/config';
 // The headless Chrome provider is runtime infrastructure (any process hosting
 // the runtime composes it — the mcoded daemon included), so it lives in
 // @mavis/local-runtime-v2 next to the Browser Use service that consumes it.
@@ -14,7 +18,7 @@ export type TuiBrowserProvider = LocalBrowserAdapter & {
 };
 
 export interface TuiBrowserProviderConfig {
-  readonly beta?: Partial<Pick<Config['beta'], 'browserUseTooling'>>;
+  readonly beta?: Partial<Pick<Config['beta'], 'browserUseTooling' | 'browserReadV2'>>;
   readonly browser?: BrowserConfig;
 }
 
@@ -29,9 +33,26 @@ export function resolveTuiBrowserProviderOptions(
 ): HeadlessChromeBrowserProviderOptions | undefined {
   if (config.beta?.browserUseTooling !== true) return undefined;
   const chromePath = env.MCODE_CHROME_PATH?.trim() || config.browser?.chromePath?.trim();
+  const useSwiftShader = env.MCODE_BROWSER_USE_SWIFTSHADER?.trim().toLowerCase() === 'true';
+  const headlessEnv = env.MCODE_BROWSER_HEADLESS?.trim().toLowerCase();
+  const headless =
+    headlessEnv === 'true' || headlessEnv === 'false'
+      ? headlessEnv === 'true'
+      : config.browser?.headless;
   return {
     dataDir,
     ...(chromePath ? { chromePath } : {}),
+    ...(resolveBrowserReadV2(config.beta?.browserReadV2, env) ? { browserReadV2: true } : {}),
+    ...(headless === false ? { headless: false } : {}),
+    ...(useSwiftShader
+      ? {
+          extraArgs: [
+            '--use-gl=angle',
+            '--use-angle=swiftshader',
+            '--enable-unsafe-swiftshader',
+          ],
+        }
+      : {}),
   };
 }
 

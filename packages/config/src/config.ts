@@ -558,6 +558,10 @@ export interface BetaConfig {
    * backed by `<sessionTempDir>/ptc-var/store.jsonl` until runtime restart.
    */
   ptcStore: boolean;
+  /**
+   * Live form-state capture and enhanced network-query diagnostics for Browser reads.
+   */
+  browserReadV2: boolean;
 }
 
 export type FeatureVisibility = "none" | "test" | "internal" | "online";
@@ -716,6 +720,10 @@ export const BETA_FEATURE_DEFS = {
   ptcStore: {
     defaultVisibility: "test",
     defaultBuildVariants: ["internal", "inside"],
+    configurableVisibility: "online",
+  },
+  browserReadV2: {
+    defaultVisibility: "none",
     configurableVisibility: "online",
   },
 } satisfies Record<keyof BetaConfig, BetaFeatureDef>;

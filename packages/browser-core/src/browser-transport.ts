@@ -91,6 +91,8 @@ export interface BrowserTransport extends BrowserPageLifecycle {
   ): Promise<readonly T[]>;
   /** Current flattened OOPIF sessions attached below this page. */
   listAttachedFrames?(): readonly BrowserAttachedFrame[];
+  /** Pending JavaScript dialog captured before Browser Core attached its listener. */
+  pendingJavaScriptDialog?(): Record<string, unknown> | undefined;
   onEvent(listener: BrowserTransportEventListener): () => void;
   waitForEvent(
     method: string,

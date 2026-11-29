@@ -208,8 +208,14 @@ export {
   parseAgentRuntimeFramework,
 } from './agent-runtime-config.js';
 export type { AgentRuntimeConfig, AgentRuntimeFramework } from './agent-runtime-config.js';
-export { BROWSER_CONFIG_DEFAULTS, parseBrowserConfig } from './browser-config.js';
-export type { BrowserConfig } from './browser-config.js';
+export {
+  BROWSER_CONFIG_DEFAULTS,
+  parseBrowserConfig,
+  resolveBrowserReadV2,
+  resolveBrowserScreenshotPtcAuto,
+  resolveCompactInspect,
+} from './browser-config.js';
+export type { BrowserConfig, BrowserScreenshotConfig } from './browser-config.js';
 export {
   TOOL_RESULT_COMPACTION_DEFAULTS,
   parseToolResultCompactionConfig,

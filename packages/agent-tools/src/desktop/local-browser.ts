@@ -132,6 +132,11 @@ export interface LocalBrowserRuntimeToolOptions {
   exposure?: LocalBrowserToolExposure;
   preprocessScreenshot?: LocalBrowserScreenshotPreprocessor;
   browserSkillSessionStore?: LocalBrowserSkillSessionStore;
+  /** Whether post-action screenshots run automatically for PTC (`run_code`) child calls. Defaults to true. */
+  postActionVisualInPtc?: () => boolean;
+  /** Whether `inspect` and semantic `query` use compact line format and short Browser texts. */
+  compactInspect?: () => boolean;
+  shortDescription?: boolean;
 }
 
 interface BrowserRuntimeInternalOptions extends LocalBrowserRuntimeToolOptions {
@@ -344,6 +349,7 @@ function createBrowserCompactRuntimeTool(
         options.browserSkillSessionStore,
         options.postActionVisualCountByTurn,
         options.interactiveTakeover,
+        options.postActionVisualInPtc,
       );
     },
   });
@@ -402,6 +408,7 @@ async function executeBrowserAction(
   browserSkillSessionStore?: LocalBrowserSkillSessionStore,
   postActionVisualCountByTurn?: Map<string, number>,
   interactiveTakeover = true,
+  postActionVisualInPtc?: () => boolean,
 ): Promise<ToolResult> {
   try {
     return await executeWithDeadline(
@@ -444,6 +451,7 @@ async function executeBrowserAction(
                 operationSignal,
                 preprocessScreenshot,
                 postActionVisualCountByTurn,
+                postActionVisualInPtc,
               );
         return browserToolResult(
           toolName,
@@ -631,8 +639,13 @@ async function capturePostActionVisual(
   signal: AbortSignal | undefined,
   preprocessScreenshot: LocalBrowserScreenshotPreprocessor | undefined,
   postActionVisualCountByTurn: Map<string, number> | undefined,
+  postActionVisualInPtc?: () => boolean,
 ): Promise<PostActionVisualCapture | undefined> {
   if (!preprocessScreenshot || process.env.MAVIS_BROWSER_POST_ACTION_VISUAL_V1 === '0') {
+    return undefined;
+  }
+  const parentToolCallId = (ctx as { readonly parentToolCallId?: string }).parentToolCallId;
+  if (parentToolCallId && postActionVisualInPtc && !postActionVisualInPtc()) {
     return undefined;
   }
   const capabilities = adapter.getCapabilities?.();
@@ -719,6 +732,7 @@ function resolvePostActionVisualRequest(
       return { scope: 'viewport' };
     case 'click':
     case 'double_click':
+    case 'triple_click':
     case 'check':
     case 'uncheck':
     case 'select_option':
@@ -953,7 +967,7 @@ const COMPACT_STATUS_STRING_LIMITS = {
   message: 4_096,
   code: 256,
 } as const;
-const COMPACT_PRIVATE_RESULT_KEYS = new Set(['browserState', 'sessionId', 'tabId']);
+const COMPACT_PRIVATE_RESULT_KEYS = new Set(['browserState', 'sessionId']);
 
 function appendBrowserReadingGuidance(action: LocalBrowserToolAction, result: unknown): unknown {
   if (action !== 'inspect' || !isRecord(result) || !Array.isArray(result.elements)) return result;
@@ -1161,14 +1175,39 @@ function readAuthenticationTakeoverSafety(
 
 function summarizeCompactActionResult(action: LocalBrowserToolAction, result: unknown): unknown {
   if (!isRecord(result)) return sanitizeBrowserResult(result);
+  if (
+    action === 'list_tabs' ||
+    action === 'select_tab' ||
+    action === 'close_tab' ||
+    action === 'mark_tab' ||
+    action === 'get_js_dialog' ||
+    action === 'handle_js_dialog'
+  ) {
+    return sanitizeBrowserResult(result, COMPACT_PRIVATE_RESULT_KEYS);
+  }
 
   const summary: Record<string, unknown> = {};
   if (typeof result.success === 'boolean') summary.success = result.success;
   if (typeof result.openedInNewTab === 'boolean') {
     summary.openedInNewTab = result.openedInNewTab;
   }
-  if (action === 'return_to_previous_tab' && typeof result.returnedToPreviousTab === 'boolean') {
-    summary.returnedToPreviousTab = result.returnedToPreviousTab;
+  if (typeof result.tabId === 'number' && Number.isSafeInteger(result.tabId)) {
+    summary.tabId = result.tabId;
+  }
+  if (result.previousTabId === null || (typeof result.previousTabId === 'number' && Number.isSafeInteger(result.previousTabId))) {
+    summary.previousTabId = result.previousTabId;
+  }
+  if (result.controlledTabId === null || (typeof result.controlledTabId === 'number' && Number.isSafeInteger(result.controlledTabId))) {
+    summary.controlledTabId = result.controlledTabId;
+  }
+  if (typeof result.leaseReturnedTo === 'number' && Number.isSafeInteger(result.leaseReturnedTo)) {
+    summary.leaseReturnedTo = result.leaseReturnedTo;
+  }
+  if (typeof result.owner === 'string') summary.owner = result.owner;
+  if (typeof result.retention === 'string') summary.retention = result.retention;
+  if (typeof result.notice === 'string') summary.notice = result.notice.slice(0, 1_024);
+  if (isRecord(result.openedTab)) {
+    summary.openedTab = sanitizeBrowserResult(result.openedTab, COMPACT_PRIVATE_RESULT_KEYS);
   }
   const preservedTabs = result.preservedTabs;
   if (typeof preservedTabs === 'number' && Number.isFinite(preservedTabs)) {
@@ -1204,7 +1243,7 @@ function summarizeCompactActionResult(action: LocalBrowserToolAction, result: un
     }
     if (typeof result.chooserOpened === 'boolean') summary.chooserOpened = result.chooserOpened;
   }
-  if (action === 'click' || action === 'double_click') {
+  if (action === 'click' || action === 'double_click' || action === 'triple_click') {
     const download = boundedBrowserDownload(result.download);
     if (download) summary.download = download;
   }

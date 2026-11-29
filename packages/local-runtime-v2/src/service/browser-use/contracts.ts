@@ -6,11 +6,26 @@ import type { LocalBrowserAdapter, LocalBrowserToolExposure } from '@mavis/agent
 interface BrowserUseConfigSnapshot {
   readonly filePanelBrowserEnabled?: boolean;
   readonly browserUseToolingEnabled?: boolean;
+  readonly compactInspect?: boolean;
+  readonly ptcPostActionScreenshot?: boolean;
+}
+
+export interface InAppBrowserTabSummary {
+  readonly tabId: number;
+  readonly title?: string;
+  readonly url?: string;
+  readonly owner?: 'user' | 'agent';
+  readonly retention?: 'temporary' | 'carryover' | 'deliverable';
+  readonly surfaceKind?: 'web' | 'miniapp';
+  readonly visible?: boolean;
+  readonly asleep?: boolean;
 }
 
 export interface InAppBrowserSurfaceState {
   readonly visible: boolean;
   readonly selectedTab: boolean;
+  readonly tabs?: readonly InAppBrowserTabSummary[];
+  readonly tabsOmitted?: number;
 }
 
 export interface InAppBrowserReminderState extends InAppBrowserSurfaceState {
@@ -84,6 +99,7 @@ export interface BrowserUseTurnCapabilityInput {
   readonly sessionId: string;
   readonly turnId: string;
   readonly surface?: 'interactive' | 'task-child' | 'cli';
+  readonly ptc?: boolean;
   readonly workspaceRoot: string;
   readonly baseTools: readonly RuntimeTool[];
   readonly allowedExtensionSkillNames?: readonly string[];

@@ -61,6 +61,17 @@ export interface BrowserCoreSessionOptions {
   readonly clickNavigationDetectionMs?: number;
   /** Optional provider capture seam for presentation-aware screenshots. */
   readonly captureScreenshot?: BrowserScreenshotCapture;
+  /** Optional switch enabling live form-state reads (beta.browserReadV2). */
+  readonly readLiveFormState?: () => boolean;
+}
+
+export interface BrowserJsDialogState {
+  readonly dialogId: string;
+  readonly type: string;
+  readonly message: string;
+  readonly url: string;
+  readonly defaultPrompt?: string;
+  readonly hasBrowserHandler?: boolean;
 }
 
 /** Snapshot-scoped identity returned to provider adapters for an opaque ref. */
@@ -135,6 +146,8 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
   private active = false;
   private poisoned = false;
   private externalNavigationGeneration = 0;
+  private openJsDialog: BrowserJsDialogState | null = null;
+  private nextJsDialogSequence = 1;
   private readonly navigationEventDisposer: () => void;
 
   constructor(transport: BrowserTransport, options: BrowserCoreSessionOptions = {}) {
@@ -154,6 +167,7 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
         : {}),
       ...(options.beforePointerAction ? { beforePointerAction: options.beforePointerAction } : {}),
       ...(options.captureScreenshot ? { captureScreenshot: options.captureScreenshot } : {}),
+      ...(options.readLiveFormState ? { readLiveFormState: options.readLiveFormState } : {}),
       ...(options.clickNavigationDetectionMs !== undefined
         ? {
             clickNavigationDetectionMs: Math.max(
@@ -163,10 +177,22 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
           }
         : {}),
     };
+    const pendingDialog = transport.pendingJavaScriptDialog?.();
+    if (pendingDialog) {
+      this.openJsDialog = this.recordJsDialogParams(pendingDialog);
+    }
     this.actionTimeoutMs = positiveDeadline(options.actionTimeoutMs, DEFAULT_ACTION_TIMEOUT_MS);
     this.commandTimeoutMs = positiveDeadline(options.commandTimeoutMs, DEFAULT_COMMAND_TIMEOUT_MS);
     this.navigationEventDisposer = transport.onEvent((event) => {
       const params = isRecord(event.params) ? event.params : {};
+      if (event.method === 'Page.javascriptDialogOpening') {
+        this.openJsDialog = this.recordJsDialogParams(params);
+        return;
+      }
+      if (event.method === 'Page.javascriptDialogClosed') {
+        this.openJsDialog = null;
+        return;
+      }
       const frame = isRecord(params.frame) ? params.frame : {};
       const frameId = asString(frame.id) || asString(params.frameId);
       const commandSessionId = event.sessionId || asString(params.sessionId);
@@ -179,6 +205,7 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
             ...(commandSessionId ? { commandSessionId } : {}),
           });
         } else if (navigationScope === 'main') {
+          this.openJsDialog = null;
           this.invalidate(this.state);
         }
       } else if (event.method === 'Page.navigatedWithinDocument') {
@@ -210,6 +237,38 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
   /** A failed interruption reset requires the provider to recreate this session. */
   get requiresRecreation(): boolean {
     return this.poisoned;
+  }
+
+  /** Currently open JavaScript modal dialog (`alert`, `confirm`, `prompt`, `beforeunload`), if any. */
+  get jsDialog(): BrowserJsDialogState | null {
+    return this.openJsDialog;
+  }
+
+  /** Best-effort dismissal of an open JavaScript dialog before closing a tab. */
+  async dismissJsDialog(): Promise<boolean> {
+    if (!this.openJsDialog) return false;
+    try {
+      await this.state.transport.send('Page.handleJavaScriptDialog', { accept: false });
+      this.openJsDialog = null;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private recordJsDialogParams(params: Record<string, unknown>): BrowserJsDialogState {
+    const dialogId = `js-dialog-${this.nextJsDialogSequence++}`;
+    const defaultPrompt = typeof params.defaultPrompt === 'string' ? params.defaultPrompt : undefined;
+    return {
+      dialogId,
+      type: asString(params.type) || 'alert',
+      message: asString(params.message),
+      url: asString(params.url),
+      ...(defaultPrompt !== undefined ? { defaultPrompt } : {}),
+      ...(typeof params.hasBrowserHandler === 'boolean'
+        ? { hasBrowserHandler: params.hasBrowserHandler }
+        : {}),
+    };
   }
 
   /** Provider adapter escape hatch for actions that remain provider-specific. */
@@ -421,6 +480,8 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
         return this.clickAndWaitForNavigation(input, this.actionTimeoutMs);
       case 'double_click':
         return this.click(this.state, { ...input, clickCount: 2 });
+      case 'triple_click':
+        return this.click(this.state, { ...input, clickCount: 3 });
       case 'drag':
         return this.drag(input);
       case 'fill':
@@ -456,8 +517,56 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
         return this.verifyText(input);
       case 'inspect_editable_targets':
         return this.query(this.state, { ...input, kind: 'editable' });
+      case 'get_js_dialog':
+        return {
+          success: true,
+          open: this.openJsDialog !== null,
+          ...(this.openJsDialog ? { dialog: this.openJsDialog } : {}),
+        };
+      case 'handle_js_dialog': {
+        const dialog = this.openJsDialog;
+        if (!dialog) {
+          return {
+            success: false,
+            code: 'NO_JS_DIALOG',
+            error: 'No JavaScript dialog is currently open.',
+          };
+        }
+        const expectedDialogId = asString(input.dialogId);
+        if (expectedDialogId && expectedDialogId !== dialog.dialogId) {
+          return {
+            success: false,
+            code: 'JS_DIALOG_MISMATCH',
+            error: `Dialog ${expectedDialogId} is no longer active; current dialog is ${dialog.dialogId}.`,
+            dialog,
+          };
+        }
+        const actionChoice = asString(input.action).toLowerCase();
+        const accept = actionChoice === 'accept' || input.accept === true;
+        const promptText =
+          typeof input.promptText === 'string' ? input.promptText : undefined;
+        await this.state.transport.send(
+          'Page.handleJavaScriptDialog',
+          {
+            accept,
+            ...(promptText !== undefined ? { promptText } : {}),
+          },
+          undefined,
+          { signal: this.state.commandSignal, timeoutMs: this.state.commandTimeoutMs },
+        );
+        this.openJsDialog = null;
+        return {
+          success: true,
+          handled: true,
+          dialogId: dialog.dialogId,
+          action: accept ? 'accept' : 'dismiss',
+        };
+      }
       case 'open_tab':
-        throw new Error('PROVIDER_LIFECYCLE_ACTION: open_tab must be handled by the provider');
+      case 'list_tabs':
+      case 'select_tab':
+      case 'close_tab':
+        throw new Error(`PROVIDER_LIFECYCLE_ACTION: ${action} must be handled by the provider`);
       default:
         throw new Error(`Unsupported Browser Core action: ${String(action)}`);
     }

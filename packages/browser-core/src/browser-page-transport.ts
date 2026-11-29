@@ -20,6 +20,7 @@ export type BrowserPageTransport = Pick<
   | 'evaluate'
   | 'evaluateInAllFrames'
   | 'listAttachedFrames'
+  | 'pendingJavaScriptDialog'
   | 'onEvent'
   | 'stopLoading'
   | 'close'

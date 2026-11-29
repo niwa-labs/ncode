@@ -24,7 +24,8 @@ import {
   isBrowserUseToolingAvailable,
 } from './policy.js';
 import {
-  BROWSER_CONTROL_DISABLED_GUIDANCE,
+  BROWSER_CONTROL_DISABLED_GUIDANCE_MARKER,
+  BROWSER_USE_TOOLING_OFF_GUIDANCE,
   buildInAppBrowserContext,
   hasExplicitInAppBrowserOperationIntent,
 } from './reminders.js';
@@ -45,12 +46,23 @@ export class LocalBrowserUseService implements BrowserUseService {
   readonly turnContext = new BrowserTurnContextStore();
   private readonly skillSessionStore = new BrowserSkillSessionStore();
   private readonly requiredSkillByTurn = new Map<string, string>();
+  private readonly ephemeralBrowserSessions = new Set<string>();
   private readonly screenshotPreprocessor: BrowserScreenshotPreprocessor;
   private readonly explicitBuiltinSkill: BrowserUseBuiltinSkillDescriptor | undefined;
   readonly extension = createBrowserUseExtension({
     requiredSkillName: (sessionId, turnId) =>
       this.requiredSkillByTurn.get(turnKey(sessionId, turnId)),
     clearTurn: (sessionId, turnId) => this.requiredSkillByTurn.delete(turnKey(sessionId, turnId)),
+    notifyLifecycle: (type, sessionId, turnId) => {
+      const ephemeral = this.ephemeralBrowserSessions.has(sessionId);
+      if (type === 'turn_end') this.ephemeralBrowserSessions.delete(sessionId);
+      this.options.adapter?.notifyLifecycle?.({
+        type,
+        sessionId,
+        ...(turnId ? { turnId } : {}),
+        ...(ephemeral ? { ephemeral: true } : {}),
+      });
+    },
   });
   readonly reminders = {
     buildTurnReminder: (input: BrowserUseTurnReminderInput) => this.buildTurnReminder(input),
@@ -95,10 +107,13 @@ export class LocalBrowserUseService implements BrowserUseService {
       }
       return tool;
     });
-    const delegate = this.options.adapter;
-    if (!delegate || !requiredSkill) {
+    const rawDelegate = this.options.adapter;
+    if (!rawDelegate || !requiredSkill) {
       return { tools: baseTools, controlAuthorized: false };
     }
+    const isEphemeral = input.surface === 'task-child';
+    if (isEphemeral) this.ephemeralBrowserSessions.add(input.sessionId);
+    const delegate = isEphemeral ? createEphemeralBrowserUseAdapter(rawDelegate) : rawDelegate;
     const assertLiveAvailability = () =>
       this.options.activationMode === 'explicit-config'
         ? this.isExplicitlyEnabled()
@@ -118,6 +133,8 @@ export class LocalBrowserUseService implements BrowserUseService {
         ...(exposure ? { exposure } : {}),
         browserSkillSessionStore: receipt,
         preprocessScreenshot: this.screenshotPreprocessor,
+        postActionVisualInPtc: () => this.options.readConfig().ptcPostActionScreenshot !== false,
+        compactInspect: () => this.options.readConfig().compactInspect === true,
       },
     ).map((tool) => bindRequiredSkillDescription(tool, requiredSkill.name));
     return {
@@ -199,12 +216,16 @@ export class LocalBrowserUseService implements BrowserUseService {
     const browserDisabledGuidanceInjected =
       browserControlDisabled && browserOperationIntentDetected;
     const surfaceVisible = inAppBrowser?.visible === true;
+    const hasTabs = (inAppBrowser?.tabs?.length ?? 0) > 0;
     const disabledGuidance = resolveDisabledGuidance(
       this.options.activationMode,
       browserDisabledGuidanceInjected,
+      this.options.readConfig().browserUseToolingEnabled,
     );
     const content = [
-      surfaceVisible ? buildInAppBrowserContext({ ...inAppBrowser, controlAuthorized }) : '',
+      inAppBrowser && (surfaceVisible || hasTabs)
+        ? buildInAppBrowserContext({ ...inAppBrowser, controlAuthorized })
+        : '',
       disabledGuidance,
     ]
       .filter(Boolean)
@@ -266,10 +287,13 @@ export class LocalBrowserUseService implements BrowserUseService {
 function resolveDisabledGuidance(
   mode: BrowserUseServiceOptions['activationMode'],
   shouldInject: boolean,
+  browserUseToolingEnabled: boolean | undefined,
 ): string {
   if (!shouldInject) return '';
   if (mode === 'desktop-plugin') return DESKTOP_PLUGIN_DISABLED_GUIDANCE;
-  return BROWSER_CONTROL_DISABLED_GUIDANCE;
+  return browserUseToolingEnabled === false
+    ? BROWSER_USE_TOOLING_OFF_GUIDANCE
+    : BROWSER_CONTROL_DISABLED_GUIDANCE_MARKER;
 }
 
 function resolveDesktopRequiredSkill(
@@ -473,6 +497,17 @@ function normalizedName(value: string): string {
   return value.trim().normalize('NFKC').toLocaleLowerCase('en-US');
 }
 
+function createEphemeralBrowserUseAdapter(delegate: LocalBrowserAdapter): LocalBrowserAdapter {
+  const getCapabilities = delegate.getCapabilities?.bind(delegate);
+  return {
+    ...(getCapabilities ? { getCapabilities } : {}),
+    notifyLifecycle: (event) => delegate.notifyLifecycle?.({ ...event, ephemeral: true }),
+    execute(ctx, action, input, signal) {
+      return delegate.execute({ ...ctx, browserEphemeral: true }, action, input, signal);
+    },
+  };
+}
+
 function createLiveBrowserUseAdapter(
   delegate: LocalBrowserAdapter,
   isAvailable: () => boolean,
@@ -480,6 +515,7 @@ function createLiveBrowserUseAdapter(
   const getCapabilities = delegate.getCapabilities?.bind(delegate);
   return {
     ...(getCapabilities ? { getCapabilities } : {}),
+    notifyLifecycle: (event) => delegate.notifyLifecycle?.(event),
     async execute(ctx, action, input, signal) {
       if (!isAvailable()) {
         throw new Error(

@@ -64,7 +64,8 @@ export type BrowserWaitInput =
   | { kind: 'selector'; selector: string; state?: BrowserWaitState; timeout?: number }
   | { kind: 'text'; text: string; timeout?: number }
   | { kind: 'url'; url: string; timeout?: number }
-  | { kind: 'load'; timeout?: number };
+  | { kind: 'load'; timeout?: number }
+  | { kind: 'network'; filter?: string; afterSequence?: number; timeout?: number };
 
 export type DOMNode = BrowserDOMNode;
 export type AXNode = BrowserAXNode;

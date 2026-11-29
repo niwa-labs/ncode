@@ -5,6 +5,14 @@ import type { BrowserUseTurnToolSafetyGuard } from './contracts.js';
 const ASK_USER_TOOL_NAME = 'ask_user';
 const SKILL_TOOL_NAME = 'skill';
 
+const CONTINUABLE_FAILED_READ_ACTIONS: Readonly<Record<string, true>> = {
+  inspect: true,
+  query: true,
+  wait: true,
+  screenshot: true,
+  list_tabs: true,
+};
+
 export function isBrowserUseToolingAvailable(
   filePanelBrowserEnabled: boolean | undefined,
   browserUseToolingEnabled: boolean | undefined,
@@ -48,14 +56,33 @@ function createBrowserSkillExclusiveStepHook(options: {
 export function createBrowserUseExtension(options: {
   readonly requiredSkillName: (sessionId: string, turnId: string) => string | undefined;
   readonly clearTurn: (sessionId: string, turnId: string) => void;
+  readonly notifyLifecycle?: (
+    type: 'turn_end',
+    sessionId: string,
+    turnId: string | undefined,
+  ) => void;
 }): AgentExtension {
   const exclusiveSkillStep = createBrowserSkillExclusiveStepHook(options);
+  const safeNotify = (
+    type: 'turn_end',
+    sessionId: string,
+    turnId: string | undefined,
+  ): void => {
+    try {
+      options.notifyLifecycle?.(type, sessionId, turnId);
+    } catch {
+      // Provider lifecycle cleanup must not fail turn teardown.
+    }
+  };
   return {
     id: 'browser-use-policy',
     description: 'Enforces Browser Skill ordering before Browser tool execution.',
     init(api): void {
       api.on('after_llm_call', (input) => exclusiveSkillStep(input));
-      api.on('turn_end', (event) => options.clearTurn(event.sessionId, event.turnId));
+      api.on('turn_end', (event) => {
+        options.clearTurn(event.sessionId, event.turnId);
+        safeNotify('turn_end', event.sessionId, event.turnId);
+      });
     },
   };
 }
@@ -64,6 +91,7 @@ export function createBrowserUseTurnToolSafetyGuard(options: {
   readonly rejectLegacyFeatureEnable: boolean;
 }): BrowserUseTurnToolSafetyGuard {
   let requiredTool: typeof ASK_USER_TOOL_NAME | undefined;
+  const stoppedPrograms = new Set<string>();
   return {
     beforeToolCall(input) {
       if (options.rejectLegacyFeatureEnable && isLegacyBrowserFeatureEnable(input)) {
@@ -71,6 +99,18 @@ export function createBrowserUseTurnToolSafetyGuard(options: {
           block: true,
           reason:
             'BROWSER_PLUGIN_MANAGED: Desktop Browser control is managed by the Browser Use Plugin; the legacy request_feature_enable card is not accepted.',
+        };
+      }
+      const parentToolCallId = readParentToolCallId(input);
+      if (
+        parentToolCallId &&
+        stoppedPrograms.has(parentToolCallId) &&
+        isBrowserToolName(input.toolCall.name)
+      ) {
+        return {
+          block: true,
+          reason:
+            'BROWSER_PTC_STOPPED: an earlier Browser call in this run_code program failed, so later Browser calls of the program do not run. Return, read the failure, and decide the next step.',
         };
       }
       if (!requiredTool || input.toolCall.name === requiredTool) return undefined;
@@ -88,8 +128,46 @@ export function createBrowserUseTurnToolSafetyGuard(options: {
       if (readRequiredNextTool(input.result?.details) === ASK_USER_TOOL_NAME) {
         requiredTool = ASK_USER_TOOL_NAME;
       }
+      const parentToolCallId = readParentToolCallId(input);
+      if (
+        parentToolCallId &&
+        input.isError === true &&
+        !isFailedReadThatMayContinue(input.toolCall.name, input.args, input.result)
+      ) {
+        stoppedPrograms.add(parentToolCallId);
+      }
     },
   };
+}
+
+export function isFailedReadThatMayContinue(
+  toolName: string,
+  args: unknown,
+  result: unknown,
+): boolean {
+  const details =
+    isRecord(result) && isRecord(result.details) ? result.details : undefined;
+  const action = [
+    details?.action,
+    isRecord(args) ? args.action : undefined,
+    toolName.replace(/^browser_/u, ''),
+  ].find((candidate): candidate is string => typeof candidate === 'string');
+  if (!action || CONTINUABLE_FAILED_READ_ACTIONS[action] !== true) return false;
+  const nestedResult = isRecord(details?.result) ? details.result : undefined;
+  return (
+    details?.code !== 'BROWSER_OPERATION_TIMEOUT' &&
+    nestedResult?.code !== 'BROWSER_OPERATION_TIMEOUT'
+  );
+}
+
+function readParentToolCallId(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const id = input.parentToolCallId;
+  return typeof id === 'string' && id.trim() ? id : undefined;
+}
+
+function isBrowserToolName(name: string): boolean {
+  return name === 'browser' || name.startsWith('browser_');
 }
 
 function isLegacyBrowserFeatureEnable(
@@ -102,8 +180,7 @@ function isLegacyBrowserFeatureEnable(
 }
 
 function isTrustedBrowserToolCall(toolCall: { readonly name: string }): boolean {
-  const name = toolCall.name;
-  if (name !== 'browser' && !name.startsWith('browser_')) return false;
+  if (!isBrowserToolName(toolCall.name)) return false;
 
   // Runtime-native tools historically had no source marker. When a marker is
   // present, reject configured/MCP tools that merely imitate a Browser name.

@@ -117,6 +117,8 @@ export interface BrowserSessionState {
   clickNavigationDetectionMs?: number;
   /** Provider capture seam; absent providers use Browser Core's CDP implementation. */
   captureScreenshot?: BrowserScreenshotCapture;
+  /** Optional feature switch enabling live form-state reads during page scans. */
+  readLiveFormState?: () => boolean;
   /** Optional child-target CDP session. Main-page commands leave this unset. */
   commandSessionId?: string;
   commandSignal?: AbortSignal;
