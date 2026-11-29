@@ -1425,12 +1425,34 @@ describe("LocalRuntimeTurnExecutor", () => {
     );
   });
 
+  it("seeds no model selection for a turn whose request carries no model selection", async () => {
+    const seed = vi.fn();
+    const runner = new LocalRuntimeTurnExecutor({
+      ...options(async (runInput) => {
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+      contextWire: {
+        seed,
+        projection: () => undefined,
+        observeCommit: vi.fn(),
+        markStale: vi.fn(),
+      } as never,
+    });
+    await runner.execute(executionInput());
+
+    expect(seed).toHaveBeenCalledWith(
+      expect.objectContaining({ model: expect.objectContaining({ provider: "provider", modelId: "model" }) }),
+    );
+    expect(seed.mock.calls[0]![0].model).not.toHaveProperty("selection");
+  });
+
   it.each([
-    { name: "no model", model: undefined },
-    // A selection may adjust a context window or an effort without naming a model.
-    { name: "a context window alone", model: { contextLimit: 120_000 } },
-    { name: "an effort alone", model: { thinking: { effort: "low" } } },
-  ])("seeds no model selection for a turn whose request names $name", async ({ model }) => {
+    // A request carrying a selection without a model identity still replaces
+    // the session model in `resolveTurnModelSelection`, so the wire seed keeps
+    // it to resolve the cold summary under the same rule.
+    { name: "a context window alone", model: { contextLimit: 120_000 }, expected: { contextLimit: 120_000 } },
+    { name: "an effort alone", model: { thinking: { effort: "low" } }, expected: {} },
+  ])("keeps the wire selection for a turn whose request carries $name", async ({ model, expected }) => {
     const seed = vi.fn();
     const runner = new LocalRuntimeTurnExecutor({
       ...options(async (runInput) => {
@@ -1445,17 +1467,20 @@ describe("LocalRuntimeTurnExecutor", () => {
     });
     const base = executionInput();
     await runner.execute(
-      executionInput(
-        model === undefined
-          ? {}
-          : { request: { ...base.request, input: { ...base.request.input, model } as never } },
-      ),
+      executionInput({
+        request: { ...base.request, input: { ...base.request.input, model } as never },
+      }),
     );
 
     expect(seed).toHaveBeenCalledWith(
-      expect.objectContaining({ model: expect.objectContaining({ provider: "provider", modelId: "model" }) }),
+      expect.objectContaining({
+        model: expect.objectContaining({
+          provider: "provider",
+          modelId: "model",
+          selection: expected,
+        }),
+      }),
     );
-    expect(seed.mock.calls[0]![0].model).not.toHaveProperty("selection");
   });
 });
 
