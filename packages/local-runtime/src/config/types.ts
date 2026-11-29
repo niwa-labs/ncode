@@ -88,6 +88,8 @@ export interface LocalRuntimeConfig {
   asr?: Partial<AsrConfig>;
   contentReview?: Config['contentReview'];
   review?: Config['review'];
+  smartCleanup?: Config['smartCleanup'];
+  storageRetention?: Config['storageRetention'];
   worktreeRefreshBeforeCreate?: boolean;
   /** Read-only projection. Sandbox writes use the dedicated transaction endpoint. */
   sandbox?: Config['sandbox'];

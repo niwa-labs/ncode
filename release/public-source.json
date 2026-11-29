@@ -1219,6 +1219,8 @@
     "packages/local-runtime-v2/src/infra/sse/index.ts",
     "packages/local-runtime-v2/src/infra/sse/subscriber-registry.ts",
     "packages/local-runtime-v2/src/infra/storage-retention/index.ts",
+    "packages/local-runtime-v2/src/infra/storage-retention/registry.ts",
+    "packages/local-runtime-v2/src/infra/storage-retention/storage-retention.test.ts",
     "packages/local-runtime-v2/src/infra/turn-failure-reason.ts",
     "packages/local-runtime-v2/src/local/agent-runtime-port.ts",
     "packages/local-runtime-v2/src/local/app.ts",

@@ -105,6 +105,8 @@ import type {
   SessionToolPolicyRegistry,
   SessionToolPolicyWireEntry,
 } from "../service/permission/session-tool-policy.js";
+import type { StorageSmartCleanupPort } from "../background-runtime.js";
+import { validateProtectedSessionIds } from "../infra/storage-retention/registry.js";
 
 export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
@@ -114,6 +116,8 @@ export interface CliServiceOptions {
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
   readonly sessionToolPolicy?: SessionToolPolicyRegistry;
+  /** Manual storage retention & smart cleanup surface (process-local, no HTTP). */
+  readonly storageSmartCleanup?: StorageSmartCleanupPort;
 }
 
 export type CliSendMessageReq = ConversationSendMessageRequest;
@@ -630,6 +634,28 @@ export class CliService {
       throw new Error("Runtime does not expose Session report diagnostics.");
     }
     return diagnostics.collectSessionReport(sessionId);
+  }
+
+  previewSmartCleanup() {
+    const cleanup = this.options.storageSmartCleanup;
+    if (!cleanup) {
+      throw new Error("Runtime does not expose storage smart cleanup.");
+    }
+    return cleanup.preview();
+  }
+
+  runSmartCleanup(input?: {
+    readonly protectedSessionIds?: readonly string[];
+    readonly signal?: AbortSignal;
+  }) {
+    const cleanup = this.options.storageSmartCleanup;
+    if (!cleanup) {
+      throw new Error("Runtime does not expose storage smart cleanup.");
+    }
+    const protectedSessionIds = validateProtectedSessionIds(
+      input?.protectedSessionIds,
+    );
+    return cleanup.run(input?.signal, protectedSessionIds);
   }
 
   getInstructionSources(input: { workspaceDir: string }) {

@@ -1,4 +1,5 @@
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative, win32 } from 'node:path';
 
 import { encodedSessionHistoryId } from '../../../../infra/file/canonical-history.js';
@@ -172,6 +173,37 @@ function assertManifestIdentity(path: string, session: SessionRecord): void {
   ) {
     throw new Error(`Session history manifest identity mismatch: ${path}`);
   }
+}
+
+export interface SessionManifestIdentity {
+  readonly sessionId: string;
+  readonly createdAtMs: number;
+}
+
+export async function readSessionManifestIdentity(
+  manifestPath: string,
+): Promise<SessionManifestIdentity | undefined> {
+  try {
+    const info = await lstat(manifestPath);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) return undefined;
+    const parsed = JSON.parse(await readFile(manifestPath, 'utf8')) as unknown;
+    return parseManifestIdentity(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseManifestIdentity(value: unknown): SessionManifestIdentity | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const sessionId = Reflect.get(value, 'sessionId');
+  const createdAtMs = Reflect.get(value, 'createdAtMs');
+  return typeof sessionId === 'string' &&
+    sessionId.trim() !== '' &&
+    typeof createdAtMs === 'number' &&
+    Number.isSafeInteger(createdAtMs) &&
+    createdAtMs >= 0
+    ? { sessionId, createdAtMs }
+    : undefined;
 }
 
 function isRegularFile(path: string): boolean {

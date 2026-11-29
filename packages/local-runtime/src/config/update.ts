@@ -31,6 +31,7 @@ const LOCAL_CONFIG_MUTABLE_FIELDS = new Set([
   'thinking',
   'memory',
   'review',
+  'smartCleanup',
   'worktreeRefreshBeforeCreate',
   'agents',
 ]);
@@ -392,7 +393,8 @@ function assertMutableConfigField(field: string): void {
     // would also admit `sandbox.filesystem.denyWrite` and friends through the
     // generic `put` operation.
     field === 'sandbox.enabled' ||
-    field === 'sandbox.filesystem.policy.mode'
+    field === 'sandbox.filesystem.policy.mode' ||
+    field === 'smartCleanup.enabled'
   ) {
     return;
   }
@@ -467,6 +469,23 @@ function validateLocalConfigValue(field: string, value: unknown): unknown {
       throw new LocalConfigValidationError('Invalid review config');
     }
     return validateReviewConfigRecord(value);
+  }
+  if (field === 'smartCleanup.enabled') {
+    if (typeof value === 'boolean') return value;
+    throw new LocalConfigValidationError('smartCleanup.enabled must be a boolean');
+  }
+  if (field === 'smartCleanup') {
+    if (!isPlainRecord(value)) {
+      throw new LocalConfigValidationError('smartCleanup.enabled must be a boolean');
+    }
+    const keys = Object.keys(value);
+    if (keys.some((key) => key !== 'enabled')) {
+      throw new LocalConfigValidationError('Local runtime cannot update unknown smartCleanup fields');
+    }
+    if (Object.hasOwn(value, 'enabled') && typeof value.enabled !== 'boolean') {
+      throw new LocalConfigValidationError('smartCleanup.enabled must be a boolean');
+    }
+    return Object.hasOwn(value, 'enabled') ? { enabled: value.enabled } : {};
   }
   if (field === 'defaultModelVariant' && typeof value !== 'string') {
     throw new LocalConfigValidationError(`Invalid defaultModelVariant "${String(value)}"`);

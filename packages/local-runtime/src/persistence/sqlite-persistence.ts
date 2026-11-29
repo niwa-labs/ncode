@@ -1205,8 +1205,14 @@ export class SqliteLocalTurnDiffStore implements LocalTurnDiffStore {
     });
   }
 
-  async pruneExpired(cutoffMs: number, batchSize?: number): Promise<TurnDiffRetentionResult> {
-    return this.withDb((db) => pruneExpiredTurnDiffs(db, cutoffMs, batchSize));
+  async pruneExpired(
+    cutoffMs: number,
+    batchSize?: number,
+    protectedSessionIds?: readonly string[],
+  ): Promise<TurnDiffRetentionResult> {
+    return this.withDb((db) =>
+      pruneExpiredTurnDiffs(db, cutoffMs, batchSize, protectedSessionIds),
+    );
   }
 
   async deleteTurns(sessionId: string, turnIds: readonly string[]): Promise<void> {

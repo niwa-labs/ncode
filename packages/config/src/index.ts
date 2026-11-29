@@ -41,6 +41,8 @@ export {
   getRuntimePresetKey,
   DEFAULT_MODEL_PRESETS,
   isProposalEligibleAgent,
+  parseSmartCleanupConfig,
+  parseStorageRetentionConfig,
 } from './config.js';
 export { minimaxApiModels } from './byok-config.js';
 export {
@@ -306,6 +308,9 @@ export type {
   MavisBuildEnv,
   PresetKey,
   PromptConfig,
+  SmartCleanupConfig,
+  StorageRetentionConfig,
+  StorageRetentionSettingKey,
   TuiCustomStatusLineConfig,
 } from './config.js';
 export {

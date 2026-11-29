@@ -1,6 +1,12 @@
+import type { StorageRetentionConfig } from '@mavis/config';
 import type { GlobalEvent } from '@mavis/shared/global-events';
 
 import type { AppDb } from './infra/db/client.js';
+import {
+  createSqliteBackupPreviewer,
+  createSqliteBackupsRetentionPolicy,
+  type DatabaseBackupPreviewResult,
+} from './infra/db/backup.js';
 import { EventBus, type EventBusClient } from './infra/event-bus/index.js';
 import { createForkWorktreeAdapter } from './infra/git/fork-worktree-adapter.js';
 import {
@@ -9,7 +15,13 @@ import {
   type RuntimeOwnerIdentity,
 } from './infra/runtime-owner/index.js';
 import { Scheduler, type SchedulerClient, type SchedulerOptions } from './infra/scheduler/index.js';
-import { pruneTransientStorage } from './infra/storage-retention/index.js';
+import {
+  createLogsRetentionPolicy,
+  createStorageRetention,
+  type StorageRetentionOptions,
+  type StorageRetentionPolicy,
+  type StorageRetentionPolicySummary,
+} from './infra/storage-retention/index.js';
 
 interface BackgroundRuntimeClients {
   /** Scheduler is an Electron-owned capability; embedded CLI keeps only the event bus. */
@@ -17,6 +29,14 @@ interface BackgroundRuntimeClients {
   readonly eventBus: EventBusClient<GlobalEvent>;
   readonly runtimeOwnerIdentity: RuntimeOwnerIdentity;
   readonly forkWorktree: ReturnType<typeof createForkWorktreeAdapter>;
+}
+
+export interface StorageSmartCleanupPort {
+  preview(): Promise<DatabaseBackupPreviewResult>;
+  run(
+    signal?: AbortSignal,
+    protectedSessionIds?: readonly string[],
+  ): Promise<readonly StorageRetentionPolicySummary[]>;
 }
 
 export interface CreateBackgroundRuntimeOptions {
@@ -32,6 +52,14 @@ export interface CreateBackgroundRuntimeOptions {
   readonly restorePersistedJobExecution?: boolean;
   /** Disable Electron-only scheduled work for embedded command-line owners. */
   readonly enableScheduler?: boolean;
+  /** Returns false when `smartCleanup.enabled === false` to skip automatic startup retention. */
+  readonly isStorageCleanupEnabled?: () => boolean;
+  /** Live reader for `storageRetention` per-policy age overrides. */
+  readonly readStorageRetentionSettings?: () => StorageRetentionConfig | undefined;
+  /** Post-pass SQLite incremental free-page reclaim hook. */
+  readonly reclaimDatabaseSpace?: StorageRetentionOptions['reclaimSpace'];
+  /** Backup filename created in this startup run that must not be expired immediately. */
+  readonly backupToKeep?: string;
 }
 
 export interface BackgroundRuntime {
@@ -41,8 +69,12 @@ export interface BackgroundRuntime {
   start(): Promise<void>;
   /** Registers a bounded best-effort task before post-ready maintenance starts. */
   registerMaintenance(name: string, task: () => Promise<unknown>): void;
+  /** Registers a storage retention policy before post-ready maintenance starts. */
+  registerRetentionPolicy(policy: StorageRetentionPolicy): void;
   /** Starts registered retention only after the product Runtime is ready. */
   startMaintenance(): void;
+  /** Manual storage cleanup surface (preview + on-demand run), present when `dataDir` is set. */
+  readonly storageSmartCleanup?: StorageSmartCleanupPort;
   /** Stops new background triggers before business services drain their accepted work. */
   stop(): Promise<void>;
   /** Releases every owned infrastructure resource after business services drain. */
@@ -79,12 +111,8 @@ export async function createBackgroundRuntime(
   let closePromise: Promise<void> | undefined;
   const maintenanceTasks: Array<{ readonly name: string; readonly run: () => Promise<unknown> }> =
     [];
-  if (options.dataDir) {
-    maintenanceTasks.push({
-      name: 'transient-storage-retention',
-      run: () => prunePostReadyTransientStorage(options),
-    });
-  }
+  const storageRetention = createStorageRetentionRegistry(options);
+  const maintenanceAbort = new AbortController();
 
   const close = (): Promise<void> => {
     closePromise ??= closeBackgroundInfrastructure();
@@ -102,6 +130,10 @@ export async function createBackgroundRuntime(
     if (maintenancePromise) throw new Error('Background maintenance already started');
     maintenanceTasks.push({ name, run: task });
   };
+  const registerRetentionPolicy = (policy: StorageRetentionPolicy): void => {
+    if (maintenancePromise) throw new Error('Background maintenance already started');
+    storageRetention.register(policy);
+  };
   const startMaintenance = (): void => {
     maintenancePromise ??= runDeferredMaintenance();
   };
@@ -112,8 +144,21 @@ export async function createBackgroundRuntime(
   }
 
   async function runMaintenanceTasks(): Promise<void> {
+    const cleanupDisabled = options.isStorageCleanupEnabled?.() === false;
+    const tasks = [...maintenanceTasks];
+    if (cleanupDisabled) {
+      options.logger?.info(
+        { maintenance: ['storage-retention'] },
+        'local-runtime-v2 storage retention skipped: smart cleanup is off',
+      );
+    } else {
+      tasks.push({
+        name: 'storage-retention',
+        run: () => storageRetention.run(maintenanceAbort.signal),
+      });
+    }
     await Promise.all(
-      maintenanceTasks.map(async ({ name, run }) => {
+      tasks.map(async ({ name, run }) => {
         try {
           await run();
         } catch (error) {
@@ -127,10 +172,13 @@ export async function createBackgroundRuntime(
   }
 
   async function stopBackgroundInfrastructure(): Promise<void> {
+    maintenanceAbort.abort();
     try {
       if (scheduler) scheduler.stop();
     } finally {
       eventBus.close();
+      await maintenancePromise;
+      await storageRetention.drain();
     }
   }
 
@@ -171,6 +219,12 @@ export async function createBackgroundRuntime(
     }
   }
 
+  const storageSmartCleanup = createStorageSmartCleanupPort(
+    options,
+    storageRetention,
+    maintenanceAbort.signal,
+  );
+
   return {
     clients: {
       ...(scheduler ? { scheduler } : {}),
@@ -180,26 +234,60 @@ export async function createBackgroundRuntime(
     },
     start,
     registerMaintenance,
+    registerRetentionPolicy,
     startMaintenance,
+    ...(storageSmartCleanup ? { storageSmartCleanup } : {}),
     stop,
     close,
   };
 }
 
-function deferMaintenance(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
-}
-
-async function prunePostReadyTransientStorage(
-  options: CreateBackgroundRuntimeOptions,
-): Promise<void> {
-  if (!options.dataDir) return;
-  const retention = await pruneTransientStorage({
-    dataDir: options.dataDir,
+function createStorageRetentionRegistry(options: CreateBackgroundRuntimeOptions) {
+  const registry = createStorageRetention({
+    ...(options.readStorageRetentionSettings
+      ? { readSettings: options.readStorageRetentionSettings }
+      : {}),
+    ...(options.reclaimDatabaseSpace ? { reclaimSpace: options.reclaimDatabaseSpace } : {}),
+    ...(options.metrics ? { metrics: options.metrics } : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
-  if (retention.logFilesDeleted <= 0 && !retention.retiredContextDebugDeleted) {
-    return;
+  if (options.dataDir) {
+    registry.register(createLogsRetentionPolicy(options.dataDir));
+    registry.register(
+      createSqliteBackupsRetentionPolicy({
+        dataDir: options.dataDir,
+        ...(options.backupToKeep ? { backupToKeep: options.backupToKeep } : {}),
+        ...(options.logger ? { logger: options.logger } : {}),
+      }),
+    );
   }
-  options.logger?.info({ ...retention }, 'local-runtime-v2 transient storage retention completed');
+  return registry;
+}
+
+function createStorageSmartCleanupPort(
+  options: CreateBackgroundRuntimeOptions,
+  registry: ReturnType<typeof createStorageRetention>,
+  shutdownSignal: AbortSignal,
+): StorageSmartCleanupPort | undefined {
+  if (!options.dataDir) return undefined;
+  const previewer = createSqliteBackupPreviewer({
+    dataDir: options.dataDir,
+    ...(options.backupToKeep ? { backupToKeep: options.backupToKeep } : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+  });
+  return {
+    preview: () => previewer.preview(),
+    run: (signal, protectedSessionIds) =>
+      registry.run(
+        signal ? AbortSignal.any([shutdownSignal, signal]) : shutdownSignal,
+        'manual',
+        protectedSessionIds,
+      ),
+  };
+}
+
+function deferMaintenance(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }

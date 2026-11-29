@@ -50,4 +50,10 @@ export { createSessionOperationIntentRepository } from './mutation/index.js';
 export * from './legacy-migration/index.js';
 export * from './legacy-migration/repo/history-checkpoint.js';
 export * from './legacy-migration/repo/pi-history-source.js';
+export {
+  createBackgroundTasksRetentionPolicy,
+  createHistoryMutationReceiptsRetentionPolicy,
+  createLegacyHistoryRetentionPolicy,
+  createTurnDiffsRetentionPolicy,
+} from './storage-retention.js';
 export { createLegacyOpencodeReadonlySource } from '../../infra/legacy-db/readonly-source.js';

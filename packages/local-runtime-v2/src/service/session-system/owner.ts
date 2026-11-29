@@ -113,7 +113,13 @@ import { recordCommittedPiUsage } from './usage/pi-usage.js';
 import { SessionUsageService } from './usage/service.js';
 import { createSessionUsageCommitSignal } from './usage/commit-signal.js';
 import { SessionLlmCallReportStore, SessionReportService } from '@mavis/session-report';
-import { createSessionStorageRetention } from './storage-retention.js';
+import {
+  createHistoryMutationReceiptsRetentionPolicy,
+  createLegacyHistoryRetentionPolicy,
+  createSessionStorageRetention,
+  createTurnDiffsRetentionPolicy,
+} from './storage-retention.js';
+import type { StorageRetentionPolicy } from '../../infra/storage-retention/registry.js';
 import {
   repairRootProjectHistory,
   type RootProjectHistoryRepairDiagnostics,
@@ -173,7 +179,11 @@ export interface InitializeSessionSystemOptions {
     typeof repairLegacyDefaultProjectHistory
   >[0]['getAgentOwnerIdentity'];
   readonly storageRetention?: {
-    readonly pruneTurnDiffs: (cutoffMs: number, batchSize: number) => Promise<unknown>;
+    readonly pruneTurnDiffs: (
+      cutoffMs: number,
+      batchSize: number,
+      protectedSessionIds?: readonly string[],
+    ) => Promise<number | { readonly deletedRows?: number } | void>;
     readonly logger?: {
       warn(fields: Record<string, unknown>, message: string): void;
     };
@@ -233,8 +243,15 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
   const queueFacts = new QueueCommittedFactHub(options.queueFacts);
   const stream = new SessionStreamService({ messages, nowMs });
   const queryCollapseState = createQueryCollapseState({ db: options.db, nowMs });
-  const { canonicalHistory, historyMutation, historyPersistence, llmCalls, reporting, durableJsonlPublisher } =
-    createSessionHistoryCapabilities(options, sessions, historyLocations, nowMs);
+  const {
+    canonicalHistory,
+    historyMutation,
+    historyPersistence,
+    ioLane,
+    llmCalls,
+    reporting,
+    durableJsonlPublisher,
+  } = createSessionHistoryCapabilities(options, sessions, historyLocations, nowMs);
   const { legacy, onLegacyCleanupError } = createLegacySessionCapabilities({
     options,
     migrations: legacyMigrations,
@@ -247,6 +264,19 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     ...options.storageRetention,
     nowMs,
   });
+  const storageRetentionPolicies: readonly StorageRetentionPolicy[] = [
+    ...(options.storageRetention?.pruneTurnDiffs
+      ? [createTurnDiffsRetentionPolicy({ pruneTurnDiffs: options.storageRetention.pruneTurnDiffs })]
+      : []),
+    createHistoryMutationReceiptsRetentionPolicy({
+      dataDir: options.dataDir,
+      ioLane,
+    }),
+    createLegacyHistoryRetentionPolicy({
+      db: options.db,
+      dataDir: options.dataDir,
+    }),
+  ];
   const records = createSessionRecordService({
     options,
     sessions,
@@ -405,6 +435,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     queryCollapse: { state: queryCollapseState },
     ready,
     runStorageMaintenance: () => storageRetention.run(),
+    storageRetentionPolicies,
     /** W1: the continuous durable→jsonl publisher; undefined in jsonl mode. */
     durableJsonlPublisher,
     close: () => {
@@ -724,6 +755,7 @@ function createSessionHistoryCapabilities(
     canonicalHistory,
     historyMutation,
     historyPersistence,
+    ioLane,
     llmCalls,
     reporting,
     durableJsonlPublisher: durable?.publisher,

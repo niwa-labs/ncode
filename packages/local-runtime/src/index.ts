@@ -1,5 +1,10 @@
-export { createUserStopCascade, type UserStopCascade } from "./background-task/index.js";
-export { scheduleLocalBackgroundTaskDelivery } from "./background-task/index.js";
+export {
+  createUserStopCascade,
+  FsLocalTaskOutputStore,
+  scheduleLocalBackgroundTaskDelivery,
+  SqliteLocalBackgroundTaskStore,
+  type UserStopCascade,
+} from "./background-task/index.js";
 export { resolveAgentBashEnvPolicy } from "./infra/ensure-rm-shim.js";
 export {
   ManagedWorktreeService,

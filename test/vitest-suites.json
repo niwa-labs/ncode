@@ -185,6 +185,7 @@
       "packages/local-runtime-v2/src/infra/db/turn-ingress-allocator-repair.test.ts",
       "packages/local-runtime-v2/src/infra/file/jsonl.test.ts",
       "packages/local-runtime-v2/src/infra/runtime-owner/identity.test.ts",
+      "packages/local-runtime-v2/src/infra/storage-retention/storage-retention.test.ts",
       "packages/local-runtime-v2/src/service/browser-use/headless/headless-chrome-transport.test.ts",
       "packages/local-runtime-v2/src/service/mcp/project-config.test.ts",
       "packages/local-runtime-v2/src/service/mcp/runtime/builtin-matrix.test.ts",

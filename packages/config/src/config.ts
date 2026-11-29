@@ -1079,6 +1079,10 @@ export interface Config {
    * Default: 3. A value of 0 or undefined also defaults to 3.
    */
   logRetentionDays: number;
+  /** Automatic post-ready storage retention master switch (default enabled when omitted). */
+  smartCleanup?: SmartCleanupConfig;
+  /** Per-policy storage retention overrides (manual config.yaml edit only). */
+  storageRetention?: StorageRetentionConfig;
   /** Content review (safety) test controls. Production routing is fixed. */
   contentReview?: { enabled?: boolean; testBaseURL?: string };
   /** MCP progressive-disclosure ("tool search") tunables — undefined when absent. */
@@ -1098,6 +1102,19 @@ export interface Config {
   /** Non-fatal corrections made while parsing Goal policy. */
   goalWarnings: readonly string[];
 }
+
+export interface SmartCleanupConfig {
+  enabled?: boolean;
+}
+
+export type StorageRetentionSettingKey =
+  | "logsDays"
+  | "turnDiffsDays"
+  | "backgroundTasksDays"
+  | "historyMutationReceiptsHours"
+  | "legacyHistoryDays";
+
+export type StorageRetentionConfig = Partial<Record<StorageRetentionSettingKey, number>>;
 
 // --- Modality & Status ---
 
@@ -1878,6 +1895,7 @@ const DEFAULTS: Omit<
     defaultFramework: DEFAULT_AGENT_RUNTIME_FRAMEWORK,
   },
   logRetentionDays: 3,
+  smartCleanup: {},
   cuBackend: DEFAULT_CU_BACKEND,
   worktreeRefreshBeforeCreate: true,
   review: {
@@ -2182,6 +2200,10 @@ export function resolveConfigFromRaw(
     ),
     agentRuntime: resolve("agentRuntime", (r) => parseAgentRuntimeConfig(r.agentRuntime)),
     logRetentionDays: resolve("logRetentionDays", parseLogRetentionDays),
+    smartCleanup: resolve("smartCleanup", parseSmartCleanupConfig),
+    ...(raw.storageRetention !== undefined
+      ? { storageRetention: parseStorageRetentionConfig(raw.storageRetention) }
+      : {}),
     contentReview: resolve("contentReview", parseContentReviewConfig),
     mcpToolSearch: resolve("mcpToolSearch", parseMcpToolSearchConfig),
     cuBackend: resolve("cuBackend", (r) => parseCuBackend(r.cuBackend)),
@@ -2723,6 +2745,37 @@ function parseLogRetentionDays(raw: Record<string, unknown>): number {
     return Math.floor(val);
   }
   return DEFAULTS.logRetentionDays;
+}
+
+const STORAGE_RETENTION_SETTING_KEYS: readonly StorageRetentionSettingKey[] = [
+  "logsDays",
+  "turnDiffsDays",
+  "backgroundTasksDays",
+  "historyMutationReceiptsHours",
+  "legacyHistoryDays",
+];
+
+export function parseSmartCleanupConfig(raw: Record<string, unknown>): SmartCleanupConfig {
+  const obj = raw.smartCleanup;
+  if (obj == null || typeof obj !== "object" || Array.isArray(obj)) return {};
+  const enabled = Reflect.get(obj, "enabled");
+  return typeof enabled === "boolean" ? { enabled } : {};
+}
+
+export function parseStorageRetentionConfig(raw: unknown): StorageRetentionConfig {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+    return Object.fromEntries(
+      STORAGE_RETENTION_SETTING_KEYS.map((key) => [key, Number.NaN]),
+    ) as StorageRetentionConfig;
+  }
+  const record = raw as Record<string, unknown>;
+  const parsed: StorageRetentionConfig = {};
+  for (const key of STORAGE_RETENTION_SETTING_KEYS) {
+    if (!Object.hasOwn(record, key) || record[key] === undefined) continue;
+    const value = record[key];
+    parsed[key] = typeof value === "number" ? value : Number.NaN;
+  }
+  return parsed;
 }
 
 // ── Content Review config parsing ───────────────────────────────
