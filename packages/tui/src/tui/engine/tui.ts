@@ -150,6 +150,12 @@ export interface Component {
 	 */
 	takeDiscardedRows?(): number;
 
+	/**
+	 * Regular mode only: restore any trimmed leading rows before the renderer
+	 * clears native scrollback and replays the full document.
+	 */
+	resetNativeHistory?(): void;
+
 	/** Optional handler for keyboard input when component has focus. */
 	handleInput?(data: string): void;
 

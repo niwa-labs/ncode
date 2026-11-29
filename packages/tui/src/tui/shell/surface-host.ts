@@ -229,6 +229,10 @@ export class TuiSurfaceHost implements Component {
     return this.chatComponent.takeDiscardedRows?.() ?? 0;
   }
 
+  resetNativeHistory(): void {
+    this.chatComponent.resetNativeHistory?.();
+  }
+
   render(width: number): string[] {
     const active = this.activeFeature();
     if (!active || this.currentMode() === 'regular') return this.chatComponent.render(width);
