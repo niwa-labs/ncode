@@ -43,7 +43,7 @@ export interface SessionModelContext {
   /** Byte budget override; defaults to the pipeline's wire guard. */
   readonly byteBudget?: number;
   /** The summarizer model (defaults to the session model). */
-  readonly summaryModel?: Pick<SummaryModel, 'provider' | 'modelId' | 'maxTokens' | 'reasoning'>;
+  readonly summaryModel?: Pick<SummaryModel, 'provider' | 'modelId' | 'maxTokens' | 'reasoning' | 'thinking'>;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly summaryThinkingLevel?: string;
 }
