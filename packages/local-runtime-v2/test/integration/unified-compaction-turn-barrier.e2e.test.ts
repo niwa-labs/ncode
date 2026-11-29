@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { resolveCompactionBackgroundThresholdRatio } from '@mavis/context-compaction';
 
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Api, Model } from '@earendil-works/pi-ai/compat';
+import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
+import { normalizeContext, type Api, type Context, type Model } from '@earendil-works/pi-ai/compat';
 
+import { ContextOperationStore } from '../../src/service/turn-system/compaction/context-operation-store.js';
 import { createProductUnifiedCompaction } from '../../src/service/turn-system/compaction/product-unified-compaction.js';
 import type { ProductUnifiedCompactionOptions } from '../../src/service/turn-system/compaction/product-unified-compaction.js';
 import {
@@ -20,7 +25,10 @@ import {
   ContextCompactionAttemptFactory,
   type AgentHostCompactionHookDependencies,
 } from '../../src/service/turn-system/agent-host/compaction/context-compaction.js';
-import type { PiBeforeLlmCallHookDecision } from '@mavis/agent-core/pi-turn-runner';
+import {
+  contextWireMessages,
+  type PiBeforeLlmCallHookDecision,
+} from '@mavis/agent-core/pi-turn-runner';
 import { createLlmContextOverflowRecovery } from '../../src/service/turn-system/agent-host/execution/llm-overflow-recovery.js';
 import type { AgentEventContext } from '../../src/service/turn-system/agent-host/events/contracts.js';
 import type { AgentExecutionSource } from '../../src/service/turn-system/agent-host/preparation/contracts.js';
@@ -105,9 +113,9 @@ function userMessage(text: string, timestamp: number): CanonicalHistoryMessage {
   } as unknown as CanonicalHistoryMessage;
 }
 
-function fixtureSession(): SessionRecord {
+function fixtureSession(sessionId: string = SESSION): SessionRecord {
   return {
-    sessionId: SESSION,
+    sessionId,
     agentName: 'fixture',
     workspaceDir: '/tmp/unified-barrier-fixture',
     runtime: 'v2',
@@ -839,5 +847,487 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
       .replacementSourceIndexes;
     expect(Array.isArray(sourceIndexes), 'the kept tail carries its source lineage').toBe(true);
     expect(sourceIndexes!.length).toBe(commit.messages.length - 1);
+  });
+});
+
+// ── The blocking barrier against a window that cannot fit ────────────────────
+//
+// Live on 2026-11-29 (default model: window 512 000, 128 000 output tokens per
+// main request, background line 256 000, blocking line 384 000). A session
+// above the background line — a 1.2 MB message the provider measured at
+// 285 844 tokens — and then a 500 KB message that crosses the blocking line.
+// Five runs of seven failed. The barrier at phase `initial` joined the
+// background-level job and took its checkpoint, which keeps the 1.2 MB message
+// (a cut drops what lies before the message that crosses `keepRecentTokens`),
+// logged it as "committed the blocking checkpoint" and released the request.
+// The new prompt was in no measurement of that cut: the next projection read
+// 425 235 tokens, the provider ended the request with `length`, and the three
+// retries went out on the same window after the blocking checkpoint had
+// committed.
+//
+// The composition is the production shape of
+// `unified-compaction-durable-ready.e2e.test.ts` — the durable ready store and
+// the request fork composed, the wire guard at its default so that the byte
+// axis stays quiet and the token axis alone decides — with this file's
+// production before-LLM hook in front of the request. The provider is a
+// fixture that accepts every request and measures one token per four
+// characters of what it is sent. When that input plus the output tokens the
+// request asks for exceed the window, it answers a `length` stop with one
+// output token and no text. It records what it was sent.
+
+const FIT_SESSION = 'session-unified-barrier-fit';
+const FIT_TURN_ID = 'turn-unified-barrier-fit';
+/** The default model's window; a main request asks for 128 000 output tokens. */
+const FIT_WINDOW_TOKENS = 512_000;
+const FIT_MAIN_MAX_TOKENS = 128_000;
+/** Owner default over the window: the blocking line at 75% (384 000); the background line is at 50%. */
+const FIT_BLOCKING_TOKENS = FIT_WINDOW_TOKENS * (3 / 4);
+/** Turn C2's message; turn C3's pushes the projected window past the blocking line. */
+const LONG_MESSAGE_CHARS = 1_200_000;
+const NEW_MESSAGE_CHARS = 500_000;
+/** The provider's measurement of the answer to the 1.2 MB message. */
+const MEASURED_LONG_TURN = 300_009;
+const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
+const FIT_SYSTEM_PROMPT = 'fixture system prompt';
+
+const FIT_MODEL: Model<Api> = {
+  id: 'fixture-model',
+  name: 'Fixture model',
+  api: 'anthropic-messages',
+  provider: 'fixture',
+  baseUrl: 'http://fixture.invalid',
+  reasoning: false,
+  input: ['text'],
+  contextWindow: FIT_WINDOW_TOKENS,
+  maxTokens: FIT_MAIN_MAX_TOKENS,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+};
+
+/** One request as the fixture provider received it. */
+interface SentRequest {
+  readonly kind: 'main' | 'summary';
+  /** The turn whose request path was running. */
+  readonly turn: string;
+  /** The fixture's measurement: one token per four characters of the request's text. */
+  readonly inputTokens: number;
+  /** Output tokens the request asked for. */
+  readonly maxTokens: number;
+  /** Characters of every user message, in order. */
+  readonly userMessageChars: readonly number[];
+  readonly stopReason: string;
+  /** The session's unified measure when the request went out. */
+  readonly windowTokens: number;
+  /** Checkpoints committed through the canonical `compact` seam when the request went out. */
+  readonly checkpoints: number;
+}
+
+/** Holds the fixture's summary answers until released: a background job in flight. */
+interface SummaryGate {
+  /** Resolves when the first summary request has reached the provider. */
+  readonly requested: Promise<void>;
+  /** Records a summary request and resolves when the gate releases the answers. */
+  arrive(): Promise<void>;
+  release(): void;
+}
+
+function createSummaryGate(held: boolean): SummaryGate {
+  let release!: () => void;
+  let signalArrival!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise<void>((resolve) => {
+    signalArrival = resolve;
+  });
+  if (!held) release();
+  return {
+    requested,
+    release,
+    arrive: () => {
+      signalArrival();
+      return released;
+    },
+  };
+}
+
+/** Text of a message's content, whatever shape the adapter normalized it to. */
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.reduce<string>((text, block: unknown) => {
+    if (!block || typeof block !== 'object' || Reflect.get(block, 'type') !== 'text') return text;
+    const part = Reflect.get(block, 'text');
+    return text + (typeof part === 'string' ? part : '');
+  }, '');
+}
+
+/** An answer the provider measured: its usage anchors the trigger once committed. */
+function measuredAnswer(text: string, inputTokens: number, timestamp: number): AgentMessage {
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: FIT_MODEL.api,
+    provider: FIT_MODEL.provider,
+    model: FIT_MODEL.id,
+    stopReason: 'stop',
+    timestamp,
+    usage: {
+      input: inputTokens,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: inputTokens + 1,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  } as unknown as AgentMessage;
+}
+
+type BoundProjection = ReturnType<ReturnType<typeof createProductUnifiedCompaction>['bindRequestFork']>;
+
+interface WindowFittingPath {
+  readonly contextWire: TurnContextWire;
+  readonly operations: ContextOperationStore;
+  /** The canonical history the commit seam reads and replaces. */
+  readonly canonical: { messages: unknown[] };
+  readonly compactCommits: CompactionCommit[];
+  /** Every request the fixture provider received, in order. */
+  readonly sent: SentRequest[];
+  readonly gate: SummaryGate;
+  /**
+   * Resolves when a job has read the log and asked the provider for a summary
+   * (the production `preparing` progress): everything committed before that
+   * moment is in the job's snapshot, everything after it is not.
+   */
+  readonly preparing: Promise<void>;
+  /** The fixture store's directory, removed after the test. */
+  readonly root: string;
+  /** A turn's seed (executor.ts:711): the pre-turn history and the resolved model. */
+  seed(messages: readonly CanonicalHistoryMessage[]): void;
+  /** A committed delta of the turn, as the runner's history hook feeds it. */
+  feed(messages: readonly CanonicalHistoryMessage[]): void;
+  /**
+   * One request of the turn the way the runner makes it: the production
+   * before-LLM hook (a `replaceMessages` decision is applied through the same
+   * commit feed the runner's history hook uses), then the provider request over
+   * the wire projection. Resolves the provider's answer.
+   */
+  request(input: { readonly turn: string; readonly phase: 'initial' | 'iteration' }): Promise<AgentMessage>;
+}
+
+/**
+ * The production assembly: the product binding over the durable ready store
+ * and the request fork, the context wire at the default guard, the feed glue
+ * (production-composition.ts `feedUnifiedCompactionLog`), and the production
+ * before-LLM hook over the session's barrier.
+ */
+function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } = {}): WindowFittingPath {
+  const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-'));
+  const operations = new ContextOperationStore(join(root, 'context-operations'));
+  const canonical: { messages: unknown[] } = { messages: [] };
+  const compactCommits: CompactionCommit[] = [];
+  const sent: SentRequest[] = [];
+  const gate = createSummaryGate(options.holdSummaries === true);
+  const current = { turn: '' };
+  let signalPreparing!: () => void;
+  const preparing = new Promise<void>((resolve) => {
+    signalPreparing = resolve;
+  });
+  let contextWire: TurnContextWire;
+  let bound: BoundProjection | undefined;
+  const provider = (async (
+    model: Model<Api>,
+    context: Context,
+    streamOptions?: {
+      readonly maxTokens?: number;
+      readonly onPayload?: (payload: unknown, requestModel: Model<Api>) => Promise<unknown>;
+    },
+  ) => {
+    await streamOptions?.onPayload?.(
+      { model: model.id, max_tokens: streamOptions?.maxTokens, messages: structuredClone(context.messages) },
+      model,
+    );
+    const last = context.messages[context.messages.length - 1];
+    const summary = last?.role === 'user' && /summar/i.test(messageText(last.content));
+    const inputTokens = Math.ceil(
+      context.messages.reduce<number>((chars, message) => chars + messageText(message.content).length, 0) / 4,
+    );
+    const maxTokens = streamOptions?.maxTokens ?? 0;
+    const overflow = inputTokens + maxTokens > FIT_WINDOW_TOKENS;
+    sent.push({
+      kind: summary ? 'summary' : 'main',
+      turn: current.turn,
+      inputTokens,
+      maxTokens,
+      userMessageChars: context.messages
+        .filter((message) => message.role === 'user')
+        .map((message) => messageText(message.content).length),
+      stopReason: overflow ? 'length' : 'stop',
+      windowTokens: contextWire.contextMeasure(FIT_SESSION)?.tokens ?? 0,
+      checkpoints: compactCommits.length,
+    });
+    if (summary) await gate.arrive();
+    return {
+      result: async () => ({
+        role: 'assistant',
+        ...(overflow ? { content: [] } : { content: [{ type: 'text', text: summary ? FIT_SUMMARY_TEXT : 'pong' }] }),
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason: overflow ? 'length' : 'stop',
+        timestamp: 1,
+        usage: {
+          input: inputTokens,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: inputTokens + 1,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      }),
+    };
+  }) as unknown as StreamFn;
+  const unifiedCompaction = createProductUnifiedCompaction({
+    // The production shape (production-composition.ts): the durable ready
+    // store and the request fork are composed.
+    requestFork: true,
+    operations,
+    sessions: { get: async (id) => (id === FIT_SESSION ? fixtureSession(FIT_SESSION) : undefined) },
+    agents: {
+      getExecutionSnapshot: async () => ({ agentName: 'fixture', systemPrompt: FIT_SYSTEM_PROMPT }),
+    } as AgentExecutionSource,
+    preparation: {
+      buildAgentConfig: async () => ({}),
+      resolveModel: async () => ({ model: FIT_MODEL, streamFn: provider }),
+    } as unknown as ProductionAgentPreparation,
+    canonicalHistory: {
+      readActive: async () => ({ messages: [...canonical.messages], identityVector: [] }),
+      compact: async (change) => {
+        canonical.messages = [...change.messages];
+        compactCommits.push(change);
+        return change;
+      },
+    },
+    onProgress: (_sessionId, stage) => {
+      if (stage === 'preparing') signalPreparing();
+    },
+  });
+  const wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+  contextWire = {
+    ...wire,
+    seed: (input) => {
+      canonical.messages = [...input.messages];
+      unifiedCompaction.observeSeed(input);
+      wire.seed(input);
+    },
+    observeCommit: (change: ContextWireCommitInput) => {
+      canonical.messages =
+        change.reason === 'replaceMessages'
+          ? [...change.messages]
+          : [...canonical.messages, ...change.messages];
+      unifiedCompaction.observeCommit(change);
+      wire.observeCommit(change);
+    },
+  };
+  const path: WindowFittingPath = {
+    contextWire,
+    operations,
+    canonical,
+    compactCommits,
+    sent,
+    gate,
+    preparing,
+    root,
+    seed: (messages) => {
+      path.contextWire.seed({
+        sessionId: FIT_SESSION,
+        messages,
+        model: {
+          provider: FIT_MODEL.provider,
+          modelId: FIT_MODEL.id,
+          contextWindowTokens: FIT_WINDOW_TOKENS,
+          maxOutputTokens: FIT_MAIN_MAX_TOKENS,
+        },
+      });
+      // Resolved after the seed, as the executor resolves the runner's port.
+      bound ??= unifiedCompaction.bindRequestFork(FIT_SESSION, wire.projection(FIT_SESSION)!);
+    },
+    feed: (messages) => {
+      path.contextWire.observeCommit({ sessionId: FIT_SESSION, reason: 'messageDelta', messages });
+      void bound!.commitResponses?.(messages);
+    },
+    request: async (input) => {
+      current.turn = input.turn;
+      // local-agent-host.ts:632 — the production hook, with no legacy
+      // compactor (wire mode composes none) and the session's barrier.
+      const hook = createAutomaticContextCompactionHook(
+        {
+          lifecycle: {
+            completeCommittedHistory: async () => {},
+            failCommittedHistory: async () => {},
+          },
+          wireCompactionBarrier: (sessionId) => path.contextWire.compactionBarrier(sessionId),
+        } as AgentHostCompactionHookDependencies,
+        {
+          sessionId: FIT_SESSION,
+          turnId: FIT_TURN_ID,
+          turnSequence: 1,
+        } as AgentEventContext,
+        'lease-unified-barrier-fit',
+        { attempts: new ContextCompactionAttemptFactory() },
+      );
+      const transcript = [...canonical.messages] as unknown as AgentMessage[];
+      const decision = await hook({
+        sessionId: FIT_SESSION,
+        turnId: FIT_TURN_ID,
+        phase: input.phase,
+        messages: [...transcript],
+        canonicalMessages: [...transcript],
+        model: FIT_MODEL,
+        thinkingLevel: 'off',
+        maxTokens: FIT_MAIN_MAX_TOKENS,
+        signal: new AbortController().signal,
+      });
+      if (decision?.type === 'replaceMessages') {
+        path.contextWire.observeCommit({
+          sessionId: FIT_SESSION,
+          reason: 'replaceMessages',
+          messages: decision.messages as unknown as readonly CanonicalHistoryMessage[],
+        });
+      }
+      // The runner's provider request: the wire projection's payload, hydrated
+      // to messages behind the system prompt, through the stream wrapper that
+      // captures the request's fork.
+      const request = bound!.project();
+      expect(request).toBeDefined();
+      const context = normalizeContext({
+        messages: [
+          { role: 'system', content: FIT_SYSTEM_PROMPT, timestamp: 0 },
+          ...contextWireMessages(request!, FIT_MODEL),
+        ],
+      });
+      const hostStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'agent' });
+      const summaryStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'compaction' });
+      const stream = bound!.wrapStreamFn!(summaryStream, hostStream);
+      return (await (await stream(FIT_MODEL, context, { maxTokens: FIT_MAIN_MAX_TOKENS })).result()) as never;
+    },
+  };
+  return path;
+}
+
+/**
+ * The verdict on the first main request of a turn: it went out only after the
+ * blocking cut, and it carries the cut window.
+ */
+function expectRequestOnTheCutWindow(path: WindowFittingPath, turn: string): void {
+  const main = path.sent.filter((call) => call.kind === 'main' && call.turn === turn);
+  expect(main, `${turn} makes one main request`).toHaveLength(1);
+  const first = main[0]!;
+  expect(
+    first.windowTokens,
+    `the first main request of ${turn} went out while the session's window measured ${String(first.windowTokens)} tokens ` +
+      `(blocking line ${String(FIT_BLOCKING_TOKENS)}; ${String(first.checkpoints)} checkpoint(s) committed): ` +
+      `the provider received ${String(first.inputTokens)} tokens with ${String(first.maxTokens)} output tokens asked for ` +
+      `and answered "${first.stopReason}"`,
+  ).toBeLessThan(FIT_BLOCKING_TOKENS);
+  expect(first.stopReason, 'the provider ends the request normally').toBe('stop');
+  // The cut window: the summary leads, then the new message. The 1.2 MB
+  // message is gone, and so is the window that could not fit.
+  expect(first.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, NEW_MESSAGE_CHARS]);
+  expect(first.inputTokens).toBeLessThan(FIT_BLOCKING_TOKENS);
+  const committed = path.compactCommits.at(-1)!;
+  expect(committed.messages.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
+}
+
+describe('the blocking barrier must not release a request on a window it has not cut', () => {
+  const paths: WindowFittingPath[] = [];
+  afterEach(async () => {
+    // A job the unfixed barrier leaves behind must finish before its store goes.
+    for (const path of paths.splice(0)) {
+      await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      rmSync(path.root, { recursive: true, force: true });
+    }
+  });
+
+  it('a background summary in flight: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
+    const path = composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    // Turns C1 and C2 are history. The provider measured the answer to the
+    // 1.2 MB message at 300 009 tokens: above the background line.
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    // Turn C3 starts. The seed's notification crosses the background line and
+    // starts the background job: it reads the history without the new message
+    // and, the request fork composed, waits for the main request's anchor.
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    expect(barrier.evaluate().level).toBe('background');
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.usageAnchorTokens).toBe(MEASURED_LONG_TURN);
+    await path.preparing;
+
+    // The new message pushes the projected window past the blocking line.
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    expect(barrier.evaluate().level).toBe('blocking');
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.tokens).toBeGreaterThanOrEqual(FIT_BLOCKING_TOKENS);
+
+    // The turn's first request. The barrier joins the background job, whose
+    // summary request is at the provider and held there.
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.gate.requested;
+    expect(path.sent.filter((call) => call.kind === 'main'), 'the request waits for the barrier').toHaveLength(0);
+    path.gate.release();
+    await first;
+
+    expectRequestOnTheCutWindow(path, 'C3');
+    // The background summary served the first cut (the opening exchange only);
+    // the blocking cut asked for the second. Nothing was answered `length`.
+    const summaries = path.sent.filter((call) => call.turn === 'C3');
+    expect(summaries.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
+    expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop', 'stop']);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([4, 2]);
+  });
+
+  it('a summary held ready: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
+    const path = composeWindowFittingPath();
+    paths.push(path);
+    // Turn C2: its message crosses the background line. The background job
+    // waits for the main request's anchor, then prepares a summary through the
+    // request fork; the store holds it.
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('background');
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    expect(second.stopReason).toBe('stop');
+    path.feed([second]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toMatchObject({
+      version: 1,
+      outcome: { summary: FIT_SUMMARY_TEXT },
+    });
+    expect(path.compactCommits, 'a held summary changes no history').toHaveLength(0);
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.usageAnchorTokens).toBe(MEASURED_LONG_TURN);
+
+    // Turn C3 starts on the history above the background line, the summary
+    // still held.
+    path.seed(path.canonical.messages as CanonicalHistoryMessage[]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeDefined();
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('blocking');
+
+    // The crossing commit's notification installs the held summary — the
+    // background-level cut — and the turn's first request finds that job.
+    await path.request({ turn: 'C3', phase: 'initial' });
+
+    expectRequestOnTheCutWindow(path, 'C3');
+    // Turn C3 asked one summary, for the blocking cut; the held one was
+    // installed without a request.
+    const summaries = path.sent.filter((call) => call.turn === 'C3');
+    expect(summaries.map((call) => call.kind)).toEqual(['summary', 'main']);
+    expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop']);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([4, 2]);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
   });
 });
