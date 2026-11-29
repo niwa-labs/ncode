@@ -22,6 +22,7 @@ import type {
 } from './hooks.js';
 import { composeStreamFn } from './llm.js';
 import { withLLMRetry, type LLMCallScope, type LLMCallSettledEvent } from './llm-retry.js';
+import { withMediaRejectionRetry } from './media-rejection-retry.js';
 import type { TurnMetricsRecorder } from './metrics.js';
 import type { turnHistory } from './history.js';
 import { newTools } from './tools.js';
@@ -200,6 +201,12 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       : deps.metrics
         ? deps.metrics.wrapStreamFn(composedStreamFn)
         : composedStreamFn;
+  const mediaRecoveryStreamFn = withMediaRejectionRetry(mainStreamFn, {
+    logger: deps.logger,
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    beforeResend: () => deps.metrics?.forgetLLMFailureObservation(),
+  });
   const auxiliaryStreamFn =
     input.llmRetry || resolved.callLifecycle ? retryStream('compaction') : undefined;
   const syntheticResponse: turnState['syntheticResponse'] = {};
@@ -296,7 +303,7 @@ export function newTurn<TCtx extends ToolExecutionContext>(
     hooks,
     tools,
     streamFn: withSyntheticResponse(
-      withLlmCallPreparedObservers(mainStreamFn, {
+      withLlmCallPreparedObservers(mediaRecoveryStreamFn, {
         input,
         llm: resolved,
         tools,

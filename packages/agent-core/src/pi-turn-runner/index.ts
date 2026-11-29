@@ -83,9 +83,29 @@ export type {
   PiLLMRequestStartedInfo,
 } from './metrics.js';
 export {
+  imageDataRejectionReason,
   projectAgentMessagesForModel,
   removeOrphanToolResults,
 } from './outbound-message-normalizer.js';
+export {
+  MAX_VIDEOS_PER_REQUEST,
+  detectVideoContainerProblem,
+  validateRequestVideos,
+  validateVideoData,
+  videoContainerProblemReason,
+  type RequestVideoValidationResult,
+  type VideoContainerProblem,
+  type VideoValidationRejection,
+} from './video-container.js';
+export {
+  MAX_MEDIA_REJECTION_RETRIES,
+  MediaRejectionRegistry,
+  fingerprintMedia,
+  withMediaRejectionRetry,
+  type MediaKind,
+  type MediaRejectionRetryOptions,
+  type MediaRejectionVerdict,
+} from './media-rejection-retry.js';
 export {
   DEFAULT_MAX_IMAGES_PER_REQUEST,
   keepsRequestImages,
@@ -101,7 +121,13 @@ export type {
   RequestImage,
   RequestImageLimitResult,
 } from './request-image-limit.js';
-export { isLLMImageLimitMessage, isLLMRequestTooLargeMessage } from '@mavis/shared/llm-error-classifier';
+export {
+  isLLMContextOverflowMessage,
+  isLLMImageLimitMessage,
+  isLLMMediaRejectionMessage,
+  isLLMRequestTooLargeMessage,
+  parseLLMMediaCountLimit,
+} from '@mavis/shared/llm-error-classifier';
 export { toPiUserMessage } from './agent.js';
 export {
   contextWireMessages,

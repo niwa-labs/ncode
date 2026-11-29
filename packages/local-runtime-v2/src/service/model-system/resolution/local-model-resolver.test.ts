@@ -1914,4 +1914,41 @@ describe('Google custom providers', () => {
     expect(second.apiKey).toBe(key2);
     expect(second.callLifecycle).toBeDefined();
   });
+
+  it('propagates media support and thinkingPrefixBinding flags onto resolved Model', async () => {
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          mm: {
+            api: 'openai-completions',
+            options: { apiKey: 'sk-test', baseURL: 'https://mm.example/v1' },
+            models: { 'mm-1': {} },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'mm-s1',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: {
+          provider: 'custom_provider:mm',
+          model_id: 'mm-1',
+          capabilities: {
+            support_image: true,
+            support_video: false,
+            support_audio: true,
+            thinking_prefix_binding: true,
+          },
+        },
+      },
+    });
+    expect(resolved.model).toMatchObject({
+      supportsImageInput: true,
+      supportsVideoInput: false,
+      audioInput: true,
+      thinkingPrefixBinding: true,
+    });
+  });
 });

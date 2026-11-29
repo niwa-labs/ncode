@@ -659,12 +659,19 @@ function buildResolvedModel(scope: {
   readonly thinking: ResolvedThinking;
 }): Model<Api> {
   const { input, contextWindow, maxTokens, baseUrl, thinking } = scope;
+  const capabilities = input.modelRef.capabilities;
   const thinkingLevelMap = resolvedThinkingLevelMap(thinking);
   const compat = resolvedModelCompatibility(input, thinking);
   const maxImagesPerRequest =
-    normalizeMaxImagesPerRequest(input.modelRef.capabilities?.max_images_per_request) ??
+    normalizeMaxImagesPerRequest(capabilities?.max_images_per_request) ??
     knownMaxImagesPerRequestForBaseUrl(baseUrl);
-  const model: Model<Api> & ModelRequestImageLimit = {
+  const model: Model<Api> &
+    ModelRequestImageLimit & {
+      readonly audioInput?: boolean;
+      readonly supportsImageInput?: boolean;
+      readonly supportsVideoInput?: boolean;
+      readonly thinkingPrefixBinding?: boolean;
+    } = {
     id: input.modelId,
     name: input.modelId,
     api: input.api,
@@ -673,6 +680,12 @@ function buildResolvedModel(scope: {
     reasoning: thinking.enabled || thinking.transportDisablesThinking === true,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: deriveModelInput(input.modelRef),
+    ...(capabilities?.support_audio === true ? { audioInput: true } : {}),
+    supportsImageInput: capabilities?.support_image === true,
+    supportsVideoInput: capabilities?.support_video === true,
+    ...(typeof capabilities?.thinking_prefix_binding === 'boolean'
+      ? { thinkingPrefixBinding: capabilities.thinking_prefix_binding }
+      : {}),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens,

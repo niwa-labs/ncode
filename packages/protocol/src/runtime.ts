@@ -181,6 +181,8 @@ export interface IPermissionPolicy {
 export interface IModelCapabilities {
   support_image?: boolean;
   support_video?: boolean;
+  support_audio?: boolean;
+  thinking_prefix_binding?: boolean;
   max_image_bytes_inline?: number | string;
   max_video_bytes_inline?: number | string;
   max_request_body_bytes?: number | string;
