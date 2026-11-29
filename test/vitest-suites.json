@@ -509,6 +509,7 @@
       "packages/tui/test/unit/tui-interactive-no-max-steps.test.ts",
       "packages/tui/test/unit/tui-keybindings.test.ts",
       "packages/tui/test/unit/tui-permission-picker.test.ts",
+      "packages/tui/test/unit/tui-process-warnings.test.ts",
       "packages/tui/test/unit/tui-model-picker.test.ts",
       "packages/tui/test/unit/tui-plugin-manager.test.ts",
       "packages/tui/test/unit/tui-plugin-mentions.test.ts",

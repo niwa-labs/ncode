@@ -10,6 +10,7 @@ import {
   installTuiProcessGuards,
   type TuiProcessFailureContext,
 } from './platform/process-guards.js';
+import { deferProcessWarnings } from './platform/process-warnings.js';
 import { createObservedTerminal } from './platform/observed-terminal.js';
 import { createTuiProcessStopObservation } from './platform/process-stop-observation.js';
 import type { TuiProcessStopCause } from './platform/process-stop-cause.js';
@@ -364,6 +365,10 @@ export async function launchTui(
   let restartRequested = false;
   let restartRegion: MavisRegion | undefined;
   let restartInitialPrompt: string | undefined;
+  const restoreProcessWarnings = deferProcessWarnings({
+    process,
+    onWarning: (name) => incidentReporter.breadcrumb('process.warning', { name }),
+  });
   if (incidentReporter.runId) {
     process.on('uncaughtExceptionMonitor', onUncaughtExceptionMonitor);
   }
@@ -660,65 +665,69 @@ export async function launchTui(
     });
     throw error;
   } finally {
-    // Release the terminal first: from here the UI is going away, and any
-    // shutdown-time log lines are legitimate plain terminal output again.
-    stderrCapture.restore();
-    incidentReporter.setPhase('shutdown');
-    incidentReporter.breadcrumb('cli.shutdown.started');
-    stopStartupStatus(startupStatus);
-    removeProcessGuards?.();
-    if (app) {
-      try {
-        await Promise.resolve(app.stop());
-      } catch (error) {
-        captureShutdownFailure(incidentReporter, 'cli-ui', error);
+    try {
+      // Release the terminal first: from here the UI is going away, and any
+      // shutdown-time log lines are legitimate plain terminal output again.
+      stderrCapture.restore();
+      incidentReporter.setPhase('shutdown');
+      incidentReporter.breadcrumb('cli.shutdown.started');
+      stopStartupStatus(startupStatus);
+      removeProcessGuards?.();
+      if (app) {
+        try {
+          await Promise.resolve(app.stop());
+        } catch (error) {
+          captureShutdownFailure(incidentReporter, 'cli-ui', error);
+        }
       }
-    }
-    if (runtime && lifecycle) {
+      if (runtime && lifecycle) {
+        try {
+          runtimeShutdownFailed = await lifecycle.shutdownTuiRuntime(runtime, {
+            reportFailure: (step, error) => {
+              captureShutdownFailure(incidentReporter, step, error);
+              try {
+                process.stderr.write(
+                  `[minimax-code] ${step} cleanup failed: ${tuiErrorDiagnostic(error)}\n`,
+                );
+              } catch {
+                // The terminal may already be disconnected.
+              }
+            },
+          });
+        } catch (error) {
+          runtimeShutdownFailed = true;
+          captureShutdownFailure(incidentReporter, 'runtime', error);
+        }
+        if (runtimeShutdownFailed) process.exitCode = 1;
+      } else if (runtimePromise && lifecycle) {
+        schedulePendingRuntimeShutdown(runtimePromise, lifecycle, incidentReporter);
+      }
       try {
-        runtimeShutdownFailed = await lifecycle.shutdownTuiRuntime(runtime, {
-          reportFailure: (step, error) => {
-            captureShutdownFailure(incidentReporter, step, error);
-            try {
-              process.stderr.write(
-                `[minimax-code] ${step} cleanup failed: ${tuiErrorDiagnostic(error)}\n`,
-              );
-            } catch {
-              // The terminal may already be disconnected.
-            }
-          },
+        await observability.flush();
+      } catch (error) {
+        captureTuiIncidentBestEffort(incidentReporter, {
+          eventType: 'cli_persistence_error',
+          error,
+          component: 'observability',
+          operation: 'flush',
+          codeLocation: 'src/tui/launcher.ts#observability.flush',
+          severity: 'warning',
+          impact: 'degraded',
+          handled: true,
         });
-      } catch (error) {
-        runtimeShutdownFailed = true;
-        captureShutdownFailure(incidentReporter, 'runtime', error);
       }
-      if (runtimeShutdownFailed) process.exitCode = 1;
-    } else if (runtimePromise && lifecycle) {
-      schedulePendingRuntimeShutdown(runtimePromise, lifecycle, incidentReporter);
-    }
-    try {
-      await observability.flush();
-    } catch (error) {
-      captureTuiIncidentBestEffort(incidentReporter, {
-        eventType: 'cli_persistence_error',
-        error,
-        component: 'observability',
-        operation: 'flush',
-        codeLocation: 'src/tui/launcher.ts#observability.flush',
-        severity: 'warning',
-        impact: 'degraded',
-        handled: true,
-      });
-    }
-    try {
-      await businessTelemetry?.flush();
-    } catch {
-      // Business telemetry must not affect TUI shutdown.
-    }
-    incidentReporter.completeRun();
-    await incidentReporter.flush();
-    if (incidentReporter.runId) {
-      process.off('uncaughtExceptionMonitor', onUncaughtExceptionMonitor);
+      try {
+        await businessTelemetry?.flush();
+      } catch {
+        // Business telemetry must not affect TUI shutdown.
+      }
+      incidentReporter.completeRun();
+      await incidentReporter.flush();
+      if (incidentReporter.runId) {
+        process.off('uncaughtExceptionMonitor', onUncaughtExceptionMonitor);
+      }
+    } finally {
+      restoreProcessWarnings();
     }
   }
   if (restartRequested && stoppedNormally && runtimeInitialized && !runtimeShutdownFailed) {
