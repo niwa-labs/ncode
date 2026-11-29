@@ -38,6 +38,7 @@ import type {
 import type { UserMessageId } from '../session-system/shared/user-message-id.js';
 import type { LocalNativeTaskWaits } from '@mavis/local-runtime';
 import type { SteerDelegationSteering } from './execution/steering/steer-session.service.js';
+import type { TurnBusyReason } from './persistence/contracts.js';
 
 export type {
   AgentHostInputAttachment,
@@ -97,6 +98,14 @@ export interface AbortTurnInput {
   readonly sessionId: string;
   readonly turnId?: string;
   readonly reason: string;
+  /**
+   * The kind of entry the stop may touch. Set, the stop reaches an entry of
+   * that kind only (a cancelled `/compact` names the compaction lease): an
+   * entry of another kind is left alone and the stop is answered as a
+   * mismatch, and nothing else a stop does applies — no pending submission is
+   * stopped and the stop cascade does not open.
+   */
+  readonly busyReason?: TurnBusyReason;
   /** Runs after exact ownership accepts the abort, before waiting for release. */
   readonly onAccepted?: () => void | Promise<void>;
 }

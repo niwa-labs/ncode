@@ -621,6 +621,12 @@ export interface AbortSessionInput {
   id: string;
   turnId?: string;
   reason?: string;
+  /**
+   * The kind of entry the stop may touch. A cancelled `/compact` names
+   * `compaction`: the stop reaches the compaction lease and nothing else, so
+   * a Turn that took the Session after the compaction ended keeps running.
+   */
+  busyReason?: "turn" | "compaction";
 }
 
 export interface AbortSessionResult {

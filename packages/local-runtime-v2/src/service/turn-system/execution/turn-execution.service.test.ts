@@ -6,6 +6,7 @@ import { createSessionOperationGate } from '../lifecycle/session-operation-gate.
 import { digestTurnInput } from './turn-input-identity.js';
 import type { TurnRepository } from '../persistence/contracts.js';
 import type { ExecutionCoordinator, TurnController } from './contracts.js';
+import { createTurnController } from './turn-controller/turn.controller.js';
 import {
   createTurnExecutionService,
   type TurnExecutionServiceOptions,
@@ -471,6 +472,65 @@ describe('queue-deferred manual compaction (wave-0 item 0.6, FIFO)', () => {
     expect(fixture.coordinator.compact).toHaveBeenCalledTimes(1);
     await fixture.service.runDeferredCompactions('session-1');
     expect(fixture.repository.admit).toHaveBeenCalledTimes(2); // no extra run
+  });
+});
+
+// A cancelled `/compact` names the kind of entry it may stop (`busyReason`),
+// so that it can never hit a Turn that took the session after the compaction
+// ended.
+describe('a stop that names the kind of entry it stops', () => {
+  function stop() {
+    return {
+      sessionId: 'session-1',
+      reason: 'compaction_cancel',
+      busyReason: 'compaction' as const,
+    };
+  }
+
+  it('goes to the controller alone: no pending submission is stopped and the stop cascade does not open', async () => {
+    const fixture = harness();
+    fixture.controller.activeTurnId.mockReturnValue('compact-1');
+
+    const result = await fixture.service.abort({ ...stop(), reason: 'user_stop' });
+
+    expect(result).toEqual({ status: 'not-running' }); // the stub controller's answer
+    expect(fixture.controller.abort).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      reason: 'user_stop',
+      busyReason: 'compaction',
+    });
+    expect(fixture.cascadeBegin, 'a kinded stop never cascades').not.toHaveBeenCalled();
+  });
+
+  it('the controller leaves an entry of another kind alone and answers a mismatch', async () => {
+    const controller = createTurnController({ renew: async () => true, renewalIntervalMs: 60_000 });
+    const turn = controller.register({
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      leaseId: 'lease-1',
+      acceptedSequence: 1,
+      acceptedAtMs: 1,
+      busyReason: 'turn',
+    });
+
+    expect(await controller.abort(stop())).toEqual({ status: 'turn-mismatch' });
+    expect(turn.signal.aborted, 'the Turn keeps running').toBe(false);
+    controller.complete(turn);
+
+    const compact = controller.register({
+      sessionId: 'session-1',
+      turnId: 'compact-1',
+      leaseId: 'lease-2',
+      acceptedSequence: 2,
+      acceptedAtMs: 2,
+      busyReason: 'compaction',
+    });
+    const stopping = controller.abort(stop());
+    expect(compact.signal.aborted, 'the compaction lease is stopped').toBe(true);
+    expect(compact.signal.reason).toBe('compaction_cancel');
+    controller.complete(compact);
+    expect(await stopping).toEqual({ status: 'aborted', turnId: 'compact-1' });
+    await controller.close();
   });
 });
 
