@@ -24,6 +24,15 @@ import type { BrowserTransport } from './browser-transport.js';
 import { CDPHelper } from './cdp-helper.js';
 import { ElementMapManager } from './element-map-manager.js';
 import { isBrowserOperationInterruption, withTimeout } from './operation-timeout.js';
+import {
+  executeProgramOpOnSession,
+  type BrowserProgramOpReply,
+} from './browser-program-ops.js';
+import {
+  WriteLedger,
+  unverifiedWriteRetryError,
+  unverifiedWriteRetryWarning,
+} from './write-ledger.js';
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
@@ -148,6 +157,7 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
   private externalNavigationGeneration = 0;
   private openJsDialog: BrowserJsDialogState | null = null;
   private nextJsDialogSequence = 1;
+  private readonly writes = new WriteLedger();
   private readonly navigationEventDisposer: () => void;
 
   constructor(transport: BrowserTransport, options: BrowserCoreSessionOptions = {}) {
@@ -206,6 +216,7 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
           });
         } else if (navigationScope === 'main') {
           this.openJsDialog = null;
+          this.writes.documentCommitted();
           this.invalidate(this.state);
         }
       } else if (event.method === 'Page.navigatedWithinDocument') {
@@ -253,6 +264,89 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /** Record a write-like page JavaScript side effect so the next write waits for a read. */
+  recordPageScriptWrite(url: string, action = 'page.evaluate'): void {
+    this.writes.record(
+      action,
+      {},
+      { outcome: 'uncertain', reason: 'page_script' },
+      { url, anyTarget: true },
+    );
+  }
+
+  /** Execute one Browser Program operation under the session's command gate. */
+  async executeOp(
+    op: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<BrowserProgramOpReply> {
+    if (this.active) {
+      return {
+        ok: false,
+        error: {
+          code: 'BROWSER_SESSION_BUSY',
+          message: 'BROWSER_SESSION_BUSY: another Browser action is running',
+          retryable: true,
+        },
+      };
+    }
+    if (this.poisoned) {
+      return {
+        ok: false,
+        error: {
+          code: 'BROWSER_SESSION_POISONED',
+          message:
+            'BROWSER_SESSION_POISONED: Browser connection recovery failed; recreate the Browser session and inspect the page before continuing',
+          retryable: false,
+        },
+      };
+    }
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        error: { code: 'ABORTED', message: 'ABORTED: Browser action was cancelled', retryable: false },
+      };
+    }
+    const timeoutMs = Math.max(
+      1_000,
+      Math.min(
+        MAX_ACTION_TIMEOUT_MS,
+        positiveDeadline(asNumber(op.timeoutMs, this.actionTimeoutMs), this.actionTimeoutMs),
+      ),
+    );
+    this.active = true;
+    const controller = new AbortController();
+    const forwardAbort = (): void => controller.abort();
+    signal?.addEventListener('abort', forwardAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    this.state.commandSignal = controller.signal;
+    this.state.commandTimeoutMs = Math.min(this.commandTimeoutMs, timeoutMs);
+    try {
+      await this.state.transport.start(controller.signal);
+      return await executeProgramOpOnSession(
+        {
+          state: this.state,
+          writes: this.writes,
+          jsDialog: this.openJsDialog,
+          executeAction: (action, input) => this.executeAction(action, input),
+          readPageUrl: async () => (await this.readPageSummary(this.state)).url,
+          readPageTitle: async () => (await this.readPageSummary(this.state)).title,
+          recordPageScriptWrite: (url, action) => this.recordPageScriptWrite(url, action),
+          invalidate: () => this.invalidate(this.state),
+          invalidateObservation: () => this.invalidateObservation(this.state),
+        },
+        op,
+      );
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', forwardAbort);
+      this.state.commandSignal = undefined;
+      this.state.commandTimeoutMs = undefined;
+      this.state.commandSessionId = undefined;
+      this.active = false;
     }
   }
 
@@ -461,6 +555,33 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
 
   private async executeAction(action: string, input: Record<string, unknown>): Promise<unknown> {
     if (action !== 'press_key') this.state.keyboardContinuationTarget = undefined;
+    const repeatedWrite = this.writes.repeatedBy(action, input);
+    if (repeatedWrite?.reason === 'page_script') {
+      throw unverifiedWriteRetryError(action, repeatedWrite);
+    }
+    const result = await this.dispatchAction(action, input);
+    if (
+      action === 'inspect' ||
+      action === 'query' ||
+      action === 'get_dom' ||
+      action === 'verify_text' ||
+      action === 'inspect_editable_targets' ||
+      action === 'screenshot' ||
+      action === 'get_js_dialog' ||
+      ((action === 'wait' || action === 'wait_for') && asString(input.kind) !== 'timeout')
+    ) {
+      this.writes.pageRead();
+    }
+    if (repeatedWrite && isRecord(result)) {
+      return {
+        ...result,
+        uncertainWrite: unverifiedWriteRetryWarning(action, repeatedWrite),
+      };
+    }
+    return result;
+  }
+
+  private async dispatchAction(action: string, input: Record<string, unknown>): Promise<unknown> {
     switch (action) {
       case 'inspect':
         return this.inspect(this.state, input);
@@ -595,6 +716,8 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
     const controller = new BrowserScriptController({
       transport: state.transport,
       diagnostics: state.cdpHelper,
+      session: state,
+      recordPageScriptWrite: (url) => this.recordPageScriptWrite(url, 'run_script'),
       ...(state.inputCoordinateScaleProvider ? { coordinateScale: state.inputCoordinateScaleProvider } : {}),
       ...(state.commandTimeoutMs !== undefined ? { commandTimeoutMs: state.commandTimeoutMs } : {}),
       ...(state.commandSessionId !== undefined ? { commandSessionId: state.commandSessionId } : {}),
@@ -604,7 +727,18 @@ export class BrowserCoreSession extends BrowserExtendedActionSupport {
       signal: state.commandSignal ?? new AbortController().signal,
     });
     try {
-      return await controller.run();
+      const result = await controller.run();
+      if (result.pageScript?.writeLike === true) {
+        return {
+          ...result,
+          uncertainWrite: {
+            code: 'PAGE_SCRIPT_WRITE_LIKE',
+            message:
+              'Page JavaScript caused a write-like side effect (non-GET request, form submit, or navigation). Read the page before the next write.',
+          },
+        };
+      }
+      return result;
     } finally {
       this.invalidate(state);
     }

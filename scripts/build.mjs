@@ -53,6 +53,7 @@ const result = await build({
     cli: "packages/tui/src/index.ts",
     "image-preview-worker": "packages/tui/src/host/image-preview-worker.ts",
     'codemode-worker': 'packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/codemode-worker.ts',
+    'browser-program-worker': 'packages/local-runtime-v2/src/service/browser-use/program/browser-program-worker.ts',
     'mcode-tools': 'packages/tui/src/cli/mcode-tools-entry.ts',
     'matrix-mcp-stdio': 'packages/agent-tools/src/desktop/matrix-mcp-stdio.ts',
     mcoded: 'packages/mcoded/src/daemon-entry.ts',

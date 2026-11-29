@@ -80,7 +80,10 @@ export type {
   CdpTransport,
 } from './browser-transport.js';
 export * from './browser-script-runner.js';
+export * from './browser-program-ops.js';
+export * from './page-script-gate.js';
 export * from './tab-control.js';
+export * from './write-ledger.js';
 export {
   BROWSER_SCRIPT_BOOTSTRAP_SOURCE,
   BROWSER_SCRIPT_LOG_ENTRY_MAX_CHARS,

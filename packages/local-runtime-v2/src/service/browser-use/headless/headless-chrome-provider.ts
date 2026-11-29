@@ -273,11 +273,185 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
   }
 
   protected async executeProgramOp(
-    _ctx: LocalRuntimeToolContext,
-    _input: Record<string, unknown>,
-    _signal?: AbortSignal,
+    ctx: LocalRuntimeToolContext,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
-    throw new Error('PROGRAM_OP_NOT_IMPLEMENTED: program_op requires the Browser program runner');
+    this.core.assertNotAborted(signal);
+    const sessionId = this.core.assertContext(ctx);
+    if (this.closed) throw new Error('Headless browser provider is closed');
+    const opName = typeof input.op === 'string' ? input.op : '';
+    this.markSessionActive(sessionId);
+    let session: BrowserCoreSession | undefined;
+    try {
+      await this.beginAgentCall(sessionId, ctx, signal);
+      switch (opName) {
+        case 'tabs': {
+          const listed = await this.listTabs(sessionId, signal);
+          let currentTabId = listed.controlledTabId;
+          const set = this.tabSet(sessionId);
+          if (currentTabId === null && input.current !== false) {
+            if (set.tabs.size === 0) {
+              const created = await this.createBlankTab(sessionId, set, signal);
+              this.grantLease(sessionId, set, created.tabId);
+              currentTabId = created.tabId;
+            } else {
+              currentTabId = resolveFallbackReadTabId(set);
+            }
+          }
+          const refreshed =
+            listed.tabs.length === set.tabs.size ? listed : await this.listTabs(sessionId, signal);
+          return {
+            ok: true,
+            value: {
+              currentTabId,
+              panelVisible: false,
+              visibleTabId: null,
+              tabs: refreshed.tabs.map((tab) => ({
+                ...tab,
+                current: tab.tabId === currentTabId,
+                visible: false,
+                asleep: false,
+                takenOverLastTurn: false,
+              })),
+            },
+          };
+        }
+        case 'newPage': {
+          const opened = await this.openTab(sessionId, { url: input.url }, signal);
+          return {
+            ok: true,
+            tabId: opened.tabId,
+            value: { tabId: opened.tabId, url: opened.url, title: opened.title },
+          };
+        }
+        case 'selectTab': {
+          const selected = await this.selectTab(sessionId, { tabId: input.tabId }, signal);
+          if (!selected.success) {
+            return {
+              ok: false,
+              error: {
+                code: selected.code ?? 'TAB_NOT_FOUND',
+                message: selected.error ?? 'Tab not found.',
+              },
+            };
+          }
+          return { ok: true, tabId: selected.tabId, value: selected };
+        }
+        case 'closeTab': {
+          const closed = await this.closeTab(sessionId, { tabId: input.tabId });
+          if (!closed.success) {
+            return {
+              ok: false,
+              error: {
+                code: closed.code ?? 'TAB_NOT_FOUND',
+                message: closed.error ?? 'Tab not found.',
+              },
+            };
+          }
+          return { ok: true, value: closed };
+        }
+        case 'keep': {
+          const retention = input.deliverable === true ? 'deliverable' : 'carryover';
+          const marked = this.markTab(sessionId, { tabId: input.tabId, retention });
+          if (!marked.success) {
+            return {
+              ok: false,
+              error: {
+                code: marked.code ?? 'TAB_NOT_FOUND',
+                message: marked.error ?? 'Tab not found.',
+              },
+            };
+          }
+          return {
+            ok: true,
+            tabId: marked.tabId,
+            value: { tabId: marked.tabId, retention },
+          };
+        }
+        case 'show':
+          return {
+            ok: true,
+            value: {
+              shown: false,
+              panelVisible: false,
+              notice: 'Headless Chrome has no visible panel.',
+            },
+          };
+        default:
+          break;
+      }
+
+      const set = this.tabSet(sessionId);
+      const requestedTabId = parseTabId(input);
+      let target: SessionTabTarget;
+      if (requestedTabId !== null) {
+        const found = set.tabs.get(requestedTabId);
+        if (!found) {
+          return {
+            ok: false,
+            error: {
+              code: 'TAB_NOT_FOUND',
+              message: `Tab ${requestedTabId} is not open in this session.`,
+            },
+          };
+        }
+        target = { tabId: requestedTabId, session: found };
+      } else {
+        const isRead =
+          opName === 'read' ||
+          opName === 'readAll' ||
+          opName === 'rows' ||
+          opName === 'url' ||
+          opName === 'title' ||
+          opName === 'observe' ||
+          opName === 'screenshot' ||
+          opName === 'waitFor' ||
+          opName === 'waitForResponse' ||
+          opName === 'networkCheckpoint';
+        target = await this.resolveTargetTab(sessionId, isRead, signal);
+      }
+      session = target.session;
+
+      const isClickOp = opName === 'click' || opName === 'dblclick' || opName === 'mouseClick';
+      if (isClickOp) {
+        const clicked = await this.runWithRelatedPage(
+          sessionId,
+          target,
+          false,
+          (opSignal) => target.session.executeOp(input, opSignal),
+          signal,
+        );
+        return clicked;
+      }
+
+      const reply = await target.session.executeOp(input, signal);
+      if (
+        set.tabs.has(target.tabId) &&
+        this.control.controlledTabId(sessionId) === target.tabId &&
+        this.control.tab(target.tabId)?.openerTabId !== undefined &&
+        !(await isBrowserSessionAlive(target.session, signal))
+      ) {
+        await this.closeTabs(set, [target.tabId]);
+      }
+      return {
+        ...reply,
+        tabId: target.tabId,
+      };
+    } catch (error) {
+      if (session?.requiresRecreation) await this.closeSession(sessionId);
+      const message = error instanceof Error ? error.message : String(error);
+      const code =
+        /^([A-Z][A-Z0-9_]+):/u.exec(message)?.[1] ??
+        (isRecord(error) && typeof error.code === 'string' ? error.code : 'BROWSER_OP_FAILED');
+      return {
+        ok: false,
+        error: { code, message },
+      };
+    } finally {
+      this.markSessionIdle(sessionId);
+      await this.evictIdleSessions(sessionId);
+    }
   }
 
   private async beginAgentCall(

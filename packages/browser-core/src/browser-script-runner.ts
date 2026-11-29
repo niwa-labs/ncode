@@ -19,6 +19,15 @@ import type {
   CDPConsoleDiagnosticsOptions,
   CDPConsoleDiagnosticsPage,
 } from './cdp-helper-contracts.js';
+import type { BrowserSessionState } from './browser-state.js';
+import {
+  BrowserProgramOpError,
+  PAGE_SCRIPT_EVALUATE_WRAPPER_JS,
+  PageScriptWindows,
+  assertPageScriptExpression,
+  formatUnsupportedPageScriptMessage,
+  type PageScriptAggregateSummary,
+} from './page-script-gate.js';
 
 /** Script operation error carrying the public `code:` prefix used by the tool envelope. */
 export class BrowserScriptOperationError extends Error {
@@ -107,6 +116,7 @@ export interface BrowserScriptResult {
   error?: BrowserScriptErrorInfo;
   screenshots: BrowserScriptScreenshot[];
   screenshotsSkipped?: number;
+  pageScript?: PageScriptAggregateSummary;
   recovery?: string;
 }
 
@@ -385,6 +395,10 @@ export interface BrowserScriptDiagnostics {
 export interface BrowserScriptControllerOptions {
   readonly transport: BrowserScriptTransport;
   readonly diagnostics: BrowserScriptDiagnostics;
+  /** Full Browser Core session state enables RequestGate & PageScriptWindows around page.evaluate. */
+  readonly session?: BrowserSessionState;
+  /** Callback invoked when page.evaluate causes a write-like side effect. */
+  readonly recordPageScriptWrite?: (url: string) => void;
   readonly coordinateScale?: () => number;
   /** Command budget inherited from the enclosing Browser Core action. */
   readonly commandTimeoutMs?: number;
@@ -436,11 +450,26 @@ export class BrowserScriptController {
   private inputQueue: Promise<unknown> = Promise.resolve();
   private transportInterruption: Error | undefined;
   private pageUnresponsive = false;
+  private readonly pageWindows: PageScriptWindows | undefined;
 
   constructor(private readonly options: BrowserScriptControllerOptions) {
     const abortOperations = (): void => this.operations.abort();
     if (options.signal.aborted) abortOperations();
     else options.signal.addEventListener('abort', abortOperations, { once: true });
+    if (options.session) {
+      this.pageWindows = new PageScriptWindows(
+        options.session,
+        async () => {
+          const response = await this.send<{ result?: { value?: unknown } }>(
+            'Runtime.evaluate',
+            { expression: 'location.href', returnByValue: true },
+            PAGE_INFO_TIMEOUT_MS,
+          );
+          return asString(response.result?.value);
+        },
+        options.recordPageScriptWrite ?? (() => undefined),
+      );
+    }
   }
 
   private get operationSignal(): AbortSignal {
@@ -492,6 +521,7 @@ export class BrowserScriptController {
       },
       onSettle: () => this.operations.abort(),
     });
+    const pageScript = this.pageWindows ? await this.pageWindows.finish() : undefined;
     const released = await this.releaseHeldInput();
     if (released.failed) {
       throw this.withInterruptedEvaluations(
@@ -515,7 +545,13 @@ export class BrowserScriptController {
       await this.captureFailureScreenshot();
     }
     const pageErrors = await this.readPageErrors();
-    return this.buildResult(outcome, released.released, pageErrors, Date.now() - startedAt);
+    return this.buildResult(
+      outcome,
+      released.released,
+      pageErrors,
+      Date.now() - startedAt,
+      pageScript,
+    );
   }
 
   private withInterruptedEvaluations(error: unknown): Error {
@@ -751,11 +787,110 @@ export class BrowserScriptController {
       );
     }
     if (request.record === true) this.recordEvaluate(request);
+    try {
+      assertPageScriptExpression(source, 'page.evaluate');
+    } catch (error) {
+      throw new BrowserScriptOperationError(
+        'PAGE_EVALUATE_FAILED',
+        firstLine(
+          error instanceof Error ? error.message.replace(/^INVALID_OP: /u, '') : String(error),
+        ),
+      );
+    }
     const argJson = JSON.stringify(request.arg ?? null);
+    const pageTimeoutMs = Math.max(0, Math.floor(request.pageTimeoutMs ?? 0));
+    if (this.pageWindows) {
+      const call =
+        request.isFunction === true
+          ? `() => (${source}\n)(${argJson})`
+          : `() => (${source}\n)`;
+      let origin: string;
+      try {
+        origin = await this.pageWindows.enter();
+      } catch (error) {
+        if (error instanceof BrowserProgramOpError) {
+          throw new BrowserScriptOperationError(
+            error.code,
+            error.message.replace(/^[A-Z0-9_]+: /u, ''),
+          );
+        }
+        throw error;
+      }
+      const guardPayload = {
+        origin,
+        timeoutMs: pageTimeoutMs > 0 ? Math.ceil(pageTimeoutMs) : 0,
+      };
+      const expression = `(${PAGE_SCRIPT_EVALUATE_WRAPPER_JS})(${call}, ${JSON.stringify(guardPayload)})`;
+      let wrapped: Record<string, unknown> = {};
+      try {
+        let response: {
+          result?: { value?: unknown };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        try {
+          response = await this.send<{
+            result?: { value?: unknown };
+            exceptionDetails?: { text?: string; exception?: { description?: string } };
+          }>(
+            'Runtime.evaluate',
+            { expression, awaitPromise: true, returnByValue: true, userGesture: true },
+            pageTimeoutMs > 0 ? Math.ceil(pageTimeoutMs) + INTERRUPT_DEADLINE_MS : PAGE_INFO_TIMEOUT_MS,
+            pageTimeoutMs <= 0,
+          );
+        } catch (error) {
+          this.interruptedEvaluations += 1;
+          if (!this.options.signal.aborted) await this.terminatePageExecution();
+          throw error;
+        }
+        if (response.exceptionDetails) {
+          const description =
+            response.exceptionDetails.exception?.description ?? response.exceptionDetails.text;
+          throw new BrowserScriptOperationError(
+            'PAGE_EVALUATE_FAILED',
+            firstLine(description ?? 'Page evaluation failed'),
+          );
+        }
+        wrapped = asRecord(response.result?.value) ?? {};
+      } finally {
+        await this.pageWindows.leave({
+          mutations: asFiniteNumber(wrapped.mutations),
+          submits: asFiniteNumber(wrapped.submits),
+        });
+      }
+      if (typeof wrapped.unsupportedPage === 'string') {
+        throw new BrowserScriptOperationError(
+          'PAGE_SCRIPT_UNSUPPORTED_PAGE',
+          formatUnsupportedPageScriptMessage(wrapped.unsupportedPage),
+        );
+      }
+      if (typeof wrapped.moved === 'string') {
+        throw new BrowserScriptOperationError(
+          'PAGE_EVALUATE_FAILED',
+          `The page moved from ${origin} to ${wrapped.moved} as page.evaluate started; the function did not run. Wait for the page to load and call it again.`,
+        );
+      }
+      this.pageWindows.calls += 1;
+      if (typeof wrapped.thrown === 'string') {
+        throw new BrowserScriptOperationError('PAGE_EVALUATE_FAILED', firstLine(wrapped.thrown));
+      }
+      if (pageTimeoutMs > 0 && wrapped.timedOut === true) {
+        this.interruptedEvaluations += 1;
+        return { timedOut: true };
+      }
+      const value = pageTimeoutMs > 0 ? { value: wrapped.value } : wrapped.value;
+      const bytes = Buffer.byteLength(JSON.stringify(value ?? null), 'utf8');
+      if (bytes > EVALUATE_RESULT_MAX_BYTES) {
+        throw new BrowserScriptOperationError(
+          'EVALUATE_RESULT_TOO_LARGE',
+          `page.evaluate returned ${bytes} bytes; the limit is ${EVALUATE_RESULT_MAX_BYTES}`,
+        );
+      }
+      return value;
+    }
+
     const expression = request.isFunction === true
       ? `(${source})(${argJson})`
       : `(() => (${source}))()`;
-    const pageTimeoutMs = Math.max(0, Math.floor(request.pageTimeoutMs ?? 0));
     const guarded = pageTimeoutMs > 0
       ? `Promise.race([Promise.resolve(${expression}).then((value) => ({ value })), new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), ${Math.ceil(pageTimeoutMs)}))])`
       : expression;
@@ -1048,6 +1183,7 @@ export class BrowserScriptController {
     autoReleased: string[],
     pageErrors: { level: string; message: string }[],
     durationMs: number,
+    pageScript?: PageScriptAggregateSummary,
   ): BrowserScriptResult {
     const shared = {
       durationMs,
@@ -1068,6 +1204,7 @@ export class BrowserScriptController {
       pageErrors,
       screenshots: this.screenshots,
       ...(this.screenshotsSkipped > 0 ? { screenshotsSkipped: this.screenshotsSkipped } : {}),
+      ...(pageScript ? { pageScript } : {}),
       ...(this.interruptedEvaluations > 0
         ? {
             recovery:

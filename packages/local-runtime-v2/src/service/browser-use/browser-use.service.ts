@@ -1,4 +1,4 @@
-import type { RuntimeTool, ToolResult } from '@mavis/agent-core/tools';
+import type { RuntimeTool, ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
 import {
   buildLocalBrowserRuntimeTools,
   CONTROL_IN_APP_BROWSER_SKILL_NAME,
@@ -17,7 +17,18 @@ import type {
   BrowserUseTurnReminder,
   BrowserUseTurnReminderInput,
 } from './contracts.js';
-import { readBrowserUseBuiltinSkillAsset } from './browser-skill-asset.js';
+import {
+  appendBrowserProgramsSection,
+  readBrowserUseBuiltinSkillAsset,
+  readBrowserUseProgramBuiltinSkillAsset,
+  readBrowserUseShortBuiltinSkillAsset,
+} from './browser-skill-asset.js';
+import {
+  BrowserProgramStateStore,
+  createBrowserProgramRunner,
+  type BrowserProgramOpExecutionResult,
+  type BrowserProgramRunner,
+} from './program/index.js';
 import {
   createBrowserUseExtension,
   createBrowserUseTurnToolSafetyGuard,
@@ -45,6 +56,8 @@ type BrowserUseHostBinding = NonNullable<BrowserUseDesktopCapabilities['hostBind
 export class LocalBrowserUseService implements BrowserUseService {
   readonly turnContext = new BrowserTurnContextStore();
   private readonly skillSessionStore = new BrowserSkillSessionStore();
+  private readonly programStateStore = new BrowserProgramStateStore();
+  private readonly programRunner: BrowserProgramRunner;
   private readonly requiredSkillByTurn = new Map<string, string>();
   private readonly ephemeralBrowserSessions = new Set<string>();
   private readonly screenshotPreprocessor: BrowserScreenshotPreprocessor;
@@ -75,6 +88,9 @@ export class LocalBrowserUseService implements BrowserUseService {
       getImageEncoding: options.getImageEncoding,
       registerGeneratedAsset: options.registerGeneratedAsset,
     });
+    this.programRunner = createBrowserProgramRunner({
+      stateStore: this.programStateStore,
+    });
   }
 
   isAvailable(desktopCapabilities?: BrowserUseTurnCapabilityInput['desktopCapabilities']): boolean {
@@ -88,10 +104,18 @@ export class LocalBrowserUseService implements BrowserUseService {
   }
 
   resolveTurnCapability(input: BrowserUseTurnCapabilityInput): BrowserUseTurnCapability {
+    const rawDelegate = this.options.adapter;
+    const capabilities = rawDelegate?.getCapabilities?.();
+    const programMode =
+      input.ptc === true &&
+      capabilities?.programOps === true &&
+      capabilities.actions.includes('run_script');
+    const shortSkill = this.options.readConfig().compactInspect === true;
     const requiredSkill = this.resolveRequiredSkill(
       input.desktopCapabilities,
       input.allowedExtensionSkillNames,
       input.surface,
+      { programMode, shortSkill },
     );
     const key = turnKey(input.sessionId, input.turnId);
     if (requiredSkill) this.requiredSkillByTurn.set(key, requiredSkill.name);
@@ -107,7 +131,6 @@ export class LocalBrowserUseService implements BrowserUseService {
       }
       return tool;
     });
-    const rawDelegate = this.options.adapter;
     if (!rawDelegate || !requiredSkill) {
       return { tools: baseTools, controlAuthorized: false };
     }
@@ -122,19 +145,33 @@ export class LocalBrowserUseService implements BrowserUseService {
     const workspaceAdapter = createWorkspaceBrowserAssetAdapter(guardedDelegate, {
       workspaceRoot: input.workspaceRoot,
     });
+    const liveAdapter = createLiveBrowserUseAdapter(workspaceAdapter, assertLiveAvailability);
     const receipt = bindTurnSkillReceipt(this.skillSessionStore, requiredSkill);
     const exposure =
       this.options.activationMode === 'desktop-plugin' ? 'compact' : this.options.toolExposure;
     const browserTools = buildLocalBrowserRuntimeTools(
       // Keep the live kill switch outside every action-specific adapter so a
       // revoked Turn performs no workspace I/O before failing closed.
-      createLiveBrowserUseAdapter(workspaceAdapter, assertLiveAvailability),
+      liveAdapter,
       {
         ...(exposure ? { exposure } : {}),
         browserSkillSessionStore: receipt,
         preprocessScreenshot: this.screenshotPreprocessor,
         postActionVisualInPtc: () => this.options.readConfig().ptcPostActionScreenshot !== false,
         compactInspect: () => this.options.readConfig().compactInspect === true,
+        ...(programMode
+          ? {
+              runBrowserProgram: ({ ctx, code, timeoutMs, signal }) =>
+                this.programRunner.run({
+                  ctx,
+                  code,
+                  timeoutMs,
+                  ...(signal ? { signal } : {}),
+                  runOp: (op, opSignal) =>
+                    this.executeProgramOpWithMedia(liveAdapter, ctx, op, opSignal),
+                }),
+            }
+          : {}),
       },
     ).map((tool) => bindRequiredSkillDescription(tool, requiredSkill.name));
     return {
@@ -174,6 +211,7 @@ export class LocalBrowserUseService implements BrowserUseService {
 
   clearSession(sessionId: string): void {
     this.skillSessionStore.clearSession(sessionId);
+    this.programStateStore.clearSession(sessionId);
     this.screenshotPreprocessor.clearSession(sessionId);
     this.turnContext.clearSession(sessionId);
     for (const key of this.requiredSkillByTurn.keys()) {
@@ -183,9 +221,70 @@ export class LocalBrowserUseService implements BrowserUseService {
 
   close(): void {
     this.skillSessionStore.clear();
+    this.programStateStore.clear();
     this.screenshotPreprocessor.clear();
     this.turnContext.clear();
     this.requiredSkillByTurn.clear();
+  }
+
+  private async executeProgramOpWithMedia(
+    adapter: LocalBrowserAdapter,
+    ctx: Parameters<LocalBrowserAdapter['execute']>[0],
+    op: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<BrowserProgramOpExecutionResult> {
+    try {
+      const raw = await adapter.execute(ctx, 'program_op', op, signal);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {
+          result: {
+            ok: false,
+            error: { code: 'BROWSER_OP_FAILED', message: 'Invalid program op response.' },
+          },
+        };
+      }
+      const record = raw as Record<string, unknown>;
+      const media: ToolResultContent[] = [];
+      if (
+        record.ok === true &&
+        record.screenshot &&
+        typeof record.screenshot === 'object' &&
+        !Array.isArray(record.screenshot)
+      ) {
+        try {
+          const processed = await this.screenshotPreprocessor(
+            record.screenshot,
+            ctx,
+            signal,
+            { purpose: 'post-action', action: 'run_script' },
+          );
+          if (processed && typeof processed === 'object' && !Array.isArray(processed)) {
+            const shot = processed as Record<string, unknown>;
+            if (typeof shot.data === 'string' && shot.data.length > 0) {
+              const format = shot.format === 'jpeg' || shot.format === 'jpg' ? 'jpeg' : 'png';
+              media.push({ type: 'image', data: shot.data, mimeType: `image/${format}` });
+            }
+          }
+        } catch {
+          // Screenshot preprocessing failures never fail the underlying program op.
+        }
+      }
+      const sanitized = { ...record };
+      delete sanitized.screenshot;
+      return {
+        result: sanitized as BrowserProgramOpExecutionResult['result'],
+        ...(media.length > 0 ? { media } : {}),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = /^([A-Z][A-Z0-9_]+):/u.exec(message)?.[1] ?? 'BROWSER_OP_FAILED';
+      return {
+        result: {
+          ok: false,
+          error: { code, message },
+        },
+      };
+    }
   }
 
   private buildTurnReminder(input: BrowserUseTurnReminderInput): BrowserUseTurnReminder {
@@ -247,12 +346,28 @@ export class LocalBrowserUseService implements BrowserUseService {
     capabilities: BrowserUseTurnCapabilityInput['desktopCapabilities'],
     allowedExtensionSkillNames?: readonly string[],
     surface: BrowserUseTurnCapabilityInput['surface'] = 'interactive',
+    variants: { readonly programMode?: boolean; readonly shortSkill?: boolean } = {},
   ): BrowserUseBoundSkill | undefined {
     if (!this.isProviderAvailable()) return undefined;
     if (this.options.activationMode === 'explicit-config') {
-      return this.isExplicitlyEnabled() ? this.explicitBuiltinSkill : undefined;
+      if (!this.isExplicitlyEnabled()) return undefined;
+      if (variants.programMode) {
+        return readBrowserUseProgramBuiltinSkillAsset(variants.shortSkill === true);
+      }
+      if (variants.shortSkill) {
+        return readBrowserUseShortBuiltinSkillAsset();
+      }
+      return this.explicitBuiltinSkill;
     }
-    return resolveDesktopRequiredSkill(capabilities, allowedExtensionSkillNames, surface);
+    const skill = resolveDesktopRequiredSkill(capabilities, allowedExtensionSkillNames, surface);
+    if (!skill) return undefined;
+    if (variants.programMode && typeof skill.content === 'string') {
+      return {
+        ...skill,
+        content: appendBrowserProgramsSection(skill.content, 'browser'),
+      };
+    }
+    return skill;
   }
 
   private isAvailableForCapabilities(

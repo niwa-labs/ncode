@@ -161,4 +161,5 @@ export {
 } from './agent-host/assembly/local-turn-plugin-hooks.js';
 export { buildLocalTurnPayloadTransform } from './agent-host/index.js';
 
+export { isRunCodeEnabled } from './agent-host/codemode-gate.js';
 export { normalizeModelSelection, type UserModelSelection } from './agent-host/index.js';

@@ -9,6 +9,9 @@ import { Type, type TSchema } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 
 import {
+  BROWSER_PROGRAM_DEFAULT_TIMEOUT_MS,
+  BROWSER_PROGRAM_MAX_TIMEOUT_MS,
+  BrowserProgramRunScriptInput,
   LOCAL_BROWSER_ACTION_INPUT_CONTRACTS,
   LOCAL_BROWSER_ACTION_NAMES,
   LocalBrowserClickToolDef,
@@ -26,6 +29,8 @@ import {
   LocalBrowserTypeToolDef,
   LocalBrowserVerifyTextToolDef,
   LocalBrowserWaitForToolDef,
+  buildBrowserProgramProviderInput,
+  formatBrowserProgramToolDescription,
 } from './builtin-browser-defs.js';
 import type {
   LocalBrowserAdapter,
@@ -137,6 +142,13 @@ export interface LocalBrowserRuntimeToolOptions {
   /** Whether `inspect` and semantic `query` use compact line format and short Browser texts. */
   compactInspect?: () => boolean;
   shortDescription?: boolean;
+  /** When set, `run_script` executes a Browser Program instead of the legacy input script runner. */
+  runBrowserProgram?: (input: {
+    readonly ctx: LocalRuntimeToolContext;
+    readonly code: string;
+    readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<ToolResult>;
 }
 
 interface BrowserRuntimeInternalOptions extends LocalBrowserRuntimeToolOptions {
@@ -281,13 +293,20 @@ function createBrowserCompactRuntimeTool(
     enum: compactActions,
     pattern: `^(?:${compactActions.join('|')})$`,
   });
+  const programMode =
+    options.runBrowserProgram !== undefined && compactActions.includes('run_script');
+  const baseDescription = programMode
+    ? formatBrowserProgramToolDescription(LocalBrowserToolDef.description)
+    : LocalBrowserToolDef.description;
   const def = {
     ...LocalBrowserToolDef,
-    description: `${LocalBrowserToolDef.description} ${options.providerNavigationGuidance} ${COMPACT_INSPECT_CONTINUATION_INSTRUCTION} Available actions for this turn: ${actions.join(', ')}.`,
+    description: `${baseDescription} ${options.providerNavigationGuidance} ${COMPACT_INSPECT_CONTINUATION_INSTRUCTION} Available actions for this turn: ${actions.join(', ')}.`,
     schema: Type.Object(
       {
         action: actionSchema,
-        input: LocalBrowserToolDef.schema.properties.input,
+        input: programMode
+          ? buildBrowserProgramProviderInput()
+          : LocalBrowserToolDef.schema.properties.input,
       },
       {
         additionalProperties: false,
@@ -307,6 +326,72 @@ function createBrowserCompactRuntimeTool(
           `Browser action "${action}" is not available from the current provider.`,
           'capability_unavailable',
         );
+      }
+      if (action === 'run_script' && options.runBrowserProgram) {
+        const browserSkillLoaded = options.browserSkillSessionStore
+          ? options.browserSkillSessionStore.hasLoaded(ctx.sessionId)
+          : !ctx.loadedSkills || ctx.loadedSkills.has(CONTROL_IN_APP_BROWSER_SKILL_NAME);
+        if (!browserSkillLoaded) {
+          const requiredSkillName =
+            options.browserSkillSessionStore?.requiredSkillName ??
+            CONTROL_IN_APP_BROWSER_SKILL_NAME;
+          return browserToolError(
+            LocalBrowserToolDef.name,
+            action,
+            `Load the current complete ${requiredSkillName} skill before using Browser. Re-read it if the installed Skill has changed.`,
+            'SKILL_REQUIRED',
+          );
+        }
+        const rawProgramInput: Record<string, unknown> = isRecord(input.input)
+          ? (input.input as Record<string, unknown>)
+          : {};
+        if (rawProgramInput.path !== undefined) {
+          return browserToolError(
+            LocalBrowserToolDef.name,
+            action,
+            'Browser programs take the program as input.code; path is not available.',
+            'invalid_input',
+          );
+        }
+        if (typeof rawProgramInput.code !== 'string' || rawProgramInput.code.trim() === '') {
+          return browserToolError(
+            LocalBrowserToolDef.name,
+            action,
+            'run_script needs input.code: the program (an async function body).',
+            'invalid_input',
+          );
+        }
+        if (!Value.Check(BrowserProgramRunScriptInput, rawProgramInput)) {
+          return browserToolError(
+            LocalBrowserToolDef.name,
+            action,
+            `input.timeout must be an integer from 1000 to ${BROWSER_PROGRAM_MAX_TIMEOUT_MS} ms.`,
+            'invalid_input',
+          );
+        }
+        const timeoutMs =
+          typeof rawProgramInput.timeout === 'number'
+            ? rawProgramInput.timeout
+            : BROWSER_PROGRAM_DEFAULT_TIMEOUT_MS;
+        adapter.notifyLifecycle?.({
+          type: 'program_start',
+          sessionId: ctx.sessionId,
+          ...(ctx.turnId ? { turnId: ctx.turnId } : {}),
+        });
+        try {
+          return await options.runBrowserProgram({
+            ctx,
+            code: rawProgramInput.code,
+            timeoutMs,
+            signal,
+          });
+        } finally {
+          adapter.notifyLifecycle?.({
+            type: 'program_end',
+            sessionId: ctx.sessionId,
+            ...(ctx.turnId ? { turnId: ctx.turnId } : {}),
+          });
+        }
       }
       const contract =
         LOCAL_BROWSER_ACTION_INPUT_CONTRACTS[
@@ -1504,6 +1589,8 @@ const RUN_SCRIPT_RESULT_KEYS = [
   'logsTruncated',
   'error',
   'pageEvaluate',
+  'pageScript',
+  'uncertainWrite',
   'input',
   'pageErrors',
   'screenshotsSkipped',

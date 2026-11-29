@@ -20,8 +20,9 @@ displayNames:
 # Control In-App Browser
 
 Use the native `browser` tool to inspect and operate the Browser provider attached to the current
-chat session. Electron presents it in the right-side FilePanel; native headless Chrome runs in an
-isolated profile without a visible panel.
+chat session. Electron presents it in the right-side FilePanel; native headless Chrome runs in a
+managed persistent profile (with isolated fallback when another session owns it) without a visible
+panel.
 
 When this skill is listed and the user explicitly requests this Browser surface, read and follow its
 complete body before the first native Browser action in this session. One successful load remains
@@ -29,6 +30,7 @@ valid for later turns in the same session. When the system reminder says the com
 is already loaded for this session, do not reload it solely to use Browser. A new session or a local
 runtime restart must load it again. Context compaction invalidates the receipt; when Browser returns
 `SKILL_REQUIRED`, load the complete Skill once again before retrying. Do not load unrelated skills.
+For deeper reference on tabs, queries, diagnostics, and edge cases, see `references/browser-details.md`.
 
 ## Browser Safety — Always Applies
 
@@ -93,11 +95,33 @@ earlier, continue later semantic operations through their purpose-built paths wh
 
 The native `browser` tool controls the Browser provider owned by the current chat session. It is not
 a separate Playwright browser. The runtime supplies the authoritative session ID and resolves that
-session's active tab. Electron uses the selected FilePanel Browser tab; native headless Chrome uses
-an isolated provider-owned profile and tab.
+session's controlled or active tab. Electron uses FilePanel Browser tabs; native headless Chrome
+reuses one persistent profile per data directory when available (falling back to an isolated profile
+when already owned by another session) and closes idle browsers automatically.
 
 The selected tab may contain an existing signed-in session when the provider preserves one. Use that
 page state only to complete the requested UI task; never inspect or expose authentication material.
+
+## Controlled Tabs And Retention
+
+Page-changing actions (including
+the writes of a Browser program) run only on the single tab currently under Agent control in this
+turn; reading actions may use the fallback tab. Each turn starts with no controlled tab.
+
+- Use `list_tabs` to see every open tab, its `tabId`, `owner` (`"user"` or `"agent"`), `retention`
+  (`"temporary"`, `"carryover"`, or `"deliverable"`), and whether it is `controlled`.
+- Use `select_tab { tabId }` to take control of an existing tab before writing to it.
+- Use `open_tab { url }` to open a new Agent-owned tab (up to 9 tabs per session); control moves to
+  the new tab.
+- Use `close_tab { tabId }` to close an Agent-owned tab you no longer need (never close a user tab).
+- Agent-opened tabs close automatically at turn end unless marked with `mark_tab { tabId, retention }`:
+  - `retention: "deliverable"` promotes the tab to a user-owned result page that stays open after
+    this turn. Use it only when the live page itself is the user-facing deliverable or the user
+    explicitly asked to keep it open.
+  - `retention: "carryover"` keeps the tab alive for the next turn (next turn it returns to
+    `"temporary"` unless marked again). Use it only when your work must continue on that live page.
+  - Do not mark research, search, or intermediate pages. Subagent sessions are ephemeral and cannot
+    retain tabs across turn end.
 
 ## Authentication And User Takeover
 
@@ -167,15 +191,19 @@ new-tab intent. Do not call `inspect` solely to choose between `navigate` and `o
 Browser state already present in the conversation or tool result. Inspect-first applies only when
 the user refers to a page that is already or currently open in this Browser.
 
-When the active provider exposes `return_to_previous_tab`, use it to close the current headless tab
-and resume the page most recently preserved by `open_tab`. `back` and `forward` only traverse
-history inside the active tab and never return to a preserved tab. Do not call the return action
-when the provider does not expose it.
+Use `list_tabs`, `select_tab`, `open_tab`, `close_tab`, and `mark_tab` to manage multiple tabs in
+the session. `back` and `forward` only traverse history inside the active tab and never switch to
+another tab.
 
 If the user says the page is already or currently open in the Browser, inspect that existing page
 first. Do not navigate or reload it merely because the request also mentions its URL or domain. Use
 `screenshot` when visual layout matters; do not use it as a substitute for structured `inspect` or
 `query` results.
+
+Read page data with `query`, not a `run_script` that reads the DOM:
+use `inspect` for actionable elements and `query` for page text, DOM, semantic lookup, console, or
+network summaries. Use [run_script](#scripted-input-with-run_script)
+for multi-step input or page checks.
 
 After this Skill has been loaded in the current turn, when the user refers to a page or content
 already open in the Browser, the first Browser action must be:
@@ -314,6 +342,12 @@ opaque refs for actions.
 
 Call one Browser action at a time and wait for its result before issuing the next action. Browser
 actions share page, snapshot, frame, and navigation state; never emit parallel Browser calls.
+
+When this turn exposes Browser only inside `run_code`, "one at a time" means awaiting each Browser
+call in order inside the program, not one model response per action. Put one whole bounded step in a
+single program: fill the related fields, type a search term with `observe.waitForText`, click the
+matching option from that observation, and read the form back. Check the returned state before
+starting the next step.
 
 1. `inspect` the current tab.
 2. Choose an opaque element ref or an action supported by the compact Browser schema.
@@ -515,6 +549,10 @@ Evidence rules:
 - Save scripts that should be rerun after code changes under the workspace and call them by `path`.
 - Headless rendering may be software rendering. Do not report frame rate or GPU performance from a
   script as real-hardware performance.
+- Page JavaScript (`page.evaluate`) runs only on HTTP(S) web pages with an active CDP request gate
+  that blocks cross-site requests and tracks mutations, form submissions, and non-GET requests in
+  `pageScript`. When `pageScript.writeLike` is true, the runtime records an uncertain write and the
+  next page-changing action is blocked with `UNVERIFIED_WRITE_RETRY` until you read the page.
 
 ## Screenshot Visibility Boundary
 
@@ -534,7 +572,10 @@ Element and frame refs are snapshot-scoped. After navigation, reload, or a stale
 
 ## Safety And Recovery
 
-- Arbitrary JavaScript execution is unavailable and must not be simulated through another tool.
+- Arbitrary JavaScript execution is unavailable outside `run_script`: when the active provider
+  exposes `run_script`, page JavaScript runs only through its `page.evaluate` under the evidence
+  rules above; otherwise it is unavailable entirely. Never simulate JavaScript execution through
+  another tool.
 - Do not inspect cookies, local storage, passwords, profiles, or authentication secrets.
 - A passive read request must not trigger interaction. An explicitly requested read-only search may
   fill its filters and activate a clearly non-mutating search control, but must not submit, save,
@@ -546,6 +587,9 @@ Element and frame refs are snapshot-scoped. After navigation, reload, or a stale
   validation failure as evidence that the Browser is a different instance.
 - Report Browser unavailability only when the native tool is absent or returns an explicit disabled
   or unavailable error after an attempted call.
+
+On Electron, `run_script` works on your current HTTP(S) web page or Mini App tab. It uses the same
+`page` API, real keyboard/mouse input, screenshots, timeout and input release as the headless provider.
 
 Once this skill has been loaded for the session, keep using the existing Browser context; do not
 reload the skill on every action or every later turn. Load it again only for a new session, after a

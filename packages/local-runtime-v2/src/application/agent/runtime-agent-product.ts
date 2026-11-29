@@ -10,6 +10,7 @@ import type { PluginServiceLogger } from '../../service/plugin-system/index.js';
 import type { BrowserUseService } from '../../service/browser-use/index.js';
 import { isGitRepo } from '../../service/workspace/index.js';
 import {
+  isRunCodeEnabled,
   resolveAgentPromptSurface,
   createLocalStaticPromptReader,
   type GlobalInstructions,
@@ -77,6 +78,7 @@ export function createRuntimeAgentProduct(
           sessionId: turnInput.session.sessionId,
           turnId: turnInput.turnId,
           surface: resolveAgentPromptSurface(turnInput.session, runtimeOwnerKind),
+          ptc: isRunCodeEnabled(modelConfig.read().beta),
           workspaceRoot: turnInput.session.workspaceDir,
           baseTools: base.nativeTools,
           ...(turnInput.allowedExtensionSkillNames === undefined
