@@ -509,12 +509,8 @@ async function preflightAttempt(
   let response: ProviderResponse | undefined;
   let providerError: unknown;
   const callerOnResponse = options?.onResponse;
-  const callerOnProviderError = (
-    options as { readonly onProviderError?: (error: unknown, model: unknown) => void } | undefined
-  )?.onProviderError;
-  const attemptOptions: SimpleStreamOptions & {
-    onProviderError?: (error: unknown, model: unknown) => void;
-  } = {
+  const callerOnProviderError = options?.onProviderError;
+  const attemptOptions: SimpleStreamOptions = {
     ...(options ?? {}),
     maxRetries: 0,
     onResponse: async (value, responseModel) => {
@@ -522,11 +518,8 @@ async function preflightAttempt(
       await callerOnResponse?.(value, responseModel);
     },
     // Observation seam for a raw provider error, which can carry rate-limit
-    // headers that the response callback never saw. The vendored pi-ai does
-    // not call it today (ledger item 18 in third_party/pi-mono/MINIMAX_CHANGES.md
-    // is not applied): its providers catch SDK errors and report them in the
-    // stream as an errorMessage, so for them this stays unset. It takes
-    // effect for a custom StreamFn that calls it, and the day the seam lands.
+    // headers that the response callback never saw before the adapter formats
+    // output.errorMessage.
     onProviderError: (error, errorModel) => {
       providerError = error;
       try {
@@ -1178,9 +1171,7 @@ function parseRetryAfterMs(
 
 /**
  * Retry-After from the response headers, else from the headers carried by the
- * raw provider error (only when something calls `onProviderError`, see above)
- * or by a thrown error (a custom StreamFn that throws an error with headers).
- * Errors that a built-in provider reports in the stream reach neither source.
+ * raw provider error (via `onProviderError`) or by a thrown error.
  */
 function retryAfterFromFailure(
   responseHeaders: Record<string, string> | undefined,

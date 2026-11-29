@@ -1753,10 +1753,6 @@ function emptyReplyStreamFinal(
   return emptyReplyStream([], { api, usage }).final;
 }
 
-// These pin what the retry layer does with the hints it is given. They do not
-// show that a built-in provider supplies them: the vendored pi-ai never calls
-// onProviderError, and it reports SDK errors in the stream as an errorMessage.
-// Only the cooldown-from-message floor is live for those providers.
 describe("backoff hints from the provider error", () => {
   const retryDelays = async (
     first: (options: Parameters<StreamFn>[2], model: Model<any>) => Promise<AssistantMessageEventStream>,
@@ -1784,7 +1780,7 @@ describe("backoff hints from the provider error", () => {
 
   it("reads Retry-After from a Headers object on the raw provider error", async () => {
     const delays = await retryDelays(async (options, model) => {
-      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
+      options?.onProviderError?.(
         { status: 429, headers: new Headers({ "retry-after-ms": "2500" }) },
         model,
       );
@@ -1798,10 +1794,7 @@ describe("backoff hints from the provider error", () => {
     const seen: unknown[] = [];
     const providerError = { status: 429 };
     const inner = (async (model, _context, options) => {
-      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
-        providerError,
-        model,
-      );
+      options?.onProviderError?.(providerError, model);
       return successStream("ok");
     }) as StreamFn;
     const wrapped = withLLMRetry(inner, retryOptions());
@@ -1809,7 +1802,7 @@ describe("backoff hints from the provider error", () => {
     await collectEvents(
       await wrapped(fakeModel(), CONTEXT, {
         onProviderError: (error: unknown) => seen.push(error),
-      } as never),
+      }),
     );
 
     expect(seen).toEqual([providerError]);
@@ -1818,10 +1811,7 @@ describe("backoff hints from the provider error", () => {
   it("prefers the response headers over the error's headers", async () => {
     const delays = await retryDelays(async (options, model) => {
       await options?.onResponse?.({ status: 429, headers: { "retry-after": "3" } }, model);
-      (options as { onProviderError?: (error: unknown, model: unknown) => void }).onProviderError?.(
-        { headers: { "retry-after": "9" } },
-        model,
-      );
+      options?.onProviderError?.({ headers: { "retry-after": "9" } }, model);
       return errorStream("[Error] 429 Too Many Requests");
     });
 

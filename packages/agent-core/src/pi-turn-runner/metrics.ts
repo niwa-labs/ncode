@@ -479,16 +479,7 @@ export class TurnMetricsRecorder {
       }
       let providerError: unknown;
       let hasProviderError = false;
-      // Patch registry PR-02 (ledger №18, verdict `take` — zero hits in the
-      // pin): `onProviderError(error, model)` is the minimax raw-error seam,
-      // not yet reapplied onto the pin's `SimpleStreamOptions`. Read it
-      // structurally so the raw observation lights up the moment the seam
-      // lands (W01-C/W06) without widening the pin type from product code.
-      const callerOnProviderError = (
-        streamOptions as {
-          readonly onProviderError?: (error: unknown, providerModel: typeof model) => void;
-        } | undefined
-      )?.onProviderError;
+      const callerOnProviderError = streamOptions?.onProviderError;
       const observedStreamOptions = {
         ...streamOptions,
         onProviderError(error: unknown, observedModel: typeof model): void {

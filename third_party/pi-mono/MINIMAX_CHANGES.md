@@ -29,6 +29,13 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-11-29 — reapply №18 `onProviderError` raw provider error observer seam (`packages/ai`)
+
+- Reason: provider adapters catch SDK and transport errors and report them as formatted `output.errorMessage` strings, discarding raw error metadata such as `Retry-After` headers needed by retry backoff and failure diagnostics (`packages/agent-core/src/pi-turn-runner/llm-retry.ts` and `metrics.ts`).
+- Change: added `onProviderError?: (error: unknown, model: Model<Api>) => void` to `StreamOptions` (`src/types.ts`), forwarded it in `buildBaseOptions` (`src/api/simple-options.ts`), added isolated helper `notifyProviderError` (`src/utils/provider-error.ts`), and invoked it at the top of `catch (error)` before formatting `output.errorMessage` across all 11 streaming adapters (`openai-completions`, `anthropic-messages`, `google-generative-ai`, `google-vertex`, `openai-responses`, `openai-codex-responses`, `azure-openai-responses`, `bedrock-converse-stream`, `mistral-conversations`, `pi-messages`, and `providers/faux`). Removed temporary structural casts in `agent-core`.
+- Test: `test/provider-error-observer.test.ts`, selected in the `ai` suite and frozen in the inventory of `test/port-conformance-suites.json`.
+- Removal condition: upstream adds an equivalent raw error observer on `StreamOptions`, superseded by a target-tree test.
+
 ### 2026-11-27 — tool call deltas without index or id continue the last tool call (`api/openai-completions.ts`)
 
 - Reason: Gemini's OpenAI-compatible endpoint sends a tool call's id and name in its first delta and the argument fragments afterwards with neither `index` nor `id`. `ensureToolCallBlock` found no block for them and opened a new, empty tool call per fragment, so one call arrived as several (the first with partial arguments, the rest nameless).
