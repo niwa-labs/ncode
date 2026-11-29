@@ -233,8 +233,19 @@ export interface BackgroundCompactionScheduler {
    * RUNNING job — it never starts a duplicate on top of one). With nothing in
    * flight it starts the job; an open breaker routes the job through the
    * deterministic fallback (no provider call).
+   *
+   * `force` marks the manual admission (`/compact`). Its signal is the
+   * compaction lease's, and a stop must reach that admission's own job only:
+   * the request it made, the install of its checkpoint, and nothing a
+   * background job it merely joined does (see {@link holdsForAdmission}).
+   * `onJobStart` runs right before this admission starts a job of its own,
+   * never for a job it joins.
    */
-  runBlocking(input?: { readonly force?: boolean; readonly signal?: AbortSignal }): Promise<CompactionOutcome | null>;
+  runBlocking(input?: {
+    readonly force?: boolean;
+    readonly signal?: AbortSignal;
+    readonly onJobStart?: () => void;
+  }): Promise<CompactionOutcome | null>;
   /** Resolves when no compaction job is running. */
   whenIdle(): Promise<void>;
   /**
@@ -275,6 +286,15 @@ export function createBackgroundCompactionScheduler(
   let installSignal: AbortSignal | undefined;
   let waitingForAnchor: AbortController | undefined;
   let inFlight: Promise<CompactionOutcome | null> | null = null;
+  /**
+   * The manual admission that promoted a background job out of its anchor
+   * wait, by that job's anchor-wait signal. The promotion lasts as long as
+   * the admission waits: a stopped admission gives the job back its hold
+   * (see {@link holdsForAdmission}). A promotion by a blocking-level
+   * notification is not recorded — the window is over the line, and that
+   * promotion stands.
+   */
+  const promotedBy = new WeakMap<AbortSignal, AbortSignal>();
 
   // Wave 3 (item 3.1): the resolved threshold knobs — explicit env knobs
   // (default 65%/90%, canon §2.7), applied only when the budgets carry no
@@ -415,7 +435,7 @@ export function createBackgroundCompactionScheduler(
     for (let plan = 0; plan < 2 && outcome === null; plan += 1) {
       if (ready) {
         const held = ready;
-        if (runOptions?.background && !runOptions.anchorWaitSignal?.aborted) return null;
+        if (runOptions?.background && holdsForAdmission(runOptions)) return null;
         log.info('adopting ready compaction', { entryId: held.outcome.entryId });
         const appendedTokens = tokensAppendedSince(session.entries, held.source.length);
         if (!tooShallowForAdmission(held.outcome, appendedTokens)) {
@@ -454,7 +474,7 @@ export function createBackgroundCompactionScheduler(
         now,
       });
       if (outcome === null) return null;
-      if (options.readyStore && runOptions?.background && !runOptions.anchorWaitSignal?.aborted) {
+      if (options.readyStore && runOptions?.background && holdsForAdmission(runOptions)) {
         const candidate: ReadyCompaction = { version: 1, outcome, source, identity };
         ready = (await options.readyStore.save(candidate)) ?? candidate;
         log.info('compaction ready; installation deferred until admission', { entryId: outcome.entryId });
@@ -606,6 +626,21 @@ export function createBackgroundCompactionScheduler(
     return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget;
   }
 
+  /**
+   * Whether a background job still holds its result for a later admission.
+   * It does until something promotes it to install now: a blocking-level
+   * notification (the window is over the line — that promotion stands), or a
+   * manual admission that took it out of its anchor wait to wait for it. The
+   * manual promotion lasts as long as the admission waits: stopped while it
+   * only joined the job, the admission gives the job back its hold, and the
+   * job finishes and holds its summary as it would have alone.
+   */
+  function holdsForAdmission(runOptions: { readonly anchorWaitSignal?: AbortSignal }): boolean {
+    const anchor = runOptions.anchorWaitSignal;
+    if (!anchor?.aborted) return true;
+    return promotedBy.get(anchor)?.aborted === true;
+  }
+
   /** Estimated tokens (`chars/4`, the cut's own estimate) of the entries appended after a cut's snapshot. */
   function tokensAppendedSince(entries: readonly LogEntry[], snapshotLength: number): number {
     if (entries.length <= snapshotLength) return 0;
@@ -754,9 +789,28 @@ export function createBackgroundCompactionScheduler(
     return { evaluation, level: evaluation.level, job, started: true };
   }
 
-  async function runBlocking(input?: { readonly force?: boolean; readonly signal?: AbortSignal }): Promise<CompactionOutcome | null> {
+  async function runBlocking(input?: {
+    readonly force?: boolean;
+    readonly signal?: AbortSignal;
+    readonly onJobStart?: () => void;
+  }): Promise<CompactionOutcome | null> {
     if (input?.signal?.aborted) throw new DOMException('Compaction admission cancelled', 'AbortError');
     installSignal = input?.signal;
+    if (input?.force === true && input.signal !== undefined) {
+      // The manual admission's stop reaches its own job and nothing else.
+      // A job it merely joined keeps its course: its install must not read
+      // the stopped admission's signal, and a job it promoted out of its
+      // anchor wait goes back to the hold.
+      const admission = input.signal;
+      admission.addEventListener(
+        'abort',
+        () => {
+          if (installSignal === admission) installSignal = undefined;
+        },
+        { once: true },
+      );
+      if (waitingForAnchor !== undefined) promotedBy.set(waitingForAnchor.signal, admission);
+    }
     waitingForAnchor?.abort();
     // Join an in-flight background job first — a duplicate checkpoint helps
     // nobody (canon §2.3: before-LLM waits for the ALREADY RUNNING task, it
@@ -774,6 +828,11 @@ export function createBackgroundCompactionScheduler(
         return joined;
       }
     }
+    // The admission was stopped while it waited: nobody is left to take the
+    // result. A fresh pass would be a summary request made for no one — and
+    // one nobody could stop, since a stopped admission's signal no longer
+    // reaches the request.
+    if (input?.signal?.aborted) throw new DOMException('Compaction admission cancelled', 'AbortError');
     // Wave 3 (item 3.2): with the breaker open the fresh pass is the
     // deterministic fallback — the projection drops below the goal with no
     // provider call (canon §2.4), and its success resets the breaker.
@@ -783,6 +842,7 @@ export function createBackgroundCompactionScheduler(
       });
       return startJob({ ...input, deterministic: true });
     }
+    input?.onJobStart?.();
     return startJob(input);
   }
 

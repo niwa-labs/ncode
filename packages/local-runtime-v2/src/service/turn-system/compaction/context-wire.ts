@@ -653,12 +653,24 @@ export class ContextWirePipeline {
           }
         : {}),
       runBlocking: async (signal, options) => {
-        // The turn's abort signal rides the summary request too (the exec
-        // streamFn has no idle timeout — see `setSummarySignal`).
-        seam?.setSummarySignal?.(signal);
-        const outcome = await raceWithAbort(scheduler.runBlocking({ ...options, signal }), signal);
-        // The WAIT lost to Esc: return control at once; the job keeps
-        // running in the background and its checkpoint stays harmless.
+        // The admission's abort signal rides the summary request too (the
+        // exec streamFn has no idle timeout — see `setSummarySignal`). The
+        // turn's admission registers it up front: a background job it joins
+        // makes its request under the turn's signal as well, and Esc ends
+        // both. A manual admission (`force`, the `/compact`) registers it
+        // only for the job it starts: stopped while it merely joined a
+        // background job, it leaves that job to finish and hold its summary.
+        const register = () => seam?.setSummarySignal?.(signal);
+        const manual = options?.force === true;
+        if (!manual) register();
+        const outcome = await raceWithAbort(
+          scheduler.runBlocking({ ...options, signal, ...(manual ? { onJobStart: register } : {}) }),
+          signal,
+        );
+        // The WAIT lost to the stop: return control at once. A turn's job
+        // keeps running in the background and its checkpoint stays harmless;
+        // the manual admission's own job goes with its signal (scheduler.ts
+        // `runBlocking`, `force`).
         if (signal?.aborted || outcome === null) return null;
         // Re-resolve the replacement THROUGH the seam (session-scoped), not
         // through this pipeline: the runner's delivery of the returned

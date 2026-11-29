@@ -23,6 +23,7 @@ function createHarness(
     source: "cli" | "vscode";
   },
   inSideSession = false,
+  cancelCompaction: () => boolean = () => false,
 ) {
   let inputListener: ((data: string) => unknown) | undefined;
   let currentInput = input;
@@ -165,6 +166,7 @@ function createHarness(
     toggleTasks,
     isStopped: () => false,
     abortLiveTurn,
+    cancelCompaction,
     cancelSessionEdit,
     cancelBash,
     takeRecentCodexSession,
@@ -899,6 +901,62 @@ describe("TuiInputFlow steer Draft handling", () => {
     expect(harness.inputListener?.("\u001B")).toEqual({ consume: true });
     expect(harness.abortLiveTurn).toHaveBeenCalledOnce();
     expect(harness.editor.getText()).toBe("keep this Draft");
+  });
+
+  // Reported by the owner on 2026-11-29: Esc did not cancel a manual
+  // /compact. The key acted only while a Turn was live.
+  it("stops a running compaction with Escape while no Turn is live, without touching the input", () => {
+    const cancelCompaction = vi.fn(() => true);
+    const harness = createHarness(
+      "keep this Draft",
+      { attachments: [] },
+      false,
+      false,
+      false,
+      "consumed",
+      false,
+      vi.fn(() => false),
+      undefined,
+      false,
+      cancelCompaction,
+    );
+
+    expect(harness.inputListener?.("\u001B")).toEqual({ consume: true });
+    expect(cancelCompaction).toHaveBeenCalledOnce();
+    expect(harness.abortLiveTurn).not.toHaveBeenCalled();
+    expect(harness.editor.getText()).toBe("keep this Draft");
+    // The same Escape never counts as the first of a double Escape.
+    expect(harness.commandFlow.submit).not.toHaveBeenCalled();
+  });
+
+  it("leaves Escape to its idle uses when no compaction is running", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const cancelCompaction = vi.fn(() => false);
+    try {
+      const harness = createHarness(
+        "",
+        { attachments: [] },
+        false,
+        false,
+        false,
+        "consumed",
+        false,
+        vi.fn(() => false),
+        undefined,
+        false,
+        cancelCompaction,
+      );
+
+      expect(harness.inputListener?.("\u001b")).toBeUndefined();
+      now.mockReturnValue(1_200);
+      expect(harness.inputListener?.("\u001b")).toEqual({ consume: true });
+      await vi.waitFor(() => expect(harness.commandFlow.submit).toHaveBeenCalledWith("/edit"));
+
+      expect(cancelCompaction).toHaveBeenCalledTimes(2);
+      expect(harness.abortLiveTurn).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("interrupts a Turn blocked on a task_output wait with Escape and keeps the input", () => {

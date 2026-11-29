@@ -50,6 +50,11 @@ export interface TuiInputFlowOptions {
   readonly toggleTasks: () => void;
   readonly isStopped: () => boolean;
   readonly abortLiveTurn: () => Promise<boolean>;
+  /**
+   * Esc while a manual compaction runs and no Turn is live: stops the
+   * compaction. False when none is running, and the key keeps its other uses.
+   */
+  readonly cancelCompaction?: () => boolean;
   readonly cancelSessionEdit?: () => boolean;
   readonly isEditImageAttachment?: (id: string) => boolean;
   readonly takeRecentCodexSession?: () => RecentCodexSession | undefined;
@@ -468,6 +473,13 @@ export class TuiInputFlow {
       if (this.options.liveRunId()) {
         this.lastEscapeAtMs = 0;
         void this.options.abortLiveTurn();
+        this.options.tui.requestRender();
+        return { consume: true };
+      }
+      // A manual compaction is not a Turn, so it is not covered above; it
+      // takes seconds, and Esc stops it the same way.
+      if (this.options.cancelCompaction?.()) {
+        this.lastEscapeAtMs = 0;
         this.options.tui.requestRender();
         return { consume: true };
       }

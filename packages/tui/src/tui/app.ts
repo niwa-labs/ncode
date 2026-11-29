@@ -826,6 +826,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     toggleTasks: () => tasks.toggleExpanded(),
     isStopped: () => stopped,
     abortLiveTurn,
+    cancelCompaction: () => featureFlow.cancelCompaction(),
     cancelSessionEdit: () => sessionMutationFlow.cancelActiveEdit(),
     isEditImageAttachment: (id) =>
       sessionMutationFlow

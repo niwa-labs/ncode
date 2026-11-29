@@ -32,6 +32,12 @@ import {
   type AgentHostCompactionHookDependencies,
 } from '../../src/service/turn-system/agent-host/compaction/context-compaction.js';
 import {
+  AgentHostCompactionExecutor,
+  type AgentHostCompactionExecutorDependencies,
+} from '../../src/service/turn-system/agent-host/compaction/agent-host-compaction-executor.js';
+import type { ContextCompactionObservation } from '../../src/service/turn-system/agent-host/compaction/contracts.js';
+import { createTurnController } from '../../src/service/turn-system/execution/turn-controller/turn.controller.js';
+import {
   contextWireMessages,
   type PiBeforeLlmCallHookDecision,
 } from '@mavis/agent-core/pi-turn-runner';
@@ -943,6 +949,8 @@ interface SentRequest {
   readonly windowTokens: number;
   /** Checkpoints committed through the canonical `compact` seam when the request went out. */
   readonly checkpoints: number;
+  /** The abort signal the request carried, if any. */
+  readonly signal: AbortSignal | undefined;
 }
 
 /** Holds the fixture's answers of one kind until released: a request in flight. */
@@ -983,6 +991,18 @@ function messageText(content: unknown): string {
     const part = Reflect.get(block, 'text');
     return text + (typeof part === 'string' ? part : '');
   }, '');
+}
+
+/** Rejects with the signal's reason when it aborts; never settles without a signal. */
+function rejectOnAbort(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise<never>((_resolve, reject) => {
+    if (signal === undefined) return;
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
 }
 
 /** An answer the provider measured: its usage anchors the trigger once committed. */
@@ -1150,6 +1170,8 @@ async function composeWindowFittingPath(
     readonly mainMaxTokens?: number;
     /** Backs the canonical-history seam with a real durable provider. */
     readonly durable?: boolean;
+    /** A held summary request is abandoned when the signal it carries fires. */
+    readonly abortableSummaries?: boolean;
   } = {},
 ): Promise<WindowFittingPath> {
   const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-'));
@@ -1190,6 +1212,7 @@ async function composeWindowFittingPath(
     context: Context,
     streamOptions?: {
       readonly maxTokens?: number;
+      readonly signal?: AbortSignal;
       readonly onPayload?: (payload: unknown, requestModel: Model<Api>) => Promise<unknown>;
     },
   ) => {
@@ -1218,8 +1241,15 @@ async function composeWindowFittingPath(
       stopReason,
       windowTokens: contextWire.contextMeasure(FIT_SESSION)?.tokens ?? 0,
       checkpoints: compactCommits.length,
+      signal: streamOptions?.signal,
     });
-    await (summary ? gate : mainGate).arrive();
+    if (summary && options.abortableSummaries === true) {
+      // A held summary request is abandoned when its signal fires, as the
+      // provider transport abandons it.
+      await Promise.race([gate.arrive(), rejectOnAbort(streamOptions?.signal)]);
+    } else {
+      await (summary ? gate : mainGate).arrive();
+    }
     return {
       result: async () => ({
         role: 'assistant',
@@ -1765,5 +1795,187 @@ describe('the blocking barrier must not release a request on a window it has not
     // The store itself holds the cut: the summary, then the new message.
     const stored = await path.durableHistory!();
     expect(stored.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
+  });
+});
+
+// ── The manual `/compact` and its lease ──────────────────────────────────────
+//
+// The runtime's manual path (`AgentHostCompactionExecutor.compact` → the
+// session's barrier, `runBlocking(lease.signal, { force: true })`) over the
+// production composition above. The lease's signal is a real controller
+// entry's (`createTurnController`, registered with `busyReason:
+// 'compaction'`), and the user's stop is the controller's abort of the
+// session's active entry — what `turn-execution.service.ts` `abort` does.
+
+describe('a manual /compact and its lease', () => {
+  const paths: WindowFittingPath[] = [];
+  afterEach(async () => {
+    for (const path of paths.splice(0)) {
+      await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      await path.dispose?.();
+      rmSync(path.root, { recursive: true, force: true });
+    }
+  });
+
+  /** The runtime's manual path: the real executor over the session's barrier, the lease from a real controller entry. */
+  function manualCompaction(path: WindowFittingPath) {
+    const controller = createTurnController({ renew: async () => true, renewalIntervalMs: 60_000 });
+    const observations: ContextCompactionObservation[] = [];
+    const lease = controller.register({
+      sessionId: FIT_SESSION,
+      turnId: `${FIT_TURN_ID}:compact`,
+      leaseId: 'lease-unified-barrier-fit-compact',
+      acceptedSequence: 1,
+      acceptedAtMs: 1,
+      busyReason: 'compaction',
+    });
+    const executor = new AgentHostCompactionExecutor(
+      {
+        compaction: {
+          control: { beginClose: () => ({ closed: true }) },
+          lifecycle: {
+            completeCommittedHistory: async () => {},
+            failCommittedHistory: async () => {},
+          },
+          observer: {
+            observe: (fact) => {
+              observations.push(fact);
+            },
+          },
+          wireCompactionBarrier: (sessionId) => path.contextWire.compactionBarrier(sessionId),
+        },
+        assertReady: () => {},
+      } as unknown as AgentHostCompactionExecutorDependencies,
+      {} as never,
+    );
+    return {
+      lease,
+      observations,
+      run: () => executor.compact({ lease, reason: 'ui_request' }),
+      /** The user's stop: aborts the session's compaction entry, as a cancelled `/compact` names it. Resolves when the lease closes. */
+      stop: () =>
+        controller.abort({ sessionId: FIT_SESSION, reason: 'compaction_cancel', busyReason: 'compaction' }),
+      /** The execution layer's settlement of the lease (`settleCompaction`). */
+      release: () => controller.complete(lease),
+    };
+  }
+
+  const summaryRequests = (path: WindowFittingPath): SentRequest[] =>
+    path.sent.filter((call) => call.kind === 'summary');
+
+  it('its own summary request is abandoned, nothing is installed, the outcome is aborted and the lease closes', { timeout: 60_000 }, async () => {
+    // Case C of the live report (nothing prepared): the manual cut is the
+    // admission's own summary request.
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(NEW_MESSAGE_CHARS), 2)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('none');
+    const manual = manualCompaction(path);
+
+    const compacting = manual.run();
+    await path.gate.requested;
+    expect(summaryRequests(path)[0]!.signal, 'the summary request carries the lease signal').toBe(
+      manual.lease.signal,
+    );
+
+    const stopping = manual.stop();
+    const stoppedAtMs = Date.now();
+    const outcome = await compacting;
+
+    expect(Date.now() - stoppedAtMs, 'the surface returns within the user-stop budget').toBeLessThan(2_000);
+    expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
+    expect(path.compactCommits).toHaveLength(0);
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(path.compactCommits, 'nothing is installed once the stop landed').toHaveLength(0);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    manual.release();
+    expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
+    expect(manual.observations.map((fact) => fact.status)).toContain('aborted');
+  });
+
+  it('stopped while it only joined a background job whose request is in flight: the wait ends, the job finishes and holds its summary', { timeout: 60_000 }, async () => {
+    // Case B of the live report (a summary in flight): the manual call joins
+    // the background job and makes no request of its own. The stop ends the
+    // wait; the background job finishes and holds its summary as before.
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    paths.push(path);
+    path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+    path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+    // The turn's request settles: the background job forks from it and asks.
+    const second = await path.request({ turn: 'C2', phase: 'initial' });
+    path.feed([second]);
+    await path.gate.requested;
+    expect(summaryRequests(path)).toHaveLength(1);
+    expect(summaryRequests(path)[0]!.signal).toBeUndefined();
+    const manual = manualCompaction(path);
+
+    // Let the manual call reach the barrier: it joins the in-flight job and
+    // waits there (nothing new reaches the provider).
+    let settled = false;
+    const compacting = manual.run().then((outcome) => {
+      settled = true;
+      return outcome;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled, 'the manual call waits on the job it joined').toBe(false);
+    expect(summaryRequests(path)).toHaveLength(1);
+
+    const stopping = manual.stop();
+    const stoppedAtMs = Date.now();
+    const outcome = await compacting;
+
+    expect(Date.now() - stoppedAtMs, 'the wait ends at once').toBeLessThan(2_000);
+    expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
+    expect(summaryRequests(path), 'the manual admission made no request of its own').toHaveLength(1);
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(
+      await path.operations.readyStore(FIT_SESSION).load(),
+      'the background job finishes and holds its summary',
+    ).toMatchObject({ version: 1, outcome: { summary: FIT_SUMMARY_TEXT } });
+    expect(path.compactCommits, 'a stopped manual call installs nothing').toHaveLength(0);
+    manual.release();
+    expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
+  });
+
+  it('stopped while it only joined a background job parked at the anchor wait: the job goes on, under no signal of the stopped admission', { timeout: 60_000 }, async () => {
+    // The background job asked for its summary and waits for the main
+    // request's anchor. The manual call promotes it (the job makes a cold
+    // request) and joins it. That request is not the admission's: the stop
+    // must neither abandon it nor cancel what it produces.
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    paths.push(path);
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    await path.preparing;
+    expect(summaryRequests(path), 'the background job parks before its request').toHaveLength(0);
+    const manual = manualCompaction(path);
+
+    const compacting = manual.run();
+    await path.gate.requested;
+    expect(
+      summaryRequests(path)[0]!.signal,
+      'a joined job does not make its request under the manual lease',
+    ).toBeUndefined();
+
+    const stopping = manual.stop();
+    const outcome = await compacting;
+    expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(
+      await path.operations.readyStore(FIT_SESSION).load(),
+      'the background job finishes and holds its summary',
+    ).toMatchObject({ version: 1, outcome: { summary: FIT_SUMMARY_TEXT } });
+    expect(path.compactCommits).toHaveLength(0);
+    expect(summaryRequests(path)).toHaveLength(1);
+    manual.release();
+    expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
   });
 });

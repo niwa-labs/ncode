@@ -61,6 +61,7 @@ function createHarness(
       isWorktree: true,
     })),
     requestCompaction: vi.fn(),
+    abortSession: vi.fn(async () => true),
     listSkills: vi.fn(async () => ({
       skills: [
         { name: "office-tools:compose", sourceKind: "plugin", enabled: true },
@@ -471,6 +472,92 @@ describe("TuiFeatureFlow", () => {
       expect.stringContaining("completed"),
       "final-summary",
     );
+  });
+
+  // Reported by the owner on 2026-11-29: a manual /compact could not be
+  // stopped. Esc now stops the compaction lease; the Runtime reports the
+  // stopped compaction as `local_compaction_aborted`, and the surface says so
+  // instead of showing a failure.
+  it("Esc stops a compaction in progress and the surface says it was cancelled", async () => {
+    const harness = createHarness();
+    let stopLease!: () => void;
+    // The Runtime's manual path ends as aborted once its lease is stopped
+    // (agent-host-compaction-executor.ts `failPrepared`), and the request
+    // rejects with the code.
+    harness.runtime.requestCompaction.mockImplementationOnce(
+      async () =>
+        await new Promise((_resolve, reject) => {
+          stopLease = () =>
+            reject(Object.assign(new Error("compaction_cancel"), { code: "local_compaction_aborted" }));
+        }),
+    );
+    harness.runtime.abortSession.mockImplementationOnce(async () => {
+      stopLease();
+      return true;
+    });
+    expect(harness.flow.cancelCompaction(), "nothing runs yet").toBe(false);
+
+    const pending = harness.flow.compactSession("", false);
+    expect(harness.setCompacting).toHaveBeenLastCalledWith(true);
+    expect(harness.flow.cancelCompaction(), "a compaction is in progress").toBe(true);
+    await pending;
+
+    expect(harness.runtime.abortSession).toHaveBeenCalledWith({
+      id: "session-a",
+      reason: "compaction_cancel",
+      busyReason: "compaction",
+    });
+    expect(harness.append).toHaveBeenCalledWith("Compaction cancelled. Your messages are unchanged.");
+    expect(harness.append).not.toHaveBeenCalledWith(expect.stringContaining("Couldn't compact"), "error");
+    expect(harness.setCompacting.mock.calls).toEqual([[true], [false]]);
+    expect(harness.flow.cancelCompaction(), "nothing runs any more").toBe(false);
+  });
+
+  it("says the compaction was cancelled when the Runtime reports it as a failed result", async () => {
+    const harness = createHarness();
+    let stopLease!: () => void;
+    harness.runtime.requestCompaction.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stopLease = () =>
+            resolve({
+              success: false,
+              sessionId: "session-a",
+              code: "local_compaction_aborted",
+              error: "compaction_cancel",
+            });
+        }),
+    );
+    harness.runtime.abortSession.mockImplementationOnce(async () => {
+      stopLease();
+      return true;
+    });
+
+    const pending = harness.flow.compactSession("", false);
+    expect(harness.flow.cancelCompaction()).toBe(true);
+    await pending;
+
+    expect(harness.append).toHaveBeenCalledWith("Compaction cancelled. Your messages are unchanged.");
+    expect(harness.append).not.toHaveBeenCalledWith(expect.stringContaining("Couldn't compact"), "error");
+    expect(harness.setCompacting.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("does not turn Esc into a stop of a Session it no longer shows", async () => {
+    const harness = createHarness();
+    let resolveCompaction: ((result: { success: true; sessionId: string }) => void) | undefined;
+    harness.runtime.requestCompaction.mockImplementationOnce(
+      async () =>
+        await new Promise((resolve) => {
+          resolveCompaction = resolve;
+        }),
+    );
+    const pending = harness.flow.compactSession("", false);
+    harness.switchSession("session-b");
+
+    expect(harness.flow.cancelCompaction()).toBe(false);
+    expect(harness.runtime.abortSession).not.toHaveBeenCalled();
+    resolveCompaction?.({ success: true, sessionId: "session-a" });
+    await pending;
   });
 
   it("does not open a stale model picker after switching Session", async () => {
