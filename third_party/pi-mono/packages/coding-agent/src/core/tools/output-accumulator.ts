@@ -1,8 +1,8 @@
 import type { WriteStream } from "node:fs";
 import { open } from "node:fs/promises";
-import { TextDecoder } from "node:util";
 import { createOutputFileStream } from "../../utils/output-files.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateHead, truncateTail } from "./truncate.ts";
+import { createOutputDecoder, decodeOutputBuffer, type OutputDecoder } from "./windows-encoding.ts";
 
 export interface OutputAccumulatorOptions {
 	maxLines?: number;
@@ -16,6 +16,8 @@ export interface OutputAccumulatorOptions {
 	strategy?: "tail" | "head_tail";
 	/** MiniMax reapply (W01-C PR-09): disable when the host already owns the complete output log. */
 	persistOutput?: boolean;
+	/** Optional explicit fallback codepage encoding (defaults to Windows ACP on win32, UTF-8 elsewhere). */
+	fallbackEncoding?: string | null;
 }
 
 export interface OutputSnapshot {
@@ -57,7 +59,8 @@ export class OutputAccumulator {
 	private readonly tempFilePrefix: string;
 	private readonly strategy: "tail" | "head_tail";
 	private readonly persistOutput: boolean;
-	private readonly decoders = new Map<string, TextDecoder>();
+	private readonly fallbackEncoding: string | null | undefined;
+	private readonly decoders = new Map<string, OutputDecoder>();
 
 	private rawChunks: Buffer[] = [];
 	private tailText = "";
@@ -87,6 +90,7 @@ export class OutputAccumulator {
 		this.tempFilePrefix = options.tempFilePrefix ?? "pi-output";
 		this.strategy = options.strategy ?? "tail";
 		this.persistOutput = options.persistOutput !== false;
+		this.fallbackEncoding = options.fallbackEncoding;
 	}
 
 	append(data: Buffer, stream: "stdout" | "stderr" | "combined" = "combined"): void {
@@ -96,13 +100,15 @@ export class OutputAccumulator {
 
 		this.totalRawBytes += data.length;
 		// MiniMax reapply (W01-C PR-09): split streams decode independently, so
-		// interleaved chunk boundaries never split a UTF-8 sequence for display.
+		// interleaved chunk boundaries never split a multibyte sequence for display.
 		let decoder = this.decoders.get(stream);
 		if (!decoder) {
-			decoder = new TextDecoder();
+			decoder = createOutputDecoder(
+				this.fallbackEncoding !== undefined ? { fallbackEncoding: this.fallbackEncoding } : {},
+			);
 			this.decoders.set(stream, decoder);
 		}
-		this.appendDecodedChunk(decoder.decode(data, { stream: true }), data);
+		this.appendDecodedChunk(decoder.write(data), data);
 
 		if (this.persistOutput && (this.tempFileStream || this.shouldUseTempFile())) {
 			this.ensureTempFile();
@@ -118,7 +124,7 @@ export class OutputAccumulator {
 		}
 		this.finished = true;
 		for (const decoder of this.decoders.values()) {
-			this.appendDecodedChunk(decoder.decode(), Buffer.alloc(0));
+			this.appendDecodedChunk(decoder.end(), Buffer.alloc(0));
 		}
 		if (this.persistOutput && this.shouldUseTempFile()) {
 			this.ensureTempFile();
@@ -206,14 +212,16 @@ export class OutputAccumulator {
 	 * last `maxBytes / 2` bytes around an omission marker.
 	 */
 	async readFullOutput(maxBytes: number): Promise<FullOutput> {
+		const decoderOpts =
+			this.fallbackEncoding !== undefined ? { fallbackEncoding: this.fallbackEncoding } : {};
 		if (!this.tempFilePath) {
-			return { content: new TextDecoder().decode(Buffer.concat(this.rawChunks)), truncated: false };
+			return { content: decodeOutputBuffer(Buffer.concat(this.rawChunks), decoderOpts), truncated: false };
 		}
 		const file = await open(this.tempFilePath, "r");
 		try {
 			const size = (await file.stat()).size;
 			if (size <= maxBytes) {
-				return { content: new TextDecoder().decode(await file.readFile()), truncated: false };
+				return { content: decodeOutputBuffer(await file.readFile(), decoderOpts), truncated: false };
 			}
 			const headBytes = Math.floor(maxBytes / 2);
 			const tailBytes = maxBytes - headBytes;
@@ -222,11 +230,12 @@ export class OutputAccumulator {
 			await file.read(head, 0, headBytes, 0);
 			await file.read(tail, 0, tailBytes, size - tailBytes);
 			// Cut at character boundaries: streaming decode holds back an incomplete trailing sequence,
-			// and the tail skips leading continuation bytes.
-			const headText = new TextDecoder().decode(head, { stream: true });
+			// and the tail skips leading UTF-8 continuation bytes.
+			const headDecoder = createOutputDecoder(decoderOpts);
+			const headText = headDecoder.write(head);
 			let tailStart = 0;
-			while (tailStart < tail.length && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
-			const tailText = new TextDecoder().decode(tail.subarray(tailStart));
+			while (tailStart < tail.length && (tail[tailStart]! & 0xc0) === 0x80) tailStart++;
+			const tailText = decodeOutputBuffer(tail.subarray(tailStart), decoderOpts);
 			const omitted = size - headBytes - tailBytes;
 			return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 		} finally {
@@ -306,9 +315,19 @@ export class OutputAccumulator {
 		return firstNewline === -1 ? this.tailText : this.tailText.slice(firstNewline + 1);
 	}
 
+	private pendingDecoderBytes(): number {
+		let pending = 0;
+		for (const decoder of this.decoders.values()) {
+			pending += decoder.pendingBytes;
+		}
+		return pending;
+	}
+
 	private shouldUseTempFile(): boolean {
 		return (
-			this.totalRawBytes > this.maxBytes || this.totalDecodedBytes > this.maxBytes || this.totalLines > this.maxLines
+			this.totalRawBytes > this.maxBytes ||
+			this.totalDecodedBytes + this.pendingDecoderBytes() > this.maxBytes ||
+			this.totalLines > this.maxLines
 		);
 	}
 

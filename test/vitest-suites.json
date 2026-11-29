@@ -582,6 +582,7 @@
       "packages/tui/test/unit/update-application.test.ts",
       "packages/tui/test/unit/update-runtime.test.ts",
       "packages/tui/test/unit/update-service.test.ts",
+      "third_party/pi-mono/packages/coding-agent/test/windows-encoding.test.ts",
       "packages/tui/test/unit/wsl-attachment-paths.test.ts",
       "packages/legacy-history/test/integration/legacy-write-gate.e2e.test.ts",
       "packages/legacy-history/test/integration/pi-seed-full-cycle.e2e.test.ts",

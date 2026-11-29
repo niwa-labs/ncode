@@ -17,6 +17,7 @@ import { OutputAccumulator, type OutputAccumulatorOptions } from "./output-accum
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
+import { decodeOutputBuffer, readSystemEncodingAsync, setPythonUtf8Env } from "./windows-encoding.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
@@ -192,11 +193,14 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
 
+			const shellEnv = { ...(env ?? getShellEnv()) };
+			setPythonUtf8Env(shellEnv);
+			await readSystemEncodingAsync();
 			const commandFromStdin = shellConfig.commandTransport === "stdin";
 			const child = spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {
 				cwd,
 				detached: process.platform !== "win32",
-				env: env ?? getShellEnv(),
+				env: shellEnv,
 				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 				windowsHide: true,
 			});
@@ -397,7 +401,7 @@ class BashProcessStreamCapture {
 
 	snapshot(): { content: string; truncated: boolean } {
 		return {
-			content: this.truncated ? "" : Buffer.concat(this.chunks).toString("utf-8"),
+			content: this.truncated ? "" : decodeOutputBuffer(Buffer.concat(this.chunks)),
 			truncated: this.truncated,
 		};
 	}
