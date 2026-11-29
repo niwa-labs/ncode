@@ -88,6 +88,9 @@ export function toBuiltinProfile(
     corePrompt: rendered.corePrompt,
     surfacePrompt: rendered.surfacePrompt,
     capabilityCeiling: toCapabilityCeiling(capabilities),
+    ...(rendered.preloadSkills?.length
+      ? { configSelection: { skills: [...rendered.preloadSkills] } }
+      : {}),
     provenance: {
       source:
         context.exactOwnerName !== context.canonicalViewName ? 'legacy-read-through' : 'builtin',

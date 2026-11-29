@@ -83,21 +83,17 @@ export const AGENT_BUILTIN_SKILL_IDS = [
   'code-review',
   'deep-research',
   'deploy-website',
-  'docx',
   'edit-deployed-website',
   'init',
   'lark-tools',
   'llm-call',
   'mcode-tools-master',
   'mavis-doctor',
-  'pdf',
   'plugin-creator',
-  'pptx',
   'skill-creator',
   'skill-refiner',
   'visual-page',
   'x-link-reader',
-  'xlsx',
 ] as const;
 
 export type AgentBuiltinSkillId = (typeof AGENT_BUILTIN_SKILL_IDS)[number];
@@ -120,7 +116,7 @@ export interface AgentCapabilityConfig {
   tools?: AgentBuiltinToolId[];
   /** Undefined keeps every standalone Builtin Matrix MCP Tool; [] selects none. */
   builtinTools?: AgentBuiltinMcpToolId[];
-  /** Undefined keeps every compatible standalone Builtin Skill; [] selects none. */
+  /** Skills to preload at conversation start (does not restrict on-demand skill tool access). */
   skills?: AgentBuiltinSkillId[];
   features?: {
     mavis?: boolean;
@@ -160,9 +156,9 @@ const TASK_CONTROL_IDS: readonly AgentBuiltinToolId[] = ['task_query', 'task_out
 const MCP_TOOL_IDS = new Set<string>(AGENT_BUILTIN_MCP_TOOL_IDS);
 const SKILL_IDS = new Set<string>(AGENT_BUILTIN_SKILL_IDS);
 const OWNED_SKILL_IDS = new Set<string>(AGENT_CAPABILITY_OWNED_SKILL_IDS);
-// Preserve existing user allowlists while removing a retired ID. The strict
+// Preserve existing user configs while removing retired IDs. The strict
 // bundled-agent parser intentionally continues to reject retired IDs.
-const RETIRED_TOLERANT_SKILL_IDS = new Set(['plan-mode']);
+const RETIRED_TOLERANT_SKILL_IDS = new Set(['plan-mode', 'docx', 'pdf', 'pptx', 'xlsx']);
 
 export function parseAgentsConfig(raw: unknown): AgentsConfig {
   const root = asRecord(raw);

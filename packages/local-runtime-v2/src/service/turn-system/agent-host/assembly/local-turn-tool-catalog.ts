@@ -32,6 +32,7 @@ import type { IModelCapabilities } from '@mavis/protocol';
 import type { AgentHostTurnCapabilityView } from './turn-capability-lifecycle.js';
 import type { HostCapabilityResolver } from './host-capability/contracts.js';
 import { mergeAgentHostTurnCapabilities } from './local-turn-plugin-capabilities.js';
+import type { SkillPreloadReader } from './skill-preload.js';
 import type {
   LocalAgentCapabilityCeiling,
   LocalAgentConfigurationSelection,
@@ -64,6 +65,8 @@ export interface LocalTurnRawToolSources {
   readonly cuRuntimeAvailable: boolean;
   /** External-tools-only mode: native sources are off, configured MCP only. */
   readonly externalToolsOnly?: boolean;
+  /** Optional reader for preloading agent-configured skills into the first user message. */
+  readonly readSkill?: SkillPreloadReader;
 }
 
 export interface LocalMcpToolSearchConfig {
@@ -577,7 +580,6 @@ export function createLocalAgentCapabilitySelector(
   const allowedTools = normalizeSelector(selection?.tools);
   const blockedTools = normalizeSelector(selection?.disallowedTools) ?? new Set<string>();
   const allowedMcpServers = normalizeSelector(selection?.mcpServers);
-  const allowedSkills = normalizeSelector(selection?.skills);
   const allowedExtensionSkills = normalizeSelector(selection?.extensionSkills);
   return {
     allowsTool(name, hostAlias) {
@@ -591,8 +593,9 @@ export function createLocalAgentCapabilitySelector(
       if (!allowedMcpServers) return true;
       return serverName ? allowedMcpServers.has(normalizedSelectorName(serverName)) : false;
     },
-    allowsSkill(name) {
-      return !allowedSkills || allowedSkills.has(normalizedSelectorName(name));
+    allowsSkill(_name) {
+      // `agent.md` `skills` is a preload list, not an exclusion filter.
+      return true;
     },
     allowsExtensionSkill(pluginName, name) {
       if (!allowedExtensionSkills) return true;

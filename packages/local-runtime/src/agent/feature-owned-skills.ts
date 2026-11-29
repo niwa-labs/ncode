@@ -66,11 +66,6 @@ function isStandaloneSkillUsable(
       return hasTools(capabilities, ['read', 'write', 'bash', 'website_deploy']);
     case 'edit-deployed-website':
       return hasTools(capabilities, ['read', 'edit', 'bash', 'website_deploy']);
-    case 'docx':
-    case 'pdf':
-    case 'pptx':
-    case 'xlsx':
-      return hasTools(capabilities, ['read', 'write', 'bash']);
     case 'init':
     case 'plugin-creator':
     case 'skill-creator':

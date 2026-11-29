@@ -221,6 +221,7 @@
       "packages/local-runtime-v2/src/service/session-system/messages/repo/readiness.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/local-turn-payload-transform.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/local-turn-plugin-capabilities.test.ts",
+      "packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/skill-preload.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/local-turn-plugin-hooks.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/local-turn-tool-catalog-external-only.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/assembly/local-turn-tool-catalog-session-policy.test.ts",

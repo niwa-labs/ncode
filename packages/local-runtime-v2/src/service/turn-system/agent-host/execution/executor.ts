@@ -18,6 +18,7 @@ import {
 } from '@mavis/agent-core/pi-turn-runner';
 import { type RuntimeTool, type ToolExecutionContext } from '@mavis/agent-core/tools';
 import { prepareBashTurnTools } from '../assembly/local-turn-tool-catalog.js';
+import { restoreSkillPreloadReceiptsFromHistory } from '../assembly/skill-preload-receipts.js';
 import { createPluginAgentRoster } from '../assembly/turn-capability-lifecycle.js';
 import { buildCompletedTerminalStatusEvent } from '@mavis/agent-core/event-bridge';
 import {
@@ -172,6 +173,10 @@ export class LocalRuntimeTurnExecutor<
     AgentHostTurnOutcome,
     { readonly sessionId: string; readonly turnId: string; readonly replyMessageId?: string }
   >();
+  private readonly committedReceiptScopes = new WeakMap<
+    AgentHostTurnOutcome,
+    { readonly sessionId: string; readonly turnId: string }
+  >();
   constructor(private readonly options: LocalRuntimeTurnExecutorOptions<TAgent, TContext>) {
     validateOptions(options);
   }
@@ -229,6 +234,11 @@ export class LocalRuntimeTurnExecutor<
       unboundPluginHookTranscriptCleanup = undefined;
       await this.commitPluginHookAdmission(input, admission.transaction, sessionOwnershipClaim);
       if (admission.kind !== 'continue') {
+        this.options.skillReceipts?.settlePreloadReceipts(
+          input.lease.sessionId,
+          input.lease.turnId,
+          false,
+        );
         if (admission.kind === 'deny') throw new Error(admission.reason);
         await eventWriter.pushRuntime(
           buildCompletedTerminalStatusEvent({
@@ -240,6 +250,13 @@ export class LocalRuntimeTurnExecutor<
         return input.resolveTerminalOutcome();
       }
       return await this.executeTurn(admission.input, eventWriter);
+    } catch (error) {
+      this.options.skillReceipts?.settlePreloadReceipts(
+        input.lease.sessionId,
+        input.lease.turnId,
+        false,
+      );
+      throw error;
     } finally {
       await cleanupPluginHookTranscriptBestEffort(unboundPluginHookTranscriptCleanup);
       pluginHookCoordinator.resumeIdleCountdown(input.lease.sessionId);
@@ -586,6 +603,10 @@ export class LocalRuntimeTurnExecutor<
             : {}),
         });
       }
+      this.committedReceiptScopes.set(committed, {
+        sessionId: input.lease.sessionId,
+        turnId: input.lease.turnId,
+      });
       return committed;
     } catch (error) {
       return this.throwWithFileFailure(input, error);
@@ -597,6 +618,15 @@ export class LocalRuntimeTurnExecutor<
   /** Fires optional post-commit hooks once the Host durably committed the Turn. */
   afterSuccessfulCommit(outcome: AgentHostTurnOutcome): void {
     this.promptSuggestions.committed(outcome);
+    const receiptScope = this.committedReceiptScopes.get(outcome);
+    if (receiptScope) {
+      this.committedReceiptScopes.delete(outcome);
+      this.options.skillReceipts?.settlePreloadReceipts(
+        receiptScope.sessionId,
+        receiptScope.turnId,
+        outcome.status !== 'failed',
+      );
+    }
     const titleReview = this.committedTitleReviews.get(outcome);
     if (titleReview) {
       this.committedTitleReviews.delete(outcome);
@@ -721,6 +751,13 @@ export class LocalRuntimeTurnExecutor<
       providerHistory(input),
       this.options.piCompatibleHistorySnapshots === true,
     );
+    if (this.options.skillReceipts) {
+      restoreSkillPreloadReceiptsFromHistory(this.options.skillReceipts, {
+        sessionId: input.lease.sessionId,
+        messages: history,
+        logger: this.options.logger,
+      });
+    }
     // Ш4 context-wire: seed the session's memoized payload-assembly pipeline
     // from the pre-turn canonical runner history (a previous state — stale or
     // not — is replaced, so a mid-turn rewind of the previous turn cannot

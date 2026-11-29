@@ -31,6 +31,8 @@ export interface LocalTurnToolCatalogBuildInput {
     readonly name: string;
   }[];
   readonly userText?: string;
+  readonly sessionFirstTurn?: boolean;
+  readonly sendsUserMessage?: boolean;
   readonly agentProfile?: LocalTurnAgentProfileFacts;
   readonly desktopCapabilities?: AgentHostTurnCapabilityView;
 }
@@ -53,6 +55,8 @@ export function createLocalTurnToolCatalogInput(
     llmModel: readResolvedModel(context.model),
     effectivePluginSkills: readEffectivePluginSkills(context.agentConfig),
     ...(context.userInput ? { userText: context.userInput.text } : {}),
+    sessionFirstTurn: context.agentConfig.isSessionFirstTurn === true,
+    sendsUserMessage: Boolean(context.userInput),
     ...(modelCapabilities ? { modelCapabilities } : {}),
     ...(agentProfile ? { agentProfile } : {}),
     ...(desktopCapabilities ? { desktopCapabilities } : {}),

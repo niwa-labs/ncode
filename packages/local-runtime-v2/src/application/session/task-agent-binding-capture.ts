@@ -915,27 +915,21 @@ function freezeSelectorCapabilities(
       binding.kind === 'mcp' ? [binding.source] : [],
     ) ?? []),
   ]);
-  const pluginSkills = (filtered.desktopCapabilities?.skills ?? []).filter(
-    (skill) =>
-      filtered.selector.allowsSkill(skill.name) &&
-      filtered.selector.allowsExtensionSkill(skill.pluginName, skill.name),
+  const pluginSkills = (filtered.desktopCapabilities?.skills ?? []).filter((skill) =>
+    filtered.selector.allowsExtensionSkill(skill.pluginName, skill.name),
   );
   const skills = uniqueNames([
-    ...ready.skills
-      .filter((skill) => filtered.selector.allowsSkill(skill.name))
-      .map((skill) => skill.name),
-    // The skill reader applies both selectors to Plugin Skills. Freeze them
-    // in both buckets, using the already-qualified runtime identity.
+    ...ready.skills.map((skill) => skill.name),
     ...pluginSkills.map((skill) => skill.name),
   ]);
   const extensionSkills = uniqueNames([
     ...ready.skills
       .filter((skill) => !isBuiltinRuntimeSkill(skill))
-      .filter((skill) => filtered.selector.allowsSkill(skill.name))
       .filter((skill) => filtered.selector.allowsExtensionSkill('', skill.name))
       .map((skill) => skill.name),
     ...pluginSkills.map((skill) => skill.name),
   ]);
+  const preloadSkills = uniqueNames(profile.configSelection?.skills ?? []);
   const disallowedTools = profile.configSelection?.disallowedTools ?? [];
   return {
     // Undefined canonical selectors resolve to the current ready inventory at
@@ -946,6 +940,7 @@ function freezeSelectorCapabilities(
     mcpServers,
     skills,
     extensionSkills,
+    ...(preloadSkills.length > 0 ? { preloadSkills } : {}),
   };
 }
 

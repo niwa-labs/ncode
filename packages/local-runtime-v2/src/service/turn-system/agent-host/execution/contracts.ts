@@ -24,6 +24,7 @@ import type {
 import type { CheckpointBarrier } from './turn-checkpoint-policy.js';
 import type { TurnLlmCallObservation } from './llm-logging.js';
 import type { PromptSuggestionTurnPort } from '../runner/prompt-suggestion/prompt-suggestion-service.js';
+import type { SkillPreloadReceipts } from '../assembly/skill-preload-receipts.js';
 import type { SessionRecord } from '../../../session-system/index.js';
 import type {
   AgentHostFileChangeObservation,
@@ -459,6 +460,7 @@ export interface LocalRuntimeTurnExecutorOptions<
     readonly turnId: string;
     readonly replyMessageId?: string;
   }) => void;
+  readonly skillReceipts?: SkillPreloadReceipts;
   readonly resolveLlmRetry?: (
     input: LocalTurnExecutionInput<TAgent>,
   ) => Promise<NonNullable<RunTurnInput['llmRetry']>> | NonNullable<RunTurnInput['llmRetry']>;

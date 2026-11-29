@@ -21,6 +21,7 @@ interface FrozenAgentExecutionDefinitionBase {
     readonly mcpServers: readonly string[];
     readonly skills: readonly string[];
     readonly extensionSkills: readonly string[];
+    readonly preloadSkills?: readonly string[];
     /** `2` on snapshots captured with the current selector rules; absent on older ones. */
     readonly selectorVersion?: FrozenSelectorVersion;
   }>;
@@ -223,6 +224,7 @@ function validateCapabilities(
     validateStringArray(capabilities[field]);
   }
   if (capabilities.disallowedTools !== undefined) validateStringArray(capabilities.disallowedTools);
+  if (capabilities.preloadSkills !== undefined) validateStringArray(capabilities.preloadSkills);
   decodeSelectorVersion(capabilities.selectorVersion);
 }
 
@@ -295,6 +297,9 @@ function freezeCapabilities(
     mcpServers: Object.freeze([...capabilities.mcpServers]),
     skills: Object.freeze([...capabilities.skills]),
     extensionSkills: Object.freeze([...capabilities.extensionSkills]),
+    ...(capabilities.preloadSkills === undefined
+      ? {}
+      : { preloadSkills: Object.freeze([...capabilities.preloadSkills]) }),
     ...(capabilities.selectorVersion === undefined
       ? {}
       : { selectorVersion: capabilities.selectorVersion }),
@@ -311,6 +316,7 @@ function decodeCapabilities(
     mcpServers: requiredStringArray(capabilities, 'mcpServers'),
     skills: requiredStringArray(capabilities, 'skills'),
     extensionSkills: requiredStringArray(capabilities, 'extensionSkills'),
+    ...optionalStringArray(capabilities, 'preloadSkills'),
     ...(selectorVersion === undefined ? {} : { selectorVersion }),
   };
 }
@@ -506,7 +512,7 @@ const REQUIRED_FROZEN_CAPABILITY_FIELDS = [
 
 function optionalStringArray(
   source: Record<string, unknown>,
-  field: 'disallowedTools',
+  field: 'disallowedTools' | 'preloadSkills',
 ): Partial<FrozenAgentExecutionDefinition['capabilities']> {
   const value = source[field];
   if (value === undefined) return {};

@@ -182,62 +182,11 @@ export function buildLocalNativeRuntimeTools(input: {
     disabledSkillNames: input.disabledBuiltinSkillNames,
     resumeCodexAvailable: input.resumeCodexAvailable === true,
   });
+  const skillReader = createSkillReaderForTurn(input, builtinSkillNames);
   const nativeTools = [
     ...buildLocalToolRegistry({
       workspaceRoot: input.workspaceRoot,
-      skillReader: {
-        readSkill: async (name, agentName) => {
-          if (name === CU_DESKTOP_SKILL_NAME && input.cuModeActive !== true) {
-            return undefined;
-          }
-          const resolvedAgentName = agentName ?? input.agentName;
-          const skill = await getSkillService().readSkillByName(name, {
-            agentName: resolvedAgentName,
-            ...(input.excludeAgentResources
-              ? { excludeAgentResources: true }
-              : {}),
-            ...(input.expectedAgentInstanceId
-              ? { expectedAgentInstanceId: input.expectedAgentInstanceId }
-              : {}),
-            ...(input.skipAgentResolution ? { skipAgentResolution: true } : {}),
-            workspaceDir: input.workspaceRoot,
-            ...(builtinSkillNames !== undefined ? { builtinSkillNames } : {}),
-            ...(input.allowedSkillNames === undefined
-              ? {}
-              : { allowedSkillNames: input.allowedSkillNames }),
-            ...(input.allowedExtensionSkillNames === undefined
-              ? {}
-              : {
-                  allowedExtensionSkillNames: input.allowedExtensionSkillNames,
-                }),
-          });
-          if (skill) {
-            return {
-              content: skill.content,
-              location: skill.locationUri,
-              sourceKind: skill.sourceKind,
-            };
-          }
-          const desktopSkill = input.desktopCapabilities?.skills.find(
-            (candidate) =>
-              normalizedSkillName(candidate.name) ===
-                normalizedSkillName(name) &&
-              isDesktopExtensionSkillSelected(
-                input.allowedSkillNames,
-                input.allowedExtensionSkillNames,
-                candidate.pluginName,
-                candidate.name,
-              ),
-          );
-          return desktopSkill
-            ? {
-                content: desktopSkill.content,
-                location: desktopSkill.location,
-                sourceKind: desktopSkill.sourceKind,
-              }
-            : undefined;
-        },
-      },
+      skillReader,
       todoEventSink: {
         emitTodoUpdated: (ctx, todos, signal) =>
           emitLocalTodoUpdatedEvent({
@@ -467,10 +416,111 @@ export async function buildLocalTurnToolSources(
     false,
     input.sessionId,
   )) as RuntimeTool[];
+  const builtinSkillNamesForPreload = resolveFeatureAwareBuiltinSkillNames(builtinCapabilities, {
+    cuModeActive: cuRuntimeAvailable,
+    ...(input.miniappAvailable === true ? { miniappAvailable: true } : {}),
+    disabledSkillNames: input.disabledBuiltinSkillNames,
+    resumeCodexAvailable: input.resumeCodexAvailable === true,
+  });
+  const preloadSkillReader = createSkillReaderForTurn(
+    {
+      workspaceRoot: input.workspaceRoot,
+      agentName: input.agentName,
+      ...(input.excludeAgentResources ? { excludeAgentResources: true } : {}),
+      ...(input.expectedAgentInstanceId
+        ? { expectedAgentInstanceId: input.expectedAgentInstanceId }
+        : {}),
+      ...(input.skipAgentResolution ? { skipAgentResolution: true } : {}),
+      cuModeActive: cuRuntimeAvailable,
+      desktopCapabilities: input.desktopCapabilities,
+      ...(input.allowedSkillNames === undefined
+        ? {}
+        : { allowedSkillNames: input.allowedSkillNames }),
+      ...(input.allowedExtensionSkillNames === undefined
+        ? {}
+        : { allowedExtensionSkillNames: input.allowedExtensionSkillNames }),
+    },
+    builtinSkillNamesForPreload,
+  );
   return {
     nativeTools: gatedNativeTools as RuntimeTool[],
     mcpEntries,
     threadGoalTools,
     cuRuntimeAvailable,
+    readSkill: (name: string) => preloadSkillReader.readSkill(name, input.agentName),
+  };
+}
+
+function createSkillReaderForTurn(
+  input: {
+    readonly workspaceRoot: string;
+    readonly agentName: string;
+    readonly excludeAgentResources?: boolean;
+    readonly expectedAgentInstanceId?: string;
+    readonly skipAgentResolution?: boolean;
+    readonly cuModeActive?: boolean;
+    readonly desktopCapabilities?: {
+      readonly skills: ReadonlyArray<{
+        readonly pluginName: string;
+        readonly name: string;
+        readonly content: string;
+        readonly location?: string;
+        readonly sourceKind?: string;
+      }>;
+    };
+    readonly allowedSkillNames?: readonly string[];
+    readonly allowedExtensionSkillNames?: readonly string[];
+  },
+  builtinSkillNames: readonly string[] | undefined,
+) {
+  return {
+    readSkill: async (name: string, agentName?: string) => {
+      if (name === CU_DESKTOP_SKILL_NAME && input.cuModeActive !== true) {
+        return undefined;
+      }
+      const resolvedAgentName = agentName ?? input.agentName;
+      const skill = await getSkillService().readSkillByName(name, {
+        agentName: resolvedAgentName,
+        ...(input.excludeAgentResources ? { excludeAgentResources: true } : {}),
+        ...(input.expectedAgentInstanceId
+          ? { expectedAgentInstanceId: input.expectedAgentInstanceId }
+          : {}),
+        ...(input.skipAgentResolution ? { skipAgentResolution: true } : {}),
+        workspaceDir: input.workspaceRoot,
+        ...(builtinSkillNames !== undefined ? { builtinSkillNames } : {}),
+        ...(input.allowedSkillNames === undefined
+          ? {}
+          : { allowedSkillNames: input.allowedSkillNames }),
+        ...(input.allowedExtensionSkillNames === undefined
+          ? {}
+          : {
+              allowedExtensionSkillNames: input.allowedExtensionSkillNames,
+            }),
+      });
+      if (skill) {
+        return {
+          content: skill.content,
+          location: skill.locationUri,
+          sourceKind: skill.sourceKind,
+        };
+      }
+      const desktopSkill = input.desktopCapabilities?.skills.find(
+        (candidate) =>
+          normalizedSkillName(candidate.name) === normalizedSkillName(name) &&
+          isDesktopExtensionSkillSelected(
+            input.allowedSkillNames,
+            input.allowedExtensionSkillNames,
+            candidate.pluginName,
+            candidate.name,
+          ),
+      );
+      return desktopSkill
+        ? {
+            content: desktopSkill.content,
+            location: desktopSkill.location,
+            sourceKind: desktopSkill.sourceKind,
+          }
+        : undefined;
+    },
   };
 }
