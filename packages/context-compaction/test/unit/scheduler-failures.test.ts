@@ -156,10 +156,48 @@ describe('failure classification (canon 05 §2.4)', () => {
     }
   });
 
-  it('builds the ineffective class for a committed no-op cut', () => {
-    const failure = ineffectiveCompactionFailure(90_000, 90_000);
-    expect(failure.className).toBe('ineffective');
-    expect(failure.countsTowardBreaker).toBe(true);
+  it('builds the ineffective class with distinct messages for no-shrink and above-blocking-target', () => {
+    const noShrink = ineffectiveCompactionFailure(90_000, 90_000);
+    expect(noShrink.className).toBe('ineffective');
+    expect(noShrink.countsTowardBreaker).toBe(true);
+    expect(noShrink.message).toContain('shrank nothing (90000 >= 90000 tokens)');
+
+    const aboveTarget = ineffectiveCompactionFailure(419_800, 400_172, 384_000);
+    expect(aboveTarget.className).toBe('ineffective');
+    expect(aboveTarget.countsTowardBreaker).toBe(true);
+    expect(aboveTarget.message).toContain(
+      'still above target (400172 >= 384000 blocking target tokens, before 419800)',
+    );
+  });
+
+  it('does not falsely count a cut as ineffective when provider measurement is tighter than chars/4 estimate', async () => {
+    // Reproduces the live shape: older messages + one large recent message
+    // whose provider-measured totalTokens (285k) is tighter than its chars/4
+    // estimate (~300k), while the window is below the blocking target (384k).
+    const log = new MemoryLog();
+    log.entries.push(
+      messageEntry(userMessage(filler(80_000))),
+      messageEntry(assistantMessage(filler(80_000))),
+      messageEntry(userMessage(filler(1_200_000))),
+      messageEntry(assistantMessage('pong', { totalTokens: 285_000 })),
+    );
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 512_000 },
+      session: {
+        entries: log.entries,
+        append: async (drafts) => {
+          await log.append(drafts);
+        },
+      },
+      summarizer: async () => 'short summary',
+    });
+
+    const outcome = await scheduler.runBlocking({ force: true });
+    expect(outcome).not.toBeNull();
+    expect(outcome!.estimatedTokensAfter).toBeGreaterThan(outcome!.tokensBefore);
+    expect(outcome!.estimatedTokensAfter).toBeLessThan(outcome!.estimatedTokensBefore!);
+    expect(scheduler.failureStatus().consecutiveFailures).toBe(0);
+    expect(scheduler.failureStatus().lastFailure).toBeUndefined();
   });
 
   it('classifies the durable seam nothing-to-cut refusal as no_cut — breaker-counted, never retried (incidents 2026-11-07 mvs_70b7f22 and 2026-11-16 mvs_bf72c0ca)', () => {

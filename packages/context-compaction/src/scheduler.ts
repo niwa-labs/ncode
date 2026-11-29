@@ -553,26 +553,31 @@ export function createBackgroundCompactionScheduler(
         inFlight = null;
         installSignal = undefined;
         if (outcome === null) return;
+        const comparableBefore = outcome.estimatedTokensBefore ?? outcome.tokensBefore;
         const shrankNothing =
-          outcome.tokensBefore > 0 && outcome.estimatedTokensAfter >= outcome.tokensBefore;
-        const stillAboveGoal = isAboveBlockingGoal(outcome);
+          comparableBefore > 0 && outcome.estimatedTokensAfter >= comparableBefore;
+        const blockingTarget = blockingTargetTokens(outcome);
         if (shrankNothing) {
           // A committed cut that shrank nothing is NOT a success (canon §2.6
           // preview): it counts toward the breaker as `ineffective` while the
           // checkpoint itself stays (already durable, harmless).
           recordFailure(
-            ineffectiveCompactionFailure(outcome.tokensBefore, outcome.estimatedTokensAfter),
+            ineffectiveCompactionFailure(comparableBefore, outcome.estimatedTokensAfter),
             attemptKey,
           );
           return;
         }
-        if (stillAboveGoal) {
+        if (blockingTarget !== undefined) {
           // Wave 3 (item 3.3, canon §2.6): a compaction whose committed window
           // is STILL above the blocking goal did not reach the target — an
           // `ineffective` outcome, never a silent success (the
           // tool_archive-shaped "freed bytes" lie of the incident).
           recordFailure(
-            ineffectiveCompactionFailure(outcome.tokensBefore, outcome.estimatedTokensAfter),
+            ineffectiveCompactionFailure(
+              outcome.tokensBefore,
+              outcome.estimatedTokensAfter,
+              blockingTarget,
+            ),
             attemptKey,
           );
           return;
@@ -620,10 +625,12 @@ export function createBackgroundCompactionScheduler(
    * checkpoint yet. Only the token axis judges: the byte axis is the wire
    * guard's territory, and its checkpoint resets the axis by construction.
    */
-  function isAboveBlockingGoal(outcome: CompactionOutcome): boolean {
-    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
+  function blockingTargetTokens(outcome: CompactionOutcome): number | undefined {
+    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return undefined;
     const blockingTarget = blockingRatio * budgets.tokenBudget;
-    return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget;
+    return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget
+      ? blockingTarget
+      : undefined;
   }
 
   /**
