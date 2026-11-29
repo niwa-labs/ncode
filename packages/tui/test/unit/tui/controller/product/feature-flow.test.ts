@@ -542,6 +542,42 @@ describe("TuiFeatureFlow", () => {
     expect(harness.setCompacting.mock.calls).toEqual([[true], [false]]);
   });
 
+  it.each([
+    [
+      "embedded AppError (key)",
+      () => Object.assign(new Error("compaction_cancel"), { name: "ApplicationError", status: 409, key: "local_compaction_aborted" }),
+    ],
+    [
+      "daemon McodedRemoteError (data.key)",
+      () =>
+        Object.assign(new Error("compaction_cancel"), {
+          name: "McodedRemoteError",
+          code: "RUNTIME_REJECTED",
+          data: { key: "local_compaction_aborted", status: 409 },
+        }),
+    ],
+  ])("recognizes compaction cancellation from %s", async (_label, makeError) => {
+    const harness = createHarness();
+    let stopLease!: () => void;
+    harness.runtime.requestCompaction.mockImplementationOnce(
+      async () =>
+        await new Promise((_resolve, reject) => {
+          stopLease = () => reject(makeError());
+        }),
+    );
+    harness.runtime.abortSession.mockImplementationOnce(async () => {
+      stopLease();
+      return true;
+    });
+
+    const pending = harness.flow.compactSession("", false);
+    expect(harness.flow.cancelCompaction()).toBe(true);
+    await pending;
+
+    expect(harness.append).toHaveBeenCalledWith("Compaction cancelled. Your messages are unchanged.");
+    expect(harness.append).not.toHaveBeenCalledWith(expect.stringContaining("Couldn't compact"), "error");
+  });
+
   it("does not turn Esc into a stop of a Session it no longer shows", async () => {
     const harness = createHarness();
     let resolveCompaction: ((result: { success: true; sessionId: string }) => void) | undefined;

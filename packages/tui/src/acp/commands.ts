@@ -195,8 +195,21 @@ export async function executeTuiAcpCommand(options: {
         command.input || undefined,
       );
     } catch (error) {
-      if (options.signal?.aborted && errorCancelledCompaction(error)) {
+      if (options.signal?.aborted && hasRuntimeErrorCode(error, COMPACTION_ABORTED_CODE)) {
         return { handled: true, output: COMPACTION_CANCELLED };
+      }
+      if (hasRuntimeErrorCode(error, 'NOTHING_TO_COMPACT')) {
+        return {
+          handled: true,
+          output: 'No compaction is needed for this conversation yet.',
+        };
+      }
+      if (hasRuntimeErrorCode(error, 'LOCAL_COMPACTION_DEFERRED')) {
+        return {
+          handled: true,
+          output:
+            'Compaction is queued behind earlier queued messages and will run when the queue drains.',
+        };
       }
       throw error;
     } finally {
@@ -239,11 +252,16 @@ export async function executeTuiAcpCommand(options: {
 const COMPACTION_ABORTED_CODE = 'local_compaction_aborted';
 const COMPACTION_CANCELLED = 'Compaction cancelled.';
 
-function errorCancelledCompaction(error: unknown): boolean {
+function hasRuntimeErrorCode(error: unknown, expected: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (Reflect.get(error, 'code') === expected || Reflect.get(error, 'key') === expected) {
+    return true;
+  }
+  const data = Reflect.get(error, 'data');
   return (
-    typeof error === 'object' &&
-    error !== null &&
-    Reflect.get(error, 'code') === COMPACTION_ABORTED_CODE
+    typeof data === 'object' &&
+    data !== null &&
+    (Reflect.get(data, 'key') === expected || Reflect.get(data, 'code') === expected)
   );
 }
 
