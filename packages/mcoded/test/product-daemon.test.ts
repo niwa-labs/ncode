@@ -1106,4 +1106,46 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 			expect(healed.ok).toBe(true);
 		},
 	);
+
+	it('refuses an occupied socket before booting the runtime host and releases mcoded.lock cleanly', async () => {
+		const net = await import('node:net');
+		const home = currentHome();
+		const controlRoot = resolveDurableRoot(null, home);
+		fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
+		const socketPath = resolveMcodedSocketPath(controlRoot);
+		const sentinelManifest = JSON.stringify({ state: 'ready', pid: 12345 });
+		fs.writeFileSync(path.join(controlRoot, 'daemon.json'), sentinelManifest, { mode: 0o600 });
+
+		const foreignListener = net.createServer((socket) => socket.end());
+		await new Promise<void>((resolve, reject) => {
+			foreignListener.once('error', reject);
+			foreignListener.listen(socketPath, () => resolve());
+		});
+		let createHostCalls = 0;
+		const stub = stubHostFactory();
+		const createHost: ProductDaemonHostFactory = async (options) => {
+			createHostCalls += 1;
+			return stub.factory(options);
+		};
+		try {
+			await expect(
+				startProductDaemon({
+					env: productEnv(home),
+					homeDir: home,
+					createHost,
+				}),
+			).rejects.toMatchObject({
+				name: 'McodedDaemonError',
+				code: 'daemon-alive',
+			});
+			// Runtime host was never booted, lock was released, and existing manifest was untouched.
+			expect(createHostCalls).toBe(0);
+			expect(fs.existsSync(path.join(controlRoot, 'mcoded.lock'))).toBe(false);
+			expect(fs.readFileSync(path.join(controlRoot, 'daemon.json'), 'utf8')).toBe(
+				sentinelManifest,
+			);
+		} finally {
+			await new Promise<void>((resolve) => foreignListener.close(() => resolve()));
+		}
+	});
 });

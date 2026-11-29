@@ -420,6 +420,46 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     // The resolved name, not the wrapper's env value.
     expect(spawns[0]?.env['MINIMAX_PROFILE']).toBe('work');
   });
+
+  it('fails fast when the spawned daemon child exits before becoming ready', async () => {
+    const controlRoot = mkdtempSync(join(tmpdir(), 'w4-spawn-crash-'));
+    const sleep = vi.fn(async () => undefined);
+    const exitListeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+    let aliveCalls = 0;
+
+    const hook = createDaemonAutoSpawnHook({
+      targets: { controlRoot, dataDir: join(controlRoot, 'data'), profile: null },
+      environment: {},
+      seams: {
+        daemonAlive: async () => {
+          aliveCalls += 1;
+          return false;
+        },
+        spawnDaemon: () => ({
+          unref: () => undefined,
+          pid: 4242,
+          once: (
+            event: 'exit' | 'error',
+            listener: ((code: number | null, signal: NodeJS.Signals | null) => void) &
+              ((error: Error) => void),
+          ) => {
+            if (event === 'exit') {
+              exitListeners.push(listener);
+              listener(1, null);
+            }
+          },
+        }),
+        sleep,
+      },
+    });
+
+    const result = await hook();
+    expect(result).toBe(true);
+    expect(exitListeners).toHaveLength(1);
+    // Exited immediately: never slept through the 20s readiness poll window.
+    expect(sleep).not.toHaveBeenCalled();
+    expect(aliveCalls).toBeLessThanOrEqual(3);
+  });
 });
 
 /** Minimal McodedClient double: only the members TuiRemoteCliService touches. */

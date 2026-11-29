@@ -61,7 +61,7 @@ import {
 	setSessionToolEnvProvider,
 } from '@mavis/local-runtime-v2/turn-system';
 
-import { McodedDaemon, McodedDaemonError } from './daemon.js';
+import { McodedDaemon, McodedDaemonError, probeSocketOccupied } from './daemon.js';
 import { CliBridge } from './cli-bridge.js';
 import {
 	FileLockHeldError,
@@ -573,6 +573,23 @@ export async function startProductDaemon(
 			);
 		}
 		throw error;
+	}
+
+	const socketPath = resolveMcodedSocketPath(controlRoot);
+	if (fs.existsSync(socketPath)) {
+		let occupied = false;
+		try {
+			occupied = await probeSocketOccupied(socketPath);
+		} catch {
+			occupied = false;
+		}
+		if (occupied) {
+			lock.release();
+			throw new McodedDaemonError(
+				'daemon-alive',
+				`another listener owns ${socketPath}; refusing to start mcoded`,
+			);
+		}
 	}
 
 	// §4.7: 32 random bytes, 0600, a new one on every start — written under

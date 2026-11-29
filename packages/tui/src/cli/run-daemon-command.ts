@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
@@ -23,6 +22,7 @@ import {
   isPidAlive,
   listDaemonActiveRuns,
   openDaemonLogFd,
+  probeSocketOccupied,
   readDaemonManifest,
   readDaemonToken,
   readLockHolderPid,
@@ -78,6 +78,15 @@ export interface RunMcodeDaemonCommandOptions {
   }) => {
     readonly unref: () => void;
     readonly pid?: number;
+    readonly exitCode?: number | null;
+    readonly signalCode?: NodeJS.Signals | null;
+    readonly once?: {
+      (
+        event: 'exit',
+        listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+      ): unknown;
+      (event: 'error', listener: (error: Error) => void): unknown;
+    };
   };
   readonly sleep?: (ms: number) => Promise<void>;
 }
@@ -342,7 +351,7 @@ async function recover(targets: DaemonTargets): Promise<string> {
   // off regardless of what the (now gone) lock said.
   let socketHandled: string | undefined;
   if (fs.existsSync(socketPath)) {
-    if (await socketAnswers(socketPath)) {
+    if (await probeSocketOccupied(socketPath)) {
       socketHandled = `socket ${socketPath}: still answers — left untouched (a daemon is serving)`;
     } else {
       try {
@@ -358,21 +367,6 @@ async function recover(targets: DaemonTargets): Promise<string> {
   lines.push(`  ${socketHandled}`);
 
   return [`mcoded recover report`, ...lines].join('\n');
-}
-
-/** Probe whether anything accepts connections on the existing socket file. */
-function socketAnswers(socketPath: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = net.connect(socketPath);
-    probe.once('connect', () => {
-      probe.destroy();
-      resolve(true);
-    });
-    probe.once('error', () => {
-      probe.destroy();
-      resolve(false);
-    });
-  });
 }
 
 /**
@@ -600,21 +594,45 @@ async function restart(
   const logTarget = openDaemonLogFd(targets.controlRoot, childEnv);
   // Whole seconds: the manifest's ISO timestamp is compared against it.
   const spawnedAtMs = Math.floor(Date.now() / 1000) * 1000;
+  let child: ReturnType<typeof spawnDaemon>;
   try {
-    spawnDaemon({ argv, env: logTarget.childEnv, logFd: logTarget.fd });
+    child = spawnDaemon({ argv, env: logTarget.childEnv, logFd: logTarget.fd });
   } finally {
     fs.closeSync(logTarget.fd);
   }
+  let childExit: SpawnChildExit | undefined;
+  if (
+    (child.exitCode !== undefined && child.exitCode !== null) ||
+    (child.signalCode !== undefined && child.signalCode !== null)
+  ) {
+    childExit = { code: child.exitCode ?? null, signal: child.signalCode ?? null };
+  }
+  child.once?.('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    childExit ??= { code, signal };
+  });
+  child.once?.('error', (error: Error) => {
+    childExit ??= { error };
+  });
 
-  const ready = await waitForReadiness(targets, options, spawnedAtMs);
+  const ready = await waitForReadiness(targets, options, spawnedAtMs, () => childExit);
   if (!ready.ok) {
+    const logPath = path.join(targets.controlRoot, MCODED_LOG_DIR_BASENAME, 'mcoded.log');
+    if (ready.exitedBeforeReady) {
+      throw new Error(`${ready.error}. See ${logPath}`);
+    }
     throw new Error(
       `mcoded did not become ready within ${options.request.waitTimeoutMs ?? DEFAULT_RESTART_WAIT_TIMEOUT_MS} ms: ` +
-        `${ready.error}. See ${path.join(targets.controlRoot, MCODED_LOG_DIR_BASENAME, 'mcoded.log')}`,
+        `${ready.error}. See ${logPath}`,
     );
   }
   const fresh = readDaemonManifest(targets.controlRoot);
   return `mcoded restarted (pid ${fresh?.pid ?? '?'}, socket ${ready.socketPath})`;
+}
+
+interface SpawnChildExit {
+  readonly code?: number | null;
+  readonly signal?: NodeJS.Signals | null;
+  readonly error?: Error;
 }
 
 /** Poll until the old socket file stops answering (bounded). */
@@ -645,7 +663,11 @@ async function waitForReadiness(
   targets: DaemonTargets,
   options: RunMcodeDaemonCommandOptions,
   spawnedAtMs?: number,
-): Promise<{ ok: true; socketPath: string } | { ok: false; error: string }> {
+  getChildExit?: () => SpawnChildExit | undefined,
+): Promise<
+  | { ok: true; socketPath: string }
+  | { ok: false; error: string; exitedBeforeReady?: boolean }
+> {
   const sleep = options.sleep ?? defaultSleep;
   const deadline = Date.now() + (options.request.waitTimeoutMs ?? DEFAULT_RESTART_WAIT_TIMEOUT_MS);
   // A daemon still booting (a long first-start migration) holds the writer
@@ -666,6 +688,32 @@ async function waitForReadiness(
       });
       if (probe.ok) return { ok: true, socketPath: manifest.socketPath };
       lastError = probe.error;
+    }
+    const exit = getChildExit?.();
+    if (exit !== undefined) {
+      const finalManifest = readDaemonManifest(targets.controlRoot);
+      if (finalManifest && finalManifest.state.startsWith('failed:')) {
+        return {
+          ok: false,
+          exitedBeforeReady: true,
+          error: `daemon start failed (${finalManifest.state})`,
+        };
+      }
+      if (finalManifest) {
+        const finalProbe = await helloDaemon(finalManifest.socketPath, {
+          token: readDaemonToken(targets.controlRoot),
+          dataDir: targets.dataDir,
+          env: clientEnvIdentity(),
+          timeoutMs: 1_000,
+        });
+        if (finalProbe.ok) return { ok: true, socketPath: finalManifest.socketPath };
+      }
+      const exitDetail = exit.error
+        ? `mcoded failed to start: ${exit.error.message}`
+        : exit.signal
+          ? `mcoded exited on ${exit.signal} before it became ready`
+          : `mcoded exited with code ${exit.code ?? 'unknown'} before it became ready`;
+      return { ok: false, exitedBeforeReady: true, error: exitDetail };
     }
     const now = Date.now();
     if (

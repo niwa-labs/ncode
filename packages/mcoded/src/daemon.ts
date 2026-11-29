@@ -693,17 +693,7 @@ export class McodedDaemon {
 
 	/** Probe whether anything accepts connections on the existing socket file. */
 	private socketAnswers(): Promise<boolean> {
-		return new Promise((resolve) => {
-			const probe = net.connect(this.socketPath);
-			probe.once('connect', () => {
-				probe.destroy();
-				resolve(true);
-			});
-			probe.once('error', () => {
-				probe.destroy();
-				resolve(false);
-			});
-		});
+		return probeSocketOccupied(this.socketPath);
 	}
 
 	/**
@@ -718,4 +708,32 @@ export class McodedDaemon {
 			// Adopted sockets: the supervisor owns the path; leave it be.
 		}
 	}
+}
+
+/** Default timeout for probing whether an existing Unix socket has a live listener. */
+export const DEFAULT_SOCKET_PROBE_TIMEOUT_MS = 1_000;
+
+/**
+ * Probe whether anything accepts connections on an existing Unix socket file,
+ * bounded by `timeoutMs` so an unresponsive socket cannot stall startup or recovery.
+ */
+export function probeSocketOccupied(
+	socketPath: string,
+	timeoutMs = DEFAULT_SOCKET_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (occupied: boolean) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			probe.destroy();
+			resolve(occupied);
+		};
+		const probe = net.connect(socketPath);
+		const timer = setTimeout(() => finish(false), timeoutMs);
+		timer.unref?.();
+		probe.once('connect', () => finish(true));
+		probe.once('error', () => finish(false));
+	});
 }

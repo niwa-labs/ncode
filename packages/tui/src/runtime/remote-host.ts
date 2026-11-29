@@ -108,6 +108,15 @@ export interface DaemonSpawnSeams {
   }) => {
     readonly unref: () => void;
     readonly pid?: number;
+    readonly exitCode?: number | null;
+    readonly signalCode?: NodeJS.Signals | null;
+    readonly once?: {
+      (
+        event: 'exit',
+        listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+      ): unknown;
+      (event: 'error', listener: (error: Error) => void): unknown;
+    };
   };
   /** Live probe; defaults to "the daemon manifest answers hello" shape. */
   readonly daemonAlive?: () => Promise<boolean>;
@@ -298,8 +307,9 @@ export function createDaemonAutoSpawnHook(
       // are handed, and declare `MCODED_LOG_FILE` so the daemon's own
       // copytruncate (М2) knows fd 2 is this exact file.
       const logTarget = openDaemonLogFd(options.targets.controlRoot, childEnv);
+      let child: ReturnType<typeof spawnDaemon>;
       try {
-        spawnDaemon({
+        child = spawnDaemon({
           argv: [
             process.execPath,
             script,
@@ -316,10 +326,41 @@ export function createDaemonAutoSpawnHook(
       } finally {
         fs.closeSync(logTarget.fd);
       }
+      let childExit:
+        | { code?: number | null; signal?: NodeJS.Signals | null; error?: Error }
+        | undefined;
+      if (
+        (child.exitCode !== undefined && child.exitCode !== null) ||
+        (child.signalCode !== undefined && child.signalCode !== null)
+      ) {
+        childExit = { code: child.exitCode ?? null, signal: child.signalCode ?? null };
+      }
+      child.once?.('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        childExit ??= { code, signal };
+      });
+      child.once?.('error', (error: Error) => {
+        childExit ??= { error };
+      });
       // §4.6.2 п.3: bounded wait for readiness, so the connect loop's next
       // attempt finds a serving socket instead of re-entering the hook.
       const deadline = Date.now() + SPAWN_READY_TIMEOUT_MS;
       while (!(await daemonAlive())) {
+        if (childExit !== undefined) {
+          if (await daemonAlive()) return true;
+          log.warn('mcoded-exited-before-ready', {
+            pid: child.pid,
+            code: childExit.code,
+            signal: childExit.signal,
+            err: childExit.error,
+          });
+          return true;
+        }
+        if (child.pid !== undefined) {
+          const manifest = readDaemonManifest(options.targets.controlRoot);
+          if (manifest && manifest.pid === child.pid && manifest.state.startsWith('failed:')) {
+            return true;
+          }
+        }
         if (Date.now() > deadline) {
           // Still booting (a long first-start migration) is not a crash;
           // otherwise started, but never got ready — a crash candidate.
