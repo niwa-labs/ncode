@@ -179,6 +179,10 @@ export class LocalAgentConfigBuilder {
     this.taskSessionBindings = bindings;
   }
 
+  readRuntimeConfig(): LocalConversationRuntimeConfig {
+    return this.options.config();
+  }
+
   async build(input: AgentConfigBuildInput): Promise<IAgentConfig> {
     return (await this.buildPrepared(input)).agentConfig;
   }
@@ -626,9 +630,6 @@ function builtinSkillNamesFor(
 
 function profileSelectionScope(profile: LocalAgentExecutionProfile | undefined) {
   return {
-    ...(profile?.configSelection?.skills === undefined
-      ? {}
-      : { allowedSkillNames: profile.configSelection.skills }),
     ...(profile?.configSelection?.extensionSkills === undefined
       ? {}
       : { allowedExtensionSkillNames: profile.configSelection.extensionSkills }),
@@ -946,6 +947,7 @@ function createAgentConfig(scope: {
     readonly session: SessionRecord;
     readonly agent: AgentExecutionSnapshot;
     readonly model?: LocalAgentModelOverride;
+    readonly isSessionFirstTurn?: boolean;
     readonly desktopCapabilities?: AgentHostTurnCapabilityView;
   };
   readonly model: IAgentConfig['model'];
@@ -980,6 +982,7 @@ function createAgentConfig(scope: {
     resourceAgentName: string;
     builtinCapabilities: ResolvedAgentCapabilities;
     cuModeActive: boolean;
+    isSessionFirstTurn?: boolean;
     desktopPluginSkills: readonly { readonly pluginName: string; readonly name: string }[];
     capability_ceiling?: LocalAgentExecutionProfile['capabilityCeiling'];
     prompt_metadata?: Readonly<Record<string, unknown>>;
@@ -1016,6 +1019,7 @@ function createAgentConfig(scope: {
     display_name: displayName,
     resourceAgentName: runtimeFacts.resourceAgentName,
     builtinCapabilities: runtimeFacts.builtinCapabilities,
+    ...(input.isSessionFirstTurn ? { isSessionFirstTurn: true } : {}),
     cuModeActive: runtimeFacts.cuModeActive,
     desktopPluginSkills: layers.desktopPluginSkills,
     ...(typeof input.agent.metadata?.id === 'string' ? { agent_id: input.agent.metadata.id } : {}),
@@ -1277,13 +1281,6 @@ function isRuntimeSkillSelected(
   skill: LocalPromptSkill,
 ): boolean {
   if (skill.selectionScope === 'capability-owned') return true;
-  const selected = selection?.skills;
-  if (
-    selected &&
-    !selected.some((name) => normalizedSkillName(name) === normalizedSkillName(skill.name))
-  ) {
-    return false;
-  }
   return (
     skill.sourceType === MINIMAX_OFFICIAL_SKILL_SOURCE ||
     isExtensionSkillSelected(selection?.extensionSkills, '', skill.name)

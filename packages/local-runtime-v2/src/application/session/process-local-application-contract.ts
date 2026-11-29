@@ -23,6 +23,10 @@ import type {
 import type { MiniAppSurfaceSummary } from "@mavis/shared/miniapp-surface";
 import type { SessionReportManifest } from "../../service/session-system/index.js";
 import type {
+  AdvisorSelectionView,
+  SelectRuntimeAdvisorInput,
+} from "./advisor-selection.js";
+import type {
   ByokProviderPresetView,
   CodexOAuthStartResult,
   CodexOAuthLoginOptions,
@@ -155,6 +159,13 @@ export interface LocalRuntimeApplication {
     | "configureSessionServers"
     | "clearSessionServers"
     | "inspectProjectMcp"
+    | "listMcpAuthStates"
+    | "testMcpAuth"
+    | "startMcpAuth"
+    | "cancelMcpAuth"
+    | "completeMcpAuth"
+    | "clearMcpAuth"
+    | "setMcpUserClientSecret"
   >;
   readonly questionnaires?: {
     getPending(input: {
@@ -271,6 +282,8 @@ export interface LocalRuntimeApplication {
     setSandboxFilesystemMode(input: {
       mode: SandboxFilesystemMode;
     }): Promise<SandboxFilesystemMode>;
+    getAdvisorEnabled?(): Promise<boolean>;
+    setAdvisorEnabled?(input: { enabled: boolean }): Promise<boolean>;
   };
   readonly models?: {
     list(input?: { sessionId?: string }): Promise<readonly unknown[]>;
@@ -286,6 +299,8 @@ export interface LocalRuntimeApplication {
       modelId: string;
       favorite: boolean;
     }): Promise<boolean>;
+    getAdvisor?(input?: { sessionId?: string }): Promise<AdvisorSelectionView>;
+    selectAdvisor?(input: SelectRuntimeAdvisorInput): Promise<AdvisorSelectionView>;
   };
   readonly modelProviders?: {
     listProviderPresets(): Promise<readonly ByokProviderPresetView[]>;

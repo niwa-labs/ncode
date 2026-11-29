@@ -9,6 +9,10 @@
       "types": "./src/index.ts",
       "import": "./dist/index.js"
     },
+    "./oauth": {
+      "types": "./src/oauth.ts",
+      "import": "./dist/oauth.js"
+    },
     "./runtime/connection-pool": {
       "types": "./src/runtime/connection-pool.ts",
       "import": "./dist/runtime/connection-pool.js"

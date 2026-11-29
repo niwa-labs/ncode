@@ -109,6 +109,16 @@ import type {
   SessionToolPolicyRegistry,
   SessionToolPolicyWireEntry,
 } from "../service/permission/session-tool-policy.js";
+import type { StorageSmartCleanupPort } from "../background-runtime.js";
+import { validateProtectedSessionIds } from "../infra/storage-retention/registry.js";
+import type {
+  McpOAuthCompleteResult,
+  McpOAuthStartInput,
+  McpOAuthStartResult,
+  McpOAuthTarget,
+  McpOAuthTargetState,
+  McpOAuthTestResult,
+} from "../service/mcp/contracts.js";
 
 export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
@@ -119,6 +129,8 @@ export interface CliServiceOptions {
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
   readonly sessionToolPolicy?: SessionToolPolicyRegistry;
+  /** Manual storage retention & smart cleanup surface (process-local, no HTTP). */
+  readonly storageSmartCleanup?: StorageSmartCleanupPort;
 }
 
 export type CliSendMessageReq = ConversationSendMessageRequest;
@@ -643,6 +655,28 @@ export class CliService {
     return diagnostics.collectSessionReport(sessionId);
   }
 
+  previewSmartCleanup() {
+    const cleanup = this.options.storageSmartCleanup;
+    if (!cleanup) {
+      throw new Error("Runtime does not expose storage smart cleanup.");
+    }
+    return cleanup.preview();
+  }
+
+  runSmartCleanup(input?: {
+    readonly protectedSessionIds?: readonly string[];
+    readonly signal?: AbortSignal;
+  }) {
+    const cleanup = this.options.storageSmartCleanup;
+    if (!cleanup) {
+      throw new Error("Runtime does not expose storage smart cleanup.");
+    }
+    const protectedSessionIds = validateProtectedSessionIds(
+      input?.protectedSessionIds,
+    );
+    return cleanup.run(input?.signal, protectedSessionIds);
+  }
+
   getInstructionSources(input: { workspaceDir: string }) {
     return this.requireCapability("instructions", "Instructions").listSources(
       input,
@@ -834,6 +868,20 @@ export class CliService {
     );
   }
 
+  async getAdvisorEnabled(): Promise<boolean> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.getAdvisorEnabled) return false;
+    return config.getAdvisorEnabled();
+  }
+
+  async setAdvisorEnabled(input: { enabled: boolean }): Promise<boolean> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.setAdvisorEnabled) {
+      throw new Error("Runtime does not support toggling advisor.enabled.");
+    }
+    return config.setAdvisorEnabled(input);
+  }
+
   listModels(
     input?: Parameters<
       NonNullable<LocalRuntimeApplication["models"]>["list"]
@@ -861,6 +909,30 @@ export class CliService {
     const models = this.requireCapability("models", "Model");
     if (!models.setFavorite) return false;
     return models.setFavorite(input);
+  }
+
+  getAdvisor(
+    input?: Parameters<
+      NonNullable<NonNullable<LocalRuntimeApplication["models"]>["getAdvisor"]>
+    >[0],
+  ) {
+    const models = this.requireCapability("models", "Model");
+    if (!models.getAdvisor) {
+      throw new Error("Runtime does not expose advisor state.");
+    }
+    return models.getAdvisor(input);
+  }
+
+  selectAdvisor(
+    input: Parameters<
+      NonNullable<NonNullable<LocalRuntimeApplication["models"]>["selectAdvisor"]>
+    >[0],
+  ) {
+    const models = this.requireCapability("models", "Model");
+    if (!models.selectAdvisor) {
+      throw new Error("Runtime does not expose advisor selection.");
+    }
+    return models.selectAdvisor(input);
   }
 
   listUserModelProviders() {
@@ -1084,6 +1156,58 @@ export class CliService {
     return mcp.listMcpCapabilities
       ? mcp.listMcpCapabilities({ keyword: input.keyword, context })
       : mcp.listLocalMcpServers(input);
+  }
+
+  async listMcpAuthStates(input?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }): Promise<readonly McpOAuthTargetState[]> {
+    const mcp = this.requireCapability("mcp", "MCP");
+    let workspaceRoot = input?.workspaceRoot;
+    if (!workspaceRoot && input?.sessionId) {
+      const ctx = await this.projectMcpContext(input.sessionId).catch(() => undefined);
+      workspaceRoot = ctx?.workspaceRoot;
+    }
+    return mcp.listMcpAuthStates({
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(input?.sessionId ? { sessionId: input.sessionId } : {}),
+    });
+  }
+
+  testMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTestResult> {
+    return this.requireCapability("mcp", "MCP").testMcpAuth(target);
+  }
+
+  startMcpAuth(input: McpOAuthStartInput): Promise<McpOAuthStartResult> {
+    return this.requireCapability("mcp", "MCP").startMcpAuth(input);
+  }
+
+  cancelMcpAuth(attemptId: string): Promise<{ readonly cancelled: boolean }> {
+    return this.requireCapability("mcp", "MCP").cancelMcpAuth(attemptId);
+  }
+
+  completeMcpAuth(input: {
+    readonly attemptId: string;
+    readonly redirectUrl: string;
+  }): Promise<McpOAuthCompleteResult> {
+    return this.requireCapability("mcp", "MCP").completeMcpAuth(
+      input.attemptId,
+      input.redirectUrl,
+    );
+  }
+
+  clearMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTargetState> {
+    return this.requireCapability("mcp", "MCP").clearMcpAuth(target);
+  }
+
+  setMcpUserClientSecret(input: {
+    readonly serverName: string;
+    readonly secret: string | null;
+  }): Promise<{ readonly configured: boolean }> {
+    return this.requireCapability("mcp", "MCP").setMcpUserClientSecret(
+      input.serverName,
+      input.secret,
+    );
   }
 
   private requireQuestionnaires(): NonNullable<

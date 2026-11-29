@@ -183,6 +183,42 @@ export class TuiProductAccess {
     });
   }
 
+  getAdvisorEnabled(): Promise<boolean> {
+    return this.context.service("config.advisor.read").getAdvisorEnabled();
+  }
+
+  setAdvisorEnabled(enabled: boolean): Promise<boolean> {
+    return this.context
+      .service("config.advisor.write")
+      .setAdvisorEnabled({ enabled });
+  }
+
+  getAdvisor(sessionId?: string): Promise<import("../port.js").TuiAdvisorState> {
+    return this.context.service("model.advisor.read").getAdvisor({
+      ...(sessionId ? { sessionId } : {}),
+    });
+  }
+
+  async selectAdvisor(
+    selection: import("../port.js").TuiAdvisorSelection,
+    sessionId?: string,
+  ): Promise<import("../port.js").TuiAdvisorState> {
+    const saved = await this.context
+      .service("model.advisor.select")
+      .selectAdvisor(advisorRequest(selection));
+    return sessionId ? this.selectSessionAdvisor(selection, sessionId) : saved;
+  }
+
+  selectSessionAdvisor(
+    selection: import("../port.js").TuiAdvisorSelection,
+    sessionId: string,
+  ): Promise<import("../port.js").TuiAdvisorState> {
+    return this.context.service("model.advisor.select").selectAdvisor({
+      ...advisorRequest(selection),
+      sessionId,
+    });
+  }
+
   async listUserModelProviders(): Promise<readonly McodeRuntimeProviderView[]> {
     const providers = (await this.context
       .service("provider.list")
@@ -519,6 +555,41 @@ export class TuiProductAccess {
       .listMcpServers(request);
     return result.servers as TuiMcpServer[];
   }
+
+  listMcpAuthStates(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }) {
+    return this.context.service("mcp.auth.list").listMcpAuthStates(options);
+  }
+
+  testMcpAuth(target: import("../port.js").TuiMcpAuthTarget) {
+    return this.context.service("mcp.auth.test").testMcpAuth(target);
+  }
+
+  startMcpAuth(input: import("../port.js").TuiMcpAuthStartInput) {
+    return this.context.service("mcp.auth.start").startMcpAuth(input);
+  }
+
+  cancelMcpAuth(attemptId: string) {
+    return this.context.service("mcp.auth.cancel").cancelMcpAuth(attemptId);
+  }
+
+  completeMcpAuth(attemptId: string, redirectUrl: string) {
+    return this.context
+      .service("mcp.auth.complete")
+      .completeMcpAuth({ attemptId, redirectUrl });
+  }
+
+  clearMcpAuth(target: import("../port.js").TuiMcpAuthTarget) {
+    return this.context.service("mcp.auth.clear").clearMcpAuth(target);
+  }
+
+  setMcpUserClientSecret(serverName: string, secret: string | null) {
+    return this.context
+      .service("mcp.auth.client-secret")
+      .setMcpUserClientSecret({ serverName, secret });
+  }
 }
 
 function modelRequest(model: TuiModelSelection): {
@@ -537,6 +608,19 @@ function modelRequest(model: TuiModelSelection): {
       ? { contextLimit: model.contextLimit }
       : {}),
     ...(effort ? { thinking: { effort } } : {}),
+  };
+}
+
+function advisorRequest(selection: import("../port.js").TuiAdvisorSelection) {
+  const effort = selection.thinking?.effort?.trim();
+  return {
+    enabled: selection.enabled,
+    ...(selection.providerId !== undefined ? { providerId: selection.providerId } : {}),
+    ...(selection.modelId !== undefined ? { modelId: selection.modelId } : {}),
+    ...(selection.thinking !== undefined
+      ? { thinking: effort ? { effort } : null }
+      : {}),
+    ...(selection.contextLimit !== undefined ? { contextLimit: selection.contextLimit } : {}),
   };
 }
 

@@ -20,12 +20,23 @@ export type TuiActivityPhase =
 /** Controls that act on the run the activity line is reporting, not on the composer draft. */
 export type TuiActivityControl = 'guide' | 'details' | 'interrupt';
 
+export interface TuiActivityLineNote {
+  readonly text: string;
+  readonly afterMs: number;
+}
+
 export interface TuiActivityLineState {
   phase: TuiActivityPhase;
   runId?: string;
   startedAtMs?: number;
   loadingTarget?: 'session';
   message?: string;
+  /** Optional custom label for the `running` phase (e.g. `Consulting advisor · <modelId>`). */
+  label?: string;
+  /** Start time of the current running step; defaults to the run start when omitted. */
+  stepStartedAtMs?: number;
+  /** Delayed secondary note shown after `afterMs` of the current step. */
+  note?: TuiActivityLineNote;
   outputTokensPerSecond?: number;
   outputTokensPerSecondEstimated?: boolean;
   /**
@@ -162,6 +173,18 @@ export class TuiActivityLine implements Component {
       timed && elapsedMs >= ELAPSED_REVEAL_AFTER_MS
         ? ` ${this.chalk.hex(colors.muted)(formatTuiDuration(elapsedMs / 1_000))}`
         : '';
+    const stepElapsedMs = timed
+      ? this.now() - (this.state.stepStartedAtMs ?? this.activeStartedAtMs ?? this.now())
+      : 0;
+    const delayedNote =
+      timed &&
+      this.state.note &&
+      this.state.note.text.trim() &&
+      stepElapsedMs >= this.state.note.afterMs
+        ? `${this.chalk.hex(colors.dim)(' · ')}${this.chalk.hex(colors.muted)(
+            oneLine(this.state.note.text),
+          )}`
+        : '';
     const draftLabel = this.state.draftLabel?.trim()
       ? `${this.chalk.hex(colors.dim)(' · ')}${this.chalk.hex(colors.muted)(
           oneLine(this.state.draftLabel),
@@ -173,7 +196,7 @@ export class TuiActivityLine implements Component {
       this.chalk,
     );
 
-    const rendered = `${primary}${elapsed}${outputRate}${draftLabel}`;
+    const rendered = `${primary}${elapsed}${delayedNote}${outputRate}${draftLabel}`;
     return [
       truncateToWidth(
         this.fitControls(rendered, safeWidth),
@@ -239,7 +262,13 @@ function renderPhase(state: TuiActivityLineState): {
       color: colors.signal,
     };
   }
-  if (state.phase === 'running') return { icon: '◇', label: 'Running', color: colors.orbit };
+  if (state.phase === 'running') {
+    return {
+      icon: '◇',
+      label: state.label?.trim() ? oneLine(state.label) : 'Running',
+      color: colors.orbit,
+    };
+  }
   if (state.phase === 'retrying') {
     return {
       icon: '◇',
@@ -290,7 +319,7 @@ function formatOutputRate(
 }
 
 function activityKey(state: TuiActivityLineState): string {
-  return `${state.phase}\u001F${state.loadingTarget ?? ''}\u001F${state.message ?? ''}`;
+  return `${state.phase}\u001F${state.loadingTarget ?? ''}\u001F${state.label ?? ''}\u001F${state.message ?? ''}`;
 }
 
 function oneLine(value: string): string {

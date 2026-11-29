@@ -1,4 +1,9 @@
-export { isTelemetryChannelEnabled, type TelemetryChannel } from './telemetry-policy.js';
+export {
+  isTelemetryChannelEnabled,
+  readTelemetryConsent,
+  type TelemetryChannel,
+  type TelemetryConsent,
+} from './telemetry-policy.js';
 export { isLocalSourceProvenanceEnabled } from './source-provenance.js';
 export { writeTuiStatusLineSetting } from './tui-status-line-write.js';
 export { parseRunawayGuardOverride, resolveRunawayGuardConfig } from './runaway-guard-config.js';
@@ -38,6 +43,13 @@ export {
   getRuntimePresetKey,
   DEFAULT_MODEL_PRESETS,
   isProposalEligibleAgent,
+  parseSmartCleanupConfig,
+  parseStorageRetentionConfig,
+  parseAdvisorConfig,
+  parseDefaultAdvisorConfig,
+  isAdvisorReleasedInConfig,
+  resolveAdvisorSwitch,
+  withEffectiveAdvisor,
 } from './config.js';
 export { minimaxApiModels } from './byok-config.js';
 export {
@@ -152,10 +164,12 @@ export {
   removeLocalProviderConfig,
   replaceLocalManagedMinimaxProvider,
   updateLocalByokConfig,
+  updateLocalDefaultAdvisor,
   updateLocalModelSelection,
 } from './local-model-provider-write.js';
 export type {
   LocalByokConfigDraft,
+  LocalDefaultAdvisorWriteInput,
   ManagedMinimaxProviderSnapshot,
   LocalModelContextCompareAndSetResult,
   LocalModelSelectionWriteInput,
@@ -314,6 +328,11 @@ export type {
   MavisBuildEnv,
   PresetKey,
   PromptConfig,
+  SmartCleanupConfig,
+  StorageRetentionConfig,
+  StorageRetentionSettingKey,
+  AdvisorConfig,
+  DefaultAdvisorConfig,
   TuiCustomStatusLineConfig,
   ProfileConfigNotice,
 } from './config.js';

@@ -12,6 +12,14 @@ import {
   type LocalTurnRawToolSources,
 } from './assembly/local-turn-tool-catalog.js';
 import {
+  renderTurnSkillPreload,
+  type SkillPreloadReader,
+} from './assembly/skill-preload.js';
+import {
+  SkillPreloadReceipts,
+  type SkillPreloadReceiptsLogger,
+} from './assembly/skill-preload-receipts.js';
+import {
   createLocalTurnToolCatalogInput,
   type LocalTurnToolCatalogBuildInput,
   type LocalTurnToolCatalogSource,
@@ -83,6 +91,9 @@ export interface NativeLocalTurnToolCatalogOptions {
   readonly sessionToolPolicy?: {
     get(sessionId: string): SessionToolPolicyEntry | undefined;
   };
+  readonly skillReceipts?: SkillPreloadReceipts;
+  readonly readSkill?: SkillPreloadReader;
+  readonly logger?: SkillPreloadReceiptsLogger;
 }
 
 export interface NativeAgentPreparationOptions {
@@ -141,7 +152,14 @@ export async function createNativeAgentHostProductionDependencies<
 >(
   options: NativeAgentHostProductionDependenciesOptions<TAgent>,
 ): Promise<NativeAgentHostProductionDependencies<TAgent>> {
-  const toolCatalog = createToolCatalogSource(options.toolCatalog);
+  const skillReceipts = options.toolCatalog.skillReceipts ?? new SkillPreloadReceipts();
+  const toolCatalog = createToolCatalogSource({
+    ...options.toolCatalog,
+    skillReceipts,
+    ...(options.toolCatalog.logger ?? options.runner.logger
+      ? { logger: options.toolCatalog.logger ?? options.runner.logger }
+      : {}),
+  });
   const normalRuntime = await createAgentRuntime({
     base: configuredNormalExtensions(options.normalExtensions),
   });
@@ -178,6 +196,7 @@ export async function createNativeAgentHostProductionDependencies<
     normal,
     runtime,
     executionPreparation,
+    skillReceipts,
   );
   return {
     ...dependencies,
@@ -185,7 +204,11 @@ export async function createNativeAgentHostProductionDependencies<
       confirm: async (input) =>
         await options.inputPreparation.reminders.confirmBackgroundTaskReads(input),
     },
-    lifecycle: createAgentHostRuntimeLifecycle(normalRuntime, options.permission.mutations),
+    lifecycle: createAgentHostRuntimeLifecycle(
+      normalRuntime,
+      options.permission.mutations,
+      skillReceipts,
+    ),
   };
 }
 
@@ -194,6 +217,7 @@ function createNativeAgentHostDependencies<TAgent extends AgentExecutionSnapshot
   normal: AgentHostDependencies['agentRuntimes']['normal'],
   runtime: LocalAgentTurnRunner,
   executionPreparation: NativeLocalTurnExecutionPreparationSource<TAgent>,
+  skillReceipts: SkillPreloadReceipts,
 ): AgentHostDependencies<TAgent> {
   const permissionMutations = options.permission.mutations;
   return createAgentHostProductionDependencies({
@@ -223,6 +247,7 @@ function createNativeAgentHostDependencies<TAgent extends AgentExecutionSnapshot
       ...options.executor,
       runtime,
       executionPreparation,
+      skillReceipts,
       ...(permissionMutations
         ? {
             clearPluginHookSessionPermissions: (sessionId: string) =>
@@ -265,9 +290,11 @@ export function createNativeLocalAgentPreparation(
 export function createAgentHostRuntimeLifecycle(
   runtime: Pick<AgentRuntime, 'disposeSession'>,
   mutations?: Pick<LocalTurnPermissionMutationOwner, 'clearSession'>,
+  skillReceipts?: SkillPreloadReceipts,
 ): AgentHostRuntimeLifecycle {
   return {
     async disposeSession(sessionId) {
+      skillReceipts?.clearSession(sessionId);
       await Promise.all([
         disposeRuntimeSession(runtime, sessionId),
         mutations?.clearSession(sessionId) ?? Promise.resolve(),
@@ -309,13 +336,15 @@ async function buildToolCatalog(
 ) {
   const policyReader = options.sessionToolPolicy;
   const policy = policyReader?.get(input.sessionId);
-  return buildLocalTurnToolCatalog({
+  const sources = await options.resolveSources(toolCatalogSourceInput(input));
+  const catalog = buildLocalTurnToolCatalog({
     sessionId: input.sessionId,
-    sources: await options.resolveSources(toolCatalogSourceInput(input)),
+    sources,
     llmModel: input.llmModel,
     effectivePluginSkills: input.effectivePluginSkills,
     userText: input.userText,
     ...(options.beta ? { beta: options.beta() } : {}),
+    ...(input.advisorBound ? { advisorBound: true } : {}),
     ...toolCatalogBuildOptions(options, input),
     ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
     ...(policy ? { builtinToolServers: policy.servers } : {}),
@@ -330,6 +359,23 @@ async function buildToolCatalog(
         }
       : {}),
   });
+  if (!options.skillReceipts) return catalog;
+  const preloaded = await renderTurnSkillPreload({
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    agentName: input.agentName,
+    sessionFirstTurn: input.sessionFirstTurn === true,
+    sendsUserMessage: input.sendsUserMessage,
+    agentProfile: input.agentProfile,
+    tools: catalog.tools,
+    receipts: options.skillReceipts,
+    readSkill: options.readSkill ?? sources.readSkill,
+    logger: options.logger,
+  });
+  return {
+    tools: catalog.tools,
+    userPromptPrefix: [preloaded, catalog.userPromptPrefix].filter(Boolean).join('\n\n'),
+  };
 }
 
 function toolCatalogSourceInput(
@@ -388,11 +434,10 @@ function runtimeSkillSelectorFacts(
   profile: LocalTurnToolCatalogBuildInput['agentProfile'],
 ): Pick<
   Parameters<NativeLocalTurnToolCatalogOptions['resolveSources']>[0],
-  'allowedSkillNames' | 'allowedExtensionSkillNames'
+  'allowedExtensionSkillNames'
 > {
   const selection = profile?.configSelection;
   return {
-    ...(selection?.skills === undefined ? {} : { allowedSkillNames: selection.skills }),
     ...(selection?.extensionSkills === undefined
       ? {}
       : { allowedExtensionSkillNames: selection.extensionSkills }),

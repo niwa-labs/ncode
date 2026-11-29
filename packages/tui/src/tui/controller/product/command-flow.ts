@@ -29,6 +29,7 @@ import type { TuiRunProjection } from '../../state/run-projection.js';
 import type { TuiActiveRunFlow } from '../run/active-run-flow.js';
 import type { TuiChatController } from '../chat-controller.js';
 import type { TuiFeatureFlow } from './feature-flow.js';
+import type { TuiAdvisorFlow } from './advisor-flow.js';
 import type { FeedbackFlow } from './feedback-flow.js';
 import type { TuiSessionMutationFlow } from './session-mutation-flow.js';
 import type { TuiInteractionFlow } from '../interaction/interaction-flow.js';
@@ -73,6 +74,8 @@ export interface TuiCommandFlowOptions {
   readonly controller: TuiChatController;
   readonly activeRunFlow: TuiActiveRunFlow;
   readonly featureFlow: TuiFeatureFlow;
+  readonly advisorFlow?: Pick<TuiAdvisorFlow, 'show'>;
+  readonly advisorAvailable?: boolean;
   readonly feedbackFlow: FeedbackFlow;
   readonly sessionMutationFlow: Pick<
     TuiSessionMutationFlow,
@@ -1454,6 +1457,16 @@ export class TuiCommandFlow {
         this.options.onChanged();
       },
       model: async ({ args }) => this.options.featureFlow.showModelPicker(args),
+      advisor: async ({ args }) => {
+        if (!this.options.advisorFlow) {
+          this.options.append(
+            'This Runtime does not support the advisor; update Runtime to use /advisor.',
+            'warning',
+          );
+          return;
+        }
+        await this.options.advisorFlow.show(args);
+      },
       provider: async () => this.options.featureFlow.showProviderManager(),
       plugins: async ({ args }) => this.options.featureFlow.showPlugins(args),
       skills: async ({ args }) => this.options.featureFlow.showSkills(args),
@@ -1522,6 +1535,7 @@ export class TuiCommandFlow {
       queuedCount: this.options.runProjection.snapshot().queuedCount,
       canRetry: this.isSessionRetryable(session) && !this.options.isLlmRetrying?.(),
       sideMode: this.options.sessionFlow.isSideModeActive?.() === true,
+      advisorAvailable: this.options.advisorAvailable !== false,
     };
   }
 

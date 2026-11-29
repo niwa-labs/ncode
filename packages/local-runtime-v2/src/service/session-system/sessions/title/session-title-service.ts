@@ -16,7 +16,7 @@ Follow these rules:
 
 1. Accurately summarize the user's core intent. Do not copy the question format, answer the question, or perform the task.
 
-2. Use the same natural language as the user's message and never translate it because these instructions are in English. English input must produce English, Japanese input must produce Japanese, Spanish input must produce Spanish, and Chinese input must produce Chinese. For mixed-language input, use the main language. Preserve code identifiers, filenames, commands, product names, and proper nouns.
+2. Use the same natural language as the user's message and never translate it because these instructions are in English. English input must produce English, Japanese input must produce Japanese, Spanish input must produce Spanish, and Chinese input must produce Chinese. For mixed-language input, use the main language. Preserve code identifiers, filenames, commands, product names, and proper nouns. The App locale given after the message is only a fallback: use its language only when the message has no natural-language words, such as only a command, a path, code or a URL, and never let it override the language of the message.
 
 3. For a modification request, start with a clear action verb such as add, fix, update, refactor, or remove. For a question or research request, use a verb that expresses the goal, such as investigate, locate, find, compare, count, or calculate.
 
@@ -54,14 +54,14 @@ Call submit_session_title exactly once. Do not output anything else.`;
 
 export const SESSION_TITLE_SYSTEM_PROMPT_KEY = 'desktop-task/session-title/system.md';
 
-const TITLE_MAX_TOKENS = 1_000;
-const TITLE_TIMEOUT_MS = 10_000;
+export const TITLE_MAX_TOKENS = 1_000;
+export const TITLE_TIMEOUT_MS = 10_000;
 const TITLE_INPUT_LIMIT = 1_000;
 const TITLE_INPUT_HEAD_LENGTH = 600;
 const TITLE_INPUT_TRUNCATION_MARKER = '\n[…]\n';
 const TITLE_MAX_LEN = SESSION_TITLE_MAX_UNICODE_LENGTH;
-const TITLE_ATTEMPTS = 2;
-const TITLE_PROVIDER_RETRY_DELAYS_MS: readonly number[] = [500, 2_000];
+export const TITLE_ATTEMPTS = 2;
+export const TITLE_PROVIDER_RETRY_DELAYS_MS: readonly number[] = [500, 2_000];
 const INJECTED_TAG_RE =
   /<(agent-message|agent-context|system-reminder|peer-memory-path|engine-message|inbound-context|html-selection-context)\b[^>]*>[\s\S]*?<\/\1>/g;
 
@@ -71,10 +71,16 @@ export interface SessionTitleModelInput {
   readonly userPrompt: string;
   readonly maxTokens: number;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
 }
+
+export type SessionTitleReviewDecision =
+  | { readonly action: 'keep' }
+  | { readonly action: 'replace'; readonly title: string };
 
 export interface SessionTitleModel {
   summarize(input: SessionTitleModelInput): Promise<string | null>;
+  review?(input: SessionTitleModelInput): Promise<SessionTitleReviewDecision | null>;
 }
 
 export interface AcceptedUserMessageTitleInput {
@@ -104,9 +110,11 @@ export interface SessionTitleServiceOptions {
     sessionId: string,
     title: string,
     expectedTitle: string | null,
+    outcome?: SessionTitleOutcome,
   ) => Promise<void>;
   readonly model: SessionTitleModel;
   readonly promptSnapshots?: PromptSnapshotSource;
+  readonly locale?: () => string | undefined;
   /** Backoff before each provider-error retry; length bounds the retry count. */
   readonly providerRetryDelaysMs?: readonly number[];
   readonly onOutcome?: (outcome: SessionTitleOutcome) => void;
@@ -143,6 +151,11 @@ export class SessionTitleService {
     await operation;
   }
 
+  async waitForPending(sessionId: string): Promise<void> {
+    const operation = this.pending.get(sessionId);
+    if (operation) await operation.catch(() => undefined);
+  }
+
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
@@ -166,13 +179,22 @@ export class SessionTitleService {
         this.observe(candidate.outcome);
         return;
       }
+      if (candidate.outcome !== 'success' && session.title?.trim()) {
+        this.observe(candidate.outcome);
+        return;
+      }
       const fresh = await this.readEligibleSession(sessionId, session.title);
       if (!fresh) {
         this.observe('skipped_race');
         return;
       }
       try {
-        await this.options.commitTitle(sessionId, candidate.title, session.title ?? null);
+        await this.options.commitTitle(
+          sessionId,
+          candidate.title,
+          session.title ?? null,
+          candidate.outcome,
+        );
       } catch (error) {
         if (error instanceof SessionTitleConflictError) {
           this.observe('skipped_race');
@@ -206,6 +228,10 @@ export class SessionTitleService {
       return undefined;
     }
     if (originalTitle !== undefined && session.title !== originalTitle) return undefined;
+    if (session.titleReviewState !== undefined) return undefined;
+    if (session.titleSource !== undefined) {
+      return session.titleSource === 'default' ? session : undefined;
+    }
     const title = session.title?.trim() ?? '';
     return !title || title.endsWith('...') ? session : undefined;
   }
@@ -220,6 +246,7 @@ export class SessionTitleService {
       key: SESSION_TITLE_SYSTEM_PROMPT_KEY,
       builtin: TITLE_SYSTEM_PROMPT,
     });
+    const appLocale = readTitleLocale(this.options.locale);
     const retryDelays = this.options.providerRetryDelaysMs ?? TITLE_PROVIDER_RETRY_DELAYS_MS;
     let invalidAttempts = 0;
     let providerRetries = 0;
@@ -230,7 +257,7 @@ export class SessionTitleService {
           await this.options.model.summarize({
             session,
             systemPrompt,
-            userPrompt: titleUserPrompt(userMessage),
+            userPrompt: titleUserPrompt(userMessage, appLocale),
             maxTokens: TITLE_MAX_TOKENS,
             timeoutMs: TITLE_TIMEOUT_MS,
           }),
@@ -314,8 +341,17 @@ export function stripSessionTitleInjectedTags(input: string): string {
     .trim();
 }
 
-function titleUserPrompt(userMessage: string): string {
-  return `User message:\n${truncateSessionTitleInput(userMessage)}`;
+export function readTitleLocale(locale?: () => string | undefined): string | undefined {
+  try {
+    return locale?.()?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function titleUserPrompt(userMessage: string, appLocale?: string): string {
+  const base = `User message:\n${truncateSessionTitleInput(userMessage)}`;
+  return appLocale ? `${base}\n\nApp locale (fallback only): ${appLocale}` : base;
 }
 
 function truncateSessionTitleInput(userMessage: string): string {

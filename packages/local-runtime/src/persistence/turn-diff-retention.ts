@@ -16,6 +16,7 @@ export function pruneExpiredTurnDiffs(
   db: DatabaseLike,
   cutoffMs: number,
   batchSize: number = DEFAULT_BATCH_SIZE,
+  protectedSessionIds: readonly string[] = [],
 ): TurnDiffRetentionResult {
   if (!Number.isSafeInteger(cutoffMs) || cutoffMs < 0) {
     throw new TypeError('Turn diff retention cutoff must be a non-negative integer');
@@ -23,6 +24,13 @@ export function pruneExpiredTurnDiffs(
   if (!Number.isSafeInteger(batchSize) || batchSize <= 0) {
     throw new TypeError('Turn diff retention batch size must be a positive integer');
   }
+  const protectedIds = [...new Set(protectedSessionIds.filter((id) => typeof id === 'string' && id.length > 0))];
+  const protectedClause =
+    protectedIds.length > 0
+      ? ` AND retention_queue.session_id NOT IN (${protectedIds.map(() => '?').join(', ')})`
+      : '';
+  const queryParams = (limit: number): unknown[] => [cutoffMs, ...protectedIds, limit];
+
   return runInImmediateTransaction(db, () => {
     const terminalTurns = `
       SELECT retention_queue.session_id, retention_queue.item_id AS turn_id
@@ -31,7 +39,7 @@ export function pruneExpiredTurnDiffs(
         ON terminal_turn.session_id = retention_queue.session_id
        AND terminal_turn.turn_id = retention_queue.item_id
       WHERE retention_queue.entry_kind = 'turn'
-        AND retention_queue.eligible_at_ms < ?
+        AND retention_queue.eligible_at_ms < ?${protectedClause}
         AND terminal_turn.row_type = 'turn'
         AND terminal_turn.turn_status IN ('finalized', 'empty', 'failed', 'superseded')
         AND terminal_turn.finalized_at_ms IS NOT NULL
@@ -59,7 +67,7 @@ export function pruneExpiredTurnDiffs(
            WHERE tool_row.row_type = 'tool'
          )`,
       )
-      .run(cutoffMs, batchSize) as { changes?: number };
+      .run(...queryParams(batchSize)) as { changes?: number };
     const removedTurns = db
       .prepare(
         `WITH expired_turns AS (${terminalTurns})
@@ -73,7 +81,7 @@ export function pruneExpiredTurnDiffs(
            WHERE terminal_row.row_type = 'turn'
          )`,
       )
-      .run(cutoffMs, batchSize) as { changes?: number };
+      .run(...queryParams(batchSize)) as { changes?: number };
     const removedDiffs = db
       .prepare(
         `WITH expired_diffs AS (
@@ -83,7 +91,7 @@ export function pruneExpiredTurnDiffs(
              ON expired_diff.session_id = retention_queue.session_id
             AND expired_diff.turn_id = retention_queue.item_id
            WHERE retention_queue.entry_kind = 'diff'
-             AND retention_queue.eligible_at_ms < ?
+             AND retention_queue.eligible_at_ms < ?${protectedClause}
              AND COALESCE(expired_diff.updated_at_ms, expired_diff.captured_at_ms) =
                  retention_queue.eligible_at_ms
              AND NOT EXISTS (
@@ -108,7 +116,7 @@ export function pruneExpiredTurnDiffs(
          DELETE FROM local_runtime_turn_diffs
          WHERE rowid IN (SELECT rowid FROM expired_diffs)`,
       )
-      .run(cutoffMs, batchSize) as { changes?: number };
+      .run(...queryParams(batchSize)) as { changes?: number };
     const removedRewinds = db
       .prepare(
         `WITH expired_rewinds AS (
@@ -118,7 +126,7 @@ export function pruneExpiredTurnDiffs(
              ON expired_rewind.session_id = retention_queue.session_id
             AND expired_rewind.operation_id = retention_queue.item_id
            WHERE retention_queue.entry_kind = 'rewind'
-             AND retention_queue.eligible_at_ms < ?
+             AND retention_queue.eligible_at_ms < ?${protectedClause}
              AND expired_rewind.receipt_json IS NOT NULL
              AND expired_rewind.updated_at_ms = retention_queue.eligible_at_ms
            ORDER BY retention_queue.eligible_at_ms,
@@ -129,7 +137,7 @@ export function pruneExpiredTurnDiffs(
          DELETE FROM local_runtime_turn_diff_rewind_operations
          WHERE rowid IN (SELECT rowid FROM expired_rewinds)`,
       )
-      .run(cutoffMs, batchSize) as { changes?: number };
+      .run(...queryParams(batchSize)) as { changes?: number };
     return {
       diffs: numericOrZero(removedDiffs.changes),
       journalRows: numericOrZero(removedTools.changes) + numericOrZero(removedTurns.changes),

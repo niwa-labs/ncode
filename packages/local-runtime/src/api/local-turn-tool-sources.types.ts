@@ -124,4 +124,14 @@ export interface LocalTurnToolSources {
    * (run_code, plugin runtime tools) or defer the remaining MCP entries.
    */
   readonly externalToolsOnly?: boolean;
+  /** Optional turn-scoped skill reader used to preload agent.md `skills` into the prompt prefix. */
+  readonly readSkill?: (name: string) => Promise<
+    | {
+        readonly name?: string;
+        readonly content: string;
+        readonly location?: string;
+        readonly sourceKind?: string;
+      }
+    | undefined
+  >;
 }

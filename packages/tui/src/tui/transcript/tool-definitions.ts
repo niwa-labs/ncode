@@ -125,6 +125,12 @@ const BUILTIN_TOOL_DEFINITIONS: readonly TranscriptToolDefinition[] = [
     accentLabel: 'WebFetch',
   },
   {
+    names: ['advisor'],
+    runningAction: 'Consulting advisor',
+    completedAction: 'Consulted advisor',
+    failedAction: 'Advisor failed',
+  },
+  {
     names: ['mcp'],
     family: 'mcp',
     runningAction: 'Calling',

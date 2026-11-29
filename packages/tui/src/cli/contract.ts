@@ -1,6 +1,9 @@
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import { assertValidProfileName } from '@mavis/config';
-import { parseHeadlessModelOverride } from '../headless/model-selection.js';
+import {
+  parseHeadlessAdvisorOverride,
+  parseHeadlessModelOverride,
+} from '../headless/model-selection.js';
 import type { TuiMode } from '../tui/engine/public.js';
 import { parseTuiStartupEnvironment } from './environment.js';
 import type { TuiBuildEnvironment } from '../auth/environment.js';
@@ -20,6 +23,7 @@ const PROFILE_OPTION_DESCRIPTION =
 export interface TuiInteractiveLaunchRequest {
   readonly initialPrompt?: string;
   readonly model?: string;
+  readonly advisor?: string;
   readonly sessionId?: string;
   readonly showSessionPicker?: boolean;
   readonly continueLatestSession?: boolean;
@@ -41,6 +45,7 @@ export interface TuiInteractiveLaunchRequest {
 
 export interface RawTuiInteractiveOptions extends RawSystemPromptOptions {
   readonly model?: string;
+  readonly advisor?: string;
   readonly session?: string | boolean;
   readonly continue?: boolean;
   readonly resume?: string;
@@ -77,6 +82,9 @@ export function applyInteractiveCliContract(
   const configured = command
     .argument('[prompt]', 'task to execute in the interactive TUI')
     .addOption(new Option('-m, --model <provider/model>', 'select the model for this Session only'))
+    .addOption(
+      new Option('--advisor <provider/model|off>', 'select the advisor model for this Session only, or off'),
+    )
     .addOption(new Option('--lane <lane>', 'managed backend lane for test or staging builds'))
     .addOption(createProfileOption())
     .addOption(
@@ -147,10 +155,20 @@ export function resolveInteractiveLaunchRequest(
       );
     }
   }
+  const advisor = commandOptions.advisor?.trim();
+  if (commandOptions.advisor !== undefined) {
+    parseHeadlessAdvisorOverride(advisor ?? '');
+    if (showSessionPicker) {
+      throw new Error(
+        '--advisor requires a Session id with --session; use --session <id> or --continue.',
+      );
+    }
+  }
   const systemPromptOverrides = resolveSystemPromptOverrides(commandOptions);
   return {
     ...(prompt ? { initialPrompt: prompt } : {}),
     ...(model ? { model } : {}),
+    ...(advisor ? { advisor } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(showSessionPicker ? { showSessionPicker: true } : {}),
     ...(commandOptions.continue ? { continueLatestSession: true } : {}),
@@ -175,6 +193,9 @@ export function applyExecCliContract(command: Command): Command {
         .default([]),
     )
     .addOption(new Option('--model <provider/model>', 'override the model for this Run only'))
+    .addOption(
+      new Option('--advisor <provider/model|off>', 'select the advisor model for this Session only, or off'),
+    )
     .addOption(new Option('--effort <level>', 'override the reasoning effort for this Run only'))
     .addOption(
       new Option('--mode <mode>', 'Context mode: standard (default) or lightweight').argParser(
@@ -234,6 +255,9 @@ export function applyExecReviewCliContract(command: Command): Command {
   const configured = command
     .addOption(new Option('--cwd <path>', 'workspace directory'))
     .addOption(new Option('--model <provider/model>', 'override the model for this Run only'))
+    .addOption(
+      new Option('--advisor <provider/model|off>', 'select the advisor model for this Session only, or off'),
+    )
     .addOption(new Option('--effort <level>', 'override the reasoning effort for this Run only'))
     .addOption(
       new Option('--config <path>', 'use an explicit Runtime config file for this process'),

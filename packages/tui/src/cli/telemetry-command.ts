@@ -1,4 +1,4 @@
-import { getConfig, getConfigPath, type Config } from '@mavis/config';
+import { getConfigPath, readTelemetryConsent, type Config } from '@mavis/config';
 import {
   createMcodeBusinessTelemetryPreview,
   resolveMcodeBusinessTelemetryPolicy,
@@ -26,19 +26,29 @@ export function runMcodeTelemetryCommand(
   dependencies: RunMcodeTelemetryCommandDependencies = {},
 ): string {
   const environment = dependencies.environment ?? process.env;
-  const config = (dependencies.readConfig ?? getConfig)();
+  const configFile = (dependencies.readConfigPath ?? getConfigPath)();
+  const telemetryConfig = dependencies.readConfig
+    ? dependencies.readConfig().telemetry
+    : (() => {
+        const consent = readTelemetryConsent(configFile, {});
+        return {
+          enabled: consent.usageEnabled,
+          metrics: consent.metricsEnabled,
+          diagnostics: consent.diagnosticsEnabled,
+        };
+      })();
   const channel = (configEnabled: boolean | undefined) =>
     resolveMcodeBusinessTelemetryPolicy({ configEnabled, environment });
-  const policy = channel(config.telemetry.enabled);
+  const policy = channel(telemetryConfig.enabled);
   const status = {
     enabled: policy.enabled,
     configured: policy.configured,
     blockedBy: policy.blockedBy ?? null,
-    configFile: (dependencies.readConfigPath ?? getConfigPath)(),
+    configFile,
     channels: {
       usage: policy,
-      metrics: channel(config.telemetry.metrics),
-      diagnostics: channel(config.telemetry.diagnostics),
+      metrics: channel(telemetryConfig.metrics),
+      diagnostics: channel(telemetryConfig.diagnostics),
     },
     optInSetting: { telemetry: { enabled: true, metrics: true, diagnostics: true } },
     optOutEnvironment: ['MCODE_DISABLE_TELEMETRY=1', 'DO_NOT_TRACK=1'],

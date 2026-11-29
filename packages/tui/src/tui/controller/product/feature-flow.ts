@@ -19,6 +19,12 @@ import {
   createTuiMcpInspectionPanel,
   createTuiSkillsInspectionPanel,
 } from '../../features/inspection/capabilities.js';
+import { TuiMcpManagerPanel } from '../../features/mcp/manager-panel.js';
+import {
+  formatMcpOAuthTarget,
+  summarizeMcpAuthRequired,
+} from '../../features/mcp/oauth-format.js';
+import type { TuiMcpAuthEvent } from '../../../types/runtime-events.js';
 import { TuiReportInspectionPanel } from '../../features/inspection/report-panel.js';
 import { TuiModelPicker } from '../../features/model/picker.js';
 import { TuiCodexLogin } from '../../features/auth/codex-login.js';
@@ -162,6 +168,9 @@ export class TuiFeatureFlow {
   private readonly sessionForkFlow: TuiSessionForkFlow;
   private skillCommandsValue: TuiCommand[] = [];
   private inspectionPanel: Component | undefined;
+  private activeMcpPanel: TuiMcpManagerPanel | undefined;
+  private mcpAuthStartupNoticeShown = false;
+  private readonly mcpAuthRequiredNotifiedKeys = new Set<string>();
   private modelPicker: Component | undefined;
   private providerManager: Component | undefined;
   private codexLogin: TuiCodexLogin | undefined;
@@ -1363,6 +1372,47 @@ export class TuiFeatureFlow {
       );
       if (this.currentSessionId() !== session.sessionId) return;
       if (this.isStopped()) return;
+      const runtime = this.options.runtime;
+      if (
+        runtime.listMcpAuthStates &&
+        runtime.startMcpAuth &&
+        runtime.cancelMcpAuth &&
+        runtime.completeMcpAuth &&
+        runtime.clearMcpAuth
+      ) {
+        const authStates = await runtime
+          .listMcpAuthStates({
+            workspaceRoot: this.options.workspaceDir,
+            sessionId: session.sessionId,
+          })
+          .catch(() => []);
+        if (this.currentSessionId() !== session.sessionId || this.isStopped()) return;
+        const panel = new TuiMcpManagerPanel({
+          servers: result,
+          authStates,
+          filter: keyword,
+          sessionId: session.sessionId,
+          workspaceRoot: this.options.workspaceDir,
+          runtime: {
+            listMcpServers: (k, s) => runtime.listMcpServers(k, s),
+            listMcpAuthStates: (opts) => runtime.listMcpAuthStates!(opts),
+            startMcpAuth: (input) => runtime.startMcpAuth!(input),
+            cancelMcpAuth: (id) => runtime.cancelMcpAuth!(id),
+            completeMcpAuth: (id, url) => runtime.completeMcpAuth!(id, url),
+            clearMcpAuth: (target) => runtime.clearMcpAuth!(target),
+          },
+          openExternalTarget:
+            this.options.openExternalTarget ??
+            createTuiExternalTargetOpener(this.options.workspaceDir),
+          writeClipboardText: this.options.writeClipboardText,
+          maxRows: () => this.inspectionMaxRows(),
+          requestRender: () => this.options.onChanged(),
+          onCancel: () => this.closeInspectionPanel(panel),
+        });
+        this.activeMcpPanel = panel;
+        this.showInspectionPanel(panel);
+        return;
+      }
       this.showInspectionPanel(
         createTuiMcpInspectionPanel(
           result,
@@ -1519,8 +1569,47 @@ export class TuiFeatureFlow {
     this.closePlugins();
   }
 
+  handleMcpAuthEvent(event: TuiMcpAuthEvent): void {
+    if (this.isStopped()) return;
+    this.activeMcpPanel?.handleAuthEvent(event);
+    if (event.type === 'mcp.auth_required') {
+      const key = `${event.target.kind}\0${event.target.serverName}\0${event.target.workspaceRoot ?? ''}\0${event.target.pluginName ?? ''}`;
+      if (this.mcpAuthRequiredNotifiedKeys.has(key)) return;
+      this.mcpAuthRequiredNotifiedKeys.add(key);
+      const label = formatMcpOAuthTarget(event.target as never);
+      this.options.append(
+        `An MCP server needs authorization: ${label}. Run /mcp to authorize.`,
+        'warning',
+      );
+    }
+  }
+
+  async announceMcpAuthRequiredOnce(sessionId?: string): Promise<void> {
+    if (this.mcpAuthStartupNoticeShown || this.isStopped()) return;
+    const listMcpAuthStates = this.options.runtime.listMcpAuthStates;
+    if (!listMcpAuthStates) return;
+    this.mcpAuthStartupNoticeShown = true;
+    try {
+      const states = await listMcpAuthStates({
+        workspaceRoot: this.options.workspaceDir,
+        ...(sessionId ? { sessionId } : {}),
+      });
+      if (this.isStopped()) return;
+      const notice = summarizeMcpAuthRequired(states);
+      if (notice) {
+        this.options.append(notice, 'warning');
+      }
+    } catch {
+      // Startup MCP auth notice is strictly best-effort.
+    }
+  }
+
   closeOwnedPanel(panel: Component | undefined): void {
-    if (panel === this.inspectionPanel) this.inspectionPanel = undefined;
+    if (panel === this.inspectionPanel) {
+      this.activeMcpPanel?.dispose();
+      this.activeMcpPanel = undefined;
+      this.inspectionPanel = undefined;
+    }
     if (panel === this.modelPicker) this.modelPicker = undefined;
     if (panel === this.providerManager) this.providerManager = undefined;
     if (panel === this.codexLogin) this.codexLogin = undefined;
@@ -1537,6 +1626,10 @@ export class TuiFeatureFlow {
     if (panel && panel !== this.inspectionPanel) return;
     const current = this.inspectionPanel;
     this.inspectionPanel = undefined;
+    if (current && current === this.activeMcpPanel) {
+      this.activeMcpPanel.dispose();
+      this.activeMcpPanel = undefined;
+    }
     if (current) this.options.surface.close(current);
   }
 

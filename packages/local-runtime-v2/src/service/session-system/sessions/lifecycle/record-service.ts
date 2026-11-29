@@ -8,6 +8,7 @@ import {
 } from '@mavis/conversation-contract';
 
 import type {
+  SessionExpectedTitleGuard,
   SessionKind,
   SessionOrigin,
   SessionAgentDefinitionBackfill,
@@ -824,7 +825,7 @@ export class SessionRecordService
     sessionId: string,
     fields: SessionMutationFields,
     expectedModel?: SessionModelSnapshot,
-    expectedTitle?: string | null,
+    expectedTitle?: SessionExpectedTitleGuard,
   ): Promise<SessionRecord> {
     const current = await this.requireSession(sessionId);
     assertNativeMutation(current);
@@ -835,7 +836,17 @@ export class SessionRecordService
     ) {
       throw new SessionServiceError('content-policy-rejected', 'Content validation failed');
     }
-    const normalizedFields = normalizeMemoryPolicyMutation(current, fields);
+    const manualTitlePatch: SessionMutationFields =
+      Object.hasOwn(fields, 'title') &&
+      fields.title !== undefined &&
+      fields.titleSource === undefined
+        ? {
+            ...fields,
+            titleSource: 'manual',
+            ...(fields.titleReviewState === undefined ? { titleReviewState: 'completed' } : {}),
+          }
+        : fields;
+    const normalizedFields = normalizeMemoryPolicyMutation(current, manualTitlePatch);
     if (Object.keys(normalizedFields).length === 0) return current;
     const updated = await this.deps.metadata.update(
       sessionId,

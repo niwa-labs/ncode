@@ -13,6 +13,7 @@ import {
   type TuiInteractiveLaunchRequest,
 } from './contract.js';
 import type { McodeProviderCliRequest } from './provider-command.js';
+import type { McodeMcpCliRequest } from './mcp-command.js';
 import type { McodeProfileCliRequest } from './profile-command.js';
 import type { McodeDaemonCliRequest } from './run-daemon-command.js';
 import {
@@ -67,6 +68,7 @@ export interface CreateTuiProgramOptions {
   runLogout: (region?: MavisRegion, profile?: string) => Promise<void>;
   runUpdate: () => Promise<void>;
   runProvider?: (request: McodeProviderCliRequest, lane?: string) => Promise<void>;
+  runMcp?: (request: McodeMcpCliRequest, lane?: string) => Promise<void>;
   runProfile?: (request: McodeProfileCliRequest, lane?: string) => Promise<void>;
   runPlugin?: (request: McodePluginCliRequest, lane?: string) => Promise<void>;
   runTelemetry?: (action: McodeTelemetryCliAction) => Promise<void>;
@@ -86,6 +88,10 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     activeLane
       ? requireProviderRunner(options)(request, activeLane)
       : requireProviderRunner(options)(request);
+  const runMcp = (request: McodeMcpCliRequest) =>
+    activeLane
+      ? requireMcpRunner(options)(request, activeLane)
+      : requireMcpRunner(options)(request);
   const runPlugin = (request: McodePluginCliRequest) =>
     activeLane
       ? requirePluginRunner(options)(request, activeLane)
@@ -266,6 +272,68 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .description('Show a representative decoded request without sending it')
     .allowExcessArguments(false)
     .action(() => requireTelemetryRunner(options)('preview'));
+
+  const mcp = program
+    .command('mcp')
+    .description('Manage MCP servers and OAuth authorization')
+    .allowExcessArguments(false)
+    .action(() => options.launchTui(withLane({ initialPrompt: '/mcp' })));
+
+  mcp
+    .command('login')
+    .description('Authorize an MCP server with OAuth')
+    .argument('<name>', 'MCP server name')
+    .option('--plugin <plugin>', 'local plugin name or plugin@marketplace')
+    .option('--project [dir]', 'project workspace directory containing .mcp.json')
+    .option('--no-browser', 'print the authorization URL without opening a browser')
+    .option('--client-secret', 'prompt for and store an OAuth client secret (user servers only)')
+    .allowExcessArguments(false)
+    .action(
+      (
+        name: string,
+        commandOptions: {
+          plugin?: string;
+          project?: string | boolean;
+          browser?: boolean;
+          clientSecret?: boolean;
+        },
+      ) =>
+        runMcp({
+          action: 'login',
+          serverName: name,
+          ...(commandOptions.plugin !== undefined ? { plugin: commandOptions.plugin } : {}),
+          ...(commandOptions.project !== undefined
+            ? { projectDir: typeof commandOptions.project === 'string' ? commandOptions.project : '.' }
+            : {}),
+          openBrowser: commandOptions.browser !== false,
+          ...(commandOptions.clientSecret ? { clientSecret: true } : {}),
+        }),
+    );
+
+  mcp
+    .command('logout')
+    .description('Clear stored OAuth credentials for an MCP server')
+    .argument('<name>', 'MCP server name')
+    .option('--plugin <plugin>', 'local plugin name or plugin@marketplace')
+    .option('--project [dir]', 'project workspace directory containing .mcp.json')
+    .allowExcessArguments(false)
+    .action(
+      (
+        name: string,
+        commandOptions: {
+          plugin?: string;
+          project?: string | boolean;
+        },
+      ) =>
+        runMcp({
+          action: 'logout',
+          serverName: name,
+          ...(commandOptions.plugin !== undefined ? { plugin: commandOptions.plugin } : {}),
+          ...(commandOptions.project !== undefined
+            ? { projectDir: typeof commandOptions.project === 'string' ? commandOptions.project : '.' }
+            : {}),
+        }),
+    );
 
   const provider = program
     .command('provider')
@@ -624,6 +692,11 @@ function pluginActionLabel(action: 'add' | 'remove' | 'enable' | 'disable'): str
 function requireProviderRunner(options: CreateTuiProgramOptions) {
   if (!options.runProvider) throw new Error('Provider management is unavailable.');
   return options.runProvider;
+}
+
+function requireMcpRunner(options: CreateTuiProgramOptions) {
+  if (!options.runMcp) throw new Error('MCP OAuth management is unavailable.');
+  return options.runMcp;
 }
 
 function requirePluginRunner(options: CreateTuiProgramOptions) {

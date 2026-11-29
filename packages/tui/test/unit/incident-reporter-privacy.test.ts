@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createTuiIncidentReporter,
   resolveTuiIncidentDirectory,
+  resolveTuiLocalOnlyIncidentDirectory,
 } from '../../src/observability/incident-reporter.js';
 import type {
   TuiIncidentCapture,
@@ -35,6 +36,7 @@ function fixture(
   authenticated = true,
   readTelemetryEnabled: () => boolean | undefined = () => true,
   resolveAuthContext?: CreateTuiIncidentReporterOptions['resolveAuthContext'],
+  localOnly?: boolean,
 ) {
   const requests: Array<{ url: string; init: RequestInit }> = [];
   const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
@@ -43,6 +45,7 @@ function fixture(
   });
   const reporter = createTuiIncidentReporter({
     readTelemetryEnabled,
+    ...(localOnly !== undefined ? { localOnly } : {}),
     dataDir,
     appVersion: '0.4.12',
     region: 'en',
@@ -62,7 +65,9 @@ function fixture(
     reporter,
     requests,
     fetchImpl,
+    dataDir,
     directory: resolveTuiIncidentDirectory(dataDir),
+    localOnlyDirectory: resolveTuiLocalOnlyIncidentDirectory(dataDir),
   };
 }
 
@@ -128,14 +133,43 @@ afterEach(() => {
 });
 
 describe('TUI automatic incident HTTP privacy boundary', () => {
-  it.each([undefined, false])('keeps incidents local without an explicit diagnostics opt-in (%s)', async (enabled) => {
-    const { reporter, requests, directory } = fixture(undefined, true, () => enabled);
+  it.each([undefined, false])('isolates incidents under local-only/ without an explicit diagnostics opt-in (%s)', async (enabled) => {
+    const { reporter, requests, directory, localOnlyDirectory } = fixture(
+      undefined,
+      true,
+      () => enabled,
+    );
     reporter.capture(input(new Error('synthetic')));
     await reporter.drain();
     expect(requests).toEqual([]);
-    const files = readdirSync(directory);
-    expect(files.filter((name) => name.startsWith('local-'))).toHaveLength(1);
-    expect(files.some((name) => name.startsWith('pending-'))).toBe(false);
+    const topFiles = readdirSync(directory);
+    expect(topFiles).toContain('local-only');
+    expect(
+      topFiles.some(
+        (name) => name.endsWith('.json') && (name.startsWith('pending-') || name.startsWith('local-')),
+      ),
+    ).toBe(false);
+    const localFiles = readdirSync(localOnlyDirectory);
+    expect(localFiles.filter((name) => name.startsWith('local-'))).toHaveLength(1);
+  });
+
+  it('never drains or uploads local-only incidents on a subsequent opted-in run', async () => {
+    const dataDir = temporaryDirectory();
+    const optedOut = fixture(dataDir, true, () => true, undefined, true);
+    optedOut.reporter.capture(input(new Error('synthetic')));
+    await optedOut.reporter.drain();
+    expect(optedOut.requests).toEqual([]);
+    expect(
+      readdirSync(optedOut.localOnlyDirectory).filter((name) => name.startsWith('local-')),
+    ).toHaveLength(1);
+    optedOut.reporter.completeRun();
+
+    const optedIn = fixture(dataDir, true, () => true, undefined, false);
+    await optedIn.reporter.drain();
+    expect(optedIn.requests).toEqual([]);
+    expect(
+      readdirSync(optedIn.localOnlyDirectory).filter((name) => name.startsWith('local-')),
+    ).toHaveLength(1);
   });
 
   it.each(['MCODE_DISABLE_TELEMETRY', 'DO_NOT_TRACK'])('%s overrides the diagnostics opt-in', async (key) => {

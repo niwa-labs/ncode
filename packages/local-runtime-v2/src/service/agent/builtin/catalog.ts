@@ -66,6 +66,7 @@ export interface BuiltinRenderOutput {
   readonly surfacePrompt: string;
   readonly identity: AgentStoreIdentity;
   readonly assetAgentName: string;
+  readonly preloadSkills?: readonly string[];
 }
 
 export interface BuiltinCanonicalContent {
@@ -139,7 +140,7 @@ export class BuiltinAgentCatalog {
     const agentDir = join(await this.assetsDir(), canonical);
     const persona = await this.readLocalizedPersona(agentDir, 'en');
     const frontmatter = parseFrontmatter(persona ?? '').frontmatter;
-    const capabilityOverride = await this.readCapabilityOverride(agentDir);
+    const { capabilityOverride, preloadSkills } = await this.readAgentConfig(agentDir);
     const identity: AgentStoreIdentity = {
       ...(typeof frontmatter.display_name === 'string'
         ? { displayName: frontmatter.display_name }
@@ -155,6 +156,7 @@ export class BuiltinAgentCatalog {
       legacyNames: legacyNamesFor(canonical),
       identity,
       ...(capabilityOverride ? { capabilityOverride } : {}),
+      ...(preloadSkills ? { preloadSkills } : {}),
     };
   }
 
@@ -177,6 +179,7 @@ export class BuiltinAgentCatalog {
       surfacePrompt: surface.core,
       identity: definition.identity,
       assetAgentName: canonical,
+      ...(definition.preloadSkills ? { preloadSkills: definition.preloadSkills } : {}),
     };
   }
 
@@ -424,20 +427,30 @@ export class BuiltinAgentCatalog {
     return names.map((name) => canonicalBuiltinName(name));
   }
 
-  private async readCapabilityOverride(
-    agentDir: string,
-  ): Promise<AgentCapabilityConfig | undefined> {
+  private async readAgentConfig(agentDir: string): Promise<{
+    readonly capabilityOverride?: AgentCapabilityConfig;
+    readonly preloadSkills?: readonly string[];
+  }> {
+    const path = `${agentDir}/agent.md`;
     const raw = await this.readOptionalFile(join(agentDir, 'agent.md'));
-    if (raw === undefined) return undefined;
+    if (raw === undefined) return {};
     const frontmatter = parseFrontmatter(raw).frontmatter;
     const capabilityFields = Object.fromEntries(
-      ['persona', 'tools', 'builtinTools', 'skills', 'features']
+      ['persona', 'tools', 'builtinTools', 'features']
         .filter((key) => Object.hasOwn(frontmatter, key))
         .map((key) => [key, frontmatter[key]]),
     );
-    return Object.keys(capabilityFields).length > 0
-      ? parseAgentCapabilityConfig(capabilityFields, `${agentDir}/agent.md`)
+    const capabilityOverride =
+      Object.keys(capabilityFields).length > 0
+        ? parseAgentCapabilityConfig(capabilityFields, path)
+        : undefined;
+    const preloadSkills = Object.hasOwn(frontmatter, 'skills')
+      ? parsePreloadSkills(frontmatter.skills, path)
       : undefined;
+    return {
+      ...(capabilityOverride ? { capabilityOverride } : {}),
+      ...(preloadSkills ? { preloadSkills } : {}),
+    };
   }
 
   private async renderFeaturePrompts(
@@ -638,4 +651,16 @@ function v2PromptReadContext(input: BuiltinRenderInput): BuiltinPromptReadScope 
 
 function isPromptReadScope(value: BuiltinPromptReadScope | undefined): value is PromptReadScope {
   return Boolean(value && 'source' in value && 'snapshot' in value);
+}
+
+function parsePreloadSkills(value: unknown, path: string): readonly string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`Invalid configuration at ${path}.skills: must be an array of Skill names`);
+  }
+  return value.map((entry) => {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new Error(`Invalid configuration at ${path}.skills: must be an array of Skill names`);
+    }
+    return entry.trim();
+  });
 }

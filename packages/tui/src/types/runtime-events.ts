@@ -177,6 +177,32 @@ export type TuiThreadGoalEvent =
       goalId: string;
     });
 
+export type TuiMcpAuthEvent =
+  | (TuiRuntimeEventBase & {
+      type: 'mcp.auth_required';
+      target: {
+        kind: 'user' | 'project' | 'plugin';
+        serverName: string;
+        workspaceRoot?: string;
+        pluginName?: string;
+        pluginMarketplace?: string;
+      };
+      reason: string;
+      turnId?: string;
+    })
+  | (TuiRuntimeEventBase & {
+      type: 'mcp.auth_updated';
+      target: {
+        kind: 'user' | 'project' | 'plugin';
+        serverName: string;
+        workspaceRoot?: string;
+        pluginName?: string;
+        pluginMarketplace?: string;
+      };
+      state?: Record<string, unknown>;
+      errorCode?: string;
+    });
+
 export type TuiUnknownRuntimeEvent = TuiRuntimeEventBase & {
   type: 'unknown';
   originalType: string;
@@ -197,4 +223,5 @@ export type TuiRuntimeEvent =
   | TuiSessionPublishConflictEvent
   | TuiPromptSuggestionEvent
   | TuiPromptSuggestionStatusEvent
+  | TuiMcpAuthEvent
   | TuiUnknownRuntimeEvent;

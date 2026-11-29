@@ -112,6 +112,9 @@ export interface LocalRuntimeProductHostOptions {
   wechatRuntimeSdk?: WeChatRuntimeSdk;
   metricsClient?: MetricsClient;
   metricsReporter?: MetricsBatchReporter;
+  /** Strict telemetry consent overrides read before runtime startup. */
+  readonly diagnosticUploadsEnabled?: boolean;
+  readonly metricsEnabled?: boolean;
 }
 
 /** Compatibility-shell options. Non-owner diagnostics may omit Conversation capability. */

@@ -14,6 +14,8 @@ import type {
   PluginMcpServer,
   PluginReaderDiagnostic,
 } from '../plugin/package/types.js';
+import type { McpOAuthConfig } from '../../mcp/oauth/types.js';
+import { hasStaticAuthorizationHeader } from '../../mcp/oauth/config-validation.js';
 import type { ParsedMcpServers } from './contracts.js';
 
 export type { ParsedMcpServers } from './contracts.js';
@@ -37,15 +39,21 @@ const OFFICIAL_REMOTE_FIELDS = new Set([
   'timeout',
   'tools',
 ]);
-const COMPATIBLE_FIELDS = new Set([...OFFICIAL_STDIO_FIELDS, ...OFFICIAL_REMOTE_FIELDS]);
-const OAUTH_FIELDS = new Set([
+const COMPATIBLE_FIELDS = new Set([...OFFICIAL_STDIO_FIELDS, ...OFFICIAL_REMOTE_FIELDS, 'oauth']);
+const LEGACY_OAUTH_FIELDS = new Set([
   'auth',
-  'oauth',
   'oauth2',
   'accessToken',
   'refreshToken',
   'clientId',
   'clientSecret',
+]);
+const COMPATIBLE_OAUTH_ALLOWED_FIELDS = new Set([
+  'clientId',
+  'scopes',
+  'callbackPort',
+  'callbackUrl',
+  'authServerMetadataUrl',
 ]);
 const COMPATIBLE_PLUGIN_ROOT_TOKEN = [
   '$',
@@ -124,6 +132,7 @@ async function normalizeServer(
   const description = optionalString(raw.description, name);
   const declaredTools = readDeclaredTools(raw.tools, name);
   const transport = await normalizeTransport({ root, raw, type: transportType, mode, name });
+  const oauth = parseCompatiblePluginOAuth(raw.oauth, transport, name, mode);
   const resolvedServer: ResolvedMcpServer = {
     name,
     transport,
@@ -136,13 +145,127 @@ async function normalizeServer(
     resolvedServer,
     declaredTools,
     configJson: JSON.stringify(raw),
+    ...(oauth ? { oauth } : {}),
   };
 }
 
 function assertNoMcpOauth(raw: Record<string, unknown>, name: string, mode: McpConfigMode): void {
-  if (!Object.keys(raw).some((key) => OAUTH_FIELDS.has(key))) return;
-  if (mode === 'official') readerFail('MCP_SCHEMA_INVALID', `${name} declares MCP OAuth`);
-  readerFail('MCP_OAUTH_UNSUPPORTED', `${name} declares MCP OAuth`);
+  const keys = Object.keys(raw);
+  if (mode === 'official') {
+    if (keys.some((key) => key === 'oauth' || LEGACY_OAUTH_FIELDS.has(key))) {
+      readerFail('MCP_SCHEMA_INVALID', `${name} declares MCP OAuth`);
+    }
+    return;
+  }
+  if (keys.some((key) => LEGACY_OAUTH_FIELDS.has(key))) {
+    readerFail('MCP_OAUTH_UNSUPPORTED', `${name} declares unsupported legacy MCP OAuth fields`);
+  }
+}
+
+function parseCompatiblePluginOAuth(
+  rawOAuth: unknown,
+  transport: TransportConfig,
+  name: string,
+  mode: McpConfigMode,
+): McpOAuthConfig | undefined {
+  if (rawOAuth === undefined) return undefined;
+  if (mode === 'official') {
+    readerFail('MCP_SCHEMA_INVALID', `${name} declares MCP OAuth`);
+  }
+  if (transport.type === 'stdio') {
+    readerFail('MCP_SCHEMA_INVALID', `${name} declares MCP OAuth on stdio transport`);
+  }
+  if (hasStaticAuthorizationHeader(transport.headers)) {
+    readerFail('MCP_SCHEMA_INVALID', `${name} combines MCP OAuth with a static Authorization header`);
+  }
+  if (!isRecord(rawOAuth)) {
+    readerFail('MCP_SCHEMA_INVALID', `${name}.oauth must be an object`);
+  }
+  if (Object.hasOwn(rawOAuth, 'clientSecret')) {
+    readerFail('MCP_OAUTH_SECRET_UNSUPPORTED', `${name}.oauth must not embed clientSecret`);
+  }
+  const unknown = Object.keys(rawOAuth).find((key) => !COMPATIBLE_OAUTH_ALLOWED_FIELDS.has(key));
+  if (unknown !== undefined) {
+    readerFail('MCP_CONFIG_UNSUPPORTED', `${name}.oauth contains unsupported field ${unknown}`);
+  }
+  const result: {
+    clientId?: string;
+    scopes?: string[];
+    callbackPort?: number;
+    callbackUrl?: string;
+    authServerMetadataUrl?: string;
+  } = {};
+  if (rawOAuth.clientId !== undefined) {
+    const clientId = stringValue(rawOAuth.clientId);
+    if (!clientId) readerFail('MCP_SCHEMA_INVALID', `${name}.oauth.clientId must be a string`);
+    result.clientId = clientId;
+  }
+  if (rawOAuth.scopes !== undefined) {
+    const scopes = stringArray(rawOAuth.scopes, `${name}.oauth.scopes`)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (scopes.length !== (rawOAuth.scopes as unknown[]).length) {
+      readerFail('MCP_SCHEMA_INVALID', `${name}.oauth.scopes must contain non-empty strings`);
+    }
+    result.scopes = scopes;
+  }
+  if (rawOAuth.callbackPort !== undefined) {
+    const port = rawOAuth.callbackPort;
+    if (typeof port !== 'number' || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
+      readerFail(
+        'MCP_SCHEMA_INVALID',
+        `${name}.oauth.callbackPort must be an integer between 1024 and 65535`,
+      );
+    }
+    result.callbackPort = port;
+  }
+  if (rawOAuth.callbackUrl !== undefined) {
+    const rawUrl = stringValue(rawOAuth.callbackUrl);
+    if (!rawUrl) readerFail('MCP_SCHEMA_INVALID', `${name}.oauth.callbackUrl must be a string`);
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      readerFail('MCP_SCHEMA_INVALID', `${name}.oauth.callbackUrl must be a valid URL`);
+    }
+    const isLoopback =
+      parsed.protocol === 'http:' &&
+      !parsed.username &&
+      !parsed.password &&
+      (parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]');
+    if (!isLoopback) {
+      readerFail(
+        'MCP_SCHEMA_INVALID',
+        `${name}.oauth.callbackUrl must be a loopback HTTP URL`,
+      );
+    }
+    result.callbackUrl = parsed.toString();
+  }
+  if (rawOAuth.authServerMetadataUrl !== undefined) {
+    const rawUrl = stringValue(rawOAuth.authServerMetadataUrl);
+    if (!rawUrl) {
+      readerFail('MCP_SCHEMA_INVALID', `${name}.oauth.authServerMetadataUrl must be a string`);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      readerFail(
+        'MCP_SCHEMA_INVALID',
+        `${name}.oauth.authServerMetadataUrl must be a valid HTTPS URL`,
+      );
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      readerFail(
+        'MCP_SCHEMA_INVALID',
+        `${name}.oauth.authServerMetadataUrl must be an HTTPS URL without credentials`,
+      );
+    }
+    result.authServerMetadataUrl = parsed.toString();
+  }
+  return result;
 }
 
 function resolveTransportType(

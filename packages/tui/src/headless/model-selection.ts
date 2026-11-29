@@ -1,5 +1,10 @@
 import { normalizeTuiEffortOptions } from '../application/model-effort.js';
-import type { TuiModel, TuiModelSelection, TuiSession } from '../runtime/port.js';
+import type {
+  TuiAdvisorSelection,
+  TuiModel,
+  TuiModelSelection,
+  TuiSession,
+} from '../runtime/port.js';
 import { TuiExecError } from './exit-policy.js';
 
 /**
@@ -11,6 +16,11 @@ import { TuiExecError } from './exit-policy.js';
 const THINKING_OFF_VARIANTS: ReadonlySet<string> = new Set(['none-thinking', '']);
 
 const MODEL_SYNTAX = '--model must use provider/model or provider/model#variant.';
+const ADVISOR_SYNTAX = '--advisor must use provider/model or off.';
+const ADVISOR_VARIANT_ERROR = '--advisor does not take a #variant; use provider/model or off.';
+
+export const ADVISOR_AUTO_ENABLE_NOTICE =
+  'Notice: --advisor turned the advisor on for all sessions (advisor.enabled in config.yaml); turn it off in Settings or with /advisor off.';
 
 export interface HeadlessModelReference {
   readonly providerId: string;
@@ -41,6 +51,18 @@ export function parseHeadlessModelOverride(value: string): HeadlessModelReferenc
   const variant = hash > 0 ? modelAndVariant.slice(hash + 1) : undefined;
   if (!providerId || !modelId || (hash > 0 && !variant)) throw invocationError(MODEL_SYNTAX);
   return { providerId, modelId, ...(variant ? { variant } : {}) };
+}
+
+export function parseHeadlessAdvisorOverride(value: string): TuiAdvisorSelection {
+  const trimmed = value.trim();
+  if (/^off$/iu.test(trimmed)) return { enabled: false };
+  const slash = trimmed.indexOf('/');
+  if (slash < 1 || slash === trimmed.length - 1) throw invocationError(ADVISOR_SYNTAX);
+  const providerId = trimmed.slice(0, slash);
+  const modelId = trimmed.slice(slash + 1);
+  if (!providerId || !modelId) throw invocationError(ADVISOR_SYNTAX);
+  if (modelId.includes('#')) throw invocationError(ADVISOR_VARIANT_ERROR);
+  return { enabled: true, providerId, modelId };
 }
 
 /**

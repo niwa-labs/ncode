@@ -1,9 +1,11 @@
 export interface TuiProductFeatures {
   readonly queue: boolean;
+  readonly advisor: boolean;
 }
 
 export const MINIMAX_CODE_MVP_TUI_PRODUCT_FEATURES: TuiProductFeatures = Object.freeze({
   queue: true,
+  advisor: true,
 });
 
 export function resolveTuiProductFeatures(

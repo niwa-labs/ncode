@@ -2,7 +2,7 @@ import type { LLMMetricErrorKind } from './llm-error-classifier.js';
 
 export const SESSION_LLM_RETRY_EVENT_TYPE = 'session.llm_retry' as const;
 
-export type SessionLLMRetryScope = 'agent' | 'compaction' | 'title';
+export type SessionLLMRetryScope = 'agent' | 'compaction' | 'title' | 'advisor';
 export type SessionLLMRetryStatus = 'waiting' | 'recovered' | 'exhausted' | 'cancelled';
 /** Retry trigger reasons plus the bounded final-attempt reason on terminal events. */
 export type SessionLLMRetryReason = LLMMetricErrorKind;

@@ -1,4 +1,4 @@
-import type { TuiModel } from '../../../runtime/port.js';
+import type { TuiAdvisorState, TuiModel } from '../../../runtime/port.js';
 import type { TuiLlmRetryEvent } from '../../../types/runtime-events.js';
 import type { TuiChatSnapshot } from '../chat-controller.js';
 import type { TuiPermissionModeSnapshot } from '../interaction/permission-mode-flow.js';
@@ -73,6 +73,7 @@ export class TuiChromeFlow {
       readonly inputCommands?: () => readonly TuiCommand[];
       readonly selectedModel: () => TuiModel | undefined;
       readonly selectedEffort?: () => string | undefined;
+      readonly selectedAdvisor?: () => TuiAdvisorState | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
       readonly planMode?: () => TuiPlanModeSnapshot;
       /** W4 (§4.6): the daemon connection state getter (server mode only). */
@@ -202,6 +203,7 @@ export class TuiChromeFlow {
       homeDir: this.options.homeDir,
       selectedModel: this.options.selectedModel(),
       selectedEffort: this.options.selectedEffort?.(),
+      selectedAdvisor: this.options.selectedAdvisor?.(),
       permissionMode: this.options.permissionMode(),
       planMode: this.options.planMode?.() ?? {
         displayMode: snapshot.session?.interactionMode === 'plan' ? 'plan' : 'default',

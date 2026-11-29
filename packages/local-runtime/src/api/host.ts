@@ -12,7 +12,7 @@ import type {
   PiLLMRequestObserver,
 } from "@mavis/agent-core/pi-turn-runner";
 import type { AgentMessage } from "@mavis/agent-core/protocol/agent-message";
-import { getConfig, type SandboxFilesystemMode } from "@mavis/config";
+import { getConfig, withEffectiveAdvisor, type SandboxFilesystemMode } from "@mavis/config";
 import type { RuntimeConversation } from "@mavis/conversation-contract";
 import type { CronStorePort } from "@mavis/cron";
 import { createLogger } from "@mavis/logging";
@@ -503,7 +503,8 @@ export class LocalRuntimeApiHost {
       options.capabilities,
     );
     this.surfaces = buildLocalRuntimeSurfaceCapabilities(this.runtimeMode);
-    this.configGetter = options.configGetter ?? (() => getConfig());
+    const rawConfigGetter = options.configGetter ?? (() => getConfig());
+    this.configGetter = () => withEffectiveAdvisor(rawConfigGetter());
     this.shellFamily = options.shellFamily;
     this.authContextGetter = options.authContextGetter;
     this.authContextInvalidator = options.authContextInvalidator;
@@ -518,7 +519,11 @@ export class LocalRuntimeApiHost {
       (this.errorReporter
         ? createLLMFailureReportHook(this.errorReporter)
         : undefined);
-    this.configUpdater = options.configUpdater ?? updateLocalConfigFile;
+    const rawConfigUpdater = options.configUpdater ?? updateLocalConfigFile;
+    this.configUpdater = async (body: Record<string, unknown>) => {
+      const result = await rawConfigUpdater(body);
+      return { ...result, config: withEffectiveAdvisor(result.config) };
+    };
     this.legacyRuntime = options.legacyOpencodeRuntime;
     this.legacyOpencodeEnabled = options.legacyOpencodeEnabled;
     this.telemetry = options.telemetry;

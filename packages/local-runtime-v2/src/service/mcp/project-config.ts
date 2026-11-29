@@ -3,6 +3,7 @@ import { open, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { LocalMcpServerConfig } from './contracts.js';
+import { validateProjectMcpOAuthConfig } from './oauth/index.js';
 import { normalizeServerName, readRecord } from './runtime/config.js';
 
 export interface ProjectMcpDocument {
@@ -96,6 +97,9 @@ function parseServer(value: unknown, env: NodeJS.ProcessEnv): LocalMcpServerConf
     ...(raw['timeout'] === undefined ? {} : { timeout: positiveTimeout(raw['timeout']) }),
   };
   if (type === 'stdio') {
+    if (raw['oauth'] !== undefined) {
+      throw new Error('Only remote HTTP and SSE servers support OAuth.');
+    }
     const args = raw['args'] ?? [];
     if (!Array.isArray(args)) throw new Error('MCP args must be a string array.');
     return {
@@ -124,7 +128,14 @@ function remoteServer(
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error('MCP URL must be HTTP or HTTPS without embedded credentials.');
   }
-  return { type, url, headers: expandRecord(raw['headers'], env) };
+  const headers = expandRecord(raw['headers'], env);
+  const oauth = validateProjectMcpOAuthConfig(raw['oauth'], headers);
+  return {
+    type,
+    url,
+    headers,
+    ...(oauth ? { oauth } : {}),
+  };
 }
 
 function nonemptyCommand(command: string): string {

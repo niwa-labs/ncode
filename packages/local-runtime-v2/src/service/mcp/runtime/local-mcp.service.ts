@@ -2,7 +2,7 @@ import { ProjectMcpRuntime } from '../project-mcp.service.js';
 import { SessionMcpServers } from './session-servers.js';
 import { projectNativeTools, reserveConfiguredServerNames } from './native-tool-projection.js';
 import { noBuiltinToolsFromEnv, sessionMcpOnlyFromEnv } from '@mavis/config';
-import { McpNameRegistry } from '@mavis/mcp';
+import { isMcpAuthRequiredError, McpNameRegistry } from '@mavis/mcp';
 import { coerceRuntimeToolInput } from '@mavis/agent-core/tools';
 import type { RuntimeTool, ToolResult } from '@mavis/agent-core/tools';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -71,6 +71,31 @@ import type {
   LocalMcpToolInfo,
 } from '../contracts.js';
 import { LocalMcpSettingsError } from '../errors.js';
+import { readProjectMcpConfig } from '../project-config.js';
+import {
+  McpOAuthError,
+  resolveMcpOAuthBinding,
+  type McpOAuthBinding,
+  type McpOAuthCompleteResult,
+  type McpOAuthConfig,
+  type McpOAuthManager,
+  type McpOAuthStartInput,
+  type McpOAuthStartResult,
+  type McpOAuthTarget,
+  type McpOAuthTargetState,
+  type McpOAuthTestResult,
+} from '../oauth/index.js';
+
+export interface LocalMcpPluginAuthServerDescriptor {
+  readonly serverName: string;
+  readonly pluginName: string;
+  readonly pluginMarketplace?: string;
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly oauth?: McpOAuthConfig;
+  readonly disconnect: () => Promise<void>;
+  readonly probe?: (binding: McpOAuthBinding) => Promise<void>;
+}
 
 interface LocalMcpFile extends Record<string, unknown> {
   mcpServers: Record<string, LocalMcpServerConfig>;
@@ -98,6 +123,19 @@ export class LocalMcpService {
   private mutationQueue: Promise<void> = Promise.resolve();
   private readonly publicRuntimeErrors = new Map<string, string>();
   private readonly publiclyAvailableServers = new Set<string>();
+  private pluginAuthServersProvider:
+    | (() => readonly LocalMcpPluginAuthServerDescriptor[])
+    | undefined;
+
+  setPluginAuthServersProvider(
+    provider: (() => readonly LocalMcpPluginAuthServerDescriptor[]) | undefined,
+  ): void {
+    this.pluginAuthServersProvider = provider;
+  }
+
+  getOAuthManager(): McpOAuthManager | undefined {
+    return this.options.oauthManager;
+  }
   /**
    * Last successfully parsed mcp.json contents. Populated by `readFile()` and
    * read by `getServerLookup().getResolvedServer()` which the connection pool
@@ -361,7 +399,11 @@ export class LocalMcpService {
     if (!config || !isUserConfiguredServer(config)) return undefined;
     const input = configuredInputFromStored(config);
     if (!input) return undefined;
-    return configuredDetail(serverName, config, input);
+    const secretConfigured =
+      input.transport !== 'stdio' && this.options.oauthManager
+        ? await this.options.oauthManager.fileStore.hasUserClientSecret(serverName)
+        : undefined;
+    return configuredDetail(serverName, config, input, secretConfigured);
   }
 
   async createConfiguredServer(
@@ -419,13 +461,44 @@ export class LocalMcpService {
     const serverName = name;
     return this.enqueueMutation(async () => {
       const file = await this.readFileWithinMutation(true);
-      requireUserConfiguredServer(file, serverName);
+      const removed = requireUserConfiguredServer(file, serverName);
       const remainingServers = { ...file.mcpServers };
       delete remainingServers[serverName];
       await this.writeConfiguredMutation(serverName, {
         ...file,
         mcpServers: remainingServers,
       });
+      if (this.options.oauthManager) {
+        if (removed.url) {
+          const binding = resolveMcpOAuthBinding({
+            target: { kind: 'user', serverName },
+            serverUrl: removed.url,
+            oauth: removed.oauth,
+            headers: removed.headers,
+          });
+          const stillReferenced = Object.entries(remainingServers).some(([otherName, otherCfg]) => {
+            if (!otherCfg?.url) return false;
+            try {
+              return (
+                resolveMcpOAuthBinding({
+                  target: { kind: 'user', serverName: otherName },
+                  serverUrl: otherCfg.url,
+                  oauth: otherCfg.oauth,
+                  headers: otherCfg.headers,
+                }).credentialKey === binding.credentialKey
+              );
+            } catch {
+              return false;
+            }
+          });
+          if (!stillReferenced) {
+            await this.options.oauthManager.clear(binding).catch(() => undefined);
+          }
+        }
+        await this.options.oauthManager.fileStore
+          .deleteUserClientSecret(serverName)
+          .catch(() => undefined);
+      }
       return true;
     });
   }
@@ -775,10 +848,12 @@ export class LocalMcpService {
     try {
       const tools = await withConfiguredConnectionTimeout(
         (async () => {
-          const overrides = await this.resolveConnectionOverrides(server, config, context);
+          const overrides = await this.resolveConnectionOverrides(server, config, context, {
+            background: true,
+          });
           this.assertOpen();
           // zcode-model freshness (cross-harness study 2026-11-17: codex /
-          // zcode / grok all cache tools/list on the connection; niwa's exact
+          // zcode / grok all cache tools/list on the connection; exact
           // per-question schema rides the tools/list_changed notification,
           // which invalidates the pool snapshot — the next turn's cached
           // listTools refetches it). Upstream behavior restored.
@@ -791,8 +866,27 @@ export class LocalMcpService {
         () => controller.abort(),
       );
       this.recordPublicRuntimeSuccess(server, context, config);
+      const binding = this.resolveOAuthBindingForConfig(server, config, context);
+      if (binding) this.options.oauthManager?.recordConnectionSuccess(binding);
       return tools;
     } catch (error) {
+      if (isMcpAuthRequiredError(error)) {
+        const binding = this.resolveOAuthBindingForConfig(server, config, context);
+        if (binding) {
+          await this.options.oauthManager
+            ?.recordAuthRequired(binding, {
+              sessionId: context?.sessionId,
+            })
+            .catch(() => undefined);
+        }
+        this.recordPublicRuntimeFailure(
+          server,
+          context,
+          'MCP server requires authorization. Run /mcp to authorize.',
+          config,
+        );
+        return [];
+      }
       this.recordPublicRuntimeFailure(
         server,
         context,
@@ -895,15 +989,44 @@ export class LocalMcpService {
         };
       }
       try {
-        const overrides = await this.resolveConnectionOverrides(server, config, context);
+        const overrides = await this.resolveConnectionOverrides(server, config, context, {
+          background: true,
+        });
         this.assertOpen();
         const result = await pool.callTool(server, toolName, args, overrides, {
           ...(config.timeout && config.timeout > 0 ? { timeout: config.timeout } : {}),
           signal: this.connectionSignal(config, signal),
         });
         this.recordPublicRuntimeSuccess(server, context, config);
+        const binding = this.resolveOAuthBindingForConfig(server, config, context);
+        if (binding) this.options.oauthManager?.recordConnectionSuccess(binding);
         return result;
       } catch (err) {
+        if (isMcpAuthRequiredError(err)) {
+          const binding = this.resolveOAuthBindingForConfig(server, config, context);
+          if (binding) {
+            await this.options.oauthManager
+              ?.recordAuthRequired(binding, {
+                sessionId: context?.sessionId,
+              })
+              .catch(() => undefined);
+          }
+          this.recordPublicRuntimeFailure(
+            server,
+            context,
+            'MCP server requires authorization. Run /mcp to authorize.',
+            config,
+          );
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `MCP server "${server}" requires authorization. Run /mcp to authorize.`,
+              },
+            ],
+          };
+        }
         this.recordPublicRuntimeFailure(
           server,
           context,
@@ -995,10 +1118,35 @@ export class LocalMcpService {
     );
   }
 
+  private resolveOAuthBindingForConfig(
+    server: string,
+    config: LocalMcpServerConfig,
+    context?: LocalMcpRuntimeContext,
+  ): McpOAuthBinding | undefined {
+    if (!this.options.oauthManager) return undefined;
+    if (config.builtin === true || isBuiltinMatrixConfig(server, config)) return undefined;
+    if (this.sessionServers.signal(config) || this.isSessionServer(server, context)) {
+      return undefined;
+    }
+    const transport = configToTransportConfig(config);
+    if (!transport || (transport.type !== 'http' && transport.type !== 'sse')) return undefined;
+    const projectRoot = this.projectMcp.workspaceRootFor(config);
+    const target: McpOAuthTarget = projectRoot
+      ? { kind: 'project', serverName: server, workspaceRoot: projectRoot }
+      : { kind: 'user', serverName: server };
+    return resolveMcpOAuthBinding({
+      target,
+      serverUrl: transport.url,
+      oauth: config.oauth,
+      headers: config.headers,
+    });
+  }
+
   private async resolveConnectionOverrides(
     server: string,
     config: LocalMcpServerConfig,
     context?: LocalMcpRuntimeContext,
+    options?: { readonly background?: boolean },
   ): Promise<McpConnectionTokenOverrides | undefined> {
     const session = this.sessionServers.overrides(server, config, context?.sessionId);
     if (session) return session;
@@ -1006,13 +1154,308 @@ export class LocalMcpService {
       throw new Error('Session MCP configuration changed before connection.');
     }
     const project = this.projectMcp.overrides(config);
-    if (project) return project;
+    if (project) {
+      return this.attachOAuthOverrides(server, config, context, project, options);
+    }
     const base =
       context === undefined
         ? await this.options.resolveTokenOverrides?.(server, config)
         : await this.options.resolveTokenOverrides?.(server, config, context);
-    if (!isBuiltinMatrixConfig(server, config)) return base ?? undefined;
-    return matrixTokenOverrides(this.dataDir(), base, context);
+    if (isBuiltinMatrixConfig(server, config)) {
+      return matrixTokenOverrides(this.dataDir(), base, context);
+    }
+    return this.attachOAuthOverrides(server, config, context, base ?? undefined, options);
+  }
+
+  private async attachOAuthOverrides(
+    server: string,
+    config: LocalMcpServerConfig,
+    context: LocalMcpRuntimeContext | undefined,
+    base: McpConnectionTokenOverrides | undefined,
+    options?: { readonly background?: boolean },
+  ): Promise<McpConnectionTokenOverrides | undefined> {
+    const oauthManager = this.options.oauthManager;
+    if (!oauthManager) return base;
+    const binding = this.resolveOAuthBindingForConfig(server, config, context);
+    if (!binding) return base;
+    const authProvider = await oauthManager.createAuthProvider(binding, {
+      background: options?.background,
+      sessionId: context?.sessionId,
+    });
+    const fetchImpl =
+      binding.privateNetwork === 'deny' ? oauthManager.fetchForBinding(binding) : undefined;
+    if (!authProvider && !fetchImpl) return base;
+    return {
+      ...(base ?? {}),
+      ...(authProvider ? { authProvider } : {}),
+      ...(fetchImpl ? { fetchImpl } : {}),
+    };
+  }
+
+  async listMcpAuthStates(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }): Promise<readonly McpOAuthTargetState[]> {
+    this.assertOpen();
+    const oauthManager = this.options.oauthManager;
+    if (!oauthManager) return [];
+    const bindings: McpOAuthBinding[] = [];
+
+    const userFile = await this.readFile();
+    for (const [serverName, config] of Object.entries(userFile.mcpServers)) {
+      if (!isUserConfiguredServer(config) || config.enabled === false) continue;
+      const transport = configToTransportConfig(config);
+      if (!transport || (transport.type !== 'http' && transport.type !== 'sse')) continue;
+      bindings.push(
+        resolveMcpOAuthBinding({
+          target: { kind: 'user', serverName },
+          serverUrl: transport.url,
+          oauth: config.oauth,
+          headers: config.headers,
+        }),
+      );
+    }
+
+    if (options?.workspaceRoot) {
+      const projectDoc = await readProjectMcpConfig(options.workspaceRoot);
+      for (const entry of projectDoc.entries) {
+        if (!entry.config || entry.error || entry.config.enabled === false) continue;
+        const transport = configToTransportConfig(entry.config);
+        if (!transport || (transport.type !== 'http' && transport.type !== 'sse')) continue;
+        bindings.push(
+          resolveMcpOAuthBinding({
+            target: { kind: 'project', serverName: entry.name, workspaceRoot: projectDoc.root },
+            serverUrl: transport.url,
+            oauth: entry.config.oauth,
+            headers: entry.config.headers,
+          }),
+        );
+      }
+    }
+
+    for (const pluginServer of this.pluginAuthServersProvider?.() ?? []) {
+      bindings.push(
+        resolveMcpOAuthBinding({
+          target: {
+            kind: 'plugin',
+            serverName: pluginServer.serverName,
+            pluginName: pluginServer.pluginName,
+            ...(pluginServer.pluginMarketplace
+              ? { pluginMarketplace: pluginServer.pluginMarketplace }
+              : {}),
+          },
+          serverUrl: pluginServer.url,
+          oauth: pluginServer.oauth,
+          headers: pluginServer.headers,
+        }),
+      );
+    }
+
+    return Promise.all(bindings.map((binding) => oauthManager.getTargetState(binding)));
+  }
+
+  private async resolveTargetBinding(target: McpOAuthTarget): Promise<{
+    readonly binding: McpOAuthBinding;
+    readonly probe: (binding: McpOAuthBinding) => Promise<void>;
+    readonly disconnect: () => Promise<void>;
+  }> {
+    if (target.kind === 'user') {
+      const file = await this.readFile();
+      const config = file.mcpServers[target.serverName];
+      if (!config || !isUserConfiguredServer(config)) {
+        throw new McpOAuthError('MCP_OAUTH_TARGET_NOT_FOUND', undefined, 404);
+      }
+      const transport = configToTransportConfig(config);
+      if (!transport || (transport.type !== 'http' && transport.type !== 'sse')) {
+        throw new McpOAuthError('MCP_OAUTH_TRANSPORT_UNSUPPORTED', undefined, 400);
+      }
+      const binding = resolveMcpOAuthBinding({
+        target,
+        serverUrl: transport.url,
+        oauth: config.oauth,
+        headers: config.headers,
+      });
+      return {
+        binding,
+        disconnect: async () => {
+          await this.options.connectionPool?.disconnect(target.serverName);
+        },
+        probe: async () => {
+          const pool = this.options.connectionPool;
+          if (!pool) return;
+          const overrides = await this.resolveConnectionOverrides(target.serverName, config);
+          await pool.listTools(target.serverName, overrides);
+        },
+      };
+    }
+
+    if (target.kind === 'project') {
+      const doc = await readProjectMcpConfig(target.workspaceRoot);
+      const entry = doc.entries.find((item) => item.name === target.serverName);
+      if (!entry?.config || entry.error) {
+        throw new McpOAuthError('MCP_OAUTH_TARGET_NOT_FOUND', undefined, 404);
+      }
+      const transport = configToTransportConfig(entry.config);
+      if (!transport || (transport.type !== 'http' && transport.type !== 'sse')) {
+        throw new McpOAuthError('MCP_OAUTH_TRANSPORT_UNSUPPORTED', undefined, 400);
+      }
+      const normalizedTarget: McpOAuthTarget = {
+        kind: 'project',
+        serverName: target.serverName,
+        workspaceRoot: doc.root,
+      };
+      const binding = resolveMcpOAuthBinding({
+        target: normalizedTarget,
+        serverUrl: transport.url,
+        oauth: entry.config.oauth,
+        headers: entry.config.headers,
+      });
+      return {
+        binding,
+        disconnect: async () => {
+          await this.projectMcp.disconnectMatching(doc.root, target.serverName);
+        },
+        probe: async (probeBinding) => {
+          const pool = this.options.connectionPool;
+          if (!pool || !this.options.oauthManager) return;
+          const authProvider = await this.options.oauthManager.createAuthProvider(probeBinding);
+          const fetchImpl = this.options.oauthManager.fetchForBinding(probeBinding);
+          const overrides: McpConnectionTokenOverrides = {
+            connectionKey: `project-probe:${probeBinding.credentialKey}`,
+            serverOverride: {
+              name: target.serverName,
+              enabled: true,
+              transport: { ...transport, protectHeadersOnRedirect: true },
+              workspaceRoot: doc.root,
+              ...(entry.config?.timeout ? { timeout: entry.config.timeout } : {}),
+            },
+            ...(authProvider ? { authProvider } : {}),
+            fetchImpl,
+          };
+          try {
+            await pool.listTools(target.serverName, overrides);
+          } finally {
+            await pool.disconnect(target.serverName, { connectionKey: overrides.connectionKey });
+          }
+        },
+      };
+    }
+
+    const pluginServer = (this.pluginAuthServersProvider?.() ?? []).find(
+      (item) =>
+        item.serverName === target.serverName &&
+        item.pluginName === target.pluginName &&
+        (target.pluginMarketplace === undefined ||
+          item.pluginMarketplace === target.pluginMarketplace),
+    );
+    if (!pluginServer) {
+      throw new McpOAuthError('MCP_OAUTH_TARGET_NOT_FOUND', undefined, 404);
+    }
+    const normalizedTarget: McpOAuthTarget = {
+      kind: 'plugin',
+      serverName: pluginServer.serverName,
+      pluginName: pluginServer.pluginName,
+      ...(pluginServer.pluginMarketplace
+        ? { pluginMarketplace: pluginServer.pluginMarketplace }
+        : {}),
+    };
+    const binding = resolveMcpOAuthBinding({
+      target: normalizedTarget,
+      serverUrl: pluginServer.url,
+      oauth: pluginServer.oauth,
+      headers: pluginServer.headers,
+    });
+    return {
+      binding,
+      disconnect: pluginServer.disconnect,
+      probe: async (probeBinding) => {
+        if (pluginServer.probe) {
+          await pluginServer.probe(probeBinding);
+        }
+      },
+    };
+  }
+
+  async testMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTestResult> {
+    this.assertOpen();
+    const oauthManager = this.requireOAuthManager();
+    const { binding, probe } = await this.resolveTargetBinding(target);
+    return oauthManager.test(binding, probe);
+  }
+
+  async startMcpAuth(input: McpOAuthStartInput): Promise<McpOAuthStartResult> {
+    this.assertOpen();
+    const oauthManager = this.requireOAuthManager();
+    const { binding } = await this.resolveTargetBinding(input.target);
+    return oauthManager.start(binding, {
+      forceReauth: input.forceReauth,
+      confirmationToken: input.confirmationToken,
+    });
+  }
+
+  async cancelMcpAuth(attemptId: string): Promise<{ readonly cancelled: boolean }> {
+    this.assertOpen();
+    const oauthManager = this.requireOAuthManager();
+    return { cancelled: await oauthManager.cancel(attemptId) };
+  }
+
+  async completeMcpAuth(attemptId: string, redirectUrl: string): Promise<McpOAuthCompleteResult> {
+    this.assertOpen();
+    const oauthManager = this.requireOAuthManager();
+    return oauthManager.complete(attemptId, redirectUrl);
+  }
+
+  async clearMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTargetState> {
+    this.assertOpen();
+    const oauthManager = this.requireOAuthManager();
+    const { binding, disconnect } = await this.resolveTargetBinding(target);
+    const state = await oauthManager.clear(binding);
+    await disconnect().catch(() => undefined);
+    return state;
+  }
+
+  async setMcpUserClientSecret(
+    serverName: string,
+    secret: string | null,
+  ): Promise<{ readonly configured: boolean }> {
+    this.assertOpen();
+    const oauthManager = this.requireOAuthManager();
+    const file = await this.readFile(true);
+    requireUserConfiguredServer(file, serverName);
+    const result = await oauthManager.setUserClientSecret(serverName, secret);
+    await this.options.connectionPool?.disconnect(serverName);
+    return result;
+  }
+
+  async disconnectForOAuthBinding(binding: McpOAuthBinding): Promise<void> {
+    const target = binding.target;
+    if (target.kind === 'user') {
+      await this.options.connectionPool?.disconnect(target.serverName);
+      this.resetPublicRuntimeStatus(target.serverName);
+      return;
+    }
+    if (target.kind === 'project') {
+      await this.projectMcp.disconnectMatching(
+        target.workspaceRoot,
+        target.serverName,
+      );
+      return;
+    }
+    const pluginServer = (this.pluginAuthServersProvider?.() ?? []).find(
+      (item) =>
+        item.serverName === target.serverName &&
+        item.pluginName === target.pluginName &&
+        (target.pluginMarketplace === undefined ||
+          item.pluginMarketplace === target.pluginMarketplace),
+    );
+    await pluginServer?.disconnect();
+  }
+
+  private requireOAuthManager(): McpOAuthManager {
+    if (!this.options.oauthManager) {
+      throw new McpOAuthError('MCP_OAUTH_UNSUPPORTED', undefined, 501);
+    }
+    return this.options.oauthManager;
   }
 
   private connectionSignal(config: LocalMcpServerConfig, signal?: AbortSignal): AbortSignal {

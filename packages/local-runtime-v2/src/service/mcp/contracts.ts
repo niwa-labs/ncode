@@ -5,6 +5,42 @@ import type {
 } from '@mavis/agent-tools/desktop';
 import type { McpConnectionPool } from '@mavis/mcp/runtime/connection-pool';
 import type { McpConnectionTokenOverrides, McpToolCallResult } from '@mavis/mcp/runtime/types';
+import type {
+  McpOAuthCompleteResult,
+  McpOAuthConfig,
+  McpOAuthManager,
+  McpOAuthStartInput,
+  McpOAuthStartResult,
+  McpOAuthTarget,
+  McpOAuthTargetState,
+  McpOAuthTestResult,
+} from './oauth/index.js';
+
+export type {
+  McpOAuthCompleteResult,
+  McpOAuthConfig,
+  McpOAuthConfirmation,
+  McpOAuthStartInput,
+  McpOAuthStartResult,
+  McpOAuthTarget,
+  McpOAuthTargetState,
+  McpOAuthTestResult,
+} from './oauth/index.js';
+
+export interface McpAuthService {
+  list(options?: { readonly workspaceRoot?: string; readonly sessionId?: string }): Promise<
+    readonly McpOAuthTargetState[]
+  >;
+  test(target: McpOAuthTarget): Promise<McpOAuthTestResult>;
+  start(input: McpOAuthStartInput): Promise<McpOAuthStartResult>;
+  cancel(attemptId: string): Promise<{ readonly cancelled: boolean }>;
+  complete(attemptId: string, redirectUrl: string): Promise<McpOAuthCompleteResult>;
+  clear(target: McpOAuthTarget): Promise<McpOAuthTargetState>;
+  setUserClientSecret(
+    serverName: string,
+    secret: string | null,
+  ): Promise<{ readonly configured: boolean }>;
+}
 
 type McpTransport = 'stdio' | 'http' | 'streamable-http' | 'sse';
 
@@ -21,6 +57,7 @@ export type McpServerConfig =
       readonly transport: Exclude<McpTransport, 'stdio'>;
       readonly url: string;
       readonly headers?: Readonly<Record<string, string>>;
+      readonly oauth?: McpOAuthConfig;
       readonly timeoutMs?: number;
       readonly description?: string;
     };
@@ -38,6 +75,7 @@ export interface McpServerDetail {
   readonly name: string;
   readonly enabled: boolean;
   readonly config: McpServerConfig;
+  readonly oauthClientSecretConfigured?: boolean;
 }
 
 interface McpConnectionTestResult {
@@ -80,6 +118,7 @@ export interface LocalMcpServerConfig {
   url?: string;
   type?: 'stdio' | 'http' | 'sse' | 'streamable-http';
   auth?: Record<string, unknown>;
+  oauth?: McpOAuthConfig;
   enabled?: boolean;
   configured?: boolean;
   builtin?: boolean;
@@ -113,6 +152,7 @@ export type ConfiguredMcpServerInput =
       transport: Exclude<ConfiguredMcpTransport, 'stdio'>;
       url: string;
       headers?: Record<string, string>;
+      oauth?: McpOAuthConfig;
       timeoutMs?: number;
       description?: string;
     };
@@ -131,6 +171,7 @@ export interface ConfiguredMcpServerDetail {
   name: string;
   enabled: boolean;
   config: ConfiguredMcpServerInput;
+  oauthClientSecretConfigured?: boolean;
 }
 
 export interface ConfiguredMcpConnectionTestResult {
@@ -221,6 +262,7 @@ export interface LocalMcpServiceOptions {
    */
   turnStdioDiscoveryTimeoutMs?: number;
   builtinMatrix?: LocalMcpBuiltinMatrixOptions;
+  oauthManager?: McpOAuthManager;
   resolveTokenOverrides?: (
     serverName: string,
     config?: LocalMcpServerConfig,

@@ -95,7 +95,13 @@ export function createLocalRuntimeHost(
     createLocalRuntimeTelemetrySink(observability),
   );
   const metricsClient =
-    options.metricsClient ?? buildLocalRuntimeMetricsClient(options);
+    options.metricsClient ??
+    buildLocalRuntimeMetricsClient({
+      ...options,
+      ...(options.metricsEnabled !== undefined
+        ? { readTelemetryEnabled: () => options.metricsEnabled }
+        : {}),
+    });
   const evalReporterFactory = options.evalCapture
     ? new LocalEvalReporterFactory(options.evalCapture)
     : undefined;
@@ -103,6 +109,9 @@ export function createLocalRuntimeHost(
     ...(options.authContextGetter ? { authContextGetter: options.authContextGetter } : {}),
     ...(options.routingContextGetter ? { routingContextGetter: options.routingContextGetter } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.diagnosticUploadsEnabled !== undefined
+      ? { readTelemetryEnabled: () => options.diagnosticUploadsEnabled }
+      : {}),
   });
   const llmRequestFailureHook = createLLMFailureReportHook(errorReporter, {
     ...(options.appVersion ? { appVersion: options.appVersion } : {}),

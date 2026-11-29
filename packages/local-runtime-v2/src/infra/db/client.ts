@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -47,11 +47,32 @@ export type BetterSqlite3Constructor = new (
 
 const DB_FILE = 'runtime-state.sqlite';
 const DB_RELATIVE_PATH = join('v2', 'sqlite', DB_FILE);
+const AUTO_VACUUM_INCREMENTAL = 2;
+const DEFAULT_RECLAIM_STEP_BYTES = 16 * 1024 * 1024;
+const NEW_DB_AUTO_VACUUM_PRAGMA = 'PRAGMA auto_vacuum = INCREMENTAL;';
+const COMMON_DB_PRAGMAS = `
+  PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
+  PRAGMA foreign_keys = ON;
+  PRAGMA journal_size_limit = 67108864;
+`;
+
+export interface ReclaimFreePagesControls {
+  shouldStop(): boolean;
+  yieldToOtherWriters(): Promise<void>;
+  readonly stepBytes?: number;
+}
+
+export interface ReclaimFreePagesResult {
+  readonly outcome: 'not_incremental' | 'reclaimed' | 'nothing_to_reclaim' | 'partial';
+  readonly freedBytes: number;
+}
 
 export interface DatabaseClientOptions {
   readonly dataDir: string;
   /** Override the better-sqlite3 load path for Electron native rebuilds. */
   readonly sqlite3ModulePath?: string;
+  readonly readonly?: boolean;
 }
 
 export class DatabaseClient {
@@ -99,6 +120,48 @@ export class DatabaseClient {
     }
   }
 
+  /** Incrementally reclaim free SQLite pages when the database uses `auto_vacuum = INCREMENTAL`. */
+  async reclaimFreePages(controls: ReclaimFreePagesControls): Promise<ReclaimFreePagesResult> {
+    if (this.options.readonly) {
+      return { outcome: 'not_incremental', freedBytes: 0 };
+    }
+    const db = this.rawDb;
+    if (readNumericPragma(db, 'auto_vacuum') !== AUTO_VACUUM_INCREMENTAL) {
+      return { outcome: 'not_incremental', freedBytes: 0 };
+    }
+    const pageSize = readNumericPragma(db, 'page_size');
+    if (pageSize <= 0) {
+      return { outcome: 'nothing_to_reclaim', freedBytes: 0 };
+    }
+    const stepPages = Math.max(
+      1,
+      Math.floor((controls.stepBytes ?? DEFAULT_RECLAIM_STEP_BYTES) / pageSize),
+    );
+    let reclaimedPages = 0;
+    for (
+      let freePages = readNumericPragma(db, 'freelist_count');
+      freePages > 0;
+      freePages = readNumericPragma(db, 'freelist_count')
+    ) {
+      if (controls.shouldStop()) {
+        return { outcome: 'partial', freedBytes: reclaimedPages * pageSize };
+      }
+      db.exec(`PRAGMA incremental_vacuum(${Math.min(stepPages, freePages)});`);
+      const after = readNumericPragma(db, 'freelist_count');
+      if (after >= freePages) {
+        return { outcome: 'partial', freedBytes: reclaimedPages * pageSize };
+      }
+      reclaimedPages += freePages - after;
+      if (after > 0) {
+        await controls.yieldToOtherWriters();
+      }
+    }
+    return {
+      outcome: reclaimedPages > 0 ? 'reclaimed' : 'nothing_to_reclaim',
+      freedBytes: reclaimedPages * pageSize,
+    };
+  }
+
   /** Close the connection and release resources. */
   close(): void {
     if (this.rawDb_) {
@@ -109,16 +172,23 @@ export class DatabaseClient {
   }
 
   private open(): BetterSqlite3Instance {
-    mkdirSync(dirname(this.dbPath), { recursive: true });
+    if (!this.options.readonly) {
+      mkdirSync(dirname(this.dbPath), { recursive: true });
+    }
+    const isNew = !this.options.readonly && isEmptyOrMissingFile(this.dbPath);
     const Database = loadSqlite3Constructor(this.options.sqlite3ModulePath);
-    const sqlite = new Database(this.dbPath);
+    const sqlite = new Database(
+      this.dbPath,
+      this.options.readonly ? { readonly: true, fileMustExist: true } : undefined,
+    );
     try {
-      // v1 and v2 temporarily access the same database through separate connections; keep PRAGMAs aligned.
-      sqlite.exec(`
-        PRAGMA journal_mode = WAL;
-        PRAGMA busy_timeout = 5000;
-        PRAGMA foreign_keys = ON;
-      `);
+      if (!this.options.readonly) {
+        if (isNew) {
+          sqlite.exec(NEW_DB_AUTO_VACUUM_PRAGMA);
+        }
+        // v1 and v2 temporarily access the same database through separate connections; keep PRAGMAs aligned.
+        sqlite.exec(COMMON_DB_PRAGMAS);
+      }
       const drizzleDb = drizzle({ client: sqlite as never });
       this.rawDb_ = sqlite;
       this.drizzleDb = drizzleDb;
@@ -132,6 +202,21 @@ export class DatabaseClient {
       throw error;
     }
   }
+}
+
+function isEmptyOrMissingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).size === 0;
+  } catch {
+    return true;
+  }
+}
+
+function readNumericPragma(db: BetterSqlite3Instance, pragma: string): number {
+  const row = db.prepare(`PRAGMA ${pragma}`).get();
+  if (!isObject(row)) return 0;
+  const value = row[pragma];
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 /** Resolve the native SQLite constructor for target and read-only source connections. */

@@ -41,6 +41,7 @@ export async function recordCommittedPiUsage(input: {
   readonly session: { readonly sessionId: string; readonly agentName: string };
   readonly turnId: string;
   readonly model?: string | null;
+  readonly frameworkType?: string;
   readonly nowMs: () => number;
   readonly messages: readonly unknown[];
   readonly onFailure?: (failure: {
@@ -65,6 +66,7 @@ function committedPiUsageRows(input: {
   readonly session: { readonly sessionId: string; readonly agentName: string };
   readonly turnId: string;
   readonly model?: string | null;
+  readonly frameworkType?: string;
   readonly nowMs: () => number;
   readonly messages: readonly unknown[];
 }): readonly SessionUsageInsert[] {
@@ -75,7 +77,7 @@ function committedPiUsageRows(input: {
           {
             sessionId: input.session.sessionId,
             agentName: input.session.agentName,
-            frameworkType: 'pi-agent',
+            frameworkType: input.frameworkType ?? 'pi-agent',
             turnId: input.turnId,
             model: input.model ?? null,
             ts: readTimestamp(message) ?? input.nowMs(),

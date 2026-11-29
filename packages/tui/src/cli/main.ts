@@ -7,6 +7,7 @@ import type { RawTuiExecOptions } from '../headless/invocation.js';
 import type { MavisRegion } from '@mavis/config';
 import { createTuiProgram, type CreateTuiProgramOptions, type TuiInteractiveLaunchRequest } from './program.js';
 import type { McodeProviderCliRequest } from './provider-command.js';
+import type { McodeMcpCliRequest } from './mcp-command.js';
 import type { McodePluginCliRequest } from '../plugin/contract.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import { configureTuiNetworkProxy } from './network-proxy.js';
@@ -68,6 +69,11 @@ export interface RunTuiCliDependencies {
     version: string,
     lane?: string,
   ) => Promise<string>;
+  readonly runMcp?: (
+    request: McodeMcpCliRequest,
+    version: string,
+    lane?: string,
+  ) => Promise<string>;
   readonly runPlugin?: (
     request: McodePluginCliRequest,
     version: string,
@@ -118,6 +124,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
       launchTui: async ({
         initialPrompt,
         model,
+        advisor,
         sessionId,
         showSessionPicker,
         continueLatestSession,
@@ -134,6 +141,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
           version: MINIMAX_CODE_VERSION,
           ...(initialPrompt ? { initialPrompt } : {}),
           ...(model ? { model } : {}),
+          ...(advisor ? { advisor } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(showSessionPicker ? { showSessionPicker: true } : {}),
           ...(continueLatestSession ? { continueLatestSession: true } : {}),
@@ -180,6 +188,11 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
       runProvider: async (request, lane) => {
         const runProvider = dependencies.runProvider ?? defaultRunProvider;
         processRef.stdout.write(`${await runProvider(request, MINIMAX_CODE_VERSION, lane)}\n`);
+        completedCommandExitMode = 'natural';
+      },
+      runMcp: async (request, lane) => {
+        const runMcp = dependencies.runMcp ?? defaultRunMcp;
+        processRef.stdout.write(`${await runMcp(request, MINIMAX_CODE_VERSION, lane)}\n`);
         completedCommandExitMode = 'natural';
       },
       runPlugin: async (request, lane) => {
@@ -334,6 +347,15 @@ async function defaultRunProvider(
 ): Promise<string> {
   const { runMcodeProviderCommand } = await import('./provider-command.js');
   return runMcodeProviderCommand({ request, version, lane });
+}
+
+async function defaultRunMcp(
+  request: McodeMcpCliRequest,
+  version: string,
+  lane?: string,
+): Promise<string> {
+  const { runMcodeMcpCommand } = await import('./mcp-command.js');
+  return runMcodeMcpCommand({ request, version, lane });
 }
 
 async function defaultRunPlugin(

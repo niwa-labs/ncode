@@ -17,8 +17,6 @@ export type McodeSlashCommandType =
   | 'goal_mode'
   | 'other';
 export type McodeAtCommandType = 'plugins' | 'goal_mode' | 'plan_mode' | 'file' | 'directory';
-export type McodeDurationBucket =
-  'not_applicable' | 'under_1m' | '1m_to_5m' | '5m_to_30m' | 'over_30m';
 
 interface ChatContextProperties {
   readonly chat_type: McodeChatType;
@@ -36,17 +34,14 @@ export interface McodeBusinessEventMap {
   };
   readonly btw_session_lifecycle: {
     readonly phase: 'opened' | 'closed';
-    readonly duration_bucket: McodeDurationBucket;
+    readonly duration_ms: number;
     readonly exit_reason: '' | 'ctrl_c' | 'ctrl_d' | 'navigation' | 'replaced';
   };
   /**
    * TUI-only metric, in the shape Desktop used before it moved to the
-   * `prompt_suggestion_*` events. The text is never reported.
+   * `prompt_suggestion_*` events. Neither text nor session/turn identifiers are reported.
    */
   readonly prompt_suggestion: {
-    readonly session_id: string;
-    readonly turn_id: string;
-    readonly prompt_version: string;
     readonly elapsed_ms: number;
     readonly action: 'shown' | 'accepted' | 'sent';
     readonly edited?: boolean;
@@ -125,15 +120,8 @@ const EVENT_PROPERTY_KEYS = {
   login_click: [],
   logout_click: [],
   login_result: ['source', 'result_type', 'fail_reason', 'login_type'],
-  btw_session_lifecycle: ['phase', 'duration_bucket', 'exit_reason'],
-  prompt_suggestion: [
-    'session_id',
-    'turn_id',
-    'prompt_version',
-    'elapsed_ms',
-    'action',
-    'edited',
-  ],
+  btw_session_lifecycle: ['phase', 'duration_ms', 'exit_reason'],
+  prompt_suggestion: ['elapsed_ms', 'action', 'edited'],
   chat_send: ['chat_type', 'is_first_message', 'is_attachment'],
   slash_command_menu_view: ['chat_type'],
   slash_command_click: ['chat_type', 'command_type'],
@@ -226,13 +214,6 @@ export function createMcodeBusinessTelemetryPreview<Event extends McodeBusinessE
   };
 }
 
-export function bucketMcodeDuration(durationMs: number): McodeDurationBucket {
-  if (durationMs < 60_000) return 'under_1m';
-  if (durationMs < 5 * 60_000) return '1m_to_5m';
-  if (durationMs < 30 * 60_000) return '5m_to_30m';
-  return 'over_30m';
-}
-
 function createSensorsPayload(
   item: McodeBusinessEvent,
   options: CreateMcodeBusinessTelemetryOptions,
@@ -258,10 +239,16 @@ function createSensorsPayload(
   };
 }
 
-function selectEventProperties(item: McodeBusinessEvent): Record<string, string | number> {
-  const selected: Record<string, string | number> = {};
-  const properties = item.properties as Record<string, string | number>;
-  for (const key of EVENT_PROPERTY_KEYS[item.event]) selected[key] = properties[key]!;
+function selectEventProperties(
+  item: McodeBusinessEvent,
+): Record<string, string | number | boolean> {
+  const selected: Record<string, string | number | boolean> = {};
+  const properties = item.properties as Record<string, string | number | boolean | undefined>;
+  for (const key of EVENT_PROPERTY_KEYS[item.event]) {
+    if (Object.hasOwn(properties, key) && properties[key] !== undefined) {
+      selected[key] = properties[key];
+    }
+  }
   return selected;
 }
 

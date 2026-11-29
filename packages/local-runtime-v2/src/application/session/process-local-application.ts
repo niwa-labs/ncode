@@ -42,7 +42,10 @@ export interface ProcessLocalApplicationOptions {
   };
   readonly instructions?: LocalRuntimeApplication['instructions'];
   readonly modelProvider: {
-    readonly application: Pick<ModelProviderApplication, 'list' | 'select'>;
+    readonly application: Pick<
+      ModelProviderApplication,
+      'list' | 'select' | 'readAdvisor' | 'selectAdvisor'
+    >;
     readonly providers: LocalModelProviderService;
     readonly listProviderPresets: ModelSystemOwner['listProviderPresets'];
     readonly oauth: Pick<CodexOAuthManager, 'getStatus' | 'startLogin' | 'cancelLogin'>;
@@ -259,8 +262,18 @@ function createModelsApplication(
   const favorites = modelProvider.favorites;
   const list = (request: { sessionId?: string } = {}) =>
     modelProvider.application.list(request);
+  const advisorMethods = {
+    getAdvisor: (request: { sessionId?: string } = {}) =>
+      modelProvider.application.readAdvisor(request),
+    selectAdvisor: (request: Parameters<typeof modelProvider.application.selectAdvisor>[0]) =>
+      modelProvider.application.selectAdvisor(request),
+  };
   if (!favorites) {
-    return { list, select: (request) => modelProvider.application.select(request) };
+    return {
+      list,
+      select: (request) => modelProvider.application.select(request),
+      ...advisorMethods,
+    };
   }
   return {
     list: async (request = {}) => {
@@ -275,6 +288,7 @@ function createModelsApplication(
       return annotateModelFavorites(models, saved);
     },
     select: (request) => modelProvider.application.select(request),
+    ...advisorMethods,
     setFavorite: async (request) => {
       // Prune stale favorites only against a catalog we actually read.
       let catalog: ReturnType<typeof modelFavoriteRefs> | undefined;

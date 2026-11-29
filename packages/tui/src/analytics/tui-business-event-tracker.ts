@@ -5,7 +5,6 @@ import type {
   McodeChatType,
   McodeSlashCommandType,
 } from './business-telemetry.js';
-import { bucketMcodeDuration } from './business-telemetry.js';
 import type { AutocompleteItem, AutocompleteSuggestions } from '../tui/widgets/autocomplete.js';
 
 export interface TuiBusinessEventContext {
@@ -29,7 +28,7 @@ export class TuiBusinessEventTracker {
     this.btwOpenedAtMs.set(input.sideSessionId, Date.now());
     this.track('btw_session_lifecycle', {
       phase: 'opened',
-      duration_bucket: 'not_applicable',
+      duration_ms: 0,
       exit_reason: '',
     });
   }
@@ -44,9 +43,7 @@ export class TuiBusinessEventTracker {
     this.btwOpenedAtMs.delete(input.sideSessionId);
     this.track('btw_session_lifecycle', {
       phase: 'closed',
-      duration_bucket: bucketMcodeDuration(
-        openedAt === undefined ? 0 : Math.max(0, Date.now() - openedAt),
-      ),
+      duration_ms: openedAt === undefined ? 0 : Math.max(0, Date.now() - openedAt),
       exit_reason: input.exitReason,
     });
   }

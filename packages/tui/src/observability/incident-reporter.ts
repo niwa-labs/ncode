@@ -69,6 +69,8 @@ export interface TuiIncidentAuthContext {
 export interface CreateTuiIncidentReporterOptions {
   /** Explicit `telemetry.diagnostics` opt-in; environment opt-outs always take precedence. */
   readonly readTelemetryEnabled?: () => boolean | undefined;
+  /** When true, isolate incidents under `local-only/` and never upload or drain them. */
+  readonly localOnly?: boolean;
   readonly dataDir: string;
   readonly appVersion: string;
   readonly region: MavisRegion;
@@ -129,6 +131,7 @@ interface TuiWireIncident {
 }
 
 const INCIDENT_DIRECTORY = ['v2', 'observability', 'cli', 'incidents'] as const;
+const LOCAL_ONLY_INCIDENT_SUBDIR = 'local-only';
 // Version 1 records contain arbitrary private text and must never be replayed.
 const INCIDENT_SCHEMA_VERSION = 2;
 const EVENT_LOG_WIRE_VERSION = 'v1';
@@ -162,6 +165,10 @@ const ERROR_BATCH_PATH = '/minimax-cloud/api/v1/observability/desktop-errors/bat
 
 export function resolveTuiIncidentDirectory(dataDir: string): string {
   return join(dataDir, ...INCIDENT_DIRECTORY);
+}
+
+export function resolveTuiLocalOnlyIncidentDirectory(dataDir: string): string {
+  return join(resolveTuiIncidentDirectory(dataDir), LOCAL_ONLY_INCIDENT_SUBDIR);
 }
 
 export function createTuiIncidentReporter(
@@ -199,6 +206,7 @@ export function captureTuiIncidentBestEffort(
 class LocalTuiIncidentReporter implements TuiIncidentReporter {
   readonly runId = randomUUID();
   private readonly directory: string;
+  private readonly localOnlyDirectory: string;
   private readonly markerPath: string;
   private readonly nowMs: () => number;
   private readonly fetchImpl: typeof fetch;
@@ -218,6 +226,7 @@ class LocalTuiIncidentReporter implements TuiIncidentReporter {
 
   constructor(private readonly options: CreateTuiIncidentReporterOptions) {
     this.directory = resolveTuiIncidentDirectory(options.dataDir);
+    this.localOnlyDirectory = resolveTuiLocalOnlyIncidentDirectory(options.dataDir);
     this.nowMs = options.nowMs ?? Date.now;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.pid = options.pid ?? process.pid;
@@ -314,16 +323,19 @@ class LocalTuiIncidentReporter implements TuiIncidentReporter {
         codeLocation: `tui.${eventType}`,
         eventLog,
       };
+      const canUpload = this.uploadEnabled();
+      const targetDirectory = canUpload ? this.directory : this.localOnlyDirectory;
+      if (!canUpload) ensurePrivateDirectory(targetDirectory);
       writeJsonAtomically(
-        this.directory,
+        targetDirectory,
         join(
-          this.directory,
-          `${this.uploadEnabled() ? 'pending' : 'local'}-${occurredAtMs}-${incidentId}.json`,
+          targetDirectory,
+          `${canUpload ? 'pending' : 'local'}-${occurredAtMs}-${incidentId}.json`,
         ),
         stored,
       );
       this.prune();
-      void this.drain();
+      if (canUpload) void this.drain();
       return incidentId;
     } catch {
       return undefined;
@@ -385,7 +397,7 @@ class LocalTuiIncidentReporter implements TuiIncidentReporter {
   }
 
   private async drainPending(): Promise<void> {
-    if (!this.uploadEnabled()) return;
+    if (this.options.localOnly || !this.uploadEnabled()) return;
     const resolveAuthContext = this.options.resolveAuthContext;
     if (!resolveAuthContext) return;
     let auth: TuiIncidentAuthContext | undefined;
@@ -510,15 +522,21 @@ class LocalTuiIncidentReporter implements TuiIncidentReporter {
   }
 
   private uploadEnabled(): boolean {
+    if (this.options.localOnly) return false;
     return isTelemetryChannelEnabled('diagnostics', this.options.readTelemetryEnabled);
   }
 
   private prune(): void {
+    this.pruneDirectory(this.directory);
+    this.pruneDirectory(this.localOnlyDirectory);
+  }
+
+  private pruneDirectory(directory: string): void {
     const nowMs = this.nowMs();
-    const incidentFiles = safeReadDirectory(this.directory)
+    const incidentFiles = safeReadDirectory(directory)
       .filter((entry) => /^(?:pending|sent|local)-.*\.json$/u.test(entry))
       .flatMap((entry) => {
-        const path = join(this.directory, entry);
+        const path = join(directory, entry);
         try {
           return [{ path, modifiedAtMs: statSync(path).mtimeMs }];
         } catch {

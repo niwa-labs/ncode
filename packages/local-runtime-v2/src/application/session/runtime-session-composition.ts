@@ -98,6 +98,7 @@ export interface RuntimeSessionCompositionInput {
   readonly globalInstructions: GlobalInstructions;
   readonly publishGlobalEvent: (event: GlobalEventInput) => void;
   readonly nowMs: () => number;
+  readonly locale?: () => string | undefined;
   /** Ш1: the runtime's single durable-history storage; present only in durable mode. */
   readonly durableHistory?: Parameters<typeof initializeSessionSystem>[0]['durableHistory'];
 }
@@ -220,10 +221,14 @@ export function createProductionSessionComposition(
         { agents: product.agents, preparation },
         input.nowMs,
       ),
+      ...(input.promptSnapshots ? { promptSnapshots: input.promptSnapshots } : {}),
+      locale: input.locale ?? (() => Intl.DateTimeFormat().resolvedOptions().locale || 'en'),
       ...(input.metrics
         ? {
             onOutcome: (outcome) =>
               input.metrics?.counter('session_title_generation_total', 1, { outcome }),
+            onReviewOutcome: (outcome, mode) =>
+              input.metrics?.counter('session_title_review_total', 1, { outcome, mode }),
           }
         : {}),
       // Title failures stay Session-scoped diagnostics, never runtime turn failures.
@@ -270,9 +275,14 @@ export function createProductionSessionComposition(
       },
       update: (sessionId, fields) =>
         sessionSystem.sessions.records.mutateSession(sessionId, fields),
+      updateAdvisor: (sessionId, advisor) =>
+        sessionSystem.sessions.records.mutateSession(sessionId, { advisor }),
       onCommittedUpdate: (session) => facts.session.handle({ kind: 'model-updated', session }),
     }),
     setDefaultModel: input.modelConfig.setDefaultModel,
+    ...(input.modelConfig.setDefaultAdvisor
+      ? { setDefaultAdvisor: input.modelConfig.setDefaultAdvisor }
+      : {}),
     refreshOfficialModels: input.refreshOfficialModels,
     ...(tuiProductPolicy ? { implicitCustomProviderThinking: true } : {}),
   });

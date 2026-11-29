@@ -549,7 +549,10 @@ export interface FrozenAgentExecutionDefinition {
   readonly capabilities: Pick<
     AgentConfigurationSelection,
     'tools' | 'disallowedTools' | 'mcpServers' | 'skills' | 'extensionSkills'
-  > & { readonly selectorVersion?: typeof FROZEN_SELECTOR_VERSION };
+  > & {
+    readonly preloadSkills?: readonly string[];
+    readonly selectorVersion?: typeof FROZEN_SELECTOR_VERSION;
+  };
 }
 
 export interface AgentExecutionProfile {
@@ -599,4 +602,5 @@ export interface BuiltinAgentDefinition {
   readonly legacyNames: readonly string[];
   readonly identity: AgentStoreIdentity;
   readonly capabilityOverride?: AgentCapabilityConfig;
+  readonly preloadSkills?: readonly string[];
 }

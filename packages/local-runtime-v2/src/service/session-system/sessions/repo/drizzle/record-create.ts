@@ -25,6 +25,10 @@ function recordIdentityFields(
   | 'sessionType'
   | 'sessionKind'
   | 'title'
+  | 'titleSource'
+  | 'titleReviewState'
+  | 'titleReviewTurnId'
+  | 'titleReviewAttempts'
   | 'parentSessionId'
   | 'purpose'
   | 'originCronId'
@@ -40,6 +44,14 @@ function recordIdentityFields(
     sessionType,
     sessionKind: input.sessionKind ?? 'conversation',
     title: input.title ?? null,
+    titleSource: input.titleSource ?? (input.title?.trim() ? 'manual' : 'default'),
+    ...(input.titleReviewState !== undefined ? { titleReviewState: input.titleReviewState } : {}),
+    ...(input.titleReviewTurnId !== undefined
+      ? { titleReviewTurnId: input.titleReviewTurnId }
+      : {}),
+    ...(input.titleReviewAttempts !== undefined
+      ? { titleReviewAttempts: input.titleReviewAttempts }
+      : {}),
     parentSessionId: input.parentSessionId ?? null,
     purpose: input.purpose,
     originCronId: input.originCronId,
@@ -84,6 +96,7 @@ function recordModelFields(
   | 'effectiveModelThinking'
   | 'effectiveModelContextWindow'
   | 'effectiveModelMaxOutputTokens'
+  | 'advisor'
 > {
   return {
     effectiveModel: input.effectiveModel,
@@ -91,6 +104,7 @@ function recordModelFields(
     effectiveModelThinking: input.effectiveModelThinking,
     effectiveModelContextWindow: input.effectiveModelContextWindow,
     effectiveModelMaxOutputTokens: input.effectiveModelMaxOutputTokens,
+    ...(input.advisor ? { advisor: input.advisor } : {}),
   };
 }
 

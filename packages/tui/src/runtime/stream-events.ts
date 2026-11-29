@@ -17,6 +17,16 @@ export interface TuiPermissionMark {
   reason: string;
 }
 
+export interface TuiAdvisorCallMetadata {
+  readonly outcome: string;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly durationMs: number;
+  readonly omittedMessages?: number;
+}
+
 export interface TuiToolCall {
   id?: string;
   name: string;
@@ -30,6 +40,8 @@ export interface TuiToolCall {
   structuredPreview?: TuiStructuredPreview;
   /** §4 mark; present once the runtime resolved this call's permission. */
   permission?: TuiPermissionMark;
+  /** Structured metadata when `name === 'advisor'`. */
+  advisor?: TuiAdvisorCallMetadata;
 }
 
 export interface TuiToolResult {
@@ -645,6 +657,10 @@ function normalizeToolCalls(raw: unknown[] | undefined): TuiToolCall[] | undefin
       ]),
       permission: readPermissionMark(record.permission),
     });
+    const advisor =
+      toolCall.name === 'advisor'
+        ? readAdvisorCallMetadata(record, toolCall.output)
+        : undefined;
     const structuredPreview = buildTuiToolPreview({
       toolName: toolCall.name,
       status: toolCall.status,
@@ -652,10 +668,69 @@ function normalizeToolCalls(raw: unknown[] | undefined): TuiToolCall[] | undefin
       output: toolCall.output,
       error: toolCall.error,
     });
-    return [{ ...toolCall, ...(structuredPreview ? { structuredPreview } : {}) }];
+    return [
+      {
+        ...toolCall,
+        ...(advisor ? { advisor } : {}),
+        ...(structuredPreview ? { structuredPreview } : {}),
+      },
+    ];
   });
 
   return toolCalls.length > 0 ? toolCalls : undefined;
+}
+
+function toOptionalRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function readAdvisorCallMetadata(
+  record: Record<string, unknown>,
+  output: unknown,
+): TuiAdvisorCallMetadata | undefined {
+  const candidates = [
+    toOptionalRecord(record.advisor),
+    toOptionalRecord(record.details),
+    toOptionalRecord(toOptionalRecord(output)?.details),
+    toOptionalRecord(output),
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const outcome = typeof candidate.outcome === 'string' ? candidate.outcome : undefined;
+    if (!outcome) continue;
+    const providerId = typeof candidate.providerId === 'string' ? candidate.providerId : undefined;
+    const modelId = typeof candidate.modelId === 'string' ? candidate.modelId : undefined;
+    const inputTokens =
+      typeof candidate.inputTokens === 'number' && Number.isFinite(candidate.inputTokens)
+        ? candidate.inputTokens
+        : 0;
+    const outputTokens =
+      typeof candidate.outputTokens === 'number' && Number.isFinite(candidate.outputTokens)
+        ? candidate.outputTokens
+        : 0;
+    const durationMs =
+      typeof candidate.durationMs === 'number' && Number.isFinite(candidate.durationMs)
+        ? candidate.durationMs
+        : 0;
+    const omittedMessages =
+      typeof candidate.omittedMessages === 'number' &&
+      Number.isSafeInteger(candidate.omittedMessages) &&
+      candidate.omittedMessages > 0
+        ? candidate.omittedMessages
+        : undefined;
+    return {
+      outcome,
+      ...(providerId ? { providerId } : {}),
+      ...(modelId ? { modelId } : {}),
+      inputTokens,
+      outputTokens,
+      durationMs,
+      ...(omittedMessages !== undefined ? { omittedMessages } : {}),
+    };
+  }
+  return undefined;
 }
 
 /** Blank wire values (e.g. a padded placeholder) mean "no parent". */

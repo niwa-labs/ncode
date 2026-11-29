@@ -38,6 +38,7 @@ export interface LocalAgentModelOverride {
   readonly reasoning?: boolean;
   readonly contextLimit?: number;
   readonly thinking?: NonNullable<SessionRecord['effectiveModelThinking']>;
+  readonly frozen?: boolean;
 }
 
 /** Narrow persistence capability injected by composition after SessionSystem ready. */
@@ -76,6 +77,7 @@ export interface TurnModelSelection {
   readonly reasoning?: boolean;
   readonly contextLimit?: number;
   readonly thinking?: NonNullable<SessionRecord['effectiveModelThinking']>;
+  readonly frozen?: boolean;
 }
 
 export interface ResolveTurnModelSelectionInput {

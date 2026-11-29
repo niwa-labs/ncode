@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -247,6 +247,118 @@ export class SqliteLocalBackgroundTaskStore implements TaskStore {
     );
   }
 
+  /**
+   * Lists terminal background task IDs settled before `expiredBeforeMs` (or
+   * owned by `ownerSessionId`), preserving undelivered bash tasks while their
+   * owning Session still exists and skipping any protected sessions.
+   */
+  async listSettledTaskIds(options: {
+    readonly expiredBeforeMs?: number;
+    readonly ownerSessionId?: string;
+    readonly afterTaskId?: string;
+    readonly protectedSessionIds?: Iterable<string>;
+    readonly limit?: number;
+  }): Promise<string[]> {
+    const safeLimit = Math.max(
+      1,
+      Math.min(MAX_TASK_LIST_LIMIT, Math.floor(options.limit ?? DEFAULT_TASK_LIST_LIMIT)),
+    );
+    const protectedIds = options.protectedSessionIds
+      ? [...new Set([...options.protectedSessionIds].filter((id) => typeof id === 'string' && id.length > 0))]
+      : [];
+    return this.withDb((db) => {
+      const hasSessionsTable = Boolean(
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_runtime_sessions'",
+          )
+          .get(),
+      );
+      const clauses = [`status IN ('succeeded', 'failed', 'canceled', 'lost')`];
+      const params: unknown[] = [];
+      if (options.expiredBeforeMs !== undefined) {
+        clauses.push('COALESCE(ended_at_ms, updated_at_ms) < ?');
+        params.push(options.expiredBeforeMs);
+      }
+      if (options.ownerSessionId !== undefined) {
+        clauses.push('owner_session_id = ?');
+        params.push(options.ownerSessionId);
+      }
+      if (options.afterTaskId !== undefined) {
+        clauses.push('task_id > ?');
+        params.push(options.afterTaskId);
+      }
+      if (protectedIds.length > 0) {
+        clauses.push(`owner_session_id NOT IN (${protectedIds.map(() => '?').join(', ')})`);
+        params.push(...protectedIds);
+      }
+      if (options.ownerSessionId === undefined) {
+        clauses.push(
+          hasSessionsTable
+            ? `NOT (
+                kind = 'bash'
+                AND delivered_at_ms IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM local_runtime_sessions
+                  WHERE local_runtime_sessions.session_id = local_runtime_background_tasks.owner_session_id
+                )
+              )`
+            : `NOT (kind = 'bash' AND delivered_at_ms IS NULL)`,
+        );
+      }
+      params.push(safeLimit);
+      const rows = db
+        .prepare(
+          `
+          SELECT task_id
+          FROM local_runtime_background_tasks
+          WHERE ${clauses.join(' AND ')}
+          ORDER BY task_id ASC
+          LIMIT ?
+        `,
+        )
+        .all(...params) as Array<{ task_id?: string }>;
+      return rows.flatMap((row) => (typeof row.task_id === 'string' ? [row.task_id] : []));
+    });
+  }
+
+  /** Returns the subset of `taskIds` that still exist in the background task table. */
+  async existingTaskIds(taskIds: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(taskIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (unique.length === 0) return new Set();
+    return this.withDb((db) => {
+      const placeholders = unique.map(() => '?').join(', ');
+      const rows = db
+        .prepare(
+          `SELECT task_id FROM local_runtime_background_tasks WHERE task_id IN (${placeholders})`,
+        )
+        .all(...unique) as Array<{ task_id?: string }>;
+      return new Set(rows.flatMap((row) => (typeof row.task_id === 'string' ? [row.task_id] : [])));
+    });
+  }
+
+  /** Deletes settled task rows and their lifecycle events atomically. */
+  async deleteSettled(taskIds: readonly string[]): Promise<number> {
+    const unique = [...new Set(taskIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (unique.length === 0) return 0;
+    return this.withDb((db) =>
+      runInImmediateTransaction(db, () => {
+        const placeholders = unique.map(() => '?').join(', ');
+        db.prepare(
+          `DELETE FROM local_runtime_background_task_events WHERE task_id IN (${placeholders})`,
+        ).run(...unique);
+        const result = db
+          .prepare(
+            `DELETE FROM local_runtime_background_tasks
+             WHERE task_id IN (${placeholders})
+               AND status IN ('succeeded', 'failed', 'canceled', 'lost')`,
+          )
+          .run(...unique) as { changes?: number };
+        return typeof result.changes === 'number' ? result.changes : 0;
+      }),
+    );
+  }
+
   private withDb<T>(fn: (db: DatabaseLike) => T): T {
     return withLocalRuntimeDb(this.dataDir, fn);
   }
@@ -306,6 +418,55 @@ export class FsLocalTaskOutputStore implements TaskOutputStore {
     const file = this.summaryFile(taskId);
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, summary, 'utf8');
+  }
+
+  /** Lists valid task directory names under `<dataDir>/background-tasks`. */
+  async listTaskIds(): Promise<string[]> {
+    const root = path.join(resolveDataDir(this.dataDir), 'background-tasks');
+    try {
+      const rootInfo = await lstat(root);
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) return [];
+      const entries = await readdir(root, { withFileTypes: true });
+      return entries
+        .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && TASK_ID_PATTERN.test(entry.name))
+        .map((entry) => entry.name)
+        .sort();
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Removes `<dataDir>/background-tasks/<taskId>`.
+   * When `unchangedSinceMs` is provided (orphan directory sweep), the directory
+   * is removed only if the directory itself and every regular file inside it
+   * have `mtimeMs < unchangedSinceMs`.
+   */
+  async remove(
+    taskId: string,
+    options: { readonly unchangedSinceMs?: number } = {},
+  ): Promise<{ readonly removed: boolean; readonly bytes: number }> {
+    const dir = this.taskDir(taskId);
+    let info;
+    try {
+      info = await lstat(dir);
+    } catch (error) {
+      if (isMissingPath(error)) {
+        return { removed: options.unchangedSinceMs === undefined, bytes: 0 };
+      }
+      return { removed: false, bytes: 0 };
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      return { removed: false, bytes: 0 };
+    }
+    const inspected = await inspectDirectoryForRemoval(dir, info.mtimeMs, options.unchangedSinceMs);
+    if (!inspected.eligible) return { removed: false, bytes: 0 };
+    try {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      return { removed: true, bytes: inspected.bytes };
+    } catch {
+      return { removed: false, bytes: 0 };
+    }
   }
 
   private outputFile(taskId: string): string {
@@ -426,4 +587,54 @@ async function mtimeMs(file: string): Promise<number | undefined> {
 
 function resolveDataDir(dataDir: DataDirInput): string {
   return typeof dataDir === 'function' ? dataDir() : dataDir;
+}
+
+function isMissingPath(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT');
+}
+
+async function inspectDirectoryForRemoval(
+  dir: string,
+  dirMtimeMs: number,
+  unchangedSinceMs: number | undefined,
+  depth = 4,
+): Promise<{ readonly eligible: boolean; readonly bytes: number }> {
+  if (unchangedSinceMs !== undefined && dirMtimeMs >= unchangedSinceMs) {
+    return { eligible: false, bytes: 0 };
+  }
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return { eligible: false, bytes: 0 };
+  }
+  let bytes = 0;
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) return { eligible: false, bytes: 0 };
+    const childPath = path.join(dir, entry.name);
+    let childInfo;
+    try {
+      childInfo = await lstat(childPath);
+    } catch (error) {
+      if (isMissingPath(error)) continue;
+      return { eligible: false, bytes: 0 };
+    }
+    if (unchangedSinceMs !== undefined && childInfo.mtimeMs >= unchangedSinceMs) {
+      return { eligible: false, bytes: 0 };
+    }
+    if (childInfo.isFile()) {
+      bytes += childInfo.size;
+    } else if (childInfo.isDirectory()) {
+      if (depth <= 0) return { eligible: false, bytes: 0 };
+      const nested = await inspectDirectoryForRemoval(
+        childPath,
+        childInfo.mtimeMs,
+        unchangedSinceMs,
+        depth - 1,
+      );
+      if (!nested.eligible) return { eligible: false, bytes: 0 };
+      bytes += nested.bytes;
+    }
+  }
+  return { eligible: true, bytes };
 }

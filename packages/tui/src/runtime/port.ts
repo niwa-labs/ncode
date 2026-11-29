@@ -387,6 +387,27 @@ export interface TuiConfigurationPort extends McodeProviderRuntimePort {
   selectSessionModel(model: TuiModelSelection, sessionId: string): Promise<boolean>;
   /** Stars or unstars a model; resolves false when favorites are unavailable. */
   setModelFavorite?(model: TuiModelSelection, favorite: boolean): Promise<boolean>;
+  getAdvisorEnabled?(): Promise<boolean>;
+  setAdvisorEnabled?(enabled: boolean): Promise<boolean>;
+  getAdvisor?(sessionId?: string): Promise<TuiAdvisorState>;
+  selectAdvisor?(selection: TuiAdvisorSelection, sessionId?: string): Promise<TuiAdvisorState>;
+  selectSessionAdvisor?(selection: TuiAdvisorSelection, sessionId: string): Promise<TuiAdvisorState>;
+}
+
+export interface TuiAdvisorState {
+  readonly enabled: boolean;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly thinking?: { readonly effort: string };
+  readonly contextLimit?: number;
+}
+
+export interface TuiAdvisorSelection {
+  readonly enabled: boolean;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly thinking?: { readonly effort?: string } | null;
+  readonly contextLimit?: number;
 }
 
 export interface TuiAccountStatusOptions {
@@ -426,7 +447,94 @@ export interface TuiInspectionPort {
   listSkills(agentName?: string, keyword?: string, workspaceDir?: string): Promise<TuiSkillList>;
   listMcpServers(keyword?: string, sessionId?: string): Promise<TuiMcpServer[]>;
   inspectProjectMcp(sessionId: string): Promise<TuiProjectMcpPreview | undefined>;
+  listMcpAuthStates?(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }): Promise<readonly TuiMcpAuthTargetState[]>;
+  testMcpAuth?(target: TuiMcpAuthTarget): Promise<TuiMcpAuthTestResult>;
+  startMcpAuth?(input: TuiMcpAuthStartInput): Promise<TuiMcpAuthStartResult>;
+  cancelMcpAuth?(attemptId: string): Promise<{ readonly cancelled: boolean }>;
+  completeMcpAuth?(attemptId: string, redirectUrl: string): Promise<TuiMcpAuthCompleteResult>;
+  clearMcpAuth?(target: TuiMcpAuthTarget): Promise<TuiMcpAuthTargetState>;
+  setMcpUserClientSecret?(
+    serverName: string,
+    secret: string | null,
+  ): Promise<{ readonly configured: boolean }>;
   getContextSnapshot(sessionId: string): Promise<TuiContextSnapshotResponse>;
+}
+
+export type TuiMcpAuthTarget =
+  | { readonly kind: 'user'; readonly serverName: string }
+  | { readonly kind: 'project'; readonly serverName: string; readonly workspaceRoot: string }
+  | {
+      readonly kind: 'plugin';
+      readonly serverName: string;
+      readonly pluginName: string;
+      readonly pluginMarketplace?: string;
+    };
+
+export type TuiMcpAuthState =
+  | 'unknown'
+  | 'not_required'
+  | 'static'
+  | 'needs_auth'
+  | 'needs_reauth'
+  | 'authorizing'
+  | 'authorized'
+  | 'failed';
+
+export interface TuiMcpAuthTargetState {
+  readonly target: TuiMcpAuthTarget;
+  readonly authState: TuiMcpAuthState;
+  readonly trust: 'trusted' | 'confirm';
+  readonly serverOrigin?: string;
+  readonly reason?: string;
+  readonly missingScopes?: readonly string[];
+  readonly attemptId?: string;
+  readonly lastAttemptId?: string;
+  readonly lastAttemptOutcome?: 'authorized' | 'failed' | 'cancelled';
+  readonly lastAttemptErrorCode?: string;
+  readonly clientSecretConfigured?: boolean;
+}
+
+export interface TuiMcpAuthConfirmation {
+  readonly sourceLabel: string;
+  readonly serverOrigin: string;
+  readonly issuer: string;
+  readonly authorizationHost?: string;
+  readonly clientId: string;
+  readonly confirmationToken: string;
+}
+
+export interface TuiMcpAuthStartInput {
+  readonly target: TuiMcpAuthTarget;
+  readonly forceReauth?: boolean;
+  readonly confirmationToken?: string;
+}
+
+export type TuiMcpAuthStartResult =
+  | { readonly status: 'authorized'; readonly state: TuiMcpAuthTargetState }
+  | {
+      readonly status: 'confirm';
+      readonly confirmation: TuiMcpAuthConfirmation;
+      readonly state: TuiMcpAuthTargetState;
+    }
+  | {
+      readonly status: 'pending';
+      readonly attemptId: string;
+      readonly authorizationUrl: string;
+      readonly redirectUrl: string;
+      readonly state: TuiMcpAuthTargetState;
+    };
+
+export interface TuiMcpAuthCompleteResult {
+  readonly state: TuiMcpAuthTargetState;
+  readonly errorCode?: string;
+}
+
+export interface TuiMcpAuthTestResult {
+  readonly state: TuiMcpAuthTargetState;
+  readonly errorCode?: string;
 }
 
 export type TuiContextComponentKind =
