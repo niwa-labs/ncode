@@ -328,7 +328,8 @@ function inspectTurnIngressAllocator(
     return { previousState: 'missing', highWater };
   }
   if (rows.length > 1) {
-    return { previousState: 'malformed', highWater };
+    const maxValidSeq = rows.reduce((max, row) => Math.max(max, safeHighWater(row.seq)), 0);
+    return { previousState: 'malformed', highWater: Math.max(highWater, maxValidSeq) };
   }
   const rawSeq = rows[0]?.seq;
   if (typeof rawSeq !== 'number' || !Number.isSafeInteger(rawSeq) || rawSeq < 0) {
@@ -359,12 +360,17 @@ function repairTurnIngressAllocator(
     .transaction((): TurnIngressAllocatorRepairResult | undefined => {
       const inspection = inspectTurnIngressAllocator(database);
       if (!inspection) return undefined;
-      if (inspection.previousState === 'missing') {
+      if (inspection.previousState === 'missing' || inspection.previousState === 'malformed') {
+        if (inspection.previousState === 'malformed') {
+          database.rawDb
+            .prepare('DELETE FROM sqlite_sequence WHERE name = ?')
+            .run(TURN_INGRESS_SEQUENCE_TABLE);
+        }
         database.rawDb
           .prepare('INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)')
           .run(TURN_INGRESS_SEQUENCE_TABLE, inspection.highWater);
         return {
-          previousState: 'missing',
+          previousState: inspection.previousState,
           repairedHighWater: inspection.highWater,
         };
       }

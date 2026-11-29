@@ -135,6 +135,46 @@ describe('turn-sequence allocator repair at database open', () => {
     expect(allocateNextSequence(database, 'turn-next')).toBe(10);
   });
 
+  it('deduplicates duplicate sqlite_sequence rows and replaces numeric-string seq values cleanly', async () => {
+    const { database, dataDir } = await openInitializedDatabase();
+    insertTurnIngress(database, { turnId: 'turn-1', sessionId: 'sess-1', acceptedSequence: 9 });
+    database.rawDb
+      .prepare('INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)')
+      .run(SEQUENCE_TABLE, 4);
+    database.rawDb
+      .prepare('INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)')
+      .run(SEQUENCE_TABLE, 15);
+
+    const dupResult = await initializeDatabase({ database, dataDir });
+    expect(dupResult.repairedTurnIngressAllocator).toEqual({
+      previousState: 'malformed',
+      repairedHighWater: 15,
+    });
+    const rowsAfterDup = database.rawDb
+      .prepare('SELECT seq FROM sqlite_sequence WHERE name = ?')
+      .all(SEQUENCE_TABLE);
+    expect(rowsAfterDup).toEqual([{ seq: 15 }]);
+
+    // Subsequent open must be healthy and take zero write transaction.
+    const txSpyHealthy = vi.spyOn(database.rawDb, 'transaction');
+    const secondResult = await initializeDatabase({ database, dataDir });
+    expect(secondResult.repairedTurnIngressAllocator).toBeUndefined();
+    expect(txSpyHealthy).not.toHaveBeenCalled();
+    txSpyHealthy.mockRestore();
+
+    // A string-typed numeric seq >= highWater must also be replaced with a clean integer row.
+    database.rawDb.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(SEQUENCE_TABLE);
+    database.rawDb
+      .prepare('INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)')
+      .run(SEQUENCE_TABLE, '25');
+    const strResult = await initializeDatabase({ database, dataDir });
+    expect(strResult.repairedTurnIngressAllocator).toEqual({
+      previousState: 'malformed',
+      repairedHighWater: 9,
+    });
+    expect(readSequenceRow(database)).toEqual({ seq: 9 });
+  });
+
   it('leaves an equal or ahead sqlite_sequence row untouched and takes no write transaction', async () => {
     const { database, dataDir } = await openInitializedDatabase();
     insertTurnIngress(database, { turnId: 'turn-1', sessionId: 'sess-1', acceptedSequence: 5 });
