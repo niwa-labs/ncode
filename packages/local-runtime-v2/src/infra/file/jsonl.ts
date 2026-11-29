@@ -4,7 +4,9 @@ import { constants as fsConstants } from 'node:fs';
 import { link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-const RENAME_RETRY_DELAYS_MS = [50, 100, 150] as const;
+import { logger } from '../logging/index.js';
+
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800] as const;
 const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 interface AppendAttempt {
@@ -425,7 +427,9 @@ async function openExistingAppendTarget(
 ): Promise<Awaited<ReturnType<typeof open>> | undefined> {
   try {
     // String append flags include O_CREAT; numeric flags let an absent target take the staged path.
-    return await open(filePath, fsConstants.O_RDWR | fsConstants.O_APPEND);
+    return await withTransientRetry('append-open', filePath, () =>
+      open(filePath, fsConstants.O_RDWR | fsConstants.O_APPEND),
+    );
   } catch (error) {
     if (hasErrorCode(error, 'ENOENT')) return undefined;
     throw error;
@@ -559,24 +563,79 @@ function hasErrorCode(error: unknown, code: string): boolean {
   );
 }
 
+type TransientFileOperation = 'rename' | 'append-open' | 'link-probe';
+
+interface TransientFileContentionEvent {
+  readonly operation: TransientFileOperation;
+  readonly filePath: string;
+  readonly code: string | undefined;
+  readonly attempts: number;
+  readonly waitedMs: number;
+  readonly outcome: 'recovered' | 'exhausted' | 'failed';
+}
+
 async function renameWithRetries(temporaryPath: string, filePath: string): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
+  await withTransientRetry('rename', filePath, () => rename(temporaryPath, filePath));
+}
+
+async function withTransientRetry<T>(
+  operation: TransientFileOperation,
+  filePath: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  let waitedMs = 0;
+  let lastCode: string | undefined;
+  for (let attempt = 1; ; attempt += 1) {
     try {
-      await rename(temporaryPath, filePath);
-      return;
+      const result = await action();
+      logTransientFileContention({
+        operation,
+        filePath,
+        code: lastCode,
+        attempts: attempt,
+        waitedMs,
+        outcome: 'recovered',
+      });
+      return result;
     } catch (error) {
-      const delayMs = RENAME_RETRY_DELAYS_MS[attempt];
-      if (!isTransientRenameError(error) || delayMs === undefined) throw error;
+      const code = transientErrorCode(error);
+      const delayMs = code === undefined ? undefined : RENAME_RETRY_DELAYS_MS[attempt - 1];
+      if (delayMs === undefined) {
+        logTransientFileContention({
+          operation,
+          filePath,
+          code: code ?? lastCode,
+          attempts: attempt,
+          waitedMs,
+          outcome: code ? 'exhausted' : 'failed',
+        });
+        throw error;
+      }
+      lastCode = code;
       await sleep(delayMs);
+      waitedMs += delayMs;
     }
   }
 }
 
-function isTransientRenameError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    TRANSIENT_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? '')
+function transientErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && TRANSIENT_RENAME_CODES.has(code) ? code : undefined;
+}
+
+function logTransientFileContention(event: TransientFileContentionEvent): void {
+  if (event.code === undefined) return;
+  logger.warn(
+    {
+      operation: event.operation,
+      code: event.code,
+      attempts: event.attempts,
+      waited_ms: event.waitedMs,
+      outcome: event.outcome,
+      file: basename(event.filePath),
+    },
+    '[jsonl] file held by another process',
   );
 }
 

@@ -1196,6 +1196,7 @@
     "packages/local-runtime-v2/src/infra/file/canonical-history-jsonl.ts",
     "packages/local-runtime-v2/src/infra/file/canonical-history-source.ts",
     "packages/local-runtime-v2/src/infra/file/canonical-history.ts",
+    "packages/local-runtime-v2/src/infra/file/jsonl.test.ts",
     "packages/local-runtime-v2/src/infra/file/jsonl.ts",
     "packages/local-runtime-v2/src/infra/git/fork-worktree-adapter.ts",
     "packages/local-runtime-v2/src/infra/legacy-db/agent-source.ts",
