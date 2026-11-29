@@ -1,4 +1,14 @@
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
 import spawn from 'cross-spawn';
 import { parseMcodeVersion } from './release.js';
@@ -343,10 +353,30 @@ export function bindMcodeNpmCommandToRuntime(
   ];
   const npmCli =
     candidates.find((file) => existsSync(file) && statSync(file).isFile()) ??
-    resolvePnpmNpmShim(npmExecutable);
+    resolvePnpmNpmShim(npmExecutable) ??
+    resolveBundledNpmCli(npmExecutable, runtimeExecutable);
   if (!npmCli)
     throw new Error(`Cannot locate npm-cli.js for the owned npm executable: ${command.executable}`);
   return { ...command, executable: runtimeExecutable, args: [npmCli, ...command.args] };
+}
+
+function resolveBundledNpmCli(
+  npmExecutable: string,
+  runtimeExecutable: string,
+): string | undefined {
+  const fd = openSync(npmExecutable, 'r');
+  const head = Buffer.alloc(2);
+  try {
+    readSync(fd, head, 0, 2, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (head.toString('latin1') === '#!') return undefined;
+  const runtimeDirectory = path.dirname(runtimeExecutable);
+  return [
+    path.join(runtimeDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(runtimeDirectory, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ].find((file) => existsSync(file) && statSync(file).isFile());
 }
 
 function resolvePnpmNpmShim(npmExecutable: string): string | undefined {

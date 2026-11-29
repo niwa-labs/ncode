@@ -167,6 +167,61 @@ describe('installer-owned npm runtime binding', () => {
       expect(() => bind(path.join(root, 'npm'))).toThrow();
     });
   });
+
+  it.each([
+    ['runtime/bin/node', 'runtime/lib/node_modules/npm/bin/npm-cli.js'],
+    ['runtime/node.exe', 'runtime/node_modules/npm/bin/npm-cli.js'],
+  ])(
+    'falls back to bundled npm under %s when PATH npm is a non-shebang binary',
+    async (runtimePath, cliPath) => {
+      await withLayout((_root, write) => {
+        const binaryNpm = write('vite-plus/bin/npm', '\x7fELF\x02\x01\x01\x00');
+        const runtime = write(runtimePath, '');
+        const cli = write(cliPath, '');
+        expect(
+          bindMcodeNpmCommandToRuntime(
+            {
+              executable: binaryNpm,
+              args: ['view', '@minimax-ai/code@latest', '--json'],
+              display: 'owned npm',
+            },
+            runtime,
+          ),
+        ).toEqual({
+          executable: runtime,
+          args: [cli, 'view', '@minimax-ai/code@latest', '--json'],
+          display: 'owned npm',
+        });
+      });
+    },
+  );
+
+  it('does not fall back to bundled npm when npm is a shebang script shim', async () => {
+    await withLayout((_root, write) => {
+      const scriptNpm = write('shims/npm', '#!/bin/sh\nexec npm "$@"\n');
+      const runtime = write('runtime/bin/node', '');
+      write('runtime/lib/node_modules/npm/bin/npm-cli.js', '');
+      expect(() =>
+        bindMcodeNpmCommandToRuntime(
+          { executable: scriptNpm, args: ['--version'], display: 'owned npm' },
+          runtime,
+        ),
+      ).toThrow('Cannot locate npm-cli.js for the owned npm executable');
+    });
+  });
+
+  it('still throws when PATH npm is a binary and the runtime has no bundled npm', async () => {
+    await withLayout((_root, write) => {
+      const binaryNpm = write('vite-plus/bin/npm', '\xcf\xfa\xed\xfe');
+      const runtime = write('runtime/bin/node', '');
+      expect(() =>
+        bindMcodeNpmCommandToRuntime(
+          { executable: binaryNpm, args: ['--version'], display: 'owned npm' },
+          runtime,
+        ),
+      ).toThrow('Cannot locate npm-cli.js for the owned npm executable');
+    });
+  });
 });
 
 describe('McodeUpdateApplication', () => {
