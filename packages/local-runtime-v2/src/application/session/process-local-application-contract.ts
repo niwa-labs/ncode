@@ -151,6 +151,13 @@ export interface LocalRuntimeApplication {
     | "configureSessionServers"
     | "clearSessionServers"
     | "inspectProjectMcp"
+    | "listMcpAuthStates"
+    | "testMcpAuth"
+    | "startMcpAuth"
+    | "cancelMcpAuth"
+    | "completeMcpAuth"
+    | "clearMcpAuth"
+    | "setMcpUserClientSecret"
   >;
   readonly questionnaires?: {
     getPending(input: {

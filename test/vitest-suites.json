@@ -613,7 +613,11 @@
       "packages/config/test/advisor-config.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/advisor/advisor.test.ts",
       "packages/tui/test/unit/headless-advisor.test.ts",
-      "packages/tui/test/unit/tui/advisor-flow.test.ts"
+      "packages/tui/test/unit/tui/advisor-flow.test.ts",
+      "packages/agent-modules/mcp/test/connection-pool-auth-provider.test.ts",
+      "packages/local-runtime-v2/test/unit/mcp/oauth-store-and-guard.test.ts",
+      "packages/local-runtime-v2/test/unit/mcp/oauth-config-validation.test.ts",
+      "packages/tui/test/unit/tui/mcp-oauth-panel-and-cli.test.ts"
     ],
     "status-contract": [
       "packages/tui/test/unit/tui-build-mode-contract.test.ts"

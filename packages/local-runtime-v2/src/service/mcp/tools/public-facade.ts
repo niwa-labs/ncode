@@ -10,6 +10,12 @@ import type {
   LocalMcpPublicServerStatus,
   LocalMcpSessionServer,
   LocalMcpRuntimeContext,
+  McpOAuthCompleteResult,
+  McpOAuthStartInput,
+  McpOAuthStartResult,
+  McpOAuthTarget,
+  McpOAuthTargetState,
+  McpOAuthTestResult,
 } from '../contracts.js';
 
 type LocalMcpInspectionOwner = Pick<
@@ -20,7 +26,19 @@ type LocalMcpInspectionOwner = Pick<
   | 'clearSessionServers'
   | 'inspectProjectMcp'
   | 'getSessionMcpServers'
->;
+> &
+  Partial<
+    Pick<
+      LocalMcpService,
+      | 'listMcpAuthStates'
+      | 'testMcpAuth'
+      | 'startMcpAuth'
+      | 'cancelMcpAuth'
+      | 'completeMcpAuth'
+      | 'clearMcpAuth'
+      | 'setMcpUserClientSecret'
+    >
+  >;
 
 export interface ListMcpCapabilitiesReq {
   context?: LocalMcpRuntimeContext;
@@ -108,6 +126,59 @@ export class LocalMcpPublicFacade {
 
   clearSessionServers(sessionId: string): Promise<void> {
     return this.owner.clearSessionServers(sessionId);
+  }
+
+  listMcpAuthStates(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }): Promise<readonly McpOAuthTargetState[]> {
+    if (!this.owner.listMcpAuthStates) return Promise.resolve([]);
+    return this.owner.listMcpAuthStates(options);
+  }
+
+  testMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTestResult> {
+    if (!this.owner.testMcpAuth) {
+      throw new Error('MCP OAuth is not available in this runtime.');
+    }
+    return this.owner.testMcpAuth(target);
+  }
+
+  startMcpAuth(input: McpOAuthStartInput): Promise<McpOAuthStartResult> {
+    if (!this.owner.startMcpAuth) {
+      throw new Error('MCP OAuth is not available in this runtime.');
+    }
+    return this.owner.startMcpAuth(input);
+  }
+
+  cancelMcpAuth(attemptId: string): Promise<{ readonly cancelled: boolean }> {
+    if (!this.owner.cancelMcpAuth) {
+      return Promise.resolve({ cancelled: false });
+    }
+    return this.owner.cancelMcpAuth(attemptId);
+  }
+
+  completeMcpAuth(attemptId: string, redirectUrl: string): Promise<McpOAuthCompleteResult> {
+    if (!this.owner.completeMcpAuth) {
+      throw new Error('MCP OAuth is not available in this runtime.');
+    }
+    return this.owner.completeMcpAuth(attemptId, redirectUrl);
+  }
+
+  clearMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTargetState> {
+    if (!this.owner.clearMcpAuth) {
+      throw new Error('MCP OAuth is not available in this runtime.');
+    }
+    return this.owner.clearMcpAuth(target);
+  }
+
+  setMcpUserClientSecret(
+    serverName: string,
+    secret: string | null,
+  ): Promise<{ readonly configured: boolean }> {
+    if (!this.owner.setMcpUserClientSecret) {
+      throw new Error('MCP OAuth is not available in this runtime.');
+    }
+    return this.owner.setMcpUserClientSecret(serverName, secret);
   }
 }
 

@@ -143,6 +143,13 @@ export const REMOTE_CLI_METHODS = [
 	// MCP
 	'listMcpServers',
 	'inspectProjectMcp',
+	'listMcpAuthStates',
+	'testMcpAuth',
+	'startMcpAuth',
+	'cancelMcpAuth',
+	'completeMcpAuth',
+	'clearMcpAuth',
+	'setMcpUserClientSecret',
 	// provider.* / model provider management (arch §4.3.6 addition)
 	'listUserModelProviders',
 	'listProviderPresets',
@@ -289,6 +296,13 @@ export const REMOTE_CALL_PLANS = {
 	// MCP
 	listMcpServers: { kind: 'raw' },
 	inspectProjectMcp: { kind: 'raw' },
+	listMcpAuthStates: { kind: 'raw' },
+	testMcpAuth: { kind: 'raw' },
+	startMcpAuth: { kind: 'raw' },
+	cancelMcpAuth: { kind: 'raw' },
+	completeMcpAuth: { kind: 'raw' },
+	clearMcpAuth: { kind: 'raw' },
+	setMcpUserClientSecret: { kind: 'raw' },
 	// provider.* / model providers
 	listUserModelProviders: { kind: 'raw' },
 	listProviderPresets: { kind: 'raw' },

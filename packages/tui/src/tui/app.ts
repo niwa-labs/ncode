@@ -771,6 +771,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       chromeFlow?.setLlmRetry(event);
       updateChrome(controller.snapshot());
     },
+    onMcpAuthEvent: (event) => {
+      featureFlow.handleMcpAuthEvent(event);
+    },
     onRetryAvailabilityChanged: (sessionId, retryable) =>
       commandFlow.setSessionRetryable(sessionId, retryable),
     goalFlow,
@@ -965,6 +968,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       planModeFlow.refreshCapabilities().catch(() => undefined),
     ]);
     await goalFlow?.refresh();
+    void featureFlow.announceMcpAuthRequiredOnce(controller.snapshot().session?.sessionId);
   });
   const { openSession, continueLatestSession } = createTuiApplicationSessionActions({
     ready,

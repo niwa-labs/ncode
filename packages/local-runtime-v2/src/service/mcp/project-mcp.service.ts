@@ -113,6 +113,24 @@ export class ProjectMcpRuntime {
     };
   }
 
+  workspaceRootFor(config: LocalMcpServerConfig): string | undefined {
+    return this.bindings.get(config)?.snapshot.document.root;
+  }
+
+  async disconnectMatching(workspaceRoot: string, serverName: string): Promise<void> {
+    const pool = this.pool;
+    if (!pool) return;
+    const disconnects: Promise<void>[] = [];
+    for (const snapshot of this.snapshots.values()) {
+      if (snapshot.document.root !== workspaceRoot) continue;
+      const connectionKey = snapshot.keys.get(serverName);
+      if (connectionKey) {
+        disconnects.push(pool.disconnect(serverName, { connectionKey }));
+      }
+    }
+    await Promise.allSettled(disconnects);
+  }
+
   signal(config: LocalMcpServerConfig): AbortSignal | undefined {
     return this.bindings.get(config)?.snapshot.abort.signal;
   }

@@ -2,6 +2,7 @@ import { buildMcpToolRuntimeName } from '@mavis/mcp';
 
 import type { TransportConfig } from '@mavis/mcp/runtime/types';
 import type { LocalMcpServerConfig, LocalMcpToolInfo } from '../contracts.js';
+import { normalizeMcpOAuthConfigLenient } from '../oauth/index.js';
 import { isBuiltinMatrixConfig } from './builtin-matrix.js';
 
 export function hasLocalCallAdapter(config: LocalMcpServerConfig): boolean {
@@ -55,7 +56,9 @@ export function normalizeServerConfig(config: Record<string, unknown>): LocalMcp
     ...(readRecord(config['env']) ? { env: readStringRecord(config['env']) } : {}),
     ...(readString(config['url']) ? { url: readString(config['url']) } : {}),
     ...(readTransport(config['type']) ? { type: readTransport(config['type']) } : {}),
-    ...(readRecord(config['auth']) ? { auth: readRecord(config['auth']) } : {}),
+    ...(normalizeMcpOAuthConfigLenient(config['oauth'])
+      ? { oauth: normalizeMcpOAuthConfigLenient(config['oauth']) }
+      : {}),
     enabled: config['enabled'] !== false,
     configured: config['configured'] !== false,
     builtin: config['builtin'] === true,

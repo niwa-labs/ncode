@@ -4,6 +4,7 @@ import { createMcpRuntimeLogger } from './logging.js';
 import { McpConnectionPool } from '@mavis/mcp/runtime/connection-pool';
 import type { McpRuntimeLogger } from '@mavis/mcp/runtime/types';
 import type {
+  McpAuthService,
   McpRuntimeCapability,
   McpSettingsService,
   McpServerConfig,
@@ -12,9 +13,16 @@ import type {
 import { LocalMcpService } from './runtime/local-mcp.service.js';
 import { resolveMatrixMcpStdioEntrypoint } from './runtime/builtin-matrix.js';
 import { LocalMcpPublicFacade } from './tools/public-facade.js';
+import {
+  McpOAuthFileStore,
+  McpOAuthManager,
+  type McpOAuthEventPublisher,
+} from './oauth/index.js';
 
 export interface InitializedMcpService {
   readonly service: McpSettingsService;
+  readonly auth: McpAuthService;
+  readonly oauthManager: McpOAuthManager;
   readonly runtime: LocalMcpService;
   readonly public: LocalMcpPublicFacade;
   readonly capability: McpRuntimeCapability;
@@ -32,6 +40,7 @@ export interface InitializeMcpServiceOptions {
   readonly diagnostics?: ObservabilityLogger;
   readonly metrics?: Pick<MetricsClient, 'counter' | 'histogram'>;
   readonly fetchImpl?: typeof fetch;
+  readonly publishGlobalEvent?: McpOAuthEventPublisher;
   /** Internal old-consumer binding; not a public host factory override. */
   readonly bindRuntime?: (capability: McpRuntimeCapability) => () => void;
 }
@@ -40,6 +49,18 @@ export function initializeMcpService(options: InitializeMcpServiceOptions): Init
   let runtime: LocalMcpService;
   const metrics = options.metrics;
   const logger = createMcpRuntimeLogger(options.diagnostics, options.logger);
+  const oauthStore = new McpOAuthFileStore(options.dataDir, {
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+  });
+  const oauthManager = new McpOAuthManager({
+    store: oauthStore,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+    ...(options.publishGlobalEvent ? { publishGlobalEvent: options.publishGlobalEvent } : {}),
+    onCredentialsChanged: async (binding) => {
+      await runtime?.disconnectForOAuthBinding(binding);
+    },
+  });
   const pool = options.enableLiveMcp
     ? new McpConnectionPool(
         {
@@ -62,6 +83,7 @@ export function initializeMcpService(options: InitializeMcpServiceOptions): Init
   runtime = new LocalMcpService(() => options.dataDir, {
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
     ...(pool ? { connectionPool: pool } : {}),
+    oauthManager,
     builtinMatrix: {
       enabled: options.builtinMatrix && Boolean(resolveMatrixMcpStdioEntrypoint()),
       webSearchOnly: options.matrixWebSearchOnly,
@@ -77,21 +99,35 @@ export function initializeMcpService(options: InitializeMcpServiceOptions): Init
     setEnabled: (name, enabled) => runtime.setConfiguredServerEnabled(name, enabled),
     test: (name) => runtime.testConfiguredServer(name),
   };
+  const auth: McpAuthService = {
+    list: (opts) => runtime.listMcpAuthStates(opts),
+    test: (target) => runtime.testMcpAuth(target),
+    start: (input) => runtime.startMcpAuth(input),
+    cancel: (attemptId) => runtime.cancelMcpAuth(attemptId),
+    complete: (attemptId, redirectUrl) => runtime.completeMcpAuth(attemptId, redirectUrl),
+    clear: (target) => runtime.clearMcpAuth(target),
+    setUserClientSecret: (serverName, secret) =>
+      runtime.setMcpUserClientSecret(serverName, secret),
+  };
   const capability: McpRuntimeCapability = runtime;
   const unbind = options.bindRuntime?.(capability);
   let closePromise: Promise<void> | undefined;
   return {
     service,
+    auth,
+    oauthManager,
     runtime,
     public: new LocalMcpPublicFacade(runtime),
     capability,
     // Reservations are built from the local configuration. Remote discovery remains lazy and bounded.
     ready: async () => {
+      await oauthStore.reapUnused().catch(() => undefined);
       await runtime.listServers();
     },
     close: () => {
       closePromise ??= (async () => {
         unbind?.();
+        await oauthManager.close().catch(() => undefined);
         await runtime.close();
       })();
       return closePromise;
@@ -116,6 +152,7 @@ function mutableConfig(config: McpServerConfig): ConfiguredMcpServerInput {
         transport: config.transport,
         url: config.url,
         ...(config.headers === undefined ? {} : { headers: { ...config.headers } }),
+        ...(config.oauth === undefined ? {} : { oauth: { ...config.oauth } }),
         ...common,
       };
 }

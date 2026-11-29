@@ -13,6 +13,7 @@
  * types now come from pi-mcp.
  */
 import type {
+  AuthProvider,
   CallToolResult,
   McpClient,
   McpTransport,
@@ -137,6 +138,10 @@ export interface McpConnectionTokenOverrides {
   headers?: Record<string, string>;
   /** Bearer token source for http/sse auth. Read per request; never persisted by the pool. */
   tokenProvider?: McpTokenProvider;
+  /** Full pi-mcp AuthProvider (e.g. OAuth 2.1 provider). Takes precedence over tokenProvider. */
+  authProvider?: AuthProvider;
+  /** Optional per-connection fetch wrapper (e.g. private-network guard for project/plugin servers). */
+  fetchImpl?: typeof fetch;
 }
 
 export interface McpCallOptions {

@@ -522,6 +522,41 @@ export class TuiProductAccess {
       .listMcpServers(request);
     return result.servers as TuiMcpServer[];
   }
+
+  listMcpAuthStates(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }) {
+    return this.context.service("mcp.auth.list").listMcpAuthStates(options);
+  }
+
+  testMcpAuth(target: import("../port.js").TuiMcpAuthTarget) {
+    return this.context.service("mcp.auth.test").testMcpAuth(target);
+  }
+
+  startMcpAuth(input: import("../port.js").TuiMcpAuthStartInput) {
+    return this.context.service("mcp.auth.start").startMcpAuth(input);
+  }
+
+  cancelMcpAuth(attemptId: string) {
+    return this.context.service("mcp.auth.cancel").cancelMcpAuth(attemptId);
+  }
+
+  completeMcpAuth(attemptId: string, redirectUrl: string) {
+    return this.context
+      .service("mcp.auth.complete")
+      .completeMcpAuth({ attemptId, redirectUrl });
+  }
+
+  clearMcpAuth(target: import("../port.js").TuiMcpAuthTarget) {
+    return this.context.service("mcp.auth.clear").clearMcpAuth(target);
+  }
+
+  setMcpUserClientSecret(serverName: string, secret: string | null) {
+    return this.context
+      .service("mcp.auth.client-secret")
+      .setMcpUserClientSecret({ serverName, secret });
+  }
 }
 
 function modelRequest(model: TuiModelSelection): {

@@ -427,6 +427,9 @@
       "@mavis/mcp": [
         "./packages/agent-modules/mcp/src/index.ts"
       ],
+      "@mavis/mcp/oauth": [
+        "./packages/agent-modules/mcp/src/oauth.ts"
+      ],
       "@mavis/mcp/runtime/connection-pool": [
         "./packages/agent-modules/mcp/src/runtime/connection-pool.ts"
       ],

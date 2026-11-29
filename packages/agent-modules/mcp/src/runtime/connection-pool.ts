@@ -33,7 +33,6 @@ import { pathToFileURL } from 'node:url';
 import {
   type AuthProvider,
   type McpClientOptions,
-  McpAuthRequiredError,
   McpClient,
   type McpRequestOptions,
   type McpTransport,
@@ -42,6 +41,7 @@ import {
   type ResourceTemplate,
   type Tool,
 } from '@earendil-works/pi-mcp';
+import { findMcpAuthRequiredError } from '../oauth.js';
 import { createBearerAuthProvider } from './transport/auth.js';
 import { describeMcpCallError } from './call-error.js';
 import { createTransport } from './transport/factory.js';
@@ -365,6 +365,7 @@ export class McpConnectionPool {
         if (this.markNeedsAuthIfRequired(conn, err)) {
           throw new Error(
             `MCP tool call failed: MCP server "${serverName}" requires sign-in (run /mcp to sign in)`,
+            { cause: err },
           );
         }
         // Upstream 0.7.2 call-error classification: attach the machine-readable
@@ -542,6 +543,7 @@ export class McpConnectionPool {
         if (this.markNeedsAuthIfRequired(conn, err)) {
           throw new Error(
             `MCP request failed: MCP server "${serverName}" requires sign-in (run /mcp to sign in)`,
+            { cause: err },
           );
         }
         throw err instanceof Error ? err : new Error(String(err));
@@ -728,9 +730,10 @@ export class McpConnectionPool {
     const transportOverrides = { ...(tokenOverrides ?? {}) };
     delete transportOverrides.serverOverride;
     const authProvider = this.resolveAuthProvider(tokenOverrides);
+    const effectiveFetch = tokenOverrides?.fetchImpl ?? this.fetchImpl;
     const transport = this.createTransportImpl(server.transport, {
       ...transportOverrides,
-      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      ...(effectiveFetch ? { fetchImpl: effectiveFetch } : {}),
       ...(authProvider ? { authProvider } : {}),
       ...(this.stderrObservers.size > 0 ? { onStderrChunk: this.stderrChunkHandler(serverName) } : {}),
     });
@@ -852,13 +855,20 @@ export class McpConnectionPool {
           error: toErrorMessage(closeError),
         });
       }
-      throw new Error(`Failed to connect to MCP server "${serverName}": ${toErrorMessage(error)}`);
+      const authError = findMcpAuthRequiredError(error);
+      if (authError) {
+        throw authError;
+      }
+      throw new Error(`Failed to connect to MCP server "${serverName}": ${toErrorMessage(error)}`, {
+        cause: error,
+      });
     }
   }
 
   private resolveAuthProvider(
     tokenOverrides: McpConnectionTokenOverrides | undefined,
   ): AuthProvider | undefined {
+    if (tokenOverrides?.authProvider) return tokenOverrides.authProvider;
     const tokenProvider = tokenOverrides?.tokenProvider;
     if (!tokenProvider) return undefined;
     return createBearerAuthProvider({ token: tokenProvider });
@@ -899,10 +909,7 @@ export class McpConnectionPool {
 
   /** True when the error is an auth rejection worth a `needs-auth` marking. */
   private markNeedsAuthIfRequired(conn: McpConnection, error: unknown): boolean {
-    const authRequired =
-      error instanceof McpAuthRequiredError ||
-      (error instanceof Error && error.name === 'McpOAuthAuthorizationRequiredError');
-    if (!authRequired) return false;
+    if (!findMcpAuthRequiredError(error)) return false;
     conn.state = 'needs-auth';
     conn.error = 'MCP server requires authentication';
     return true;
@@ -951,9 +958,10 @@ export class McpConnectionPool {
       if (this.markNeedsAuthIfRequired(conn, error)) {
         throw new Error(
           `MCP list tools failed: MCP server "${conn.name}" requires sign-in (run /mcp to sign in)`,
+          { cause: error },
         );
       }
-      throw new Error(`MCP list tools failed: ${toErrorMessage(error)}`);
+      throw new Error(`MCP list tools failed: ${toErrorMessage(error)}`, { cause: error });
     }
   }
 

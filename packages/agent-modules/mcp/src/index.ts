@@ -52,6 +52,12 @@ export {
 // protocol types/errors from one specifier instead of importing the vendored
 // package directly.
 export {
+  findMcpAuthRequiredError,
+  isMcpAuthRequiredError,
+} from './oauth.js';
+
+export {
+  type AuthProvider,
   McpAuthRequiredError,
   McpClient,
   type McpClientOptions,

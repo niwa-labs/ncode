@@ -705,6 +705,37 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   ): Promise<TuiMcpServer[]> {
     return this.productAccess.listMcpServers(keyword, sessionId);
   }
+
+  listMcpAuthStates(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }) {
+    return this.productAccess.listMcpAuthStates(options);
+  }
+
+  testMcpAuth(target: import("./port.js").TuiMcpAuthTarget) {
+    return this.productAccess.testMcpAuth(target);
+  }
+
+  startMcpAuth(input: import("./port.js").TuiMcpAuthStartInput) {
+    return this.productAccess.startMcpAuth(input);
+  }
+
+  cancelMcpAuth(attemptId: string) {
+    return this.productAccess.cancelMcpAuth(attemptId);
+  }
+
+  completeMcpAuth(attemptId: string, redirectUrl: string) {
+    return this.productAccess.completeMcpAuth(attemptId, redirectUrl);
+  }
+
+  clearMcpAuth(target: import("./port.js").TuiMcpAuthTarget) {
+    return this.productAccess.clearMcpAuth(target);
+  }
+
+  setMcpUserClientSecret(serverName: string, secret: string | null) {
+    return this.productAccess.setMcpUserClientSecret(serverName, secret);
+  }
   listInstalledPlugins(
     input?: Parameters<TuiPluginAccess["listInstalledPlugins"]>[0],
   ) {

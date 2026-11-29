@@ -68,6 +68,8 @@ export const GLOBAL_EVENT_ROUTES = {
 	'workspace.git.changed': 'session',
 	'turn.prompt_suggestion.status': 'session',
 	'turn.prompt_suggestion.generated': 'session',
+	'mcp.auth_required': 'catalog',
+	'mcp.auth_updated': 'catalog',
 } as const satisfies Record<GlobalEventType, GlobalEventRoute>;
 
 /** Classify one event type; `'unknown'` types follow the fail-open rule. */

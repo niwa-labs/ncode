@@ -5,9 +5,13 @@ import { dirname } from 'node:path';
 import type { LocalMcpServerConfig } from '../contracts.js';
 import { LocalMcpSettingsError } from '../errors.js';
 import { readRecord, normalizeServerName, normalizeServerConfig } from './config.js';
+import { createLogger } from '@mavis/logging';
 import { isRetiredLegacyMatrixMcpServerConfig } from './builtin-matrix.js';
 import { isRetiredLegacyCuMcpServerConfig } from './retired-cu.js';
 import { assertStoredMcpServerConfig, replacementFileMode } from './settings-config.js';
+
+const logger = createLogger('local-runtime-v2.mcp');
+const legacyAuthLogged = new Set<string>();
 
 export interface LocalMcpFile extends Record<string, unknown> {
   mcpServers: Record<string, LocalMcpServerConfig>;
@@ -99,9 +103,17 @@ function normalizeDocument(root: Record<string, unknown>, failClosed: boolean) {
     if (failClosed && normalizedNames.has(serverName))
       throw new SyntaxError('MCP server names must remain unique after normalization.');
     normalizedNames.add(serverName);
+    const cleanedRaw = { ...rawConfig };
+    if (Object.hasOwn(cleanedRaw, 'auth')) {
+      delete cleanedRaw['auth'];
+      if (!legacyAuthLogged.has(serverName)) {
+        legacyAuthLogged.add(serverName);
+        logger.warn('mcp.config.legacy_auth_ignored', { serverName });
+      }
+    }
     const normalizedConfig = {
-      ...rawConfig,
-      ...normalizeServerConfig(rawConfig),
+      ...cleanedRaw,
+      ...normalizeServerConfig(cleanedRaw),
     } as LocalMcpServerConfig;
     if (isRetiredServer(serverName, normalizedConfig)) {
       retiredLegacyServer = true;

@@ -55,6 +55,7 @@ export function initializePluginService(
   const createPluginMcpRuntime = () =>
     new PluginMcpRuntime({
       names: compatibility.mcp.getRuntimeNameRegistry(),
+      ...(compatibility.mcpAuthPort ? { authPort: compatibility.mcpAuthPort } : {}),
       logger: {
         info: (message, fields) =>
           compatibility.logger.info(fields ?? {}, message),
@@ -191,6 +192,9 @@ export function initializePluginService(
           (handler) => handler.pluginName,
         ),
       ),
+    listPluginMcpServers: () => system.currentSnapshot.mcpServers,
+    disconnectPluginMcpServer: (poolServerName) =>
+      pluginMcpRuntime.disconnectServers([poolServerName]),
     ready: () => {
       readyPromise ??= system.initialize();
       return readyPromise;

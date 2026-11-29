@@ -2,6 +2,7 @@ import { Type, type TSchema } from '@sinclair/typebox';
 import fs from 'node:fs';
 
 import { inferTransport, readRecord } from './config.js';
+import { validateUserMcpOAuthConfig } from '../oauth/index.js';
 
 import type {
   ConfiguredMcpConnectionTestResult,
@@ -71,6 +72,7 @@ export function configuredInputFromStored(
       transport,
       url: config.url,
       ...(config.headers ? { headers: { ...config.headers } } : {}),
+      ...(config.oauth ? { oauth: { ...config.oauth } } : {}),
       ...common,
     };
   }
@@ -154,10 +156,26 @@ function storedTransportFields(
       'MCP_CONFIG_INVALID',
     );
   }
+  const headers = input.headers
+    ? normalizeConfiguredKeyValues(input.headers, 'header')
+    : undefined;
+  let oauth: LocalMcpServerConfig['oauth'];
+  if (input.oauth !== undefined) {
+    try {
+      oauth = validateUserMcpOAuthConfig(input.oauth, headers);
+    } catch (error) {
+      throw new LocalMcpSettingsError(
+        400,
+        error instanceof Error ? error.message : 'Invalid MCP oauth configuration.',
+        'MCP_CONFIG_INVALID',
+      );
+    }
+  }
   return {
     ...common,
     url: url.toString(),
-    ...(input.headers ? { headers: normalizeConfiguredKeyValues(input.headers, 'header') } : {}),
+    ...(headers ? { headers } : {}),
+    ...(oauth ? { oauth } : {}),
   };
 }
 
@@ -272,6 +290,7 @@ export function assertStoredMcpServerConfig(config: Record<string, unknown>): vo
   assertOptionalStringRecord(config, 'env', false);
   assertOptionalStringRecord(config, 'headers', true);
   assertOptionalRecord(config, 'auth');
+  assertOptionalStoredOAuth(config);
   assertOptionalRecord(config, 'metadata');
   assertOptionalBoolean(config, 'enabled');
   assertOptionalBoolean(config, 'configured');
@@ -312,6 +331,16 @@ function assertOptionalStringRecord(
     throwInvalidStoredConfig();
   }
   if (caseInsensitive && new Set(keys.map((entry) => entry.toLowerCase())).size !== keys.length) {
+    throwInvalidStoredConfig();
+  }
+}
+
+function assertOptionalStoredOAuth(config: Record<string, unknown>): void {
+  if (config['oauth'] === undefined) return;
+  const headers = readRecord(config['headers']) as Record<string, string> | undefined;
+  try {
+    validateUserMcpOAuthConfig(config['oauth'], headers);
+  } catch {
     throwInvalidStoredConfig();
   }
 }
@@ -395,8 +424,14 @@ export function configuredDetail(
   name: string,
   stored: LocalMcpServerConfig,
   input: ConfiguredMcpServerInput,
+  oauthClientSecretConfigured?: boolean,
 ): ConfiguredMcpServerDetail {
-  return { name, enabled: stored.enabled !== false, config: input };
+  return {
+    name,
+    enabled: stored.enabled !== false,
+    config: input,
+    ...(oauthClientSecretConfigured !== undefined ? { oauthClientSecretConfigured } : {}),
+  };
 }
 
 export function requireSessionId(sessionId: string): string {

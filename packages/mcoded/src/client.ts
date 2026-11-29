@@ -1692,6 +1692,48 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['inspectProjectMcp']>>> {
 		return this.invoke('inspectProjectMcp', ...params);
 	}
+
+	listMcpAuthStates(
+		...params: RemoteCallParams<'listMcpAuthStates'>
+	): Promise<Awaited<ReturnType<CliService['listMcpAuthStates']>>> {
+		return this.invoke('listMcpAuthStates', ...params);
+	}
+
+	testMcpAuth(
+		...params: RemoteCallParams<'testMcpAuth'>
+	): Promise<Awaited<ReturnType<CliService['testMcpAuth']>>> {
+		return this.invoke('testMcpAuth', ...params);
+	}
+
+	startMcpAuth(
+		...params: RemoteCallParams<'startMcpAuth'>
+	): Promise<Awaited<ReturnType<CliService['startMcpAuth']>>> {
+		return this.invoke('startMcpAuth', ...params);
+	}
+
+	cancelMcpAuth(
+		...params: RemoteCallParams<'cancelMcpAuth'>
+	): Promise<Awaited<ReturnType<CliService['cancelMcpAuth']>>> {
+		return this.invoke('cancelMcpAuth', ...params);
+	}
+
+	completeMcpAuth(
+		...params: RemoteCallParams<'completeMcpAuth'>
+	): Promise<Awaited<ReturnType<CliService['completeMcpAuth']>>> {
+		return this.invoke('completeMcpAuth', ...params);
+	}
+
+	clearMcpAuth(
+		...params: RemoteCallParams<'clearMcpAuth'>
+	): Promise<Awaited<ReturnType<CliService['clearMcpAuth']>>> {
+		return this.invoke('clearMcpAuth', ...params);
+	}
+
+	setMcpUserClientSecret(
+		...params: RemoteCallParams<'setMcpUserClientSecret'>
+	): Promise<Awaited<ReturnType<CliService['setMcpUserClientSecret']>>> {
+		return this.invoke('setMcpUserClientSecret', ...params);
+	}
 	listUserModelProviders(
 		...params: RemoteCallParams<'listUserModelProviders'>
 	): Promise<Awaited<ReturnType<CliService['listUserModelProviders']>>> {
