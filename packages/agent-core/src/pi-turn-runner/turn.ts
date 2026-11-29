@@ -22,6 +22,7 @@ import type {
 } from './hooks.js';
 import { composeStreamFn } from './llm.js';
 import { withLLMRetry, type LLMCallScope, type LLMCallSettledEvent } from './llm-retry.js';
+import { LLM_RESUME_STALL_TIMEOUT_MS } from './llm-stream-timeout.js';
 import { withMediaRejectionRetry } from './media-rejection-retry.js';
 import type { TurnMetricsRecorder } from './metrics.js';
 import type { turnHistory } from './history.js';
@@ -145,10 +146,16 @@ export function newTurn<TCtx extends ToolExecutionContext>(
   deps: turnDeps,
 ): turnState<TCtx> {
   const resolved = input.llm;
+  const resumeWatch = input.llmRetry?.networkRecovery
+    ? {
+        onResume: input.llmRetry.networkRecovery.onResume,
+        stallMs: LLM_RESUME_STALL_TIMEOUT_MS,
+      }
+    : undefined;
   // W06 cache warming: the host wrapper composes OUTERMOST over the fully
   // built product chain, and only the MAIN (agent-scope) stream uses it —
   // auxiliary compaction-scope streams keep the unwrapped chain.
-  const providerStreamFn = composeStreamFn(resolved);
+  const providerStreamFn = composeStreamFn(resolved, resumeWatch);
   const agentProvider = input.contextWire?.wrapProviderStreamFn?.(providerStreamFn, { turnId: input.turnId, kind: 'agent' }) ?? providerStreamFn;
   const summaryProvider = input.contextWire?.wrapProviderStreamFn?.(providerStreamFn, { turnId: input.turnId, kind: 'compaction' }) ?? providerStreamFn;
   const hostStreamFn = input.wrapStreamFn ? input.wrapStreamFn(agentProvider) : agentProvider;

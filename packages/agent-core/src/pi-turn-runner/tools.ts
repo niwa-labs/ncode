@@ -16,7 +16,11 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createBashEnvSpawnHook, resolveBashEnvPolicy } from '../bash-subprocess-env.js';
 import type { TSchema } from '@sinclair/typebox';
-import type { RuntimeTool, ToolExecutionContext } from '../tools/index.js';
+import {
+  createSteerInterruptibleSignal,
+  type RuntimeTool,
+  type ToolExecutionContext,
+} from '../tools/index.js';
 import type { NestedToolEventSink, RuntimeToolSource } from '../tools/types.js';
 import type { turnState } from './turn.js';
 
@@ -163,7 +167,18 @@ function newTool<TCtx extends ToolExecutionContext>(
         ...(assistantMessageId ? { assistantMessageId } : {}),
         ...(nestedToolEvents ? { nestedToolEvents } : {}),
       } as TCtx;
-      const result = await b.impl.execute(callCtx, input, signal, onUpdate);
+      const userSteering = b.def.interruptOnSteer ? callCtx.userSteering : undefined;
+      const cleanup = userSteering ? new AbortController() : undefined;
+      const effectiveSignal =
+        userSteering && cleanup
+          ? createSteerInterruptibleSignal(signal, userSteering, cleanup.signal)
+          : signal;
+      let result;
+      try {
+        result = await b.impl.execute(callCtx, input, effectiveSignal, onUpdate);
+      } finally {
+        cleanup?.abort();
+      }
       return {
         content: result.content as AgentToolResult<Record<string, unknown>>['content'],
         details: toolResultDetails(result.details, result.isError),

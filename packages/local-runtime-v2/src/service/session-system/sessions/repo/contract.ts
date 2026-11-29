@@ -50,6 +50,25 @@ export interface SessionRunLocation {
   readonly createdAt: number;
 }
 
+export type SessionTitleSource = 'default' | 'auto' | 'manual';
+export type SessionTitleReviewState = 'pending' | 'completed';
+
+export interface SessionAdvisorSelection {
+  readonly enabled: boolean;
+  readonly model?: string;
+  readonly thinking?: ConversationModelThinkingSelection;
+  readonly contextWindow?: number;
+}
+
+export interface SessionExpectedTitle {
+  readonly title?: string | null;
+  readonly source?: SessionTitleSource;
+  readonly reviewState?: SessionTitleReviewState;
+  readonly reviewTurnId?: string | null;
+}
+
+export type SessionExpectedTitleGuard = string | null | SessionExpectedTitle;
+
 export interface SessionRecord {
   readonly sessionId: string;
   readonly agentName: string;
@@ -60,6 +79,10 @@ export interface SessionRecord {
   readonly sessionKind: SessionKind;
   readonly archived: boolean;
   readonly title?: string | null;
+  readonly titleSource?: SessionTitleSource;
+  readonly titleReviewState?: SessionTitleReviewState;
+  readonly titleReviewTurnId?: string;
+  readonly titleReviewAttempts?: number;
   readonly parentSessionId?: string | null;
   readonly visibility?: SessionVisibility;
   readonly purpose?: string;
@@ -85,6 +108,7 @@ export interface SessionRecord {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly scratchpadPath?: string;
   readonly origin?: SessionOrigin;
   readonly sessionDataVersion?: number;
@@ -118,6 +142,10 @@ export interface SessionCreateInput {
   readonly archived?: boolean;
   readonly visibility?: 'visible' | 'hidden';
   readonly title?: string | null;
+  readonly titleSource?: SessionTitleSource;
+  readonly titleReviewState?: SessionTitleReviewState;
+  readonly titleReviewTurnId?: string;
+  readonly titleReviewAttempts?: number;
   readonly parentSessionId?: string | null;
   readonly purpose?: string;
   readonly originCronId?: string;
@@ -135,6 +163,7 @@ export interface SessionCreateInput {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly memoryPolicy?: SessionMemoryPolicy;
   readonly origin?: SessionOrigin;
   readonly sessionOrigin?: SessionDataOrigin;
@@ -365,7 +394,7 @@ export interface SessionRepository {
     sessionId: string,
     fields: SessionUpdateFields,
     expectedModel?: SessionModelSnapshot,
-    expectedTitle?: string | null,
+    expectedTitle?: SessionExpectedTitleGuard,
   ): Promise<SessionRecord | undefined>;
   /** Remove scheduled-task ownership while preserving the conversation and its content. */
   detachCronSessions(originCronId: string, targetSessionId?: string): Promise<SessionRecord[]>;

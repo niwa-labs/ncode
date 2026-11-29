@@ -306,6 +306,8 @@ describe("TUI shell keybindings", () => {
       keys: "Alt+V / Ctrl+V",
     });
     expect(windows.get("composer.restore-draft")?.key).toBe("ctrl+z");
+    expect(windows.get("run.queue-draft")?.key).toBe("ctrl+q");
+    expect(windows.get("run.restore-waiting-option")?.key).toBe("alt+q");
 
     const linux = createTuiHostKeybindings({
       platform: "linux",
@@ -327,7 +329,9 @@ describe("TUI shell keybindings", () => {
       keys: "Alt+V / Ctrl+V",
     });
     expect(wsl.get("app.suspend")).toBeDefined();
-    expect(wsl.get("composer.restore-draft")?.key).toBe("ctrl+-");
+    expect(wsl.get("composer.restore-draft")?.key).toBe("alt+z");
+    expect(wsl.get("run.queue-draft")?.key).toBe("ctrl+q");
+    expect(wsl.get("run.restore-waiting-option")?.key).toBe("alt+q");
 
     const macos = createTuiHostKeybindings({
       platform: "darwin",
@@ -348,10 +352,15 @@ describe("TUI shell keybindings", () => {
     });
   });
 
-  it("uses Windows Terminal-safe Editor and semantic prompt aliases without changing other hosts", () => {
+  it("uses Windows Terminal-safe Editor and semantic prompt aliases on win32 and WSL without changing other hosts", () => {
     const windows = createTuiHostKeybindings({
       platform: "win32",
       suspendSupported: false,
+    }).manager;
+    const wsl = createTuiHostKeybindings({
+      platform: "linux",
+      suspendSupported: true,
+      windowsClipboardInterop: true,
     }).manager;
     const linux = createTuiHostKeybindings({
       platform: "linux",
@@ -359,15 +368,17 @@ describe("TUI shell keybindings", () => {
     }).manager;
 
     expect(windows.getKeys("tui.editor.undo")).toEqual(["ctrl+-", "ctrl+z"]);
-    expect(windows.getKeys("tui.altScreen.previousPrompt")).toEqual([
-      "ctrl+shift+up",
-      "ctrl+up",
-    ]);
-    expect(windows.getKeys("tui.altScreen.nextPrompt")).toEqual([
-      "ctrl+shift+down",
-      "ctrl+down",
-    ]);
+    expect(windows.getKeys("tui.altScreen.previousPrompt")).toEqual(["ctrl+up"]);
+    expect(windows.getKeys("tui.altScreen.nextPrompt")).toEqual(["ctrl+down"]);
+    expect(windows.getKeys("tui.altScreen.search")).toEqual(["ctrl+f"]);
     expect(windows.matches("\x1a", "tui.editor.undo")).toBe(true);
+
+    expect(wsl.getKeys("tui.editor.undo")).toEqual(["ctrl+-", "alt+z"]);
+    expect(wsl.getKeys("tui.altScreen.previousPrompt")).toEqual(["ctrl+up"]);
+    expect(wsl.getKeys("tui.altScreen.nextPrompt")).toEqual(["ctrl+down"]);
+    expect(wsl.getKeys("tui.altScreen.search")).toEqual(["ctrl+f"]);
+    expect(wsl.matches("\x1bz", "tui.editor.undo")).toBe(true);
+
     expect(linux.getKeys("tui.editor.undo")).toEqual(["ctrl+-"]);
     expect(linux.getKeys("tui.altScreen.previousPrompt")).toEqual([
       "ctrl+shift+up",

@@ -6,7 +6,7 @@ import { formatTuiKeybinding, type TuiKeybindingRegistry } from '../../shell/key
 import { resolveTuiSessionCacheMetrics } from '../../../application/session-cache-metrics.js';
 import type { TuiState } from '../../state/index.js';
 import type { TranscriptActivitySource } from '../../transcript/store.js';
-import type { TuiAccountStatus, TuiModel } from '../../../runtime/port.js';
+import type { TuiAccountStatus, TuiAdvisorState, TuiModel } from '../../../runtime/port.js';
 import { tuiAccountNeedsLoginPrompt } from '../../../application/login-gate.js';
 import type { TuiPermissionModeSnapshot } from '../interaction/permission-mode-flow.js';
 import { isTuiDelegatedSession } from '../../../runtime/delegation.js';
@@ -46,6 +46,8 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly selectedModel?: TuiModel;
   /** Session-scoped think effort; the roster never reports the chosen level. */
   readonly selectedEffort?: string;
+  /** Active advisor model binding for this Session, when known. */
+  readonly selectedAdvisor?: TuiAdvisorState;
   readonly permissionMode?: TuiPermissionModeSnapshot;
   readonly planMode?: TuiPlanModeSnapshot;
   /**
@@ -155,6 +157,14 @@ function resolveVisibleActivity(input: ResolveTuiVisiblePresentationInput): TuiA
     // Stopping already consumed the interrupt and refuses new guidance: offer neither.
     return { phase: 'stopping', runId };
   }
+  if (input.llmRetry?.waitingFor === 'network') {
+    return {
+      phase: 'retrying',
+      runId,
+      ...controls,
+      message: 'Network offline · the request resumes automatically once it is back',
+    };
+  }
   if (input.llmRetry) {
     const retryReason = input.llmRetry.error?.reason
       ? formatRetryReason(input.llmRetry.error.reason)
@@ -180,10 +190,31 @@ function resolveVisibleActivity(input: ResolveTuiVisiblePresentationInput): TuiA
   }
   if (runId) {
     return input.transcript.hasConcreteTurnActivity(runId)
-      ? { phase: 'running', runId, ...controls }
+      ? { phase: 'running', runId, ...controls, ...resolveAdvisorActivity(input, runId) }
       : { phase: 'loading', runId, ...controls };
   }
   return { phase: 'idle' };
+}
+
+const ADVISOR_LONG_NOTE_AFTER_MS = 35_000;
+const ADVISOR_TIMEOUT_MINUTES = 5;
+
+function resolveAdvisorActivity(
+  input: ResolveTuiVisiblePresentationInput,
+  runId: string,
+): Pick<TuiActivityLineState, 'label' | 'stepStartedAtMs' | 'note'> {
+  const startedAtMs = input.transcript.runningToolStartedAt?.(runId, 'advisor');
+  if (startedAtMs === undefined) return {};
+  const modelId = input.selectedAdvisor?.modelId?.trim();
+  const maxText = `max ${String(ADVISOR_TIMEOUT_MINUTES)}min`;
+  return {
+    label: modelId ? `Consulting advisor · ${modelId}` : 'Consulting advisor',
+    stepStartedAtMs: startedAtMs,
+    note: {
+      text: input.queueEnabled ? `${maxText} · steering interrupts it` : maxText,
+      afterMs: ADVISOR_LONG_NOTE_AFTER_MS,
+    },
+  };
 }
 
 function formatRetryDelay(delayMs: number): string {

@@ -32,12 +32,43 @@ export {
   LLM_STREAM_IDLE_TIMEOUT_MS,
 } from './defaults.js';
 export {
+  LLM_RESUME_STALL_MESSAGE_PREFIX,
+  LLM_RESUME_STALL_TIMEOUT_MS,
   LLM_STREAM_TIMEOUT_MESSAGE_PREFIX,
   resolveLLMStreamTimeouts,
   withLLMStreamTimeouts,
+  type LLMStreamResumeWatch,
   type LLMStreamTimeoutConfig,
   type LLMStreamTimeouts,
 } from './llm-stream-timeout.js';
+export {
+  DEFAULT_MAX_OFFLINE_WAIT_MS,
+  HTTP_PROBE_TIMEOUT_MS,
+  OFFLINE_WAIT_BASE_DELAY_MS,
+  OFFLINE_WAIT_MAX_DELAY_MS,
+  ONLINE_POLL_MS,
+  RESUME_DRIFT_MS,
+  RESUME_TICK_MS,
+  TCP_PROBE_TIMEOUT_MS,
+  createHttpHeadProbe,
+  createNetworkRecovery,
+  createOnlineDetector,
+  createResumeDetector,
+  hasRoutableInterface,
+  isLinkLocalAddress,
+  parseNetworkProbeEndpoint,
+  tcpConnectivityProbe,
+  type CreateNetworkRecoveryOptions,
+  type LLMNetworkRecovery,
+  type NetworkOfflineCheckInfo,
+  type NetworkOnlineDetector,
+  type NetworkProbeEndpoint,
+  type NetworkProbeOutcome,
+  type NetworkRecoveryFetch,
+  type NetworkResumeDetector,
+  type OfflineWaitHandle,
+  type OfflineWaitObserver,
+} from './network-recovery.js';
 export { normalizeAbortSource } from './types.js';
 export {
   DEFAULT_LLM_REPLY_GUARD_POLICY,

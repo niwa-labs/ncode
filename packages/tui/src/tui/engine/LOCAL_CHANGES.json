@@ -226,7 +226,7 @@
     },
     {
       "path": "tui-main-screen.ts",
-      "currentSha256": "5b789a102c7b5faf745f0dd787d3a4b80fe6ff99cf623521c9f5b71b5917f025",
+      "currentSha256": "6406513115cbc2330b35a50d30c6218482378c001c64a6d2a1c392d56c6dc13c",
       "changeIds": [
         "L005",
         "L017",
@@ -261,7 +261,7 @@
     },
     {
       "path": "tui.ts",
-      "currentSha256": "528cec8a1a41a1ca6f66c77b2f79f5755ce93a50189a91e7c76c39032ca800d5",
+      "currentSha256": "84dbe5c65881fe17836b32ce105537b3d50e5f868acd0d1ebd55138c404e2f18",
       "changeIds": [
         "L005",
         "L015",

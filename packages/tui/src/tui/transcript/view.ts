@@ -53,15 +53,58 @@ const MIN_SHELL_COMMAND_WIDTH = 12;
  */
 const APPEND_ONLY_RETAINED_ROWS = { high: 3_000, low: 1_500 } as const;
 
-export class TranscriptView implements Component {
-  private readonly unitCache = new Map<
+interface CachedRenderUnit {
+  readonly signature: string;
+  readonly width: number;
+  readonly lines: readonly string[];
+}
+
+export class ReplayLineCache {
+  private readonly entries = new Map<
     string,
-    {
-      signature: string;
-      width: number;
-      lines: readonly string[];
-    }
+    { readonly unit: CachedRenderUnit; readonly cost: number }
   >();
+  private cost = 0;
+
+  constructor(
+    private readonly maxCost = 8 * 1024 * 1024,
+    private readonly maxEntries = 4_096,
+  ) {}
+
+  take(key: string): CachedRenderUnit | undefined {
+    const existing = this.entries.get(key);
+    if (!existing) return undefined;
+    this.entries.delete(key);
+    this.cost -= existing.cost;
+    return existing.unit;
+  }
+
+  set(key: string, unit: CachedRenderUnit): void {
+    this.take(key);
+    const entryCost =
+      128 +
+      2 * (key.length + unit.signature.length) +
+      unit.lines.reduce((sum, line) => sum + 32 + 2 * line.length, 0);
+    if (entryCost > this.maxCost || this.maxEntries <= 0) return;
+    while (this.cost + entryCost > this.maxCost || this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.take(oldest);
+    }
+    this.entries.set(key, { unit, cost: entryCost });
+    this.cost += entryCost;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.cost = 0;
+  }
+}
+
+export class TranscriptView implements Component {
+  private readonly unitCache = new Map<string, CachedRenderUnit>();
+  private readonly replayCache = new ReplayLineCache();
+  private previousSource: TranscriptProjectionSource | undefined;
   private readonly markdownComponents = new Map<string, Markdown>();
   private readonly markdownStreaming = new Map<string, boolean>();
   private frameCache:
@@ -103,6 +146,11 @@ export class TranscriptView implements Component {
   /** First cell kept after trimming final rows in append-only mode. */
   private trimmedBeforeCellId: string | undefined;
   private discardedRows = 0;
+  private previousStableUnits: readonly { readonly key: string; readonly signature: string }[] = [];
+  private previousStableRows = 0;
+  private previousFrameWidth: number | undefined;
+  private previousPresentationRevision: number | undefined;
+  private previousAppendOnly = false;
 
   constructor(
     private readonly cells:
@@ -138,18 +186,36 @@ export class TranscriptView implements Component {
 
   invalidate(): void {
     this.unitCache.clear();
+    this.replayCache.clear();
     for (const markdown of this.markdownComponents.values()) markdown.invalidate();
     this.frameCache = undefined;
   }
 
+  resetNativeHistory(): void {
+    this.resetRetainedDocumentState();
+    this.frameCache = undefined;
+  }
+
   dispose(): void {
-    this.trimmedBeforeCellId = undefined;
-    this.discardedRows = 0;
+    this.resetRetainedDocumentState();
+    this.previousSource = undefined;
     this.unitCache.clear();
+    this.replayCache.clear();
     this.markdownComponents.clear();
     this.markdownStreaming.clear();
     this.frameCache = undefined;
     this.projectionWindow.reset();
+  }
+
+  private resetRetainedDocumentState(): void {
+    this.trimmedBeforeCellId = undefined;
+    this.discardedRows = 0;
+    this.stableRows = 0;
+    this.previousStableUnits = [];
+    this.previousStableRows = 0;
+    this.previousFrameWidth = undefined;
+    this.previousPresentationRevision = undefined;
+    this.previousAppendOnly = false;
   }
 
   render(width: number): string[] {
@@ -159,9 +225,20 @@ export class TranscriptView implements Component {
       ? undefined
       : (sourceCells as TranscriptProjectionSource);
     const sourceRevision = source?.revision;
-    if (this.frameCache && this.frameCache.source !== source) this.invalidate();
+    if (this.previousSource !== source) {
+      this.invalidate();
+      this.resetRetainedDocumentState();
+      this.previousSource = source;
+    }
     const presentationRevision = this.displayModes.revision;
     const appendOnly = this.appendOnly();
+    const canTrimNow =
+      appendOnly &&
+      this.previousAppendOnly &&
+      this.previousFrameWidth === normalizedWidth &&
+      this.previousPresentationRevision === presentationRevision &&
+      this.previousStableRows > this.retainedRows.high &&
+      this.previousStableUnits.length > 1;
     if (
       source &&
       sourceRevision !== undefined &&
@@ -169,7 +246,8 @@ export class TranscriptView implements Component {
       this.frameCache.sourceRevision === sourceRevision &&
       this.frameCache.presentationRevision === presentationRevision &&
       this.frameCache.appendOnly === appendOnly &&
-      this.frameCache.width === normalizedWidth
+      this.frameCache.width === normalizedWidth &&
+      !canTrimNow
     ) {
       this.stableRows = this.frameCache.stableRows;
       this.recordFrameCacheHit();
@@ -178,7 +256,10 @@ export class TranscriptView implements Component {
 
     const projection = this.projectionWindow.project(sourceCells, { appendOnly });
     let projectedCells = projection.cells;
-    if (!appendOnly) this.trimmedBeforeCellId = undefined;
+    if (!appendOnly) {
+      this.resetRetainedDocumentState();
+      this.replayCache.clear();
+    }
     if (this.trimmedBeforeCellId) {
       const firstKept = projectedCells.findIndex((cell) => cell.id === this.trimmedBeforeCellId);
       // The source was replaced (new or switched Session); start from its projection.
@@ -198,7 +279,8 @@ export class TranscriptView implements Component {
     }\u001C${unitSignatures.join('\u001F')}`;
     if (
       this.frameCache?.width === normalizedWidth &&
-      this.frameCache.signature === frameSignature
+      this.frameCache.signature === frameSignature &&
+      !canTrimNow
     ) {
       this.stableRows = this.frameCache.stableRows;
       this.recordFrameCacheHit();
@@ -222,12 +304,16 @@ export class TranscriptView implements Component {
     let frontierOpen = true;
     let blockStart = lines.length;
     const unitRowStarts: number[] = [];
+    const stableUnits: Array<{ readonly key: string; readonly signature: string }> = [];
     units.forEach((unit, index) => {
       const next = units[index + 1];
       const key = renderUnitKey(unit);
       activeUnitKeys.add(key);
       const rendered = this.renderUnit(unit, next, normalizedWidth, unitSignatures[index] ?? '');
       const connectedToNext = isConnectedRenderUnit(unit, next);
+      const unitStableSignature = `${unitSignatures[index] ?? ''}\u001E${
+        connectedToNext ? 'connected' : 'closed'
+      }`;
       const rowsStart = lines.length;
       unitRowStarts.push(rowsStart);
       lines.push(...rendered);
@@ -235,6 +321,7 @@ export class TranscriptView implements Component {
         const finalRows = this.finalRowCount(unit, next, rendered.length);
         if (finalRows >= rendered.length) {
           stableRows = lines.length;
+          stableUnits.push({ key, signature: unitStableSignature });
         } else {
           // A separator belongs to the block after it; keep it live with a live block.
           stableRows = finalRows > 0 ? rowsStart + finalRows : blockStart;
@@ -246,13 +333,33 @@ export class TranscriptView implements Component {
         lines.push(' ');
       }
     });
-    if (appendOnly && stableRows > this.retainedRows.high) {
-      // Drop whole leading units that are final and far above the screen. Retained
-      // units render independently of earlier ones, so the result is an exact suffix.
-      const target = Math.min(stableRows, lines.length - this.retainedRows.low);
+    let matched = 0;
+    if (canTrimNow) {
+      const limit = Math.min(stableUnits.length, this.previousStableUnits.length);
+      while (
+        matched < limit &&
+        stableUnits[matched]?.key === this.previousStableUnits[matched]?.key &&
+        stableUnits[matched]?.signature === this.previousStableUnits[matched]?.signature
+      ) {
+        matched += 1;
+      }
+    }
+    const boundedStableRows =
+      matched > 1 ? Math.min(stableRows, unitRowStarts[matched - 1] ?? stableRows) : 0;
+    let retainedStableUnits: readonly { readonly key: string; readonly signature: string }[] =
+      stableUnits;
+    if (appendOnly && boundedStableRows > this.retainedRows.high) {
+      // Drop whole leading units that were already final in the previous frame and
+      // sit far above the screen. Retained units render independently of earlier ones.
+      const target = Math.max(0, Math.min(boundedStableRows, lines.length - this.retainedRows.low));
       let cutUnit = -1;
-      for (let index = 1; index < units.length; index += 1) {
-        if ((unitRowStarts[index] ?? Infinity) > target) break;
+      for (
+        let index = 1;
+        index < units.length &&
+        index <= matched - 1 &&
+        (unitRowStarts[index] ?? Infinity) <= target;
+        index += 1
+      ) {
         cutUnit = index;
       }
       const cut = cutUnit > 0 ? units[cutUnit] : undefined;
@@ -262,6 +369,7 @@ export class TranscriptView implements Component {
         this.discardedRows += cutRow;
         lines = lines.slice(cutRow);
         stableRows -= cutRow;
+        retainedStableUnits = stableUnits.slice(cutUnit);
       }
     }
     this.pruneUnitCaches(activeUnitKeys);
@@ -276,6 +384,11 @@ export class TranscriptView implements Component {
       appendOnly,
       stableRows,
     };
+    this.previousStableUnits = appendOnly ? retainedStableUnits : [];
+    this.previousStableRows = appendOnly ? stableRows : 0;
+    this.previousFrameWidth = normalizedWidth;
+    this.previousPresentationRevision = presentationRevision;
+    this.previousAppendOnly = appendOnly;
     this.performanceSnapshot = {
       sourceUnits: sourceCells.length,
       projectedCells: projection.cells.length,
@@ -389,8 +502,9 @@ export class TranscriptView implements Component {
     const signature = `${presentationSignature}:${dataSignature}:${
       connectedToNext ? 'connected' : 'closed'
     }`;
-    const cached = this.unitCache.get(key);
+    const cached = this.unitCache.get(key) ?? this.replayCache.take(key);
     if (cached?.width === width && cached.signature === signature) {
+      this.unitCache.set(key, cached);
       this.frameUnitCacheHits += 1;
       return cached.lines;
     }
@@ -473,9 +587,13 @@ export class TranscriptView implements Component {
   }
 
   private pruneUnitCaches(activeUnitKeys: ReadonlySet<string>): void {
-    for (const key of this.unitCache.keys()) {
+    for (const [key, entry] of this.unitCache) {
       if (activeUnitKeys.has(key)) continue;
+      if (this.trimmedBeforeCellId) this.replayCache.set(key, entry);
       this.unitCache.delete(key);
+    }
+    for (const key of this.markdownComponents.keys()) {
+      if (activeUnitKeys.has(key)) continue;
       this.markdownComponents.delete(key);
       this.markdownStreaming.delete(key);
     }
@@ -515,6 +633,7 @@ function renderUnitSignature(
         cell.updatedAtMs,
         cell.turnId,
         cell.parentToolCallId,
+        cell.toolErrorCode,
         cell.expanded,
         cell.displayMode,
         cell.structuredPreview,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
 import {
+  acknowledgeConfigIssues,
   formatConfigIssueNotice,
   inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
@@ -89,11 +90,12 @@ export async function runTuiAcpCommand(
     // advisory: reading it must never stop the adapter.
     try {
       const configPath = path.join(dataDir, 'config.yaml');
-      const notice = formatConfigIssueNotice(
-        (dependencies.inspectConfigIssues ?? inspectConfigIssues)(configPath, dataDir),
-        configPath,
-      );
-      if (notice) processRef.stderr.write(`${notice}\n`);
+      const issues = (dependencies.inspectConfigIssues ?? inspectConfigIssues)(configPath, dataDir);
+      const notice = formatConfigIssueNotice(issues, configPath);
+      if (notice) {
+        processRef.stderr.write(`${notice}\n`);
+        acknowledgeConfigIssues(configPath, issues);
+      }
     } catch {
       // Ignore a failing reader or writer.
     }

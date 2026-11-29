@@ -327,6 +327,14 @@ describe('feedback diagnostic upload privacy', () => {
         'v2/observability/cli/incidents/pending-test.json',
         '{\n  "status": "error",\n  "eventLog": "private"\n}',
       ],
+      [
+        'v2/observability/cli/incidents/local-only/local-opt-out.json',
+        '{\n  "status": "fatal",\n  "eventLog": "opt-out-private"\n}',
+      ],
+      [
+        'v2/observability/cli/incidents/local-legacy.json',
+        '{\n  "status": "fatal",\n  "eventLog": "legacy-local-private"\n}',
+      ],
       ['logs/cli.log', '{"level":"fatal"}\n'],
       ['logs/tui-terminal-test.log', '{"level":"info"}\n'],
       ['logs/runtime-legacy.log', '{"level":"debug"}\n'],

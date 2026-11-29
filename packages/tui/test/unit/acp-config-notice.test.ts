@@ -64,4 +64,19 @@ describe('ACP configuration notice', () => {
     fs.writeFileSync(path.join(dataDir, 'config.yaml'), 'logLevel: debug\n');
     expect((await runAcp()).stderr).toBe('');
   });
+
+  it('reports and acknowledges an emptied config on stderr once', async () => {
+    fs.writeFileSync(path.join(dataDir, 'config.yaml'), '');
+    fs.writeFileSync(
+      path.join(dataDir, '.config-state.json'),
+      `${JSON.stringify({ hadUserSettings: true, lastUserSha256: 'abc' })}\n`,
+    );
+
+    const first = await runAcp();
+    expect(first.stdout).toBe('');
+    expect(first.stderr).toContain('The file is empty; all settings use defaults');
+
+    const second = await runAcp();
+    expect(second.stderr).toBe('');
+  });
 });

@@ -45,6 +45,7 @@ interface StableRowsAwareComponent extends Component {
   /** Whether leading final rows were dropped; the welcome above them is then gone too. */
   isTrimmed?(): boolean;
   takeDiscardedRows?(): number;
+  resetNativeHistory?(): void;
 }
 
 /** A welcome that renders a static banner and a separate live notice above a conversation. */
@@ -67,6 +68,14 @@ export class TuiChatLayout implements Component {
     const rows = this.discardedRows;
     this.discardedRows = 0;
     return rows;
+  }
+
+  resetNativeHistory(): void {
+    if (isStableRowsAwareComponent(this.parts.transcript)) {
+      this.parts.transcript.resetNativeHistory?.();
+    }
+    this.documentPreludeRows = 0;
+    this.discardedRows = 0;
   }
 
   getViewportLayoutKey(): string | undefined {

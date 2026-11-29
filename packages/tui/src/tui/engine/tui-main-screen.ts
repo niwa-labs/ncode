@@ -172,6 +172,12 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private viewportLayouts: TuiMainScreenRenderState['viewportLayouts'] = [];
 	private hadOverlays = false;
 
+	resetNativeHistory(): void {
+		for (const root of this.getMountedRoots()) {
+			root.resetNativeHistory?.();
+		}
+	}
+
 	protected override onTerminalResize(): void {
 		// Some hosts repeat resize notifications while scrolling or reconnecting.
 		// An unchanged geometry must not clear and replay native scrollback.
@@ -472,9 +478,24 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		}
 
 		// Extract cursor position before applying line resets (marker must be found first)
-		const cursorPos = this.extractCursorPosition(newLines, height);
+		let cursorPos = this.extractCursorPosition(newLines, height);
 
 		newLines = this.applyLineResets(newLines);
+
+		let nativeHistoryReset = false;
+		const ensureUnclippedHistory = (): void => {
+			if (nativeHistoryReset) return;
+			nativeHistoryReset = true;
+			this.resetNativeHistory();
+			newLines = this.resolveFakeCursors(this.render(width)).map((line) =>
+				line.replace(OSC133_ZONE_PREFIX, ""),
+			);
+			if (this.hasOverlayEntries) {
+				newLines = this.compositeOverlays(newLines, width, height);
+			}
+			cursorPos = this.extractCursorPosition(newLines, height);
+			newLines = this.applyLineResets(newLines);
+		};
 
 		// Helper to redraw either the complete logical document or only the visible viewport.
 		// Viewport-only redraws preserve the terminal's native scrollback.
@@ -489,6 +510,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				// Nothing remains addressable on screen; rebuild with one consistent origin.
 				viewportOnly = false;
 			}
+			if (clear && !viewportOnly) ensureUnclippedHistory();
 			const start = viewportOnly
 				? this.historyReplayPending || tail
 					? Math.max(0, newLines.length - height)

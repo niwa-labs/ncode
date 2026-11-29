@@ -9,7 +9,10 @@ export {
   canonicalHistoryRevision,
   inspectCanonicalHistorySequence,
   JsonlAppendCommitUncertainError,
+  publishCanonicalSnapshotFile,
+  readVerifiedCanonicalSnapshot,
   selectCanonicalHistorySource,
+  streamCanonicalHistoryFile,
 } from '../../../../infra/file/canonical-history.js';
 
 export interface CanonicalHistoryFileAdapter {

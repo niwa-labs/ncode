@@ -545,9 +545,11 @@ function createRuntime(): TuiRuntime {
 
 describe("createTuiApp", () => {
   it("shows configuration problems once as a warning cell that survives session restore", async () => {
+    const acknowledge = vi.fn();
     const readConfigIssues = vi.fn(() => ({
       issues: [{ kind: "invalid_section" as const, section: "sandbox", message: "bad value" }],
       configPath: "/data/config.yaml",
+      acknowledge,
     }));
     const app = createTuiApp({
       runtime: createRuntime(),
@@ -570,6 +572,7 @@ describe("createTuiApp", () => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]?.content).toContain("Fix /data/config.yaml");
       expect(readConfigIssues).toHaveBeenCalledTimes(1);
+      expect(acknowledge).toHaveBeenCalledTimes(1);
     } finally {
       await app.stop();
     }

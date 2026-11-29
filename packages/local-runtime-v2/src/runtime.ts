@@ -1,7 +1,9 @@
 import { resolveBrowserReadV2 } from "@mavis/config";
 import { DeferredRuntimeConversation } from "@mavis/conversation-contract";
 import {
+  FsLocalTaskOutputStore,
   LocalQuestionnaireService,
+  SqliteLocalBackgroundTaskStore,
   createDeferredLocalAgentRuntimePort,
   createLocalRuntimeHost as createLocalRuntimeHostV1,
   ensureCurrentLocalRuntimeDataMigratedToV2OrThrow,
@@ -35,6 +37,7 @@ import {
 } from "./infra/db/initialize.js";
 import { assertDataDirSupportsHardLinks } from "./infra/file/jsonl.js";
 import { createCliService } from "./local/app.js";
+import { createBackgroundTasksRetentionPolicy } from "./service/session-system/storage-retention.js";
 import { resolveHistoryProviderMode } from "./service/session-system/messages/history/durable-canonical-history-provider.js";
 import type {
   CreateLocalRuntimeHostOptions,
@@ -462,6 +465,9 @@ async function createLocalRuntimeHostV2Internal(
           prepared: resolvedPreparedServices,
           disabledLegacyScheduleCount:
             initialization.disabledLegacyScheduleCount,
+          ...(initialization.backup.created
+            ? { backupToKeep: initialization.backup.fileName }
+            : {}),
           options: effectiveOptions,
           overrides,
         }),
@@ -502,7 +508,12 @@ async function createLocalRuntimeHostV2Internal(
       v1.apiHost.sessionPermissionModes = ownerRuntime.services.sessionPermissionModes;
     }
     const cliService = ownerRuntime
-      ? createCliService(ownerRuntime.services)
+      ? createCliService({
+          ...ownerRuntime.services,
+          ...(ownerRuntime.background.storageSmartCleanup
+            ? { storageSmartCleanup: ownerRuntime.background.storageSmartCleanup }
+            : {}),
+        })
       : undefined;
 
     const close = createSharedClose({
@@ -1043,6 +1054,7 @@ async function initializeOwnerRuntime(input: {
   readonly database: DatabaseClient;
   readonly prepared: PreparedRuntimeServices;
   readonly disabledLegacyScheduleCount: number;
+  readonly backupToKeep?: string;
   readonly options: CreateLocalRuntimeHostOptions;
   readonly overrides: LocalRuntimeV2TestOverrides;
   readonly sandboxOperationsFactory: DeferredLocalSandboxBashOperationsFactory;
@@ -1053,6 +1065,7 @@ async function initializeOwnerRuntime(input: {
     agentOwner,
     database,
     prepared,
+    backupToKeep,
     options,
     overrides,
     sandboxOperationsFactory,
@@ -1072,6 +1085,12 @@ async function initializeOwnerRuntime(input: {
       metrics: v1.metricsClient,
       ...(options.nowMs ? { nowMs: options.nowMs } : {}),
       restorePersistedJobExecution: startupExecutionEnabled,
+      isStorageCleanupEnabled: () =>
+        options.configGetter?.().smartCleanup?.enabled !== false,
+      readStorageRetentionSettings: () =>
+        options.configGetter?.().storageRetention,
+      reclaimDatabaseSpace: (controls) => database.reclaimFreePages(controls),
+      ...(backupToKeep ? { backupToKeep } : {}),
       // W10 atomic scheduler swap (state/w08.md closure №1): in the durable
       // hybrid default the croner Scheduler is NOT constructed at all — the
       // cron wake lives on the ONE pi scheduler (CronJobBridge); three
@@ -1127,8 +1146,15 @@ async function initializeOwnerRuntime(input: {
       ...(overrides.services ? { overrides: overrides.services } : {}),
     });
     const ownedServices = services;
-    background.registerMaintenance("turn-diff-retention", () =>
-      ownedServices.sessionSystem.runStorageMaintenance(),
+    for (const policy of ownedServices.sessionSystem.storageRetentionPolicies) {
+      background.registerRetentionPolicy(policy);
+    }
+    background.registerRetentionPolicy(
+      createBackgroundTasksRetentionPolicy({
+        tasks: new SqliteLocalBackgroundTaskStore(v1.dataDir, options.nowMs ?? Date.now),
+        outputs: new FsLocalTaskOutputStore(v1.dataDir),
+        logger,
+      }),
     );
 
     await background.start();

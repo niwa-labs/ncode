@@ -72,6 +72,7 @@ export function releaseManifest(importers, version) {
     publishConfig: { access: 'public' },
     description: source.description,
     bin: { [ncodeReleaseIdentity.command]: 'cli.js' },
+    scripts: { postinstall: 'node ./verify-native-install.mjs' },
     engines: source.engines,
     repository: source.repository,
     dependencies, optionalDependencies,
@@ -89,6 +90,7 @@ export async function packageCliRelease({ tag, out }) {
   try {
     const stage = path.join(temporary, 'package');
     cpSync(dist, stage, { recursive: true, filter: file => path.basename(file) !== 'metafile.json' });
+    copyFileSync(path.join(root, 'scripts/verify-native-install.mjs'), path.join(stage, 'verify-native-install.mjs'));
     const manifest = releaseManifest(readExtraction(root).packageRoots.map(directory => path.join(root, directory)), version);
     writeFileSync(path.join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
     copyLicenses(stage);
@@ -98,7 +100,7 @@ export async function packageCliRelease({ tag, out }) {
 ${manifest.description}
 Built locally from source commit ${revision}.
 Install with \`npm install --global ${ncodeReleaseIdentity.packageName}\`. Node.js must satisfy the package engines requirement.
-Keep optional dependencies enabled and allow better-sqlite3 installation scripts.
+Keep optional dependencies enabled and allow ${ncodeReleaseIdentity.packageName} and better-sqlite3 installation scripts.
 Run \`${ncodeReleaseIdentity.command}\` after installation.
 Read about [terminal sessions, ACP history and profiles](https://github.com/niwa-labs/ncode#what-ncode-adds-to-mcode).
 `);

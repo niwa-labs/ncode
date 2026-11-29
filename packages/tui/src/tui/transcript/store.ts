@@ -10,6 +10,7 @@ export interface TranscriptActivitySource {
   findVisibleError(error: string): { readonly turnId?: string } | undefined;
   latestSettledFailure(): { readonly turnId?: string } | undefined;
   hasConcreteTurnActivity(turnId: string): boolean;
+  runningToolStartedAt?(turnId: string, toolName: string): number | undefined;
 }
 
 export class TranscriptStore implements TranscriptProjectionSource, TranscriptActivitySource {
@@ -111,6 +112,20 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
       }
     }
     return false;
+  }
+
+  runningToolStartedAt(turnId: string, toolName: string): number | undefined {
+    const target = toolName.trim().toLowerCase();
+    for (let index = this.orderedIds.length - 1; index >= 0; index -= 1) {
+      const cell = this.cellAt(index);
+      if (!cell || cell.turnId !== turnId || cell.kind !== 'tool') continue;
+      if (cell.status !== 'pending' && cell.status !== 'running') continue;
+      const cellName = (cell.title ?? '').trim().toLowerCase();
+      if (cellName === target) {
+        return cell.createdAtMs;
+      }
+    }
+    return undefined;
   }
 
   upsert(update: TranscriptCellUpdate): TranscriptCell {

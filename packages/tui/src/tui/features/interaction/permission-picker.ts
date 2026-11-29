@@ -1,8 +1,10 @@
+import { homedir } from 'node:os';
+import { stripVTControlCharacters } from 'node:util';
 import { Text, matchesKey } from '../../engine/public.js';
 import type { Component, Focusable } from '../../rendering/component.js';
 import { truncateToWidth, visibleWidth } from '../../rendering/text.js';
 import { Input } from '../../widgets/input.js';
-import { SelectList, type SelectListTheme } from '../../widgets/select-list.js';
+import { SelectList } from '../../widgets/select-list.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import type { TuiPendingPermission, TuiPermissionDecision } from '../../../runtime/port.js';
 import {
@@ -21,6 +23,11 @@ import {
 import { highlightTuiShellCommand, resolveTuiShellCommand } from '../../theme/shell-command.js';
 
 const DEFAULT_PERMISSION_CONTEXT_LINES = 6;
+const UNSELECTED_PREFIX = '  ';
+const MAX_DECISION_LABEL_WIDTH = 34;
+const DECISION_DETAIL_GAP = 2;
+const MAX_INLINE_ALWAYS_RULES = 2;
+const MAX_INLINE_ALWAYS_ROWS = 2;
 
 interface PermissionContextPresentation {
   readonly lines: readonly string[];
@@ -54,6 +61,9 @@ interface PermissionFrameModel {
 export class TuiPermissionPicker implements Component, Focusable {
   private readonly list: SelectList;
   private readonly decisions: TuiPermissionDecision[];
+  private readonly alwaysNeedsReview: boolean;
+  private inlineScopeRows: string[] = [];
+  private inlineScopeVisible = false;
   private _focused = false;
   private confirmAlways = false;
   private denyFeedback = false;
@@ -104,16 +114,8 @@ export class TuiPermissionPicker implements Component, Focusable {
       },
     ];
     this.decisions = decisions.map((item) => item.value);
-    this.list = new SelectList(decisions, decisions.length, permissionSelectTheme(), {
-      minPrimaryColumnWidth: 22,
-      maxPrimaryColumnWidth: 34,
-      truncatePrimary: ({ item, maxWidth }) =>
-        fitPermissionDecisionLabel(
-          item.value as TuiPermissionDecision,
-          this.decisions.indexOf(item.value as TuiPermissionDecision) + 1,
-          maxWidth,
-        ),
-    });
+    this.alwaysNeedsReview = alwaysRuleNeedsReview(request);
+    this.list = new SelectList(decisions, decisions.length, baseSelectTheme);
     this.list.onSelect = (item) => this.choose(item.value as TuiPermissionDecision);
     this.list.onCancel = () => this.onSelect('deny');
     this.denyInput.onSubmit = (value) => this.onSelect('deny', value.trim() || undefined);
@@ -177,11 +179,23 @@ export class TuiPermissionPicker implements Component, Focusable {
 
   render(width: number): string[] {
     const safeWidth = Math.max(0, Math.floor(width));
-    if (safeWidth === 0) return [];
-    return renderPermissionFrame(this.buildFrameModel(safeWidth), safeWidth);
+    if (safeWidth === 0) return this.recordInlineScope([]);
+    return this.recordInlineScope(renderPermissionFrame(this.buildFrameModel(safeWidth), safeWidth));
   }
 
   renderViewport(width: number, rawHeight: number): readonly string[] {
+    return this.recordInlineScope(this.renderViewportLines(width, rawHeight));
+  }
+
+  private recordInlineScope<T extends readonly string[]>(lines: T): T {
+    const plain = lines.map((line) => stripVTControlCharacters(line));
+    this.inlineScopeVisible =
+      this.inlineScopeRows.length > 0 &&
+      this.inlineScopeRows.every((row) => plain.some((line) => line.includes(row)));
+    return lines;
+  }
+
+  private renderViewportLines(width: number, rawHeight: number): readonly string[] {
     const safeWidth = Math.max(0, Math.floor(width));
     const height = Math.max(1, Math.floor(rawHeight));
     if (safeWidth === 0) return [];
@@ -255,6 +269,7 @@ export class TuiPermissionPicker implements Component, Focusable {
     const toolLabel = formatPermissionToolLabel(toolName);
     const tone = permissionDecisionTone(toolName);
     this.detailsExpandable = false;
+    this.inlineScopeRows = [];
 
     if (this.submitting) {
       return {
@@ -323,33 +338,67 @@ export class TuiPermissionPicker implements Component, Focusable {
 
     const context = renderPermissionContext(this.request, contentWidth, this.detailsExpanded);
     this.detailsExpandable = context.expandable;
+    const inlineScope = this.renderInlineAlwaysScope(contentWidth);
     return {
       title: '◆ Approval required',
       meta: toolLabel,
       tone,
       leading: [chalk.bold.hex(colors.text)(permissionPromptTitle(toolName)), ''],
       evidence: context.lines,
-      trailing: ['', ...this.renderDecisionOptions(contentWidth)],
+      trailing: [
+        '',
+        ...this.renderDecisionOptions(contentWidth, inlineScope.length === 0),
+        ...inlineScope,
+      ],
       footer: buildPermissionFooter(contentWidth),
       statusLine: createPermissionContextStatusLine(context, contentWidth),
     };
   }
 
-  private renderDecisionOptions(width: number): string[] {
-    const rendered = this.list.render(Math.max(1, width));
+  private renderDecisionOptions(width: number, alwaysNeedsConfirm: boolean): string[] {
     const selected = this.list.getSelectedItem()?.value as TuiPermissionDecision | undefined;
-    const selectedIndex = selected ? this.decisions.indexOf(selected) : -1;
-    if (!selected || selectedIndex < 0) return rendered;
+    const labelWidth = Math.max(
+      1,
+      Math.min(MAX_DECISION_LABEL_WIDTH, width - UNSELECTED_PREFIX.length),
+    );
+    const labels = this.decisions.map((decision, index) =>
+      fitPermissionDecisionLabel(decision, index + 1, labelWidth),
+    );
+    const labelColumn = Math.max(...labels.map((label) => visibleWidth(label)));
+    const details = this.decisions.map((decision) =>
+      permissionDecisionDetail(decision, alwaysNeedsConfirm),
+    );
+    const detailBudget = width - UNSELECTED_PREFIX.length - labelColumn - DECISION_DETAIL_GAP;
+    const showDetails = details.every((detail) => visibleWidth(detail) <= detailBudget);
+    return this.decisions.map((decision, index) => {
+      const label = labels[index] ?? '';
+      const isSelected = decision === selected;
+      const prefix = isSelected
+        ? `${chalk.bold.hex(colors.signal)('›')} `
+        : UNSELECTED_PREFIX;
+      const text = isSelected
+        ? chalk.bold.hex(colors.signal)(label)
+        : chalk.hex(colors.text)(label);
+      if (!showDetails) return fitLine(`${prefix}${text}`, width);
+      const gap = ' '.repeat(labelColumn - visibleWidth(label) + DECISION_DETAIL_GAP);
+      const detail = details[index] ?? '';
+      return fitLine(`${prefix}${text}${gap}${chalk.hex(colors.muted)(detail)}`, width);
+    });
+  }
 
-    const detailWidth = Math.max(1, width - 4);
-    const detail = new Text(chalk.hex(colors.muted)(permissionDecisionDetail(selected)), 0, 0)
-      .render(detailWidth)
-      .map((line) => fitLine(`    ${line}`, width));
-    return [
-      ...rendered.slice(0, selectedIndex + 1),
-      ...detail,
-      ...rendered.slice(selectedIndex + 1),
-    ];
+  private renderInlineAlwaysScope(width: number): string[] {
+    if (!this.decisions.includes('allowAlways') || this.alwaysNeedsReview) return [];
+    const rules = this.request.ruleContents ?? [];
+    const rendered = renderPermissionRows(
+      'Always',
+      rules.length === 1 ? rules : rules.map((rule) => `- ${rule}`),
+      width,
+    );
+    if (rendered.length > MAX_INLINE_ALWAYS_ROWS) return [];
+    this.inlineScopeRows = rendered
+      .map((line) => stripVTControlCharacters(line).trimEnd())
+      .filter((line) => line.length > 0);
+    return ['', ...rendered];
   }
 
   private resetViewport(): void {
@@ -359,7 +408,7 @@ export class TuiPermissionPicker implements Component, Focusable {
   }
 
   private choose(decision: TuiPermissionDecision): void {
-    if (decision === 'allowAlways') {
+    if (decision === 'allowAlways' && (this.alwaysNeedsReview || !this.inlineScopeVisible)) {
       this.confirmAlways = true;
       this.resetViewport();
       return;
@@ -494,21 +543,84 @@ function formatPendingPermissionDecision(decision: TuiPermissionDecision): strin
   return 'Allowing this action…';
 }
 
-function permissionDecisionDetail(decision: TuiPermissionDecision): string {
-  if (decision === 'allowAlways') return 'Review the exact saved scope next';
-  if (decision === 'deny') return 'Add guidance before denying this action';
+function permissionDecisionDetail(
+  decision: TuiPermissionDecision,
+  alwaysNeedsConfirm: boolean,
+): string {
+  if (decision === 'allowAlways') {
+    return alwaysNeedsConfirm ? 'Review the saved scope next' : 'Stop asking for the scope below';
+  }
+  if (decision === 'deny') return 'Add guidance for MCode';
   return 'MCode asks again next time';
 }
 
-function permissionSelectTheme(): SelectListTheme {
-  return {
-    ...baseSelectTheme,
-    selectedPrefix: (text) => chalk.bold.hex(colors.signal)(text),
-    selectedText: (text) => {
-      const label = text.startsWith('→ ') ? text.slice(2) : text.trimStart();
-      return `${chalk.bold.hex(colors.signal)('›')} ${chalk.bold.hex(colors.signal)(label)}`;
-    },
-  };
+export function alwaysRuleNeedsReview(
+  request: Pick<TuiPendingPermission, 'ruleContents' | 'toolName'>,
+): boolean {
+  const rules = request.ruleContents ?? [];
+  if (rules.length === 0 || rules.length > MAX_INLINE_ALWAYS_RULES) return true;
+  return rules.some(
+    (rule) => /[\r\n]/u.test(rule) || isOverBroadRule(rule, request.toolName),
+  );
+}
+
+function isOverBroadRule(value: string, toolName: string | undefined): boolean {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    /^[\s*/\\[\]",]+$/u.test(trimmed) ||
+    (toolName !== undefined && trimmed.toLocaleLowerCase() === toolName.toLocaleLowerCase()) ||
+    /^[^\s"[\]]+:\*$/u.test(trimmed)
+  ) {
+    return true;
+  }
+  const normalized = normalizeGlobDirectory(trimmed);
+  const home = normalizeGlobDirectory(homedir());
+  if (
+    normalized === '' ||
+    normalized === '~' ||
+    (home && normalized.toLocaleLowerCase() === home.toLocaleLowerCase()) ||
+    /^[a-z]:$/iu.test(normalized)
+  ) {
+    return true;
+  }
+  const parsed = parseJsonStringArray(trimmed);
+  if (parsed && parsed.length <= 1) return true;
+  return isBroadGlob(trimmed);
+}
+
+function parseJsonStringArray(value: string): string[] | undefined {
+  if (!value.startsWith('[')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isBroadGlob(value: string): boolean {
+  const match = /^(.*)[/\\]\*\*?$/u.exec(value);
+  if (!match) return false;
+  const directory = normalizeGlobDirectory(match[1] ?? '');
+  const home = normalizeGlobDirectory(homedir());
+  if (
+    directory === '' ||
+    directory === '~' ||
+    (home && directory.toLocaleLowerCase() === home.toLocaleLowerCase())
+  ) {
+    return true;
+  }
+  if (directory.startsWith('/') || /^[a-z]:/iu.test(directory)) {
+    return directory.replace(/^[a-z]:/iu, '').split('/').filter(Boolean).length <= 2;
+  }
+  return false;
+}
+
+function normalizeGlobDirectory(value: string): string {
+  return value.replaceAll('\\', '/').replace(/\/+$/u, '');
 }
 
 function fitPermissionDecisionLabel(

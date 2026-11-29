@@ -24,7 +24,8 @@ import type {
 import type { AppDb } from "../../infra/db/client.js";
 import type { HostProcessConnectorGateway } from "../host-connector-system/index.js";
 import type { ConnectorRuntimePort } from "./app/runtime.js";
-import type { PluginMcpRuntimePort } from "./mcp/runtime.js";
+import type { PluginMcpAuthPort, PluginMcpRuntimePort } from "./mcp/runtime.js";
+import type { PluginSnapshotMcpServer } from "./plugin/runtime/snapshot-builder.js";
 import type { GithubPluginImporter } from "./plugin/import/github-plugin-importer.js";
 import type {
   ReadPluginPackage,
@@ -263,6 +264,7 @@ export interface PluginServiceCompatibility {
   readonly appVersion?: string;
   readonly metrics: CreatedLocalRuntimeHost["metricsClient"];
   readonly mcp: LocalMcpService;
+  readonly mcpAuthPort?: PluginMcpAuthPort;
   readonly skill: LocalSkillService;
   readonly listReservations: () => Promise<PluginCapabilityReservations>;
   readonly standaloneSkillIdentities: () => Promise<StandaloneSkillIdentities>;
@@ -280,6 +282,10 @@ export interface InitializedPluginService
   authContextChanged(): void;
   /** Current enabled Plugin owners that contain at least one executable Hook. */
   enabledHookPluginNames(): ReadonlySet<string>;
+  /** Current active Plugin MCP servers (used for local-plugin OAuth discovery). */
+  listPluginMcpServers?(): readonly PluginSnapshotMcpServer[];
+  /** Disconnect a Plugin MCP server after OAuth credential rotation or logout. */
+  disconnectPluginMcpServer?(poolServerName: string): Promise<void>;
   ready(): Promise<void>;
   close(): Promise<void>;
 }

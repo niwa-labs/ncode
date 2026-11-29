@@ -23,6 +23,10 @@ export interface TuiComposerAttachmentPlaceholder {
 interface ComposerDraftClipboard {
   paste(callbacks: ClipboardImagePasteCallbacks): Promise<void>;
   abortRead(): boolean;
+  attachPastedText?(
+    text: string,
+    onAttached: (attachment: TuiAttachment) => boolean,
+  ): Promise<boolean>;
   transferToQueue(itemId: string, attachments: readonly TuiAttachment[]): void;
   releaseAttachments(attachments: readonly TuiAttachment[]): Promise<void>;
   releaseQueueItem(itemId: string): Promise<void>;
@@ -56,6 +60,7 @@ export class TuiComposerDraft {
       readClipboardImage?: ClipboardImageReader;
       readClipboardText?: () => Promise<string | null>;
       insertTextAtCursor?(text: string): void;
+      acceptsPastedTextAttachment?(): boolean;
       draftRecoveryDataDir?: string;
       prepareQueueAttachmentLease?(
         attachment: TuiAttachment,
@@ -167,12 +172,48 @@ export class TuiComposerDraft {
         return true;
       },
       onTextPasted: (text) => {
-        this.options.insertTextAtCursor?.(text);
-        this.notifyChanged();
+        const insert = (value: string): void => {
+          this.options.insertTextAtCursor?.(value);
+          this.notifyChanged();
+        };
+        if (!this.pasteLongText(text, insert)) insert(text);
       },
       onWarning: (message) => this.options.append(message, 'warning'),
       onRender: () => this.options.onRender?.(),
     });
+  }
+
+  pasteLongText(text: string, insertInline: (text: string) => void): boolean {
+    if (
+      text.length < 5_000 ||
+      !this.clipboard.attachPastedText ||
+      this.options.acceptsPastedTextAttachment?.() === false
+    ) {
+      return false;
+    }
+    const generation = this.draftGeneration;
+    void this.clipboard
+      .attachPastedText(text, (attachment) => {
+        if (
+          generation !== this.draftGeneration ||
+          this.options.isStopped?.() ||
+          !this.canAddAttachment(attachment)
+        ) {
+          return false;
+        }
+        this.attachments = [...this.attachments, attachment];
+        this.notifyChanged();
+        return true;
+      })
+      .catch(() => {
+        if (generation !== this.draftGeneration || this.options.isStopped?.()) return;
+        this.options.append(
+          "Couldn't save the long paste as an attachment. It was kept in the message instead.",
+          'warning',
+        );
+        insertInline(text);
+      });
+    return true;
   }
 
   async removeLastAttachment(): Promise<boolean> {

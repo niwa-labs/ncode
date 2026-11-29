@@ -1,6 +1,11 @@
+import type { LocalDefaultAdvisorWriteInput } from '@mavis/config';
 import type { GlobalEventPublisher } from '../events.js';
 import type { ConversationModelThinkingSelection } from '@mavis/conversation-contract';
-import type { FrozenAgentExecutionDefinition } from '../../service/session-system/index.js';
+import type {
+  FrozenAgentExecutionDefinition,
+  SessionAdvisorSelection,
+  SessionRecord,
+} from '../../service/session-system/index.js';
 import type {
   LocalModelProviderService,
   LocalRuntimeConfig,
@@ -10,6 +15,8 @@ import type {
 export interface ModelProviderSessionView {
   /** Trusted persisted definition, omitted from public model projections. */
   readonly frozenModel?: FrozenAgentExecutionDefinition['model'];
+  readonly sessionKind?: SessionRecord['sessionKind'];
+  readonly advisor?: SessionAdvisorSelection;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModel?: string | null;
   readonly effectiveModelVariant?: string | null;
@@ -29,6 +36,7 @@ export interface ModelProviderSessionPort {
       readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
     },
   ): Promise<unknown>;
+  updateAdvisor?(sessionId: string, advisor: SessionAdvisorSelection): Promise<unknown>;
 }
 
 export interface ModelProviderApplicationDeps {
@@ -44,6 +52,7 @@ export interface ModelProviderApplicationDeps {
       readonly thinking?: ConversationModelThinkingSelection;
     },
   ) => Promise<void>;
+  readonly setDefaultAdvisor?: (input: LocalDefaultAdvisorWriteInput) => Promise<void>;
   readonly refreshOfficialModels?: () => Promise<void>;
   readonly implicitCustomProviderThinking?: boolean;
   readonly tuiProductPolicy?: boolean;

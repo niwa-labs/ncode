@@ -15,6 +15,7 @@ import type {
 } from '../../../session-system/index.js';
 import type { CanonicalHistorySnapshot } from '../history/contracts.js';
 import type { AgentHostTurnCapabilityView } from '../assembly/turn-capability-lifecycle.js';
+import type { AdvisorBinding } from '../../../../application/session/advisor-selection.js';
 
 export interface AgentHostInputAttachment {
   readonly type?: string;
@@ -269,6 +270,7 @@ export interface LocalTurnPreparation {
   /** Replaces the persisted retry fallback only for this model call. */
   readonly retryContinuationPrompt?: string;
   readonly promptRead?: PromptReadScope;
+  readonly advisor?: AdvisorBinding;
 }
 
 export interface LocalTurnPreparationInput<

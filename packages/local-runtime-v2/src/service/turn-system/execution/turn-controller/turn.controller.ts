@@ -127,6 +127,12 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
     return {
       drainSteering: () => drainSteering(entries, lease),
       steeringSignal: () => matchingEntry(entries, lease)?.steeringWake.signal,
+      hasPendingUserSteering: () => {
+        const entry = matchingEntry(entries, lease);
+        return entry
+          ? entry.steering.some((message) => isUserSteeringProducer(message.producerId))
+          : false;
+      },
       ackSteering: (messages) => ackSteering(entries, lease, messages),
       restoreSteering: (messages) => restoreSteering(entries, lease, messages, discardSteering),
       tryBeginClose: (closeOptions) => tryBeginClose(entries, lease, discardSteering, closeOptions),

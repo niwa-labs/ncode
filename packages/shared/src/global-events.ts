@@ -42,6 +42,8 @@ export const GLOBAL_EVENT_TYPES = [
   "thread_goal.cleared",
   "thread_goal.objective_updated_steering",
   "workspace.git.changed",
+  "mcp.auth_required",
+  "mcp.auth_updated",
 ] as const satisfies readonly (keyof GlobalEventPayloadMap)[];
 
 export type GlobalEventType = keyof GlobalEventPayloadMap;
@@ -430,6 +432,29 @@ export type GlobalEventPayloadMap = {
     snapshotId: string;
     kind: "workspace" | "repository";
     reason: "watcher" | "watcher-error" | "mutation" | "manual";
+  };
+  "mcp.auth_required": {
+    target: {
+      kind: "user" | "project" | "plugin";
+      serverName: string;
+      workspaceRoot?: string;
+      pluginName?: string;
+      pluginMarketplace?: string;
+    };
+    reason: string;
+    sessionId?: string;
+    turnId?: string;
+  };
+  "mcp.auth_updated": {
+    target: {
+      kind: "user" | "project" | "plugin";
+      serverName: string;
+      workspaceRoot?: string;
+      pluginName?: string;
+      pluginMarketplace?: string;
+    };
+    state: Record<string, unknown>;
+    errorCode?: string;
   };
 };
 

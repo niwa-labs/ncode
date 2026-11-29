@@ -1,30 +1,68 @@
-import type { SessionHistoryMutationRead } from '../messages/history/mutation/session-history-mutation-adapter.js';
-import { inspectCanonicalHistorySequence } from '../sessions/representation/canonical-history-contract.js';
+import type {
+  SessionHistoryMutationRead,
+  SessionHistorySnapshot,
+} from '../messages/history/mutation/session-history-mutation-adapter.js';
+import {
+  inspectCanonicalHistorySequence,
+  type CanonicalHistoryEnvelope,
+} from '../sessions/representation/canonical-history-contract.js';
 
 /** Select and revalidate one complete, inclusive history prefix without waiting for live tools. */
-export function resolveSideHistoryBoundary(
+export async function resolveSideHistoryBoundary(
   history: SessionHistoryMutationRead,
   throughMessageId?: string,
-): string | undefined {
-  const artifacts = [
-    history.active,
+  readSnapshotRecords?: (
+    snapshot: SessionHistorySnapshot,
+  ) => Promise<readonly CanonicalHistoryEnvelope[]>,
+): Promise<string | undefined> {
+  const artifacts: (
+    | { readonly records: readonly CanonicalHistoryEnvelope[] }
+    | { readonly snapshot: SessionHistorySnapshot }
+  )[] = [
+    { records: history.active },
     ...[...history.snapshots]
       .sort((left, right) => right.generation - left.generation)
-      .map((snapshot) => snapshot.records),
+      .map((snapshot) => ({ snapshot })),
   ];
-  for (const records of artifacts) {
-    if (throughMessageId !== undefined) {
-      const index = records.findIndex((row) => row.message_id === throughMessageId);
-      if (index < 0) continue;
-      return inspectCanonicalHistorySequence(records.slice(0, index + 1)).status === 'settled'
-        ? throughMessageId
-        : undefined;
+  for (const artifact of artifacts) {
+    if (
+      throughMessageId !== undefined &&
+      'snapshot' in artifact &&
+      !artifact.snapshot.entries.some((entry) => entry.messageId === throughMessageId)
+    ) {
+      continue;
     }
-    const inspection = inspectCanonicalHistorySequence(records);
-    const length =
-      inspection.status === 'settled' ? records.length : inspection.settledPrefixLength;
-    const boundary = records[length - 1];
-    if (boundary) return boundary.message_id;
+    const records =
+      'snapshot' in artifact
+        ? await (readSnapshotRecords
+            ? readSnapshotRecords(artifact.snapshot)
+            : Promise.reject(new Error('Snapshot record reader is required')))
+        : artifact.records;
+    const boundary =
+      throughMessageId === undefined
+        ? resolveLatestSettledBoundary(records)
+        : resolvePinnedBoundary(records, throughMessageId);
+    if (boundary !== 'absent') return boundary;
   }
   return undefined;
+}
+
+function resolvePinnedBoundary(
+  records: readonly CanonicalHistoryEnvelope[],
+  throughMessageId: string,
+): string | undefined | 'absent' {
+  const index = records.findIndex((row) => row.message_id === throughMessageId);
+  if (index < 0) return 'absent';
+  return inspectCanonicalHistorySequence(records.slice(0, index + 1)).status === 'settled'
+    ? throughMessageId
+    : undefined;
+}
+
+function resolveLatestSettledBoundary(
+  records: readonly CanonicalHistoryEnvelope[],
+): string | 'absent' {
+  const inspection = inspectCanonicalHistorySequence(records);
+  const length =
+    inspection.status === 'settled' ? records.length : inspection.settledPrefixLength;
+  return records[length - 1]?.message_id ?? 'absent';
 }

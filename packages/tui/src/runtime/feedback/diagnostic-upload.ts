@@ -226,7 +226,12 @@ async function collectArtifacts(
     {
       directory: join(v2ObservabilityRoot, 'cli', 'incidents'),
       prefix: 'cli/incidents/',
-      matches: (name) => name.endsWith('.json'),
+      // Never collect opt-out/local-only incidents (`local-only/` or `local-*`).
+      matches: (name, relativeName) =>
+        name.endsWith('.json') &&
+        !name.startsWith('local-') &&
+        relativeName !== 'local-only' &&
+        !(relativeName ?? '').startsWith('local-only/'),
     },
   ];
   const artifacts: DiagnosticArtifact[] = [];

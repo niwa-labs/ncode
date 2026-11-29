@@ -12,6 +12,7 @@ import type {
 import type { TuiStreamEvent } from '../../../runtime/stream-events.js';
 import type { ExecResultError } from '../../../application/exec-result.js';
 import type {
+  TuiMcpAuthEvent,
   TuiQueueUpdatedEvent,
   TuiSessionCatalogEvent,
   TuiSessionLifecycleEvent,
@@ -88,6 +89,7 @@ export interface TuiRuntimeEventFlowOptions {
    */
   readonly resumeQueueAfterTurnTerminal?: () => Promise<boolean>;
   readonly onLlmRetryChanged?: (event: TuiLlmRetryEvent | undefined) => void;
+  readonly onMcpAuthEvent?: (event: TuiMcpAuthEvent) => void;
   readonly onRetryAvailabilityChanged?: (sessionId: string, retryable: boolean) => void;
   readonly goalFlow?: Pick<TuiGoalFlow, 'project' | 'refresh'>;
   /** Next-message suggestions; re-render only when the visible Session's one changes. */
@@ -537,6 +539,10 @@ export class TuiRuntimeEventFlow {
   }
 
   private async handle(event: TuiRuntimeEvent): Promise<void> {
+    if (event.type === 'mcp.auth_required' || event.type === 'mcp.auth_updated') {
+      this.options.onMcpAuthEvent?.(event);
+      return;
+    }
     if (event.type === 'turn.prompt_suggestion.generated') {
       if (
         this.options.promptSuggestions?.observe(event) &&

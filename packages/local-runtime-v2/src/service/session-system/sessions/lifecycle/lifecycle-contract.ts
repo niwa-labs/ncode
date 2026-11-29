@@ -4,11 +4,15 @@ import type {
   TaskSessionBindingCreate,
 } from '../repo/agent-binding.js';
 import type {
+  SessionAdvisorSelection,
+  SessionExpectedTitleGuard,
   SessionInteractionMode,
   SessionRecord,
   SessionKind,
   SessionOrigin,
   SessionModelSnapshot,
+  SessionTitleReviewState,
+  SessionTitleSource,
 } from '../repo/contract.js';
 import type { ConversationModelThinkingSelection } from '@mavis/conversation-contract';
 import type { SessionMemoryPolicyPatch } from '../memory-policy.js';
@@ -17,6 +21,10 @@ export interface SessionMutationFields {
   /** Internal selection receipt; stored only in the frozen definition JSON. */
   readonly modelParameterSnapshot?: FrozenAgentExecutionDefinition['model']['parameterSnapshot'];
   readonly title?: string | null;
+  readonly titleSource?: SessionTitleSource;
+  readonly titleReviewState?: SessionTitleReviewState;
+  readonly titleReviewTurnId?: string;
+  readonly titleReviewAttempts?: number;
   readonly visibility?: 'visible' | 'hidden';
   readonly purpose?: string;
   readonly workspaceDir?: string;
@@ -30,6 +38,7 @@ export interface SessionMutationFields {
   readonly interactionMode?: SessionInteractionMode;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly memoryPolicy?: SessionMemoryPolicyPatch;
 }
 
@@ -74,7 +83,7 @@ export interface SessionMetadataWriter {
     sessionId: string,
     fields: SessionMetadataUpdateFields,
     expectedModel?: SessionModelSnapshot,
-    expectedTitle?: string | null,
+    expectedTitle?: SessionExpectedTitleGuard,
   ): Promise<SessionRecord | undefined>;
   delete(sessionId: string): Promise<void>;
 }

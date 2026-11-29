@@ -35,6 +35,7 @@ const MODEL_CONTROL_ROWS = 3;
 type ModelKey = string;
 const CONNECT_CODEX_ITEM_VALUE = '\u0000connect-codex';
 const ADD_PROVIDER_ITEM_VALUE = '\u0000add-provider';
+const LEADING_OPTION_ITEM_VALUE = '\u0000leading-option';
 /** Favorite rows repeat a provider row, so they need a distinct list value. */
 const FAVORITE_ROW_PREFIX = '\u0000favorite\u0000';
 const FAVORITE_UPDATE_FAILED = "Couldn't update favorites. Press ctrl+s to retry.";
@@ -70,6 +71,14 @@ export class TuiModelPicker implements Component, Focusable {
     private readonly onSelectModel: (model: TuiModel, effort?: string) => void,
     private readonly onCancel: () => void,
     private readonly availability: {
+      title?: string;
+      hideProviderActions?: boolean;
+      leadingOption?: {
+        readonly label: string;
+        readonly description?: string;
+        readonly selected?: boolean;
+        readonly onSelect: () => void;
+      };
       isUnavailable?: (model: TuiModel) => boolean;
       onUnavailable?: (model: TuiModel) => void;
       unavailableHint?: string;
@@ -247,12 +256,13 @@ export class TuiModelPicker implements Component, Focusable {
       Math.max(0, layout.bodyHeight - header.length - 1),
     );
     return layout.render({
-      title: 'Models',
+      title: this.availability.title ?? 'Models',
       body: [
         ...header,
         ...(this.visibleModels().length === 0 &&
-        !this.availability.onAddProvider &&
-        !this.availability.codexOAuth
+        !this.availability.leadingOption &&
+        (this.availability.hideProviderActions ||
+          (!this.availability.onAddProvider && !this.availability.codexOAuth))
           ? [chalk.hex(colors.muted)('No matching models')]
           : this.list.renderViewport(
               layout.contentWidth,
@@ -380,6 +390,17 @@ export class TuiModelPicker implements Component, Focusable {
       return model ? [model] : [];
     });
     const items = [
+      ...(this.availability.leadingOption
+        ? [
+            {
+              value: LEADING_OPTION_ITEM_VALUE,
+              label: `${this.availability.leadingOption.selected ? '● ' : ''}${sanitizeTerminalText(this.availability.leadingOption.label)}`,
+              description: this.availability.leadingOption.description
+                ? sanitizeTerminalText(this.availability.leadingOption.description)
+                : undefined,
+            },
+          ]
+        : []),
       ...favorites.map((model) =>
         row(
           model,
@@ -399,18 +420,20 @@ export class TuiModelPicker implements Component, Focusable {
         ),
       ),
     ];
-    items.push({
-      value: ADD_PROVIDER_ITEM_VALUE,
-      label: '+ Add 3rd-party provider…',
-      description: 'Configure an API Key provider and add its models',
-      groupLabel: 'Providers',
-    });
-    if (this.availability.codexOAuth) {
+    if (!this.availability.hideProviderActions) {
       items.push({
-        value: CONNECT_CODEX_ITEM_VALUE,
-        ...codexOAuthAction(this.availability.codexOAuth.state),
+        value: ADD_PROVIDER_ITEM_VALUE,
+        label: '+ Add 3rd-party provider…',
+        description: 'Configure an API Key provider and add its models',
         groupLabel: 'Providers',
       });
+      if (this.availability.codexOAuth) {
+        items.push({
+          value: CONNECT_CODEX_ITEM_VALUE,
+          ...codexOAuthAction(this.availability.codexOAuth.state),
+          groupLabel: 'Providers',
+        });
+      }
     }
 
     const list = new SelectList(items, Math.min(Math.max(items.length, 1), 10), modelPickerTheme, {
@@ -421,6 +444,10 @@ export class TuiModelPicker implements Component, Focusable {
       this.focusedModelKey = item.value;
     };
     list.onSelect = (item) => {
+      if (item.value === LEADING_OPTION_ITEM_VALUE) {
+        this.availability.leadingOption?.onSelect();
+        return;
+      }
       if (item.value === CONNECT_CODEX_ITEM_VALUE) {
         this.availability.codexOAuth?.onConnect();
         return;

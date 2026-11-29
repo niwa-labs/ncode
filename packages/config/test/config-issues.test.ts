@@ -4,14 +4,30 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { resolveConfigFromRaw } from "../src/config.js";
 import {
+  acknowledgeConfigIssues,
+  getConfig,
+  readProfileConfigNotice,
+  resetConfig,
+  resolveConfigFromRaw,
+} from "../src/config.js";
+import {
+  buildConfigNotice,
   createSectionResolver,
+  formatConfigIssue,
   formatConfigIssueNotice,
   maskConfigErrorMessage,
   readConfigDocumentLenient,
   type ConfigIssue,
 } from "../src/config-issues.js";
+import {
+  CONFIG_RESET_PENDING_FILE,
+  CONFIG_STATE_FILE,
+  CONFIG_STATE_LOCK_FILE,
+  readConfigState,
+  reconcileConfigState,
+  sha256Text,
+} from "../src/config-state.js";
 import {
   ConfigFileError,
   inspectConfigIssues,
@@ -192,9 +208,18 @@ describe("resolveConfigFromRaw", () => {
 });
 
 describe("readConfigDocumentLenient", () => {
-  it("treats a missing or empty file as no problem", () => {
-    expect(readConfigDocumentLenient(path.join(dir, "missing.yaml"))).toEqual({ raw: {}, issues: [] });
-    expect(readConfigDocumentLenient(writeConfig(""))).toEqual({ raw: {}, issues: [] });
+  it("treats a missing or empty file as no problem and reports exists/sha256", () => {
+    expect(readConfigDocumentLenient(path.join(dir, "missing.yaml"))).toEqual({
+      raw: {},
+      issues: [],
+      exists: false,
+    });
+    expect(readConfigDocumentLenient(writeConfig(""))).toEqual({
+      raw: {},
+      issues: [],
+      exists: true,
+      sha256: sha256Text(""),
+    });
   });
 
   it("reports invalid YAML with its line and fails closed", () => {
@@ -271,5 +296,184 @@ describe("formatConfigIssueNotice", () => {
       "- The file is not valid YAML (line 3); all settings use defaults, so the sandbox is off for this start; the plugin deny-list could not be read, so only official plugins load this time",
     );
     expect(text?.split("\n").at(-1)).toBe("Fix /x/config.yaml, save it, and restart to apply it.");
+  });
+
+  it("localizes issues and notice blocks in zh and preserves the sandbox fail-closed clause", () => {
+    const notice = buildConfigNotice(
+      [
+        { kind: "invalid_section", section: "logLevel", message: "bad" },
+        { kind: "invalid_section", section: "sandbox", message: "bad" },
+        { kind: "invalid_section", section: "plugins", message: "worse", failClosed: true },
+        { kind: "invalid_section", section: "skillEvolve", message: "off", failClosed: true },
+        { kind: "invalid_section", section: "other", message: "off", failClosed: true },
+        { kind: "invalid_yaml", line: 3, message: "", failClosed: true },
+        { kind: "invalid_root", message: "", failClosed: true },
+        { kind: "unreadable", code: "EACCES", message: "", failClosed: true },
+      ],
+      "zh-CN",
+      "/x/config.yaml",
+    );
+    expect(notice.title).toBe("配置文件有误");
+    expect(notice.summary).toBe(
+      "config.yaml 中有配置无法使用，Ncode 已对这些配置改用默认值启动（原文件未被修改）。",
+    );
+    expect(notice.lines).toEqual([
+      "logLevel 已改用默认值：bad",
+      "sandbox 配置有误，已重置（配置中为 enabled: false），本次启动已关闭沙箱：bad",
+      "plugins 无法读取，本次只加载官方插件（能读出的禁用名单仍然生效）：worse",
+      "skillEvolve 配置有误，本次已关闭：off",
+      "other 配置有误，本次已停用：off",
+      "文件不是合法的 YAML（第 3 行），全部配置已改用默认值，本次启动已关闭沙箱；插件禁用名单读不出来，本次只加载官方插件",
+      "文件顶层不是键值映射，全部配置已改用默认值，本次启动已关闭沙箱；插件禁用名单读不出来，本次只加载官方插件",
+      "无法读取文件（EACCES），全部配置已改用默认值，本次启动已关闭沙箱；插件禁用名单读不出来，本次只加载官方插件",
+    ]);
+    expect(notice.footer).toBe("修正 /x/config.yaml 并保存后重启即可生效。");
+
+    const lostZh = buildConfigNotice(
+      [{ kind: "missing", message: "config.yaml was deleted; all settings use defaults" }],
+      "zh",
+      "/x/config.yaml",
+    );
+    expect(lostZh.summary).toBe("config.yaml 中的配置已丢失，Ncode 已改用默认值启动。");
+    expect(lostZh.lines[0]).toContain("文件曾被删除，其中的设置");
+    expect(lostZh.footer).toBe("可以在 /x/config.yaml 或设置中重新配置。");
+
+    const replacedEn = buildConfigNotice(
+      [
+        {
+          kind: "missing",
+          fileInUse: true,
+          message: "config.yaml was deleted; all settings use defaults",
+        },
+      ],
+      "en-US",
+      "/x/config.yaml",
+    );
+    expect(replacedEn.summary).toBe(
+      "config.yaml was deleted earlier; Ncode uses the file written afterwards.",
+    );
+    expect(replacedEn.lines[0]).toContain("written afterwards is in use");
+    expect(replacedEn.footer).toBe("Set them up again in /x/config.yaml or in Settings.");
+
+    expect(formatConfigIssue({ kind: "empty", message: "" }, "zh")).toBe(
+      "文件内容为空，全部配置已改用默认值",
+    );
+    expect(formatConfigIssue({ kind: "empty", message: "" }, "en")).toBe(
+      "The file is empty; all settings use defaults",
+    );
+  });
+});
+
+describe("config state tracking (.config-state.json & .config-reset-pending)", () => {
+  it("tracks user settings, reports missing/replaced/empty, and acknowledges once", () => {
+    const configPath = writeConfig("logLevel: debug\n");
+    const doc1 = readConfigDocumentLenient(configPath);
+    expect(reconcileConfigState(configPath, { existed: true }, {}, doc1)).toEqual([]);
+    expect(readConfigState(configPath)).toMatchObject({
+      hadUserSettings: true,
+      lastUserSha256: doc1.sha256,
+    });
+
+    // Delete config.yaml -> reports missing and creates .config-reset-pending
+    fs.rmSync(configPath);
+    const docMissing = readConfigDocumentLenient(configPath);
+    const missingIssues = reconcileConfigState(configPath, { existed: false }, {}, docMissing);
+    expect(missingIssues).toMatchObject([{ kind: "missing" }]);
+    expect(missingIssues[0]?.fileInUse).toBeUndefined();
+    expect(fs.existsSync(path.join(dir, CONFIG_RESET_PENDING_FILE))).toBe(true);
+
+    // If a new different file is written before acknowledgement -> missing with fileInUse: true
+    writeConfig("logLevel: warn\n");
+    const docReplaced = readConfigDocumentLenient(configPath);
+    const replacedIssues = reconcileConfigState(configPath, { existed: true }, {}, docReplaced);
+    expect(replacedIssues).toMatchObject([{ kind: "missing", fileInUse: true }]);
+
+    // Acknowledge clears .config-reset-pending
+    acknowledgeConfigIssues(configPath, replacedIssues);
+    expect(fs.existsSync(path.join(dir, CONFIG_RESET_PENDING_FILE))).toBe(false);
+    expect(reconcileConfigState(configPath, { existed: true }, {}, docReplaced)).toEqual([]);
+
+    // Now write user settings again, then truncate to empty -> reports empty once until acknowledged
+    writeConfig("logLevel: info\n");
+    expect(
+      reconcileConfigState(configPath, { existed: true }, {}, readConfigDocumentLenient(configPath)),
+    ).toEqual([]);
+    writeConfig("");
+    const emptyDoc = readConfigDocumentLenient(configPath);
+    const emptyIssues = reconcileConfigState(configPath, { existed: true }, {}, emptyDoc);
+    expect(emptyIssues).toMatchObject([{ kind: "empty" }]);
+    expect(inspectConfigIssues(configPath, dir)).toMatchObject([{ kind: "empty" }]);
+
+    acknowledgeConfigIssues(configPath, emptyIssues);
+    expect(reconcileConfigState(configPath, { existed: true }, {}, emptyDoc)).toEqual([]);
+    expect(inspectConfigIssues(configPath, dir)).toEqual([]);
+
+    // Restoring user settings clears emptyAcknowledged so a future truncation warns again
+    writeConfig("logLevel: error\n");
+    expect(
+      reconcileConfigState(configPath, { existed: true }, {}, readConfigDocumentLenient(configPath)),
+    ).toEqual([]);
+    expect(readConfigState(configPath).emptyAcknowledged).toBe(false);
+  });
+
+  it("reclaims a stale lock left by a dead PID and exposes readProfileConfigNotice", () => {
+    const prevDataDir = process.env.MAVIS_DATA_DIR;
+    process.env.MAVIS_DATA_DIR = dir;
+    resetConfig();
+    try {
+      const configPath = writeConfig("logLevel: debug\n");
+      // Place a stale lock owned by a non-existent PID
+      fs.writeFileSync(path.join(dir, CONFIG_STATE_LOCK_FILE), "99999999 dead-token", {
+        mode: 0o600,
+      });
+      expect(getConfig().configIssues).toEqual([]);
+      expect(fs.existsSync(path.join(dir, CONFIG_STATE_FILE))).toBe(true);
+      expect(fs.existsSync(path.join(dir, CONFIG_STATE_LOCK_FILE))).toBe(false);
+
+      // Delete config.yaml and reload via readProfileConfigNotice
+      fs.rmSync(configPath);
+      resetConfig();
+      const notice = readProfileConfigNotice();
+      expect(notice.configPath).toBe(configPath);
+      expect(notice.issues).toMatchObject([{ kind: "missing" }]);
+      notice.acknowledge();
+
+      // After acknowledge, next getConfig() is clean
+      expect(getConfig().configIssues).toEqual([]);
+    } finally {
+      if (prevDataDir === undefined) delete process.env.MAVIS_DATA_DIR;
+      else process.env.MAVIS_DATA_DIR = prevDataDir;
+      resetConfig();
+    }
+  });
+
+  it("does not clear a pending reset marker when acknowledging an empty config issue", () => {
+    const configPath = writeConfig("logLevel: debug\n");
+    expect(
+      reconcileConfigState(configPath, { existed: true }, {}, readConfigDocumentLenient(configPath)),
+    ).toEqual([]);
+
+    // Delete config.yaml to create .config-reset-pending
+    fs.rmSync(configPath);
+    expect(
+      reconcileConfigState(configPath, { existed: false }, {}, readConfigDocumentLenient(configPath)),
+    ).toMatchObject([{ kind: "missing" }]);
+    const pendingMarkerPath = path.join(dir, CONFIG_RESET_PENDING_FILE);
+    expect(fs.existsSync(pendingMarkerPath)).toBe(true);
+
+    // Replace with an empty file before the missing reset is acknowledged
+    writeConfig("");
+    const emptyIssues = reconcileConfigState(
+      configPath,
+      { existed: true },
+      {},
+      readConfigDocumentLenient(configPath),
+    );
+    expect(emptyIssues).toMatchObject([{ kind: "empty" }]);
+
+    // Acknowledging the empty issue must preserve .config-reset-pending
+    acknowledgeConfigIssues(configPath, emptyIssues);
+    expect(fs.existsSync(pendingMarkerPath)).toBe(true);
+    expect(readConfigState(configPath).emptyAcknowledged).toBe(true);
   });
 });

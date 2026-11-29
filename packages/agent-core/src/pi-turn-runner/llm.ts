@@ -4,7 +4,11 @@ import type { Agent, AgentMessage, StreamFn } from '@earendil-works/pi-agent-cor
 import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
 import { streamSimple, type CacheRetention, type ProviderHeaders, type SimpleStreamOptions } from '@earendil-works/pi-ai/compat';
 import { LLM_REQUEST_TIMEOUT_MS } from './defaults.js';
-import { resolveLLMStreamTimeouts, withLLMStreamTimeouts } from './llm-stream-timeout.js';
+import {
+  resolveLLMStreamTimeouts,
+  withLLMStreamTimeouts,
+  type LLMStreamResumeWatch,
+} from './llm-stream-timeout.js';
 import type {
   PiAfterLlmReplacementCommit,
   PiBeforeLlmCallAppendMessage,
@@ -14,7 +18,10 @@ import type { LLMModelConfig } from './types.js';
 import type { turnHistory } from './history.js';
 import type { turnState } from './turn.js';
 
-export function composeStreamFn(resolved: LLMModelConfig): StreamFn {
+export function composeStreamFn(
+  resolved: LLMModelConfig,
+  resume?: LLMStreamResumeWatch,
+): StreamFn {
   // Order matters: each wrapper only fills the option it owns, while
   // explicit per-call options from upstream wrappers still win. The host
   // ceiling is the exception and therefore the innermost link: it has to see
@@ -40,6 +47,7 @@ export function composeStreamFn(resolved: LLMModelConfig): StreamFn {
       firstEventTimeoutMs: resolved.firstEventTimeoutMs,
       streamIdleTimeoutMs: resolved.streamIdleTimeoutMs,
     }),
+    resume,
   );
 }
 

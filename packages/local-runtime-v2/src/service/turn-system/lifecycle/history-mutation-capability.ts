@@ -93,11 +93,9 @@ async function fork(
     throw new HistoryMutationError('boundary-invalid', 'History fork target prefix is not settled');
   }
   const active = createForkActiveHistory(prefix, input);
-  const snapshots = source.snapshots
-    .filter((snapshot) => snapshot.generation < sourceArtifact.generation)
-    // Ancestor snapshots are immutable, revision-linked archives, not live context.
-    // Filter only the selected active prefix above, including forks into an archive.
-    .map(copySnapshot);
+  const snapshots = source.snapshots.filter(
+    (snapshot) => snapshot.generation < sourceArtifact.generation,
+  );
   const staged = await options.sessions.stageFork({
     ...input,
     generation: sourceArtifact.generation,
@@ -111,11 +109,10 @@ async function fork(
     targetSessionId: input.targetSessionId,
     targetWorkspaceDir: input.targetWorkspaceDir,
     ...(input.rewindTargetWorkspace ? { rewindTargetWorkspace: true } : {}),
-    retainedTurnIds: unique(
-      [...snapshots.flatMap((snapshot) => snapshot.records), ...prefix].map(
-        (envelope) => envelope.turn_id,
-      ),
-    ),
+    retainedTurnIds: unique([
+      ...snapshots.flatMap((snapshot) => snapshot.entries.map((entry) => entry.turnId)),
+      ...prefix.map((envelope) => envelope.turn_id),
+    ]),
   });
   return {
     generation: sourceArtifact.generation,
@@ -145,8 +142,13 @@ async function selectForkPrefix(
     boundary,
     input.beforeUserMessageId,
   );
-  const sourceArtifact = findForkArtifact(source, boundary, Boolean(input.throughMessageId));
-  if (!sourceArtifact) boundaryNotFound(boundary);
+  const matchedArtifact = findForkArtifact(source, boundary, Boolean(input.throughMessageId));
+  if (!matchedArtifact) boundaryNotFound(boundary);
+  const sourceArtifact = await loadArtifactRecords(
+    options,
+    input.sourceSessionId,
+    matchedArtifact,
+  );
   const index = boundary
     ? sourceArtifact.records.findIndex((envelope) => envelope.message_id === boundary)
     : sourceArtifact.records.length;
@@ -381,8 +383,13 @@ async function planRewind(
     input.fromUserMessageIdInclusive,
     input.fromUserMessageIdInclusive,
   );
-  const exact = findRewindSlice(source, input.fromUserMessageIdInclusive);
-  const slice = exact ?? findDisplayOnlyRewindSlice(source, input);
+  const exact = await findRewindSlice(
+    options,
+    input.sessionId,
+    source,
+    input.fromUserMessageIdInclusive,
+  );
+  const slice = exact ?? (await findDisplayOnlyRewindSlice(options, input.sessionId, source, input));
   const projection = exact
     ? deriveRewindProjection(source, slice.active, slice.snapshots)
     : includeDisplayAffectedTurns(
@@ -413,12 +420,15 @@ interface RewindSlice {
   readonly snapshots: readonly SessionHistorySnapshot[];
 }
 
-function findRewindSlice(
+async function findRewindSlice(
+  options: HistoryMutationCapabilityOptions,
+  sessionId: string,
   source: Awaited<ReturnType<typeof readBoundarySource>>,
   boundary: string,
-): RewindSlice | undefined {
-  const artifact = findForkArtifact(source, boundary);
-  if (!artifact) return undefined;
+): Promise<RewindSlice | undefined> {
+  const matched = findForkArtifact(source, boundary);
+  if (!matched) return undefined;
+  const artifact = await loadArtifactRecords(options, sessionId, matched);
   const index = artifact.records.findIndex((envelope) => envelope.message_id === boundary);
   if (index < 0) return undefined;
   const target = artifact.records[index];
@@ -433,29 +443,31 @@ function findRewindSlice(
   return {
     generation: artifact.generation,
     active,
-    snapshots: source.snapshots
-      .filter((snapshot) => snapshot.generation < artifact.generation)
-      .map(copySnapshot),
+    snapshots: source.snapshots.filter((snapshot) => snapshot.generation < artifact.generation),
   };
 }
 
-function findDisplayOnlyRewindSlice(
+async function findDisplayOnlyRewindSlice(
+  options: HistoryMutationCapabilityOptions,
+  sessionId: string,
   source: Awaited<ReturnType<typeof readBoundarySource>>,
   input: HistoryRewindInput,
-): RewindSlice {
+): Promise<RewindSlice> {
   const boundary = input.displayOnlyBoundary;
   if (!boundary) boundaryNotFound(input.fromUserMessageIdInclusive);
-  const canonical = [...source.snapshots.flatMap((snapshot) => snapshot.records), ...source.active];
-  const targetRecords = canonical.filter((envelope) => envelope.turn_id === boundary.turnId);
-  if (targetRecords.length > 0) {
+  const archivedHasTurn = source.snapshots.some((snapshot) =>
+    snapshot.entries.some((entry) => entry.turnId === boundary.turnId),
+  );
+  const activeTargetRecords = source.active.filter(
+    (envelope) => envelope.turn_id === boundary.turnId,
+  );
+  if (archivedHasTurn || activeTargetRecords.length > 0) {
     // The initial LLM hook can persist a hidden reminder before the user envelope.
     // If interrupted there, rewind that active suffix; never reinterpret real
     // conversation records or rewrite an archived generation as a reminder-only turn.
     if (
-      targetRecords.some((envelope) => !isTypedBackgroundReminder(envelope.message)) ||
-      source.snapshots.some((snapshot) =>
-        snapshot.records.some((envelope) => envelope.turn_id === boundary.turnId),
-      )
+      archivedHasTurn ||
+      activeTargetRecords.some((envelope) => !isTypedBackgroundReminder(envelope.message))
     ) {
       throw new HistoryMutationError(
         'boundary-invalid',
@@ -468,27 +480,37 @@ function findDisplayOnlyRewindSlice(
     return {
       generation: source.activeGeneration,
       active,
-      snapshots: source.snapshots.map(copySnapshot),
+      snapshots: source.snapshots,
     };
   }
   const laterBoundary = boundary.subsequentUserMessageIds.find(
     (messageId) => findForkArtifact(source, messageId) !== undefined,
   );
   if (laterBoundary) {
-    const later = findRewindSlice(source, laterBoundary);
+    const later = await findRewindSlice(options, sessionId, source, laterBoundary);
     if (later) return later;
   }
   assertSettledRewindPrefix(source.active);
   return {
     generation: source.activeGeneration,
     active: source.active,
-    snapshots: source.snapshots.map(copySnapshot),
+    snapshots: source.snapshots,
   };
 }
 
 function assertSettledRewindPrefix(records: readonly CanonicalHistoryEnvelope[]): void {
   if (isSettledPrefix(records)) return;
   throw new HistoryMutationError('boundary-invalid', 'History rewind target prefix is not settled');
+}
+
+function collectHistoryEntries(
+  snapshots: readonly SessionHistorySnapshot[],
+  active: readonly CanonicalHistoryEnvelope[],
+): readonly { readonly messageId: string; readonly turnId: string }[] {
+  return [
+    ...snapshots.flatMap((snapshot) => snapshot.entries),
+    ...active.map((envelope) => ({ messageId: envelope.message_id, turnId: envelope.turn_id })),
+  ];
 }
 
 function deriveRewindProjection(
@@ -499,19 +521,19 @@ function deriveRewindProjection(
   RewindOperationData,
   'deletedMessageIds' | 'affectedTurnIds' | 'fullyDeletedTurnIds' | 'partiallyRetainedTurnIds'
 > {
-  const before = [...source.snapshots.flatMap((snapshot) => snapshot.records), ...source.active];
-  const after = [...snapshots.flatMap((snapshot) => snapshot.records), ...active];
-  const retainedMessageIds = new Set(after.map((envelope) => envelope.message_id));
+  const before = collectHistoryEntries(source.snapshots, source.active);
+  const after = collectHistoryEntries(snapshots, active);
+  const retainedMessageIds = new Set(after.map((entry) => entry.messageId));
   const deleted = uniqueBy(
-    before.filter((entry) => !retainedMessageIds.has(entry.message_id)),
-    (entry) => entry.message_id,
+    before.filter((entry) => !retainedMessageIds.has(entry.messageId)),
+    (entry) => entry.messageId,
   );
-  const retainedTurnIds = new Set(after.map((envelope) => envelope.turn_id));
-  const affectedTurnIds = unique(deleted.map((envelope) => envelope.turn_id));
+  const retainedTurnIds = new Set(after.map((entry) => entry.turnId));
+  const affectedTurnIds = unique(deleted.map((entry) => entry.turnId));
   const partiallyRetainedTurnIds = affectedTurnIds.filter((turnId) => retainedTurnIds.has(turnId));
   const partial = new Set(partiallyRetainedTurnIds);
   return {
-    deletedMessageIds: deleted.map((envelope) => envelope.message_id),
+    deletedMessageIds: deleted.map((entry) => entry.messageId),
     affectedTurnIds,
     fullyDeletedTurnIds: affectedTurnIds.filter((turnId) => !partial.has(turnId)),
     partiallyRetainedTurnIds,
@@ -525,9 +547,7 @@ function includeDisplayAffectedTurns(
   displayAffectedTurnIds: readonly string[],
 ): ReturnType<typeof deriveRewindProjection> {
   const retainedTurnIds = new Set(
-    [...snapshots.flatMap((snapshot) => snapshot.records), ...active].map(
-      (envelope) => envelope.turn_id,
-    ),
+    collectHistoryEntries(snapshots, active).map((entry) => entry.turnId),
   );
   const affectedTurnIds = unique([...projection.affectedTurnIds, ...displayAffectedTurnIds]);
   const partiallyRetainedTurnIds = affectedTurnIds.filter((turnId) => retainedTurnIds.has(turnId));
@@ -630,24 +650,64 @@ function sameStringArray(left: readonly string[], right: readonly string[]): boo
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
+type MatchedForkArtifact =
+  | {
+      readonly kind: 'active';
+      readonly generation: number;
+      readonly records: readonly CanonicalHistoryEnvelope[];
+    }
+  | {
+      readonly kind: 'snapshot';
+      readonly generation: number;
+      readonly snapshot: SessionHistorySnapshot;
+    };
+
 function findForkArtifact(
   source: Awaited<ReturnType<typeof readBoundarySource>>,
   boundary: string | undefined,
   preferLatest = false,
-):
-  | { readonly generation: number; readonly records: readonly CanonicalHistoryEnvelope[] }
-  | undefined {
-  if (!boundary) return { generation: source.activeGeneration, records: source.active };
-  const artifacts = [
+): MatchedForkArtifact | undefined {
+  if (!boundary) {
+    return { kind: 'active', generation: source.activeGeneration, records: source.active };
+  }
+  const artifacts: MatchedForkArtifact[] = [
     ...[...source.snapshots]
       .sort((left, right) => left.generation - right.generation)
-      .map(({ generation, records }) => ({ generation, records })),
-    { generation: source.activeGeneration, records: source.active },
+      .map((snapshot): MatchedForkArtifact => ({
+        kind: 'snapshot',
+        generation: snapshot.generation,
+        snapshot,
+      })),
+    { kind: 'active', generation: source.activeGeneration, records: source.active },
   ];
   if (preferLatest) artifacts.reverse();
   return artifacts.find((artifact) =>
-    artifact.records.some((envelope) => envelope.message_id === boundary),
+    artifact.kind === 'active'
+      ? artifact.records.some((envelope) => envelope.message_id === boundary)
+      : artifact.snapshot.entries.some((entry) => entry.messageId === boundary),
   );
+}
+
+async function loadArtifactRecords(
+  options: HistoryMutationCapabilityOptions,
+  sessionId: string,
+  artifact: MatchedForkArtifact,
+): Promise<{ readonly generation: number; readonly records: readonly CanonicalHistoryEnvelope[] }> {
+  if (artifact.kind === 'active') {
+    return { generation: artifact.generation, records: artifact.records };
+  }
+  if (!options.sessions.readSnapshotRecords) {
+    throw new HistoryMutationError(
+      'chain-corrupt',
+      'Session history adapter does not support lazy snapshot reading',
+    );
+  }
+  try {
+    const records = await options.sessions.readSnapshotRecords(sessionId, artifact.snapshot);
+    return { generation: artifact.generation, records };
+  } catch (error) {
+    throw classifySessionHistoryError(error);
+  }
 }
 
 function createContinuationEnvelope(
@@ -685,10 +745,6 @@ function createHiddenContextBoundaryEnvelope(
       content: boundary.content,
     },
   };
-}
-
-function copySnapshot(snapshot: SessionHistorySnapshot): SessionHistorySnapshot {
-  return { ...snapshot, records: snapshot.records };
 }
 
 function withoutSourceBackgroundReminders(
@@ -834,7 +890,7 @@ function containsBoundary(
   return (
     source.active.some((envelope) => envelope.message_id === boundary) ||
     source.snapshots.some((snapshot) =>
-      snapshot.records.some((envelope) => envelope.message_id === boundary),
+      snapshot.entries.some((entry) => entry.messageId === boundary),
     )
   );
 }

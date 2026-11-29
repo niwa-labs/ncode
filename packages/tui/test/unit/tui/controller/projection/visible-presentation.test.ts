@@ -457,6 +457,34 @@ describe("visible presentation selector", () => {
     });
   });
 
+  it("shows the network offline banner while waiting for connectivity to return", () => {
+    const presentation = resolve({
+      snapshot: { ...idleChat, activeTurnId: "turn-1" },
+      llmRetry: {
+        type: "session.llm_retry",
+        timestampMs: 100,
+        source: "runtime",
+        sessionId: "session-1",
+        turnId: "turn-1",
+        callId: "call-1",
+        scope: "agent",
+        status: "waiting",
+        retryAttempt: 0,
+        maxRetries: 100,
+        requestAttempt: 1,
+        delayMs: 1_000,
+        waitingFor: "network",
+        error: { reason: "network" },
+      },
+    });
+
+    expect(presentation.activity).toMatchObject({
+      phase: "retrying",
+      message:
+        "Network offline · the request resumes automatically once it is back",
+    });
+  });
+
   it("withdraws both run controls once the Turn is already stopping", () => {
     const presentation = resolve({
       snapshot: { ...idleChat, activeTurnId: "turn-1", cancelling: true },

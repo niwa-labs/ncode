@@ -228,8 +228,9 @@ describe('task agent binding capture model group', () => {
       },
       systemPrompt: 'PLUGIN_PROMPT',
       capabilities: {
-        skills: ['fixture:probe-skill'],
-        extensionSkills: ['fixture:probe-skill'],
+        skills: ['fixture:probe-skill', 'fixture:blocked-skill'],
+        extensionSkills: ['fixture:probe-skill', 'fixture:blocked-skill'],
+        preloadSkills: ['fixture:probe-skill'],
       },
     });
     const serialized = serializeSessionAgentDefinition(captured.agentDefinition);

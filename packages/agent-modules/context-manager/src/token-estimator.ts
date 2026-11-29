@@ -96,26 +96,83 @@ const VISUAL_TOKEN_STAND_IN = 4_800;
 export type EncodeFn = (text: string) => number[] | Uint32Array;
 
 const MAX_EXACT_TOKENIZER_CHARS = 4_096;
-const UNICODE_LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
+const MAX_NON_ALNUM_RUN = 256;
 
-function hasOversizedAlphanumericRun(text: string): boolean {
+const CHAR_KIND_WHITESPACE = 1;
+const CHAR_KIND_LETTER = 2;
+const CHAR_KIND_NUMBER = 3;
+const CHAR_KIND_MARK = 4;
+const CHAR_KIND_OTHER = 5;
+
+const UNICODE_WHITESPACE = /\s/u;
+const UNICODE_LETTER = /\p{L}/u;
+const UNICODE_NUMBER = /\p{N}/u;
+const UNICODE_MARK = /\p{M}/u;
+
+let bmpCharKinds: Uint8Array | undefined;
+
+function classifyCharacterKind(character: string): number {
+  const codePoint = character.codePointAt(0) ?? 0;
+  if (codePoint > 0xffff) return classifyCharacterKindUncached(character);
+  bmpCharKinds ??= new Uint8Array(65_536);
+  const cached = bmpCharKinds[codePoint] ?? 0;
+  if (cached !== 0) return cached;
+  const kind = classifyCharacterKindUncached(character);
+  bmpCharKinds[codePoint] = kind;
+  return kind;
+}
+
+function classifyCharacterKindUncached(character: string): number {
+  if (UNICODE_WHITESPACE.test(character)) return CHAR_KIND_WHITESPACE;
+  if (UNICODE_LETTER.test(character)) return CHAR_KIND_LETTER;
+  if (UNICODE_NUMBER.test(character)) return CHAR_KIND_NUMBER;
+  if (UNICODE_MARK.test(character)) return CHAR_KIND_MARK;
+  return CHAR_KIND_OTHER;
+}
+
+function effectiveRunKind(kind: number, previousKind: number): number {
+  return kind !== CHAR_KIND_MARK
+    ? kind
+    : previousKind === CHAR_KIND_OTHER
+      ? CHAR_KIND_OTHER
+      : CHAR_KIND_LETTER;
+}
+
+function runLimitForKind(kind: number): number {
+  return kind === CHAR_KIND_NUMBER
+    ? Number.POSITIVE_INFINITY
+    : kind === CHAR_KIND_LETTER
+      ? MAX_EXACT_TOKENIZER_CHARS
+      : MAX_NON_ALNUM_RUN;
+}
+
+function chunkText(text: string): string[] | undefined {
+  const chunks: string[] = [];
+  let chunkStart = 0;
+  let offset = 0;
+  let alnumRun = 0;
+  let currentKind = 0;
   let runLength = 0;
   for (const character of text) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    const isLetterOrNumber =
-      codePoint <= 0x7f
-        ? (codePoint >= 0x30 && codePoint <= 0x39) ||
-          (codePoint >= 0x41 && codePoint <= 0x5a) ||
-          (codePoint >= 0x61 && codePoint <= 0x7a)
-        : UNICODE_LETTER_OR_NUMBER.test(character);
-    if (!isLetterOrNumber) {
-      runLength = 0;
-      continue;
+    const charKind = classifyCharacterKind(character);
+    if (charKind === CHAR_KIND_LETTER || charKind === CHAR_KIND_NUMBER) {
+      alnumRun += 1;
+      if (alnumRun > MAX_EXACT_TOKENIZER_CHARS) return undefined;
+    } else {
+      alnumRun = 0;
     }
-    runLength += 1;
-    if (runLength > MAX_EXACT_TOKENIZER_CHARS) return true;
+    const nextKind = effectiveRunKind(charKind, currentKind);
+    runLength = nextKind === currentKind ? runLength + 1 : 1;
+    currentKind = nextKind;
+    if (runLength > runLimitForKind(currentKind)) {
+      chunks.push(text.slice(chunkStart, offset));
+      chunkStart = offset;
+      runLength = 1;
+    }
+    offset += character.length;
   }
-  return false;
+  chunks.push(text.slice(chunkStart));
+  return chunks;
 }
 
 function estimateTextTokensUpperBound(text: string): number {
@@ -140,8 +197,13 @@ function calculateContextTokens(usage: {
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
+  contextTokens?: number;
 }): number {
-  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+  return (
+    usage.contextTokens ||
+    usage.totalTokens ||
+    usage.input + usage.output + usage.cacheRead + usage.cacheWrite
+  );
 }
 
 interface AssistantUsageRef {
@@ -150,6 +212,7 @@ interface AssistantUsageRef {
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
+  contextTokens?: number;
 }
 
 function getAssistantUsage(message: AgentMessage): AssistantUsageRef | undefined {
@@ -201,13 +264,16 @@ function getLastAssistantUsageInfo(
 }
 
 const MAX_INLINE_CACHE_KEY_UNITS = 256;
-const MAX_CACHED_TEXT_ENTRIES = 2_048;
+const MAX_CACHED_TEXT_ENTRIES = 32_768;
+const MAX_CACHED_TEXT_KEY_UNITS = 2_097_152;
 
 export class BpeTokenEstimator implements TokenEstimator {
   private readonly countExactTokens: (text: string) => number;
   // Bounded content keys survive detached histories without retaining long
   // message bodies. Hash UTF-16 units so lone surrogates stay distinct.
   private readonly textTokens = new Map<string, number>();
+  private cachedTextKeyUnits = 0;
+  private readonly ownedTextTokens = new WeakMap<object, { text: string; tokens: number }>();
 
   /**
    * @param encoder Override the default o200k_base tokenizer. Tests inject
@@ -228,7 +294,11 @@ export class BpeTokenEstimator implements TokenEstimator {
   }
 
   estimateTextTokens(text: string): number {
-    if (!text) return 0;
+    return this.countText(text).tokens;
+  }
+
+  private countText(text: string): { tokens: number; reusable: boolean } {
+    if (!text) return { tokens: 0, reusable: true };
     const key =
       text.length <= MAX_INLINE_CACHE_KEY_UNITS
         ? `text:${text}`
@@ -237,23 +307,61 @@ export class BpeTokenEstimator implements TokenEstimator {
     if (cached !== undefined) {
       this.textTokens.delete(key);
       this.textTokens.set(key, cached);
-      return cached;
+      return { tokens: cached, reusable: true };
     }
+    let tokens: number | undefined;
     try {
-      if (text.length > MAX_EXACT_TOKENIZER_CHARS && hasOversizedAlphanumericRun(text)) {
-        return estimateTextTokensUpperBound(text);
-      }
-      const tokens = this.countExactTokens(text);
-      if (!Number.isFinite(tokens) || tokens < 0) return estimateTextTokensUpperBound(text);
-      if (this.textTokens.size >= MAX_CACHED_TEXT_ENTRIES) {
-        const oldest = this.textTokens.keys().next().value;
-        if (oldest !== undefined) this.textTokens.delete(oldest);
-      }
-      this.textTokens.set(key, tokens);
-      return tokens;
+      tokens = this.countBoundedExactTokens(text);
     } catch {
-      return estimateTextTokensUpperBound(text);
+      return { tokens: estimateTextTokensUpperBound(text), reusable: false };
     }
+    if (tokens === undefined) {
+      tokens = estimateTextTokensUpperBound(text);
+    } else if (!Number.isFinite(tokens) || tokens < 0) {
+      return { tokens: estimateTextTokensUpperBound(text), reusable: false };
+    }
+    this.rememberText(key, tokens);
+    return { tokens, reusable: true };
+  }
+
+  private rememberText(key: string, tokens: number): void {
+    while (
+      this.textTokens.size > 0 &&
+      (this.textTokens.size >= MAX_CACHED_TEXT_ENTRIES ||
+        this.cachedTextKeyUnits + key.length > MAX_CACHED_TEXT_KEY_UNITS)
+    ) {
+      const oldest = this.textTokens.keys().next().value;
+      if (oldest === undefined) break;
+      this.textTokens.delete(oldest);
+      this.cachedTextKeyUnits -= oldest.length;
+    }
+    this.textTokens.set(key, tokens);
+    this.cachedTextKeyUnits += key.length;
+  }
+
+  private estimateOwnedText(owner: object, text: string): number {
+    const cached = this.ownedTextTokens.get(owner);
+    if (cached !== undefined && cached.text === text) return cached.tokens;
+    const result = this.countText(text);
+    if (result.reusable) {
+      this.ownedTextTokens.set(owner, { text, tokens: result.tokens });
+    } else {
+      this.ownedTextTokens.delete(owner);
+    }
+    return result.tokens;
+  }
+
+  private countBoundedExactTokens(text: string): number | undefined {
+    if (text.length <= MAX_NON_ALNUM_RUN) return this.countExactTokens(text);
+    const chunks = chunkText(text);
+    if (!chunks) return undefined;
+    let total = 0;
+    for (const chunk of chunks) {
+      const count = this.countExactTokens(chunk);
+      if (!Number.isFinite(count) || count < 0) return count;
+      total += count;
+    }
+    return total;
   }
 
   estimateVisualTokens(): number {
@@ -266,11 +374,11 @@ export class BpeTokenEstimator implements TokenEstimator {
       case 'user': {
         const content = (message as Extract<AgentMessage, { role: 'user' }>).content;
         if (typeof content === 'string') {
-          tokens += this.estimateTextTokens(content);
+          tokens += this.estimateOwnedText(message, content);
         } else if (Array.isArray(content)) {
           for (const block of content) {
             if (block.type === 'text' && block.text) {
-              tokens += this.estimateTextTokens(block.text);
+              tokens += this.estimateOwnedText(block, block.text);
             } else if (isVisualContentBlock(block)) {
               tokens += this.estimateVisualTokens();
             }
@@ -282,9 +390,9 @@ export class BpeTokenEstimator implements TokenEstimator {
         const assistant = message as Extract<AgentMessage, { role: 'assistant' }>;
         for (const block of assistant.content) {
           if (block.type === 'text') {
-            tokens += this.estimateTextTokens(block.text);
+            tokens += this.estimateOwnedText(block, block.text);
           } else if (block.type === 'thinking') {
-            tokens += this.estimateTextTokens((block as { thinking: string }).thinking);
+            tokens += this.estimateOwnedText(block, (block as { thinking: string }).thinking);
           } else if (block.type === 'toolCall') {
             tokens += this.estimateTextTokens(block.name);
             tokens += this.estimateTextTokens(safeJsonStringify(block.arguments));
@@ -300,11 +408,11 @@ export class BpeTokenEstimator implements TokenEstimator {
           }
         ).content;
         if (typeof content === 'string') {
-          tokens += this.estimateTextTokens(content);
+          tokens += this.estimateOwnedText(message, content);
         } else if (Array.isArray(content)) {
           for (const block of content) {
             if (block.type === 'text' && typeof block.text === 'string') {
-              tokens += this.estimateTextTokens(block.text);
+              tokens += this.estimateOwnedText(block, block.text);
             } else if (isVisualContentBlock(block)) {
               tokens += this.estimateVisualTokens();
             }
@@ -324,7 +432,7 @@ export class BpeTokenEstimator implements TokenEstimator {
       case 'branchSummary':
       case 'compactionSummary': {
         const m = message as AgentMessage & { summary?: string };
-        tokens += this.estimateTextTokens(m.summary ?? '');
+        tokens += this.estimateOwnedText(message, m.summary ?? '');
         return tokens;
       }
     }

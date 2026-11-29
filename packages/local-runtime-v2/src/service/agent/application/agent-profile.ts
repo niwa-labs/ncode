@@ -624,13 +624,31 @@ function frozenConfigSelection(
       { field: 'definition.capabilities', reason: 'must be an object' },
     );
   }
+  const preloadSkills = copyFrozenStringArray(capabilities, 'preloadSkills');
   return {
     ...copyFrozenSelector(capabilities, 'tools'),
     ...copyFrozenSelector(capabilities, 'disallowedTools'),
     ...copyFrozenSelector(capabilities, 'mcpServers'),
-    ...copyFrozenSelector(capabilities, 'skills'),
+    ...(preloadSkills === undefined ? {} : { skills: preloadSkills }),
     ...copyFrozenSelector(capabilities, 'extensionSkills'),
   };
+}
+
+function copyFrozenStringArray(
+  capabilities: FrozenAgentExecutionDefinition['capabilities'],
+  key: 'preloadSkills',
+): readonly string[] | undefined {
+  const value = capabilities[key];
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new AgentServiceError(
+      'AGENT_CONFIG_INVALID',
+      `Frozen Agent definition ${key} must be a string array.`,
+      undefined,
+      { field: `definition.capabilities.${key}`, reason: 'must be a string array' },
+    );
+  }
+  return [...value];
 }
 
 function copyFrozenSelector(

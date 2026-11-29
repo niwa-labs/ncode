@@ -1,4 +1,9 @@
-export { isTelemetryChannelEnabled, type TelemetryChannel } from './telemetry-policy.js';
+export {
+  isTelemetryChannelEnabled,
+  readTelemetryConsent,
+  type TelemetryChannel,
+  type TelemetryConsent,
+} from './telemetry-policy.js';
 export { isLocalSourceProvenanceEnabled } from './source-provenance.js';
 export { writeTuiStatusLineSetting } from './tui-status-line-write.js';
 export { parseRunawayGuardOverride, resolveRunawayGuardConfig } from './runaway-guard-config.js';
@@ -15,6 +20,8 @@ export {
   getConfig,
   resolvePromptConfig,
   resetConfig,
+  acknowledgeConfigIssues,
+  readProfileConfigNotice,
   setLegacyByokProviderMigrationEnabled,
   setManagedPresetBaseUrlSyncEnabled,
   getProfile,
@@ -36,6 +43,13 @@ export {
   getRuntimePresetKey,
   DEFAULT_MODEL_PRESETS,
   isProposalEligibleAgent,
+  parseSmartCleanupConfig,
+  parseStorageRetentionConfig,
+  parseAdvisorConfig,
+  parseDefaultAdvisorConfig,
+  isAdvisorReleasedInConfig,
+  resolveAdvisorSwitch,
+  withEffectiveAdvisor,
 } from './config.js';
 export { minimaxApiModels } from './byok-config.js';
 export {
@@ -150,10 +164,12 @@ export {
   removeLocalProviderConfig,
   replaceLocalManagedMinimaxProvider,
   updateLocalByokConfig,
+  updateLocalDefaultAdvisor,
   updateLocalModelSelection,
 } from './local-model-provider-write.js';
 export type {
   LocalByokConfigDraft,
+  LocalDefaultAdvisorWriteInput,
   ManagedMinimaxProviderSnapshot,
   LocalModelContextCompareAndSetResult,
   LocalModelSelectionWriteInput,
@@ -318,7 +334,13 @@ export type {
   MavisBuildEnv,
   PresetKey,
   PromptConfig,
+  SmartCleanupConfig,
+  StorageRetentionConfig,
+  StorageRetentionSettingKey,
+  AdvisorConfig,
+  DefaultAdvisorConfig,
   TuiCustomStatusLineConfig,
+  ProfileConfigNotice,
 } from './config.js';
 export {
   ConfigFileError,
@@ -326,8 +348,19 @@ export {
   loadConfigFromFile,
   readExplicitBetaFeatureFromFile,
 } from './file-loader.js';
-export { formatConfigIssue, formatConfigIssueNotice } from './config-issues.js';
-export type { ConfigIssue, ConfigIssueKind } from './config-issues.js';
+export {
+  buildConfigNotice,
+  formatConfigIssue,
+  formatConfigIssueNotice,
+  resolveConfigNoticeLocale,
+} from './config-issues.js';
+export type {
+  ConfigIssue,
+  ConfigIssueKind,
+  ConfigNoticeBlock,
+  ConfigNoticeLocale,
+} from './config-issues.js';
+export { isConfigStateArtifactName } from './config-state.js';
 export { failClosedPluginsConfig, parsePluginsConfig } from './plugins-config.js';
 export type { PluginsConfig } from './plugins-config.js';
 export type { ConfigFileErrorCode, LoadConfigFromFileOptions } from './file-loader.js';

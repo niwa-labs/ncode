@@ -131,6 +131,7 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
         requestAttempt: retry.requestAttempt,
         ...(retry.delayMs !== undefined ? { delayMs: retry.delayMs } : {}),
         ...(retry.nextRetryAtMs !== undefined ? { nextRetryAtMs: retry.nextRetryAtMs } : {}),
+        ...(retry.waitingFor ? { waitingFor: retry.waitingFor } : {}),
         ...(retry.error
           ? {
               error: {
@@ -288,6 +289,56 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
     if (requestId) {
       const decision = readPermissionDecision(payload.decision);
       return compact({ ...base, type: event.type, requestId, decision });
+    }
+  }
+  if (event.type === 'mcp.auth_required' || event.type === 'mcp.auth_updated') {
+    const rawTarget = isRecord(payload.target) ? payload.target : undefined;
+    const kind = rawTarget?.kind;
+    const serverName = rawTarget ? readString(rawTarget, ['serverName', 'server_name']) : undefined;
+    if (
+      (kind === 'user' || kind === 'project' || kind === 'plugin') &&
+      serverName
+    ) {
+      const target: {
+        kind: 'user' | 'project' | 'plugin';
+        serverName: string;
+        workspaceRoot?: string;
+        pluginName?: string;
+        pluginMarketplace?: string;
+      } = {
+        kind,
+        serverName,
+        ...(readString(rawTarget!, ['workspaceRoot', 'workspace_root'])
+          ? { workspaceRoot: readString(rawTarget!, ['workspaceRoot', 'workspace_root']) }
+          : {}),
+        ...(readString(rawTarget!, ['pluginName', 'plugin_name'])
+          ? { pluginName: readString(rawTarget!, ['pluginName', 'plugin_name']) }
+          : {}),
+        ...(readString(rawTarget!, ['pluginMarketplace', 'plugin_marketplace'])
+          ? {
+              pluginMarketplace: readString(rawTarget!, [
+                'pluginMarketplace',
+                'plugin_marketplace',
+              ]),
+            }
+          : {}),
+      };
+      if (event.type === 'mcp.auth_required') {
+        return compact({
+          ...base,
+          type: 'mcp.auth_required' as const,
+          target,
+          reason: readString(payload, ['reason']) ?? 'auth_required',
+          turnId: readString(payload, ['turnId', 'turn_id']),
+        });
+      }
+      return compact({
+        ...base,
+        type: 'mcp.auth_updated' as const,
+        target,
+        state: isRecord(payload.state) ? payload.state : undefined,
+        errorCode: readString(payload, ['errorCode', 'error_code']),
+      });
     }
   }
   return { ...base, type: 'unknown', originalType: event.type };

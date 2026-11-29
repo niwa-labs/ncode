@@ -71,6 +71,8 @@ export interface ToolDefinition<S extends TSchema = TSchema> {
   readonly promptGuidelines?: readonly string[];
   readonly prepareArguments?: (args: unknown) => Static<S>;
   readonly executionMode?: ToolExecutionMode;
+  /** Interrupt an in-flight call when user steering arrives. */
+  readonly interruptOnSteer?: boolean;
   readonly operationClassifier?: ToolOperationClassifier;
   /**
    * W04 (pin tool contract): JSON Schema of `structuredContent` in successful
@@ -172,6 +174,11 @@ export interface NestedToolEventSink {
  * (cloud-runtime's `CloudRuntimeContext` adds `bizId` / `reporter` / `workspaceRoot`, etc.) and
  * declare the corresponding TCtx in their `ToolImpl<S, TCtx>`.
  */
+export interface ToolUserSteeringPort {
+  pending(): boolean;
+  changed(): AbortSignal | undefined;
+}
+
 export interface ToolExecutionContext {
   readonly sessionId: string;
   readonly turnId: string;
@@ -181,6 +188,8 @@ export interface ToolExecutionContext {
   readonly assistantMessageId?: string;
   /** Present when the host runner can record nested child calls (absent in bare test hosts). */
   readonly nestedToolEvents?: NestedToolEventSink;
+  /** Optional user-steering notifier for tools with `interruptOnSteer: true`. */
+  readonly userSteering?: ToolUserSteeringPort;
 }
 
 /**

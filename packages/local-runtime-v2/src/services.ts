@@ -1,3 +1,4 @@
+import { createNetworkRecovery } from "@mavis/agent-core/pi-turn-runner";
 import { createMiniAppControlExtension } from "@mavis/agent-extension";
 import type {
   AgentExtension,
@@ -87,6 +88,7 @@ import {
   createConsumedSteeringHandler,
   createQueueWakeFailureReporter,
   createTurnSystemMessageDelivery,
+  createTurnTitleReviewHandler,
   describeError,
   reportRootBestEffortFailure,
 } from "./application/session/turn-message-delivery.js";
@@ -138,6 +140,7 @@ import {
 } from "./service/llm-context-inspector/index.js";
 import {
   initializeMcpService,
+  resolveMcpOAuthBinding,
   type InitializedMcpService,
   type McpSettingsService,
 } from "./service/mcp/index.js";
@@ -874,12 +877,133 @@ async function initializeRuntimeServiceOwners(
       dataDir: input.options.dataDir,
       nowMs: input.nowMs,
       metrics: input.options.metrics,
+      publishGlobalEvent: (type, payload) => {
+        input.writeGlobalEvent({
+          type,
+          payload,
+        } as GlobalEventInput);
+      },
     });
     const mcpRuntime = mcp.runtime;
+    const oauthManager = mcp.oauthManager;
+    const pluginMcpAuthPort = oauthManager
+      ? {
+          resolveConnectionOverrides: async (
+            entry: {
+              readonly source: string;
+              readonly pluginName: string;
+              readonly managedIdentity?: unknown;
+              readonly server: {
+                readonly name: string;
+                readonly oauth?: import("./service/mcp/oauth/types.js").McpOAuthConfig;
+                readonly resolvedServer: {
+                  readonly transport: {
+                    readonly type: string;
+                    readonly url?: string;
+                    readonly headers?: Record<string, string>;
+                  };
+                };
+              };
+            },
+            opts?: { readonly background?: boolean },
+          ) => {
+            if (entry.source === "OFFICIAL" || entry.managedIdentity) return undefined;
+            const transport = entry.server.resolvedServer.transport;
+            if ((transport.type !== "http" && transport.type !== "sse") || !transport.url) {
+              return undefined;
+            }
+            const binding = resolveMcpOAuthBinding({
+              target: {
+                kind: "plugin",
+                serverName: entry.server.name,
+                pluginName: entry.pluginName,
+              },
+              serverUrl: transport.url,
+              oauth: entry.server.oauth,
+              headers: transport.headers,
+            });
+            const authProvider = await oauthManager.createAuthProvider(binding, {
+              background: opts?.background,
+            });
+            const fetchImpl = oauthManager.fetchForBinding(binding);
+            return {
+              ...(authProvider ? { authProvider } : {}),
+              fetchImpl,
+            };
+          },
+          recordAuthRequired: async (entry: {
+            readonly source: string;
+            readonly pluginName: string;
+            readonly managedIdentity?: unknown;
+            readonly server: {
+              readonly name: string;
+              readonly oauth?: import("./service/mcp/oauth/types.js").McpOAuthConfig;
+              readonly resolvedServer: {
+                readonly transport: {
+                  readonly type: string;
+                  readonly url?: string;
+                  readonly headers?: Record<string, string>;
+                };
+              };
+            };
+          }) => {
+            if (entry.source === "OFFICIAL" || entry.managedIdentity) return;
+            const transport = entry.server.resolvedServer.transport;
+            if ((transport.type !== "http" && transport.type !== "sse") || !transport.url) {
+              return;
+            }
+            const binding = resolveMcpOAuthBinding({
+              target: {
+                kind: "plugin",
+                serverName: entry.server.name,
+                pluginName: entry.pluginName,
+              },
+              serverUrl: transport.url,
+              oauth: entry.server.oauth,
+              headers: transport.headers,
+            });
+            await oauthManager.recordAuthRequired(binding);
+          },
+          recordConnectionSuccess: (entry: {
+            readonly source: string;
+            readonly pluginName: string;
+            readonly managedIdentity?: unknown;
+            readonly server: {
+              readonly name: string;
+              readonly oauth?: import("./service/mcp/oauth/types.js").McpOAuthConfig;
+              readonly resolvedServer: {
+                readonly transport: {
+                  readonly type: string;
+                  readonly url?: string;
+                  readonly headers?: Record<string, string>;
+                };
+              };
+            };
+          }) => {
+            if (entry.source === "OFFICIAL" || entry.managedIdentity) return;
+            const transport = entry.server.resolvedServer.transport;
+            if ((transport.type !== "http" && transport.type !== "sse") || !transport.url) {
+              return;
+            }
+            const binding = resolveMcpOAuthBinding({
+              target: {
+                kind: "plugin",
+                serverName: entry.server.name,
+                pluginName: entry.pluginName,
+              },
+              serverUrl: transport.url,
+              oauth: entry.server.oauth,
+              headers: transport.headers,
+            });
+            oauthManager.recordConnectionSuccess(binding);
+          },
+        }
+      : undefined;
     plugin = initializePluginService(
       {
         ...input.options.compatibility.plugin,
         mcp: mcpRuntime,
+        ...(pluginMcpAuthPort ? { mcpAuthPort: pluginMcpAuthPort } : {}),
         listReservations: createPluginNameReservations(
           input.options.compatibility.plugin.skill,
           mcpRuntime,
@@ -890,6 +1014,27 @@ async function initializeRuntimeServiceOwners(
       },
       input.turnCapabilities,
       deactivateLocalPluginHooks,
+    );
+    const initializedPlugin = plugin;
+    mcpRuntime.setPluginAuthServersProvider?.(() =>
+      (initializedPlugin.listPluginMcpServers?.() ?? []).flatMap((entry) => {
+        if (entry.source === "OFFICIAL" || entry.managedIdentity) return [];
+        const transport = entry.server.resolvedServer.transport;
+        if (transport.type !== "http" && transport.type !== "sse") return [];
+        const poolName = `${entry.source}:${entry.pluginName}:${entry.server.name}`;
+        return [
+          {
+            serverName: entry.server.name,
+            pluginName: entry.pluginName,
+            url: transport.url,
+            headers: transport.headers,
+            oauth: entry.server.oauth,
+            disconnect: async () => {
+              await initializedPlugin.disconnectPluginMcpServer?.(poolName);
+            },
+          },
+        ];
+      }),
     );
     bindTaskAgentBindingCapture(input, { plugin, mcp }, pluginLogger);
     miniAppComposition = await composeMiniAppRuntimeCapability({
@@ -1146,6 +1291,12 @@ async function initializeRuntimeTurnSystem(
   const llmRetryObserver = createSessionLLMRetryEventObserver(
     input.writeGlobalEvent,
   );
+  const networkRecovery = createNetworkRecovery({
+    fetchImpl: globalThis.fetch,
+    onOfflineCheck: (info) => {
+      servicesLog.info("network offline check", { ...info });
+    },
+  });
   let agentRuntime: AgentHostRuntimeLifecycle | undefined;
   input.options.compatibility.backgroundTasks.bindRuntimeOwner({
     ownerId: input.runtimeOwnerIdentity.createOwnerId("background-task"),
@@ -1303,6 +1454,14 @@ async function initializeRuntimeTurnSystem(
                 input.product.executor.reportFailure,
               )
             : () => {},
+        onTurnCommitted:
+          (input.product.preparation.configBuilder.config().sessionTitle
+            ?.enabled ?? true)
+            ? createTurnTitleReviewHandler(
+                input.sessionSystem,
+                input.product.executor.reportFailure,
+              )
+            : () => {},
         onSteeringConsumed: createConsumedSteeringHandler(
           input.messageDelivery,
           input.sessionSystem,
@@ -1317,7 +1476,11 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         outputTokenCap: goalVerifierOutputTokenCap,
-        resolveLlmRetry: () => ({ observer: llmRetryObserver, subscriptionQuota: input.options.subscriptionQuota }),
+        resolveLlmRetry: () => ({
+          observer: llmRetryObserver,
+          subscriptionQuota: input.options.subscriptionQuota,
+          networkRecovery,
+        }),
         // Reactive subagents §1.7 (wave 3): the sequential executor's
         // yield-to-owner-input probe over the steering composition's native
         // wait binding. jsonl (no delegationSteering) omits it — the batch

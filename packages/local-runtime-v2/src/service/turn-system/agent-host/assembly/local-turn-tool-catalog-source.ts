@@ -4,6 +4,7 @@ import type { IModelCapabilities } from '@mavis/protocol';
 import type { ResolvedAgentCapabilities } from '@mavis/config';
 import type { LocalTurnAgentProfileFacts } from './local-turn-tool-catalog.js';
 import type { AgentHostTurnCapabilityView } from './turn-capability-lifecycle.js';
+import { readAdvisorBindingFromAgentConfig } from '../advisor/types.js';
 
 export interface LocalTurnToolCatalogSource {
   build(input: LocalTurnToolCatalogBuildInput): Promise<{
@@ -31,8 +32,11 @@ export interface LocalTurnToolCatalogBuildInput {
     readonly name: string;
   }[];
   readonly userText?: string;
+  readonly sessionFirstTurn?: boolean;
+  readonly sendsUserMessage?: boolean;
   readonly agentProfile?: LocalTurnAgentProfileFacts;
   readonly desktopCapabilities?: AgentHostTurnCapabilityView;
+  readonly advisorBound?: boolean;
 }
 
 export function createLocalTurnToolCatalogInput(
@@ -53,9 +57,12 @@ export function createLocalTurnToolCatalogInput(
     llmModel: readResolvedModel(context.model),
     effectivePluginSkills: readEffectivePluginSkills(context.agentConfig),
     ...(context.userInput ? { userText: context.userInput.text } : {}),
+    sessionFirstTurn: context.agentConfig.isSessionFirstTurn === true,
+    sendsUserMessage: Boolean(context.userInput),
     ...(modelCapabilities ? { modelCapabilities } : {}),
     ...(agentProfile ? { agentProfile } : {}),
     ...(desktopCapabilities ? { desktopCapabilities } : {}),
+    ...(readAdvisorBindingFromAgentConfig(context.agentConfig) ? { advisorBound: true } : {}),
   };
 }
 

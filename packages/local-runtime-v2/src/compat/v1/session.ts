@@ -66,7 +66,11 @@ export interface V1SessionCompatibility {
     readonly capability: LegacyTurnDiffCapability;
     readonly rewind: LegacyTurnDiffRewindCapability;
     readonly inputNavigation: SessionInputNavigationDiffReader;
-    pruneExpired(cutoffMs: number, batchSize: number): Promise<void>;
+    pruneExpired(
+      cutoffMs: number,
+      batchSize: number,
+      protectedSessionIds?: readonly string[],
+    ): Promise<number | void>;
     deleteSession(sessionId: string): Promise<void>;
   };
   readonly communication: {
@@ -183,8 +187,9 @@ export function createV1SessionCompatibility(
       inputNavigation: {
         listSessionDiffs: (sessionId) => diffStore.listFilePathsBySession(sessionId),
       },
-      pruneExpired: async (cutoffMs, batchSize) => {
-        await diffStore.pruneExpired(cutoffMs, batchSize);
+      pruneExpired: async (cutoffMs, batchSize, protectedSessionIds) => {
+        const result = await diffStore.pruneExpired(cutoffMs, batchSize, protectedSessionIds);
+        return result.diffs + result.journalRows + result.rewindOperations;
       },
       deleteSession: (sessionId) => diffStore.deleteSession(sessionId),
     },

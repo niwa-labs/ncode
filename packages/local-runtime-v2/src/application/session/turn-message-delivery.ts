@@ -190,6 +190,84 @@ export function createApprovedTitleHandler(
   return (input) => generateTitleAfterApprovedInputReview({ ...input, sessions, reportFailure });
 }
 
+export function createTurnTitleReviewHandler(
+  sessions: Pick<SessionSystemOwner, 'messages' | 'titleReviews'>,
+  reportFailure: ((sessionId: string, message: string) => void) | undefined,
+): (input: {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly replyMessageId?: string;
+}) => void {
+  return (input) => {
+    const operation = (async () => {
+      try {
+        await sessions.titleReviews.review({
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          loadContent: async ({ scope }) => {
+            const turnMessages = await sessions.messages.repository.listTurn(
+              input.sessionId,
+              input.turnId,
+            );
+            const reply =
+              (input.replyMessageId
+                ? turnMessages.find(
+                    (message) =>
+                      message.msg_id === input.replyMessageId && message.role === Role.Assistant,
+                  )
+                : undefined) ??
+              [...turnMessages]
+                .reverse()
+                .find(
+                  (message) =>
+                    message.role === Role.Assistant &&
+                    typeof message.msg_content === 'string' &&
+                    message.msg_content.trim().length > 0,
+                );
+            const finalReply = typeof reply?.msg_content === 'string' ? reply.msg_content : '';
+            const replyIndex = reply ? turnMessages.indexOf(reply) : -1;
+            const userScope = replyIndex >= 0 ? turnMessages.slice(0, replyIndex) : turnMessages;
+            let userInputs = userScope
+              .filter((message) => message.role === Role.User)
+              .map((message) => (typeof message.msg_content === 'string' ? message.msg_content : ''))
+              .filter(Boolean);
+
+            if (scope === 'reply') {
+              if (!finalReply.trim() || userInputs.length === 0) return null;
+              return { userInputs, finalReply };
+            }
+
+            if (userInputs.length === 0) {
+              const allMessages = await sessions.messages.repository.list(input.sessionId);
+              const firstUser = allMessages.messages.find(
+                (message) =>
+                  message.role === Role.User &&
+                  typeof message.msg_content === 'string' &&
+                  message.msg_content.trim().length > 0,
+              );
+              if (firstUser && typeof firstUser.msg_content === 'string') {
+                userInputs = [firstUser.msg_content];
+              }
+            }
+            if (userInputs.length === 0) return null;
+            return { userInputs, finalReply };
+          },
+        });
+      } catch (error) {
+        try {
+          reportFailure?.(
+            input.sessionId,
+            `session_title_review_source_failed:${describeError(error)}`,
+          );
+        } catch {
+          // Detached title diagnostics cannot change the owning Turn.
+        }
+      }
+    })();
+    detachedTitleResolutions.add(operation);
+  };
+}
+
 const detachedTitleResolutions = new WeakSet<Promise<void>>();
 
 function generateTitleAfterApprovedInputReview(input: {

@@ -582,6 +582,27 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   setModelFavorite(model: TuiModelSelection, favorite: boolean): Promise<boolean> {
     return this.productAccess.setModelFavorite(model, favorite);
   }
+  getAdvisorEnabled(): Promise<boolean> {
+    return this.productAccess.getAdvisorEnabled();
+  }
+  setAdvisorEnabled(enabled: boolean): Promise<boolean> {
+    return this.productAccess.setAdvisorEnabled(enabled);
+  }
+  getAdvisor(sessionId?: string): Promise<import("./port.js").TuiAdvisorState> {
+    return this.productAccess.getAdvisor(sessionId);
+  }
+  selectAdvisor(
+    selection: import("./port.js").TuiAdvisorSelection,
+    sessionId?: string,
+  ): Promise<import("./port.js").TuiAdvisorState> {
+    return this.productAccess.selectAdvisor(selection, sessionId);
+  }
+  selectSessionAdvisor(
+    selection: import("./port.js").TuiAdvisorSelection,
+    sessionId: string,
+  ): Promise<import("./port.js").TuiAdvisorState> {
+    return this.productAccess.selectSessionAdvisor(selection, sessionId);
+  }
   listUserModelProviders() {
     return this.productAccess.listUserModelProviders();
   }
@@ -699,6 +720,37 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     sessionId?: string,
   ): Promise<TuiMcpServer[]> {
     return this.productAccess.listMcpServers(keyword, sessionId);
+  }
+
+  listMcpAuthStates(options?: {
+    readonly workspaceRoot?: string;
+    readonly sessionId?: string;
+  }) {
+    return this.productAccess.listMcpAuthStates(options);
+  }
+
+  testMcpAuth(target: import("./port.js").TuiMcpAuthTarget) {
+    return this.productAccess.testMcpAuth(target);
+  }
+
+  startMcpAuth(input: import("./port.js").TuiMcpAuthStartInput) {
+    return this.productAccess.startMcpAuth(input);
+  }
+
+  cancelMcpAuth(attemptId: string) {
+    return this.productAccess.cancelMcpAuth(attemptId);
+  }
+
+  completeMcpAuth(attemptId: string, redirectUrl: string) {
+    return this.productAccess.completeMcpAuth(attemptId, redirectUrl);
+  }
+
+  clearMcpAuth(target: import("./port.js").TuiMcpAuthTarget) {
+    return this.productAccess.clearMcpAuth(target);
+  }
+
+  setMcpUserClientSecret(serverName: string, secret: string | null) {
+    return this.productAccess.setMcpUserClientSecret(serverName, secret);
   }
   listInstalledPlugins(
     input?: Parameters<TuiPluginAccess["listInstalledPlugins"]>[0],

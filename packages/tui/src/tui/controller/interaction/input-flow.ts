@@ -138,7 +138,11 @@ export class TuiInputFlow {
       // absolute paths — the resolver decides attachment-vs-text and returns
       // every reference; attach each, never the concatenation.
       const references = resolveTuiTerminalPasteReferences(value);
-      if (!references) return false;
+      if (!references) {
+        return this.options.composerDraft.pasteLongText(value, (inline) =>
+          this.options.editor.pasteInline(inline),
+        );
+      }
       for (const reference of references) {
         void this.options.composerDraft
           .queueAttachment(reference, { source: 'terminal-paste' })
@@ -298,13 +302,17 @@ export class TuiInputFlow {
       return { consume: true };
     }
     const preview = this.options.editor.getAttachmentPreview();
-    const previewIsImage =
+    const previewIsDismissible =
       preview &&
       (this.options.isEditImageAttachment?.(preview.id) ||
         this.options.composerDraft
           .snapshot()
-          .attachments.some((item) => item.filePath === preview.id && item.type === 'image'));
-    if (previewIsImage && matchesKey(data, 'escape')) {
+          .attachments.some(
+            (item) =>
+              item.filePath === preview.id &&
+              (item.type === 'image' || item.pastedText !== undefined),
+          ));
+    if (previewIsDismissible && matchesKey(data, 'escape')) {
       this.options.editor.dismissAttachmentPreview();
       this.lastEscapeAtMs = 0;
       return { consume: true };

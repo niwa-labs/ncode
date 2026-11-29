@@ -14,6 +14,7 @@ import {
   getRuntimeBuildEnv,
   getRuntimeRegion,
   readExplicitBetaFeatureFromFile,
+  readTelemetryConsent,
 } from '@mavis/config';
 import {
   AuthSessionChangedError,
@@ -117,6 +118,8 @@ export interface CreateTuiRuntimeOptions {
    * included) stays inside the caller's process, inheriting its OS rights.
    */
   noDaemon?: boolean;
+  diagnosticUploadsEnabled?: boolean;
+  metricsEnabled?: boolean;
 }
 
 export interface CreateTuiRuntimeDependencies {
@@ -243,6 +246,13 @@ export async function createTuiRuntime(
   }
   const getSourceConfig = dependencies.getConfig ?? getDefaultLocalRuntimeConfig;
   const configPath = options.configPath ?? join(options.dataDir, 'config.yaml');
+  const telemetryConsent =
+    options.diagnosticUploadsEnabled !== undefined && options.metricsEnabled !== undefined
+      ? undefined
+      : readTelemetryConsent(configPath, process.env);
+  const diagnosticUploadsEnabled =
+    options.diagnosticUploadsEnabled ?? telemetryConsent?.diagnosticUploadsEnabled;
+  const metricsEnabled = options.metricsEnabled ?? telemetryConsent?.metricsEnabled;
   const browserUseToolingEnabled = readBrowserUseToolingOptIn(
     configPath,
     dependencies.readExplicitBetaFeature ?? readExplicitBetaFeatureFromFile,
@@ -480,6 +490,8 @@ export async function createTuiRuntime(
     dataDir: options.dataDir,
     defaultWorkspaceDir: options.workspaceDir,
     appVersion: options.version,
+    ...(diagnosticUploadsEnabled !== undefined ? { diagnosticUploadsEnabled } : {}),
+    ...(metricsEnabled !== undefined ? { metricsEnabled } : {}),
     ...(options.promptMode ? { promptMode: options.promptMode } : {}),
     ...(options.systemPromptOverrides
       ? { systemPromptOverrides: options.systemPromptOverrides }

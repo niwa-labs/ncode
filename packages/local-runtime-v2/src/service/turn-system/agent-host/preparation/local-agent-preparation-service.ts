@@ -19,6 +19,10 @@ import {
   type TaskSessionBindingCapability,
 } from './config/local-agent-config-builder.js';
 import type { SessionModelRepairCapability } from './config/session-model-selection.js';
+import {
+  resolveAdvisorBindingForTurn,
+  type AdvisorBinding,
+} from '../../../../application/session/advisor-selection.js';
 
 export interface LocalAgentPreparationServiceOptions {
   readonly configBuilder: LocalAgentConfigBuilder;
@@ -99,20 +103,36 @@ export class LocalAgentPreparationService
   }): Promise<LocalTurnPreparation> {
     const built = await this.options.configBuilder.buildPrepared(input);
     const builtAgentConfig = built.agentConfig;
+    const frozenAgentConfig = Object.freeze({ ...builtAgentConfig });
+    const advisor = this.bindAdvisor(input);
     const llm = await this.resolveModel({
       sessionId: input.session.sessionId,
       turnId: input.turnId,
       agentConfig: builtAgentConfig,
     });
     return {
-      agentConfig: Object.freeze({ ...builtAgentConfig }),
+      agentConfig: frozenAgentConfig,
       llm,
       outputRevisionInstruction: built.outputRevisionInstruction,
       ...(built.retryContinuationPrompt
         ? { retryContinuationPrompt: built.retryContinuationPrompt }
         : {}),
       ...(built.promptRead ? { promptRead: built.promptRead } : {}),
+      ...(advisor ? { advisor } : {}),
     };
+  }
+
+  private bindAdvisor(input: {
+    readonly session: SessionRecord;
+    readonly turnId: string;
+  }): AdvisorBinding | undefined {
+    const stored = input.session.advisor;
+    if (!stored?.enabled || input.session.sessionKind === 'channel') return undefined;
+    const resolved = resolveAdvisorBindingForTurn(
+      this.options.configBuilder.readRuntimeConfig(),
+      stored,
+    );
+    return resolved.advisor;
   }
 }
 

@@ -14,6 +14,7 @@ import {
 import { inferTuiNativeVideoMimeType } from '../application/video-mime.js';
 import { resolveWslPath } from '../host/wsl-path.js';
 import { TuiExecError } from './exit-policy.js';
+import { parseHeadlessAdvisorOverride } from './model-selection.js';
 import {
   resolveSystemPromptOverrides,
   type RawSystemPromptOptions,
@@ -33,6 +34,7 @@ export interface RawTuiExecOptions extends RawSystemPromptOptions {
   cwd?: string;
   file?: string[];
   model?: string;
+  advisor?: string;
   effort?: string;
   mode?: string;
   promptMode?: string;
@@ -60,6 +62,7 @@ export interface ResolvedTuiExecInvocation {
   workspaceDir: string;
   attachments: TuiAttachment[];
   model?: string;
+  advisor?: string;
   effort?: string;
   contextMode?: McodeContextMode;
   promptMode?: 'tui' | 'coding' | 'work';
@@ -159,6 +162,7 @@ export async function resolveTuiExecInvocation(
   }
   const permission: TuiPermissionPolicy = requestedPermission;
   const effort = readEffortOption(options);
+  const advisor = readAdvisorOption(options);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -215,6 +219,7 @@ export async function resolveTuiExecInvocation(
     workspaceDir,
     attachments,
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
+    ...(advisor === undefined ? {} : { advisor }),
     ...(effort === undefined ? {} : { effort }),
     ...(contextMode === 'lightweight' ? { contextMode } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
@@ -262,6 +267,7 @@ async function resolveTuiExecReviewInvocation(
     );
   }
   const effort = readEffortOption(options);
+  const advisor = readAdvisorOption(options);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -284,6 +290,7 @@ async function resolveTuiExecReviewInvocation(
     workspaceDir,
     attachments: [],
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
+    ...(advisor === undefined ? {} : { advisor }),
     ...(effort === undefined ? {} : { effort }),
     continueSession: false,
     ...(configPath ? { configPath } : {}),
@@ -304,6 +311,12 @@ function readSystemPromptOverrides(options: RawTuiExecOptions): SystemPromptOver
   } catch (error) {
     throw invocationError(errorMessage(error), error);
   }
+}
+
+function readAdvisorOption(options: RawTuiExecOptions): string | undefined {
+  if (options.advisor === undefined) return undefined;
+  parseHeadlessAdvisorOverride(options.advisor);
+  return options.advisor.trim();
 }
 
 async function resolveOutputSchema(

@@ -158,6 +158,7 @@ export type TuiLlmRetryEvent = TuiRuntimeEventBase & {
   requestAttempt: number;
   delayMs?: number;
   nextRetryAtMs?: number;
+  waitingFor?: 'network';
   error?: {
     reason: SessionLLMRetryReason;
     code?: number;
@@ -174,6 +175,32 @@ export type TuiThreadGoalEvent =
       type: 'thread_goal.cleared';
       sessionId: string;
       goalId: string;
+    });
+
+export type TuiMcpAuthEvent =
+  | (TuiRuntimeEventBase & {
+      type: 'mcp.auth_required';
+      target: {
+        kind: 'user' | 'project' | 'plugin';
+        serverName: string;
+        workspaceRoot?: string;
+        pluginName?: string;
+        pluginMarketplace?: string;
+      };
+      reason: string;
+      turnId?: string;
+    })
+  | (TuiRuntimeEventBase & {
+      type: 'mcp.auth_updated';
+      target: {
+        kind: 'user' | 'project' | 'plugin';
+        serverName: string;
+        workspaceRoot?: string;
+        pluginName?: string;
+        pluginMarketplace?: string;
+      };
+      state?: Record<string, unknown>;
+      errorCode?: string;
     });
 
 export type TuiUnknownRuntimeEvent = TuiRuntimeEventBase & {
@@ -196,4 +223,5 @@ export type TuiRuntimeEvent =
   | TuiSessionPublishConflictEvent
   | TuiPromptSuggestionEvent
   | TuiPromptSuggestionStatusEvent
+  | TuiMcpAuthEvent
   | TuiUnknownRuntimeEvent;

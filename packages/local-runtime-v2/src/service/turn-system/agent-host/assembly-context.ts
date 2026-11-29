@@ -33,6 +33,7 @@ const AGENT_CONFIG_ALLOWLIST = [
   'background_task_enabled',
   'resourceAgentName',
   'builtinCapabilities',
+  'isSessionFirstTurn',
   'cuModeActive',
   'desktopPluginSkills',
   'ptc_enabled',
@@ -129,6 +130,7 @@ export function createSecretFreeModelContextAssemblyContext<
     agentConfig: {
       ...projectAllowedFields(preparation.agentConfig, AGENT_CONFIG_ALLOWLIST),
       model,
+      ...(preparation.advisor ? { advisor: { ...preparation.advisor } } : {}),
     },
     model,
     history,

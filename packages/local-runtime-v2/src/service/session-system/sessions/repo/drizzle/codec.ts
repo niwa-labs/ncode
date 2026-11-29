@@ -12,8 +12,11 @@ import {
   type SessionDataOrigin,
   type SessionOrigin,
   type SessionInteractionMode,
+  type SessionAdvisorSelection,
   type SessionRecord,
   type SessionRunLocation,
+  type SessionTitleReviewState,
+  type SessionTitleSource,
   type SessionWriteRecord,
 } from '../contract.js';
 import { normalizePersistedSessionKind, normalizeSessionType } from './normalization.js';
@@ -37,10 +40,15 @@ export interface SessionExtraData {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
+  readonly advisor?: SessionAdvisorSelection;
   readonly scratchpadPath?: string;
   readonly origin?: SessionOrigin;
   readonly sessionDataVersion?: number;
   readonly sessionOrigin?: SessionDataOrigin;
+  readonly titleSource?: SessionTitleSource;
+  readonly titleReviewState?: SessionTitleReviewState;
+  readonly titleReviewTurnId?: string;
+  readonly titleReviewAttempts?: number;
 }
 
 export function encodeSessionRow(
@@ -161,10 +169,15 @@ export function sessionExtraDataFromRecord(record: SessionRecord): SessionExtraD
     effectiveModelThinking: record.effectiveModelThinking,
     effectiveModelContextWindow: record.effectiveModelContextWindow,
     effectiveModelMaxOutputTokens: record.effectiveModelMaxOutputTokens,
+    advisor: record.advisor ?? undefined,
     scratchpadPath: record.scratchpadPath,
     origin: record.origin,
     sessionDataVersion: record.sessionDataVersion,
     sessionOrigin: record.sessionOrigin,
+    titleSource: record.titleSource,
+    titleReviewState: record.titleReviewState,
+    titleReviewTurnId: record.titleReviewTurnId,
+    titleReviewAttempts: record.titleReviewAttempts,
   });
 }
 
@@ -226,8 +239,96 @@ export function parseSessionExtraData(raw: string): SessionExtraData {
       ['local-runtime', 'legacy-opencode', 'unknown'],
       'extra_data_json',
     ),
+    titleSource: readOptionalEnum(
+      record,
+      'titleSource',
+      ['default', 'auto', 'manual'],
+      'extra_data_json',
+    ),
+    titleReviewState: readOptionalTitleReviewState(record),
+    titleReviewTurnId: readOptionalString(record, 'titleReviewTurnId', 'extra_data_json'),
+    titleReviewAttempts: readOptionalNonNegativeSafeInteger(
+      record,
+      'titleReviewAttempts',
+      'extra_data_json',
+    ),
     toolCallMode: readToolCallMode(record.toolCallMode),
+    advisor: readOptionalSessionAdvisor(record.advisor),
   });
+}
+
+function isValidAdvisorModelString(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const slash = value.indexOf('/');
+  return slash > 0 && slash < value.length - 1;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function readOptionalSessionAdvisor(value: unknown): SessionAdvisorSelection | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.enabled !== 'boolean' ||
+    (record.model !== undefined && !isValidAdvisorModelString(record.model)) ||
+    (record.contextWindow !== undefined && !isPositiveSafeInt(record.contextWindow))
+  ) {
+    return undefined;
+  }
+  let thinking: ConversationModelThinkingSelection | undefined;
+  try {
+    thinking =
+      readOptionalModelThinkingSelection(record, 'thinking', 'extra_data_json.advisor') ??
+      undefined;
+  } catch {
+    return undefined;
+  }
+  return {
+    enabled: record.enabled,
+    ...(record.model === undefined ? {} : { model: record.model }),
+    ...(thinking ? { thinking } : {}),
+    ...(record.contextWindow === undefined ? {} : { contextWindow: record.contextWindow }),
+  };
+}
+
+function validateSessionAdvisor(value: SessionAdvisorSelection, field: string): void {
+  if (typeof value.enabled !== 'boolean') {
+    throw new Error(`${field}.enabled must be a boolean`);
+  }
+  if (value.model !== undefined && !isValidAdvisorModelString(value.model)) {
+    throw new Error(`${field}.model must be a providerId/modelId string`);
+  }
+  assertOptionalPositiveSafeInteger(value.contextWindow, `${field}.contextWindow`);
+  if (value.thinking) {
+    validateModelThinkingSelection(value.thinking, `${field}.thinking`);
+  }
+}
+
+function readOptionalTitleReviewState(
+  record: Record<string, unknown>,
+): SessionTitleReviewState | undefined {
+  const value = readOptionalEnum(
+    record,
+    'titleReviewState',
+    ['pending', 'deferred', 'completed'],
+    'extra_data_json',
+  );
+  if (value === undefined) return undefined;
+  return value === 'deferred' ? 'pending' : value;
+}
+
+function readOptionalNonNegativeSafeInteger(
+  record: Record<string, unknown>,
+  key: string,
+  field: string,
+): number | undefined {
+  const value = readOptionalSafeInteger(record, key, field);
+  if (value !== undefined && value < 0) {
+    throw new Error(`${field}.${key} must be a non-negative safe integer`);
+  }
+  return value;
 }
 
 /**
@@ -261,6 +362,15 @@ function validateExtraData(data: SessionExtraData): void {
   );
   if (data.memoryPolicy) {
     readSessionMemoryPolicy(data.memoryPolicy, 'extra_data_json.memoryPolicy');
+  }
+  if (data.advisor) {
+    validateSessionAdvisor(data.advisor, 'extra_data_json.advisor');
+  }
+  if (data.titleReviewAttempts !== undefined) {
+    assertSafeInteger(data.titleReviewAttempts, 'extra_data_json.titleReviewAttempts');
+    if (data.titleReviewAttempts < 0) {
+      throw new Error('extra_data_json.titleReviewAttempts must be a non-negative safe integer');
+    }
   }
 }
 

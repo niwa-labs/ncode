@@ -1,7 +1,8 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { loadBetterSqlite3 } from '@mavis/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { DatabaseClient } from './client.js';
@@ -207,5 +208,84 @@ describe('Ncode fork migrations', () => {
     expect(() => runNcodeMigrations(database.rawDb, [{ ...entry, id: '37' }])).toThrow(
       'Invalid Ncode migration id',
     );
+  });
+});
+
+describe('DatabaseClient incremental auto_vacuum and reclaimFreePages', () => {
+  it('enables auto_vacuum = INCREMENTAL and journal_size_limit on newly created databases and reclaims freed pages', async () => {
+    const { database } = await openDatabase();
+    expect(database.rawDb.pragma('auto_vacuum', { simple: true })).toBe(2);
+    expect(database.rawDb.pragma('journal_size_limit', { simple: true })).toBe(67_108_864);
+
+    database.rawDb.exec('CREATE TABLE junk (id INTEGER PRIMARY KEY, body TEXT)');
+    const insert = database.rawDb.prepare('INSERT INTO junk (body) VALUES (?)');
+    const payload = 'x'.repeat(4096);
+    database.rawDb.transaction(() => {
+      for (let i = 0; i < 60; i += 1) insert.run(payload);
+    })();
+    database.rawDb.exec('DELETE FROM junk');
+
+    const freelistBefore = Number(database.rawDb.pragma('freelist_count', { simple: true }));
+    expect(freelistBefore).toBeGreaterThan(0);
+
+    let yields = 0;
+    const result = await database.reclaimFreePages({
+      shouldStop: () => false,
+      yieldToOtherWriters: async () => {
+        yields += 1;
+      },
+      stepBytes: 16 * 1024,
+    });
+    expect(result.outcome).toBe('reclaimed');
+    expect(result.freedBytes).toBeGreaterThan(0);
+    expect(yields).toBeGreaterThan(0);
+    expect(Number(database.rawDb.pragma('freelist_count', { simple: true }))).toBe(0);
+
+    const second = await database.reclaimFreePages({
+      shouldStop: () => false,
+      yieldToOtherWriters: async () => undefined,
+    });
+    expect(second).toEqual({ outcome: 'nothing_to_reclaim', freedBytes: 0 });
+  });
+
+  it('returns partial when shouldStop trips during reclaimFreePages', async () => {
+    const { database } = await openDatabase();
+    database.rawDb.exec('CREATE TABLE junk (id INTEGER PRIMARY KEY, body TEXT)');
+    const insert = database.rawDb.prepare('INSERT INTO junk (body) VALUES (?)');
+    const payload = 'y'.repeat(4096);
+    database.rawDb.transaction(() => {
+      for (let i = 0; i < 40; i += 1) insert.run(payload);
+    })();
+    database.rawDb.exec('DELETE FROM junk');
+
+    const result = await database.reclaimFreePages({
+      shouldStop: () => true,
+      yieldToOtherWriters: async () => undefined,
+    });
+    expect(result).toEqual({ outcome: 'partial', freedBytes: 0 });
+  });
+
+  it('leaves existing non-empty NONE databases untouched and reports not_incremental', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ncode-legacy-db-'));
+    cleanup.push(() => rm(dataDir, { recursive: true, force: true }));
+    const dbDir = join(dataDir, 'v2', 'sqlite');
+    await mkdir(dbDir, { recursive: true });
+    const dbPath = join(dbDir, 'runtime-state.sqlite');
+    const Database = loadBetterSqlite3();
+    const preExisting = new Database(dbPath);
+    preExisting.pragma('auto_vacuum = NONE');
+    preExisting.exec('CREATE TABLE existing_data (id INTEGER PRIMARY KEY, val TEXT)');
+    preExisting.prepare('INSERT INTO existing_data (val) VALUES (?)').run('hello');
+    preExisting.close();
+
+    const database = new DatabaseClient({ dataDir });
+    cleanup.push(() => database.close());
+
+    expect(database.rawDb.pragma('auto_vacuum', { simple: true })).toBe(0);
+    const reclaim = await database.reclaimFreePages({
+      shouldStop: () => false,
+      yieldToOtherWriters: async () => undefined,
+    });
+    expect(reclaim).toEqual({ outcome: 'not_incremental', freedBytes: 0 });
   });
 });

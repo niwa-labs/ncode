@@ -3,10 +3,12 @@ import type {
   AgentHostTurnRuntimeToolBinding as DesktopTurnRuntimeToolBinding,
 } from '../../turn-system/index.js';
 import {
+  isMcpAuthRequiredError,
   McpNameRegistry,
   pluginMcpNameKey,
   McpConnectionPool,
   type McpConnectionPoolOptions,
+  type McpConnectionTokenOverrides,
   type McpPoolMetrics,
   type McpRuntimeLogger,
   type McpToolCallResult,
@@ -24,13 +26,25 @@ const LIST_TOOLS_CONCURRENCY = 4;
 const MAX_TOOLS_PER_SERVER = 128;
 const MAX_TOOLS_PER_SNAPSHOT = 256;
 
+export interface PluginMcpAuthPort {
+  resolveConnectionOverrides(
+    entry: PluginSnapshotMcpServer,
+    options?: { readonly background?: boolean },
+  ): Promise<McpConnectionTokenOverrides | undefined>;
+  recordAuthRequired(entry: PluginSnapshotMcpServer, error: unknown): Promise<void> | void;
+  recordConnectionSuccess?(entry: PluginSnapshotMcpServer): void;
+}
+
 export interface PluginMcpPool {
-  listTools(serverName: string): Promise<McpToolInfo[]>;
+  listTools(
+    serverName: string,
+    tokenOverrides?: McpConnectionTokenOverrides,
+  ): Promise<McpToolInfo[]>;
   callTool(
     serverName: string,
     toolName: string,
     args: Record<string, unknown>,
-    tokenOverrides?: undefined,
+    tokenOverrides?: McpConnectionTokenOverrides,
     options?: { signal?: AbortSignal },
   ): Promise<McpToolCallResult>;
   disconnect(serverName: string): Promise<void>;
@@ -70,6 +84,7 @@ export interface PluginMcpReconcileOptions {
 export interface PluginMcpRuntimeOptions {
   readonly names?: McpNameRegistry;
   readonly pool?: PluginMcpPool;
+  readonly authPort?: PluginMcpAuthPort;
   readonly logger?: McpRuntimeLogger;
   readonly metrics?: McpPoolMetrics;
   readonly poolOptions?: Pick<McpConnectionPoolOptions, 'idleTimeoutMs' | 'maxConcurrency'>;
@@ -89,6 +104,7 @@ interface CachedMcpInventory {
   readonly lifecycleKey: string;
   readonly tools: readonly McpToolInfo[];
   readonly failed: boolean;
+  readonly state?: 'ready' | 'failed' | 'auth_required';
 }
 
 /**
@@ -100,6 +116,7 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
   private readonly lifecycleKeys = new Map<string, string>();
   private readonly inventories = new Map<string, CachedMcpInventory>();
   private readonly pool: PluginMcpPool;
+  private readonly authPort: PluginMcpAuthPort | undefined;
   private readonly logger: McpRuntimeLogger;
   private readonly metrics: McpPoolMetrics | undefined;
   private readonly listToolsTimeoutMs: number;
@@ -110,6 +127,7 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
 
   constructor(options: PluginMcpRuntimeOptions = {}) {
     this.names = options.names ?? new McpNameRegistry();
+    this.authPort = options.authPort;
     this.logger = options.logger ?? NOOP_LOGGER;
     this.metrics = options.metrics;
     this.listToolsTimeoutMs = options.listToolsTimeoutMs ?? 15_000;
@@ -164,9 +182,12 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
         failedServerCount += 1;
         diagnostics.push(
           freeze({
-            code: shouldDiscoverInventory(entry, inventoryMode)
-              ? 'MCP_SERVER_LIST_FAILED'
-              : 'MCP_SERVER_WARMING',
+            code:
+              inventory?.state === 'auth_required'
+                ? 'MCP_SERVER_AUTH_REQUIRED'
+                : shouldDiscoverInventory(entry, inventoryMode)
+                  ? 'MCP_SERVER_LIST_FAILED'
+                  : 'MCP_SERVER_WARMING',
             pluginName: entry.pluginName,
             capabilityName: entry.server.name,
           }),
@@ -279,6 +300,10 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
     );
   }
 
+  listRegisteredServers(): readonly PluginSnapshotMcpServer[] {
+    return [...this.servers.values()];
+  }
+
   async disconnectServers(serverNames: readonly string[]): Promise<void> {
     await Promise.allSettled(
       [...new Set(serverNames)].map((serverName) => this.disconnectBounded(serverName)),
@@ -329,8 +354,11 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
     if (reuseExisting && existing?.lifecycleKey === key) return existing;
 
     try {
+      const overrides = await this.authPort?.resolveConnectionOverrides(entry, {
+        background: true,
+      });
       const tools = await withTimeout(
-        this.pool.listTools(poolName(entry)),
+        this.pool.listTools(poolName(entry), overrides),
         this.listToolsTimeoutMs,
         `Plugin MCP tools/list timed out for ${entry.server.name}`,
       );
@@ -339,12 +367,30 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
           `Plugin MCP server ${entry.server.name} returned more than ${MAX_TOOLS_PER_SERVER} tools`,
         );
       }
+      this.authPort?.recordConnectionSuccess?.(entry);
       this.metrics?.incr('plugin_mcp_list_total', { status: 'ok' });
-      const inventory = freeze({ lifecycleKey: key, tools: freeze([...tools]), failed: false });
+      const inventory = freeze({
+        lifecycleKey: key,
+        tools: freeze([...tools]),
+        failed: false,
+        state: 'ready' as const,
+      });
       this.inventories.set(poolName(entry), inventory);
       return inventory;
     } catch (error) {
       await this.disconnectBounded(poolName(entry));
+      if (isMcpAuthRequiredError(error)) {
+        await this.authPort?.recordAuthRequired(entry, error);
+        this.metrics?.incr('plugin_mcp_list_total', { status: 'auth_required' });
+        const inventory = freeze({
+          lifecycleKey: key,
+          tools: freeze([] as McpToolInfo[]),
+          failed: true,
+          state: 'auth_required' as const,
+        });
+        this.inventories.set(poolName(entry), inventory);
+        return inventory;
+      }
       this.metrics?.incr('plugin_mcp_list_total', { status: 'error' });
       this.logger.warn('Plugin MCP tools/list failed', {
         pluginName: entry.pluginName,
@@ -356,6 +402,7 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
         lifecycleKey: key,
         tools: freeze([] as McpToolInfo[]),
         failed: true,
+        state: 'failed' as const,
       });
       this.inventories.set(poolName(entry), inventory);
       return inventory;
@@ -449,13 +496,24 @@ export class PluginMcpRuntime implements PluginMcpRuntimePort {
       def,
       impl: freeze({
         execute: async (_context, input, signal) => {
-          const result = await this.pool.callTool(
-            poolName(entry),
-            tool.name,
-            toRecord(input),
-            undefined,
-            signal ? { signal } : undefined,
-          );
+          const overrides = await this.authPort?.resolveConnectionOverrides(entry, {
+            background: true,
+          });
+          let result: McpToolCallResult;
+          try {
+            result = await this.pool.callTool(
+              poolName(entry),
+              tool.name,
+              toRecord(input),
+              overrides,
+              signal ? { signal } : undefined,
+            );
+          } catch (error) {
+            if (isMcpAuthRequiredError(error)) {
+              await this.authPort?.recordAuthRequired(entry, error);
+            }
+            throw error;
+          }
           const text = mcpContentToText(result);
           const content = toToolResultContent(result, text);
           return {

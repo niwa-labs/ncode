@@ -20,7 +20,7 @@ interface PreviewEntry {
 
 type PreviewAttachment = Pick<
   TuiTransportAttachment,
-  'type' | 'fileName' | 'mimeType' | 'filePath' | 'sizeBytes'
+  'type' | 'fileName' | 'mimeType' | 'filePath' | 'sizeBytes' | 'pastedText'
 > & {
   readonly id?: string;
 };
@@ -60,11 +60,19 @@ export class TuiComposerImagePreview implements Component {
 
   render(width: number): string[] {
     const selection = this.options.editor.getAttachmentPreview();
-    const attachment =
+    const matchedAttachment =
       selection &&
-      this.attachments().find(
-        (item) => (item.id ?? item.filePath) === selection.id && item.type === 'image',
+      this.attachments().find((item) => (item.id ?? item.filePath) === selection.id);
+    if (!this.disposed && selection && matchedAttachment?.pastedText && width >= 12) {
+      this.clear();
+      return renderPastedTextPreview(
+        selection.label,
+        matchedAttachment,
+        matchedAttachment.pastedText,
+        width,
       );
+    }
+    const attachment = matchedAttachment?.type === 'image' ? matchedAttachment : undefined;
     if (this.disposed || !selection || !attachment || width < 12) {
       this.clear();
       return [];
@@ -141,4 +149,26 @@ export class TuiComposerImagePreview implements Component {
     lines.push(line(chalk.hex(colors.dim)(composerText('imagePreviewHint'))));
     return lines;
   }
+}
+
+function renderPastedTextPreview(
+  label: string,
+  attachment: Pick<PreviewAttachment, 'mimeType' | 'sizeBytes'>,
+  pastedText: NonNullable<PreviewAttachment['pastedText']>,
+  width: number,
+): string[] {
+  const line = (text: string): string => truncateToWidth(text, width, '…');
+  const meta = [
+    sanitizeTerminalText(attachment.mimeType),
+    ...(attachment.sizeBytes === undefined ? [] : [formatBytes(attachment.sizeBytes)]),
+    composerText('pastedTextPreviewLines').replace(
+      '{count}',
+      pastedText.lineCount.toLocaleString('en-US'),
+    ),
+  ].join(' · ');
+  return [
+    line(chalk.hex(colors.signal)(sanitizeTerminalText(label))),
+    line(chalk.hex(colors.muted)(meta)),
+    line(chalk.hex(colors.dim)(composerText('pastedTextPreviewHint'))),
+  ];
 }

@@ -5,10 +5,13 @@ import { summarizeTodoStatuses } from '@mavis/system-reminder';
 
 import { formatTodoCadenceReminderContent } from '../../agent-host/history/canonical-history-validation.js';
 import {
-  TODO_CADENCE_REMINDER_CUSTOM_TYPE,
+  TODO_REMINDER_CUSTOM_TYPE,
   projectTodoHistory,
 } from '../../compaction/algorithm/todo-cadence.js';
-import { TODO_CADENCE_INTERVAL } from '../../compaction/compat.js';
+import {
+  TODO_REMINDER_CADENCE_INTERVAL,
+  TODO_REMINDER_MAX_USER_MESSAGES,
+} from '../../compaction/compat.js';
 import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
@@ -41,20 +44,21 @@ export function createTodoCadenceReminderHook(
     if (
       summary.active === 0 ||
       projection.reminderSinceTodoWrite ||
-      projection.todoCadence.assistantIterationsSinceTodoWrite < TODO_CADENCE_INTERVAL ||
-      projection.todoCadence.assistantIterationsSinceReminder < TODO_CADENCE_INTERVAL
+      (projection.userMessagesSinceTodoWrite ?? 0) >= TODO_REMINDER_MAX_USER_MESSAGES ||
+      projection.todoCadence.assistantIterationsSinceTodoWrite < TODO_REMINDER_CADENCE_INTERVAL ||
+      projection.todoCadence.assistantIterationsSinceReminder < TODO_REMINDER_CADENCE_INTERVAL
     ) {
       return undefined;
     }
     const details = {
-      version: 1 as const,
+      version: 2 as const,
       summary,
       todos: projection.todoState,
       cadence: projection.todoCadence,
     };
     const marker = {
       role: 'custom' as const,
-      customType: TODO_CADENCE_REMINDER_CUSTOM_TYPE,
+      customType: TODO_REMINDER_CUSTOM_TYPE,
       content: formatTodoCadenceReminderContent(details),
       display: false as const,
       details,
@@ -66,7 +70,7 @@ export function createTodoCadenceReminderHook(
 
     return {
       type: 'appendMessage',
-      reason: TODO_CADENCE_REMINDER_CUSTOM_TYPE,
+      reason: TODO_REMINDER_CUSTOM_TYPE,
       message: marker,
     };
   };

@@ -161,6 +161,50 @@ export async function updateLocalModelSelection(
   }).then(({ config }) => ({ config }));
 }
 
+export interface LocalDefaultAdvisorWriteInput {
+  readonly enabled: boolean;
+  readonly model?: string;
+  readonly thinking?: { readonly effort: string };
+  readonly contextWindow?: number;
+}
+
+/** Atomically persist `defaultAdvisor` in config.yaml. */
+export async function updateLocalDefaultAdvisor(
+  input: LocalDefaultAdvisorWriteInput,
+): Promise<{ readonly config: Config }> {
+  if (typeof input.enabled !== 'boolean') {
+    throw new LocalModelProviderConfigValidationError('Invalid default advisor');
+  }
+  const model = input.model?.trim();
+  if (model !== undefined) {
+    const slash = model.indexOf('/');
+    if (slash <= 0 || slash >= model.length - 1) {
+      throw new LocalModelProviderConfigValidationError('Invalid default advisor model');
+    }
+  }
+  if (
+    input.contextWindow !== undefined &&
+    (!Number.isSafeInteger(input.contextWindow) ||
+      input.contextWindow <= 0 ||
+      input.contextWindow > 2_147_483_647)
+  ) {
+    throw new LocalModelProviderConfigValidationError('Invalid default advisor context');
+  }
+  const effort = input.thinking?.effort;
+  if (input.thinking !== undefined && (typeof effort !== 'string' || !effort.trim())) {
+    throw new LocalModelProviderConfigValidationError('Invalid default advisor effort');
+  }
+  return withLockedConfig(async (raw) => {
+    raw.defaultAdvisor = {
+      enabled: input.enabled,
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { thinking: { effort } }),
+      ...(input.contextWindow === undefined ? {} : { contextWindow: input.contextWindow }),
+    };
+    return { write: true, value: undefined };
+  }).then(({ config }) => ({ config }));
+}
+
 /** Compare, remote-test, and persist a managed MiniMax model Context under one config lock. */
 export async function compareAndSetLocalModelContext(
   input: {

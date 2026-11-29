@@ -2,9 +2,15 @@ import { TranscriptVisibilityProjection } from '../../src/tui/transcript/present
 import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { visibleWidth } from '../../src/tui/rendering/text.js';
-import { getCapabilities, setCapabilities } from '../../src/tui/engine/public.js';
+import { getCapabilities, setCapabilities, TuiMainScreen, type Terminal } from '../../src/tui/engine/public.js';
 import { describe, expect, it } from 'vitest';
-import { TranscriptView, resolveTuiDecisionColor } from '../../src/tui/transcript/view.js';
+import {
+  ReplayLineCache,
+  TranscriptView,
+  resolveTuiDecisionColor,
+} from '../../src/tui/transcript/view.js';
+import { TuiChatLayout } from '../../src/tui/shell/chat-layout.js';
+import { TuiSurfaceHost } from '../../src/tui/shell/surface-host.js';
 import { createTranscriptCell } from '../../src/tui/transcript/model.js';
 import { TranscriptStore } from '../../src/tui/transcript/store.js';
 import { sanitizeTerminalText } from '../../src/tui/rendering/terminal-text.js';
@@ -2287,4 +2293,193 @@ it('reports frame reuse separately and forwards cell revisions through the visib
   visibility.hideFromSourceMessage('missing');
   view.render(80);
   expect(view.render(80)).toBeDefined();
+});
+
+describe('ReplayLineCache and two-frame trimming with resetNativeHistory', () => {
+  it('evicts oldest entries by cost and count bounds and releases cost on take/clear', () => {
+    const unit = (sig: string, lines: string[]) => ({ signature: sig, width: 80, lines });
+
+    // Max 2 entries
+    const byCount = new ReplayLineCache(1024 * 1024, 2);
+    byCount.set('a', unit('s1', ['line1']));
+    byCount.set('b', unit('s2', ['line2']));
+    byCount.set('c', unit('s3', ['line3']));
+    expect(byCount.take('a')).toBeUndefined();
+    expect(byCount.take('b')?.signature).toBe('s2');
+    // take removes the entry
+    expect(byCount.take('b')).toBeUndefined();
+    expect(byCount.take('c')?.signature).toBe('s3');
+
+    // Cost bound: entryCost = 128 + 2*(key+sig) + sum(32 + 2*line)
+    // For key='k1'(2), sig='s1'(2), lines=['12345'(5)]: 128 + 8 + 42 = 178 bytes
+    const byCost = new ReplayLineCache(360, 100);
+    byCost.set('k1', unit('s1', ['12345']));
+    byCost.set('k2', unit('s2', ['12345']));
+    // Adding k3 exceeds 360 (178*2=356 -> +178=534) -> evicts k1
+    byCost.set('k3', unit('s3', ['12345']));
+    expect(byCost.take('k1')).toBeUndefined();
+    expect(byCost.take('k2')?.signature).toBe('s2');
+
+    // Oversized single entry is ignored without throwing
+    byCost.set('huge', unit('sig', ['x'.repeat(500)]));
+    expect(byCost.take('huge')).toBeUndefined();
+
+    byCost.clear();
+    expect(byCost.take('k3')).toBeUndefined();
+  });
+
+  it('requires two matching frames before trimming and restores trimmed units from ReplayLineCache on resetNativeHistory', () => {
+    const store = new TranscriptStore(
+      Array.from({ length: 10 }, (_, index) =>
+        createTranscriptCell({
+          id: `cell-${index}`,
+          kind: 'user',
+          status: 'succeeded',
+          content: `Turn ${index}\nSecond line of turn ${index}`,
+          createdAtMs: index + 1,
+        }),
+      ),
+    );
+    const view = new TranscriptView(store, {
+      appendOnly: () => true,
+      retainedRows: { high: 10, low: 5 },
+    });
+
+    // Frame 1: exceeds retainedRows.high, but two-frame guard holds off trimming
+    const frame1 = view.render(80);
+    expect(view.isTrimmed()).toBe(false);
+    expect(view.takeDiscardedRows()).toBe(0);
+    expect(stripVTControlCharacters(frame1.join('\n'))).toContain('Turn 0');
+
+    // Frame 2 at same width & revision: bypasses frameCache and trims leading stable units
+    const frame2 = view.render(80);
+    expect(view.isTrimmed()).toBe(true);
+    const discarded = view.takeDiscardedRows();
+    expect(discarded).toBeGreaterThan(0);
+    expect(frame2.length).toBe(frame1.length - discarded);
+    expect(stripVTControlCharacters(frame2.join('\n'))).not.toContain('Turn 0');
+
+    // Now resetNativeHistory restores full document using ReplayLineCache (0 misses!)
+    view.resetNativeHistory();
+    expect(view.isTrimmed()).toBe(false);
+    const replayed = view.render(80);
+    expect(replayed.length).toBe(frame1.length);
+    expect(stripVTControlCharacters(replayed.join('\n'))).toContain('Turn 0');
+    expect(view.getPerformanceSnapshot()).toMatchObject({
+      frameCacheHit: false,
+      unitCacheMisses: 0,
+      unitCacheHits: 10,
+    });
+  });
+
+  it('does not trim when width changes between consecutive frames', () => {
+    const store = new TranscriptStore(
+      Array.from({ length: 8 }, (_, index) =>
+        createTranscriptCell({
+          id: `w-cell-${index}`,
+          kind: 'user',
+          status: 'succeeded',
+          content: `Message ${index}\nExtra line`,
+          createdAtMs: index + 1,
+        }),
+      ),
+    );
+    const view = new TranscriptView(store, {
+      appendOnly: () => true,
+      retainedRows: { high: 8, low: 4 },
+    });
+
+    view.render(80);
+    expect(view.isTrimmed()).toBe(false);
+    // Width changed -> two-frame guard resets instead of trimming
+    view.render(60);
+    expect(view.isTrimmed()).toBe(false);
+    // Second frame at width 60 -> now trims
+    view.render(60);
+    expect(view.isTrimmed()).toBe(true);
+  });
+
+  it('chains resetNativeHistory from TuiMainScreen through TuiSurfaceHost and TuiChatLayout before clearing scrollback', async () => {
+    const flushTick = () => new Promise<void>((resolve) => process.nextTick(resolve));
+    const store = new TranscriptStore(
+      Array.from({ length: 12 }, (_, index) =>
+        createTranscriptCell({
+          id: `chain-${index}`,
+          kind: 'user',
+          status: 'succeeded',
+          content: `Row ${index}\nDetail ${index}`,
+          createdAtMs: index + 1,
+        }),
+      ),
+    );
+    const transcript = new TranscriptView(store, {
+      appendOnly: () => true,
+      retainedRows: { high: 16, low: 10 },
+    });
+    const emptyComponent = { render: () => [], invalidate: () => undefined };
+    const writes: string[] = [];
+    const terminal: Terminal = {
+      columns: 80,
+      rows: 6,
+      kittyProtocolActive: false,
+      start: () => undefined,
+      stop: () => undefined,
+      write: (data: string) => {
+        writes.push(data);
+      },
+      moveBy: () => undefined,
+      hideCursor: () => undefined,
+      showCursor: () => undefined,
+      clearLine: () => undefined,
+      clearFromCursor: () => undefined,
+      clearScreen: () => undefined,
+      setTitle: () => undefined,
+      drainInput: async () => undefined,
+    };
+    const layout = new TuiChatLayout(
+      terminal,
+      {
+        surface: () => 'conversation',
+        welcome: emptyComponent,
+        transcript,
+        interaction: emptyComponent,
+        activity: emptyComponent,
+        followUp: emptyComponent,
+        composer: { render: () => ['> '], invalidate: () => undefined },
+        status: emptyComponent,
+      },
+      () => 'document',
+    );
+    const host = new TuiSurfaceHost({
+      chat: { component: layout, focus: emptyComponent },
+      regularFeaturePresenter: {
+        present: () => ({ close: () => undefined }),
+      } as never,
+      setFocus: () => undefined,
+      requestRender: () => undefined,
+    });
+    const tui = new TuiMainScreen(terminal);
+    tui.addChild(host);
+    tui.start();
+    try {
+      // Frame 1 + Frame 2 cause trimming in regular mode
+      tui.requestImmediateRender();
+      await flushTick();
+      expect(transcript.isTrimmed()).toBe(false);
+      tui.requestImmediateRender();
+      await flushTick();
+      expect(transcript.isTrimmed()).toBe(true);
+
+      // Triggering a full clear+replay must reset native history so Row 0 is replayed
+      writes.length = 0;
+      tui.requestRender(true);
+      await flushTick();
+      expect(transcript.isTrimmed()).toBe(false);
+      const output = stripVTControlCharacters(writes.join(''));
+      expect(output).toContain('Row 0');
+      expect(output).toContain('Row 11');
+    } finally {
+      tui.stop();
+    }
+  });
 });

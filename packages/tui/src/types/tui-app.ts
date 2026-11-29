@@ -104,7 +104,13 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
    * Configuration problems for `showConfigNotice()`. A throwing reader is
    * treated as having nothing to report.
    */
-  readConfigIssues?: () => { issues: readonly ConfigIssue[]; configPath: string } | undefined;
+  readConfigIssues?: () =>
+    | {
+        issues: readonly ConfigIssue[];
+        configPath: string;
+        acknowledge?: () => void;
+      }
+    | undefined;
 }
 
 export interface TuiApp {

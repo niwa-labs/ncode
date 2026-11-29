@@ -623,6 +623,15 @@ export class TurnMetricsRecorder {
   }
 
   observeRetry(event: LLMRetryEvent): void {
+    if (event.status === 'waiting' && event.waitingFor === 'network') {
+      swallow(() =>
+        this.owner.client.counter('pi_llm_offline_wait_total', 1, {
+          ...this.turnLabels,
+          scope: event.scope,
+        }),
+      );
+      return;
+    }
     const reason = event.error?.reason;
     if (!reason) return;
     const labels = { ...this.turnLabels, reason, scope: event.scope };
