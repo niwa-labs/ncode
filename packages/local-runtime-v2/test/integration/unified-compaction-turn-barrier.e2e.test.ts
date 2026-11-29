@@ -889,6 +889,11 @@ const NEW_MESSAGE_CHARS = 500_000;
 const MEASURED_LONG_TURN = 300_009;
 const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
 const FIT_SYSTEM_PROMPT = 'fixture system prompt';
+/** The M2.7 shape of round 3: a 200 000 window and two 500 KB turns. */
+const NARROW_WINDOW_TOKENS = 200_000;
+const NARROW_MAIN_MAX_TOKENS = 4096;
+const NARROW_BLOCKING_TOKENS = NARROW_WINDOW_TOKENS * (3 / 4);
+const HALF_MB_CHARS = 500_000;
 
 const FIT_MODEL: Model<Api> = {
   id: 'fixture-model',
@@ -1020,9 +1025,20 @@ interface WindowFittingPath {
  * (production-composition.ts `feedUnifiedCompactionLog`), and the production
  * before-LLM hook over the session's barrier.
  */
-function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } = {}): WindowFittingPath {
+function composeWindowFittingPath(
+  options: {
+    readonly holdSummaries?: boolean;
+    /** The model's window; defaults to the default model's 512 000. */
+    readonly windowTokens?: number;
+    /** Output tokens a main request asks for; defaults to 128 000. */
+    readonly mainMaxTokens?: number;
+  } = {},
+): WindowFittingPath {
   const root = mkdtempSync(join(tmpdir(), 'ncode-barrier-fit-'));
   const operations = new ContextOperationStore(join(root, 'context-operations'));
+  const windowTokens = options.windowTokens ?? FIT_WINDOW_TOKENS;
+  const mainMaxTokens = options.mainMaxTokens ?? FIT_MAIN_MAX_TOKENS;
+  const model: Model<Api> = { ...FIT_MODEL, contextWindow: windowTokens, maxTokens: mainMaxTokens };
   const canonical: { messages: unknown[] } = { messages: [] };
   const compactCommits: CompactionCommit[] = [];
   const sent: SentRequest[] = [];
@@ -1052,7 +1068,7 @@ function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } 
       context.messages.reduce<number>((chars, message) => chars + messageText(message.content).length, 0) / 4,
     );
     const maxTokens = streamOptions?.maxTokens ?? 0;
-    const overflow = inputTokens + maxTokens > FIT_WINDOW_TOKENS;
+    const overflow = inputTokens + maxTokens > windowTokens;
     sent.push({
       kind: summary ? 'summary' : 'main',
       turn: current.turn,
@@ -1097,7 +1113,7 @@ function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } 
     } as AgentExecutionSource,
     preparation: {
       buildAgentConfig: async () => ({}),
-      resolveModel: async () => ({ model: FIT_MODEL, streamFn: provider }),
+      resolveModel: async () => ({ model, streamFn: provider }),
     } as unknown as ProductionAgentPreparation,
     canonicalHistory: {
       readActive: async () => ({ messages: [...canonical.messages], identityVector: [] }),
@@ -1142,10 +1158,10 @@ function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } 
         sessionId: FIT_SESSION,
         messages,
         model: {
-          provider: FIT_MODEL.provider,
-          modelId: FIT_MODEL.id,
-          contextWindowTokens: FIT_WINDOW_TOKENS,
-          maxOutputTokens: FIT_MAIN_MAX_TOKENS,
+          provider: model.provider,
+          modelId: model.id,
+          contextWindowTokens: windowTokens,
+          maxOutputTokens: mainMaxTokens,
         },
       });
       // Resolved after the seed, as the executor resolves the runner's port.
@@ -1182,9 +1198,9 @@ function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } 
         phase: input.phase,
         messages: [...transcript],
         canonicalMessages: [...transcript],
-        model: FIT_MODEL,
+        model,
         thinkingLevel: 'off',
-        maxTokens: FIT_MAIN_MAX_TOKENS,
+        maxTokens: mainMaxTokens,
         signal: new AbortController().signal,
       });
       if (decision?.type === 'replaceMessages') {
@@ -1202,13 +1218,13 @@ function composeWindowFittingPath(options: { readonly holdSummaries?: boolean } 
       const context = normalizeContext({
         messages: [
           { role: 'system', content: FIT_SYSTEM_PROMPT, timestamp: 0 },
-          ...contextWireMessages(request!, FIT_MODEL),
+          ...contextWireMessages(request!, model),
         ],
       });
       const hostStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'agent' });
       const summaryStream = bound!.wrapProviderStreamFn(provider, { turnId: input.turn, kind: 'compaction' });
       const stream = bound!.wrapStreamFn!(summaryStream, hostStream);
-      return (await (await stream(FIT_MODEL, context, { maxTokens: FIT_MAIN_MAX_TOKENS })).result()) as never;
+      return (await (await stream(model, context, { maxTokens: mainMaxTokens })).result()) as never;
     },
   };
   return path;
@@ -1329,5 +1345,36 @@ describe('the blocking barrier must not release a request on a window it has not
     expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop']);
     expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([4, 2]);
     expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+  });
+
+  it('a window no background job cut before the crossing: one summary request and one main request, nothing more', { timeout: 60_000 }, async () => {
+    // The M2.7 shape of round 3: a 200 000 window, two 500 KB turns in one
+    // session. No background-level job cut this window before the crossing —
+    // the first turn has nothing older than its own message to summarize — so
+    // the checkpoint the barrier joins already brings the window below the
+    // blocking line. The barrier must not ask for a second cut.
+    const path = composeWindowFittingPath({
+      windowTokens: NARROW_WINDOW_TOKENS,
+      mainMaxTokens: NARROW_MAIN_MAX_TOKENS,
+    });
+    paths.push(path);
+    path.seed([]);
+    path.feed([userMessage('a'.repeat(HALF_MB_CHARS), 1)]);
+    const first = await path.request({ turn: 'A', phase: 'initial' });
+    path.feed([first]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    path.seed(path.canonical.messages as CanonicalHistoryMessage[]);
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
+    path.feed([userMessage('b'.repeat(HALF_MB_CHARS), 2)]);
+    expect(path.contextWire.compactionBarrier(FIT_SESSION)!.evaluate().level).toBe('blocking');
+    await path.request({ turn: 'B', phase: 'initial' });
+
+    expect(path.sent.map((call) => `${call.turn}:${call.kind}`)).toEqual(['A:main', 'B:summary', 'B:main']);
+    expect(path.sent.map((call) => call.stopReason)).toEqual(['stop', 'stop', 'stop']);
+    expect(path.compactCommits).toHaveLength(1);
+    const second = path.sent[2]!;
+    expect(second.windowTokens).toBeLessThan(NARROW_BLOCKING_TOKENS);
+    expect(second.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, HALF_MB_CHARS]);
   });
 });

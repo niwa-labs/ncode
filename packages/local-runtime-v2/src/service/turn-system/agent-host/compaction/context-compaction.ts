@@ -307,6 +307,11 @@ export function createAutomaticContextCompactionHook(
  * - `await barrier.runBlocking(input.signal)`: the wait races the turn's
  *   abort signal, so an Esc returns control at once (the user-stop budget)
  *   while the job harmlessly finishes in the background.
+ * - The checkpoint is measured before it is released
+ *   ({@link cutToTheBlockingLine}): the window the request is about to carry,
+ *   by the same measure the notification uses. A job the barrier joined may
+ *   have planned its cut on a history without the message that crossed the
+ *   blocking line.
  * - A committed checkpoint → the `replaceMessages` decision with the
  *   checkpoint's canonical replacement — the same path the legacy compactor
  *   uses; the runner's delivery commits it and reseeds the session's wire
@@ -332,21 +337,22 @@ async function runWireCompactionBarrier(
     status: 'started',
     reason: 'wire-compaction-barrier',
   });
+  // The WAIT lost to Esc: return control at once (the user-stop budget); the
+  // compaction job keeps running in the background and its checkpoint stays
+  // harmless.
+  const abortedDecision = (): PiBeforeLlmCallHookDecision => {
+    observeCompactionBestEffort(dependencies.observer, {
+      context,
+      attemptId,
+      status: 'aborted',
+      reason: 'wire_barrier_wait_aborted',
+    });
+    return { type: 'skip', reason: 'context_compaction_barrier_aborted' };
+  };
   try {
-    const checkpoint = await barrier.runBlocking(input.signal);
-    if (input.signal?.aborted) {
-      // The WAIT lost to Esc: return control at once (the 2-с user-stop
-      // budget); the compaction job keeps running in the background and its
-      // checkpoint stays harmless.
-      observeCompactionBestEffort(dependencies.observer, {
-        context,
-        attemptId,
-        status: 'aborted',
-        reason: 'wire_barrier_wait_aborted',
-      });
-      return { type: 'skip', reason: 'context_compaction_barrier_aborted' };
-    }
-    if (checkpoint === null) {
+    const first = await barrier.runBlocking(input.signal);
+    if (input.signal?.aborted) return abortedDecision();
+    if (first === null) {
       // Nothing was compacted (a joined job found nothing / no replacement
       // recorded): the request proceeds on the current window.
       logger?.info?.(
@@ -368,6 +374,14 @@ async function runWireCompactionBarrier(
       });
       return undefined;
     }
+    const checkpoint = await cutToTheBlockingLine(barrier, first, input.signal, logger, {
+      sessionId: context.sessionId,
+      turnId: context.turnId,
+      turnSequence: context.turnSequence,
+      attemptId,
+      phase: input.phase,
+    });
+    if (input.signal?.aborted) return abortedDecision();
     logger?.info?.(
       {
         event: 'context_compaction_barrier_completed',
@@ -461,6 +475,81 @@ async function runWireCompactionBarrier(
     });
     return undefined;
   }
+}
+
+/**
+ * Passes of the blocking compaction one admission makes at most. The second
+ * cuts what the joined job could not see. On a cut window nothing lies before
+ * the kept tail, so a further pass finds nothing to cut; the bound keeps the
+ * loop finite should a scheduler ever keep committing. Every pass past the
+ * first is a summary request.
+ */
+const WIRE_BARRIER_MAX_PASSES = 3;
+
+/**
+ * Measures the window the barrier is about to release, and cuts again while
+ * it is still above the blocking line.
+ *
+ * The checkpoint the barrier obtains can be the wrong one for this request. A
+ * background-level job plans its cut on the history it read: the message that
+ * crossed the blocking line arrives after that, and the cut keeps the message
+ * that crosses `keepRecentTokens`, however large. Its checkpoint is committed,
+ * but the window the request would carry — that cut plus everything not in its
+ * measurement — is still blocking, and a request above the line is one the
+ * model cannot answer (live 2026-11-29: 425 235 tokens of a 512 000 window,
+ * `length`).
+ *
+ * So the measure is taken again after the checkpoint, through the barrier's
+ * own `evaluate()`: the same measure the notification uses, over the cut
+ * window including the unmeasured tail. While it is blocking, the blocking
+ * compaction runs or is awaited once more, over the cut log this time. A turn
+ * whose window the first checkpoint already brought below the line — a window
+ * no background job cut before — makes one pass and asks nothing more.
+ *
+ * The loop ends when the window is below the line; when nothing more was cut
+ * (no checkpoint, or the same one again); or, for a deterministic checkpoint,
+ * at once — the wall check of the caller judges that one. A further pass that
+ * fails throws to the caller like the first one does.
+ */
+async function cutToTheBlockingLine(
+  barrier: WireCompactionBarrier,
+  first: WireCompactionCheckpoint,
+  signal: AbortSignal | undefined,
+  logger: Pick<PiTurnRunnerLogger, 'info'> | undefined,
+  scope: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly turnSequence: number;
+    readonly attemptId: string;
+    readonly phase: ContextCompactionPhase;
+  },
+): Promise<WireCompactionCheckpoint> {
+  let checkpoint = first;
+  for (let pass = 1; pass < WIRE_BARRIER_MAX_PASSES; pass += 1) {
+    if (checkpoint.deterministic === true) break;
+    const evaluation = barrier.evaluate();
+    if (evaluation.level !== 'blocking') break;
+    const tokens = evaluation.reasons.find((reason) => reason.axis === 'tokens')?.usage;
+    logger?.info?.(
+      {
+        event: 'context_compaction_barrier_still_blocking',
+        session_id: scope.sessionId,
+        turn_id: scope.turnId,
+        turn_sequence: scope.turnSequence,
+        attempt_id: scope.attemptId,
+        phase: scope.phase,
+        compaction_id: checkpoint.compactionId,
+        ...(tokens === undefined ? {} : { tokens }),
+        tokens_after: checkpoint.tokensAfter,
+        pass,
+      },
+      '[local-runtime-v2] wire compaction barrier measured a blocking window after its checkpoint; cutting again',
+    );
+    const next = await barrier.runBlocking(signal);
+    if (next === null || next.compactionId === checkpoint.compactionId) break;
+    checkpoint = next;
+  }
+  return checkpoint;
 }
 
 /**
