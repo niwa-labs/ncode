@@ -52,6 +52,7 @@ export interface ConfigStateAcknowledgeFlags {
 interface PendingAcknowledgement {
   readonly patch: Partial<ConfigStateRecord>;
   readonly token?: string;
+  readonly clearPendingReset?: boolean;
 }
 
 const pendingAcknowledgements = new Map<string, PendingAcknowledgement>();
@@ -392,14 +393,14 @@ function recordPendingResetIfHadUserSettings(configPath: string): void {
 }
 
 function flushAcknowledgement(configPath: string, pending: PendingAcknowledgement): void {
-  const { patch, token } = pending;
+  const { patch, token, clearPendingReset } = pending;
   const fullPatch: Partial<ConfigStateRecord> = token
     ? { ...patch, acknowledgedReset: token }
     : patch;
   const committed = writeConfigStatePatch(
     configPath,
     fullPatch,
-    () => clearPendingResetMarker(configPath),
+    clearPendingReset ? () => clearPendingResetMarker(configPath) : undefined,
     () => token === undefined || readPendingResetToken(configPath) === token,
   );
   if (committed) {
@@ -420,6 +421,7 @@ export function acknowledgeConfigStateIssues(
         lastUserSha256: undefined,
       },
       token: readPendingResetToken(configPath) || undefined,
+      clearPendingReset: true,
     });
   } else if (flags.empty) {
     flushAcknowledgement(configPath, {

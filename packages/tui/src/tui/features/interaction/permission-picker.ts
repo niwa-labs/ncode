@@ -574,6 +574,16 @@ function isOverBroadRule(value: string, toolName: string | undefined): boolean {
   ) {
     return true;
   }
+  const normalized = normalizeGlobDirectory(trimmed);
+  const home = normalizeGlobDirectory(homedir());
+  if (
+    normalized === '' ||
+    normalized === '~' ||
+    (home && normalized.toLocaleLowerCase() === home.toLocaleLowerCase()) ||
+    /^[a-z]:$/iu.test(normalized)
+  ) {
+    return true;
+  }
   const parsed = parseJsonStringArray(trimmed);
   if (parsed && parsed.length <= 1) return true;
   return isBroadGlob(trimmed);
@@ -592,7 +602,7 @@ function parseJsonStringArray(value: string): string[] | undefined {
 }
 
 function isBroadGlob(value: string): boolean {
-  const match = /^(.*)[/\\]\*\*$/u.exec(value);
+  const match = /^(.*)[/\\]\*\*?$/u.exec(value);
   if (!match) return false;
   const directory = normalizeGlobDirectory(match[1] ?? '');
   const home = normalizeGlobDirectory(homedir());

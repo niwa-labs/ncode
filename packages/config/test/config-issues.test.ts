@@ -446,4 +446,34 @@ describe("config state tracking (.config-state.json & .config-reset-pending)", (
       resetConfig();
     }
   });
+
+  it("does not clear a pending reset marker when acknowledging an empty config issue", () => {
+    const configPath = writeConfig("logLevel: debug\n");
+    expect(
+      reconcileConfigState(configPath, { existed: true }, {}, readConfigDocumentLenient(configPath)),
+    ).toEqual([]);
+
+    // Delete config.yaml to create .config-reset-pending
+    fs.rmSync(configPath);
+    expect(
+      reconcileConfigState(configPath, { existed: false }, {}, readConfigDocumentLenient(configPath)),
+    ).toMatchObject([{ kind: "missing" }]);
+    const pendingMarkerPath = path.join(dir, CONFIG_RESET_PENDING_FILE);
+    expect(fs.existsSync(pendingMarkerPath)).toBe(true);
+
+    // Replace with an empty file before the missing reset is acknowledged
+    writeConfig("");
+    const emptyIssues = reconcileConfigState(
+      configPath,
+      { existed: true },
+      {},
+      readConfigDocumentLenient(configPath),
+    );
+    expect(emptyIssues).toMatchObject([{ kind: "empty" }]);
+
+    // Acknowledging the empty issue must preserve .config-reset-pending
+    acknowledgeConfigIssues(configPath, emptyIssues);
+    expect(fs.existsSync(pendingMarkerPath)).toBe(true);
+    expect(readConfigState(configPath).emptyAcknowledged).toBe(true);
+  });
 });

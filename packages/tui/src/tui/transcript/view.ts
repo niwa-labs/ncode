@@ -257,7 +257,7 @@ export class TranscriptView implements Component {
     const projection = this.projectionWindow.project(sourceCells, { appendOnly });
     let projectedCells = projection.cells;
     if (!appendOnly) {
-      this.trimmedBeforeCellId = undefined;
+      this.resetRetainedDocumentState();
       this.replayCache.clear();
     }
     if (this.trimmedBeforeCellId) {

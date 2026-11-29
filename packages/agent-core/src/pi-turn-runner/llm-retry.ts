@@ -381,12 +381,20 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
     callState: RetryCallState,
     lease: LLMCallLease | undefined,
     deadlineAt: number | undefined,
+    deadlineBudgetMs: number | undefined,
   ): Promise<AssistantMessageEventStream> => {
     // One budget for every automatic retry of this call (see retry-budget.ts).
     const budget = new RetryBudget<'empty_response' | 'reply_loop'>(policy, {
       empty_response: replyGuard.emptyRetries,
       reply_loop: replyGuard.loopRetries,
     });
+    let activeDeadlineAt = deadlineAt;
+    const restartRetryWindow = (): void => {
+      budget.restartWindow();
+      if (activeDeadlineAt !== undefined && deadlineBudgetMs !== undefined) {
+        activeDeadlineAt = nowMs() + deadlineBudgetMs;
+      }
+    };
     let requestAttempt = 1;
     let lastFailure: RetryableFailure | undefined;
     let offlineStartedAtMs: number | undefined;
@@ -417,7 +425,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
           policy: replyGuard,
           emptyRetry: budget.hasRetriesLeft('empty_response'),
           loopRetry: budget.hasRetriesLeft('reply_loop'),
-          ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+          ...(activeDeadlineAt !== undefined ? { deadlineAt: activeDeadlineAt } : {}),
         },
       );
       callState.requestAttempts = requestAttempt;
@@ -520,7 +528,9 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
             notifyCallSettled({ input, model, callId, state: callState, signal: options?.signal }, error);
             throw error;
           }
-          budget.restartWindow();
+          restartRetryWindow();
+          offlineStartedAtMs = undefined;
+          offlineAttempt = 0;
           requestAttempt += 1;
           continue;
         }
@@ -593,7 +603,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
             signal: options?.signal,
           });
         }
-        budget.restartWindow();
+        restartRetryWindow();
         offlineAttempt += 1;
         callState.retryTriggered = true;
         callState.retryReason ??= lastFailure.retryReason;
@@ -669,9 +679,10 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         continue;
       }
 
+      offlineStartedAtMs = undefined;
       offlineAttempt = 0;
       if (resumeFlag.take()) {
-        budget.restartWindow();
+        restartRetryWindow();
       }
       resumeFlag.arm();
 
@@ -740,7 +751,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         try {
           await lease.recover({
             signal: lease.signal,
-            deadlineAt: deadlineAt ?? failureAtMs + policy.maxRetryElapsedMs,
+            deadlineAt: activeDeadlineAt ?? failureAtMs + policy.maxRetryElapsedMs,
           });
         } catch (error) {
           notifyCallSettled(
@@ -799,7 +810,18 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
     const callIdentity = {};
     const callState: RetryCallState = { retryTriggered: false, requestAttempts: 0 };
     if (!input.lifecycle) {
-      return runLoop(inner, model, context, options, callId, callIdentity, callState, undefined, undefined);
+      return runLoop(
+        inner,
+        model,
+        context,
+        options,
+        callId,
+        callIdentity,
+        callState,
+        undefined,
+        undefined,
+        undefined,
+      );
     }
     const callerSignal = options?.signal ?? new AbortController().signal;
     if (callerSignal.aborted) {
@@ -812,7 +834,8 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
       typeof rawTimeoutMs === 'number' && Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
         ? rawTimeoutMs
         : Number.POSITIVE_INFINITY;
-    const deadlineAt = nowMs() + Math.floor(Math.min(policy.maxRetryElapsedMs, timeoutMs));
+    const deadlineBudgetMs = Math.floor(Math.min(policy.maxRetryElapsedMs, timeoutMs));
+    const deadlineAt = nowMs() + deadlineBudgetMs;
     let lease: LLMCallLease;
     try {
       lease = await input.lifecycle.open({
@@ -853,6 +876,7 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
         callState,
         lease,
         deadlineAt,
+        deadlineBudgetMs,
       );
       return closeLeaseOnSettlement(stream, lease.signal, closeOnce);
     } catch (error) {

@@ -122,14 +122,28 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
     expect(alwaysRuleNeedsReview({ toolName: 'Bash', ruleContents: ['bash'] })).toBe(true);
     expect(alwaysRuleNeedsReview({ toolName: 'bash', ruleContents: ['bash:*'] })).toBe(true);
     expect(alwaysRuleNeedsReview({ toolName: 'bash', ruleContents: ['["git"]'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['/'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['/*'] })).toBe(true);
     expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['/**'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['~'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['~/'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['~/*'] })).toBe(true);
     expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['~/**'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: [homedir()] })).toBe(true);
+    expect(
+      alwaysRuleNeedsReview({ toolName: 'read', ruleContents: [`${homedir()}/*`] }),
+    ).toBe(true);
     expect(
       alwaysRuleNeedsReview({ toolName: 'read', ruleContents: [`${homedir()}/**`] }),
     ).toBe(true);
     expect(
+      alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['/Users/alice/*'] }),
+    ).toBe(true);
+    expect(
       alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['/Users/alice/**'] }),
     ).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['C:\\'] })).toBe(true);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['C:\\*'] })).toBe(true);
     expect(
       alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['C:\\Users\\alice\\**'] }),
     ).toBe(true);
@@ -139,6 +153,7 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
     expect(
       alwaysRuleNeedsReview({ toolName: 'bash', ruleContents: ['["git","status"]'] }),
     ).toBe(false);
+    expect(alwaysRuleNeedsReview({ toolName: 'read', ruleContents: ['/tmp/foo.txt'] })).toBe(false);
     expect(
       alwaysRuleNeedsReview({
         toolName: 'read',

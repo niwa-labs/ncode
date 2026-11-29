@@ -2636,4 +2636,106 @@ describe("withLLMRetry network offline wait and system resume recovery", () => {
     expect(counters[0]?.labels?.scope).toBe("agent");
     expect(histograms).toHaveLength(0);
   });
+
+  it("resets the offline wait start clock after returning online into a normal retry", async () => {
+    let now = 0;
+    let attempts = 0;
+    let offline = true;
+    const { recovery } = fakeNetworkRecovery({ offline: true });
+    recovery.isOffline = async () => offline;
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        offline = true;
+        return errorStream("fetch failed: ECONNRESET");
+      }
+      if (attempts === 2) {
+        offline = false;
+        return errorStream("[Error] 503 Service Unavailable");
+      }
+      if (attempts === 3) {
+        offline = true;
+        return errorStream("fetch failed: ECONNRESET");
+      }
+      return successStream("recovered after second offline period");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 5, baseDelayMs: 1_000, maxDelayMs: 5_000, maxRetryElapsedMs: 600_000 },
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          // Advance past maxOfflineWaitMs (10s) during the online retry sleep,
+          // so the second offline period would immediately exhaust if offlineStartedAtMs wasn't reset.
+          now += attempts === 2 ? 15_000 : ms;
+        },
+        networkRecovery: { ...recovery, maxOfflineWaitMs: 10_000 },
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(out);
+    const final = await out.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(final.content).toEqual([{ type: "text", text: "recovered after second offline period" }]);
+    expect(attempts).toBe(4);
+  });
+
+  it("refreshes the lifecycle deadlineAt when system sleep restarts the retry window", async () => {
+    let now = 1_000;
+    let attempts = 0;
+    const recoverDeadlines: number[] = [];
+    const { recovery, fireResume } = fakeNetworkRecovery({ offline: false });
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts <= 2) return errorStream("[Error] 503 Service Unavailable");
+      return successStream("recovered with fresh lifecycle deadline");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 5, baseDelayMs: 1_000, maxDelayMs: 5_000, maxRetryElapsedMs: 10_000 },
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          if (attempts === 1) {
+            now += 60_000;
+            fireResume();
+          } else {
+            now += ms;
+          }
+        },
+        networkRecovery: recovery,
+        lifecycle: {
+          async open({ signal }) {
+            return {
+              signal,
+              wrapAttempt: (next) => next,
+              classifyFailure() {
+                return { kind: "recover", errorKind: "server_error", retryReason: "server_error" };
+              },
+              async recover({ deadlineAt }) {
+                recoverDeadlines.push(deadlineAt);
+              },
+              close() {},
+            };
+          },
+        },
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(out);
+    const final = await out.result();
+
+    expect(final.stopReason).toBe("stop");
+    expect(recoverDeadlines).toHaveLength(2);
+    expect(recoverDeadlines[0]).toBe(11_000);
+    // After waking at now=61_000, deadlineAt must be refreshed (61_000 + 10_000 = 71_000), not stale 11_000.
+    expect(recoverDeadlines[1]).toBe(71_000);
+  });
 });

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -222,6 +222,45 @@ describe('installer-owned npm runtime binding', () => {
       ).toThrow('Cannot locate npm-cli.js for the owned npm executable');
     });
   });
+
+  it.each([
+    ['empty file', ''],
+    ['one-byte file', '#'],
+  ])('does not fall back to bundled npm when owned npm is a %s', async (_label, content) => {
+    await withLayout((_root, write) => {
+      const shortNpm = write('shims/npm', content);
+      const runtime = write('runtime/bin/node', '');
+      write('runtime/lib/node_modules/npm/bin/npm-cli.js', '');
+      expect(() =>
+        bindMcodeNpmCommandToRuntime(
+          { executable: shortNpm, args: ['--version'], display: 'owned npm' },
+          runtime,
+        ),
+      ).toThrow('Cannot locate npm-cli.js for the owned npm executable');
+    });
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reports missing npm-cli.js instead of raw EACCES when owned npm cannot be opened',
+    async () => {
+      await withLayout((_root, write) => {
+        const unreadableNpm = write('shims/npm', '\x7fELF\x02\x01\x01\x00');
+        const runtime = write('runtime/bin/node', '');
+        write('runtime/lib/node_modules/npm/bin/npm-cli.js', '');
+        chmodSync(unreadableNpm, 0o000);
+        try {
+          expect(() =>
+            bindMcodeNpmCommandToRuntime(
+              { executable: unreadableNpm, args: ['--version'], display: 'owned npm' },
+              runtime,
+            ),
+          ).toThrow('Cannot locate npm-cli.js for the owned npm executable');
+        } finally {
+          chmodSync(unreadableNpm, 0o600);
+        }
+      });
+    },
+  );
 });
 
 describe('McodeUpdateApplication', () => {

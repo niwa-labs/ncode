@@ -402,7 +402,7 @@ export function createSessionHistoryMutationAdapter(
         ioLane.run(input.sessionId, async () => {
           if (published) return;
           if (input.kind === 'fork') {
-            await publishFork(context, sourcePaths, targetPaths, input);
+            await publishFork(context, staging, targetPaths, input);
             await observeForkCommittedBestEffort(options, input);
           } else {
             await publishRewind(context, targetPaths, input, publishOptions);

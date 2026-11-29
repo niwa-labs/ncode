@@ -364,19 +364,34 @@ function resolveBundledNpmCli(
   npmExecutable: string,
   runtimeExecutable: string,
 ): string | undefined {
-  const fd = openSync(npmExecutable, 'r');
-  const head = Buffer.alloc(2);
+  let fd: number;
   try {
-    readSync(fd, head, 0, 2, 0);
+    if (!statSync(npmExecutable).isFile()) return undefined;
+    fd = openSync(npmExecutable, 'r');
+  } catch {
+    return undefined;
+  }
+  const head = Buffer.alloc(2);
+  let bytesRead = 0;
+  try {
+    bytesRead = readSync(fd, head, 0, 2, 0);
+  } catch {
+    return undefined;
   } finally {
     closeSync(fd);
   }
-  if (head.toString('latin1') === '#!') return undefined;
+  if (bytesRead < 2 || head.toString('latin1') === '#!') return undefined;
   const runtimeDirectory = path.dirname(runtimeExecutable);
   return [
     path.join(runtimeDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
     path.join(runtimeDirectory, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ].find((file) => existsSync(file) && statSync(file).isFile());
+  ].find((file) => {
+    try {
+      return existsSync(file) && statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 function resolvePnpmNpmShim(npmExecutable: string): string | undefined {
