@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { readTelemetryConsent } from '@mavis/config';
 
 import {
   createMcodeBusinessTelemetry,
@@ -6,6 +10,7 @@ import {
   resolveMcodeBusinessTelemetryPolicy,
   type SensorsPayload,
 } from '../../src/analytics/business-telemetry.js';
+import { TuiBusinessEventTracker } from '../../src/analytics/tui-business-event-tracker.js';
 import { createTuiProgram } from '../../src/cli/program.js';
 import { runMcodeTelemetryCommand } from '../../src/cli/telemetry-command.js';
 import { createConfiguredTuiBusinessTelemetry } from '../../src/tui/launcher.js';
@@ -235,6 +240,140 @@ describe('business telemetry privacy', () => {
       await program.parseAsync(['node', 'mcode', 'telemetry', action]);
     }
     expect(runTelemetry.mock.calls).toEqual([['status'], ['preview']]);
+  });
+
+  it('strips session_id, turn_id, prompt_version from prompt_suggestion and tracks btw duration_ms', async () => {
+    const requests: RequestInit[] = [];
+    const telemetry = createMcodeBusinessTelemetry({
+      region: 'en',
+      buildEnv: 'prod',
+      version: '0.4.12',
+      now: () => 500,
+      randomId: () => 'evt-id',
+      fetch: vi.fn(async (_url, init) => {
+        requests.push(init!);
+        return new Response(null, { status: 204 });
+      }),
+    });
+
+    const runtimeTelemetry = telemetry as unknown as {
+      track(event: string, properties: Record<string, unknown>): void;
+    };
+    const protoProps = Object.assign(Object.create({ edited: true }), {
+      session_id: 'secret-session',
+      turn_id: 'secret-turn',
+      prompt_version: 'v-secret',
+      elapsed_ms: 42,
+      action: 'shown',
+    });
+    runtimeTelemetry.track('prompt_suggestion', protoProps);
+    telemetry.track('prompt_suggestion', {
+      elapsed_ms: 120,
+      action: 'sent',
+      edited: true,
+    });
+
+    const tracker = new TuiBusinessEventTracker(telemetry, {
+      chatType: () => 'chat',
+      userMessageCount: () => 1,
+      skillCommandNames: () => new Set(),
+    });
+    tracker.trackBtwSessionOpened({ parentSessionId: 'p1', sideSessionId: 's1' });
+    tracker.trackBtwSessionClosed({
+      parentSessionId: 'p1',
+      sideSessionId: 's1',
+      exitReason: 'ctrl_c',
+    });
+    await telemetry.flush();
+
+    const payloads = requests.map(decodeRequestBody);
+    expect(payloads).toHaveLength(4);
+    expect(payloads[0]?.properties).toEqual({
+      surface: 'tui',
+      os: process.platform,
+      region: 'en',
+      build_env: 'prod',
+      app_version: '0.4.12',
+      elapsed_ms: 42,
+      action: 'shown',
+    });
+    expect(payloads[0]?.properties).not.toHaveProperty('session_id');
+    expect(payloads[0]?.properties).not.toHaveProperty('turn_id');
+    expect(payloads[0]?.properties).not.toHaveProperty('prompt_version');
+    expect(payloads[0]?.properties).not.toHaveProperty('edited');
+    expect(payloads[1]?.properties).toMatchObject({
+      elapsed_ms: 120,
+      action: 'sent',
+      edited: true,
+    });
+    expect(payloads[2]?.properties).toMatchObject({
+      phase: 'opened',
+      duration_ms: 0,
+      exit_reason: '',
+    });
+    expect(payloads[3]?.properties).toMatchObject({
+      phase: 'closed',
+      exit_reason: 'ctrl_c',
+    });
+    expect(typeof payloads[3]?.properties.duration_ms).toBe('number');
+    expect(payloads[3]?.properties).not.toHaveProperty('duration_bucket');
+  });
+
+  it('strictly reads uncached telemetry consent and fails closed on missing or invalid YAML', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'telemetry-consent-'));
+    try {
+      const configPath = join(dir, 'config.yaml');
+      expect(readTelemetryConsent(configPath, {})).toEqual({
+        usageEnabled: false,
+        metricsEnabled: false,
+        diagnosticsEnabled: false,
+        diagnosticUploadsEnabled: false,
+      });
+
+      writeFileSync(configPath, 'telemetry: [\n  broken', 'utf8');
+      expect(readTelemetryConsent(configPath, {})).toEqual({
+        usageEnabled: false,
+        metricsEnabled: false,
+        diagnosticsEnabled: false,
+        diagnosticUploadsEnabled: false,
+      });
+
+      writeFileSync(
+        configPath,
+        'telemetry:\n  enabled: true\n  metrics: "true"\n  diagnostics: true\n',
+        'utf8',
+      );
+      expect(readTelemetryConsent(configPath, {})).toEqual({
+        usageEnabled: true,
+        metricsEnabled: false,
+        diagnosticsEnabled: true,
+        diagnosticUploadsEnabled: true,
+      });
+
+      expect(readTelemetryConsent(configPath, { MCODE_DISABLE_TELEMETRY: '1' })).toEqual({
+        usageEnabled: false,
+        metricsEnabled: false,
+        diagnosticsEnabled: false,
+        diagnosticUploadsEnabled: false,
+      });
+
+      expect(readTelemetryConsent(configPath, { DO_NOT_TRACK: 'true' })).toEqual({
+        usageEnabled: false,
+        metricsEnabled: false,
+        diagnosticsEnabled: false,
+        diagnosticUploadsEnabled: false,
+      });
+
+      writeFileSync(configPath, 'telemetry:\n  enabled: false\n  metrics: true\n', 'utf8');
+      expect(readTelemetryConsent(configPath, {})).toEqual({
+        usageEnabled: false,
+        metricsEnabled: true,
+        diagnosticsEnabled: false,
+        diagnosticUploadsEnabled: false,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

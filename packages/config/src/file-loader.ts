@@ -37,7 +37,7 @@ export interface LoadConfigFromFileOptions {
   invalidSections?: 'reset' | 'reject';
 }
 
-function readConfigDocument(configPath: string): Record<string, unknown> {
+export function readConfigDocument(configPath: string): Record<string, unknown> {
   let text: string;
   try {
     text = fs.readFileSync(configPath, 'utf-8');

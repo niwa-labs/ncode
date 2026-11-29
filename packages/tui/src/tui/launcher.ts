@@ -59,10 +59,10 @@ import { resolveMcodeStartupUpdateNotice } from '../update/startup-notice.js';
 import type { McodeUpdateApplication } from '../update/application.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
-  getConfig,
   inspectConfigIssues,
   isValidProfileName,
   PROFILE_ENV_VAR,
+  readTelemetryConsent,
   resetConfig,
   writeTuiStatusLineSetting,
   type MavisRegion,
@@ -136,6 +136,8 @@ interface RuntimeLifecycleModule {
       profile?: string;
       noDaemon?: boolean;
       systemPromptOverrides?: SystemPromptOverrides;
+      diagnosticUploadsEnabled?: boolean;
+      metricsEnabled?: boolean;
     },
     dependencies?: Pick<CreateTuiRuntimeDependencies, 'sharedAuthCore'>,
   ): Promise<CreatedTuiRuntime>;
@@ -253,12 +255,15 @@ export async function launchTui(
     }
     return realUserID;
   });
+  const telemetryConsent = readTelemetryConsent(path.join(dataDir, 'config.yaml'), process.env);
   const incidentReporterOptions = {
     dataDir,
     appVersion: options.version,
     ...authEnvironment,
     terminal: terminalCapabilities.terminalId,
     tuiMode,
+    localOnly: !telemetryConsent.diagnosticUploadsEnabled,
+    readTelemetryEnabled: () => telemetryConsent.diagnosticUploadsEnabled,
     resolveAuthContext: async () => {
       const auth = await resolveAccessTokenLease();
       if (!auth) return undefined;
@@ -285,7 +290,7 @@ export async function launchTui(
     });
   };
   const businessTelemetry = createConfiguredTuiBusinessTelemetry({
-    configEnabled: (dependencies.readTelemetryEnabled ?? (() => getConfig().telemetry.enabled))(),
+    configEnabled: (dependencies.readTelemetryEnabled ?? (() => telemetryConsent.usageEnabled))(),
     environment: process.env,
     telemetryOptions: {
       ...authEnvironment,
@@ -389,6 +394,8 @@ export async function launchTui(
           ...(options.systemPromptOverrides
             ? { systemPromptOverrides: options.systemPromptOverrides }
             : {}),
+          diagnosticUploadsEnabled: telemetryConsent.diagnosticUploadsEnabled,
+          metricsEnabled: telemetryConsent.metricsEnabled,
         },
         { sharedAuthCore },
       );
