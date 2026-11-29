@@ -4,8 +4,102 @@ import { constants as fsConstants } from 'node:fs';
 import { link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-const RENAME_RETRY_DELAYS_MS = [50, 100, 150] as const;
+import { logger } from '../logging/index.js';
+
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800] as const;
 const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+export const HARD_LINK_UNSUPPORTED_CODE = 'HARD_LINK_UNSUPPORTED';
+const HARD_LINK_UNSUPPORTED_CODES = new Set([
+  'EISDIR',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'ENOSYS',
+  'EXDEV',
+  'EPERM',
+]);
+
+export class HardLinkUnsupportedError extends Error {
+  readonly code = HARD_LINK_UNSUPPORTED_CODE;
+  readonly directoryPath: string;
+  readonly linkErrorCode: string | undefined;
+  override readonly cause: unknown;
+
+  constructor(directoryPath: string, cause?: unknown) {
+    const linkErrorCode = errorCodeOf(cause);
+    const codeDetail = linkErrorCode ? ` (${linkErrorCode})` : '';
+    super(
+      `The data directory "${directoryPath}" is on a filesystem that does not support hard links${codeDetail}. ` +
+        'MiniMax Code requires hard-link support for atomic session history storage (such as NTFS, APFS, or ext4). ' +
+        'Move your data directory to a local filesystem that supports hard links (for example, by setting MINIMAX_DATA_DIR or choosing a local drive).',
+      cause === undefined ? undefined : { cause },
+    );
+    this.name = 'HardLinkUnsupportedError';
+    this.directoryPath = directoryPath;
+    this.linkErrorCode = linkErrorCode;
+    this.cause = cause;
+  }
+}
+
+export function isHardLinkUnsupportedError(error: unknown): error is HardLinkUnsupportedError {
+  return (
+    error instanceof HardLinkUnsupportedError ||
+    (error instanceof Error &&
+      (error as { code?: unknown }).code === HARD_LINK_UNSUPPORTED_CODE)
+  );
+}
+
+type HardLinkProbeResult =
+  | { readonly kind: 'supported' }
+  | { readonly kind: 'unsupported'; readonly error: unknown }
+  | { readonly kind: 'inconclusive' };
+
+async function probeHardLinks(directoryPath: string): Promise<HardLinkProbeResult> {
+  const probePrefix = `.hard-link-probe.${process.pid}.${randomUUID()}`;
+  const probePath = join(directoryPath, probePrefix);
+  const linkPath = join(directoryPath, `${probePrefix}.link`);
+  let probeCreated = false;
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    try {
+      await mkdir(directoryPath, { recursive: true });
+      handle = await open(probePath, 'wx', 0o600);
+      probeCreated = true;
+      await handle.close();
+      handle = undefined;
+    } catch {
+      if (handle) await closeBestEffort(handle);
+      return { kind: 'inconclusive' };
+    }
+    try {
+      await withTransientRetry('link-probe', linkPath, () => link(probePath, linkPath));
+      return { kind: 'supported' };
+    } catch (error) {
+      const code = errorCodeOf(error);
+      if (code !== undefined && HARD_LINK_UNSUPPORTED_CODES.has(code)) {
+        return { kind: 'unsupported', error };
+      }
+      return { kind: 'inconclusive' };
+    }
+  } finally {
+    await removeBestEffort(linkPath);
+    if (probeCreated) await removeBestEffort(probePath);
+  }
+}
+
+export async function assertDataDirSupportsHardLinks(directoryPath: string): Promise<void> {
+  const probe = await probeHardLinks(directoryPath);
+  if (probe.kind === 'unsupported') {
+    throw new HardLinkUnsupportedError(directoryPath, probe.error);
+  }
+}
+
+async function wrapHardLinkError(directoryPath: string, error: unknown): Promise<unknown> {
+  if ((await probeHardLinks(directoryPath)).kind === 'unsupported') {
+    return new HardLinkUnsupportedError(directoryPath, error);
+  }
+  return error;
+}
 
 interface AppendAttempt {
   preAppendSize?: number;
@@ -313,7 +407,7 @@ async function publishFileIfAbsentWithLabel(
       await link(stagingPath, filePath);
       outcome = 'published';
     } catch (error) {
-      if (!hasErrorCode(error, 'EEXIST')) throw error;
+      if (!hasErrorCode(error, 'EEXIST')) throw await wrapHardLinkError(parentPath, error);
       outcome = 'already-exists';
     }
   } catch (error) {
@@ -425,7 +519,9 @@ async function openExistingAppendTarget(
 ): Promise<Awaited<ReturnType<typeof open>> | undefined> {
   try {
     // String append flags include O_CREAT; numeric flags let an absent target take the staged path.
-    return await open(filePath, fsConstants.O_RDWR | fsConstants.O_APPEND);
+    return await withTransientRetry('append-open', filePath, () =>
+      open(filePath, fsConstants.O_RDWR | fsConstants.O_APPEND),
+    );
   } catch (error) {
     if (hasErrorCode(error, 'ENOENT')) return undefined;
     throw error;
@@ -462,7 +558,7 @@ async function publishInitialJsonl(filePath: string, payload: Buffer): Promise<b
       await link(stagingPath, filePath);
     } catch (error) {
       if (hasErrorCode(error, 'EEXIST')) return false;
-      throw error;
+      throw await wrapHardLinkError(parentPath, error);
     }
     return true;
   } finally {
@@ -554,29 +650,88 @@ async function syncFile(filePath: string): Promise<void> {
 }
 
 function hasErrorCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === code
-  );
+  return errorCodeOf(error) === code;
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && code.length > 0 ? code : undefined;
+}
+
+type TransientFileOperation = 'rename' | 'append-open' | 'link-probe';
+
+interface TransientFileContentionEvent {
+  readonly operation: TransientFileOperation;
+  readonly filePath: string;
+  readonly code: string | undefined;
+  readonly attempts: number;
+  readonly waitedMs: number;
+  readonly outcome: 'recovered' | 'exhausted' | 'failed';
 }
 
 async function renameWithRetries(temporaryPath: string, filePath: string): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
+  await withTransientRetry('rename', filePath, () => rename(temporaryPath, filePath));
+}
+
+async function withTransientRetry<T>(
+  operation: TransientFileOperation,
+  filePath: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  let waitedMs = 0;
+  let lastCode: string | undefined;
+  for (let attempt = 1; ; attempt += 1) {
     try {
-      await rename(temporaryPath, filePath);
-      return;
+      const result = await action();
+      logTransientFileContention({
+        operation,
+        filePath,
+        code: lastCode,
+        attempts: attempt,
+        waitedMs,
+        outcome: 'recovered',
+      });
+      return result;
     } catch (error) {
-      const delayMs = RENAME_RETRY_DELAYS_MS[attempt];
-      if (!isTransientRenameError(error) || delayMs === undefined) throw error;
+      const code = transientErrorCode(error);
+      const delayMs = code === undefined ? undefined : RENAME_RETRY_DELAYS_MS[attempt - 1];
+      if (delayMs === undefined) {
+        logTransientFileContention({
+          operation,
+          filePath,
+          code: code ?? lastCode,
+          attempts: attempt,
+          waitedMs,
+          outcome: code ? 'exhausted' : 'failed',
+        });
+        throw error;
+      }
+      lastCode = code;
       await sleep(delayMs);
+      waitedMs += delayMs;
     }
   }
 }
 
-function isTransientRenameError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    TRANSIENT_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? '')
+function transientErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && TRANSIENT_RENAME_CODES.has(code) ? code : undefined;
+}
+
+function logTransientFileContention(event: TransientFileContentionEvent): void {
+  if (event.code === undefined) return;
+  logger.warn(
+    {
+      operation: event.operation,
+      code: event.code,
+      attempts: event.attempts,
+      waited_ms: event.waitedMs,
+      outcome: event.outcome,
+      file: basename(event.filePath),
+    },
+    '[jsonl] file held by another process',
   );
 }
 

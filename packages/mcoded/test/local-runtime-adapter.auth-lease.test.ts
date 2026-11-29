@@ -105,7 +105,7 @@ async function seedSignedInCredentialAt(dataDir: string, lease: SeededLease): Pr
 		generation: lease.generation,
 		loginEpoch: 'epoch-1',
 	};
-	await new FileStore({ authHome: namespace.namespaceHome }).put(
+	await new FileStore({ authHome: namespace.namespaceHome, root: namespace.authHome }).put(
 		namespace.credentialKey,
 		credential,
 	);

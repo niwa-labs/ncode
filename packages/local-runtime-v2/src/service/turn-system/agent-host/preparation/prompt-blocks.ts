@@ -19,6 +19,7 @@ export const LANGUAGE_RULES =
 export const ENVIRONMENT_RULES = [
   'Use the working directory unless the user specifies another path.',
   'Resolve runtime-owned files (config, MCP configuration, agents, skills, memory, logs) from activeDataDir; older paths in context may belong to an inactive profile. This does not override workspace files, external skill paths, or explicit user paths.',
+  "Never write, move, or delete Ncode's own state under activeDataDir (its SQLite databases, auth/, background-tasks/, and session data under v2/): the running app depends on it. Reading it is fine.",
 ].join('\n');
 
 export const FILE_OPERATION_RULES = [

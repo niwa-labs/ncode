@@ -1,17 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { uptime } from 'node:os';
 import { join } from 'node:path';
 
 import lockfile from 'proper-lockfile';
 
-import { readProcessStartToken } from './process-start-time.js';
+import { readProcessStartToken, type ProcessStartProbe } from './process-start-time.js';
 import {
   parseRuntimeOwnerLease,
   serializeRuntimeOwnerLease,
 } from './runtime-owner-lease.js';
 
 const DEFAULT_RUNTIME_OWNER_STALE_MS = 10_000;
+// The boot instant is derived from a seconds-resolution uptime counter, so a
+// lock written this close to it is not read as older than the boot.
+const PREVIOUS_BOOT_SLACK_MS = 5_000;
 const OWNER_DIRECTORY = join('v2', 'runtime-owner-leases');
 const OWNER_KINDS = new Set<RuntimeOwnerKind>([
   'turn-lease',
@@ -55,6 +59,14 @@ interface RuntimeOwnerLivenessOptions {
   readonly getInstanceLeaseState: (instanceId: string) => RuntimeOwnerLeaseState;
   /** The structured start token recorded in a foreign instance lease, if any. */
   readonly getForeignLeaseStartToken: (instanceId: string) => string | undefined;
+  /**
+   * The lock of a STALE foreign lease predates the system boot. No process of
+   * this boot wrote it, so its holder is gone whatever process holds its pid
+   * now — the only proof available where the platform has no start-time probe.
+   */
+  readonly isOwnerFromPreviousBoot?: (instanceId: string) => boolean;
+  /** The pid named by a STALE foreign lease was since taken by a newer process. */
+  readonly isOwnerProcessReplaced?: (instanceId: string, pid: number) => boolean;
 }
 
 function formatRuntimeOwnerId(
@@ -100,10 +112,108 @@ function createRuntimeOwnerLiveness(
       if (recordedToken !== undefined && recordedToken !== holderToken) return false;
     }
     if (!options.isProcessAlive(parsed.pid)) return false;
-    // A delayed heartbeat is not proof that this exact foreign owner died.
+    // A stale lease under a live pid is the residue the snapshot above cannot
+    // see: a lease written after boot, a pid recycled since. Only proof removes
+    // it — a lock older than the system boot, or a recorded start token that
+    // the pid's current holder does not match.
+    if (
+      leaseState === 'stale' &&
+      staleLeaseOwnerIsGone(options, parsed.instanceId, parsed.pid)
+    ) {
+      return false;
+    }
+    // A delayed heartbeat alone is not proof that this exact foreign owner died.
     // Its process must close the lease or exit before another Runtime may recover its work.
     return true;
   };
+}
+
+function staleLeaseOwnerIsGone(
+  options: Pick<
+    RuntimeOwnerLivenessOptions,
+    'isOwnerFromPreviousBoot' | 'isOwnerProcessReplaced'
+  >,
+  instanceId: string,
+  pid: number,
+): boolean {
+  return options.isOwnerFromPreviousBoot?.(instanceId)
+    ? true
+    : options.isOwnerProcessReplaced?.(instanceId, pid) === true;
+}
+
+/**
+ * Whether the lock of a foreign lease predates the system boot.
+ *
+ * It reads the heartbeat (`<lease>.lock`, the lock directory proper-lockfile
+ * refreshes), not the lease file: the heartbeat is the last sign of the owner.
+ * A missing lock proves nothing here.
+ */
+function isOwnerFromPreviousBoot(leasePath: string, bootTimeMs: number): boolean {
+  let lockMtimeMs: number;
+  try {
+    lockMtimeMs = statSync(`${leasePath}.lock`).mtimeMs;
+  } catch {
+    return false;
+  }
+  return lockMtimeMs < bootTimeMs - PREVIOUS_BOOT_SLACK_MS;
+}
+
+/**
+ * The wall-clock instant of the system boot, the same estimate on every
+ * platform: the uptime counter is read against the wall clock each time, so a
+ * lease is always judged against the current boot.
+ */
+function systemBootTimeMs(): number {
+  return Date.now() - uptime() * 1_000;
+}
+
+/**
+ * Decides whether the pid named by a stale foreign lease now belongs to a newer
+ * process. The lease records its writer's start token; a probe of the pid that
+ * reports another token proves the writer gone.
+ *
+ * The probe is asynchronous, so the verdict trails by one call: the call that
+ * first finds a comparable token starts the probe and still answers "not
+ * replaced"; once the probe disagrees, every later call answers "replaced". A
+ * lease without a structured token, or whose recorded pid differs, starts none.
+ */
+function createOwnerProcessReplacedDetector(
+  ownerDirectory: string,
+  readStartToken: (pid: number) => Promise<ProcessStartProbe>,
+): (instanceId: string, pid: number) => boolean {
+  const replaced = new Set<string>();
+  const probing = new Set<string>();
+  return (instanceId, pid) => {
+    const key = `${instanceId}:${String(pid)}`;
+    if (replaced.has(key)) return true;
+    if (probing.has(key)) return false;
+    const recorded = readLeaseStartToken(ownerLeasePath(ownerDirectory, instanceId), pid);
+    if (recorded === undefined) return false;
+    probing.add(key);
+    void (async () => {
+      try {
+        const { token } = await readStartToken(pid);
+        if (token !== undefined && token !== recorded) replaced.add(key);
+      } catch {
+        // A probe that fails decides nothing; the lease keeps its verdict.
+      } finally {
+        probing.delete(key);
+      }
+    })();
+    return false;
+  };
+}
+
+/** The structured start token a lease recorded for `pid`, when it is comparable. */
+function readLeaseStartToken(leasePath: string, pid: number): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(leasePath, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const lease = parseRuntimeOwnerLease(text);
+  return lease.format === 'structured' && lease.pid === pid ? lease.startToken : undefined;
 }
 
 export async function createRuntimeOwnerIdentity(options: {
@@ -113,6 +223,10 @@ export async function createRuntimeOwnerIdentity(options: {
   readonly staleMs?: number;
   /** @internal Direct-module test seam for deterministic foreign-process liveness. */
   readonly isProcessAlive?: (pid: number) => boolean;
+  /** @internal Test seam for the process start-time probe. */
+  readonly readProcessStartToken?: (pid: number) => Promise<ProcessStartProbe>;
+  /** @internal Test seam for the system boot instant. */
+  readonly bootTimeMs?: () => number;
 }): Promise<RuntimeOwnerIdentity> {
   const pid = options.pid ?? process.pid;
   const instanceId = options.instanceId ?? randomUUID();
@@ -120,11 +234,13 @@ export async function createRuntimeOwnerIdentity(options: {
   const ownerDirectory = join(options.dataDir, OWNER_DIRECTORY);
   const targetPath = ownerLeasePath(ownerDirectory, instanceId);
   await mkdir(ownerDirectory, { recursive: true });
+  const probeStartToken = options.readProcessStartToken ?? readProcessStartToken;
+  const bootTimeMs = options.bootTimeMs ?? systemBootTimeMs;
   // The start token lets the generation fence tell this exact process apart from a later
   // process that reuses its PID. It is best-effort by design: `readProcessStartToken`
   // degrades to `undefined` instead of throwing, and a lease without a token is read back
   // as the historical PID-only lease rather than blocking the Runtime from starting.
-  const { token: startToken } = await readProcessStartToken(pid);
+  const { token: startToken } = await probeStartToken(pid);
   await writeFile(targetPath, serializeRuntimeOwnerLease({ pid, startToken }), {
     flag: 'wx',
     mode: 0o600,
@@ -154,7 +270,7 @@ export async function createRuntimeOwnerIdentity(options: {
     // recorded pids' CURRENT generation tokens are snapshotted once here —
     // never on the per-ownerId liveness path — letting isOwnerAlive prove a
     // foreign lease dead even when an unrelated LIVE process now holds its pid.
-    bootPidTokens: await snapshotBootPidTokens(ownerDirectory, pid),
+    bootPidTokens: await snapshotBootPidTokens(ownerDirectory, pid, probeStartToken),
     isProcessAlive: options.isProcessAlive ?? isProcessAlive,
     getInstanceLeaseState: (candidate) => {
       if (candidate === instanceId) {
@@ -190,6 +306,9 @@ export async function createRuntimeOwnerIdentity(options: {
         return undefined;
       }
     },
+    isOwnerFromPreviousBoot: (candidate) =>
+      isOwnerFromPreviousBoot(ownerLeasePath(ownerDirectory, candidate), bootTimeMs()),
+    isOwnerProcessReplaced: createOwnerProcessReplacedDetector(ownerDirectory, probeStartToken),
   });
   let closePromise: Promise<void> | undefined;
 
@@ -280,6 +399,7 @@ export function createProcessLocalRuntimeOwnerIdentity(
 async function snapshotBootPidTokens(
   ownerDirectory: string,
   selfPid: number,
+  readStartToken: (pid: number) => Promise<ProcessStartProbe>,
 ): Promise<Map<number, string | undefined>> {
   const tokens = new Map<number, string | undefined>();
   let names: readonly string[];
@@ -303,7 +423,7 @@ async function snapshotBootPidTokens(
   }
   await Promise.all(
     [...pids].map(async (pid) => {
-      const { token } = await readProcessStartToken(pid);
+      const { token } = await readStartToken(pid);
       tokens.set(pid, token);
     }),
   );

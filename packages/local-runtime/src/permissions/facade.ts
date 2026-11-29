@@ -57,7 +57,13 @@ import {
   isRmCommand,
   splitCommand,
   parseWindowsNativeDelete,
+  isProtectedServiceWriteTool,
+  protectedServiceWrite,
+  protectedServiceBashWrite,
+  formatProtectedServiceWriteRefusal,
+  formatProtectedServiceBashRefusal,
 } from '@mavis/permission';
+import { resolveDaemonControlRoot } from '@mavis/config';
 import type { AgentMessageProtocol } from '@mavis/agent-core/protocol/agent-message';
 import type { RuntimePermissionMark } from '@mavis/agent-core/protocol/runtime-event';
 
@@ -716,24 +722,53 @@ export class LocalPermissionFacade {
       effectiveNativeDelete ??
       params.nativeDeleteSnapshot ??
       !resolveDeleteGuardEnforced(config, params.sessionScope);
+    const command = readCommand(params.input);
+    const guardOffEarlyAllow =
+      !resolveDeleteGuardEnforced(config, params.sessionScope) &&
+      command !== undefined &&
+      isDeleteLikeCommand(command);
+    const windowsDeleteNeedsRewrite =
+      !nativeDelete &&
+      platform === 'win32' &&
+      command !== undefined &&
+      isDeleteLikeCommand(command);
+    const posixDeleteNeedsRewrite =
+      !nativeDelete &&
+      (platform === 'darwin' || platform === 'linux') &&
+      command !== undefined &&
+      commandContainsRmSegment(command);
+    const offModeShortCircuit =
+      rawMode === 'off' && !nativeDelete && !windowsDeleteNeedsRewrite && !posixDeleteNeedsRewrite;
+
+    // The runtime's own service state is refused first, so no permission mode,
+    // rule, plugin hook or the guard-off early-allow below is ever consulted
+    // for it. The resolved workspace is handed back so the checks and the
+    // engine below do not look the Session up again.
+    const protectedServiceState = await this.evaluateProtectedServiceWrite(
+      params,
+      rawMode,
+      workingDirectory,
+      !guardOffEarlyAllow && !offModeShortCircuit,
+    );
+    if (protectedServiceState.denial) {
+      return protectedServiceState.denial;
+    }
+    workingDirectory = protectedServiceState.workingDirectory;
+
     // OUR guard-off early-allow (transplanted verbatim from our facade): a
     // delete-shaped command from the main Session with the switch explicitly
     // off is allowed as written — no rewrite, our reason text — before any
     // of the safety/rewrite machinery applies.
-    if (!resolveDeleteGuardEnforced(config, params.sessionScope)) {
-      const earlyCommand = readCommand(params.input);
-      if (earlyCommand !== undefined && isDeleteLikeCommand(earlyCommand)) {
-        return {
-          behavior: 'allow',
-          reason:
-            'Allowed: the destructive-delete guard is disabled, so this delete runs as written and is not recoverable.',
-          decidedBy: 'rule',
-          ruleKind: 'builtin',
-          mode: rawMode,
-        };
-      }
+    if (guardOffEarlyAllow) {
+      return {
+        behavior: 'allow',
+        reason:
+          'Allowed: the destructive-delete guard is disabled, so this delete runs as written and is not recoverable.',
+        decidedBy: 'rule',
+        ruleKind: 'builtin',
+        mode: rawMode,
+      };
     }
-    const command = readCommand(params.input);
     const skipWindowsHardSafetyChecks =
       platform === 'win32' && this.deps.skipWindowsHardSafetyChecks === true;
     const windowsHardSafety = await this.evaluateWindowsHardSafety(
@@ -747,7 +782,7 @@ export class LocalPermissionFacade {
       return { ...windowsHardSafety.denial, decidedBy: 'rule', ruleKind: 'builtin', mode: rawMode };
     }
     const { recoverableNativeDelete } = windowsHardSafety;
-    workingDirectory = windowsHardSafety.workingDirectory;
+    workingDirectory = windowsHardSafety.workingDirectory ?? workingDirectory;
 
     const posixTrashSafety = nativeDelete
       ? undefined
@@ -783,16 +818,6 @@ export class LocalPermissionFacade {
     }
 
     // Off mode skips permission review, but recoverable deletion still needs the engine rewrite.
-    const windowsDeleteNeedsRewrite =
-      !nativeDelete &&
-      platform === 'win32' &&
-      command !== undefined &&
-      isDeleteLikeCommand(command);
-    const posixDeleteNeedsRewrite =
-      !nativeDelete &&
-      (platform === 'darwin' || platform === 'linux') &&
-      command !== undefined &&
-      commandContainsRmSegment(command);
     if (rawMode === 'off' && !windowsDeleteNeedsRewrite && !posixDeleteNeedsRewrite) {
       return {
         behavior: 'allow',
@@ -1346,6 +1371,67 @@ export class LocalPermissionFacade {
     if (!metrics) return;
     metrics.histogram('permission_llm_check_duration_ms', Date.now() - startedAtMs);
     metrics.counter('permission_llm_check_total', 1, { verdict });
+  }
+
+  /**
+   * Refuse a write, edit or append into the runtime's own service state, and
+   * a bash command that would change it, ahead of every other decision: no
+   * permission mode, rule or plugin hook can allow it. The resolved workspace
+   * is handed back so the engine below does not look the Session up again.
+   */
+  private async evaluateProtectedServiceWrite(
+    params: LocalPermissionCheckParams,
+    rawMode: PermissionMode,
+    workingDirectory: string | undefined,
+    dangerousRemovalRefused: boolean,
+  ): Promise<{ denial?: LocalPermissionCheckResult; workingDirectory?: string }> {
+    const command = params.toolName === 'bash' ? readCommand(params.input) : undefined;
+    if (!isProtectedServiceWriteTool(params.toolName) && command === undefined) {
+      return { workingDirectory };
+    }
+    const resolvedWorkingDirectory =
+      workingDirectory ?? (await this.resolveWorkingDirectory(params.sessionId, params.agentName));
+    const session = params.sessionId ? await this.deps.getSessionById(params.sessionId) : undefined;
+    // A relative target lands under the Session workspace, or under its run location.
+    const relativeBases = [resolvedWorkingDirectory, session?.runLocation?.resolvedDir].filter(
+      (base): base is string => typeof base === 'string' && base.length > 0,
+    );
+    const dataDir = this.deps.configGetter().dataDir;
+    const homeDir = homedir();
+    const controlRoot = dataDir ? resolveDaemonControlRoot({ dataDir, homeDir }) : undefined;
+    const common = {
+      dataDir,
+      homeDir,
+      relativeBases,
+      trustedExactWritePaths: params.trustedExactWritePaths,
+      ...(controlRoot ? { durableRoots: [controlRoot] } : {}),
+    };
+    const refusal =
+      command === undefined
+        ? protectedServiceWrite({ ...common, toolName: params.toolName, toolInput: params.input })
+        : await protectedServiceBashWrite({
+            ...common,
+            command,
+            // The bash checker's own refusal of `/` and `~` is only reached
+            // when neither the guard-off early-allow nor the off-mode
+            // short-circuit exits ahead of it.
+            dangerousRemovalRefused,
+          });
+    if (!refusal) return { workingDirectory: resolvedWorkingDirectory };
+    return {
+      workingDirectory: resolvedWorkingDirectory,
+      denial: {
+        behavior: 'deny',
+        reason:
+          command === undefined
+            ? formatProtectedServiceWriteRefusal(params.toolName, refusal.rootDirectory)
+            : formatProtectedServiceBashRefusal(refusal.rootDirectory),
+        denySource: 'safety-immune',
+        decidedBy: 'rule',
+        ruleKind: 'builtin',
+        mode: rawMode,
+      },
+    };
   }
 
   private async resolveWorkingDirectory(

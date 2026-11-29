@@ -106,6 +106,15 @@ export { createToolPermissionContext } from './context.js';
 export { resolvePermissionPath } from './path-resolver.js';
 export { extractBashPathIntents } from './tools/path-capability.js';
 export type { PermissionPathResolutionContext } from './path-resolver.js';
+export {
+  isProtectedServiceWriteTool,
+  protectedServiceWrite,
+  formatProtectedServiceWriteRefusal,
+  formatProtectedServiceBashRefusal,
+} from './tools/protected-service-paths.js';
+export type { ProtectedServiceWriteInput } from './tools/protected-service-paths.js';
+export { protectedServiceBashWrite } from './tools/protected-service-bash.js';
+export type { ProtectedServiceBashInput } from './tools/protected-service-bash.js';
 
 // ── Permission Core contract / reducer ──
 export {

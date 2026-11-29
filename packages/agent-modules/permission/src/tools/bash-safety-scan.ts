@@ -668,7 +668,8 @@ export function checkDangerousPatterns(
  */
 const READ_ONLY_DATA_TOOLS: ReadonlySet<string> = new Set(['grep', 'rg', 'sed', 'awk', 'jq', 'yq']);
 
-function commandStartsWithReadOnlyDataTool(command: string): boolean {
+/** Whether a subcommand's first word is one of {@link READ_ONLY_DATA_TOOLS}. */
+export function commandStartsWithReadOnlyDataTool(command: string): boolean {
   const tokens = shellTokenize(command.trim());
   let i = 0;
   // Skip env-var assignment prefixes (e.g. `FOO=bar grep ...`).

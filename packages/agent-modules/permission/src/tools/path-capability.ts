@@ -866,7 +866,20 @@ export const READ_PATH_COMMANDS = new Set(['cat', 'head', 'tail', 'less', 'more'
 export const SEARCH_PATH_COMMANDS = new Set(['grep', 'rg']);
 const EXECUTE_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
 
-export function extractBashPathIntents(command: string): PathCapabilityIntent[] {
+export type BashPathIntentOptions = {
+  /**
+   * Keep a target the shell expands (`$HOME/out`, `${x}`) as an intent instead
+   * of dropping it. The caller then has to decide what an unresolved path
+   * means; the ordinary path layer leaves it to the bash classifier.
+   */
+  retainDynamicTargets?: boolean;
+};
+
+export function extractBashPathIntents(
+  command: string,
+  options: BashPathIntentOptions = {},
+): PathCapabilityIntent[] {
+  const retainDynamic = options.retainDynamicTargets === true;
   const intents: PathCapabilityIntent[] = [];
   for (const rawSubcommand of splitCommand(command)) {
     // Heredoc/here-string bodies are DATA, not command arguments. splitCommand
@@ -875,7 +888,7 @@ export function extractBashPathIntents(command: string): PathCapabilityIntent[] 
     // mistaken for real path intents. The heredoc operator token itself
     // (`<<EOF`, `<<<…`) is dropped later by isStaticPathToken.
     const subcommand = maskHeredocBodies(rawSubcommand);
-    intents.push(...extractRedirectIntents(subcommand));
+    intents.push(...extractRedirectIntents(subcommand, retainDynamic));
 
     const sourceTarget = extractSourceTarget(subcommand);
     if (sourceTarget) {
@@ -905,14 +918,14 @@ export function extractBashPathIntents(command: string): PathCapabilityIntent[] 
     }
 
     if (head === 'rm') {
-      for (const target of collectPathArgs(args)) {
+      for (const target of collectPathArgs(args, retainDynamic)) {
         intents.push({ path: target, action: 'delete' });
       }
       continue;
     }
 
     if (head === 'tee') {
-      for (const target of collectPathArgs(args)) {
+      for (const target of collectPathArgs(args, retainDynamic)) {
         intents.push({ path: target, action: 'write' });
       }
       continue;
@@ -924,8 +937,8 @@ export function extractBashPathIntents(command: string): PathCapabilityIntent[] 
       // DIR — not the last positional. Without this, `cp -t /external/dir src`
       // would treat the in-workspace `src` as the destination and wave the
       // external write through.
-      const targetDir = extractTargetDirectoryFlag(args);
-      const positional = collectPathArgs(args);
+      const targetDir = extractTargetDirectoryFlag(args, retainDynamic);
+      const positional = collectPathArgs(args, retainDynamic);
       // Source operands must be read-checked (and, for `mv`, delete-checked):
       // copying / moving a sensitive file (`cp ~/.ssh/id_rsa /tmp/key`) must
       // not slip through just because the destination is writable. With a
@@ -1032,7 +1045,7 @@ export function extractBashPathIntents(command: string): PathCapabilityIntent[] 
           }
           continue;
         }
-        if (isStaticPathToken(token)) positional.push(token);
+        if (isStaticPathToken(token, retainDynamic)) positional.push(token);
       }
       if (inPlace) {
         const targets = scriptFromFlag ? positional : positional.slice(1);
@@ -1151,7 +1164,7 @@ function normalizeCommandToken(token: string | undefined): string | undefined {
   return token;
 }
 
-function collectPathArgs(tokens: readonly string[]): string[] {
+function collectPathArgs(tokens: readonly string[], retainDynamic = false): string[] {
   const positional: string[] = [];
   let afterDoubleDash = false;
   for (let index = 0; index < tokens.length; index++) {
@@ -1173,7 +1186,7 @@ function collectPathArgs(tokens: readonly string[]): string[] {
     if (!afterDoubleDash && token.startsWith('-')) {
       continue;
     }
-    if (!isStaticPathToken(token)) {
+    if (!isStaticPathToken(token, retainDynamic)) {
       continue;
     }
     positional.push(token);
@@ -1330,17 +1343,20 @@ function isRedirectOperatorToken(token: string): boolean {
  *
  * Long `--` and `-T` / `--no-target-directory` (dest-is-a-file) never match.
  */
-function extractTargetDirectoryFlag(args: readonly string[]): string | undefined {
+function extractTargetDirectoryFlag(
+  args: readonly string[],
+  retainDynamic = false,
+): string | undefined {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? '';
     if (arg === '--') break;
     if (arg === '-t' || arg === '--target-directory') {
       const value = args[index + 1];
-      return value && isStaticPathToken(value) ? value : undefined;
+      return value && isStaticPathToken(value, retainDynamic) ? value : undefined;
     }
     if (arg.startsWith('--target-directory=')) {
       const value = arg.slice('--target-directory='.length);
-      return value && isStaticPathToken(value) ? value : undefined;
+      return value && isStaticPathToken(value, retainDynamic) ? value : undefined;
     }
     // Short-option cluster (single leading dash, not `--`). GNU getopt: when
     // `t` is the last char its argument is the next token; otherwise it is the
@@ -1351,10 +1367,10 @@ function extractTargetDirectoryFlag(args: readonly string[]): string | undefined
       if (tIndex !== -1) {
         if (tIndex === arg.length - 1) {
           const value = args[index + 1];
-          return value && isStaticPathToken(value) ? value : undefined;
+          return value && isStaticPathToken(value, retainDynamic) ? value : undefined;
         }
         const value = arg.slice(tIndex + 1);
-        return isStaticPathToken(value) ? value : undefined;
+        return isStaticPathToken(value, retainDynamic) ? value : undefined;
       }
     }
   }
@@ -1365,13 +1381,14 @@ function extractTargetDirectoryFlag(args: readonly string[]): string | undefined
  * Only literal, statically-resolvable tokens are real path intents. Redirect /
  * heredoc operators (`<…`, `>…`) and shell expansions (`$VAR`, `${#x}`,
  * `$(…)`, backticks) cannot be resolved here — let the bash classifier handle
- * them instead of fabricating a bogus path check.
+ * them instead of fabricating a bogus path check. `retainDynamic` keeps the
+ * expansions; the caller then decides what the unresolved text means.
  */
-function isStaticPathToken(token: string): boolean {
+function isStaticPathToken(token: string, retainDynamic = false): boolean {
   if (!token) return false;
   if (token.startsWith('<') || token.startsWith('>')) return false;
-  if (token.includes('$') || token.includes('`')) return false;
-  return true;
+  if (retainDynamic) return true;
+  return !token.includes('$') && !token.includes('`');
 }
 
 /**
@@ -1415,7 +1432,10 @@ function extractShellScriptPath(tokens: readonly string[]): string | undefined {
   return undefined;
 }
 
-function extractRedirectIntents(command: string): PathCapabilityIntent[] {
+function extractRedirectIntents(
+  command: string,
+  retainDynamic = false,
+): PathCapabilityIntent[] {
   const intents: PathCapabilityIntent[] = [];
   let inSingle = false;
   let inDouble = false;
@@ -1474,6 +1494,8 @@ function extractRedirectIntents(command: string): PathCapabilityIntent[] {
     if (ch === '>' || (ch === '&' && next === '>')) {
       let start = index + 1;
       if (ch === '>' && next === '>') start = index + 2;
+      // `>|` clobbers like `>`; the `|` is part of the operator, not the target.
+      if (ch === '>' && next === '|') start = index + 2;
       if (ch === '&' && next === '>') start = command[index + 2] === '>' ? index + 3 : index + 2;
       const target = readRedirectTarget(command, skipWhitespace(command, start));
       // Same static-resolvability guard as the input redirect above: a write to a
@@ -1486,7 +1508,11 @@ function extractRedirectIntents(command: string): PathCapabilityIntent[] {
       // popped a permission dialog (the regression the fix commit repairs)
       // and its `bash(/dev/**)` suggestion would silently allow /dev/tcp
       // reverse-shell and block-device writes on the next command.
-      if (isLikelyLocalPath(target) && isStaticPathToken(target) && !isDiscardSinkTarget(target)) {
+      if (
+        (retainDynamic || isLikelyLocalPath(target)) &&
+        isStaticPathToken(target, retainDynamic) &&
+        !isDiscardSinkTarget(target)
+      ) {
         intents.push({ path: target, action: 'write' });
       }
       continue;

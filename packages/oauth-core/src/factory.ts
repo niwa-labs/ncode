@@ -36,7 +36,10 @@ function createCore(options: CreateMCodeLocalAuthOptions): MCodeOAuthCore {
   const namespace = createAuthNamespace(options);
   return new MCodeOAuthCore({
     namespace,
-    credentialStore: createCredentialStore({ authHome: namespace.namespaceHome }),
+    credentialStore: createCredentialStore({
+      authHome: namespace.namespaceHome,
+      root: namespace.authHome,
+    }),
     oauthClient: new HttpOAuthClient({ ...options.endpoints, fetchImpl: options.fetchImpl }),
     initialize: () => migrateLegacyAuthNamespace(namespace),
     onDiagnostic: options.onDiagnostic,

@@ -556,8 +556,9 @@ export function splitShellSourceSegments(input: string): string[] {
         continue;
       }
 
-      // Check for pipe | (single pipe is a sub-command separator for permission)
-      if (ch === '|' && folded[i + 1] !== '|') {
+      // Check for pipe | (single pipe is a sub-command separator for permission).
+      // `>|` is the clobbering output redirect, not a pipe: keep it with its target.
+      if (ch === '|' && folded[i + 1] !== '|' && folded[i - 1] !== '>') {
         flushSegment();
         continue;
       }

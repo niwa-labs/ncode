@@ -1,5 +1,11 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { LogoutResult } from '@mavis/oauth-core';
+import {
+  CredentialRecordCorruptError,
+  CredentialStorePermissionError,
+  type LogoutResult,
+} from '@mavis/oauth-core';
 
 import { createLocalAuthFixture } from '../../../oauth-core/test/helpers/local-auth.js';
 
@@ -222,6 +228,56 @@ describe('McodeAuthApplication', () => {
       logoutUrl:
         'https://agent.minimax.io/auth/logout?logout_redirect_uri=https%3A%2F%2Fagent.minimax.io',
     });
+  });
+
+  it.each([
+    ['corrupt', new CredentialRecordCorruptError()],
+    ['unsafe to read', new CredentialStorePermissionError()],
+  ])('signs out although the stored credentials are %s', async (_kind, error) => {
+    const core = sharedCore('authenticated');
+    core.getStatus.mockRejectedValue(error);
+    const application = new McodeAuthApplication({
+      dataDir: '/data',
+      region: 'cn',
+      buildEnv: 'prod',
+      sharedAuthCore: core,
+    });
+
+    // The status before the logout is unknown, so the logout is not reported as a no-op.
+    await expect(application.logout()).resolves.toMatchObject({
+      state: 'signed-out',
+      message: 'Signed out of MiniMax China on Desktop, CLI/TUI, and embedded mcode-tools.',
+    });
+    expect(core.logout).toHaveBeenCalledWith({ revoke: true });
+  });
+
+  it('does not sign out past a failure that is not about the stored credentials', async () => {
+    const core = sharedCore('authenticated');
+    core.getStatus.mockRejectedValue(new TypeError('Invalid OAuth state.'));
+    const application = new McodeAuthApplication({ dataDir: '/data', sharedAuthCore: core });
+
+    await expect(application.logout()).rejects.toThrow('Invalid OAuth state.');
+    expect(core.logout).not.toHaveBeenCalled();
+  });
+
+  it('signs out a real session whose credential file is corrupt', async () => {
+    const fixture = await createLocalAuthFixture();
+    try {
+      const core = fixture.createManager();
+      const application = new McodeAuthApplication({
+        dataDir: fixture.dataDir,
+        sharedAuthCore: core,
+        region: 'cn',
+        buildEnv: 'test',
+      });
+      await application.login();
+      await writeFile(join(fixture.namespace.namespaceHome, 'auth.json'), '{ corrupt');
+
+      await expect(application.logout()).resolves.toMatchObject({ state: 'signed-out' });
+      await expect(core.getStatus()).resolves.toMatchObject({ status: 'anonymous' });
+    } finally {
+      await fixture.cleanup();
+    }
   });
 
   it('reports OAuth telemetry and preserves login failures', async () => {

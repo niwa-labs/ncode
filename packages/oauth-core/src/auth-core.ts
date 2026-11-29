@@ -11,6 +11,7 @@ import {
   type UnauthorizedContext,
 } from './contracts.js';
 import { CrossProcessAuthLock } from './cross-process-lock.js';
+import { isCredentialStoreError } from './credential-store/types.js';
 import type { CredentialStore, StoredCredential } from './credential-store/types.js';
 import { FileStore } from './credential-store/file-store.js';
 import {
@@ -195,11 +196,14 @@ export class MCodeOAuthCore {
   private pendingRefreshInvalidation: RefreshInvalidation | undefined;
 
   constructor(private readonly options: MCodeOAuthCoreOptions) {
-    this.stateStore = new AuthStateStore(options.namespace.statePath);
-    this.lock = new CrossProcessAuthLock(options.namespace.lockPath);
+    this.stateStore = new AuthStateStore(options.namespace.statePath, options.namespace.authHome);
+    this.lock = new CrossProcessAuthLock(options.namespace.lockPath, {
+      root: options.namespace.authHome,
+    });
     // Keep the existing auth.json privacy/exclusion contract for this journal.
     this.refreshStore = new FileStore({
       authHome: join(options.namespace.namespaceHome, 'refresh'),
+      root: options.namespace.authHome,
     });
     this.now = options.now ?? Date.now;
     this.sleep =
@@ -350,14 +354,21 @@ export class MCodeOAuthCore {
   }
 
   async logout(options: { revoke: boolean }): Promise<LogoutResult> {
+    try {
+      return await this.logoutStoredCredential(options);
+    } catch (error) {
+      // Credentials that are corrupt or unsafe to read are what logout has to clear away.
+      if (!isCredentialStoreError(error)) throw error;
+      return this.resetStoredCredentials(options.revoke);
+    }
+  }
+
+  private async logoutStoredCredential(options: { revoke: boolean }): Promise<LogoutResult> {
     await this.initialize();
     return this.lock.withLock(async () => {
       const state = await this.stateStore.read();
-      const committed = await this.options.credentialStore.get(
-        this.options.namespace.credentialKey,
-      );
-      const credential = (state?.refresh && (await this.readPendingRefresh(state))) || committed;
-      const currentGeneration = Math.max(state?.generation ?? 0, credential?.generation ?? 0);
+      const credential = await this.readLogoutCredential(state, false);
+      const currentGeneration = this.publishedGeneration(state, credential);
       if (!credential && (!state || state.status === 'anonymous')) {
         return { status: 'anonymous', generation: currentGeneration };
       }
@@ -395,19 +406,81 @@ export class MCodeOAuthCore {
       }
 
       await this.options.credentialStore.delete(this.options.namespace.credentialKey);
-      await this.stateStore.write(
-        baseState(
-          {
-            status: 'anonymous',
-            generation: logoutGeneration,
-            storeKind: this.options.credentialStore.kind,
-          },
-          this.options.namespace,
-        ),
-      );
-      await this.clearPendingRefresh();
-      return { status: 'anonymous', generation: logoutGeneration };
+      return this.commitAnonymous(logoutGeneration);
     });
+  }
+
+  /**
+   * For credentials that cannot be read at all. Reading and revoking them is
+   * best effort; only the anonymous state has to be committed for the logout.
+   */
+  private async resetStoredCredentials(revoke: boolean): Promise<LogoutResult> {
+    const result = await this.lock.withLock(async () => {
+      const state = await this.stateStore.read().catch(() => undefined);
+      const credential = revoke ? await this.readLogoutCredential(state, true) : undefined;
+      if (credential) {
+        await this.options.oauthClient.revokeToken(credential.refreshToken).catch(() => undefined);
+      }
+      await this.options.credentialStore.clear();
+      return this.commitAnonymous(this.publishedGeneration(state, credential) + 1);
+    });
+    // The store was replaced under the health check; the next access runs it again.
+    this.initializePromise = undefined;
+    return result;
+  }
+
+  /**
+   * With `bestEffort`, a record that cannot be read counts as absent instead
+   * of failing the logout. `undefined` then tells that nothing could be read.
+   */
+  private async readLogoutCredential(
+    state: AuthState | null | undefined,
+    bestEffort: boolean,
+  ): Promise<StoredCredential | null | undefined> {
+    let unreadable = false;
+    const read = (record: Promise<StoredCredential | null>) =>
+      bestEffort
+        ? record.catch(() => {
+            unreadable = true;
+            return null;
+          })
+        : record;
+    const committed = await read(
+      this.options.credentialStore.get(this.options.namespace.credentialKey),
+    );
+    return (
+      (state ? await read(this.readPendingRefresh(state)) : null) ??
+      committed ??
+      (unreadable ? undefined : null)
+    );
+  }
+
+  /** The clock stands in for a generation that nothing could be read to tell. */
+  private publishedGeneration(
+    state: AuthState | null | undefined,
+    credential: StoredCredential | null | undefined,
+  ): number {
+    return Math.max(
+      state !== undefined && (state !== null || credential !== undefined) ? 0 : this.now(),
+      state?.generation ?? 0,
+      credential?.generation ?? 0,
+    );
+  }
+
+  /** Caller holds auth.lock. */
+  private async commitAnonymous(generation: number): Promise<LogoutResult> {
+    await this.stateStore.write(
+      baseState(
+        {
+          status: 'anonymous',
+          generation,
+          storeKind: this.options.credentialStore.kind,
+        },
+        this.options.namespace,
+      ),
+    );
+    await this.clearPendingRefresh();
+    return { status: 'anonymous', generation };
   }
 
   watch(listener: (status: AuthStatusSnapshot) => void): () => void {
