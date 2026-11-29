@@ -936,9 +936,19 @@ function discardOutput(memory: { readonly buffer: ArrayBufferLike }) {
   };
 }
 
-let cachedWasmModule: Promise<WebAssembly.Module> | undefined;
+type QuickJsWasmModule = NonNullable<NonNullable<Parameters<typeof QuickJS.create>[0]>['wasm']>;
 
-async function loadQuickJsWasmModule(): Promise<WebAssembly.Module> {
+const wasmRuntime = (
+  globalThis as unknown as {
+    readonly WebAssembly: {
+      compile(bytes: Uint8Array): Promise<QuickJsWasmModule>;
+    };
+  }
+).WebAssembly;
+
+let cachedWasmModule: Promise<QuickJsWasmModule> | undefined;
+
+async function loadQuickJsWasmModule(): Promise<QuickJsWasmModule> {
   if (!cachedWasmModule) {
     cachedWasmModule = (async () => {
       const workerDir = path.dirname(fileURLToPath(import.meta.url));
@@ -953,7 +963,7 @@ async function loadQuickJsWasmModule(): Promise<WebAssembly.Module> {
       for (const candidate of candidates) {
         try {
           const bytes = await readFile(candidate);
-          return await WebAssembly.compile(bytes);
+          return await wasmRuntime.compile(bytes);
         } catch (error) {
           lastError = error;
         }
