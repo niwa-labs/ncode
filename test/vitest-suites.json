@@ -254,6 +254,7 @@
       "packages/local-runtime-v2/src/service/turn-system/execution/steering/steer-session.service.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/execution/steering/steering-requeue.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/execution/turn-execution.service.test.ts",
+      "packages/local-runtime-v2/src/service/turn-system/lifecycle/session-turn-deletion.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/queue.dispatcher.test.ts",
       "packages/local-runtime-v2/src/services.test.ts",
       "packages/local-runtime-v2/test/integration/abort-tool-round-reminder.e2e.test.ts",

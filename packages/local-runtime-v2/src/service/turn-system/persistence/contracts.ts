@@ -246,6 +246,14 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
     sessionId: string,
   ): Promise<Exclude<SessionDeletionState, { status: 'not-started' }>>;
   readSessionDeletion(sessionId: string): Promise<SessionDeletionState>;
+  /**
+   * Gives back the lock a Session deletion took over before its cleanup ran: a
+   * Turn, compaction or maintenance lock that entered deletion gets its kind
+   * back. Returns the state after that, so `not-started` means the Session is
+   * no longer deleting; a plain deletion fence is not a taken-over lock and
+   * stays.
+   */
+  abandonSessionDeletion(sessionId: string): Promise<SessionDeletionState>;
   isSessionDeleting(sessionId: string): Promise<boolean>;
   deleteSessionData(sessionId: string): Promise<void>;
   completeSessionDeletion(sessionId: string): Promise<void>;

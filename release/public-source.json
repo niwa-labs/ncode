@@ -2000,6 +2000,7 @@
     "packages/local-runtime-v2/src/service/turn-system/lifecycle/history-mutation-capability.ts",
     "packages/local-runtime-v2/src/service/turn-system/lifecycle/runtime-initialization-guards.ts",
     "packages/local-runtime-v2/src/service/turn-system/lifecycle/session-operation-gate.ts",
+    "packages/local-runtime-v2/src/service/turn-system/lifecycle/session-turn-deletion.test.ts",
     "packages/local-runtime-v2/src/service/turn-system/lifecycle/session-turn-deletion.ts",
     "packages/local-runtime-v2/src/service/turn-system/lifecycle/turn-released-signal.ts",
     "packages/local-runtime-v2/src/service/turn-system/persistence/cli-sunset-notice.ts",
