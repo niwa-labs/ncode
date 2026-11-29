@@ -423,6 +423,37 @@ describe('SessionActivityApplication', () => {
     expect(result.sessionCount).toBe(MAX_ACTIVITY_SESSIONS);
     expect(result.truncated).toBe(true);
   });
+
+  it('refreshes pendingPermissions on turnChangedDuringRead retry', async () => {
+    let latestCalls = 0;
+    let permissionCalls = 0;
+    const { app } = createHarness([makeSession('root')], {
+      turns: {
+        activeTurn: vi.fn(async () => undefined),
+        latestTurnActivity: vi.fn(async () => {
+          latestCalls += 1;
+          // Pass 1: collectTree sees turn-1:running, inspectSession sees turn-1:100 -> retry.
+          // Pass 2: stable at turn-1:100.
+          return latestCalls === 1
+            ? { turnId: 'turn-1' }
+            : { turnId: 'turn-1', completedAtMs: 100 };
+        }),
+      },
+      permissions: {
+        listPending: vi.fn(async () => {
+          permissionCalls += 1;
+          return permissionCalls === 1
+            ? [{ requestId: 'perm-stale', sessionId: 'root' }]
+            : [];
+        }),
+      },
+    });
+
+    const result = await app.getSessionActivity({}, { id: 'root' });
+    expect(permissionCalls).toBe(2);
+    expect(result.state).toBe(SessionActivityState.Idle);
+    expect(result.items).toEqual([]);
+  });
 });
 
 describe('CronService.listSessionWakes', () => {

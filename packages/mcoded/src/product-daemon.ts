@@ -61,7 +61,12 @@ import {
 	setSessionToolEnvProvider,
 } from '@mavis/local-runtime-v2/turn-system';
 
-import { McodedDaemon, McodedDaemonError, probeSocketOccupied } from './daemon.js';
+import {
+	McodedDaemon,
+	McodedDaemonError,
+	probeSocketOccupied,
+	readInheritedListenFd,
+} from './daemon.js';
 import { CliBridge } from './cli-bridge.js';
 import {
 	FileLockHeldError,
@@ -575,8 +580,9 @@ export async function startProductDaemon(
 		throw error;
 	}
 
+	const inheritedListenFd = readInheritedListenFd(env);
 	const socketPath = resolveMcodedSocketPath(controlRoot);
-	if (fs.existsSync(socketPath)) {
+	if (inheritedListenFd === null && fs.existsSync(socketPath)) {
 		let occupied = false;
 		try {
 			occupied = await probeSocketOccupied(socketPath);
@@ -713,6 +719,7 @@ export async function startProductDaemon(
 		const daemon = new McodedDaemon({
 			root: controlRoot,
 			adapter: runtimeAdapter,
+			...(inheritedListenFd !== null ? { listenFd: inheritedListenFd } : {}),
 			// The `dd-<hash>` branch is a PURE control root: a `cas/` there would
 			// be an orphan — the tool-spill CAS lives in the profile durable root
 			// (arch §2.2) and `openCas` creates its layout on demand. The default

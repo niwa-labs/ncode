@@ -561,6 +561,61 @@ describe('ACP busy session admission wait, single retry, and steer refusal', () 
     });
   });
 
+  it('cancels waitForTurnSettle immediately on session/cancel even if watchSessionTurn ignores abort', async () => {
+    const watchStarted = createDeferred<void>();
+    const { runtime, sendMessage } = createHarness({
+      getActiveRun: async (sessionId) => ({
+        schemaVersion: 1,
+        sessionId,
+        state: 'running',
+        turnId: 'turn-1',
+        actions: { steer: true },
+      }),
+      async *watchSessionTurn() {
+        yield* [];
+        watchStarted.resolve();
+        // Deliberately ignores AbortSignal and never yields/completes.
+        await new Promise<void>(() => undefined);
+      },
+    });
+
+    const agent = createTuiAcpAgent({
+      runtime,
+      version: '1.0.0',
+      createTurnId: () => 'turn-1',
+      promptAdmission: { maxWaitMs: 30_000, pollIntervalMs: 5, maxPollIntervalMs: 10_000 },
+    });
+    const client = acp.client({ name: 'test-client' });
+
+    await client.connectWith(agent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      await connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'first' }],
+      });
+
+      const secondPromise = connection.request(acp.methods.agent.session.prompt, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'second' }],
+      });
+      await watchStarted.promise;
+
+      const startedCancelAt = Date.now();
+      await connection.notify(acp.methods.agent.session.cancel, { sessionId: session.sessionId });
+      await expect(secondPromise).resolves.toMatchObject({ stopReason: 'cancelled' });
+      // Must return immediately instead of waiting for maxPollIntervalMs (10s).
+      expect(Date.now() - startedCancelAt).toBeLessThan(1_000);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('returns prompt-turn-stopping and prompt-turn-settling on steer during stop/settle gaps', async () => {
     const releaseAbort = createDeferred<void>();
     const abortCalled = createDeferred<void>();

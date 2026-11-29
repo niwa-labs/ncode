@@ -1148,4 +1148,42 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 			await new Promise<void>((resolve) => foreignListener.close(() => resolve()));
 		}
 	});
+
+	it('skips the pre-boot occupied-socket probe when LISTEN_FDS socket activation is active', async () => {
+		const net = await import('node:net');
+		const home = currentHome();
+		const controlRoot = resolveDurableRoot(null, home);
+		fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
+		const socketPath = resolveMcodedSocketPath(controlRoot);
+
+		// Simulate a supervisor already listening on socketPath before mcoded starts.
+		const supervisorSocket = net.createServer((socket) => socket.end());
+		await new Promise<void>((resolve, reject) => {
+			supervisorSocket.once('error', reject);
+			supervisorSocket.listen(socketPath, () => resolve());
+		});
+		let createHostCalls = 0;
+		const createHost: ProductDaemonHostFactory = async () => {
+			createHostCalls += 1;
+			// Stop before daemon.start() touches inherited fd 3 (which belongs to the test worker).
+			throw new Error('reached-host-boot-under-socket-activation');
+		};
+		try {
+			await expect(
+				startProductDaemon({
+					env: {
+						...productEnv(home),
+						LISTEN_FDS: '1',
+						LISTEN_PID: String(process.pid),
+					},
+					homeDir: home,
+					createHost,
+				}),
+			).rejects.toThrow('reached-host-boot-under-socket-activation');
+			expect(createHostCalls).toBe(1);
+			expect(fs.existsSync(path.join(controlRoot, 'mcoded.lock'))).toBe(false);
+		} finally {
+			await new Promise<void>((resolve) => supervisorSocket.close(() => resolve()));
+		}
+	});
 });

@@ -3478,7 +3478,8 @@ async function watchActiveTurnUntilChange(
         pendingNext = iterator.next();
         void pendingNext.catch(() => undefined);
       }
-      const next = await raceWithTimer(pendingNext, recheckIntervalMs);
+      const next = await raceWithTimer(pendingNext, recheckIntervalMs, signal);
+      if (next === 'aborted') return 'ended';
       if (next === 'timer') {
         if (signal.aborted) return 'ended';
         if (!runtime.getActiveRun) return 'failed';
@@ -3518,13 +3519,22 @@ async function watchActiveTurnUntilChange(
   }
 }
 
-function raceWithTimer<T>(promise: Promise<T>, timeoutMs: number): Promise<T | 'timer'> {
+function raceWithTimer<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<T | 'timer' | 'aborted'> {
+  if (signal.aborted) return Promise.resolve('aborted');
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<'timer'>((finish) => {
+  let onAbort: (() => void) | undefined;
+  const timeout = new Promise<'timer' | 'aborted'>((finish) => {
+    onAbort = () => finish('aborted');
+    signal.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => finish('timer'), timeoutMs);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
   });
 }
 

@@ -105,13 +105,14 @@ export class SessionActivityApplication {
     }
 
     const checkedAtMs = this.nowMs();
-    const pendingPermissions = (await this.options.permissions?.listPending()) ?? [];
+    let pendingPermissions = (await this.options.permissions?.listPending()) ?? [];
     let { sessions, marks, truncated } = await this.collectTree(root);
     let inspected = await Promise.all(
       sessions.map((session) => this.inspectSession(session, marks, pendingPermissions)),
     );
 
     if (inspected.some((entry) => entry.turnChangedDuringRead)) {
+      pendingPermissions = (await this.options.permissions?.listPending()) ?? [];
       ({ sessions, marks, truncated } = await this.collectTree(root));
       inspected = await Promise.all(
         sessions.map((session) => this.inspectSession(session, marks, pendingPermissions)),
