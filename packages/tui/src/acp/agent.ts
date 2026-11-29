@@ -27,7 +27,6 @@ import {
   type TuiSessionPermissionMode,
   type TuiSessionPermissionModeOrigin,
 } from '../runtime/port.js';
-import { buildTuiMessageParts } from '../runtime/stream-events.js';
 import type { TuiMessage, TuiStreamEvent, TuiToolCall } from '../runtime/stream-events.js';
 import type { TuiAcpRuntime } from './runtime.js';
 import { availableSkillCommands, executeTuiAcpCommand, TUI_ACP_AVAILABLE_COMMANDS } from './commands.js';
@@ -63,7 +62,7 @@ import {
   bindAcpSessionToolPolicy,
   parseAcpToolPolicyMeta,
 } from './tool-policy.js';
-import { TuiAcpUpdateProjector } from './updates.js';
+import { projectTuiAcpHistoryMessage, TuiAcpUpdateProjector } from './updates.js';
 
 const AUTH_METHOD_ID = 'minimax-code-login';
 /** `_meta` key carrying the per-session permission mode (spec §2.2). */
@@ -2940,20 +2939,7 @@ async function replayHistory(
 ): Promise<void> {
   const projector = new TuiAcpUpdateProjector();
   for (const message of messages) {
-    const updates =
-      message.role === 'user'
-        ? buildTuiMessageParts(message).flatMap((part): acp.SessionUpdate[] =>
-            part.type === 'text'
-              ? [
-                  {
-                    sessionUpdate: 'user_message_chunk',
-                    ...(message.id ? { messageId: message.id } : {}),
-                    content: { type: 'text', text: part.content },
-                  },
-                ]
-              : [],
-          )
-        : projector.project({ type: 'message', message });
+    const updates = projectTuiAcpHistoryMessage(message, projector);
     for (const update of updates) {
       assertReplayCurrent(isCurrent);
       await client.notify(acp.methods.client.session.update, { sessionId, update });

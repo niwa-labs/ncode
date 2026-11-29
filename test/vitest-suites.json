@@ -410,6 +410,7 @@
       "packages/tui/test/unit/acp-agent.test.ts",
       "packages/tui/test/unit/acp-busy-admission.test.ts",
       "packages/tui/test/unit/acp-config-notice.test.ts",
+      "packages/tui/test/unit/acp-delegation-extensions.test.ts",
       "packages/tui/test/unit/acp-lazy-session-new.test.ts",
       "packages/tui/test/unit/acp-permission-mark.test.ts",
       "packages/tui/test/unit/acp-prompt-response.test.ts",

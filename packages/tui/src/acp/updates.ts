@@ -2,11 +2,32 @@ import type * as acp from '@agentclientprotocol/sdk';
 
 import {
   buildTuiMessageParts,
+  type TuiMessage,
   type TuiStreamEvent,
   type TuiToolCall,
 } from '../runtime/stream-events.js';
 import type { TuiStructuredPreviewBlock } from '../types/runtime-models.js';
 import { isTuiAcpAbsolutePath } from './paths.js';
+
+export function projectTuiAcpHistoryMessage(
+  message: TuiMessage,
+  projector: TuiAcpUpdateProjector,
+): acp.SessionUpdate[] {
+  if (message.role === 'user') {
+    return buildTuiMessageParts(message).flatMap((part): acp.SessionUpdate[] =>
+      part.type === 'text'
+        ? [
+            {
+              sessionUpdate: 'user_message_chunk',
+              ...(message.id ? { messageId: message.id } : {}),
+              content: { type: 'text', text: part.content },
+            },
+          ]
+        : [],
+    );
+  }
+  return projector.project({ type: 'message', message });
+}
 
 export class TuiAcpUpdateProjector {
   private readonly toolIds = new Map<string, string>();

@@ -6,8 +6,11 @@ import { pendingQuestionnaireForTurn } from '../application/pending-questionnair
 import type { TuiSession } from '../runtime/port.js';
 import type { TuiAcpRuntime } from './runtime.js';
 import { readTuiAcpSessionTools } from './tool-policy.js';
+import { projectTuiAcpHistoryMessage, TuiAcpUpdateProjector } from './updates.js';
 
 export const TUI_ACP_EXTENSION_VERSION = 1;
+const DEFAULT_DELEGATION_TRANSCRIPT_LIMIT = 50;
+const MAX_DELEGATION_TRANSCRIPT_LIMIT = 100;
 
 const TUI_ACP_GOAL_METHODS = [
   'mcode/session/goal/get',
@@ -32,6 +35,8 @@ export const TUI_ACP_EXTENSION_METHODS = [
   ...TUI_ACP_GOAL_METHODS,
   'mcode/session/delegation/get',
   'mcode/session/delegation/stop',
+  'mcode/session/delegation/message',
+  'mcode/session/delegation/transcript',
 ] as const;
 
 export const TUI_ACP_EXTENSION_NOTIFICATIONS = [
@@ -362,29 +367,134 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     return { cleared: await options.runtime.clearGoal(params.sessionId) };
   });
 
-  options.app.onRequest('mcode/session/delegation/get', parseSessionRequest, async ({ params }) => {
-    const session = resolve(params.sessionId);
-    if (isPending(params.sessionId)) {
-      return {
-        snapshot: {
-          schemaVersion: 1 as const,
-          rootSessionId: session.sessionId,
-          members: [],
-        },
-      };
+  const resolveDelegationTarget = async (
+    sessionId: string,
+    targetSessionId: string,
+  ): Promise<string> => {
+    const session = resolve(sessionId);
+    if (isPending(sessionId)) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `targetSessionId ${targetSessionId} is not a delegated agent of root Session ${session.sessionId}.`,
+      );
     }
     const rootSessionId = await resolveRootSessionId(options.runtime, session);
-    return { snapshot: await options.runtime.getDelegationSnapshot(rootSessionId) };
-  });
+    const snapshot = await options.runtime.getDelegationSnapshot(rootSessionId);
+    if (!snapshot.members.some((member) => member.sessionId === targetSessionId)) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `targetSessionId ${targetSessionId} is not a delegated agent of root Session ${rootSessionId}.`,
+      );
+    }
+    return rootSessionId;
+  };
+
+  options.app.onRequest(
+    'mcode/session/delegation/get',
+    parseDelegationGetRequest,
+    async ({ params }) => {
+      const session = resolve(params.sessionId);
+      if (isPending(params.sessionId)) {
+        return {
+          snapshot: {
+            schemaVersion: 1 as const,
+            rootSessionId: session.sessionId,
+            members: [],
+          },
+        };
+      }
+      const rootSessionId = await resolveRootSessionId(options.runtime, session);
+      return { snapshot: await options.runtime.getDelegationSnapshot(rootSessionId) };
+    },
+  );
 
   options.app.onRequest(
     'mcode/session/delegation/stop',
-    parseSessionRequest,
+    parseDelegationStopRequest,
     async ({ params }) => {
-      const session = resolve(params.sessionId);
-      await ensureIfPending(params.sessionId);
-      const rootSessionId = await resolveRootSessionId(options.runtime, session);
-      return { receipt: await options.runtime.stopDelegation(rootSessionId) };
+      if (params.targetSessionId === undefined) {
+        const session = resolve(params.sessionId);
+        await ensureIfPending(params.sessionId);
+        const rootSessionId = await resolveRootSessionId(options.runtime, session);
+        return { receipt: await options.runtime.stopDelegation(rootSessionId) };
+      }
+      const rootSessionId = await resolveDelegationTarget(
+        params.sessionId,
+        params.targetSessionId,
+      );
+      return {
+        receipt: await options.runtime.stopDelegation(rootSessionId, {
+          targetSessionId: params.targetSessionId,
+        }),
+      };
+    },
+  );
+
+  options.app.onRequest(
+    'mcode/session/delegation/message',
+    parseDelegationMessageRequest,
+    async ({ params }) => {
+      await resolveDelegationTarget(params.sessionId, params.targetSessionId);
+      const noRunningTurnError = () =>
+        acp.RequestError.invalidParams(
+          undefined,
+          'The delegated agent has no running Turn to receive this message.',
+        );
+      if (!options.runtime.getActiveRun) throw noRunningTurnError();
+      const run = await options.runtime.getActiveRun(params.targetSessionId);
+      if (!run.turnId || !run.actions.steer) throw noRunningTurnError();
+      let result: Awaited<ReturnType<TuiAcpRuntime['steer']>>;
+      try {
+        // Use wire-safe expectActiveTurnId (not in-process preDelivery) so the
+        // Turn pin survives the daemon JSON wire without stripping functions.
+        result = await options.runtime.steer({
+          sessionId: params.targetSessionId,
+          source: 'api',
+          message: { content: params.text },
+          producerId: 'mcode-acp',
+          idempotencyKey: params.clientRequestId ?? createRequestId(),
+          expectActiveTurnId: run.turnId,
+        });
+      } catch (error) {
+        const remoteName = (error as { readonly errorName?: unknown } | null)?.errorName;
+        const errorName =
+          typeof remoteName === 'string' ? remoteName : error instanceof Error ? error.name : '';
+        if (errorName === 'ConversationTurnRejectedError' || isAbortError(error)) {
+          throw noRunningTurnError();
+        }
+        throw error;
+      }
+      if (result.mode === 'activated') {
+        void result.completion.catch(() => undefined);
+        throw noRunningTurnError();
+      }
+      return {
+        targetSessionId: params.targetSessionId,
+        turnId: result.turnId,
+        mode: result.mode,
+      };
+    },
+  );
+
+  options.app.onRequest(
+    'mcode/session/delegation/transcript',
+    parseDelegationTranscriptRequest,
+    async ({ params }) => {
+      await resolveDelegationTarget(params.sessionId, params.targetSessionId);
+      const page = await options.runtime.listMessagePage(params.targetSessionId, {
+        limit: params.limit ?? DEFAULT_DELEGATION_TRANSCRIPT_LIMIT,
+        ...(params.before ? { before: params.before } : {}),
+      });
+      const projector = new TuiAcpUpdateProjector();
+      const updates = page.messages.flatMap((message) =>
+        projectTuiAcpHistoryMessage(message, projector),
+      );
+      return {
+        targetSessionId: params.targetSessionId,
+        updates,
+        hasMore: page.hasMore,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      };
     },
   );
 }
@@ -452,6 +562,91 @@ function requireSession(
 function parseSessionRequest(value: unknown): { sessionId: string } {
   const record = requireRecord(value);
   return { sessionId: requireText(record.sessionId, 'sessionId') };
+}
+
+function requireAllowedParams(
+  value: unknown,
+  allowedKeys: readonly string[],
+): Record<string, unknown> {
+  const record = requireRecord(value);
+  for (const key of Object.keys(record)) {
+    if (key !== '_meta' && !allowedKeys.includes(key)) {
+      throw acp.RequestError.invalidParams(undefined, `${key} is not supported by this method.`);
+    }
+  }
+  return record;
+}
+
+function parseDelegationGetRequest(value: unknown): { sessionId: string } {
+  const record = requireAllowedParams(value, ['sessionId']);
+  return { sessionId: requireText(record.sessionId, 'sessionId') };
+}
+
+function parseDelegationStopRequest(value: unknown): {
+  sessionId: string;
+  targetSessionId?: string;
+} {
+  const record = requireAllowedParams(value, ['sessionId', 'targetSessionId']);
+  return {
+    sessionId: requireText(record.sessionId, 'sessionId'),
+    ...(record.targetSessionId === undefined
+      ? {}
+      : { targetSessionId: requireText(record.targetSessionId, 'targetSessionId') }),
+  };
+}
+
+function parseDelegationMessageRequest(value: unknown): {
+  sessionId: string;
+  targetSessionId: string;
+  text: string;
+  clientRequestId?: string;
+} {
+  const record = requireAllowedParams(value, [
+    'sessionId',
+    'targetSessionId',
+    'text',
+    'clientRequestId',
+  ]);
+  return {
+    sessionId: requireText(record.sessionId, 'sessionId'),
+    targetSessionId: requireText(record.targetSessionId, 'targetSessionId'),
+    text: requireMessageText(record.text, 'text'),
+    ...(record.clientRequestId === undefined
+      ? {}
+      : { clientRequestId: requireText(record.clientRequestId, 'clientRequestId') }),
+  };
+}
+
+function parseDelegationTranscriptRequest(value: unknown): {
+  sessionId: string;
+  targetSessionId: string;
+  limit?: number;
+  before?: string;
+} {
+  const record = requireAllowedParams(value, ['sessionId', 'targetSessionId', 'limit', 'before']);
+  const limit = record.limit;
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit <= 0 ||
+      limit > MAX_DELEGATION_TRANSCRIPT_LIMIT)
+  ) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      `limit must be an integer from 1 to ${MAX_DELEGATION_TRANSCRIPT_LIMIT}.`,
+    );
+  }
+  return {
+    sessionId: requireText(record.sessionId, 'sessionId'),
+    targetSessionId: requireText(record.targetSessionId, 'targetSessionId'),
+    ...(limit === undefined ? {} : { limit }),
+    ...(record.before === undefined ? {} : { before: requireText(record.before, 'before') }),
+  };
+}
+
+function isAbortError(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'name' in value && value.name === 'AbortError';
 }
 
 function parseTextRequest(value: unknown): {

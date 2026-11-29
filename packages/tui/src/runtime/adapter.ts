@@ -895,8 +895,11 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       }));
   }
 
-  stopDelegation(rootSessionId: string): Promise<TuiDelegationStopReceipt> {
-    return this.delegationAccess.stop(rootSessionId);
+  stopDelegation(
+    rootSessionId: string,
+    options?: Parameters<TuiDelegationAccess['stop']>[1],
+  ): Promise<TuiDelegationStopReceipt> {
+    return this.delegationAccess.stop(rootSessionId, options);
   }
 }
 

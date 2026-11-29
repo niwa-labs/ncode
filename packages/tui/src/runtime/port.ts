@@ -694,15 +694,23 @@ export interface TuiDelegationSnapshot {
 export interface TuiDelegationStopReceipt {
   schemaVersion: 1;
   rootSessionId: string;
+  targetSessionId?: string;
   rootStopped: boolean;
   stoppedSessionIds: string[];
   activeSessionIds: string[];
   failedSessionIds: string[];
 }
 
+export interface TuiStopDelegationOptions {
+  readonly targetSessionId?: string;
+}
+
 export interface TuiDelegationPort {
   getDelegationSnapshot(rootSessionId: string): Promise<TuiDelegationSnapshot>;
-  stopDelegation(rootSessionId: string): Promise<TuiDelegationStopReceipt>;
+  stopDelegation(
+    rootSessionId: string,
+    options?: TuiStopDelegationOptions,
+  ): Promise<TuiDelegationStopReceipt>;
 }
 
 export type TuiBackgroundTaskStatus =
