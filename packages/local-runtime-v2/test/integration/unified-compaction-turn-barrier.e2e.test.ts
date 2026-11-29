@@ -262,6 +262,10 @@ function composeTurnCompactionPath(
       unifiedCompaction.observeCommit(change);
       wire.observeCommit(change);
     },
+    reseed: (sessionId, messages) => {
+      unifiedCompaction.observeReseed(sessionId, messages);
+      wire.reseed(sessionId, messages);
+    },
   };
 
   // The production compactor wiring in wire mode
@@ -894,6 +898,13 @@ const NARROW_WINDOW_TOKENS = 200_000;
 const NARROW_MAIN_MAX_TOKENS = 4096;
 const NARROW_BLOCKING_TOKENS = NARROW_WINDOW_TOKENS * (3 / 4);
 const HALF_MB_CHARS = 500_000;
+/** The in-flight shape: a large early exchange, a smaller recent one, and a steer that crosses the blocking line. */
+const EARLY_MESSAGE_CHARS = 1_000_000;
+const RECENT_MESSAGE_CHARS = 300_000;
+const SMALL_MESSAGE_CHARS = 10_000;
+const STEER_MESSAGE_CHARS = 300_000;
+/** The provider's measurement of the answer to the recent message. */
+const MEASURED_RECENT_TURN = 325_008;
 
 const FIT_MODEL: Model<Api> = {
   id: 'fixture-model',
@@ -917,6 +928,8 @@ interface SentRequest {
   readonly inputTokens: number;
   /** Output tokens the request asked for. */
   readonly maxTokens: number;
+  /** Roles of every message of the request, in order. */
+  readonly roles: readonly string[];
   /** Characters of every user message, in order. */
   readonly userMessageChars: readonly number[];
   readonly stopReason: string;
@@ -926,16 +939,16 @@ interface SentRequest {
   readonly checkpoints: number;
 }
 
-/** Holds the fixture's summary answers until released: a background job in flight. */
-interface SummaryGate {
-  /** Resolves when the first summary request has reached the provider. */
+/** Holds the fixture's answers of one kind until released: a request in flight. */
+interface RequestGate {
+  /** Resolves when the first request of that kind has reached the provider. */
   readonly requested: Promise<void>;
-  /** Records a summary request and resolves when the gate releases the answers. */
+  /** Records a request and resolves when the gate releases its answers. */
   arrive(): Promise<void>;
   release(): void;
 }
 
-function createSummaryGate(held: boolean): SummaryGate {
+function createRequestGate(held: boolean): RequestGate {
   let release!: () => void;
   let signalArrival!: () => void;
   const released = new Promise<void>((resolve) => {
@@ -987,6 +1000,37 @@ function measuredAnswer(text: string, inputTokens: number, timestamp: number): A
   } as unknown as AgentMessage;
 }
 
+/** The result of the tool call a fixture answer makes. */
+function toolResult(timestamp: number): CanonicalHistoryMessage {
+  return {
+    role: 'toolResult',
+    toolCallId: 'fit-call',
+    toolName: 'lookup',
+    content: [{ type: 'text', text: 'found' }],
+    isError: false,
+    timestamp,
+  } as unknown as CanonicalHistoryMessage;
+}
+
+/** A response the provider refused for the size of its window, as the runner commits it. */
+function overflowedAnswer(timestamp: number): CanonicalHistoryMessage {
+  return {
+    role: 'assistant',
+    content: [],
+    api: FIT_MODEL.api,
+    provider: FIT_MODEL.provider,
+    model: FIT_MODEL.id,
+    stopReason: 'error',
+    errorMessage: OVERFLOW_ERROR.message,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+    timestamp,
+  } as unknown as CanonicalHistoryMessage;
+}
+
+const OVERFLOW_ERROR = new Error(
+  '400 {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, context window exceeds limit (2013)"}}',
+);
+
 type BoundProjection = ReturnType<ReturnType<typeof createProductUnifiedCompaction>['bindRequestFork']>;
 
 interface WindowFittingPath {
@@ -997,7 +1041,12 @@ interface WindowFittingPath {
   readonly compactCommits: CompactionCommit[];
   /** Every request the fixture provider received, in order. */
   readonly sent: SentRequest[];
-  readonly gate: SummaryGate;
+  /** The gate of the summary requests. */
+  readonly gate: RequestGate;
+  /** The gate of the main requests. */
+  readonly mainGate: RequestGate;
+  /** The before-LLM hook's last decision. */
+  lastDecision: PiBeforeLlmCallHookDecision | undefined;
   /**
    * Resolves when a job has read the log and asked the provider for a summary
    * (the production `preparing` progress): everything committed before that
@@ -1028,6 +1077,10 @@ interface WindowFittingPath {
 function composeWindowFittingPath(
   options: {
     readonly holdSummaries?: boolean;
+    /** Holds the main requests at the provider until `mainGate.release()`. */
+    readonly holdMain?: boolean;
+    /** The fixture's main answers make a tool call instead of ending the turn. */
+    readonly toolCallAnswers?: boolean;
     /** The model's window; defaults to the default model's 512 000. */
     readonly windowTokens?: number;
     /** Output tokens a main request asks for; defaults to 128 000. */
@@ -1042,7 +1095,8 @@ function composeWindowFittingPath(
   const canonical: { messages: unknown[] } = { messages: [] };
   const compactCommits: CompactionCommit[] = [];
   const sent: SentRequest[] = [];
-  const gate = createSummaryGate(options.holdSummaries === true);
+  const gate = createRequestGate(options.holdSummaries === true);
+  const mainGate = createRequestGate(options.holdMain === true);
   const current = { turn: '' };
   let signalPreparing!: () => void;
   const preparing = new Promise<void>((resolve) => {
@@ -1069,27 +1123,37 @@ function composeWindowFittingPath(
     );
     const maxTokens = streamOptions?.maxTokens ?? 0;
     const overflow = inputTokens + maxTokens > windowTokens;
+    const toolCall = !summary && options.toolCallAnswers === true && !overflow;
+    const stopReason = overflow ? 'length' : toolCall ? 'toolUse' : 'stop';
     sent.push({
       kind: summary ? 'summary' : 'main',
       turn: current.turn,
       inputTokens,
       maxTokens,
+      roles: context.messages.map((message) => message.role),
       userMessageChars: context.messages
         .filter((message) => message.role === 'user')
         .map((message) => messageText(message.content).length),
-      stopReason: overflow ? 'length' : 'stop',
+      stopReason,
       windowTokens: contextWire.contextMeasure(FIT_SESSION)?.tokens ?? 0,
       checkpoints: compactCommits.length,
     });
-    if (summary) await gate.arrive();
+    await (summary ? gate : mainGate).arrive();
     return {
       result: async () => ({
         role: 'assistant',
-        ...(overflow ? { content: [] } : { content: [{ type: 'text', text: summary ? FIT_SUMMARY_TEXT : 'pong' }] }),
+        ...(overflow
+          ? { content: [] }
+          : {
+              content: [
+                { type: 'text', text: summary ? FIT_SUMMARY_TEXT : 'pong' },
+                ...(toolCall ? [{ type: 'toolCall', id: 'fit-call', name: 'lookup', arguments: {} }] : []),
+              ],
+            }),
         api: model.api,
         provider: model.provider,
         model: model.id,
-        stopReason: overflow ? 'length' : 'stop',
+        stopReason,
         timestamp: 1,
         usage: {
           input: inputTokens,
@@ -1143,6 +1207,11 @@ function composeWindowFittingPath(
       unifiedCompaction.observeCommit(change);
       wire.observeCommit(change);
     },
+    // The В1 overflow recovery's reseed, through the same feed glue.
+    reseed: (sessionId, messages) => {
+      unifiedCompaction.observeReseed(sessionId, messages);
+      wire.reseed(sessionId, messages);
+    },
   };
   const path: WindowFittingPath = {
     contextWire,
@@ -1151,6 +1220,8 @@ function composeWindowFittingPath(
     compactCommits,
     sent,
     gate,
+    mainGate,
+    lastDecision: undefined,
     preparing,
     root,
     seed: (messages) => {
@@ -1203,6 +1274,7 @@ function composeWindowFittingPath(
         maxTokens: mainMaxTokens,
         signal: new AbortController().signal,
       });
+      path.lastDecision = decision;
       if (decision?.type === 'replaceMessages') {
         path.contextWire.observeCommit({
           sessionId: FIT_SESSION,
@@ -1376,5 +1448,143 @@ describe('the blocking barrier must not release a request on a window it has not
     const second = path.sent[2]!;
     expect(second.windowTokens).toBeLessThan(NARROW_BLOCKING_TOKENS);
     expect(second.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, HALF_MB_CHARS]);
+  });
+
+  it('a checkpoint committed while a request of the turn is in flight: the next request compiles the cut history', { timeout: 60_000 }, async () => {
+    // The retries of the live turn. The turn's request is out, below the
+    // blocking line. The owner steers while it is in flight; the steer crosses
+    // the line, the background job that waited for the request's anchor is
+    // promoted, and it commits before the answer returns. The level gate then
+    // reads the cut window and asks nothing, while the turn still holds the
+    // window that was sent: every later request of the turn carries it.
+    const path = composeWindowFittingPath({ holdSummaries: true, holdMain: true, toolCallAnswers: true });
+    paths.push(path);
+    path.seed([
+      userMessage('x'.repeat(EARLY_MESSAGE_CHARS), 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('a'.repeat(RECENT_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_RECENT_TURN - 1, 2),
+    ]);
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    await path.preparing;
+    expect(barrier.evaluate().level).toBe('background');
+    path.feed([userMessage('b'.repeat(SMALL_MESSAGE_CHARS), 3)]);
+    expect(barrier.evaluate().level).toBe('background');
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.mainGate.requested;
+    // The steer, while the request is in flight.
+    path.feed([userMessage('c'.repeat(STEER_MESSAGE_CHARS), 4)]);
+    expect(barrier.evaluate().level).toBe('blocking');
+    await path.gate.requested;
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(path.compactCommits, 'the checkpoint commits before the answer returns').toHaveLength(1);
+    expect(path.contextWire.contextMeasure(FIT_SESSION)?.tokens).toBeLessThan(FIT_BLOCKING_TOKENS);
+    expect(path.sent.filter((call) => call.kind === 'main'), 'the request is still in flight').toHaveLength(1);
+
+    // The answer returns with a tool call, the tool result is committed, and
+    // the turn makes its next request.
+    path.mainGate.release();
+    path.feed([await first]);
+    path.feed([toolResult(5)]);
+    await path.request({ turn: 'C3', phase: 'iteration' });
+
+    const next = path.sent.at(-1)!;
+    expect(
+      next.userMessageChars.join(', '),
+      `the next request of the turn must compile the cut history; it went out with these user texts (characters) ` +
+        `and the provider answered "${next.stopReason}"`,
+    ).toBe([FIT_SUMMARY_TEXT.length, RECENT_MESSAGE_CHARS, SMALL_MESSAGE_CHARS, STEER_MESSAGE_CHARS].join(', '));
+    // The cut: the summary, then the recent exchange, the turn's message, the
+    // steer, the answer and its tool result.
+    expect(next.roles).toEqual(['system', 'user', 'user', 'assistant', 'user', 'user', 'assistant', 'toolResult']);
+    expect(next.stopReason).toBe('toolUse');
+    expect(path.sent.map((call) => call.kind)).toEqual(['main', 'summary', 'main']);
+    expect(path.lastDecision?.type).toBe('replaceMessages');
+  });
+
+  it('a checkpoint the overflow recovery already reseeded is not delivered a second time', { timeout: 60_000 }, async () => {
+    // The В1 overflow recovery brings its cut to the turn by reseeding the
+    // wire pipeline itself, without the failed response. The hook must not
+    // deliver that checkpoint again: its replacement ends with the failed
+    // response, which the retry must not re-send.
+    const path = composeWindowFittingPath({ holdSummaries: true });
+    paths.push(path);
+    path.seed([
+      userMessage('ping', 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_LONG_TURN - 1, 2),
+    ]);
+    path.feed([userMessage('y'.repeat(NEW_MESSAGE_CHARS), 3)]);
+    await path.preparing;
+    // The request overflowed; the runner committed the failed response and
+    // the recovery compacts once (production-composition.ts:
+    // createLlmContextOverflowRecovery over the session's barrier and reseed).
+    path.feed([overflowedAnswer(4)]);
+    let continuations = 0;
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: FIT_SESSION,
+      barrier: () => path.contextWire.compactionBarrier(FIT_SESSION),
+      reseed: (messages) => path.contextWire.reseed(FIT_SESSION, messages),
+    });
+    const recovering = recovery.recover(
+      async () => {
+        continuations += 1;
+      },
+      { error: OVERFLOW_ERROR },
+    );
+    path.gate.release();
+    await recovering;
+    expect(continuations).toBe(1);
+    expect(path.compactCommits).toHaveLength(1);
+
+    // The retry's request goes through the before-LLM hook.
+    await path.request({ turn: 'C3', phase: 'iteration' });
+    expect(path.lastDecision?.type, 'the recovery already brought the cut to the turn').toBe('continue');
+    const retry = path.sent.at(-1)!;
+    expect(retry.roles).toEqual(['system', 'user', 'user']);
+    expect(retry.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, NEW_MESSAGE_CHARS]);
+    expect(retry.stopReason).toBe('stop');
+    expect(path.sent.map((call) => call.kind)).toEqual(['summary', 'main']);
+  });
+
+  it('a checkpoint the history replaced is not delivered', { timeout: 60_000 }, async () => {
+    // A checkpoint lands behind the turn as above, and then a replacement the
+    // turn delivers rewrites the history without it (a lifecycle replacement
+    // through the runner's history hook). The canonical writer refuses a
+    // delivery of a checkpoint the history no longer holds, and that refusal
+    // fails the turn; the stale checkpoint must not be handed over.
+    const path = composeWindowFittingPath({ holdSummaries: true, holdMain: true });
+    paths.push(path);
+    path.seed([
+      userMessage('x'.repeat(EARLY_MESSAGE_CHARS), 1),
+      measuredAnswer('pong', 7, 1),
+      userMessage('a'.repeat(RECENT_MESSAGE_CHARS), 2),
+      measuredAnswer('pong', MEASURED_RECENT_TURN - 1, 2),
+    ]);
+    const barrier = path.contextWire.compactionBarrier(FIT_SESSION)!;
+    await path.preparing;
+    path.feed([userMessage('b'.repeat(SMALL_MESSAGE_CHARS), 3)]);
+    const first = path.request({ turn: 'C3', phase: 'initial' });
+    await path.mainGate.requested;
+    path.feed([userMessage('c'.repeat(STEER_MESSAGE_CHARS), 4)]);
+    await path.gate.requested;
+    path.gate.release();
+    await path.contextWire.whenCompactionIdle(FIT_SESSION);
+    expect(path.compactCommits).toHaveLength(1);
+    path.mainGate.release();
+    await first;
+    expect(barrier.undeliveredCheckpoint?.()).toBeDefined();
+
+    // The replacement: the history without the checkpoint's summary.
+    const replacement = [userMessage('a fresh start', 9)];
+    path.contextWire.observeCommit({ sessionId: FIT_SESSION, reason: 'replaceMessages', messages: replacement });
+    expect(barrier.undeliveredCheckpoint?.(), 'the checkpoint left the history').toBeUndefined();
+
+    await path.request({ turn: 'C3', phase: 'iteration' });
+    expect(path.lastDecision?.type).toBe('continue');
+    expect(path.sent.at(-1)!.userMessageChars).toEqual(['a fresh start'.length]);
+    expect(path.compactCommits).toHaveLength(1);
   });
 });

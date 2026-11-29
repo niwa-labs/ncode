@@ -82,6 +82,12 @@ export interface WireCompactionLogBinding {
    */
   readonly checkpointReplacement?: () => WireCompactionCheckpoint | undefined;
   /**
+   * В1: the last checkpoint committed through `append` that the turn's context
+   * does not hold yet, or `undefined` when nothing is pending. Omitting the
+   * member leaves such a checkpoint with the next turn's seed.
+   */
+  readonly undeliveredCheckpoint?: () => WireCompactionCheckpoint | undefined;
+  /**
    * В1: registers the CURRENT turn's abort signal for the summary request
    * (see `ContextWireCompaction.setSummarySignal` — the exec streamFn has no
    * idle timeout; the signal must be self-clearing, since a background job
@@ -179,6 +185,9 @@ export function createUnifiedCompactionComposition(
           : {}),
         ...(binding.checkpointReplacement
           ? { checkpointReplacement: binding.checkpointReplacement }
+          : {}),
+        ...(binding.undeliveredCheckpoint
+          ? { undeliveredCheckpoint: binding.undeliveredCheckpoint }
           : {}),
         ...(binding.setSummarySignal ? { setSummarySignal: binding.setSummarySignal } : {}),
       };
