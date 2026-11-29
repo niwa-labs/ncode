@@ -33,6 +33,7 @@ const AGENT_CONFIG_ALLOWLIST = [
   'background_task_enabled',
   'resourceAgentName',
   'builtinCapabilities',
+  'isSessionFirstTurn',
   'cuModeActive',
   'desktopPluginSkills',
   'ptc_enabled',

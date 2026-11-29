@@ -920,26 +920,60 @@ async function applyHeadlessAdvisorSelection(input: {
 class ExecAdvisorTracker {
   private stepCount = 0;
   private toolCallCount = 0;
-  private readonly seenMessages = new Set<string>();
+  private readonly stepNumberByMessageId = new Map<string, number>();
+  private readonly toolCallNumberByKey = new Map<string, number>();
   private readonly seenCalls = new Set<string>();
   private readonly calls: ExecAdvisorCallRecord[] = [];
 
   observe(event: TuiStreamEvent): void {
-    if (event.type !== "message" || event.message.role !== "assistant") return;
-    const messageId = event.message.id;
-    if (messageId) {
-      if (this.seenMessages.has(messageId)) return;
-      this.seenMessages.add(messageId);
+    let messageId: string | undefined;
+    let toolCalls: readonly import("../runtime/stream-events.js").TuiToolCall[] | undefined;
+    let countStep = false;
+    if (event.type === "message" && event.message.role === "assistant") {
+      messageId = event.message.id;
+      toolCalls = event.message.toolCalls;
+      countStep = true;
+    } else if (
+      event.type === "delta" &&
+      event.role === "assistant" &&
+      event.toolCalls?.length
+    ) {
+      messageId = event.messageId;
+      toolCalls = event.toolCalls;
+      countStep = Boolean(messageId);
+    } else {
+      return;
     }
-    this.stepCount += 1;
-    const stepNumber = this.stepCount;
-    for (const toolCall of event.message.toolCalls ?? []) {
-      this.toolCallCount += 1;
-      const toolCallNumber = this.toolCallCount;
+
+    let stepNumber: number;
+    if (messageId) {
+      const existing = this.stepNumberByMessageId.get(messageId);
+      if (existing !== undefined) {
+        stepNumber = existing;
+      } else {
+        this.stepCount += 1;
+        stepNumber = this.stepCount;
+        this.stepNumberByMessageId.set(messageId, stepNumber);
+      }
+    } else if (countStep) {
+      this.stepCount += 1;
+      stepNumber = this.stepCount;
+    } else {
+      stepNumber = Math.max(1, this.stepCount);
+    }
+
+    for (let index = 0; index < (toolCalls?.length ?? 0); index += 1) {
+      const toolCall = toolCalls![index]!;
+      const toolKey = toolCall.id ?? `${stepNumber}:${index}`;
+      let toolCallNumber = this.toolCallNumberByKey.get(toolKey);
+      if (toolCallNumber === undefined) {
+        this.toolCallCount += 1;
+        toolCallNumber = this.toolCallCount;
+        this.toolCallNumberByKey.set(toolKey, toolCallNumber);
+      }
       if (toolCall.name !== "advisor" || !toolCall.advisor) continue;
-      const dedupeKey = toolCall.id ?? `${stepNumber}:${toolCallNumber}`;
-      if (this.seenCalls.has(dedupeKey)) continue;
-      this.seenCalls.add(dedupeKey);
+      if (this.seenCalls.has(toolKey)) continue;
+      this.seenCalls.add(toolKey);
       this.calls.push({
         ...(toolCall.id ? { toolCallId: toolCall.id } : {}),
         stepNumber,

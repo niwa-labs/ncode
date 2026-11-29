@@ -266,6 +266,14 @@ describe('advisor tool & extension', () => {
     expect(adviceRes.details?.inputTokens).toBe(135);
     expect(adviceRes.details?.outputTokens).toBe(40);
     expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 's1',
+        turnId: 't1',
+        frameworkType: 'advisor',
+        model: { provider: 'custom_provider:acme', id: 'reviewer-pro' },
+      }),
+    );
 
     // 2. truncated (not an error)
     seedCapture('c-trunc');
@@ -341,6 +349,23 @@ describe('advisor tool & extension', () => {
     expect(emptyRes.isError).toBe(true);
     expect(emptyRes.text).toContain('the advisor model reached its output limit before writing advice');
     expect(emptyRes.details?.outcome).toBe('provider_error');
+  });
+
+  it('suppresses advisor system prompt when tools are disabled via isEnabled', () => {
+    const captures = new AdvisorCaptureStore();
+    const ext = createAdvisorExtension(captures, { isEnabled: () => false });
+    let promptContributor: ((ctx: { agentConfig: Record<string, unknown> }) => string | undefined) | undefined;
+    ext.init({
+      contributeSystemPrompt: (fn: (ctx: { agentConfig: Record<string, unknown> }) => string | undefined) => {
+        promptContributor = fn;
+      },
+      on: vi.fn(),
+    } as never);
+    expect(
+      promptContributor?.({
+        agentConfig: { advisor: { providerId: 'openai', modelId: 'gpt-5' } },
+      }),
+    ).toBeUndefined();
   });
 });
 

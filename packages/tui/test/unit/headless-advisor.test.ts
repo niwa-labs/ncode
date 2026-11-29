@@ -231,4 +231,165 @@ describe('--advisor CLI parsing & headless exec', () => {
     expect(exitCode).toBe(MINIMAX_CODE_EXEC_EXIT_CODES.config);
     expect(stderrChunks.join('')).toContain('beta.advisor: false');
   });
+
+  it('does not mistake advisor usage rows for a main model replacement in execution facts', async () => {
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const runtime = createStubHeadlessRuntime({
+      listModels: vi.fn(async () => [
+        { providerId: 'minimax', modelId: 'MiniMax-M2.5', selected: true },
+        { providerId: 'openai', modelId: 'gpt-5', selected: false },
+      ]),
+      getSessionUsage: vi.fn(async () => ({
+        rows: [
+          {
+            id: 1,
+            turnId: 'turn-1',
+            frameworkType: 'pi-agent',
+            model: 'minimax/MiniMax-M2.5',
+            inputTokens: 120,
+            outputTokens: 30,
+          },
+          {
+            id: 2,
+            turnId: 'turn-1',
+            frameworkType: 'advisor',
+            model: 'openai/gpt-5',
+            inputTokens: 400,
+            outputTokens: 90,
+          },
+        ],
+      })),
+    });
+
+    const exitCode = await runTuiExec(
+      {
+        prompt: 'Check code',
+        workspaceDir: '/tmp/ws',
+        version: '0.1.4',
+        format: 'json',
+        model: 'minimax/MiniMax-M2.5',
+        advisor: 'openai/gpt-5',
+      },
+      {
+        runtime,
+        stdout: (chunk) => {
+          stdoutChunks.push(chunk);
+        },
+        stderr: (chunk) => {
+          stderrChunks.push(chunk);
+        },
+        shutdown: async () => undefined,
+        createTurnId: () => 'turn-1',
+      },
+    );
+
+    expect(exitCode, `stderr=${stderrChunks.join('')}`).toBe(0);
+    expect(stderrChunks.join('')).not.toContain('Warning: requested model');
+    const parsed = JSON.parse(stdoutChunks.join('')) as {
+      model?: { providerId: string; modelId: string };
+      modelReplacement?: unknown;
+      usage?: { inputTokens?: number; outputTokens?: number };
+    };
+    expect(parsed.model).toMatchObject({ providerId: 'minimax', modelId: 'MiniMax-M2.5' });
+    expect(parsed.modelReplacement).toBeUndefined();
+    expect(parsed.usage).toMatchObject({ inputTokens: 120, outputTokens: 30 });
+  });
+
+  it('captures advisor summary across streaming delta updates and final assistant message without double-counting', async () => {
+    const stdoutChunks: string[] = [];
+    const runtime = createStubHeadlessRuntime({
+      sendMessage: vi.fn(async function* () {
+        // Streaming delta while advisor tool is still running (no `advisor` metadata yet).
+        yield {
+          type: 'delta' as const,
+          role: 'assistant' as const,
+          messageId: 'msg-1',
+          toolCalls: [{ id: 'tc-adv-1', name: 'advisor', status: 'running' }],
+        };
+        // Streaming delta when advisor tool finishes with structured metadata.
+        yield {
+          type: 'delta' as const,
+          role: 'assistant' as const,
+          messageId: 'msg-1',
+          toolCalls: [
+            {
+              id: 'tc-adv-1',
+              name: 'advisor',
+              status: 'completed',
+              advisor: {
+                outcome: 'advice',
+                providerId: 'openai',
+                modelId: 'gpt-5',
+                inputTokens: 250,
+                outputTokens: 60,
+                durationMs: 800,
+              },
+            },
+          ],
+        };
+        // Final committed assistant message for the same step.
+        yield {
+          type: 'message' as const,
+          message: {
+            id: 'msg-1',
+            turnId: 'turn-1',
+            role: 'assistant' as const,
+            toolCalls: [{ id: 'tc-adv-1', name: 'advisor', status: 'completed' }],
+          },
+        };
+        yield {
+          type: 'message' as const,
+          message: { id: 'msg-2', turnId: 'turn-1', role: 'assistant' as const, content: 'Done.' },
+        };
+        yield { type: 'session-status' as const, status: 'finished' as const };
+        yield { type: 'done' as const };
+      }),
+    });
+
+    const exitCode = await runTuiExec(
+      {
+        prompt: 'Check code',
+        workspaceDir: '/tmp/ws',
+        version: '0.1.4',
+        format: 'json',
+        advisor: 'openai/gpt-5',
+      },
+      {
+        runtime,
+        stdout: (chunk) => {
+          stdoutChunks.push(chunk);
+        },
+        stderr: () => undefined,
+        shutdown: async () => undefined,
+        createTurnId: () => 'turn-1',
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    const parsed = JSON.parse(stdoutChunks.join('')) as {
+      advisor?: {
+        stepCount: number;
+        toolCallCount: number;
+        calls: Array<Record<string, unknown>>;
+      };
+    };
+    expect(parsed.advisor).toEqual({
+      stepCount: 2,
+      toolCallCount: 1,
+      calls: [
+        {
+          toolCallId: 'tc-adv-1',
+          stepNumber: 1,
+          toolCallNumber: 1,
+          outcome: 'advice',
+          providerId: 'openai',
+          modelId: 'gpt-5',
+          inputTokens: 250,
+          outputTokens: 60,
+          durationMs: 800,
+        },
+      ],
+    });
+  });
 });

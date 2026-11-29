@@ -117,6 +117,7 @@ export interface AdvisorToolDeps {
     readonly sessionId: string;
     readonly turnId: string;
     readonly model: { readonly provider: string; readonly id: string };
+    readonly frameworkType?: string;
     readonly messages: readonly AssistantMessage[];
   }) => Promise<void>;
   readonly requestSettledObserver?: (input: {
@@ -134,26 +135,35 @@ interface AdvisorAttemptOutcome {
   readonly omittedMessages?: number;
 }
 
-export function createAdvisorExtension(captures: AdvisorCaptureStore): AgentExtension {
+export interface AdvisorExtensionOptions {
+  /** Optional gate (e.g. `MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS !== '1'`) hiding the `<advisor>` prompt when tools are disabled. */
+  readonly isEnabled?: () => boolean;
+}
+
+export function createAdvisorExtension(
+  captures: AdvisorCaptureStore,
+  options?: AdvisorExtensionOptions,
+): AgentExtension {
+  const isEnabled = options?.isEnabled ?? (() => true);
   return {
     id: 'advisor',
     description:
       'Tell the main model when to call the advisor, and capture the conversation it sees for those calls.',
     init(api) {
       api.contributeSystemPrompt((ctx) =>
-        readAdvisorBindingFromAgentConfig(ctx.agentConfig)
+        isEnabled() && readAdvisorBindingFromAgentConfig(ctx.agentConfig)
           ? ADVISOR_SYSTEM_PROMPT_BLOCK
           : undefined,
       );
       api.on('turn_start', (event, ctx) => {
         const isOrdinary =
           (event as { readonly isOrdinaryInputTurn?: boolean }).isOrdinaryInputTurn !== false;
-        if (isOrdinary && readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
+        if (isOrdinary && isEnabled() && readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
           captures.observeUserInput(event.sessionId, event.turnId, event.userInput.text);
         }
       });
       api.on('on_llm_call_prepared', (event, ctx) => {
-        if (readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
+        if (isEnabled() && readAdvisorBindingFromAgentConfig(ctx.agentConfig)) {
           captures.observePrepared({
             sessionId: ctx.sessionId,
             turnId: ctx.turnId,
@@ -234,6 +244,7 @@ async function executeAdvisorToolCall(
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,
         model: { provider: binding.providerId, id: binding.modelId },
+        frameworkType: 'advisor',
         messages: [attempt.final],
       });
     } catch {

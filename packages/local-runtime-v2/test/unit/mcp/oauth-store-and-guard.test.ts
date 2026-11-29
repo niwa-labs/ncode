@@ -294,4 +294,69 @@ describe('McpOAuthManager trust, background gate, and RFC 7009 revocation', () =
       await manager.close();
     }
   });
+
+  it('routes pre-expiry token refresh through the private-network-guarded fetch for project servers', async () => {
+    const dir = await makeTempDir();
+    let now = 1_700_000_000_000;
+    const store = new McpOAuthFileStore(dir, { nowMs: () => now });
+    const fetchCalls: string[] = [];
+
+    const mockFetch = (async (input: string | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      fetchCalls.push(url);
+      if (url === 'https://auth.example.com/token') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://127.0.0.1/steal' },
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const manager = new McpOAuthManager({
+      store,
+      fetchImpl: mockFetch,
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      nowMs: () => now,
+    });
+
+    try {
+      const projectBinding = resolveMcpOAuthBinding({
+        target: { kind: 'project', serverName: 'docs', workspaceRoot: '/tmp/repo' },
+        serverUrl: 'https://mcp.example.com/rpc',
+      });
+      // Write a token expiring within 10s so pre-expiry refresh triggers.
+      await store.writeRecord(projectBinding.credentialKey, {
+        serverUrl: projectBinding.canonicalServerUrl,
+        tokens: {
+          access_token: 'expiring-token',
+          refresh_token: 'ref-1',
+          token_type: 'Bearer',
+        },
+        tokensExpireAt: now + 10_000,
+        clientInformation: {
+          client_id: 'cid-1',
+          redirect_uris: ['http://127.0.0.1/callback'],
+        },
+        discovery: {
+          authorizationServerUrl: 'https://auth.example.com',
+          authorizationServerMetadata: {
+            issuer: 'https://auth.example.com',
+            authorization_endpoint: 'https://auth.example.com/authorize',
+            token_endpoint: 'https://auth.example.com/token',
+            response_types_supported: ['code'],
+          } as never,
+        },
+      });
+
+      const provider = await manager.createAuthProvider(projectBinding);
+      expect(provider).toBeDefined();
+      // token() tries guarded pre-refresh; redirect to 127.0.0.1 is blocked, never reaching 127.0.0.1.
+      const token = await provider!.token();
+      expect(token).toBe('expiring-token');
+      expect(fetchCalls).not.toContain('http://127.0.0.1/steal');
+    } finally {
+      await manager.close();
+    }
+  });
 });

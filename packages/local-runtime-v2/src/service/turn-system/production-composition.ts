@@ -514,7 +514,9 @@ export async function createLocalAgentHost<
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
   const normalExtensions = [
-    createAdvisorExtension(advisorCaptures),
+    createAdvisorExtension(advisorCaptures, {
+      isEnabled: () => process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS !== '1',
+    }),
     ...(createHostNormalExtensions(
       options,
       toolOutputArtifacts,

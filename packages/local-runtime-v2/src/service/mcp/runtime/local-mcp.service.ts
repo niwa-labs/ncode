@@ -476,7 +476,24 @@ export class LocalMcpService {
             oauth: removed.oauth,
             headers: removed.headers,
           });
-          await this.options.oauthManager.clear(binding).catch(() => undefined);
+          const stillReferenced = Object.entries(remainingServers).some(([otherName, otherCfg]) => {
+            if (!otherCfg?.url) return false;
+            try {
+              return (
+                resolveMcpOAuthBinding({
+                  target: { kind: 'user', serverName: otherName },
+                  serverUrl: otherCfg.url,
+                  oauth: otherCfg.oauth,
+                  headers: otherCfg.headers,
+                }).credentialKey === binding.credentialKey
+              );
+            } catch {
+              return false;
+            }
+          });
+          if (!stillReferenced) {
+            await this.options.oauthManager.clear(binding).catch(() => undefined);
+          }
         }
         await this.options.oauthManager.fileStore
           .deleteUserClientSecret(serverName)

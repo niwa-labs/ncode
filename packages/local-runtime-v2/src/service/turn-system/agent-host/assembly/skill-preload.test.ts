@@ -5,8 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { filterCanonicalNativeToolCeiling } from '@mavis/agent-tools';
 import { parseAgentsConfig } from '@mavis/config';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
+import type { IAgentConfig } from '@mavis/protocol';
 
 import { BuiltinAgentCatalog } from '../../../agent/builtin/catalog.js';
+import { createSecretFreeTurnAssemblyContext } from '../assembly-context.js';
+import { createLocalTurnToolCatalogInput } from './local-turn-tool-catalog-source.js';
 import {
   decodeSessionAgentDefinition,
   serializeSessionAgentDefinition,
@@ -284,5 +287,40 @@ describe('agent.md preloadSkills, <preloaded-skill> rendering, and receipt lifec
     ).toBe(0);
     expect(receipts.hasLoaded('sess-h', 'code-review')).toBe(true);
     expect(receipts.hasLoaded('sess-h', 'skill-creator')).toBe(true);
+  });
+
+  it('preserves isSessionFirstTurn through secret-free turn assembly context into tool catalog input', () => {
+    const turnCtx = createSecretFreeTurnAssemblyContext({
+      input: {
+        lease: { sessionId: 'sess-1', turnId: 'turn-1' },
+        request: { provenance: { source: 'user' } },
+      } as never,
+      session: {
+        sessionId: 'sess-1',
+        workspaceDir: '/tmp/ws',
+      } as never,
+      agent: { agentName: 'mavis' } as never,
+      preparation: {
+        agentConfig: {
+          isSessionFirstTurn: true,
+          resourceAgentName: 'mavis',
+          cuModeActive: false,
+          desktopPluginSkills: [],
+        } as unknown as IAgentConfig,
+        llm: {
+          model: {
+            provider: 'minimax',
+            id: 'MiniMax-M2.5',
+            contextWindow: 128_000,
+            maxTokens: 8_192,
+          },
+        },
+      } as never,
+      history: [] as never,
+      canonicalUserInput: { text: 'hello' } as never,
+    });
+    const catalogInput = createLocalTurnToolCatalogInput(turnCtx);
+    expect(catalogInput.sessionFirstTurn).toBe(true);
+    expect(catalogInput.sendsUserMessage).toBe(true);
   });
 });

@@ -897,6 +897,7 @@ function createUsageProjector(input: {
       readonly sessionId: string;
       readonly turnId: string;
       readonly model?: unknown;
+      readonly frameworkType?: string;
       readonly messages: readonly unknown[];
     }) => {
       const session = await input.sessions.get(record.sessionId);
@@ -906,6 +907,7 @@ function createUsageProjector(input: {
         session,
         turnId: record.turnId,
         model: modelIdentity(record.model),
+        ...(record.frameworkType ? { frameworkType: record.frameworkType } : {}),
         nowMs: input.nowMs,
         messages: record.messages,
       });

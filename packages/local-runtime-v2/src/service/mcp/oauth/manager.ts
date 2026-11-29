@@ -370,6 +370,16 @@ export class McpOAuthManager {
           if (tokenEndpoint) {
             await assertPublicOAuthUrl(tokenEndpoint, this.dnsLookup);
           }
+          // Pre-refresh through our private-network-guarded fetch so pi-mcp's
+          // inner.token() never invokes unguarded globalThis.fetch on a redirect.
+          const expiresAt = currentRecord?.state.tokensExpireAt;
+          if (
+            expiresAt !== undefined &&
+            expiresAt - 30_000 <= this.nowMs() &&
+            currentRecord?.state.tokens?.refresh_token
+          ) {
+            await this.tryRefreshTokens(binding, settings, this.fetchForBinding(binding));
+          }
         }
         const token = await inner.token();
         if (token) {
@@ -759,11 +769,7 @@ export class McpOAuthManager {
       await this.store.deleteRecord(binding.credentialKey);
     }
     this.observed.delete(targetKey);
-    for (const key of [...this.authRequiredEmitted]) {
-      if (key.endsWith(`\0${binding.target.kind}\0${binding.target.serverName}`)) {
-        this.authRequiredEmitted.delete(key);
-      }
-    }
+    this.clearAuthRequiredEmitted(binding);
     await this.onCredentialsChanged?.(binding);
     const state = await this.getTargetState(binding);
     this.publishGlobalEvent?.('mcp.auth_updated', { target: binding.target, state });
@@ -830,6 +836,7 @@ export class McpOAuthManager {
           reason: undefined,
           missingScopes: undefined,
         });
+        this.clearAuthRequiredEmitted(binding);
         await this.onCredentialsChanged?.(binding);
         return true;
       }
@@ -960,6 +967,7 @@ export class McpOAuthManager {
         lastAttemptId: attempt.attemptId,
         lastAttemptOutcome: 'authorized',
       });
+      this.clearAuthRequiredEmitted(binding);
       await this.closeAttempt(attempt);
       await this.onCredentialsChanged?.(binding);
       const state = await this.getTargetState(binding);
@@ -1058,6 +1066,15 @@ export class McpOAuthManager {
         });
       } catch {
         // RFC 7009 revocation is strictly best-effort.
+      }
+    }
+  }
+
+  private clearAuthRequiredEmitted(binding: McpOAuthBinding): void {
+    const suffix = `\0${binding.target.kind}\0${binding.target.serverName}`;
+    for (const key of [...this.authRequiredEmitted]) {
+      if (key.endsWith(suffix)) {
+        this.authRequiredEmitted.delete(key);
       }
     }
   }

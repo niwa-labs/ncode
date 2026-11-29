@@ -95,7 +95,7 @@ export async function resolveExecutionFacts(
       controller.signal,
     ),
   ]).finally(() => clearTimeout(timer));
-  const rows = usage?.rows?.filter((row) => row.turnId === turnId) ?? [];
+  const rows = selectMainTurnUsageRows(usage?.rows, turnId);
   const model = resolveActualModel(rows, models, outcome);
   const requestedIdentity = requestedModel
     ? resolveModelIdentity(
@@ -180,7 +180,7 @@ export async function resolveModelReplacementFacts(
       controller.signal,
     ),
   ]).finally(() => clearTimeout(timer));
-  const rows = usage?.rows?.filter((row) => row.turnId === turnId) ?? [];
+  const rows = selectMainTurnUsageRows(usage?.rows, turnId);
   const actual = resolveActualModel(rows, models, outcome);
   const requestedIdentity = resolveModelIdentity(
     `${requestedModel.providerId}/${requestedModel.modelId}`,
@@ -200,6 +200,20 @@ export async function resolveModelReplacementFacts(
     requestedModel: requestedIdentity,
     ...(modelReplacement ? { modelReplacement } : {}),
   };
+}
+
+function selectMainTurnUsageRows(
+  rows: readonly TuiSessionUsageRow[] | undefined,
+  turnId: string,
+): TuiSessionUsageRow[] {
+  return (rows ?? []).filter((row) => row.turnId === turnId && !isAuxiliaryUsageRow(row));
+}
+
+function isAuxiliaryUsageRow(row: TuiSessionUsageRow): boolean {
+  const framework = row.frameworkType?.trim().toLowerCase();
+  if (framework === "advisor") return true;
+  if (row.turnId?.endsWith(":advisor")) return true;
+  return false;
 }
 
 function resolveActualModel(
