@@ -11,7 +11,7 @@
  */
 
 import { Type } from '@sinclair/typebox';
-import type { CodemodeScriptRoots } from '@earendil-works/pi-codemode';
+import type { CodemodeScriptRoots, CodemodeStoreWrites } from '@earendil-works/pi-codemode';
 import type { RuntimeTool, ToolExecutionContext, ToolResult } from '@mavis/agent-core/tools';
 
 import { executeCodemodeScript, type CodemodeSandboxMode } from './host.js';
@@ -36,8 +36,18 @@ export interface CodemodeRuntimeToolDeps {
   readonly maxOutputTokens?: number;
   /** Allowed local directories for `await import(...)` inside scripts. */
   readonly scriptRoots?: CodemodeScriptRoots;
-  /** Session store for `load()`; `store()` writes are handed back in details. */
-  readonly readStore?: (ctx: ToolExecutionContext) => Readonly<Record<string, unknown>> | undefined;
+  /** Session store for `load()`; `store()` writes are committed via `onStoreWrites`. */
+  readonly readStore?: (
+    ctx: ToolExecutionContext,
+  ) =>
+    | Readonly<Record<string, unknown>>
+    | undefined
+    | Promise<Readonly<Record<string, unknown>> | undefined>;
+  /** Commits `store()` writes produced by a completed or guest-error execution. */
+  readonly onStoreWrites?: (
+    ctx: ToolExecutionContext,
+    writes: CodemodeStoreWrites,
+  ) => Promise<{ readonly keys: readonly string[]; readonly bytes: number } | undefined>;
   readonly onCallsChanged?: (calls: readonly CodemodeNestedCall[]) => void;
 }
 
@@ -54,13 +64,14 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
     },
     impl: {
       async execute(ctx, input, signal): Promise<ToolResult> {
+        const storeSnapshot = deps.readStore ? ((await deps.readStore(ctx)) ?? {}) : undefined;
         const output = await executeCodemodeScript({
           code: input.code,
           parentToolCallId: ctx.toolCallId ?? ctx.turnId,
           callableTools: deps.resolveCallableTools(),
           invoker: deps.invoker,
           signal,
-          ...(deps.readStore ? { store: deps.readStore(ctx) ?? {} } : {}),
+          ...(storeSnapshot !== undefined ? { store: storeSnapshot } : {}),
           ...(deps.scriptRoots ? { scriptRoots: deps.scriptRoots } : {}),
           ...(deps.sandboxMode !== undefined ? { sandboxMode: deps.sandboxMode } : {}),
           ...(deps.workerUrl !== undefined ? { workerUrl: deps.workerUrl } : {}),
@@ -69,11 +80,25 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           ...(deps.maxOutputTokens !== undefined ? { maxOutputTokens: deps.maxOutputTokens } : {}),
           ...(deps.onCallsChanged !== undefined ? { onCallsChanged: deps.onCallsChanged } : {}),
         });
+        const committedStore =
+          output.storeWrites && deps.onStoreWrites
+            ? await deps.onStoreWrites(ctx, output.storeWrites)
+            : undefined;
         return {
           tool_name: CODEMODE_TOOL_NAME,
           text: output.text,
           content: [{ type: 'text', text: output.text }],
-          details: { calls: output.calls },
+          details: {
+            calls: output.calls,
+            ...(committedStore && committedStore.keys.length > 0
+              ? {
+                  ptc_store: {
+                    keys: [...committedStore.keys],
+                    bytes: committedStore.bytes,
+                  },
+                }
+              : {}),
+          },
           ...(output.isError ? { isError: true } : {}),
         };
       },

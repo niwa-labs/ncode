@@ -3,6 +3,7 @@ import { getLocalBashEnvironment } from '@mavis/agent-tools';
 import type { BuildPtcScriptRootsInput } from '@mavis/agent-tools/desktop';
 import type { ResolvedAgentCapabilities } from '@mavis/config';
 import type { CodemodeBetaFlags } from './codemode-gate.js';
+import type { PtcSessionStore } from './execution/ptc-session-store.js';
 
 import type {
   LocalModelResolverLike,
@@ -78,6 +79,8 @@ export interface NativeLocalTurnToolCatalogOptions {
   readonly resolvePtcScripts?: (
     input: LocalTurnToolCatalogBuildInput,
   ) => BuildPtcScriptRootsInput | undefined;
+  /** Optional persistent session store for `beta.ptcStore`. */
+  readonly ptcSessionStore?: PtcSessionStore;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly emitDiagnostic?: (type: string, payload: Readonly<Record<string, unknown>>) => void;
   readonly hostCapabilityRegistry?: HostCapabilityResolver;
@@ -324,6 +327,7 @@ async function buildToolCatalog(
     userText: input.userText,
     ...(options.beta ? { beta: options.beta() } : {}),
     ...(ptcScripts ? { ptcScripts } : {}),
+    ...(options.ptcSessionStore ? { ptcSessionStore: options.ptcSessionStore } : {}),
     ...toolCatalogBuildOptions(options, input),
     ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
     ...(policy ? { builtinToolServers: policy.servers } : {}),

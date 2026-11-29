@@ -19,9 +19,15 @@ import { fitsReminderInFinalRequest } from './reminder-admission.js';
  */
 export function createTodoCadenceReminderHook(
   usageAnchor: ContextUsageAnchorState,
+  isPtcTodoSession: (sessionId: string) => boolean = () => false,
 ): PiBeforeLlmCallHook {
   return (input) => {
-    if (!input.tools?.some((tool) => tool.name.toLowerCase() === 'todowrite')) return undefined;
+    if (
+      !input.tools?.some((tool) => tool.name.toLowerCase() === 'todowrite') &&
+      !isPtcTodoSession(input.sessionId)
+    ) {
+      return undefined;
+    }
     clearTodoWriteNoopLatchOnForeignActivity(input.sessionId, input.canonicalMessages);
     const projection = projectTodoHistory(input.canonicalMessages);
     // M3.1 dupe wave: the durable projection is the source of truth for the
@@ -89,7 +95,38 @@ function clearTodoWriteNoopLatchOnForeignActivity(
     if (role !== 'toolResult') continue;
     const toolName = Reflect.get(message, 'toolName');
     if (typeof toolName === 'string' && toolName.toLowerCase() === 'todowrite') return;
+    if (
+      typeof toolName === 'string' &&
+      (toolName.toLowerCase() === 'run_code' || toolName.toLowerCase() === 'codemode') &&
+      lastNestedCallIsTodoWrite(Reflect.get(message, 'details'))
+    ) {
+      return;
+    }
     clearTodoWriteNoopLatch(sessionId);
     return;
   }
+}
+
+function lastNestedCallIsTodoWrite(details: unknown): boolean {
+  if (!details || typeof details !== 'object') return false;
+  const calls = Reflect.get(details, 'calls');
+  if (Array.isArray(calls) && calls.length > 0) {
+    const last = calls[calls.length - 1];
+    if (last && typeof last === 'object') {
+      const name = Reflect.get(last, 'name');
+      return typeof name === 'string' && name.toLowerCase() === 'todowrite';
+    }
+  }
+  const ptc = Reflect.get(details, 'ptc');
+  if (ptc && typeof ptc === 'object') {
+    const childCalls = Reflect.get(ptc, 'child_calls');
+    if (Array.isArray(childCalls) && childCalls.length > 0) {
+      const last = childCalls[childCalls.length - 1];
+      if (last && typeof last === 'object') {
+        const name = Reflect.get(last, 'name');
+        return typeof name === 'string' && name.toLowerCase() === 'todowrite';
+      }
+    }
+  }
+  return false;
 }

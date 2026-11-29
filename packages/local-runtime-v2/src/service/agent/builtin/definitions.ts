@@ -33,6 +33,8 @@ export interface BuiltinRenderInput {
   readonly promptReadContext?: BuiltinPromptReadScope;
   /** Present only when PTC is really on for this Turn (isPtcTurnEnabled). */
   readonly ptc?: BuiltinPtcRender;
+  /** True when `beta.ptcStore` is enabled for this PTC Turn. */
+  readonly ptcStore?: boolean;
 }
 
 /** The rendered `_v2/PTC_TOOL_CALLS.md.hbs` section for a PTC Turn. */

@@ -27,8 +27,15 @@ responses.
 {{#if tools.bash}}
 - `tools.bash` only for builds, tests, git and other shell work.
 {{/if}}
+{{#if ptcStore}}
+- Keep large intermediate data with `store` and return only what the next step needs. Re-read a file after changing it instead of using a stored copy.
+{{/if}}
 - Gather context in as few `run_code` calls as possible: put every independent read and search you already know you need into one `Promise.all`; reads and searches run at the same time.{{#if tools.bash}} Shell commands run one at a time, so reads and searches through `tools.bash` do not run in parallel.{{/if}}
 - Only the value your script returns reaches the model. A failed tool call throws; wrap calls whose failure is expected in `try`/`catch` so one miss does not discard the rest of the program.
 - If the script itself throws, everything it produced before the throw is kept as partial output under "Script failed" — structure long programs so each gathered piece is returned or logged before the next.
 - The combined output is capped (about 10k tokens); a truncated result says so. Do not print whole files inside `run_code` — return the lines that answer the question.
+{{#if ptcStore}}
+- Each launch is a fresh sandbox: no Node, no file system, and no network of its own; only values saved with `store(key, value, desc)` persist between launches in this session via `load(key)`. Permissions are checked per child call exactly as for direct calls; a refused child throws into your script.
+{{else}}
 - Each launch is a fresh sandbox: no Node, no file system, no network of its own, and no state carried between launches. Permissions are checked per child call exactly as for direct calls; a refused child throws into your script.
+{{/if}}

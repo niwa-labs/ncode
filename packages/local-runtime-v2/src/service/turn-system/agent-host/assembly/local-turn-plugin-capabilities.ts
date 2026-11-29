@@ -409,6 +409,7 @@ function mergeSearchableTools(
       createToolSearchTool(index, {
         topKDefault: input.options.topKDefault,
         topKMax: input.options.topKMax,
+        ...(input.ptc ? { ptc: true } : {}),
       }),
       createMcpInvokeTool(deferredRegistry, hostReferences, input.allowsDeferredTool),
       ...selected.inline,

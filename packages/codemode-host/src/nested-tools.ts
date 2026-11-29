@@ -38,6 +38,8 @@ export interface CodemodeNestedCall {
   durationMs?: number;
   /** Error text, truncated for display. */
   error?: string;
+  /** Normalized todo snapshot preserved for successful nested `todowrite` calls. */
+  todos?: unknown;
 }
 
 /** The gateway surface a host injects. `invoker` IS the gateway executeTool. */
@@ -140,6 +142,16 @@ export function createNestedCodemodeTools(input: CreateNestedToolsInput): Nested
           );
         } else {
           record.status = 'ok';
+          if (
+            tool.name.toLowerCase() === 'todowrite' &&
+            outcome.result.details &&
+            typeof outcome.result.details === 'object'
+          ) {
+            const todos = Reflect.get(outcome.result.details, 'todos');
+            if (Array.isArray(todos)) {
+              record.todos = todos;
+            }
+          }
         }
         publish();
         return toScriptValue(tool, outcome.result, outcome.isError);

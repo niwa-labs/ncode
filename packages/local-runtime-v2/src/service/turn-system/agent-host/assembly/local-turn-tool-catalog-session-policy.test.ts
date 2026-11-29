@@ -213,11 +213,33 @@ describe('session tool policy catalog exposure', () => {
     registry.bind(sessionId, ['read', 'run_code'], 'load-explicit', ['view']);
     expect((await call('read', { file_path: 'synthetic.mp4' })).tool_name).toBe('read');
     await expect(call('write')).rejects.toThrow('session');
+    // Deferred MCP tools are unpacked directly inside run_code under their own names
+    // and checked against the live session tool policy.
+    expect((await call(view.def.name, {})).tool_name).toBe(view.def.name);
+    await expect(call(modify.def.name, {})).rejects.toThrow('session');
+    // Inside run_code, mcp_invoke is replaced with the refusal stub.
+    const refused = await call('mcp_invoke', { tool_name: view.def.name });
+    expect(refused.isError).toBe(true);
+    expect(refused.details).toEqual({ ok: false, errorCode: 'INVALID_ARGUMENT' });
+    expect(refused.text).toContain('This turn has no mcp_invoke.');
+    // Top-level mcp_invoke stays available for direct non-PTC callers.
+    const topMcpInvoke = catalog.tools.find((entry) => entry.def.name === 'mcp_invoke')!;
+    expect(topMcpInvoke).toBeDefined();
     expect(
-      (await call('mcp_invoke', { tool_name: view.def.name })).tool_name,
+      (
+        await topMcpInvoke.impl.execute(
+          { sessionId, turnId: 'synthetic-turn' },
+          { tool_name: view.def.name } as never,
+        )
+      ).tool_name,
     ).toBe(view.def.name);
     expect(
-      (await call('mcp_invoke', { tool_name: modify.def.name })).isError,
+      (
+        await topMcpInvoke.impl.execute(
+          { sessionId, turnId: 'synthetic-turn' },
+          { tool_name: modify.def.name } as never,
+        )
+      ).isError,
     ).toBe(true);
     expect(modifyHandler).not.toHaveBeenCalled();
     expect(writeHandler).not.toHaveBeenCalled();

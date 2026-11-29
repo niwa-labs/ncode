@@ -36,9 +36,11 @@ import { createCodemodeRuntimeTool } from '@mavis/codemode-host';
 import type { NestedToolInvoker } from '@mavis/codemode-host';
 import {
   isPtcScriptsEnabled,
+  isPtcStoreEnabled,
   isRunCodeEnabled,
   type CodemodeBetaFlags,
 } from '../codemode-gate.js';
+import type { PtcSessionStore } from '../execution/ptc-session-store.js';
 import type { IModelCapabilities } from '@mavis/protocol';
 import type { AgentHostTurnCapabilityView } from './turn-capability-lifecycle.js';
 import type { HostCapabilityResolver } from './host-capability/contracts.js';
@@ -127,6 +129,8 @@ export interface BuildLocalTurnToolCatalogInput {
   readonly beta?: CodemodeBetaFlags;
   /** Script roots context for `beta.ptcScripts` (`save_run_code_script`, `run_code({ path, args })`, `import()`). */
   readonly ptcScripts?: BuildPtcScriptRootsInput;
+  /** Persistent session store for `beta.ptcStore` (`store(key, value, desc)` / `load(key)`). */
+  readonly ptcSessionStore?: PtcSessionStore;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly emitDiagnostic?: (type: string, payload: Readonly<Record<string, unknown>>) => void;
   readonly desktopCapabilities?: AgentHostTurnCapabilityView;
@@ -296,6 +300,10 @@ export function buildLocalTurnToolCatalog(
   // Composite callers pass a LIVE reader; the snapshots above stay Turn-stable.
   const liveSessionToolPolicy = input.liveSessionToolPolicy;
   const model = input.llmModel;
+  const ptcTurn =
+    !externalOnly &&
+    sessionPolicyAllows(input.builtinToolAllowlist, 'run_code') &&
+    isRunCodeEnabled(input.beta);
   const plan = externalOnly
     ? { deferred: false as const, inlineTools: mcpEntries.map((entry) => entry.tool) }
     : planMcpDisclosure({ entries: mcpEntries, model, options });
@@ -306,6 +314,7 @@ export function buildLocalTurnToolCatalog(
         createToolSearchTool(plan.index, {
           topKDefault: options.topKDefault,
           topKMax: options.topKMax,
+          ...(ptcTurn ? { ptc: true } : {}),
         }),
         createMcpInvokeTool(plan.deferredRegistry),
         ...threadGoalTools,
@@ -338,6 +347,7 @@ export function buildLocalTurnToolCatalog(
     model,
     options,
     effectivePluginSkills,
+    ...(ptcTurn ? { ptc: true } : {}),
     ...(liveSessionToolPolicy ? { allowsDeferredTool: liveSessionToolPolicy } : {}),
     surface: input.agentProfile?.surface ?? 'interactive',
     ...(input.hostCapabilityRegistry && !externalOnly
@@ -356,21 +366,32 @@ export function buildLocalTurnToolCatalog(
   // OUR run_code gate (K2: beta.runCode or the MCODE_CODEMODE=1 dev hatch —
   // the SAME fact the prompt section renders from): the codemode runtime from
   // @mavis/codemode-host, appended LAST so nested calls resolve against every
-  // other tool in this catalog. Worker sandbox per the accepted decision
-  // (fresh worker+VM per run); scripts get only the injected tools —
-  // no session/store/hidden surfaces, everything routes through ONE invoker.
-  // A session tool policy gates it like any other built-in.
+  // other tool in this catalog. Top-level tools (including mcp_invoke for
+  // direct callers) stay intact; inside run_code, deferred MCP tools are
+  // unpacked under their own names and mcp_invoke is replaced with a refusal stub.
   const finalTools: RuntimeTool[] = [...merged.tools];
-  if (
-    !externalOnly &&
-    sessionPolicyAllows(input.builtinToolAllowlist, 'run_code') &&
-    isRunCodeEnabled(input.beta)
-  ) {
+  if (ptcTurn) {
     const scriptRoots =
       isPtcScriptsEnabled(input.beta) && input.ptcScripts
         ? resolveImportablePtcScriptRoots(input.ptcScripts)
         : undefined;
-    const callable: RuntimeTool[] = finalTools.filter((tool) => tool.def.name !== 'run_code');
+    const ptcStore =
+      isPtcStoreEnabled(input.beta) && input.ptcSessionStore
+        ? input.ptcSessionStore
+        : undefined;
+    const callable: RuntimeTool[] = finalTools.filter(
+      (tool) => tool.def.name !== 'run_code' && tool.def.name !== 'mcp_invoke',
+    );
+    const listedNames = new Set(callable.map((tool) => tool.def.name));
+    if (merged.plan.deferred) {
+      for (const deferredTool of merged.plan.deferredRegistry.values()) {
+        if (listedNames.has(deferredTool.def.name)) continue;
+        listedNames.add(deferredTool.def.name);
+        callable.push(deferredTool);
+      }
+    }
+    const mcpInvokeRefusalStub = createPtcMcpInvokeRefusalTool();
+    callable.push(mcpInvokeRefusalStub);
     if (scriptRoots && input.ptcScripts) {
       const saveTool = createSaveRunCodeScriptTool(createPtcScriptSaveSupport(input.ptcScripts));
       const saveAllowed =
@@ -405,11 +426,13 @@ export function buildLocalTurnToolCatalog(
       const withDesc = withDefaultRunCodeDescription(raw);
       return scriptRoots ? expandRunCodeScriptArguments(withDesc) : withDesc;
     };
+    const runCodeDescription = ptcStore
+      ? 'Run JavaScript that calls other tools. `code` is raw JavaScript run as an async function body in a QuickJS sandbox: top-level await and return work. No Node, file system, network, or timers; only the injected tools are callable via `tools.<name>({...})`. Variables do not persist between run_code calls; store(key, value, desc) keeps a JSON-serializable value for later run_code calls in this session, with an optional one-line desc of what it is for, and load(key) returns a copy, or undefined if missing. Values stored in a call are saved when it finishes, including when it throws; if it is stopped or times out they are discarded. Stored values last until the app restarts. Only the script output reaches the model.'
+      : 'Run JavaScript that calls other tools. `code` is raw JavaScript run as an async function body in a QuickJS sandbox: top-level await and return work. No Node, file system, network, or timers; only the injected tools are callable via `tools.<name>({...})`. Only the script output reaches the model.';
     const runCode: RuntimeTool<typeof runCodeSchema> = {
       def: {
         name: 'run_code',
-        description:
-          'Run JavaScript that calls other tools. `code` is raw JavaScript run as an async function body in a QuickJS sandbox: top-level await and return work. No Node, file system, network, or timers; only the injected tools are callable via `tools.<name>({...})`. Only the script output reaches the model.',
+        description: runCodeDescription,
         schema: runCodeSchema,
         prepareArguments: prepareRunCodeArgs as (args: unknown) => {
           code: string;
@@ -435,9 +458,11 @@ export function buildLocalTurnToolCatalog(
               // The catalog snapshot is per-Turn; the policy is not. Every
               // nested target re-reads the LIVE ceiling, so a narrowing that
               // landed after this Turn's assembly still binds the script.
-              // The assembled gateway checks its resolved operation at dispatch.
-              // All other children are checked here against the actual tool object.
+              // The refusal stub for mcp_invoke always returns its guidance error;
+              // all real targets (including unpacked deferred MCP tools) are
+              // checked here against the actual tool object.
               if (
+                target !== mcpInvokeRefusalStub &&
                 !isMcpInvokeTool(target) &&
                 liveSessionToolPolicy &&
                 !liveSessionToolPolicy(target)
@@ -529,6 +554,13 @@ export function buildLocalTurnToolCatalog(
             invoker,
             sandboxMode: 'worker',
             ...(scriptRoots ? { scriptRoots } : {}),
+            ...(ptcStore
+              ? {
+                  readStore: (toolCtx) => ptcStore.snapshot(toolCtx.sessionId),
+                  onStoreWrites: (toolCtx, writes) =>
+                    ptcStore.commitCodemodeWrites(toolCtx.sessionId, toolCtx.turnId, writes),
+                }
+              : {}),
             // esbuild's source plugin rewrites import.meta.url to the original
             // .ts path, so anchor the bundled worker at the running entry
             // (dist/mcoded.js | dist/cli.js -> dist/codemode-worker.js).
@@ -552,6 +584,28 @@ export function buildLocalTurnToolCatalog(
       merged.plan.deferred,
       options.systemHint,
     ),
+  };
+}
+
+export const PTC_MCP_INVOKE_REFUSAL_MESSAGE =
+  'This turn has no mcp_invoke. A tool found through tool_search is called inside run_code under its own name: await tools["<tool_name>"](args).';
+
+function createPtcMcpInvokeRefusalTool(): RuntimeTool {
+  return {
+    def: {
+      name: 'mcp_invoke',
+      description: PTC_MCP_INVOKE_REFUSAL_MESSAGE,
+      schema: Type.Record(Type.String(), Type.Unknown()),
+    },
+    impl: {
+      execute: async () => ({
+        tool_name: 'mcp_invoke',
+        text: PTC_MCP_INVOKE_REFUSAL_MESSAGE,
+        content: [{ type: 'text', text: PTC_MCP_INVOKE_REFUSAL_MESSAGE }],
+        isError: true,
+        details: { ok: false, errorCode: 'INVALID_ARGUMENT' },
+      }),
+    },
   };
 }
 

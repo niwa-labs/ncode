@@ -1876,6 +1876,8 @@
     "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/plugin-hook-compaction-lifecycle.ts",
     "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/plugin-hook-tool-lifecycle.ts",
     "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/prompt.ts",
+    "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/ptc-session-store.test.ts",
+    "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/ptc-session-store.ts",
     "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/task-output-read.ts",
     "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/turn-checkpoint-policy.test.ts",
     "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/turn-checkpoint-policy.ts",

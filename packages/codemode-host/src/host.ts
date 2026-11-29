@@ -19,6 +19,7 @@ import {
   InlineCodemodeSandbox,
   type CodemodeSandboxOptions,
   type CodemodeScriptRoots,
+  type CodemodeStoreWrites,
   createPtcScriptModuleLoader,
   loadQuickJSWasm,
   parseCodemodeSource,
@@ -68,8 +69,8 @@ export interface CodemodeToolOutput {
   readonly text: string;
   readonly isError: boolean;
   readonly calls: readonly CodemodeNestedCall[];
-  /** `store()` writes of a successful script; persisting them is the host's job. */
-  readonly storeWrites?: { set: Record<string, unknown>; delete: string[] };
+  /** `store()` writes of a completed or guest-error script; persisting them is the host's job. */
+  readonly storeWrites?: CodemodeStoreWrites;
 }
 
 function valueText(value: unknown): string {
@@ -128,7 +129,30 @@ function formatCallSummary(calls: readonly CodemodeNestedCall[]): string {
     .join(', ')}`;
 }
 
-function formatError(result: Extract<CodemodeResult, { ok: false }>, calls: readonly CodemodeNestedCall[]): string {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function findHyphenatedToolAccessHint(
+  code: string,
+  callableTools: readonly CallableToolDeclaration[],
+): string | undefined {
+  for (const tool of callableTools) {
+    if (!tool.name.includes('-')) continue;
+    const pattern = new RegExp(`\\btools\\.${escapeRegExp(tool.name)}(?![A-Za-z0-9_$])`, 'u');
+    if (pattern.test(code)) {
+      return `A tool name containing "-" needs bracket access: JavaScript reads tools.${tool.name} as a subtraction. Write tools[${JSON.stringify(tool.name)}] instead.`;
+    }
+  }
+  return undefined;
+}
+
+function formatError(
+  result: Extract<CodemodeResult, { ok: false }>,
+  calls: readonly CodemodeNestedCall[],
+  code: string,
+  callableTools: readonly CallableToolDeclaration[],
+): string {
   const { error } = result;
   const head =
     error.kind === 'script'
@@ -138,7 +162,11 @@ function formatError(result: Extract<CodemodeResult, { ok: false }>, calls: read
         : error.kind === 'aborted'
           ? `Script aborted: ${error.message}`
           : `Script sandbox failed: ${error.message}`;
-  return `${head}\n\n${formatCallSummary(calls)}`;
+  const hint =
+    error.kind === 'script' ? findHyphenatedToolAccessHint(code, callableTools) : undefined;
+  return hint
+    ? `${head}\n\n${hint}\n\n${formatCallSummary(calls)}`
+    : `${head}\n\n${formatCallSummary(calls)}`;
 }
 
 /**
@@ -196,7 +224,7 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
     scriptTexts.push(valueText(result.value));
   }
   if (!result.ok) {
-    scriptTexts.push(`Script error:\n${formatError(result, nested.calls)}`);
+    scriptTexts.push(`Script error:\n${formatError(result, nested.calls, code, input.callableTools)}`);
   }
   const joined = scriptTexts.join('\n');
   const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -206,10 +234,15 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
     ? `${header}${budgeted.text}\n\n[Full output not persisted: the host owns CAS-spill (W07 zone A).]`
     : `${header}${budgeted.text}`;
 
+  const storeWrites = result.ok
+    ? result.storeWrites
+    : result.error.kind === 'script'
+      ? result.storeWrites
+      : undefined;
   return {
     text,
     isError: !result.ok,
     calls: nested.calls,
-    ...(result.ok ? { storeWrites: result.storeWrites } : {}),
+    ...(storeWrites ? { storeWrites } : {}),
   };
 }

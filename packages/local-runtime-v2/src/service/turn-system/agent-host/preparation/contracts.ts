@@ -234,6 +234,7 @@ export interface LocalAgentProfileSource {
      * prompt section.
      */
     readonly ptcRequested?: boolean;
+    readonly ptcStoreRequested?: boolean;
   }): Promise<LocalAgentExecutionProfile>;
 }
 

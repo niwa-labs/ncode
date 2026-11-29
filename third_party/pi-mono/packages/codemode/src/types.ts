@@ -79,11 +79,13 @@ export interface CodemodeError {
 	stack?: string;
 }
 
-/** Keys the script changed with `store()`. Only successful executions report writes. */
+/** Keys the script changed with `store()`. */
 export interface CodemodeStoreWrites {
 	set: Record<string, unknown>;
 	/** Keys stored as `undefined`. */
 	delete: string[];
+	/** Optional one-line descriptions supplied as the 3rd argument to `store(key, value, desc)`. */
+	descriptions?: Record<string, string>;
 }
 
 /**
@@ -105,6 +107,8 @@ export type CodemodeResult =
 			error: CodemodeError;
 			output: CodemodeOutputItem[];
 			calls: CodemodeCall[];
+			/** Present when the script threw a guest JS error after calling `store()`; omitted on timeout/abort/crash. */
+			storeWrites?: CodemodeStoreWrites;
 			during?: CodemodeDuring;
 	  };
 

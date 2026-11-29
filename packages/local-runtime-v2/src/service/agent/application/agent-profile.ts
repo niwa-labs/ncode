@@ -177,7 +177,9 @@ async function withPtcSection(
   renderInput: ReturnType<typeof toBuiltinRenderInput>,
 ): Promise<ReturnType<typeof toBuiltinRenderInput>> {
   if (input.ptcRequested !== true) return renderInput;
-  return { ...renderInput, ptc: { section: await catalog.renderPtcSection(renderInput) } };
+  const ptcRenderInput =
+    input.ptcStoreRequested === true ? { ...renderInput, ptcStore: true } : renderInput;
+  return { ...renderInput, ptc: { section: await catalog.renderPtcSection(ptcRenderInput) } };
 }
 
 export async function renderAgentProfile(

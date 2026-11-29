@@ -487,6 +487,8 @@ export interface AgentProfileRequest {
    * isPtcTurnEnabled accepts it, exactly as the tool catalog decides from the same Session mode.
    */
   readonly ptcRequested?: boolean;
+  /** True when `beta.ptcStore` is enabled alongside `ptcRequested`. */
+  readonly ptcStoreRequested?: boolean;
 }
 
 export interface AgentCapabilityCeiling {

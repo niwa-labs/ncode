@@ -45,6 +45,7 @@ export function createBuiltinPromptContext(
     // online prompts are shared by every client version, older contexts have
     // no `ptc`, and strict mode throws on `ptc.enabled` when it is missing.
     ptc: { enabled: input.ptc !== undefined, section: input.ptc?.section ?? '' },
+    ptcStore: input.ptcStore === true,
     DATA_DIR: input.dataDirToken ?? '{{DATA_DIR}}',
     ROLE_DIRECTORY: roleDirectoryText(),
   };

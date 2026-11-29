@@ -114,18 +114,30 @@ function parseStoreWrites(json: string): CodemodeStoreWrites {
 	const entries = parseBridgeJson(json, "store writes");
 	if (!Array.isArray(entries)) throw new BridgeError("store writes are not an array");
 	const writes: CodemodeStoreWrites = { set: {}, delete: [] };
+	let descriptions: Record<string, string> | undefined;
 	for (const entry of entries) {
 		if (
 			!Array.isArray(entry) ||
 			typeof entry[0] !== "string" ||
-			(entry.length === 2 ? typeof entry[1] !== "string" : entry.length !== 1)
+			(entry.length === 2
+				? typeof entry[1] !== "string"
+				: entry.length === 3
+					? typeof entry[1] !== "string" || typeof entry[2] !== "string"
+					: entry.length !== 1)
 		) {
 			throw new BridgeError("store writes contain a malformed entry");
 		}
-		const [key, value] = entry as [string, string?];
+		const [key, value, desc] = entry as [string, string?, string?];
 		if (value === undefined) writes.delete.push(key);
-		else writes.set[key] = parseBridgeJson(value, `store value for ${JSON.stringify(key)}`);
+		else {
+			writes.set[key] = parseBridgeJson(value, `store value for ${JSON.stringify(key)}`);
+			if (desc !== undefined) {
+				descriptions ??= {};
+				descriptions[key] = desc;
+			}
+		}
 	}
+	if (descriptions) writes.descriptions = descriptions;
 	return writes;
 }
 
@@ -360,7 +372,8 @@ class Execution {
 	private handleDone(message: Extract<WorkerToHostMessage, { type: "done" }>): void {
 		// Decode everything before finish(), which must not throw once it starts.
 		if (!message.ok) {
-			this.finish(parseScriptError(message.error), undefined, undefined, message.during);
+			const writes = message.writes !== undefined ? parseStoreWrites(message.writes) : undefined;
+			this.finish(parseScriptError(message.error), undefined, writes, message.during);
 			return;
 		}
 		const value = message.value === undefined ? undefined : parseBridgeJson(message.value, "return value");
@@ -431,7 +444,14 @@ class Execution {
 
 		const ended = during === undefined ? {} : { during: { seq: during.seq, issued: during.issued } };
 		const result: CodemodeResult = error
-			? { ok: false, error, output: this.output, calls: this.calls, ...ended }
+			? {
+					ok: false,
+					error,
+					output: this.output,
+					calls: this.calls,
+					...(writes ? { storeWrites: writes } : {}),
+					...ended,
+				}
 			: {
 					ok: true,
 					value,

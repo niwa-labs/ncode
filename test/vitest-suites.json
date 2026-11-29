@@ -244,6 +244,7 @@
       "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/executor.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/llm-logging.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/llm-overflow-recovery.test.ts",
+      "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/ptc-session-store.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/execution/turn-checkpoint-policy.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/preparation/config/environment-prompt-composer.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/agent-host/preparation/inline-media.test.ts",

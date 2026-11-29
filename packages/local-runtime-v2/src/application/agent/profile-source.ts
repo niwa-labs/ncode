@@ -29,7 +29,7 @@ export function createV2AgentProfileSource(
   capabilityProfile: 'cli' | undefined,
 ): LocalAgentProfileSource {
   return {
-    render: async ({ session, agent, agentBinding, promptRead, ptcRequested }) => {
+    render: async ({ session, agent, agentBinding, promptRead, ptcRequested, ptcStoreRequested }) => {
       const definition = requireCurrentDefinition(session, agentBinding);
       const metadata = agent.metadata ?? {};
       // Freeze one config snapshot for the complete profile render so a live
@@ -52,7 +52,7 @@ export function createV2AgentProfileSource(
         memoryEnabled: isCommandLineRuntimeOwner(runtimeOwnerKind) ? false : config.memory?.enabled,
         cronEnabled: !isCommandLineRuntimeOwner(runtimeOwnerKind),
         dataDirToken: config.dataDir,
-        ...turnScopedRequest(promptRead, ptcRequested),
+        ...turnScopedRequest(promptRead, ptcRequested, ptcStoreRequested),
       } as const;
       const profile = await renderProfile(agentService, request, definition);
       return toLocalAgentExecutionProfile(applySourcePromptPolicy(profile, runtimeOwnerKind));
@@ -64,10 +64,15 @@ export function createV2AgentProfileSource(
 function turnScopedRequest(
   promptRead: Parameters<LocalAgentProfileSource['render']>[0]['promptRead'],
   ptcRequested: boolean | undefined,
-): Pick<Parameters<LocalAgentService['renderProfile']>[0], 'promptReadContext' | 'ptcRequested'> {
+  ptcStoreRequested: boolean | undefined,
+): Pick<
+  Parameters<LocalAgentService['renderProfile']>[0],
+  'promptReadContext' | 'ptcRequested' | 'ptcStoreRequested'
+> {
   return {
     ...(promptRead ? { promptReadContext: promptRead } : {}),
     ...(ptcRequested ? { ptcRequested: true } : {}),
+    ...(ptcStoreRequested ? { ptcStoreRequested: true } : {}),
   };
 }
 

@@ -92,17 +92,84 @@ function readSuccessfulTodo(
   message: AgentMessage,
   toolNames: ReadonlyMap<string, string>,
 ): readonly CompactionTodoItem[] | undefined {
-  if (message.role !== 'toolResult' || message.isError) return undefined;
+  if (message.role !== 'toolResult') return undefined;
   const toolName = message.toolName?.toLowerCase() ?? toolNames.get(message.toolCallId);
-  if (toolName !== 'todowrite') return undefined;
   const details = Reflect.get(message, 'details');
+  if (!details || typeof details !== 'object') return undefined;
+
+  if (toolName === 'todowrite') {
+    if (message.isError) return undefined;
+    if (
+      Reflect.get(details, 'cancelled') === true ||
+      Reflect.get(details, 'status') === 'cancelled'
+    ) {
+      return undefined;
+    }
+    return normalizeTodoItems(Reflect.get(details, 'todos'));
+  }
+
+  if (toolName === 'run_code' || toolName === 'codemode') {
+    return readNestedSuccessfulTodo(details);
+  }
+
+  return undefined;
+}
+
+function readNestedSuccessfulTodo(details: object): readonly CompactionTodoItem[] | undefined {
+  // ncode codemode-host format: `details.calls`
+  const calls = Reflect.get(details, 'calls');
+  if (Array.isArray(calls)) {
+    for (let index = calls.length - 1; index >= 0; index -= 1) {
+      const call = calls[index];
+      if (!call || typeof call !== 'object') continue;
+      const name = Reflect.get(call, 'name');
+      if (typeof name !== 'string' || name.toLowerCase() !== 'todowrite') continue;
+      if (Reflect.get(call, 'status') !== 'ok') continue;
+      const todos =
+        Reflect.get(call, 'todos') ??
+        readNestedDetailsTodos(Reflect.get(call, 'details'));
+      const normalized = normalizeTodoItems(todos);
+      if (normalized !== undefined) return normalized;
+    }
+  }
+
+  // Upstream PTC format: `details.ptc.child_calls`
+  const ptc = Reflect.get(details, 'ptc');
+  if (ptc && typeof ptc === 'object') {
+    const childCalls = Reflect.get(ptc, 'child_calls');
+    if (Array.isArray(childCalls)) {
+      for (let index = childCalls.length - 1; index >= 0; index -= 1) {
+        const call = childCalls[index];
+        if (!call || typeof call !== 'object') continue;
+        const name = Reflect.get(call, 'name');
+        if (typeof name !== 'string' || name.toLowerCase() !== 'todowrite') continue;
+        if (
+          Reflect.get(call, 'status') !== 'completed' ||
+          Reflect.get(call, 'is_error') === true ||
+          Reflect.get(call, 'outcome_unknown') === true
+        ) {
+          continue;
+        }
+        const input = Reflect.get(call, 'input');
+        const todos =
+          (input && typeof input === 'object' ? Reflect.get(input, 'todos') : undefined) ??
+          readNestedDetailsTodos(Reflect.get(call, 'details'));
+        const normalized = normalizeTodoItems(todos);
+        if (normalized !== undefined) return normalized;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function readNestedDetailsTodos(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined;
   if (
-    !details ||
-    typeof details !== 'object' ||
-    Reflect.get(details, 'cancelled') === true ||
-    Reflect.get(details, 'status') === 'cancelled'
+    Reflect.get(value, 'cancelled') === true ||
+    Reflect.get(value, 'status') === 'cancelled'
   ) {
     return undefined;
   }
-  return normalizeTodoItems(Reflect.get(details, 'todos'));
+  return Reflect.get(value, 'todos');
 }

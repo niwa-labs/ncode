@@ -31,16 +31,24 @@ export const COMPACTION_CONTINUATION_REMINDER_CUSTOM_TYPE = 'mcode.compaction-co
 const MAX_TRACKED_COMPACTION_IDS = 32;
 
 /** The reminder text of one compaction (the id names the cut). */
-function continuationReminderText(compactionKey: string): string {
+function continuationReminderText(compactionKey: string, ptcStoredValues?: string): string {
+  const ptcBlock = ptcStoredValues ? `\n\n${ptcStoredValues}` : '';
   return (
     `<system-reminder>\n` +
     `The conversation history was compacted (${compactionKey}). The summary above replaces the older context. ` +
-    `Continue the work from where it stopped — do not restart the task and do not repeat completed steps.\n` +
+    `Continue the work from where it stopped — do not restart the task and do not repeat completed steps.` +
+    `${ptcBlock}\n` +
     `</system-reminder>`
   );
 }
 
-export function createCompactionContinuationReminderHook(): PiBeforeLlmCallHook {
+export interface CompactionContinuationReminderOptions {
+  readonly renderPtcStoredValues?: (sessionId: string) => string | undefined;
+}
+
+export function createCompactionContinuationReminderHook(
+  options: CompactionContinuationReminderOptions = {},
+): PiBeforeLlmCallHook {
   const deliveredBySession = new Map<string, Set<string>>();
   return (input) => {
     const summary = readLatestCompactionSummary(input.canonicalMessages);
@@ -53,10 +61,11 @@ export function createCompactionContinuationReminderHook(): PiBeforeLlmCallHook 
       const oldest = delivered.values().next().value;
       if (oldest !== undefined) delivered.delete(oldest);
     }
+    const ptcStoredValues = options.renderPtcStoredValues?.(input.sessionId);
     const marker = {
       role: 'custom' as const,
       customType: COMPACTION_CONTINUATION_REMINDER_CUSTOM_TYPE,
-      content: continuationReminderText(key),
+      content: continuationReminderText(key, ptcStoredValues),
       display: false as const,
       timestamp: Date.now(),
     };

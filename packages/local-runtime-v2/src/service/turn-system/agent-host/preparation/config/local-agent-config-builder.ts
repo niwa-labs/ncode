@@ -32,7 +32,7 @@ import {
   type LocalConversationRuntimeConfig,
 } from '../../../../model-system/index.js';
 import { INSTRUCTIONS_CONTEXT_PREAMBLE } from '../prompt-blocks.js';
-import { isRunCodeEnabled } from '../../codemode-gate.js';
+import { isPtcStoreEnabled, isRunCodeEnabled } from '../../codemode-gate.js';
 import {
   createLocalStaticPromptReader,
   type LocalStaticPromptReader,
@@ -362,7 +362,10 @@ export class LocalAgentConfigBuilder {
       // External-tools-only mode suppresses the tool at the catalog, so the
       // section must not render here either.
       ...(!noBuiltinToolsFromEnv(process.env) && isRunCodeEnabled(this.options.config().beta)
-        ? { ptcRequested: true }
+        ? {
+            ptcRequested: true,
+            ...(isPtcStoreEnabled(this.options.config().beta) ? { ptcStoreRequested: true } : {}),
+          }
         : {}),
     });
     return {

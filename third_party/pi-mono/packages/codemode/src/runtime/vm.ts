@@ -291,7 +291,8 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 							...during,
 						});
 					} else {
-						post({ type: "done", ok: false, error: b.toString(), ...during });
+						const writes = c === undefined || c.isUndefined ? {} : { writes: c.toString() };
+						post({ type: "done", ok: false, error: b.toString(), ...writes, ...during });
 					}
 					break;
 				}

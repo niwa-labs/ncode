@@ -275,6 +275,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	// key -> JSON text. Sizes count key and JSON characters.
 	const stored = new Map(Object.entries(parse(storeJson)));
 	const writes = new Map();
+	const writeDescs = new Map();
 	let storedChars = 0;
 	for (const [key, json] of stored) storedChars += key.length + json.length;
 
@@ -285,13 +286,17 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		if (typeof key !== "string") throw new TypeError(name + "() key must be a string");
 	}
 
-	function store(key, value) {
+	function store(key, value, desc) {
 		checkKey("store", key);
+		if (desc !== undefined && typeof desc !== "string") {
+			throw new TypeError("store() desc must be a string");
+		}
 		const previous = stored.has(key) ? key.length + stored.get(key).length : 0;
 		if (value === undefined) {
 			stored.delete(key);
 			storedChars -= previous;
 			writes.set(key, undefined);
+			writeDescs.delete(key);
 			return;
 		}
 		let json;
@@ -319,6 +324,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		stored.set(key, json);
 		storedChars = next;
 		writes.set(key, json);
+		if (desc !== undefined) writeDescs.set(key, desc);
 	}
 
 	function load(key) {
@@ -329,7 +335,11 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	function serializeWrites() {
 		const entries = [];
-		for (const [key, json] of writes) entries.push(json === undefined ? [key] : [key, json]);
+		for (const [key, json] of writes) {
+			if (json === undefined) entries.push([key]);
+			else if (writeDescs.has(key)) entries.push([key, json, writeDescs.get(key)]);
+			else entries.push([key, json]);
+		}
 		return stringify(entries);
 	}
 
@@ -488,7 +498,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			try {
 				promise = fn(toolsProxy, console);
 			} catch (error) {
-				done(false, describeError(error));
+				done(false, describeError(error), serializeWrites());
 				return;
 			}
 			promiseThen.call(
@@ -498,13 +508,13 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 					try {
 						json = serialize(value);
 					} catch (error) {
-						done(false, describeError(error));
+						done(false, describeError(error), serializeWrites());
 						return;
 					}
 					done(true, json, serializeWrites());
 				},
 				(error) => {
-					done(false, describeError(error));
+					done(false, describeError(error), serializeWrites());
 				},
 			);
 		},
