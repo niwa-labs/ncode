@@ -432,6 +432,7 @@ describe('createContextStructurerExtension', () => {
         NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'off',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '2000',
+        NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS: '1000',
         NCODE_CONTEXT_STRUCTURER_SYNC: '0',
       },
     });
@@ -515,12 +516,12 @@ describe('createContextStructurerExtension', () => {
     expect(serialized).toContain('structured-context-rewrite');
     // Must be dramatically smaller than raw history
     expect(secondDecision.messages.length).toBeLessThan(withNewTail.length);
-    // Telemetry emitted with subtasks + structured/raw token breakdown
+    // Telemetry emitted with subtasks + structured/raw token breakdown + unbroken raw live tail >= minTailTokens
     expect(committed).toHaveLength(1);
     expect(committed[0]?.payload.subtasks).toHaveLength(2);
     expect(committed[0]?.payload.topology).toBe('nested_graph');
     expect((committed[0]?.payload.structuredTokens ?? 0)).toBeGreaterThan(0);
-    expect((committed[0]?.payload.rawTailTokens ?? 0)).toBeGreaterThan(0);
+    expect((committed[0]?.payload.rawTailTokens ?? 0)).toBeGreaterThanOrEqual(1_000);
   });
 
   it('dynamically loads 1 tool on bootstrap, guards TodoWrite until plan exists, and unlocks stage-progress + rewrite tools on calls 2+', async () => {

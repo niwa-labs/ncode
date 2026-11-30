@@ -273,7 +273,7 @@ export function createDaemonAutoSpawnHook(
       // region/buildEnv/dataDir/profile — and the SERVER_MODE gate pinned
       // to `auto` for the child only (the caller's env stays untouched).
       const script = process.argv[1];
-      if (!script) throw new Error('Cannot auto-spawn mcoded: no entry script (process.argv[1]).');
+      if (!script) throw new Error('Cannot auto-spawn ncoded: no entry script (process.argv[1]).');
       // The child inherits the RESOLVED identity, never the wrapper's env
       // (login wave 2026-11-02): a default-identity window (targets.profile
       // === null) under MINIMAX_PROFILE=cedar used to spawn `daemon run
@@ -765,14 +765,14 @@ export class TuiRemoteCliService {
   private waitForClientReady(timeoutMs: number): Promise<void> {
     if (this.client.connectionState === 'ready') return Promise.resolve();
     if (timeoutMs <= 0) {
-      return Promise.reject(new Error(`mcoded client is ${this.client.connectionState}, not ready`));
+      return Promise.reject(new Error(`ncoded client is ${this.client.connectionState}, not ready`));
     }
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         unsubscribe();
         reject(
           new Error(
-            `mcoded client did not become ready within ${timeoutMs}ms (state: ${this.client.connectionState})`,
+            `ncoded client did not become ready within ${timeoutMs}ms (state: ${this.client.connectionState})`,
           ),
         );
       }, timeoutMs);
@@ -781,7 +781,7 @@ export class TuiRemoteCliService {
         clearTimeout(timer);
         unsubscribe();
         if (state === 'ready') resolve();
-        else reject(new Error('mcoded client closed while waiting for the reconnect'));
+        else reject(new Error('ncoded client closed while waiting for the reconnect'));
       });
     });
   }

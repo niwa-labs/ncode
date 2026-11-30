@@ -42,6 +42,8 @@ export interface ContextStructurerConfig {
   readonly maxMustKeepSteps: number;
   /** Minimum recent raw steps preserved verbatim as the live tail. */
   readonly minTailSteps: number;
+  /** Minimum recent raw tokens preserved verbatim (whole unbroken messages) as the live tail. */
+  readonly minTailTokens: number;
 }
 
 export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
@@ -56,7 +58,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   retention: 'r2',
   bootstrapMode: 'async',
   bootstrapEffort: 'high',
-  /** Calibrated on 16 real full runs: ~3-4 tool calls (~7.5k msg tok) keeps progress bar live; ~12 tool calls (~32k msg tok + ~13k sys = ~45k total) hits first rewrite right before raw drift. */
+  /** Calibrated on 16 real full runs: ~3-4 tool calls (~7.5k msg tok) keeps progress bar live; ~12 tool calls (~32k msg tok + ~13k sys = ~45k total) hits first rewrite while keeping >= 12k raw tail verbatim. */
   stageUpdateTokens: 7_500,
   triggerTokens: 32_000,
   flushTokens: 18_000,
@@ -66,6 +68,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   helperEffort: 'medium',
   maxMustKeepSteps: 3,
   minTailSteps: 3,
+  minTailTokens: 12_000,
 };
 
 const VALID_MODES = new Set<ContextRewriteMode>(['living', 'shelf', 'tree_fold']);
@@ -247,6 +250,11 @@ export function resolveContextStructurerConfig(
       env.NCODE_CONTEXT_STRUCTURER_TAIL_STEPS,
       CONTEXT_STRUCTURER_DEFAULTS.minTailSteps,
       1,
+    ),
+    minTailTokens: parsePosIntEnv(
+      env.NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS,
+      CONTEXT_STRUCTURER_DEFAULTS.minTailTokens,
+      0,
     ),
   };
 }

@@ -189,7 +189,7 @@ async function runForeground(
       }),
   });
   await handle.done;
-  return `mcoded stopped (socket ${handle.daemon.socketPath})`;
+  return `ncoded stopped (socket ${handle.daemon.socketPath})`;
 }
 
 /** `daemon status`: manifest + live hello probe of the control root. */
@@ -234,7 +234,7 @@ async function status(
   const staleLockLine = staleLock ? staleLockAdvice(staleLock.holderPid, targets.profile) : null;
   if (!manifest) {
     return [
-      `mcoded is not running`,
+      `ncoded is not running`,
       `  control root: ${targets.controlRoot}`,
       `  data dir:     ${targets.dataDir}`,
       ...(legacyDataPath ? [`  legacy daemon data present: ${legacyDataPath} (not used)`] : []),
@@ -252,7 +252,7 @@ async function status(
         ? ''
         : ` (your env: region=${callerEnv.region} buildEnv=${callerEnv.buildEnv})`;
     return [
-      `mcoded is running (state: ${manifest.state})`,
+      `ncoded is running (state: ${manifest.state})`,
       `  pid:        ${manifest.pid}`,
       `  socket:     ${manifest.socketPath}`,
       `  data dir:   ${manifest.dataDir}`,
@@ -264,7 +264,7 @@ async function status(
     ].join('\n');
   }
   return [
-    `mcoded is not responding (manifest state: ${manifest.state})`,
+    `ncoded is not responding (manifest state: ${manifest.state})`,
     `  pid:      ${manifest.pid} (${isPidAlive(manifest.pid) ? 'alive but not answering' : 'gone'})`,
     `  socket:   ${manifest.socketPath}`,
     `  error:    ${probe && !probe.ok ? probe.error : 'probe not attempted'}`,
@@ -295,7 +295,7 @@ function staleMcodedLock(controlRoot: string): { holderPid: number | null } | nu
 
 /** The owner-mandated advice line naming the exact recovery command. */
 function staleLockAdvice(holderPid: number | null, profile: string | null): string {
-  const recoverCommand = `mcode daemon recover${profile ? ` --profile ${profile}` : ''}`;
+  const recoverCommand = `ncode daemon recover${profile ? ` --profile ${profile}` : ''}`;
   return holderPid === null
     ? `stale lock (unparsable record) — run \`${recoverCommand}\``
     : `stale lock from dead pid ${holderPid} — run \`${recoverCommand}\``;
@@ -324,7 +324,7 @@ async function recover(targets: DaemonTargets): Promise<string> {
     return [
       `nothing recovered — mcoded.lock is held by LIVE pid ${holderPid}`,
       ...lines,
-      `  a live daemon owns this root; use \`mcode daemon stop\` instead`,
+      `  a live daemon owns this root; use \`ncode daemon stop\` instead`,
     ].join('\n');
   }
 
@@ -366,7 +366,7 @@ async function recover(targets: DaemonTargets): Promise<string> {
   }
   lines.push(`  ${socketHandled}`);
 
-  return [`mcoded recover report`, ...lines].join('\n');
+  return [`ncoded recover report`, ...lines].join('\n');
 }
 
 /**
@@ -387,7 +387,7 @@ export class DaemonDrainRefusalError extends Error {
 async function stop(targets: DaemonTargets, options: RunMcodeDaemonCommandOptions): Promise<string> {
   const manifest = readDaemonManifest(targets.controlRoot);
   if (!manifest) {
-    return `mcoded is not running (no daemon manifest in ${targets.controlRoot})`;
+    return `ncoded is not running (no daemon manifest in ${targets.controlRoot})`;
   }
   // Fail-closed drain guard: live runs refuse the shutdown without --force.
   const busy = await activeRunsRefusal(targets, manifest, options.request.force, 'stop');
@@ -401,11 +401,11 @@ async function stop(targets: DaemonTargets, options: RunMcodeDaemonCommandOption
     env: daemonEnvIdentity(manifest),
     timeoutMs: 10_000,
   });
-  if (outcome.ok) return `mcoded stopped (pid ${manifest.pid})`;
+  if (outcome.ok) return `ncoded stopped (pid ${manifest.pid})`;
   if (outcome.errno === 'ENOENT' || outcome.errno === 'ECONNREFUSED') {
-    return `mcoded is not running (socket ${manifest.socketPath} does not answer)`;
+    return `ncoded is not running (socket ${manifest.socketPath} does not answer)`;
   }
-  throw new Error(`Failed to stop mcoded: ${outcome.errorCode ?? ''} ${outcome.error}`.trim());
+  throw new Error(`Failed to stop ncoded: ${outcome.errorCode ?? ''} ${outcome.error}`.trim());
 }
 
 /**
@@ -442,9 +442,9 @@ async function activeRunsRefusal(
   if (!active.ok) {
     if (active.errno === 'ENOENT' || active.errno === 'ECONNREFUSED') return undefined;
     return [
-      `cannot verify mcoded (pid ${manifest.pid}) is idle; refusing to ${action} without --force`,
+      `cannot verify ncoded (pid ${manifest.pid}) is idle; refusing to ${action} without --force`,
       `  status probe failed: ${active.errorCode ? `${active.errorCode}: ` : ''}${active.error}`,
-      `Use \`mcode daemon ${action} --force\` to stop anyway (active runs would be killed).`,
+      `Use \`ncode daemon ${action} --force\` to stop anyway (active runs would be killed).`,
     ].join('\n');
   }
   if (active.data.runs.length > 0) {
@@ -452,10 +452,10 @@ async function activeRunsRefusal(
       (run) => `  ${run.sessionId} running ${formatRunElapsed(run.elapsedMs)} (${run.method})`,
     );
     return [
-      `mcoded has ${active.data.runs.length} active run${active.data.runs.length === 1 ? '' : 's'}; ` +
+      `ncoded has ${active.data.runs.length} active run${active.data.runs.length === 1 ? '' : 's'}; ` +
         `refusing to ${action} without --force`,
       ...runs,
-      `Use \`mcode daemon ${action} --force\` to stop anyway (active runs will be killed).`,
+      `Use \`ncode daemon ${action} --force\` to stop anyway (active runs will be killed).`,
     ].join('\n');
   }
   if (!active.data.activeRunsReported) {
@@ -464,17 +464,17 @@ async function activeRunsRefusal(
     const activeTurns = active.data.activeTurns;
     if (activeTurns === undefined) {
       return [
-        `cannot verify mcoded (pid ${manifest.pid}) is idle; refusing to ${action} without --force`,
+        `cannot verify ncoded (pid ${manifest.pid}) is idle; refusing to ${action} without --force`,
         `  the daemon reported neither activeRuns nor activeTurns`,
-        `Use \`mcode daemon ${action} --force\` to stop anyway (active runs would be killed).`,
+        `Use \`ncode daemon ${action} --force\` to stop anyway (active runs would be killed).`,
       ].join('\n');
     }
     if (activeTurns > 0) {
       return [
-        `mcoded has ${activeTurns} active turn${activeTurns === 1 ? '' : 's'}; ` +
+        `ncoded has ${activeTurns} active turn${activeTurns === 1 ? '' : 's'}; ` +
           `refusing to ${action} without --force`,
         `  (the daemon did not report the per-run list)`,
-        `Use \`mcode daemon ${action} --force\` to stop anyway (active runs will be killed).`,
+        `Use \`ncode daemon ${action} --force\` to stop anyway (active runs will be killed).`,
       ].join('\n');
     }
   }
@@ -507,7 +507,7 @@ async function restart(
       timeoutMs: 10_000,
     });
     if (!outcome.ok && outcome.errno !== 'ENOENT' && outcome.errno !== 'ECONNREFUSED') {
-      throw new Error(`Failed to stop the previous mcoded: ${outcome.error}`);
+      throw new Error(`Failed to stop the previous ncoded: ${outcome.error}`);
     }
     await waitForSocketGone(manifest.socketPath, previousEnv, options);
   }
@@ -621,12 +621,12 @@ async function restart(
       throw new Error(`${ready.error}. See ${logPath}`);
     }
     throw new Error(
-      `mcoded did not become ready within ${options.request.waitTimeoutMs ?? DEFAULT_RESTART_WAIT_TIMEOUT_MS} ms: ` +
+      `ncoded did not become ready within ${options.request.waitTimeoutMs ?? DEFAULT_RESTART_WAIT_TIMEOUT_MS} ms: ` +
         `${ready.error}. See ${logPath}`,
     );
   }
   const fresh = readDaemonManifest(targets.controlRoot);
-  return `mcoded restarted (pid ${fresh?.pid ?? '?'}, socket ${ready.socketPath})`;
+  return `ncoded restarted (pid ${fresh?.pid ?? '?'}, socket ${ready.socketPath})`;
 }
 
 interface SpawnChildExit {
@@ -709,10 +709,10 @@ async function waitForReadiness(
         if (finalProbe.ok) return { ok: true, socketPath: finalManifest.socketPath };
       }
       const exitDetail = exit.error
-        ? `mcoded failed to start: ${exit.error.message}`
+        ? `ncoded failed to start: ${exit.error.message}`
         : exit.signal
-          ? `mcoded exited on ${exit.signal} before it became ready`
-          : `mcoded exited with code ${exit.code ?? 'unknown'} before it became ready`;
+          ? `ncoded exited on ${exit.signal} before it became ready`
+          : `ncoded exited with code ${exit.code ?? 'unknown'} before it became ready`;
       return { ok: false, exitedBeforeReady: true, error: exitDetail };
     }
     const now = Date.now();

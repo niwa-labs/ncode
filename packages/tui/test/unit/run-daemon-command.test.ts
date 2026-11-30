@@ -168,7 +168,7 @@ describe('mcode daemon status', () => {
       request: { action: 'status' },
       ...commandOptions(home),
     });
-    expect(report).toContain('mcoded is running');
+    expect(report).toContain('ncoded is running');
     expect(report).toContain('state: ready');
 
     const json = JSON.parse(
@@ -225,7 +225,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
     });
     await Promise.all(boots);
 
-    expect(report).toContain('mcoded restarted');
+    expect(report).toContain('ncoded restarted');
     expect(spawned).toHaveLength(1);
     const { argv, env } = spawned[0] as { argv: readonly string[]; env: NodeJS.ProcessEnv };
     // §4.6.2 п.2 start shape: this CLI relaunches itself as `daemon run`.
@@ -261,7 +261,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
     });
     await Promise.all(boots);
-    expect(report).toContain('mcoded restarted');
+    expect(report).toContain('ncoded restarted');
   }, 60_000);
 
   // Regression (round-2 review, exit 13): the REAL defaultSleep must keep the
@@ -469,7 +469,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
     });
     await Promise.all(boots);
-    expect(report).toContain('mcoded restarted');
+    expect(report).toContain('ncoded restarted');
     // The spawn pins the CALLER's resolved region, not the old daemon's cn.
     expect(spawned[0]?.env['MAVIS_REGION']).toBe('en');
     // The cn life drained gracefully (its manifest identity was accepted).
@@ -525,7 +525,7 @@ describe('daemon management: the manifest env identity (U2, opus 2026-11-02)', (
       request: { action: 'stop' },
       ...commandOptions(home),
     });
-    expect(report).toContain(`mcoded stopped (pid ${manifest.pid})`);
+    expect(report).toContain(`ncoded stopped (pid ${manifest.pid})`);
     // The graceful shutdown finished (drain + manifest finalize) and the
     // socket file is gone. The manifest pid is this in-process harness's own
     // pid, so `handle.done` — not an OS-pid poll — is the "pid exited" proof.
@@ -542,7 +542,7 @@ describe('daemon management: the manifest env identity (U2, opus 2026-11-02)', (
       request: { action: 'status' },
       ...commandOptions(home),
     });
-    expect(report).toContain('mcoded is running');
+    expect(report).toContain('ncoded is running');
     expect(report).toContain('region=cn buildEnv=prod (your env: region=en buildEnv=prod)');
 
     const json = JSON.parse(
@@ -577,7 +577,7 @@ describe('daemon management: the manifest env identity (U2, opus 2026-11-02)', (
         request: { action: 'stop' },
         ...commandOptions(home),
       });
-      expect(report).toContain('mcoded stopped');
+      expect(report).toContain('ncoded stopped');
     } finally {
       process.env['MAVIS_REGION'] = 'en';
     }
@@ -733,7 +733,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
       );
       expect(refusal.report).toContain('refusing to stop without --force');
       expect(refusal.report).toContain('sess-live-2543 running');
-      expect(refusal.report).toContain('mcode daemon stop --force');
+      expect(refusal.report).toContain('ncode daemon stop --force');
       // Nothing was killed: the daemon still answers its handshake.
       const probe = await helloDaemon(handle.daemon.socketPath, {
         token: readDaemonToken(handle.controlRoot),
@@ -756,7 +756,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
         request: { action: 'stop', force: true },
         ...commandOptions(home),
       });
-      expect(report).toContain('mcoded stopped');
+      expect(report).toContain('ncoded stopped');
       await handle.done;
     } finally {
       client.close();
@@ -781,7 +781,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
       request: { action: 'stop' },
       ...commandOptions(home),
     });
-    expect(report).toContain('mcoded stopped');
+    expect(report).toContain('ncoded stopped');
     await handle.done;
   }, 30_000);
 
@@ -802,7 +802,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
       );
       expect(refusal.report).toContain('refusing to restart without --force');
       expect(refusal.report).toContain('sess-restart-guard running');
-      expect(refusal.report).toContain('mcode daemon restart --force');
+      expect(refusal.report).toContain('ncode daemon restart --force');
       // The refusal precedes the whole orchestration: no child was spawned.
       expect(spawned).toHaveLength(0);
       const probe = await helloDaemon(handle.daemon.socketPath, {
@@ -829,7 +829,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
         spawnDaemon,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
       });
-      expect(report).toContain('mcoded restarted');
+      expect(report).toContain('ncoded restarted');
       await Promise.all(boots);
     } finally {
       client.close();
@@ -860,7 +860,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
     );
 
     expect(err).toBeInstanceOf(Error);
-    expect(err?.message).toContain('mcoded exited with code 2 before it became ready');
+    expect(err?.message).toContain('ncoded exited with code 2 before it became ready');
     expect(err?.message).not.toContain('did not become ready within 20000 ms');
     expect(sleep).not.toHaveBeenCalled();
   });
@@ -883,7 +883,7 @@ describe('daemon stop/restart: the live-runs drain guard (--force)', () => {
     );
 
     expect(err).toBeInstanceOf(Error);
-    expect(err?.message).toContain('mcoded exited on SIGKILL before it became ready');
+    expect(err?.message).toContain('ncoded exited on SIGKILL before it became ready');
     expect(sleep).not.toHaveBeenCalled();
   });
 });
@@ -1002,7 +1002,7 @@ describe('daemon drain guard: fail-closed probe outcomes', () => {
       );
       expect(err).toBeInstanceOf(DaemonDrainRefusalError);
       expect((err as DaemonDrainRefusalError).report).toContain(
-        'cannot verify mcoded (pid',
+        'cannot verify ncoded (pid',
       );
       expect((err as DaemonDrainRefusalError).report).toContain('refusing to stop without --force');
     });
@@ -1051,7 +1051,7 @@ describe('daemon drain guard: fail-closed probe outcomes', () => {
         request: { action: 'stop' },
         ...commandOptions(home),
       });
-      expect(report).toContain('mcoded stopped');
+      expect(report).toContain('ncoded stopped');
     });
   }, 30_000);
 
@@ -1076,7 +1076,7 @@ describe('daemon drain guard: fail-closed probe outcomes', () => {
       request: { action: 'stop' },
       ...commandOptions(home),
     });
-    expect(report).toContain('mcoded is not running');
+    expect(report).toContain('ncoded is not running');
   }, 30_000);
 });
 
@@ -1110,9 +1110,9 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
       request: { action: 'status' },
       ...commandOptions(home),
     });
-    expect(report).toContain('mcoded is not running');
+    expect(report).toContain('ncoded is not running');
     expect(report).toContain(`stale lock from dead pid ${dead}`);
-    expect(report).toContain('mcode daemon recover');
+    expect(report).toContain('ncode daemon recover');
 
     const json = JSON.parse(
       await runMcodeDaemonCommand({
@@ -1195,7 +1195,7 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
       ...commandOptions(home),
     });
     expect(report).toContain('stale lock from dead pid');
-    expect(report).toContain('mcode daemon recover --profile work');
+    expect(report).toContain('ncode daemon recover --profile work');
   }, 30_000);
 });
 

@@ -57,6 +57,7 @@ const result = await build({
     'mcode-tools': 'packages/tui/src/cli/mcode-tools-entry.ts',
     'matrix-mcp-stdio': 'packages/agent-tools/src/desktop/matrix-mcp-stdio.ts',
     mcoded: 'packages/mcoded/src/daemon-entry.ts',
+    ncoded: 'packages/mcoded/src/daemon-entry.ts',
     // History-import CLI (integration plan R6): launched through
     // `scripts/history-import.mjs`, which resolves exactly this file.
     'history-import': 'packages/legacy-history/src/history-import-cli.ts',
@@ -114,7 +115,7 @@ for (const name of ["seccomp", "srt-win", "java-proxy-agent"]) {
 chmodSync(path.join(outdir, "cli.js"), 0o755);
 await copyMcodeToolsArtifact(root, outdir);
 cpSync(path.join(root, 'packages/tui/src/cli/mcode-tools-launchers'), path.join(outdir, 'internal-bin'), { recursive: true });
-for (const name of ['internal-bin/mcode-tools', 'mcode-tools.js', 'matrix-mcp-stdio.js', 'mcoded.js', 'history-import.js'])
+for (const name of ['internal-bin/mcode-tools', 'mcode-tools.js', 'matrix-mcp-stdio.js', 'mcoded.js', 'ncoded.js', 'history-import.js'])
   chmodSync(path.join(outdir, name), 0o755);
 writeFileSync(
   path.join(outdir, "metafile.json"),

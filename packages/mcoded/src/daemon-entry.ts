@@ -93,6 +93,6 @@ export async function mcodedDaemonEntry(
 }
 
 mcodedDaemonEntry().catch((error: unknown) => {
-	log.error('mcoded: startup failed', { err: error });
+	log.error('ncoded: startup failed', { err: error });
 	process.exitCode = MCODED_START_FAILURE_EXIT_CODE;
 });

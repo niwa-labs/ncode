@@ -60,7 +60,7 @@ export class McodedCrashLoopError extends Error {
 		logPath?: string,
 	) {
 		super(
-			`mcoded crash-loop: ${decision.crashes} daemon starts failed within ` +
+			`ncoded crash-loop: ${decision.crashes} daemon starts failed within ` +
 				`${Math.round(decision.windowMs / 1000)}s; auto-spawn stopped. ` +
 				// Design 15: log rotation (mcoded.log.1…) can move the crash
 				// trace into a previous generation — point at it too.

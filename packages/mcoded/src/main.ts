@@ -93,12 +93,12 @@ export async function mcodedMain(options: McodedMainOptions = {}): Promise<Mcode
 	});
 
 	const shutdown = (): void => {
-		void daemon.shutdown().then(() => sink(`mcoded: shutdown complete (${daemon.socketPath})`));
+		void daemon.shutdown().then(() => sink(`ncoded: shutdown complete (${daemon.socketPath})`));
 	};
 	process.once('SIGTERM', shutdown);
 	process.once('SIGINT', shutdown);
 
 	await daemon.start();
-	sink(`mcoded: listening on ${daemon.socketPath}${daemon.isAdopted ? ' (adopted fd)' : ''}`);
+	sink(`ncoded: listening on ${daemon.socketPath}${daemon.isAdopted ? ' (adopted fd)' : ''}`);
 	return daemon;
 }

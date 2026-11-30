@@ -303,6 +303,41 @@ function ensureToolRoundIntegrity(
   }
 }
 
+/**
+ * Walks backwards from the end of `canonicalMessages`, keeping WHOLE unbroken messages
+ * (never truncating or splitting mid-message or mid-tool-round) until the verbatim live
+ * tail holds at least `minTailTokens` raw tokens AND at least `minTailSteps * 2` messages.
+ * Always leaves index 0 (initial user prompt) outside the tail boundary.
+ */
+function computeRawTailFloor(
+  canonicalMessages: readonly AgentMessage[],
+  minTailTokens: number,
+  minTailSteps: number,
+): number {
+  const minCount = Math.max(2, minTailSteps * 2);
+  let tailTokens = 0;
+  let tailCount = 0;
+  let floor = canonicalMessages.length;
+
+  for (let i = canonicalMessages.length - 1; i >= 1; i -= 1) {
+    const msg = canonicalMessages[i]!;
+    floor = i;
+    if (!isRewriteMessage(msg) && !isStageMessage(msg)) {
+      tailTokens += estimateTokens([msg]);
+      tailCount += 1;
+    }
+    if (tailCount >= minCount && tailTokens >= minTailTokens) {
+      break;
+    }
+  }
+
+  // Snap backwards so the live tail never begins on an orphaned `toolResult`.
+  while (floor > 1 && isToolResultMessage(canonicalMessages[floor]!)) {
+    floor -= 1;
+  }
+  return Math.max(1, floor);
+}
+
 function buildRewrittenMessages(input: {
   readonly canonicalMessages: readonly AgentMessage[];
   readonly state: StructurerPersistedState;
@@ -342,14 +377,17 @@ function buildRewrittenMessages(input: {
     }
   }
 
-  // 3. Always preserve the live tail: everything appended after `snapshotMessageCount`,
-  //    plus at least `minTailSteps` most recent messages.
-  const tailFloor = Math.max(
-    0,
-    Math.min(snapshotMessageCount, canonicalMessages.length - config.minTailSteps * 2),
+  // 3. Always preserve the unbroken raw live tail: everything appended after `snapshotMessageCount`,
+  //    AND at least `minTailTokens` / `minTailSteps` most recent whole messages so the model's train
+  //    of thought flows without interruption.
+  const tokenTailFloor = computeRawTailFloor(
+    canonicalMessages,
+    config.minTailTokens,
+    config.minTailSteps,
   );
+  const tailFloor = Math.max(0, Math.min(snapshotMessageCount, tokenTailFloor));
   for (let i = tailFloor; i < canonicalMessages.length; i += 1) {
-    if (!isRewriteMessage(canonicalMessages[i]!)) {
+    if (!isRewriteMessage(canonicalMessages[i]!) && !isStageMessage(canonicalMessages[i]!)) {
       keepIndexes.add(i);
     }
   }
@@ -842,9 +880,14 @@ export function createContextStructurerExtension(
         const rewriteDeltaTokens = estimateTokens(rewriteDeltaMessages);
         const rewriteThreshold =
           persisted && persisted.flushCount > 0 ? config.flushTokens : config.triggerTokens;
+        const compactEndIdx = computeRawTailFloor(
+          hookInput.canonicalMessages,
+          config.minTailTokens,
+          config.minTailSteps,
+        );
         const shouldRunFullRewrite =
           config.rewriteEnabled &&
-          endIdx > rewriteStartIdx + config.minTailSteps &&
+          compactEndIdx > rewriteStartIdx &&
           rewriteDeltaTokens >= rewriteThreshold;
 
         const ingestDeltaMessages = hookInput.canonicalMessages.slice(ingestStartIdx, endIdx);
@@ -859,16 +902,27 @@ export function createContextStructurerExtension(
           return { type: 'continue' };
         }
 
-        const deltaStartForCompanion = ingestStartIdx < endIdx ? ingestStartIdx : rewriteStartIdx;
-        const { text: deltaText, stepRange } = formatMessagesDeltaForStructurer(
+        const targetEndIdx = shouldRunFullRewrite ? compactEndIdx : endIdx;
+        const deltaStartForCompanion = ingestStartIdx < targetEndIdx ? ingestStartIdx : rewriteStartIdx;
+        const formatted = formatMessagesDeltaForStructurer(
           hookInput.canonicalMessages,
           deltaStartForCompanion,
-          endIdx,
+          targetEndIdx,
         );
+        const deltaText =
+          formatted.text.trim().length > 0
+            ? formatted.text
+            : shouldRunFullRewrite
+              ? `All raw steps up to ${formatted.stepRange[1]} were already ingested during stage tracking. Emit the consolidated structured working state covering everything before the live tail.`
+              : '';
+        const stepRange = formatted.stepRange;
         if (!deltaText.trim()) return { type: 'continue' };
 
         const tokensBefore = estimateTokens(hookInput.canonicalMessages);
-        const snapshotEntryId = messageIdOf(hookInput.canonicalMessages[endIdx - 1]!, endIdx - 1);
+        const snapshotEntryId = messageIdOf(
+          hookInput.canonicalMessages[targetEndIdx - 1]!,
+          targetEndIdx - 1,
+        );
         const llm = await resolveLlmEnv();
 
         if (shouldRunStageUpdate) {
@@ -934,7 +988,7 @@ export function createContextStructurerExtension(
               originalPrompt,
               deltaText,
               deltaStepRange: stepRange,
-              snapshotMessageCount: endIdx,
+              snapshotMessageCount: targetEndIdx,
               snapshotEntryId,
               llm,
             });
@@ -954,7 +1008,7 @@ export function createContextStructurerExtension(
             hookInput,
             config,
             flush,
-            snapshotMessageCount: endIdx,
+            snapshotMessageCount: targetEndIdx,
             snapshotEntryId,
             tokensBefore,
           });
@@ -962,7 +1016,7 @@ export function createContextStructurerExtension(
 
         const job: PendingRewriteJob = {
           kind: 'context_rewrite',
-          snapshotMessageCount: endIdx,
+          snapshotMessageCount: targetEndIdx,
           snapshotEntryId,
           tokensBefore,
           promise: runFlush().then((res) => {

@@ -64,7 +64,7 @@ export type TuiSessionToolPolicyBindResult =
  */
 export class TuiSessionToolPolicyUnsupportedError extends Error {
   constructor(cause?: unknown) {
-    super('runtime does not support per-session tool policy; restart mcoded');
+    super('runtime does not support per-session tool policy; restart ncoded');
     this.name = 'TuiSessionToolPolicyUnsupportedError';
     if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
   }
@@ -77,7 +77,7 @@ export class TuiSessionToolPolicyUnsupportedError extends Error {
  */
 export class TuiSessionPermissionModeUnsupportedError extends Error {
   constructor(cause?: unknown) {
-    super('runtime does not support per-session permissionMode; restart mcoded');
+    super('runtime does not support per-session permissionMode; restart ncoded');
     this.name = 'TuiSessionPermissionModeUnsupportedError';
     if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
   }
