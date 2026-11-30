@@ -210,8 +210,8 @@ export class ContextStructurerSessionManager {
   }
 
   async save(state: StructurerPersistedState): Promise<void> {
-    this.cache.set(state.mainSessionId, state);
     await replaceFileAtomically(this.statePath(state.mainSessionId), JSON.stringify(state));
+    this.cache.set(state.mainSessionId, state);
   }
 
   /**

@@ -412,12 +412,20 @@ describe('createContextStructurerExtension', () => {
       } as unknown as AgentMessage,
     ];
 
-    // Call 2: barrier commits cleanly, keeping user anchor + custom rewrite block + S02 must_keep + live tail!
-    const secondDecision = await hook!({
+    // Call 2: wait deterministically for the background flush to complete and commit at the turn barrier!
+    let secondDecision = await hook!({
       ...baseInput,
       messages: withNewTail,
       canonicalMessages: withNewTail,
     });
+    for (let attempt = 0; attempt < 200 && secondDecision?.type === 'continue'; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+      secondDecision = await hook!({
+        ...baseInput,
+        messages: withNewTail,
+        canonicalMessages: withNewTail,
+      });
+    }
     expect(secondDecision?.type).toBe('replaceMessages');
     if (secondDecision?.type !== 'replaceMessages') return;
 
