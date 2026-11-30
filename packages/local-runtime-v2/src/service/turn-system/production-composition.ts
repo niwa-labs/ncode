@@ -1058,27 +1058,40 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
       resolveStructurerHelperModel(options, { sessionId, modelSpec }),
     onRewriteCommitted: (event) => {
       const timestamp = (options.nowMs ?? Date.now)();
+      const isFullRewrite = event.kind === 'context_rewrite';
       const message = {
-        msg_id: `context-rewrite-${event.payload.flushCount}-${timestamp}`,
-        role: 'assistant',
-        kind: 'compaction',
+        msg_id: isFullRewrite
+          ? `context-rewrite-${event.payload.flushCount}-${timestamp}`
+          : `context-structurer-latest`,
+        role: isFullRewrite ? 'assistant' : 'system',
+        kind: isFullRewrite ? 'compaction' : 'context_structurer_state',
         timestamp,
         content: event.summary,
         metadata: {
-          compactionId: `context-rewrite-${event.payload.flushCount}`,
-          summary: event.summary,
-          messagesBefore: event.messagesBefore,
-          messagesAfter: event.messagesAfter,
-          tokensBefore: event.payload.tokensBefore,
-          tokensAfter: event.payload.tokensAfter,
+          ...(isFullRewrite
+            ? {
+                compactionId: `context-rewrite-${event.payload.flushCount}`,
+                summary: event.summary,
+                messagesBefore: event.messagesBefore,
+                messagesAfter: event.messagesAfter,
+                tokensBefore: event.payload.tokensBefore,
+                tokensAfter: event.payload.tokensAfter,
+              }
+            : {
+                summary: event.summary,
+              }),
           contextRewrite: event.payload,
         },
-        context_usage: {
-          contextWindowTokens: event.contextWindowTokens,
-          usedTokens: event.payload.tokensAfter ?? 0,
-          totalCountSource: 'LOCAL_ESTIMATE',
-          components: [{ kind: 'MESSAGES', tokens: event.payload.tokensAfter ?? 0 }],
-        },
+        ...(isFullRewrite
+          ? {
+              context_usage: {
+                contextWindowTokens: event.contextWindowTokens,
+                usedTokens: event.payload.tokensAfter ?? 0,
+                totalCountSource: 'LOCAL_ESTIMATE',
+                components: [{ kind: 'MESSAGES', tokens: event.payload.tokensAfter ?? 0 }],
+              },
+            }
+          : {}),
       } as const;
       void options.sessions.repositories.messages
         .upsert({
@@ -1093,20 +1106,23 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
             'context-structurer failed to persist display rewrite record',
           );
         });
+      if (isFullRewrite) {
+        options.sessions.stream.write({
+          identity: `context-rewrite:${event.sessionId}:${event.payload.flushCount}:${timestamp}`,
+          sessionId: event.sessionId,
+          turnId: event.turnId,
+          kind: 'message-committed',
+          data: { messages: [message] },
+        });
+      }
       options.sessions.stream.write({
-        identity: `context-rewrite:${event.sessionId}:${event.payload.flushCount}:${timestamp}`,
-        sessionId: event.sessionId,
-        turnId: event.turnId,
-        kind: 'message-committed',
-        data: { messages: [message] },
-      });
-      options.sessions.stream.write({
-        identity: `context-rewrite-event:${event.sessionId}:${event.payload.flushCount}:${timestamp}`,
+        identity: `context-rewrite-event:${event.sessionId}:${event.kind}:${event.payload.flushCount}:${timestamp}`,
         sessionId: event.sessionId,
         turnId: event.turnId,
         kind: 'runtime-event',
         data: {
           type: 'context_rewrite',
+          kind: event.kind,
           summary: event.summary,
           contextRewrite: event.payload,
         },

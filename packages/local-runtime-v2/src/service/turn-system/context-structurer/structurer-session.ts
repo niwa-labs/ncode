@@ -26,9 +26,14 @@ import { createLogger } from '@mavis/logging';
 import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
 import type { ContextStructurerConfig, StructurerEffort } from './config.js';
 import {
+  INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,
+  UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
   extractMustKeepSteps,
+  extractOutOfScope,
+  extractStageTransition,
+  extractStagesFromPlanOutput,
   extractSubtasksFromStructuredOutput,
 } from './schemas.js';
 
@@ -48,6 +53,14 @@ export interface StructurerPersistedState {
   readonly lastIngestedMessageCount: number;
   /** Entry/message ID of the last ingested raw entry in the main session. */
   readonly lastIngestedEntryId: string | null;
+  /** Entry/message ID of the last entry compacted by a full context rewrite. */
+  readonly lastRewrittenEntryId?: string | null;
+  /** Whether the initial stage plan has been established via `init_stage_plan`. */
+  readonly stagePlanInitialized?: boolean;
+  /** Out-of-scope guardrails generated from the literal user request. */
+  readonly outOfScope?: readonly string[];
+  /** Latest optional next-stage transition nudge for Worker #1. */
+  readonly stageGuidance?: string;
   /** Accumulated structured blocks (1 item in `living` mode; 1..K items in `shelf` mode). */
   readonly blocks: readonly ContextRewriteBlock[];
   /** Normalized subtasks extracted from the latest structured output for TUI display. */
@@ -78,6 +91,27 @@ export interface StructurerLlmCallEnv {
   readonly streamFn?: StreamFn;
   readonly auxiliaryPayloadTransform?: SimpleStreamOptions['onPayload'];
   readonly signal?: AbortSignal;
+}
+
+export interface StructurerBootstrapInput {
+  readonly mainSessionId: string;
+  readonly workspaceDir?: string;
+  readonly config: ContextStructurerConfig;
+  readonly originalPrompt: string;
+  readonly firstUserEntryId: string | null;
+  readonly llm: StructurerLlmCallEnv;
+}
+
+export interface StructurerStageUpdateInput {
+  readonly mainSessionId: string;
+  readonly workspaceDir?: string;
+  readonly config: ContextStructurerConfig;
+  readonly originalPrompt: string;
+  readonly deltaText: string;
+  readonly deltaStepRange: readonly [string, string];
+  readonly snapshotMessageCount: number;
+  readonly snapshotEntryId: string;
+  readonly llm: StructurerLlmCallEnv;
 }
 
 export interface StructurerFlushInput {
@@ -209,9 +243,297 @@ export class ContextStructurerSessionManager {
     }
   }
 
+  getCached(mainSessionId: string): StructurerPersistedState | undefined {
+    return this.cache.get(mainSessionId);
+  }
+
   async save(state: StructurerPersistedState): Promise<void> {
     await replaceFileAtomically(this.statePath(state.mainSessionId), JSON.stringify(state));
     this.cache.set(state.mainSessionId, state);
+  }
+
+  private async resolveStructurerSessionId(
+    existing: StructurerPersistedState | undefined,
+    mainSessionId: string,
+    workspaceDir: string | undefined,
+    model: Model<Api>,
+  ): Promise<string> {
+    return (
+      existing?.structurerSessionId ??
+      (await this.sessionHost?.ensureHiddenChildSession({
+        parentSessionId: mainSessionId,
+        workspaceDir,
+        modelId: `${model.provider}/${model.id}`,
+      })) ??
+      `mvs_struct_${randomUUID().replaceAll('-', '').slice(0, 24)}`
+    );
+  }
+
+  private buildCompanionTools(topology: ContextRewriteTopology): readonly Tool[] {
+    const spec = STRUCTURER_TOPOLOGY_SPECS[topology];
+    return [
+      {
+        name: UPDATE_STAGE_PROGRESS_SPEC.toolName,
+        description: UPDATE_STAGE_PROGRESS_SPEC.description,
+        parameters: UPDATE_STAGE_PROGRESS_SPEC.parameters,
+      },
+      {
+        name: spec.toolName,
+        description: `Emit the structured working context (${spec.topology}).`,
+        parameters: spec.parameters,
+      },
+    ];
+  }
+
+  private buildCompanionSystemPrompt(topology: ContextRewriteTopology): string {
+    const spec = STRUCTURER_TOPOLOGY_SPECS[topology];
+    return `${spec.systemPrompt}\n\n${UPDATE_STAGE_PROGRESS_SPEC.systemPrompt}`;
+  }
+
+  /**
+   * Call #1 of the companion session: exposes ONLY `init_stage_plan` at `bootstrapEffort`
+   * (default `high`) to decompose the user request into 5%-step stages, boolean leaf steps,
+   * and explicit `out_of_scope` guardrails before additional tools unlock on subsequent calls.
+   */
+  async bootstrapStagePlan(input: StructurerBootstrapInput): Promise<StructurerFlushResult> {
+    const startedAt = Date.now();
+    const contextWindowTokens = input.llm.model.contextWindow || 200_000;
+    const existing = await this.load(input.mainSessionId);
+    const structurerSessionId = await this.resolveStructurerSessionId(
+      existing,
+      input.mainSessionId,
+      input.workspaceDir,
+      input.llm.model,
+    );
+
+    const initTool: Tool = {
+      name: INIT_STAGE_PLAN_SPEC.toolName,
+      description: INIT_STAGE_PLAN_SPEC.description,
+      parameters: INIT_STAGE_PLAN_SPEC.parameters,
+    };
+
+    const userMsg: Message = {
+      role: 'user',
+      content: [
+        '## Initial User Request',
+        input.originalPrompt,
+        'Call `init_stage_plan` now with top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and strict `out_of_scope` guardrails.',
+      ].join('\n\n'),
+      timestamp: Date.now(),
+    };
+
+    const callStream = input.llm.streamFn ?? streamSimple;
+    const context: Context = {
+      systemPrompt: INIT_STAGE_PLAN_SPEC.systemPrompt,
+      messages: [userMsg],
+      tools: [initTool],
+    };
+    const streamOpts: SimpleStreamOptions = {
+      apiKey: input.llm.apiKey,
+      headers: input.llm.headers,
+      maxTokens: 6_000,
+      reasoning: mapEffortToReasoning(input.config.bootstrapEffort),
+      signal: input.llm.signal,
+      onPayload: (payload, model) => {
+        const patched =
+          payload && typeof payload === 'object'
+            ? {
+                ...(payload as Record<string, unknown>),
+                tool_choice: { type: 'tool', name: INIT_STAGE_PLAN_SPEC.toolName },
+              }
+            : payload;
+        return input.llm.auxiliaryPayloadTransform
+          ? input.llm.auxiliaryPayloadTransform(patched, model)
+          : patched;
+      },
+    };
+
+    const normalized = normalizeContext(context);
+    const stream = await callStream(input.llm.model, normalized, streamOpts);
+    const assistant = await stream.result();
+    const extracted = extractToolCallResult(assistant, INIT_STAGE_PLAN_SPEC.toolName);
+    const parsed = extracted?.args ?? parseJsonFallback(assistant);
+    if (!parsed) {
+      throw new Error(
+        `context-structurer failed to produce ${INIT_STAGE_PLAN_SPEC.toolName} payload (stopReason=${assistant.stopReason})`,
+      );
+    }
+
+    const nextHistory: Message[] = [userMsg, assistant];
+    if (extracted) {
+      nextHistory.push({
+        role: 'toolResult',
+        toolCallId: extracted.toolCall.id,
+        toolName: extracted.toolCall.name,
+        content: [{ type: 'text', text: 'Stage plan initialized. Monitoring worker stream.' }],
+        isError: false,
+        timestamp: Date.now(),
+      });
+    }
+
+    const { subtasks, outOfScope } = extractStagesFromPlanOutput(parsed);
+    const inputTokens =
+      (assistant.usage?.input ?? 0) +
+      (assistant.usage?.cacheRead ?? 0) +
+      (assistant.usage?.cacheWrite ?? 0);
+    const outputTokens = assistant.usage?.output ?? 0;
+    const usedTokens =
+      inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
+
+    const nextState: StructurerPersistedState = {
+      version: 1,
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
+      mode: input.config.mode,
+      topology: input.config.topology,
+      messages: nextHistory,
+      lastIngestedMessageCount: existing?.lastIngestedMessageCount ?? 0,
+      lastIngestedEntryId: input.firstUserEntryId ?? existing?.lastIngestedEntryId ?? null,
+      lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
+      stagePlanInitialized: true,
+      outOfScope,
+      blocks: existing?.blocks ?? [],
+      subtasks,
+      mustKeepSteps: existing?.mustKeepSteps ?? [],
+      flushCount: existing?.flushCount ?? 0,
+      shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
+      rolloverCount: existing?.rolloverCount ?? 0,
+      usedTokens,
+      contextWindowTokens,
+      updatedAtMs: Date.now(),
+    };
+
+    await this.save(nextState);
+    return {
+      state: nextState,
+      parsed,
+      latencyMs: Date.now() - startedAt,
+      inputTokens,
+      outputTokens,
+      rolledOver: false,
+    };
+  }
+
+  /**
+   * Lightweight progress-tracking pass on Calls #2+: unlocks `[update_stage_progress, <topologyTool>]`
+   * and updates 5%-step stage progress, boolean leaf checkboxes, and optional next-stage guidance
+   * without rewriting main-session history while raw tokens remain below `triggerTokens`.
+   */
+  async updateStageProgress(input: StructurerStageUpdateInput): Promise<StructurerFlushResult> {
+    const startedAt = Date.now();
+    const contextWindowTokens = input.llm.model.contextWindow || 200_000;
+    const existing = await this.load(input.mainSessionId);
+    const structurerSessionId = await this.resolveStructurerSessionId(
+      existing,
+      input.mainSessionId,
+      input.workspaceDir,
+      input.llm.model,
+    );
+    const historyMessages: Message[] = existing ? [...existing.messages] : [];
+    const tools = [...this.buildCompanionTools(input.config.topology)];
+    const callStream = input.llm.streamFn ?? streamSimple;
+
+    const deltaMsg: Message = {
+      role: 'user',
+      content: [
+        `## Worker Activity Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
+        'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
+        input.deltaText,
+      ].join('\n\n'),
+      timestamp: Date.now(),
+    };
+    const messagesForCall = [...historyMessages, deltaMsg];
+
+    const context: Context = {
+      systemPrompt: this.buildCompanionSystemPrompt(input.config.topology),
+      messages: messagesForCall,
+      tools,
+    };
+    const streamOpts: SimpleStreamOptions = {
+      apiKey: input.llm.apiKey,
+      headers: input.llm.headers,
+      maxTokens: 6_000,
+      reasoning: mapEffortToReasoning(input.config.helperEffort),
+      signal: input.llm.signal,
+      onPayload: (payload, model) => {
+        const patched =
+          payload && typeof payload === 'object'
+            ? {
+                ...(payload as Record<string, unknown>),
+                tool_choice: { type: 'tool', name: UPDATE_STAGE_PROGRESS_SPEC.toolName },
+              }
+            : payload;
+        return input.llm.auxiliaryPayloadTransform
+          ? input.llm.auxiliaryPayloadTransform(patched, model)
+          : patched;
+      },
+    };
+
+    const normalized = normalizeContext(context);
+    const stream = await callStream(input.llm.model, normalized, streamOpts);
+    const assistant = await stream.result();
+    const extracted = extractToolCallResult(assistant, UPDATE_STAGE_PROGRESS_SPEC.toolName);
+    const parsed = extracted?.args ?? parseJsonFallback(assistant);
+    if (!parsed) {
+      throw new Error(
+        `context-structurer failed to produce ${UPDATE_STAGE_PROGRESS_SPEC.toolName} payload (stopReason=${assistant.stopReason})`,
+      );
+    }
+
+    const nextHistory: Message[] = [...messagesForCall, assistant];
+    if (extracted) {
+      nextHistory.push({
+        role: 'toolResult',
+        toolCallId: extracted.toolCall.id,
+        toolName: extracted.toolCall.name,
+        content: [{ type: 'text', text: 'Stage progress updated.' }],
+        isError: false,
+        timestamp: Date.now(),
+      });
+    }
+
+    const { subtasks, outOfScope, stageGuidance } = extractStagesFromPlanOutput(parsed);
+    const inputTokens =
+      (assistant.usage?.input ?? 0) +
+      (assistant.usage?.cacheRead ?? 0) +
+      (assistant.usage?.cacheWrite ?? 0);
+    const outputTokens = assistant.usage?.output ?? 0;
+    const usedTokens =
+      inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
+
+    const nextState: StructurerPersistedState = {
+      version: 1,
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
+      mode: input.config.mode,
+      topology: input.config.topology,
+      messages: nextHistory,
+      lastIngestedMessageCount: input.snapshotMessageCount,
+      lastIngestedEntryId: input.snapshotEntryId,
+      lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
+      stagePlanInitialized: true,
+      outOfScope: outOfScope.length > 0 ? outOfScope : existing?.outOfScope,
+      ...(stageGuidance ? { stageGuidance } : {}),
+      blocks: existing?.blocks ?? [],
+      subtasks: subtasks.length > 0 ? subtasks : (existing?.subtasks ?? []),
+      mustKeepSteps: existing?.mustKeepSteps ?? [],
+      flushCount: existing?.flushCount ?? 0,
+      shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
+      rolloverCount: existing?.rolloverCount ?? 0,
+      usedTokens,
+      contextWindowTokens,
+      updatedAtMs: Date.now(),
+    };
+
+    await this.save(nextState);
+    return {
+      state: nextState,
+      parsed,
+      latencyMs: Date.now() - startedAt,
+      inputTokens,
+      outputTokens,
+      rolledOver: false,
+    };
   }
 
   /**
@@ -225,14 +547,12 @@ export class ContextStructurerSessionManager {
     const contextWindowTokens = input.llm.model.contextWindow || 200_000;
 
     let existing = await this.load(input.mainSessionId);
-    const structurerSessionId =
-      existing?.structurerSessionId ??
-      (await this.sessionHost?.ensureHiddenChildSession({
-        parentSessionId: input.mainSessionId,
-        workspaceDir: input.workspaceDir,
-        modelId: `${input.llm.model.provider}/${input.llm.model.id}`,
-      })) ??
-      `mvs_struct_${randomUUID().replaceAll('-', '').slice(0, 24)}`;
+    const structurerSessionId = await this.resolveStructurerSessionId(
+      existing,
+      input.mainSessionId,
+      input.workspaceDir,
+      input.llm.model,
+    );
 
     let historyMessages: Message[] = existing ? [...existing.messages] : [];
     let rolloverCount = existing?.rolloverCount ?? 0;
@@ -287,11 +607,8 @@ export class ContextStructurerSessionManager {
     }
 
     const callStream = input.llm.streamFn ?? streamSimple;
-    const tool: Tool = {
-      name: spec.toolName,
-      description: `Emit the structured working context (${spec.topology}).`,
-      parameters: spec.parameters,
-    };
+    const tools = [...this.buildCompanionTools(input.config.topology)];
+    const companionSystemPrompt = this.buildCompanionSystemPrompt(input.config.topology);
 
     const invokeStructurerTurn = async (
       messagesForCall: Message[],
@@ -302,9 +619,9 @@ export class ContextStructurerSessionManager {
       readonly nextMessages: Message[];
     }> => {
       const context: Context = {
-        systemPrompt: spec.systemPrompt,
+        systemPrompt: companionSystemPrompt,
         messages: messagesForCall,
-        tools: [tool],
+        tools,
       };
       const streamOpts: SimpleStreamOptions = {
         apiKey: input.llm.apiKey,
@@ -460,6 +777,9 @@ export class ContextStructurerSessionManager {
 
     const subtasks = extractSubtasksFromStructuredOutput(input.config.topology, parsed);
     const mustKeepSteps = extractMustKeepSteps(parsed).slice(0, input.config.maxMustKeepSteps);
+    const parsedOutOfScope = extractOutOfScope(parsed);
+    const outOfScope = parsedOutOfScope.length > 0 ? parsedOutOfScope : existing?.outOfScope;
+    const stageGuidance = extractStageTransition(parsed);
     const inputTokens =
       foldInputTokens +
       (assistant.usage?.input ?? 0) +
@@ -523,6 +843,10 @@ export class ContextStructurerSessionManager {
       messages: persistedHistory,
       lastIngestedMessageCount: input.snapshotMessageCount,
       lastIngestedEntryId: input.snapshotEntryId,
+      lastRewrittenEntryId: input.snapshotEntryId,
+      stagePlanInitialized: true,
+      ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
+      ...(stageGuidance ? { stageGuidance } : {}),
       blocks: nextBlocks,
       subtasks,
       mustKeepSteps,

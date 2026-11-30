@@ -13,12 +13,69 @@ export interface StructurerTopologySpec {
   readonly parameters: TObject;
 }
 
+export interface StructurerToolSpec {
+  readonly toolName: string;
+  readonly description: string;
+  readonly systemPrompt: string;
+  readonly parameters: TObject;
+}
+
 const StatusSchema = Type.Union([
   Type.Literal('done'),
   Type.Literal('in_progress'),
   Type.Literal('todo'),
   Type.Literal('blocked'),
 ]);
+
+const StageStepSchema = Type.Object({
+  id: Type.String(),
+  title: Type.String(),
+  done: Type.Boolean(),
+  blocked: Type.Optional(Type.Boolean()),
+  note: Type.Optional(Type.String()),
+});
+
+const StageSchema = Type.Object({
+  id: Type.String(),
+  title: Type.String(),
+  status: StatusSchema,
+  progress_pct: Type.Number({ minimum: 0, maximum: 100 }),
+  steps: Type.Array(StageStepSchema),
+});
+
+export const INIT_STAGE_PLAN_SPEC: StructurerToolSpec = {
+  toolName: 'init_stage_plan',
+  description:
+    'Initialize the request stage plan from the user prompt: top-level stages with 5%-step progress (progress_pct), fine-grained child steps with boolean done flags, and explicit out_of_scope guardrails.',
+  systemPrompt:
+    'You are the Companion Stage Planner & Context Structurer. On this FIRST turn you have ONLY ONE tool: `init_stage_plan`. ' +
+    'Decompose the user request into 2-6 crisp sequential top-level STAGES strictly within the literal scope of what the user asked. ' +
+    'Each stage has `progress_pct` (0..100 in 5% increments, starting at 0) and 1-5 concise child `steps` using boolean `done: false` (never percentages on child steps). ' +
+    'Populate `out_of_scope` with concrete tempting rabbit-holes the worker must NOT wander into unless explicitly asked (for example, if asked only to inspect production logs, put codebase deep-dives, GitLab browsing, or running test suites in `out_of_scope`). ' +
+    'Keep titles compact and in the same language as the user request.',
+  parameters: Type.Object({
+    request_summary: Type.String(),
+    stages: Type.Array(StageSchema),
+    out_of_scope: Type.Array(Type.String()),
+  }),
+};
+
+export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
+  toolName: 'update_stage_progress',
+  description:
+    'Update stage progress percentages (5% steps), child step boolean done flags, and optional next-stage transition guidance from newly observed worker activity without rewriting full history.',
+  systemPrompt:
+    'You are the Companion Stage Tracker. Observe the new worker activity stream (including any tool outputs or TodoWrite calls) and call `update_stage_progress`. ' +
+    'Keep the existing stage structure stable unless new evidence clearly requires adding a step. ' +
+    'Update each stage `progress_pct` in 5% increments (0, 5, 10, ..., 100) and toggle child steps `done: true/false`. ' +
+    'If the worker finished the current stage or is drifting into `out_of_scope`, set `stage_transition` to a short actionable nudge telling the worker to advance to the next stage (e.g. "Stage 1 complete — move to Stage 2: ..."). ' +
+    'Omit `stage_transition` when the worker is already making normal progress inside the active stage.',
+  parameters: Type.Object({
+    stages: Type.Array(StageSchema),
+    out_of_scope: Type.Optional(Type.Array(Type.String())),
+    stage_transition: Type.Optional(Type.String()),
+  }),
+};
 
 const COMMON_GROUNDING_RULES =
   'Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, and test pass/fail counts. ' +
@@ -144,17 +201,21 @@ export const STRUCTURER_TOPOLOGY_SPECS: Readonly<Record<ContextRewriteTopology, 
       COMMON_GROUNDING_RULES,
     parameters: Type.Object({
       global_constraints: Type.Array(Type.String()),
+      out_of_scope: Type.Optional(Type.Array(Type.String())),
+      stage_transition: Type.Optional(Type.String()),
       epics: Type.Array(
         Type.Object({
           id: Type.String(),
           title: Type.String(),
           status: StatusSchema,
+          progress_pct: Type.Optional(Type.Number({ minimum: 0, maximum: 100 })),
           depends_on: Type.Optional(Type.Array(Type.String())),
           subtasks: Type.Array(
             Type.Object({
               id: Type.String(),
               title: Type.String(),
               status: StatusSchema,
+              done: Type.Optional(Type.Boolean()),
               depends_on: Type.Optional(Type.Array(Type.String())),
               blocks: Type.Optional(Type.Array(Type.String())),
               touches_files: Type.Optional(Type.Array(Type.String())),
@@ -262,6 +323,98 @@ function asStringArray(raw: unknown): readonly string[] | undefined {
   return filtered.length > 0 ? filtered : undefined;
 }
 
+export function snapProgressPct(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  const clamped = Math.max(0, Math.min(100, raw));
+  return Math.round(clamped / 5) * 5;
+}
+
+export function deriveStageProgressPct(
+  rawProgress: unknown,
+  status: ContextRewriteSubtaskStatus,
+  childDoneFlags: readonly boolean[],
+): number {
+  const explicit = snapProgressPct(rawProgress);
+  if (explicit !== undefined) return explicit;
+  if (status === 'done') return 100;
+  if (childDoneFlags.length > 0) {
+    const doneCount = childDoneFlags.filter(Boolean).length;
+    return Math.round(((doneCount / childDoneFlags.length) * 100) / 5) * 5;
+  }
+  return status === 'in_progress' ? 25 : 0;
+}
+
+export function extractStagesFromPlanOutput(
+  parsed: Readonly<Record<string, unknown>>,
+): {
+  readonly subtasks: readonly ContextRewriteSubtask[];
+  readonly outOfScope: readonly string[];
+  readonly stageGuidance?: string;
+} {
+  const out: ContextRewriteSubtask[] = [];
+  if (Array.isArray(parsed.stages)) {
+    for (const st of parsed.stages) {
+      if (!st || typeof st !== 'object') continue;
+      const s = st as Record<string, unknown>;
+      const pid = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `S${out.length + 1}`;
+      const title = typeof s.title === 'string' ? s.title.trim() : '';
+      if (!title) continue;
+      const status = asStatus(s.status);
+      const rawSteps = Array.isArray(s.steps) ? s.steps : [];
+      const childItems: ContextRewriteSubtask[] = [];
+      const childDoneFlags: boolean[] = [];
+      for (const ch of rawSteps) {
+        if (!ch || typeof ch !== 'object') continue;
+        const c = ch as Record<string, unknown>;
+        const ctitle = typeof c.title === 'string' ? c.title.trim() : '';
+        if (!ctitle) continue;
+        const cid =
+          typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `${pid}.${childItems.length + 1}`;
+        const done = c.done === true;
+        const blocked = c.blocked === true;
+        childDoneFlags.push(done);
+        childItems.push({
+          id: cid,
+          parentId: pid,
+          title: ctitle,
+          status: done ? 'done' : blocked ? 'blocked' : 'todo',
+          done,
+          ...(typeof c.note === 'string' && c.note.trim() ? { detail: c.note.trim() } : {}),
+        });
+      }
+      const progressPct = deriveStageProgressPct(s.progress_pct, status, childDoneFlags);
+      out.push({
+        id: pid,
+        title,
+        status,
+        isStage: true,
+        progressPct,
+      });
+      out.push(...childItems);
+    }
+  }
+  const outOfScope = asStringArray(parsed.out_of_scope) ?? [];
+  const stageGuidance =
+    typeof parsed.stage_transition === 'string' && parsed.stage_transition.trim()
+      ? parsed.stage_transition.trim()
+      : undefined;
+  return {
+    subtasks: out,
+    outOfScope,
+    ...(stageGuidance ? { stageGuidance } : {}),
+  };
+}
+
+export function extractOutOfScope(parsed: Readonly<Record<string, unknown>>): readonly string[] {
+  return asStringArray(parsed.out_of_scope) ?? [];
+}
+
+export function extractStageTransition(parsed: Readonly<Record<string, unknown>>): string | undefined {
+  return typeof parsed.stage_transition === 'string' && parsed.stage_transition.trim()
+    ? parsed.stage_transition.trim()
+    : undefined;
+}
+
 /**
  * Normalizes any of the 5 structured topologies into a uniform `ContextRewriteSubtask[]`
  * list so the TUI task panel renders consistently regardless of topology.
@@ -325,32 +478,42 @@ export function extractSubtasksFromStructuredOutput(
       const e = ep as Record<string, unknown>;
       const pid = typeof e.id === 'string' && e.id ? e.id : `E${out.length + 1}`;
       const title = typeof e.title === 'string' ? e.title.trim() : '';
-      if (title) {
-        out.push({
-          id: pid,
-          title,
-          status: asStatus(e.status),
-          ...(asStringArray(e.depends_on) ? { dependsOn: asStringArray(e.depends_on) } : {}),
-        });
-      }
+      const epicStatus = asStatus(e.status);
+      const childItems: ContextRewriteSubtask[] = [];
+      const childDoneFlags: boolean[] = [];
       if (Array.isArray(e.subtasks)) {
         for (const st of e.subtasks) {
           if (!st || typeof st !== 'object') continue;
           const s = st as Record<string, unknown>;
-          const sid = typeof s.id === 'string' && s.id ? s.id : `${pid}.${out.length + 1}`;
+          const sid = typeof s.id === 'string' && s.id ? s.id : `${pid}.${childItems.length + 1}`;
           const stitle = typeof s.title === 'string' ? s.title.trim() : '';
           if (!stitle) continue;
-          out.push({
+          const stStatus = asStatus(s.status);
+          const done = typeof s.done === 'boolean' ? s.done : stStatus === 'done';
+          childDoneFlags.push(done);
+          childItems.push({
             id: sid,
             ...(title ? { parentId: pid } : {}),
             title: stitle,
-            status: asStatus(s.status),
+            status: stStatus,
+            done,
             ...(typeof s.next_action === 'string' && s.next_action ? { detail: s.next_action } : {}),
             ...(asStringArray(s.depends_on) ? { dependsOn: asStringArray(s.depends_on) } : {}),
             ...(asStringArray(s.touches_files) ? { files: asStringArray(s.touches_files) } : {}),
           });
         }
       }
+      if (title) {
+        out.push({
+          id: pid,
+          title,
+          status: epicStatus,
+          isStage: true,
+          progressPct: deriveStageProgressPct(e.progress_pct, epicStatus, childDoneFlags),
+          ...(asStringArray(e.depends_on) ? { dependsOn: asStringArray(e.depends_on) } : {}),
+        });
+      }
+      out.push(...childItems);
     }
     return out;
   }

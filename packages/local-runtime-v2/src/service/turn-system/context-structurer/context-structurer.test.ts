@@ -48,10 +48,30 @@ function fakeModel(id = 'MiniMax-M3.1-Flash', contextWindow = 200_000): Model<Ap
 
 function makeFakeStreamFn(responses: Array<{ readonly toolName: string; readonly args: Record<string, unknown>; readonly inputTokens?: number; readonly outputTokens?: number }>) {
   let callIndex = 0;
-  const calls: Array<{ messageCount: number; systemPrompt: string }> = [];
+  const calls: Array<{
+    messageCount: number;
+    systemPrompt: string;
+    toolNames: string[];
+    reasoning?: unknown;
+  }> = [];
 
-  const streamFn = (_model: Model<Api>, context: { systemPrompt?: string; messages: unknown[] }) => {
-    calls.push({ messageCount: context.messages.length, systemPrompt: context.systemPrompt ?? '' });
+  const streamFn = (
+    _model: Model<Api>,
+    context: {
+      systemPrompt?: string;
+      messages: Array<{ role?: string; content?: string; toolsAdded?: Array<{ name: string }> }>;
+      tools?: Array<{ name: string }>;
+    },
+    options?: { reasoning?: unknown },
+  ) => {
+    const firstSys = context.messages[0]?.role === 'system' ? context.messages[0] : undefined;
+    const toolsList = context.tools ?? firstSys?.toolsAdded ?? [];
+    calls.push({
+      messageCount: context.messages.length,
+      systemPrompt: context.systemPrompt ?? (typeof firstSys?.content === 'string' ? firstSys.content : ''),
+      toolNames: toolsList.map((t) => t.name),
+      reasoning: options?.reasoning,
+    });
     const spec = responses[Math.min(callIndex, responses.length - 1)]!;
     callIndex += 1;
     const msg: AssistantMessage = {
@@ -175,17 +195,18 @@ describe('context-structurer config & schemas', () => {
             id: 'E1',
             title: 'Auth retry fix',
             status: 'in_progress',
+            progress_pct: 47,
             subtasks: [
-              { id: 'S1', title: 'Read client.ts', status: 'done' },
-              { id: 'S2', title: 'Update backoff', status: 'in_progress' },
+              { id: 'S1', title: 'Read client.ts', status: 'done', done: true },
+              { id: 'S2', title: 'Update backoff', status: 'in_progress', done: false },
             ],
           },
         ],
       }),
     ).toEqual([
-      { id: 'E1', title: 'Auth retry fix', status: 'in_progress' },
-      { id: 'S1', title: 'Read client.ts', status: 'done', parentId: 'E1' },
-      { id: 'S2', title: 'Update backoff', status: 'in_progress', parentId: 'E1' },
+      { id: 'E1', title: 'Auth retry fix', status: 'in_progress', isStage: true, progressPct: 45 },
+      { id: 'S1', title: 'Read client.ts', status: 'done', parentId: 'E1', done: true },
+      { id: 'S2', title: 'Update backoff', status: 'in_progress', parentId: 'E1', done: false },
     ]);
 
     expect(
@@ -408,6 +429,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'off',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_SYNC: '0',
@@ -493,9 +515,229 @@ describe('createContextStructurerExtension', () => {
     expect(serialized).toContain('structured-context-rewrite');
     // Must be dramatically smaller than raw history
     expect(secondDecision.messages.length).toBeLessThan(withNewTail.length);
-    // Telemetry emitted with subtasks
+    // Telemetry emitted with subtasks + structured/raw token breakdown
     expect(committed).toHaveLength(1);
     expect(committed[0]?.payload.subtasks).toHaveLength(2);
     expect(committed[0]?.payload.topology).toBe('nested_graph');
+    expect((committed[0]?.payload.structuredTokens ?? 0)).toBeGreaterThan(0);
+    expect((committed[0]?.payload.rawTailTokens ?? 0)).toBeGreaterThan(0);
+  });
+
+  it('dynamically loads 1 tool on bootstrap, guards TodoWrite until plan exists, and unlocks stage-progress + rewrite tools on calls 2+', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const committed: ContextRewriteTelemetryEvent[] = [];
+
+    const { streamFn, calls } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          request_summary: 'Inspect production error logs only',
+          stages: [
+            {
+              id: 'ST1',
+              title: 'Fetch production logs',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [
+                { id: 'ST1.1', title: 'Read error tail', done: false },
+                { id: 'ST1.2', title: 'Group top errors', done: false },
+              ],
+            },
+            {
+              id: 'ST2',
+              title: 'Summarize root cause',
+              status: 'todo',
+              progress_pct: 0,
+              steps: [{ id: 'ST2.1', title: 'Write concise summary', done: false }],
+            },
+          ],
+          out_of_scope: ['Inspect git repo source', 'Run unit tests'],
+        },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: {
+          stages: [
+            {
+              id: 'ST1',
+              title: 'Fetch production logs',
+              status: 'done',
+              progress_pct: 100,
+              steps: [
+                { id: 'ST1.1', title: 'Read error tail', done: true },
+                { id: 'ST1.2', title: 'Group top errors', done: true },
+              ],
+            },
+            {
+              id: 'ST2',
+              title: 'Summarize root cause',
+              status: 'in_progress',
+              progress_pct: 23,
+              steps: [{ id: 'ST2.1', title: 'Write concise summary', done: false }],
+            },
+          ],
+          stage_transition: 'Stage 1 complete — advance directly to Stage 2 summary.',
+        },
+      },
+    ]);
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_MODE: 'raw',
+        NCODE_STAGES: 'steer',
+        NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'async',
+        NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    let beforeTool:
+      | ((
+          input: { toolCall: { name: string } },
+          signal: AbortSignal | undefined,
+          ctx: { sessionId: string },
+        ) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    ext.init({
+      on: (event: string, fn: unknown) => {
+        if (event === 'before_llm_call') beforeLlm = fn as PiBeforeLlmCallHook;
+        if (event === 'before_tool_call') beforeTool = fn as typeof beforeTool;
+      },
+    } as never);
+
+    const firstMsgs: AgentMessage[] = [
+      { role: 'user', content: 'Check the production logs for 500 errors.', timestamp: 1_000 } as unknown as AgentMessage,
+    ];
+    const baseInput: PiBeforeLlmCallHookInput = {
+      sessionId: 'sess-stage-dyn-1',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: firstMsgs,
+      canonicalMessages: firstMsgs,
+      model: fakeModel(),
+      streamFn,
+      thinkingLevel: 'medium',
+    };
+
+    // Call 1 kicks off async bootstrap with ONLY 1 tool (`init_stage_plan`) at `high` reasoning.
+    const d1 = await beforeLlm!(baseInput);
+    expect(d1?.type).toBe('continue');
+
+    // Before bootstrap finishes (if we clear cache to simulate in-flight), TodoWrite is blocked!
+    const preManager = new ContextStructurerSessionManager({ stateDir: createTempDir() });
+    const preExt = createContextStructurerExtension({
+      sessionManager: preManager,
+      env: { NCODE_CONTEXT_MODE: 'graph', NCODE_STAGES: 'steer' },
+    });
+    let preBeforeLlm: PiBeforeLlmCallHook | undefined;
+    let preBeforeTool: typeof beforeTool;
+    preExt.init({
+      on: (event: string, fn: unknown) => {
+        if (event === 'before_llm_call') preBeforeLlm = fn as PiBeforeLlmCallHook;
+        if (event === 'before_tool_call') preBeforeTool = fn as typeof beforeTool;
+      },
+    } as never);
+    // Prime session config via a slow-pending bootstrap
+    await preBeforeLlm!({
+      ...baseInput,
+      sessionId: 'sess-guard-pending',
+      streamFn: (() => new Promise(() => {})) as never,
+    });
+    const blocked = await preBeforeTool!(
+      { toolCall: { name: 'TodoWrite' } },
+      undefined,
+      { sessionId: 'sess-guard-pending' },
+    );
+    expect(blocked?.block).toBe(true);
+    expect(blocked?.reason).toContain('wait for the plan');
+
+    // Wait for sess-stage-dyn-1 bootstrap to settle
+    for (let i = 0; i < 100; i += 1) {
+      const p = await manager.load('sess-stage-dyn-1');
+      if (p?.stagePlanInitialized) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Call 1 must have received ONLY `init_stage_plan` at `high` effort!
+    expect(calls[0]?.toolNames).toEqual(['init_stage_plan']);
+    expect(calls[0]?.reasoning).toBe('high');
+
+    // Once bootstrap is complete, TodoWrite is NO LONGER blocked!
+    const allowed = await beforeTool!(
+      { toolCall: { name: 'TodoWrite' } },
+      undefined,
+      { sessionId: 'sess-stage-dyn-1' },
+    );
+    expect(allowed).toBeUndefined();
+
+    // Next before_llm_call commits the stage plan via soft `appendMessage` (no history rewrite!)
+    const d2 = await beforeLlm!(baseInput);
+    expect(d2?.type).toBe('appendMessage');
+    if (d2?.type === 'appendMessage') {
+      expect(d2.message.customType).toBe('context_stage_plan');
+      expect(d2.message.content).toContain('Out of scope');
+      expect(d2.message.content).toContain('Inspect git repo source');
+    }
+
+    // Now add raw worker stream activity -> triggers lightweight `updateStageProgress` (Call #2 unlocks 2 tools!)
+    const streamMsgs = makeToolConversation(3, 900);
+    await beforeLlm!({
+      ...baseInput,
+      phase: 'iteration',
+      messages: streamMsgs,
+      canonicalMessages: streamMsgs,
+    });
+    for (let i = 0; i < 100 && calls.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(calls[1]?.toolNames).toEqual(['update_stage_progress', 'emit_context_nested_graph']);
+
+    const d3 = await beforeLlm!({
+      ...baseInput,
+      phase: 'iteration',
+      messages: streamMsgs,
+      canonicalMessages: streamMsgs,
+    });
+    expect(d3?.type).toBe('appendMessage');
+    if (d3?.type === 'appendMessage') {
+      expect(d3.message.customType).toBe('context_stage_guidance');
+      expect(d3.message.content).toContain('advance directly to Stage 2');
+    }
+    const lastCommitted = committed.at(-1);
+    expect(lastCommitted?.kind).toBe('stage_update');
+    // Snapped 23 -> 25%
+    expect(lastCommitted?.payload.subtasks.find((s) => s.id === 'ST2')?.progressPct).toBe(25);
+  });
+
+  it('respects --context-mode / --stages presets (graph, fold, raw + steer, track, off)', () => {
+    const fold = resolveContextStructurerConfig('gpt-5', {
+      NCODE_CONTEXT_MODE: 'fold',
+      NCODE_STAGES: 'track',
+    });
+    expect(fold.enabled).toBe(true);
+    expect(fold.rewriteEnabled).toBe(true);
+    expect(fold.mode).toBe('tree_fold');
+    expect(fold.stages).toBe('track');
+
+    const rawTrack = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'raw',
+      NCODE_STAGES: 'track',
+    });
+    expect(rawTrack.enabled).toBe(true);
+    expect(rawTrack.rewriteEnabled).toBe(false);
+    expect(rawTrack.stages).toBe('track');
+
+    const rawOff = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'raw',
+      NCODE_STAGES: 'off',
+    });
+    expect(rawOff.enabled).toBe(false);
+    expect(rawOff.rewriteEnabled).toBe(false);
   });
 });

@@ -37,6 +37,7 @@ export class TuiAcpUpdateProjector {
   private readonly completedToolIds = new Set<string>();
   private readonly streamedLengths = new Map<string, { thinking: number; text: number }>();
   private readonly completedMessageIds = new Set<string>();
+  private managedPlanByStructurer = false;
   private nextAnonymousToolId = 1;
 
   project(event: TuiStreamEvent): acp.SessionUpdate[] {
@@ -80,6 +81,20 @@ export class TuiAcpUpdateProjector {
   private projectGeneric(
     event: Extract<TuiStreamEvent, { type: 'generic' }>,
   ): acp.SessionUpdate[] {
+    if (event.eventType === 'context_rewrite') {
+      const rw = readAcpRecord(event.data.contextRewrite ?? event.data);
+      const planUpdate = rw ? projectContextRewritePlanUpdate(rw) : undefined;
+      if (planUpdate) {
+        this.managedPlanByStructurer = true;
+        return [planUpdate];
+      }
+      return [];
+    }
+    if (event.eventType === 'todo_updated') {
+      if (this.managedPlanByStructurer) return [];
+      const planUpdate = projectRawTodoPlanUpdate(event.data.todos);
+      return planUpdate ? [planUpdate] : [];
+    }
     if (event.eventType !== 'model_replacement') return [];
     const text = formatAcpModelReplacement(event.data);
     if (!text) return [];
@@ -94,8 +109,18 @@ export class TuiAcpUpdateProjector {
   private projectMessage(
     message: Extract<TuiStreamEvent, { type: 'message' }>['message'],
   ): acp.SessionUpdate[] {
-    if (message.role !== 'assistant') return [];
-    if (message.id && this.completedMessageIds.has(message.id)) return [];
+    const planUpdates: acp.SessionUpdate[] = [];
+    if (message.contextRewrite?.subtasks && message.contextRewrite.subtasks.length > 0) {
+      const planUpdate = projectContextRewritePlanUpdate(
+        message.contextRewrite as Readonly<Record<string, unknown>>,
+      );
+      if (planUpdate) {
+        this.managedPlanByStructurer = true;
+        planUpdates.push(planUpdate);
+      }
+    }
+    if (message.role !== 'assistant') return planUpdates;
+    if (message.id && this.completedMessageIds.has(message.id)) return planUpdates;
     const remaining = (message.id && this.streamedLengths.get(message.id)) || {
       thinking: 0,
       text: 0,
@@ -104,7 +129,7 @@ export class TuiAcpUpdateProjector {
       this.completedMessageIds.add(message.id);
       this.streamedLengths.delete(message.id);
     }
-    return buildTuiMessageParts(message).flatMap((part): acp.SessionUpdate[] => {
+    const contentUpdates = buildTuiMessageParts(message).flatMap((part): acp.SessionUpdate[] => {
       if (part.type === 'thinking' || part.type === 'text') {
         // Each stream is append-only. A snapshot can split its prefix across several parts.
         const skip = Math.min(remaining[part.type], part.content.length);
@@ -122,6 +147,7 @@ export class TuiAcpUpdateProjector {
       const update = this.projectTool(part.toolCall);
       return update ? [update] : [];
     });
+    return [...planUpdates, ...contentUpdates];
   }
 
   private projectTool(tool: TuiToolCall): acp.SessionUpdate | undefined {
@@ -276,6 +302,122 @@ function readNonEmptyAcpString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readAcpRecord(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
+}
+
+function mapAcpPlanStatus(raw: unknown): acp.PlanEntryStatus {
+  if (raw === 'done' || raw === 'completed') return 'completed';
+  if (raw === 'in_progress') return 'in_progress';
+  return 'pending';
+}
+
+function mapAcpPlanPriority(
+  status: string,
+  isStage: boolean,
+): acp.PlanEntryPriority {
+  if (status === 'done' || status === 'completed') return 'low';
+  if (isStage || status === 'in_progress' || status === 'blocked') return 'high';
+  return 'medium';
+}
+
+function renderAcpProgressBar(progressPct: number): string {
+  const pct = Math.round(Math.max(0, Math.min(100, progressPct)) / 5) * 5;
+  const cells = 8;
+  const filled = Math.round((pct / 100) * cells);
+  return `[${'█'.repeat(filled)}${'░'.repeat(cells - filled)} ${pct}%]`;
+}
+
+function projectContextRewritePlanUpdate(
+  rw: Readonly<Record<string, unknown>>,
+): acp.SessionUpdate | undefined {
+  const rawSubtasks = Array.isArray(rw.subtasks) ? rw.subtasks : [];
+  if (rawSubtasks.length === 0) return undefined;
+
+  const entries: acp.PlanEntry[] = [];
+  for (const item of rawSubtasks) {
+    const rec = readAcpRecord(item);
+    if (!rec) continue;
+    const id = readNonEmptyAcpString(rec.id);
+    const title = readNonEmptyAcpString(rec.title);
+    if (!id || !title) continue;
+    const rawStatus = readNonEmptyAcpString(rec.status) ?? 'todo';
+    const parentId = readNonEmptyAcpString(rec.parentId);
+    const isStage = rec.isStage === true || !parentId;
+    const progressPct =
+      typeof rec.progressPct === 'number' && Number.isFinite(rec.progressPct)
+        ? Math.round(Math.max(0, Math.min(100, rec.progressPct)) / 5) * 5
+        : undefined;
+    const done =
+      typeof rec.done === 'boolean' ? rec.done : rawStatus === 'done' || rawStatus === 'completed';
+
+    const content =
+      isStage && progressPct !== undefined
+        ? `${renderAcpProgressBar(progressPct)} ${title}`
+        : parentId
+          ? `  ${done ? '✓' : '○'} ${title}`
+          : title;
+
+    const entryMeta: Record<string, unknown> = {
+      id,
+      isStage,
+      ...(parentId ? { parentId } : {}),
+      ...(progressPct !== undefined ? { progressPct } : {}),
+      ...(!isStage ? { done } : {}),
+      ...(rawStatus === 'blocked' ? { blocked: true } : {}),
+    };
+
+    entries.push({
+      content,
+      priority: mapAcpPlanPriority(rawStatus, isStage),
+      status: mapAcpPlanStatus(rawStatus),
+      _meta: entryMeta,
+    });
+  }
+
+  if (entries.length === 0) return undefined;
+  const outOfScope = Array.isArray(rw.outOfScope)
+    ? rw.outOfScope.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : undefined;
+  const stageGuidance = readNonEmptyAcpString(rw.stageGuidance);
+  const planMeta: Record<string, unknown> = {
+    source: 'context_structurer',
+    ...(readNonEmptyAcpString(rw.structurerSessionId)
+      ? { structurerSessionId: readNonEmptyAcpString(rw.structurerSessionId) }
+      : {}),
+    ...(readNonEmptyAcpString(rw.mode) ? { mode: readNonEmptyAcpString(rw.mode) } : {}),
+    ...(readNonEmptyAcpString(rw.topology) ? { topology: readNonEmptyAcpString(rw.topology) } : {}),
+    ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
+    ...(stageGuidance ? { stageGuidance } : {}),
+  };
+
+  return {
+    sessionUpdate: 'plan',
+    entries,
+    _meta: planMeta,
+  };
+}
+
+function projectRawTodoPlanUpdate(rawTodos: unknown): acp.SessionUpdate | undefined {
+  if (!Array.isArray(rawTodos) || rawTodos.length === 0) return undefined;
+  const entries: acp.PlanEntry[] = [];
+  for (const item of rawTodos) {
+    const rec = readAcpRecord(item);
+    if (!rec) continue;
+    const content = readNonEmptyAcpString(rec.content);
+    if (!content) continue;
+    const rawStatus = readNonEmptyAcpString(rec.status) ?? 'pending';
+    entries.push({
+      content,
+      priority: mapAcpPlanPriority(rawStatus, false),
+      status: mapAcpPlanStatus(rawStatus),
+    });
+  }
+  return entries.length > 0 ? { sessionUpdate: 'plan', entries } : undefined;
 }
 
 function hasSettledPayload(tool: TuiToolCall): boolean {

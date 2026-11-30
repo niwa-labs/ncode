@@ -198,7 +198,27 @@ function sharesPlanItem(previous: readonly TuiTodoItem[], next: readonly TuiTodo
 function renderTodoRow(item: TuiTodoItem): string {
   const content = sanitizeTerminalText(item.content).replace(/\s+/gu, ' ').trim();
   const indent = '  '.repeat(1 + Math.min(3, Math.max(0, item.depth ?? 0)));
-  return `${indent}${renderMarker(item.status)} ${renderContent(content, item.status)}`;
+  const progress =
+    item.progressPct !== undefined && (item.isStage || (item.depth ?? 0) === 0)
+      ? ` ${renderStageProgressBar(item.progressPct, item.status)}`
+      : '';
+  return `${indent}${renderMarker(item.status)} ${renderContent(content, item.status)}${progress}`;
+}
+
+function renderStageProgressBar(progressPct: number, status: TuiTodoStatus): string {
+  const pct = Math.round(Math.max(0, Math.min(100, progressPct)) / 5) * 5;
+  const cells = 8;
+  const filled = Math.round((pct / 100) * cells);
+  const empty = cells - filled;
+  const fillColor =
+    status === 'completed' || pct >= 100
+      ? colors.success
+      : status === 'blocked'
+        ? colors.warning
+        : '#2dd4bf';
+  const bar = `${chalk.hex(fillColor)('█'.repeat(filled))}${chalk.hex(colors.dim)('░'.repeat(empty))}`;
+  const pctText = chalk.hex(status === 'completed' ? colors.success : colors.muted)(`${pct}%`);
+  return `${chalk.hex(colors.dim)('[')}${bar}${chalk.hex(colors.dim)(']')} ${pctText}`;
 }
 
 function renderMarker(status: TuiTodoStatus): string {

@@ -23,6 +23,41 @@ const PROFILE_OPTION_DESCRIPTION =
 export const PTC_OPTION_DESCRIPTION =
   'use Programmatic Tool Calling (run_code) for Sessions this process creates or compacts; config.yaml is unchanged';
 
+export type ContextStrategyCliValue = 'raw' | 'graph' | 'fold';
+export type StageTrackingCliValue = 'off' | 'track' | 'steer';
+
+export const CONTEXT_MODE_OPTION_DESCRIPTION =
+  'context compression strategy: graph (default, living nested_graph), fold (fast tree_fold), or raw (no structured rewrite)';
+
+export const STAGES_OPTION_DESCRIPTION =
+  'companion stage progress & steering: steer (default, progress bar + stage nudges), track (read-only progress bar), or off';
+
+export function parseContextStrategyCliOption(value: string): ContextStrategyCliValue {
+  const v = value.trim().toLowerCase();
+  if (v === 'raw' || v === 'default' || v === 'off') return 'raw';
+  if (v === 'graph' || v === 'structured' || v === 'living') return 'graph';
+  if (v === 'fold' || v === 'fast' || v === 'tree_fold') return 'fold';
+  throw new InvalidArgumentError('context-mode must be graph, fold, or raw');
+}
+
+export function parseStagesCliOption(value: string): StageTrackingCliValue {
+  const v = value.trim().toLowerCase();
+  if (v === 'off' || v === 'track' || v === 'steer') return v;
+  throw new InvalidArgumentError('stages must be steer, track, or off');
+}
+
+export function applyContextStrategyEnv(options: {
+  readonly contextMode?: string;
+  readonly stages?: string;
+}): void {
+  if (options.contextMode) {
+    process.env.NCODE_CONTEXT_MODE = options.contextMode;
+  }
+  if (options.stages) {
+    process.env.NCODE_STAGES = options.stages;
+  }
+}
+
 export interface TuiInteractiveLaunchRequest {
   readonly initialPrompt?: string;
   readonly model?: string;
@@ -55,6 +90,8 @@ export interface RawTuiInteractiveOptions extends RawSystemPromptOptions {
   readonly resume?: string;
   readonly tuiMode?: TuiMode;
   readonly mode?: string;
+  readonly contextMode?: ContextStrategyCliValue;
+  readonly stages?: StageTrackingCliValue;
   readonly ptc?: boolean;
   readonly lane?: string;
   readonly profile?: string;
@@ -105,6 +142,14 @@ export function applyInteractiveCliContract(
       new Option('--mode <mode>', 'Context mode: standard (default) or lightweight').argParser(
         parseContextMode,
       ),
+    )
+    .addOption(
+      new Option('--context-mode <strategy>', CONTEXT_MODE_OPTION_DESCRIPTION).argParser(
+        parseContextStrategyCliOption,
+      ),
+    )
+    .addOption(
+      new Option('--stages <mode>', STAGES_OPTION_DESCRIPTION).argParser(parseStagesCliOption),
     )
     .addOption(new Option('--ptc', PTC_OPTION_DESCRIPTION))
     .addOption(new Option('--resume <id>').hideHelp())
@@ -208,6 +253,14 @@ export function applyExecCliContract(command: Command): Command {
       new Option('--mode <mode>', 'Context mode: standard (default) or lightweight').argParser(
         parseContextMode,
       ),
+    )
+    .addOption(
+      new Option('--context-mode <strategy>', CONTEXT_MODE_OPTION_DESCRIPTION).argParser(
+        parseContextStrategyCliOption,
+      ),
+    )
+    .addOption(
+      new Option('--stages <mode>', STAGES_OPTION_DESCRIPTION).argParser(parseStagesCliOption),
     )
     .addOption(
       new Option('--prompt-mode <mode>', 'Prompt mode: tui, coding, or work')

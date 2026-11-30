@@ -1,30 +1,48 @@
 export {
   CONTEXT_STRUCTURER_DEFAULTS,
   isFlashDefaultEligibleModel,
+  parseContextStrategyPreset,
+  parseStageTrackingMode,
   resolveContextStructurerConfig,
   type ContextRewriteRetention,
+  type ContextStrategyPreset,
   type ContextStructurerConfig,
+  type StageTrackingMode,
+  type StructurerBootstrapMode,
   type StructurerEffort,
 } from './config.js';
 export {
+  INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,
+  UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
+  deriveStageProgressPct,
   extractMustKeepSteps,
+  extractOutOfScope,
+  extractStageTransition,
+  extractStagesFromPlanOutput,
   extractSubtasksFromStructuredOutput,
+  snapProgressPct,
+  type StructurerToolSpec,
   type StructurerTopologySpec,
 } from './schemas.js';
 export {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
+  type StructurerBootstrapInput,
   type StructurerFlushInput,
   type StructurerFlushResult,
   type StructurerLlmCallEnv,
   type StructurerPersistedState,
   type StructurerSessionLinkHost,
+  type StructurerStageUpdateInput,
 } from './structurer-session.js';
 export {
   CONTEXT_REWRITE_TAG,
+  STAGE_GUIDANCE_CUSTOM_TYPE,
+  STAGE_PLAN_CUSTOM_TYPE,
   createContextStructurerExtension,
+  type ContextRewriteEventKind,
   type ContextRewriteTelemetryEvent,
   type ContextStructurerExtensionDeps,
 } from './rewrite-coordinator.js';

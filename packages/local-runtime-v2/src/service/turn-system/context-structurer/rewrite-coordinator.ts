@@ -27,8 +27,13 @@ import {
 const log = createLogger('mcode:context-structurer');
 
 export const CONTEXT_REWRITE_TAG = 'structured-context-rewrite';
+export const STAGE_PLAN_CUSTOM_TYPE = 'context_stage_plan';
+export const STAGE_GUIDANCE_CUSTOM_TYPE = 'context_stage_guidance';
+
+export type ContextRewriteEventKind = 'stage_plan' | 'stage_update' | 'context_rewrite';
 
 export interface ContextRewriteTelemetryEvent {
+  readonly kind: ContextRewriteEventKind;
   readonly sessionId: string;
   readonly turnId: string;
   readonly payload: ContextRewritePayload;
@@ -52,11 +57,81 @@ export interface ContextStructurerExtensionDeps {
 }
 
 interface PendingRewriteJob {
+  readonly kind: ContextRewriteEventKind;
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
   readonly tokensBefore: number;
   readonly promise: Promise<StructurerFlushResult | undefined>;
   result?: StructurerFlushResult;
+}
+
+const TODO_WRITE_TOOL_RE = /^(todo_?write|todowrite)$/i;
+
+function isStageMessage(message: AgentMessage): boolean {
+  const rec = message as unknown as Record<string, unknown>;
+  return (
+    rec.role === 'custom' &&
+    (rec.customType === STAGE_PLAN_CUSTOM_TYPE || rec.customType === STAGE_GUIDANCE_CUSTOM_TYPE)
+  );
+}
+
+function deltaContainsTodoWrite(messages: readonly AgentMessage[]): boolean {
+  for (const m of messages) {
+    const rec = m as unknown as Record<string, unknown>;
+    if (rec.role === 'toolResult' && typeof rec.toolName === 'string' && TODO_WRITE_TOOL_RE.test(rec.toolName)) {
+      return true;
+    }
+    if (rec.role === 'assistant' && Array.isArray(rec.content)) {
+      for (const block of rec.content) {
+        if (
+          block &&
+          typeof block === 'object' &&
+          (block as Record<string, unknown>).type === 'toolCall' &&
+          typeof (block as Record<string, unknown>).name === 'string' &&
+          TODO_WRITE_TOOL_RE.test(String((block as Record<string, unknown>).name))
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function formatStagePlanMessage(state: StructurerPersistedState): string {
+  const lines: string[] = ['<stage-plan>'];
+  lines.push('Follow these sequential request stages and stay strictly within the user request scope:');
+  for (const item of state.subtasks) {
+    if (item.isStage || !item.parentId) {
+      const pct = item.progressPct !== undefined ? ` [${item.progressPct}%]` : '';
+      lines.push(`- ${item.id} ${item.title}${pct} (${item.status})`);
+    } else {
+      const mark = item.done || item.status === 'done' ? '[x]' : '[ ]';
+      lines.push(`  ${mark} ${item.title}`);
+    }
+  }
+  if (state.outOfScope && state.outOfScope.length > 0) {
+    lines.push('Out of scope (do NOT spend time on these unless explicitly requested):');
+    for (const item of state.outOfScope) {
+      lines.push(`- ${item}`);
+    }
+  }
+  lines.push('</stage-plan>');
+  return lines.join('\n');
+}
+
+function formatStageGuidanceMessage(guidance: string, state: StructurerPersistedState): string {
+  const lines: string[] = ['<stage-guidance>', guidance];
+  const activeStages = state.subtasks.filter((s) => s.isStage || !s.parentId);
+  if (activeStages.length > 0) {
+    lines.push(
+      `Stage progress: ${activeStages
+        .map((s) => `${s.id} ${s.title} (${s.progressPct ?? (s.status === 'done' ? 100 : 0)}%)`)
+        .join(' | ')}`,
+    );
+  }
+  lines.push('</stage-guidance>');
+  return lines.join('\n');
 }
 
 function estimateTokens(messages: readonly AgentMessage[]): number {
@@ -144,7 +219,7 @@ function formatMessagesDeltaForStructurer(
 
   for (let i = 0; i < endIndexExclusive; i += 1) {
     const msg = messages[i]!;
-    if (isRewriteMessage(msg)) continue;
+    if (isRewriteMessage(msg) || isStageMessage(msg)) continue;
     const role = String((msg as unknown as Record<string, unknown>).role ?? 'unknown');
     if (role === 'toolResult') {
       stepNum += 1;
@@ -239,6 +314,9 @@ function buildRewrittenMessages(input: {
   readonly keptEntryIds: readonly string[];
   readonly keptIndexes: readonly number[];
   readonly firstKeptIndex: number;
+  readonly structuredTokens: number;
+  readonly rawKeptTokens: number;
+  readonly rawTailTokens: number;
 } {
   const { canonicalMessages, state, config, snapshotMessageCount, stepIndexByStepId } = input;
   const keepIndexes = new Set<number>();
@@ -286,9 +364,20 @@ function buildRewrittenMessages(input: {
     .map((b) => `### ${b.id}${b.title ? ` — ${b.title}` : ''}\n\`\`\`json\n${b.content}\n\`\`\``)
     .join('\n\n');
 
+  const steeringHeaderParts: string[] = [];
+  if (config.stages === 'steer' && state.outOfScope && state.outOfScope.length > 0) {
+    steeringHeaderParts.push(
+      `Out of scope (do NOT drift here unless asked):\n${state.outOfScope.map((o) => `- ${o}`).join('\n')}`,
+    );
+  }
+  if (config.stages === 'steer' && state.stageGuidance) {
+    steeringHeaderParts.push(`Stage guidance: ${state.stageGuidance}`);
+  }
+
   const rewriteText = [
     `<${CONTEXT_REWRITE_TAG} mode="${state.mode}" topology="${state.topology}" flush="${state.flushCount}" structurer_session="${state.structurerSessionId}">`,
     'This structured working state replaces earlier raw tool history. Trust verified facts/edits here, respect do_not_repeat, and continue from active/remaining subtasks.',
+    ...steeringHeaderParts,
     renderedBlocks,
     `</${CONTEXT_REWRITE_TAG}>`,
   ].join('\n\n');
@@ -324,6 +413,13 @@ function buildRewrittenMessages(input: {
     keptEntryIds,
     keptIndexes: sortedKept,
     firstKeptIndex: tailFloor,
+    structuredTokens: estimateTokens([rewriteMessage]),
+    rawKeptTokens: estimateTokens(
+      sortedKept.filter((idx) => idx < tailFloor).map((idx) => canonicalMessages[idx]!),
+    ),
+    rawTailTokens: estimateTokens(
+      sortedKept.filter((idx) => idx >= tailFloor).map((idx) => canonicalMessages[idx]!),
+    ),
   };
 }
 
@@ -345,6 +441,106 @@ export function createContextStructurerExtension(
   deps: ContextStructurerExtensionDeps,
 ): AgentExtension {
   const inflight = new Map<string, PendingRewriteJob>();
+  const sessionConfigBySession = new Map<string, ContextStructurerConfig>();
+  const lastDeliveredGuidance = new Map<string, string>();
+  const deliveredStagePlan = new Set<string>();
+
+  function buildStageOnlyCommitDecision(input: {
+    readonly kind: 'stage_plan' | 'stage_update';
+    readonly hookInput: PiBeforeLlmCallHookInput;
+    readonly config: ContextStructurerConfig;
+    readonly flush: StructurerFlushResult;
+    readonly snapshotEntryId: string;
+    readonly tokensBefore: number;
+  }): PiBeforeLlmCallHookDecision {
+    const { kind, hookInput, config, flush, snapshotEntryId, tokensBefore } = input;
+    const contextWindowTokens = hookInput.model.contextWindow || 200_000;
+    const currentTokens = estimateTokens(hookInput.canonicalMessages);
+    const hasRewriteBlock = flush.state.blocks.length > 0;
+    const structuredTokens = hasRewriteBlock
+      ? estimateTokens(hookInput.canonicalMessages.filter(isRewriteMessage))
+      : 0;
+    const rawTailTokens = Math.max(0, currentTokens - structuredTokens);
+
+    const payload: ContextRewritePayload = {
+      mode: flush.state.mode,
+      topology: flush.state.topology,
+      blocks: flush.state.blocks,
+      subtasks: flush.state.subtasks,
+      keptEntryIds: [],
+      cursorEntryId: snapshotEntryId,
+      structurerSessionId: flush.state.structurerSessionId,
+      tokensBefore,
+      tokensAfter: currentTokens,
+      structuredTokens,
+      rawKeptTokens: 0,
+      rawTailTokens,
+      structurerUsedTokens: flush.state.usedTokens,
+      structurerContextWindowTokens: flush.state.contextWindowTokens,
+      flushCount: flush.state.flushCount,
+      rolloverCount: flush.state.rolloverCount,
+      ...(flush.state.outOfScope && flush.state.outOfScope.length > 0
+        ? { outOfScope: flush.state.outOfScope }
+        : {}),
+      ...(flush.state.stageGuidance ? { stageGuidance: flush.state.stageGuidance } : {}),
+      createdAtMs: Date.now(),
+    };
+
+    const summary =
+      kind === 'stage_plan'
+        ? `Stage plan ready: ${summarizeSubtasksCounts(flush.state.subtasks)}`
+        : `Stages updated: ${summarizeSubtasksCounts(flush.state.subtasks)}`;
+
+    deps.onRewriteCommitted?.({
+      kind,
+      sessionId: hookInput.sessionId,
+      turnId: hookInput.turnId,
+      payload,
+      summary,
+      messagesBefore: hookInput.canonicalMessages.length,
+      messagesAfter: hookInput.canonicalMessages.length,
+      contextWindowTokens,
+      latencyMs: flush.latencyMs,
+      rolledOver: flush.rolledOver,
+    });
+
+    if (config.stages !== 'steer') {
+      return { type: 'continue' };
+    }
+
+    if (kind === 'stage_plan' && !deliveredStagePlan.has(hookInput.sessionId)) {
+      deliveredStagePlan.add(hookInput.sessionId);
+      return {
+        type: 'appendMessage',
+        message: {
+          role: 'custom',
+          customType: STAGE_PLAN_CUSTOM_TYPE,
+          content: formatStagePlanMessage(flush.state),
+          display: false,
+          timestamp: Date.now(),
+        },
+        reason: 'stage_plan_initialized',
+      };
+    }
+
+    const guidance = flush.state.stageGuidance?.trim();
+    if (guidance && lastDeliveredGuidance.get(hookInput.sessionId) !== guidance) {
+      lastDeliveredGuidance.set(hookInput.sessionId, guidance);
+      return {
+        type: 'appendMessage',
+        message: {
+          role: 'custom',
+          customType: STAGE_GUIDANCE_CUSTOM_TYPE,
+          content: formatStageGuidanceMessage(guidance, flush.state),
+          display: false,
+          timestamp: Date.now(),
+        },
+        reason: 'stage_transition_guidance',
+      };
+    }
+
+    return { type: 'continue' };
+  }
 
   function buildCommitDecision(input: {
     readonly hookInput: PiBeforeLlmCallHookInput;
@@ -368,6 +564,9 @@ export function createContextStructurerExtension(
       stepIndexByStepId,
     });
     const tokensAfter = estimateTokens(built.messages);
+    const droppedCount = hookInput.canonicalMessages.length - built.messages.length;
+    const shouldReplace = droppedCount >= 1 && tokensAfter < tokensBefore;
+
     const payload: ContextRewritePayload = {
       mode: flush.state.mode,
       topology: flush.state.topology,
@@ -377,15 +576,20 @@ export function createContextStructurerExtension(
       cursorEntryId: snapshotEntryId,
       structurerSessionId: flush.state.structurerSessionId,
       tokensBefore,
-      tokensAfter,
+      tokensAfter: shouldReplace ? tokensAfter : tokensBefore,
+      structuredTokens: shouldReplace ? built.structuredTokens : 0,
+      rawKeptTokens: shouldReplace ? built.rawKeptTokens : 0,
+      rawTailTokens: shouldReplace ? built.rawTailTokens : tokensBefore,
       structurerUsedTokens: flush.state.usedTokens,
       structurerContextWindowTokens: flush.state.contextWindowTokens,
       flushCount: flush.state.flushCount,
+      rolloverCount: flush.state.rolloverCount,
+      ...(flush.state.outOfScope && flush.state.outOfScope.length > 0
+        ? { outOfScope: flush.state.outOfScope }
+        : {}),
+      ...(flush.state.stageGuidance ? { stageGuidance: flush.state.stageGuidance } : {}),
       createdAtMs: Date.now(),
     };
-
-    const droppedCount = hookInput.canonicalMessages.length - built.messages.length;
-    const shouldReplace = droppedCount >= 1 && tokensAfter < tokensBefore;
 
     const summary = shouldReplace
       ? `Context rewritten (${flush.state.mode}/${flush.state.topology}): ${Math.round(tokensBefore / 1000)}k → ${Math.round(tokensAfter / 1000)}k tok · ${summarizeSubtasksCounts(flush.state.subtasks)}`
@@ -393,6 +597,7 @@ export function createContextStructurerExtension(
     const contextWindowTokens = hookInput.model.contextWindow || 200_000;
 
     deps.onRewriteCommitted?.({
+      kind: shouldReplace ? 'context_rewrite' : 'stage_update',
       sessionId: hookInput.sessionId,
       turnId: hookInput.turnId,
       payload,
@@ -414,6 +619,10 @@ export function createContextStructurerExtension(
         subtasks: flush.state.subtasks.length,
       });
       return { type: 'continue' };
+    }
+
+    if (flush.state.stageGuidance) {
+      lastDeliveredGuidance.set(hookInput.sessionId, flush.state.stageGuidance);
     }
 
     const metadata: PiBeforeLlmCallReplaceMetadata = {
@@ -443,6 +652,9 @@ export function createContextStructurerExtension(
       topology: flush.state.topology,
       tokensBefore,
       tokensAfter,
+      structuredTokens: built.structuredTokens,
+      rawKeptTokens: built.rawKeptTokens,
+      rawTailTokens: built.rawTailTokens,
       subtasks: flush.state.subtasks.length,
       flushCount: flush.state.flushCount,
       rolledOver: flush.rolledOver,
@@ -455,80 +667,263 @@ export function createContextStructurerExtension(
     };
   }
 
+  function settlePendingJob(
+    hookInput: PiBeforeLlmCallHookInput,
+    config: ContextStructurerConfig,
+    job: PendingRewriteJob,
+    result: StructurerFlushResult,
+  ): PiBeforeLlmCallHookDecision {
+    if (job.kind === 'stage_plan' || job.kind === 'stage_update') {
+      return buildStageOnlyCommitDecision({
+        kind: job.kind,
+        hookInput,
+        config,
+        flush: result,
+        snapshotEntryId: job.snapshotEntryId,
+        tokensBefore: job.tokensBefore,
+      });
+    }
+    return buildCommitDecision({
+      hookInput,
+      config,
+      flush: result,
+      snapshotMessageCount: job.snapshotMessageCount,
+      snapshotEntryId: job.snapshotEntryId,
+      tokensBefore: job.tokensBefore,
+    });
+  }
+
   return {
     id: 'context-structurer',
     description:
-      'Maintains a hidden companion structurer session and periodically rewrites bloated context into a structured representation with tracked subtasks.',
+      'Maintains a hidden companion stage planner & context structurer session with live progress bars, stage steering, and durable context rewrites.',
     init(pi) {
+      // Wait-guard: in `steer` mode, hold Worker #1's TodoWrite calls until the companion
+      // finishes initializing the request stage plan so Worker #1 doesn't race the planner.
+      pi.on('before_tool_call', async (input, _signal, ctx) => {
+        const toolName = input.toolCall?.name;
+        if (!toolName || !TODO_WRITE_TOOL_RE.test(toolName)) return undefined;
+        const config = sessionConfigBySession.get(ctx.sessionId);
+        if (!config || config.stages !== 'steer' || config.bootstrapMode === 'off') {
+          return undefined;
+        }
+        const persisted =
+          deps.sessionManager.getCached(ctx.sessionId) ??
+          (await deps.sessionManager.load(ctx.sessionId));
+        if (persisted?.stagePlanInitialized) {
+          return undefined;
+        }
+        return {
+          block: true,
+          reason:
+            'The companion stage planner is still setting up the work plan for this request and will attach it shortly. Continue your immediate work and wait for the plan to arrive instead of creating tasks yet.',
+        };
+      });
+
       pi.on('before_llm_call', async (hookInput) => {
         const config = resolveContextStructurerConfig(hookInput.model.id, deps.env);
+        sessionConfigBySession.set(hookInput.sessionId, config);
         if (!config.enabled) return { type: 'continue' };
 
-        // 1. Barrier commit: if an async background flush finished, apply it cleanly now!
+        // 1. Barrier commit: if an async background companion job finished, apply it cleanly now!
         const existingJob = inflight.get(hookInput.sessionId);
         if (existingJob?.result) {
           inflight.delete(hookInput.sessionId);
-          return buildCommitDecision({
-            hookInput,
-            config,
-            flush: existingJob.result,
-            snapshotMessageCount: existingJob.snapshotMessageCount,
-            snapshotEntryId: existingJob.snapshotEntryId,
-            tokensBefore: existingJob.tokensBefore,
-          });
+          return settlePendingJob(hookInput, config, existingJob, existingJob.result);
         }
         if (existingJob) {
-          // Background flush still running — do not block Worker #1 unless sync mode requested.
-          if (!config.sync) return { type: 'continue' };
+          const mustWait =
+            config.sync || (existingJob.kind === 'stage_plan' && config.bootstrapMode === 'sync');
+          if (!mustWait) return { type: 'continue' };
           const settled = await existingJob.promise;
           inflight.delete(hookInput.sessionId);
           if (!settled) return { type: 'continue' };
-          return buildCommitDecision({
-            hookInput,
-            config,
-            flush: settled,
-            snapshotMessageCount: existingJob.snapshotMessageCount,
-            snapshotEntryId: existingJob.snapshotEntryId,
-            tokensBefore: existingJob.tokensBefore,
-          });
+          return settlePendingJob(hookInput, config, existingJob, settled);
         }
 
-        // 2. Evaluate whether un-ingested raw token delta crossed `triggerTokens` / `flushTokens`.
-        //    Locate the watermark by `lastIngestedEntryId` (immune to post-rewrite shrinking!),
-        //    falling back to the latest `context_rewrite` marker if the exact ID was pruned.
         const persisted = await deps.sessionManager.load(hookInput.sessionId);
-        const startIdx = resolveDeltaStartIndex(
+        const firstUserIndex = hookInput.canonicalMessages.findIndex(isUserMessage);
+        const firstUser = firstUserIndex >= 0 ? hookInput.canonicalMessages[firstUserIndex] : undefined;
+        const originalPrompt = firstUser ? extractMessageText(firstUser).trim().slice(0, 4_000) : '';
+
+        const resolveLlmEnv = async () => {
+          const resolvedOverride =
+            config.helperModel && deps.resolveHelperModel
+              ? await deps.resolveHelperModel({
+                  sessionId: hookInput.sessionId,
+                  modelSpec: config.helperModel,
+                })
+              : undefined;
+          return {
+            model: resolvedOverride?.model ?? hookInput.model,
+            apiKey: resolvedOverride?.apiKey ?? hookInput.apiKey,
+            headers: resolvedOverride?.headers ?? hookInput.headers,
+            streamFn: hookInput.streamFn,
+            auxiliaryPayloadTransform: hookInput.auxiliaryPayloadTransform,
+            signal: hookInput.signal,
+          };
+        };
+
+        // 2. Call #1 Bootstrap: initialize the 5%-step stage plan (ONLY 1 tool: `init_stage_plan`, `high` effort)
+        //    on the first user message before unlocking additional companion tools.
+        if (
+          config.stages !== 'off' &&
+          config.bootstrapMode !== 'off' &&
+          !persisted?.stagePlanInitialized &&
+          originalPrompt.length > 0
+        ) {
+          const tokensBefore = estimateTokens(hookInput.canonicalMessages);
+          const firstUserEntryId =
+            firstUser && firstUserIndex >= 0 ? messageIdOf(firstUser, firstUserIndex) : null;
+          const llm = await resolveLlmEnv();
+
+          const runBootstrap = async (): Promise<StructurerFlushResult | undefined> => {
+            try {
+              return await deps.sessionManager.bootstrapStagePlan({
+                mainSessionId: hookInput.sessionId,
+                workspaceDir: deps.getWorkspaceDir?.(hookInput.sessionId),
+                config,
+                originalPrompt,
+                firstUserEntryId,
+                llm,
+              });
+            } catch (error) {
+              log.warn('context-structurer stage plan bootstrap failed; continuing without bootstrap', {
+                sessionId: hookInput.sessionId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return undefined;
+            }
+          };
+
+          if (config.bootstrapMode === 'sync' || config.sync) {
+            const bootstrapped = await runBootstrap();
+            if (!bootstrapped) return { type: 'continue' };
+            return buildStageOnlyCommitDecision({
+              kind: 'stage_plan',
+              hookInput,
+              config,
+              flush: bootstrapped,
+              snapshotEntryId: firstUserEntryId ?? 'msg_1',
+              tokensBefore,
+            });
+          }
+
+          const job: PendingRewriteJob = {
+            kind: 'stage_plan',
+            snapshotMessageCount: hookInput.canonicalMessages.length,
+            snapshotEntryId: firstUserEntryId ?? 'msg_1',
+            tokensBefore,
+            promise: runBootstrap().then((res) => {
+              if (res) {
+                job.result = res;
+              } else if (inflight.get(hookInput.sessionId) === job) {
+                inflight.delete(hookInput.sessionId);
+              }
+              return res;
+            }),
+          };
+          inflight.set(hookInput.sessionId, job);
+          return { type: 'continue' };
+        }
+
+        // 3. Evaluate full context rewrite (`config.rewriteEnabled`) vs lightweight stage update (`config.stages !== 'off'`).
+        const endIdx = hookInput.canonicalMessages.length;
+        const ingestStartIdx = resolveDeltaStartIndex(
           hookInput.canonicalMessages,
           persisted?.lastIngestedEntryId ?? null,
         );
-        const endIdx = hookInput.canonicalMessages.length;
-        if (endIdx <= startIdx + config.minTailSteps) return { type: 'continue' };
+        const rewriteStartIdx = resolveDeltaStartIndex(
+          hookInput.canonicalMessages,
+          persisted?.lastRewrittenEntryId ?? persisted?.lastIngestedEntryId ?? null,
+        );
 
-        const deltaMessages = hookInput.canonicalMessages.slice(startIdx, endIdx);
-        const deltaTokens = estimateTokens(deltaMessages);
-        const threshold = persisted && persisted.flushCount > 0 ? config.flushTokens : config.triggerTokens;
-        if (deltaTokens < threshold) return { type: 'continue' };
+        const rewriteDeltaMessages = hookInput.canonicalMessages.slice(rewriteStartIdx, endIdx);
+        const rewriteDeltaTokens = estimateTokens(rewriteDeltaMessages);
+        const rewriteThreshold =
+          persisted && persisted.flushCount > 0 ? config.flushTokens : config.triggerTokens;
+        const shouldRunFullRewrite =
+          config.rewriteEnabled &&
+          endIdx > rewriteStartIdx + config.minTailSteps &&
+          rewriteDeltaTokens >= rewriteThreshold;
 
-        const firstUser = hookInput.canonicalMessages.find(isUserMessage);
-        const originalPrompt = firstUser ? extractMessageText(firstUser).slice(0, 4_000) : '';
+        const ingestDeltaMessages = hookInput.canonicalMessages.slice(ingestStartIdx, endIdx);
+        const ingestDeltaTokens = estimateTokens(ingestDeltaMessages);
+        const shouldRunStageUpdate =
+          !shouldRunFullRewrite &&
+          config.stages !== 'off' &&
+          endIdx > ingestStartIdx + 1 &&
+          (ingestDeltaTokens >= config.stageUpdateTokens || deltaContainsTodoWrite(ingestDeltaMessages));
+
+        if (!shouldRunFullRewrite && !shouldRunStageUpdate) {
+          return { type: 'continue' };
+        }
+
+        const deltaStartForCompanion = ingestStartIdx < endIdx ? ingestStartIdx : rewriteStartIdx;
         const { text: deltaText, stepRange } = formatMessagesDeltaForStructurer(
           hookInput.canonicalMessages,
-          startIdx,
+          deltaStartForCompanion,
           endIdx,
         );
         if (!deltaText.trim()) return { type: 'continue' };
 
         const tokensBefore = estimateTokens(hookInput.canonicalMessages);
         const snapshotEntryId = messageIdOf(hookInput.canonicalMessages[endIdx - 1]!, endIdx - 1);
+        const llm = await resolveLlmEnv();
 
-        // Optional helper model override (e.g. compare M3.1-Flash vs gpt-6-luna with 1 flag!)
-        const resolvedOverride =
-          config.helperModel && deps.resolveHelperModel
-            ? await deps.resolveHelperModel({
+        if (shouldRunStageUpdate) {
+          const runStageUpdate = async (): Promise<StructurerFlushResult | undefined> => {
+            try {
+              return await deps.sessionManager.updateStageProgress({
+                mainSessionId: hookInput.sessionId,
+                workspaceDir: deps.getWorkspaceDir?.(hookInput.sessionId),
+                config,
+                originalPrompt,
+                deltaText,
+                deltaStepRange: stepRange,
+                snapshotMessageCount: endIdx,
+                snapshotEntryId,
+                llm,
+              });
+            } catch (error) {
+              log.warn('context-structurer stage update failed; main turn continues uninterrupted', {
                 sessionId: hookInput.sessionId,
-                modelSpec: config.helperModel,
-              })
-            : undefined;
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return undefined;
+            }
+          };
+
+          if (config.sync) {
+            const updated = await runStageUpdate();
+            if (!updated) return { type: 'continue' };
+            return buildStageOnlyCommitDecision({
+              kind: 'stage_update',
+              hookInput,
+              config,
+              flush: updated,
+              snapshotEntryId,
+              tokensBefore,
+            });
+          }
+
+          const job: PendingRewriteJob = {
+            kind: 'stage_update',
+            snapshotMessageCount: endIdx,
+            snapshotEntryId,
+            tokensBefore,
+            promise: runStageUpdate().then((res) => {
+              if (res) {
+                job.result = res;
+              } else if (inflight.get(hookInput.sessionId) === job) {
+                inflight.delete(hookInput.sessionId);
+              }
+              return res;
+            }),
+          };
+          inflight.set(hookInput.sessionId, job);
+          return { type: 'continue' };
+        }
 
         const runFlush = async (): Promise<StructurerFlushResult | undefined> => {
           try {
@@ -541,14 +936,7 @@ export function createContextStructurerExtension(
               deltaStepRange: stepRange,
               snapshotMessageCount: endIdx,
               snapshotEntryId,
-              llm: {
-                model: resolvedOverride?.model ?? hookInput.model,
-                apiKey: resolvedOverride?.apiKey ?? hookInput.apiKey,
-                headers: resolvedOverride?.headers ?? hookInput.headers,
-                streamFn: hookInput.streamFn,
-                auxiliaryPayloadTransform: hookInput.auxiliaryPayloadTransform,
-                signal: hookInput.signal,
-              },
+              llm,
             });
           } catch (error) {
             log.warn('context-structurer flush failed; main turn continues uninterrupted', {
@@ -572,8 +960,8 @@ export function createContextStructurerExtension(
           });
         }
 
-        // Default: kick off asynchronously in background so Worker #1 never freezes!
         const job: PendingRewriteJob = {
+          kind: 'context_rewrite',
           snapshotMessageCount: endIdx,
           snapshotEntryId,
           tokensBefore,

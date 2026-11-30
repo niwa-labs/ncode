@@ -107,11 +107,20 @@ export interface TuiMessage {
     readonly topology?: string;
     readonly structurerSessionId?: string;
     readonly flushCount?: number;
+    readonly rolloverCount?: number;
+    readonly structuredTokens?: number;
+    readonly rawKeptTokens?: number;
+    readonly rawTailTokens?: number;
+    readonly stageGuidance?: string;
+    readonly outOfScope?: readonly string[];
     readonly subtasks?: readonly {
       readonly id: string;
       readonly title: string;
       readonly status: string;
       readonly parentId?: string;
+      readonly progressPct?: number;
+      readonly done?: boolean;
+      readonly isStage?: boolean;
     }[];
   };
   content?: string;
@@ -566,13 +575,37 @@ function normalizeContextRewriteMeta(
     const status = readString(rec, ['status']) ?? 'todo';
     if (!id || !title) return [];
     const parentId = readString(rec, ['parentId']);
-    return [{ id, title, status, ...(parentId ? { parentId } : {}) }];
+    const rawPct = readNumber(rec, ['progressPct']);
+    const progressPct =
+      rawPct !== undefined ? Math.round(Math.max(0, Math.min(100, rawPct)) / 5) * 5 : undefined;
+    const done = typeof rec.done === 'boolean' ? rec.done : undefined;
+    const isStage = typeof rec.isStage === 'boolean' ? rec.isStage : undefined;
+    return [
+      {
+        id,
+        title,
+        status,
+        ...(parentId ? { parentId } : {}),
+        ...(progressPct !== undefined ? { progressPct } : {}),
+        ...(done !== undefined ? { done } : {}),
+        ...(isStage !== undefined ? { isStage } : {}),
+      },
+    ];
   });
+  const outOfScope = Array.isArray(rw.outOfScope)
+    ? rw.outOfScope.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : undefined;
   return compact({
     mode: readString(rw, ['mode']),
     topology: readString(rw, ['topology']),
     structurerSessionId: readString(rw, ['structurerSessionId']),
     flushCount: readNumber(rw, ['flushCount']),
+    rolloverCount: readNumber(rw, ['rolloverCount']),
+    structuredTokens: readNumber(rw, ['structuredTokens']),
+    rawKeptTokens: readNumber(rw, ['rawKeptTokens']),
+    rawTailTokens: readNumber(rw, ['rawTailTokens']),
+    stageGuidance: readString(rw, ['stageGuidance']),
+    outOfScope: outOfScope && outOfScope.length > 0 ? outOfScope : undefined,
     subtasks: subtasks.length > 0 ? subtasks : undefined,
   });
 }

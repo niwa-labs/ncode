@@ -2,13 +2,29 @@ import type { ContextRewriteMode, ContextRewriteTopology } from '@mavis/context-
 
 export type ContextRewriteRetention = 'r2' | 'r0';
 export type StructurerEffort = 'low' | 'medium' | 'high';
+export type StructurerBootstrapMode = 'async' | 'sync' | 'off';
+export type ContextStrategyPreset = 'raw' | 'graph' | 'fold';
+export type StageTrackingMode = 'off' | 'track' | 'steer';
 
 export interface ContextStructurerConfig {
+  /** True when either context rewriting or stage tracking is active for this session. */
   readonly enabled: boolean;
+  /** True when the companion may compact/rewrite Worker #1 history (`graph` / `fold`). */
+  readonly rewriteEnabled: boolean;
+  /** User-facing context strategy preset (`raw` = untouched, `graph` = living+nested_graph, `fold` = fast tree_fold). */
+  readonly contextPreset: ContextStrategyPreset;
+  /** User-facing stage progress mode (`off`, `track` = read-only progress bar, `steer` = progress bar + worker nudges). */
+  readonly stages: StageTrackingMode;
   readonly mode: ContextRewriteMode;
   readonly topology: ContextRewriteTopology;
   readonly retention: ContextRewriteRetention;
-  /** First flush threshold (raw tokens in main session before activating). */
+  /** Initial stage-plan bootstrap on the first user message (`async` default, `sync`, or `off`). */
+  readonly bootstrapMode: StructurerBootstrapMode;
+  /** Reasoning effort for initial stage-plan bootstrap (default: `high`). */
+  readonly bootstrapEffort: StructurerEffort;
+  /** Lightweight stage-progress update cadence before full context rewrite triggers. */
+  readonly stageUpdateTokens: number;
+  /** First full context-rewrite threshold (raw tokens in main session before shrinking). */
   readonly triggerTokens: number;
   /** Subsequent incremental flush cadence (new raw tokens since last watermark). */
   readonly flushTokens: number;
@@ -28,19 +44,28 @@ export interface ContextStructurerConfig {
   readonly minTailSteps: number;
 }
 
-export const CONTEXT_STRUCTURER_DEFAULTS: Omit<ContextStructurerConfig, 'enabled'> = {
+export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
+  ContextStructurerConfig,
+  'enabled' | 'rewriteEnabled'
+> = {
+  contextPreset: 'graph',
+  stages: 'steer',
   mode: 'living',
-  /** Blind-verified #1 overall across 88 full live runs (88.8 composite, 44.69/50 judge, 8/8 natural done). */
+  /** Blind-verified #1 overall across 104 full live runs (88.8 composite, 44.69/50 judge, 8/8 natural done). */
   topology: 'nested_graph',
   retention: 'r2',
-  triggerTokens: 13_500,
-  flushTokens: 11_000,
+  bootstrapMode: 'async',
+  bootstrapEffort: 'high',
+  /** Calibrated on 16 real full runs: ~3-4 tool calls (~7.5k msg tok) keeps progress bar live; ~12 tool calls (~32k msg tok + ~13k sys = ~45k total) hits first rewrite right before raw drift. */
+  stageUpdateTokens: 7_500,
+  triggerTokens: 32_000,
+  flushTokens: 18_000,
   shelfMergeEvery: 4,
   selfRolloverRatio: 0.5,
   sync: false,
   helperEffort: 'medium',
   maxMustKeepSteps: 3,
-  minTailSteps: 2,
+  minTailSteps: 3,
 };
 
 const VALID_MODES = new Set<ContextRewriteMode>(['living', 'shelf', 'tree_fold']);
@@ -53,6 +78,25 @@ const VALID_TOPOLOGIES = new Set<ContextRewriteTopology>([
 ]);
 const VALID_RETENTIONS = new Set<ContextRewriteRetention>(['r2', 'r0']);
 const VALID_EFFORTS = new Set<StructurerEffort>(['low', 'medium', 'high']);
+const VALID_BOOTSTRAPS = new Set<StructurerBootstrapMode>(['async', 'sync', 'off']);
+
+export function parseContextStrategyPreset(raw: string | undefined): ContextStrategyPreset | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === 'raw' || v === 'default' || v === 'off') return 'raw';
+  if (v === 'graph' || v === 'structured' || v === 'living') return 'graph';
+  if (v === 'fold' || v === 'fast' || v === 'tree_fold') return 'fold';
+  return undefined;
+}
+
+export function parseStageTrackingMode(raw: string | undefined): StageTrackingMode | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === 'off' || v === '0' || v === 'false' || v === 'none') return 'off';
+  if (v === 'track' || v === 'observe' || v === 'readonly') return 'track';
+  if (v === 'steer' || v === 'on' || v === '1' || v === 'true' || v === 'feedback') return 'steer';
+  return undefined;
+}
 
 export function isFlashDefaultEligibleModel(modelId: string | undefined): boolean {
   if (!modelId) return false;
@@ -89,10 +133,34 @@ export function resolveContextStructurerConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ContextStructurerConfig {
   const explicitEnabled = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER);
-  const enabled = explicitEnabled ?? isFlashDefaultEligibleModel(mainModelId);
+  const explicitPreset = parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
+  const explicitStages = parseStageTrackingMode(env.NCODE_STAGES);
+
+  const defaultActive = isFlashDefaultEligibleModel(mainModelId);
+  const contextPreset: ContextStrategyPreset =
+    explicitPreset ??
+    (explicitEnabled === false ? 'raw' : CONTEXT_STRUCTURER_DEFAULTS.contextPreset);
+
+  const rewriteEnabled =
+    explicitEnabled === false
+      ? false
+      : explicitPreset !== undefined
+        ? explicitPreset !== 'raw'
+        : explicitEnabled ?? defaultActive;
+
+  const stages: StageTrackingMode =
+    explicitStages ??
+    (explicitEnabled === false
+      ? 'off'
+      : rewriteEnabled || defaultActive
+        ? CONTEXT_STRUCTURER_DEFAULTS.stages
+        : 'off');
+
+  const enabled = rewriteEnabled || stages !== 'off';
 
   const rawMode = env.NCODE_CONTEXT_STRUCTURER_MODE?.trim().toLowerCase() as ContextRewriteMode | undefined;
-  const mode = rawMode && VALID_MODES.has(rawMode) ? rawMode : CONTEXT_STRUCTURER_DEFAULTS.mode;
+  const presetDefaultMode: ContextRewriteMode = contextPreset === 'fold' ? 'tree_fold' : 'living';
+  const mode = rawMode && VALID_MODES.has(rawMode) ? rawMode : presetDefaultMode;
 
   const rawTopo = env.NCODE_CONTEXT_STRUCTURER_TOPOLOGY?.trim().toLowerCase() as
     | ContextRewriteTopology
@@ -112,14 +180,42 @@ export function resolveContextStructurerConfig(
   const helperEffort =
     rawEffort && VALID_EFFORTS.has(rawEffort) ? rawEffort : CONTEXT_STRUCTURER_DEFAULTS.helperEffort;
 
+  const rawBootstrap = env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP?.trim().toLowerCase() as
+    | StructurerBootstrapMode
+    | undefined;
+  const bootstrapMode: StructurerBootstrapMode =
+    stages === 'off'
+      ? 'off'
+      : rawBootstrap && VALID_BOOTSTRAPS.has(rawBootstrap)
+        ? rawBootstrap
+        : CONTEXT_STRUCTURER_DEFAULTS.bootstrapMode;
+
+  const rawBootstrapEffort = env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP_EFFORT?.trim().toLowerCase() as
+    | StructurerEffort
+    | undefined;
+  const bootstrapEffort =
+    rawBootstrapEffort && VALID_EFFORTS.has(rawBootstrapEffort)
+      ? rawBootstrapEffort
+      : CONTEXT_STRUCTURER_DEFAULTS.bootstrapEffort;
+
   const helperModel = env.NCODE_CONTEXT_STRUCTURER_MODEL?.trim() || undefined;
   const sync = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER_SYNC) ?? CONTEXT_STRUCTURER_DEFAULTS.sync;
 
   return {
     enabled,
+    rewriteEnabled,
+    contextPreset,
+    stages,
     mode,
     topology,
     retention,
+    bootstrapMode,
+    bootstrapEffort,
+    stageUpdateTokens: parsePosIntEnv(
+      env.NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS,
+      CONTEXT_STRUCTURER_DEFAULTS.stageUpdateTokens,
+      500,
+    ),
     triggerTokens: parsePosIntEnv(
       env.NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS,
       CONTEXT_STRUCTURER_DEFAULTS.triggerTokens,

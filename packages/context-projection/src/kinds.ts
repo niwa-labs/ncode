@@ -335,6 +335,12 @@ export interface ContextRewriteSubtask {
 	readonly parentId?: string;
 	readonly title: string;
 	readonly status: ContextRewriteSubtaskStatus;
+	/** Stage-level completion progress in 5% increments (0..100). */
+	readonly progressPct?: number;
+	/** Boolean completion flag for fine-grained leaf steps inside a stage. */
+	readonly done?: boolean;
+	/** True when this entry is a top-level request stage (rendered with a progress bar). */
+	readonly isStage?: boolean;
 	readonly detail?: string;
 	readonly dependsOn?: readonly string[];
 	readonly files?: readonly string[];
@@ -361,9 +367,18 @@ export interface ContextRewritePayload {
 	readonly structurerSessionId: string;
 	readonly tokensBefore?: number;
 	readonly tokensAfter?: number;
+	/** Breakdown of main-session context after rewrite: structured block(s) vs kept anchors vs raw live tail. */
+	readonly structuredTokens?: number;
+	readonly rawKeptTokens?: number;
+	readonly rawTailTokens?: number;
 	readonly structurerUsedTokens?: number;
 	readonly structurerContextWindowTokens?: number;
+	readonly rolloverCount?: number;
 	readonly flushCount?: number;
+	/** Short coordinator transition guidance (e.g. "Stage 1 complete — advance to Stage 2"). */
+	readonly stageGuidance?: string;
+	/** Explicit out-of-scope guardrails derived from the user's literal request. */
+	readonly outOfScope?: readonly string[];
 	readonly createdAtMs?: number;
 }
 
@@ -428,11 +443,18 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		) {
 			throw new TypeError(`mcode.context_rewrite entry ${entryId}: subtasks[${idx}] invalid shape`);
 		}
+		const rawPct =
+			typeof s.progressPct === 'number' && Number.isFinite(s.progressPct)
+				? Math.max(0, Math.min(100, Math.round(s.progressPct / 5) * 5))
+				: undefined;
 		return {
 			id: s.id,
 			...(typeof s.parentId === 'string' && s.parentId.length > 0 ? { parentId: s.parentId } : {}),
 			title: s.title,
 			status: s.status as ContextRewriteSubtaskStatus,
+			...(rawPct !== undefined ? { progressPct: rawPct } : {}),
+			...(typeof s.done === 'boolean' ? { done: s.done } : {}),
+			...(typeof s.isStage === 'boolean' ? { isStage: s.isStage } : {}),
 			...(typeof s.detail === 'string' ? { detail: s.detail } : {}),
 			...(Array.isArray(s.dependsOn)
 				? { dependsOn: s.dependsOn.filter((x): x is string => typeof x === 'string') }
@@ -455,10 +477,19 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
 	const tokensBefore = optNum(rec.tokensBefore);
 	const tokensAfter = optNum(rec.tokensAfter);
+	const structuredTokens = optNum(rec.structuredTokens);
+	const rawKeptTokens = optNum(rec.rawKeptTokens);
+	const rawTailTokens = optNum(rec.rawTailTokens);
 	const structurerUsedTokens = optNum(rec.structurerUsedTokens);
 	const structurerContextWindowTokens = optNum(rec.structurerContextWindowTokens);
+	const rolloverCount = optNum(rec.rolloverCount);
 	const flushCount = optNum(rec.flushCount);
 	const createdAtMs = optNum(rec.createdAtMs);
+	const stageGuidance = typeof rec.stageGuidance === 'string' && rec.stageGuidance.trim() ? rec.stageGuidance.trim() : undefined;
+	const outOfScope =
+		Array.isArray(rec.outOfScope) && rec.outOfScope.every((v) => typeof v === 'string')
+			? [...rec.outOfScope]
+			: undefined;
 	return {
 		mode: rec.mode as ContextRewriteMode,
 		topology: rec.topology as ContextRewriteTopology,
@@ -469,9 +500,15 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		structurerSessionId: rec.structurerSessionId,
 		...(tokensBefore !== undefined ? { tokensBefore } : {}),
 		...(tokensAfter !== undefined ? { tokensAfter } : {}),
+		...(structuredTokens !== undefined ? { structuredTokens } : {}),
+		...(rawKeptTokens !== undefined ? { rawKeptTokens } : {}),
+		...(rawTailTokens !== undefined ? { rawTailTokens } : {}),
 		...(structurerUsedTokens !== undefined ? { structurerUsedTokens } : {}),
 		...(structurerContextWindowTokens !== undefined ? { structurerContextWindowTokens } : {}),
+		...(rolloverCount !== undefined ? { rolloverCount } : {}),
 		...(flushCount !== undefined ? { flushCount } : {}),
+		...(stageGuidance !== undefined ? { stageGuidance } : {}),
+		...(outOfScope !== undefined ? { outOfScope } : {}),
 		...(createdAtMs !== undefined ? { createdAtMs } : {}),
 	};
 }

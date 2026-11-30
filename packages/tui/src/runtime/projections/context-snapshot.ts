@@ -162,11 +162,22 @@ function readStructurerSnapshot(
       ? rw.topology
       : undefined;
   if (!sessionId || !mode || !topology) return undefined;
-  const flushCount = nonNegativeNumber(rw.flushCount) ?? 1;
+  const flushCount = nonNegativeNumber(rw.flushCount) ?? 0;
+  const rolloverCount = nonNegativeNumber(rw.rolloverCount);
   const usedTokens = nonNegativeNumber(rw.structurerUsedTokens);
   const contextWindowTokens = nonNegativeNumber(rw.structurerContextWindowTokens);
   const tokensBefore = nonNegativeNumber(rw.tokensBefore);
   const tokensAfter = nonNegativeNumber(rw.tokensAfter);
+  const structuredTokens = nonNegativeNumber(rw.structuredTokens);
+  const rawKeptTokens = nonNegativeNumber(rw.rawKeptTokens);
+  const rawTailTokens = nonNegativeNumber(rw.rawTailTokens);
+  const stageGuidance =
+    typeof rw.stageGuidance === 'string' && rw.stageGuidance.trim()
+      ? rw.stageGuidance.trim()
+      : undefined;
+  const outOfScope = Array.isArray(rw.outOfScope)
+    ? rw.outOfScope.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : undefined;
   const lastRewrittenAtMs =
     nonNegativeNumber(rw.createdAtMs) ??
     (timestamp !== undefined && Number.isFinite(Number(timestamp)) ? Number(timestamp) : undefined);
@@ -186,17 +197,37 @@ function readStructurerSnapshot(
     if (!id || !title) continue;
     const parentId =
       typeof entry.parentId === 'string' && entry.parentId.trim() ? entry.parentId.trim() : undefined;
-    subtasks.push({ id, title, status, ...(parentId ? { parentId } : {}) });
+    const progressPct =
+      typeof entry.progressPct === 'number' && Number.isFinite(entry.progressPct)
+        ? Math.round(Math.max(0, Math.min(100, entry.progressPct)) / 5) * 5
+        : undefined;
+    const done = typeof entry.done === 'boolean' ? entry.done : undefined;
+    const isStage = typeof entry.isStage === 'boolean' ? entry.isStage : undefined;
+    subtasks.push({
+      id,
+      title,
+      status,
+      ...(parentId ? { parentId } : {}),
+      ...(progressPct !== undefined ? { progressPct } : {}),
+      ...(done !== undefined ? { done } : {}),
+      ...(isStage !== undefined ? { isStage } : {}),
+    });
   }
   return {
     sessionId,
     mode,
     topology,
     flushCount,
+    ...(rolloverCount !== undefined ? { rolloverCount } : {}),
     ...(usedTokens !== undefined ? { usedTokens } : {}),
     ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     ...(tokensBefore !== undefined ? { tokensBefore } : {}),
     ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+    ...(structuredTokens !== undefined ? { structuredTokens } : {}),
+    ...(rawKeptTokens !== undefined ? { rawKeptTokens } : {}),
+    ...(rawTailTokens !== undefined ? { rawTailTokens } : {}),
+    ...(stageGuidance ? { stageGuidance } : {}),
+    ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
     ...(lastRewrittenAtMs !== undefined ? { lastRewrittenAtMs } : {}),
     subtasks,
   };

@@ -560,6 +560,9 @@ export interface TuiContextStructurerSubtask {
   readonly title: string;
   readonly status: 'done' | 'in_progress' | 'todo' | 'blocked';
   readonly parentId?: string;
+  readonly progressPct?: number;
+  readonly done?: boolean;
+  readonly isStage?: boolean;
 }
 
 export interface TuiContextStructurerSnapshot {
@@ -569,8 +572,14 @@ export interface TuiContextStructurerSnapshot {
   readonly usedTokens?: number;
   readonly contextWindowTokens?: number;
   readonly flushCount: number;
+  readonly rolloverCount?: number;
   readonly tokensBefore?: number;
   readonly tokensAfter?: number;
+  readonly structuredTokens?: number;
+  readonly rawKeptTokens?: number;
+  readonly rawTailTokens?: number;
+  readonly stageGuidance?: string;
+  readonly outOfScope?: readonly string[];
   readonly lastRewrittenAtMs?: number;
   readonly subtasks: readonly TuiContextStructurerSubtask[];
 }

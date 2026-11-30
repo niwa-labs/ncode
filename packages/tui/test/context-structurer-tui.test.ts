@@ -11,6 +11,7 @@ import { TranscriptStore } from '../src/tui/transcript/store.js';
 import { TuiToolProjection } from '../src/tui/controller/projection/turn-tool-projection.js';
 import { TuiUserProjection } from '../src/tui/controller/projection/turn-user-projection.js';
 import type { TuiTodoItem } from '../src/tui/todo/model.js';
+import { TuiAcpUpdateProjector, projectTuiAcpHistoryMessage } from '../src/acp/updates.js';
 
 function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, '');
@@ -19,23 +20,29 @@ function stripAnsi(text: string): string {
 describe('context-structurer TUI surface', () => {
   const sampleRewrite = {
     mode: 'living' as const,
-    topology: 'file_map' as const,
+    topology: 'nested_graph' as const,
     structurerSessionId: 'sess-structurer-9988',
     flushCount: 2,
+    rolloverCount: 1,
     tokensBefore: 58_000,
     tokensAfter: 16_000,
+    structuredTokens: 5_000,
+    rawKeptTokens: 3_000,
+    rawTailTokens: 8_000,
     structurerUsedTokens: 42_000,
     structurerContextWindowTokens: 200_000,
+    outOfScope: ['Inspect GitLab pipelines', 'Run full test suite'],
+    stageGuidance: 'Stage 1 done — move to Stage 2 patch.',
     createdAtMs: 1_700_000_000_000,
     subtasks: [
-      { id: 'E1', title: 'Patch auth retry', status: 'in_progress' as const },
-      { id: 'S1', title: 'Read client.ts', status: 'done' as const, parentId: 'E1' },
-      { id: 'S2', title: 'Fix 401 guard', status: 'blocked' as const, parentId: 'E1' },
-      { id: 'S3', title: 'Run pytest', status: 'todo' as const, parentId: 'E1' },
+      { id: 'E1', title: 'Patch auth retry', status: 'in_progress' as const, isStage: true, progressPct: 45 },
+      { id: 'S1', title: 'Read client.ts', status: 'done' as const, parentId: 'E1', done: true },
+      { id: 'S2', title: 'Fix 401 guard', status: 'blocked' as const, parentId: 'E1', done: false },
+      { id: 'S3', title: 'Run pytest', status: 'todo' as const, parentId: 'E1', done: false },
     ],
   };
 
-  it('projects second-session context & subtasks into /context snapshot and visualization', () => {
+  it('projects structured/raw gradient breakdown, embedded 2nd-session context grid, and stage progress bars into /context', () => {
     const rawJson = JSON.stringify({
       msg_id: 'context-rewrite-2',
       role: 'assistant',
@@ -58,8 +65,11 @@ describe('context-structurer TUI surface', () => {
     expect(snapshot.structurer).toBeDefined();
     expect(snapshot.structurer?.sessionId).toBe('sess-structurer-9988');
     expect(snapshot.structurer?.mode).toBe('living');
-    expect(snapshot.structurer?.topology).toBe('file_map');
+    expect(snapshot.structurer?.topology).toBe('nested_graph');
     expect(snapshot.structurer?.flushCount).toBe(2);
+    expect(snapshot.structurer?.structuredTokens).toBe(5_000);
+    expect(snapshot.structurer?.rawKeptTokens).toBe(3_000);
+    expect(snapshot.structurer?.rawTailTokens).toBe(8_000);
     expect(snapshot.structurer?.subtasks).toHaveLength(4);
 
     const inspection = createTuiContextInspection(snapshot);
@@ -71,15 +81,22 @@ describe('context-structurer TUI surface', () => {
       .map(stripAnsi)
       .join('\n');
 
-    expect(rendered).toContain('Context structurer (2nd session)');
-    expect(rendered).toContain('living/file_map');
-    expect(rendered).toContain('2 flushes');
-    expect(rendered).toContain('Collected subtasks');
-    expect(rendered).toContain('Patch auth retry');
+    expect(rendered).toContain('Structured:');
+    expect(rendered).toContain('Raw pinned:');
+    expect(rendered).toContain('Raw tail:');
+    expect(rendered).toContain('Message mix');
+    expect(rendered).toContain('Companion session (2nd context)');
+    expect(rendered).toContain('living/nested_graph');
+    expect(rendered).toContain('2 flushes · 1 rollover');
+    expect(rendered).toContain('Self-rollover reserve (50%)');
+    expect(rendered).toContain('Scope guard:');
+    expect(rendered).toContain('Stage 1 done — move to Stage 2 patch.');
+    expect(rendered).toContain('Stages & steps');
+    expect(rendered).toContain('Patch auth retry [████░░░░] 45%');
     expect(rendered).toContain('Fix 401 guard');
   });
 
-  it('hydrates nested & blocked subtasks from persisted rewrite history into TuiTodoPanel', () => {
+  it('hydrates stage progress bars & boolean child steps into TuiTodoPanel and ignores raw TodoWrite overwrites', () => {
     const captured: TuiTodoItem[][] = [];
     const todoProjection = new TuiTodoProjection((items) => captured.push([...items]));
     const transcript = new TranscriptStore();
@@ -90,7 +107,7 @@ describe('context-structurer TUI surface', () => {
       msg_id: 'context-rewrite-2',
       role: 'assistant',
       kind: 'compaction',
-      content: 'Context rewritten (living/file_map): 58k → 16k tok · 4 subtasks',
+      content: 'Context rewritten (living/nested_graph): 58k → 16k tok · 4 subtasks',
       timestamp: 1_700_000_000_000,
       rawJson: JSON.stringify({ metadata: { contextRewrite: sampleRewrite } }),
     });
@@ -104,22 +121,76 @@ describe('context-structurer TUI surface', () => {
       now: () => 1_700_000_000_000,
     });
 
+    // Worker raw TodoWrite should NOT overwrite companion stages once active
+    expect(
+      todoProjection.apply('turn-1', {
+        todos: [{ content: 'Worker overwritten item', status: 'in_progress' }],
+      }),
+    ).toBe(false);
+
     expect(captured).toHaveLength(1);
     const items = captured[0]!;
     expect(items).toEqual([
-      { content: 'Patch auth retry', status: 'in_progress' },
-      { content: 'Read client.ts', status: 'completed', depth: 1 },
-      { content: 'Fix 401 guard', status: 'blocked', depth: 1 },
-      { content: 'Run pytest', status: 'pending', depth: 1 },
+      { content: 'Patch auth retry', status: 'in_progress', isStage: true, progressPct: 45 },
+      { content: 'Read client.ts', status: 'completed', depth: 1, done: true },
+      { content: 'Fix 401 guard', status: 'blocked', depth: 1, done: false },
+      { content: 'Run pytest', status: 'pending', depth: 1, done: false },
     ]);
 
     const panel = new TuiTodoPanel();
     panel.setItems(items);
     panel.toggleExpanded();
-    const lines = panel.render(80).map(stripAnsi).join('\n');
-    expect(lines).toContain('● Patch auth retry');
+    const lines = panel.render(90).map(stripAnsi).join('\n');
+    expect(lines).toContain('● Patch auth retry [████░░░░] 45%');
     expect(lines).toContain('    ✓ Read client.ts');
     expect(lines).toContain('    ! Fix 401 guard');
     expect(lines).toContain('    ○ Run pytest');
+  });
+
+  it('exports companion stages with 5%-step progress bars to native ACP plan updates (live + history replay)', () => {
+    const projector = new TuiAcpUpdateProjector();
+    const liveUpdates = projector.project({
+      type: 'generic',
+      eventType: 'context_rewrite',
+      data: { contextRewrite: sampleRewrite },
+    });
+
+    expect(liveUpdates).toHaveLength(1);
+    const livePlan = liveUpdates[0]!;
+    expect(livePlan.sessionUpdate).toBe('plan');
+    if (livePlan.sessionUpdate === 'plan') {
+      expect(livePlan.entries).toHaveLength(4);
+      expect(livePlan.entries[0]?.content).toBe('[████░░░░ 45%] Patch auth retry');
+      expect(livePlan.entries[0]?.status).toBe('in_progress');
+      expect(livePlan.entries[0]?._meta).toMatchObject({ id: 'E1', isStage: true, progressPct: 45 });
+      expect(livePlan.entries[1]?.content).toBe('  ✓ Read client.ts');
+      expect(livePlan.entries[1]?.status).toBe('completed');
+      expect(livePlan._meta).toMatchObject({
+        source: 'context_structurer',
+        stageGuidance: 'Stage 1 done — move to Stage 2 patch.',
+      });
+    }
+
+    // Raw todo_updated must not overwrite the structurer ACP plan
+    expect(
+      projector.project({
+        type: 'generic',
+        eventType: 'todo_updated',
+        data: { todos: [{ content: 'Stale raw todo', status: 'pending' }] },
+      }),
+    ).toEqual([]);
+
+    // History replay of a hidden system state message also restores the ACP plan!
+    const replayProjector = new TuiAcpUpdateProjector();
+    const normalizedSystem = normalizeTuiMessage({
+      msg_id: 'context-structurer-latest',
+      role: 'system',
+      content: 'Stages updated',
+      timestamp: 1_700_000_000_000,
+      rawJson: JSON.stringify({ metadata: { contextRewrite: sampleRewrite } }),
+    });
+    const replayUpdates = projectTuiAcpHistoryMessage(normalizedSystem, replayProjector);
+    expect(replayUpdates).toHaveLength(1);
+    expect(replayUpdates[0]?.sessionUpdate).toBe('plan');
   });
 });

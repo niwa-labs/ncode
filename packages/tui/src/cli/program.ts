@@ -4,12 +4,17 @@ import type { MavisRegion } from '@mavis/config';
 import { TuiContributionRegistry } from '../contributions/index.js';
 import type { RawTuiExecOptions } from '../headless/invocation.js';
 import {
+  applyContextStrategyEnv,
   applyExecCliContract,
   applyExecReviewCliContract,
   applyInteractiveCliContract,
   applyProfileCliOption,
+  CONTEXT_MODE_OPTION_DESCRIPTION,
+  parseContextStrategyCliOption,
+  parseStagesCliOption,
   PTC_OPTION_DESCRIPTION,
   resolveInteractiveLaunchRequest,
+  STAGES_OPTION_DESCRIPTION,
   type RawTuiInteractiveOptions,
   type TuiInteractiveLaunchRequest,
 } from './contract.js';
@@ -126,9 +131,13 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   program.hook('preAction', (_program, actionCommand) => {
     rejectUnsupportedSystemPromptOptions(actionCommand);
-    activeLane = (options.resolveLane ?? resolveTuiManagedBackendLane)(
-      program.opts<{ lane?: string }>().lane,
-    );
+    const rootOpts = program.opts<{ lane?: string; contextMode?: string; stages?: string }>();
+    const actionOpts = actionCommand.opts<{ contextMode?: string; stages?: string }>();
+    applyContextStrategyEnv({
+      contextMode: actionOpts.contextMode ?? rootOpts.contextMode,
+      stages: actionOpts.stages ?? rootOpts.stages,
+    });
+    activeLane = (options.resolveLane ?? resolveTuiManagedBackendLane)(rootOpts.lane);
   });
 
   program
@@ -176,6 +185,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         '--session-mcp-only',
         'connect only the MCP servers the client passes to the session (implies --no-daemon)',
       )
+      .option('--context-mode <strategy>', CONTEXT_MODE_OPTION_DESCRIPTION, parseContextStrategyCliOption)
+      .option('--stages <mode>', STAGES_OPTION_DESCRIPTION, parseStagesCliOption)
       .option('--ptc', PTC_OPTION_DESCRIPTION),
   )
     .allowExcessArguments(false)

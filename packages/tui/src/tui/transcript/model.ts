@@ -90,6 +90,9 @@ export interface TranscriptContextStructurerSubtask {
   readonly title: string;
   readonly status: 'done' | 'in_progress' | 'todo' | 'blocked';
   readonly parentId?: string;
+  readonly progressPct?: number;
+  readonly done?: boolean;
+  readonly isStage?: boolean;
 }
 
 export interface TranscriptContextStructurerSummary {
@@ -99,8 +102,14 @@ export interface TranscriptContextStructurerSummary {
   readonly usedTokens?: number;
   readonly contextWindowTokens?: number;
   readonly flushCount: number;
+  readonly rolloverCount?: number;
   readonly tokensBefore?: number;
   readonly tokensAfter?: number;
+  readonly structuredTokens?: number;
+  readonly rawKeptTokens?: number;
+  readonly rawTailTokens?: number;
+  readonly stageGuidance?: string;
+  readonly outOfScope?: readonly string[];
   readonly subtasks: readonly TranscriptContextStructurerSubtask[];
 }
 
