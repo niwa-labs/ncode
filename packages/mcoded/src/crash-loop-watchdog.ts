@@ -2,7 +2,7 @@
  * The client-side watchdog against crash-looping daemons (arch §4.6.4 п.3):
  *
  * > 3 падения за 60 с → клиент перестаёт респавнить и показывает путь к
- * > `logs/mcoded.log` и подсказку `MCODE_SERVER_MODE=off`.
+ * > `logs/ncoded.log` и подсказку `MCODE_SERVER_MODE=off`.
  *
  * The client cannot observe a daemon's exit directly; the honest client-side
  * signal is the auto-spawn hook STARTING a child and the connect STILL
@@ -40,7 +40,7 @@ export interface CrashLoopWatchdogOptions {
 	readonly maxCrashes?: number;
 	readonly cooldownMs?: number;
 	/**
-	 * Path surfaced in the trip message (the daemon's `logs/mcoded.log`).
+	 * Path surfaced in the trip message (the daemon's `logs/ncoded.log`).
 	 * Design 15: the trip message also points at the rotated `.1…`
 	 * generations — the crash trace may sit in a previous one.
 	 */
@@ -62,7 +62,7 @@ export class McodedCrashLoopError extends Error {
 		super(
 			`ncoded crash-loop: ${decision.crashes} daemon starts failed within ` +
 				`${Math.round(decision.windowMs / 1000)}s; auto-spawn stopped. ` +
-				// Design 15: log rotation (mcoded.log.1…) can move the crash
+				// Design 15: log rotation (ncoded.log.1…) can move the crash
 				// trace into a previous generation — point at it too.
 				`See the daemon log${logPath ? ` (${logPath} and .1…)` : ''} for the cause, or ` +
 				`set MCODE_SERVER_MODE=off to run without the daemon. Respawning ` +

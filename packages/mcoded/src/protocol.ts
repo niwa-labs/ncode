@@ -141,7 +141,7 @@ export type ClientFrame =
 			type: 'hello';
 			version: number;
 			minor?: number;
-			/** Handshake token read from `mcoded.token` in the control root. */
+			/** Handshake token read from `ncoded.token` in the control root. */
 			token?: string;
 			/** realpath of the data directory the client expects the daemon to serve. */
 			dataDir?: string;

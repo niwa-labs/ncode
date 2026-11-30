@@ -74,7 +74,7 @@ export type ProtectedServiceRoot = {
   readonly canonicalRoot: string;
   /**
    * When true, every path at or below this root is protected (used for
-   * `~/.mcode-durable` and the active daemon control root, which hold only
+   * `~/.ncode-durable` and the active daemon control root, which hold only
    * runtime databases, CAS blobs, sockets and locks).
    */
   readonly wholeTree?: boolean;
@@ -89,7 +89,7 @@ export type ProtectedServiceWriteInput = {
   readonly relativeBases: readonly string[];
   /** Exact files the runtime issued to the caller; a target that is one of them is not refused. */
   readonly trustedExactWritePaths?: readonly string[];
-  /** Additional whole-tree durable control roots (e.g. `~/.mcode-durable-<profile>`). */
+  /** Additional whole-tree durable control roots (e.g. `~/.ncode-durable-<profile>`). */
   readonly durableRoots?: readonly string[];
 };
 
@@ -100,7 +100,7 @@ export function isProtectedServiceWriteTool(toolName: string): boolean {
 
 /**
  * The roots that hold service state: the data directory, `~/.minimax`,
- * `~/.mcode-durable`, and any additional whole-tree durable control roots,
+ * `~/.ncode-durable`, and any additional whole-tree durable control roots,
  * without duplicates.
  */
 export function protectedServiceRoots(
@@ -120,7 +120,7 @@ export function protectedServiceRoots(
       canonicalRoot: resolveExistingPath(resolvedRoot),
     }));
 
-  const durableCandidates = [homeDir ? path.join(homeDir, '.mcode-durable') : '', ...durableRoots]
+  const durableCandidates = [homeDir ? path.join(homeDir, '.ncode-durable') : '', ...durableRoots]
     .filter((root) => Boolean(root))
     .map((root) => path.resolve(root));
   const uniqueDurableResolved = durableCandidates.filter(
@@ -128,7 +128,7 @@ export function protectedServiceRoots(
       durableCandidates.findIndex((other) => isSameResolvedPath(other, root)) === index,
   );
   // Drop any durable root already nested inside a broader durable root (such as
-  // `~/.mcode-durable/dd-<hash>` when `~/.mcode-durable` is already protected).
+  // `~/.ncode-durable/dd-<hash>` when `~/.ncode-durable` is already protected).
   const minimalDurableRoots = uniqueDurableResolved
     .filter(
       (root) =>

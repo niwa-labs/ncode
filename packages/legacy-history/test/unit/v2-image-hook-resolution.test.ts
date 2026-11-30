@@ -99,7 +99,7 @@ describe('resolveImageHook picks the store', () => {
     const previousHome = process.env.HOME;
     process.env.HOME = fakeHome;
     try {
-      expect(resolveDefaultCasRoot()).toBe(path.join(fakeHome, '.mcode-durable'));
+      expect(resolveDefaultCasRoot()).toBe(path.join(fakeHome, '.ncode-durable'));
 
       const hook = await resolveImageHook(undefined);
       expect(hook).toBeDefined();
@@ -108,7 +108,7 @@ describe('resolveImageHook picks the store', () => {
       const parsed = parseCasSpillRef(reference!);
       const durableShard = path.join(
         fakeHome,
-        '.mcode-durable',
+        '.ncode-durable',
         'cas',
         parsed!.sha256.slice(0, 2),
       );

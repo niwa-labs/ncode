@@ -4,7 +4,7 @@
  * Layering, socket to core:
  * - `daemon.ts` — unix socket lifecycle: durable-path socket at `0600`,
  *   `LISTEN_FDS` adoption, stale-socket crash recovery, graceful shutdown;
- * - `daemon-lock.ts` — the CAS file locks of the control root (`mcoded.lock`
+ * - `daemon-lock.ts` — the CAS file locks of the control root (`ncoded.lock`
  *   held by the live daemon, `spawn.lock` for client auto-spawn); the lock
  *   closes the probe→bind race of the stale-socket recovery;
  * - `product-daemon.ts` — the product composition: the `MCODE_SERVER_MODE`
@@ -257,7 +257,7 @@ export type {
 } from './mcode-tools.js';
 
 /**
- * Design 15 (ДИЗАЙН 2): mcoded.log rotation — М3 spawn-time rename (via
+ * Design 15 (ДИЗАЙН 2): ncoded.log rotation — М3 spawn-time rename (via
  * `openDaemonLogFd` above) + М2 in-daemon copytruncate on fd 2, bounded by
  * the `MCODED_LOG_MAX_BYTES` / `MCODED_LOG_KEEP` env knobs.
  */

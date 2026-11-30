@@ -28,6 +28,7 @@ interface TuiTurnProjectionOptions {
   now: () => number;
   onChange: () => void;
   onTodoChange?: (items: readonly TuiTodoItem[]) => void;
+  onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
 }
 
 export class TuiTurnProjection {
@@ -36,6 +37,7 @@ export class TuiTurnProjection {
   private readonly transcript: TranscriptStore;
   private readonly now: () => number;
   private readonly onChange: () => void;
+  private readonly onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
   private readonly toolProjection: TuiToolProjection;
   private readonly todoProjection: TuiTodoProjection;
   private readonly userProjection: TuiUserProjection;
@@ -45,6 +47,7 @@ export class TuiTurnProjection {
     this.transcript = options.transcript;
     this.now = options.now;
     this.onChange = options.onChange;
+    this.onContextRewrite = options.onContextRewrite;
     this.toolProjection = new TuiToolProjection(options.transcript);
     this.todoProjection = new TuiTodoProjection(options.onTodoChange ?? (() => undefined));
     this.userProjection = new TuiUserProjection(options.transcript);
@@ -227,16 +230,12 @@ export class TuiTurnProjection {
       }
       if (event.eventType === 'context_rewrite') {
         const rw = event.data.contextRewrite;
-        if (
-          rw &&
-          typeof rw === 'object' &&
-          !Array.isArray(rw) &&
-          this.todoProjection.applyContextSubtasks(
-            eventTurnId,
-            (rw as Readonly<Record<string, unknown>>).subtasks,
-          )
-        ) {
-          this.onChange();
+        if (rw && typeof rw === 'object' && !Array.isArray(rw)) {
+          const record = rw as Readonly<Record<string, unknown>>;
+          this.onContextRewrite?.(record);
+          if (this.todoProjection.applyContextSubtasks(eventTurnId, record.subtasks)) {
+            this.onChange();
+          }
         }
       }
       return undefined;

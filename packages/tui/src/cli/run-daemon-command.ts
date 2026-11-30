@@ -274,7 +274,7 @@ async function status(
 
 /**
  * The stale-lock diagnosis of a control root (owner requirement 2026-11-06):
- * `mcoded.lock` present while nothing provably live holds it — a dead
+ * `ncoded.lock` present while nothing provably live holds it — a dead
  * holder's pid, or an unparsable record (kill -9 debris). `null` when the
  * lock is absent or names a live process (a live daemon's own lock is never
  * stale). Purely diagnostic: a live holder is never reported stale, and the
@@ -322,27 +322,27 @@ async function recover(targets: DaemonTargets): Promise<string> {
   const lockPresent = fs.existsSync(lockPath);
   if (lockPresent && holderPid !== undefined && isPidAlive(holderPid)) {
     return [
-      `nothing recovered — mcoded.lock is held by LIVE pid ${holderPid}`,
+      `nothing recovered — ncoded.lock is held by LIVE pid ${holderPid}`,
       ...lines,
       `  a live daemon owns this root; use \`ncode daemon stop\` instead`,
     ].join('\n');
   }
 
   if (!lockPresent) {
-    lines.push(`mcoded.lock: absent (nothing to recover)`);
+    lines.push(`ncoded.lock: absent (nothing to recover)`);
   } else if (holderPid === undefined) {
     const removed = recoverStaleFileLock(lockPath);
     lines.push(
       removed
-        ? `mcoded.lock: removed unparsable debris (torn record)`
-        : `mcoded.lock: unparsable debris could NOT be removed (changed while recovering)`,
+        ? `ncoded.lock: removed unparsable debris (torn record)`
+        : `ncoded.lock: unparsable debris could NOT be removed (changed while recovering)`,
     );
   } else {
     const removed = recoverStaleFileLock(lockPath);
     lines.push(
       removed
-        ? `mcoded.lock: removed stale lock of dead pid ${holderPid}`
-        : `mcoded.lock: stale lock of dead pid ${holderPid} could NOT be removed (changed while recovering)`,
+        ? `ncoded.lock: removed stale lock of dead pid ${holderPid}`
+        : `ncoded.lock: stale lock of dead pid ${holderPid} could NOT be removed (changed while recovering)`,
     );
   }
 
@@ -616,7 +616,7 @@ async function restart(
 
   const ready = await waitForReadiness(targets, options, spawnedAtMs, () => childExit);
   if (!ready.ok) {
-    const logPath = path.join(targets.controlRoot, MCODED_LOG_DIR_BASENAME, 'mcoded.log');
+    const logPath = path.join(targets.controlRoot, MCODED_LOG_DIR_BASENAME, 'ncoded.log');
     if (ready.exitedBeforeReady) {
       throw new Error(`${ready.error}. See ${logPath}`);
     }

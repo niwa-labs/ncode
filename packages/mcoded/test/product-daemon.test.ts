@@ -124,7 +124,7 @@ describe('SERVER_MODE gate (arch §4.8)', () => {
 			ServerModeOffError,
 		);
 		// Nothing was created: no durable root, no manifest, no token.
-		expect(fs.existsSync(path.join(home, '.mcode-durable'))).toBe(false);
+		expect(fs.existsSync(path.join(home, '.ncode-durable'))).toBe(false);
 		expect(fs.existsSync(path.join(home, '.minimax'))).toBe(false);
 	});
 
@@ -189,7 +189,7 @@ describe('control/data split (arch §2.2 — the W2 headline)', () => {
 		expect(fs.statSync(handle.manifestPath).mode & 0o777).toBe(0o600);
 		expect(manifest['socketPath']).toBe(resolveMcodedSocketPath(controlRoot));
 
-		// mcoded.token: 0600, 32 random bytes hex.
+		// ncoded.token: 0600, 32 random bytes hex.
 		expect(fs.statSync(handle.tokenPath).mode & 0o777).toBe(0o600);
 		expect(readDaemonToken(controlRoot)).toHaveLength(64);
 
@@ -689,8 +689,8 @@ describe('one daemon per control root', () => {
 
 // ---------------------------------------------------------------------------
 // Incident 2026-11-04: two competing auto-spawns on one control root split
-// the mcoded.lock CAS; the loser's writes replaced the live winner's
-// mcoded.token (and daemon.json), leaving the winner UNAUTHORIZED to every
+// the ncoded.lock CAS; the loser's writes replaced the live winner's
+// ncoded.token (and daemon.json), leaving the winner UNAUTHORIZED to every
 // client — even `daemon stop --force` could not reach it. The CAS itself is
 // hammered cross-process in daemon-lock.test.ts; these fixtures pin the
 // PRODUCT composition's side of the contract: the loser refuses having
@@ -811,7 +811,7 @@ describe('token file self-heal (incident 2026-11-04, daemon is the token source 
 	it('a clobber landing during the host boot is healed by the ready check', async () => {
 		const home = currentHome();
 		const controlRoot = resolveDurableRoot(null, home);
-		const tokenPath = path.join(controlRoot, 'mcoded.token');
+		const tokenPath = path.join(controlRoot, 'ncoded.token');
 		// The spawn-race shape: the loser's token write lands while the winner
 		// is still booting its runtime host (the factory stands in for the
 		// seconds-long host boot).
@@ -866,7 +866,7 @@ describe('graceful stop finalizes the control plane', () => {
 		expect(manifest['state']).toBe('stopped');
 		expect(fs.existsSync(handle.tokenPath)).toBe(false);
 		expect(fs.existsSync(resolveMcodedSocketPath(handle.controlRoot))).toBe(false);
-		expect(fs.existsSync(path.join(handle.controlRoot, 'mcoded.lock'))).toBe(false);
+		expect(fs.existsSync(path.join(handle.controlRoot, 'ncoded.lock'))).toBe(false);
 
 		// The root is startable again after the graceful stop.
 		const next = await startProductDaemon({
@@ -964,7 +964,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 			>;
 			expect(stoppedManifest['state']).toBe('stopped');
 			expect(fs.existsSync(first.tokenPath)).toBe(false);
-			expect(fs.existsSync(path.join(first.controlRoot, 'mcoded.lock'))).toBe(false);
+			expect(fs.existsSync(path.join(first.controlRoot, 'ncoded.lock'))).toBe(false);
 
 			// Only now the successor wins — and nothing the old owner did
 			// afterwards (there is nothing left) damages it.
@@ -999,7 +999,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 			const controlRoot = resolveDurableRoot(null, home);
 			// Deterministic write failure at the FIRST token publish: a
 			// directory at the temp path of the atomic publish (EISDIR).
-			const tokenTempDir = path.join(controlRoot, `mcoded.token.tmp-${process.pid}`);
+			const tokenTempDir = path.join(controlRoot, `ncoded.token.tmp-${process.pid}`);
 			fs.mkdirSync(tokenTempDir, { recursive: true });
 			try {
 				await expect(
@@ -1010,7 +1010,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 					}),
 				).rejects.toBeInstanceOf(Error);
 				// The live test process must not be left holding a phantom lock…
-				expect(fs.existsSync(path.join(controlRoot, 'mcoded.lock'))).toBe(false);
+				expect(fs.existsSync(path.join(controlRoot, 'ncoded.lock'))).toBe(false);
 				// …and the failure finalized the manifest BEFORE releasing.
 				const manifest = JSON.parse(
 					fs.readFileSync(path.join(controlRoot, 'daemon.json'), 'utf8'),
@@ -1041,8 +1041,8 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 				startProductDaemon({ env: productEnv(home), homeDir: home, createHost: explodingFactory }),
 			).rejects.toThrow('boot exploded');
 			// The failed boot cleaned up its own ownership completely.
-			expect(fs.existsSync(path.join(controlRoot, 'mcoded.lock'))).toBe(false);
-			expect(fs.existsSync(path.join(controlRoot, 'mcoded.token'))).toBe(false);
+			expect(fs.existsSync(path.join(controlRoot, 'ncoded.lock'))).toBe(false);
+			expect(fs.existsSync(path.join(controlRoot, 'ncoded.token'))).toBe(false);
 			const manifest = JSON.parse(
 				fs.readFileSync(path.join(controlRoot, 'daemon.json'), 'utf8'),
 			) as Record<string, unknown>;
@@ -1064,7 +1064,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 			const controlRoot = resolveDurableRoot(null, home);
 			fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
 			// Pre-fix debris: world-readable stale secret at the token path.
-			const tokenPath = path.join(controlRoot, 'mcoded.token');
+			const tokenPath = path.join(controlRoot, 'ncoded.token');
 			fs.writeFileSync(tokenPath, 'stale-secret-from-a-previous-life', { mode: 0o644 });
 
 			const handle = await startProductDaemon({
@@ -1107,7 +1107,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 		},
 	);
 
-	it('refuses an occupied socket before booting the runtime host and releases mcoded.lock cleanly', async () => {
+	it('refuses an occupied socket before booting the runtime host and releases ncoded.lock cleanly', async () => {
 		const net = await import('node:net');
 		const home = currentHome();
 		const controlRoot = resolveDurableRoot(null, home);
@@ -1140,7 +1140,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 			});
 			// Runtime host was never booted, lock was released, and existing manifest was untouched.
 			expect(createHostCalls).toBe(0);
-			expect(fs.existsSync(path.join(controlRoot, 'mcoded.lock'))).toBe(false);
+			expect(fs.existsSync(path.join(controlRoot, 'ncoded.lock'))).toBe(false);
 			expect(fs.readFileSync(path.join(controlRoot, 'daemon.json'), 'utf8')).toBe(
 				sentinelManifest,
 			);
@@ -1181,7 +1181,7 @@ describe('ownership handoff and failure cleanup (astra T1)', () => {
 				}),
 			).rejects.toThrow('reached-host-boot-under-socket-activation');
 			expect(createHostCalls).toBe(1);
-			expect(fs.existsSync(path.join(controlRoot, 'mcoded.lock'))).toBe(false);
+			expect(fs.existsSync(path.join(controlRoot, 'ncoded.lock'))).toBe(false);
 		} finally {
 			await new Promise<void>((resolve) => supervisorSocket.close(() => resolve()));
 		}

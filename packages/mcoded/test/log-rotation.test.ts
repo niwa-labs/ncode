@@ -1,5 +1,5 @@
 /**
- * mcoded.log rotation (design 15, ДИЗАЙН 2): the М2 copytruncate on the
+ * ncoded.log rotation (design 15, ДИЗАЙН 2): the М2 copytruncate on the
  * shared O_APPEND fd, the М3 spawn-time rename, the env knobs, and the
  * guards (spawner declaration, inode identity, fail-open).
  *
@@ -100,7 +100,7 @@ describe('readLogRotationEnv', () => {
 describe('copyTruncate (М2: one synchronous section)', () => {
 	it('copies the over-ceiling content to .1 byte-for-byte and restarts the log at offset 0 (O_APPEND, no sparse hole)', () => {
 		const dir = tempDir('mcoded-logrot-m2-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		try {
 			const payload = 'a'.repeat(3000);
@@ -110,7 +110,7 @@ describe('copyTruncate (М2: one synchronous section)', () => {
 			expect(fs.readFileSync(`${logPath}.1`)).toEqual(Buffer.from(payload));
 			expect(fs.statSync(`${logPath}.1`).mode & 0o777).toBe(0o600);
 			// The fd is unchanged (same inode, now empty except the marker).
-			const marker = 'mcoded: log rotated (prev 3000 → mcoded.log.1)\n';
+			const marker = 'ncoded: log rotated (prev 3000 → ncoded.log.1)\n';
 			expect(fs.statSync(logPath).size).toBe(Buffer.byteLength(marker));
 			// The next write through the SAME fd lands right after the marker
 			// at offset 0 — the O_APPEND proof: a positioned (non-append) fd
@@ -125,7 +125,7 @@ describe('copyTruncate (М2: one synchronous section)', () => {
 
 	it('forces the .1 generation to 0600 even when the live log was widened', () => {
 		const dir = tempDir('mcoded-logrot-mode-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o644);
 		try {
 			fs.writeSync(fd, 'x'.repeat(2048));
@@ -138,7 +138,7 @@ describe('copyTruncate (М2: one synchronous section)', () => {
 
 	it('keeps exactly K generations in order (K=2: .1 and .2 exist, .3 does not)', () => {
 		const dir = tempDir('mcoded-logrot-gen-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		try {
 			for (let round = 1; round <= 3; round++) {
@@ -158,7 +158,7 @@ describe('copyTruncate (М2: one synchronous section)', () => {
 describe('startLogRotation (guards, fail-open, timer)', () => {
 	it('does nothing when the spawner declared no log file (no MCODED_LOG_FILE)', () => {
 		const dir = tempDir('mcoded-logrot-nodecl-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		try {
 			fs.writeSync(fd, 'x'.repeat(4096));
@@ -172,7 +172,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 
 	it('is disabled by MCODED_LOG_MAX_BYTES=0 (maxBytes 0)', () => {
 		const dir = tempDir('mcoded-logrot-off-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		try {
 			fs.writeSync(fd, 'x'.repeat(4096));
@@ -186,7 +186,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 
 	it('is a no-op when fd points at a different file (inode guard, one debug line)', () => {
 		const dir = tempDir('mcoded-logrot-inode-');
-		const declared = path.join(dir, 'mcoded.log');
+		const declared = path.join(dir, 'ncoded.log');
 		fs.writeFileSync(declared, 'x'.repeat(4096));
 		const other = path.join(dir, 'other.log');
 		const fd = fs.openSync(other, 'a', 0o600);
@@ -212,7 +212,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 
 	it('fails open: one warning on a rotation error, then rotation is off for the process life (no throw)', async () => {
 		const dir = tempDir('mcoded-logrot-failopen-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		fs.writeSync(fd, 'x'.repeat(4096));
 		fs.chmodSync(dir, 0o500); // creating .1 inside must fail (EACCES)
@@ -230,7 +230,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 			// means exactly ONE warning ever.
 			await new Promise((resolve) => setTimeout(resolve, 80));
 			handle.stop();
-			expect(warnings).toEqual(['mcoded: log rotation disabled']);
+			expect(warnings).toEqual(['ncoded: log rotation disabled']);
 			// The fd itself is unharmed and still O_APPEND.
 			fs.writeSync(fd, 'still-writable');
 			expect(fs.statSync(logPath).size).toBe(4096 + 'still-writable'.length);
@@ -242,7 +242,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 
 	it('rotates on the interval while over the ceiling (clocks injected, timer unref\'d)', async () => {
 		const dir = tempDir('mcoded-logrot-timer-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		const { log: logger, warnings } = testLog();
 		try {
@@ -259,7 +259,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 				await new Promise((resolve) => setTimeout(resolve, 50));
 				// The interval caught the over-ceiling log and rotated it.
 				expect(fs.readFileSync(`${logPath}.1`, 'utf8')).toContain('y'.repeat(200));
-				expect(fs.readFileSync(logPath, 'utf8')).toMatch(/^mcoded: log rotated \(prev \d+ → mcoded\.log\.1\)\n$/);
+				expect(fs.readFileSync(logPath, 'utf8')).toMatch(/^ncoded: log rotated \(prev \d+ → ncoded\.log\.1\)\n$/);
 				expect(warnings).toHaveLength(0);
 			} finally {
 				handle.stop();
@@ -278,7 +278,7 @@ describe('startLogRotation (guards, fail-open, timer)', () => {
 describe('rotateBeforeSpawn (М3: the fd does not exist yet)', () => {
 	it('renames an over-ceiling log into .1, shifting the generations', () => {
 		const dir = tempDir('mcoded-logrot-m3-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		fs.writeFileSync(logPath, 'x'.repeat(2048));
 		fs.writeFileSync(`${logPath}.1`, 'older');
 		rotateBeforeSpawn(logPath, { maxBytes: 1024, keep: 2 });
@@ -289,7 +289,7 @@ describe('rotateBeforeSpawn (М3: the fd does not exist yet)', () => {
 
 	it('leaves a within-ceiling, missing or rotation-disabled (0) log untouched', () => {
 		const dir = tempDir('mcoded-logrot-m3-no-');
-		const logPath = path.join(dir, 'mcoded.log');
+		const logPath = path.join(dir, 'ncoded.log');
 		fs.writeFileSync(logPath, 'small');
 		rotateBeforeSpawn(logPath, { maxBytes: 1024, keep: 3 });
 		expect(fs.readFileSync(logPath, 'utf8')).toBe('small');
@@ -317,7 +317,7 @@ describe('lightweight spawn-shape integration (child node, no daemon)', () => {
 		const dir = tempDir('mcoded-logrot-child-');
 		const logDir = path.join(dir, 'logs');
 		fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
-		const logPath = path.join(logDir, 'mcoded.log');
+		const logPath = path.join(logDir, 'ncoded.log');
 		const fd = fs.openSync(logPath, 'a', 0o600);
 		const moduleUrl = pathToFileURL(
 			fileURLToPath(new URL('../src/log-rotation.ts', import.meta.url)),
@@ -383,8 +383,8 @@ describe('lightweight spawn-shape integration (child node, no daemon)', () => {
 			const lines = observed.split('\n');
 			// Rotation really happened and left its marker, and the fresh log
 			// starts from the beginning with it.
-			expect(lines.some((line) => line.startsWith('mcoded: log rotated (prev '))).toBe(true);
-			expect(fs.readFileSync(logPath, 'utf8').startsWith('mcoded: log rotated (prev ')).toBe(true);
+			expect(lines.some((line) => line.startsWith('ncoded: log rotated (prev '))).toBe(true);
+			expect(fs.readFileSync(logPath, 'utf8').startsWith('ncoded: log rotated (prev ')).toBe(true);
 			expect(lines.some((line) => line.startsWith('WARN:'))).toBe(false); // no fail-open fired
 			// Not one main-thread line lost: both streams' numbered sequences
 			// are exactly 1..60, no gaps, no duplicates.

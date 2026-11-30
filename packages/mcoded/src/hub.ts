@@ -71,12 +71,12 @@ const log = createLogger('mcode:rpc');
  * adopt the checks one at a time; the product daemon passes all three.
  */
 export interface DaemonHandshake {
-	/** Expected `hello.token` (the contents of `mcoded.token`, arch §4.7). */
+	/** Expected `hello.token` (the contents of `ncoded.token`, arch §4.7). */
 	readonly token?: string;
 	/**
 	 * Re-assert the daemon's token file before answering a token-refused
 	 * hello (incident 2026-11-04): the daemon holds the CAS lock, so ITS
-	 * in-memory token is the source of truth — a `mcoded.token` clobbered by
+	 * in-memory token is the source of truth — a `ncoded.token` clobbered by
 	 * a losing spawner is rewritten with the daemon's own token here, and the
 	 * NEXT client (which re-reads the file) passes. Called on every hello
 	 * that fails the token check; idempotent when the file already matches.
@@ -734,7 +734,7 @@ export class McodedHub implements RpcConnectionHost {
 		if (handshake.token !== undefined) {
 			if (frame.token === undefined || !timingSafeEquals(frame.token, handshake.token)) {
 				// Self-heal first (incident 2026-11-04): the presented token is
-				// read off `mcoded.token`, so a mismatch may mean the FILE was
+				// read off `ncoded.token`, so a mismatch may mean the FILE was
 				// clobbered, not that the client is wrong. The resync is a
 				// no-op when the file already holds the daemon's token; THIS
 				// hello is still refused (its token was minted before the
@@ -960,7 +960,7 @@ export class McodedHub implements RpcConnectionHost {
 				// daemon-side trace. WARN passes the owner's `mcode:wire:error`
 				// filter (namespace `mcode:rpc`, event is rare). The body is the
 				// runtime's structured failure (`{key, message}`) — log its parts
-				// so the next busy-refusal is visible in mcoded.log.
+				// so the next busy-refusal is visible in ncoded.log.
 				const body = opened.body as { key?: unknown; message?: unknown } | undefined;
 				const bodyKey = typeof body?.key === 'string' ? body.key : undefined;
 				const bodyMessage = typeof body?.message === 'string' ? body.message : undefined;

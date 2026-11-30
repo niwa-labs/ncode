@@ -154,7 +154,7 @@ describeSocket('restart', () => {
 		// Break the durable seam: the checkpoint temp path is a directory, so
 		// the final flush inside the hub drain rejects with EISDIR (the load on
 		// start reads the non-tmp path and still succeeds).
-		const brokenTemp = path.join(root, 'mcoded-checkpoint.json.tmp');
+		const brokenTemp = path.join(root, 'ncoded-checkpoint.json.tmp');
 		fs.mkdirSync(brokenTemp);
 
 		const daemon = new McodedDaemon({ root, listenFd: null });
@@ -240,7 +240,7 @@ describeSocket('crash-only restart', () => {
 
 	it('seeds the sequence from the durable checkpoint across restarts', async () => {
 		const root = freshRoot();
-		const checkpointPath = path.join(root, 'mcoded-checkpoint.json');
+		const checkpointPath = path.join(root, 'ncoded-checkpoint.json');
 		// A checkpoint left by a previous life at watermark 100.
 		fs.writeFileSync(checkpointPath, JSON.stringify(makeCheckpoint(100, 0)));
 

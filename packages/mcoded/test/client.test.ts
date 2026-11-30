@@ -244,13 +244,13 @@ describe('McodedClient connect failure paths (auto-spawn honesty)', () => {
 				hub.attachTransport(serverSide);
 				return clientSide;
 			}
-			throw new SocketConnectError('connect ENOENT /no/such/mcoded.sock', 'ENOENT');
+			throw new SocketConnectError('connect ENOENT /no/such/ncoded.sock', 'ENOENT');
 		};
 	}
 
 	it('surfaces the spawn-hook failure, not the raw ENOENT, when the hook itself throws', async () => {
 		const client = new McodedClient({
-			socketPath: '/no/such/mcoded.sock',
+			socketPath: '/no/such/ncoded.sock',
 			handshake: { clientInstanceId: 'c-spawn-throw' },
 			connect: deadSocketConnect(),
 			spawn: async () => {
@@ -268,7 +268,7 @@ describe('McodedClient connect failure paths (auto-spawn honesty)', () => {
 	it('resets the grace per spawn round so the crash-loop watchdog — not the raw ENOENT — decides repeated started-but-dead daemons', async () => {
 		let rounds = 0;
 		const client = new McodedClient({
-			socketPath: '/no/such/mcoded.sock',
+			socketPath: '/no/such/ncoded.sock',
 			handshake: { clientInstanceId: 'c-crash-loop' },
 			connect: deadSocketConnect(),
 			spawn: async () => {

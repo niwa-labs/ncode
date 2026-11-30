@@ -140,7 +140,7 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
       join(controlRoot, 'daemon.json'),
       JSON.stringify({ pid: process.pid, dataDir: controlRoot, state: 'starting' }),
     );
-    writeFileSync(join(controlRoot, 'mcoded.lock'), JSON.stringify({ pid: process.pid }));
+    writeFileSync(join(controlRoot, 'ncoded.lock'), JSON.stringify({ pid: process.pid }));
     const spawnSpy = vi.fn(() => ({ unref: () => undefined }));
     let probes = 0;
     const hook = createDaemonAutoSpawnHook({
@@ -244,7 +244,7 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     expect(spawns[0]?.env['MCODE_SERVER_MODE']).toBe('auto');
     // Design 15: the child learns its own stderr — the MCODED_LOG_FILE
     // declaration the daemon-side copytruncate (М2) keys on.
-    expect(spawns[0]?.env['MCODED_LOG_FILE']).toBe(join(controlRoot, 'logs', 'mcoded.log'));
+    expect(spawns[0]?.env['MCODED_LOG_FILE']).toBe(join(controlRoot, 'logs', 'ncoded.log'));
   });
 
   // Design 15 (ДИЗАЙН 2): the spawn opens the log through `openDaemonLogFd` —
@@ -254,7 +254,7 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     const controlRoot = mkdtempSync(join(tmpdir(), 'w4-spawn-logrot-'));
     const logDir = join(controlRoot, 'logs');
     mkdirSync(logDir, { recursive: true });
-    writeFileSync(join(logDir, 'mcoded.log'), 'x'.repeat(4096));
+    writeFileSync(join(logDir, 'ncoded.log'), 'x'.repeat(4096));
     const spawns: Array<{ env: NodeJS.ProcessEnv }> = [];
     let alive = false;
     const hook = createDaemonAutoSpawnHook({
@@ -274,11 +274,11 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     expect(spawns).toHaveLength(1);
     // The declaration names the exact fresh file; the knobs flow to the child
     // too (the daemon re-reads them for its own М2 ceiling).
-    expect(spawns[0]?.env['MCODED_LOG_FILE']).toBe(join(logDir, 'mcoded.log'));
+    expect(spawns[0]?.env['MCODED_LOG_FILE']).toBe(join(logDir, 'ncoded.log'));
     expect(spawns[0]?.env['MCODED_LOG_MAX_BYTES']).toBe('1024');
     // М3: the 4 KiB backlog moved to `.1`; the child's log starts empty.
-    expect(readFileSync(join(logDir, 'mcoded.log.1'), 'utf8')).toBe('x'.repeat(4096));
-    expect(statSync(join(logDir, 'mcoded.log')).size).toBe(0);
+    expect(readFileSync(join(logDir, 'ncoded.log.1'), 'utf8')).toBe('x'.repeat(4096));
+    expect(statSync(join(logDir, 'ncoded.log')).size).toBe(0);
   });
 
   // Opus 2026-11-01: a profile-less window pointed at a profile's dataDir

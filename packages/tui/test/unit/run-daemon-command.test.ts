@@ -115,7 +115,7 @@ describe('mcode daemon run: the §4.8 gate', () => {
       }),
     ).rejects.toMatchObject({ code: 'SERVER_MODE_OFF' });
     // Nothing was created — the gate precedes the control-plane writes.
-    expect(fs.existsSync(path.join(home, '.mcode-durable'))).toBe(false);
+    expect(fs.existsSync(path.join(home, '.ncode-durable'))).toBe(false);
   });
 
   // The DEFAULT mode flipped to `auto` on 2026-10-29 (owner decision after the
@@ -294,7 +294,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
         dataDir: path.join(home, '.minimax'),
         state,
         startedAt: new Date().toISOString(),
-        socketPath: path.join(controlRoot, 'mcoded.sock'),
+        socketPath: path.join(controlRoot, 'ncoded.sock'),
       });
     let sleeps = 0;
     const startedAt = Date.now();
@@ -304,7 +304,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
         ...commandOptions(home),
         spawnDaemon: () => {
           // The child took the writer lock and is migrating.
-          fs.writeFileSync(path.join(controlRoot, 'mcoded.lock'), JSON.stringify({ pid: process.pid }));
+          fs.writeFileSync(path.join(controlRoot, 'ncoded.lock'), JSON.stringify({ pid: process.pid }));
           fs.writeFileSync(manifestPath, manifest('starting'));
           return { unref: () => undefined, pid: process.pid };
         },
@@ -354,7 +354,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
         ...commandOptions(home),
         spawnDaemon: () => {
           // The new child lost the lock to an older life still migrating.
-          fs.writeFileSync(path.join(controlRoot, 'mcoded.lock'), JSON.stringify({ pid: process.pid }));
+          fs.writeFileSync(path.join(controlRoot, 'ncoded.lock'), JSON.stringify({ pid: process.pid }));
           fs.writeFileSync(
             path.join(controlRoot, 'daemon.json'),
             JSON.stringify({
@@ -362,7 +362,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
               dataDir: path.join(home, '.minimax'),
               state: 'starting',
               startedAt: new Date(startedAt - 60_000).toISOString(),
-              socketPath: path.join(controlRoot, 'mcoded.sock'),
+              socketPath: path.join(controlRoot, 'ncoded.sock'),
             }),
           );
           return { unref: () => undefined, pid: 4712 };
@@ -382,7 +382,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
     const controlRoot = resolveDurableRoot(null, home);
     const logDir = path.join(controlRoot, 'logs');
     fs.mkdirSync(logDir, { recursive: true });
-    fs.writeFileSync(path.join(logDir, 'mcoded.log'), 'x'.repeat(4096));
+    fs.writeFileSync(path.join(logDir, 'ncoded.log'), 'x'.repeat(4096));
     const seen: Array<{ env: NodeJS.ProcessEnv; logFd: number }> = [];
     await expect(
       runMcodeDaemonCommand({
@@ -403,13 +403,13 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
     expect(seen).toHaveLength(1);
     // The child learns its own stderr: the declaration the daemon's М2
     // copytruncate (and only it) trusts; the knobs flow to the child too.
-    expect(seen[0]?.env['MCODED_LOG_FILE']).toBe(path.join(logDir, 'mcoded.log'));
+    expect(seen[0]?.env['MCODED_LOG_FILE']).toBe(path.join(logDir, 'ncoded.log'));
     expect(seen[0]?.env['MCODED_LOG_MAX_BYTES']).toBe('1024');
     expect(Number.isInteger(seen[0]?.logFd)).toBe(true);
     // М3 ran before the fd existed: the 4 KiB backlog moved to `.1`, the
-    // fresh `mcoded.log` was opened empty for the child.
-    expect(fs.readFileSync(path.join(logDir, 'mcoded.log.1'), 'utf8')).toBe('x'.repeat(4096));
-    expect(fs.statSync(path.join(logDir, 'mcoded.log')).size).toBe(0);
+    // fresh `ncoded.log` was opened empty for the child.
+    expect(fs.readFileSync(path.join(logDir, 'ncoded.log.1'), 'utf8')).toBe('x'.repeat(4096));
+    expect(fs.statSync(path.join(logDir, 'ncoded.log')).size).toBe(0);
   }, 30_000);
 
   // Regression (round-3 review, cold-restart permissions): in a cold restart
@@ -1082,7 +1082,7 @@ describe('daemon drain guard: fail-closed probe outcomes', () => {
 
 /**
  * The stale-lock surface (owner requirement 2026-11-06): a crashed daemon
- * leaves `mcoded.lock` (and sometimes the socket file) behind; `status` must
+ * leaves `ncoded.lock` (and sometimes the socket file) behind; `status` must
  * NAME the debris and the recovery command, and `recover` must clean it —
  * while a lock naming a LIVE holder is never touched (fail-closed, the
  * spawn-race channel of 2026-11-04 stays shut).
@@ -1102,7 +1102,7 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
     fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
     const dead = deadPid();
     fs.writeFileSync(
-      path.join(controlRoot, 'mcoded.lock'),
+      path.join(controlRoot, 'ncoded.lock'),
       JSON.stringify({ pid: dead, startedAtMs: 0 }),
     );
 
@@ -1129,8 +1129,8 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
     const controlRoot = resolveDurableRoot(null, home);
     fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
     const dead = deadPid();
-    const lockPath = path.join(controlRoot, 'mcoded.lock');
-    const socketPath = path.join(controlRoot, 'mcoded.sock');
+    const lockPath = path.join(controlRoot, 'ncoded.lock');
+    const socketPath = path.join(controlRoot, 'ncoded.sock');
     fs.writeFileSync(lockPath, JSON.stringify({ pid: dead, startedAtMs: 0 }));
     fs.writeFileSync(socketPath, 'stale socket debris');
 
@@ -1148,7 +1148,7 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
     const home = tempHomes.at(-1) as string;
     const controlRoot = resolveDurableRoot(null, home);
     fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
-    const lockPath = path.join(controlRoot, 'mcoded.lock');
+    const lockPath = path.join(controlRoot, 'ncoded.lock');
     fs.writeFileSync(
       lockPath,
       JSON.stringify({ pid: process.pid, startedAtMs: Date.now() }),
@@ -1169,7 +1169,7 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
       request: { action: 'recover' },
       ...commandOptions(home),
     });
-    expect(report).toContain('mcoded.lock: absent');
+    expect(report).toContain('ncoded.lock: absent');
     expect(report).toContain('nothing to recover');
   }, 30_000);
 
@@ -1186,7 +1186,7 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
     expect(controlRoot).toBeTruthy();
     fs.mkdirSync(controlRoot as string, { recursive: true, mode: 0o700 });
     fs.writeFileSync(
-      path.join(controlRoot as string, 'mcoded.lock'),
+      path.join(controlRoot as string, 'ncoded.lock'),
       JSON.stringify({ pid: dead, startedAtMs: 0 }),
     );
 

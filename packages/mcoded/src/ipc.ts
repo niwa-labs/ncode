@@ -29,7 +29,7 @@ export const DAEMON_IPC_TIMEOUT_MS = 5_000;
 
 /** The v2 handshake payload the client side of the CLI sends. */
 export interface DaemonClientHandshake {
-	/** Token read from `mcoded.token` in the control root. */
+	/** Token read from `ncoded.token` in the control root. */
 	readonly token?: string;
 	/** realpath of the data directory the client expects (DATA_DIR_MISMATCH check). */
 	readonly dataDir?: string;

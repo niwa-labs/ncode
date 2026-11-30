@@ -190,8 +190,8 @@ describe("ensureControlRootLayout", () => {
   });
 
   it("creates and verifies the fallback socket directory when the socket path is too long", () => {
-    // A long profile name pushes <root>/mcoded.sock past the sun_path limit,
-    // so the socket falls back to /tmp/mcoded-<uid>/<hash>.sock (§4.6.1).
+    // A long profile name pushes <root>/ncoded.sock past the sun_path limit,
+    // so the socket falls back to /tmp/ncoded-<uid>/<hash>.sock (§4.6.1).
     const longProfile = "p".repeat(64);
     const root = resolveDurableRoot(longProfile, home);
     expect(Buffer.byteLength(join(root, DURABLE_SOCKET_BASENAME))).toBeGreaterThan(100);

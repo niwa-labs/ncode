@@ -1,5 +1,10 @@
 import type { TuiPermissionMode } from '../../application/permission-mode.js';
-import type { TuiTokenPlanQuota, TuiWorkspaceGitMetadata } from '../../runtime/port.js';
+import type {
+  TuiContextStructurerSnapshot,
+  TuiContextUsageSnapshot,
+  TuiTokenPlanQuota,
+  TuiWorkspaceGitMetadata,
+} from '../../runtime/port.js';
 import type { TuiAgentStatus } from './status-protocol.js';
 import type { TuiStatusLineItem } from './status-line-items.js';
 
@@ -60,6 +65,8 @@ export interface TuiShellState {
   tokenPlanQuota?: TuiTokenPlanQuota;
   /** Latest known context usage for the active Session. */
   contextUsage?: TuiShellContextUsage;
+  /** Latest known companion (2nd session) context structurer snapshot. */
+  contextStructurer?: TuiContextStructurerSnapshot;
   /** Current Session window, or the welcome model selection; used when usage omits one. */
   contextWindowTokens?: number;
   /**
@@ -74,4 +81,5 @@ export interface TuiShellState {
 export interface TuiShellContextUsage {
   readonly usedTokens: number;
   readonly contextWindowTokens?: number;
+  readonly components?: TuiContextUsageSnapshot['components'];
 }

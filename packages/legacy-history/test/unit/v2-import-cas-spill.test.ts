@@ -129,7 +129,7 @@ describe('v2 import with default CAS externalization', () => {
 });
 
 describe('default image CAS lands in the durable root, never the legacy tree', () => {
-  it('fs trace: default import writes ~/.mcode-durable/cas and creates no ~/.minimax', async () => {
+  it('fs trace: default import writes ~/.ncode-durable/cas and creates no ~/.minimax', async () => {
     // The default profile home is os.homedir(); the fs trace runs against a
     // throwaway HOME so the assertion is absolute, not comparative.
     const fakeHome = freshDirectory('v2-default-home-');
@@ -149,7 +149,7 @@ describe('default image CAS lands in the durable root, never the legacy tree', (
       // fs trace: nothing in the legacy family was created...
       expect(existsSync(join(fakeHome, '.minimax'))).toBe(false);
       // ...and the blob lives under the durable root.
-      const durableCas = join(fakeHome, '.mcode-durable', 'cas');
+      const durableCas = join(fakeHome, '.ncode-durable', 'cas');
       expect(existsSync(durableCas)).toBe(true);
       const block = entries[0]?.message.content?.[1] as { type: string; blob: string };
       expect(block.type).toBe('image_ref');
@@ -158,7 +158,7 @@ describe('default image CAS lands in the durable root, never the legacy tree', (
       // IC-F1-001: openCas takes the PARENT durable root — blobs live in
       // `<root>/cas/<aa>/<62hex>` (the `resolveCasDirPath` layout), never in
       // a `<root>/cas/cas` double nesting.
-      const cas = await openCas(join(fakeHome, '.mcode-durable'));
+      const cas = await openCas(join(fakeHome, '.ncode-durable'));
       expect(cas.has(digest!)).toBe(true);
 
       // The guard itself agrees: the legacy path is refused, the durable one passes.

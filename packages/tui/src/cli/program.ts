@@ -605,7 +605,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   daemon
     .command('recover')
     .description(
-      'Remove the stale mcoded.lock / socket debris of a crashed daemon (a live holder is never touched)',
+      'Remove the stale ncoded.lock / socket debris of a crashed daemon (a live holder is never touched)',
     )
     .allowExcessArguments(false)
     .action((_options: unknown, command: Command) =>

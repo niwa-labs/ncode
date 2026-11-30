@@ -439,7 +439,7 @@ describeSocket('two concurrent daemon starts (the §4.6.2 п.4 race)', () => {
 		expect(fs.existsSync(path.join(root, MCODED_LOCK_BASENAME))).toBe(false);
 	});
 
-	it('holds mcoded.lock for the daemon life and refuses a second start with it', async () => {
+	it('holds ncoded.lock for the daemon life and refuses a second start with it', async () => {
 		const root = freshRoot();
 		const daemon = new McodedDaemon({ root, listenFd: null });
 		await daemon.start();
@@ -558,8 +558,8 @@ describeSocket('two concurrent daemon starts (the §4.6.2 п.4 race)', () => {
 
 // ---------------------------------------------------------------------------
 // Incident 2026-11-04: two competing auto-spawns split the CAS and BOTH
-// believed they held mcoded.lock; the loser's daemon overwrote the live
-// winner's mcoded.token and management of the winner was lost (UNAUTHORIZED,
+// believed they held ncoded.lock; the loser's daemon overwrote the live
+// winner's ncoded.token and management of the winner was lost (UNAUTHORIZED,
 // "handshake token missing or invalid", even --force refused).
 //
 // The mechanism was in acquireFileLock: the old publisher created the lock

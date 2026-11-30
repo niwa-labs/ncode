@@ -122,7 +122,7 @@ export interface DaemonSpawnSeams {
   readonly daemonAlive?: () => Promise<boolean>;
   /**
    * Whether a live daemon is still booting; defaults to "the manifest says
-   * `starting`, its pid holds `mcoded.lock` and is alive".
+   * `starting`, its pid holds `ncoded.lock` and is alive".
    */
   readonly daemonBooting?: () => boolean;
   /** Sleep between probe rounds. */
@@ -215,7 +215,7 @@ export function createDaemonAutoSpawnHook(
   // and the window's env identity, so a dead-but-manifested daemon still
   // reads as "not alive" (and a live one refuses us if the env genuinely
   // mismatches — which must surface, not be papered over by a second spawn
-  // that mcoded.lock would refuse). The dataDir was MISSING until the
+  // that ncoded.lock would refuse). The dataDir was MISSING until the
   // login-wave integration test caught it (2026-11-02): the product daemon
   // refuses a dataDir-less hello with DATA_DIR_MISMATCH (hub.ts requires
   // the binding), so the readiness wait never saw the child alive and
@@ -1207,7 +1207,7 @@ export async function createRemoteRuntimeHost(
     clientInstanceId,
     promptMode: options.promptMode ?? 'tui',
     // W5 (§4.3.2): the process identity the daemon logs per connection —
-    // `mcode exec`/ACP/окно distinguishable in `logs/mcoded.log`.
+    // `mcode exec`/ACP/окно distinguishable in `logs/ncoded.log`.
     client: {
       kind: options.clientKind ?? 'tui',
       pid: process.pid,
@@ -1219,7 +1219,7 @@ export async function createRemoteRuntimeHost(
   // lives within its window stop the respawning, with the daemon-log path
   // and the `MCODE_SERVER_MODE=off` hint in the failure.
   const crashLoop = new CrashLoopWatchdog({
-    logPath: path.join(targets.controlRoot, MCODED_LOG_DIR_BASENAME, 'mcoded.log'),
+    logPath: path.join(targets.controlRoot, MCODED_LOG_DIR_BASENAME, 'ncoded.log'),
   });
   const spawnHook = createDaemonAutoSpawnHook({
     targets,

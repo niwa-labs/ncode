@@ -363,6 +363,7 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     sessionCount: input.snapshot.sessions.length,
     sessionCacheReadRatio: sessionCacheMetrics?.cacheReadRatio,
     contextUsage: input.snapshot.contextSnapshot?.contextUsage,
+    contextStructurer: input.snapshot.contextSnapshot?.structurer,
     contextWindowTokens:
       input.snapshot.contextSnapshot?.model?.contextWindow ??
       (session ? undefined : input.selectedModel?.contextLimit),

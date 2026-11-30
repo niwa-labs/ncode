@@ -249,7 +249,7 @@ export type ProtectedServiceBashInput = {
   readonly relativeBases: readonly string[];
   /** Exact files the runtime issued to the caller; a target that is one of them is not refused. */
   readonly trustedExactWritePaths?: readonly string[];
-  /** Additional whole-tree durable control roots (e.g. `~/.mcode-durable-<profile>`). */
+  /** Additional whole-tree durable control roots (e.g. `~/.ncode-durable-<profile>`). */
   readonly durableRoots?: readonly string[];
   /**
    * Whether the bash checker refuses a dangerous removal (`/`, `~`) on its own.

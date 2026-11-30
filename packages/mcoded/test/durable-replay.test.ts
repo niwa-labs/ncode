@@ -133,7 +133,7 @@ describe('replay across a restart (durable event log)', () => {
 
 		const first = new McodedHub({
 			adapter: new EchoRuntimeAdapter(),
-			checkpoint: new FileCheckpointStore(path.join(root, 'mcoded-checkpoint.json')),
+			checkpoint: new FileCheckpointStore(path.join(root, 'ncoded-checkpoint.json')),
 			eventLog,
 		});
 		await first.start();
@@ -150,7 +150,7 @@ describe('replay across a restart (durable event log)', () => {
 		// with an explicit anchor replays the pre-restart events.
 		const second = new McodedHub({
 			adapter: new EchoRuntimeAdapter(),
-			checkpoint: new FileCheckpointStore(path.join(root, 'mcoded-checkpoint.json')),
+			checkpoint: new FileCheckpointStore(path.join(root, 'ncoded-checkpoint.json')),
 			eventLog,
 		});
 		await second.start();

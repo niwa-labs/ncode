@@ -1,5 +1,5 @@
 /**
- * Rotation of the daemon log (`logs/mcoded.log`) the spawners point the
+ * Rotation of the daemon log (`logs/ncoded.log`) the spawners point the
  * child's stdio at (design 15, ДИЗАЙН 2): bound a file that was growing
  * unboundedly.
  *
@@ -21,7 +21,7 @@
  *   foreground `daemon run`, TTYs and user redirections `>` never declare
  *   it, and truncating an undeclared fd-2 target would corrupt it;
  * - only while fd 2 still IS that exact file (dev/ino guard);
- * - fail-open: any error emits ONE `mcoded: log rotation disabled` warning
+ * - fail-open: any error emits ONE `ncoded: log rotation disabled` warning
  *   and disables rotation for the rest of the process life — the daemon
  *   never dies over a log.
  *
@@ -46,7 +46,7 @@ export const MCODED_LOG_MAX_BYTES_ENV = 'MCODED_LOG_MAX_BYTES';
 export const MCODED_LOG_KEEP_ENV = 'MCODED_LOG_KEEP';
 
 /** The daemon log's basename inside `<controlRoot>/logs`. */
-export const MCODED_LOG_BASENAME = 'mcoded.log';
+export const MCODED_LOG_BASENAME = 'ncoded.log';
 
 /** N = 20 МиБ: weeks at `warn`, about a day at `info` (design 15 §б). */
 export const DEFAULT_MCODED_LOG_MAX_BYTES = 20 * 1024 * 1024;
@@ -185,7 +185,7 @@ export function copyTruncate(options: CopyTruncateOptions): void {
 		fs.chmodSync(first, 0o600);
 	}
 	fs.ftruncateSync(fd, 0);
-	fs.writeSync(fd, `mcoded: log rotated (prev ${size} → ${path.basename(logPath)}.1)\n`);
+	fs.writeSync(fd, `ncoded: log rotated (prev ${size} → ${path.basename(logPath)}.1)\n`);
 }
 
 /** Options of {@link startLogRotation}. */
@@ -247,7 +247,7 @@ export function startLogRotation(options: StartLogRotationOptions): LogRotationH
 				fdStat.ino !== fileStat.ino
 			) {
 				disable();
-				logger.debug('mcoded: log rotation disabled (fd is not the declared log file)', {
+				logger.debug('ncoded: log rotation disabled (fd is not the declared log file)', {
 					fd,
 					path: logPath,
 				});
@@ -256,7 +256,7 @@ export function startLogRotation(options: StartLogRotationOptions): LogRotationH
 			copyTruncate({ fd, path: logPath, maxBytes, keep });
 		} catch (error) {
 			disable();
-			logger.warn('mcoded: log rotation disabled', { err: error, path: logPath });
+			logger.warn('ncoded: log rotation disabled', { err: error, path: logPath });
 		}
 	};
 	check();

@@ -12,6 +12,8 @@ import { TuiToolProjection } from '../src/tui/controller/projection/turn-tool-pr
 import { TuiUserProjection } from '../src/tui/controller/projection/turn-user-projection.js';
 import type { TuiTodoItem } from '../src/tui/todo/model.js';
 import { TuiAcpUpdateProjector, projectTuiAcpHistoryMessage } from '../src/acp/updates.js';
+import { TuiStatusLine } from '../src/tui/shell/chrome.js';
+import { visibleWidth } from '../src/tui/rendering/text.js';
 
 function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, '');
@@ -192,5 +194,71 @@ describe('context-structurer TUI surface', () => {
     const replayUpdates = projectTuiAcpHistoryMessage(normalizedSystem, replayProjector);
     expect(replayUpdates).toHaveLength(1);
     expect(replayUpdates[0]?.sessionUpdate).toBe('plan');
+  });
+
+  it('renders dual-rail status bar with segmented Worker + Thinker contexts on the left and pace-marked 5h/Weekly usage on the right', () => {
+    const now = Date.now();
+    const lines = new TuiStatusLine({
+      version: '0.1.4',
+      workspace: '/Users/dev/ncode',
+      homeDir: '/Users/dev',
+      runtimeStatus: 'ready',
+      model: 'minimax/MiniMax-M3.1-Flash',
+      effort: 'medium',
+      permissionMode: 'auto',
+      contextUsage: {
+        usedTokens: 42_500,
+        contextWindowTokens: 200_000,
+        components: [
+          { kind: 'SYSTEM_PROMPT', tokens: 12_500 },
+          { kind: 'MESSAGES', tokens: 30_000 },
+        ],
+      },
+      contextStructurer: {
+        sessionId: 'sess-structurer-9988',
+        mode: 'living',
+        topology: 'nested_graph',
+        flushCount: 2,
+        rolloverCount: 1,
+        usedTokens: 28_400,
+        contextWindowTokens: 200_000,
+        structuredTokens: 8_000,
+        rawKeptTokens: 4_000,
+        rawTailTokens: 18_000,
+        subtasks: [],
+      },
+      tokenPlanQuotaState: 'available',
+      tokenPlanQuota: {
+        fiveHour: {
+          remainingPercent: 97.6,
+          resetAtMs: now + 4 * 60 * 60 * 1000,
+          unlimited: false,
+        },
+        weekly: {
+          remainingPercent: 65.8,
+          resetAtMs: now + (4 * 24 + 21) * 60 * 60 * 1000,
+          unlimited: false,
+        },
+      },
+    }).render(140);
+
+    const plainLines = lines.map(stripAnsi);
+    const joined = plainLines.join('\n');
+    expect(plainLines.every((l) => visibleWidth(l) <= 140)).toBe(true);
+
+    const rowWorker = plainLines.find((l) => l.includes('Worker') && l.includes('5h'));
+    const rowThinker = plainLines.find((l) => l.includes('Thinker') && l.includes('Wk'));
+    expect(rowWorker).toBeDefined();
+    expect(rowThinker).toBeDefined();
+    // Contexts on the left, usage bars on the right!
+    expect(rowWorker!.indexOf('Worker')).toBeLessThan(rowWorker!.indexOf('5h'));
+    expect(rowThinker!.indexOf('Thinker')).toBeLessThan(rowThinker!.indexOf('Wk'));
+    // Pace markers (`┃`) present on 5h, Weekly, and Thinker (50% rollover)!
+    expect(rowWorker).toContain('┃');
+    expect(rowWorker).toContain('97.6% rem');
+    expect(rowThinker).toContain('┃');
+    expect(rowThinker).toContain('65.8% rem');
+    expect(joined).toContain('42.5k/200k');
+    expect(joined).toContain('28.4k/200k');
   });
 });

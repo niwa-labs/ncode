@@ -2,12 +2,12 @@
  * The durable data root and its on-disk layout.
  *
  * The durable runtime owns a data root separate from the legacy mcode data
- * directory: the default profile uses `~/.mcode-durable`, and `--profile work`
- * uses `~/.mcode-durable-work`, following the same profile rule as
+ * directory: the default profile uses `~/.ncode-durable`, and `--profile work`
+ * uses `~/.ncode-durable-work`, following the same profile rule as
  * `auth-profile.ts`. Everything the runtime persists lives under that root —
  * the canonical session databases (`sessions.g<N>.db`, one file per format
  * generation), the content-addressed blob store (`cas/`), the service tables
- * (`runtime.db`), and the daemon socket (`mcoded.sock`).
+ * (`runtime.db`), and the daemon socket (`ncoded.sock`).
  *
  * The legacy `~/.minimax` tree is a read-only source during migration: nothing
  * in the durable runtime may open a path inside it for writing. The rule is
@@ -26,7 +26,7 @@ import { normalizeProfileSelector } from './auth-profile.js';
 import { getPrimaryDataDirPath, NEW_DATA_DIR_BASENAME } from './data-dir.js';
 
 /** Directory name of the durable root under the home directory. */
-export const DURABLE_ROOT_BASENAME = '.mcode-durable';
+export const DURABLE_ROOT_BASENAME = '.ncode-durable';
 
 /** Content-addressed blob store directory inside the durable root. */
 export const DURABLE_CAS_DIR_BASENAME = 'cas';
@@ -35,7 +35,7 @@ export const DURABLE_CAS_DIR_BASENAME = 'cas';
 export const DURABLE_RUNTIME_DB_BASENAME = 'runtime.db';
 
 /** Unix socket the mcoded daemon listens on, inside the durable root. */
-export const DURABLE_SOCKET_BASENAME = 'mcoded.sock';
+export const DURABLE_SOCKET_BASENAME = 'ncoded.sock';
 
 /** Base name of the canonical session database; the generation is inserted before `.db`. */
 export const DURABLE_SESSIONS_DB_BASENAME = 'sessions';
@@ -131,7 +131,7 @@ export function resolveMcodedSocketPath(root: string): string {
  * Longest socket path the daemon may bind inside the control root.
  *
  * `sun_path` is 104 bytes on macOS and 108 on Linux; a long profile name
- * pushes `<root>/mcoded.sock` past the limit. The fallback keeps the daemon
+ * pushes `<root>/ncoded.sock` past the limit. The fallback keeps the daemon
  * bindable instead of failing at startup.
  */
 export const MCODED_SOCKET_PATH_MAX_BYTES = 100;
@@ -147,7 +147,7 @@ export const MCODED_SOCKET_PATH_MAX_BYTES = 100;
 export function resolveFallbackMcodedSocketPath(root: string): string {
   const digest = createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 12);
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
-  return path.join(os.tmpdir(), `mcoded-${uid}`, `${digest}.sock`);
+  return path.join(os.tmpdir(), `ncoded-${uid}`, `${digest}.sock`);
 }
 
 /**
@@ -328,9 +328,9 @@ export function profileOfDataDir(homeDir: string, dataDir: string): DataDirProfi
  * the writer lock, the daemon manifest, the event log and the handshake token.
  *
  * The control plane is separate from the data plane. The data plane is the
- * profile's data directory; the control plane is `~/.mcode-durable[-profile]`.
+ * profile's data directory; the control plane is `~/.ncode-durable[-profile]`.
  * A data-directory override moves the control root to
- * `~/.mcode-durable/dd-<hash>/` so two windows with different data directories
+ * `~/.ncode-durable/dd-<hash>/` so two windows with different data directories
  * never share one daemon.
  *
  * When no profile was selected, the dataDir itself decides (opus 2026-11-01):

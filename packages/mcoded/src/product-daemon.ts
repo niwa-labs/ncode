@@ -14,7 +14,7 @@
  *   with different data directories on separate daemons;
  * - the control root is created 0700 and verified (`ensureControlRootLayout`),
  *   and bound to exactly one dataDir via `daemon.json`;
- * - a fresh 32-byte handshake token (`mcoded.token`, 0600) is minted on every
+ * - a fresh 32-byte handshake token (`ncoded.token`, 0600) is minted on every
  *   start and handed to the hub for the constant-time `hello.token` check;
  * - `daemon.json` (0600) records `{pid, buildId, protocol, dataDir, profile,
  *   region, buildEnv, state, startedAt, socketPath}` with the §4.6.2 п.3
@@ -97,7 +97,7 @@ import { MCODED_PROTOCOL_VERSION } from './protocol.js';
 const log = createLogger('mcode:rpc');
 
 /** Control-root file holding the per-start handshake token (0600, arch §4.7). */
-export const MCODED_TOKEN_BASENAME = 'mcoded.token';
+export const MCODED_TOKEN_BASENAME = 'ncoded.token';
 
 /** Control-root file binding the control root to its daemon identity (§2.2). */
 export const MCODED_MANIFEST_BASENAME = 'daemon.json';
@@ -453,7 +453,7 @@ export function openDaemonLogFd(
 	try {
 		rotateBeforeSpawn(logPath, config);
 	} catch (error) {
-		logger.warn('mcoded: log pre-rotation skipped', { err: error, path: logPath });
+		logger.warn('ncoded: log pre-rotation skipped', { err: error, path: logPath });
 	}
 	const fd = fs.openSync(logPath, 'a', 0o600);
 	return { fd, logPath, childEnv: { ...env, [MCODED_LOG_FILE_ENV]: logPath } };
@@ -547,7 +547,7 @@ export async function startProductDaemon(
 	// its manifest — it dies here, holding nothing. The loser re-reads the
 	// winner's manifest so the refusal names the daemon that actually owns
 	// the root (incident 2026-11-04: two auto-spawns raced, the CAS loser
-	// overwrote the live winner's mcoded.token and management was lost).
+	// overwrote the live winner's ncoded.token and management was lost).
 	let lock: FileLock;
 	try {
 		// Owner requirement 2026-11-06: a crashed predecessor's lock debris no
@@ -574,7 +574,7 @@ export async function startProductDaemon(
 				: '';
 			throw new McodedDaemonError(
 				'daemon-alive',
-				`another mcoded daemon holds ${error.path} (pid ${error.holderPid})${winnerSuffix}; one daemon per control root`,
+				`another ncoded daemon holds ${error.path} (pid ${error.holderPid})${winnerSuffix}; one daemon per control root`,
 			);
 		}
 		throw error;
@@ -593,7 +593,7 @@ export async function startProductDaemon(
 			lock.release();
 			throw new McodedDaemonError(
 				'daemon-alive',
-				`another listener owns ${socketPath}; refusing to start mcoded`,
+				`another listener owns ${socketPath}; refusing to start ncoded`,
 			);
 		}
 	}
@@ -602,7 +602,7 @@ export async function startProductDaemon(
 	// the lock, so the token on disk always belongs to the live daemon.
 	// Publication is atomic and private (astra T1 п.5): the token is fully
 	// written at a private temp path (0600) and renamed into place within the
-	// same directory, so `mcoded.token` never exists truncated mid-write and
+	// same directory, so `ncoded.token` never exists truncated mid-write and
 	// never keeps stale permissions of a previous file (`writeFileSync` on an
 	// existing path neither fixes the mode nor avoids the truncate/read
 	// window) — a reader sees either the old or the new complete secret.
@@ -678,7 +678,7 @@ export async function startProductDaemon(
 
 		/**
 		 * The daemon is the lock holder, so its in-memory token is the source
-		 * of truth for `mcoded.token` (incident 2026-11-04): any foreign
+		 * of truth for `ncoded.token` (incident 2026-11-04): any foreign
 		 * content on disk (a losing spawner's leftover write, pre-fix debris)
 		 * is rewritten with OUR token — but only while ownership is retained
 		 * (astra T1 п.4): after the release handoff the file belongs to the
@@ -775,7 +775,7 @@ export async function startProductDaemon(
 			// Revision 11 F2: the daemon-owned broker dies only with the daemon.
 			if (mcodeToolsReadiness) {
 				await mcodeToolsReadiness.dispose().catch((error) => {
-					log.warn('mcoded: mcode-tools dispose failed', { err: error });
+					log.warn('ncoded: mcode-tools dispose failed', { err: error });
 				});
 				mcodeToolsReadiness = undefined;
 			}
@@ -803,7 +803,7 @@ export async function startProductDaemon(
 					ownershipReleased = true;
 					daemon.releaseLock();
 				}
-				log.info('mcoded: shutdown complete', { socketPath: daemon.socketPath });
+				log.info('ncoded: shutdown complete', { socketPath: daemon.socketPath });
 				resolveDone();
 			})();
 			return stopping;
@@ -840,7 +840,7 @@ export async function startProductDaemon(
 			});
 			options.onMcodeToolsReadiness?.(mcodeToolsReadiness);
 			if (!mcodeToolsReadiness.ready && mcodeToolsReadiness.requested) {
-				log.warn('mcoded: mcode-tools not ready', {
+				log.warn('ncoded: mcode-tools not ready', {
 					category: mcodeToolsReadiness.category,
 					buildEnv: mcodeToolsReadiness.buildEnv,
 				});
@@ -872,7 +872,7 @@ export async function startProductDaemon(
 			maxBytes: logRotationConfig.maxBytes,
 			keep: logRotationConfig.keep,
 		});
-		log.info('mcoded: listening', {
+		log.info('ncoded: listening', {
 			socketPath: daemon.socketPath,
 			adopted: daemon.isAdopted,
 			runtime: 'local-runtime-v2',

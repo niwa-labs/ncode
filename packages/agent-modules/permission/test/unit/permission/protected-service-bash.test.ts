@@ -159,16 +159,16 @@ describe('protectedServiceBashWrite: targets the command writes or deletes', () 
     await refuses(`cat <<'EOF' | sh\nrm -rf ~\nEOF`);
   });
 
-  it('refuses bash writes targeting ~/.mcode-durable or an active profile durable root', async () => {
-    const homeDurableDir = path.join(homeDir, '.mcode-durable');
-    expect(await refuses('rm -rf ~/.mcode-durable/cas')).toBe(homeDurableDir);
-    expect(await refuses('echo x > ~/.mcode-durable/runtime.db')).toBe(homeDurableDir);
-    expect(await refuses('sqlite3 ~/.mcode-durable/sessions.g1.db "DELETE FROM turns"')).toBe(
+  it('refuses bash writes targeting ~/.ncode-durable or an active profile durable root', async () => {
+    const homeDurableDir = path.join(homeDir, '.ncode-durable');
+    expect(await refuses('rm -rf ~/.ncode-durable/cas')).toBe(homeDurableDir);
+    expect(await refuses('echo x > ~/.ncode-durable/runtime.db')).toBe(homeDurableDir);
+    expect(await refuses('sqlite3 ~/.ncode-durable/sessions.g1.db "DELETE FROM turns"')).toBe(
       homeDurableDir,
     );
-    expect(await refuses('cd ~/.mcode-durable && rm -rf cas')).toBe(homeDurableDir);
-    expect(await refuses('cd ~/.mcode-durable && find ./cas -delete')).toBe(homeDurableDir);
-    const profileDurable = path.join(homeDir, '.mcode-durable-work');
+    expect(await refuses('cd ~/.ncode-durable && rm -rf cas')).toBe(homeDurableDir);
+    expect(await refuses('cd ~/.ncode-durable && find ./cas -delete')).toBe(homeDurableDir);
+    const profileDurable = path.join(homeDir, '.ncode-durable-work');
     expect(
       await refuses(`rm -rf ${profileDurable}/sessions.g1.db`, {
         durableRoots: [profileDurable],

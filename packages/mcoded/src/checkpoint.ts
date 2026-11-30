@@ -24,7 +24,7 @@ import { MCODED_PROTOCOL_VERSION } from './protocol.js';
 const log = createLogger('mcode:rpc');
 
 /** File name of the default checkpoint document inside the durable root. */
-export const MCODED_CHECKPOINT_BASENAME = 'mcoded-checkpoint.json';
+export const MCODED_CHECKPOINT_BASENAME = 'ncoded-checkpoint.json';
 
 /** The durable state snapshot the daemon writes and reloads. */
 export interface DaemonCheckpoint {

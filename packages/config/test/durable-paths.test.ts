@@ -56,7 +56,7 @@ describe("durable root resolution", () => {
   });
 
   it("keeps the durable root separate from the legacy data directory", () => {
-    expect(DURABLE_ROOT_BASENAME).toBe(".mcode-durable");
+    expect(DURABLE_ROOT_BASENAME).toBe(".ncode-durable");
     expect(LEGACY_ROOT).toBe(join(os.homedir(), ".minimax"));
   });
 });
@@ -91,7 +91,7 @@ describe("durable layout paths", () => {
   it("pins the documented file names", () => {
     expect(DURABLE_CAS_DIR_BASENAME).toBe("cas");
     expect(DURABLE_RUNTIME_DB_BASENAME).toBe("runtime.db");
-    expect(DURABLE_SOCKET_BASENAME).toBe("mcoded.sock");
+    expect(DURABLE_SOCKET_BASENAME).toBe("ncoded.sock");
   });
 });
 

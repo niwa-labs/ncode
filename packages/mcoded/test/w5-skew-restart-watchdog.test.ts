@@ -273,7 +273,7 @@ describe('W5 crash-loop watchdog (§4.6.4)', () => {
 			windowMs: 60_000,
 			maxCrashes: 3,
 			cooldownMs: 60_000,
-			logPath: '/ctrl/logs/mcoded.log',
+			logPath: '/ctrl/logs/ncoded.log',
 			now: () => now.value,
 		});
 		expect(watchdog.recordCrash()).toEqual({ allowSpawn: true });
@@ -288,7 +288,7 @@ describe('W5 crash-loop watchdog (§4.6.4)', () => {
 			message = (error as McodedCrashLoopError).message;
 		}
 		expect(error_name_of(watchdog)).toBe('McodedCrashLoopError');
-		expect(message).toContain('/ctrl/logs/mcoded.log');
+		expect(message).toContain('/ctrl/logs/ncoded.log');
 		expect(message).toContain('MCODE_SERVER_MODE=off');
 		// Hysteresis: mid-cooldown the trip persists…
 		now.value = 1_000 + 30_000;
@@ -337,7 +337,7 @@ describe('W5 crash-loop watchdog (§4.6.4)', () => {
 				windowMs: 60_000,
 				maxCrashes: 3,
 				cooldownMs: 60_000,
-				logPath: '/ctrl/logs/mcoded.log',
+				logPath: '/ctrl/logs/ncoded.log',
 			}),
 			readyTimeoutMs: 2_000,
 			backoffMinMs: 1,

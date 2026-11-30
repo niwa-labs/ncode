@@ -1,7 +1,7 @@
 /**
  * The compare-and-swap file locks of the control root (arch §2.2, §4.6.2 п.4):
  *
- * - `mcoded.lock` — held by the live daemon for its whole life. A second
+ * - `ncoded.lock` — held by the live daemon for its whole life. A second
  *   daemon on the same control root refuses with `daemon-alive` BEFORE it
  *   probes or touches the socket, which closes the probe→bind race of the
  *   stale-socket recovery: two concurrent starts could both see "nobody
@@ -20,7 +20,7 @@
  * 'wx')` created the path EMPTY first and wrote the pid a beat later; a
  * contender reading in that window saw an unparsable file, classified the
  * LIVE winner's lock as crash debris, unlinked it and took its own — two
- * holders, and the loser's daemon then overwrote the winner's `mcoded.token`
+ * holders, and the loser's daemon then overwrote the winner's `ncoded.token`
  * with its own, leaving the live daemon unmanageable. The publish is now
  * atomic; the empty-file state can no longer be produced.)
  *
@@ -50,7 +50,7 @@ import path from 'node:path';
 import { createLogger } from '@mavis/logging';
 
 /** Control-root file the live daemon holds for its whole life. */
-export const MCODED_LOCK_BASENAME = 'mcoded.lock';
+export const MCODED_LOCK_BASENAME = 'ncoded.lock';
 
 /** Control-root file serializing client-side auto-spawn (client lands in W3). */
 export const SPAWN_LOCK_BASENAME = 'spawn.lock';

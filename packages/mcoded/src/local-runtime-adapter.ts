@@ -173,7 +173,7 @@ export type LocalRuntimeAdapterEvent =
  * serves (`~/.minimax[-<profile>]/auth/...`, packages/oauth-core; opus
  * 2026-11-01: the namespace is built from the REAL dataDir, so the creds and
  * the data plane can never diverge by construction) — the daemon serves a
- * DIFFERENT control root (`~/.mcode-durable[-<profile>]`), so without this
+ * DIFFERENT control root (`~/.ncode-durable[-<profile>]`), so without this
  * hand-off its LocalModelResolver sees no managed bearer and every
  * managed-login turn fails with "managed OAuth bearer is not synced". The
  * profile is a derived LOG LABEL here, never a namespace input.

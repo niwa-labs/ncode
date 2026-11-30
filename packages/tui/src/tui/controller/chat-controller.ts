@@ -114,6 +114,7 @@ export class TuiChatController {
       now: this.now,
       onChange: () => this.notify(),
       onTodoChange: options.onTodoChange,
+      onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),
     });
     this.runtimeTurnSettlement = new TuiRuntimeTurnSettlement({
       turnProjection: this.turnProjection,
@@ -840,6 +841,120 @@ export class TuiChatController {
     if (this.state.session?.sessionId !== sessionId) return;
     void this.statusMetrics.refreshSessionUsage(sessionId);
     void this.statusMetrics.refreshContext(sessionId);
+  }
+
+  private applyLiveContextRewrite(rw: Readonly<Record<string, unknown>>): void {
+    const prev = this.state.contextSnapshot;
+    const sessionId =
+      typeof rw.structurerSessionId === 'string' ? rw.structurerSessionId.trim() : '';
+    const mode: 'living' | 'shelf' | 'tree_fold' | undefined =
+      rw.mode === 'living' || rw.mode === 'shelf' || rw.mode === 'tree_fold' ? rw.mode : undefined;
+    const topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map' | undefined =
+      rw.topology === 'flat_list' ||
+      rw.topology === 'tree' ||
+      rw.topology === 'dag' ||
+      rw.topology === 'nested_graph' ||
+      rw.topology === 'file_map'
+        ? rw.topology
+        : undefined;
+    if (!sessionId || !mode || !topology) return;
+
+    const num = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+    const rawSubtasks = Array.isArray(rw.subtasks) ? rw.subtasks : [];
+    const subtasks = rawSubtasks.flatMap((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+      const rec = entry as Readonly<Record<string, unknown>>;
+      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      if (!id || !title) return [];
+      const status: 'done' | 'in_progress' | 'todo' | 'blocked' =
+        rec.status === 'done' ||
+        rec.status === 'in_progress' ||
+        rec.status === 'todo' ||
+        rec.status === 'blocked'
+          ? rec.status
+          : 'todo';
+      const parentId =
+        typeof rec.parentId === 'string' && rec.parentId.trim() ? rec.parentId.trim() : undefined;
+      const rawPct = num(rec.progressPct);
+      const progressPct =
+        rawPct !== undefined ? Math.round(Math.min(100, rawPct) / 5) * 5 : undefined;
+      const done = typeof rec.done === 'boolean' ? rec.done : undefined;
+      const isStage = typeof rec.isStage === 'boolean' ? rec.isStage : undefined;
+      return [
+        {
+          id,
+          title,
+          status,
+          ...(parentId ? { parentId } : {}),
+          ...(progressPct !== undefined ? { progressPct } : {}),
+          ...(done !== undefined ? { done } : {}),
+          ...(isStage !== undefined ? { isStage } : {}),
+        },
+      ];
+    });
+    const outOfScope = Array.isArray(rw.outOfScope)
+      ? rw.outOfScope.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : undefined;
+    const stageGuidance =
+      typeof rw.stageGuidance === 'string' && rw.stageGuidance.trim()
+        ? rw.stageGuidance.trim()
+        : undefined;
+    const structurer = {
+      sessionId,
+      mode,
+      topology,
+      flushCount: num(rw.flushCount) ?? 0,
+      ...(num(rw.rolloverCount) !== undefined ? { rolloverCount: num(rw.rolloverCount) } : {}),
+      ...(num(rw.structurerUsedTokens) !== undefined
+        ? { usedTokens: num(rw.structurerUsedTokens) }
+        : {}),
+      ...(num(rw.structurerContextWindowTokens) !== undefined
+        ? { contextWindowTokens: num(rw.structurerContextWindowTokens) }
+        : {}),
+      ...(num(rw.tokensBefore) !== undefined ? { tokensBefore: num(rw.tokensBefore) } : {}),
+      ...(num(rw.tokensAfter) !== undefined ? { tokensAfter: num(rw.tokensAfter) } : {}),
+      ...(num(rw.structuredTokens) !== undefined
+        ? { structuredTokens: num(rw.structuredTokens) }
+        : {}),
+      ...(num(rw.rawKeptTokens) !== undefined ? { rawKeptTokens: num(rw.rawKeptTokens) } : {}),
+      ...(num(rw.rawTailTokens) !== undefined ? { rawTailTokens: num(rw.rawTailTokens) } : {}),
+      ...(stageGuidance ? { stageGuidance } : {}),
+      ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
+      ...(num(rw.createdAtMs) !== undefined ? { lastRewrittenAtMs: num(rw.createdAtMs) } : {}),
+      subtasks,
+    };
+
+    const nextUsed = num(rw.tokensAfter);
+    const prevUsage = prev?.contextUsage;
+    const contextWindowTokens =
+      prevUsage?.contextWindowTokens ??
+      prev?.model?.contextWindow ??
+      structurer.contextWindowTokens ??
+      200_000;
+    const contextUsage =
+      prevUsage && nextUsed !== undefined
+        ? { ...prevUsage, usedTokens: nextUsed }
+        : prevUsage ??
+          (nextUsed !== undefined
+            ? {
+                contextWindowTokens,
+                usedTokens: nextUsed,
+                totalCountSource: 'LOCAL_ESTIMATE' as const,
+                components: [{ kind: 'MESSAGES' as const, tokens: nextUsed }],
+              }
+            : undefined);
+
+    this.updateState({
+      contextSnapshot: {
+        status: prev?.status ?? 'live',
+        ...(prev?.model ? { model: prev.model } : {}),
+        ...(prev?.compaction ? { compaction: prev.compaction } : {}),
+        ...(contextUsage ? { contextUsage } : {}),
+        structurer,
+      },
+    });
   }
 
   async requireLoginForAgentAction(): Promise<void> {

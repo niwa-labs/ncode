@@ -6,7 +6,7 @@
  * - the socket path comes from the durable layout (`resolveMcodedSocketPath`);
  * - the socket file gets `0600` permissions (one daemon per profile; only the
  *   owning user may talk to it);
- * - the `mcoded.lock` CAS lock (arch §4.6.2 п.4) is held for the daemon's
+ * - the `ncoded.lock` CAS lock (arch §4.6.2 п.4) is held for the daemon's
  *   whole life: a second start on the same root refuses with `daemon-alive`
  *   BEFORE probing the socket, which closes the probe→bind race of the
  *   stale-socket recovery (two concurrent starts could otherwise both read
@@ -149,18 +149,18 @@ export interface McodedDaemonOptions {
 	readonly hub?: DaemonHubOptions;
 	/**
 	 * Durable event log behind the replay window. Default: a
-	 * {@link FileEventLog} at `<root>/mcoded-events.jsonl` — replay survives
+	 * {@link FileEventLog} at `<root>/ncoded-events.jsonl` — replay survives
 	 * restarts. `false` keeps the skeleton's in-memory-only replay.
 	 */
 	readonly eventLog?: EventLog | false;
-	/** Event log file name inside `root`. Default `mcoded-events.jsonl`. */
+	/** Event log file name inside `root`. Default `ncoded-events.jsonl`. */
 	readonly eventLogFileName?: string;
 	/**
 	 * Explicit socket-activation fd; `null` disables adoption entirely.
 	 * Default: follow the `LISTEN_FDS` environment.
 	 */
 	readonly listenFd?: number | null;
-	/** Checkpoint file name inside `root`. Default `mcoded-checkpoint.json`. */
+	/** Checkpoint file name inside `root`. Default `ncoded-checkpoint.json`. */
 	readonly checkpointFileName?: string;
 	/**
 	 * v2 handshake checks forwarded to the hub (token, dataDir, env identity).
@@ -169,7 +169,7 @@ export interface McodedDaemonOptions {
 	readonly handshake?: McodedHubOptions['handshake'];
 	/**
 	 * Pre-acquired CAS lock ({@link acquireFileLock}). For compositions that
-	 * must hold `mcoded.lock` across their own control-plane writes (the
+	 * must hold `ncoded.lock` across their own control-plane writes (the
 	 * product daemon rotates the token and writes `daemon.json` under the
 	 * lock). The daemon holds an ADOPTED lock for refusal purposes but never
 	 * releases it on teardown or on a failed start — the ownership handoff
@@ -236,7 +236,7 @@ export class McodedDaemon {
 	private adoptedFd: number | null = null;
 	private selfBound = false;
 	/**
-	 * The `mcoded.lock` CAS handle; held from a successful start to teardown.
+	 * The `ncoded.lock` CAS handle; held from a successful start to teardown.
 	 * An ADOPTED lock is never released by the daemon itself — see
 	 * {@link McodedDaemonOptions.lock} and {@link releaseLock}.
 	 */
@@ -260,7 +260,7 @@ export class McodedDaemon {
 		this.eventLogOverride = options.eventLog;
 		this.eventLogFileName = options.eventLogFileName ?? MCODED_EVENT_LOG_BASENAME;
 		this.listenFdOverride = options.listenFd;
-		this.checkpointFileName = options.checkpointFileName ?? 'mcoded-checkpoint.json';
+		this.checkpointFileName = options.checkpointFileName ?? 'ncoded-checkpoint.json';
 		this.handshake = options.handshake;
 		this.shutdownRequested = options.onShutdownRequested;
 		this.restartRequested = options.onRestartRequested;
@@ -489,7 +489,7 @@ export class McodedDaemon {
 				if (error instanceof FileLockHeldError) {
 					const refusal = new McodedDaemonError(
 						'daemon-alive',
-						`another mcoded daemon holds ${error.path} (pid ${error.holderPid}); one daemon per durable root`,
+						`another ncoded daemon holds ${error.path} (pid ${error.holderPid}); one daemon per durable root`,
 					);
 					log.error('start-refused', { err: refusal });
 					throw refusal;
@@ -595,7 +595,7 @@ export class McodedDaemon {
 				this.adoptedFd = null;
 				const error = new McodedDaemonError(
 					'daemon-alive',
-					`listen fd ${fd} is already adopted by another mcoded daemon`,
+					`listen fd ${fd} is already adopted by another ncoded daemon`,
 				);
 				log.error('start-refused', { err: error });
 				throw error;
@@ -656,7 +656,7 @@ export class McodedDaemon {
 			if (await this.socketAnswers()) {
 				const error = new McodedDaemonError(
 					'daemon-alive',
-					`another mcoded daemon owns ${this.socketPath}; one daemon per durable root`,
+					`another ncoded daemon owns ${this.socketPath}; one daemon per durable root`,
 				);
 				log.error('start-refused', { err: error });
 				throw error;

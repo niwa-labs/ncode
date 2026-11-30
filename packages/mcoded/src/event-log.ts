@@ -43,7 +43,7 @@ import { DEFAULT_REPLAY_LIMITS, type ReplayFrame, type ReplayLimits } from './re
 const log = createLogger('mcode:rpc');
 
 /** File name of the default event log inside the durable root. */
-export const MCODED_EVENT_LOG_BASENAME = 'mcoded-events.jsonl';
+export const MCODED_EVENT_LOG_BASENAME = 'ncoded-events.jsonl';
 
 /** Size cap of the log file before the next append rotates it. Default 32 MiB. */
 export const DEFAULT_EVENT_LOG_MAX_FILE_BYTES = 32 * 1024 * 1024;

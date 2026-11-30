@@ -4,7 +4,7 @@
  * bytes never live in the history log ("images never in the history, from the
  * first commit").
  *
- * The default CAS location is the durable data root (`~/.mcode-durable`,
+ * The default CAS location is the durable data root (`~/.ncode-durable`,
  * resolved through `@mavis/config`'s `resolveDurableRoot` +
  * `resolveCasDirPath`, which pins the blob layout to `<root>/cas/<aa>/...`)
  * — never the legacy `~/.minimax` tree, which the durable runtime only reads.
@@ -79,7 +79,7 @@ export interface CasStoreLike {
  * Store root handed to `openCas` for the default profile — the durable data
  * root itself, so blobs land in `<root>/cas/<aa>/...` exactly where
  * `@mavis/config`'s `resolveCasDirPath(resolveDurableRoot())` points. A
- * literal, by design: the durable root layout (`~/.mcode-durable`, profile
+ * literal, by design: the durable root layout (`~/.ncode-durable`, profile
  * suffixes for non-default profiles) is pinned by `@mavis/config`'s
  * `durable-paths.ts`, and this adapter must never fall back into the legacy
  * `~/.minimax` family regardless of which packages the runtime resolved.
@@ -90,7 +90,7 @@ export interface CasStoreLike {
  * {@link resolveDefaultCasRoot} when `$HOME` may have been overridden after
  * this module was imported.
  */
-export const DEFAULT_CAS_ROOT = join(os.homedir(), '.mcode-durable');
+export const DEFAULT_CAS_ROOT = join(os.homedir(), '.ncode-durable');
 
 /** Explicit import option: a store, a CAS root directory, or `null` to keep images inline. */
 export type CasImageOption = CasStoreLike | string | null;
@@ -257,7 +257,7 @@ export function resolveDefaultCasRoot(): string {
 	// reads $HOME dynamically, so a harness that overrides HOME after this
 	// module loaded still resolves its own durable root (the same caveat
 	// @mavis/config documents for LEGACY_ROOT).
-	return join(os.homedir(), '.mcode-durable');
+	return join(os.homedir(), '.ncode-durable');
 }
 
 /** Policy for a CAS that cannot be opened at all. */
