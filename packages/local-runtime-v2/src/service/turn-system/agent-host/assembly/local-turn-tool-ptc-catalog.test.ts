@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
+import type { McpToolEntry } from '@mavis/agent-tools/mcp-disclosure';
 
 import {
   buildLocalTurnToolCatalog,
@@ -195,9 +196,12 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
     const reminder = readPtcTurnReminder(catalog.tools);
     expect(reminder).toContain('PTC is enabled for this turn.');
     expect(reminder).toContain('These tools are only callable inside run_code in this turn:');
+    expect(reminder).not.toMatch(/\bmavis\b/);
+    expect(catalog.userPromptPrefix).toContain('PTC is enabled for this turn.');
 
     const runCode = catalog.tools[0]!;
     expect(runCode.def.description).toContain('are not top-level tools; calling them directly is rejected');
+    expect(runCode.def.description.split('\n\n')[0]).not.toMatch(/\bmavis\b/);
     expect(runCode.def.description).toContain('declare const tools: {');
     expect(runCode.def.description).toContain('"read"');
     expect(runCode.def.description).toContain('"bash"');
@@ -372,4 +376,183 @@ describe('PTC mutual-exclusion tool policy (local-turn-tool-ptc-policy)', () => 
       }),
     ).toBeUndefined();
   });
+});
+
+describe('PTC cross-branch integration: background bash ctx + large deferred MCP (niwa) + mergeSearchableTools', () => {
+  it('propagates canConsumeBackgroundBashOutput and allowBashAutoPromotion into run_code nestedCtx', async () => {
+    let seenCtx: Record<string, unknown> | undefined;
+    const bashTool: RuntimeTool = {
+      def: {
+        name: 'bash',
+        description: 'Run a shell command',
+        schema: Type.Object({
+          command: Type.String(),
+          run_in_background: Type.Optional(Type.Boolean()),
+        }),
+      },
+      impl: {
+        execute: async (ctx, input) => {
+          seenCtx = { ...ctx } as Record<string, unknown>;
+          return {
+            tool_name: 'bash',
+            text: JSON.stringify({ input, canBg: ctx.canConsumeBackgroundBashOutput }),
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ input, canBg: ctx.canConsumeBackgroundBashOutput }),
+              },
+            ],
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const llmModel = { provider: 'minimax', id: 'MiniMax-M2.5', contextWindow: 200_000 };
+    const catalog = buildLocalTurnToolCatalog({
+      sessionId: 'ses-bg-bash',
+      llmModel,
+      beta: { runCode: true },
+      sources: {
+        nativeTools: [bashTool, makeTool('task_output')],
+        mcpEntries: [],
+        threadGoalTools: [],
+      },
+    });
+
+    const runCode = catalog.tools.find((tool) => tool.def.name === 'run_code')!;
+    const res = await runCode.impl.execute(
+      {
+        sessionId: 'ses-bg-bash',
+        turnId: 't-bg',
+        toolCallId: 'rc-bg',
+        canConsumeBackgroundBashOutput: true,
+        allowBashAutoPromotion: true,
+      },
+      {
+        code: `return await tools.bash({ command: "sleep 1", run_in_background: true });`,
+      } as never,
+    );
+    expect(res.isError, res.text).toBeUndefined();
+    expect(seenCtx).toMatchObject({
+      sessionId: 'ses-bg-bash',
+      turnId: 't-bg',
+      parentToolCallId: 'rc-bg',
+      canConsumeBackgroundBashOutput: true,
+      allowBashAutoPromotion: true,
+    });
+    expect(seenCtx?.nestedToolEvents).toBeUndefined();
+  }, 30_000);
+
+  it('defers a 150-tool niwa server via default perServerMaxInlineTools while keeping small MCP inline and searchable plugin tools merged on a PTC turn', async () => {
+    const llmModel = { provider: 'minimax', id: 'MiniMax-M2.5', contextWindow: 200_000 };
+    const niwaEntries: McpToolEntry[] = [];
+    const groups = ['session', 'forge', 'task', 'memory', 'workflow'];
+    for (let i = 0; i < 150; i += 1) {
+      const group = groups[i % groups.length]!;
+      const toolName = `mcp__niwa__${group}_action_${i}`;
+      niwaEntries.push({
+        tool: makeTool(toolName, { description: `Niwa ${group} operation #${i}` }),
+        source: 'configured',
+        serverName: 'niwa',
+      });
+    }
+    const smallEntries: McpToolEntry[] = [
+      { tool: makeTool('mcp__tiny__ping', { description: 'Tiny ping tool' }), source: 'configured', serverName: 'tiny' },
+      { tool: makeTool('mcp__tiny__status', { description: 'Tiny status tool' }), source: 'configured', serverName: 'tiny' },
+      { tool: makeTool('mcp__tiny__echo', { description: 'Tiny echo tool' }), source: 'configured', serverName: 'tiny' },
+    ];
+
+    const pluginAppTool = makeTool('app_plugin_lookup', { description: 'Searchable plugin app lookup' });
+    const catalog = buildLocalTurnToolCatalog({
+      sessionId: 'ses-ptc-niwa',
+      llmModel,
+      beta: { runCode: true },
+      // Default config (default modelWhitelist=['*'], perServerMaxInlineTools=16)
+      sources: {
+        nativeTools: [makeTool('read'), makeTool('bash'), makeTool('ask_user')],
+        mcpEntries: [...niwaEntries, ...smallEntries],
+        threadGoalTools: [],
+      },
+      desktopCapabilities: {
+        revision: 'rev-1',
+        plugins: [{ name: 'pluginapp', source: 'local', appProviders: ['pluginapp'] }],
+        skills: [],
+        runtimeTools: [pluginAppTool],
+        runtimeToolBindings: [
+          { kind: 'app', source: 'pluginapp', toolMode: 'tool_search', tool: pluginAppTool },
+        ],
+      },
+    });
+
+    // Top-level tools: ONLY run_code + direct control tools (ask_user, tool_search).
+    const topLevelNames = catalog.tools.map((t) => t.def.name);
+    expect(topLevelNames).toEqual(['run_code', 'ask_user', 'tool_search']);
+    expect(topLevelNames).not.toContain('mcp_invoke');
+    expect(topLevelNames).not.toContain('read');
+    expect(topLevelNames).not.toContain('bash');
+    expect(topLevelNames).not.toContain('mcp__tiny__ping');
+    expect(topLevelNames).not.toContain('mcp__niwa__session_action_0');
+    expect(topLevelNames).not.toContain('app_plugin_lookup');
+
+    // run_code description includes inline working + small MCP tools, EXCLUDES all 150 niwa schemas & searchable plugin tool.
+    const runCode = catalog.tools[0]!;
+    expect(runCode.def.description).toContain('"mcp__tiny__ping"');
+    expect(runCode.def.description).toContain('"read"');
+    expect(runCode.def.description).not.toContain('mcp__niwa__session_action_0');
+    expect(runCode.def.description).not.toContain('mcp__niwa__workflow_action_149');
+    expect(runCode.def.description).not.toContain('app_plugin_lookup');
+
+    // userPromptPrefix includes PTC reminder, deferred server outline for niwa, and PTC wording (no mcp_invoke).
+    expect(catalog.userPromptPrefix).toContain('PTC is enabled for this turn.');
+    expect(catalog.userPromptPrefix).toContain('niwa (150 tools:');
+    expect(catalog.userPromptPrefix).toContain('await tools.<name>(args)');
+    expect(catalog.userPromptPrefix).not.toContain('`mcp_invoke`');
+
+    // tool_search discovers BOTH deferred niwa tools AND searchable plugin app tools, with PTC wording.
+    const toolSearch = catalog.tools.find((t) => t.def.name === 'tool_search')!;
+    expect(toolSearch.def.description).toContain('inside run_code');
+    expect(toolSearch.def.description).not.toContain('mcp_invoke');
+    const searchRes = await toolSearch.impl.execute(
+      { sessionId: 'ses-ptc-niwa', turnId: 't1', toolCallId: 'ts-1' },
+      { query: 'workflow_action_149' } as never,
+    );
+    expect(searchRes.text).toContain('mcp__niwa__workflow_action_149');
+    const pluginSearchRes = await toolSearch.impl.execute(
+      { sessionId: 'ses-ptc-niwa', turnId: 't1', toolCallId: 'ts-2' },
+      { query: 'plugin app lookup' } as never,
+    );
+    expect(pluginSearchRes.text).toContain('app_plugin_lookup');
+
+    // Executing run_code can call deferred niwa tool, searchable plugin app tool, AND inline tiny-server tool.
+    const execRes = await runCode.impl.execute(
+      { sessionId: 'ses-ptc-niwa', turnId: 't1', toolCallId: 'rc-niwa' },
+      {
+        code: `
+          const deferredOut = await tools.mcp__niwa__workflow_action_149({ value: "run-42" });
+          const pluginOut = await tools.app_plugin_lookup({ value: "plug-1" });
+          const inlineOut = await tools.mcp__tiny__ping({ value: "pong" });
+          return { deferredOut, pluginOut, inlineOut };
+        `,
+      } as never,
+    );
+    expect(execRes.isError, execRes.text).toBeUndefined();
+    const out = JSON.parse(execRes.text.split('Output:\n')[1] ?? '') as {
+      deferredOut: string;
+      pluginOut: string;
+      inlineOut: string;
+    };
+    expect(JSON.parse(out.deferredOut)).toEqual({
+      tool: 'mcp__niwa__workflow_action_149',
+      input: { value: 'run-42' },
+    });
+    expect(JSON.parse(out.pluginOut)).toEqual({
+      tool: 'app_plugin_lookup',
+      input: { value: 'plug-1' },
+    });
+    expect(JSON.parse(out.inlineOut)).toEqual({
+      tool: 'mcp__tiny__ping',
+      input: { value: 'pong' },
+    });
+  }, 30_000);
 });

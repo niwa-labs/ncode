@@ -103,9 +103,31 @@ describe('CLI --ptc flag parsing & help', () => {
     expect(normalize(acpCommand.helpInformation())).toContain(PTC_OPTION_DESCRIPTION);
   });
 
-  it('preserves --ptc in resolveRestartArguments', () => {
+  it('preserves --ptc in resolveRestartArguments and ignores --ptc after -- or as an option value', () => {
     const args = resolveRestartArguments('/usr/local/bin/ncode', ['/usr/local/bin/ncode', '--ptc']);
     expect(args).toContain('--ptc');
+
+    const afterDoubleDash = resolveRestartArguments('/usr/local/bin/ncode', [
+      '/usr/local/bin/ncode',
+      '--',
+      '--ptc',
+    ]);
+    expect(afterDoubleDash).not.toContain('--ptc');
+
+    const asOptionValue = resolveRestartArguments('/usr/local/bin/ncode', [
+      '/usr/local/bin/ncode',
+      '--system-prompt',
+      '--ptc',
+    ]);
+    // Preserves `--system-prompt --ptc` as the prompt value without adding a standalone `--ptc` flag.
+    expect(asOptionValue).toEqual(['--system-prompt', '--ptc']);
+
+    const inPromptPositional = resolveRestartArguments('/usr/local/bin/ncode', [
+      '/usr/local/bin/ncode',
+      'explain',
+      '--ptc',
+    ]);
+    expect(inPromptPositional).not.toContain('--ptc');
   });
 });
 

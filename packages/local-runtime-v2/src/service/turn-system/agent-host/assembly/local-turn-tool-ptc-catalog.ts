@@ -287,7 +287,9 @@ export function buildPtcTurnCatalog(input: BuildPtcTurnCatalogInput): PtcTurnCat
               throw new Error(`Tool "${name}" is not part of this session's tool policy`);
             }
             const parentToolCallId = ctx.toolCallId ?? ctx.turnId;
+            const { nestedToolEvents: _nestedToolEvents, ...inheritedCtx } = ctx;
             const nestedCtx = {
+              ...inheritedCtx,
               sessionId: ctx.sessionId,
               turnId: ctx.turnId,
               toolCallId: `${parentToolCallId}/${nestedIndex}`,
@@ -391,11 +393,15 @@ export function buildPtcTurnCatalog(input: BuildPtcTurnCatalogInput): PtcTurnCat
     source: 'builtin',
   };
 
-  const childToolNames = childTools.map((tool) => tool.def.name);
+  const hiddenOnlyToolNames = childTools
+    .filter((tool) => !isPtcDirectTool(tool))
+    .map((tool) => tool.def.name);
   const reminder = [
     'PTC is enabled for this turn. Use run_code with await tools.<name>(args) for eligible ordinary tools and explicitly return a JSON result. Keep the visible control tools as direct calls. Do not call run_code from inside run_code.',
-    ...(childToolNames.length > 0
-      ? [`These tools are only callable inside run_code in this turn: ${childToolNames.join(', ')}.`]
+    ...(hiddenOnlyToolNames.length > 0
+      ? [
+          `These tools are only callable inside run_code in this turn: ${hiddenOnlyToolNames.join(', ')}.`,
+        ]
       : []),
   ].join(' ');
 
@@ -429,7 +435,7 @@ export function buildPtcRunCodeDescription(
 }
 
 function hiddenToolsParagraph(childTools: readonly RuntimeTool[]): readonly string[] {
-  const names = childTools.map((tool) => tool.def.name);
+  const names = childTools.filter((tool) => !isPtcDirectTool(tool)).map((tool) => tool.def.name);
   if (names.length === 0) return [];
   const one = names.length === 1;
   return [

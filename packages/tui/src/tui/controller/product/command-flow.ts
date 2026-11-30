@@ -1482,7 +1482,7 @@ export class TuiCommandFlow {
             );
             return;
           }
-          const source = state.launchOverride ? ' (--ptc launch override)' : '';
+          const source = state.enabled && state.launchOverride ? ' (--ptc launch override)' : '';
           this.options.append(
             `Programmatic Tool Calling (run_code): ${state.enabled ? 'on' : 'off'}${source}. Use /ptc on or /ptc off; config.yaml is unchanged.`,
           );

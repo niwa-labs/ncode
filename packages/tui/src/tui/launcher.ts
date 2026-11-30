@@ -991,7 +991,7 @@ export function resolveRestartArguments(
   const startupEnvironment = resolveTuiStartupEnvironmentOption(userArgs, true);
   const environmentArgs = startupEnvironment ? ['--env', startupEnvironment] : [];
   const profileArgs = resolveExplicitProfileArgs(userArgs);
-  const ptcArgs = userArgs.includes('--ptc') ? ['--ptc'] : [];
+  const ptcArgs = resolveExplicitPtcArgs(userArgs);
   const resumeArgs = sessionId ? ['--session', sessionId] : [];
   const systemPromptArgs = systemPromptRestartArguments(userArgs);
   const promptArgs = initialPrompt ? [initialPrompt] : [];
@@ -1057,6 +1057,49 @@ function resolveExplicitProfileArgs(argv: readonly string[]): string[] {
     // following `--` already ended the option scan above.
     if (!argument.startsWith('-') && !previousWasFlag) break;
     previousWasFlag = argument.startsWith('-');
+  }
+  return [];
+}
+
+const VALUE_TAKING_ROOT_FLAGS = new Set([
+  '-m',
+  '--model',
+  '--advisor',
+  '--session',
+  '--resume',
+  '--tui-mode',
+  '--mode',
+  '--profile',
+  '--env',
+  '--system-prompt',
+  '--system-prompt-file',
+  '--append-system-prompt',
+  '--append-system-prompt-file',
+]);
+
+function resolveExplicitPtcArgs(argv: readonly string[]): string[] {
+  let skipNextValue = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === undefined) continue;
+    if (skipNextValue) {
+      skipNextValue = false;
+      continue;
+    }
+    if (argument === '--') break;
+    if (argument === '--ptc') return ['--ptc'];
+    if (VALUE_TAKING_ROOT_FLAGS.has(argument)) {
+      // `--session` can omit its value when followed by another flag; only skip
+      // the next token if it is not itself a flag.
+      const next = argv[index + 1];
+      if (argument === '--session') {
+        if (next !== undefined && !next.startsWith('-')) skipNextValue = true;
+      } else {
+        skipNextValue = true;
+      }
+      continue;
+    }
+    if (!argument.startsWith('-')) break;
   }
   return [];
 }

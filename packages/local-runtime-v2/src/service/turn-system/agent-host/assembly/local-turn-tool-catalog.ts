@@ -376,7 +376,7 @@ export function buildLocalTurnToolCatalog(
   // move inside `run_code`, `mcp_invoke` is removed from top-level (deferred
   // MCP tools become callable inside `run_code` under their own names), and
   // top-level tools consist ONLY of `[run_code, ...directTools]`.
-  const finalTools: readonly RuntimeTool[] = ptcTurn
+  const ptcCatalog = ptcTurn
     ? buildPtcTurnCatalog({
         tools: merged.tools,
         ...(merged.plan.deferred ? { deferredRegistry: merged.plan.deferredRegistry } : {}),
@@ -395,8 +395,9 @@ export function buildLocalTurnToolCatalog(
             selector: inventory.selector,
             profile: input.agentProfile,
           }),
-      }).tools
-    : [...merged.tools];
+      })
+    : undefined;
+  const finalTools: readonly RuntimeTool[] = ptcCatalog ? ptcCatalog.tools : [...merged.tools];
   return {
     tools: finalTools,
     userPromptPrefix: renderUserPromptPrefix(
@@ -404,6 +405,7 @@ export function buildLocalTurnToolCatalog(
       merged.plan,
       options.systemHint,
       ptcTurn,
+      ptcCatalog?.reminder,
     ),
   };
 }
@@ -633,15 +635,17 @@ function resolveThreadGoalTools(
   return threadGoalTools;
 }
 
-/** Joins the plugin reminder with the MCP tool-search hint when both apply. */
+/** Joins the plugin reminder, PTC turn reminder, and MCP tool-search hint when they apply. */
 function renderUserPromptPrefix(
   reminder: string | undefined,
   plan: McpDisclosurePlan,
   systemHint: boolean,
   ptc: boolean,
+  ptcReminder?: string,
 ): string {
   return [
     reminder,
+    ptcReminder,
     plan.deferred && systemHint
       ? renderMcpToolSearchHintBlock({
           ...(ptc ? { ptc: true } : {}),
