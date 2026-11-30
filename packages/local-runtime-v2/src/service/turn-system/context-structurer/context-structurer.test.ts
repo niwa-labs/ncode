@@ -120,11 +120,11 @@ function makeToolConversation(rounds: number, payloadChars = 1_600): AgentMessag
 }
 
 describe('context-structurer config & schemas', () => {
-  it('enables by default for MiniMax-M3.1-Flash with file_map topology and stays opt-in for other models', () => {
+  it('enables by default for MiniMax-M3.1-Flash with nested_graph topology and stays opt-in for other models', () => {
     const flash = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {});
     expect(flash.enabled).toBe(true);
     expect(flash.mode).toBe('living');
-    expect(flash.topology).toBe('file_map');
+    expect(flash.topology).toBe('nested_graph');
     expect(flash.retention).toBe('r2');
     expect(flash.sync).toBe(false);
     expect(flash.helperEffort).toBe('medium');
@@ -387,11 +387,17 @@ describe('createContextStructurerExtension', () => {
 
     const { streamFn } = makeFakeStreamFn([
       {
-        toolName: 'emit_file_map',
+        toolName: 'emit_nested_graph',
         args: {
           goal: 'Fix auth retry',
-          modules_and_files: [{ path: 'src/file_2.ts', state: 'edited_partial' }],
-          verification_and_remaining_queue: [{ step: 'Run pytest', status: 'todo' }],
+          epics: [
+            {
+              id: 'E1',
+              title: 'Auth retry fix',
+              status: 'in_progress',
+              subtasks: [{ id: 'S1', title: 'Run pytest', status: 'todo' }],
+            },
+          ],
           must_keep_steps: ['S02'],
         },
       },
@@ -490,6 +496,6 @@ describe('createContextStructurerExtension', () => {
     // Telemetry emitted with subtasks
     expect(committed).toHaveLength(1);
     expect(committed[0]?.payload.subtasks).toHaveLength(2);
-    expect(committed[0]?.payload.topology).toBe('file_map');
+    expect(committed[0]?.payload.topology).toBe('nested_graph');
   });
 });
