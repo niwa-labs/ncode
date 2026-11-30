@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
-import type { McpToolEntry } from '@mavis/agent-tools/mcp-disclosure';
+import type { McpToolEntry } from '@mavis/agent-tools';
 
 import {
   buildLocalTurnToolCatalog,
@@ -417,6 +417,7 @@ describe('PTC cross-branch integration: background bash ctx + large deferred MCP
         nativeTools: [bashTool, makeTool('task_output')],
         mcpEntries: [],
         threadGoalTools: [],
+        cuRuntimeAvailable: false,
       },
     });
 
@@ -473,6 +474,7 @@ describe('PTC cross-branch integration: background bash ctx + large deferred MCP
         nativeTools: [makeTool('read'), makeTool('bash'), makeTool('ask_user')],
         mcpEntries: [...niwaEntries, ...smallEntries],
         threadGoalTools: [],
+        cuRuntimeAvailable: false,
       },
       desktopCapabilities: {
         revision: 'rev-1',

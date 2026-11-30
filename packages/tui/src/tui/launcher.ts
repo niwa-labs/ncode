@@ -1070,6 +1070,7 @@ const VALUE_TAKING_ROOT_FLAGS = new Set([
   '--tui-mode',
   '--mode',
   '--profile',
+  '--lane',
   '--env',
   '--system-prompt',
   '--system-prompt-file',
