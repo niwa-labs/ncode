@@ -1,14 +1,9 @@
-{{!-- The run_code section (see prompt-renderer.ts `ptc`). Rendered by the Runtime only when
-run_code is really on for this Turn (beta.runCode, or MCODE_CODEMODE=1 as the dev hatch), then
-inserted before "# Harness" of the main V2 templates through `ptc.section`. Local-only
-(prompt-exemptions): never part of a remote Prompt version, so older clients never read it.
-OUR codemode (В2): top-level tools stay callable — run_code is an ADDITIONAL batching surface,
-so unlike upstream PTC this section never swaps or removes Harness lines. --}}
-# Tool calls in this turn
-`run_code` runs JavaScript in a sandbox and calls this turn's other tools from the script as
-`await tools.<name>({...args})`. Every tool stays available as a normal top-level call; reach for
-`run_code` when one program can gather or coordinate work that would otherwise cost many separate
-responses.
+{{!-- PTC section (see prompt-renderer.ts `ptc`). Rendered by the Runtime only when PTC is really on
+for this Turn, then inserted before "# Harness" of the main V2 templates through `ptc.section`.
+Local-only (prompt-exemptions.json): never part of a remote Prompt version, so older clients never
+read it. List only built-in tools this Agent has enabled. --}}
+# Tool calls in this turn (PTC)
+Only `run_code` and the visible control tools are top-level in this turn. The tools listed at the start of `run_code`'s description are called only inside `run_code` as `await tools.<name>(args)`; calling them directly is rejected.
 {{#if tools.grep}}
 - `tools.grep` for file-content search{{#if tools.bash}}, not `grep` or `rg` in `tools.bash`{{/if}}.
 {{/if}}

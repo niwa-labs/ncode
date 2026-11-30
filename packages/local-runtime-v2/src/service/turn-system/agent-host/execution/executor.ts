@@ -18,6 +18,7 @@ import {
 } from '@mavis/agent-core/pi-turn-runner';
 import { type RuntimeTool, type ToolExecutionContext } from '@mavis/agent-core/tools';
 import { prepareBashTurnTools } from '../assembly/local-turn-tool-catalog.js';
+import { readPtcChildTools } from '../assembly/local-turn-tool-ptc-catalog.js';
 import { restoreSkillPreloadReceiptsFromHistory } from '../assembly/skill-preload-receipts.js';
 import { createPluginAgentRoster } from '../assembly/turn-capability-lifecycle.js';
 import { buildCompletedTerminalStatusEvent } from '@mavis/agent-core/event-bridge';
@@ -696,7 +697,8 @@ export class LocalRuntimeTurnExecutor<
         ? { allowAfterUnknownOutcome: true }
         : {}),
     });
-    const canConsumeBackgroundBashOutput = admittedTools.some(
+    const ptcChildTools = readPtcChildTools(input.assembly.tools);
+    const canConsumeBackgroundBashOutput = [...admittedTools, ...(ptcChildTools ?? [])].some(
       (tool) =>
         tool.def.name === 'task_output' && (tool.source === undefined || tool.source === 'builtin'),
     );

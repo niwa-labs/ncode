@@ -116,6 +116,7 @@ export async function runTuiExecCommand(
           : {}),
         permissionMode: runtimePermissionMode(invocation.permission),
         ...(invocation.contextMode ? { contextMode: invocation.contextMode } : {}),
+        ...(invocation.ptc ? { ptcLaunchOverride: true } : {}),
         ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
         ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
         ...(invocation.noDaemon || externalToolsOnly ? { noDaemon: true } : {}),

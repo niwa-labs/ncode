@@ -63,6 +63,7 @@ export async function runTuiAcpCommand(
   noDaemon?: boolean,
   noBuiltinTools?: boolean,
   sessionMcpOnly?: boolean,
+  ptc?: boolean,
 ): Promise<void> {
   const processRef = dependencies.processRef ?? process;
   const controller = new AbortController();
@@ -124,6 +125,7 @@ export async function runTuiAcpCommand(
       ...(lane ? { lane } : {}),
       ...(profile ? { profile } : {}),
       ...(noDaemon || externalToolsOnly ? { noDaemon: true } : {}),
+      ...(ptc ? { ptcLaunchOverride: true } : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
     runtime = await createRuntime(runtimeOptions);

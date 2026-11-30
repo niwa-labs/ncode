@@ -8,6 +8,7 @@ import {
   applyExecReviewCliContract,
   applyInteractiveCliContract,
   applyProfileCliOption,
+  PTC_OPTION_DESCRIPTION,
   resolveInteractiveLaunchRequest,
   type RawTuiInteractiveOptions,
   type TuiInteractiveLaunchRequest,
@@ -58,6 +59,7 @@ export interface CreateTuiProgramOptions {
     noDaemon?: boolean,
     noBuiltinTools?: boolean,
     sessionMcpOnly?: boolean,
+    ptc?: boolean,
   ) => Promise<void>;
   runLogin: (
     region?: MavisRegion,
@@ -173,7 +175,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       .option(
         '--session-mcp-only',
         'connect only the MCP servers the client passes to the session (implies --no-daemon)',
-      ),
+      )
+      .option('--ptc', PTC_OPTION_DESCRIPTION),
   )
     .allowExcessArguments(false)
     .action(
@@ -183,6 +186,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           daemon?: boolean;
           builtinTools?: boolean;
           sessionMcpOnly?: boolean;
+          ptc?: boolean;
         },
         command: Command,
       ) => {
@@ -194,7 +198,16 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         const noDaemon = commandOptions.daemon === false;
         const noBuiltinTools = commandOptions.builtinTools === false;
         const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
-        return runAcp(activeLane, systemPromptOverrides, profile, noDaemon, noBuiltinTools, sessionMcpOnly);
+        const ptc = commandOptions.ptc === true;
+        return runAcp(
+          activeLane,
+          systemPromptOverrides,
+          profile,
+          noDaemon,
+          noBuiltinTools,
+          sessionMcpOnly,
+          ptc,
+        );
       },
     );
 

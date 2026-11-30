@@ -722,6 +722,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     getTuiKeybindingOverrides: options.getTuiKeybindingOverrides,
     saveTuiKeybindingOverrides: options.saveTuiKeybindingOverrides,
     reloadTui: options.reloadTui,
+    getPtcMode: options.getPtcMode,
+    setPtcMode: options.setPtcMode,
     queueEnabled: productFeatures.queue,
     liveRunId,
     runtimeStopping: () => Boolean(runProjection.snapshot().stoppingRuntimeTurnId),

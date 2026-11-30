@@ -40,6 +40,7 @@ export interface RawTuiExecOptions extends RawSystemPromptOptions {
   promptMode?: string;
   session?: string;
   continue?: boolean;
+  ptc?: boolean;
   config?: string;
   permission?: string;
   timeout?: string;
@@ -68,6 +69,7 @@ export interface ResolvedTuiExecInvocation {
   promptMode?: 'tui' | 'coding' | 'work';
   sessionId?: string;
   continueSession: boolean;
+  ptc?: boolean;
   configPath?: string;
   permission: TuiPermissionPolicy;
   timeoutMs?: number;
@@ -224,6 +226,7 @@ export async function resolveTuiExecInvocation(
     ...(contextMode === 'lightweight' ? { contextMode } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
     continueSession: options.continue === true,
+    ...(options.ptc ? { ptc: true } : {}),
     ...(configPath ? { configPath } : {}),
     permission,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),

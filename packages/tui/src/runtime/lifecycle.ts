@@ -103,6 +103,8 @@ export interface CreateTuiRuntimeOptions {
   observability?: TuiObservability;
   permissionMode?: NonNullable<LocalRuntimeConfig['permissionMode']>;
   contextMode?: McodeContextMode;
+  /** Process-level `--ptc` override: enables `beta.runCode` without mutating `config.yaml`. */
+  ptcLaunchOverride?: boolean;
   lane?: string;
   /**
    * Explicit `--profile <name>` (opus 2026-11-01, правка 4): reaches
@@ -176,6 +178,9 @@ export interface CreatedTuiRuntime {
     state(): 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
     onChange(listener: (state: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed') => void): () => void;
   };
+  /** Process-local PTC mode inspection & toggle (embedded runtime only; never mutates config.yaml). */
+  getPtcMode?: () => { readonly enabled: boolean; readonly launchOverride: boolean };
+  setPtcMode?: (enabled: boolean) => boolean;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;
   shutdownAuth(): Promise<void>;
   shutdownLogging(): Promise<void>;
@@ -208,7 +213,10 @@ export async function createTuiRuntime(
   // the flag gets a warning, not a refusal, for the same reason: the flag is
   // the more specific statement of intent for this invocation. An INVALID
   // env value still throws (the config package's fail-closed contract).
-  const cliServerMode = options.noDaemon === true ? 'off' : resolveTuiServerMode();
+  const cliServerMode =
+    options.noDaemon === true || options.ptcLaunchOverride === true ? 'off' : resolveTuiServerMode();
+  let ptcProcessOverride: boolean | undefined =
+    options.ptcLaunchOverride === true ? true : undefined;
   if (options.noDaemon === true) {
     const raw = process.env['MCODE_SERVER_MODE']?.trim();
     if (raw !== undefined && raw !== '' && raw !== 'off') {
@@ -505,6 +513,7 @@ export async function createTuiRuntime(
         beta: {
           ...config.beta,
           mcodeTools: effectiveMcodeTools,
+          ...(ptcProcessOverride !== undefined ? { runCode: ptcProcessOverride } : {}),
         },
       };
     },
@@ -723,6 +732,18 @@ mcodeToolsReadiness.ensureCommandPath();
         }),
       }),
       ...(browserProvider ? { browserProvider } : {}),
+      ...(serverMode === 'off'
+        ? {
+            getPtcMode: () => ({
+              enabled: ptcProcessOverride ?? getConfig().beta?.runCode === true,
+              launchOverride: options.ptcLaunchOverride === true,
+            }),
+            setPtcMode: (enabled: boolean) => {
+              ptcProcessOverride = enabled;
+              return enabled;
+            },
+          }
+        : {}),
       ...(serverMode !== 'off'
         ? {
             connection: {

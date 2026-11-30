@@ -110,6 +110,7 @@ export interface LaunchTuiOptions {
   externalEditorCommand?: string;
   resumeDraftAfterLogin?: boolean;
   contextMode?: McodeContextMode;
+  ptc?: boolean;
   lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
   profile?: string;
@@ -140,6 +141,7 @@ interface RuntimeLifecycleModule {
       surface: 'tui';
       observability: TuiObservability;
       contextMode?: McodeContextMode;
+      ptcLaunchOverride?: boolean;
       lane?: string;
       profile?: string;
       noDaemon?: boolean;
@@ -406,6 +408,7 @@ export async function launchTui(
           surface: 'tui',
           observability,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
+          ...(options.ptc ? { ptcLaunchOverride: true } : {}),
           ...(bedrockLane ? { lane: bedrockLane } : {}),
           ...(options.profile ? { profile: options.profile } : {}),
           ...(options.noDaemon ? { noDaemon: true } : {}),
@@ -565,6 +568,11 @@ export async function launchTui(
           await created.adapter.refreshPlugins();
           tuiKeybindingOverrides = next.overrides;
           keybindings.manager.setUserBindings({ ...keybindings.hostOverrides, ...next.overrides });
+        },
+        getPtcMode: async () => (await initializingRuntime).getPtcMode?.(),
+        setPtcMode: async (enabled: boolean) => {
+          const created = await initializingRuntime;
+          return created.setPtcMode?.(enabled);
         },
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),
         checkForUpdate: async () =>
@@ -983,17 +991,33 @@ export function resolveRestartArguments(
   const startupEnvironment = resolveTuiStartupEnvironmentOption(userArgs, true);
   const environmentArgs = startupEnvironment ? ['--env', startupEnvironment] : [];
   const profileArgs = resolveExplicitProfileArgs(userArgs);
+  const ptcArgs = userArgs.includes('--ptc') ? ['--ptc'] : [];
   const resumeArgs = sessionId ? ['--session', sessionId] : [];
   const systemPromptArgs = systemPromptRestartArguments(userArgs);
   const promptArgs = initialPrompt ? [initialPrompt] : [];
   if (!nodeExecutable) {
-    return [...profileArgs, ...environmentArgs, ...systemPromptArgs, ...resumeArgs, ...promptArgs];
+    return [
+      ...profileArgs,
+      ...environmentArgs,
+      ...ptcArgs,
+      ...systemPromptArgs,
+      ...resumeArgs,
+      ...promptArgs,
+    ];
   }
   const entryFile = argv[1];
   if (!entryFile || !isExistingFile(entryFile)) {
     throw new Error('Unable to restart MCode because its Node.js entry file is unavailable.');
   }
-  return [entryFile, ...profileArgs, ...environmentArgs, ...systemPromptArgs, ...resumeArgs, ...promptArgs];
+  return [
+    entryFile,
+    ...profileArgs,
+    ...environmentArgs,
+    ...ptcArgs,
+    ...systemPromptArgs,
+    ...resumeArgs,
+    ...promptArgs,
+  ];
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   type LocalMcpToolSearchConfig,
   type LocalTurnRawToolSources,
 } from './assembly/local-turn-tool-catalog.js';
+import { readPtcChildTools } from './assembly/local-turn-tool-ptc-catalog.js';
 import {
   renderTurnSkillPreload,
   type SkillPreloadReader,
@@ -379,7 +380,7 @@ async function buildToolCatalog(
     sessionFirstTurn: input.sessionFirstTurn === true,
     sendsUserMessage: input.sendsUserMessage,
     agentProfile: input.agentProfile,
-    tools: catalog.tools,
+    tools: [...catalog.tools, ...(readPtcChildTools(catalog.tools) ?? [])],
     receipts: options.skillReceipts,
     readSkill: options.readSkill ?? sources.readSkill,
     logger: options.logger,

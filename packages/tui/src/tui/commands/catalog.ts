@@ -393,6 +393,16 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     unavailableReason: 'Start or resume a Session before viewing context.',
   },
   {
+    name: 'ptc',
+    description: 'Show or toggle Programmatic Tool Calling (run_code) for this process',
+    category: 'Runtime',
+    argumentHint: '[on | off]',
+    getArgumentCompletions: argumentCompleter([
+      ['on', 'Enable Programmatic Tool Calling (run_code) for this process'],
+      ['off', 'Disable Programmatic Tool Calling (run_code) for this process'],
+    ]),
+  },
+  {
     name: 'steer',
     description: 'Steer current work without interrupting it',
     category: 'Runtime',

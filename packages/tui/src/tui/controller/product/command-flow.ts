@@ -120,6 +120,10 @@ export interface TuiCommandFlowOptions {
     overrides: Readonly<Record<string, TuiKeybindingOverride>>,
   ) => Promise<void> | void;
   readonly reloadTui?: () => Promise<void>;
+  readonly getPtcMode?: () => Promise<
+    { readonly enabled: boolean; readonly launchOverride: boolean } | undefined
+  >;
+  readonly setPtcMode?: (enabled: boolean) => Promise<boolean | undefined>;
   readonly notifyAuthContextChanged?: (
     authState: 'authenticated' | 'logged_out',
   ) => void | Promise<void>;
@@ -1466,6 +1470,40 @@ export class TuiCommandFlow {
           return;
         }
         await this.options.advisorFlow.show(args);
+      },
+      ptc: async ({ args }) => {
+        const normalized = args.trim().toLowerCase();
+        if (!normalized || normalized === 'status') {
+          const state = await this.options.getPtcMode?.();
+          if (!state) {
+            this.options.append(
+              'Process-local /ptc toggle requires an in-process runtime (--no-daemon or --ptc). Configure beta.runCode in config.yaml for daemon mode.',
+              'warning',
+            );
+            return;
+          }
+          const source = state.launchOverride ? ' (--ptc launch override)' : '';
+          this.options.append(
+            `Programmatic Tool Calling (run_code): ${state.enabled ? 'on' : 'off'}${source}. Use /ptc on or /ptc off; config.yaml is unchanged.`,
+          );
+          return;
+        }
+        if (normalized !== 'on' && normalized !== 'off') {
+          this.options.append('Usage: /ptc [on|off]', 'warning');
+          return;
+        }
+        const next = normalized === 'on';
+        const applied = await this.options.setPtcMode?.(next);
+        if (applied === undefined) {
+          this.options.append(
+            'Process-local /ptc toggle requires an in-process runtime (--no-daemon or --ptc). Configure beta.runCode in config.yaml for daemon mode.',
+            'warning',
+          );
+          return;
+        }
+        this.options.append(
+          `Programmatic Tool Calling (run_code) turned ${applied ? 'on' : 'off'} for this process (config.yaml unchanged).`,
+        );
       },
       provider: async () => this.options.featureFlow.showProviderManager(),
       plugins: async ({ args }) => this.options.featureFlow.showPlugins(args),

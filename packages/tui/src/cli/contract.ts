@@ -20,6 +20,9 @@ const RETIRED_TOP_LEVEL_COMMAND_NAMES = new Set(['git', 'changes', 'projects']);
 const PROFILE_OPTION_DESCRIPTION =
   'use a named profile with its own account, sessions, and settings';
 
+export const PTC_OPTION_DESCRIPTION =
+  'use Programmatic Tool Calling (run_code) for Sessions this process creates or compacts; config.yaml is unchanged';
+
 export interface TuiInteractiveLaunchRequest {
   readonly initialPrompt?: string;
   readonly model?: string;
@@ -31,6 +34,7 @@ export interface TuiInteractiveLaunchRequest {
   readonly resumeDraftAfterLogin?: boolean;
   readonly tuiMode?: TuiMode;
   readonly contextMode?: McodeContextMode;
+  readonly ptc?: boolean;
   readonly lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
   readonly profile?: string;
@@ -51,6 +55,7 @@ export interface RawTuiInteractiveOptions extends RawSystemPromptOptions {
   readonly resume?: string;
   readonly tuiMode?: TuiMode;
   readonly mode?: string;
+  readonly ptc?: boolean;
   readonly lane?: string;
   readonly profile?: string;
   readonly env?: TuiBuildEnvironment;
@@ -101,6 +106,7 @@ export function applyInteractiveCliContract(
         parseContextMode,
       ),
     )
+    .addOption(new Option('--ptc', PTC_OPTION_DESCRIPTION))
     .addOption(new Option('--resume <id>').hideHelp())
     .addOption(
       new Option(
@@ -174,6 +180,7 @@ export function resolveInteractiveLaunchRequest(
     ...(commandOptions.continue ? { continueLatestSession: true } : {}),
     ...(commandOptions.tuiMode ? { tuiMode: commandOptions.tuiMode } : {}),
     ...(commandOptions.mode === 'lightweight' ? { contextMode: 'lightweight' as const } : {}),
+    ...(commandOptions.ptc ? { ptc: true } : {}),
     ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
     ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
     ...(commandOptions.daemon === false ? { noDaemon: true } : {}),
@@ -209,6 +216,7 @@ export function applyExecCliContract(command: Command): Command {
     )
     .addOption(new Option('--session <id>', 'run in an existing active Session'))
     .addOption(new Option('--continue', 'continue the latest active Session in --cwd'))
+    .addOption(new Option('--ptc', PTC_OPTION_DESCRIPTION))
     .addOption(
       new Option('--config <path>', 'use an explicit Runtime config file for this process'),
     )
