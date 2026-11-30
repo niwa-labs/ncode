@@ -112,10 +112,15 @@ export class TuiStatusLine implements Component {
 
     const line = fitStatusSegments(segments, safeWidth);
     const originalLines = stripAnsi(line).trim() ? [line] : [];
-    const telemetryLines =
-      this.state.statusLineItems === undefined && !items.includes('build-mode')
-        ? renderTelemetryBars(this.state, safeWidth)
-        : [];
+    const showTelemetry =
+      !items.includes('build-mode') &&
+      safeWidth >= 40 &&
+      (this.state.statusLineItems === undefined ||
+        (items.length >= 3 &&
+          (items.includes('context-meter') ||
+            items.includes('context-remaining') ||
+            items.includes('token-quota'))));
+    const telemetryLines = showTelemetry ? renderTelemetryBars(this.state, safeWidth) : [];
     const customLines = block
       ? this.renderCustomBlock(safeWidth, height - originalLines.length - telemetryLines.length - 1)
       : [];
