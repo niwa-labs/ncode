@@ -43,7 +43,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<ContextStructurerConfig, 'enabled
   minTailSteps: 2,
 };
 
-const VALID_MODES = new Set<ContextRewriteMode>(['living', 'shelf']);
+const VALID_MODES = new Set<ContextRewriteMode>(['living', 'shelf', 'tree_fold']);
 const VALID_TOPOLOGIES = new Set<ContextRewriteTopology>([
   'flat_list',
   'tree',

@@ -564,7 +564,7 @@ export interface TuiContextStructurerSubtask {
 
 export interface TuiContextStructurerSnapshot {
   readonly sessionId: string;
-  readonly mode: 'living' | 'shelf';
+  readonly mode: 'living' | 'shelf' | 'tree_fold';
   readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
   readonly usedTokens?: number;
   readonly contextWindowTokens?: number;

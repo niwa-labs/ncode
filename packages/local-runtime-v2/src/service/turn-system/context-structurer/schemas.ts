@@ -210,11 +210,28 @@ export const STRUCTURER_TOPOLOGY_SPECS: Readonly<Record<ContextRewriteTopology, 
   },
 };
 
-export function buildStructurerModeInstruction(mode: ContextRewriteMode, isMergePass: boolean): string {
+export function buildStructurerModeInstruction(
+  mode: ContextRewriteMode,
+  isMergePass: boolean,
+  foldTargetSummary?: string,
+): string {
   if (mode === 'living') {
     return (
       'MODE: LIVING STATE — Return ONE complete, unified current state replacing any earlier state. ' +
       'Collapse completed work concisely, clear resolved blockers, and keep only active/remaining items sharp.'
+    );
+  }
+  if (mode === 'tree_fold') {
+    if (isMergePass) {
+      return (
+        `MODE: HIERARCHICAL TREE FOLD (${foldTargetSummary ?? 'parent rollup'}) — ` +
+        'Fold the specified older sibling blocks into ONE higher-level parent summary node preserving all ' +
+        'verified facts, exact file/symbol edits, do_not_repeat traps, and unresolved subtasks while dropping superseded chatter.'
+      );
+    }
+    return (
+      'MODE: TREE LEAF — Emit a crisp, self-contained leaf block covering ONLY the newly ingested delta ' +
+      'so it sits cleanly as a fresh leaf next to earlier folded parent summaries.'
     );
   }
   if (isMergePass) {

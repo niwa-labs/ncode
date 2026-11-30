@@ -329,6 +329,54 @@ describe('ContextStructurerSessionManager', () => {
     expect(second.state.rolloverCount).toBe(1);
     expect(second.state.messages).toHaveLength(2); // Rolled over cleanly to 2 compact anchor messages!
   });
+
+  it('performs hierarchical tree_fold ([1] -> [1,2] -> [summ(1,2), 3] -> [summ(1,2), 3, 4] -> [summ(1..4), 5])', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const { streamFn } = makeFakeStreamFn([
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step1', status: 'done' }] } },
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step2', status: 'done' }] } },
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'summ12', status: 'done' }] } },
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step3', status: 'in_progress' }] } },
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step4', status: 'in_progress' }] } },
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'summ14', status: 'done' }] } },
+      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step5', status: 'todo' }] } },
+    ]);
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_STRUCTURER_MODE: 'tree_fold',
+      NCODE_CONTEXT_STRUCTURER_TOPOLOGY: 'file_map',
+    });
+    const run = (n: number) =>
+      manager.flushDelta({
+        mainSessionId: 'sess-tree-1',
+        config,
+        originalPrompt: 'Tree fold test',
+        deltaText: `delta ${n}`,
+        deltaStepRange: [`S0${n}`, `S0${n}`],
+        snapshotMessageCount: n * 3,
+        snapshotEntryId: `e${n}`,
+        llm: { model: fakeModel('MiniMax-M3.1-Flash', 200_000), streamFn },
+      });
+
+    const f1 = await run(1);
+    expect(f1.state.blocks.map((b) => [b.id, b.level])).toEqual([['leaf-1', 0]]);
+
+    const f2 = await run(2);
+    expect(f2.state.blocks.map((b) => [b.id, b.level])).toEqual([['leaf-1', 0], ['leaf-2', 0]]);
+
+    const f3 = await run(3);
+    expect(f3.state.blocks.map((b) => [b.id, b.level])).toEqual([['fold-L1-2', 1], ['leaf-3', 0]]);
+
+    const f4 = await run(4);
+    expect(f4.state.blocks.map((b) => [b.id, b.level])).toEqual([
+      ['fold-L1-2', 1],
+      ['leaf-3', 0],
+      ['leaf-4', 0],
+    ]);
+
+    const f5 = await run(5);
+    expect(f5.state.blocks.map((b) => [b.id, b.level])).toEqual([['fold-L2-4', 2], ['leaf-5', 0]]);
+  });
 });
 
 describe('createContextStructurerExtension', () => {

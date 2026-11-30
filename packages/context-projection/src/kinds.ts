@@ -317,7 +317,7 @@ export function asContextEditPayload(payload: unknown, entryId: string): Context
 	);
 }
 
-export type ContextRewriteMode = 'living' | 'shelf';
+export type ContextRewriteMode = 'living' | 'shelf' | 'tree_fold';
 export type ContextRewriteTopology = 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
 export type ContextRewriteSubtaskStatus = 'done' | 'in_progress' | 'todo' | 'blocked';
 
@@ -326,6 +326,8 @@ export interface ContextRewriteBlock {
 	readonly title?: string;
 	readonly content: string;
 	readonly stepRange?: readonly [string, string];
+	/** Hierarchical tree-fold depth (0 = leaf block, 1+ = folded summary of child blocks). */
+	readonly level?: number;
 }
 
 export interface ContextRewriteSubtask {
@@ -365,7 +367,7 @@ export interface ContextRewritePayload {
 	readonly createdAtMs?: number;
 }
 
-const VALID_REWRITE_MODES = new Set<string>(['living', 'shelf']);
+const VALID_REWRITE_MODES = new Set<string>(['living', 'shelf', 'tree_fold']);
 const VALID_REWRITE_TOPOLOGIES = new Set<string>(['flat_list', 'tree', 'dag', 'nested_graph', 'file_map']);
 const VALID_SUBTASK_STATUSES = new Set<string>(['done', 'in_progress', 'todo', 'blocked']);
 
@@ -399,11 +401,14 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 			typeof b.stepRange[1] === 'string'
 				? ([b.stepRange[0], b.stepRange[1]] as const)
 				: undefined;
+		const level =
+			typeof b.level === 'number' && Number.isInteger(b.level) && b.level >= 0 ? b.level : undefined;
 		return {
 			id: b.id,
 			...(typeof b.title === 'string' ? { title: b.title } : {}),
 			content: b.content,
 			...(stepRange ? { stepRange } : {}),
+			...(level !== undefined ? { level } : {}),
 		};
 	});
 	if (!Array.isArray(rec.subtasks)) {

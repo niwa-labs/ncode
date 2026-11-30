@@ -286,6 +286,117 @@ export class ContextStructurerSessionManager {
       });
     }
 
+    const callStream = input.llm.streamFn ?? streamSimple;
+    const tool: Tool = {
+      name: spec.toolName,
+      description: `Emit the structured working context (${spec.topology}).`,
+      parameters: spec.parameters,
+    };
+
+    const invokeStructurerTurn = async (
+      messagesForCall: Message[],
+    ): Promise<{
+      readonly assistant: AssistantMessage;
+      readonly extracted: { readonly toolCall: ToolCall; readonly args: Record<string, unknown> } | undefined;
+      readonly parsed: Record<string, unknown>;
+      readonly nextMessages: Message[];
+    }> => {
+      const context: Context = {
+        systemPrompt: spec.systemPrompt,
+        messages: messagesForCall,
+        tools: [tool],
+      };
+      const streamOpts: SimpleStreamOptions = {
+        apiKey: input.llm.apiKey,
+        headers: input.llm.headers,
+        maxTokens: 12_000,
+        reasoning: mapEffortToReasoning(input.config.helperEffort),
+        signal: input.llm.signal,
+        onPayload: (payload, model) => {
+          const patched =
+            payload && typeof payload === 'object'
+              ? {
+                  ...(payload as Record<string, unknown>),
+                  tool_choice: { type: 'tool', name: spec.toolName },
+                }
+              : payload;
+          return input.llm.auxiliaryPayloadTransform
+            ? input.llm.auxiliaryPayloadTransform(patched, model)
+            : patched;
+        },
+      };
+      const normalized = normalizeContext(context);
+      const stream = await callStream(input.llm.model, normalized, streamOpts);
+      const assistant = await stream.result();
+      const extracted = extractToolCallResult(assistant, spec.toolName);
+      const parsed = extracted?.args ?? parseJsonFallback(assistant);
+      if (!parsed) {
+        throw new Error(
+          `context-structurer failed to produce structured ${spec.toolName} payload (stopReason=${assistant.stopReason})`,
+        );
+      }
+      const nextMessages: Message[] = [...messagesForCall, assistant];
+      if (extracted) {
+        nextMessages.push({
+          role: 'toolResult',
+          toolCallId: extracted.toolCall.id,
+          toolName: extracted.toolCall.name,
+          content: [{ type: 'text', text: 'Context rewrite accepted.' }],
+          isError: false,
+          timestamp: Date.now(),
+        });
+      }
+      return { assistant, extracted, parsed, nextMessages };
+    };
+
+    // Hierarchical binary/pyramid tree fold (`tree_fold` mode):
+    //   Flush 1: [leaf-1(L0)]
+    //   Flush 2: [leaf-1(L0), leaf-2(L0)]
+    //   Flush 3: fold(leaf-1, leaf-2) -> summ(1..2)(L1), then append leaf-3(L0) => [summ(1..2)(L1), leaf-3(L0)]
+    //   Flush 4: [summ(1..2)(L1), leaf-3(L0), leaf-4(L0)]
+    //   Flush 5: fold(summ(1..2), leaf-3, leaf-4) -> summ(1..4)(L2), then append leaf-5(L0) => [summ(1..4)(L2), leaf-5(L0)]
+    let carriedBlocks: readonly ContextRewriteBlock[] = existing?.blocks ?? [];
+    let foldInputTokens = 0;
+    let foldOutputTokens = 0;
+    if (
+      input.config.mode === 'tree_fold' &&
+      carriedBlocks.length >= 2 &&
+      (carriedBlocks[carriedBlocks.length - 1]!.level ?? 0) === 0 &&
+      (carriedBlocks[carriedBlocks.length - 2]!.level ?? 0) === 0
+    ) {
+      const maxExistingLevel = carriedBlocks.reduce((m, b) => Math.max(m, b.level ?? 0), 0);
+      const nextLevel = maxExistingLevel + 1;
+      const firstRangeStart = carriedBlocks[0]?.stepRange?.[0] ?? 'S01';
+      const lastRangeEnd = carriedBlocks[carriedBlocks.length - 1]?.stepRange?.[1] ?? 'S??';
+      const foldSummaryLabel = `L${nextLevel} rollup of ${carriedBlocks.map((b) => b.id).join(' + ')}`;
+      const foldPromptText = [
+        `## Tree Fold Request (${foldSummaryLabel})`,
+        `## Mode\n${buildStructurerModeInstruction('tree_fold', true, foldSummaryLabel)}`,
+        '## Blocks to Fold into ONE Parent Summary Node',
+        ...carriedBlocks.map(
+          (b) => `### ${b.id} (L${b.level ?? 0}${b.title ? ` — ${b.title}` : ''})\n${b.content}`,
+        ),
+      ].join('\n\n');
+      const foldRes = await invokeStructurerTurn([
+        ...historyMessages,
+        { role: 'user', content: foldPromptText, timestamp: Date.now() },
+      ]);
+      historyMessages = foldRes.nextMessages;
+      foldInputTokens +=
+        (foldRes.assistant.usage?.input ?? 0) +
+        (foldRes.assistant.usage?.cacheRead ?? 0) +
+        (foldRes.assistant.usage?.cacheWrite ?? 0);
+      foldOutputTokens += foldRes.assistant.usage?.output ?? 0;
+      const foldedBlock: ContextRewriteBlock = {
+        id: `fold-L${nextLevel}-${existing?.flushCount ?? carriedBlocks.length}`,
+        title: `Tree Summary L${nextLevel} (${firstRangeStart}..${lastRangeEnd})`,
+        content: JSON.stringify(foldRes.parsed, null, 2),
+        stepRange: [firstRangeStart, lastRangeEnd],
+        level: nextLevel,
+      };
+      carriedBlocks = [foldedBlock];
+    }
+
     const isShelfMerge =
       input.config.mode === 'shelf' &&
       (existing?.shelfBlocksSinceMerge ?? 0) + 1 >= input.config.shelfMergeEvery;
@@ -309,84 +420,38 @@ export class ContextStructurerSessionManager {
       content: userTurnText,
       timestamp: Date.now(),
     };
-    const requestMessages: Message[] = [...historyMessages, deltaMessage];
-
-    const tool: Tool = {
-      name: spec.toolName,
-      description: `Emit the structured working context (${spec.topology}).`,
-      parameters: spec.parameters,
-    };
-
-    const context: Context = {
-      systemPrompt: spec.systemPrompt,
-      messages: requestMessages,
-      tools: [tool],
-    };
-
-    const callStream = input.llm.streamFn ?? streamSimple;
-    const streamOpts: SimpleStreamOptions = {
-      apiKey: input.llm.apiKey,
-      headers: input.llm.headers,
-      maxTokens: 12_000,
-      reasoning: mapEffortToReasoning(input.config.helperEffort),
-      signal: input.llm.signal,
-      onPayload: (payload, model) => {
-        const patched =
-          payload && typeof payload === 'object'
-            ? {
-                ...(payload as Record<string, unknown>),
-                tool_choice: { type: 'tool', name: spec.toolName },
-              }
-            : payload;
-        return input.llm.auxiliaryPayloadTransform
-          ? input.llm.auxiliaryPayloadTransform(patched, model)
-          : patched;
-      },
-    };
-
-    const normalized = normalizeContext(context);
-    const stream = await callStream(input.llm.model, normalized, streamOpts);
-    const assistant = await stream.result();
-
-    const extracted = extractToolCallResult(assistant, spec.toolName);
-    const parsed = extracted?.args ?? parseJsonFallback(assistant);
-    if (!parsed) {
-      throw new Error(
-        `context-structurer failed to produce structured ${spec.toolName} payload (stopReason=${assistant.stopReason})`,
-      );
-    }
-
-    // Keep valid assistant + toolResult turn alternation inside the durable helper session
-    const nextHistory: Message[] = [...requestMessages, assistant];
-    if (extracted) {
-      nextHistory.push({
-        role: 'toolResult',
-        toolCallId: extracted.toolCall.id,
-        toolName: extracted.toolCall.name,
-        content: [{ type: 'text', text: 'Context rewrite accepted.' }],
-        isError: false,
-        timestamp: Date.now(),
-      });
-    }
+    const leafRes = await invokeStructurerTurn([...historyMessages, deltaMessage]);
+    const { assistant, parsed, nextMessages: nextHistory } = leafRes;
 
     const flushCount = (existing?.flushCount ?? 0) + 1;
     const serializedContent = JSON.stringify(parsed, null, 2);
     const newBlock: ContextRewriteBlock = {
-      id: input.config.mode === 'living' ? `live-${flushCount}` : `shelf-${flushCount}`,
+      id:
+        input.config.mode === 'living'
+          ? `live-${flushCount}`
+          : input.config.mode === 'tree_fold'
+            ? `leaf-${flushCount}`
+            : `shelf-${flushCount}`,
       title:
         input.config.mode === 'living'
           ? `Living Context (${spec.topology}, flush #${flushCount})`
-          : isShelfMerge
-            ? `Consolidated Shelf (${spec.topology}, up to ${input.deltaStepRange[1]})`
-            : `Block #${flushCount} (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
+          : input.config.mode === 'tree_fold'
+            ? `Leaf L0 #${flushCount} (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`
+            : isShelfMerge
+              ? `Consolidated Shelf (${spec.topology}, up to ${input.deltaStepRange[1]})`
+              : `Block #${flushCount} (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
       content: serializedContent,
       stepRange: input.deltaStepRange,
+      ...(input.config.mode === 'tree_fold' ? { level: 0 } : {}),
     };
 
     let nextBlocks: readonly ContextRewriteBlock[];
     let nextShelfCount: number;
     if (input.config.mode === 'living' || isShelfMerge) {
       nextBlocks = [newBlock];
+      nextShelfCount = 0;
+    } else if (input.config.mode === 'tree_fold') {
+      nextBlocks = [...carriedBlocks, newBlock];
       nextShelfCount = 0;
     } else {
       nextBlocks = [...(existing?.blocks ?? []), newBlock];
@@ -396,10 +461,11 @@ export class ContextStructurerSessionManager {
     const subtasks = extractSubtasksFromStructuredOutput(input.config.topology, parsed);
     const mustKeepSteps = extractMustKeepSteps(parsed).slice(0, input.config.maxMustKeepSteps);
     const inputTokens =
+      foldInputTokens +
       (assistant.usage?.input ?? 0) +
       (assistant.usage?.cacheRead ?? 0) +
       (assistant.usage?.cacheWrite ?? 0);
-    const outputTokens = assistant.usage?.output ?? 0;
+    const outputTokens = foldOutputTokens + (assistant.usage?.output ?? 0);
     let usedTokens =
       inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
 

@@ -151,7 +151,8 @@ function readStructurerSnapshot(
       : undefined;
   if (!rw) return undefined;
   const sessionId = typeof rw.structurerSessionId === 'string' ? rw.structurerSessionId.trim() : '';
-  const mode = rw.mode === 'living' || rw.mode === 'shelf' ? rw.mode : undefined;
+  const mode =
+    rw.mode === 'living' || rw.mode === 'shelf' || rw.mode === 'tree_fold' ? rw.mode : undefined;
   const topology =
     rw.topology === 'flat_list' ||
     rw.topology === 'tree' ||
