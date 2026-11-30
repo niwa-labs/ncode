@@ -180,20 +180,18 @@ describe('Item 26B: run_code store/load, deferred MCP unpacking, hyphen hint, an
       ptcSessionStore: store,
     });
 
-    // Top-level tool_search uses PTC wording and top-level mcp_invoke stays available.
+    // Pure upstream PTC: top-level keeps ONLY run_code + direct control tools
+    // (tool_search with PTC wording); ordinary tools (read) and mcp_invoke are omitted.
+    expect(catalog.tools.map((t) => t.def.name)).toEqual(['run_code', 'tool_search']);
     const toolSearch = catalog.tools.find((t) => t.def.name === 'tool_search')!;
     expect(toolSearch.def.description).toContain('inside run_code');
-    const topMcpInvoke = catalog.tools.find((t) => t.def.name === 'mcp_invoke')!;
-    expect(topMcpInvoke).toBeDefined();
-    const directInvoke = await topMcpInvoke.impl.execute(
-      { sessionId: 'ses-b', turnId: 't0' },
-      { tool_name: 'mcp__ctx__resolve-library-id', arguments: { q: 'direct' } } as never,
-    );
-    expect(directInvoke.isError).toBeUndefined();
-    expect(directInvoke.text).toContain('"q":"direct"');
+    expect(catalog.userPromptPrefix).toContain('inside run_code');
+    expect(catalog.tools.find((t) => t.def.name === 'mcp_invoke')).toBeUndefined();
 
     const runCode = catalog.tools.find((t) => t.def.name === 'run_code')!;
     expect(runCode.def.description).toContain('store(key, value, desc)');
+    expect(runCode.def.description).toContain('read');
+    expect(runCode.def.description).not.toContain('mcp__ctx__resolve-library-id');
 
     // 1. Store a value and call unpacked deferred MCP tool with bracket access.
     const r1 = await runCode.impl.execute(

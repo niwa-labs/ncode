@@ -1498,8 +1498,9 @@ describe("BuiltinAgentCatalog prompt modes", () => {
 });
 
 describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
-  // OUR codemode (В2): top-level tools stay callable, so the section never
-  // swaps or removes Harness lines — it only inserts before "# Harness".
+  // Pure upstream PTC parity: when PTC is on, conflicting top-level Harness
+  // lines are swapped out for the PTC reference; when PTC is off, native
+  // Harness guidance renders byte-for-byte unchanged.
   const CONFLICTING = [
     'Prefer dedicated tools over `bash`',
     'Independent tool calls can run in parallel in one response.',
@@ -1516,15 +1517,12 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
     { name: 'desktop work', input: { ...tui, surface: 'interactive' as const, promptProfile: 'desktop' as const, appMode: 'work' as const } },
   ];
 
-  it('lists only the enabled built-in tools and pins our В2 contract', async () => {
+  it('lists only the enabled built-in tools and pins pure upstream PTC contract', async () => {
     const catalog = new BuiltinAgentCatalog();
     expect(await catalog.renderPtcSection(tui)).toBe(
       [
-        '# Tool calls in this turn',
-        '`run_code` runs JavaScript in a sandbox and calls this turn\'s other tools from the script as',
-        '`await tools.<name>({...args})`. Every tool stays available as a normal top-level call; reach for',
-        '`run_code` when one program can gather or coordinate work that would otherwise cost many separate',
-        'responses.',
+        '# Tool calls in this turn (PTC)',
+        "Only `run_code` and the visible control tools are top-level in this turn. The tools listed at the start of `run_code`'s description are called only inside `run_code` as `await tools.<name>(args)`; calling them directly is rejected.",
         '- `tools.grep` for file-content search, not `grep` or `rg` in `tools.bash`.',
         '- `tools.glob` for file-name or path search, not `find` or `ls -R` in `tools.bash`.',
         '- `tools.read` to read files, not `cat`, `head` or `sed -n` in `tools.bash`; the call returns the file text as a string.',
@@ -1548,11 +1546,8 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
       }),
     ).toBe(
       [
-        '# Tool calls in this turn',
-        '`run_code` runs JavaScript in a sandbox and calls this turn\'s other tools from the script as',
-        '`await tools.<name>({...args})`. Every tool stays available as a normal top-level call; reach for',
-        '`run_code` when one program can gather or coordinate work that would otherwise cost many separate',
-        'responses.',
+        '# Tool calls in this turn (PTC)',
+        "Only `run_code` and the visible control tools are top-level in this turn. The tools listed at the start of `run_code`'s description are called only inside `run_code` as `await tools.<name>(args)`; calling them directly is rejected.",
         '- `tools.grep` for file-content search.',
         '- `tools.glob` for file-name or path search.',
         '- `tools.read` to read files; the call returns the file text as a string.',
@@ -1579,6 +1574,7 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
       'timeout_ms',
       'run_in_background',
       'r.data.content',
+      'Every tool stays available as a normal top-level call',
     ])
       expect(readOnly).not.toContain(absent);
     // The cap/sandbox contract lines carry no per-tool halves; they close the section.
@@ -1599,7 +1595,7 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
   });
 
   it.each(modes)(
-    'inserts the section before # Harness of the $name seed and keeps every Harness line',
+    'inserts the section before # Harness of the $name seed and swaps conflicting Harness lines',
     async ({ input }) => {
       const catalog = new BuiltinAgentCatalog();
       const section = await catalog.renderPtcSection(input);
@@ -1607,18 +1603,23 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
       const on = await catalog.render({ ...input, ptc: { section } });
 
       expect(on.corePrompt).toContain(`${section}\n\n# Harness\n`);
-      expect(on.corePrompt.indexOf('# Tool calls in this turn')).toBeLessThan(
+      expect(on.corePrompt.indexOf('# Tool calls in this turn (PTC)')).toBeLessThan(
         on.corePrompt.indexOf('# Harness'),
       );
-      expect(on.corePrompt.match(/# Tool calls in this turn/gu)).toHaveLength(1);
-      // OUR В2 semantics: the Harness guidance is never swapped out.
+      expect(on.corePrompt.match(/# Tool calls in this turn \(PTC\)/gu)).toHaveLength(1);
+      // Pure upstream PTC semantics: conflicting top-level Harness guidance is
+      // swapped out when PTC is on, and kept intact when PTC is off.
       for (const line of CONFLICTING) {
-        expect(on.corePrompt).toContain(line);
+        expect(on.corePrompt).not.toContain(line);
         expect(off.corePrompt).toContain(line);
       }
+      expect(on.corePrompt).toContain('- Tool selection for this turn is described in "Tool calls in this turn".');
+      expect(on.corePrompt).toContain(
+        '- For unfamiliar project-specific concepts, search the workspace first with `tools.grep` or `tools.glob` inside `run_code`.',
+      );
       for (const text of ['Tool calls in this turn', 'run_code'])
         expect(off.corePrompt).not.toContain(text);
-      // Only the inserted section differs.
+      // Only the inserted section and swapped Harness lines differ.
       expect(on.surfacePrompt).toBe(off.surfacePrompt);
     },
   );
@@ -1633,7 +1634,7 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
     expect(on.corePrompt).toContain(
       'When specialized tools overlap in responsibility, prefer the one backed by the most authoritative data source.',
     );
-    expect(on.corePrompt).toContain('Prefer dedicated tools over `bash` or `web_search`');
+    expect(on.corePrompt).not.toContain('Prefer dedicated tools over `bash` or `web_search`');
   });
 
   it('carries the upstream Web Research harness section in the tui seed (merge-loss pin)', async () => {
@@ -1655,11 +1656,10 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
     const off = await catalog.renderSharedBasePrompt(input, 'worker');
     const on = await catalog.renderSharedBasePrompt({ ...input, ptc: { section } }, 'worker');
     expect(on.startsWith(`${section}\n\n# Harness\n`)).toBe(true);
-    // Both AGENT_CONTEXT branches carry the first two Harness lines; the
-    // "search the workspace" line exists only in the non-tui branch.
-    for (const line of CONFLICTING.slice(0, 2)) {
-      expect(on).toContain(line);
+    for (const line of CONFLICTING) {
+      expect(on).not.toContain(line);
     }
+    expect(on).toContain('- Tool selection for this turn is described in "Tool calls in this turn".');
     expect(off).not.toContain('Tool calls in this turn');
     // The root layer of the same file carries no run_code text.
     expect(

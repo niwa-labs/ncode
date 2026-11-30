@@ -222,25 +222,8 @@ describe('session tool policy catalog exposure', () => {
     expect(refused.isError).toBe(true);
     expect(refused.details).toEqual({ ok: false, errorCode: 'INVALID_ARGUMENT' });
     expect(refused.text).toContain('This turn has no mcp_invoke.');
-    // Top-level mcp_invoke stays available for direct non-PTC callers.
-    const topMcpInvoke = catalog.tools.find((entry) => entry.def.name === 'mcp_invoke')!;
-    expect(topMcpInvoke).toBeDefined();
-    expect(
-      (
-        await topMcpInvoke.impl.execute(
-          { sessionId, turnId: 'synthetic-turn' },
-          { tool_name: view.def.name } as never,
-        )
-      ).tool_name,
-    ).toBe(view.def.name);
-    expect(
-      (
-        await topMcpInvoke.impl.execute(
-          { sessionId, turnId: 'synthetic-turn' },
-          { tool_name: modify.def.name } as never,
-        )
-      ).isError,
-    ).toBe(true);
+    // Pure upstream PTC: mcp_invoke is omitted from top-level; only run_code + direct tools remain.
+    expect(catalog.tools.map((entry) => entry.def.name)).toEqual(['run_code', 'tool_search']);
     expect(modifyHandler).not.toHaveBeenCalled();
     expect(writeHandler).not.toHaveBeenCalled();
     expect(registry.get('other')?.allow.has('write')).toBe(true);

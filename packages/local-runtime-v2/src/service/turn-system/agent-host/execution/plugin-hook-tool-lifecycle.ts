@@ -22,6 +22,8 @@ import {
   revokeDelegatedToolReferenceAuthorization,
   type DelegatedToolTargetResolution,
 } from '../assembly/local-turn-plugin-capabilities.js';
+import { readPtcChildTools } from '../assembly/local-turn-tool-ptc-catalog.js';
+import { evaluatePtcChildToolPolicy } from '../runner/policy/local-turn-tool-ptc-policy.js';
 import type { AgentExecutionSnapshot } from '../preparation/contracts.js';
 import type { LocalTurnExecutionInput, LocalTurnToolPolicyGuard } from '../runner/contracts.js';
 import type { LocalToolResultHistoryFinalizer, LocalTurnToolSafetyGuard } from './contracts.js';
@@ -102,6 +104,12 @@ export function createControlledToolHooks<TAgent extends AgentExecutionSnapshot>
           };
         }
         seenToolCallIds.add(toolCallId);
+        const ptcDecision = evaluatePtcChildToolPolicy({
+          context,
+          tools: input.assembly.tools,
+          ptcChildTools: readPtcChildTools(input.assembly.tools),
+        });
+        if (ptcDecision) return ptcDecision;
         const prepared = prepareDelegatedToolCall(input, delegatedToolCalls, context);
         if (prepared.decision) return prepared.decision;
         const effective = prepared.context;
