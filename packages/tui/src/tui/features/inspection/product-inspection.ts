@@ -699,6 +699,7 @@ export function createTuiContextInspection(
     compaction: response.compaction?.state ?? 'never',
     compactionThresholdTokens: null,
     components: usage.components,
+    ...(response.structurer ? { structurer: response.structurer } : {}),
   };
   return {
     title: 'Context',

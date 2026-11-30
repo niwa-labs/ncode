@@ -555,6 +555,26 @@ export interface TuiContextUsageSnapshot {
   }>;
 }
 
+export interface TuiContextStructurerSubtask {
+  readonly id: string;
+  readonly title: string;
+  readonly status: 'done' | 'in_progress' | 'todo' | 'blocked';
+  readonly parentId?: string;
+}
+
+export interface TuiContextStructurerSnapshot {
+  readonly sessionId: string;
+  readonly mode: 'living' | 'shelf';
+  readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
+  readonly usedTokens?: number;
+  readonly contextWindowTokens?: number;
+  readonly flushCount: number;
+  readonly tokensBefore?: number;
+  readonly tokensAfter?: number;
+  readonly lastRewrittenAtMs?: number;
+  readonly subtasks: readonly TuiContextStructurerSubtask[];
+}
+
 export interface TuiContextSnapshotResponse {
   readonly status: 'loading' | 'empty' | 'live' | 'stale';
   readonly model?: {
@@ -567,6 +587,7 @@ export interface TuiContextSnapshotResponse {
     readonly state: 'never' | 'running' | 'completed' | 'failed';
     readonly lastCompactedAtMs?: number;
   };
+  readonly structurer?: TuiContextStructurerSnapshot;
 }
 
 /** Mirrors the durable turn-liveness view served over the ACP extension. */

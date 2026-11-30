@@ -225,6 +225,20 @@ export class TuiTurnProjection {
       ) {
         this.onChange();
       }
+      if (event.eventType === 'context_rewrite') {
+        const rw = event.data.contextRewrite;
+        if (
+          rw &&
+          typeof rw === 'object' &&
+          !Array.isArray(rw) &&
+          this.todoProjection.applyContextSubtasks(
+            eventTurnId,
+            (rw as Readonly<Record<string, unknown>>).subtasks,
+          )
+        ) {
+          this.onChange();
+        }
+      }
       return undefined;
     }
     if (event.type === 'session-status') {

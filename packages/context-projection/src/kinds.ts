@@ -24,6 +24,9 @@ export const COMPACTION_KIND = 'mcode.compaction';
 /** Control entry that rewrites (prunes) the current derived context. */
 export const CONTEXT_EDIT_KIND = 'mcode.context_edit';
 
+/** Control entry that replaces older context with structured blocks while keeping selected entries + live tail. */
+export const CONTEXT_REWRITE_KIND = 'mcode.context_rewrite';
+
 /** Control entry recording model-attributed usage that never enters LLM context. */
 export const USAGE_KIND = 'mcode.usage';
 
@@ -312,6 +315,160 @@ export function asContextEditPayload(payload: unknown, entryId: string): Context
 		`mcode.context_edit entry ${entryId}: unknown payload variant — expected ` +
 			`{targetId, replacement}, {action:"omission", targetIds:[...]} or {removedEntryIds:[...]}`,
 	);
+}
+
+export type ContextRewriteMode = 'living' | 'shelf';
+export type ContextRewriteTopology = 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
+export type ContextRewriteSubtaskStatus = 'done' | 'in_progress' | 'todo' | 'blocked';
+
+export interface ContextRewriteBlock {
+	readonly id: string;
+	readonly title?: string;
+	readonly content: string;
+	readonly stepRange?: readonly [string, string];
+}
+
+export interface ContextRewriteSubtask {
+	readonly id: string;
+	readonly parentId?: string;
+	readonly title: string;
+	readonly status: ContextRewriteSubtaskStatus;
+	readonly detail?: string;
+	readonly dependsOn?: readonly string[];
+	readonly files?: readonly string[];
+}
+
+/**
+ * Payload of a {@link CONTEXT_REWRITE_KIND} (`mcode.context_rewrite`) entry.
+ *
+ * Replaces raw segments up to `cursorEntryId` with structured `blocks` produced
+ * by the companion context-structurer session, while preserving non-contiguous
+ * `keptEntryIds` (anchored user messages + selected `must_keep` steps) and every
+ * live entry appended after `cursorEntryId`.
+ */
+export interface ContextRewritePayload {
+	readonly mode: ContextRewriteMode;
+	readonly topology: ContextRewriteTopology;
+	readonly blocks: readonly ContextRewriteBlock[];
+	readonly subtasks: readonly ContextRewriteSubtask[];
+	/** Entry ids at or before `cursorEntryId` that remain visible in log order. */
+	readonly keptEntryIds: readonly string[];
+	/** Last entry id covered by this rewrite (`null` = covers all prior entries). */
+	readonly cursorEntryId: string | null;
+	/** Companion hidden child session id (`purpose: 'context-structurer'`). */
+	readonly structurerSessionId: string;
+	readonly tokensBefore?: number;
+	readonly tokensAfter?: number;
+	readonly structurerUsedTokens?: number;
+	readonly structurerContextWindowTokens?: number;
+	readonly flushCount?: number;
+	readonly createdAtMs?: number;
+}
+
+const VALID_REWRITE_MODES = new Set<string>(['living', 'shelf']);
+const VALID_REWRITE_TOPOLOGIES = new Set<string>(['flat_list', 'tree', 'dag', 'nested_graph', 'file_map']);
+const VALID_SUBTASK_STATUSES = new Set<string>(['done', 'in_progress', 'todo', 'blocked']);
+
+/** Narrows an unknown entry payload to a {@link ContextRewritePayload}; throws when malformed. */
+export function asContextRewritePayload(payload: unknown, entryId: string): ContextRewritePayload {
+	if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: payload must be an object`);
+	}
+	const rec = payload as Record<string, unknown>;
+	if (typeof rec.mode !== 'string' || !VALID_REWRITE_MODES.has(rec.mode)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: invalid mode`);
+	}
+	if (typeof rec.topology !== 'string' || !VALID_REWRITE_TOPOLOGIES.has(rec.topology)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: invalid topology`);
+	}
+	if (!Array.isArray(rec.blocks)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: blocks must be an array`);
+	}
+	const blocks: ContextRewriteBlock[] = rec.blocks.map((item, idx) => {
+		if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+			throw new TypeError(`mcode.context_rewrite entry ${entryId}: blocks[${idx}] must be an object`);
+		}
+		const b = item as Record<string, unknown>;
+		if (typeof b.id !== 'string' || b.id.length === 0 || typeof b.content !== 'string') {
+			throw new TypeError(`mcode.context_rewrite entry ${entryId}: blocks[${idx}] requires id and content`);
+		}
+		const stepRange =
+			Array.isArray(b.stepRange) &&
+			b.stepRange.length === 2 &&
+			typeof b.stepRange[0] === 'string' &&
+			typeof b.stepRange[1] === 'string'
+				? ([b.stepRange[0], b.stepRange[1]] as const)
+				: undefined;
+		return {
+			id: b.id,
+			...(typeof b.title === 'string' ? { title: b.title } : {}),
+			content: b.content,
+			...(stepRange ? { stepRange } : {}),
+		};
+	});
+	if (!Array.isArray(rec.subtasks)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: subtasks must be an array`);
+	}
+	const subtasks: ContextRewriteSubtask[] = rec.subtasks.map((item, idx) => {
+		if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+			throw new TypeError(`mcode.context_rewrite entry ${entryId}: subtasks[${idx}] must be an object`);
+		}
+		const s = item as Record<string, unknown>;
+		if (
+			typeof s.id !== 'string' ||
+			s.id.length === 0 ||
+			typeof s.title !== 'string' ||
+			typeof s.status !== 'string' ||
+			!VALID_SUBTASK_STATUSES.has(s.status)
+		) {
+			throw new TypeError(`mcode.context_rewrite entry ${entryId}: subtasks[${idx}] invalid shape`);
+		}
+		return {
+			id: s.id,
+			...(typeof s.parentId === 'string' && s.parentId.length > 0 ? { parentId: s.parentId } : {}),
+			title: s.title,
+			status: s.status as ContextRewriteSubtaskStatus,
+			...(typeof s.detail === 'string' ? { detail: s.detail } : {}),
+			...(Array.isArray(s.dependsOn)
+				? { dependsOn: s.dependsOn.filter((x): x is string => typeof x === 'string') }
+				: {}),
+			...(Array.isArray(s.files)
+				? { files: s.files.filter((x): x is string => typeof x === 'string') }
+				: {}),
+		};
+	});
+	if (!Array.isArray(rec.keptEntryIds) || !rec.keptEntryIds.every((id) => typeof id === 'string' && id.length > 0)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: keptEntryIds must be non-empty strings`);
+	}
+	if (rec.cursorEntryId !== null && (typeof rec.cursorEntryId !== 'string' || rec.cursorEntryId.length === 0)) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: cursorEntryId must be string or null`);
+	}
+	if (typeof rec.structurerSessionId !== 'string' || rec.structurerSessionId.length === 0) {
+		throw new TypeError(`mcode.context_rewrite entry ${entryId}: structurerSessionId must be non-empty string`);
+	}
+	const optNum = (v: unknown): number | undefined =>
+		typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+	const tokensBefore = optNum(rec.tokensBefore);
+	const tokensAfter = optNum(rec.tokensAfter);
+	const structurerUsedTokens = optNum(rec.structurerUsedTokens);
+	const structurerContextWindowTokens = optNum(rec.structurerContextWindowTokens);
+	const flushCount = optNum(rec.flushCount);
+	const createdAtMs = optNum(rec.createdAtMs);
+	return {
+		mode: rec.mode as ContextRewriteMode,
+		topology: rec.topology as ContextRewriteTopology,
+		blocks,
+		subtasks,
+		keptEntryIds: [...rec.keptEntryIds],
+		cursorEntryId: rec.cursorEntryId,
+		structurerSessionId: rec.structurerSessionId,
+		...(tokensBefore !== undefined ? { tokensBefore } : {}),
+		...(tokensAfter !== undefined ? { tokensAfter } : {}),
+		...(structurerUsedTokens !== undefined ? { structurerUsedTokens } : {}),
+		...(structurerContextWindowTokens !== undefined ? { structurerContextWindowTokens } : {}),
+		...(flushCount !== undefined ? { flushCount } : {}),
+		...(createdAtMs !== undefined ? { createdAtMs } : {}),
+	};
 }
 
 /** Narrows an unknown entry payload to a {@link UsagePayload}; throws when malformed. */

@@ -63,6 +63,10 @@ export class ContextVisualization implements Component {
       lines.push(...this.unavailableContext(components));
     }
     lines.push('', ...this.compactionRows());
+    const structurerLines = this.structurerRows();
+    if (structurerLines.length > 0) {
+      lines.push('', ...structurerLines);
+    }
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));
   }
 
@@ -168,6 +172,61 @@ export class ContextVisualization implements Component {
     )}${paintCompaction(lifecycle, this.data.compaction)}`;
     const detail = `Starts at ${formatCompact(threshold)} · ${thresholdPercent}% of window · ${distance} away`;
     return [heading, paintCompaction(detail, this.data.compaction)];
+  }
+
+  private structurerRows(): string[] {
+    const s = this.data.structurer;
+    if (!s) return [];
+    const lines: string[] = [];
+    const heading = `${chalk.bold.hex(colors.muted)('Context structurer (2nd session)')}${chalk.hex(colors.dim)(' · ')}${chalk.hex(colors.signal)(`${s.mode}/${s.topology}`)}`;
+    lines.push(heading);
+
+    const metaParts: string[] = [`session ${safeInline(s.sessionId.slice(0, 14))}`, `${s.flushCount} flush${s.flushCount === 1 ? '' : 'es'}`];
+    if (s.usedTokens !== undefined && s.contextWindowTokens && s.contextWindowTokens > 0) {
+      const pct = Math.round((s.usedTokens / s.contextWindowTokens) * 100);
+      metaParts.push(`2nd ctx ${formatCompact(s.usedTokens)} / ${formatCompact(s.contextWindowTokens)} (${pct}%)`);
+    } else if (s.usedTokens !== undefined) {
+      metaParts.push(`2nd ctx ${formatCompact(s.usedTokens)}`);
+    }
+    if (s.tokensBefore !== undefined && s.tokensAfter !== undefined) {
+      metaParts.push(`main ${formatCompact(s.tokensBefore)} → ${formatCompact(s.tokensAfter)}`);
+    }
+    lines.push(chalk.hex(colors.dim)(metaParts.join(' · ')));
+
+    if (s.subtasks.length > 0) {
+      const done = s.subtasks.filter((t) => t.status === 'done').length;
+      const active = s.subtasks.filter((t) => t.status === 'in_progress').length;
+      const blocked = s.subtasks.filter((t) => t.status === 'blocked').length;
+      const counts = [`${done}/${s.subtasks.length} done`];
+      if (active > 0) counts.push(`${active} active`);
+      if (blocked > 0) counts.push(`${blocked} blocked`);
+      lines.push(chalk.italic.hex(colors.muted)(`Collected subtasks (${counts.join(', ')})`));
+      const shown = s.subtasks.slice(0, 8);
+      for (const task of shown) {
+        const indent = task.parentId ? '  ' : '';
+        const marker =
+          task.status === 'done'
+            ? chalk.hex(colors.success)('✓')
+            : task.status === 'in_progress'
+              ? chalk.bold.hex(colors.signal)('●')
+              : task.status === 'blocked'
+                ? chalk.bold.hex(colors.warning)('!')
+                : chalk.hex(colors.dim)('○');
+        const label =
+          task.status === 'done'
+            ? chalk.hex(colors.muted)(safeInline(task.title))
+            : task.status === 'in_progress'
+              ? chalk.bold.hex(colors.text)(safeInline(task.title))
+              : task.status === 'blocked'
+                ? chalk.hex(colors.warning)(safeInline(task.title))
+                : chalk.hex(colors.text)(safeInline(task.title));
+        lines.push(`${indent}${marker} ${label}`);
+      }
+      if (s.subtasks.length > shown.length) {
+        lines.push(chalk.hex(colors.dim)(`… +${s.subtasks.length - shown.length} more subtasks`));
+      }
+    }
+    return lines;
   }
 }
 

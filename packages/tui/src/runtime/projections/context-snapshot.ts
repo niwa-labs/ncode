@@ -19,12 +19,14 @@ export function projectTuiContextSnapshot(input: {
 }): TuiContextSnapshotResponse {
   let latestUsage: NonNullable<TuiContextSnapshotResponse['contextUsage']> | undefined;
   let compaction: TuiContextSnapshotResponse['compaction'];
+  let structurer: TuiContextSnapshotResponse['structurer'];
   for (let index = input.messages.length - 1; index >= 0; index -= 1) {
     const message = input.messages[index];
     if (!message) continue;
     if (!compaction) compaction = projectCompaction(message);
+    if (!structurer) structurer = readStructurerSnapshot(message.rawJson, message.timestamp);
     if (!latestUsage) latestUsage = readContextUsage(message.rawJson);
-    if (compaction && latestUsage) break;
+    if (compaction && latestUsage && structurer) break;
   }
   const model = projectContextModel(input.model);
   if (!latestUsage) {
@@ -32,6 +34,7 @@ export function projectTuiContextSnapshot(input: {
       status: input.active ? 'loading' : 'empty',
       ...(model ? { model } : {}),
       ...(compaction ? { compaction } : {}),
+      ...(structurer ? { structurer } : {}),
     };
   }
   return {
@@ -39,6 +42,7 @@ export function projectTuiContextSnapshot(input: {
     ...(model ? { model } : {}),
     contextUsage: latestUsage,
     compaction: compaction ?? { state: 'never' },
+    ...(structurer ? { structurer } : {}),
   };
 }
 
@@ -125,6 +129,76 @@ function isContextComponentKind(
     value === 'MESSAGES' ||
     value === 'OTHER'
   );
+}
+
+function readStructurerSnapshot(
+  rawJson: string | undefined,
+  timestamp: number | bigint | undefined,
+): TuiContextSnapshotResponse['structurer'] | undefined {
+  if (!rawJson) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const meta = isRecord(parsed.metadata) ? parsed.metadata : undefined;
+  const rw = isRecord(meta?.contextRewrite)
+    ? meta.contextRewrite
+    : isRecord(parsed.contextRewrite)
+      ? parsed.contextRewrite
+      : undefined;
+  if (!rw) return undefined;
+  const sessionId = typeof rw.structurerSessionId === 'string' ? rw.structurerSessionId.trim() : '';
+  const mode = rw.mode === 'living' || rw.mode === 'shelf' ? rw.mode : undefined;
+  const topology =
+    rw.topology === 'flat_list' ||
+    rw.topology === 'tree' ||
+    rw.topology === 'dag' ||
+    rw.topology === 'nested_graph' ||
+    rw.topology === 'file_map'
+      ? rw.topology
+      : undefined;
+  if (!sessionId || !mode || !topology) return undefined;
+  const flushCount = nonNegativeNumber(rw.flushCount) ?? 1;
+  const usedTokens = nonNegativeNumber(rw.structurerUsedTokens);
+  const contextWindowTokens = nonNegativeNumber(rw.structurerContextWindowTokens);
+  const tokensBefore = nonNegativeNumber(rw.tokensBefore);
+  const tokensAfter = nonNegativeNumber(rw.tokensAfter);
+  const lastRewrittenAtMs =
+    nonNegativeNumber(rw.createdAtMs) ??
+    (timestamp !== undefined && Number.isFinite(Number(timestamp)) ? Number(timestamp) : undefined);
+  const rawSubtasks = Array.isArray(rw.subtasks) ? rw.subtasks : [];
+  const subtasks: NonNullable<TuiContextSnapshotResponse['structurer']>['subtasks'][number][] = [];
+  for (const entry of rawSubtasks) {
+    if (!isRecord(entry)) continue;
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+    const status: 'done' | 'in_progress' | 'todo' | 'blocked' =
+      entry.status === 'done' ||
+      entry.status === 'in_progress' ||
+      entry.status === 'todo' ||
+      entry.status === 'blocked'
+        ? entry.status
+        : 'todo';
+    if (!id || !title) continue;
+    const parentId =
+      typeof entry.parentId === 'string' && entry.parentId.trim() ? entry.parentId.trim() : undefined;
+    subtasks.push({ id, title, status, ...(parentId ? { parentId } : {}) });
+  }
+  return {
+    sessionId,
+    mode,
+    topology,
+    flushCount,
+    ...(usedTokens !== undefined ? { usedTokens } : {}),
+    ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
+    ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+    ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+    ...(lastRewrittenAtMs !== undefined ? { lastRewrittenAtMs } : {}),
+    subtasks,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

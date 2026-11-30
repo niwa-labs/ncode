@@ -33,10 +33,11 @@ import { createLogger } from '@mavis/logging';
 import type { Commit, Entry, Seq } from '../../durable-backend-sqlite-zstd/src/types.js';
 import { SEQ_AT_START } from '../../durable-backend-sqlite-zstd/src/types.js';
 
-import { COMPACTION_KIND, CONTEXT_EDIT_KIND, USAGE_KIND, isControlKind } from './kinds.js';
+import { COMPACTION_KIND, CONTEXT_EDIT_KIND, CONTEXT_REWRITE_KIND, USAGE_KIND, isControlKind } from './kinds.js';
 import {
 	type CompactionMark,
 	type ContextManifest,
+	type ContextRewriteMark,
 	EMPTY_STATE,
 	type ProjectionState,
 	type Segment,
@@ -109,6 +110,8 @@ export interface ResumeCapsule {
 	readonly firstKeptEntryId: string | null;
 	/** The winning compaction mark (summary + first kept id); `null` without compaction. */
 	readonly compaction: CompactionMark | null;
+	/** The winning structured context rewrite mark (`mcode.context_rewrite`), when present. */
+	readonly contextRewrite?: ContextRewriteMark | null;
 	/** Entry id usage accounting resumes from; `null` before the first LLM-visible entry. */
 	readonly usageAnchor: string | null;
 	/** Sequence of the last applied commit; `SEQ_AT_START` before the first commit. */
@@ -208,7 +211,9 @@ export class ProjectionService {
 			);
 		}
 		if (capsule.compaction !== null) {
-			state = { ...state, compaction: { ...capsule.compaction } };
+			state = { ...state, compaction: { ...capsule.compaction }, contextRewrite: null };
+		} else if (capsule.contextRewrite) {
+			state = { ...state, contextRewrite: { ...capsule.contextRewrite }, compaction: null };
 		}
 		// Usage totals and the edit counter are restored WHOLESALE from the
 		// capsule: they include pre-slice history the retained slice cannot
@@ -287,7 +292,10 @@ export class ProjectionService {
 		// kinds included, whose fold operates on the cached segments alone. The
 		// flag only REPORTS that this commit rewrote the derived view.
 		const rebuilt = entries.some(
-			(entry) => entry.kind === COMPACTION_KIND || entry.kind === CONTEXT_EDIT_KIND,
+			(entry) =>
+				entry.kind === COMPACTION_KIND ||
+				entry.kind === CONTEXT_EDIT_KIND ||
+				entry.kind === CONTEXT_REWRITE_KIND,
 		);
 		// Fold FIRST, mutate LAST: the fold can throw (malformed control
 		// payload, unknown compaction target), and a failed apply must leave
@@ -383,6 +391,7 @@ export class ProjectionService {
 			head: this.state.head,
 			firstKeptEntryId: this.state.compaction?.firstKeptEntryId ?? null,
 			compaction: this.state.compaction === null ? null : { ...this.state.compaction },
+			...(this.state.contextRewrite !== null ? { contextRewrite: { ...this.state.contextRewrite } } : {}),
 			usageAnchor: this.state.usageAnchor,
 			appliedSeq: this.lastSeq,
 			...(isUsageEmpty(this.state.usage) ? {} : { usage: this.state.usage }),

@@ -197,7 +197,8 @@ function sharesPlanItem(previous: readonly TuiTodoItem[], next: readonly TuiTodo
 
 function renderTodoRow(item: TuiTodoItem): string {
   const content = sanitizeTerminalText(item.content).replace(/\s+/gu, ' ').trim();
-  return `  ${renderMarker(item.status)} ${renderContent(content, item.status)}`;
+  const indent = '  '.repeat(1 + Math.min(3, Math.max(0, item.depth ?? 0)));
+  return `${indent}${renderMarker(item.status)} ${renderContent(content, item.status)}`;
 }
 
 function renderMarker(status: TuiTodoStatus): string {
@@ -206,6 +207,8 @@ function renderMarker(status: TuiTodoStatus): string {
       return chalk.hex(colors.success)('✓');
     case 'in_progress':
       return chalk.bold.hex(colors.signal)('●');
+    case 'blocked':
+      return chalk.bold.hex(colors.warning)('!');
     case 'cancelled':
       return chalk.hex(colors.muted)('–');
     case 'pending':
@@ -219,6 +222,8 @@ function renderContent(content: string, status: TuiTodoStatus): string {
       return chalk.hex(colors.muted).strikethrough(content);
     case 'in_progress':
       return chalk.bold.hex(colors.text)(content);
+    case 'blocked':
+      return chalk.hex(colors.warning)(content);
     case 'cancelled':
       return chalk.hex(colors.muted).strikethrough(content);
     case 'pending':

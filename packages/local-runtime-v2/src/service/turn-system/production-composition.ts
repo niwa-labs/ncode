@@ -151,6 +151,11 @@ import {
   type AdvisorBinding,
   type AdvisorResolvedModel,
 } from './agent-host/advisor/index.js';
+import {
+  ContextStructurerSessionManager,
+  STRUCTURER_SESSION_PURPOSE,
+  createContextStructurerExtension,
+} from './context-structurer/index.js';
 import { buildLocalRequestPayloadTransform } from './agent-host/assembly/local-turn-payload-transform.js';
 import { formatModelKey } from '../model-system/index.js';
 import { McpToolResultHistoryExternalizer } from './agent-host/execution/mcp-tool-result-history-externalizer.js';
@@ -517,6 +522,37 @@ export async function createLocalAgentHost<
     recordUsage: (record) => options.sessions.usage.projector.record(record),
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
+  const contextStructurerManager = new ContextStructurerSessionManager({
+    stateDir: path.join(
+      options.product.preparation.configBuilder.config().dataDir,
+      'context-structurer',
+    ),
+    sessionLinkHost: {
+      ensureHiddenChildSession: async ({ parentSessionId, workspaceDir, modelId }) => {
+        const existingChildren = await options.sessions.repositories.sessions.list({
+          parentSessionId,
+          includeHidden: true,
+        });
+        const existing = existingChildren.find((child) => child.purpose === STRUCTURER_SESSION_PURPOSE);
+        if (existing) return existing.sessionId;
+        const parent = await options.sessions.repositories.sessions.get(parentSessionId);
+        if (!parent) return `structurer-${parentSessionId.slice(0, 12)}`;
+        const created = await options.sessions.sessions.records.createInternalSession({
+          agentName: parent.agentName,
+          workspaceDir: workspaceDir ?? parent.workspaceDir,
+          title: `Context structurer (${parent.title ?? parentSessionId.slice(0, 8)})`,
+          sessionType: 'branch',
+          sessionKind: 'conversation',
+          parentSessionId,
+          visibility: 'hidden',
+          purpose: STRUCTURER_SESSION_PURPOSE,
+          ...(modelId ? { effectiveModel: modelId } : {}),
+          origin: 'user',
+        });
+        return created.sessionId;
+      },
+    },
+  });
   const normalExtensions = [
     createAdvisorExtension(advisorCaptures, {
       isEnabled: (sessionId) => {
@@ -533,6 +569,7 @@ export async function createLocalAgentHost<
       options,
       toolOutputArtifacts,
       getToolResultCompactionConfig,
+      contextStructurerManager,
     ) ?? []),
   ];
   // SE-SW-002: the fail-closed durability barrier of the turn path — composed
@@ -957,6 +994,7 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
   toolOutputArtifacts: ToolOutputArtifactRepository,
   getToolResultCompactionConfig: () => ToolResultCompactionConfig,
+  contextStructurerManager: ContextStructurerSessionManager,
 ): readonly AgentExtension[] | undefined {
   return mergeNormalExtensions(
     [
@@ -965,6 +1003,7 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
         reportFailure: options.product.executor.reportFailure,
       }),
       createHostRunawayGuardExtension(options),
+      createHostContextStructurerExtension(options, contextStructurerManager),
       // Revision 11 F1: the exported safety-net was never composed — an empty
       // assistant response after a successful tool batch now gets one bounded
       // retry; a second empty response fails the turn with `terminal_empty`
@@ -1007,6 +1046,118 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
     options.product.normalExtensions,
     options.normalExtensions,
   );
+}
+
+function createHostContextStructurerExtension<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  sessionManager: ContextStructurerSessionManager,
+): AgentExtension {
+  return createContextStructurerExtension({
+    sessionManager,
+    resolveHelperModel: async ({ sessionId, modelSpec }) =>
+      resolveStructurerHelperModel(options, { sessionId, modelSpec }),
+    onRewriteCommitted: (event) => {
+      const timestamp = (options.nowMs ?? Date.now)();
+      const message = {
+        msg_id: `context-rewrite-${event.payload.flushCount}-${timestamp}`,
+        role: 'assistant',
+        kind: 'compaction',
+        timestamp,
+        content: event.summary,
+        metadata: {
+          compactionId: `context-rewrite-${event.payload.flushCount}`,
+          summary: event.summary,
+          messagesBefore: event.messagesBefore,
+          messagesAfter: event.messagesAfter,
+          tokensBefore: event.payload.tokensBefore,
+          tokensAfter: event.payload.tokensAfter,
+          contextRewrite: event.payload,
+        },
+        context_usage: {
+          contextWindowTokens: event.contextWindowTokens,
+          usedTokens: event.payload.tokensAfter ?? 0,
+          totalCountSource: 'LOCAL_ESTIMATE',
+          components: [{ kind: 'MESSAGES', tokens: event.payload.tokensAfter ?? 0 }],
+        },
+      } as const;
+      void options.sessions.repositories.messages
+        .upsert({
+          sessionId: event.sessionId,
+          turnId: event.turnId,
+          message,
+          source: 'agent',
+        })
+        .catch((error) => {
+          options.product.runner.logger?.warn?.(
+            { sessionId: event.sessionId, error: describeError(error) },
+            'context-structurer failed to persist display rewrite record',
+          );
+        });
+      options.sessions.stream.write({
+        identity: `context-rewrite:${event.sessionId}:${event.payload.flushCount}:${timestamp}`,
+        sessionId: event.sessionId,
+        turnId: event.turnId,
+        kind: 'message-committed',
+        data: { messages: [message] },
+      });
+      options.sessions.stream.write({
+        identity: `context-rewrite-event:${event.sessionId}:${event.payload.flushCount}:${timestamp}`,
+        sessionId: event.sessionId,
+        turnId: event.turnId,
+        kind: 'runtime-event',
+        data: {
+          type: 'context_rewrite',
+          summary: event.summary,
+          contextRewrite: event.payload,
+        },
+      });
+    },
+  });
+}
+
+async function resolveStructurerHelperModel<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  input: {
+    readonly sessionId: string;
+    readonly modelSpec: string;
+  },
+): Promise<{ readonly model: Model<Api>; readonly apiKey?: string; readonly headers?: Record<string, string> } | undefined> {
+  try {
+    const session = await options.sessions.sessions.execution.getExecutionSnapshot(input.sessionId);
+    if (!session) return undefined;
+    const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
+    if (!agent) return undefined;
+    const trimmed = input.modelSpec.trim();
+    const slashIdx = trimmed.indexOf('/');
+    const providerId = slashIdx > 0 ? trimmed.slice(0, slashIdx) : undefined;
+    const modelId = slashIdx > 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+    const agentConfig = await options.preparation.buildAgentConfig({
+      session,
+      agent,
+      model: {
+        ...(providerId ? { provider_id: providerId } : {}),
+        model_id: modelId,
+        frozen: true,
+      },
+      isSessionFirstTurn: false,
+    });
+    const llm = await options.preparation.resolveModel({
+      sessionId: input.sessionId,
+      turnId: `${input.sessionId}:context-structurer`,
+      agentConfig,
+    });
+    return {
+      model: llm.model,
+      ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
+      ...(llm.headers ? { headers: llm.headers } : {}),
+    };
+  } catch (error) {
+    options.product.runner.logger?.warn?.(
+      { sessionId: input.sessionId, modelSpec: input.modelSpec, error: describeError(error) },
+      'context-structurer failed to resolve helper model override; falling back to main model',
+    );
+    return undefined;
+  }
 }
 
 function createHostRunawayGuardExtension<TAgent extends AgentExecutionSnapshot>(

@@ -85,6 +85,25 @@ export interface TranscriptContextComponent {
   readonly tokens: number;
 }
 
+export interface TranscriptContextStructurerSubtask {
+  readonly id: string;
+  readonly title: string;
+  readonly status: 'done' | 'in_progress' | 'todo' | 'blocked';
+  readonly parentId?: string;
+}
+
+export interface TranscriptContextStructurerSummary {
+  readonly sessionId: string;
+  readonly mode: 'living' | 'shelf';
+  readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
+  readonly usedTokens?: number;
+  readonly contextWindowTokens?: number;
+  readonly flushCount: number;
+  readonly tokensBefore?: number;
+  readonly tokensAfter?: number;
+  readonly subtasks: readonly TranscriptContextStructurerSubtask[];
+}
+
 export interface TranscriptContextVisualization {
   readonly kind: 'context';
   readonly model: string;
@@ -97,6 +116,7 @@ export interface TranscriptContextVisualization {
   readonly compaction: 'never' | 'running' | 'completed' | 'failed';
   readonly compactionThresholdTokens: number | null;
   readonly components: readonly TranscriptContextComponent[];
+  readonly structurer?: TranscriptContextStructurerSummary;
 }
 
 export interface TranscriptUsageVisualization {

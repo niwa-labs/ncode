@@ -1,0 +1,481 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import {
+  normalizeContext,
+  streamSimple,
+  type Api,
+  type AssistantMessage,
+  type Context,
+  type Message,
+  type Model,
+  type SimpleStreamOptions,
+  type Tool,
+  type ToolCall,
+} from '@earendil-works/pi-ai/compat';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type {
+  ContextRewriteBlock,
+  ContextRewriteMode,
+  ContextRewriteSubtask,
+  ContextRewriteTopology,
+} from '@mavis/context-projection';
+import { createLogger } from '@mavis/logging';
+
+import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
+import type { ContextStructurerConfig, StructurerEffort } from './config.js';
+import {
+  STRUCTURER_TOPOLOGY_SPECS,
+  buildStructurerModeInstruction,
+  extractMustKeepSteps,
+  extractSubtasksFromStructuredOutput,
+} from './schemas.js';
+
+const log = createLogger('mcode:context-structurer');
+
+export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
+
+export interface StructurerPersistedState {
+  readonly version: 1;
+  readonly mainSessionId: string;
+  readonly structurerSessionId: string;
+  readonly mode: ContextRewriteMode;
+  readonly topology: ContextRewriteTopology;
+  /** Durable conversation history of the companion structurer session (preserves KV-cache). */
+  readonly messages: readonly Message[];
+  /** Number of main-session messages already ingested into the structurer session. */
+  readonly lastIngestedMessageCount: number;
+  /** Entry/message ID of the last ingested raw entry in the main session. */
+  readonly lastIngestedEntryId: string | null;
+  /** Accumulated structured blocks (1 item in `living` mode; 1..K items in `shelf` mode). */
+  readonly blocks: readonly ContextRewriteBlock[];
+  /** Normalized subtasks extracted from the latest structured output for TUI display. */
+  readonly subtasks: readonly ContextRewriteSubtask[];
+  /** Latest step IDs recommended to stay verbatim in `r2` retention. */
+  readonly mustKeepSteps: readonly string[];
+  readonly flushCount: number;
+  readonly shelfBlocksSinceMerge: number;
+  readonly rolloverCount: number;
+  readonly usedTokens: number;
+  readonly contextWindowTokens: number;
+  readonly updatedAtMs: number;
+}
+
+export interface StructurerSessionLinkHost {
+  /** Ensures or retrieves the hidden child SessionRecord (`visibility: 'hidden'`, `purpose: 'context-structurer'`). */
+  ensureHiddenChildSession(input: {
+    readonly parentSessionId: string;
+    readonly workspaceDir?: string;
+    readonly modelId?: string;
+  }): Promise<string>;
+}
+
+export interface StructurerLlmCallEnv {
+  readonly model: Model<Api>;
+  readonly apiKey?: string;
+  readonly headers?: Record<string, string>;
+  readonly streamFn?: StreamFn;
+  readonly auxiliaryPayloadTransform?: SimpleStreamOptions['onPayload'];
+  readonly signal?: AbortSignal;
+}
+
+export interface StructurerFlushInput {
+  readonly mainSessionId: string;
+  readonly workspaceDir?: string;
+  readonly config: ContextStructurerConfig;
+  readonly originalPrompt: string;
+  readonly deltaText: string;
+  readonly deltaStepRange: readonly [string, string];
+  readonly snapshotMessageCount: number;
+  readonly snapshotEntryId: string;
+  readonly llm: StructurerLlmCallEnv;
+}
+
+export interface StructurerFlushResult {
+  readonly state: StructurerPersistedState;
+  readonly parsed: Readonly<Record<string, unknown>>;
+  readonly latencyMs: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly rolledOver: boolean;
+}
+
+function sessionHash(sessionId: string): string {
+  return createHash('sha256').update(sessionId).digest('hex');
+}
+
+function estimateMessageTokens(messages: readonly Message[]): number {
+  let chars = 0;
+  for (const m of messages) {
+    chars += JSON.stringify(m).length;
+  }
+  return Math.ceil(chars / 3.8);
+}
+
+function mapEffortToReasoning(effort: StructurerEffort): SimpleStreamOptions['reasoning'] {
+  if (effort === 'low') return 'low';
+  if (effort === 'high') return 'high';
+  return 'medium';
+}
+
+function extractToolCallResult(
+  assistant: AssistantMessage,
+  expectedToolName: string,
+): { readonly toolCall: ToolCall; readonly args: Record<string, unknown> } | undefined {
+  for (const part of assistant.content) {
+    if (part.type === 'toolCall' && part.name === expectedToolName && part.arguments && typeof part.arguments === 'object') {
+      return { toolCall: part, args: part.arguments as Record<string, unknown> };
+    }
+  }
+  // Fallback: any toolCall with object arguments
+  for (const part of assistant.content) {
+    if (part.type === 'toolCall' && part.arguments && typeof part.arguments === 'object') {
+      return { toolCall: part, args: part.arguments as Record<string, unknown> };
+    }
+  }
+  return undefined;
+}
+
+function parseJsonFallback(assistant: AssistantMessage): Record<string, unknown> | undefined {
+  const text = assistant.content
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map((p) => p.text)
+    .join('\n')
+    .trim();
+  if (!text) return undefined;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/u.exec(text);
+  const candidate = fenced ? fenced[1]!.trim() : text;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(candidate.slice(start, end + 1));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Manages durable hidden companion `context-structurer` child sessions.
+ * Persists atomic state per main session so stop/restart restores both the
+ * hidden session link and `lastIngestedEntryId` watermark without losing KV-cache.
+ */
+export class ContextStructurerSessionManager {
+  private readonly cache = new Map<string, StructurerPersistedState>();
+  private readonly stateDir: string;
+  private readonly sessionHost?: StructurerSessionLinkHost;
+
+  constructor(
+    stateDirOrOptions:
+      | string
+      | { readonly stateDir: string; readonly sessionLinkHost?: StructurerSessionLinkHost },
+    sessionHost?: StructurerSessionLinkHost,
+  ) {
+    if (typeof stateDirOrOptions === 'string') {
+      this.stateDir = stateDirOrOptions;
+      this.sessionHost = sessionHost;
+    } else {
+      this.stateDir = stateDirOrOptions.stateDir;
+      this.sessionHost = stateDirOrOptions.sessionLinkHost;
+    }
+  }
+
+  private statePath(mainSessionId: string): string {
+    return join(this.stateDir, sessionHash(mainSessionId), 'structurer-session.json');
+  }
+
+  async load(mainSessionId: string): Promise<StructurerPersistedState | undefined> {
+    const cached = this.cache.get(mainSessionId);
+    if (cached) return cached;
+    try {
+      const raw = await readFile(this.statePath(mainSessionId), 'utf8');
+      const parsed = JSON.parse(raw) as StructurerPersistedState;
+      if (parsed && parsed.version === 1 && typeof parsed.structurerSessionId === 'string') {
+        this.cache.set(mainSessionId, parsed);
+        return parsed;
+      }
+      return undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      log.warn('failed to read persisted structurer state; starting fresh', {
+        mainSessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
+  async save(state: StructurerPersistedState): Promise<void> {
+    this.cache.set(state.mainSessionId, state);
+    await replaceFileAtomically(this.statePath(state.mainSessionId), JSON.stringify(state));
+  }
+
+  /**
+   * Feeds a new raw delta from the main session into the durable hidden child session
+   * and returns the updated structured representation (supporting `living` and `shelf`
+   * modes, all 5 topologies, and automatic self-rollover at `selfRolloverRatio`).
+   */
+  async flushDelta(input: StructurerFlushInput): Promise<StructurerFlushResult> {
+    const startedAt = Date.now();
+    const spec = STRUCTURER_TOPOLOGY_SPECS[input.config.topology];
+    const contextWindowTokens = input.llm.model.contextWindow || 200_000;
+
+    let existing = await this.load(input.mainSessionId);
+    const structurerSessionId =
+      existing?.structurerSessionId ??
+      (await this.sessionHost?.ensureHiddenChildSession({
+        parentSessionId: input.mainSessionId,
+        workspaceDir: input.workspaceDir,
+        modelId: `${input.llm.model.provider}/${input.llm.model.id}`,
+      })) ??
+      `mvs_struct_${randomUUID().replaceAll('-', '').slice(0, 24)}`;
+
+    let historyMessages: Message[] = existing ? [...existing.messages] : [];
+    let rolloverCount = existing?.rolloverCount ?? 0;
+    let rolledOver = false;
+
+    // Self-rollover inside the companion session when its own context reaches ~50% window:
+    // re-seed from its latest verified structured blocks + last user delta so the same
+    // structurerSessionId can run indefinitely without ever overflowing.
+    const projectedTokens =
+      (existing?.usedTokens ?? estimateMessageTokens(historyMessages)) +
+      Math.ceil(input.deltaText.length / 3.8);
+    if (
+      existing &&
+      existing.blocks.length > 0 &&
+      projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
+    ) {
+      const seedContent = [
+        '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
+        `Original User Goal:\n${input.originalPrompt}`,
+        `Latest Verified Structured State (${existing.mode}/${existing.topology}, after ${existing.flushCount} flushes):`,
+        ...existing.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
+      ].join('\n\n');
+      historyMessages = [
+        { role: 'user', content: seedContent, timestamp: Date.now() },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Understood. Continuing incremental context structuring from this checkpoint.' }],
+          api: input.llm.model.api,
+          provider: input.llm.model.provider,
+          model: input.llm.model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        },
+      ];
+      rolloverCount += 1;
+      rolledOver = true;
+      log.info('context-structurer self-rollover completed', {
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        rolloverCount,
+        projectedTokens,
+        contextWindowTokens,
+      });
+    }
+
+    const isShelfMerge =
+      input.config.mode === 'shelf' &&
+      (existing?.shelfBlocksSinceMerge ?? 0) + 1 >= input.config.shelfMergeEvery;
+    const modeInstruction = buildStructurerModeInstruction(input.config.mode, isShelfMerge);
+
+    const userTurnText =
+      historyMessages.length === 0
+        ? [
+            `## Original User Task\n${input.originalPrompt}`,
+            `## Mode\n${modeInstruction}`,
+            `## Full Raw Session Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})\n\n${input.deltaText}`,
+          ].join('\n\n')
+        : [
+            `## Incremental Delta (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
+            `## Mode\n${modeInstruction}`,
+            input.deltaText,
+          ].join('\n\n');
+
+    const deltaMessage: Message = {
+      role: 'user',
+      content: userTurnText,
+      timestamp: Date.now(),
+    };
+    const requestMessages: Message[] = [...historyMessages, deltaMessage];
+
+    const tool: Tool = {
+      name: spec.toolName,
+      description: `Emit the structured working context (${spec.topology}).`,
+      parameters: spec.parameters,
+    };
+
+    const context: Context = {
+      systemPrompt: spec.systemPrompt,
+      messages: requestMessages,
+      tools: [tool],
+    };
+
+    const callStream = input.llm.streamFn ?? streamSimple;
+    const streamOpts: SimpleStreamOptions = {
+      apiKey: input.llm.apiKey,
+      headers: input.llm.headers,
+      maxTokens: 12_000,
+      reasoning: mapEffortToReasoning(input.config.helperEffort),
+      signal: input.llm.signal,
+      onPayload: (payload, model) => {
+        const patched =
+          payload && typeof payload === 'object'
+            ? {
+                ...(payload as Record<string, unknown>),
+                tool_choice: { type: 'tool', name: spec.toolName },
+              }
+            : payload;
+        return input.llm.auxiliaryPayloadTransform
+          ? input.llm.auxiliaryPayloadTransform(patched, model)
+          : patched;
+      },
+    };
+
+    const normalized = normalizeContext(context);
+    const stream = await callStream(input.llm.model, normalized, streamOpts);
+    const assistant = await stream.result();
+
+    const extracted = extractToolCallResult(assistant, spec.toolName);
+    const parsed = extracted?.args ?? parseJsonFallback(assistant);
+    if (!parsed) {
+      throw new Error(
+        `context-structurer failed to produce structured ${spec.toolName} payload (stopReason=${assistant.stopReason})`,
+      );
+    }
+
+    // Keep valid assistant + toolResult turn alternation inside the durable helper session
+    const nextHistory: Message[] = [...requestMessages, assistant];
+    if (extracted) {
+      nextHistory.push({
+        role: 'toolResult',
+        toolCallId: extracted.toolCall.id,
+        toolName: extracted.toolCall.name,
+        content: [{ type: 'text', text: 'Context rewrite accepted.' }],
+        isError: false,
+        timestamp: Date.now(),
+      });
+    }
+
+    const flushCount = (existing?.flushCount ?? 0) + 1;
+    const serializedContent = JSON.stringify(parsed, null, 2);
+    const newBlock: ContextRewriteBlock = {
+      id: input.config.mode === 'living' ? `live-${flushCount}` : `shelf-${flushCount}`,
+      title:
+        input.config.mode === 'living'
+          ? `Living Context (${spec.topology}, flush #${flushCount})`
+          : isShelfMerge
+            ? `Consolidated Shelf (${spec.topology}, up to ${input.deltaStepRange[1]})`
+            : `Block #${flushCount} (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
+      content: serializedContent,
+      stepRange: input.deltaStepRange,
+    };
+
+    let nextBlocks: readonly ContextRewriteBlock[];
+    let nextShelfCount: number;
+    if (input.config.mode === 'living' || isShelfMerge) {
+      nextBlocks = [newBlock];
+      nextShelfCount = 0;
+    } else {
+      nextBlocks = [...(existing?.blocks ?? []), newBlock];
+      nextShelfCount = (existing?.shelfBlocksSinceMerge ?? 0) + 1;
+    }
+
+    const subtasks = extractSubtasksFromStructuredOutput(input.config.topology, parsed);
+    const mustKeepSteps = extractMustKeepSteps(parsed).slice(0, input.config.maxMustKeepSteps);
+    const inputTokens =
+      (assistant.usage?.input ?? 0) +
+      (assistant.usage?.cacheRead ?? 0) +
+      (assistant.usage?.cacheWrite ?? 0);
+    const outputTokens = assistant.usage?.output ?? 0;
+    let usedTokens =
+      inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
+
+    // Post-flush self-rollover: if this flush pushed the companion structurer past `selfRolloverRatio`
+    // (default 50% of its window), compact its saved conversation right away using its own verified
+    // structured blocks while keeping the same `structurerSessionId`.
+    let persistedHistory: Message[] = nextHistory;
+    if (
+      !rolledOver &&
+      usedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
+    ) {
+      const seedContent = [
+        '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
+        `Original User Goal:\n${input.originalPrompt}`,
+        `Latest Verified Structured State (${input.config.mode}/${input.config.topology}, after ${flushCount} flushes):`,
+        ...nextBlocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
+      ].join('\n\n');
+      persistedHistory = [
+        { role: 'user', content: seedContent, timestamp: Date.now() },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Understood. Continuing incremental context structuring from this checkpoint.' }],
+          api: input.llm.model.api,
+          provider: input.llm.model.provider,
+          model: input.llm.model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        },
+      ];
+      usedTokens = estimateMessageTokens(persistedHistory);
+      rolloverCount += 1;
+      rolledOver = true;
+      log.info('context-structurer post-flush self-rollover completed', {
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        rolloverCount,
+        contextWindowTokens,
+      });
+    }
+
+    const nextState: StructurerPersistedState = {
+      version: 1,
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
+      mode: input.config.mode,
+      topology: input.config.topology,
+      messages: persistedHistory,
+      lastIngestedMessageCount: input.snapshotMessageCount,
+      lastIngestedEntryId: input.snapshotEntryId,
+      blocks: nextBlocks,
+      subtasks,
+      mustKeepSteps,
+      flushCount,
+      shelfBlocksSinceMerge: nextShelfCount,
+      rolloverCount,
+      usedTokens,
+      contextWindowTokens,
+      updatedAtMs: Date.now(),
+    };
+
+    await this.save(nextState);
+    return {
+      state: nextState,
+      parsed,
+      latencyMs: Date.now() - startedAt,
+      inputTokens,
+      outputTokens,
+      rolledOver,
+    };
+  }
+}

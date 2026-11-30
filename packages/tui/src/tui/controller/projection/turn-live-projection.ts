@@ -92,6 +92,40 @@ export class TuiLiveTurnProjection {
       });
       return;
     }
+    if (
+      message.kind === 'compaction' ||
+      message.kind === 'compaction_start' ||
+      message.kind === 'compaction_failed'
+    ) {
+      const status: TranscriptCellStatus =
+        message.kind === 'compaction_start'
+          ? 'running'
+          : message.kind === 'compaction_failed'
+            ? 'failed'
+            : 'succeeded';
+      const rw = message.contextRewrite;
+      const title =
+        message.kind === 'compaction_start'
+          ? 'Compacting context'
+          : message.kind === 'compaction_failed'
+            ? 'Context compaction failed'
+            : rw
+              ? `Context rewritten (${rw.mode ?? 'living'}/${rw.topology ?? 'file_map'})`
+              : 'Context compacted';
+      this.transcript.upsert({
+        id: `compaction:${message.id ?? `${turnId}:${timestamp}`}`,
+        kind: 'compaction',
+        status,
+        title,
+        content: rw && message.content ? message.content : '',
+        tokensBefore: message.tokensBefore,
+        tokensAfter: message.tokensAfter,
+        turnId,
+        createdAtMs: timestamp,
+        updatedAtMs: timestamp,
+      });
+      return;
+    }
     if (message.content) {
       this.setAssistantMessage(turnId, message.content, timestamp, message.id);
       if (message.kind === 'preamble') {

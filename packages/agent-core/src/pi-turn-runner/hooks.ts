@@ -112,6 +112,8 @@ export interface PiBeforeLlmCallReplaceMetadata {
   /** Reserved lineage for a placement-owned exact current-user tail. */
   currentUserSourceIndex?: number;
   placedMarkerCount?: number;
+  /** Structured context rewrite payload (`mcode.context_rewrite`) when produced by the companion structurer. */
+  contextRewrite?: Readonly<Record<string, unknown>>;
 }
 
 /**
