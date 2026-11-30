@@ -5,7 +5,7 @@ import type {
   LocalMcpToolInfo,
 } from '../contracts.js';
 import { isBuiltinMatrixConfig, BUILTIN_MATRIX_WEB_SEARCH_TOOL_NAME } from './builtin-matrix.js';
-import { buildNativeToolName, inferTransport } from './config.js';
+import { buildNativeToolName, inferTransport, resolveServerDisclosure } from './config.js';
 
 export function reserveConfiguredServerNames(
   registry: McpNameRegistry,
@@ -50,6 +50,7 @@ export function projectNativeTools(input: {
         tools.map((tool) => tool.name),
       );
   for (const error of names?.errors.values() ?? []) input.onError(error);
+  const disclosure = resolveServerDisclosure(config);
   return tools.flatMap((tool) => {
     const nativeName = matrix
       ? buildNativeToolName(server, tool.name, config)
@@ -65,6 +66,7 @@ export function projectNativeTools(input: {
             builtin: config.builtin === true,
             configured: config.configured !== false,
             source: nativeSource(matrix, config),
+            ...(disclosure ? { disclosure } : {}),
           },
         ]
       : [];

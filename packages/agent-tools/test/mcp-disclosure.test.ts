@@ -27,7 +27,15 @@ import {
   buildIndex,
   computeIndexSignature,
 } from '../src/mcp-disclosure/search-index.js';
-import { createToolSearchTool, planMcpDisclosure, modelInWhitelist } from '../src/mcp-disclosure/mcp-disclosure.js';
+import {
+  createToolSearchTool,
+  DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
+  MAX_INLINE_CONFIGURED_TOOLS,
+  planMcpDisclosure,
+  modelInWhitelist,
+  renderMcpToolSearchHintBlock,
+  summarizeDeferredMcpServers,
+} from '../src/mcp-disclosure/mcp-disclosure.js';
 import {
   authorizeMcpInvokeReference,
   createMcpInvokeTool,
@@ -113,6 +121,245 @@ describe('planMcpDisclosure', () => {
     expect(modelInWhitelist('minimax', 'm2', ['minimax/*'])).toBe(true);
     expect(modelInWhitelist('minimax', 'm2', ['minimax/m2'])).toBe(true);
     expect(modelInWhitelist('openai', 'gpt', ['minimax/*'])).toBe(false);
+    expect(modelInWhitelist('openai', 'gpt', ['*'])).toBe(true);
+  });
+
+  it('auto-defers a large server while keeping small companion servers inline', () => {
+    const niwaEntries: McpToolEntry[] = Array.from(
+      { length: DEFAULT_PER_SERVER_MAX_INLINE_TOOLS + 4 },
+      (_, i) => ({
+        tool: makeTool(`mcp__niwa__session_op_${i}`, `niwa session operation ${i}`),
+        source: 'configured' as const,
+        serverName: 'niwa',
+      }),
+    );
+    const gitEntries: McpToolEntry[] = [
+      { tool: makeTool('mcp__git__status', 'git status'), source: 'configured', serverName: 'git' },
+      { tool: makeTool('mcp__git__diff', 'git diff'), source: 'configured', serverName: 'git' },
+    ];
+    const builtin = makeTool('bash', 'shell');
+
+    const plan = planMcpDisclosure({
+      entries: [{ tool: builtin, source: 'builtin' }, ...niwaEntries, ...gitEntries],
+      model: { provider: 'minimax', id: 'm2', contextWindow: 200_000 },
+      options: { ...OPTIONS, modelWhitelist: ['*'], thresholdPct: 0.15, minDeferCount: 1 },
+    });
+
+    expect(plan.deferred).toBe(true);
+    if (!plan.deferred) return;
+    expect(plan.inlineTools.map((t) => t.def.name)).toEqual([
+      'bash',
+      'mcp__git__status',
+      'mcp__git__diff',
+    ]);
+    expect(plan.deferredRegistry.size).toBe(niwaEntries.length);
+    expect(plan.deferredServers).toEqual([
+      expect.objectContaining({
+        serverName: 'niwa',
+        toolCount: niwaEntries.length,
+        groups: ['session_*'],
+      }),
+    ]);
+    expect(plan.stats.deferredServerCount).toBe(1);
+  });
+
+  it('honors explicit per-server disclosure overrides from entry metadata and options.serverDisclosure', () => {
+    const smallDeferred: McpToolEntry[] = [
+      {
+        tool: makeTool('mcp__niwa__ping', 'ping'),
+        source: 'configured',
+        serverName: 'niwa',
+        disclosure: 'deferred',
+      },
+    ];
+    const forcedInline: McpToolEntry[] = Array.from({ length: 20 }, (_, i) => ({
+      tool: makeTool(`mcp__core__op_${i}`, `core op ${i}`),
+      source: 'configured' as const,
+      serverName: 'core',
+      disclosure: 'inline' as const,
+    }));
+    const overriddenByConfig: McpToolEntry[] = [
+      {
+        tool: makeTool('mcp__jira__list', 'list issues'),
+        source: 'configured',
+        serverName: 'jira',
+        disclosure: 'inline',
+      },
+    ];
+
+    const plan = planMcpDisclosure({
+      entries: [...smallDeferred, ...forcedInline, ...overriddenByConfig],
+      model: { provider: 'minimax', id: 'm2', contextWindow: 200_000 },
+      options: {
+        ...OPTIONS,
+        modelWhitelist: ['*'],
+        thresholdPct: 0.15,
+        minDeferCount: 50,
+        serverDisclosure: { jira: 'deferred' },
+      },
+    });
+
+    expect(plan.deferred).toBe(true);
+    if (!plan.deferred) return;
+    expect(plan.inlineTools).toHaveLength(20);
+    expect([...plan.deferredRegistry.keys()].sort()).toEqual(['mcp__jira__list', 'mcp__niwa__ping']);
+  });
+
+  it('selectively defers only the largest servers needed to fit within MAX_INLINE_CONFIGURED_TOOLS and token budget', () => {
+    // 5 medium servers of 15 tools each = 75 > MAX_INLINE_CONFIGURED_TOOLS (64),
+    // each below DEFAULT_PER_SERVER_MAX_INLINE_TOOLS (16).
+    const makeServer = (name: string, count: number, descPadding = ''): McpToolEntry[] =>
+      Array.from({ length: count }, (_, i) => ({
+        tool: makeTool(`mcp__${name}__tool_${i}`, `${name} tool ${i} ${descPadding}`),
+        source: 'configured' as const,
+        serverName: name,
+      }));
+
+    const entries = [
+      ...makeServer('alpha', 15, 'x'.repeat(200)),
+      ...makeServer('beta', 15),
+      ...makeServer('gamma', 15),
+      ...makeServer('delta', 15),
+      ...makeServer('epsilon', 15),
+    ];
+
+    const plan = planMcpDisclosure({
+      entries,
+      model: { provider: 'minimax', id: 'm2', contextWindow: 500_000 },
+      options: { ...OPTIONS, modelWhitelist: ['*'], thresholdPct: 0.5, minDeferCount: 1 },
+    });
+
+    expect(plan.deferred).toBe(true);
+    if (!plan.deferred) return;
+    expect(plan.inlineTools.length).toBeLessThanOrEqual(MAX_INLINE_CONFIGURED_TOOLS);
+    expect(plan.inlineTools.length).toBe(60);
+    expect(plan.deferredRegistry.size).toBe(15);
+    expect(plan.deferredServers?.map((s) => s.serverName)).toEqual(['alpha']);
+  });
+
+  it('skipTokenThreshold keeps small servers inline even with thresholdPct=0 while still deferring large or explicitly-deferred servers', () => {
+    const small: McpToolEntry[] = [
+      { tool: makeTool('mcp__harness__submit', 'submit'), source: 'configured', serverName: 'harness' },
+    ];
+    const smallPlan = planMcpDisclosure({
+      entries: small,
+      model: { provider: 'minimax', id: 'm2', contextWindow: 128_000 },
+      options: { ...OPTIONS, modelWhitelist: ['*'], thresholdPct: 0, minDeferCount: 1 },
+      skipTokenThreshold: true,
+    });
+    expect(smallPlan.deferred).toBe(false);
+
+    const large: McpToolEntry[] = Array.from({ length: 20 }, (_, i) => ({
+      tool: makeTool(`mcp__niwa__task_${i}`, `task ${i}`),
+      source: 'configured' as const,
+      serverName: 'niwa',
+    }));
+    const mixedPlan = planMcpDisclosure({
+      entries: [...small, ...large],
+      model: { provider: 'minimax', id: 'm2', contextWindow: 128_000 },
+      options: { ...OPTIONS, modelWhitelist: ['*'], thresholdPct: 0, minDeferCount: 1 },
+      skipTokenThreshold: true,
+    });
+    expect(mixedPlan.deferred).toBe(true);
+    if (!mixedPlan.deferred) return;
+    expect(mixedPlan.inlineTools.map((t) => t.def.name)).toEqual(['mcp__harness__submit']);
+    expect(mixedPlan.deferredRegistry.size).toBe(20);
+  });
+});
+
+describe('renderMcpToolSearchHintBlock and server-group outline', () => {
+  it('stays unchanged when no deferred servers are supplied and supports native vs PTC wording', () => {
+    const nativeHint = renderMcpToolSearchHintBlock();
+    expect(nativeHint).toContain('`mcp_invoke`');
+    expect(nativeHint).not.toContain('Deferred MCP servers');
+    expect(nativeHint).not.toContain('run_code');
+
+    const ptcHint = renderMcpToolSearchHintBlock({ ptc: true });
+    expect(ptcHint).toContain('await tools.<name>(args)');
+    expect(ptcHint).not.toContain('`mcp_invoke`');
+    expect(ptcHint).not.toContain('Deferred MCP servers');
+  });
+
+  it('renders a compact deterministic server-group outline for both native and PTC modes', () => {
+    const entries: McpToolEntry[] = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        tool: makeTool(`mcp__niwa__session_op_${i}`, 'session'),
+        source: 'configured' as const,
+        serverName: 'niwa',
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        tool: makeTool(`mcp__niwa__forge_op_${i}`, 'forge'),
+        source: 'configured' as const,
+        serverName: 'niwa',
+      })),
+      ...Array.from({ length: 2 }, (_, i) => ({
+        tool: makeTool(`mcp__niwa__task_op_${i}`, 'task'),
+        source: 'configured' as const,
+        serverName: 'niwa',
+      })),
+      { tool: makeTool('mcp__niwa__ping', 'ping'), source: 'configured', serverName: 'niwa' },
+      {
+        tool: makeTool('mcp__context7__resolve-library-id', 'resolve'),
+        source: 'configured',
+        serverName: 'context7',
+      },
+      {
+        tool: makeTool('mcp__context7__get-library-docs', 'docs'),
+        source: 'configured',
+        serverName: 'context7',
+      },
+    ];
+
+    const outlines = summarizeDeferredMcpServers(entries);
+    expect(outlines).toEqual([
+      {
+        serverName: 'niwa',
+        toolCount: 11,
+        groups: ['session_*', 'forge_*', 'task_*', 'ping'],
+      },
+      {
+        serverName: 'context7',
+        toolCount: 2,
+        groups: ['get-library-docs', 'resolve-library-id'],
+      },
+    ]);
+
+    const nativeHint = renderMcpToolSearchHintBlock({ deferredServers: outlines });
+    expect(nativeHint).toContain('Deferred MCP servers available via `tool_search`:');
+    expect(nativeHint).toContain('- niwa (11 tools: session_*, forge_*, task_*, ping)');
+    expect(nativeHint).toContain('- context7 (2 tools: get-library-docs, resolve-library-id)');
+    expect(nativeHint).toContain('`mcp_invoke`');
+
+    const ptcHint = renderMcpToolSearchHintBlock({ ptc: true, deferredEntries: entries });
+    expect(ptcHint).toContain('- niwa (11 tools: session_*, forge_*, task_*, ping)');
+    expect(ptcHint).toContain('await tools.<name>(args)');
+    expect(ptcHint).not.toContain('`mcp_invoke`');
+  });
+
+  it('bounds outline length for many servers and many prefix groups and strips tag delimiters', () => {
+    const entries: McpToolEntry[] = [];
+    for (let s = 0; s < 20; s += 1) {
+      const serverName = s === 0 ? 'bad<server>' : `srv_${String(s).padStart(2, '0')}`;
+      for (let g = 0; g < 15; g += 1) {
+        entries.push({
+          tool: makeTool(`mcp__${serverName}__grp${g}_a`, 'a'),
+          source: 'configured',
+          serverName,
+        });
+        entries.push({
+          tool: makeTool(`mcp__${serverName}__grp${g}_b`, 'b'),
+          source: 'configured',
+          serverName,
+        });
+      }
+    }
+
+    const hint = renderMcpToolSearchHintBlock({ deferredEntries: entries });
+    expect(hint).toContain('- badserver (30 tools:');
+    expect(hint).not.toContain('<server>');
+    expect(hint).toContain(', ...)');
+    expect(hint).toContain('more servers)');
+    expect(hint.length).toBeLessThan(2_400);
   });
 });
 

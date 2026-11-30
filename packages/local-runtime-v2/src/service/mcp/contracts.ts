@@ -1,4 +1,4 @@
-import type { McpToolEntry } from '@mavis/agent-tools';
+import type { McpServerDisclosureMode, McpToolEntry } from '@mavis/agent-tools';
 import type {
   LocalMavisMcpAdapter,
   ManagedBackendRoutingContext as LocalRuntimeRoutingContext,
@@ -109,6 +109,7 @@ export interface LocalMcpNativeToolInfo extends LocalMcpToolInfo {
   builtin: boolean;
   configured: boolean;
   source: 'builtin-matrix' | 'builtin' | 'configured';
+  disclosure?: McpServerDisclosureMode;
 }
 
 export interface LocalMcpServerConfig {
@@ -122,6 +123,8 @@ export interface LocalMcpServerConfig {
   enabled?: boolean;
   configured?: boolean;
   builtin?: boolean;
+  defer?: boolean;
+  disclosure?: McpServerDisclosureMode;
   description?: string;
   timeout?: number;
   metadata?: Record<string, unknown>;

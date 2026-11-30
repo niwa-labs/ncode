@@ -998,13 +998,15 @@ export interface ContextManagementConfig {
   compactionTriggerAt?: number;
 }
 
+export type McpServerDisclosureMode = "inline" | "deferred";
+
 /**
  * MCP progressive-disclosure ("tool search") tunables.
  *
  * All fields optional; unset fields fall back to the disclosure defaults
- * applied by the local-runtime resolver. When the whole block is absent the
- * value is `undefined` and the feature stays off (empty whitelist matches no
- * model). See `packages/local-runtime/src/mcp/disclosure-options.ts`.
+ * applied by the local-runtime resolver (enabled by default with `['*']`
+ * model whitelist and per-server auto-deferral above 16 tools). Set
+ * `enabled: false` or `modelWhitelist: []` to opt out.
  */
 export interface McpToolSearchConfig {
   enabled?: boolean;
@@ -1015,6 +1017,12 @@ export interface McpToolSearchConfig {
   topKMax?: number;
   systemHint?: boolean;
   maxSchemaTextLen?: number;
+  /** Auto-defer any configured MCP server whose tool count exceeds this limit (default: 16). */
+  perServerMaxInlineTools?: number;
+  /** Explicit per-server disclosure overrides keyed by MCP server name (`'inline' | 'deferred'`). */
+  servers?: Record<string, McpServerDisclosureMode>;
+  /** Apply full token-budget deferral even in `--no-builtin-tools` (`externalToolsOnly`) sessions. */
+  deferExternalToolsOnly?: boolean;
 }
 
 export interface ReviewConfig {
@@ -3133,6 +3141,22 @@ function parseMcpToolSearchConfig(
   if (typeof maxSchemaTextLen === "number")
     result.maxSchemaTextLen = maxSchemaTextLen;
 
+  const perServerMaxInlineTools = Reflect.get(obj, "perServerMaxInlineTools");
+  if (
+    typeof perServerMaxInlineTools === "number" &&
+    Number.isFinite(perServerMaxInlineTools)
+  ) {
+    result.perServerMaxInlineTools = perServerMaxInlineTools;
+  }
+
+  const deferExternalToolsOnly = Reflect.get(obj, "deferExternalToolsOnly");
+  if (typeof deferExternalToolsOnly === "boolean") {
+    result.deferExternalToolsOnly = deferExternalToolsOnly;
+  }
+
+  const servers = parseMcpToolSearchServers(Reflect.get(obj, "servers"));
+  if (servers) result.servers = servers;
+
   const modelWhitelist = Reflect.get(obj, "modelWhitelist");
   if (Array.isArray(modelWhitelist)) {
     result.modelWhitelist = modelWhitelist.filter(
@@ -3141,6 +3165,35 @@ function parseMcpToolSearchConfig(
   }
 
   return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function parseMcpToolSearchServers(
+  raw: unknown,
+): Record<string, McpServerDisclosureMode> | undefined {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw))
+    return undefined;
+  const parsed: Record<string, McpServerDisclosureMode> = {};
+  for (const [serverName, value] of Object.entries(raw)) {
+    const trimmed = serverName.trim();
+    if (!trimmed) continue;
+    const mode = parseMcpServerDisclosureMode(value);
+    if (mode) parsed[trimmed] = mode;
+  }
+  return Object.keys(parsed).length > 0 ? parsed : undefined;
+}
+
+function parseMcpServerDisclosureMode(
+  value: unknown,
+): McpServerDisclosureMode | undefined {
+  if (value === "inline" || value === "deferred") return value;
+  if (typeof value === "boolean") return value ? "deferred" : "inline";
+  if (value != null && typeof value === "object" && !Array.isArray(value)) {
+    const disclosure = Reflect.get(value, "disclosure");
+    if (disclosure === "inline" || disclosure === "deferred") return disclosure;
+    const defer = Reflect.get(value, "defer");
+    if (typeof defer === "boolean") return defer ? "deferred" : "inline";
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------

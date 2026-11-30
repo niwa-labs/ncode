@@ -44,16 +44,18 @@ export async function listMcpRuntimeToolEntriesForTurn(input: {
     const native = await input.mcpService.listNativeToolsForTurn(ctx);
     const tools = input.mcpService.runtimeToolsFromNative(native, ctx);
     const nativeByName = new Map(native.map((entry) => [entry.nativeName, entry]));
-    const entries: McpToolEntry[] = tools.map((tool) => ({
-      tool: {
-        ...tool,
-        source: tool.source ?? nativeByName.get(tool.def.name)?.source ?? 'configured',
-      },
-      source: tool.source ?? nativeByName.get(tool.def.name)?.source ?? 'configured',
-      ...(nativeByName.get(tool.def.name)?.server
-        ? { serverName: nativeByName.get(tool.def.name)!.server }
-        : {}),
-    }));
+    const entries: McpToolEntry[] = tools.map((tool) => {
+      const info = nativeByName.get(tool.def.name);
+      return {
+        tool: {
+          ...tool,
+          source: tool.source ?? info?.source ?? 'configured',
+        },
+        source: tool.source ?? info?.source ?? 'configured',
+        ...(info?.server ? { serverName: info.server } : {}),
+        ...(info?.disclosure ? { disclosure: info.disclosure } : {}),
+      };
+    });
     input.emitBusEvent('mcp.tools_injected', {
       sessionId: input.sessionId,
       count: entries.length,

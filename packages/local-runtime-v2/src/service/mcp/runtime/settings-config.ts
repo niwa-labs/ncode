@@ -295,6 +295,8 @@ export function assertStoredMcpServerConfig(config: Record<string, unknown>): vo
   assertOptionalBoolean(config, 'enabled');
   assertOptionalBoolean(config, 'configured');
   assertOptionalBoolean(config, 'builtin');
+  assertOptionalBoolean(config, 'defer');
+  assertOptionalStoredDisclosure(config['disclosure']);
   assertOptionalPositiveInteger(config, 'timeout');
   assertOptionalStoredTransport(config['type']);
   assertOptionalStoredTools(config['tools']);
@@ -347,6 +349,12 @@ function assertOptionalStoredOAuth(config: Record<string, unknown>): void {
 
 function assertOptionalRecord(config: Record<string, unknown>, key: string): void {
   if (config[key] !== undefined && !readRecord(config[key])) throwInvalidStoredConfig();
+}
+
+function assertOptionalStoredDisclosure(value: unknown): void {
+  if (value !== undefined && value !== 'inline' && value !== 'deferred') {
+    throwInvalidStoredConfig();
+  }
 }
 
 function assertOptionalBoolean(config: Record<string, unknown>, key: string): void {
