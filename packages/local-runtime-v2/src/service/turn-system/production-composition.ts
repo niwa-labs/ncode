@@ -1709,7 +1709,26 @@ function adaptCanonicalHistory(
         }
       : {}),
     replace: async (change) => {
-      const committed = await provider.replace(requireHistoryOperation(change));
+      const required = requireHistoryOperation(change);
+      const hasContextRewrite =
+        required.replacementEntries === undefined &&
+        required.metadata !== undefined &&
+        typeof required.metadata === 'object' &&
+        required.metadata !== null &&
+        Reflect.get(required.metadata, 'contextRewrite') !== undefined;
+      const withEntries = hasContextRewrite
+        ? {
+            ...required,
+            replacementEntries: required.messages.map((message, index) => ({
+              message,
+              identity: {
+                kind: 'new' as const,
+                seed: `context-rewrite:${String(Reflect.get(required.metadata as object, 'replacementId') ?? required.operation.id)}:${String(index)}`,
+              },
+            })),
+          }
+        : required;
+      const committed = await provider.replace(withEntries);
       validateCanonicalHistoryMessages(committed.messages);
       return { ...committed, messages: committed.messages };
     },

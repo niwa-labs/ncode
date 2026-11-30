@@ -384,8 +384,15 @@ describe('createContextStructurerExtension', () => {
     const firstDecision = await hook!(baseInput);
     expect(firstDecision?.type).toBe('continue');
 
-    // Wait a tick for the mocked async flush to finish in background
-    await new Promise((r) => setTimeout(r, 30));
+    // Wait deterministically for the mocked async background flush to persist to disk
+    // (immune to CPU contention during full-suite parallel Vitest runs).
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const persisted = await manager.load('sess-async-1');
+      if (persisted && persisted.flushCount >= 1) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // Give the promise `.then(...)` microtask one tick to assign `job.result`
+    await new Promise((r) => setTimeout(r, 10));
 
     // Meanwhile Worker #1 appended one more assistant + toolResult round mid-flight!
     const withNewTail: AgentMessage[] = [

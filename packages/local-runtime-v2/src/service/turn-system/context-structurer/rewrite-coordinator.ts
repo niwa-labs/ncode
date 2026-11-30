@@ -384,7 +384,12 @@ export function createContextStructurerExtension(
       createdAtMs: Date.now(),
     };
 
-    const summary = `Context rewritten (${flush.state.mode}/${flush.state.topology}): ${Math.round(tokensBefore / 1000)}k → ${Math.round(tokensAfter / 1000)}k tok · ${summarizeSubtasksCounts(flush.state.subtasks)}`;
+    const droppedCount = hookInput.canonicalMessages.length - built.messages.length;
+    const shouldReplace = droppedCount >= 1 && tokensAfter < tokensBefore;
+
+    const summary = shouldReplace
+      ? `Context rewritten (${flush.state.mode}/${flush.state.topology}): ${Math.round(tokensBefore / 1000)}k → ${Math.round(tokensAfter / 1000)}k tok · ${summarizeSubtasksCounts(flush.state.subtasks)}`
+      : `Context structured (${flush.state.mode}/${flush.state.topology}): ${summarizeSubtasksCounts(flush.state.subtasks)}`;
     const contextWindowTokens = hookInput.model.contextWindow || 200_000;
 
     deps.onRewriteCommitted?.({
@@ -393,11 +398,23 @@ export function createContextStructurerExtension(
       payload,
       summary,
       messagesBefore: hookInput.canonicalMessages.length,
-      messagesAfter: built.messages.length,
+      messagesAfter: shouldReplace ? built.messages.length : hookInput.canonicalMessages.length,
       contextWindowTokens,
       latencyMs: flush.latencyMs,
       rolledOver: flush.rolledOver,
     });
+
+    if (!shouldReplace) {
+      log.info('context-structurer updated structured state without shrinking yet; deferring replacement', {
+        sessionId: hookInput.sessionId,
+        structurerSessionId: flush.state.structurerSessionId,
+        tokensBefore,
+        tokensAfter,
+        droppedCount,
+        subtasks: flush.state.subtasks.length,
+      });
+      return { type: 'continue' };
+    }
 
     const metadata: PiBeforeLlmCallReplaceMetadata = {
       replacementId: `crw_${randomUUID().replaceAll('-', '').slice(0, 16)}`,
