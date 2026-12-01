@@ -72,6 +72,8 @@ export async function runTuiAcpCommand(
   noBuiltinTools?: boolean,
   sessionMcpOnly?: boolean,
   ptc?: boolean,
+  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset,
+  stages?: import('@mavis/protocol/local').StageTrackingMode,
 ): Promise<void> {
   const processRef = dependencies.processRef ?? process;
   const controller = new AbortController();
@@ -127,6 +129,8 @@ export async function runTuiAcpCommand(
       ...(profile ? { profile } : {}),
       ...(noDaemon || externalToolsOnly ? { noDaemon: true } : {}),
       ...(ptc ? { ptcLaunchOverride: true } : {}),
+      ...(contextStrategy ? { contextStrategy } : {}),
+      ...(stages ? { stages } : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
     let loadedLifecycle: ResolvedRuntimeLifecycle | undefined =

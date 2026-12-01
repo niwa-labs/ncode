@@ -155,6 +155,7 @@ import {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
   createContextStructurerExtension,
+  type SessionContextStrategyRegistry,
 } from './context-structurer/index.js';
 import { buildLocalRequestPayloadTransform } from './agent-host/assembly/local-turn-payload-transform.js';
 import { formatModelKey } from '../model-system/index.js';
@@ -284,6 +285,8 @@ export interface CreateLocalAgentHostOptions<
    * build. Absent in embeddings/tests: the legacy all-tools mode.
    */
   readonly sessionToolPolicy?: Pick<SessionToolPolicyRegistry, 'get'>;
+  /** Per-session context-strategy registry (`contextMode` + `stages`). */
+  readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
@@ -1074,6 +1077,8 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
           }
         : undefined;
     },
+    getSessionStrategyOverride: (sessionId) =>
+      options.sessionContextStrategies?.get(sessionId),
     resolveHelperModel: async ({ sessionId, modelSpec }) =>
       resolveStructurerHelperModel(options, { sessionId, modelSpec }),
     onActivityChange: (event) => {

@@ -1533,6 +1533,18 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['getSessionToolPolicy']>>> {
 		return this.invoke('getSessionToolPolicy', ...params);
 	}
+
+	setSessionContextStrategy(
+		...params: RemoteCallParams<'setSessionContextStrategy'>
+	): Promise<Awaited<ReturnType<CliService['setSessionContextStrategy']>>> {
+		return this.invoke('setSessionContextStrategy', ...params);
+	}
+
+	getSessionContextStrategy(
+		...params: RemoteCallParams<'getSessionContextStrategy'>
+	): Promise<Awaited<ReturnType<CliService['getSessionContextStrategy']>>> {
+		return this.invoke('getSessionContextStrategy', ...params);
+	}
 	getDangerousCommandGateEnabled(
 		...params: RemoteCallParams<'getDangerousCommandGateEnabled'>
 	): Promise<Awaited<ReturnType<CliService['getDangerousCommandGateEnabled']>>> {

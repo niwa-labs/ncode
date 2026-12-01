@@ -109,6 +109,10 @@ import type {
   SessionToolPolicyRegistry,
   SessionToolPolicyWireEntry,
 } from "../service/permission/session-tool-policy.js";
+import type {
+  SessionContextStrategyEntry,
+  SessionContextStrategyRegistry,
+} from "../service/turn-system/context-structurer/index.js";
 import type { StorageSmartCleanupPort } from "../background-runtime.js";
 import { validateProtectedSessionIds } from "../infra/storage-retention/registry.js";
 import type {
@@ -129,6 +133,8 @@ export interface CliServiceOptions {
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
   readonly sessionToolPolicy?: SessionToolPolicyRegistry;
+  /** Per-session context-strategy registry (`contextMode` + `stages`). */
+  readonly sessionContextStrategies?: SessionContextStrategyRegistry;
   /** Manual storage retention & smart cleanup surface (process-local, no HTTP). */
   readonly storageSmartCleanup?: StorageSmartCleanupPort;
 }
@@ -155,19 +161,29 @@ export class CliService {
     return this.options.applications.session.lifecycle.newSessionId();
   }
 
-  createSession(
+  async createSession(
     req: CreateSessionReq,
     ctx: ProcessLocalContext = {},
     options: CreateSessionOptions = {},
   ): Promise<CreateSessionResp> {
-    if (req.workspaceDir?.trim()) {
-      return this.options.applications.session.lifecycle.createExplicitWorkspaceSession(
-        ctx,
-        req,
-        options,
-      );
+    const resp = req.workspaceDir?.trim()
+      ? await this.options.applications.session.lifecycle.createExplicitWorkspaceSession(
+          ctx,
+          req,
+          options,
+        )
+      : await this.options.applications.session.lifecycle.createSession(ctx, req, options);
+    const createdId = resp.sessionId ?? resp.session?.sessionId;
+    if (
+      createdId &&
+      (req.contextMode !== undefined || req.stages !== undefined)
+    ) {
+      this.options.sessionContextStrategies?.set(createdId, {
+        ...(req.contextMode !== undefined ? { contextMode: req.contextMode } : {}),
+        ...(req.stages !== undefined ? { stages: req.stages } : {}),
+      });
     }
-    return this.options.applications.session.lifecycle.createSession(ctx, req, options);
+    return resp;
   }
 
   async configureSessionMcpServers(
@@ -352,6 +368,12 @@ export class CliService {
   ): Promise<
     ProcessLocalStreamResult<SessionStreamFrameView, SessionStreamErrorBody>
   > {
+    if (req.contextMode !== undefined || req.stages !== undefined) {
+      this.options.sessionContextStrategies?.set(req.id, {
+        ...(req.contextMode !== undefined ? { contextMode: req.contextMode } : {}),
+        ...(req.stages !== undefined ? { stages: req.stages } : {}),
+      });
+    }
     return options
       ? this.options.conversation.sendMessage(ctx, req, options)
       : this.options.conversation.sendMessage(ctx, req);
@@ -818,6 +840,27 @@ export class CliService {
       throw new Error("Runtime does not expose the session tool-policy registry.");
     }
     return this.options.sessionToolPolicy;
+  }
+
+  setSessionContextStrategy(
+    sessionId: string,
+    strategy: SessionContextStrategyEntry,
+  ): Promise<SessionContextStrategyEntry> {
+    if (!this.options.sessionContextStrategies) {
+      throw new Error("Runtime does not expose the session context-strategy registry.");
+    }
+    return Promise.resolve(
+      this.options.sessionContextStrategies.set(sessionId, strategy),
+    );
+  }
+
+  getSessionContextStrategy(
+    sessionId: string,
+  ): Promise<SessionContextStrategyEntry | undefined> {
+    if (!this.options.sessionContextStrategies) {
+      throw new Error("Runtime does not expose the session context-strategy registry.");
+    }
+    return Promise.resolve(this.options.sessionContextStrategies.get(sessionId));
   }
 
   setPermissionMode(

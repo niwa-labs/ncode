@@ -21,6 +21,13 @@ export {
   type SessionToolPolicyStore,
   type SessionToolPolicyWireEntry,
 } from './service/permission/session-tool-policy.js';
+export {
+  createSessionContextStrategyFileStore,
+  createSessionContextStrategyRegistry,
+  type SessionContextStrategyEntry,
+  type SessionContextStrategyRegistry,
+  type SessionContextStrategyStore,
+} from './service/turn-system/context-structurer/index.js';
 export { switchRootlessV2Generation } from './infra/runtime-owner/rootless-v2-generation.js';
 export {
   disposeHeadlessSessionStorage,

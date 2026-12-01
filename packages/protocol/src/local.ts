@@ -103,6 +103,12 @@ export type SessionInteractionModeView =
 export const MCODE_CONTEXT_MODES = ['standard', 'lightweight'] as const;
 export type McodeContextMode = (typeof MCODE_CONTEXT_MODES)[number];
 
+export const CONTEXT_STRATEGY_PRESETS = ['raw', 'graph', 'fold'] as const;
+export type ContextStrategyPreset = (typeof CONTEXT_STRATEGY_PRESETS)[number];
+
+export const STAGE_TRACKING_MODES = ['off', 'track', 'steer'] as const;
+export type StageTrackingMode = (typeof STAGE_TRACKING_MODES)[number];
+
 /**
  * Immutable marker for an explicitly created lightweight root Session.
  *
@@ -665,6 +671,8 @@ export interface SendMessageInput {
   interactiveSurface?: boolean;
   enableTeam?: boolean;
   reviewRequest?: ReviewRequest;
+  contextMode?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
 }
 
 export interface ResumeSessionInput {
@@ -941,6 +949,8 @@ export interface CreateSessionInput {
   projectId?: number;
   sessionKind?: SessionKind;
   expectedAgentInstanceId?: string;
+  contextMode?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
 }
 
 export interface CreateSessionResult {

@@ -122,6 +122,8 @@ export interface TuiRuntimeAdapterOptions {
   authLoginEpochGetter?: () => string | undefined;
   observability?: TuiObservability;
   contextMode?: McodeContextMode;
+  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
+  stages?: import('@mavis/protocol/local').StageTrackingMode;
   tokenPlanAccountStatusGetter?: (options?: {
     readonly forceRefresh?: boolean;
   }) => Promise<TuiTokenPlanAccountStatus>;
@@ -164,6 +166,8 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly feedback: TuiRuntimeAdapterOptions["feedback"];
   private readonly dailyCheckin: TuiRuntimeAdapterOptions["dailyCheckin"];
   private readonly contextMode: McodeContextMode;
+  private readonly contextStrategy: import('@mavis/protocol/local').ContextStrategyPreset | undefined;
+  private readonly stages: import('@mavis/protocol/local').StageTrackingMode | undefined;
 
   constructor(cliService: CliService, options: TuiRuntimeAdapterOptions = {}) {
     this.cliService = cliService;
@@ -176,6 +180,8 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.feedback = options.feedback;
     this.dailyCheckin = options.dailyCheckin;
     this.contextMode = options.contextMode ?? "standard";
+    this.contextStrategy = options.contextStrategy;
+    this.stages = options.stages;
     this.conversationAccess = new TuiConversationAccess(cliService);
     this.pluginAccess = new TuiPluginAccess(cliService);
     this.context = new TuiRuntimeAccessContext({
@@ -212,7 +218,20 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     signal?: AbortSignal,
     options?: CliSendMessageOptions,
   ): AsyncGenerator<TuiStreamEvent> {
-    return this.conversationAccess.sendMessage(req, signal, options);
+    const effectiveReq =
+      (req.contextMode === undefined && this.contextStrategy !== undefined) ||
+      (req.stages === undefined && this.stages !== undefined)
+        ? {
+            ...req,
+            ...(req.contextMode === undefined && this.contextStrategy !== undefined
+              ? { contextMode: this.contextStrategy }
+              : {}),
+            ...(req.stages === undefined && this.stages !== undefined
+              ? { stages: this.stages }
+              : {}),
+          }
+        : req;
+    return this.conversationAccess.sendMessage(effectiveReq, signal, options);
   }
 
   abortSession(req: AbortSessionReq): Promise<boolean> {
@@ -228,10 +247,18 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   }
 
   async createSession(input: CreateTuiSessionInput): Promise<TuiSession> {
-    const sessionInput =
-      this.contextMode === "lightweight" && !input.parentSessionId && !input.purpose
-        ? { ...input, purpose: LIGHTWEIGHT_SESSION_PURPOSE }
-        : input;
+    const sessionInput: CreateTuiSessionInput = {
+      ...input,
+      ...(this.contextMode === "lightweight" && !input.parentSessionId && !input.purpose
+        ? { purpose: LIGHTWEIGHT_SESSION_PURPOSE }
+        : {}),
+      ...(input.contextMode === undefined && this.contextStrategy !== undefined
+        ? { contextMode: this.contextStrategy }
+        : {}),
+      ...(input.stages === undefined && this.stages !== undefined
+        ? { stages: this.stages }
+        : {}),
+    };
     const defaultModel = await this.productAccess
       .listModels()
       .then((models) => models.find((model) => model.selected === true))
@@ -528,6 +555,18 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     return resolveSessionPermissionModeCall(() =>
       this.cliService.getSessionPermissionMode(sessionId),
     );
+  }
+  setSessionContextStrategy(
+    sessionId: string,
+    strategy: {
+      readonly contextMode?: import('@mavis/protocol/local').ContextStrategyPreset;
+      readonly stages?: import('@mavis/protocol/local').StageTrackingMode;
+    },
+  ) {
+    return this.cliService.setSessionContextStrategy(sessionId, strategy);
+  }
+  getSessionContextStrategy(sessionId: string) {
+    return this.cliService.getSessionContextStrategy(sessionId);
   }
   bindSessionToolPolicy(
     sessionId: string,

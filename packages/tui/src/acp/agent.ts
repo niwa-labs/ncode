@@ -32,8 +32,16 @@ import type { TuiMessage, TuiStreamEvent, TuiToolCall } from '../runtime/stream-
 import type { TuiAcpRuntime } from './runtime.js';
 import { availableSkillCommands, executeTuiAcpCommand, TUI_ACP_AVAILABLE_COMMANDS } from './commands.js';
 import {
+  CONTEXT_STRATEGY_PRESETS,
+  STAGE_TRACKING_MODES,
+  type ContextStrategyPreset,
+  type StageTrackingMode,
+} from '@mavis/protocol/local';
+import {
+  ACP_CONFIG_CONTEXT_MODE,
   ACP_CONFIG_MODEL,
   ACP_CONFIG_PERMISSION_MODE,
+  ACP_CONFIG_STAGES,
   ACP_CONFIG_THINKING_EFFORT,
   ACP_MODE_DEFAULT,
   ACP_MODE_PLAN,
@@ -128,6 +136,8 @@ const ACP_PERMISSION_MODE_VALUES: readonly TuiSessionPermissionMode[] = [
   'auto',
   'bypassPermissions',
 ];
+const ACP_CONTEXT_MODE_META_KEYS = ['minimax-code/contextMode', 'ncode/contextMode'] as const;
+const ACP_STAGES_META_KEYS = ['minimax-code/stages', 'ncode/stages'] as const;
 const acpLog = createLogger('mcode:acp');
 const AVAILABLE_COMMANDS_RETRY_DELAY_MS = 100;
 const ACP_HISTORY_PAGE_SIZE = 100;
@@ -145,6 +155,8 @@ const MAX_ACTIVE_FORK_OPERATIONS = 8;
 interface AcpPendingSession {
   readonly workspaceDir: string;
   model?: TuiModelSelection;
+  contextMode?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
   written?: boolean;
   creation?: Promise<TuiSession>;
 }
@@ -866,6 +878,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         assertLifecycleActive(context.signal);
         const permissionModeRequest = parseAcpPermissionModeMeta(params._meta);
         assertAcpPermissionModeMetaValid(permissionModeRequest);
+        const contextStrategyRequest = parseAcpContextStrategyMeta(params._meta);
         // Validated before the Session exists: a policy naming an unknown tool
         // must refuse the whole creation, never create and then restrict.
         const toolPolicyRequest = parseAcpToolPolicyMeta(params._meta);
@@ -915,10 +928,22 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           mcpServers,
           coordinator: new TuiRunCoordinator(runtime),
           attachmentController: new AbortController(),
-          pending: { workspaceDir: params.cwd },
+          pending: {
+            workspaceDir: params.cwd,
+            ...(contextStrategyRequest.contextMode !== undefined
+              ? { contextMode: contextStrategyRequest.contextMode }
+              : {}),
+            ...(contextStrategyRequest.stages !== undefined
+              ? { stages: contextStrategyRequest.stages }
+              : {}),
+          },
         };
         const control = await getTuiAcpSessionControlState(runtime, session, {
           persisted: false,
+          ...(contextStrategyRequest.contextMode !== undefined ||
+          contextStrategyRequest.stages !== undefined
+            ? { pendingStrategy: contextStrategyRequest }
+            : {}),
         });
         assertLifecycleActive(context.signal);
         if (sessions.has(session.sessionId)) {
@@ -1195,6 +1220,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   app.onRequest(acp.methods.agent.session.load, async (context) => {
     const permissionModeRequest = parseAcpPermissionModeMeta(context.params._meta);
     assertAcpPermissionModeMetaValid(permissionModeRequest);
+    const contextStrategyRequest = parseAcpContextStrategyMeta(context.params._meta);
     const toolPolicyRequest = parseAcpToolPolicyMeta(context.params._meta);
     return runSessionLifecycle(context.params.sessionId, async (signal) => {
       const requestSignal = AbortSignal.any([signal, context.signal]);
@@ -1263,6 +1289,15 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               'load-explicit',
               mapClientMcpServers(context.params.mcpServers ?? []).map((server) => server.name),
             );
+            if (
+              contextStrategyRequest.contextMode !== undefined ||
+              contextStrategyRequest.stages !== undefined
+            ) {
+              await runtime.setSessionContextStrategy?.(
+                runtimeSessionId,
+                contextStrategyRequest,
+              );
+            }
             const attachment = active;
             const messages = await loadCompleteHistory(
               runtime,
@@ -1293,6 +1328,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   app.onRequest(acp.methods.agent.session.resume, async (context) => {
     const permissionModeRequest = parseAcpPermissionModeMeta(context.params._meta);
     assertAcpPermissionModeMetaValid(permissionModeRequest);
+    const contextStrategyRequest = parseAcpContextStrategyMeta(context.params._meta);
     const toolPolicyRequest = parseAcpToolPolicyMeta(context.params._meta);
     return runSessionLifecycle(context.params.sessionId, async (signal) => {
       const requestSignal = AbortSignal.any([signal, context.signal]);
@@ -1356,6 +1392,15 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               'load-explicit',
               mapClientMcpServers(context.params.mcpServers ?? []).map((server) => server.name),
             );
+            if (
+              contextStrategyRequest.contextMode !== undefined ||
+              contextStrategyRequest.stages !== undefined
+            ) {
+              await runtime.setSessionContextStrategy?.(
+                runtimeSessionId,
+                contextStrategyRequest,
+              );
+            }
             advertiseAvailableCommands(context.client, context.params.sessionId);
             const control = await getTuiAcpSessionControlState(runtime, active.session);
             assertLifecycleActive(requestSignal);
@@ -1548,6 +1593,42 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           }
         });
         assertLifecycleActive(signal);
+      } else if (params.configId === ACP_CONFIG_CONTEXT_MODE) {
+        const contextMode = parseAcpContextModeValue(params.value);
+        if (!contextMode) {
+          throw acp.RequestError.invalidParams(
+            { allowed: [...CONTEXT_STRATEGY_PRESETS] },
+            `Invalid ${ACP_CONFIG_CONTEXT_MODE}: ${params.value}`,
+          );
+        }
+        await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
+          assertLifecycleActive(signal);
+          assertLifecycleActive(mutationSignal);
+          if (active.pending) {
+            active.pending.contextMode = contextMode;
+          } else {
+            await runtime.setSessionContextStrategy?.(active.session.sessionId, { contextMode });
+          }
+        });
+        assertLifecycleActive(signal);
+      } else if (params.configId === ACP_CONFIG_STAGES) {
+        const stages = parseAcpStagesValue(params.value);
+        if (!stages) {
+          throw acp.RequestError.invalidParams(
+            { allowed: [...STAGE_TRACKING_MODES] },
+            `Invalid ${ACP_CONFIG_STAGES}: ${params.value}`,
+          );
+        }
+        await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
+          assertLifecycleActive(signal);
+          assertLifecycleActive(mutationSignal);
+          if (active.pending) {
+            active.pending.stages = stages;
+          } else {
+            await runtime.setSessionContextStrategy?.(active.session.sessionId, { stages });
+          }
+        });
+        assertLifecycleActive(signal);
       } else {
         throw acp.RequestError.invalidParams(
           undefined,
@@ -1559,8 +1640,20 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         active.session = await runtime.getSession(active.session.sessionId);
         assertLifecycleActive(signal);
       }
+      const pendingStrategy = active.pending
+        ? {
+            ...(active.pending.contextMode !== undefined
+              ? { contextMode: active.pending.contextMode }
+              : {}),
+            ...(active.pending.stages !== undefined ? { stages: active.pending.stages } : {}),
+          }
+        : undefined;
       const control = await getTuiAcpSessionControlState(runtime, active.session, {
         persisted: !active.pending,
+        ...(pendingStrategy &&
+        (pendingStrategy.contextMode !== undefined || pendingStrategy.stages !== undefined)
+          ? { pendingStrategy }
+          : {}),
       });
       assertLifecycleActive(signal);
       if (params.configId !== ACP_CONFIG_PERMISSION_MODE) {
@@ -1577,6 +1670,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   });
 
   app.onRequest(acp.methods.agent.session.prompt, async (context) => {
+    const contextStrategyRequest = parseAcpContextStrategyMeta(context.params._meta);
     if (promptCancelLatches.delete(context.params.sessionId)) {
       return { stopReason: 'cancelled' };
     }
@@ -1598,8 +1692,22 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         );
       }
       if (active.pending) {
+        if (contextStrategyRequest.contextMode !== undefined) {
+          active.pending.contextMode = contextStrategyRequest.contextMode;
+        }
+        if (contextStrategyRequest.stages !== undefined) {
+          active.pending.stages = contextStrategyRequest.stages;
+        }
         await materializeSession(active);
         if (isCancelled()) return { cancelled: true as const };
+      } else if (
+        contextStrategyRequest.contextMode !== undefined ||
+        contextStrategyRequest.stages !== undefined
+      ) {
+        await runtime.setSessionContextStrategy?.(
+          active.session.sessionId,
+          contextStrategyRequest,
+        );
       }
       if (active.lastPromptTurnIds) {
         const waitController = new AbortController();
@@ -2405,6 +2513,65 @@ function assertAcpPermissionModeMetaValid(
     { allowed: [...ACP_PERMISSION_MODE_VALUES] },
     `invalid ${ACP_PERMISSION_MODE_META_KEY}`,
   );
+}
+
+function parseAcpContextModeValue(raw: unknown): ContextStrategyPreset | undefined {
+  return typeof raw === 'string'
+    ? CONTEXT_STRATEGY_PRESETS.find((candidate) => candidate === raw)
+    : undefined;
+}
+
+function parseAcpStagesValue(raw: unknown): StageTrackingMode | undefined {
+  return typeof raw === 'string'
+    ? STAGE_TRACKING_MODES.find((candidate) => candidate === raw)
+    : undefined;
+}
+
+function readFirstMetaValue(
+  meta: unknown,
+  keys: readonly string[],
+): { readonly key: string; readonly value: unknown } | undefined {
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined;
+  const record = meta as Record<string, unknown>;
+  for (const key of keys) {
+    if (record[key] !== undefined) {
+      return { key, value: record[key] };
+    }
+  }
+  return undefined;
+}
+
+/** `_meta["minimax-code/contextMode"]` / `ncode/contextMode` and `stages`. */
+function parseAcpContextStrategyMeta(meta: unknown): {
+  readonly contextMode?: ContextStrategyPreset;
+  readonly stages?: StageTrackingMode;
+} {
+  const modeEntry = readFirstMetaValue(meta, ACP_CONTEXT_MODE_META_KEYS);
+  let contextMode: ContextStrategyPreset | undefined;
+  if (modeEntry !== undefined) {
+    contextMode = parseAcpContextModeValue(modeEntry.value);
+    if (!contextMode) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...CONTEXT_STRATEGY_PRESETS] },
+        `invalid ${modeEntry.key} (expected graph, fold, or raw)`,
+      );
+    }
+  }
+  const stagesEntry = readFirstMetaValue(meta, ACP_STAGES_META_KEYS);
+  let stages: StageTrackingMode | undefined;
+  if (stagesEntry !== undefined) {
+    stages = parseAcpStagesValue(stagesEntry.value);
+    if (!stages) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...STAGE_TRACKING_MODES] },
+        `invalid ${stagesEntry.key} (expected steer, track, or off)`,
+      );
+    }
+  }
+  return {
+    ...(contextMode !== undefined ? { contextMode } : {}),
+    ...(stages !== undefined ? { stages } : {}),
+  };
 }
 
 /** `session/new` without `_meta` snapshots the process mode (§2.2). */
@@ -3722,7 +3889,12 @@ async function materializePendingRuntimeSession(
   }
   const created = pending.written
     ? await runtime.getSession(sessionId)
-    : await runtime.createSession({ workspaceDir: pending.workspaceDir, sessionId });
+    : await runtime.createSession({
+        workspaceDir: pending.workspaceDir,
+        sessionId,
+        ...(pending.contextMode !== undefined ? { contextMode: pending.contextMode } : {}),
+        ...(pending.stages !== undefined ? { stages: pending.stages } : {}),
+      });
   if (created.sessionId !== sessionId) {
     throw acp.RequestError.internalError(
       undefined,

@@ -1,4 +1,10 @@
 import type * as acp from '@agentclientprotocol/sdk';
+import {
+  CONTEXT_STRATEGY_PRESETS,
+  STAGE_TRACKING_MODES,
+  type ContextStrategyPreset,
+  type StageTrackingMode,
+} from '@mavis/protocol/local';
 
 import {
   formatTuiPermissionMode,
@@ -14,6 +20,8 @@ export const ACP_MODE_PLAN = 'plan';
 export const ACP_CONFIG_PERMISSION_MODE = 'permissionMode';
 export const ACP_CONFIG_MODEL = 'model';
 export const ACP_CONFIG_THINKING_EFFORT = 'thinkingEffort';
+export const ACP_CONFIG_CONTEXT_MODE = 'contextMode';
+export const ACP_CONFIG_STAGES = 'stages';
 
 export interface TuiAcpSessionControlState {
   readonly modes: acp.SessionModeState;
@@ -23,10 +31,16 @@ export interface TuiAcpSessionControlState {
 export async function getTuiAcpSessionControlState(
   runtime: TuiAcpRuntime,
   session: TuiSession,
-  options: { readonly persisted?: boolean } = {},
+  options: {
+    readonly persisted?: boolean;
+    readonly pendingStrategy?: {
+      readonly contextMode?: ContextStrategyPreset;
+      readonly stages?: StageTrackingMode;
+    };
+  } = {},
 ): Promise<TuiAcpSessionControlState> {
   const persisted = options.persisted ?? true;
-  const [planCapabilities, sessionMode, processMode, models] = await Promise.all([
+  const [planCapabilities, sessionMode, processMode, models, sessionStrategy] = await Promise.all([
     runtime.getPlanModeCapabilities().catch(() => ({ entryEnabled: false })),
     // §2.2: ACP Sessions report their OWN bound mode; the process mode is
     // only the fallback for Sessions the runtime holds no entry for.
@@ -37,10 +51,18 @@ export async function getTuiAcpSessionControlState(
     (persisted ? runtime.listModels(session.sessionId) : runtime.listModels()).catch(
       () => [] as TuiModel[],
     ),
+    runtime.getSessionContextStrategy?.(session.sessionId).catch(() => undefined),
   ]);
+  const effectiveStrategy =
+    sessionStrategy || options.pendingStrategy
+      ? {
+          ...sessionStrategy,
+          ...options.pendingStrategy,
+        }
+      : undefined;
   return {
     modes: modeState(session, planCapabilities.entryEnabled),
-    configOptions: configOptions(session, sessionMode ?? processMode, models),
+    configOptions: configOptions(session, sessionMode ?? processMode, models, effectiveStrategy),
   };
 }
 
@@ -70,6 +92,10 @@ export function configOptions(
   session: TuiSession,
   permissionMode: TuiPermissionMode | undefined,
   models: readonly TuiModel[],
+  strategy?: {
+    readonly contextMode?: ContextStrategyPreset;
+    readonly stages?: StageTrackingMode;
+  },
 ): acp.SessionConfigOption[] {
   const options: acp.SessionConfigOption[] = [];
   const permissionOption = permissionModeOption(permissionMode);
@@ -78,6 +104,8 @@ export function configOptions(
   if (modelOption) options.push(modelOption);
   const effortOption = thinkingEffortOption(session, models);
   if (effortOption) options.push(effortOption);
+  options.push(contextModeOption(strategy?.contextMode));
+  options.push(stagesOption(strategy?.stages));
   return options;
 }
 
@@ -157,6 +185,44 @@ function permissionModeOption(
       value: mode,
       name: formatTuiPermissionMode(mode),
     })),
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function contextModeOption(
+  contextMode: ContextStrategyPreset | undefined,
+): acp.SessionConfigOption {
+  const current = CONTEXT_STRATEGY_PRESETS.find((preset) => preset === contextMode) ?? 'graph';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_CONTEXT_MODE,
+    name: 'Context mode',
+    description: 'Context compression strategy: graph (living nested_graph), fold (tree_fold), or raw',
+    currentValue: current,
+    options: [
+      { value: 'graph', name: 'Graph' },
+      { value: 'fold', name: 'Fold' },
+      { value: 'raw', name: 'Raw' },
+    ],
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function stagesOption(
+  stages: StageTrackingMode | undefined,
+): acp.SessionConfigOption {
+  const current = STAGE_TRACKING_MODES.find((mode) => mode === stages) ?? 'steer';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_STAGES,
+    name: 'Stages',
+    description: 'Companion stage progress & steering: steer, track, or off',
+    currentValue: current,
+    options: [
+      { value: 'steer', name: 'Steer' },
+      { value: 'track', name: 'Track' },
+      { value: 'off', name: 'Off' },
+    ],
     _meta: { 'minimax-code/scope': 'session' },
   };
 }

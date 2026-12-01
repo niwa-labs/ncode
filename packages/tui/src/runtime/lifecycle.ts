@@ -103,6 +103,8 @@ export interface CreateTuiRuntimeOptions {
   observability?: TuiObservability;
   permissionMode?: NonNullable<LocalRuntimeConfig['permissionMode']>;
   contextMode?: McodeContextMode;
+  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
+  stages?: import('@mavis/protocol/local').StageTrackingMode;
   /** Process-level `--ptc` override: enables `beta.runCode` without mutating `config.yaml`. */
   ptcLaunchOverride?: boolean;
   lane?: string;
@@ -678,6 +680,8 @@ mcodeToolsReadiness.ensureCommandPath();
         workspaceDir: options.workspaceDir,
         observability,
         ...(options.contextMode ? { contextMode: options.contextMode } : {}),
+        ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
+        ...(options.stages ? { stages: options.stages } : {}),
         onSessionDeleted: browserProvider?.disposeSession
           ? browserProvider.disposeSession.bind(browserProvider)
           : (sessionId) => disposeTuiBrowserSessionStorage(options.dataDir, sessionId),

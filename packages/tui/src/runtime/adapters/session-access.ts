@@ -56,6 +56,8 @@ export class TuiSessionAccess {
       ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
       ...(input.visibility ? { visibility: input.visibility } : {}),
       ...(input.purpose ? { purpose: input.purpose } : {}),
+      ...(input.contextMode !== undefined ? { contextMode: input.contextMode } : {}),
+      ...(input.stages !== undefined ? { stages: input.stages } : {}),
       ...(defaultModel
         ? {
             model: {

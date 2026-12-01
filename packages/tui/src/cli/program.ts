@@ -15,7 +15,9 @@ import {
   PTC_OPTION_DESCRIPTION,
   resolveInteractiveLaunchRequest,
   STAGES_OPTION_DESCRIPTION,
+  type ContextStrategyCliValue,
   type RawTuiInteractiveOptions,
+  type StageTrackingCliValue,
   type TuiInteractiveLaunchRequest,
 } from './contract.js';
 import type { McodeProviderCliRequest } from './provider-command.js';
@@ -65,6 +67,8 @@ export interface CreateTuiProgramOptions {
     noBuiltinTools?: boolean,
     sessionMcpOnly?: boolean,
     ptc?: boolean,
+    contextStrategy?: ContextStrategyCliValue,
+    stages?: StageTrackingCliValue,
   ) => Promise<void>;
   runLogin: (
     region?: MavisRegion,
@@ -151,7 +155,19 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const exec = program.command('exec').description('Run one prompt without starting the TUI');
   applyExecCliContract(exec).action(
     (prompt: string | undefined, commandOptions: RawTuiExecOptions) => {
-      const resolved = inheritSystemPromptOptions(exec, commandOptions);
+      const rootOpts = program.opts<{
+        contextMode?: ContextStrategyCliValue;
+        stages?: StageTrackingCliValue;
+      }>();
+      const resolved = inheritSystemPromptOptions(exec, {
+        ...commandOptions,
+        ...(commandOptions.contextMode === undefined && rootOpts.contextMode !== undefined
+          ? { contextMode: rootOpts.contextMode }
+          : {}),
+        ...(commandOptions.stages === undefined && rootOpts.stages !== undefined
+          ? { stages: rootOpts.stages }
+          : {}),
+      });
       return activeLane
         ? options.runExec(prompt, resolved, activeLane)
         : options.runExec(prompt, resolved);
@@ -198,10 +214,16 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           builtinTools?: boolean;
           sessionMcpOnly?: boolean;
           ptc?: boolean;
+          contextMode?: ContextStrategyCliValue;
+          stages?: StageTrackingCliValue;
         },
         command: Command,
       ) => {
         const runAcp = requireAcpRunner(options);
+        const rootOpts = program.opts<{
+          contextMode?: ContextStrategyCliValue;
+          stages?: StageTrackingCliValue;
+        }>();
         const systemPromptOverrides = resolveSystemPromptOverrides(
           inheritSystemPromptOptions(command, commandOptions),
         );
@@ -210,6 +232,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         const noBuiltinTools = commandOptions.builtinTools === false;
         const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
         const ptc = commandOptions.ptc === true;
+        const contextStrategy = commandOptions.contextMode ?? rootOpts.contextMode;
+        const stages = commandOptions.stages ?? rootOpts.stages;
         return runAcp(
           activeLane,
           systemPromptOverrides,
@@ -218,6 +242,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           noBuiltinTools,
           sessionMcpOnly,
           ptc,
+          contextStrategy,
+          stages,
         );
       },
     );

@@ -1,10 +1,15 @@
 import type { ContextRewriteMode, ContextRewriteTopology } from '@mavis/context-projection';
+import type { ContextStrategyPreset, StageTrackingMode } from '@mavis/protocol/local';
 
 export type ContextRewriteRetention = 'r2' | 'r0';
 export type StructurerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type StructurerBootstrapMode = 'async' | 'sync' | 'off';
-export type ContextStrategyPreset = 'raw' | 'graph' | 'fold';
-export type StageTrackingMode = 'off' | 'track' | 'steer';
+export type { ContextStrategyPreset, StageTrackingMode };
+
+export interface SessionContextStrategyOverride {
+  readonly contextMode?: ContextStrategyPreset;
+  readonly stages?: StageTrackingMode;
+}
 
 export interface SavedThinkerPreference {
   readonly model?: string;
@@ -147,26 +152,33 @@ export function resolveContextStructurerConfig(
   mainModelId: string | undefined,
   env: Readonly<Record<string, string | undefined>> = process.env,
   savedThinker?: SavedThinkerPreference,
+  sessionOverride?: SessionContextStrategyOverride,
 ): ContextStructurerConfig {
   const explicitEnabled = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER);
-  const explicitPreset = parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
-  const explicitStages = parseStageTrackingMode(env.NCODE_STAGES);
+  const effectiveEnabled =
+    sessionOverride?.contextMode !== undefined ? undefined : explicitEnabled;
+  const explicitPreset =
+    sessionOverride?.contextMode ?? parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
+  const explicitStages =
+    sessionOverride?.stages ?? parseStageTrackingMode(env.NCODE_STAGES);
 
   const defaultActive = isFlashDefaultEligibleModel(mainModelId);
   const contextPreset: ContextStrategyPreset =
     explicitPreset ??
-    (explicitEnabled === false ? 'raw' : CONTEXT_STRUCTURER_DEFAULTS.contextPreset);
+    (effectiveEnabled === false ? 'raw' : CONTEXT_STRUCTURER_DEFAULTS.contextPreset);
 
   const rewriteEnabled =
-    explicitEnabled === false
-      ? false
-      : explicitPreset !== undefined
-        ? explicitPreset !== 'raw'
-        : explicitEnabled ?? defaultActive;
+    sessionOverride?.contextMode !== undefined
+      ? sessionOverride.contextMode !== 'raw'
+      : effectiveEnabled === false
+        ? false
+        : explicitPreset !== undefined
+          ? explicitPreset !== 'raw'
+          : effectiveEnabled ?? defaultActive;
 
   const stages: StageTrackingMode =
     explicitStages ??
-    (explicitEnabled === false
+    (effectiveEnabled === false
       ? 'off'
       : rewriteEnabled || defaultActive
         ? CONTEXT_STRUCTURER_DEFAULTS.stages

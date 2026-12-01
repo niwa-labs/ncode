@@ -69,6 +69,8 @@ export interface TuiInteractiveLaunchRequest {
   readonly resumeDraftAfterLogin?: boolean;
   readonly tuiMode?: TuiMode;
   readonly contextMode?: McodeContextMode;
+  readonly contextStrategy?: ContextStrategyCliValue;
+  readonly stages?: StageTrackingCliValue;
   readonly ptc?: boolean;
   readonly lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
@@ -225,6 +227,8 @@ export function resolveInteractiveLaunchRequest(
     ...(commandOptions.continue ? { continueLatestSession: true } : {}),
     ...(commandOptions.tuiMode ? { tuiMode: commandOptions.tuiMode } : {}),
     ...(commandOptions.mode === 'lightweight' ? { contextMode: 'lightweight' as const } : {}),
+    ...(commandOptions.contextMode ? { contextStrategy: commandOptions.contextMode } : {}),
+    ...(commandOptions.stages ? { stages: commandOptions.stages } : {}),
     ...(commandOptions.ptc ? { ptc: true } : {}),
     ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
     ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),

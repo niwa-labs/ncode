@@ -110,6 +110,8 @@ export interface LaunchTuiOptions {
   externalEditorCommand?: string;
   resumeDraftAfterLogin?: boolean;
   contextMode?: McodeContextMode;
+  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
+  stages?: import('@mavis/protocol/local').StageTrackingMode;
   ptc?: boolean;
   lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
@@ -141,6 +143,8 @@ interface RuntimeLifecycleModule {
       surface: 'tui';
       observability: TuiObservability;
       contextMode?: McodeContextMode;
+      contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
+      stages?: import('@mavis/protocol/local').StageTrackingMode;
       ptcLaunchOverride?: boolean;
       lane?: string;
       profile?: string;
@@ -408,6 +412,8 @@ export async function launchTui(
           surface: 'tui',
           observability,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
+          ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
+          ...(options.stages ? { stages: options.stages } : {}),
           ...(options.ptc ? { ptcLaunchOverride: true } : {}),
           ...(bedrockLane ? { lane: bedrockLane } : {}),
           ...(options.profile ? { profile: options.profile } : {}),

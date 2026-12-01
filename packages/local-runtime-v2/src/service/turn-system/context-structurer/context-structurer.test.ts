@@ -10,6 +10,8 @@ import type { PiBeforeLlmCallHook, PiBeforeLlmCallHookInput } from '@mavis/agent
 import {
   ContextStructurerSessionManager,
   createContextStructurerExtension,
+  createSessionContextStrategyFileStore,
+  createSessionContextStrategyRegistry,
   estimateTokens,
   extractMustKeepSteps,
   extractSubtasksFromStructuredOutput,
@@ -1883,5 +1885,82 @@ describe('createContextStructurerExtension', () => {
         llm: { model: fakeModel(), streamFn: streamFn as never },
       }),
     ).rejects.toThrow(/schema validation failed after 3 attempts/);
+  });
+
+  it('honors per-session contextMode/stages overrides over process.env', async () => {
+    const dataDir = createTempDir();
+    const registry = createSessionContextStrategyRegistry({
+      store: createSessionContextStrategyFileStore(dataDir),
+    });
+    registry.set('sess-override-1', { contextMode: 'fold', stages: 'track' });
+    expect(registry.get('sess-override-1')).toEqual({ contextMode: 'fold', stages: 'track' });
+
+    // Persists across registry reload (daemon restart / sidecar).
+    const reloaded = createSessionContextStrategyRegistry({
+      store: createSessionContextStrategyFileStore(dataDir),
+    });
+    expect(reloaded.get('sess-override-1')).toEqual({ contextMode: 'fold', stages: 'track' });
+
+    const resolved = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      {
+        NCODE_CONTEXT_STRUCTURER: '0',
+        NCODE_CONTEXT_MODE: 'raw',
+        NCODE_STAGES: 'off',
+      },
+      undefined,
+      reloaded.get('sess-override-1'),
+    );
+    expect(resolved.enabled).toBe(true);
+    expect(resolved.rewriteEnabled).toBe(true);
+    expect(resolved.contextPreset).toBe('fold');
+    expect(resolved.mode).toBe('tree_fold');
+    expect(resolved.stages).toBe('track');
+
+    // Extension hook honors getSessionStrategyOverride('raw', 'off') even when env enables graph+steer.
+    const manager = new ContextStructurerSessionManager({
+      baseDir: join(dataDir, 'structurer'),
+    });
+    let llmCalls = 0;
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      env: { NCODE_CONTEXT_MODE: 'graph', NCODE_STAGES: 'steer' },
+      getSessionStrategyOverride: (sessionId) =>
+        sessionId === 'sess-raw' ? { contextMode: 'raw', stages: 'off' } : undefined,
+      resolveHelperModel: async () => ({
+        model: fakeModel(),
+        apiKey: 'test-key',
+      }),
+    });
+    let beforeLlmHook: PiBeforeLlmCallHook | undefined;
+    ext.init({
+      on: (eventName: string, handler: unknown) => {
+        if (eventName === 'before_llm_call') {
+          beforeLlmHook = handler as PiBeforeLlmCallHook;
+        }
+      },
+    } as never);
+    const decision = await beforeLlmHook?.({
+      sessionId: 'sess-raw',
+      turnId: 'turn-1',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      canonicalMessages: [{ role: 'user', content: 'hello', timestamp: Date.now() } as AgentMessage],
+      messages: [{ role: 'user', content: 'hello', timestamp: Date.now() } as AgentMessage],
+      tools: [],
+      streamFn: (() => {
+        llmCalls += 1;
+        throw new Error('should not be called in raw+off');
+      }) as never,
+    } as PiBeforeLlmCallHookInput);
+    expect(decision).toEqual({ type: 'continue' });
+    expect(llmCalls).toBe(0);
+
+    reloaded.release('sess-override-1');
+    expect(
+      createSessionContextStrategyRegistry({
+        store: createSessionContextStrategyFileStore(dataDir),
+      }).get('sess-override-1'),
+    ).toBeUndefined();
   });
 });

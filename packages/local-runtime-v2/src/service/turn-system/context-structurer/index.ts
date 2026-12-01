@@ -7,10 +7,18 @@ export {
   type ContextRewriteRetention,
   type ContextStrategyPreset,
   type ContextStructurerConfig,
+  type SessionContextStrategyOverride,
   type StageTrackingMode,
   type StructurerBootstrapMode,
   type StructurerEffort,
 } from './config.js';
+export {
+  createSessionContextStrategyFileStore,
+  createSessionContextStrategyRegistry,
+  type SessionContextStrategyEntry,
+  type SessionContextStrategyRegistry,
+  type SessionContextStrategyStore,
+} from './session-strategy.js';
 export {
   INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,

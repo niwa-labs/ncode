@@ -1,5 +1,6 @@
 import type { TuiAttachment, TuiTransportAttachment } from '../types/invocation.js';
 import type { GlobalThreadGoal } from '@mavis/shared/global-events';
+import type { ContextStrategyPreset, StageTrackingMode } from '@mavis/protocol/local';
 import type {
   TuiCompactionResult,
   TuiMcpServer,
@@ -203,6 +204,8 @@ export interface CreateTuiSessionInput {
    * Session out of `/sessions` and `/resume` without a schema change.
    */
   purpose?: string;
+  contextMode?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
 }
 
 export type TuiSessionMcpServer =
@@ -347,6 +350,25 @@ export interface TuiConfigurationPort extends McodeProviderRuntimePort {
   getSessionPermissionMode?(
     sessionId: string,
   ): Promise<TuiSessionPermissionMode | undefined>;
+  setSessionContextStrategy?(
+    sessionId: string,
+    strategy: {
+      readonly contextMode?: ContextStrategyPreset;
+      readonly stages?: StageTrackingMode;
+    },
+  ): Promise<{
+    readonly contextMode?: ContextStrategyPreset;
+    readonly stages?: StageTrackingMode;
+  }>;
+  getSessionContextStrategy?(
+    sessionId: string,
+  ): Promise<
+    | {
+        readonly contextMode?: ContextStrategyPreset;
+        readonly stages?: StageTrackingMode;
+      }
+    | undefined
+  >;
   /**
    * Per-session built-in tool policy (`minimax-code/toolPolicy`): `bind`
    * rides session/new, load and resume with the client's validated allow

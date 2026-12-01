@@ -225,6 +225,11 @@ import {
   createSessionToolPolicyRegistry,
   type SessionToolPolicyRegistry,
 } from "./service/permission/session-tool-policy.js";
+import {
+  createSessionContextStrategyFileStore,
+  createSessionContextStrategyRegistry,
+  type SessionContextStrategyRegistry,
+} from "./service/turn-system/context-structurer/index.js";
 import { createSessionToolPolicyGuard } from "./application/agent/session-tool-policy-guard.js";
 import { resolvePromptSuggestionEnabled } from "@mavis/config";
 import { createLogger } from "@mavis/logging";
@@ -275,6 +280,12 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
    * child Session creation points (inherit).
    */
   readonly sessionToolPolicy: SessionToolPolicyRegistry;
+  /**
+   * Per-session context-strategy registry (`contextMode` + `stages`):
+   * ONE instance per runtime process, shared by the context structurer,
+   * CliService createSession/sendMessage/set/get, and session deletion.
+   */
+  readonly sessionContextStrategies: SessionContextStrategyRegistry;
   readonly canvas: CanvasService;
   /** Electron-only scheduled execution capability; absent on embedded CLI. */
   readonly cron?: CronService;
@@ -524,6 +535,9 @@ export async function createRuntimeServices(
     store: createSessionToolPolicyFileStore(options.dataDir),
     isTurnActive: (sessionId) => sessionPermissionTurnProbe.read?.(sessionId) === true,
   });
+  const sessionContextStrategies = createSessionContextStrategyRegistry({
+    store: createSessionContextStrategyFileStore(options.dataDir),
+  });
   // W10: the durable orchestration composition (the ONE pi scheduler over the
   // gated SYSTEM storage + the goal/background/cron/roster bridges), with the
   // fail-closed session→conversation resolver minting one pi conversation per
@@ -637,6 +651,7 @@ export async function createRuntimeServices(
     safety,
     sessionPermissionModes,
     sessionToolPolicy,
+    sessionContextStrategies,
     sessionPermissionTurnProbe,
     turnCapabilities,
     agentSessionPorts,
@@ -761,6 +776,7 @@ export async function createRuntimeServices(
     safety,
     sessionPermissionModes,
     sessionToolPolicy,
+    sessionContextStrategies,
     canvas,
     cron: owners.cron?.service,
     ...(cronDelivery ? { cronDelivery } : {}),
@@ -1238,6 +1254,12 @@ interface RuntimeServiceOwnerInitializationInput
   readonly sessionPermissionModes: SessionPermissionModeRegistry;
   /** Built-in tool policy registry — the runtime's ONE instance. */
   readonly sessionToolPolicy: SessionToolPolicyRegistry;
+  /**
+   * Per-session context-strategy registry (`contextMode` + `stages`):
+   * ONE instance per runtime process, shared by the context structurer,
+   * CliService createSession/sendMessage/set/get, and session deletion.
+   */
+  readonly sessionContextStrategies: SessionContextStrategyRegistry;
   /** Late-bound Turn probe feeding the registry's `turn_active` refusal. */
   readonly sessionPermissionTurnProbe: { read?: (sessionId: string) => boolean };
   readonly safety: ContentSafetyService;
@@ -1475,6 +1497,7 @@ async function initializeRuntimeTurnSystem(
           createSessionToolPolicyGuard(input.sessionToolPolicy),
         ),
         sessionToolPolicy: input.sessionToolPolicy,
+        sessionContextStrategies: input.sessionContextStrategies,
         outputTokenCap: goalVerifierOutputTokenCap,
         resolveLlmRetry: () => ({
           observer: llmRetryObserver,
@@ -1594,6 +1617,7 @@ async function initializeRuntimeTurnSystem(
       } finally {
         input.sessionPermissionModes.release(sessionId);
         input.sessionToolPolicy.release(sessionId);
+        input.sessionContextStrategies.release(sessionId);
         sessionCacheWarming.disposeSession(sessionId);
         await dependencies.disposeMcpSession(sessionId);
       }

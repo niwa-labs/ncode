@@ -21,7 +21,11 @@ import {
   type SystemPromptOverrides,
 } from '../cli/system-prompt-options.js';
 import type { TuiExecFormat } from './output.js';
-import type { McodeContextMode } from '@mavis/protocol/local';
+import type {
+  ContextStrategyPreset,
+  McodeContextMode,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 
 export type TuiInputFormat = 'text' | 'json';
 export type TuiPermissionPolicy = 'smart' | 'full' | 'off';
@@ -37,6 +41,8 @@ export interface RawTuiExecOptions extends RawSystemPromptOptions {
   advisor?: string;
   effort?: string;
   mode?: string;
+  contextMode?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
   promptMode?: string;
   session?: string;
   continue?: boolean;
@@ -66,6 +72,8 @@ export interface ResolvedTuiExecInvocation {
   advisor?: string;
   effort?: string;
   contextMode?: McodeContextMode;
+  contextStrategy?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
   promptMode?: 'tui' | 'coding' | 'work';
   sessionId?: string;
   continueSession: boolean;
@@ -224,6 +232,8 @@ export async function resolveTuiExecInvocation(
     ...(advisor === undefined ? {} : { advisor }),
     ...(effort === undefined ? {} : { effort }),
     ...(contextMode === 'lightweight' ? { contextMode } : {}),
+    ...(options.contextMode ? { contextStrategy: options.contextMode } : {}),
+    ...(options.stages ? { stages: options.stages } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
     continueSession: options.continue === true,
     ...(options.ptc ? { ptc: true } : {}),

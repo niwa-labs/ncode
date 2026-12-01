@@ -17,6 +17,7 @@ import { createLogger } from '@mavis/logging';
 import {
   resolveContextStructurerConfig,
   type ContextStructurerConfig,
+  type SessionContextStrategyOverride,
 } from './config.js';
 import {
   ContextStructurerSessionManager,
@@ -65,6 +66,9 @@ export interface ContextStructurerExtensionDeps {
     | Promise<{ readonly model?: string; readonly effort?: string } | undefined>
     | { readonly model?: string; readonly effort?: string }
     | undefined;
+  readonly getSessionStrategyOverride?: (
+    sessionId: string,
+  ) => SessionContextStrategyOverride | undefined;
   readonly onRewriteCommitted?: (event: ContextRewriteTelemetryEvent) => void;
   readonly onActivityChange?: (event: ContextStructurerActivityEvent) => void;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -838,7 +842,13 @@ export function createContextStructurerExtension(
 
       pi.on('before_llm_call', async (hookInput) => {
         const savedThinker = await deps.getSavedThinkerConfig?.();
-        const config = resolveContextStructurerConfig(hookInput.model.id, deps.env, savedThinker);
+        const sessionOverride = deps.getSessionStrategyOverride?.(hookInput.sessionId);
+        const config = resolveContextStructurerConfig(
+          hookInput.model.id,
+          deps.env,
+          savedThinker,
+          sessionOverride,
+        );
         sessionConfigBySession.set(hookInput.sessionId, config);
         if (!config.enabled) return { type: 'continue' };
         const initialUserIdx = hookInput.canonicalMessages.findIndex(isUserMessage);
@@ -1348,10 +1358,12 @@ export function createContextStructurerExtension(
           if (!formatted.text.trim()) return;
 
           const savedThinker = await deps.getSavedThinkerConfig?.();
+          const sessionOverride = deps.getSessionStrategyOverride?.(event.sessionId);
           const freshConfig = resolveContextStructurerConfig(
             lastCtx.hookInput.model.id,
             deps.env,
             savedThinker,
+            sessionOverride,
           );
           if (!freshConfig.enabled) return;
 
