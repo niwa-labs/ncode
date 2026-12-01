@@ -359,17 +359,22 @@ export class ContextStructurerSessionManager {
       );
     }
 
-    const nextHistory: Message[] = [userMsg, assistant];
-    if (extracted) {
-      nextHistory.push({
-        role: 'toolResult',
-        toolCallId: extracted.toolCall.id,
-        toolName: extracted.toolCall.name,
-        content: [{ type: 'text', text: 'Stage plan initialized. Monitoring worker stream.' }],
-        isError: false,
-        timestamp: Date.now(),
-      });
-    }
+    // Store Call #1's stage plan as a clean assistant text turn (without an `init_stage_plan`
+    // toolCall/toolResult pair) because Calls #2+ dynamically switch the active toolset to
+    // `[update_stage_progress, emit_context_*]` — avoids provider HTTP 400 orphan tool-id errors.
+    const nextHistory: Message[] = [
+      userMsg,
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: JSON.stringify(parsed) }],
+        api: assistant.api,
+        provider: assistant.provider,
+        model: assistant.model,
+        usage: assistant.usage,
+        stopReason: 'stop',
+        timestamp: assistant.timestamp,
+      },
+    ];
 
     const { subtasks, outOfScope } = extractStagesFromPlanOutput(parsed);
     const inputTokens =

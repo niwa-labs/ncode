@@ -843,6 +843,16 @@ export class TuiChatController {
     if (this.state.session?.sessionId !== sessionId) return;
     void this.statusMetrics.refreshSessionUsage(sessionId);
     void this.statusMetrics.refreshContext(sessionId);
+    // If the companion's async stage-plan bootstrap finishes a couple seconds after a short turn,
+    // pick up its persisted `context-structurer-latest` record once it lands.
+    if (!this.state.contextSnapshot?.structurer) {
+      const timer = setTimeout(() => {
+        if (this.state.session?.sessionId === sessionId && !this.state.contextSnapshot?.structurer) {
+          void this.statusMetrics.refreshContext(sessionId);
+        }
+      }, 3_500);
+      timer.unref?.();
+    }
   }
 
   private applyLiveContextRewrite(rw: Readonly<Record<string, unknown>>): void {
@@ -949,6 +959,7 @@ export class TuiChatController {
             : undefined);
 
     this.updateState({
+      contextStructurerActivity: 'idle',
       contextSnapshot: {
         status: prev?.status ?? 'live',
         ...(prev?.model ? { model: prev.model } : {}),
@@ -1095,7 +1106,9 @@ export class TuiChatController {
       contextSnapshot: mergedContextSnapshot,
       ...(!sameSession && !('contextStructurerActivity' in patch)
         ? { contextStructurerActivity: 'idle' as const }
-        : {}),
+        : patch.status === 'idle' && !('contextStructurerActivity' in patch)
+          ? { contextStructurerActivity: 'idle' as const }
+          : {}),
       ...(!sameSession && !('sessionUsage' in patch) ? { sessionUsage: undefined } : {}),
     };
     this.notify();
