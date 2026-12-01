@@ -403,10 +403,11 @@ export function extractStagesFromPlanOutput(
         });
       }
       const progressPct = deriveStageProgressPct(s.progress_pct, status, childDoneFlags);
+      const effectiveStatus = progressPct >= 100 ? 'done' : status;
       out.push({
         id: pid,
         title,
-        status,
+        status: effectiveStatus,
         isStage: true,
         progressPct,
       });
@@ -524,12 +525,14 @@ export function extractSubtasksFromStructuredOutput(
         }
       }
       if (title) {
+        const progressPct = deriveStageProgressPct(e.progress_pct, epicStatus, childDoneFlags);
+        const effectiveStatus = progressPct >= 100 ? 'done' : epicStatus;
         out.push({
           id: pid,
           title,
-          status: epicStatus,
+          status: effectiveStatus,
           isStage: true,
-          progressPct: deriveStageProgressPct(e.progress_pct, epicStatus, childDoneFlags),
+          progressPct,
           ...(asStringArray(e.depends_on) ? { dependsOn: asStringArray(e.depends_on) } : {}),
         });
       }

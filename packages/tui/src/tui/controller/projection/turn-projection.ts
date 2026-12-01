@@ -120,12 +120,15 @@ export class TuiTurnProjection {
       return;
     }
     // Avoid duplicating a thinker card that already came from history or a live event
-    // with the exact same rendered summary (for example on session resume refreshContext).
+    // with the same timestamp or rendered summary (for example on session resume or refreshContext).
     const cells = this.transcript.snapshot();
     for (let i = cells.length - 1; i >= 0; i -= 1) {
       const cell = cells[i];
       if (!cell || cell.kind !== 'thinker') continue;
-      if (cell.title === formatted.title && cell.content === formatted.content) {
+      const sameContent = cell.content === formatted.content;
+      const sameMoment =
+        typeof cell.createdAtMs === 'number' && Math.abs(cell.createdAtMs - ts) <= 2_000;
+      if (sameContent || sameMoment) {
         return;
       }
       break;
@@ -333,21 +336,36 @@ export class TuiTurnProjection {
               ? record.tokensAfter
               : undefined;
           const formatted = formatThinkerTranscriptEntry(record, { kind: eventKind });
-          this.transcript.upsert({
-            id: `thinker:${eventTurnId}:${createdAtMs}`,
-            kind: 'thinker',
-            status: 'succeeded',
-            title: formatted.title,
-            content: formatted.content,
-            ...(eventKind === 'context_rewrite' &&
-            tokensBefore !== undefined &&
-            tokensAfter !== undefined
-              ? { tokensBefore, tokensAfter }
-              : {}),
-            turnId: eventTurnId,
-            createdAtMs,
-            updatedAtMs: createdAtMs,
-          });
+          const existingCells = this.transcript.snapshot();
+          let isDuplicate = false;
+          for (let i = existingCells.length - 1; i >= 0; i -= 1) {
+            const cell = existingCells[i];
+            if (!cell || cell.kind !== 'thinker') continue;
+            if (
+              (cell.title === formatted.title && cell.content === formatted.content) ||
+              (typeof cell.createdAtMs === 'number' && Math.abs(cell.createdAtMs - createdAtMs) <= 2_000 && cell.content === formatted.content)
+            ) {
+              isDuplicate = true;
+            }
+            break;
+          }
+          if (!isDuplicate) {
+            this.transcript.upsert({
+              id: `thinker:${eventTurnId}:${createdAtMs}`,
+              kind: 'thinker',
+              status: 'succeeded',
+              title: formatted.title,
+              content: formatted.content,
+              ...(eventKind === 'context_rewrite' &&
+              tokensBefore !== undefined &&
+              tokensAfter !== undefined
+                ? { tokensBefore, tokensAfter }
+                : {}),
+              turnId: eventTurnId,
+              createdAtMs,
+              updatedAtMs: createdAtMs,
+            });
+          }
           this.onContextRewrite?.(record);
           this.todoProjection.applyContextSubtasks(eventTurnId, record.subtasks);
           this.onChange();

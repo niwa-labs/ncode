@@ -90,6 +90,7 @@ export class TuiChatController {
   private notificationBatchDepth = 0;
   private notificationPending = false;
   private latestTodos: readonly TuiTodoItem[] = [];
+  private syncingFromLiveContextRewrite = false;
 
   constructor(private readonly options: CreateTuiChatControllerOptions) {
     this.runtime = options.runtime;
@@ -973,16 +974,21 @@ export class TuiChatController {
               }
             : undefined);
 
-    this.updateState({
-      contextStructurerActivity: 'idle',
-      contextSnapshot: {
-        status: prev?.status ?? 'live',
-        ...(prev?.model ? { model: prev.model } : {}),
-        ...(prev?.compaction ? { compaction: prev.compaction } : {}),
-        ...(contextUsage ? { contextUsage } : {}),
-        structurer,
-      },
-    });
+    this.syncingFromLiveContextRewrite = true;
+    try {
+      this.updateState({
+        contextStructurerActivity: 'idle',
+        contextSnapshot: {
+          status: prev?.status ?? 'live',
+          ...(prev?.model ? { model: prev.model } : {}),
+          ...(prev?.compaction ? { compaction: prev.compaction } : {}),
+          ...(contextUsage ? { contextUsage } : {}),
+          structurer,
+        },
+      });
+    } finally {
+      this.syncingFromLiveContextRewrite = false;
+    }
   }
 
   async requireLoginForAgentAction(): Promise<void> {
@@ -1120,12 +1126,14 @@ export class TuiChatController {
       ) {
         this.turnProjection.applyContextSubtasksSnapshot(mergedStructurer.subtasks);
         if (
+          !this.syncingFromLiveContextRewrite &&
+          !this.activeTurn &&
           'contextSnapshot' in patch &&
           (mergedStructurer.lastRewrittenAtMs ?? 0) > (prevStruct?.lastRewrittenAtMs ?? 0)
         ) {
           this.turnProjection.upsertThinkerSnapshotCell(
             mergedStructurer,
-            this.state.activeTurnId ?? this.state.lastSettledTurn?.turnId ?? 'thinker',
+            this.state.lastSettledTurn?.turnId ?? 'thinker',
           );
         }
       }
@@ -1135,10 +1143,10 @@ export class TuiChatController {
       mergedContextSnapshot.structurer !== this.state.contextSnapshot?.structurer
     ) {
       this.turnProjection.applyContextSubtasksSnapshot(mergedContextSnapshot.structurer.subtasks);
-      if ('contextSnapshot' in patch) {
+      if (!this.syncingFromLiveContextRewrite && !this.activeTurn && 'contextSnapshot' in patch) {
         this.turnProjection.upsertThinkerSnapshotCell(
           mergedContextSnapshot.structurer,
-          this.state.activeTurnId ?? this.state.lastSettledTurn?.turnId ?? 'thinker',
+          this.state.lastSettledTurn?.turnId ?? 'thinker',
         );
       }
     }
