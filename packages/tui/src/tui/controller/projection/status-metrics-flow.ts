@@ -123,7 +123,9 @@ export class TuiStatusMetricsFlow {
       .catch(() => undefined);
     if (!account || refreshSequence !== this.accountRefreshSequence) return;
     if (sessionId && this.options.currentSessionId() !== sessionId) return;
-    this.options.apply({ account });
+    this.options.apply({
+      account: withKnownTokenPlan(this.options.currentAccount(), account),
+    });
   }
 
   refreshCurrent(): void {

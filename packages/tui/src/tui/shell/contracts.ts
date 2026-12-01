@@ -67,6 +67,8 @@ export interface TuiShellState {
   contextUsage?: TuiShellContextUsage;
   /** Latest known companion (2nd session) context structurer snapshot. */
   contextStructurer?: TuiContextStructurerSnapshot;
+  /** Live companion (2nd session) activity phase when Thinker is currently taking a turn. */
+  contextStructurerActivity?: 'planning' | 'updating' | 'structuring' | 'idle';
   /** Current Session window, or the welcome model selection; used when usage omits one. */
   contextWindowTokens?: number;
   /**

@@ -1056,6 +1056,19 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
     sessionManager,
     resolveHelperModel: async ({ sessionId, modelSpec }) =>
       resolveStructurerHelperModel(options, { sessionId, modelSpec }),
+    onActivityChange: (event) => {
+      const timestamp = (options.nowMs ?? Date.now)();
+      options.sessions.stream.write({
+        identity: `context-structurer-status:${event.sessionId}:${event.phase}:${timestamp}`,
+        sessionId: event.sessionId,
+        turnId: event.turnId,
+        kind: 'runtime-event',
+        data: {
+          type: 'context_structurer_status',
+          phase: event.phase,
+        },
+      });
+    },
     onRewriteCommitted: (event) => {
       const timestamp = (options.nowMs ?? Date.now)();
       const isFullRewrite = event.kind === 'context_rewrite';

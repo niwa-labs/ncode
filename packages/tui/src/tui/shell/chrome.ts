@@ -669,81 +669,91 @@ function renderTelemetryBars(
     state.contextUsage !== undefined &&
     Number.isFinite(state.contextUsage.usedTokens) &&
     contextWindowTokens(state) !== undefined;
+  const thinkerBusy =
+    state.contextStructurerActivity !== undefined && state.contextStructurerActivity !== 'idle';
   const hasThinker =
-    state.contextStructurer !== undefined &&
-    state.contextStructurer.usedTokens !== undefined &&
-    Number.isFinite(state.contextStructurer.usedTokens);
+    (state.contextStructurer !== undefined &&
+      state.contextStructurer.usedTokens !== undefined &&
+      Number.isFinite(state.contextStructurer.usedTokens)) ||
+    thinkerBusy;
   const quota = state.tokenPlanQuotaState === 'available' ? state.tokenPlanQuota : undefined;
   const hasFiveHour = quota !== undefined && hasQuotaWindowData(quota.fiveHour);
   const hasWeekly = quota !== undefined && hasQuotaWindowData(quota.weekly);
 
   if (!hasWorker && !hasThinker && !hasFiveHour && !hasWeekly) return [];
 
+  const buildLeft1 = (density: BarDensity) =>
+    hasWorker ? renderWorkerContextBar(state, density) : renderWorkerStandbyBar(state, density);
+  const buildRight1 = (density: BarDensity) =>
+    hasFiveHour && quota
+      ? renderQuotaPaceBar('5h', quota.fiveHour, FIVE_HOUR_WINDOW_MS, density, nowMs)
+      : '';
+  const buildLeft2 = (density: BarDensity) =>
+    state.contextStructurer &&
+    state.contextStructurer.usedTokens !== undefined &&
+    Number.isFinite(state.contextStructurer.usedTokens)
+      ? renderThinkerContextBar(state.contextStructurer, density, state.contextStructurerActivity)
+      : renderThinkerStandbyBar(density, state.contextStructurerActivity);
+  const buildRight2 = (density: BarDensity) =>
+    hasWeekly && quota
+      ? renderQuotaPaceBar('Wk', quota.weekly, WEEKLY_WINDOW_MS, density, nowMs)
+      : '';
+
+  const showRow1 = hasWorker || hasFiveHour || hasThinker;
+  const showRow2 = hasThinker || hasWeekly || (hasWorker && hasFiveHour);
+
+  // Pick ONE shared density so Row 1 (Worker / 5h) and Row 2 (Thinker / Wk) always align column-for-column.
+  const density = pickSharedBarDensity(width, [
+    ...(showRow1 ? [{ left: buildLeft1, right: buildRight1 }] : []),
+    ...(showRow2 ? [{ left: buildLeft2, right: buildRight2 }] : []),
+  ]);
+
   const rows: string[] = [];
-  if (hasWorker || hasFiveHour) {
-    const row1 = composeLeftRightRow(
-      width,
-      (density) => (hasWorker ? renderWorkerContextBar(state, density) : ''),
-      (density) =>
-        hasFiveHour && quota
-          ? renderQuotaPaceBar('5h', quota.fiveHour, FIVE_HOUR_WINDOW_MS, density, nowMs)
-          : '',
-    );
+  if (showRow1) {
+    const row1 = formatLeftRightAtDensity(width, buildLeft1(density), buildRight1(density));
     if (row1) rows.push(row1);
   }
-  if (hasThinker || hasWeekly) {
-    const row2 = composeLeftRightRow(
-      width,
-      (density) =>
-        hasThinker && state.contextStructurer
-          ? renderThinkerContextBar(state.contextStructurer, density)
-          : hasWorker
-            ? renderThinkerStandbyBar(density)
-            : '',
-      (density) =>
-        hasWeekly && quota
-          ? renderQuotaPaceBar('Wk', quota.weekly, WEEKLY_WINDOW_MS, density, nowMs)
-          : '',
-    );
+  if (showRow2) {
+    const row2 = formatLeftRightAtDensity(width, buildLeft2(density), buildRight2(density));
     if (row2) rows.push(row2);
   }
   return rows;
 }
 
-function composeLeftRightRow(
+function pickSharedBarDensity(
   width: number,
-  buildLeft: (density: BarDensity) => string,
-  buildRight: (density: BarDensity) => string,
-): string {
-  const densities: readonly BarDensity[] = ['full', 'compact', 'minimal'];
-  for (const density of densities) {
-    const left = buildLeft(density);
-    const right = buildRight(density);
-    if (!left && !right) return '';
-    if (!right) {
-      if (visibleWidth(left) <= width || density === 'minimal') return fitLine(left, width);
-      continue;
-    }
-    if (!left) {
-      const rightWidth = visibleWidth(right);
-      if (rightWidth <= width) {
-        return `${' '.repeat(Math.max(0, width - rightWidth))}${right}`;
-      }
-      if (density === 'minimal') return fitLine(right, width);
-      continue;
-    }
-    const leftWidth = visibleWidth(left);
-    const rightWidth = visibleWidth(right);
-    if (leftWidth + rightWidth + 2 <= width) {
-      return `${left}${' '.repeat(width - leftWidth - rightWidth)}${right}`;
-    }
+  rowBuilders: readonly {
+    readonly left: (density: BarDensity) => string;
+    readonly right: (density: BarDensity) => string;
+  }[],
+): BarDensity {
+  for (const density of ['full', 'compact', 'minimal'] as const) {
+    const allFit = rowBuilders.every(({ left, right }) => {
+      const l = left(density);
+      const r = right(density);
+      if (l && r) return visibleWidth(l) + visibleWidth(r) + 2 <= width;
+      return visibleWidth(l || r) <= width;
+    });
+    if (allFit) return density;
   }
-  const left = buildLeft('minimal');
-  const right = buildRight('minimal');
-  if (!left) return fitLine(right, width);
+  return 'minimal';
+}
+
+function formatLeftRightAtDensity(width: number, left: string, right: string): string {
+  if (!left && !right) return '';
   if (!right) return fitLine(left, width);
-  const combined = `${left}  ${right}`;
-  return fitLine(combined, width);
+  if (!left) {
+    const rightWidth = visibleWidth(right);
+    return rightWidth <= width
+      ? `${' '.repeat(Math.max(0, width - rightWidth))}${right}`
+      : fitLine(right, width);
+  }
+  const leftWidth = visibleWidth(left);
+  const rightWidth = visibleWidth(right);
+  if (leftWidth + rightWidth + 2 <= width) {
+    return `${left}${' '.repeat(width - leftWidth - rightWidth)}${right}`;
+  }
+  return fitLine(`${left}  ${right}`, width);
 }
 
 function renderWorkerContextBar(state: TuiShellState, density: BarDensity): string {
@@ -761,8 +771,8 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
     density === 'full'
       ? chalk.bold.hex(colors.text)('Worker ')
       : density === 'compact'
-        ? chalk.bold.hex(colors.text)('W1 ')
-        : chalk.bold.hex(colors.text)('W ');
+        ? chalk.bold.hex(colors.text)('W1')
+        : chalk.bold.hex(colors.text)('W');
   const pctColor = pct >= 85 ? COLOR_PACE_CRIT : pct >= 70 ? COLOR_PACE_WARN : colors.text;
   const numbers =
     density === 'minimal'
@@ -773,7 +783,26 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
     density === 'full' && state.contextStructurer && (state.contextStructurer.structuredTokens ?? 0) > 0
       ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(state.contextStructurer.structuredTokens ?? 0)}s`)}${chalk.hex(colors.dim)('/')}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens((state.contextStructurer.rawKeptTokens ?? 0) + (state.contextStructurer.rawTailTokens ?? 0))}r`)}`
       : '';
-  return `${prefix}${bar} ${numbers}${breakdown}`;
+  return `${prefix} ${bar} ${numbers}${breakdown}`;
+}
+
+function renderWorkerStandbyBar(state: TuiShellState, density: BarDensity): string {
+  const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
+  const bar = chalk.hex(COLOR_TRACK)('░'.repeat(cells));
+  const prefix =
+    density === 'full'
+      ? chalk.bold.hex(colors.muted)('Worker ')
+      : density === 'compact'
+        ? chalk.bold.hex(colors.muted)('W1')
+        : chalk.bold.hex(colors.muted)('W');
+  const window = contextWindowTokens(state);
+  const label =
+    window !== undefined
+      ? density === 'minimal'
+        ? `0/${formatCompactTokens(window)}`
+        : `0/${formatCompactTokens(window)} (0%)`
+      : 'standby';
+  return `${prefix} ${bar} ${chalk.hex(colors.dim)(label)}`;
 }
 
 function buildWorkerBarSegments(
@@ -845,9 +874,30 @@ function renderSegmentedBar(
   return `${filledStr}${emptyStr}`;
 }
 
+function formatThinkerActivityBadge(
+  activity: TuiShellState['contextStructurerActivity'],
+  density: BarDensity,
+): string {
+  if (!activity || activity === 'idle') return '';
+  const label =
+    density === 'minimal'
+      ? activity === 'planning'
+        ? 'plan…'
+        : activity === 'updating'
+          ? 'upd…'
+          : 'str…'
+      : activity === 'planning'
+        ? 'planning…'
+        : activity === 'updating'
+          ? 'updating…'
+          : 'structuring…';
+  return `${chalk.bold.hex(COLOR_CTX_STRUCTURED)('●')} ${chalk.hex(COLOR_CTX_STRUCTURED)(label)}`;
+}
+
 function renderThinkerContextBar(
   structurer: TuiContextStructurerSnapshot,
   density: BarDensity,
+  activity?: TuiShellState['contextStructurerActivity'],
 ): string {
   const used = Math.max(0, structurer.usedTokens ?? 0);
   const window =
@@ -871,25 +921,29 @@ function renderThinkerContextBar(
   const bar = barInner;
   const prefix =
     density === 'full'
-      ? chalk.hex(COLOR_CTX_STRUCTURED)('Thinker')
+      ? chalk.bold.hex(COLOR_CTX_STRUCTURED)('Thinker')
       : density === 'compact'
-        ? chalk.hex(COLOR_CTX_STRUCTURED)('M2 ')
-        : chalk.hex(COLOR_CTX_STRUCTURED)('M ');
-  const sep = density === 'full' ? ' ' : '';
+        ? chalk.bold.hex(COLOR_CTX_STRUCTURED)('M2')
+        : chalk.bold.hex(COLOR_CTX_STRUCTURED)('M');
   const numbers =
     density === 'minimal'
       ? chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
-  const extra =
-    density === 'full' && structurer.flushCount > 0
+  const badge = formatThinkerActivityBadge(activity, density);
+  const extra = badge
+    ? `${statusDot()}${badge}`
+    : density === 'full' && structurer.flushCount > 0
       ? chalk.hex(colors.dim)(
           ` · ${structurer.flushCount}f${structurer.rolloverCount ? `/${structurer.rolloverCount}r` : ''}`,
         )
       : '';
-  return `${prefix}${sep}${bar} ${numbers}${extra}`;
+  return `${prefix} ${bar} ${numbers}${extra}`;
 }
 
-function renderThinkerStandbyBar(density: BarDensity): string {
+function renderThinkerStandbyBar(
+  density: BarDensity,
+  activity?: TuiShellState['contextStructurerActivity'],
+): string {
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
   const rolloverTickIdx = Math.floor(cells * 0.5);
   let barInner = '';
@@ -897,13 +951,16 @@ function renderThinkerStandbyBar(density: BarDensity): string {
     barInner += i === rolloverTickIdx ? chalk.hex(colors.dim)('┃') : chalk.hex(COLOR_TRACK)('░');
   }
   const bar = barInner;
+  const badge = formatThinkerActivityBadge(activity, density);
+  const isBusy = badge.length > 0;
   const prefix =
     density === 'full'
-      ? chalk.hex(colors.muted)('Thinker ')
+      ? chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('Thinker')
       : density === 'compact'
-        ? chalk.hex(colors.muted)('M2 ')
-        : chalk.hex(colors.muted)('M ');
-  return `${prefix}${bar} ${chalk.hex(colors.dim)(density === 'minimal' ? 'idle' : 'standby')}`;
+        ? chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M2')
+        : chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M');
+  const tail = badge || chalk.hex(colors.dim)(density === 'minimal' ? 'idle' : 'standby');
+  return `${prefix} ${bar} ${tail}`;
 }
 
 function hasQuotaWindowData(window: TuiTokenPlanQuotaWindow | undefined): boolean {
@@ -959,15 +1016,18 @@ function renderQuotaPaceBar(
     }
   }
   const bar = barInner;
-  const remText = Number.isInteger(rawRem) ? `${rawRem}%` : `${rawRem.toFixed(1)}%`;
+  const remRaw = Number.isInteger(rawRem) ? `${rawRem}%` : `${rawRem.toFixed(1)}%`;
+  const remPadded = `${remRaw} rem`.padStart(9);
+  const resetStr =
+    remainingMs !== undefined ? formatQuotaResetDuration(remainingMs, label === 'Wk') : '';
   const resetText =
-    remainingMs !== undefined && density !== 'minimal'
-      ? `${statusDot()}${chalk.hex(colors.dim)(formatQuotaResetDuration(remainingMs, label === 'Wk'))}`
+    density !== 'minimal'
+      ? `${statusDot()}${chalk.hex(colors.dim)((resetStr || '--').padEnd(7))}`
       : '';
   const suffix =
     density === 'minimal'
-      ? chalk.hex(fillColor)(remText)
-      : `${chalk.hex(fillColor)(`${remText} rem`)}${resetText}`;
+      ? chalk.hex(fillColor)(remRaw.padStart(5))
+      : `${chalk.hex(fillColor)(remPadded)}${resetText}`;
   return `${tag}${bar} ${suffix}`;
 }
 

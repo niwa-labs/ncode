@@ -27,6 +27,7 @@ export interface TuiChatSnapshot {
   account?: TuiAccountStatus;
   sessionUsage?: TuiSessionUsageSummary;
   contextSnapshot?: TuiContextSnapshotResponse;
+  contextStructurerActivity?: 'planning' | 'updating' | 'structuring' | 'idle';
   activeTurnId?: string;
   cancelling?: boolean;
   retiringTurnId?: string;

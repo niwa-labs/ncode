@@ -12,7 +12,7 @@ import type { TranscriptAttachment, TranscriptUserPresentation } from '../transc
 import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from '../../product-context.js';
 import { TuiTurnProjection } from './projection/turn-projection.js';
 import type { OptimisticUserCommitMode } from './projection/turn-projection.js';
-import { TuiStatusMetricsFlow } from './projection/status-metrics-flow.js';
+import { TuiStatusMetricsFlow, withKnownTokenPlan } from './projection/status-metrics-flow.js';
 import { TuiTurnOutputRate } from './projection/turn-output-rate.js';
 import {
   cloneAccountStatus,
@@ -115,6 +115,8 @@ export class TuiChatController {
       onChange: () => this.notify(),
       onTodoChange: options.onTodoChange,
       onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),
+      onContextStructurerActivity: (phase) =>
+        this.updateState({ contextStructurerActivity: phase }),
     });
     this.runtimeTurnSettlement = new TuiRuntimeTurnSettlement({
       turnProjection: this.turnProjection,
@@ -1052,15 +1054,49 @@ export class TuiChatController {
   private updateState(patch: Partial<TuiChatSnapshot>): void {
     const currentSessionId = this.state.session?.sessionId;
     const nextSessionId = 'session' in patch ? patch.session?.sessionId : currentSessionId;
+    const sameSession = currentSessionId === nextSessionId;
+
+    const mergedAccount =
+      'account' in patch && patch.account
+        ? withKnownTokenPlan(this.state.account, patch.account)
+        : 'account' in patch
+          ? patch.account
+          : this.state.account;
+
+    let mergedContextSnapshot =
+      'contextSnapshot' in patch
+        ? patch.contextSnapshot
+        : sameSession
+          ? this.state.contextSnapshot
+          : undefined;
+    if (sameSession && mergedContextSnapshot && this.state.contextSnapshot) {
+      const prevSnap = this.state.contextSnapshot;
+      const nextSnap = mergedContextSnapshot;
+      const prevStruct = prevSnap.structurer;
+      const nextStruct = nextSnap.structurer;
+      const keepPrevStruct =
+        prevStruct !== undefined &&
+        (nextStruct === undefined ||
+          ((prevStruct.lastRewrittenAtMs ?? 0) > (nextStruct.lastRewrittenAtMs ?? 0) &&
+            prevStruct.flushCount >= nextStruct.flushCount));
+      const mergedStructurer = keepPrevStruct ? prevStruct : nextStruct;
+      const mergedContextUsage = nextSnap.contextUsage ?? prevSnap.contextUsage;
+      mergedContextSnapshot = {
+        ...nextSnap,
+        ...(mergedContextUsage ? { contextUsage: mergedContextUsage } : {}),
+        ...(mergedStructurer ? { structurer: mergedStructurer } : {}),
+      };
+    }
+
     this.state = {
       ...this.state,
       ...patch,
-      ...(currentSessionId !== nextSessionId && !('sessionUsage' in patch)
-        ? { sessionUsage: undefined }
+      account: mergedAccount,
+      contextSnapshot: mergedContextSnapshot,
+      ...(!sameSession && !('contextStructurerActivity' in patch)
+        ? { contextStructurerActivity: 'idle' as const }
         : {}),
-      ...(currentSessionId !== nextSessionId && !('contextSnapshot' in patch)
-        ? { contextSnapshot: undefined }
-        : {}),
+      ...(!sameSession && !('sessionUsage' in patch) ? { sessionUsage: undefined } : {}),
     };
     this.notify();
   }

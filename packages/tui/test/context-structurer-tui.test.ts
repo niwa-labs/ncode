@@ -250,7 +250,10 @@ describe('context-structurer TUI surface', () => {
     const rowThinker = plainLines.find((l) => l.includes('Thinker') && l.includes('Wk'));
     expect(rowWorker).toBeDefined();
     expect(rowThinker).toBeDefined();
-    // Contexts on the left, usage bars on the right!
+    // Contexts on the left, usage bars on the right, AND exact vertical column alignment!
+    expect(rowWorker!.indexOf('Worker')).toBe(0);
+    expect(rowThinker!.indexOf('Thinker')).toBe(0);
+    expect(rowWorker!.indexOf('5h')).toBe(rowThinker!.indexOf('Wk'));
     expect(rowWorker!.indexOf('Worker')).toBeLessThan(rowWorker!.indexOf('5h'));
     expect(rowThinker!.indexOf('Thinker')).toBeLessThan(rowThinker!.indexOf('Wk'));
     // Pace markers (`┃`) present on 5h, Weekly, and Thinker (50% rollover)!

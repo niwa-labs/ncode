@@ -31,6 +31,13 @@ export const STAGE_PLAN_CUSTOM_TYPE = 'context_stage_plan';
 export const STAGE_GUIDANCE_CUSTOM_TYPE = 'context_stage_guidance';
 
 export type ContextRewriteEventKind = 'stage_plan' | 'stage_update' | 'context_rewrite';
+export type ContextStructurerActivityPhase = 'planning' | 'updating' | 'structuring' | 'idle';
+
+export interface ContextStructurerActivityEvent {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly phase: ContextStructurerActivityPhase;
+}
 
 export interface ContextRewriteTelemetryEvent {
   readonly kind: ContextRewriteEventKind;
@@ -53,6 +60,7 @@ export interface ContextStructurerExtensionDeps {
   }) => Promise<{ readonly model: Model<Api>; readonly apiKey?: string; readonly headers?: Record<string, string> } | undefined>;
   readonly getWorkspaceDir?: (sessionId: string) => string | undefined;
   readonly onRewriteCommitted?: (event: ContextRewriteTelemetryEvent) => void;
+  readonly onActivityChange?: (event: ContextStructurerActivityEvent) => void;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -63,6 +71,7 @@ interface PendingRewriteJob {
   readonly tokensBefore: number;
   readonly promise: Promise<StructurerFlushResult | undefined>;
   result?: StructurerFlushResult;
+  telemetryEmitted?: boolean;
 }
 
 const TODO_WRITE_TOOL_RE = /^(todo_?write|todowrite)$/i;
@@ -483,15 +492,14 @@ export function createContextStructurerExtension(
   const lastDeliveredGuidance = new Map<string, string>();
   const deliveredStagePlan = new Set<string>();
 
-  function buildStageOnlyCommitDecision(input: {
+  function emitStageTelemetryNow(input: {
     readonly kind: 'stage_plan' | 'stage_update';
     readonly hookInput: PiBeforeLlmCallHookInput;
-    readonly config: ContextStructurerConfig;
     readonly flush: StructurerFlushResult;
     readonly snapshotEntryId: string;
     readonly tokensBefore: number;
-  }): PiBeforeLlmCallHookDecision {
-    const { kind, hookInput, config, flush, snapshotEntryId, tokensBefore } = input;
+  }): void {
+    const { kind, hookInput, flush, snapshotEntryId, tokensBefore } = input;
     const contextWindowTokens = hookInput.model.contextWindow || 200_000;
     const currentTokens = estimateTokens(hookInput.canonicalMessages);
     const hasRewriteBlock = flush.state.blocks.length > 0;
@@ -541,6 +549,21 @@ export function createContextStructurerExtension(
       latencyMs: flush.latencyMs,
       rolledOver: flush.rolledOver,
     });
+  }
+
+  function buildStageOnlyCommitDecision(input: {
+    readonly kind: 'stage_plan' | 'stage_update';
+    readonly hookInput: PiBeforeLlmCallHookInput;
+    readonly config: ContextStructurerConfig;
+    readonly flush: StructurerFlushResult;
+    readonly snapshotEntryId: string;
+    readonly tokensBefore: number;
+    readonly skipTelemetry?: boolean;
+  }): PiBeforeLlmCallHookDecision {
+    const { kind, hookInput, config, flush, snapshotEntryId, tokensBefore, skipTelemetry } = input;
+    if (!skipTelemetry) {
+      emitStageTelemetryNow({ kind, hookInput, flush, snapshotEntryId, tokensBefore });
+    }
 
     if (config.stages !== 'steer') {
       return { type: 'continue' };
@@ -719,6 +742,7 @@ export function createContextStructurerExtension(
         flush: result,
         snapshotEntryId: job.snapshotEntryId,
         tokensBefore: job.tokensBefore,
+        skipTelemetry: job.telemetryEmitted === true,
       });
     }
     return buildCommitDecision({
@@ -816,6 +840,11 @@ export function createContextStructurerExtension(
           const llm = await resolveLlmEnv();
 
           const runBootstrap = async (): Promise<StructurerFlushResult | undefined> => {
+            deps.onActivityChange?.({
+              sessionId: hookInput.sessionId,
+              turnId: hookInput.turnId,
+              phase: 'planning',
+            });
             try {
               return await deps.sessionManager.bootstrapStagePlan({
                 mainSessionId: hookInput.sessionId,
@@ -831,6 +860,12 @@ export function createContextStructurerExtension(
                 error: error instanceof Error ? error.message : String(error),
               });
               return undefined;
+            } finally {
+              deps.onActivityChange?.({
+                sessionId: hookInput.sessionId,
+                turnId: hookInput.turnId,
+                phase: 'idle',
+              });
             }
           };
 
@@ -855,6 +890,14 @@ export function createContextStructurerExtension(
             promise: runBootstrap().then((res) => {
               if (res) {
                 job.result = res;
+                job.telemetryEmitted = true;
+                emitStageTelemetryNow({
+                  kind: 'stage_plan',
+                  hookInput,
+                  flush: res,
+                  snapshotEntryId: firstUserEntryId ?? 'msg_1',
+                  tokensBefore,
+                });
               } else if (inflight.get(hookInput.sessionId) === job) {
                 inflight.delete(hookInput.sessionId);
               }
@@ -927,6 +970,11 @@ export function createContextStructurerExtension(
 
         if (shouldRunStageUpdate) {
           const runStageUpdate = async (): Promise<StructurerFlushResult | undefined> => {
+            deps.onActivityChange?.({
+              sessionId: hookInput.sessionId,
+              turnId: hookInput.turnId,
+              phase: 'updating',
+            });
             try {
               return await deps.sessionManager.updateStageProgress({
                 mainSessionId: hookInput.sessionId,
@@ -945,6 +993,12 @@ export function createContextStructurerExtension(
                 error: error instanceof Error ? error.message : String(error),
               });
               return undefined;
+            } finally {
+              deps.onActivityChange?.({
+                sessionId: hookInput.sessionId,
+                turnId: hookInput.turnId,
+                phase: 'idle',
+              });
             }
           };
 
@@ -969,6 +1023,14 @@ export function createContextStructurerExtension(
             promise: runStageUpdate().then((res) => {
               if (res) {
                 job.result = res;
+                job.telemetryEmitted = true;
+                emitStageTelemetryNow({
+                  kind: 'stage_update',
+                  hookInput,
+                  flush: res,
+                  snapshotEntryId,
+                  tokensBefore,
+                });
               } else if (inflight.get(hookInput.sessionId) === job) {
                 inflight.delete(hookInput.sessionId);
               }
@@ -980,6 +1042,11 @@ export function createContextStructurerExtension(
         }
 
         const runFlush = async (): Promise<StructurerFlushResult | undefined> => {
+          deps.onActivityChange?.({
+            sessionId: hookInput.sessionId,
+            turnId: hookInput.turnId,
+            phase: 'structuring',
+          });
           try {
             return await deps.sessionManager.flushDelta({
               mainSessionId: hookInput.sessionId,
@@ -998,6 +1065,12 @@ export function createContextStructurerExtension(
               error: error instanceof Error ? error.message : String(error),
             });
             return undefined;
+          } finally {
+            deps.onActivityChange?.({
+              sessionId: hookInput.sessionId,
+              turnId: hookInput.turnId,
+              phase: 'idle',
+            });
           }
         };
 

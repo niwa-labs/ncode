@@ -29,6 +29,7 @@ interface TuiTurnProjectionOptions {
   onChange: () => void;
   onTodoChange?: (items: readonly TuiTodoItem[]) => void;
   onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
+  onContextStructurerActivity?: (phase: 'planning' | 'updating' | 'structuring' | 'idle') => void;
 }
 
 export class TuiTurnProjection {
@@ -38,6 +39,9 @@ export class TuiTurnProjection {
   private readonly now: () => number;
   private readonly onChange: () => void;
   private readonly onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
+  private readonly onContextStructurerActivity?: (
+    phase: 'planning' | 'updating' | 'structuring' | 'idle',
+  ) => void;
   private readonly toolProjection: TuiToolProjection;
   private readonly todoProjection: TuiTodoProjection;
   private readonly userProjection: TuiUserProjection;
@@ -48,6 +52,7 @@ export class TuiTurnProjection {
     this.now = options.now;
     this.onChange = options.onChange;
     this.onContextRewrite = options.onContextRewrite;
+    this.onContextStructurerActivity = options.onContextStructurerActivity;
     this.toolProjection = new TuiToolProjection(options.transcript);
     this.todoProjection = new TuiTodoProjection(options.onTodoChange ?? (() => undefined));
     this.userProjection = new TuiUserProjection(options.transcript);
@@ -227,6 +232,17 @@ export class TuiTurnProjection {
         this.todoProjection.apply(eventTurnId, event.data)
       ) {
         this.onChange();
+      }
+      if (event.eventType === 'context_structurer_status') {
+        const rawPhase = event.data.phase;
+        if (
+          rawPhase === 'planning' ||
+          rawPhase === 'updating' ||
+          rawPhase === 'structuring' ||
+          rawPhase === 'idle'
+        ) {
+          this.onContextStructurerActivity?.(rawPhase);
+        }
       }
       if (event.eventType === 'context_rewrite') {
         const rw = event.data.contextRewrite;
