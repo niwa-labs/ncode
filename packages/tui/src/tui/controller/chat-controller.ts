@@ -850,15 +850,23 @@ export class TuiChatController {
     this.statusMetrics.refreshCurrent();
   }
 
+  applyFetchedContextSnapshot(
+    sessionId: string,
+    contextSnapshot: TuiChatSnapshot['contextSnapshot'],
+  ): void {
+    if (!contextSnapshot || this.state.session?.sessionId !== sessionId) return;
+    this.updateState({ contextSnapshot });
+  }
+
   refreshSessionUsageNow(sessionId: string): void {
     if (this.state.session?.sessionId !== sessionId) return;
     void this.statusMetrics.refreshSessionUsage(sessionId);
     void this.statusMetrics.refreshContext(sessionId);
     // Companion post-turn sync (`turn_end` push or initial bootstrap) settles a few seconds after
     // the main turn finishes; refresh context so Thinker tokens, transcript card, drawer, and /stages catch up.
-    for (const delayMs of [3_500, 10_000, 22_000, 35_000]) {
+    for (const delayMs of [3_500, 10_000, 22_000, 35_000, 60_000, 90_000]) {
       const timer = setTimeout(() => {
-        if (this.state.session?.sessionId === sessionId) {
+        if (this.state.session?.sessionId === sessionId && !this.activeTurn) {
           void this.statusMetrics.refreshContext(sessionId);
         }
       }, delayMs);

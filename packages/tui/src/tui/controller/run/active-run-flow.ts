@@ -370,6 +370,7 @@ export class TuiActiveRunFlow {
       if (!this.isCurrentContextInspection(panel)) {
         return;
       }
+      this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, response);
       const reconciled = reconcileContextSnapshots(
         this.options.controller.snapshot().contextSnapshot,
         response,
@@ -441,6 +442,7 @@ export class TuiActiveRunFlow {
         return;
       }
       if (!this.isCurrentContextInspection(panel)) return;
+      this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, response);
       const latestSnap = this.options.controller.snapshot();
       const structurer = response.structurer ?? latestSnap.contextSnapshot?.structurer;
       const refreshedContent = formatTuiStagesInspection({
