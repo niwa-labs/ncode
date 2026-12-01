@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { projectTuiContextSnapshot } from '../src/runtime/projections/context-snapshot.js';
+import {
+  projectTuiContextSnapshot,
+  reconcileContextSnapshots,
+} from '../src/runtime/projections/context-snapshot.js';
 import { normalizeTuiMessage } from '../src/runtime/stream-events.js';
 import { ContextVisualization } from '../src/tui/transcript/context-visualization.js';
 import {
@@ -368,5 +371,85 @@ describe('context-structurer TUI surface', () => {
     expect(rowWorker).toContain('79.7k/1M (8%)');
     expect(rowWorker).toContain('7k graph · 72.7k raw');
     expect(rowWorker).not.toContain('535k raw');
+  });
+
+  it('reconciles stale persisted getContextSnapshot() with live status-bar contextSnapshot so /context matches status bar', () => {
+    const liveStatusSnapshot = {
+      status: 'stale' as const,
+      model: { provider: 'minimax', id: 'MiniMax-M3.1-Flash', contextWindow: 1_000_000 },
+      contextUsage: {
+        contextWindowTokens: 1_000_000,
+        usedTokens: 49_700,
+        totalCountSource: 'LOCAL_ESTIMATE' as const,
+        components: [{ kind: 'MESSAGES' as const, tokens: 49_700 }],
+      },
+      structurer: {
+        sessionId: 'mvs_struct_live',
+        mode: 'living' as const,
+        topology: 'nested_graph' as const,
+        flushCount: 3,
+        rolloverCount: 1,
+        usedTokens: 38_500,
+        contextWindowTokens: 200_000,
+        structuredTokens: 2_300,
+        rawKeptTokens: 0,
+        rawTailTokens: 47_400,
+        lastRewrittenAtMs: 2_000,
+        subtasks: [],
+      },
+    };
+
+    const staleFetchedSnapshot = {
+      status: 'stale' as const,
+      model: { provider: 'minimax', id: 'MiniMax-M3.1-Flash', contextWindow: 1_000_000 },
+      contextUsage: {
+        contextWindowTokens: 1_000_000,
+        usedTokens: 5_900,
+        totalCountSource: 'LOCAL_ESTIMATE' as const,
+        components: [{ kind: 'MESSAGES' as const, tokens: 5_900 }],
+      },
+      structurer: {
+        sessionId: 'mvs_struct_live',
+        mode: 'living' as const,
+        topology: 'nested_graph' as const,
+        flushCount: 2,
+        rolloverCount: 0,
+        usedTokens: 70_200,
+        contextWindowTokens: 200_000,
+        structuredTokens: 2_000,
+        rawKeptTokens: 0,
+        rawTailTokens: 3_900,
+        lastRewrittenAtMs: 1_000,
+        subtasks: [],
+      },
+    };
+
+    const reconciled = reconcileContextSnapshots(liveStatusSnapshot, staleFetchedSnapshot);
+    expect(reconciled.contextUsage?.usedTokens).toBe(49_700);
+    expect(reconciled.structurer?.usedTokens).toBe(38_500);
+
+    const inspection = createTuiContextInspection(reconciled);
+    expect(inspection?.visualization).toBeDefined();
+    const renderedContext = new ContextVisualization(inspection!.visualization!)
+      .render(100)
+      .map(stripAnsi)
+      .join('\n');
+    const renderedBar = new TuiStatusLine({
+      version: '0.1.4',
+      workspace: '/Users/dev/ncode',
+      homeDir: '/Users/dev',
+      runtimeStatus: 'ready',
+      model: 'minimax/MiniMax-M3.1-Flash',
+      contextUsage: reconciled.contextUsage,
+      contextStructurer: reconciled.structurer,
+    })
+      .render(140)
+      .map(stripAnsi)
+      .join('\n');
+
+    expect(renderedContext).toContain('49.7k/1m');
+    expect(renderedBar).toContain('49.7k/1M');
+    expect(renderedContext).toContain('38.5k/200k');
+    expect(renderedBar).toContain('38.5k/200k');
   });
 });

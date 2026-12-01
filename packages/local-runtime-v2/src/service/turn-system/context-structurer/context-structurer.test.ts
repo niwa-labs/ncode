@@ -14,6 +14,7 @@ import {
   extractMustKeepSteps,
   extractSubtasksFromStructuredOutput,
   resolveContextStructurerConfig,
+  validateAndNormalizeStructurerPayload,
   type ContextRewriteTelemetryEvent,
 } from './index.js';
 
@@ -277,25 +278,65 @@ describe('ContextStructurerSessionManager', () => {
 
     const { streamFn } = makeFakeStreamFn([
       {
-        toolName: 'emit_file_map',
+        toolName: 'emit_context_nested_graph',
         args: {
-          goal: 'Fix auth retry',
-          files: [{ path: 'src/auth.ts', status: 'read', facts: ['L42 checks 401'] }],
-          subtasks: [{ id: 'T1', title: 'Read auth.ts', status: 'done' }],
+          global_constraints: ['Fix auth retry'],
+          epics: [
+            {
+              id: 'E1',
+              title: 'Auth retry',
+              status: 'in_progress',
+              subtasks: [
+                {
+                  id: 'T1',
+                  title: 'Read auth.ts',
+                  status: 'done',
+                  done: true,
+                  touches_files: ['src/auth.ts'],
+                  facts_and_edits: ['L42 checks 401'],
+                },
+              ],
+            },
+          ],
+          code_relations: [],
+          dead_ends_and_do_not_repeat: [],
           must_keep_steps: ['S01'],
         },
         inputTokens: 12_000,
         outputTokens: 1_200,
       },
       {
-        toolName: 'emit_file_map',
+        toolName: 'emit_context_nested_graph',
         args: {
-          goal: 'Fix auth retry',
-          files: [{ path: 'src/auth.ts', status: 'edited', facts: ['Added retry cap'] }],
-          subtasks: [
-            { id: 'T1', title: 'Read auth.ts', status: 'done' },
-            { id: 'T2', title: 'Edit auth.ts', status: 'done' },
+          global_constraints: ['Fix auth retry'],
+          epics: [
+            {
+              id: 'E1',
+              title: 'Auth retry',
+              status: 'done',
+              progress_pct: 100,
+              subtasks: [
+                {
+                  id: 'T1',
+                  title: 'Read auth.ts',
+                  status: 'done',
+                  done: true,
+                  touches_files: ['src/auth.ts'],
+                  facts_and_edits: ['L42 checks 401'],
+                },
+                {
+                  id: 'T2',
+                  title: 'Edit auth.ts',
+                  status: 'done',
+                  done: true,
+                  touches_files: ['src/auth.ts'],
+                  facts_and_edits: ['Added retry cap'],
+                },
+              ],
+            },
           ],
+          code_relations: [],
+          dead_ends_and_do_not_repeat: [],
           must_keep_steps: ['S02'],
         },
         // Trigger self-rollover (> 50% of 100k window)
@@ -368,13 +409,13 @@ describe('ContextStructurerSessionManager', () => {
     const dir = createTempDir();
     const manager = new ContextStructurerSessionManager({ stateDir: dir });
     const { streamFn } = makeFakeStreamFn([
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step1', status: 'done' }] } },
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step2', status: 'done' }] } },
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'summ12', status: 'done' }] } },
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step3', status: 'in_progress' }] } },
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step4', status: 'in_progress' }] } },
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'summ14', status: 'done' }] } },
-      { toolName: 'emit_file_map', args: { goal: 'g', modules_and_files: [], verification_and_remaining_queue: [{ step: 'step5', status: 'todo' }] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'step1', status: 'done', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'step2', status: 'done', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'summ12', status: 'done', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'step3', status: 'in_progress', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'step4', status: 'in_progress', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'summ14', status: 'done', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
+      { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'step5', status: 'todo', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
     ]);
     const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
       NCODE_CONTEXT_STRUCTURER_MODE: 'tree_fold',
@@ -421,17 +462,21 @@ describe('createContextStructurerExtension', () => {
 
     const { streamFn } = makeFakeStreamFn([
       {
-        toolName: 'emit_nested_graph',
+        toolName: 'emit_context_nested_graph',
         args: {
-          goal: 'Fix auth retry',
+          global_constraints: ['Fix auth retry'],
           epics: [
             {
               id: 'E1',
               title: 'Auth retry fix',
               status: 'in_progress',
-              subtasks: [{ id: 'S1', title: 'Run pytest', status: 'todo' }],
+              subtasks: [
+                { id: 'S1', title: 'Run pytest', status: 'todo', facts_and_edits: [] },
+              ],
             },
           ],
+          code_relations: [],
+          dead_ends_and_do_not_repeat: [],
           must_keep_steps: ['S02'],
         },
       },
@@ -763,6 +808,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Inspect repo and write summary',
           stages: [
             {
               id: 'ST1',
@@ -780,6 +826,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'A2', title: 'Reply to user', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
       {
@@ -806,6 +853,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Second task',
           stages: [
             {
               id: 'ST1',
@@ -815,6 +863,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'B1', title: 'Complete step', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
     ]);
@@ -934,6 +983,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Analyze large report',
           stages: [
             {
               id: 'S1',
@@ -943,19 +993,29 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S1.1', title: 'Read full output', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
       // 2. turn_end flushDelta (because flushTokens=1000 threshold is met!)
       {
         toolName: 'emit_context_nested_graph',
         args: {
+          global_constraints: [],
           epics: [
             {
               id: 'S1',
               title: 'Analyze large report',
               status: 'done',
               progress_pct: 100,
-              subtasks: [{ id: 'S1.1', title: 'Read full output', status: 'done', done: true }],
+              subtasks: [
+                {
+                  id: 'S1.1',
+                  title: 'Read full output',
+                  status: 'done',
+                  done: true,
+                  facts_and_edits: [],
+                },
+              ],
             },
           ],
           code_relations: [],
@@ -967,6 +1027,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Follow-up deployment task',
           stages: [
             {
               id: 'F1',
@@ -976,6 +1037,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'F1.1', title: 'Deploy artifact', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
     ]);
@@ -1112,6 +1174,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Initial work',
           stages: [
             {
               id: 'S1',
@@ -1121,18 +1184,22 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S1.1', title: 'Step 1', done: true }],
             },
           ],
+          out_of_scope: [],
         },
       },
       {
         toolName: 'emit_context_nested_graph',
         args: {
+          global_constraints: [],
           epics: [
             {
               id: 'S1',
               title: 'Initial work',
               status: 'done',
               progress_pct: 100,
-              subtasks: [{ id: 'S1.1', title: 'Step 1', status: 'done', done: true }],
+              subtasks: [
+                { id: 'S1.1', title: 'Step 1', status: 'done', done: true, facts_and_edits: [] },
+              ],
             },
           ],
           code_relations: [],
@@ -1143,6 +1210,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Follow-up stage',
           stages: [
             {
               id: 'S2',
@@ -1152,6 +1220,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S2.1', title: 'Step 2', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
     ]);
@@ -1270,6 +1339,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Inspect screenshot',
           stages: [
             {
               id: 'S1',
@@ -1279,6 +1349,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S1.1', title: 'Read screenshot', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
       {
@@ -1369,6 +1440,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Analyze logs',
           stages: [
             {
               id: 'S1',
@@ -1378,6 +1450,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S1.1', title: 'Extract archive', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
       {
@@ -1397,6 +1470,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Follow-up check',
           stages: [
             {
               id: 'S2',
@@ -1406,6 +1480,7 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S2.1', title: 'Verify fix', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
       {
@@ -1563,6 +1638,7 @@ describe('createContextStructurerExtension', () => {
       {
         toolName: 'init_stage_plan',
         args: {
+          request_summary: 'Do work',
           stages: [
             {
               id: 'S1',
@@ -1572,11 +1648,13 @@ describe('createContextStructurerExtension', () => {
               steps: [{ id: 'S1.1', title: 'Step 1', done: false }],
             },
           ],
+          out_of_scope: [],
         },
       },
       {
         toolName: 'emit_context_nested_graph',
         args: {
+          global_constraints: [],
           epics: [],
           code_relations: [],
           dead_ends_and_do_not_repeat: [],
@@ -1611,5 +1689,199 @@ describe('createContextStructurerExtension', () => {
 
     expect(flushed.state.subtasks.length).toBeGreaterThan(0);
     expect(flushed.state.subtasks[0]?.id).toBe('S1');
+  });
+
+  it('adaptively coerces safe string values while rejecting leaked JSON garbage and malformed fields', () => {
+    const coerced = validateAndNormalizeStructurerPayload('init_stage_plan', {
+      request_summary: '  Summarize logs  ',
+      stages: [
+        {
+          id: ' S1 ',
+          title: '  Inspect logs  ',
+          status: 'IN-PROGRESS',
+          progress_pct: '45',
+          steps: [
+            { id: 'S1.1', title: ' Read tail ', done: 'TRUE', blocked: 'false' },
+            { id: 'S1.2', title: ' Group errors ', done: 'false' },
+          ],
+        },
+        {
+          id: 'S2',
+          title: 'Report findings',
+          status: 'Pending',
+          progress_pct: 0,
+          steps: [{ id: 'S2.1', title: 'Write summary', done: false }],
+        },
+      ],
+      out_of_scope: ['  Edit code  '],
+    });
+    expect(coerced.ok).toBe(true);
+    if (coerced.ok) {
+      const stages = coerced.value.stages as Array<Record<string, unknown>>;
+      expect(coerced.value.request_summary).toBe('Summarize logs');
+      expect(stages[0]?.id).toBe('S1');
+      expect(stages[0]?.title).toBe('Inspect logs');
+      expect(stages[0]?.status).toBe('in_progress');
+      expect(stages[0]?.progress_pct).toBe(45);
+      const steps = stages[0]?.steps as Array<Record<string, unknown>>;
+      expect(steps[0]?.done).toBe(true);
+      expect(steps[0]?.blocked).toBe(false);
+      expect(stages[1]?.status).toBe('todo');
+    }
+
+    const leaked = validateAndNormalizeStructurerPayload('update_stage_progress', {
+      stages: [
+        {
+          id: 'S1","bad":"x',
+          title: 'Produce artifact","status":"done","progress_pct":100,"steps":[]',
+          status: 'bogus_status',
+          progress_pct: 150,
+          steps: [{ id: 'S1.1', title: 'Step 1', done: 'maybe' }],
+        },
+      ],
+      out_of_scope: ['avoid {"leaked": "json"}'],
+      stage_transition: 'next","status":"done',
+      extra_field: 123,
+    });
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) {
+      expect(leaked.errorText).toContain('$.extra_field');
+      expect(leaked.errorText).toContain('$.stages[0].id');
+      expect(leaked.errorText).toContain('$.stages[0].title');
+      expect(leaked.errorText).toContain('$.stages[0].status');
+      expect(leaked.errorText).toContain('$.stages[0].progress_pct');
+      expect(leaked.errorText).toContain('$.stages[0].steps[0].done');
+      expect(leaked.errorText).toContain('$.out_of_scope[0]');
+      expect(leaked.errorText).toContain('$.stage_transition');
+      expect(leaked.errorText).toContain('leaked JSON');
+    }
+
+    const missing = validateAndNormalizeStructurerPayload('init_stage_plan', {
+      stages: [],
+    });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.errorText).toContain('$.request_summary');
+      expect(missing.errorText).toContain('$.stages');
+      expect(missing.errorText).toContain('$.out_of_scope');
+    }
+  });
+
+  it('self-repairs leaked JSON payloads via follow-up model turns up to 2 retries and throws if exhausted', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+    const seenPrompts: string[] = [];
+    let idx = 0;
+    const responses = [
+      // Attempt 1 (bootstrapStagePlan): leaked JSON garbage in title
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          request_summary: 'Fix auth bug',
+          stages: [
+            {
+              id: 'S1',
+              title: 'Produce artifact","status":"done","progress_pct":100',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Step 1', done: false }],
+            },
+          ],
+          out_of_scope: [],
+        },
+      },
+      // Attempt 2 (self-repair): valid payload
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          request_summary: 'Fix auth bug',
+          stages: [
+            {
+              id: 'S1',
+              title: 'Produce artifact',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Step 1', done: false }],
+            },
+          ],
+          out_of_scope: [],
+        },
+      },
+      // Exhaustion test (updateStageProgress): 3 invalid responses in a row
+      {
+        toolName: 'update_stage_progress',
+        args: { stages: [{ id: 'S1', title: 'Bad","x":"y', status: 'done', progress_pct: 100, steps: [] }] },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: { stages: [{ id: 'S1', title: 'Bad","x":"y', status: 'done', progress_pct: 100, steps: [] }] },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: { stages: [{ id: 'S1', title: 'Bad","x":"y', status: 'done', progress_pct: 100, steps: [] }] },
+      },
+    ];
+
+    const streamFn = (_model: Model<Api>, context: { messages: Array<{ role: string; content: unknown }> }) => {
+      const lastMsg = context.messages.at(-1);
+      if (lastMsg?.role === 'user' && typeof lastMsg.content === 'string') {
+        seenPrompts.push(lastMsg.content);
+      }
+      const next = responses[Math.min(idx++, responses.length - 1)]!;
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: `tc_${idx}`, name: next.toolName, arguments: next.args }],
+        api: 'openai-responses',
+        provider: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        usage: {
+          input: 100,
+          output: 50,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 150,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        [Symbol.asyncIterator]: async function* () {
+          yield { type: 'done', reason: 'toolUse', message: assistant };
+        },
+        result: async () => assistant,
+      };
+    };
+
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_STRUCTURER: '1',
+    });
+
+    const bootstrapped = await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-self-repair',
+      config,
+      originalPrompt: 'Fix auth bug',
+      firstUserEntryId: 'u1',
+      userMessageCount: 1,
+      llm: { model: fakeModel(), streamFn: streamFn as never },
+    });
+
+    expect(bootstrapped.state.subtasks[0]?.title).toBe('Produce artifact');
+    expect(seenPrompts).toHaveLength(2);
+    expect(seenPrompts[1]).toContain('Schema validation failed for tool `init_stage_plan`');
+    expect(seenPrompts[1]).toContain('$.stages[0].title');
+
+    await expect(
+      manager.updateStageProgress({
+        mainSessionId: 'sess-self-repair',
+        config,
+        originalPrompt: 'Fix auth bug',
+        deltaText: 'step 1 done',
+        deltaStepRange: ['S01', 'S01'],
+        snapshotMessageCount: 2,
+        snapshotEntryId: 'a1',
+        llm: { model: fakeModel(), streamFn: streamFn as never },
+      }),
+    ).rejects.toThrow(/schema validation failed after 3 attempts/);
   });
 });

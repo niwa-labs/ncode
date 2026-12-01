@@ -23,6 +23,9 @@ export {
   extractStagesFromPlanOutput,
   extractSubtasksFromStructuredOutput,
   snapProgressPct,
+  validateAndNormalizeStructurerPayload,
+  type SchemaValidationIssue,
+  type SchemaValidationResult,
   type StructurerToolSpec,
   type StructurerTopologySpec,
 } from './schemas.js';

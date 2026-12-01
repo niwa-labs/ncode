@@ -246,3 +246,60 @@ function readStructurerSnapshot(
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+
+function isLiveStructurerFresher(
+  live: NonNullable<TuiContextSnapshotResponse['structurer']>,
+  fetched: TuiContextSnapshotResponse['structurer'] | undefined,
+): boolean {
+  if (!fetched) return true;
+  const liveTime = live.lastRewrittenAtMs ?? 0;
+  const fetchedTime = fetched.lastRewrittenAtMs ?? 0;
+  if (liveTime !== fetchedTime) return liveTime > fetchedTime;
+  if (live.flushCount !== fetched.flushCount) return live.flushCount > fetched.flushCount;
+  return (live.rolloverCount ?? 0) > (fetched.rolloverCount ?? 0);
+}
+
+/**
+ * Reconciles a persisted `getContextSnapshot()` response with the live in-memory
+ * `contextSnapshot` used by the bottom status bar so `/context` and the status bar
+ * always report consistent Worker and Thinker token counts.
+ */
+export function reconcileContextSnapshots(
+  live: TuiContextSnapshotResponse | undefined,
+  fetched: TuiContextSnapshotResponse,
+): TuiContextSnapshotResponse {
+  if (!live) return fetched;
+  const liveStruct = live.structurer;
+  const fetchedStruct = fetched.structurer;
+  const keepLiveStruct =
+    liveStruct !== undefined && isLiveStructurerFresher(liveStruct, fetchedStruct);
+  const structurer = keepLiveStruct ? liveStruct : fetchedStruct;
+
+  const liveUsage = live.contextUsage;
+  const fetchedUsage = fetched.contextUsage;
+  const fetchedStructFresher =
+    fetchedStruct !== undefined &&
+    (liveStruct === undefined || isLiveStructurerFresher(fetchedStruct, liveStruct));
+  const preferLiveUsage =
+    liveUsage !== undefined &&
+    (fetchedUsage === undefined ||
+      keepLiveStruct ||
+      (fetched.status === 'stale' && !fetchedStructFresher));
+  const contextUsage = preferLiveUsage ? liveUsage : fetchedUsage;
+
+  const status =
+    contextUsage && (fetched.status === 'loading' || fetched.status === 'empty')
+      ? live.status
+      : fetched.status;
+
+  return {
+    ...fetched,
+    status,
+    ...(fetched.model ?? live.model ? { model: fetched.model ?? live.model } : {}),
+    ...(fetched.compaction ?? live.compaction
+      ? { compaction: fetched.compaction ?? live.compaction }
+      : {}),
+    ...(contextUsage ? { contextUsage } : {}),
+    ...(structurer ? { structurer } : {}),
+  };
+}

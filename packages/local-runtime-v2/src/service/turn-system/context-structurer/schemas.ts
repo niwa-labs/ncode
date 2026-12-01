@@ -617,3 +617,919 @@ export function extractSubtasksFromStructuredOutput(
 export function extractMustKeepSteps(parsed: Readonly<Record<string, unknown>>): readonly string[] {
   return asStringArray(parsed.must_keep_steps) ?? [];
 }
+
+export interface SchemaValidationIssue {
+  readonly path: string;
+  readonly expected: string;
+  readonly actual: string;
+  readonly message: string;
+}
+
+export type SchemaValidationResult =
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | {
+      readonly ok: false;
+      readonly issues: readonly SchemaValidationIssue[];
+      readonly errorText: string;
+    };
+
+const STATUS_ALIASES: Readonly<Record<string, ContextRewriteSubtaskStatus>> = {
+  done: 'done',
+  completed: 'done',
+  complete: 'done',
+  finished: 'done',
+  verified: 'done',
+  in_progress: 'in_progress',
+  'in-progress': 'in_progress',
+  'in progress': 'in_progress',
+  active: 'in_progress',
+  running: 'in_progress',
+  working: 'in_progress',
+  todo: 'todo',
+  pending: 'todo',
+  not_started: 'todo',
+  'not started': 'todo',
+  queued: 'todo',
+  open: 'todo',
+  blocked: 'blocked',
+  stuck: 'blocked',
+  waiting: 'blocked',
+};
+
+const DAG_NODE_KINDS = new Set(['task', 'file', 'symbol', 'bug', 'edit', 'test']);
+const DAG_EDGE_RELS = new Set([
+  'depends_on',
+  'blocks',
+  'modifies',
+  'calls',
+  'caused_by',
+  'verified_by',
+]);
+const FILE_MAP_STATES = new Set([
+  'read_only',
+  'edited_done',
+  'edited_partial',
+  'needs_edit',
+  'needs_read',
+  'test_file',
+]);
+
+const LEAKED_JSON_PATTERNS: readonly RegExp[] = [
+  /\\?"\s*,\s*\\?"/u,
+  /\\?"\s*:\s*\\?"/u,
+  /\\?"\s*:\s*(?:true|false|null|-?\d+|\[|\{)/u,
+  /\{\s*\\?"/u,
+  /\\?"\s*\}/u,
+  /\[\s*\{\s*\\?"/u,
+  /\\?"\s*\}\s*\]/u,
+];
+
+function detectLeakedJsonStructure(value: string): boolean {
+  return LEAKED_JSON_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function formatActualValue(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (typeof value === 'string') {
+    const clipped = value.length > 80 ? `${value.slice(0, 77)}...` : value;
+    return JSON.stringify(clipped);
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    if (!serialized) return String(value);
+    return serialized.length > 80 ? `${serialized.slice(0, 77)}...` : serialized;
+  } catch {
+    return String(value);
+  }
+}
+
+class ValidationCollector {
+  readonly issues: SchemaValidationIssue[] = [];
+
+  add(path: string, expected: string, actual: unknown, reason?: string): void {
+    const actualStr = formatActualValue(actual);
+    const message = reason
+      ? `${path}: expected ${expected}, got ${actualStr} (${reason})`
+      : `${path}: expected ${expected}, got ${actualStr}`;
+    this.issues.push({ path, expected, actual: actualStr, message });
+  }
+
+  checkUnknownKeys(
+    obj: Record<string, unknown>,
+    allowedKeys: ReadonlySet<string>,
+    path: string,
+  ): void {
+    for (const key of Object.keys(obj)) {
+      if (!allowedKeys.has(key)) {
+        this.add(
+          `${path}.${key}`,
+          `one of [${[...allowedKeys].join(', ')}]`,
+          obj[key],
+          `unknown field "${key}"`,
+        );
+      }
+    }
+  }
+
+  requireObject(raw: unknown, path: string): Record<string, unknown> | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      this.add(path, 'object', raw);
+      return undefined;
+    }
+    return raw as Record<string, unknown>;
+  }
+
+  requireString(
+    raw: unknown,
+    path: string,
+    opts: { readonly nonEmpty?: boolean; readonly checkJsonLeak?: boolean } = {},
+  ): string | undefined {
+    if (typeof raw !== 'string') {
+      this.add(path, 'string', raw);
+      return undefined;
+    }
+    const trimmed = raw.trim();
+    if (opts.nonEmpty !== false && trimmed.length === 0) {
+      this.add(path, 'non-empty string', raw, 'cannot be empty');
+      return undefined;
+    }
+    if (opts.checkJsonLeak !== false && detectLeakedJsonStructure(trimmed)) {
+      this.add(
+        path,
+        'clean string without leaked JSON syntax',
+        raw,
+        'contains leaked JSON structure',
+      );
+      return undefined;
+    }
+    return trimmed;
+  }
+
+  optionalString(
+    raw: unknown,
+    path: string,
+    opts: { readonly checkJsonLeak?: boolean } = {},
+  ): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== 'string') {
+      this.add(path, 'string', raw);
+      return undefined;
+    }
+    const trimmed = raw.trim();
+    if (opts.checkJsonLeak !== false && trimmed.length > 0 && detectLeakedJsonStructure(trimmed)) {
+      this.add(
+        path,
+        'clean string without leaked JSON syntax',
+        raw,
+        'contains leaked JSON structure',
+      );
+      return undefined;
+    }
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  requireBoolean(raw: unknown, path: string): boolean | undefined {
+    if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'string') {
+      const lower = raw.trim().toLowerCase();
+      if (lower === 'true') return true;
+      if (lower === 'false') return false;
+    }
+    this.add(path, 'boolean (true | false)', raw);
+    return undefined;
+  }
+
+  optionalBoolean(raw: unknown, path: string): boolean | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    return this.requireBoolean(raw, path);
+  }
+
+  requireNumberInRange(
+    raw: unknown,
+    path: string,
+    min: number,
+    max: number,
+  ): number | undefined {
+    let num: number | undefined;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      num = raw;
+    } else if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (/^-?\d+(?:\.\d+)?$/u.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) num = parsed;
+      }
+    }
+    if (num === undefined) {
+      this.add(path, `number (${min}..${max})`, raw);
+      return undefined;
+    }
+    if (num < min || num > max) {
+      this.add(path, `number between ${min} and ${max}`, raw, 'out of range');
+      return undefined;
+    }
+    return num;
+  }
+
+  requireStatus(raw: unknown, path: string): ContextRewriteSubtaskStatus | undefined {
+    if (typeof raw === 'string') {
+      const normalized = STATUS_ALIASES[raw.trim().toLowerCase()];
+      if (normalized) return normalized;
+    }
+    this.add(path, '"done" | "in_progress" | "todo" | "blocked"', raw);
+    return undefined;
+  }
+
+  requireEnum(raw: unknown, path: string, allowed: ReadonlySet<string>): string | undefined {
+    if (typeof raw === 'string') {
+      const lower = raw.trim().toLowerCase();
+      if (allowed.has(lower)) return lower;
+    }
+    this.add(path, [...allowed].map((v) => `"${v}"`).join(' | '), raw);
+    return undefined;
+  }
+
+  requireStringArray(
+    raw: unknown,
+    path: string,
+    opts: { readonly nonEmptyItems?: boolean; readonly checkJsonLeak?: boolean } = {},
+  ): string[] | undefined {
+    if (!Array.isArray(raw)) {
+      this.add(path, 'string[]', raw);
+      return undefined;
+    }
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const item = this.requireString(raw[i], `${path}[${i}]`, {
+        nonEmpty: opts.nonEmptyItems ?? true,
+        checkJsonLeak: opts.checkJsonLeak ?? true,
+      });
+      if (item !== undefined) out.push(item);
+    }
+    return out;
+  }
+
+  optionalStringArray(
+    raw: unknown,
+    path: string,
+    opts: { readonly nonEmptyItems?: boolean; readonly checkJsonLeak?: boolean } = {},
+  ): string[] | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    return this.requireStringArray(raw, path, opts);
+  }
+}
+
+const STAGE_STEP_KEYS = new Set(['id', 'title', 'done', 'blocked', 'note']);
+const STAGE_KEYS = new Set(['id', 'title', 'status', 'progress_pct', 'steps']);
+const INIT_STAGE_PLAN_KEYS = new Set(['request_summary', 'stages', 'out_of_scope']);
+const UPDATE_STAGE_PROGRESS_KEYS = new Set(['stages', 'out_of_scope', 'stage_transition']);
+
+function validateStageArray(
+  rawStages: unknown,
+  path: string,
+  v: ValidationCollector,
+): Record<string, unknown>[] {
+  if (!Array.isArray(rawStages)) {
+    v.add(path, 'non-empty array of stage objects', rawStages);
+    return [];
+  }
+  if (rawStages.length === 0) {
+    v.add(path, 'non-empty array of stage objects', rawStages, 'must contain at least 1 stage');
+    return [];
+  }
+  const stages: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawStages.length; i += 1) {
+    const sPath = `${path}[${i}]`;
+    const sObj = v.requireObject(rawStages[i], sPath);
+    if (!sObj) continue;
+    v.checkUnknownKeys(sObj, STAGE_KEYS, sPath);
+    const id = v.requireString(sObj.id, `${sPath}.id`);
+    const title = v.requireString(sObj.title, `${sPath}.title`);
+    const status = v.requireStatus(sObj.status, `${sPath}.status`);
+    const progressPct = v.requireNumberInRange(sObj.progress_pct, `${sPath}.progress_pct`, 0, 100);
+    const steps: Record<string, unknown>[] = [];
+    if (!Array.isArray(sObj.steps)) {
+      v.add(`${sPath}.steps`, 'array of step objects', sObj.steps);
+    } else {
+      for (let j = 0; j < sObj.steps.length; j += 1) {
+        const cPath = `${sPath}.steps[${j}]`;
+        const cObj = v.requireObject(sObj.steps[j], cPath);
+        if (!cObj) continue;
+        v.checkUnknownKeys(cObj, STAGE_STEP_KEYS, cPath);
+        const cid = v.requireString(cObj.id, `${cPath}.id`);
+        const ctitle = v.requireString(cObj.title, `${cPath}.title`);
+        const done = v.requireBoolean(cObj.done, `${cPath}.done`);
+        const blocked = v.optionalBoolean(cObj.blocked, `${cPath}.blocked`);
+        const note = v.optionalString(cObj.note, `${cPath}.note`);
+        if (cid !== undefined && ctitle !== undefined && done !== undefined) {
+          steps.push({
+            id: cid,
+            title: ctitle,
+            done,
+            ...(blocked !== undefined ? { blocked } : {}),
+            ...(note !== undefined ? { note } : {}),
+          });
+        }
+      }
+    }
+    if (
+      id !== undefined &&
+      title !== undefined &&
+      status !== undefined &&
+      progressPct !== undefined
+    ) {
+      stages.push({
+        id,
+        title,
+        status,
+        progress_pct: snapProgressPct(progressPct) ?? progressPct,
+        steps,
+      });
+    }
+  }
+  return stages;
+}
+
+const FLAT_LIST_KEYS = new Set([
+  'global_constraints',
+  'tasks',
+  'dead_ends_and_do_not_repeat',
+  'must_keep_steps',
+]);
+const FLAT_LIST_TASK_KEYS = new Set([
+  'id',
+  'title',
+  'status',
+  'files_and_symbols',
+  'facts_and_edits',
+  'verification_or_blocker',
+  'next_action',
+  'source_steps',
+]);
+
+const TREE_KEYS = new Set([
+  'root_goal',
+  'global_constraints',
+  'branches',
+  'dead_ends_and_do_not_repeat',
+  'must_keep_steps',
+]);
+const TREE_BRANCH_KEYS = new Set(['id', 'area', 'status', 'summary', 'children']);
+const TREE_CHILD_KEYS = new Set([
+  'id',
+  'title',
+  'status',
+  'files_and_symbols',
+  'facts_and_edits',
+  'next_action',
+  'source_steps',
+]);
+
+const DAG_KEYS = new Set([
+  'global_constraints',
+  'nodes',
+  'edges',
+  'ready_frontier_next_actions',
+  'dead_ends_and_do_not_repeat',
+  'must_keep_steps',
+]);
+const DAG_NODE_KEYS = new Set(['id', 'kind', 'label', 'status', 'details', 'source_steps']);
+const DAG_EDGE_KEYS = new Set(['from', 'rel', 'to', 'note']);
+
+const NESTED_GRAPH_KEYS = new Set([
+  'global_constraints',
+  'out_of_scope',
+  'stage_transition',
+  'epics',
+  'code_relations',
+  'dead_ends_and_do_not_repeat',
+  'must_keep_steps',
+]);
+const NESTED_GRAPH_EPIC_KEYS = new Set([
+  'id',
+  'title',
+  'status',
+  'progress_pct',
+  'depends_on',
+  'subtasks',
+]);
+const NESTED_GRAPH_SUBTASK_KEYS = new Set([
+  'id',
+  'title',
+  'status',
+  'done',
+  'depends_on',
+  'blocks',
+  'touches_files',
+  'facts_and_edits',
+  'next_action',
+  'source_steps',
+]);
+
+const FILE_MAP_KEYS = new Set([
+  'global_constraints',
+  'modules_and_files',
+  'verification_and_remaining_queue',
+  'dead_ends_and_do_not_repeat',
+  'must_keep_steps',
+]);
+const FILE_MAP_MODULE_KEYS = new Set([
+  'path',
+  'state',
+  'key_symbols_and_lines',
+  'edits_applied',
+  'pending_work',
+  'links',
+  'source_steps',
+]);
+const FILE_MAP_QUEUE_KEYS = new Set(['step', 'status', 'detail']);
+
+/**
+ * Deterministically validates and safely normalizes/coerces payloads for
+ * `init_stage_plan`, `update_stage_progress`, and all `emit_context_*` tools.
+ * Rejects missing required fields, unknown fields, out-of-range/invalid enums,
+ * and leaked JSON structure inside string fields, emitting a readable error
+ * suitable for LLM self-repair.
+ */
+export function validateAndNormalizeStructurerPayload(
+  toolName: string,
+  rawPayload: unknown,
+): SchemaValidationResult {
+  const v = new ValidationCollector();
+  const root = v.requireObject(rawPayload, '$');
+  if (!root) {
+    return buildValidationFailure(toolName, v.issues);
+  }
+
+  let normalized: Record<string, unknown> = {};
+
+  if (toolName === INIT_STAGE_PLAN_SPEC.toolName) {
+    v.checkUnknownKeys(root, INIT_STAGE_PLAN_KEYS, '$');
+    const requestSummary = v.requireString(root.request_summary, '$.request_summary');
+    const stages = validateStageArray(root.stages, '$.stages', v);
+    const outOfScope = v.requireStringArray(root.out_of_scope, '$.out_of_scope');
+    if (requestSummary !== undefined && outOfScope !== undefined) {
+      normalized = {
+        request_summary: requestSummary,
+        stages,
+        out_of_scope: outOfScope,
+      };
+    }
+  } else if (toolName === UPDATE_STAGE_PROGRESS_SPEC.toolName) {
+    v.checkUnknownKeys(root, UPDATE_STAGE_PROGRESS_KEYS, '$');
+    const stages = validateStageArray(root.stages, '$.stages', v);
+    const outOfScope = v.optionalStringArray(root.out_of_scope, '$.out_of_scope');
+    const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition');
+    normalized = {
+      stages,
+      ...(outOfScope !== undefined ? { out_of_scope: outOfScope } : {}),
+      ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
+    };
+  } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.flat_list.toolName) {
+    v.checkUnknownKeys(root, FLAT_LIST_KEYS, '$');
+    const globalConstraints = v.requireStringArray(root.global_constraints, '$.global_constraints');
+    const deadEnds = v.requireStringArray(
+      root.dead_ends_and_do_not_repeat,
+      '$.dead_ends_and_do_not_repeat',
+      { checkJsonLeak: false },
+    );
+    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps');
+    const tasks: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.tasks)) {
+      v.add('$.tasks', 'array of task objects', root.tasks);
+    } else {
+      for (let i = 0; i < root.tasks.length; i += 1) {
+        const tPath = `$.tasks[${i}]`;
+        const tObj = v.requireObject(root.tasks[i], tPath);
+        if (!tObj) continue;
+        v.checkUnknownKeys(tObj, FLAT_LIST_TASK_KEYS, tPath);
+        const id = v.requireString(tObj.id, `${tPath}.id`);
+        const title = v.requireString(tObj.title, `${tPath}.title`);
+        const status = v.requireStatus(tObj.status, `${tPath}.status`);
+        const filesAndSymbols = v.optionalStringArray(
+          tObj.files_and_symbols,
+          `${tPath}.files_and_symbols`,
+          { checkJsonLeak: false },
+        );
+        const factsAndEdits = v.requireStringArray(tObj.facts_and_edits, `${tPath}.facts_and_edits`, {
+          checkJsonLeak: false,
+        });
+        const verificationOrBlocker = v.optionalString(
+          tObj.verification_or_blocker,
+          `${tPath}.verification_or_blocker`,
+          { checkJsonLeak: false },
+        );
+        const nextAction = v.requireString(tObj.next_action, `${tPath}.next_action`, {
+          nonEmpty: false,
+          checkJsonLeak: false,
+        });
+        const sourceSteps = v.optionalStringArray(tObj.source_steps, `${tPath}.source_steps`);
+        if (
+          id !== undefined &&
+          title !== undefined &&
+          status !== undefined &&
+          factsAndEdits !== undefined &&
+          nextAction !== undefined
+        ) {
+          tasks.push({
+            id,
+            title,
+            status,
+            ...(filesAndSymbols !== undefined ? { files_and_symbols: filesAndSymbols } : {}),
+            facts_and_edits: factsAndEdits,
+            ...(verificationOrBlocker !== undefined
+              ? { verification_or_blocker: verificationOrBlocker }
+              : {}),
+            next_action: nextAction,
+            ...(sourceSteps !== undefined ? { source_steps: sourceSteps } : {}),
+          });
+        }
+      }
+    }
+    normalized = {
+      global_constraints: globalConstraints ?? [],
+      tasks,
+      dead_ends_and_do_not_repeat: deadEnds ?? [],
+      must_keep_steps: mustKeepSteps ?? [],
+    };
+  } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.tree.toolName) {
+    v.checkUnknownKeys(root, TREE_KEYS, '$');
+    const rootGoal = v.requireString(root.root_goal, '$.root_goal');
+    const globalConstraints = v.requireStringArray(root.global_constraints, '$.global_constraints');
+    const deadEnds = v.requireStringArray(
+      root.dead_ends_and_do_not_repeat,
+      '$.dead_ends_and_do_not_repeat',
+      { checkJsonLeak: false },
+    );
+    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps');
+    const branches: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.branches)) {
+      v.add('$.branches', 'array of branch objects', root.branches);
+    } else {
+      for (let i = 0; i < root.branches.length; i += 1) {
+        const bPath = `$.branches[${i}]`;
+        const bObj = v.requireObject(root.branches[i], bPath);
+        if (!bObj) continue;
+        v.checkUnknownKeys(bObj, TREE_BRANCH_KEYS, bPath);
+        const id = v.requireString(bObj.id, `${bPath}.id`);
+        const area = v.requireString(bObj.area, `${bPath}.area`);
+        const status = v.requireStatus(bObj.status, `${bPath}.status`);
+        const summary = v.optionalString(bObj.summary, `${bPath}.summary`, { checkJsonLeak: false });
+        const children: Record<string, unknown>[] = [];
+        if (!Array.isArray(bObj.children)) {
+          v.add(`${bPath}.children`, 'array of child task objects', bObj.children);
+        } else {
+          for (let j = 0; j < bObj.children.length; j += 1) {
+            const cPath = `${bPath}.children[${j}]`;
+            const cObj = v.requireObject(bObj.children[j], cPath);
+            if (!cObj) continue;
+            v.checkUnknownKeys(cObj, TREE_CHILD_KEYS, cPath);
+            const cid = v.requireString(cObj.id, `${cPath}.id`);
+            const ctitle = v.requireString(cObj.title, `${cPath}.title`);
+            const cstatus = v.requireStatus(cObj.status, `${cPath}.status`);
+            const filesAndSymbols = v.optionalStringArray(
+              cObj.files_and_symbols,
+              `${cPath}.files_and_symbols`,
+              { checkJsonLeak: false },
+            );
+            const factsAndEdits = v.requireStringArray(
+              cObj.facts_and_edits,
+              `${cPath}.facts_and_edits`,
+              { checkJsonLeak: false },
+            );
+            const nextAction = v.optionalString(cObj.next_action, `${cPath}.next_action`, {
+              checkJsonLeak: false,
+            });
+            const sourceSteps = v.optionalStringArray(cObj.source_steps, `${cPath}.source_steps`);
+            if (
+              cid !== undefined &&
+              ctitle !== undefined &&
+              cstatus !== undefined &&
+              factsAndEdits !== undefined
+            ) {
+              children.push({
+                id: cid,
+                title: ctitle,
+                status: cstatus,
+                ...(filesAndSymbols !== undefined ? { files_and_symbols: filesAndSymbols } : {}),
+                facts_and_edits: factsAndEdits,
+                ...(nextAction !== undefined ? { next_action: nextAction } : {}),
+                ...(sourceSteps !== undefined ? { source_steps: sourceSteps } : {}),
+              });
+            }
+          }
+        }
+        if (id !== undefined && area !== undefined && status !== undefined) {
+          branches.push({
+            id,
+            area,
+            status,
+            ...(summary !== undefined ? { summary } : {}),
+            children,
+          });
+        }
+      }
+    }
+    normalized = {
+      root_goal: rootGoal ?? '',
+      global_constraints: globalConstraints ?? [],
+      branches,
+      dead_ends_and_do_not_repeat: deadEnds ?? [],
+      must_keep_steps: mustKeepSteps ?? [],
+    };
+  } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.dag.toolName) {
+    v.checkUnknownKeys(root, DAG_KEYS, '$');
+    const globalConstraints = v.requireStringArray(root.global_constraints, '$.global_constraints');
+    const readyFrontier = v.requireStringArray(
+      root.ready_frontier_next_actions,
+      '$.ready_frontier_next_actions',
+      { checkJsonLeak: false },
+    );
+    const deadEnds = v.requireStringArray(
+      root.dead_ends_and_do_not_repeat,
+      '$.dead_ends_and_do_not_repeat',
+      { checkJsonLeak: false },
+    );
+    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps');
+    const nodes: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.nodes)) {
+      v.add('$.nodes', 'array of DAG node objects', root.nodes);
+    } else {
+      for (let i = 0; i < root.nodes.length; i += 1) {
+        const nPath = `$.nodes[${i}]`;
+        const nObj = v.requireObject(root.nodes[i], nPath);
+        if (!nObj) continue;
+        v.checkUnknownKeys(nObj, DAG_NODE_KEYS, nPath);
+        const id = v.requireString(nObj.id, `${nPath}.id`);
+        const kind = v.requireEnum(nObj.kind, `${nPath}.kind`, DAG_NODE_KINDS);
+        const label = v.requireString(nObj.label, `${nPath}.label`);
+        let status: string | undefined;
+        if (typeof nObj.status === 'string') {
+          const lower = nObj.status.trim().toLowerCase();
+          if (lower === 'verified' || lower === 'observed') {
+            status = lower;
+          } else {
+            status = v.requireStatus(nObj.status, `${nPath}.status`);
+          }
+        } else {
+          v.add(
+            `${nPath}.status`,
+            '"done" | "in_progress" | "todo" | "blocked" | "verified" | "observed"',
+            nObj.status,
+          );
+        }
+        const details = v.requireString(nObj.details, `${nPath}.details`, {
+          nonEmpty: false,
+          checkJsonLeak: false,
+        });
+        const sourceSteps = v.optionalStringArray(nObj.source_steps, `${nPath}.source_steps`);
+        if (
+          id !== undefined &&
+          kind !== undefined &&
+          label !== undefined &&
+          status !== undefined &&
+          details !== undefined
+        ) {
+          nodes.push({
+            id,
+            kind,
+            label,
+            status,
+            details,
+            ...(sourceSteps !== undefined ? { source_steps: sourceSteps } : {}),
+          });
+        }
+      }
+    }
+    const edges: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.edges)) {
+      v.add('$.edges', 'array of DAG edge objects', root.edges);
+    } else {
+      for (let i = 0; i < root.edges.length; i += 1) {
+        const ePath = `$.edges[${i}]`;
+        const eObj = v.requireObject(root.edges[i], ePath);
+        if (!eObj) continue;
+        v.checkUnknownKeys(eObj, DAG_EDGE_KEYS, ePath);
+        const from = v.requireString(eObj.from, `${ePath}.from`);
+        const rel = v.requireEnum(eObj.rel, `${ePath}.rel`, DAG_EDGE_RELS);
+        const to = v.requireString(eObj.to, `${ePath}.to`);
+        const note = v.optionalString(eObj.note, `${ePath}.note`);
+        if (from !== undefined && rel !== undefined && to !== undefined) {
+          edges.push({ from, rel, to, ...(note !== undefined ? { note } : {}) });
+        }
+      }
+    }
+    normalized = {
+      global_constraints: globalConstraints ?? [],
+      nodes,
+      edges,
+      ready_frontier_next_actions: readyFrontier ?? [],
+      dead_ends_and_do_not_repeat: deadEnds ?? [],
+      must_keep_steps: mustKeepSteps ?? [],
+    };
+  } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.nested_graph.toolName) {
+    v.checkUnknownKeys(root, NESTED_GRAPH_KEYS, '$');
+    const globalConstraints = v.requireStringArray(root.global_constraints, '$.global_constraints');
+    const outOfScope = v.optionalStringArray(root.out_of_scope, '$.out_of_scope');
+    const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition');
+    const codeRelations = v.requireStringArray(root.code_relations, '$.code_relations', {
+      checkJsonLeak: false,
+    });
+    const deadEnds = v.requireStringArray(
+      root.dead_ends_and_do_not_repeat,
+      '$.dead_ends_and_do_not_repeat',
+      { checkJsonLeak: false },
+    );
+    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps');
+    const epics: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.epics)) {
+      v.add('$.epics', 'array of epic objects', root.epics);
+    } else {
+      for (let i = 0; i < root.epics.length; i += 1) {
+        const ePath = `$.epics[${i}]`;
+        const eObj = v.requireObject(root.epics[i], ePath);
+        if (!eObj) continue;
+        v.checkUnknownKeys(eObj, NESTED_GRAPH_EPIC_KEYS, ePath);
+        const id = v.requireString(eObj.id, `${ePath}.id`);
+        const title = v.requireString(eObj.title, `${ePath}.title`);
+        const status = v.requireStatus(eObj.status, `${ePath}.status`);
+        const progressPct =
+          eObj.progress_pct !== undefined && eObj.progress_pct !== null
+            ? v.requireNumberInRange(eObj.progress_pct, `${ePath}.progress_pct`, 0, 100)
+            : undefined;
+        const dependsOn = v.optionalStringArray(eObj.depends_on, `${ePath}.depends_on`);
+        const subtasks: Record<string, unknown>[] = [];
+        if (!Array.isArray(eObj.subtasks)) {
+          v.add(`${ePath}.subtasks`, 'array of subtask objects', eObj.subtasks);
+        } else {
+          for (let j = 0; j < eObj.subtasks.length; j += 1) {
+            const sPath = `${ePath}.subtasks[${j}]`;
+            const sObj = v.requireObject(eObj.subtasks[j], sPath);
+            if (!sObj) continue;
+            v.checkUnknownKeys(sObj, NESTED_GRAPH_SUBTASK_KEYS, sPath);
+            const sid = v.requireString(sObj.id, `${sPath}.id`);
+            const stitle = v.requireString(sObj.title, `${sPath}.title`);
+            const sstatus = v.requireStatus(sObj.status, `${sPath}.status`);
+            const done = v.optionalBoolean(sObj.done, `${sPath}.done`);
+            const sDependsOn = v.optionalStringArray(sObj.depends_on, `${sPath}.depends_on`);
+            const blocks = v.optionalStringArray(sObj.blocks, `${sPath}.blocks`);
+            const touchesFiles = v.optionalStringArray(
+              sObj.touches_files,
+              `${sPath}.touches_files`,
+            );
+            const factsAndEdits = v.requireStringArray(
+              sObj.facts_and_edits,
+              `${sPath}.facts_and_edits`,
+              { checkJsonLeak: false },
+            );
+            const nextAction = v.optionalString(sObj.next_action, `${sPath}.next_action`, {
+              checkJsonLeak: false,
+            });
+            const sourceSteps = v.optionalStringArray(sObj.source_steps, `${sPath}.source_steps`);
+            if (
+              sid !== undefined &&
+              stitle !== undefined &&
+              sstatus !== undefined &&
+              factsAndEdits !== undefined
+            ) {
+              subtasks.push({
+                id: sid,
+                title: stitle,
+                status: sstatus,
+                ...(done !== undefined ? { done } : {}),
+                ...(sDependsOn !== undefined ? { depends_on: sDependsOn } : {}),
+                ...(blocks !== undefined ? { blocks } : {}),
+                ...(touchesFiles !== undefined ? { touches_files: touchesFiles } : {}),
+                facts_and_edits: factsAndEdits,
+                ...(nextAction !== undefined ? { next_action: nextAction } : {}),
+                ...(sourceSteps !== undefined ? { source_steps: sourceSteps } : {}),
+              });
+            }
+          }
+        }
+        if (id !== undefined && title !== undefined && status !== undefined) {
+          epics.push({
+            id,
+            title,
+            status,
+            ...(progressPct !== undefined
+              ? { progress_pct: snapProgressPct(progressPct) ?? progressPct }
+              : {}),
+            ...(dependsOn !== undefined ? { depends_on: dependsOn } : {}),
+            subtasks,
+          });
+        }
+      }
+    }
+    normalized = {
+      global_constraints: globalConstraints ?? [],
+      ...(outOfScope !== undefined ? { out_of_scope: outOfScope } : {}),
+      ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
+      epics,
+      code_relations: codeRelations ?? [],
+      dead_ends_and_do_not_repeat: deadEnds ?? [],
+      must_keep_steps: mustKeepSteps ?? [],
+    };
+  } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.file_map.toolName) {
+    v.checkUnknownKeys(root, FILE_MAP_KEYS, '$');
+    const globalConstraints = v.requireStringArray(root.global_constraints, '$.global_constraints');
+    const deadEnds = v.requireStringArray(
+      root.dead_ends_and_do_not_repeat,
+      '$.dead_ends_and_do_not_repeat',
+      { checkJsonLeak: false },
+    );
+    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps');
+    const modulesAndFiles: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.modules_and_files)) {
+      v.add('$.modules_and_files', 'array of file/module objects', root.modules_and_files);
+    } else {
+      for (let i = 0; i < root.modules_and_files.length; i += 1) {
+        const mPath = `$.modules_and_files[${i}]`;
+        const mObj = v.requireObject(root.modules_and_files[i], mPath);
+        if (!mObj) continue;
+        v.checkUnknownKeys(mObj, FILE_MAP_MODULE_KEYS, mPath);
+        const path = v.requireString(mObj.path, `${mPath}.path`);
+        const state = v.requireEnum(mObj.state, `${mPath}.state`, FILE_MAP_STATES);
+        const keySymbols = v.requireStringArray(
+          mObj.key_symbols_and_lines,
+          `${mPath}.key_symbols_and_lines`,
+          { checkJsonLeak: false },
+        );
+        const editsApplied = v.optionalStringArray(mObj.edits_applied, `${mPath}.edits_applied`, {
+          checkJsonLeak: false,
+        });
+        const pendingWork = v.optionalStringArray(mObj.pending_work, `${mPath}.pending_work`, {
+          checkJsonLeak: false,
+        });
+        const links = v.optionalStringArray(mObj.links, `${mPath}.links`, { checkJsonLeak: false });
+        const sourceSteps = v.optionalStringArray(mObj.source_steps, `${mPath}.source_steps`);
+        if (path !== undefined && state !== undefined && keySymbols !== undefined) {
+          modulesAndFiles.push({
+            path,
+            state,
+            key_symbols_and_lines: keySymbols,
+            ...(editsApplied !== undefined ? { edits_applied: editsApplied } : {}),
+            ...(pendingWork !== undefined ? { pending_work: pendingWork } : {}),
+            ...(links !== undefined ? { links } : {}),
+            ...(sourceSteps !== undefined ? { source_steps: sourceSteps } : {}),
+          });
+        }
+      }
+    }
+    const queue: Record<string, unknown>[] = [];
+    if (!Array.isArray(root.verification_and_remaining_queue)) {
+      v.add(
+        '$.verification_and_remaining_queue',
+        'array of queue step objects',
+        root.verification_and_remaining_queue,
+      );
+    } else {
+      for (let i = 0; i < root.verification_and_remaining_queue.length; i += 1) {
+        const qPath = `$.verification_and_remaining_queue[${i}]`;
+        const qObj = v.requireObject(root.verification_and_remaining_queue[i], qPath);
+        if (!qObj) continue;
+        v.checkUnknownKeys(qObj, FILE_MAP_QUEUE_KEYS, qPath);
+        const step = v.requireString(qObj.step, `${qPath}.step`);
+        const status = v.requireStatus(qObj.status, `${qPath}.status`);
+        const detail = v.requireString(qObj.detail, `${qPath}.detail`, {
+          nonEmpty: false,
+          checkJsonLeak: false,
+        });
+        if (step !== undefined && status !== undefined && detail !== undefined) {
+          queue.push({ step, status, detail });
+        }
+      }
+    }
+    normalized = {
+      global_constraints: globalConstraints ?? [],
+      modules_and_files: modulesAndFiles,
+      verification_and_remaining_queue: queue,
+      dead_ends_and_do_not_repeat: deadEnds ?? [],
+      must_keep_steps: mustKeepSteps ?? [],
+    };
+  } else {
+    v.add('$', 'known context-structurer tool name', toolName);
+  }
+
+  if (v.issues.length > 0) {
+    return buildValidationFailure(toolName, v.issues);
+  }
+  return { ok: true, value: normalized };
+}
+
+function buildValidationFailure(
+  toolName: string,
+  issues: readonly SchemaValidationIssue[],
+): SchemaValidationResult {
+  const lines = [
+    `Schema validation failed for tool \`${toolName}\` (${issues.length} error${issues.length === 1 ? '' : 's'}):`,
+    ...issues.slice(0, 12).map((issue) => `- ${issue.message}`),
+    ...(issues.length > 12 ? [`- ...and ${issues.length - 12} more error(s)`] : []),
+    `Fix ONLY the invalid fields above and call \`${toolName}\` again with clean JSON arguments (no leaked JSON fragments inside string values).`,
+  ];
+  return {
+    ok: false,
+    issues,
+    errorText: lines.join('\n'),
+  };
+}

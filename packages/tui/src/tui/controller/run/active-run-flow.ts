@@ -44,6 +44,7 @@ import {
 import { TuiReportInspectionPanel } from '../../features/inspection/report-panel.js';
 import type { TranscriptInspectionReport } from '../../transcript/model.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
+import { reconcileContextSnapshots } from '../../../runtime/projections/context-snapshot.js';
 import type { TuiKeybindingRegistry } from '../../shell/keybindings.js';
 import { TuiBashAutocomplete } from '../../commands/bash-autocomplete.js';
 
@@ -369,8 +370,12 @@ export class TuiActiveRunFlow {
       if (!this.isCurrentContextInspection(panel)) {
         return;
       }
-      const inspection = createTuiContextInspection(response);
-      panel.setResult(formatTuiContextSnapshot(response), inspection);
+      const reconciled = reconcileContextSnapshots(
+        this.options.controller.snapshot().contextSnapshot,
+        response,
+      );
+      const inspection = createTuiContextInspection(reconciled);
+      panel.setResult(formatTuiContextSnapshot(reconciled), inspection);
     } catch (error) {
       if (this.isStopped()) return;
       if (this.options.controller.snapshot().session?.sessionId !== session.sessionId) {

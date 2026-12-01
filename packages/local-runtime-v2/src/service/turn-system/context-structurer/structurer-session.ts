@@ -35,11 +35,13 @@ import {
   extractStageTransition,
   extractStagesFromPlanOutput,
   extractSubtasksFromStructuredOutput,
+  validateAndNormalizeStructurerPayload,
 } from './schemas.js';
 
 const log = createLogger('mcode:context-structurer');
 
 export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
+const MAX_SCHEMA_REPAIR_RETRIES = 2;
 
 export interface StructurerPersistedState {
   readonly version: 1;
@@ -376,6 +378,141 @@ export class ContextStructurerSessionManager {
   }
 
   /**
+   * Executes a single structurer LLM turn with strict-yet-adaptive schema validation
+   * and up to `MAX_SCHEMA_REPAIR_RETRIES` (2) follow-up self-repair turns when the
+   * model emits malformed or JSON-leaked arguments.
+   */
+  private async callStructurerWithSchemaRepair(params: {
+    readonly llm: StructurerLlmCallEnv;
+    readonly systemPrompt: string;
+    readonly initialMessages: readonly Message[];
+    readonly tools: Tool[];
+    readonly expectedToolName: string;
+    readonly maxTokens: number;
+    readonly effort: StructurerEffort;
+  }): Promise<{
+    readonly assistant: AssistantMessage;
+    readonly parsed: Record<string, unknown>;
+    readonly nextMessages: Message[];
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly lastTurnUsedTokens: number;
+  }> {
+    const callStream = params.llm.streamFn ?? streamSimple;
+    const workingMessages: Message[] = [...params.initialMessages];
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+
+    for (let attempt = 0; attempt <= MAX_SCHEMA_REPAIR_RETRIES; attempt += 1) {
+      const context: Context = {
+        systemPrompt: params.systemPrompt,
+        messages: workingMessages,
+        tools: params.tools,
+      };
+      const streamOpts: SimpleStreamOptions = {
+        apiKey: params.llm.apiKey,
+        headers: params.llm.headers,
+        maxTokens: params.maxTokens,
+        reasoning: mapEffortToReasoning(params.effort),
+        signal: params.llm.signal,
+        onPayload: (payload, model) => {
+          const patched =
+            payload && typeof payload === 'object'
+              ? {
+                  ...(payload as Record<string, unknown>),
+                  tool_choice: { type: 'tool', name: params.expectedToolName },
+                }
+              : payload;
+          return params.llm.auxiliaryPayloadTransform
+            ? params.llm.auxiliaryPayloadTransform(patched, model)
+            : patched;
+        },
+      };
+
+      const normalized = normalizeContext(context);
+      const stream = await callStream(params.llm.model, normalized, streamOpts);
+      const assistant = await stream.result();
+      const turnInputTokens =
+        (assistant.usage?.input ?? 0) +
+        (assistant.usage?.cacheRead ?? 0) +
+        (assistant.usage?.cacheWrite ?? 0);
+      const turnOutputTokens = assistant.usage?.output ?? 0;
+      totalInputTokens += turnInputTokens;
+      totalOutputTokens += turnOutputTokens;
+
+      const extracted = extractToolCallResult(assistant, params.expectedToolName);
+      const rawParsed = extracted?.args ?? parseJsonFallback(assistant);
+      if (!rawParsed) {
+        if (attempt < MAX_SCHEMA_REPAIR_RETRIES) {
+          log.warn('context-structurer missing tool payload; requesting self-repair', {
+            toolName: params.expectedToolName,
+            attempt: attempt + 1,
+            stopReason: assistant.stopReason,
+          });
+          workingMessages.push(
+            toDurableTextAssistantMessage(assistant, {}),
+            {
+              role: 'user',
+              content:
+                `Your previous response did not produce a valid \`${params.expectedToolName}\` tool call payload ` +
+                `(stopReason=${assistant.stopReason}). Call \`${params.expectedToolName}\` now with valid JSON arguments.`,
+              timestamp: Date.now(),
+            },
+          );
+          continue;
+        }
+        throw new Error(
+          `context-structurer failed to produce ${params.expectedToolName} payload (stopReason=${assistant.stopReason})`,
+        );
+      }
+
+      const validation = validateAndNormalizeStructurerPayload(params.expectedToolName, rawParsed);
+      if (validation.ok) {
+        // Store as plain JSON text (no toolCall/toolResult pair) so subsequent companion turns
+        // switching tool_choice between `init_stage_plan`, `update_stage_progress`, and
+        // `emit_context_*` never hit provider HTTP 400 orphan tool-id errors.
+        const nextMessages: Message[] = [
+          ...workingMessages,
+          toDurableTextAssistantMessage(assistant, validation.value),
+        ];
+        return {
+          assistant,
+          parsed: validation.value,
+          nextMessages,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+          lastTurnUsedTokens: turnInputTokens + turnOutputTokens,
+        };
+      }
+
+      log.warn('context-structurer schema validation failed; requesting self-repair', {
+        toolName: params.expectedToolName,
+        attempt: attempt + 1,
+        issuesCount: validation.issues.length,
+        firstIssue: validation.issues[0]?.message,
+      });
+
+      if (attempt < MAX_SCHEMA_REPAIR_RETRIES) {
+        workingMessages.push(
+          toDurableTextAssistantMessage(assistant, rawParsed),
+          {
+            role: 'user',
+            content: validation.errorText,
+            timestamp: Date.now(),
+          },
+        );
+        continue;
+      }
+
+      throw new Error(
+        `context-structurer ${params.expectedToolName} schema validation failed after ${MAX_SCHEMA_REPAIR_RETRIES + 1} attempts:\n${validation.errorText}`,
+      );
+    }
+
+    throw new Error(`context-structurer exhausted schema repair retries for ${params.expectedToolName}`);
+  }
+
+  /**
    * Call #1 of the companion session: exposes ONLY `init_stage_plan` at `bootstrapEffort`
    * (default `high`) to decompose the user request into 5%-step stages, boolean leaf steps,
    * and explicit `out_of_scope` guardrails before additional tools unlock on subsequent calls.
@@ -466,59 +603,21 @@ export class ContextStructurerSessionManager {
     };
     const messagesForCall = [...historyMessages, userMsg];
 
-    const callStream = input.llm.streamFn ?? streamSimple;
-    const context: Context = {
+    const callResult = await this.callStructurerWithSchemaRepair({
+      llm: input.llm,
       systemPrompt: INIT_STAGE_PLAN_SPEC.systemPrompt,
-      messages: messagesForCall,
+      initialMessages: messagesForCall,
       tools: [initTool],
-    };
-    const streamOpts: SimpleStreamOptions = {
-      apiKey: input.llm.apiKey,
-      headers: input.llm.headers,
+      expectedToolName: INIT_STAGE_PLAN_SPEC.toolName,
       maxTokens: 6_000,
-      reasoning: mapEffortToReasoning(input.config.bootstrapEffort),
-      signal: input.llm.signal,
-      onPayload: (payload, model) => {
-        const patched =
-          payload && typeof payload === 'object'
-            ? {
-                ...(payload as Record<string, unknown>),
-                tool_choice: { type: 'tool', name: INIT_STAGE_PLAN_SPEC.toolName },
-              }
-            : payload;
-        return input.llm.auxiliaryPayloadTransform
-          ? input.llm.auxiliaryPayloadTransform(patched, model)
-          : patched;
-      },
-    };
-
-    const normalized = normalizeContext(context);
-    const stream = await callStream(input.llm.model, normalized, streamOpts);
-    const assistant = await stream.result();
-    const extracted = extractToolCallResult(assistant, INIT_STAGE_PLAN_SPEC.toolName);
-    const parsed = extracted?.args ?? parseJsonFallback(assistant);
-    if (!parsed) {
-      throw new Error(
-        `context-structurer failed to produce ${INIT_STAGE_PLAN_SPEC.toolName} payload (stopReason=${assistant.stopReason})`,
-      );
-    }
-
-    // Store Call #1's stage plan as a clean assistant text turn (without an `init_stage_plan`
-    // toolCall/toolResult pair) because Calls #2+ dynamically switch the active toolset to
-    // `[update_stage_progress, emit_context_*]` — avoids provider HTTP 400 orphan tool-id errors.
-    const nextHistory: Message[] = [
-      ...messagesForCall,
-      toDurableTextAssistantMessage(assistant, parsed),
-    ];
+      effort: input.config.bootstrapEffort,
+    });
+    const { parsed, nextMessages: nextHistory, inputTokens, outputTokens, lastTurnUsedTokens } =
+      callResult;
 
     const { subtasks, outOfScope } = extractStagesFromPlanOutput(parsed);
-    const inputTokens =
-      (assistant.usage?.input ?? 0) +
-      (assistant.usage?.cacheRead ?? 0) +
-      (assistant.usage?.cacheWrite ?? 0);
-    const outputTokens = assistant.usage?.output ?? 0;
     const usedTokens =
-      inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
+      lastTurnUsedTokens > 0 ? lastTurnUsedTokens : estimateMessageTokens(nextHistory);
 
     const nextState: StructurerPersistedState = {
       version: 1,
@@ -629,7 +728,6 @@ export class ContextStructurerSessionManager {
       rolledOver = true;
     }
     const tools = [...this.buildCompanionTools(input.config.topology)];
-    const callStream = input.llm.streamFn ?? streamSimple;
 
     const deltaMsg: Message = {
       role: 'user',
@@ -644,57 +742,21 @@ export class ContextStructurerSessionManager {
     };
     const messagesForCall = [...historyMessages, deltaMsg];
 
-    const context: Context = {
+    const callResult = await this.callStructurerWithSchemaRepair({
+      llm: input.llm,
       systemPrompt: this.buildCompanionSystemPrompt(input.config.topology),
-      messages: messagesForCall,
+      initialMessages: messagesForCall,
       tools,
-    };
-    const streamOpts: SimpleStreamOptions = {
-      apiKey: input.llm.apiKey,
-      headers: input.llm.headers,
+      expectedToolName: UPDATE_STAGE_PROGRESS_SPEC.toolName,
       maxTokens: 6_000,
-      reasoning: mapEffortToReasoning(input.config.helperEffort),
-      signal: input.llm.signal,
-      onPayload: (payload, model) => {
-        const patched =
-          payload && typeof payload === 'object'
-            ? {
-                ...(payload as Record<string, unknown>),
-                tool_choice: { type: 'tool', name: UPDATE_STAGE_PROGRESS_SPEC.toolName },
-              }
-            : payload;
-        return input.llm.auxiliaryPayloadTransform
-          ? input.llm.auxiliaryPayloadTransform(patched, model)
-          : patched;
-      },
-    };
-
-    const normalized = normalizeContext(context);
-    const stream = await callStream(input.llm.model, normalized, streamOpts);
-    const assistant = await stream.result();
-    const extracted = extractToolCallResult(assistant, UPDATE_STAGE_PROGRESS_SPEC.toolName);
-    const parsed = extracted?.args ?? parseJsonFallback(assistant);
-    if (!parsed) {
-      throw new Error(
-        `context-structurer failed to produce ${UPDATE_STAGE_PROGRESS_SPEC.toolName} payload (stopReason=${assistant.stopReason})`,
-      );
-    }
-
-    // Store as plain JSON text (no toolCall/toolResult pair) so subsequent companion turns
-    // switching tool_choice between `update_stage_progress` and `emit_context_*` never hit HTTP 400 (2013).
-    const nextHistory: Message[] = [
-      ...messagesForCall,
-      toDurableTextAssistantMessage(assistant, parsed),
-    ];
+      effort: input.config.helperEffort,
+    });
+    const { parsed, nextMessages: nextHistory, inputTokens, outputTokens, lastTurnUsedTokens } =
+      callResult;
 
     const { subtasks, outOfScope, stageGuidance } = extractStagesFromPlanOutput(parsed);
-    const inputTokens =
-      (assistant.usage?.input ?? 0) +
-      (assistant.usage?.cacheRead ?? 0) +
-      (assistant.usage?.cacheWrite ?? 0);
-    const outputTokens = assistant.usage?.output ?? 0;
     const usedTokens =
-      inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
+      lastTurnUsedTokens > 0 ? lastTurnUsedTokens : estimateMessageTokens(nextHistory);
 
     const nextState: StructurerPersistedState = {
       version: 1,
@@ -810,60 +872,19 @@ export class ContextStructurerSessionManager {
       });
     }
 
-    const callStream = input.llm.streamFn ?? streamSimple;
     const tools = [...this.buildCompanionTools(input.config.topology)];
     const companionSystemPrompt = this.buildCompanionSystemPrompt(input.config.topology);
 
-    const invokeStructurerTurn = async (
-      messagesForCall: Message[],
-    ): Promise<{
-      readonly assistant: AssistantMessage;
-      readonly extracted: { readonly toolCall: ToolCall; readonly args: Record<string, unknown> } | undefined;
-      readonly parsed: Record<string, unknown>;
-      readonly nextMessages: Message[];
-    }> => {
-      const context: Context = {
+    const invokeStructurerTurn = (messagesForCall: Message[]) =>
+      this.callStructurerWithSchemaRepair({
+        llm: input.llm,
         systemPrompt: companionSystemPrompt,
-        messages: messagesForCall,
+        initialMessages: messagesForCall,
         tools,
-      };
-      const streamOpts: SimpleStreamOptions = {
-        apiKey: input.llm.apiKey,
-        headers: input.llm.headers,
+        expectedToolName: spec.toolName,
         maxTokens: 12_000,
-        reasoning: mapEffortToReasoning(input.config.helperEffort),
-        signal: input.llm.signal,
-        onPayload: (payload, model) => {
-          const patched =
-            payload && typeof payload === 'object'
-              ? {
-                  ...(payload as Record<string, unknown>),
-                  tool_choice: { type: 'tool', name: spec.toolName },
-                }
-              : payload;
-          return input.llm.auxiliaryPayloadTransform
-            ? input.llm.auxiliaryPayloadTransform(patched, model)
-            : patched;
-        },
-      };
-      const normalized = normalizeContext(context);
-      const stream = await callStream(input.llm.model, normalized, streamOpts);
-      const assistant = await stream.result();
-      const extracted = extractToolCallResult(assistant, spec.toolName);
-      const parsed = extracted?.args ?? parseJsonFallback(assistant);
-      if (!parsed) {
-        throw new Error(
-          `context-structurer failed to produce structured ${spec.toolName} payload (stopReason=${assistant.stopReason})`,
-        );
-      }
-      // Store as plain JSON text (no toolCall/toolResult pair) so subsequent companion turns
-      // switching tool_choice between `emit_context_*` and `update_stage_progress` never hit HTTP 400 (2013).
-      const nextMessages: Message[] = [
-        ...messagesForCall,
-        toDurableTextAssistantMessage(assistant, parsed),
-      ];
-      return { assistant, extracted, parsed, nextMessages };
-    };
+        effort: input.config.helperEffort,
+      });
 
     // Hierarchical binary/pyramid tree fold (`tree_fold` mode):
     //   Flush 1: [leaf-1(L0)]
@@ -898,11 +919,8 @@ export class ContextStructurerSessionManager {
         { role: 'user', content: foldPromptText, timestamp: Date.now() },
       ]);
       historyMessages = foldRes.nextMessages;
-      foldInputTokens +=
-        (foldRes.assistant.usage?.input ?? 0) +
-        (foldRes.assistant.usage?.cacheRead ?? 0) +
-        (foldRes.assistant.usage?.cacheWrite ?? 0);
-      foldOutputTokens += foldRes.assistant.usage?.output ?? 0;
+      foldInputTokens += foldRes.inputTokens;
+      foldOutputTokens += foldRes.outputTokens;
       const foldedBlock: ContextRewriteBlock = {
         id: `fold-L${nextLevel}-${existing?.flushCount ?? carriedBlocks.length}`,
         title: `Tree Summary L${nextLevel} (${firstRangeStart}..${lastRangeEnd})`,
@@ -942,7 +960,7 @@ export class ContextStructurerSessionManager {
       timestamp: Date.now(),
     };
     const leafRes = await invokeStructurerTurn([...historyMessages, deltaMessage]);
-    const { assistant, parsed, nextMessages: nextHistory } = leafRes;
+    const { parsed, nextMessages: nextHistory } = leafRes;
 
     const flushCount = (existing?.flushCount ?? 0) + 1;
     const serializedContent = JSON.stringify(parsed, null, 2);
@@ -986,14 +1004,12 @@ export class ContextStructurerSessionManager {
     const parsedOutOfScope = extractOutOfScope(parsed);
     const outOfScope = parsedOutOfScope.length > 0 ? parsedOutOfScope : existing?.outOfScope;
     const stageGuidance = extractStageTransition(parsed);
-    const inputTokens =
-      foldInputTokens +
-      (assistant.usage?.input ?? 0) +
-      (assistant.usage?.cacheRead ?? 0) +
-      (assistant.usage?.cacheWrite ?? 0);
-    const outputTokens = foldOutputTokens + (assistant.usage?.output ?? 0);
+    const inputTokens = foldInputTokens + leafRes.inputTokens;
+    const outputTokens = foldOutputTokens + leafRes.outputTokens;
     let usedTokens =
-      inputTokens + outputTokens > 0 ? inputTokens + outputTokens : estimateMessageTokens(nextHistory);
+      leafRes.lastTurnUsedTokens > 0
+        ? leafRes.lastTurnUsedTokens
+        : estimateMessageTokens(nextHistory);
 
     // Post-flush self-rollover: if this flush pushed the companion structurer past `selfRolloverRatio`
     // (default 50% of its window), compact its saved conversation right away using its own verified

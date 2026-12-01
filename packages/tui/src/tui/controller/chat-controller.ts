@@ -37,6 +37,7 @@ import {
   resolveTuiSessionFailureState,
 } from './chat-controller-failure.js';
 import { toErrorMessage } from './support.js';
+import { reconcileContextSnapshots } from '../../runtime/projections/context-snapshot.js';
 import { formatTuiActionFailure } from '../../user-facing-failure.js';
 import type {
   CreateTuiChatControllerOptions,
@@ -1105,19 +1106,9 @@ export class TuiChatController {
       const prevSnap = this.state.contextSnapshot;
       const nextSnap = mergedContextSnapshot;
       const prevStruct = prevSnap.structurer;
-      const nextStruct = nextSnap.structurer;
-      const keepPrevStruct =
-        prevStruct !== undefined &&
-        (nextStruct === undefined ||
-          ((prevStruct.lastRewrittenAtMs ?? 0) > (nextStruct.lastRewrittenAtMs ?? 0) &&
-            prevStruct.flushCount >= nextStruct.flushCount));
-      const mergedStructurer = keepPrevStruct ? prevStruct : nextStruct;
-      const mergedContextUsage = nextSnap.contextUsage ?? prevSnap.contextUsage;
-      mergedContextSnapshot = {
-        ...nextSnap,
-        ...(mergedContextUsage ? { contextUsage: mergedContextUsage } : {}),
-        ...(mergedStructurer ? { structurer: mergedStructurer } : {}),
-      };
+      mergedContextSnapshot = reconcileContextSnapshots(prevSnap, nextSnap);
+      const mergedStructurer = mergedContextSnapshot.structurer;
+      const keepPrevStruct = prevStruct !== undefined && mergedStructurer === prevStruct;
       if (
         !keepPrevStruct &&
         mergedStructurer &&

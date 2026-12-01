@@ -552,7 +552,9 @@ export function createContextStructurerExtension(
           flush.state.lastRewrittenEntryId ?? null,
         );
         rawTailTokens = estimateTokens(activeMessages.slice(tailStartIdx));
-        tokensAfter = structuredTokens + rawTailTokens;
+        // No replacement has occurred in canonicalMessages yet, so Worker's active
+        // context usage remains `currentTokens` rather than the projected rewrite size.
+        tokensAfter = currentTokens;
       }
     }
 
@@ -1409,7 +1411,11 @@ export function createContextStructurerExtension(
                 flushed.state.lastRewrittenEntryId ?? snapshotEntryId,
               );
               const rawTailTokens = estimateTokens(finalMessages.slice(tailStartIdx));
-              const tokensAfter = structuredTokens + rawTailTokens;
+              // `turn_end` updates structured state without replacing `finalMessages`, so
+              // Worker's active context remains `tokensBefore`.
+              const tokensAfter = finalMessages.some(isRewriteMessage)
+                ? structuredTokens + rawTailTokens
+                : tokensBefore;
               const payload: ContextRewritePayload = {
                 mode: flushed.state.mode,
                 topology: flushed.state.topology,
