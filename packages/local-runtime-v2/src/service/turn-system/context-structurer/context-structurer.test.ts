@@ -52,6 +52,7 @@ function makeFakeStreamFn(responses: Array<{ readonly toolName: string; readonly
     messageCount: number;
     systemPrompt: string;
     toolNames: string[];
+    messages: unknown[];
     reasoning?: unknown;
   }> = [];
 
@@ -70,6 +71,7 @@ function makeFakeStreamFn(responses: Array<{ readonly toolName: string; readonly
       messageCount: context.messages.length,
       systemPrompt: context.systemPrompt ?? (typeof firstSys?.content === 'string' ? firstSys.content : ''),
       toolNames: toolsList.map((t) => t.name),
+      messages: context.messages,
       reasoning: options?.reasoning,
     });
     const spec = responses[Math.min(callIndex, responses.length - 1)]!;
@@ -920,5 +922,185 @@ describe('createContextStructurerExtension', () => {
     expect(
       afterToolClose?.subtasks.filter((s) => s.isStage).every((s) => s.progressPct === 100),
     ).toBe(true);
+  });
+
+  it('passes full verbatim messages with zero truncation, re-plans immediately on follow-up user prompts, and runs flushDelta on turn_end when rewrite threshold is met', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+
+    const { streamFn, calls } = makeFakeStreamFn([
+      // 1. Initial bootstrap
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Analyze large report',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Read full output', done: false }],
+            },
+          ],
+        },
+      },
+      // 2. turn_end flushDelta (because flushTokens=1000 threshold is met!)
+      {
+        toolName: 'emit_context_nested_graph',
+        args: {
+          epics: [
+            {
+              id: 'S1',
+              title: 'Analyze large report',
+              status: 'done',
+              progress_pct: 100,
+              subtasks: [{ id: 'S1.1', title: 'Read full output', status: 'done', done: true }],
+            },
+          ],
+          code_relations: [],
+          dead_ends_and_do_not_repeat: [],
+          must_keep_steps: [],
+        },
+      },
+      // 3. Follow-up user prompt -> immediate re-plan via init_stage_plan!
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'F1',
+              title: 'Follow-up deployment task',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'F1.1', title: 'Deploy artifact', done: false }],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const committed: ContextRewriteTelemetryEvent[] = [];
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+        NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
+        NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '1000',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    let afterLlm: ((input: Record<string, unknown>) => unknown) | undefined;
+    let turnEnd: ((event: Record<string, unknown>) => Promise<void>) | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+        if (event === 'after_llm_call') afterLlm = fn;
+        if (event === 'turn_end') turnEnd = fn;
+      },
+    } as never);
+
+    const promptTail = 'PROMPT_TAIL_SENTINEL_999';
+    const thoughtTail = 'THOUGHT_TAIL_SENTINEL_888';
+    const argsTail = 'ARGS_TAIL_SENTINEL_777';
+    const toolTail = 'TOOL_RESULT_TAIL_SENTINEL_666';
+    const replyTail = 'FINAL_REPLY_TAIL_SENTINEL_555';
+
+    const longPrompt = `${'P'.repeat(5500)} ${promptTail}`;
+    const u1 = { id: 'u1', role: 'user', content: longPrompt, timestamp: 1000 } as unknown as AgentMessage;
+    await beforeLlm!({
+      sessionId: 'sess-verbatim',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [u1],
+      canonicalMessages: [u1],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    // Call #1 (bootstrap) must contain the FULL user prompt without 4000-char truncation.
+    expect(JSON.stringify(calls[0]!.messages)).toContain(promptTail);
+
+    const aTool = {
+      id: 'a1',
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: `${'T'.repeat(2000)} ${thoughtTail}` },
+        { type: 'toolCall', id: 'tc1', name: 'Read', arguments: { path: 'big.ts', note: `${'A'.repeat(1800)} ${argsTail}` } },
+      ],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+    const tRes = {
+      id: 'tr1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'Read',
+      isError: false,
+      content: [{ type: 'text', text: `${'R'.repeat(10000)} ${toolTail}` }],
+      timestamp: 1002,
+    } as unknown as AgentMessage;
+    const aFinal = {
+      id: 'a2',
+      role: 'assistant',
+      content: [{ type: 'text', text: `${'F'.repeat(7000)} ${replyTail}` }],
+      timestamp: 1003,
+    } as unknown as AgentMessage;
+
+    afterLlm!({
+      sessionId: 'sess-verbatim',
+      turnId: 'turn-1',
+      message: aFinal,
+      messages: [u1, aTool, tRes, aFinal],
+    });
+    await turnEnd!({
+      sessionId: 'sess-verbatim',
+      turnId: 'turn-1',
+      agentName: 'main',
+      workspaceDir: dir,
+      reason: 'completed',
+    });
+
+    // Call #2 (turn_end flushDelta) must have received EVERY SINGLE tail sentinel verbatim!
+    expect(calls).toHaveLength(2);
+    const turnEndPayloadText = JSON.stringify(calls[1]!.messages);
+    expect(turnEndPayloadText).toContain(thoughtTail);
+    expect(turnEndPayloadText).toContain(argsTail);
+    expect(turnEndPayloadText).toContain(toolTail);
+    expect(turnEndPayloadText).toContain(replyTail);
+
+    // And turn_end ran flushDelta, populating structured blocks AND marking stage 100% done!
+    const afterTurn1 = await manager.load('sess-verbatim');
+    expect(afterTurn1?.blocks.length).toBeGreaterThan(0);
+    expect(afterTurn1?.flushCount).toBe(1);
+    expect(afterTurn1?.subtasks.every((s) => s.status === 'done')).toBe(true);
+
+    // Follow-up user prompt in the same session -> must IMMEDIATELY trigger init_stage_plan on before_llm_call!
+    const u2 = {
+      id: 'u2',
+      role: 'user',
+      content: 'Now deploy the built artifact to staging.',
+      timestamp: 2000,
+    } as unknown as AgentMessage;
+    const followUpDecision = await beforeLlm!({
+      sessionId: 'sess-verbatim',
+      turnId: 'turn-2',
+      phase: 'initial',
+      messages: [u1, aTool, tRes, aFinal, u2],
+      canonicalMessages: [u1, aTool, tRes, aFinal, u2],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.toolNames).toEqual(['init_stage_plan']);
+    expect(JSON.stringify(calls[2]!.messages)).toContain('Now deploy the built artifact to staging.');
+    expect(followUpDecision.type).toBe('appendMessage');
+    const afterFollowUp = await manager.load('sess-verbatim');
+    expect(afterFollowUp?.lastPlannedUserEntryId).toBe('u2');
+    expect(afterFollowUp?.subtasks.some((s) => s.title === 'Follow-up deployment task')).toBe(true);
   });
 });

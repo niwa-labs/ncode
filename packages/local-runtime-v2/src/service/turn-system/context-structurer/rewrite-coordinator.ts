@@ -167,9 +167,9 @@ function extractMessageText(message: AgentMessage): string {
       if (b.type === 'text' && typeof b.text === 'string') {
         parts.push(b.text);
       } else if (b.type === 'thinking' && typeof b.thinking === 'string') {
-        parts.push(`[THOUGHT] ${b.thinking.slice(0, 380)}`);
+        parts.push(`[THOUGHT] ${b.thinking}`);
       } else if (b.type === 'toolCall' && typeof b.name === 'string') {
-        parts.push(`[TOOL_CALL ${b.name}] ${JSON.stringify(b.arguments ?? {}).slice(0, 600)}`);
+        parts.push(`[TOOL_CALL ${b.name}] ${JSON.stringify(b.arguments ?? {})}`);
       }
     }
     return parts.join('\n');
@@ -244,13 +244,13 @@ function formatMessagesDeltaForStructurer(
         const rec = msg as unknown as Record<string, unknown>;
         const toolName = String(rec.toolName ?? 'tool');
         const isErr = rec.isError === true;
-        const body = extractMessageText(msg).slice(0, 2_800);
+        const body = extractMessageText(msg);
         lines.push(`### ${sid} | tool=${toolName} | err=${isErr}\n${body}`);
       }
     } else if (i >= startIndex) {
       const text = extractMessageText(msg).trim();
       if (text) {
-        lines.push(`[${role.toUpperCase()}] ${text.slice(0, 1_400)}`);
+        lines.push(`[${role.toUpperCase()}] ${text}`);
       }
     }
   }
@@ -814,7 +814,7 @@ export function createContextStructurerExtension(
         const initialUserMsg =
           initialUserIdx >= 0 ? hookInput.canonicalMessages[initialUserIdx] : undefined;
         const capturedPrompt = initialUserMsg
-          ? extractMessageText(initialUserMsg).trim().slice(0, 4_000)
+          ? extractMessageText(initialUserMsg).trim()
           : '';
         lastTurnContextBySession.set(hookInput.sessionId, {
           hookInput,
@@ -842,7 +842,23 @@ export function createContextStructurerExtension(
         const persisted = await deps.sessionManager.load(hookInput.sessionId);
         const firstUserIndex = hookInput.canonicalMessages.findIndex(isUserMessage);
         const firstUser = firstUserIndex >= 0 ? hookInput.canonicalMessages[firstUserIndex] : undefined;
-        const originalPrompt = firstUser ? extractMessageText(firstUser).trim().slice(0, 4_000) : '';
+        const originalPrompt = firstUser ? extractMessageText(firstUser).trim() : '';
+        const firstUserEntryId =
+          firstUser && firstUserIndex >= 0 ? messageIdOf(firstUser, firstUserIndex) : null;
+
+        let latestUserIndex = -1;
+        for (let i = hookInput.canonicalMessages.length - 1; i >= 0; i -= 1) {
+          const msg = hookInput.canonicalMessages[i]!;
+          if (isUserMessage(msg) && !isRewriteMessage(msg)) {
+            latestUserIndex = i;
+            break;
+          }
+        }
+        const latestUser =
+          latestUserIndex >= 0 ? hookInput.canonicalMessages[latestUserIndex] : undefined;
+        const latestUserEntryId =
+          latestUser && latestUserIndex >= 0 ? messageIdOf(latestUser, latestUserIndex) : null;
+        const latestUserPrompt = latestUser ? extractMessageText(latestUser).trim() : '';
 
         const resolveLlmEnv = async () => {
           const resolvedOverride =
@@ -862,17 +878,46 @@ export function createContextStructurerExtension(
           };
         };
 
-        // 2. Call #1 Bootstrap: initialize the 5%-step stage plan (ONLY 1 tool: `init_stage_plan`, `high` effort)
-        //    on the first user message before unlocking additional companion tools.
+        // 2. Call #1 Bootstrap AND immediate follow-up user turn re-planning:
+        //    Initialize (or re-plan on a new user message in the same session) the 5%-step stage plan
+        //    so Thinker immediately plans the new task instead of waiting for token thresholds.
+        const isInitialBootstrap = !persisted?.stagePlanInitialized;
+        const knownLastPlannedUserId =
+          persisted?.lastPlannedUserEntryId ?? (persisted?.stagePlanInitialized ? firstUserEntryId : null);
+        const isFollowUpUserTurn = Boolean(
+          persisted?.stagePlanInitialized &&
+            latestUserEntryId &&
+            latestUserEntryId !== knownLastPlannedUserId &&
+            latestUserIndex > firstUserIndex,
+        );
+        const promptToPlan = isFollowUpUserTurn ? latestUserPrompt : originalPrompt;
+        const plannedEntryId = isFollowUpUserTurn ? latestUserEntryId : firstUserEntryId;
+
         if (
           config.stages !== 'off' &&
           config.bootstrapMode !== 'off' &&
-          !persisted?.stagePlanInitialized &&
-          originalPrompt.length > 0
+          (isInitialBootstrap || isFollowUpUserTurn) &&
+          promptToPlan.length > 0
         ) {
           const tokensBefore = estimateTokens(hookInput.canonicalMessages);
-          const firstUserEntryId =
-            firstUser && firstUserIndex >= 0 ? messageIdOf(firstUser, firstUserIndex) : null;
+          let priorDeltaText: string | undefined;
+          if (isFollowUpUserTurn) {
+            deliveredStagePlan.delete(hookInput.sessionId);
+            const priorStartIdx = resolveDeltaStartIndex(
+              hookInput.canonicalMessages,
+              persisted?.lastIngestedEntryId ?? null,
+            );
+            if (latestUserIndex > priorStartIdx) {
+              const priorFormatted = formatMessagesDeltaForStructurer(
+                hookInput.canonicalMessages,
+                priorStartIdx,
+                latestUserIndex,
+              );
+              if (priorFormatted.text.trim().length > 0) {
+                priorDeltaText = priorFormatted.text;
+              }
+            }
+          }
           const llm = await resolveLlmEnv();
 
           const runBootstrap = async (): Promise<StructurerFlushResult | undefined> => {
@@ -886,8 +931,10 @@ export function createContextStructurerExtension(
                 mainSessionId: hookInput.sessionId,
                 workspaceDir: deps.getWorkspaceDir?.(hookInput.sessionId),
                 config,
-                originalPrompt,
-                firstUserEntryId,
+                originalPrompt: promptToPlan,
+                firstUserEntryId: plannedEntryId,
+                ...(isFollowUpUserTurn ? { isFollowUp: true } : {}),
+                ...(priorDeltaText ? { priorDeltaText } : {}),
                 llm,
               });
             } catch (error) {
@@ -913,7 +960,7 @@ export function createContextStructurerExtension(
               hookInput,
               config,
               flush: bootstrapped,
-              snapshotEntryId: firstUserEntryId ?? 'msg_1',
+              snapshotEntryId: plannedEntryId ?? 'msg_1',
               tokensBefore,
             });
           }
@@ -921,7 +968,7 @@ export function createContextStructurerExtension(
           const job: PendingRewriteJob = {
             kind: 'stage_plan',
             snapshotMessageCount: hookInput.canonicalMessages.length,
-            snapshotEntryId: firstUserEntryId ?? 'msg_1',
+            snapshotEntryId: plannedEntryId ?? 'msg_1',
             tokensBefore,
             promise: runBootstrap().then((res) => {
               if (res) {
@@ -931,7 +978,7 @@ export function createContextStructurerExtension(
                   kind: 'stage_plan',
                   hookInput,
                   flush: res,
-                  snapshotEntryId: firstUserEntryId ?? 'msg_1',
+                  snapshotEntryId: plannedEntryId ?? 'msg_1',
                   tokensBefore,
                 });
               } else if (inflight.get(hookInput.sessionId) === job) {
@@ -1259,7 +1306,20 @@ export function createContextStructurerExtension(
             deps.env,
             savedThinker,
           );
-          if (!freshConfig.enabled || freshConfig.stages === 'off') return;
+          if (!freshConfig.enabled) return;
+
+          const rewriteStartIdx = resolveDeltaStartIndex(
+            finalMessages,
+            persisted?.lastRewrittenEntryId ?? persisted?.lastIngestedEntryId ?? null,
+          );
+          const rewriteDeltaTokens = estimateTokens(finalMessages.slice(rewriteStartIdx, endIdx));
+          const shouldFlushOnTurnEnd =
+            freshConfig.rewriteEnabled &&
+            ((persisted?.flushCount ?? 0) > 0 ||
+              tokensBefore >= freshConfig.triggerTokens ||
+              rewriteDeltaTokens >= freshConfig.flushTokens);
+
+          if (!shouldFlushOnTurnEnd && freshConfig.stages === 'off') return;
 
           const resolvedOverride =
             freshConfig.helperModel && deps.resolveHelperModel
@@ -1281,28 +1341,91 @@ export function createContextStructurerExtension(
           deps.onActivityChange?.({
             sessionId: event.sessionId,
             turnId: event.turnId,
-            phase: 'updating',
+            phase: shouldFlushOnTurnEnd ? 'structuring' : 'updating',
           });
           try {
-            const updated = await deps.sessionManager.updateStageProgress({
-              mainSessionId: event.sessionId,
-              workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
-              config: freshConfig,
-              originalPrompt: lastCtx.originalPrompt,
-              deltaText: formatted.text,
-              deltaStepRange: formatted.stepRange,
-              snapshotMessageCount: endIdx,
-              snapshotEntryId,
-              llm,
-            });
-            emitStageTelemetryNow({
-              kind: 'stage_update',
-              hookInput: lastCtx.hookInput,
-              flush: updated,
-              snapshotEntryId,
-              tokensBefore,
-              messagesOverride: finalMessages,
-            });
+            if (shouldFlushOnTurnEnd) {
+              const flushed = await deps.sessionManager.flushDelta({
+                mainSessionId: event.sessionId,
+                workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
+                config: freshConfig,
+                originalPrompt: lastCtx.originalPrompt,
+                deltaText: formatted.text,
+                deltaStepRange: formatted.stepRange,
+                snapshotMessageCount: endIdx,
+                snapshotEntryId,
+                isTurnEnd: true,
+                llm,
+              });
+              const contextWindowTokens = lastCtx.hookInput.model.contextWindow || 200_000;
+              const structuredTokens = estimateTokens([
+                {
+                  role: 'custom',
+                  customType: 'context_rewrite',
+                  content: flushed.state.blocks.map((b) => b.content).join('\n\n'),
+                  display: false,
+                  timestamp: Date.now(),
+                } as unknown as AgentMessage,
+              ]);
+              const payload: ContextRewritePayload = {
+                mode: flushed.state.mode,
+                topology: flushed.state.topology,
+                blocks: flushed.state.blocks,
+                subtasks: flushed.state.subtasks,
+                keptEntryIds: [],
+                cursorEntryId: snapshotEntryId,
+                structurerSessionId: flushed.state.structurerSessionId,
+                tokensBefore,
+                tokensAfter: tokensBefore,
+                structuredTokens,
+                rawKeptTokens: 0,
+                rawTailTokens: Math.max(0, tokensBefore - structuredTokens),
+                structurerUsedTokens: flushed.state.usedTokens,
+                structurerContextWindowTokens: flushed.state.contextWindowTokens,
+                ...(flushed.state.modelId ? { structurerModelId: flushed.state.modelId } : {}),
+                ...(flushed.state.effort ? { structurerEffort: flushed.state.effort } : {}),
+                flushCount: flushed.state.flushCount,
+                rolloverCount: flushed.state.rolloverCount,
+                ...(flushed.state.outOfScope && flushed.state.outOfScope.length > 0
+                  ? { outOfScope: flushed.state.outOfScope }
+                  : {}),
+                ...(flushed.state.stageGuidance ? { stageGuidance: flushed.state.stageGuidance } : {}),
+                createdAtMs: Date.now(),
+              };
+              deps.onRewriteCommitted?.({
+                kind: 'context_rewrite',
+                sessionId: event.sessionId,
+                turnId: event.turnId,
+                payload,
+                summary: `Context structured (${flushed.state.mode}/${flushed.state.topology}): ${summarizeSubtasksCounts(flushed.state.subtasks)}`,
+                messagesBefore: finalMessages.length,
+                messagesAfter: finalMessages.length,
+                contextWindowTokens,
+                latencyMs: flushed.latencyMs,
+                rolledOver: flushed.rolledOver,
+              });
+            } else {
+              const updated = await deps.sessionManager.updateStageProgress({
+                mainSessionId: event.sessionId,
+                workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
+                config: freshConfig,
+                originalPrompt: lastCtx.originalPrompt,
+                deltaText: formatted.text,
+                deltaStepRange: formatted.stepRange,
+                snapshotMessageCount: endIdx,
+                snapshotEntryId,
+                isTurnEnd: true,
+                llm,
+              });
+              emitStageTelemetryNow({
+                kind: 'stage_update',
+                hookInput: lastCtx.hookInput,
+                flush: updated,
+                snapshotEntryId,
+                tokensBefore,
+                messagesOverride: finalMessages,
+              });
+            }
           } catch (error) {
             log.warn('context-structurer turn_end push failed', {
               sessionId: event.sessionId,

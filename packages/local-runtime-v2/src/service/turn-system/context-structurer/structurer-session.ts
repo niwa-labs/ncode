@@ -55,6 +55,8 @@ export interface StructurerPersistedState {
   readonly lastIngestedEntryId: string | null;
   /** Entry/message ID of the last entry compacted by a full context rewrite. */
   readonly lastRewrittenEntryId?: string | null;
+  /** Entry/message ID of the most recent user message for which a stage plan was created. */
+  readonly lastPlannedUserEntryId?: string | null;
   /** Whether the initial stage plan has been established via `init_stage_plan`. */
   readonly stagePlanInitialized?: boolean;
   /** Out-of-scope guardrails generated from the literal user request. */
@@ -101,6 +103,8 @@ export interface StructurerBootstrapInput {
   readonly config: ContextStructurerConfig;
   readonly originalPrompt: string;
   readonly firstUserEntryId: string | null;
+  readonly isFollowUp?: boolean;
+  readonly priorDeltaText?: string;
   readonly llm: StructurerLlmCallEnv;
 }
 
@@ -113,6 +117,7 @@ export interface StructurerStageUpdateInput {
   readonly deltaStepRange: readonly [string, string];
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
+  readonly isTurnEnd?: boolean;
   readonly llm: StructurerLlmCallEnv;
 }
 
@@ -125,6 +130,7 @@ export interface StructurerFlushInput {
   readonly deltaStepRange: readonly [string, string];
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
+  readonly isTurnEnd?: boolean;
   readonly llm: StructurerLlmCallEnv;
 }
 
@@ -357,20 +363,79 @@ export class ContextStructurerSessionManager {
       parameters: INIT_STAGE_PLAN_SPEC.parameters,
     };
 
-    const userMsg: Message = {
-      role: 'user',
-      content: [
+    const isFollowUp = input.isFollowUp === true && Boolean(existing && existing.messages.length > 0);
+    let historyMessages: Message[] = isFollowUp && existing ? [...existing.messages] : [];
+    let rolloverCount = existing?.rolloverCount ?? 0;
+    let rolledOver = false;
+
+    const userSections: string[] = [];
+    if (isFollowUp) {
+      if (input.priorDeltaText && input.priorDeltaText.trim().length > 0) {
+        userSections.push(`## Prior Un-ingested Activity\n\n${input.priorDeltaText}`);
+      }
+      userSections.push(
+        `## New User Follow-up Request\n\n${input.originalPrompt}`,
+        'The user just submitted a new follow-up request in this session. Call `init_stage_plan` now with fresh sequential stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and strict `out_of_scope` guardrails tailored to this new request.',
+      );
+    } else {
+      userSections.push(
         '## Initial User Request',
         input.originalPrompt,
         'Call `init_stage_plan` now with top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and strict `out_of_scope` guardrails.',
-      ].join('\n\n'),
+      );
+    }
+    const userContent = userSections.join('\n\n');
+
+    if (isFollowUp && existing) {
+      const projectedTokens =
+        (existing.usedTokens ?? estimateMessageTokens(historyMessages)) +
+        Math.ceil(userContent.length / 3.8);
+      if (
+        (existing.blocks.length > 0 || existing.subtasks.length > 0) &&
+        projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
+      ) {
+        const seedSections = [
+          '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
+          ...(existing.blocks.length > 0
+            ? existing.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`)
+            : [`Previous Stages:\n${JSON.stringify({ subtasks: existing.subtasks })}`]),
+        ];
+        historyMessages = [
+          { role: 'user', content: seedSections.join('\n\n'), timestamp: Date.now() },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Understood. Continuing session planning from this checkpoint.' }],
+            api: input.llm.model.api,
+            provider: input.llm.model.provider,
+            model: input.llm.model.id,
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'stop',
+            timestamp: Date.now(),
+          },
+        ];
+        rolloverCount += 1;
+        rolledOver = true;
+      }
+    }
+
+    const userMsg: Message = {
+      role: 'user',
+      content: userContent,
       timestamp: Date.now(),
     };
+    const messagesForCall = [...historyMessages, userMsg];
 
     const callStream = input.llm.streamFn ?? streamSimple;
     const context: Context = {
       systemPrompt: INIT_STAGE_PLAN_SPEC.systemPrompt,
-      messages: [userMsg],
+      messages: messagesForCall,
       tools: [initTool],
     };
     const streamOpts: SimpleStreamOptions = {
@@ -408,17 +473,8 @@ export class ContextStructurerSessionManager {
     // toolCall/toolResult pair) because Calls #2+ dynamically switch the active toolset to
     // `[update_stage_progress, emit_context_*]` — avoids provider HTTP 400 orphan tool-id errors.
     const nextHistory: Message[] = [
-      userMsg,
-      {
-        role: 'assistant',
-        content: [{ type: 'text', text: JSON.stringify(parsed) }],
-        api: assistant.api,
-        provider: assistant.provider,
-        model: assistant.model,
-        usage: assistant.usage,
-        stopReason: 'stop',
-        timestamp: assistant.timestamp,
-      },
+      ...messagesForCall,
+      toDurableTextAssistantMessage(assistant, parsed),
     ];
 
     const { subtasks, outOfScope } = extractStagesFromPlanOutput(parsed);
@@ -440,6 +496,7 @@ export class ContextStructurerSessionManager {
       lastIngestedMessageCount: existing?.lastIngestedMessageCount ?? 0,
       lastIngestedEntryId: input.firstUserEntryId ?? existing?.lastIngestedEntryId ?? null,
       lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
+      lastPlannedUserEntryId: input.firstUserEntryId ?? existing?.lastPlannedUserEntryId ?? null,
       stagePlanInitialized: true,
       outOfScope,
       blocks: existing?.blocks ?? [],
@@ -447,7 +504,7 @@ export class ContextStructurerSessionManager {
       mustKeepSteps: existing?.mustKeepSteps ?? [],
       flushCount: existing?.flushCount ?? 0,
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
-      rolloverCount: existing?.rolloverCount ?? 0,
+      rolloverCount,
       usedTokens,
       contextWindowTokens,
       modelId: input.llm.model.id,
@@ -462,7 +519,7 @@ export class ContextStructurerSessionManager {
       latencyMs: Date.now() - startedAt,
       inputTokens,
       outputTokens,
-      rolledOver: false,
+      rolledOver,
     };
   }
 
@@ -481,7 +538,60 @@ export class ContextStructurerSessionManager {
       input.workspaceDir,
       input.llm.model,
     );
-    const historyMessages: Message[] = existing ? [...existing.messages] : [];
+    let historyMessages: Message[] = existing ? [...existing.messages] : [];
+    let rolloverCount = existing?.rolloverCount ?? 0;
+    let rolledOver = false;
+    const projectedTokens =
+      (existing?.usedTokens ?? estimateMessageTokens(historyMessages)) +
+      Math.ceil(input.deltaText.length / 3.8);
+    if (
+      existing &&
+      historyMessages.length > 0 &&
+      (existing.blocks.length > 0 || existing.subtasks.length > 0) &&
+      projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
+    ) {
+      const seedSections = [
+        '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
+        `Original User Goal:\n${input.originalPrompt}`,
+      ];
+      if (existing.subtasks.length > 0) {
+        seedSections.push(
+          `Latest Stage Plan & Progress:\n${JSON.stringify({
+            subtasks: existing.subtasks,
+            ...(existing.outOfScope ? { out_of_scope: existing.outOfScope } : {}),
+            ...(existing.stageGuidance ? { stage_transition: existing.stageGuidance } : {}),
+          })}`,
+        );
+      }
+      if (existing.blocks.length > 0) {
+        seedSections.push(
+          `Latest Verified Structured State (${existing.mode}/${existing.topology}, after ${existing.flushCount} flushes):`,
+          ...existing.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
+        );
+      }
+      historyMessages = [
+        { role: 'user', content: seedSections.join('\n\n'), timestamp: Date.now() },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Understood. Continuing stage tracking from this checkpoint.' }],
+          api: input.llm.model.api,
+          provider: input.llm.model.provider,
+          model: input.llm.model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        },
+      ];
+      rolloverCount += 1;
+      rolledOver = true;
+    }
     const tools = [...this.buildCompanionTools(input.config.topology)];
     const callStream = input.llm.streamFn ?? streamSimple;
 
@@ -489,7 +599,9 @@ export class ContextStructurerSessionManager {
       role: 'user',
       content: [
         `## Worker Activity Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
-        'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
+        input.isTurnEnd
+          ? 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `update_stage_progress` to mark all completed stages (`100%`, `status: "done"`) and child `done` flags accurately.'
+          : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
         input.deltaText,
       ].join('\n\n'),
       timestamp: Date.now(),
@@ -558,6 +670,7 @@ export class ContextStructurerSessionManager {
       lastIngestedMessageCount: input.snapshotMessageCount,
       lastIngestedEntryId: input.snapshotEntryId,
       lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
+      lastPlannedUserEntryId: existing?.lastPlannedUserEntryId ?? null,
       stagePlanInitialized: true,
       outOfScope: outOfScope.length > 0 ? outOfScope : existing?.outOfScope,
       ...(stageGuidance ? { stageGuidance } : {}),
@@ -566,7 +679,7 @@ export class ContextStructurerSessionManager {
       mustKeepSteps: existing?.mustKeepSteps ?? [],
       flushCount: existing?.flushCount ?? 0,
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
-      rolloverCount: existing?.rolloverCount ?? 0,
+      rolloverCount,
       usedTokens,
       contextWindowTokens,
       modelId: input.llm.model.id,
@@ -581,7 +694,7 @@ export class ContextStructurerSessionManager {
       latencyMs: Date.now() - startedAt,
       inputTokens,
       outputTokens,
-      rolledOver: false,
+      rolledOver,
     };
   }
 
@@ -763,16 +876,21 @@ export class ContextStructurerSessionManager {
       (existing?.shelfBlocksSinceMerge ?? 0) + 1 >= input.config.shelfMergeEvery;
     const modeInstruction = buildStructurerModeInstruction(input.config.mode, isShelfMerge);
 
+    const turnEndNote = input.isTurnEnd
+      ? 'The Worker just finished its turn. Incorporate the complete final response and all completed work into the structured working state, marking all finished stages/epics as `done` (`100%`).'
+      : undefined;
     const userTurnText =
       historyMessages.length === 0
         ? [
             `## Original User Task\n${input.originalPrompt}`,
             `## Mode\n${modeInstruction}`,
+            ...(turnEndNote ? [turnEndNote] : []),
             `## Full Raw Session Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})\n\n${input.deltaText}`,
           ].join('\n\n')
         : [
             `## Incremental Delta (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
             `## Mode\n${modeInstruction}`,
+            ...(turnEndNote ? [turnEndNote] : []),
             input.deltaText,
           ].join('\n\n');
 
@@ -888,6 +1006,7 @@ export class ContextStructurerSessionManager {
       lastIngestedMessageCount: input.snapshotMessageCount,
       lastIngestedEntryId: input.snapshotEntryId,
       lastRewrittenEntryId: input.snapshotEntryId,
+      lastPlannedUserEntryId: existing?.lastPlannedUserEntryId ?? null,
       stagePlanInitialized: true,
       ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
       ...(stageGuidance ? { stageGuidance } : {}),

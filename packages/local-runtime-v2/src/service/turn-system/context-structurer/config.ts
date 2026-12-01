@@ -63,8 +63,8 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   retention: 'r2',
   bootstrapMode: 'async',
   bootstrapEffort: 'xhigh',
-  /** Calibrated on 16 real full runs: ~3-4 tool calls (~7.5k msg tok) keeps progress bar live; ~12 tool calls (~32k msg tok + ~13k sys = ~45k total) hits first rewrite while keeping >= 12k raw tail verbatim. */
-  stageUpdateTokens: 7_500,
+  /** Calibrated for responsive live progress (~2 tool calls / ~3.5k msg tok) and timely first context rewrite (~32k msg tok) while keeping >= 12k raw tail verbatim. */
+  stageUpdateTokens: 3_500,
   triggerTokens: 32_000,
   flushTokens: 18_000,
   shelfMergeEvery: 4,
