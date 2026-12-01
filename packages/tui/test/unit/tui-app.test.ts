@@ -5128,7 +5128,8 @@ describe("createTuiApp", () => {
 
     await vi.waitFor(() => {
       const rendered = app.tui.render(120).join("\n");
-      expect(rendered).toContain("5h 30%");
+      expect(rendered).toContain("5h");
+      expect(rendered).toContain("30% rem");
       expect(rendered).not.toContain("Week 64%");
     });
     await app.stop();

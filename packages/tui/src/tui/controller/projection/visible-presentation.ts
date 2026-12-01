@@ -369,9 +369,9 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     contextStructurerActivity: input.snapshot.contextStructurerActivity,
     ...(input.selectedThinker?.model ? { thinkerModel: input.selectedThinker.model } : {}),
     ...(input.selectedThinker?.effort ? { thinkerEffort: input.selectedThinker.effort } : {}),
-    contextWindowTokens:
-      input.snapshot.contextSnapshot?.model?.contextWindow ??
-      input.selectedModel?.contextLimit,
+    contextWindowTokens: input.snapshot.session
+      ? input.snapshot.contextSnapshot?.model?.contextWindow
+      : (input.snapshot.contextSnapshot?.model?.contextWindow ?? input.selectedModel?.contextLimit),
     busy: Boolean(input.currentLiveRunId),
     permissionMode: input.permissionMode?.mode,
     permissionModeUpdating: input.permissionMode?.updating ?? false,

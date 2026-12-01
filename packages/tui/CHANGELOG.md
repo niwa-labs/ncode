@@ -1,5 +1,15 @@
 # Ncode changelog
 
+## 0.2.0 · 2026-12-01
+
+- Add a background Thinker companion that maintains structured working memory alongside the Worker, keeping recent conversation turns verbatim while compacting older tool history into a clean living graph (`graph` by default, or faster hierarchical `fold` mode).
+- Automatically break each request into sequential stages with progress tracking and out-of-scope guardrails, updating live during work, re-planning on follow-up prompts, and finalizing at turn completion.
+- Add `/thinker` to pick the Thinker model and reasoning effort independently from the Worker, saved across sessions.
+- Upgrade the bottom status bar to two aligned rails showing Worker and Thinker context usage (model, effort, and structured vs. raw breakdown) on the left and pace-marked 5-hour and weekly quota bars on the right.
+- Show Thinker progress cards directly in the main transcript, aligned stage bars in the task drawer, and a live-updating `/stages` view, while preserving Thinker state across session restarts.
+- Update remaining user-facing terminal, update, and daemon messages to `NCode` and `ncoded`.
+- Based on MCode 0.7.2 with Pi 1.6.0.
+
 ## 0.1.4 · 2026-11-27
 
 - ACP clients can limit a session to the built-in tools they name. Pass the list when creating, loading or resuming a session. It stays with the session across restarts and can only be narrowed. A tool outside the list is refused before it runs, and a name Ncode does not know is rejected up front. A session with a list reaches only the MCP servers its client supplied. A new ACP method reports the list and the tools the session keeps.

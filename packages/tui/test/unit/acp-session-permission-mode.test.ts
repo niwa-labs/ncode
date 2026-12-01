@@ -460,7 +460,7 @@ describe('ACP per-session permission mode (§2, embedded)', () => {
         }),
       ).rejects.toMatchObject({
         code: -32603,
-        message: expect.stringContaining('runtime does not support per-session permissionMode; restart mcoded'),
+        message: expect.stringContaining('runtime does not support per-session permissionMode; restart ncoded'),
       });
       // Without _meta the new-default bind path must fail equally loudly.
       await expect(
