@@ -90,7 +90,16 @@ export type {
   MatrixUploadOptions,
   MatrixUploadResult,
 } from './types.js';
-export { MatrixMediaError, readMatrixMediaErrorKind } from './types.js';
+export {
+  MatrixAuthRequiredError,
+  MatrixMediaError,
+  readMatrixAuthRequiredReason,
+  readMatrixGatewayBackend,
+  readMatrixMediaErrorKind,
+  type MatrixAuthRequiredReason,
+  type MatrixGatewayBackend,
+} from './types.js';
+export { MATRIX_WEB_FETCH_TOOL_NAME, MATRIX_WEB_FETCH_TIMEOUT_MS } from './tool-defs.js';
 export { workspaceRootOf } from './path-guard.js';
 export {
   FileTransferError,

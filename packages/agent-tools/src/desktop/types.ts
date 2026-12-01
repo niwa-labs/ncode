@@ -188,23 +188,43 @@ export interface LocalAskUserAdapter {
   ): Promise<LocalAskUserBeginResult>;
 }
 
+export type LocalWebFetchVia = 'local' | 'server';
+
+export type LocalWebFetchRouteReason =
+  | 'direct_local'
+  | 'server_selected'
+  | 'server_quota_fallback'
+  | 'server_error_fallback';
+
+export interface LocalWebFetchServerProvenance {
+  readonly fetchedAtMs?: number;
+}
+
+export interface LocalWebFetchAdapterResult {
+  content?: string;
+  status?: number;
+  statusText?: string;
+  finalUrl?: string;
+  contentType?: string;
+  /** Raw Retry-After response header value (delta-seconds or HTTP-date). */
+  retryAfter?: string;
+  bytes?: number;
+  truncated?: boolean;
+  retrievalOutcome?: LocalWebFetchRetrievalOutcome;
+  base_resp?: { status_code?: number; status_msg?: string };
+  /** Absent when no routing decision was made; see `LocalWebFetchRouteReason`. */
+  via?: LocalWebFetchVia;
+  routeReason?: LocalWebFetchRouteReason;
+  /** Server-extracted page title; local fetches never carry one. */
+  title?: string;
+  server?: LocalWebFetchServerProvenance;
+}
+
 export interface LocalWebFetchAdapter {
   fetch(
     input: LocalWebFetchToolInput,
     signal?: AbortSignal,
-  ): Promise<{
-    content?: string;
-    status?: number;
-    statusText?: string;
-    finalUrl?: string;
-    contentType?: string;
-    /** Raw Retry-After response header value (delta-seconds or HTTP-date). */
-    retryAfter?: string;
-    bytes?: number;
-    truncated?: boolean;
-    retrievalOutcome?: LocalWebFetchRetrievalOutcome;
-    base_resp?: { status_code?: number; status_msg?: string };
-  }>;
+  ): Promise<LocalWebFetchAdapterResult>;
 }
 
 export interface LocalWebSearchAdapter {

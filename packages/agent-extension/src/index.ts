@@ -5,6 +5,13 @@
  * choose a host profile, or provide a default extension list.
  */
 
+export { wrapUpExtension } from './wrap-up.js';
+export { requestMediaExtension, type RequestMediaExtensionOptions } from './request-media.js';
+export {
+  outputLimitRecoveryExtension,
+  type OutputLimitRecoveryExtensionOptions,
+  type OutputLimitRecoveryObservation,
+} from './output-limit-recovery.js';
 export { sessionReportExtension, type SessionReportExtensionOptions } from './session-report.js';
 
 export {

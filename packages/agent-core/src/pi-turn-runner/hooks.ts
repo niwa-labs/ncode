@@ -223,6 +223,7 @@ export type PiAfterLlmCallHookDecision =
    */
   | { type: 'replaceText'; text: string }
   | { type: 'retry'; reason: string; prompt: string }
+  | { type: 'recover'; reason: string }
   | { type: 'fail'; reason: string };
 
 export type PiAfterLlmCallHook = (

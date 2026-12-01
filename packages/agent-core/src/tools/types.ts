@@ -68,6 +68,10 @@ export interface ToolDefinition<S extends TSchema = TSchema> {
   readonly label?: string;
   readonly description: string;
   readonly schema: S;
+  /** Controls definition disclosure after availability and permission filtering. */
+  readonly loading?: 'default' | 'on_demand';
+  /** Group this builtin tool belongs to. */
+  readonly namespace?: string;
   readonly promptGuidelines?: readonly string[];
   readonly prepareArguments?: (args: unknown) => Static<S>;
   readonly executionMode?: ToolExecutionMode;
@@ -178,6 +182,8 @@ export interface ToolUserSteeringPort {
   pending(): boolean;
   changed(): AbortSignal | undefined;
 }
+
+export type ToolUserSteering = ToolUserSteeringPort;
 
 export interface ToolExecutionContext {
   readonly sessionId: string;

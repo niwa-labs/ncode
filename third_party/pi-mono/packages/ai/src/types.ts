@@ -485,6 +485,11 @@ export interface Usage {
 	 */
 	reasoning?: number;
 	totalTokens: number;
+	/**
+	 * Single-turn context window footprint when `totalTokens` sums billed
+	 * tokens across multiple internal continuation requests.
+	 */
+	contextTokens?: number;
 	cost: {
 		/** Catalog-derived input cost. */
 		input: number;

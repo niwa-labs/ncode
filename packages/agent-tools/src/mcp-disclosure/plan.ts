@@ -73,6 +73,11 @@ export function planMcpDisclosure(input: {
    * harness servers stay inline while huge session MCP servers still defer.
    */
   skipTokenThreshold?: boolean;
+  retainedDeferredTools?: ReadonlySet<RuntimeTool>;
+  ptc?: boolean;
+  inlineOnDemandToolNames?: readonly string[];
+  window?: unknown;
+  gatewaysExposed?: boolean;
 }): McpDisclosurePlan {
   const { entries, model, options } = input;
   const allTools: RuntimeTool[] = entries.map((e) => e.tool);

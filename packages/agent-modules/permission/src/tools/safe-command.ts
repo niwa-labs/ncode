@@ -129,7 +129,7 @@ export function isKnownSafePowerShellCommand(command: string): boolean {
   return isSafeToCallWithExec([nativeExecutable, ...tokens.slice(1)]);
 }
 
-function tokenizeSimplePowerShell(command: string): string[] | undefined {
+export function tokenizeSimplePowerShell(command: string): string[] | undefined {
   const tokens: string[] = [];
   let token = '';
   let quote: "'" | '"' | undefined;

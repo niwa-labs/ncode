@@ -64,6 +64,8 @@ const VideoInfoSchema = Type.Object({
 export const MatrixWebSearchToolDef = WebSearchToolDef;
 export type MatrixWebSearchInput = Static<typeof MatrixWebSearchToolDef.schema>;
 
+export const MATRIX_WEB_FETCH_TOOL_NAME = 'web_fetch';
+
 // ────────────────────────────────────────────────────────────────────────────
 // Image understanding / synthesize / search / reverse-search
 // ────────────────────────────────────────────────────────────────────────────
@@ -570,6 +572,7 @@ export type MatrixTranscribeAudioInput = Static<typeof MatrixTranscribeAudioTool
 
 export const MATRIX_TOOL_PATHS = {
   [MatrixWebSearchToolDef.name]: '/matrix/api/v1/mcp/web_search',
+  [MATRIX_WEB_FETCH_TOOL_NAME]: '/matrix/api/v1/mcp/web_fetch',
   [MatrixImagesUnderstandToolDef.name]: '/matrix/api/v1/mcp/images_understand',
   [MatrixImageSynthesizeToolDef.name]: '/matrix/api/v1/mcp/image_synthesize',
   [MatrixImagesSearchAndDownloadToolDef.name]: '/matrix/api/v1/mcp/images_search_and_download',
@@ -604,8 +607,11 @@ export const MATRIX_TOOL_PATHS = {
 const MATRIX_GEN_TIMEOUT_MS = 600_000;
 const MATRIX_DEFAULT_TIMEOUT_MS = 120_000;
 
+export const MATRIX_WEB_FETCH_TIMEOUT_MS = 25_000;
+
 export const MATRIX_TOOL_TIMEOUTS = {
   [MatrixWebSearchToolDef.name]: MATRIX_DEFAULT_TIMEOUT_MS,
+  [MATRIX_WEB_FETCH_TOOL_NAME]: MATRIX_WEB_FETCH_TIMEOUT_MS,
   [MatrixImagesUnderstandToolDef.name]: MATRIX_DEFAULT_TIMEOUT_MS,
   [MatrixImageSynthesizeToolDef.name]: MATRIX_GEN_TIMEOUT_MS,
   [MatrixImagesSearchAndDownloadToolDef.name]: MATRIX_GEN_TIMEOUT_MS,

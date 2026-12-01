@@ -1,4 +1,32 @@
 export { ContextManager } from './manager.js';
+export { countProjectedReplayMessages } from './replay-token-counting.js';
+export {
+  countMessagesWithVisualPricing,
+  estimateImageBlockTokens,
+  estimateMiniMaxMVisualTokensForDimensions,
+  estimateVisualTokensForDimensions,
+  FALLBACK_IMAGE_TOKENS,
+  messagesContainImageData,
+  parseImageDimensionsFromBase64,
+  type ImageTokenEstimateOptions,
+  type VisualPricingModel,
+} from './visual-token-pricing.js';
+export {
+  acquireImageDecode,
+  configureImageDecoding,
+  IMAGE_DECODE_DEFER_REASONS,
+  IMAGE_DECODE_SKIP_REASONS,
+  imageDecodeLimits,
+  imageDecodeStats,
+  isImageDecodeDeferral,
+  recordImageDecodeSkipped,
+  type ImageDecodeDeferReason,
+  type ImageDecodeDeferral,
+  type ImageDecodeLease,
+  type ImageDecodeLimits,
+  type ImageDecodeSkipReason,
+  type ImageDecodeStats,
+} from './image-decode-gate.js';
 export { computeCompactionTriggerAt, DEFAULT_CONTEXT_MANAGER_SETTINGS } from './settings.js';
 export {
   isValidCompactionTriggerSetting,
@@ -6,6 +34,21 @@ export {
   resolveConfiguredCompactionTrigger,
   resolveDynamicMaxTokens,
 } from './provider-budget.js';
+export {
+  measureSkillCatalogDescriptionTokens,
+  normalizeSkillCatalogDescription,
+  normalizeSkillUsageKey,
+  renderLocalSkillsCatalogResult,
+  resolveSkillCatalogBudgetTokens,
+  SKILL_NAME_ONLY_NOTICE,
+  skillCatalogDescription,
+  type LocalSkillCatalogTokenEstimator,
+  type LocalSkillsCatalogEntry,
+  type LocalSkillsCatalogRenderOptions,
+  type LocalSkillsCatalogRenderResult,
+  type SkillCatalogUsage,
+  type SkillCatalogUsageMap,
+} from './skill-catalog.js';
 export {
   BpeTokenEstimator,
   createDefaultContextTokenEstimator,
@@ -64,6 +107,7 @@ export {
   encodeRequestImage,
   encodeRequestImageBlocks,
   encodeRequestImageDetails,
+  isRequestMediaRejection,
   type EncodedRequestImage,
   type EncodedRequestImageDetails,
   type RequestImageEncoding,

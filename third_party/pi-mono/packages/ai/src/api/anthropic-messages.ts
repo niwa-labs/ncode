@@ -1918,8 +1918,16 @@ function convertTools(
 			properties: schema.properties ?? {},
 			required: schema.required ?? [],
 			...(schema.additionalProperties === undefined ? {} : { additionalProperties: schema.additionalProperties }),
-			...(schema.$defs === undefined ? {} : { $defs: schema.$defs }),
-			...(schema.definitions === undefined ? {} : { definitions: schema.definitions }),
+			// Endpoints validating against the 2020-12 metaschema reject the whole request on a
+			// non-object map, and no `$ref` can resolve into one, so omitting it loses nothing.
+			...(typeof schema.$defs === "object" && schema.$defs !== null && !Array.isArray(schema.$defs)
+				? { $defs: schema.$defs }
+				: {}),
+			...(typeof schema.definitions === "object" &&
+			schema.definitions !== null &&
+			!Array.isArray(schema.definitions)
+				? { definitions: schema.definitions }
+				: {}),
 		};
 		const inputSchema =
 			strict === true

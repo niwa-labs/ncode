@@ -3,30 +3,8 @@ export {
   MatrixWebSearchToolDef,
 } from "./shared/model-tool-capabilities.js";
 
-export {
-  buildOrReuseIndex,
-  DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
-  MAX_INLINE_CONFIGURED_TOOLS,
-  planMcpDisclosure,
-  modelInWhitelist,
-  createToolSearchTool,
-  authorizeMcpInvokeReference,
-  createMcpInvokeTool,
-  isMcpInvokeTool,
-  revokeMcpInvokeReferenceAuthorization,
-  resolveMcpInvokeTarget,
-  type McpInvokeReferenceTarget,
-  type McpInvokeTargetResolution,
-  renderMcpToolSearchHintBlock,
-  summarizeDeferredMcpServers,
-  type McpDeferredServerOutline,
-  type McpServerDisclosureMode,
-  type McpToolSearchHintOptions,
-  type McpToolEntry,
-  type McpModelIdentity,
-  type McpDisclosureOptions,
-  type McpDisclosurePlan,
-} from "./mcp-disclosure/mcp-disclosure.js";
+export * from "./mcp-disclosure/mcp-disclosure.js";
+export * from "./skill-catalog-window/index.js";
 export {
   PluginHookTranscript,
   readPluginHookCompatibleToolResponse,
