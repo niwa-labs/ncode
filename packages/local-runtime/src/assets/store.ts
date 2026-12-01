@@ -615,6 +615,8 @@ export interface SessionAssetPathIndex {
    * canonicalizes each grant itself and rejects one reached through a symlink.
    */
   listSessionAssetPaths(sessionIds: readonly string[]): Promise<readonly string[]>;
+  /** Clears the scan TTL so newly registered assets are visible immediately. */
+  invalidate?(): void;
 }
 
 interface AssetDirectoryEntry {
@@ -685,6 +687,9 @@ export function createSessionAssetPathIndex(
   };
 
   return {
+    invalidate() {
+      refreshedAtMs = undefined;
+    },
     async listSessionAssetPaths(sessionIds) {
       const wanted = new Set(sessionIds.map((id) => id.trim()).filter(Boolean));
       if (wanted.size === 0) return [];

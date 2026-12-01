@@ -56,6 +56,9 @@ export interface LocalTurnPreparedAttachment {
 }
 
 export interface LocalTurnAttachmentMaterializer {
+  readonly listSessionReadablePaths?: (
+    sessionIds: readonly string[],
+  ) => Promise<readonly string[]>;
   materialize(input: {
     readonly sessionId: string;
     readonly turnId: string;

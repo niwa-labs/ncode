@@ -680,6 +680,7 @@ function isProtectedRuntimeRead(
       isPathWithin(canonicalPath, path.join(canonicalRoot, 'skills')) ||
       isPathWithin(canonicalPath, path.join(canonicalRoot, '.builtin-skills')) ||
       isPathWithin(canonicalPath, path.join(canonicalRoot, 'ptc')) ||
+      isPathWithin(canonicalPath, path.join(canonicalRoot, 'artifacts')) ||
       (context.agentName != null &&
         (isPathWithin(
           canonicalPath,

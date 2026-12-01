@@ -44,11 +44,15 @@ export function createHostedAttachmentCapabilities(host: HostedAttachmentCapabil
      */
     listSessionReadablePaths: async (sessionIds: readonly string[]) =>
       sessionAssets.listSessionAssetPaths(sessionIds),
-    register: (input: {
+    register: async (input: {
       readonly sessionId: string;
       readonly turnId?: string;
       readonly attachments: readonly HostedAttachmentInput[];
-    }) => registerAttachments(host, input),
+    }) => {
+      const registered = await registerAttachments(host, input);
+      if (registered.length > 0) sessionAssets.invalidate?.();
+      return registered;
+    },
     discard: (input: {
       readonly sessionId: string;
       readonly receipts: readonly LocalAssetRegistrationReceipt[];
@@ -64,12 +68,16 @@ export function createHostedAttachmentCapabilities(host: HostedAttachmentCapabil
         sessionId: input.sessionId,
         filePath: input.filePath,
       }),
-    materialize: (input: {
+    materialize: async (input: {
       readonly sessionId: string;
       readonly turnId: string;
       readonly attachmentIndex: number;
       readonly attachment: HostedAttachmentInput;
-    }) => materializeAttachment(host, input),
+    }) => {
+      const result = await materializeAttachment(host, input);
+      sessionAssets.invalidate?.();
+      return result;
+    },
   } as const;
 }
 

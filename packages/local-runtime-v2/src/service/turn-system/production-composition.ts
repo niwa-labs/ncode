@@ -447,10 +447,21 @@ export function createProductionRootArchiveTitleModel<
 function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
 ) {
-  const grantSources = createPluginReadableGrantSources(options.turnCapabilities, {
-    getSessionAgentDefinition: (id) =>
-      options.sessions.repositories.sessions.getSessionAgentDefinition(id),
-  });
+  const assetListPaths = options.product.inputPreparation.assets?.listSessionReadablePaths;
+  const grantSources = [
+    ...createPluginReadableGrantSources(options.turnCapabilities, {
+      getSessionAgentDefinition: (id) =>
+        options.sessions.repositories.sessions.getSessionAgentDefinition(id),
+    }),
+    ...(assetListPaths
+      ? [
+          {
+            kind: 'session-assets',
+            resolve: (lineage: readonly string[]) => assetListPaths(lineage),
+          },
+        ]
+      : []),
+  ];
   const resolvePluginGrants =
     grantSources.length > 0
       ? createSessionReadableGrantResolver({

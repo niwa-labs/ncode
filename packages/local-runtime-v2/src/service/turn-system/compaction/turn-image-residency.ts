@@ -185,22 +185,21 @@ export class TurnImageResidency {
         artifactPath: image.artifactPath,
         dataChars: image.dataChars,
       };
-      images.set(image.sha256, tracked);
-      // Over budget: evict OLDEST images (this one included, when it alone
-      // cannot fit) until the accounting holds — the budget is the only
-      // earlier-than-due eviction besides a compaction cut (canon §2.5).
-      while (tokens + imageTokens(tracked) > this.budgetTokens && images.size > 0) {
+      const trackedTokens = imageTokens(tracked);
+      // Over budget: evict OLDEST prior images until the new image fits.
+      // When no prior resident images remain (`images.size === 0`), admit this
+      // single fresh image anyway so a large active-turn attachment (e.g. a
+      // 646KB PNG whose base64-chars/4 exceeds the 150k token cap) is still
+      // visible inline to the model on its arrival turn.
+      while (tokens + trackedTokens > this.budgetTokens && images.size > 0) {
         const oldestSha = images.keys().next().value;
         if (typeof oldestSha !== 'string') break;
         const oldest = images.get(oldestSha)!;
         images.delete(oldestSha);
         tokens -= imageTokens(oldest);
       }
-      if (tokens + imageTokens(tracked) > this.budgetTokens) {
-        // The image alone exceeds the budget: digest-only (never admitted).
-        continue;
-      }
-      tokens += imageTokens(tracked);
+      images.set(image.sha256, tracked);
+      tokens += trackedTokens;
     }
     this.residentTokens.set(sessionId, tokens);
   }

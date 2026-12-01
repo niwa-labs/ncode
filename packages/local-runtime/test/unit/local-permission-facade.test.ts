@@ -2365,6 +2365,71 @@ describe('LocalPermissionFacade', () => {
           cleanup(dataDir);
         }
       });
+
+      it('allows read-only access to artifacts and granted v2/assets without weakening mutations or auth/config reads', async () => {
+        const { facade, dataDir } = freshFacade({
+          permissionMode: 'bypassPermissions',
+          dataDirParent: homedir(),
+        });
+        try {
+          const artifactPng = path.join(dataDir, 'artifacts', 'abc123.png');
+          const sessionAssetPng = path.join(dataDir, 'v2', 'assets', '2026-12-01', 'asset-1.png');
+          const otherAssetPng = path.join(dataDir, 'v2', 'assets', '2026-12-01', 'asset-2.png');
+          const authFile = path.join(dataDir, 'auth', 'token.json');
+          const configFile = path.join(dataDir, 'config.yaml');
+          for (const target of [artifactPng, sessionAssetPng, otherAssetPng, authFile, configFile]) {
+            mkdirSync(path.dirname(target), { recursive: true });
+            writeFileSync(target, 'synthetic');
+          }
+
+          const artifactRead = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: artifactPng },
+          });
+          expect(artifactRead.behavior).toBe('allow');
+
+          const sessionAssetRead = await facade.checkPermission({
+            toolName: 'read',
+            agentName: 'fixture-agent',
+            input: { path: sessionAssetPng },
+            sessionOwnedReadablePaths: [sessionAssetPng],
+          });
+          expect(sessionAssetRead.behavior).toBe('allow');
+
+          // Mutations on artifacts/v2/assets remain blocked (deny or bypass-immune ask).
+          for (const check of [
+            { toolName: 'write', path: artifactPng },
+            { toolName: 'edit', path: sessionAssetPng, sessionOwnedReadablePaths: [sessionAssetPng] },
+          ]) {
+            const res = await facade.checkPermission({
+              toolName: check.toolName,
+              agentName: 'fixture-agent',
+              input: { path: check.path },
+              ...(check.sessionOwnedReadablePaths
+                ? { sessionOwnedReadablePaths: check.sessionOwnedReadablePaths }
+                : {}),
+            });
+            expect(['ask', 'deny']).toContain(res.behavior);
+            if (res.behavior === 'ask') {
+              expect(res.bypassImmune).toBe(true);
+            }
+          }
+
+          // Ungranted v2/assets and auth/config reads stay bypass-immune asks.
+          for (const target of [otherAssetPng, authFile, configFile]) {
+            const res = await facade.checkPermission({
+              toolName: 'read',
+              agentName: 'fixture-agent',
+              input: { path: target },
+            });
+            expect(res.behavior).toBe('ask');
+            expect(res.bypassImmune).toBe(true);
+          }
+        } finally {
+          cleanup(dataDir);
+        }
+      });
     });
   });
 

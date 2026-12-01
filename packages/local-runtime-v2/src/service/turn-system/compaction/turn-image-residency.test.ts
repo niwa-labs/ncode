@@ -186,6 +186,25 @@ describe('TurnImageResidency fixed one-turn lifetime', () => {
     expect(records[0]!.text).toContain('new');
   });
 
+  it('keeps a single fresh Turn 1 attached image inline even when its base64 size exceeds the residency token cap', () => {
+    const local = new TurnImageResidency();
+    const wire = createTurnContextWire({ residency: local });
+    // ~646KB raw PNG -> ~882K base64 chars -> ~220.5K tokens (> 150K default cap).
+    const largeBase64 = 'A'.repeat(882_000);
+    const shot = screenshotMessage('attached png', largeBase64);
+    wire.seed({ sessionId: 'large-t1', messages: [] });
+    wire.observeCommit({ sessionId: 'large-t1', reason: 'messageDelta', messages: [shot] });
+    expect(local.stats('large-t1')).toEqual({ entries: 1, tokens: Math.ceil(882_000 / 4) });
+    const records = wire.projection('large-t1')!.project()!.records;
+    expect(records.find((r) => r.text.includes('attached png'))!.images).toEqual([
+      { data: largeBase64, mimeType: 'image/png' },
+    ]);
+    // Expires at the next turn boundary as usual.
+    wire.seed({ sessionId: 'large-t1', messages: [shot, textMessage('next turn')] });
+    expect(local.stats('large-t1')).toEqual({ entries: 0, tokens: 0 });
+    expect(wire.projection('large-t1')!.project()!.records.every((r) => !r.images)).toBe(true);
+  });
+
   it('rejects a resident image budget breach before the provider call', async () => {
     const sessionId = 'provider-budget';
     const turnId = 'turn-budget';
