@@ -18,6 +18,11 @@
  * `metrics-runtime.test.ts > schema enum sync` snapshot if needed.
  */
 
+import {
+  classifyLocalResourceError,
+  type LocalResourceErrorKind,
+} from './local-resource-errors.js';
+
 export const LLM_ERROR_REASONS = [
   'abort',
   'timeout',
@@ -131,6 +136,8 @@ function isLLMIncompleteStreamMessage(message: string | undefined): boolean {
 export interface LLMErrorFacts {
   explicitAbort: boolean;
   timeout: boolean;
+  /** Local resource the failed call ran out of, from the system error code. */
+  localResource?: LocalResourceErrorKind;
   httpStatus?: number;
   upstreamStatusCode?: number;
   providerMessageCode?: number;
@@ -146,6 +153,8 @@ export interface LLMErrorFacts {
 
 export interface LLMErrorInput {
   raw?: unknown;
+  /** Error reported through `onProviderError` before the provider folded the failure into the final message. */
+  providerError?: unknown;
   finishReason?: string;
   errorMessage?: string;
   statusCode?: number;
@@ -299,6 +308,11 @@ export function normalizeLLMError(input: LLMErrorInput): NormalizedLLMError {
     if (input.finishReason === 'content-filter' || input.finishReason === 'content_filter') {
       signals.add('content_filter');
     }
+
+    const localResource = classifyLocalResourceError(
+      input.raw !== undefined ? input.raw : input.providerError,
+    );
+    if (localResource) facts.localResource = localResource;
 
     const extracted = safeExtract(input.raw);
     facts.httpStatus ??= validHttpStatus(input.statusCode) ?? extracted.httpStatus;
@@ -514,6 +528,18 @@ export function toLLMMetricErrorKind(facts: LLMErrorFacts): LLMMetricErrorKind {
   } catch {
     return 'unknown';
   }
+}
+
+/** `errorKind` label of the failure metrics: a metric kind or a local resource kind. */
+export type LLMFailureErrorKind = LLMMetricErrorKind | LocalResourceErrorKind;
+
+/**
+ * The metric kind, except that a call which ran out of a local resource names
+ * that resource. Cancellation still reports `abort`.
+ */
+export function toLLMFailureErrorKind(facts: LLMErrorFacts): LLMFailureErrorKind {
+  const kind = toLLMMetricErrorKind(facts);
+  return kind !== 'abort' && facts.localResource ? facts.localResource : kind;
 }
 
 /**

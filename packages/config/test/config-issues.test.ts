@@ -123,19 +123,21 @@ describe("resolveConfigFromRaw", () => {
       ["a non-object section", "yes"],
       ["an array section", [1]],
       ["enabled set to a string", { enabled: "false", bogusKey: 1 }],
-    ])("stops startup for %s", (_name, sandbox) => {
-      expect(() => resolveConfigFromRaw({ sandbox }, dir)).toThrow(
-        /Invalid sandbox settings in config\.yaml/,
-      );
+    ])("falls back to enabled sandbox and reports %s", (_name, sandbox) => {
+      const config = resolveConfigFromRaw({ sandbox }, dir);
+      expect(config.sandbox.enabled).toBe(true);
+      expect(config.configIssues).toMatchObject([{ kind: "invalid_section", section: "sandbox" }]);
     });
 
     it("keeps the cause out of the notice text but still names the problem", () => {
-      expect(() =>
-        resolveConfigFromRaw(
-          { sandbox: { enabled: true, network: { deniedDomains: ["secret.example"], bogus: 1 } } },
-          dir,
-        ),
-      ).toThrow(/Unknown sandbox\.network\.bogus/);
+      const config = resolveConfigFromRaw(
+        { sandbox: { enabled: true, network: { deniedDomains: ["secret.example"], bogus: 1 } } },
+        dir,
+      );
+      expect(config.sandbox.enabled).toBe(true);
+      expect(config.configIssues).toMatchObject([
+        { kind: "invalid_section", section: "sandbox", message: expect.stringMatching(/Unknown sandbox\.network\.bogus/) },
+      ]);
     });
 
     it("resets only when the section plainly says enabled: false, and reports it", () => {
@@ -154,10 +156,12 @@ describe("resolveConfigFromRaw", () => {
       expect(config.configIssues).toEqual([]);
     });
 
-    it("stops an explicit config file the same way", () => {
+    it("rejects an explicit config file when invalidSections is reject", () => {
       const file = writeConfig("sandbox:\n  enabled: true\n  bogusKey: 1\n");
 
-      expect(() => loadConfigFromFile(file, { dataDir: dir })).toThrow(/Invalid sandbox settings/);
+      expect(() => loadConfigFromFile(file, { dataDir: dir, invalidSections: "reject" })).toThrow(
+        /Config has invalid settings/,
+      );
     });
   });
 

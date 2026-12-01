@@ -1,200 +1,73 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
-  getConfig,
-  isAdvisorReleasedInConfig,
-  parseAdvisorConfig,
-  parseDefaultAdvisorConfig,
-  readExplicitBetaFeatureFromFile,
-  resetConfig,
-  resolveAdvisorSwitch,
-  resolveBetaFeature,
-  updateLocalDefaultAdvisor,
-  withEffectiveAdvisor,
-} from '../src/index.js';
-import { updateLocalConfigFile } from '../../local-runtime/src/config/update.js';
+  parseAdvisorConfigFields,
+  resolveAdvisorDefaultEnabled,
+  resolveAdvisorEnabled,
+  type AdvisorSwitchConfigView,
+} from '../src/advisor-config.js';
 
-const tempDirs: string[] = [];
-const originalDataDir = process.env.MAVIS_DATA_DIR;
+const PRESET = 'cn-prod';
+const OFFICIAL = {
+  options: { authMode: 'managed-login', baseURL: 'https://agent.minimax.cn' },
+  models: { 'MiniMax-M3': {}, 'MiniMax-M3.1': {} },
+};
+const OWN = { options: { baseURL: 'https://provider.example.com/v1' }, models: { critic: {} } };
 
-function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ncode-advisor-cfg-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  resetConfig();
-  if (originalDataDir === undefined) delete process.env.MAVIS_DATA_DIR;
-  else process.env.MAVIS_DATA_DIR = originalDataDir;
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+describe('resolveAdvisorDefaultEnabled', () => {
+  it.each<[string, AdvisorSwitchConfigView, boolean]>([
+    ['only the signed-in official catalog', { provider: { minimax: OFFICIAL } }, false],
+    [
+      'a MiniMax API key alone',
+      { provider: { minimax: OFFICIAL }, minimaxModelSource: 'minimax_api_key', minimax_api: { apiKey: 'k' } },
+      false,
+    ],
+    [
+      'an official model the catalog recommends',
+      { provider: { minimax: { ...OFFICIAL, models: { 'MiniMax-M3': { advisorRecommended: true } } } } },
+      true,
+    ],
+    [
+      'a recommended official model the user disabled',
+      {
+        provider: {
+          minimax: { ...OFFICIAL, models: { 'MiniMax-M3': { advisorRecommended: true, enabled: false } } },
+        },
+      },
+      false,
+    ],
+    ['a custom provider with an enabled model', { custom_provider: { work: OWN } }, true],
+    ['a disabled custom provider', { custom_provider: { work: { ...OWN, enabled: false } } }, false],
+    ['a custom provider whose models are all off', { custom_provider: { work: { models: { critic: { enabled: false } } } } }, false],
+    ['a withdrawn subscription', { custom_provider: { codex: { ...OWN, withdrawn: true } } }, false],
+    [
+      'a generated legacy MiniMax alias',
+      { custom_provider: { 'minimax-legacy': { options: { baseURL: 'https://agent.minimax.cn' }, models: { 'MiniMax-M3': {} } } } },
+      false,
+    ],
+    ['a hand-configured provider', { provider: { minimax: OFFICIAL, acme: OWN } }, true],
+    [
+      'a hand-configured MiniMax provider with an API key',
+      { provider: { minimax: { ...OFFICIAL, options: { authMode: 'api-key', apiKey: 'k' } } } },
+      false,
+    ],
+  ])('with %s', (_label, config, expected) => {
+    expect(resolveAdvisorDefaultEnabled(config, PRESET)).toBe(expected);
+  });
 });
 
-describe('advisor config & beta flag', () => {
-  it('defaults beta.advisor to true online and honors explicit false', () => {
-    expect(resolveBetaFeature('advisor', undefined, { buildEnv: 'prod' })).toBe(true);
-    expect(resolveBetaFeature('advisor', false, { buildEnv: 'prod' })).toBe(false);
-    expect(isAdvisorReleasedInConfig({ beta: { advisor: false } })).toBe(false);
-    expect(isAdvisorReleasedInConfig({ beta: { advisor: true } })).toBe(true);
+describe('resolveAdvisorEnabled', () => {
+  it('keeps the user choice over the default both ways', () => {
+    expect(resolveAdvisorEnabled({ custom_provider: { work: OWN }, advisor: { enabled: false } }, PRESET)).toBe(false);
+    expect(resolveAdvisorEnabled({ provider: { minimax: OFFICIAL }, advisor: { enabled: true } }, PRESET)).toBe(true);
+    expect(resolveAdvisorEnabled({ provider: { minimax: OFFICIAL }, advisor: {} }, PRESET)).toBe(false);
   });
+});
 
-  it('parses advisor and defaultAdvisor safely with bounds validation', () => {
-    expect(parseAdvisorConfig({ advisor: { enabled: true } })).toEqual({ enabled: true });
-    expect(parseAdvisorConfig({ advisor: { enabled: 'yes' } })).toEqual({});
-
-    expect(
-      parseDefaultAdvisorConfig({
-        defaultAdvisor: {
-          enabled: true,
-          model: 'openai/gpt-5',
-          thinking: { effort: 'high' },
-          contextWindow: 200_000,
-        },
-      }),
-    ).toEqual({
-      enabled: true,
-      model: 'openai/gpt-5',
-      thinking: { effort: 'high' },
-      contextWindow: 200_000,
-    });
-
-    // Drops invalid model key and out-of-range contextWindow.
-    expect(
-      parseDefaultAdvisorConfig({
-        defaultAdvisor: {
-          enabled: true,
-          model: 'invalid-without-slash',
-          contextWindow: 2_147_483_648,
-        },
-      }),
-    ).toEqual({ enabled: true });
-
-    expect(parseDefaultAdvisorConfig({ defaultAdvisor: { enabled: 'true' } })).toBeUndefined();
-  });
-
-  it('resolves advisor switch from explicit flag, custom providers, or advisorRecommended managed models', () => {
-    expect(
-      resolveAdvisorSwitch({
-        advisor: { enabled: false },
-        custom_provider: {
-          acme: { models: { 'm-1': { enabled: true } } },
-        },
-      }),
-    ).toBe(false);
-
-    expect(
-      resolveAdvisorSwitch({
-        custom_provider: {
-          acme: { models: { 'm-1': { enabled: true } } },
-        },
-      }),
-    ).toBe(true);
-
-    expect(
-      resolveAdvisorSwitch(
-        {
-          provider: {
-            minimax: {
-              models: {
-                'MiniMax-M2.7': { enabled: true, advisorRecommended: true },
-              },
-            },
-          },
-        },
-        'cn-prod',
-      ),
-    ).toBe(true);
-
-    expect(
-      resolveAdvisorSwitch(
-        {
-          provider: {
-            minimax: {
-              models: {
-                'MiniMax-M2.7': { enabled: true },
-              },
-            },
-          },
-        },
-        'cn-prod',
-      ),
-    ).toBe(false);
-  });
-
-  it('computes effective advisor.enabled via withEffectiveAdvisor', () => {
-    const released = withEffectiveAdvisor({
-      beta: { advisor: true },
-      custom_provider: { acme: { models: { 'm-1': { enabled: true } } } },
-    });
-    expect(released.advisor?.enabled).toBe(true);
-
-    const hidden = withEffectiveAdvisor({
-      beta: { advisor: false },
-      advisor: { enabled: true },
-      custom_provider: { acme: { models: { 'm-1': { enabled: true } } } },
-    });
-    expect(hidden.advisor?.enabled).toBe(false);
-  });
-
-  it('reads explicit beta.advisor from YAML file', () => {
-    const dir = makeTempDir();
-    const configPath = path.join(dir, 'config.yaml');
-    fs.writeFileSync(configPath, 'beta:\n  advisor: false\n', 'utf-8');
-    expect(readExplicitBetaFeatureFromFile(configPath, 'advisor')).toBe(false);
-
-    fs.writeFileSync(configPath, 'beta:\n  advisor: true\n', 'utf-8');
-    expect(readExplicitBetaFeatureFromFile(configPath, 'advisor')).toBe(true);
-
-    fs.writeFileSync(configPath, 'permissionMode: default\n', 'utf-8');
-    expect(readExplicitBetaFeatureFromFile(configPath, 'advisor')).toBeUndefined();
-  });
-
-  it('validates and persists advisor.enabled and defaultAdvisor', async () => {
-    const dir = makeTempDir();
-    process.env.MAVIS_DATA_DIR = dir;
-    resetConfig();
-
-    await expect(
-      updateLocalConfigFile({ field: 'advisor.enabled', set: 'yes' }),
-    ).rejects.toThrow('advisor.enabled must be a boolean');
-
-    await updateLocalConfigFile({ field: 'advisor.enabled', set: true });
-    expect(getConfig().advisor?.enabled).toBe(true);
-
-    await expect(
-      updateLocalDefaultAdvisor({ enabled: 'yes' as unknown as boolean }),
-    ).rejects.toThrow('Invalid default advisor');
-    await expect(
-      updateLocalDefaultAdvisor({ enabled: true, model: 'no-slash' }),
-    ).rejects.toThrow('Invalid default advisor model');
-    await expect(
-      updateLocalDefaultAdvisor({ enabled: true, model: 'openai/gpt-5', contextWindow: 0 }),
-    ).rejects.toThrow('Invalid default advisor context');
-    await expect(
-      updateLocalDefaultAdvisor({
-        enabled: true,
-        model: 'openai/gpt-5',
-        thinking: { effort: '   ' },
-      }),
-    ).rejects.toThrow('Invalid default advisor effort');
-
-    const written = await updateLocalDefaultAdvisor({
-      enabled: true,
-      model: 'openai/gpt-5',
-      thinking: { effort: 'medium' },
-      contextWindow: 128_000,
-    });
-    expect(written.config.defaultAdvisor).toEqual({
-      enabled: true,
-      model: 'openai/gpt-5',
-      thinking: { effort: 'medium' },
-      contextWindow: 128_000,
-    });
+describe('parseAdvisorConfigFields', () => {
+  it('keeps only an explicit boolean switch, so an unset one stays unset', () => {
+    expect(parseAdvisorConfigFields({ advisor: { enabled: false } }).advisor).toEqual({ enabled: false });
+    expect(parseAdvisorConfigFields({ advisor: { enabled: 'yes' } }).advisor).toEqual({});
+    expect(parseAdvisorConfigFields({}).advisor).toEqual({});
   });
 });

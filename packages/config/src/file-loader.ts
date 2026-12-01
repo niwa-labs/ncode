@@ -4,6 +4,7 @@ import yaml from 'js-yaml';
 import { prepareConfigFileForRead, resolveConfigFromRaw, type Config } from './config.js';
 import { readConfigDocumentLenient, type ConfigIssue } from './config-issues.js';
 import { inspectPendingConfigStateIssues } from './config-state.js';
+import { readTelemetryConsent } from './telemetry-policy.js';
 
 export type ConfigFileErrorCode =
   | 'CONFIG_READ_FAILED'
@@ -119,4 +120,16 @@ export function readExplicitBetaFeatureFromFile(
   }
   const configured = (raw.beta as Record<string, unknown>)[feature];
   return typeof configured === 'boolean' ? configured : undefined;
+}
+
+/** The environment opt-out applies to all interactive TUI upload channels; all channels are opt-in only. */
+export function resolveTuiTelemetryPolicy(
+  configPath: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): { usageEnabled: boolean; diagnosticUploadsEnabled: boolean } {
+  const consent = readTelemetryConsent(configPath, environment);
+  return {
+    usageEnabled: consent.usageEnabled,
+    diagnosticUploadsEnabled: consent.diagnosticUploadsEnabled,
+  };
 }

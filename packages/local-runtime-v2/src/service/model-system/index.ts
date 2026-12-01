@@ -126,3 +126,16 @@ export {
 } from './resolution/model-key.js';
 
 export type { ManagedModelParameterSnapshot } from './resolution/model-ref.js';
+
+export {
+  fetchOfficialModelConfig,
+  OfficialModelConfigFetchError,
+  OfficialModelConfigSync,
+  resolveOfficialModelConfigUrl,
+} from './official-model-config-sync.js';
+export { buildMessagesVideoPatcher } from './stream/messages-video-patcher.js';
+export {
+  buildOpenPlatformThinkingPatcher,
+  OPENPLATFORM_THINKING_VARIANTS_CAPABILITY,
+  type OpenPlatformThinkingVariants,
+} from './stream/openplatform-thinking-patcher.js';
