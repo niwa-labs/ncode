@@ -48,7 +48,7 @@ Never merge internal Git history or cherry-pick internal commits into this repos
 
 ## Release notes
 
-Ncode uses its own version sequence. For each CLI release, add matching English and Chinese entries at the top of the TUI changelogs. Describe the shipped behavior in short bullets and identify the MCode baseline and bundled Pi version.
+Ncode uses its own version sequence. Never move, overwrite, or force-push an existing release tag (`vX.Y.Z`); once a version is tagged or published, always bump the version (`package.json`, `packages/tui/package.json`, `docs/open-source-status.md`) and create a new tag. For each CLI release, add matching English and Chinese entries at the top of the TUI changelogs (`packages/tui/CHANGELOG.md` and `packages/tui/CHANGELOG.zh-CN.md`). Describe the shipped behavior in short bullets and identify the MCode baseline and bundled Pi version.
 
 ## Common changes
 
