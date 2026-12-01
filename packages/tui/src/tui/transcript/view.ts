@@ -941,6 +941,45 @@ function renderCell(
     return wrapSemanticMessageZone(lines);
   }
 
+  if (cell.kind === 'thinker') {
+    const rail = chalk.hex('#2dd4bf')('┃');
+    const badge = chalk.bold.hex('#2dd4bf')('◈ Thinker');
+    const rawTitle = sanitizeTerminalText(cell.title ?? '').trim();
+    const titleSuffix = rawTitle ? `${chalk.hex(colors.dim)(' · ')}${chalk.hex(colors.text)(rawTitle)}` : '';
+    const tokenDelta =
+      isNonNegativeFinite(cell.tokensBefore) &&
+      isNonNegativeFinite(cell.tokensAfter) &&
+      cell.tokensAfter < cell.tokensBefore
+        ? chalk.hex('#2dd4bf')(
+            ` · ${formatCompactTokenCount(cell.tokensBefore)} → ${formatCompactTokenCount(cell.tokensAfter)} tok`,
+          )
+        : '';
+    const innerWidth = Math.max(8, width - 6);
+    const headerLine = `  ${rail} ${badge}${titleSuffix}${tokenDelta}`;
+    const lines: string[] = [
+      ...wrapTextWithAnsi(headerLine, Math.max(8, width)).map((line, idx) =>
+        idx === 0 ? line : `  ${rail}   ${line.trimStart()}`,
+      ),
+    ];
+    const bodyLines = sanitizeTerminalText(cell.content)
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    for (const rawLine of bodyLines) {
+      const isGuidance = rawLine.startsWith('→');
+      const isAvoid = rawLine.startsWith('Avoid:');
+      const styled = isGuidance
+        ? chalk.hex('#2dd4bf')(rawLine)
+        : isAvoid
+          ? chalk.hex(colors.dim)(rawLine)
+          : chalk.hex(colors.muted)(rawLine);
+      for (const wrapped of wrapTextWithAnsi(styled, innerWidth)) {
+        lines.push(`  ${rail}   ${wrapped}`);
+      }
+    }
+    return wrapSemanticMessageZone(lines);
+  }
+
   if (cell.kind === 'compaction') {
     const running = cell.status === 'pending' || cell.status === 'running';
     const failed = cell.status === 'failed';

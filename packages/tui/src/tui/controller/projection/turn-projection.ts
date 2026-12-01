@@ -8,7 +8,10 @@ import type {
 } from '../../transcript/model.js';
 import type { TranscriptStore } from '../../transcript/store.js';
 import type { TuiTodoItem } from '../../todo/model.js';
-import { hydrateTuiHistory } from './turn-history-projection.js';
+import {
+  formatThinkerTranscriptEntry,
+  hydrateTuiHistory,
+} from './turn-history-projection.js';
 import {
   projectHookSystemMessage,
   projectModelReplacementMessage,
@@ -254,10 +257,38 @@ export class TuiTurnProjection {
         const rw = event.data.contextRewrite;
         if (rw && typeof rw === 'object' && !Array.isArray(rw)) {
           const record = rw as Readonly<Record<string, unknown>>;
+          const eventKind = typeof event.data.kind === 'string' ? event.data.kind : undefined;
+          const createdAtMs =
+            typeof record.createdAtMs === 'number' && Number.isFinite(record.createdAtMs)
+              ? record.createdAtMs
+              : this.now();
+          const tokensBefore =
+            typeof record.tokensBefore === 'number' && Number.isFinite(record.tokensBefore)
+              ? record.tokensBefore
+              : undefined;
+          const tokensAfter =
+            typeof record.tokensAfter === 'number' && Number.isFinite(record.tokensAfter)
+              ? record.tokensAfter
+              : undefined;
+          const formatted = formatThinkerTranscriptEntry(record, { kind: eventKind });
+          this.transcript.upsert({
+            id: `thinker:${eventTurnId}:${createdAtMs}`,
+            kind: 'thinker',
+            status: 'succeeded',
+            title: formatted.title,
+            content: formatted.content,
+            ...(eventKind === 'context_rewrite' &&
+            tokensBefore !== undefined &&
+            tokensAfter !== undefined
+              ? { tokensBefore, tokensAfter }
+              : {}),
+            turnId: eventTurnId,
+            createdAtMs,
+            updatedAtMs: createdAtMs,
+          });
           this.onContextRewrite?.(record);
-          if (this.todoProjection.applyContextSubtasks(eventTurnId, record.subtasks)) {
-            this.onChange();
-          }
+          this.todoProjection.applyContextSubtasks(eventTurnId, record.subtasks);
+          this.onChange();
         }
       }
       return undefined;

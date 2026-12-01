@@ -1084,7 +1084,7 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
       const message = {
         msg_id: isFullRewrite
           ? `context-rewrite-${event.payload.flushCount}-${timestamp}`
-          : `context-structurer-latest`,
+          : `context-structurer-${event.kind}-${timestamp}`,
         role: isFullRewrite ? 'assistant' : 'system',
         kind: isFullRewrite ? 'compaction' : 'context_structurer_state',
         timestamp,

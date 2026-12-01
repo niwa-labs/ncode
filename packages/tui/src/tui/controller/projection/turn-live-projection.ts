@@ -97,6 +97,10 @@ export class TuiLiveTurnProjection {
       message.kind === 'compaction_start' ||
       message.kind === 'compaction_failed'
     ) {
+      // Companion context rewrites are projected as dedicated Thinker cells via `context_rewrite`.
+      if (message.kind === 'compaction' && message.contextRewrite) {
+        return;
+      }
       const status: TranscriptCellStatus =
         message.kind === 'compaction_start'
           ? 'running'

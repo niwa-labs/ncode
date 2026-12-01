@@ -8,6 +8,7 @@ export type TranscriptCellKind =
   | 'assistant-preamble'
   | 'review'
   | 'compaction'
+  | 'thinker'
   | 'turn-duration'
   | 'thinking'
   | 'todo'
