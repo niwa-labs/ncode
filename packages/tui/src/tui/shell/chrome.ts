@@ -105,22 +105,31 @@ export class TuiStatusLine implements Component {
     if (items.length === 0) return daemonLine === undefined ? [] : [daemonLine];
 
     const block = this.customStatusConfig?.display === 'block' && items.includes('custom-command');
+    const showTelemetry =
+      !items.includes('build-mode') &&
+      safeWidth >= 40 &&
+      (this.state.statusLineItems === undefined ||
+        (items.length >= 4 &&
+          (items.includes('context-meter') ||
+            items.includes('context-remaining') ||
+            items.includes('token-quota'))));
+    const telemetryLines = showTelemetry ? renderTelemetryBars(this.state, safeWidth) : [];
+    const hideInlineTelemetry = telemetryLines.length > 0;
     const segments = items
       .filter((item) => !block || item !== 'custom-command')
+      .filter(
+        (item) =>
+          !hideInlineTelemetry ||
+          (item !== 'context-window' &&
+            item !== 'context-meter' &&
+            item !== 'context-remaining' &&
+            item !== 'token-quota'),
+      )
       .map((item) => buildStatusSegment(item, this.state, this.customStatusConfig))
       .filter((segment): segment is StatusSegment => segment !== undefined);
 
     const line = fitStatusSegments(segments, safeWidth);
     const originalLines = stripAnsi(line).trim() ? [line] : [];
-    const showTelemetry =
-      !items.includes('build-mode') &&
-      safeWidth >= 40 &&
-      (this.state.statusLineItems === undefined ||
-        (items.length >= 3 &&
-          (items.includes('context-meter') ||
-            items.includes('context-remaining') ||
-            items.includes('token-quota'))));
-    const telemetryLines = showTelemetry ? renderTelemetryBars(this.state, safeWidth) : [];
     const customLines = block
       ? this.renderCustomBlock(safeWidth, height - originalLines.length - telemetryLines.length - 1)
       : [];
@@ -647,11 +656,24 @@ const COLOR_CTX_BASE = '#a78bfa';
 const COLOR_CTX_STRUCTURED = '#2dd4bf';
 const COLOR_CTX_PINNED = '#f59e0b';
 const COLOR_CTX_TAIL = '#60a5fa';
-const COLOR_TRACK = '#3f3f46';
+const COLOR_TRACK = '#464f5e';
 const COLOR_PACE_OK = '#4ade80';
+const COLOR_PACE_OK_TRACK = '#385447';
 const COLOR_PACE_WARN = '#f59e0b';
+const COLOR_PACE_WARN_TRACK = '#594832';
 const COLOR_PACE_CRIT = '#fb7185';
+const COLOR_PACE_CRIT_TRACK = '#5c3942';
 const COLOR_PACE_TICK = '#f8fafc';
+
+function renderFilledBarCells(color: string, count: number): string {
+  if (count <= 0) return '';
+  return chalk.hex(color).bgHex(color)('█'.repeat(count));
+}
+
+function renderTrackBarCells(trackColor: string, count: number): string {
+  if (count <= 0) return '';
+  return chalk.hex(trackColor).bgHex(trackColor)('░'.repeat(count));
+}
 
 type BarDensity = 'full' | 'compact' | 'minimal';
 
@@ -779,16 +801,19 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
       ? chalk.hex(pctColor)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(pctColor)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
 
+  const modeLabel = state.contextStructurer?.mode === 'tree_fold' ? 'fold' : 'graph';
+  const rawTokens =
+    (state.contextStructurer?.rawKeptTokens ?? 0) + (state.contextStructurer?.rawTailTokens ?? 0);
   const breakdown =
     density === 'full' && state.contextStructurer && (state.contextStructurer.structuredTokens ?? 0) > 0
-      ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(state.contextStructurer.structuredTokens ?? 0)}s`)}${chalk.hex(colors.dim)('/')}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens((state.contextStructurer.rawKeptTokens ?? 0) + (state.contextStructurer.rawTailTokens ?? 0))}r`)}`
+      ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(state.contextStructurer.structuredTokens ?? 0)} ${modeLabel}`)}${statusDot()}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens(rawTokens)} raw`)}`
       : '';
   return `${prefix} ${bar} ${numbers}${breakdown}`;
 }
 
 function renderWorkerStandbyBar(state: TuiShellState, density: BarDensity): string {
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
-  const bar = chalk.hex(COLOR_TRACK)('░'.repeat(cells));
+  const bar = renderTrackBarCells(COLOR_TRACK, cells);
   const prefix =
     density === 'full'
       ? chalk.bold.hex(colors.muted)('Worker ')
@@ -866,11 +891,11 @@ function renderSegmentedBar(
     }
     for (let i = 0; i < segments.length; i += 1) {
       const c = counts[i] ?? 0;
-      if (c > 0) filledStr += chalk.hex(segments[i]!.color)('█'.repeat(c));
+      if (c > 0) filledStr += renderFilledBarCells(segments[i]!.color, c);
     }
   }
   const emptyCells = Math.max(0, cells - usedCells);
-  const emptyStr = emptyCells > 0 ? chalk.hex(COLOR_TRACK)('░'.repeat(emptyCells)) : '';
+  const emptyStr = renderTrackBarCells(COLOR_TRACK, emptyCells);
   return `${filledStr}${emptyStr}`;
 }
 
@@ -907,18 +932,8 @@ function renderThinkerContextBar(
   const pct = Math.min(100, Math.round((used / window) * 100));
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
   const usedCells = Math.min(cells, used > 0 ? Math.max(1, Math.round((used / window) * cells)) : 0);
-  const rolloverTickIdx = Math.floor(cells * 0.5);
-  let barInner = '';
-  for (let i = 0; i < cells; i += 1) {
-    if (i === rolloverTickIdx) {
-      barInner += chalk.hex(COLOR_CTX_PINNED)('┃');
-    } else if (i < usedCells) {
-      barInner += chalk.hex(pct >= 45 ? COLOR_CTX_PINNED : COLOR_CTX_STRUCTURED)('█');
-    } else {
-      barInner += chalk.hex(COLOR_TRACK)('░');
-    }
-  }
-  const bar = barInner;
+  const fillColor = pct >= 45 ? COLOR_CTX_PINNED : COLOR_CTX_STRUCTURED;
+  const bar = `${renderFilledBarCells(fillColor, usedCells)}${renderTrackBarCells(COLOR_TRACK, Math.max(0, cells - usedCells))}`;
   const prefix =
     density === 'full'
       ? chalk.bold.hex(COLOR_CTX_STRUCTURED)('Thinker')
@@ -930,13 +945,7 @@ function renderThinkerContextBar(
       ? chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
   const badge = formatThinkerActivityBadge(activity, density);
-  const extra = badge
-    ? `${statusDot()}${badge}`
-    : density === 'full' && structurer.flushCount > 0
-      ? chalk.hex(colors.dim)(
-          ` · ${structurer.flushCount}f${structurer.rolloverCount ? `/${structurer.rolloverCount}r` : ''}`,
-        )
-      : '';
+  const extra = badge ? `${statusDot()}${badge}` : '';
   return `${prefix} ${bar} ${numbers}${extra}`;
 }
 
@@ -945,12 +954,7 @@ function renderThinkerStandbyBar(
   activity?: TuiShellState['contextStructurerActivity'],
 ): string {
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
-  const rolloverTickIdx = Math.floor(cells * 0.5);
-  let barInner = '';
-  for (let i = 0; i < cells; i += 1) {
-    barInner += i === rolloverTickIdx ? chalk.hex(colors.dim)('┃') : chalk.hex(COLOR_TRACK)('░');
-  }
-  const bar = barInner;
+  const bar = renderTrackBarCells(COLOR_TRACK, cells);
   const badge = formatThinkerActivityBadge(activity, density);
   const isBusy = badge.length > 0;
   const prefix =
@@ -997,6 +1001,8 @@ function renderQuotaPaceBar(
   const overPace = elapsedPct !== undefined && spentPct > elapsedPct + 1;
   const fillColor =
     rawRem <= 15 ? COLOR_PACE_CRIT : overPace ? COLOR_PACE_WARN : COLOR_PACE_OK;
+  const trackColor =
+    rawRem <= 15 ? COLOR_PACE_CRIT_TRACK : overPace ? COLOR_PACE_WARN_TRACK : COLOR_PACE_OK_TRACK;
 
   const cells = density === 'full' ? 12 : density === 'compact' ? 8 : 6;
   const spentCells = Math.min(cells, spentPct > 0 ? Math.max(1, Math.round((spentPct / 100) * cells)) : 0);
@@ -1008,11 +1014,12 @@ function renderQuotaPaceBar(
   let barInner = '';
   for (let i = 0; i < cells; i += 1) {
     if (i === paceTickIdx) {
-      barInner += chalk.bold.hex(COLOR_PACE_TICK)('┃');
+      const tickBg = i < spentCells ? fillColor : trackColor;
+      barInner += chalk.bgHex(tickBg).bold.hex(COLOR_PACE_TICK)('┃');
     } else if (i < spentCells) {
-      barInner += chalk.hex(fillColor)('█');
+      barInner += renderFilledBarCells(fillColor, 1);
     } else {
-      barInner += chalk.hex(COLOR_TRACK)('░');
+      barInner += renderTrackBarCells(trackColor, 1);
     }
   }
   const bar = barInner;

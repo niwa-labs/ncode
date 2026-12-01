@@ -111,7 +111,9 @@ describe('TuiStatusLine default items', () => {
       contextUsage: { usedTokens: 80_000, contextWindowTokens: 100_000 },
     };
     const lowContext = stripAnsi(render(state));
-    expect(lowContext).toContain('Context 20% left');
+    expect(lowContext).toContain('Worker');
+    expect(lowContext).toContain('80k/100k (80%)');
+    expect(lowContext).not.toContain('Context 20% left');
     expect(lowContext).not.toContain('Context 100K');
     expect(lowContext).not.toContain('Cache');
 
@@ -121,7 +123,9 @@ describe('TuiStatusLine default items', () => {
         contextUsage: { usedTokens: 50_000, contextWindowTokens: 100_000 },
       }),
     );
-    expect(healthyContext).toContain('Context 50% left');
+    expect(healthyContext).toContain('Worker');
+    expect(healthyContext).toContain('50k/100k (50%)');
+    expect(healthyContext).not.toContain('Context 50% left');
     expect(healthyContext).not.toContain('Context 100K');
     expect(render({ ...state, statusLineItems: ['model'] })).not.toContain('Context');
     expect(render({ ...state, statusLineItems: ['cache-read-ratio'] })).toContain('Cache 90%');
