@@ -713,7 +713,7 @@ describe("visible presentation selector", () => {
   );
 
   it.each([
-    ["ready", "Server online"],
+    ["ready", "Ready"],
     ["connecting", "Connecting to server"],
     ["reconnecting", "Reconnecting to server"],
     ["disconnected", "Server disconnected"],

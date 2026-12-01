@@ -254,7 +254,7 @@ function renderWelcomeAccountNoticeRows(state: TuiShellState, width: number): st
 function renderActivity(state: TuiShellState): string {
   switch (state.daemonConnection) {
     case 'ready':
-      return chalk.bold.hex(colors.orbit)('● Server online');
+      return chalk.bold.hex(colors.orbit)('● Ready');
     case 'connecting':
       return chalk.bold.hex(colors.signal)('◌ Connecting to server');
     case 'reconnecting':
