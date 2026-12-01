@@ -94,7 +94,7 @@ describe('McodeAuthApplication', () => {
 
         await expect(application.login()).resolves.toMatchObject({ state: 'already-authenticated' });
         await expect(core.getAccessToken({ minValidityMs: 30_000 })).resolves.toEqual(lease);
-        expect(fixture.calls).toEqual({ device: 1, refresh: 0 });
+        expect(fixture.calls).toEqual({ device: 1, refresh: 0, revoke: 0 });
       } finally {
         await fixture.cleanup();
       }

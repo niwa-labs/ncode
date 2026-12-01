@@ -52,7 +52,7 @@ import {
 
 const HOUR_MS = 60 * 60 * 1_000;
 const DAY_MS = 24 * HOUR_MS;
-const NOW_MS = Date.UTC(2026, 10, 29, 12, 0, 0);
+const NOW_MS = Date.now();
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -82,23 +82,23 @@ describe('config parsing and mutable update rules for smartCleanup & storageRete
   });
 
   it('parses storageRetention without throwing and marks invalid fields NaN', () => {
-    expect(parseStorageRetentionConfig({ logsDays: 14, turnDiffsDays: 3 })).toEqual({
+    expect(parseStorageRetentionConfig({ storageRetention: { logsDays: 14, turnDiffsDays: 3 } })).toEqual({
       logsDays: 14,
       turnDiffsDays: 3,
     });
-    const invalidLeaf = parseStorageRetentionConfig({ logsDays: '7', turnDiffsDays: 5 });
-    expect(Number.isNaN(invalidLeaf.logsDays)).toBe(true);
-    expect(invalidLeaf.turnDiffsDays).toBe(5);
+    const invalidLeaf = parseStorageRetentionConfig({ storageRetention: { logsDays: '7', turnDiffsDays: 5 } });
+    expect(Number.isNaN(invalidLeaf?.logsDays)).toBe(true);
+    expect(invalidLeaf?.turnDiffsDays).toBe(5);
 
-    const invalidRoot = parseStorageRetentionConfig('bad');
-    expect(Number.isNaN(invalidRoot.logsDays)).toBe(true);
-    expect(Number.isNaN(invalidRoot.turnDiffsDays)).toBe(true);
-    expect(Number.isNaN(invalidRoot.backgroundTasksDays)).toBe(true);
-    expect(Number.isNaN(invalidRoot.historyMutationReceiptsHours)).toBe(true);
-    expect(Number.isNaN(invalidRoot.legacyHistoryDays)).toBe(true);
+    const invalidRoot = parseStorageRetentionConfig({ storageRetention: 'bad' });
+    expect(Number.isNaN(invalidRoot?.logsDays)).toBe(true);
+    expect(Number.isNaN(invalidRoot?.turnDiffsDays)).toBe(true);
+    expect(Number.isNaN(invalidRoot?.backgroundTasksDays)).toBe(true);
+    expect(Number.isNaN(invalidRoot?.historyMutationReceiptsHours)).toBe(true);
+    expect(Number.isNaN(invalidRoot?.legacyHistoryDays)).toBe(true);
 
-    const invalidArray = parseStorageRetentionConfig([1, 2, 3]);
-    expect(Number.isNaN(invalidArray.logsDays)).toBe(true);
+    const invalidArray = parseStorageRetentionConfig({ storageRetention: [1, 2, 3] });
+    expect(Number.isNaN(invalidArray?.logsDays)).toBe(true);
   });
 
   it('allows mutating smartCleanup.enabled via updateLocalConfigFile and rejects storageRetention', async () => {

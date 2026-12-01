@@ -4,10 +4,12 @@ import { resolve } from 'node:path';
 
 import {
   appendJsonl,
+  createJsonlReadCache,
   forEachJsonl,
   publishCopiedFileIfAbsent,
   publishJsonlIfAbsent,
   readJsonl,
+  readJsonlIncrementally,
   writeJsonlAtomically,
   type JsonlLineLocation,
   type JsonlMalformedLine,
@@ -422,7 +424,8 @@ function copyInspection(value: CanonicalHistorySequenceInspection): CanonicalHis
  * not provide a cross-process writer lock.
  */
 export class CanonicalHistoryJsonlDataSource {
-  private readonly readCache: JsonlReadCache<CanonicalHistoryEnvelope> = { bytes: Buffer.alloc(0), records: [] };
+  private readonly readCache: JsonlReadCache<CanonicalHistoryEnvelope> =
+    createJsonlReadCache<CanonicalHistoryEnvelope>();
 
   constructor(private readonly options: CanonicalHistoryJsonlDataSourceOptions) {}
 
@@ -444,7 +447,8 @@ export class CanonicalHistoryJsonlDataSource {
   ): Promise<CanonicalHistoryEnvelope[]> {
     if (!this.options.reuseDecodedRecords) return readStrictEnvelopeFile(filePath);
     const previous = this.readCache.records;
-    const records = await readJsonl(filePath, decodeOwnedEnvelope, undefined, this.readCache);
+    const read = await readJsonlIncrementally(filePath, decodeOwnedEnvelope, this.readCache);
+    const records = read.records as CanonicalHistoryEnvelope[];
     rememberOwnedRecords(records, previous);
     return records;
   }

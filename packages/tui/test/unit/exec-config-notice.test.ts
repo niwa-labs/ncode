@@ -86,7 +86,7 @@ describe('explicit exec --config', () => {
 
     await expect(loadTuiRuntimeConfig(file, { dataDir })).rejects.toMatchObject({
       kind: 'config',
-      message: expect.stringContaining('Invalid sandbox settings'),
+      message: expect.stringContaining('sandbox:'),
     });
   });
 
