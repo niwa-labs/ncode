@@ -523,6 +523,8 @@ export function createContextStructurerExtension(
       rawTailTokens,
       structurerUsedTokens: flush.state.usedTokens,
       structurerContextWindowTokens: flush.state.contextWindowTokens,
+      ...(flush.state.modelId ? { structurerModelId: flush.state.modelId } : {}),
+      ...(flush.state.effort ? { structurerEffort: flush.state.effort } : {}),
       flushCount: flush.state.flushCount,
       rolloverCount: flush.state.rolloverCount,
       ...(flush.state.outOfScope && flush.state.outOfScope.length > 0
@@ -643,6 +645,8 @@ export function createContextStructurerExtension(
       rawTailTokens: shouldReplace ? built.rawTailTokens : tokensBefore,
       structurerUsedTokens: flush.state.usedTokens,
       structurerContextWindowTokens: flush.state.contextWindowTokens,
+      ...(flush.state.modelId ? { structurerModelId: flush.state.modelId } : {}),
+      ...(flush.state.effort ? { structurerEffort: flush.state.effort } : {}),
       flushCount: flush.state.flushCount,
       rolloverCount: flush.state.rolloverCount,
       ...(flush.state.outOfScope && flush.state.outOfScope.length > 0

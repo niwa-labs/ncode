@@ -72,6 +72,8 @@ export interface StructurerPersistedState {
   readonly rolloverCount: number;
   readonly usedTokens: number;
   readonly contextWindowTokens: number;
+  readonly modelId?: string;
+  readonly effort?: StructurerEffort;
   readonly updatedAtMs: number;
 }
 
@@ -405,6 +407,8 @@ export class ContextStructurerSessionManager {
       rolloverCount: existing?.rolloverCount ?? 0,
       usedTokens,
       contextWindowTokens,
+      modelId: input.llm.model.id,
+      effort: input.config.bootstrapEffort,
       updatedAtMs: Date.now(),
     };
 
@@ -527,6 +531,8 @@ export class ContextStructurerSessionManager {
       rolloverCount: existing?.rolloverCount ?? 0,
       usedTokens,
       contextWindowTokens,
+      modelId: input.llm.model.id,
+      effort: input.config.helperEffort,
       updatedAtMs: Date.now(),
     };
 
@@ -860,6 +866,8 @@ export class ContextStructurerSessionManager {
       rolloverCount,
       usedTokens,
       contextWindowTokens,
+      modelId: input.llm.model.id,
+      effort: input.config.helperEffort,
       updatedAtMs: Date.now(),
     };
 

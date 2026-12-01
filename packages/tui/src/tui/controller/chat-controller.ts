@@ -925,6 +925,12 @@ export class TuiChatController {
       ...(num(rw.structurerContextWindowTokens) !== undefined
         ? { contextWindowTokens: num(rw.structurerContextWindowTokens) }
         : {}),
+      ...(typeof rw.structurerModelId === 'string' && rw.structurerModelId.trim()
+        ? { modelId: rw.structurerModelId.trim() }
+        : {}),
+      ...(typeof rw.structurerEffort === 'string' && rw.structurerEffort.trim()
+        ? { effort: rw.structurerEffort.trim() }
+        : {}),
       ...(num(rw.tokensBefore) !== undefined ? { tokensBefore: num(rw.tokensBefore) } : {}),
       ...(num(rw.tokensAfter) !== undefined ? { tokensAfter: num(rw.tokensAfter) } : {}),
       ...(num(rw.structuredTokens) !== undefined

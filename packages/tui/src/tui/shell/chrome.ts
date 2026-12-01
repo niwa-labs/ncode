@@ -714,8 +714,13 @@ function renderTelemetryBars(
     state.contextStructurer &&
     state.contextStructurer.usedTokens !== undefined &&
     Number.isFinite(state.contextStructurer.usedTokens)
-      ? renderThinkerContextBar(state.contextStructurer, density, state.contextStructurerActivity)
-      : renderThinkerStandbyBar(density, state.contextStructurerActivity);
+      ? renderThinkerContextBar(
+          state.contextStructurer,
+          state,
+          density,
+          state.contextStructurerActivity,
+        )
+      : renderThinkerStandbyBar(state, density, state.contextStructurerActivity);
   const buildRight2 = (density: BarDensity) =>
     hasWeekly && quota
       ? renderQuotaPaceBar('Wk', quota.weekly, WEEKLY_WINDOW_MS, density, nowMs)
@@ -778,6 +783,49 @@ function formatLeftRightAtDensity(width: number, left: string, right: string): s
   return fitLine(`${left}  ${right}`, width);
 }
 
+function formatTelemetryModelName(
+  rawModel: string | undefined,
+  workerDisplayModel?: string,
+): string | undefined {
+  const normalize = (value: string) =>
+    formatStatusContextLabel(value).replace(/^MiniMax-/i, '');
+  const candidate = rawModel?.trim();
+  if (!candidate) {
+    return workerDisplayModel ? normalize(workerDisplayModel) : undefined;
+  }
+  const short = normalize(candidate);
+  if (workerDisplayModel) {
+    const workerShort = normalize(workerDisplayModel);
+    if (short.toLowerCase().endsWith(workerShort.toLowerCase())) {
+      return workerShort;
+    }
+  }
+  return short;
+}
+
+function renderModelEffortSuffix(
+  modelLabel: string | undefined,
+  effort: string | undefined,
+  thinking: 'on' | 'off' | undefined,
+  density: BarDensity,
+): string {
+  if (density === 'minimal' || !modelLabel) return '';
+  const effortText =
+    effort?.trim() || (thinking === 'on' ? 'on' : thinking === 'off' ? 'off' : undefined);
+  return `${statusDot()}${chalk.hex(colors.accent)(modelLabel)}${
+    effortText ? ` ${chalk.hex(colors.muted)(`(${effortText})`)}` : ''
+  }`;
+}
+
+function resolveThinkerEffort(
+  structurer: TuiContextStructurerSnapshot | undefined,
+  activity: TuiShellState['contextStructurerActivity'],
+): string {
+  if (activity === 'planning') return 'high';
+  if (activity === 'updating' || activity === 'structuring') return 'medium';
+  return structurer?.effort?.trim() || 'medium';
+}
+
 function renderWorkerContextBar(state: TuiShellState, density: BarDensity): string {
   const usage = state.contextUsage;
   const window = contextWindowTokens(state);
@@ -801,6 +849,12 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
       ? chalk.hex(pctColor)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(pctColor)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
 
+  const modelSuffix = renderModelEffortSuffix(
+    formatTelemetryModelName(state.model),
+    state.effort,
+    state.thinking,
+    density,
+  );
   const modeLabel = state.contextStructurer?.mode === 'tree_fold' ? 'fold' : 'graph';
   const rawTokens =
     (state.contextStructurer?.rawKeptTokens ?? 0) + (state.contextStructurer?.rawTailTokens ?? 0);
@@ -808,7 +862,7 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
     density === 'full' && state.contextStructurer && (state.contextStructurer.structuredTokens ?? 0) > 0
       ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(state.contextStructurer.structuredTokens ?? 0)} ${modeLabel}`)}${statusDot()}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens(rawTokens)} raw`)}`
       : '';
-  return `${prefix} ${bar} ${numbers}${breakdown}`;
+  return `${prefix} ${bar} ${numbers}${modelSuffix}${breakdown}`;
 }
 
 function renderWorkerStandbyBar(state: TuiShellState, density: BarDensity): string {
@@ -827,7 +881,13 @@ function renderWorkerStandbyBar(state: TuiShellState, density: BarDensity): stri
         ? `0/${formatCompactTokens(window)}`
         : `0/${formatCompactTokens(window)} (0%)`
       : 'standby';
-  return `${prefix} ${bar} ${chalk.hex(colors.dim)(label)}`;
+  const modelSuffix = renderModelEffortSuffix(
+    formatTelemetryModelName(state.model),
+    state.effort,
+    state.thinking,
+    density,
+  );
+  return `${prefix} ${bar} ${chalk.hex(colors.dim)(label)}${modelSuffix}`;
 }
 
 function buildWorkerBarSegments(
@@ -921,6 +981,7 @@ function formatThinkerActivityBadge(
 
 function renderThinkerContextBar(
   structurer: TuiContextStructurerSnapshot,
+  state: TuiShellState,
   density: BarDensity,
   activity?: TuiShellState['contextStructurerActivity'],
 ): string {
@@ -944,12 +1005,19 @@ function renderThinkerContextBar(
     density === 'minimal'
       ? chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
+  const modelSuffix = renderModelEffortSuffix(
+    formatTelemetryModelName(structurer.modelId, state.model),
+    resolveThinkerEffort(structurer, activity),
+    undefined,
+    density,
+  );
   const badge = formatThinkerActivityBadge(activity, density);
   const extra = badge ? `${statusDot()}${badge}` : '';
-  return `${prefix} ${bar} ${numbers}${extra}`;
+  return `${prefix} ${bar} ${numbers}${modelSuffix}${extra}`;
 }
 
 function renderThinkerStandbyBar(
+  state: TuiShellState,
   density: BarDensity,
   activity?: TuiShellState['contextStructurerActivity'],
 ): string {
@@ -963,8 +1031,14 @@ function renderThinkerStandbyBar(
       : density === 'compact'
         ? chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M2')
         : chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M');
+  const modelSuffix = renderModelEffortSuffix(
+    formatTelemetryModelName(state.contextStructurer?.modelId, state.model),
+    resolveThinkerEffort(state.contextStructurer, activity),
+    undefined,
+    density,
+  );
   const tail = badge || chalk.hex(colors.dim)(density === 'minimal' ? 'idle' : 'standby');
-  return `${prefix} ${bar} ${tail}`;
+  return `${prefix} ${bar} ${tail}${modelSuffix}`;
 }
 
 function hasQuotaWindowData(window: TuiTokenPlanQuotaWindow | undefined): boolean {

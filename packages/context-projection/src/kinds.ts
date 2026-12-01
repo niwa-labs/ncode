@@ -373,6 +373,8 @@ export interface ContextRewritePayload {
 	readonly rawTailTokens?: number;
 	readonly structurerUsedTokens?: number;
 	readonly structurerContextWindowTokens?: number;
+	readonly structurerModelId?: string;
+	readonly structurerEffort?: string;
 	readonly rolloverCount?: number;
 	readonly flushCount?: number;
 	/** Short coordinator transition guidance (e.g. "Stage 1 complete — advance to Stage 2"). */
@@ -482,6 +484,14 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 	const rawTailTokens = optNum(rec.rawTailTokens);
 	const structurerUsedTokens = optNum(rec.structurerUsedTokens);
 	const structurerContextWindowTokens = optNum(rec.structurerContextWindowTokens);
+	const structurerModelId =
+		typeof rec.structurerModelId === 'string' && rec.structurerModelId.trim()
+			? rec.structurerModelId.trim()
+			: undefined;
+	const structurerEffort =
+		typeof rec.structurerEffort === 'string' && rec.structurerEffort.trim()
+			? rec.structurerEffort.trim()
+			: undefined;
 	const rolloverCount = optNum(rec.rolloverCount);
 	const flushCount = optNum(rec.flushCount);
 	const createdAtMs = optNum(rec.createdAtMs);
@@ -505,6 +515,8 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		...(rawTailTokens !== undefined ? { rawTailTokens } : {}),
 		...(structurerUsedTokens !== undefined ? { structurerUsedTokens } : {}),
 		...(structurerContextWindowTokens !== undefined ? { structurerContextWindowTokens } : {}),
+		...(structurerModelId !== undefined ? { structurerModelId } : {}),
+		...(structurerEffort !== undefined ? { structurerEffort } : {}),
 		...(rolloverCount !== undefined ? { rolloverCount } : {}),
 		...(flushCount !== undefined ? { flushCount } : {}),
 		...(stageGuidance !== undefined ? { stageGuidance } : {}),

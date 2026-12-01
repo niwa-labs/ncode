@@ -166,6 +166,14 @@ function readStructurerSnapshot(
   const rolloverCount = nonNegativeNumber(rw.rolloverCount);
   const usedTokens = nonNegativeNumber(rw.structurerUsedTokens);
   const contextWindowTokens = nonNegativeNumber(rw.structurerContextWindowTokens);
+  const modelId =
+    typeof rw.structurerModelId === 'string' && rw.structurerModelId.trim()
+      ? rw.structurerModelId.trim()
+      : undefined;
+  const effort =
+    typeof rw.structurerEffort === 'string' && rw.structurerEffort.trim()
+      ? rw.structurerEffort.trim()
+      : undefined;
   const tokensBefore = nonNegativeNumber(rw.tokensBefore);
   const tokensAfter = nonNegativeNumber(rw.tokensAfter);
   const structuredTokens = nonNegativeNumber(rw.structuredTokens);
@@ -221,6 +229,8 @@ function readStructurerSnapshot(
     ...(rolloverCount !== undefined ? { rolloverCount } : {}),
     ...(usedTokens !== undefined ? { usedTokens } : {}),
     ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
+    ...(modelId ? { modelId } : {}),
+    ...(effort ? { effort } : {}),
     ...(tokensBefore !== undefined ? { tokensBefore } : {}),
     ...(tokensAfter !== undefined ? { tokensAfter } : {}),
     ...(structuredTokens !== undefined ? { structuredTokens } : {}),

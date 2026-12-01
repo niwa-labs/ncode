@@ -222,6 +222,8 @@ describe('context-structurer TUI surface', () => {
         rolloverCount: 1,
         usedTokens: 28_400,
         contextWindowTokens: 200_000,
+        modelId: 'MiniMax-M3.1-Flash',
+        effort: 'high',
         structuredTokens: 8_000,
         rawKeptTokens: 4_000,
         rawTailTokens: 18_000,
@@ -261,8 +263,9 @@ describe('context-structurer TUI surface', () => {
     expect(rowWorker!.indexOf('5h')).toBe(rowThinker!.indexOf('Wk'));
     expect(rowWorker!.indexOf('Worker')).toBeLessThan(rowWorker!.indexOf('5h'));
     expect(rowThinker!.indexOf('Thinker')).toBeLessThan(rowThinker!.indexOf('Wk'));
-    // Clear human-readable units (graph / raw), no cryptic ks/kr or 2f/1r.
-    expect(rowWorker).toContain('8k graph · 22k raw');
+    // Clear human-readable units (graph / raw) and model + effort right after (%).
+    expect(rowWorker).toContain('42.5k/200k (21%) · M3.1-Flash (medium) · 8k graph · 22k raw');
+    expect(rowThinker).toContain('28.4k/200k (14%) · M3.1-Flash (high)');
     expect(rowWorker).not.toContain('8ks');
     expect(rowThinker).not.toContain('2f');
     // Pace markers (`┃`) present on 5h & Weekly only (NOT on Thinker context bar).

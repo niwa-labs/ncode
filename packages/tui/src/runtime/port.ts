@@ -571,6 +571,8 @@ export interface TuiContextStructurerSnapshot {
   readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
   readonly usedTokens?: number;
   readonly contextWindowTokens?: number;
+  readonly modelId?: string;
+  readonly effort?: string;
   readonly flushCount: number;
   readonly rolloverCount?: number;
   readonly tokensBefore?: number;
