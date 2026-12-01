@@ -18,6 +18,9 @@ import {
   type TuiPermissionMode,
 } from '../../../application/permission-mode.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
+import { truncateToWidth, visibleWidth } from '../../rendering/text.js';
+import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
+import type { TuiTodoItem } from '../../todo/model.js';
 import { sanitizeTuiUrl } from '../../rendering/url.js';
 import { resolveTuiThinkingChoice } from '../model/thinking.js';
 import { resolveTuiEffortChoice } from '../model/effort.js';
@@ -968,4 +971,195 @@ function safe(value: string): string {
 
 function safeInline(value: string): string {
   return safe(value).replace(/\s+/gu, ' ').trim();
+}
+
+function renderStagesSolidBar(
+  progressPct: number,
+  status: 'completed' | 'in_progress' | 'pending' | 'blocked' | 'cancelled',
+  cells = 10,
+): string {
+  const pct = Math.round(Math.max(0, Math.min(100, progressPct)) / 5) * 5;
+  const filled = Math.round((pct / 100) * cells);
+  const empty = Math.max(0, cells - filled);
+  const fillColor =
+    status === 'completed' || pct >= 100
+      ? colors.success
+      : status === 'blocked'
+        ? colors.warning
+        : '#2dd4bf';
+  const trackColor = '#464f5e';
+  const filledStr =
+    filled > 0 ? chalk.hex(fillColor).bgHex(fillColor)('█'.repeat(filled)) : '';
+  const emptyStr =
+    empty > 0 ? chalk.hex(trackColor).bgHex(trackColor)('░'.repeat(empty)) : '';
+  const pctLabel = chalk.hex(status === 'completed' ? colors.success : colors.muted)(
+    `${String(pct).padStart(3)}%`,
+  );
+  return `${chalk.hex(colors.dim)('[')}${filledStr}${emptyStr}${chalk.hex(colors.dim)(']')} ${pctLabel}`;
+}
+
+export function formatTuiStagesInspection(input: {
+  readonly structurer?: TuiContextSnapshotResponse['structurer'];
+  readonly todos?: readonly TuiTodoItem[];
+  readonly width?: number;
+}): string {
+  const structurer = input.structurer;
+  const subtasks = structurer?.subtasks ?? [];
+  const rawWidth = input.width && Number.isFinite(input.width) ? Math.floor(input.width) : 96;
+  const maxTitleCol = Math.max(24, Math.min(54, rawWidth - 26));
+
+  // Normalize either Companion structurer subtasks OR live TuiTodoItems into a unified view.
+  interface StageEntry {
+    readonly title: string;
+    readonly status: 'completed' | 'in_progress' | 'pending' | 'blocked' | 'cancelled';
+    readonly isStage: boolean;
+    readonly progressPct?: number;
+    readonly depth: number;
+  }
+
+  const entries: StageEntry[] =
+    subtasks.length > 0
+      ? subtasks.map((s) => {
+          const status =
+            s.status === 'done' || s.done === true
+              ? 'completed'
+              : s.status === 'in_progress'
+                ? 'in_progress'
+                : s.status === 'blocked'
+                  ? 'blocked'
+                  : 'pending';
+          const isStage = s.isStage === true || !s.parentId;
+          return {
+            title: safeInline(s.title),
+            status,
+            isStage,
+            ...(isStage
+              ? { progressPct: s.progressPct ?? (status === 'completed' ? 100 : 0) }
+              : {}),
+            depth: s.parentId ? 1 : 0,
+          };
+        })
+      : (input.todos ?? []).map((t) => ({
+          title: safeInline(t.content),
+          status: t.status,
+          isStage: t.isStage === true || (t.depth ?? 0) === 0,
+          ...(t.progressPct !== undefined ? { progressPct: t.progressPct } : {}),
+          depth: t.depth ?? 0,
+        }));
+
+  if (entries.length === 0) {
+    return [
+      chalk.bold.hex(colors.text)('No active stage plan yet'),
+      '',
+      chalk.hex(colors.muted)(
+        'Send a prompt to start a session — the Thinker will initialize stages and live progress bars automatically.',
+      ),
+    ].join('\n');
+  }
+
+  const stageEntries = entries.filter((e) => e.isStage);
+  const stepEntries = entries.filter((e) => !e.isStage);
+  const stagesDone = stageEntries.filter((e) => e.status === 'completed').length;
+  const stepsDone = stepEntries.filter((e) => e.status === 'completed').length;
+  const stepsActive = stepEntries.filter((e) => e.status === 'in_progress').length;
+  const stepsBlocked = stepEntries.filter((e) => e.status === 'blocked').length;
+  const stepsPending = stepEntries.filter((e) => e.status === 'pending').length;
+
+  const avgPct =
+    stageEntries.length > 0
+      ? Math.round(
+          stageEntries.reduce(
+            (sum, s) => sum + (s.progressPct ?? (s.status === 'completed' ? 100 : 0)),
+            0,
+          ) /
+            stageEntries.length /
+            5,
+        ) * 5
+      : Math.round((stepsDone / Math.max(1, entries.length)) * 100);
+
+  const lines: string[] = [];
+  const overallStatus =
+    stageEntries.length > 0 && stagesDone === stageEntries.length
+      ? 'completed'
+      : stepsBlocked > 0
+        ? 'blocked'
+        : 'in_progress';
+
+  lines.push(
+    `${chalk.bold.hex(colors.text)('Overall progress')}  ${renderStagesSolidBar(avgPct, overallStatus, 16)}`,
+  );
+
+  const summaryBits: string[] = [];
+  if (stageEntries.length > 0) {
+    summaryBits.push(`Stages ${stagesDone}/${stageEntries.length}`);
+  }
+  if (stepEntries.length > 0) {
+    summaryBits.push(`Steps ${stepsDone}/${stepEntries.length} done`);
+    if (stepsActive > 0) summaryBits.push(`${stepsActive} active`);
+    if (stepsBlocked > 0) summaryBits.push(`${stepsBlocked} blocked`);
+    if (stepsPending > 0) summaryBits.push(`${stepsPending} remaining`);
+  }
+  lines.push(chalk.hex(colors.muted)(summaryBits.join(' · ')));
+
+  if (structurer?.stageGuidance) {
+    lines.push('');
+    lines.push(
+      `${chalk.bold.hex('#2dd4bf')('Next guidance:')} ${chalk.hex(colors.text)(safeInline(structurer.stageGuidance))}`,
+    );
+  }
+  if (structurer?.outOfScope && structurer.outOfScope.length > 0) {
+    lines.push(
+      `${chalk.hex(colors.muted)('Scope guard (avoid):')} ${chalk.hex(colors.dim)(structurer.outOfScope.map(safeInline).join(' · '))}`,
+    );
+  }
+
+  lines.push('');
+
+  const alignedTitleWidth = Math.min(
+    maxTitleCol,
+    stageEntries.reduce((max, s) => Math.max(max, visibleWidth(s.title)), 0),
+  );
+
+  for (const entry of entries) {
+    const marker =
+      entry.status === 'completed'
+        ? chalk.hex(colors.success)('✓')
+        : entry.status === 'in_progress'
+          ? chalk.bold.hex(colors.signal)('●')
+          : entry.status === 'blocked'
+            ? chalk.bold.hex(colors.warning)('!')
+            : entry.status === 'cancelled'
+              ? chalk.hex(colors.muted)('–')
+              : chalk.hex(colors.dim)('○');
+
+    if (entry.isStage && entry.progressPct !== undefined) {
+      const fitted =
+        alignedTitleWidth > 0 ? truncateToWidth(entry.title, alignedTitleWidth, '…') : entry.title;
+      const pad = ' '.repeat(Math.max(0, alignedTitleWidth - visibleWidth(fitted)));
+      const styledTitle =
+        entry.status === 'completed'
+          ? chalk.hex(colors.muted).strikethrough(fitted)
+          : entry.status === 'in_progress'
+            ? chalk.bold.hex(colors.text)(fitted)
+            : entry.status === 'blocked'
+              ? chalk.hex(colors.warning)(fitted)
+              : chalk.hex(colors.text)(fitted);
+      lines.push(
+        `${marker} ${styledTitle}${pad}  ${renderStagesSolidBar(entry.progressPct, entry.status, 10)}`,
+      );
+    } else {
+      const indent = '  '.repeat(Math.max(1, entry.depth));
+      const styledTitle =
+        entry.status === 'completed'
+          ? chalk.hex(colors.muted).strikethrough(entry.title)
+          : entry.status === 'in_progress'
+            ? chalk.bold.hex(colors.text)(entry.title)
+            : entry.status === 'blocked'
+              ? chalk.hex(colors.warning)(entry.title)
+              : chalk.hex(colors.muted)(entry.title);
+      lines.push(`${indent}${marker} ${styledTitle}`);
+    }
+  }
+
+  return lines.join('\n');
 }

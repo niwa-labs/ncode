@@ -9,6 +9,7 @@ import {
 } from '../features/composer/attachments.js';
 import type { TranscriptStore } from '../transcript/store.js';
 import type { TranscriptAttachment, TranscriptUserPresentation } from '../transcript/model.js';
+import type { TuiTodoItem } from '../todo/model.js';
 import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from '../../product-context.js';
 import { TuiTurnProjection } from './projection/turn-projection.js';
 import type { OptimisticUserCommitMode } from './projection/turn-projection.js';
@@ -88,6 +89,7 @@ export class TuiChatController {
   private readonly idleWaiters = new Set<() => void>();
   private notificationBatchDepth = 0;
   private notificationPending = false;
+  private latestTodos: readonly TuiTodoItem[] = [];
 
   constructor(private readonly options: CreateTuiChatControllerOptions) {
     this.runtime = options.runtime;
@@ -113,7 +115,10 @@ export class TuiChatController {
       transcript: this.transcript,
       now: this.now,
       onChange: () => this.notify(),
-      onTodoChange: options.onTodoChange,
+      onTodoChange: (items) => {
+        this.latestTodos = items;
+        options.onTodoChange?.(items);
+      },
       onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),
       onContextStructurerActivity: (phase) =>
         this.updateState({ contextStructurerActivity: phase }),
@@ -134,6 +139,10 @@ export class TuiChatController {
       currentAccount: () => this.state.account,
       apply: (patch) => this.updateState(patch),
     });
+  }
+
+  currentTodos(): readonly TuiTodoItem[] {
+    return this.latestTodos;
   }
 
   snapshot(): TuiChatSnapshot {

@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { projectTuiContextSnapshot } from '../src/runtime/projections/context-snapshot.js';
 import { normalizeTuiMessage } from '../src/runtime/stream-events.js';
 import { ContextVisualization } from '../src/tui/transcript/context-visualization.js';
-import { createTuiContextInspection } from '../src/tui/features/inspection/product-inspection.js';
+import {
+  createTuiContextInspection,
+  formatTuiStagesInspection,
+} from '../src/tui/features/inspection/product-inspection.js';
 import { TuiTodoProjection } from '../src/tui/controller/projection/turn-todo-projection.js';
 import { TuiTodoPanel } from '../src/tui/shell/todo-panel.js';
 import { hydrateTuiHistory } from '../src/tui/controller/projection/turn-history-projection.js';
@@ -278,5 +281,43 @@ describe('context-structurer TUI surface', () => {
     expect(rowThinker).toContain('65.8% rem');
     expect(joined).toContain('42.5k/200k');
     expect(joined).toContain('28.4k/200k');
+  });
+
+  it('aligns multi-stage progress bars vertically in TuiTodoPanel, splits stage/step counts, and renders full /stages page', () => {
+    const items: TuiTodoItem[] = [
+      { content: 'Изучение скиллов и инструкций проекта', status: 'in_progress', isStage: true, progressPct: 40 },
+      { content: 'Прочитать AGENTS.md', status: 'completed', depth: 1, done: true },
+      { content: 'Сбор контекста проекта из master', status: 'in_progress', isStage: true, progressPct: 15 },
+      { content: 'Проверить git status', status: 'pending', depth: 1, done: false },
+      { content: 'Подготовить план', status: 'pending', depth: 1, done: false },
+    ];
+    const panel = new TuiTodoPanel();
+    const compact = panel.render(100).map(stripAnsi);
+    expect(compact).toEqual([]);
+    panel.setItems(items);
+
+    const compactLines = panel.render(100).map(stripAnsi);
+    const stage1 = compactLines.find((l) => l.includes('Изучение скиллов'));
+    const stage2 = compactLines.find((l) => l.includes('Сбор контекста'));
+    const footer = compactLines.at(-1) ?? '';
+    expect(stage1).toBeDefined();
+    expect(stage2).toBeDefined();
+    expect(stage1!.indexOf('[')).toBe(stage2!.indexOf('['));
+    expect(footer).toContain('Stages 0/2 · Steps 1/3 done');
+    expect(footer).toContain('/stages');
+
+    const stagesPage = stripAnsi(
+      formatTuiStagesInspection({
+        todos: items,
+        width: 100,
+      }),
+    );
+    const pageLines = stagesPage.split('\n');
+    const pStage1 = pageLines.find((l) => l.includes('Изучение скиллов'));
+    const pStage2 = pageLines.find((l) => l.includes('Сбор контекста'));
+    expect(stagesPage).toContain('Overall progress');
+    expect(stagesPage).toContain('Stages 0/2 · Steps 1/3 done');
+    expect(pStage1!.indexOf('[')).toBe(pStage2!.indexOf('['));
+    expect(stagesPage).toContain('Подготовить план');
   });
 });

@@ -1,5 +1,5 @@
 import type { Component } from '../rendering/component.js';
-import { truncateToWidth } from '../rendering/text.js';
+import { truncateToWidth, visibleWidth } from '../rendering/text.js';
 import { sanitizeTerminalText } from '../rendering/terminal-text.js';
 import { renderTuiActionHint, tuiChalk as chalk, tuiColors as colors } from '../theme/runtime.js';
 import type { TuiTodoItem, TuiTodoStatus } from '../todo/model.js';
@@ -9,6 +9,8 @@ const COMPACT_TODO_LIMIT = 3;
 const COMPACT_ACTION_MIN_COLUMNS = 32;
 const CLOSE_ACTION_MIN_COLUMNS = 30;
 const FULL_SUMMARY_MIN_COLUMNS = 52;
+const STAGE_BAR_TRACK_COLOR = '#464f5e';
+const STAGE_BAR_RESERVED_COLUMNS = 22;
 
 export class TuiTodoPanel implements Component {
   private items: readonly TuiTodoItem[] = [];
@@ -53,10 +55,16 @@ export class TuiTodoPanel implements Component {
     const remaining = this.items.filter((item) => !isSettled(item.status));
     const completed = this.items.filter((item) => item.status === 'completed').length;
     const cancelled = this.items.filter((item) => item.status === 'cancelled').length;
+    const stageCounts = computeStagePlanCounts(this.items);
     if (completed === this.items.length) {
+      const doneText = stageCounts
+        ? stageCounts.stepsTotal > 0
+          ? `✓ Plan completed · ${stageCounts.stagesDone}/${stageCounts.stagesTotal} stages · ${stageCounts.stepsDone}/${stageCounts.stepsTotal} steps`
+          : `✓ Plan completed · ${stageCounts.stagesDone}/${stageCounts.stagesTotal} stages`
+        : `✓ Todo list ${completed}/${this.items.length} completed`;
       return [
         truncateToWidth(
-          `  ${chalk.hex(colors.success)(`✓ Todo list ${completed}/${this.items.length} completed`)}`,
+          `  ${chalk.hex(colors.success)(doneText)}`,
           safeWidth,
           chalk.hex(colors.muted)('…'),
         ),
@@ -65,6 +73,7 @@ export class TuiTodoPanel implements Component {
 
     const shortcut = formatTuiKeybinding('composer.toggle-tasks', this.keybindings);
     if (this.expanded) {
+      const stageTitleWidth = computeAlignedStageTitleWidth(this.items, safeWidth);
       const lines = [
         renderExpandedHeader({
           completed,
@@ -73,16 +82,18 @@ export class TuiTodoPanel implements Component {
           cancelled,
           shortcut,
           width: safeWidth,
+          stageCounts,
         }),
-        ...this.items.map(renderTodoRow),
+        ...this.items.map((item) => renderTodoRow(item, stageTitleWidth)),
       ];
       return lines.map((line) => truncateTodoLine(line, safeWidth));
     }
 
     const { rows, hidden } = selectVisibleTodos(this.items, COMPACT_TODO_LIMIT);
     const pending = this.items.filter((item) => item.status === 'pending').length;
+    const stageTitleWidth = computeAlignedStageTitleWidth(rows, safeWidth);
     const lines = [
-      ...rows.map(renderTodoRow),
+      ...rows.map((item) => renderTodoRow(item, stageTitleWidth)),
       renderCompactSummary({
         completed,
         total: this.items.length,
@@ -91,10 +102,30 @@ export class TuiTodoPanel implements Component {
         hidden,
         shortcut,
         width: safeWidth,
+        stageCounts,
       }),
     ];
     return lines.map((line) => truncateToWidth(line, safeWidth, chalk.hex(colors.muted)('…')));
   }
+}
+
+interface StagePlanCounts {
+  readonly stagesDone: number;
+  readonly stagesTotal: number;
+  readonly stepsDone: number;
+  readonly stepsTotal: number;
+}
+
+function computeStagePlanCounts(items: readonly TuiTodoItem[]): StagePlanCounts | undefined {
+  const stages = items.filter((item) => item.isStage === true);
+  if (stages.length === 0) return undefined;
+  const steps = items.filter((item) => item.isStage !== true);
+  return {
+    stagesDone: stages.filter((item) => item.status === 'completed').length,
+    stagesTotal: stages.length,
+    stepsDone: steps.filter((item) => item.status === 'completed').length,
+    stepsTotal: steps.length,
+  };
 }
 
 interface TodoSummary {
@@ -103,14 +134,25 @@ interface TodoSummary {
   readonly cancelled: number;
   readonly shortcut: string;
   readonly width: number;
+  readonly stageCounts?: StagePlanCounts;
 }
 
 function renderExpandedHeader(summary: TodoSummary & { readonly remaining: number }): string {
-  const progress = chalk.bold.hex(colors.text)(`Todo list ${summary.completed}/${summary.total}`);
+  const stages = summary.stageCounts;
   const action =
     summary.width < CLOSE_ACTION_MIN_COLUMNS
       ? summary.shortcut
       : `${summary.shortcut} ${summary.width < COMPACT_ACTION_MIN_COLUMNS ? 'close' : 'compact'}`;
+  if (stages) {
+    const label = chalk.bold.hex(colors.text)(
+      stages.stepsTotal > 0
+        ? `Stages ${stages.stagesDone}/${stages.stagesTotal} · Steps ${stages.stepsDone}/${stages.stepsTotal} done`
+        : `Stages ${stages.stagesDone}/${stages.stagesTotal} done`,
+    );
+    const detailsHint = summary.width >= FULL_SUMMARY_MIN_COLUMNS ? ' · /stages' : '';
+    return `  ${label}${renderTuiActionHint(` · ${action}${detailsHint}`)}`;
+  }
+  const progress = chalk.bold.hex(colors.text)(`Todo list ${summary.completed}/${summary.total}`);
   if (summary.width < FULL_SUMMARY_MIN_COLUMNS) {
     return `  ${progress}${renderTuiActionHint(` · ${action}`)}`;
   }
@@ -123,6 +165,23 @@ function renderExpandedHeader(summary: TodoSummary & { readonly remaining: numbe
 function renderCompactSummary(
   summary: TodoSummary & { readonly pending: number; readonly hidden: number },
 ): string {
+  const stages = summary.stageCounts;
+  if (stages) {
+    if (summary.width < COMPACT_ACTION_MIN_COLUMNS && summary.hidden > 0) {
+      return `  ${renderTuiActionHint(`… +${summary.hidden} · ${summary.shortcut} expand`)}`;
+    }
+    const countLabel =
+      stages.stepsTotal > 0
+        ? `Stages ${stages.stagesDone}/${stages.stagesTotal} · Steps ${stages.stepsDone}/${stages.stepsTotal} done`
+        : `Stages ${stages.stagesDone}/${stages.stagesTotal} done`;
+    if (summary.width < FULL_SUMMARY_MIN_COLUMNS && summary.hidden > 0) {
+      return `  ${renderTuiActionHint(`… +${summary.hidden} · ${countLabel} · /stages`)}`;
+    }
+    const hidden = summary.hidden > 0 ? `… +${summary.hidden} hidden · ` : '';
+    const actions =
+      summary.hidden > 0 ? ` · ${summary.shortcut} expand · /stages` : ' · /stages';
+    return `  ${renderTuiActionHint(`${hidden}${countLabel}${actions}`)}`;
+  }
   if (summary.width < COMPACT_ACTION_MIN_COLUMNS && summary.hidden > 0) {
     return `  ${renderTuiActionHint(`… +${summary.hidden} · ${summary.shortcut} expand`)}`;
   }
@@ -195,14 +254,37 @@ function sharesPlanItem(previous: readonly TuiTodoItem[], next: readonly TuiTodo
   return next.some((item) => previousContent.has(item.content));
 }
 
-function renderTodoRow(item: TuiTodoItem): string {
+function hasStageProgress(item: TuiTodoItem): boolean {
+  return item.progressPct !== undefined && (item.isStage || (item.depth ?? 0) === 0);
+}
+
+function computeAlignedStageTitleWidth(items: readonly TuiTodoItem[], totalWidth: number): number {
+  let maxTitle = 0;
+  for (const item of items) {
+    if (!hasStageProgress(item)) continue;
+    const text = sanitizeTerminalText(item.content).replace(/\s+/gu, ' ').trim();
+    maxTitle = Math.max(maxTitle, visibleWidth(text));
+  }
+  if (maxTitle === 0) return 0;
+  const maxAllowed = Math.max(16, totalWidth - STAGE_BAR_RESERVED_COLUMNS);
+  return Math.min(maxTitle, maxAllowed);
+}
+
+function renderTodoRow(item: TuiTodoItem, alignedStageTitleWidth = 0): string {
   const content = sanitizeTerminalText(item.content).replace(/\s+/gu, ' ').trim();
   const indent = '  '.repeat(1 + Math.min(3, Math.max(0, item.depth ?? 0)));
-  const progress =
-    item.progressPct !== undefined && (item.isStage || (item.depth ?? 0) === 0)
-      ? ` ${renderStageProgressBar(item.progressPct, item.status)}`
-      : '';
-  return `${indent}${renderMarker(item.status)} ${renderContent(content, item.status)}${progress}`;
+  if (hasStageProgress(item)) {
+    const fittedTitle =
+      alignedStageTitleWidth > 0
+        ? truncateToWidth(content, alignedStageTitleWidth, '…')
+        : content;
+    const pad =
+      alignedStageTitleWidth > 0
+        ? ' '.repeat(Math.max(0, alignedStageTitleWidth - visibleWidth(fittedTitle)))
+        : '';
+    return `${indent}${renderMarker(item.status)} ${renderContent(fittedTitle, item.status)}${pad} ${renderStageProgressBar(item.progressPct!, item.status)}`;
+  }
+  return `${indent}${renderMarker(item.status)} ${renderContent(content, item.status)}`;
 }
 
 function renderStageProgressBar(progressPct: number, status: TuiTodoStatus): string {
@@ -216,9 +298,12 @@ function renderStageProgressBar(progressPct: number, status: TuiTodoStatus): str
       : status === 'blocked'
         ? colors.warning
         : '#2dd4bf';
-  const bar = `${chalk.hex(fillColor)('█'.repeat(filled))}${chalk.hex(colors.dim)('░'.repeat(empty))}`;
+  const filledStr =
+    filled > 0 ? chalk.hex(fillColor).bgHex(fillColor)('█'.repeat(filled)) : '';
+  const emptyStr =
+    empty > 0 ? chalk.hex(STAGE_BAR_TRACK_COLOR).bgHex(STAGE_BAR_TRACK_COLOR)('░'.repeat(empty)) : '';
   const pctText = chalk.hex(status === 'completed' ? colors.success : colors.muted)(`${pct}%`);
-  return `${chalk.hex(colors.dim)('[')}${bar}${chalk.hex(colors.dim)(']')} ${pctText}`;
+  return `${chalk.hex(colors.dim)('[')}${filledStr}${emptyStr}${chalk.hex(colors.dim)(']')} ${pctText}`;
 }
 
 function renderMarker(status: TuiTodoStatus): string {

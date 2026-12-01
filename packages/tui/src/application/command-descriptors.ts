@@ -32,6 +32,10 @@ export const TUI_COMMAND_DESCRIPTORS = {
     name: 'context',
     description: 'Show the Runtime-owned context snapshot',
   },
+  stages: {
+    name: 'stages',
+    description: 'Show full stage plan, progress bars, and remaining steps',
+  },
   skills: {
     name: 'skills',
     description: 'List built-in and user Skills',

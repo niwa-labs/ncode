@@ -39,6 +39,7 @@ import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import {
   createTuiContextInspection,
   formatTuiContextSnapshot,
+  formatTuiStagesInspection,
 } from '../../features/inspection/product-inspection.js';
 import { TuiReportInspectionPanel } from '../../features/inspection/report-panel.js';
 import type { TranscriptInspectionReport } from '../../transcript/model.js';
@@ -380,6 +381,70 @@ export class TuiActiveRunFlow {
               summary: "Couldn't load context details.",
               nextStep: 'Retry /context.',
             }),
+      );
+    }
+  }
+
+  async showStages(): Promise<void> {
+    if (this.isStopped()) return;
+    const session = this.options.requireSession();
+    if (!session) return;
+    const panel = new TuiReportInspectionPanel({
+      title: 'Stages',
+      loadingMessage: 'Loading stage plan…',
+      maxRows: () => {
+        const rows = Number.isFinite(this.options.terminal.rows) ? this.options.terminal.rows : 24;
+        return Math.max(4, rows - 4);
+      },
+      requestRender: this.options.onChanged,
+      onCancel: () => this.closeContextInspection(panel),
+      onDispose: () => {
+        if (this.contextInspection?.panel === panel) this.contextInspection = undefined;
+      },
+    });
+    this.showContextInspection(session.sessionId, panel);
+
+    const width = Number.isFinite(this.options.terminal.columns)
+      ? this.options.terminal.columns
+      : 100;
+    const snap = this.options.controller.snapshot();
+    const currentTodos = this.options.controller.currentTodos();
+    if (snap.contextSnapshot?.structurer || currentTodos.length > 0) {
+      panel.setResult(
+        formatTuiStagesInspection({
+          structurer: snap.contextSnapshot?.structurer,
+          todos: currentTodos,
+          width,
+        }),
+      );
+    }
+
+    try {
+      const response = await this.options.runtime.getContextSnapshot(session.sessionId);
+      if (this.isStopped()) return;
+      if (this.options.controller.snapshot().session?.sessionId !== session.sessionId) {
+        this.closeContextInspection(panel);
+        return;
+      }
+      if (!this.isCurrentContextInspection(panel)) return;
+      const latestSnap = this.options.controller.snapshot();
+      const structurer = response.structurer ?? latestSnap.contextSnapshot?.structurer;
+      panel.setResult(
+        formatTuiStagesInspection({
+          structurer,
+          todos: this.options.controller.currentTodos(),
+          width,
+        }),
+      );
+    } catch {
+      if (this.isStopped() || !this.isCurrentContextInspection(panel)) return;
+      const latestSnap = this.options.controller.snapshot();
+      panel.setResult(
+        formatTuiStagesInspection({
+          structurer: latestSnap.contextSnapshot?.structurer,
+          todos: this.options.controller.currentTodos(),
+          width,
+        }),
       );
     }
   }

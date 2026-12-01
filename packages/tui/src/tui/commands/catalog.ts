@@ -321,6 +321,13 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     unavailableReason: 'Start or resume a Session before opening background tasks.',
   },
   {
+    ...TUI_COMMAND_DESCRIPTORS.stages,
+    aliases: ['progress'],
+    category: 'Runtime',
+    visibleWhen: (context) => context.hasSession,
+    unavailableReason: 'Start or resume a Session before opening stages.',
+  },
+  {
     name: 'permission',
     description: 'Choose or inspect the Runtime permission mode',
     category: 'Runtime',
