@@ -495,6 +495,19 @@ export function createContextStructurerExtension(
   const sessionConfigBySession = new Map<string, ContextStructurerConfig>();
   const lastDeliveredGuidance = new Map<string, string>();
   const deliveredStagePlan = new Set<string>();
+  const lastTurnContextBySession = new Map<
+    string,
+    {
+      readonly hookInput: PiBeforeLlmCallHookInput;
+      readonly config: ContextStructurerConfig;
+      readonly originalPrompt: string;
+    }
+  >();
+  const latestMessagesBySession = new Map<string, readonly AgentMessage[]>();
+  const toolTodosClosedBySession = new Map<
+    string,
+    { readonly turnId: string; readonly allCompleted: boolean }
+  >();
 
   function emitStageTelemetryNow(input: {
     readonly kind: 'stage_plan' | 'stage_update';
@@ -502,13 +515,15 @@ export function createContextStructurerExtension(
     readonly flush: StructurerFlushResult;
     readonly snapshotEntryId: string;
     readonly tokensBefore: number;
+    readonly messagesOverride?: readonly AgentMessage[];
   }): void {
-    const { kind, hookInput, flush, snapshotEntryId, tokensBefore } = input;
+    const { kind, hookInput, flush, snapshotEntryId, tokensBefore, messagesOverride } = input;
+    const activeMessages = messagesOverride ?? hookInput.canonicalMessages;
     const contextWindowTokens = hookInput.model.contextWindow || 200_000;
-    const currentTokens = estimateTokens(hookInput.canonicalMessages);
+    const currentTokens = estimateTokens(activeMessages);
     const hasRewriteBlock = flush.state.blocks.length > 0;
     const structuredTokens = hasRewriteBlock
-      ? estimateTokens(hookInput.canonicalMessages.filter(isRewriteMessage))
+      ? estimateTokens(activeMessages.filter(isRewriteMessage))
       : 0;
     const rawTailTokens = Math.max(0, currentTokens - structuredTokens);
 
@@ -795,6 +810,18 @@ export function createContextStructurerExtension(
         const config = resolveContextStructurerConfig(hookInput.model.id, deps.env, savedThinker);
         sessionConfigBySession.set(hookInput.sessionId, config);
         if (!config.enabled) return { type: 'continue' };
+        const initialUserIdx = hookInput.canonicalMessages.findIndex(isUserMessage);
+        const initialUserMsg =
+          initialUserIdx >= 0 ? hookInput.canonicalMessages[initialUserIdx] : undefined;
+        const capturedPrompt = initialUserMsg
+          ? extractMessageText(initialUserMsg).trim().slice(0, 4_000)
+          : '';
+        lastTurnContextBySession.set(hookInput.sessionId, {
+          hookInput,
+          config,
+          originalPrompt: capturedPrompt,
+        });
+        latestMessagesBySession.set(hookInput.sessionId, [...hookInput.canonicalMessages]);
 
         // 1. Barrier commit: if an async background companion job finished, apply it cleanly now!
         const existingJob = inflight.get(hookInput.sessionId);
@@ -1112,6 +1139,189 @@ export function createContextStructurerExtension(
         };
         inflight.set(hookInput.sessionId, job);
         return { type: 'continue' };
+      });
+
+      // Track Worker #1 TodoWrite outcomes: if Worker closes all tasks via tool, we fast-forward
+      // stage progress to 100% at turn_end without spending an extra Thinker LLM call.
+      pi.on('after_tool_call', (input, _signal, ctx) => {
+        if (input.isError) return undefined;
+        const toolName = input.toolCall?.name;
+        if (!toolName || !TODO_WRITE_TOOL_RE.test(toolName)) return undefined;
+        const rawTodos =
+          input.args && typeof input.args === 'object' && !Array.isArray(input.args)
+            ? (input.args as Record<string, unknown>).todos
+            : undefined;
+        if (!Array.isArray(rawTodos) || rawTodos.length === 0) return undefined;
+        const allCompleted = rawTodos.every(
+          (item) =>
+            item !== null &&
+            typeof item === 'object' &&
+            (item as Record<string, unknown>).status === 'completed',
+        );
+        toolTodosClosedBySession.set(ctx.sessionId, {
+          turnId: ctx.turnId,
+          allCompleted,
+        });
+        return undefined;
+      });
+
+      // Capture the latest transcript projection including the final assistant response so
+      // `turn_end` has the complete chain of actions to push into Thinker.
+      pi.on('after_llm_call', (hookInput) => {
+        if (Array.isArray(hookInput.messages) && hookInput.messages.length > 0) {
+          latestMessagesBySession.set(hookInput.sessionId, [...hookInput.messages]);
+        }
+        return { type: 'continue' };
+      });
+
+      // Push the completed chain of actions into Thinker when a turn finishes normally.
+      // Exception: if Worker #1 already closed all tasks via TodoWrite, fast-forward progress to
+      // 100% immediately and skip the extra Thinker call.
+      pi.on('turn_end', async (event) => {
+        const reason = (event.reason ?? '').toLowerCase();
+        if (
+          reason.includes('abort') ||
+          reason.includes('cancel') ||
+          reason.includes('error') ||
+          reason.includes('fail')
+        ) {
+          toolTodosClosedBySession.delete(event.sessionId);
+          return;
+        }
+
+        const lastCtx = lastTurnContextBySession.get(event.sessionId);
+        const finalMessages =
+          latestMessagesBySession.get(event.sessionId) ?? lastCtx?.hookInput.canonicalMessages;
+        const toolTodoState = toolTodosClosedBySession.get(event.sessionId);
+        toolTodosClosedBySession.delete(event.sessionId);
+        if (!lastCtx || !lastCtx.config.enabled || !finalMessages || finalMessages.length === 0) {
+          return;
+        }
+
+        const runTurnEndSync = async (): Promise<void> => {
+          // Wait for any in-flight Thinker call from this turn so we never collide on state.
+          const pendingJob = inflight.get(event.sessionId);
+          if (pendingJob) {
+            try {
+              await pendingJob.promise;
+            } catch {
+              // Ignore prior background error; proceed with latest persisted state.
+            }
+            if (inflight.get(event.sessionId) === pendingJob) {
+              inflight.delete(event.sessionId);
+            }
+          }
+
+          const endIdx = finalMessages.length;
+          const snapshotEntryId = messageIdOf(finalMessages[endIdx - 1]!, endIdx - 1);
+          const tokensBefore = estimateTokens(finalMessages);
+
+          // Exception: agent closed all its tasks via TodoWrite -> fast-forward stages to 100%, skip LLM push!
+          if (toolTodoState?.turnId === event.turnId && toolTodoState.allCompleted) {
+            const completed = await deps.sessionManager.markAllStagesCompleted(
+              event.sessionId,
+              snapshotEntryId,
+              endIdx,
+            );
+            if (completed) {
+              emitStageTelemetryNow({
+                kind: 'stage_update',
+                hookInput: lastCtx.hookInput,
+                flush: {
+                  state: completed,
+                  parsed: {},
+                  latencyMs: 0,
+                  inputTokens: 0,
+                  outputTokens: 0,
+                  rolledOver: false,
+                },
+                snapshotEntryId,
+                tokensBefore,
+                messagesOverride: finalMessages,
+              });
+            }
+            return;
+          }
+
+          const persisted = await deps.sessionManager.load(event.sessionId);
+          const ingestStartIdx = resolveDeltaStartIndex(
+            finalMessages,
+            persisted?.lastIngestedEntryId ?? null,
+          );
+          if (endIdx <= ingestStartIdx) return;
+
+          const formatted = formatMessagesDeltaForStructurer(finalMessages, ingestStartIdx, endIdx);
+          if (!formatted.text.trim()) return;
+
+          const savedThinker = await deps.getSavedThinkerConfig?.();
+          const freshConfig = resolveContextStructurerConfig(
+            lastCtx.hookInput.model.id,
+            deps.env,
+            savedThinker,
+          );
+          if (!freshConfig.enabled || freshConfig.stages === 'off') return;
+
+          const resolvedOverride =
+            freshConfig.helperModel && deps.resolveHelperModel
+              ? await deps.resolveHelperModel({
+                  sessionId: event.sessionId,
+                  modelSpec: freshConfig.helperModel,
+                })
+              : undefined;
+          const llm = {
+            model: resolvedOverride?.model ?? lastCtx.hookInput.model,
+            apiKey: resolvedOverride?.apiKey ?? lastCtx.hookInput.apiKey,
+            headers: resolvedOverride?.headers ?? lastCtx.hookInput.headers,
+            streamFn: lastCtx.hookInput.streamFn,
+            auxiliaryPayloadTransform: lastCtx.hookInput.auxiliaryPayloadTransform,
+            // Detached from turn abort signal so turn teardown does not cancel the post-turn sync.
+            signal: undefined,
+          };
+
+          deps.onActivityChange?.({
+            sessionId: event.sessionId,
+            turnId: event.turnId,
+            phase: 'updating',
+          });
+          try {
+            const updated = await deps.sessionManager.updateStageProgress({
+              mainSessionId: event.sessionId,
+              workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
+              config: freshConfig,
+              originalPrompt: lastCtx.originalPrompt,
+              deltaText: formatted.text,
+              deltaStepRange: formatted.stepRange,
+              snapshotMessageCount: endIdx,
+              snapshotEntryId,
+              llm,
+            });
+            emitStageTelemetryNow({
+              kind: 'stage_update',
+              hookInput: lastCtx.hookInput,
+              flush: updated,
+              snapshotEntryId,
+              tokensBefore,
+              messagesOverride: finalMessages,
+            });
+          } catch (error) {
+            log.warn('context-structurer turn_end push failed', {
+              sessionId: event.sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          } finally {
+            deps.onActivityChange?.({
+              sessionId: event.sessionId,
+              turnId: event.turnId,
+              phase: 'idle',
+            });
+          }
+        };
+
+        if (lastCtx.config.sync) {
+          await runTurnEndSync();
+        } else {
+          void runTurnEndSync();
+        }
       });
     },
   };

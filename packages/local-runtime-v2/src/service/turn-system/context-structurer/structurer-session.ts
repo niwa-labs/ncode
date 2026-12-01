@@ -884,4 +884,35 @@ export class ContextStructurerSessionManager {
       rolledOver,
     };
   }
+
+  /**
+   * Fast-forwards every persisted stage to 100% / done and every leaf step to done when
+   * Worker #1 explicitly closed all its tasks via `TodoWrite`, avoiding an unnecessary LLM call.
+   */
+  async markAllStagesCompleted(
+    mainSessionId: string,
+    snapshotEntryId?: string | null,
+    snapshotMessageCount?: number,
+  ): Promise<StructurerPersistedState | undefined> {
+    const existing = await this.load(mainSessionId);
+    if (!existing || existing.subtasks.length === 0) return undefined;
+    const completedSubtasks = existing.subtasks.map((s) => ({
+      ...s,
+      status: 'done' as const,
+      done: true,
+      ...(s.isStage || !s.parentId ? { progressPct: 100 } : {}),
+    }));
+    const nextState: StructurerPersistedState = {
+      ...existing,
+      subtasks: completedSubtasks,
+      stageGuidance: undefined,
+      ...(snapshotEntryId ? { lastIngestedEntryId: snapshotEntryId } : {}),
+      ...(snapshotMessageCount !== undefined && snapshotMessageCount > existing.lastIngestedMessageCount
+        ? { lastIngestedMessageCount: snapshotMessageCount }
+        : {}),
+      updatedAtMs: Date.now(),
+    };
+    await this.save(nextState);
+    return nextState;
+  }
 }

@@ -75,6 +75,12 @@ export class TuiTurnProjection {
     });
   }
 
+  applyContextSubtasksSnapshot(rawSubtasks: unknown): void {
+    if (this.todoProjection.applyContextSubtasks('context-snapshot', rawSubtasks)) {
+      this.onChange();
+    }
+  }
+
   beginTurn(turnId: string, timestamp: number): void {
     let changed = this.todoProjection.clearSettled();
     changed = this.removePreviousTerminalDuration(turnId) || changed;
