@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.2.1 · 2026-12-01
+
+- Forward `--context-mode` (`graph | fold | raw`) and `--stages` (`steer | track | off`) from CLI/TUI/exec/ACP through `ncoded` RPC and ACP `_meta` / `configOptions`.
+- Add strict adaptive schema validation with self-repair retries for Thinker stage/context payloads and keep `turn_end` lightweight by finalizing stage progress without running a full context rewrite.
+- Align welcome status indicator (`● Ready`) and phase-level preamble templates, and fix large inline image token estimation and read-only session asset permissions.
+- Based on MCode 0.7.2 (with 0.8.0 parity updates) and Pi 1.6.0.
+
 ## 0.2.0 · 2026-12-01
 
 - Add a background Thinker companion that maintains structured working memory alongside the Worker, keeping recent conversation turns verbatim while compacting older tool history into a clean living graph (`graph` by default, or faster hierarchical `fold` mode).

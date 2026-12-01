@@ -1,5 +1,12 @@
 # Ncode 更新日志
 
+## 0.2.1 · 2026-12-01
+
+- 将 `--context-mode`（`graph | fold | raw`）与 `--stages`（`steer | track | off`）完整透传至 `ncoded` RPC 及 ACP `_meta` / `configOptions`。
+- 为 Thinker 阶段与上下文工具新增自适应严格 Schema 校验及自修复重试，并在 `turn_end` 仅同步收尾阶段进度，不再触发完整上下文重写。
+- 统一欢迎界面的 `● Ready` 状态提示与分阶段前导语模板，并修复大图 base64 token 估算偏差与只读会话资源权限提示。
+- 基于 MCode 0.7.2（含 0.8.0 同步改进），内置 Pi 1.6.0。
+
 ## 0.2.0 · 2026-12-01
 
 - 新增后台 Thinker 协同会话，在 Worker 执行任务的同时持续整理结构化工作记忆：完整保留近期原始对话，并将较早的工具历史压缩为清晰的实时知识图谱（默认 `graph` 模式，也可选更快的分层折叠 `fold` 模式）。
