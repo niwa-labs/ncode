@@ -90,10 +90,9 @@ describe('context-structurer TUI surface', () => {
       .map(stripAnsi)
       .join('\n');
 
-    expect(rendered).toContain('Structured:');
-    expect(rendered).toContain('Raw pinned:');
-    expect(rendered).toContain('Raw tail:');
+    expect(rendered).toContain('Used context: 16k tokens (8%)');
     expect(rendered).toContain('Message mix');
+    expect(rendered).toContain('Structured 5k (31.3%) · ■ Pinned 3k (18.8%) · ■ Raw tail 8k (50%)');
     expect(rendered).toContain('Companion session (2nd context)');
     expect(rendered).toContain('living/nested_graph');
     expect(rendered).toContain('2 flushes · 1 rollover');

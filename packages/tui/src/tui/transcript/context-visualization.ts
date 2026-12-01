@@ -422,8 +422,6 @@ function gridCategories(
   structurer?: TranscriptContextVisualization['structurer'],
 ): ContextGridCategory[] {
   if (components.length === 0) {
-    const split = splitStructuredRawCategories(usedTokens, structurer);
-    if (split) return split;
     return usedTokens > 0
       ? [{ label: 'Used context', tokens: usedTokens, color: colors.accent }]
       : [];
