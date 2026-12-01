@@ -21,7 +21,7 @@ import {
   CredentialStorePermissionError,
   type StoredCredential,
 } from '../../src/credential-store/types.js';
-import { ensurePrivateDirectory } from '../../src/fs/atomic-write.js';
+import { prepareAuthDirectory } from '../../src/fs/owned-directory.js';
 import { createAuthNamespace, type AuthNamespace } from '../../src/namespace.js';
 import { AuthStateStore } from '../../src/state-store.js';
 import { createLocalAuthFixture } from '../helpers/local-auth.js';
@@ -312,7 +312,7 @@ describe.skipIf(process.platform === 'win32')('credential file permissions', () 
       const outside = join(dataDir, 'outside');
       await mkdir(outside);
 
-      const ensured = ensurePrivateDirectory(outside, { root: namespace.authHome });
+      const ensured = prepareAuthDirectory(outside, { root: namespace.authHome });
       await expect(ensured).rejects.toBeInstanceOf(CredentialStorePermissionError);
       expect(await modeOf(outside)).toBe(0o755);
     } finally {
@@ -324,11 +324,11 @@ describe.skipIf(process.platform === 'win32')('credential file permissions', () 
     const { dataDir, namespace, cleanup } = await temporaryNamespace();
     try {
       const { namespaceHome, authHome } = namespace;
-      await expect(ensurePrivateDirectory(namespaceHome, { root: authHome })).resolves.toBe(false);
+      await expect(prepareAuthDirectory(namespaceHome, { root: authHome })).resolves.toBe(false);
       await expect(lstat(authHome)).rejects.toMatchObject({ code: 'ENOENT' });
 
       await expect(
-        ensurePrivateDirectory(namespaceHome, { root: authHome, create: true }),
+        prepareAuthDirectory(namespaceHome, { root: authHome, create: true }),
       ).resolves.toBe(true);
       for (const directory of chainOf(namespace)) {
         expect(await modeOf(directory)).toBe(0o700);
@@ -386,7 +386,7 @@ describe.skipIf(process.platform === 'win32')('credential file permissions', () 
         generation: lease.generation,
       });
       await expect(restarted.getAccessToken({ minValidityMs: 30_000 })).resolves.toEqual(lease);
-      expect(fixture.calls).toEqual({ device: 1, refresh: 0 });
+      expect(fixture.calls).toEqual({ device: 1, refresh: 0, revoke: 0 });
       expect(await modeOf(fixture.namespace.credentialPath)).toBe(0o600);
       expect(await modeOf(fixture.namespace.authHome)).toBe(0o700);
       expect(await modeOf(fixture.namespace.namespaceHome)).toBe(0o700);

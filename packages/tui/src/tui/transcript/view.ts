@@ -37,6 +37,10 @@ import {
 } from '../theme/runtime.js';
 import { highlightTuiShellCommand } from '../theme/shell-command.js';
 import { renderShellBlock } from './shell-block.js';
+import {
+  StreamingPresentationPacer,
+  type StreamingPresentationClock,
+} from './streaming-presentation.js';
 
 const ASSISTANT_ANCHOR_WIDTH = 2;
 const ASSISTANT_ANCHOR_MARKER = '●';
@@ -151,6 +155,10 @@ export class TranscriptView implements Component {
   private previousFrameWidth: number | undefined;
   private previousPresentationRevision: number | undefined;
   private previousAppendOnly = false;
+  /** Paces re-presenting streaming assistant text; absent without a way to render later. */
+  private readonly streamingPresentation: StreamingPresentationPacer | undefined;
+  /** Whether the frame being rendered re-presented a unit's earlier lines. */
+  private frameHeldStreamingUnit = false;
 
   constructor(
     private readonly cells:
@@ -170,8 +178,15 @@ export class TranscriptView implements Component {
       appendOnly?: () => boolean;
       /** Final-row bounds for trimming append-only output; defaults suit a terminal session. */
       retainedRows?: { readonly high: number; readonly low: number };
+      /** Schedules a trailing render when streaming presentation pacing holds a unit. */
+      requestRender?: () => void;
+      /** Test clock for streaming presentation pacing. */
+      streamingPresentationClock?: StreamingPresentationClock;
     } = {},
   ) {
+    this.streamingPresentation = options.requestRender
+      ? new StreamingPresentationPacer(options.requestRender, options.streamingPresentationClock)
+      : undefined;
     this.appendOnly = options.appendOnly ?? (() => false);
     this.retainedRows = options.retainedRows ?? APPEND_ONLY_RETAINED_ROWS;
     this.displayModes = options.displayModes ?? new TranscriptPresentationController();
@@ -185,6 +200,7 @@ export class TranscriptView implements Component {
   }
 
   invalidate(): void {
+    this.streamingPresentation?.reset();
     this.unitCache.clear();
     this.replayCache.clear();
     for (const markdown of this.markdownComponents.values()) markdown.invalidate();
@@ -198,6 +214,7 @@ export class TranscriptView implements Component {
 
   dispose(): void {
     this.resetRetainedDocumentState();
+    this.streamingPresentation?.reset();
     this.previousSource = undefined;
     this.unitCache.clear();
     this.replayCache.clear();
@@ -288,6 +305,7 @@ export class TranscriptView implements Component {
     }
 
     this.resetFrameCacheMetrics();
+    this.frameHeldStreamingUnit = false;
     const activeUnitKeys = new Set<string>();
     let lines: string[] =
       projection.hiddenTurns > 0 && !trimmed
@@ -374,16 +392,18 @@ export class TranscriptView implements Component {
     }
     this.pruneUnitCaches(activeUnitKeys);
     this.stableRows = stableRows;
-    this.frameCache = {
-      signature: frameSignature,
-      width: normalizedWidth,
-      lines,
-      source,
-      sourceRevision,
-      presentationRevision,
-      appendOnly,
-      stableRows,
-    };
+    this.frameCache = this.frameHeldStreamingUnit
+      ? undefined
+      : {
+          signature: frameSignature,
+          width: normalizedWidth,
+          lines,
+          source,
+          sourceRevision,
+          presentationRevision,
+          appendOnly,
+          stableRows,
+        };
     this.previousStableUnits = appendOnly ? retainedStableUnits : [];
     this.previousStableRows = appendOnly ? stableRows : 0;
     this.previousFrameWidth = normalizedWidth;
@@ -509,29 +529,43 @@ export class TranscriptView implements Component {
       return cached.lines;
     }
     this.frameUnitCacheMisses += 1;
-    const content =
+    if (
       unit.kind === 'cell' &&
       (unit.cell.kind === 'assistant' || unit.cell.kind === 'assistant-preamble')
-        ? this.renderAssistant(unit.cell, width)
-        : unit.kind === 'read-group'
-          ? renderReadGroup(unit.cells, width, connectedToNext, (cell) =>
-              this.resolveDisplayMode(cell),
+    ) {
+      const assistant = this.renderAssistant(unit.cell, width);
+      if (assistant.held) {
+        this.unitCache.delete(key);
+        this.frameHeldStreamingUnit = true;
+      } else {
+        this.unitCache.set(key, {
+          signature,
+          width,
+          lines: assistant.lines,
+        });
+      }
+      return assistant.lines;
+    }
+    const content =
+      unit.kind === 'read-group'
+        ? renderReadGroup(unit.cells, width, connectedToNext, (cell) =>
+            this.resolveDisplayMode(cell),
+          )
+        : unit.kind === 'ptc-group'
+          ? renderPtcGroup(
+              unit.cells,
+              width,
+              connectedToNext,
+              (cell) => this.resolveDisplayMode(cell),
+              this.workspaceDir,
             )
-          : unit.kind === 'ptc-group'
-            ? renderPtcGroup(
-                unit.cells,
-                width,
-                connectedToNext,
-                (cell) => this.resolveDisplayMode(cell),
-                this.workspaceDir,
-              )
-            : renderCell(
-                unit.cell,
-                width,
-                connectedToNext,
-                (cell) => this.resolveDisplayMode(cell),
-                this.workspaceDir,
-              );
+          : renderCell(
+              unit.cell,
+              width,
+              connectedToNext,
+              (cell) => this.resolveDisplayMode(cell),
+              this.workspaceDir,
+            );
     const rendered = content;
     this.unitCache.set(key, {
       signature,
@@ -541,31 +575,44 @@ export class TranscriptView implements Component {
     return rendered;
   }
 
-  private renderAssistant(cell: TranscriptCell, width: number): readonly string[] {
+  private renderAssistant(
+    cell: TranscriptCell,
+    width: number,
+  ): { readonly lines: readonly string[]; readonly held: boolean } {
     const key = `cell:${cell.id}`;
-    const theme = isMutableCell(cell) ? streamingMarkdownTheme : markdownTheme;
-    const content = projectAssistantContentForTerminal(cell.content);
+    const streaming = isMutableCell(cell);
     const normalizedWidth = Math.max(0, Math.floor(width));
-    if (normalizedWidth === 0) return [];
+    const pacer = this.streamingPresentation;
+    if (!streaming || normalizedWidth === 0) pacer?.release(key);
+    if (normalizedWidth === 0) return { lines: [], held: false };
+    const heldLines = streaming ? pacer?.held(key, normalizedWidth) : undefined;
+    if (heldLines) return { lines: heldLines, held: true };
+    const startedAtMs = pacer?.now() ?? 0;
+    const theme = streaming ? streamingMarkdownTheme : markdownTheme;
+    const content = projectAssistantContentForTerminal(cell.content);
     let markdown = this.markdownComponents.get(key);
-    if (!markdown || this.markdownStreaming.get(key) !== isMutableCell(cell)) {
+    if (!markdown || this.markdownStreaming.get(key) !== streaming) {
       markdown = new Markdown(content.text, 0, 0, theme, {
         color: (text) => chalk.hex(colors.text)(text),
       });
       this.markdownComponents.set(key, markdown);
-      this.markdownStreaming.set(key, isMutableCell(cell));
+      this.markdownStreaming.set(key, streaming);
     } else {
       markdown.setText(content.text);
     }
     const contentWidth = Math.max(1, normalizedWidth - ASSISTANT_ANCHOR_WIDTH);
     const prose = markdown.render(contentWidth);
     const assets = renderDeliveredAssets(content.assets, contentWidth, this.workspaceDir);
-    return wrapSemanticMessageZone(
+    const lines = wrapSemanticMessageZone(
       anchorAssistantLines(
         prose.length > 0 && assets.length > 0 ? [...prose, '', ...assets] : [...prose, ...assets],
         normalizedWidth,
       ),
     );
+    if (streaming && pacer) {
+      pacer.commit(key, normalizedWidth, lines, pacer.now() - startedAtMs);
+    }
+    return { lines, held: false };
   }
 
   private resolveCells(): readonly TranscriptCell[] | TranscriptProjectionSource {

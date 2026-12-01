@@ -5,10 +5,12 @@ import type { Readable, Writable } from 'node:stream';
 import {
   acknowledgeConfigIssues,
   formatConfigIssueNotice,
+  getConfig,
   inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
   resetConfig,
+  resolveBetaFeature,
   SESSION_MCP_ONLY_ENV,
   sessionMcpOnlyFromEnv,
   type MavisRegion,
@@ -20,6 +22,7 @@ import { serveTuiAcpStdio } from '../acp/stdio.js';
 import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { writeTuiRegionPreference } from '../auth/region-preference.js';
 import { prepareTuiDataDir } from '../runtime/data-dir.js';
+import { createDeferredTuiRuntime } from '../runtime/deferred.js';
 import type { SystemPromptOverrides } from './system-prompt-options.js';
 import type {
   CreatedTuiRuntime,
@@ -54,6 +57,11 @@ export interface RunTuiAcpCommandDependencies {
   }>;
 }
 
+interface ResolvedRuntimeLifecycle {
+  readonly createTuiRuntime: typeof createTuiRuntime;
+  readonly shutdownTuiRuntime: typeof shutdownTuiRuntime;
+}
+
 export async function runTuiAcpCommand(
   version: string,
   dependencies: RunTuiAcpCommandDependencies = {},
@@ -72,19 +80,11 @@ export async function runTuiAcpCommand(
   let runtime: CreatedTuiRuntime | undefined;
   let shutdownRuntime = dependencies.shutdownRuntime;
   let regionSwitch: Promise<void> = Promise.resolve();
+  let serveSettled = false;
   processRef.once('SIGINT', cancel);
   processRef.once('SIGTERM', cancel);
   processRef.once('SIGHUP', cancel);
   try {
-    const lifecycle =
-      dependencies.createRuntime && dependencies.shutdownRuntime
-        ? {
-            createTuiRuntime: dependencies.createRuntime,
-            shutdownTuiRuntime: dependencies.shutdownRuntime,
-          }
-        : await (dependencies.loadRuntimeLifecycle ?? (() => import('../runtime/lifecycle.js')))();
-    const createRuntime = dependencies.createRuntime ?? lifecycle.createTuiRuntime;
-    shutdownRuntime ??= lifecycle.shutdownTuiRuntime;
     const authApiKey = takeAcpApiKey();
     const dataDir = await (dependencies.prepareDataDir ?? prepareTuiDataDir)();
     // stdout is the protocol channel, so the notice goes to stderr. It is
@@ -122,25 +122,65 @@ export async function runTuiAcpCommand(
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
       version,
       surface: 'acp' as const,
+      permissionModeScope: 'process' as const,
       ...(lane ? { lane } : {}),
       ...(profile ? { profile } : {}),
       ...(noDaemon || externalToolsOnly ? { noDaemon: true } : {}),
       ...(ptc ? { ptcLaunchOverride: true } : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
-    runtime = await createRuntime(runtimeOptions);
-    const shutdown = shutdownRuntime;
+    let loadedLifecycle: ResolvedRuntimeLifecycle | undefined =
+      dependencies.createRuntime && dependencies.shutdownRuntime
+        ? {
+            createTuiRuntime: dependencies.createRuntime,
+            shutdownTuiRuntime: dependencies.shutdownRuntime,
+          }
+        : undefined;
+    let lifecyclePromise: Promise<ResolvedRuntimeLifecycle> | undefined;
+    const resolveLifecycle = async (): Promise<ResolvedRuntimeLifecycle> => {
+      if (loadedLifecycle) return loadedLifecycle;
+      lifecyclePromise ??= (
+        dependencies.loadRuntimeLifecycle ?? (() => import('../runtime/lifecycle.js'))
+      )().then((module) => {
+        loadedLifecycle = {
+          createTuiRuntime: dependencies.createRuntime ?? module.createTuiRuntime,
+          shutdownTuiRuntime: dependencies.shutdownRuntime ?? module.shutdownTuiRuntime,
+        };
+        shutdownRuntime ??= loadedLifecycle.shutdownTuiRuntime;
+        return loadedLifecycle;
+      });
+      return lifecyclePromise;
+    };
+
+    const initialAdapterPromise = (async (): Promise<TuiAcpRuntime> => {
+      const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
+      shutdownRuntime ??= lifecycle.shutdownTuiRuntime;
+      if (serveSettled && !dependencies.createRuntime) {
+        throw new Error('ACP connection closed before Runtime initialization started.');
+      }
+      runtime = await lifecycle.createTuiRuntime(runtimeOptions);
+      return runtime.adapter;
+    })();
+    void initialAdapterPromise.catch(() => undefined);
+    regionSwitch = initialAdapterPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+
     const resetRuntimeConfig = dependencies.resetConfig ?? resetConfig;
     const writeRegionPref = dependencies.writeRegionPreference ?? writeTuiRegionPreference;
     const switchRegion = (region: MavisRegion): Promise<TuiAcpRuntime> => {
       const next = regionSwitch.then(async () => {
         if (runtime && process.env.MAVIS_REGION === region) return runtime.adapter;
+        const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
+        const stopRuntime = shutdownRuntime ?? lifecycle.shutdownTuiRuntime;
+        shutdownRuntime ??= stopRuntime;
         const previous = runtime;
         runtime = undefined;
-        if (previous && shutdown) await shutdown(previous);
+        if (previous) await stopRuntime(previous);
         process.env.MAVIS_REGION = region;
         resetRuntimeConfig();
-        runtime = await createRuntime(runtimeOptions);
+        runtime = await lifecycle.createTuiRuntime(runtimeOptions);
         return runtime.adapter;
       });
       regionSwitch = next.then(
@@ -162,16 +202,31 @@ export async function runTuiAcpCommand(
         );
       }
     };
-    await (dependencies.serve ?? serveTuiAcpStdio)({
-      runtime: runtime.adapter,
-      version,
-      input: processRef.stdin,
-      output: processRef.stdout,
-      signal: controller.signal,
-      switchRegion,
-      rememberRegion,
-      ...(authApiKey ? { authApiKey } : {}),
+    const deferredRuntime = createDeferredTuiRuntime(initialAdapterPromise, {
+      isGoalEnabled: () => {
+        try {
+          return resolveBetaFeature('threadGoal', getConfig().beta?.threadGoal, {
+            internalBuild: process.env.__MAVIS_BUILD_INTERNAL === 'true',
+          });
+        } catch {
+          return false;
+        }
+      },
     });
+    try {
+      await (dependencies.serve ?? serveTuiAcpStdio)({
+        runtime: deferredRuntime,
+        version,
+        input: processRef.stdin,
+        output: processRef.stdout,
+        signal: controller.signal,
+        switchRegion,
+        rememberRegion,
+        ...(authApiKey ? { authApiKey } : {}),
+      });
+    } finally {
+      serveSettled = true;
+    }
   } catch (startupError) {
     // Startup failures (daemon env mismatch, dead daemon, auth) used to die
     // as an unhandled rejection: the ACP client that had ALREADY sent its

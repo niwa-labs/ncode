@@ -57,6 +57,7 @@ export class TuiModelPicker implements Component, Focusable {
   private readonly contextDrafts = new Map<ModelKey, number>();
   private readonly effortDrafts = new Map<ModelKey, string>();
   private readonly modelByKey = new Map<ModelKey, TuiModel>();
+  private readonly pendingFavorites = new Set<ModelKey>();
   /** Starred models in the order they were added; new favorites go last. */
   /** Ctrl+D armed on this provider row: Enter confirms, any cancel disarms. */
   private deleteArmedFor?: string;
@@ -107,7 +108,11 @@ export class TuiModelPicker implements Component, Focusable {
       .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity))
       .map(modelKey);
     const selectedModel = models.find((model) => model.selected);
-    this.selectedModelKey = selectedModel ? modelKey(selectedModel) : undefined;
+    this.selectedModelKey = selectedModel
+      ? modelKey(selectedModel)
+      : availability.leadingOption?.selected
+        ? LEADING_OPTION_ITEM_VALUE
+        : undefined;
     this.focusBeforeSearchKey = this.selectedModelKey;
     this.searchInput.setValue(initialQuery.trim());
     this.searchInput.moveCursorToEnd();
@@ -286,6 +291,8 @@ export class TuiModelPicker implements Component, Focusable {
     const onToggle = this.availability.onToggleFavorite;
     if (!onToggle) return;
     const key = modelKey(model);
+    if (this.pendingFavorites.has(key)) return;
+    this.pendingFavorites.add(key);
     const previousIndex = this.favoriteKeys.indexOf(key);
     const favorite = previousIndex < 0;
     this.favoriteKeys = favorite
@@ -298,6 +305,7 @@ export class TuiModelPicker implements Component, Focusable {
     this.availability.requestRender?.();
 
     const rollback = () => {
+      this.pendingFavorites.delete(key);
       const current = this.favoriteKeys.filter((candidate) => candidate !== key);
       if (!favorite) current.splice(Math.min(previousIndex, current.length), 0, key);
       this.favoriteKeys = current;
@@ -314,6 +322,7 @@ export class TuiModelPicker implements Component, Focusable {
     }
     void Promise.resolve(result).then(
       (saved) => {
+        this.pendingFavorites.delete(key);
         if (saved === false) rollback();
       },
       rollback,
@@ -477,7 +486,11 @@ export class TuiModelPicker implements Component, Focusable {
 
     // Explicit focus is tracked by row value. Otherwise use the model's first
     // row, so the selected favorite opens on its Favorites row at the top.
-    const modelRows = items.filter((item) => this.modelByKey.has(rowModelKey(item.value)));
+    // The leading row, when shown, is the first focusable row.
+    const modelRows = items.filter(
+      (item) =>
+        item.value === LEADING_OPTION_ITEM_VALUE || this.modelByKey.has(rowModelKey(item.value)),
+    );
     const target = this.focusedModelKey ?? this.selectedModelKey;
     let preferredIndex = this.focusedModelKey
       ? modelRows.findIndex((item) => item.value === this.focusedModelKey)

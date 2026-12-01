@@ -108,7 +108,7 @@ describe('runTuiAcpCommand region switching and API key handling', () => {
 
       // Same region returns existing adapter without restarting
       const same = await options.switchRegion!('cn');
-      expect(same).toBe(options.runtime);
+      expect((same as unknown as { runtimeId: number }).runtimeId).toBe(1);
 
       // Concurrent switches serialize cleanly
       const [enAdapter, cnAdapter] = await Promise.all([

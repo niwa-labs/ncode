@@ -95,7 +95,7 @@ export class TuiPermissionPicker implements Component, Focusable {
     }> = [
       {
         value: 'allowOnce',
-        label: '1 Allow once',
+        label: '1 Allow for this conversation',
       },
       ...(request.allowAlwaysSupported === false
         ? []
@@ -632,7 +632,7 @@ function fitPermissionDecisionLabel(
   const candidates =
     decision === 'allowOnce'
       ? [
-          `${prefix} Allow once`,
+          `${prefix} Allow for this conversation`,
           `${prefix} Allow this action`,
           `${prefix} Allow`,
         ]

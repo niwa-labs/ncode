@@ -1,9 +1,11 @@
-import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
 
-import { atomicWritePrivateFile, ensurePrivateDirectory } from './fs/atomic-write.js';
+import { prepareAuthDirectory } from './fs/owned-directory.js';
+import { atomicWritePrivateFile } from './fs/atomic-write.js';
+import { toPosixPermissionError } from './fs/permission-error.js';
 import type { AuthBuildEnv, AuthRegion } from './contracts.js';
-import { type PersistedCredentialStoreKind, toStoreError } from './credential-store/types.js';
+import type { PersistedCredentialStoreKind } from './credential-store/types.js';
 import type { RefreshOwner } from './refresh-owner.js';
 
 export const AUTH_STATE_SCHEMA_VERSION = 2 as const;
@@ -139,17 +141,20 @@ function isOptionalString(value: unknown): boolean {
 export class AuthStateStore {
   constructor(
     private readonly path: string,
-    private readonly root: string,
+    private readonly root?: string,
   ) {}
 
   async read(): Promise<AuthState | null> {
     let raw: string;
     try {
-      if (!(await ensurePrivateDirectory(dirname(this.path), { root: this.root }))) return null;
+      if (this.root && !(await prepareAuthDirectory(dirname(this.path), { root: this.root })))
+        return null;
       raw = await readFile(this.path, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw toStoreError(error);
+      // auth-state.json is read before auth.json, so a file left unreadable (for
+      // example by `sudo mcode`) must offer the same local reset.
+      throw toPosixPermissionError(error);
     }
     try {
       return parseState(JSON.parse(raw));

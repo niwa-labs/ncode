@@ -90,6 +90,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     displayModes: new TranscriptPresentationController(),
     workspaceDir: options.workspaceDir,
     appendOnly: () => renderer.mode === 'regular',
+    requestRender: () => tui.requestRender(),
   });
   // Aggregated transcript counters join the render telemetry; the renderer
   // re-attaches the provider after every main/fullscreen mode switch.

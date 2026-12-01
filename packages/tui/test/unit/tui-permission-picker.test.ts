@@ -27,7 +27,7 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
     const initial = picker.render(100).map(stripAnsi);
     const initialJoined = initial.join('\n');
 
-    expect(initialJoined).toContain('1 Allow once');
+    expect(initialJoined).toContain('1 Allow for this conversation');
     expect(initialJoined).toContain('2 Always allow matching actions');
     expect(initialJoined).toContain('Stop asking for the scope below');
     expect(initialJoined).toContain('3 Deny and guide NCode');
@@ -46,7 +46,7 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
 
     // Narrow width omits right-hand detail column while keeping 1 line per option
     const narrow = picker.render(42).map(stripAnsi).join('\n');
-    expect(narrow).toContain('1 Allow once');
+    expect(narrow).toContain('1 Allow for this conversation');
     expect(narrow).not.toContain('Stop asking for the scope below');
   });
 

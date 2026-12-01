@@ -1,8 +1,10 @@
 import { constants, type Stats } from 'node:fs';
-import { open, readFile, type FileHandle, unlink } from 'node:fs/promises';
+import { type FileHandle, open, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { atomicWritePrivateFile, ensurePrivateDirectory } from '../fs/atomic-write.js';
+import { atomicWritePrivateFile } from '../fs/atomic-write.js';
+import { prepareAuthDirectory } from '../fs/owned-directory.js';
+import { toPosixPermissionError } from '../fs/permission-error.js';
 import {
   type CredentialKey,
   CredentialRecordCorruptError,
@@ -10,14 +12,15 @@ import {
   CredentialStorePermissionError,
   parseStoredCredential,
   type StoredCredential,
-  toStoreError,
 } from './types.js';
 
 const FILE_SCHEMA_VERSION = 1;
 const PRIVATE_FILE_MODE = 0o600;
-const OWNER_READ_MODE = 0o400;
-const FORBIDDEN_FILE_WRITE_MODE = 0o022;
-const PRIVATE_FILE_OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+/** Reading needs owner read only: writes replace auth.json by rename and clear() unlinks it. */
+const REQUIRED_FILE_ACCESS = 0o400;
+const GROUP_OR_OTHER_WRITE = 0o022;
+/** Never follows a link; O_NONBLOCK keeps a FIFO from blocking the open. */
+const OPEN_PRIVATE_FILE_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 interface CredentialFilePayload {
   schemaVersion: 1;
@@ -25,9 +28,12 @@ interface CredentialFilePayload {
 }
 
 export interface FileStoreOptions {
+  root?: string;
   authHome: string;
-  /** Directory the chain down to `authHome` is checked from. */
-  root: string;
+}
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
 }
 
 function recordKey(key: CredentialKey): string {
@@ -56,22 +62,30 @@ function parsePayload(value: unknown): CredentialFilePayload {
   return { schemaVersion: FILE_SCHEMA_VERSION, records };
 }
 
-function isPrivate(mode: number, required: number): boolean {
-  return (mode & 0o077) === 0 && (mode & required) === required;
+/** No group/other access, and the owner keeps the access the store needs. */
+function isPrivateMode(actual: number, required: number): boolean {
+  return (actual & 0o077) === 0 && (actual & required) === required;
 }
 
-async function repairFileMode(
-  stats: Stats,
-  handle: FileHandle,
+/**
+ * Restores owner-only modes changed by other tools (for example a recursive chmod)
+ * instead of locking the user out. Callers check ownership first. Modes that cannot
+ * be changed fail closed with CredentialStorePermissionError so the user resets the
+ * local sign-in.
+ */
+async function ensurePrivateMode(
+  current: Stats,
+  target: FileHandle,
   modes: { required: number; repaired: number },
 ): Promise<void> {
-  if (isPrivate(stats.mode, modes.required)) return;
+  if (isPrivateMode(current.mode, modes.required)) return;
   try {
-    await handle.chmod(modes.repaired);
+    await target.chmod(modes.repaired);
   } catch (error) {
     throw new CredentialStorePermissionError({ cause: error });
   }
-  if (!isPrivate((await handle.stat()).mode, modes.required)) {
+  // Some file systems or ACLs accept chmod without applying it.
+  if (!isPrivateMode((await target.stat()).mode, modes.required)) {
     throw new CredentialStorePermissionError();
   }
 }
@@ -81,12 +95,12 @@ export class FileStore implements CredentialStore {
 
   private readonly authHome: string;
   private readonly path: string;
-  private readonly root: string;
+  private readonly root?: string;
 
   constructor(options: FileStoreOptions) {
     this.authHome = options.authHome;
-    this.path = join(options.authHome, 'auth.json');
     this.root = options.root;
+    this.path = join(options.authHome, 'auth.json');
   }
 
   async get(key: CredentialKey): Promise<StoredCredential | null> {
@@ -106,19 +120,17 @@ export class FileStore implements CredentialStore {
     await this.writePayload(payload);
   }
 
+  async healthCheck(): Promise<void> {
+    await prepareAuthDirectory(this.authHome, { root: this.root, create: true });
+    if (process.platform !== 'win32') await (await this.openPrivateFile())?.close();
+  }
+
   async clear(): Promise<void> {
-    if (!(await ensurePrivateDirectory(this.authHome, { root: this.root }))) return;
+    if (!(await prepareAuthDirectory(this.authHome, { root: this.root }))) return;
     try {
       await unlink(this.path);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw toStoreError(error);
-    }
-  }
-
-  async healthCheck(): Promise<void> {
-    await ensurePrivateDirectory(this.authHome, { root: this.root, create: true });
-    if (process.platform !== 'win32') {
-      await (await this.openPrivateFile())?.close();
+      if (errorCode(error) !== 'ENOENT') throw toPosixPermissionError(error);
     }
   }
 
@@ -127,7 +139,7 @@ export class FileStore implements CredentialStore {
     try {
       raw = await this.readPrivateFile();
     } catch (error) {
-      throw toStoreError(error);
+      throw toPosixPermissionError(error);
     }
     if (raw === null) return { schemaVersion: FILE_SCHEMA_VERSION, records: {} };
 
@@ -139,13 +151,14 @@ export class FileStore implements CredentialStore {
     }
   }
 
+  /** auth.json contents, or null when it does not exist. */
   private async readPrivateFile(): Promise<string | null> {
-    if (!(await ensurePrivateDirectory(this.authHome, { root: this.root }))) return null;
+    if (!(await prepareAuthDirectory(this.authHome, { root: this.root }))) return null;
     if (process.platform === 'win32') {
       try {
         return await readFile(this.path, 'utf8');
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        if (errorCode(error) === 'ENOENT') return null;
         throw error;
       }
     }
@@ -159,42 +172,43 @@ export class FileStore implements CredentialStore {
   }
 
   /**
-   * Opens auth.json without following a link, refuses what must not be read
-   * (another owner, a non-regular file, group or other write access) and
-   * repairs a looser mode than 0600 on the open handle.
+   * Opens auth.json without following links, then checks, repairs and reads that one
+   * handle, so a link swapped in cannot redirect the chmod or the read. Symbolic links
+   * and non-regular files fail closed. So does a file that another account owns (an ACL
+   * can make a private one readable here) or that group or other users could write: it
+   * may hold another account's credential. A reset removes all of these.
    */
   private async openPrivateFile(): Promise<FileHandle | null> {
     let handle: FileHandle;
     try {
-      handle = await open(this.path, PRIVATE_FILE_OPEN_FLAGS);
+      handle = await open(this.path, OPEN_PRIVATE_FILE_FLAGS);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') return null;
-      throw code === 'ELOOP'
-        ? new CredentialStorePermissionError({ cause: error })
-        : toStoreError(error);
+      if (errorCode(error) === 'ENOENT') return null;
+      if (errorCode(error) === 'ELOOP') throw new CredentialStorePermissionError({ cause: error });
+      throw toPosixPermissionError(error);
     }
     try {
-      const stats = await handle.stat();
+      const current = await handle.stat();
       if (
-        !stats.isFile() ||
-        stats.uid !== process.getuid?.() ||
-        (stats.mode & FORBIDDEN_FILE_WRITE_MODE) !== 0
+        !current.isFile() ||
+        current.uid !== process.getuid?.() ||
+        (current.mode & GROUP_OR_OTHER_WRITE) !== 0
       ) {
         throw new CredentialStorePermissionError();
       }
-      // A file with other names cannot be repaired for all of them.
-      if (stats.nlink > 1 && !isPrivate(stats.mode, OWNER_READ_MODE)) {
+      // Other names of the same file would change with it. A concurrent replacement
+      // leaves 0 links, which is fine.
+      if (current.nlink > 1 && !isPrivateMode(current.mode, REQUIRED_FILE_ACCESS)) {
         throw new CredentialStorePermissionError();
       }
-      await repairFileMode(stats, handle, {
-        required: OWNER_READ_MODE,
+      await ensurePrivateMode(current, handle, {
+        required: REQUIRED_FILE_ACCESS,
         repaired: PRIVATE_FILE_MODE,
       });
       return handle;
     } catch (error) {
       await handle.close().catch(() => undefined);
-      throw toStoreError(error);
+      throw toPosixPermissionError(error);
     }
   }
 

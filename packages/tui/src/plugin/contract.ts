@@ -18,6 +18,7 @@ export interface McodePluginView {
   readonly installed: boolean;
   readonly enabled: boolean;
   readonly capabilities: McodePluginCapabilities;
+  readonly unavailableReason?: string;
 }
 
 export interface McodePluginCatalog {

@@ -5,7 +5,7 @@ import {
   type AccessTokenOptions,
   type AuthStatusSnapshot,
   type DeviceAuthorizationPrompt,
-  isCredentialStoreError,
+  requiresLocalCredentialReset,
   type LoginOptions,
   type LoginResult,
   type LogoutResult,
@@ -155,7 +155,7 @@ export class McodeAuthApplication implements McodeAuthPort {
     try {
       return await this.options.sharedAuthCore.getStatus();
     } catch (error) {
-      if (isCredentialStoreError(error)) return undefined;
+      if (requiresLocalCredentialReset(error)) return undefined;
       throw error;
     }
   }
