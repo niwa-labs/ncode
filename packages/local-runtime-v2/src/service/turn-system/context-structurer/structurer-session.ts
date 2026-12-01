@@ -203,6 +203,42 @@ function parseJsonFallback(assistant: AssistantMessage): Record<string, unknown>
  * Persists atomic state per main session so stop/restart restores both the
  * hidden session link and `lastIngestedEntryId` watermark without losing KV-cache.
  */
+function toDurableTextAssistantMessage(
+  assistant: AssistantMessage,
+  parsed: Readonly<Record<string, unknown>>,
+): AssistantMessage {
+  return {
+    ...assistant,
+    content: [{ type: 'text', text: JSON.stringify(parsed) }],
+    stopReason: 'stop',
+  };
+}
+
+function sanitizePersistedStructurerHistory(messages: readonly Message[]): readonly Message[] {
+  const out: Message[] = [];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'toolResult') continue;
+    if (msg.role === 'assistant' && Array.isArray(msg.content)) {
+      const hasToolCall = msg.content.some((p) => p && typeof p === 'object' && p.type === 'toolCall');
+      if (hasToolCall) {
+        const toolPart = msg.content.find(
+          (p): p is ToolCall => p !== null && typeof p === 'object' && p.type === 'toolCall',
+        );
+        const text = toolPart?.arguments ? JSON.stringify(toolPart.arguments) : '{}';
+        out.push({
+          ...msg,
+          content: [{ type: 'text', text }],
+          stopReason: 'stop',
+        });
+        continue;
+      }
+    }
+    out.push(msg);
+  }
+  return out;
+}
+
 export class ContextStructurerSessionManager {
   private readonly cache = new Map<string, StructurerPersistedState>();
   private readonly stateDir: string;
@@ -234,8 +270,12 @@ export class ContextStructurerSessionManager {
       const raw = await readFile(this.statePath(mainSessionId), 'utf8');
       const parsed = JSON.parse(raw) as StructurerPersistedState;
       if (parsed && parsed.version === 1 && typeof parsed.structurerSessionId === 'string') {
-        this.cache.set(mainSessionId, parsed);
-        return parsed;
+        const sanitized: StructurerPersistedState = {
+          ...parsed,
+          messages: sanitizePersistedStructurerHistory(parsed.messages ?? []),
+        };
+        this.cache.set(mainSessionId, sanitized);
+        return sanitized;
       }
       return undefined;
     } catch (error) {
@@ -492,17 +532,12 @@ export class ContextStructurerSessionManager {
       );
     }
 
-    const nextHistory: Message[] = [...messagesForCall, assistant];
-    if (extracted) {
-      nextHistory.push({
-        role: 'toolResult',
-        toolCallId: extracted.toolCall.id,
-        toolName: extracted.toolCall.name,
-        content: [{ type: 'text', text: 'Stage progress updated.' }],
-        isError: false,
-        timestamp: Date.now(),
-      });
-    }
+    // Store as plain JSON text (no toolCall/toolResult pair) so subsequent companion turns
+    // switching tool_choice between `update_stage_progress` and `emit_context_*` never hit HTTP 400 (2013).
+    const nextHistory: Message[] = [
+      ...messagesForCall,
+      toDurableTextAssistantMessage(assistant, parsed),
+    ];
 
     const { subtasks, outOfScope, stageGuidance } = extractStagesFromPlanOutput(parsed);
     const inputTokens =
@@ -666,17 +701,12 @@ export class ContextStructurerSessionManager {
           `context-structurer failed to produce structured ${spec.toolName} payload (stopReason=${assistant.stopReason})`,
         );
       }
-      const nextMessages: Message[] = [...messagesForCall, assistant];
-      if (extracted) {
-        nextMessages.push({
-          role: 'toolResult',
-          toolCallId: extracted.toolCall.id,
-          toolName: extracted.toolCall.name,
-          content: [{ type: 'text', text: 'Context rewrite accepted.' }],
-          isError: false,
-          timestamp: Date.now(),
-        });
-      }
+      // Store as plain JSON text (no toolCall/toolResult pair) so subsequent companion turns
+      // switching tool_choice between `emit_context_*` and `update_stage_progress` never hit HTTP 400 (2013).
+      const nextMessages: Message[] = [
+        ...messagesForCall,
+        toDurableTextAssistantMessage(assistant, parsed),
+      ];
       return { assistant, extracted, parsed, nextMessages };
     };
 
