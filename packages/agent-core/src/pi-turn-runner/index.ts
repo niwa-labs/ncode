@@ -120,7 +120,9 @@ export {
 } from './outbound-message-normalizer.js';
 export {
   MAX_VIDEOS_PER_REQUEST,
+  describeVideoContainerProblem,
   detectVideoContainerProblem,
+  findVideoContainerProblem,
   validateRequestVideos,
   validateVideoData,
   videoContainerProblemReason,
@@ -128,6 +130,41 @@ export {
   type VideoContainerProblem,
   type VideoValidationRejection,
 } from './video-container.js';
+export {
+  stripVideoAudioForModel,
+  type ModelAudioInput,
+  type VideoAudioStripResult,
+} from './video-audio-strip.js';
+export {
+  findProviderVideoProblem,
+  omitUnsampleableVideosForModel,
+  type ProviderVideoProblem,
+} from './video-sampling-guard.js';
+export {
+  projectUnsupportedMediaBlocks,
+  resolveRequestMediaSupport,
+  type ModelRequestMediaSupport,
+  type RequestMediaSupport,
+} from './request-media-support.js';
+export {
+  hasThinkingPrefixBinding,
+  type ModelThinkingPrefixBinding,
+} from './thinking-prefix-binding.js';
+export {
+  LLM_STREAM_FAILURE_KINDS,
+  readLLMStreamFailureKind,
+  type LLMStreamFailureKind,
+} from './llm-stream-failure.js';
+export {
+  createLLMCallPreemption,
+  type LLMCallPreemption,
+  type LLMCallPreemptionResult,
+} from './llm-preemption.js';
+export {
+  TURN_REQUEST_PHASE,
+  readTurnRequestPhase,
+  type TurnRequestPhase,
+} from './turn-timing.js';
 export {
   MAX_MEDIA_REJECTION_RETRIES,
   MediaRejectionRegistry,

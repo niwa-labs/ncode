@@ -1,7 +1,11 @@
 import { bindTool, type ToolImpl, type ToolResult } from '@mavis/agent-core/tools';
 
 import { LocalWebFetchToolDef, type LocalWebFetchToolInput } from './builtin-defs.js';
-import type { LocalRuntimeToolContext, LocalWebFetchAdapter } from './types.js';
+import type {
+  LocalRuntimeToolContext,
+  LocalWebFetchAdapter,
+  LocalWebFetchAdapterResult,
+} from './types.js';
 
 const WEB_FETCH_MAX_RESULT_TOKENS = 16_000;
 const MAX_BINARY_SEARCH_ITERATIONS = 64;
@@ -38,12 +42,14 @@ export class LocalWebFetchTool implements ToolImpl<
           ...(resp.contentType ? { content_type: resp.contentType } : {}),
           ...(resp.retryAfter ? { retry_after: resp.retryAfter } : {}),
           ...(retrievalOutcome ? { retrieval_outcome: retrievalOutcome } : {}),
+          ...routeDetails(resp),
         },
       };
     }
 
+    const body = presentWebFetchBody(resp);
     const clipped = truncateWebFetchContentByEstimatedTokens(
-      resp.content ?? '',
+      body,
       WEB_FETCH_MAX_RESULT_TOKENS,
     );
     const content = clipped.text;
@@ -72,9 +78,46 @@ export class LocalWebFetchTool implements ToolImpl<
             }
           : {}),
         ...(retrievalOutcome ? { retrieval_outcome: retrievalOutcome } : {}),
+        ...routeDetails(resp),
       },
     };
   }
+}
+
+/**
+ * Model-visible body. The router's provenance is stated in the first line so the
+ * model never reads server-extracted Markdown as the page's raw response, and a
+ * quota fallback never passes silently as a normal read.
+ */
+function presentWebFetchBody(resp: LocalWebFetchAdapterResult): string {
+  const body = resp.content ?? '';
+  if (resp.via === 'server') {
+    const fetchedAt = serverFetchedAt(resp.server?.fetchedAtMs);
+    return `[web_fetch: page text extracted by the minimax server reader${fetchedAt ? `, fetched ${fetchedAt}` : ''}; not raw HTML]\n${
+      resp.title ? `# ${resp.title}\n\n` : ''
+    }${body}`;
+  }
+  if (resp.routeReason === 'server_quota_fallback') {
+    return (
+      '[web_fetch: the server reader is unavailable for this account right now; ' +
+      `this page was fetched directly from this device]\n${body}`
+    );
+  }
+  return body;
+}
+
+function serverFetchedAt(fetchedAtMs: number | undefined): string | undefined {
+  if (fetchedAtMs === undefined || !Number.isFinite(fetchedAtMs) || fetchedAtMs <= 0) {
+    return undefined;
+  }
+  return new Date(fetchedAtMs).toISOString();
+}
+
+function routeDetails(resp: LocalWebFetchAdapterResult): Record<string, unknown> {
+  return {
+    ...(resp.via ? { via: resp.via } : {}),
+    ...(resp.routeReason ? { route_reason: resp.routeReason } : {}),
+  };
 }
 
 function truncateWebFetchContentByEstimatedTokens(

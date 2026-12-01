@@ -153,6 +153,24 @@ export function normalizeAbortSource(value: unknown): AbortSource {
   }
 }
 
+export interface PiTurnTiming {
+  /** The runtime durably accepted the user message. */
+  readonly acceptedAtMs: number;
+  /** The host started the accepted turn; ends `accepted`. */
+  readonly hostStartedAtMs?: number;
+  /** Session, agent and history reads, model resolution and runtime assembly done; ends `assembling`. */
+  readonly assembledAtMs?: number;
+  /** Plugin hooks, tools, prompt and reminders prepared; ends `preparing`. */
+  readonly preparedAtMs?: number;
+}
+
+export interface TurnVisibleTextMark {
+  /** Host side: the turn's first visible text reached the user now. Only the first call counts. */
+  mark(): void;
+  /** Runner side: what `mark()` reports. The first binding is kept. */
+  bind(onMark: () => void): void;
+}
+
 /**
  * Boundary classification the runner reports on every steering poll.
  * `mid-turn`: further steps already follow (tool calls or queued follow-ups),

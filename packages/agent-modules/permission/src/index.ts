@@ -100,7 +100,34 @@ export {
 export type { CreatePermissionExecutionPlanInput } from './execution-plan.js';
 export { isKnownSafeCommand } from './tools/safe-command.js';
 export { isKnownSafePowerShellCommand } from './tools/safe-command.js';
-export { isSameResolvedPath } from './tools/path-identity.js';
+export { isSameResolvedPath, reachesRootInOtherCase } from './tools/path-identity.js';
+export {
+  isShellCommentStart,
+  findShellCommentLineEnd,
+  readBashExpansion,
+  type BashExpansion,
+} from './tools/bash-expansion.js';
+export {
+  POSIX_TRASH_EXECUTION,
+  withPosixTrashExecution,
+  readPosixTrashExecution,
+  rewritePosixRm,
+  type PosixTrashExecution,
+} from './tools/rm-shell-rewrite.js';
+export { powerShellCopyMoveIsAllowed } from './tools/powershell-copy-move.js';
+export { powerShellReadsAreAllowed } from './tools/powershell-read-only.js';
+export {
+  matchesContentAskRule,
+  extractToolInputContent,
+} from './content-ask-rule.js';
+export {
+  MCP_ALLOW_NOT_INHERITED,
+  MCP_PLUGIN_RULE_PREFIX,
+  decideMcpAllow,
+  findMcpSubjectRule,
+  mcpPluginRuleKey,
+  type McpToolRuleSubject,
+} from './mcp-rule-subject.js';
 export type { ToolPermissionChecker } from './engine.js';
 export { createToolPermissionContext } from './context.js';
 export { resolvePermissionPath } from './path-resolver.js';

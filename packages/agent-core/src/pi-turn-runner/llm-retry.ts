@@ -68,7 +68,7 @@ export interface LLMRetryPolicy {
 
 export const DEFAULT_LLM_RETRY_POLICY: Readonly<LLMRetryPolicy> = {
   maxRetries: 100,
-  baseDelayMs: 1_000,
+  baseDelayMs: 5_000,
   maxDelayMs: 30_000,
   // 100 retries at the 30s backoff cap sum to ~48 min, so the elapsed
   // deadline must exceed that or the loop stops retrying long before
@@ -115,6 +115,7 @@ export interface LLMRetryError {
   reason: LLMMetricErrorKind;
   code?: number;
   message: string;
+  providerId?: string;
 }
 
 export interface LLMRetryEvent {
@@ -2058,15 +2059,37 @@ function cooldownFromMessages(...sources: readonly unknown[]): { cooldownMs?: nu
   return {};
 }
 
+const BYOK_UPSTREAM_PREFIX = 'BYOK upstream error:';
+const BYOK_LEGACY_PROVIDER_RE = /^BYOK provider (?<providerId>.+?) upstream error:/u;
+
+function byokCustomProviderId(message: string | undefined): string | undefined {
+  if (!message) return undefined;
+  const trimmed = message.replace(/^\[Error\]\s*/iu, '').trim();
+  let providerId: string | undefined;
+  if (trimmed.startsWith(BYOK_UPSTREAM_PREFIX)) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(BYOK_UPSTREAM_PREFIX.length).trim()) as { errorProviderId?: unknown };
+      if (typeof parsed.errorProviderId === 'string') providerId = parsed.errorProviderId;
+    } catch {
+      // Ignore malformed JSON envelope and fall through.
+    }
+  } else {
+    providerId = BYOK_LEGACY_PROVIDER_RE.exec(trimmed)?.groups?.providerId?.trim();
+  }
+  return providerId?.startsWith('custom_provider:') ? providerId : undefined;
+}
+
 function publicRetryError(
   normalized: NormalizedLLMError,
   reason: LLMMetricErrorKind,
 ): LLMRetryError {
   const protocol = toLLMProtocolClassification(normalized);
+  const providerId = byokCustomProviderId(normalized.sanitizedMessage);
   return {
     reason,
     ...(protocol ? { code: protocol.code } : {}),
     message: PUBLIC_ERROR_MESSAGES[reason],
+    ...(providerId ? { providerId } : {}),
   };
 }
 

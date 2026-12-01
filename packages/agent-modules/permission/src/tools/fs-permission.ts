@@ -1417,7 +1417,7 @@ export function isPathAllowed(
   };
 }
 
-function ruleSupportsPathAction(
+export function ruleSupportsPathAction(
   rule: PermissionRule,
   action: PermissionRuleAction | undefined,
 ): boolean {

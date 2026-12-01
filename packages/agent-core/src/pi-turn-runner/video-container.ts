@@ -730,3 +730,8 @@ function readBoxEnd(view: DataView, offset: number): number | undefined {
   }
   return size >= MIN_BOX_SIZE ? offset + size : undefined;
 }
+
+export {
+  detectVideoContainerProblem as findVideoContainerProblem,
+  videoContainerProblemReason as describeVideoContainerProblem,
+};

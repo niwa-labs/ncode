@@ -77,6 +77,22 @@ export {
 	truncateTail,
 } from "./truncate.ts";
 export {
+	createOutputDecoder,
+	createOutputDecoder as createShellOutputDecoder,
+	decodeOutputBuffer,
+	decodeOutputBuffer as decodeShellOutput,
+	type CreateOutputDecoderOptions,
+	type CreateOutputDecoderOptions as ShellOutputDecoderOptions,
+	type OutputDecoder,
+	type OutputDecoder as ShellOutputDecoder,
+	readSystemEncodingAsync,
+	readSystemEncodingAsync as prepareWindowsAnsiCodePageEncoding,
+	readSystemEncodingSync,
+	readSystemEncodingSync as getWindowsAnsiCodePageEncoding,
+	setPythonUtf8Env,
+	setPythonUtf8Env as applyShellEncodingDefaults,
+} from "./windows-encoding.ts";
+export {
 	createWriteTool,
 	createWriteToolDefinition,
 	type WriteOperations,

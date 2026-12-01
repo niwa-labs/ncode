@@ -1181,7 +1181,7 @@ function addCacheControlToTextContent(
 export function convertMessages(
 	model: Model<"openai-completions">,
 	context: TranscriptContext,
-	compat: ResolvedOpenAICompletionsCompat,
+	compat: ResolvedOpenAICompletionsCompat = getCompat(model),
 	options?: ConvertCompletionsMessagesOptions,
 ): ChatCompletionMessageParam[] {
 	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);

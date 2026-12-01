@@ -55,8 +55,25 @@ export {
   runtimeToolMcpServerOf,
   type RuntimeToolMcpProvenance,
 } from './provenance.js';
+export { isToolSteerInterruption, steerInterruptibleSignal } from './steer-interruption.js';
 export { prepareEditArguments, type PreparedEditArguments } from './edit-prepare-arguments.js';
-export { coerceRuntimeToolInput, isRuntimeToolInputValid } from './input-validation.js';
+export {
+  coerceRuntimeToolInput,
+  isRuntimeToolInputValid,
+  repairRuntimeToolInput,
+  validateRuntimeToolInput,
+  type RuntimeToolInputRepair,
+  type RuntimeToolInputValidation,
+} from './input-validation.js';
+export {
+  TURN_STOPPING_TOOL_RESULT_DETAIL,
+  TURN_TERMINATING_TOOL_RESULT_DETAIL,
+  isTurnClosedByTerminatingTools,
+  isTurnClosedByTerminatingToolsAt,
+  isTurnStoppingToolResultDetails,
+  isTurnTerminatingToolResultDetails,
+} from './turn-termination.js';
+export { toolResultIsError } from './result-error.js';
 export {
   ReadToolDef,
   WriteToolDef,

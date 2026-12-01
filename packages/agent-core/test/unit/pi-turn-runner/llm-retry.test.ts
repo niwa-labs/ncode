@@ -259,7 +259,7 @@ describe("withLLMRetry", () => {
       "text_end",
       "done",
     ]);
-    expect(sleep).toHaveBeenCalledWith(500, undefined);
+    expect(sleep).toHaveBeenCalledWith(2_500, undefined);
     expect(observed).toMatchObject([
       {
         callId: "call-1",
@@ -267,7 +267,7 @@ describe("withLLMRetry", () => {
         retryAttempt: 1,
         maxRetries: DEFAULT_LLM_RETRY_POLICY.maxRetries,
         requestAttempt: 2,
-        delayMs: 500,
+        delayMs: 2_500,
         error: { reason: "rate_limited" },
       },
       {
@@ -550,7 +550,7 @@ describe("withLLMRetry", () => {
     expect(attempts).toBe(101);
     const delays = sleep.mock.calls.map(([delayMs]) => delayMs);
     expect(delays).toHaveLength(100);
-    expect(delays.slice(0, 4)).toEqual([500, 1_000, 2_000, 4_000]);
+    expect(delays.slice(0, 4)).toEqual([2_500, 5_000, 10_000, 15_000]);
     // random is pinned to 0, so every capped attempt sleeps half the cap.
     expect(new Set(delays.slice(6))).toEqual(new Set([15_000]));
     expect(observed.filter((event) => event.status === "waiting")).toHaveLength(
@@ -1451,7 +1451,7 @@ describe("empty reply re-ask", () => {
     await result.result();
 
     expect(attempts).toBe(2);
-    expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual([500]);
+    expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual([2_500]);
     expect(events.some((event) => event.type === "text_delta")).toBe(true);
     expect(observed).toMatchObject([
       {
@@ -1620,7 +1620,7 @@ describe("one retry budget per logical call", () => {
   it("keeps the retry policy values", () => {
     expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
       maxRetries: 100,
-      baseDelayMs: 1_000,
+      baseDelayMs: 5_000,
       maxDelayMs: 30_000,
       maxRetryElapsedMs: 3_600_000,
     });
@@ -1643,7 +1643,7 @@ describe("one retry budget per logical call", () => {
         sleep: vi.fn(async () => {
           now += 400;
         }),
-        policy: { maxRetryElapsedMs: 1_000 },
+        policy: { baseDelayMs: 1_000, maxRetryElapsedMs: 1_000 },
         observer: (event: LLMRetryEvent) => observed.push(event),
       }),
     );
@@ -1699,7 +1699,7 @@ describe("one retry budget per logical call", () => {
       retryOptions({
         nowMs: () => now,
         sleep,
-        policy: { maxRetries: 1, maxRetryElapsedMs: 1_000 },
+        policy: { maxRetries: 1, baseDelayMs: 1_000, maxRetryElapsedMs: 1_000 },
         subscriptionQuota: async () => ({}),
       }),
     );
@@ -1846,7 +1846,7 @@ describe("backoff hints from the provider error", () => {
       errorStream("[Error] 429 cooling down, retry after 12s"),
     );
 
-    expect(delays).toEqual([500]);
+    expect(delays).toEqual([2_500]);
   });
 });
 
@@ -2268,7 +2268,7 @@ describe("LLMCallLifecycle integration", () => {
     it("disables loop detection when replyGuard.loopGuard is false and preserves DEFAULT_LLM_RETRY_POLICY", async () => {
       expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
         maxRetries: 100,
-        baseDelayMs: 1_000,
+        baseDelayMs: 5_000,
         maxDelayMs: 30_000,
         maxRetryElapsedMs: 3_600_000,
       });
@@ -2337,7 +2337,7 @@ describe("withLLMRetry network offline wait and system resume recovery", () => {
   it("preserves ncode's extended default retry budget", () => {
     expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
       maxRetries: 100,
-      baseDelayMs: 1_000,
+      baseDelayMs: 5_000,
       maxDelayMs: 30_000,
       maxRetryElapsedMs: 3_600_000,
     });
