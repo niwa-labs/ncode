@@ -59,6 +59,10 @@ export interface ContextStructurerExtensionDeps {
     readonly modelSpec: string;
   }) => Promise<{ readonly model: Model<Api>; readonly apiKey?: string; readonly headers?: Record<string, string> } | undefined>;
   readonly getWorkspaceDir?: (sessionId: string) => string | undefined;
+  readonly getSavedThinkerConfig?: () =>
+    | Promise<{ readonly model?: string; readonly effort?: string } | undefined>
+    | { readonly model?: string; readonly effort?: string }
+    | undefined;
   readonly onRewriteCommitted?: (event: ContextRewriteTelemetryEvent) => void;
   readonly onActivityChange?: (event: ContextStructurerActivityEvent) => void;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -787,7 +791,8 @@ export function createContextStructurerExtension(
       });
 
       pi.on('before_llm_call', async (hookInput) => {
-        const config = resolveContextStructurerConfig(hookInput.model.id, deps.env);
+        const savedThinker = await deps.getSavedThinkerConfig?.();
+        const config = resolveContextStructurerConfig(hookInput.model.id, deps.env, savedThinker);
         sessionConfigBySession.set(hookInput.sessionId, config);
         if (!config.enabled) return { type: 'continue' };
 

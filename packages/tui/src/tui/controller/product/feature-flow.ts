@@ -1,3 +1,4 @@
+import { readDefaultThinkerFromDisk, updateLocalDefaultThinker } from '@mavis/config';
 import { markAutoCheckinDone } from '../../../checkin/auto-daily.js';
 import { formatContextWindow } from '../../features/model/context-window.js';
 import type {
@@ -172,6 +173,7 @@ export class TuiFeatureFlow {
   private mcpAuthStartupNoticeShown = false;
   private readonly mcpAuthRequiredNotifiedKeys = new Set<string>();
   private modelPicker: Component | undefined;
+  private thinkerSelection: { readonly model?: string; readonly effort?: string } | undefined;
   private providerManager: Component | undefined;
   private codexLogin: TuiCodexLogin | undefined;
   private providerOnboarding: Component | undefined;
@@ -211,6 +213,7 @@ export class TuiFeatureFlow {
       onOpenSession: options.onOpenSession,
       isStopped: () => this.isStopped(),
     });
+    void this.refreshThinkerSelection();
   }
 
   selectedModel(): TuiModel | undefined {
@@ -219,6 +222,26 @@ export class TuiFeatureFlow {
 
   selectedEffort(): string | undefined {
     return this.modelState.selectedEffort();
+  }
+
+  selectedThinker(): { readonly model?: string; readonly effort?: string } | undefined {
+    return this.thinkerSelection;
+  }
+
+  private async refreshThinkerSelection(): Promise<void> {
+    try {
+      const saved = readDefaultThinkerFromDisk();
+      if (this.isStopped()) return;
+      this.thinkerSelection = saved
+        ? {
+            ...(saved.model ? { model: saved.model } : {}),
+            ...(saved.thinking?.effort ? { effort: saved.thinking.effort } : {}),
+          }
+        : undefined;
+      this.options.onChanged();
+    } catch {
+      // Best-effort hydration; leave previous thinker selection intact.
+    }
   }
 
   refreshSelectedModel(sessionId?: string): Promise<TuiModel | undefined> {
@@ -803,6 +826,157 @@ export class TuiFeatureFlow {
       },
       this.modelState.selectedEffort(),
       normalizedQuery,
+    );
+    this.closeModelPicker();
+    this.modelPicker = picker;
+    this.options.surface.show(picker);
+  }
+
+  async showThinkerPicker(query: string): Promise<void> {
+    if (this.isStopped()) return;
+    const sessionId = this.currentSessionId();
+    const sessionGeneration = this.sessionGeneration;
+    const loadSequence = ++this.modelLoadSequence;
+    const trimmed = query.trim();
+    const lower = trimmed.toLowerCase();
+
+    await this.refreshThinkerSelection();
+    if (!this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)) return;
+
+    const persistThinker = async (
+      next: { readonly model?: string; readonly effort?: string },
+      summaryText: string,
+    ): Promise<void> => {
+      try {
+        await updateLocalDefaultThinker({
+          ...(next.model ? { model: next.model } : {}),
+          ...(next.effort ? { thinking: { effort: next.effort } } : {}),
+        });
+        if (this.isStopped()) return;
+        this.thinkerSelection =
+          next.model || next.effort
+            ? {
+                ...(next.model ? { model: next.model } : {}),
+                ...(next.effort ? { effort: next.effort } : {}),
+              }
+            : undefined;
+        this.options.append(summaryText);
+        this.options.onChanged();
+      } catch (error) {
+        if (!this.isStopped()) {
+          this.options.append(
+            formatTuiActionFailure(error, {
+              summary: "Couldn't save Thinker settings.",
+              nextStep: 'Retry /thinker.',
+            }),
+            'error',
+          );
+        }
+      }
+    };
+
+    if (lower === 'default' || lower === 'reset') {
+      await persistThinker(
+        { effort: 'xhigh' },
+        'Thinker reset: Same as Worker · Effort xhigh (applies on the next Thinker call).',
+      );
+      return;
+    }
+
+    const directEfforts = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    if (directEfforts.has(lower)) {
+      const currentModel = this.thinkerSelection?.model;
+      await persistThinker(
+        { ...(currentModel ? { model: currentModel } : {}), effort: lower },
+        `Thinker updated: ${currentModel ?? 'Same as Worker'} · Effort ${lower} (applies on the next Thinker call).`,
+      );
+      return;
+    }
+
+    let models: TuiModel[];
+    let managedTokenPresent = false;
+    try {
+      const [modelCatalog, account] = await Promise.all([
+        this.options.runtime.listModels(sessionId),
+        this.options.runtime.getAccountStatus(sessionId),
+      ]);
+      models = modelCatalog;
+      managedTokenPresent = account.managedTokenPresent === true;
+    } catch (error) {
+      if (this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)) {
+        this.options.append(
+          formatTuiActionFailure(error, {
+            summary: "Couldn't load models for Thinker.",
+            nextStep: 'Retry /thinker.',
+          }),
+          'warning',
+        );
+      }
+      return;
+    }
+    if (!this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)) return;
+
+    const savedModelKey = this.thinkerSelection?.model?.trim();
+    const savedEffort = this.thinkerSelection?.effort?.trim() || 'xhigh';
+    const thinkerModels = models.map((model) => ({
+      ...model,
+      selected:
+        savedModelKey !== undefined && `${model.providerId}/${model.modelId}` === savedModelKey,
+    }));
+
+    const picker = new TuiModelPicker(
+      thinkerModels,
+      (model, effort) => {
+        if (
+          this.modelPicker !== picker ||
+          !this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)
+        ) {
+          return;
+        }
+        this.options.surface.close(picker);
+        this.modelPicker = undefined;
+        const chosenEffort = effort?.trim() || savedEffort || 'xhigh';
+        const modelKey = `${model.providerId}/${model.modelId}`;
+        void persistThinker(
+          { model: modelKey, effort: chosenEffort },
+          `Thinker selected: ${modelKey} · Effort ${chosenEffort} (saved as default, applies on the next Thinker call).`,
+        );
+      },
+      () => {
+        this.options.surface.close(picker);
+        if (this.modelPicker === picker) this.modelPicker = undefined;
+      },
+      {
+        title: 'Thinker Model',
+        hideProviderActions: true,
+        leadingOption: {
+          label: 'Same as Worker (default)',
+          description: `Reuse Worker model · Effort ${savedEffort}`,
+          selected: !savedModelKey,
+          onSelect: () => {
+            if (
+              this.modelPicker !== picker ||
+              !this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)
+            ) {
+              return;
+            }
+            this.options.surface.close(picker);
+            this.modelPicker = undefined;
+            void persistThinker(
+              { effort: savedEffort },
+              `Thinker selected: Same as Worker · Effort ${savedEffort} (saved as default, applies on the next Thinker call).`,
+            );
+          },
+        },
+        isUnavailable: (model) => model.providerKind === 'minimax-managed' && !managedTokenPresent,
+        onUnavailable: () => this.options.append(OFFICIAL_MODEL_LOGIN_HINT, 'warning'),
+        requestRender: this.options.onChanged,
+        ...(!managedTokenPresent && models.some((model) => model.providerKind === 'minimax-managed')
+          ? { unavailableHint: OFFICIAL_MODEL_LOGIN_HINT }
+          : {}),
+      },
+      savedEffort,
+      trimmed,
     );
     this.closeModelPicker();
     this.modelPicker = picker;

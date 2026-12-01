@@ -147,7 +147,17 @@ describe('context-structurer config & schemas', () => {
     expect(flash.topology).toBe('nested_graph');
     expect(flash.retention).toBe('r2');
     expect(flash.sync).toBe(false);
-    expect(flash.helperEffort).toBe('medium');
+    expect(flash.bootstrapEffort).toBe('xhigh');
+    expect(flash.helperEffort).toBe('xhigh');
+
+    const withSaved = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      {},
+      { model: 'minimax/MiniMax-M3', effort: 'max' },
+    );
+    expect(withSaved.helperModel).toBe('minimax/MiniMax-M3');
+    expect(withSaved.helperEffort).toBe('max');
+    expect(withSaved.bootstrapEffort).toBe('max');
 
     const other = resolveContextStructurerConfig('gpt-5', {});
     expect(other.enabled).toBe(false);
@@ -663,9 +673,9 @@ describe('createContextStructurerExtension', () => {
     }
     await new Promise((r) => setTimeout(r, 15));
 
-    // Call 1 must have received ONLY `init_stage_plan` at `high` effort!
+    // Call 1 must have received ONLY `init_stage_plan` at `xhigh` effort!
     expect(calls[0]?.toolNames).toEqual(['init_stage_plan']);
-    expect(calls[0]?.reasoning).toBe('high');
+    expect(calls[0]?.reasoning).toBe('xhigh');
 
     // Once bootstrap is complete, TodoWrite is NO LONGER blocked!
     const allowed = await beforeTool!(

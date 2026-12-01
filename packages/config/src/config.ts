@@ -1164,6 +1164,8 @@ export interface Config {
   advisor?: AdvisorConfig;
   /** Saved default advisor model and parameters (`defaultAdvisor`). */
   defaultAdvisor?: DefaultAdvisorConfig;
+  /** Saved default Thinker (companion context structurer) model and effort (`defaultThinker`). */
+  defaultThinker?: DefaultThinkerConfig;
 }
 
 export interface AdvisorConfig {
@@ -1175,6 +1177,11 @@ export interface DefaultAdvisorConfig {
   model?: string;
   thinking?: { effort: EffortLevel };
   contextWindow?: number;
+}
+
+export interface DefaultThinkerConfig {
+  model?: string;
+  thinking?: { effort: EffortLevel };
 }
 
 export interface SmartCleanupConfig {
@@ -2368,6 +2375,7 @@ export function resolveConfigFromRaw(
     goalWarnings: goalParsed.warnings,
     advisor: resolve("advisor", parseAdvisorConfig),
     defaultAdvisor: resolve("defaultAdvisor", parseDefaultAdvisorConfig),
+    defaultThinker: resolve("defaultThinker", parseDefaultThinkerConfig),
     sandbox: resolveSandbox(raw, resolve),
     configIssues: [],
   };
@@ -2873,6 +2881,41 @@ export function parseDefaultAdvisorConfig(
     ...(model ? { model } : {}),
     ...(typeof effort === "string" && effort.trim() ? { thinking: { effort } } : {}),
     ...(isValidAdvisorContextWindow(contextWindow) ? { contextWindow } : {}),
+  };
+}
+
+export function readDefaultThinkerFromDisk(): DefaultThinkerConfig | undefined {
+  try {
+    const configPath = getConfigPath();
+    const document = readConfigDocumentLenient(configPath);
+    return parseDefaultThinkerConfig(document.raw);
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseDefaultThinkerConfig(
+  raw: Record<string, unknown>,
+): DefaultThinkerConfig | undefined {
+  const value = raw.defaultThinker;
+  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const model =
+    typeof record.model === "string" && isValidAdvisorModelKey(record.model)
+      ? record.model.trim()
+      : undefined;
+  const effort =
+    record.thinking !== null && typeof record.thinking === "object"
+      ? Reflect.get(record.thinking, "effort")
+      : undefined;
+  const trimmedEffort =
+    typeof effort === "string" && effort.trim() ? effort.trim() : undefined;
+  if (!model && !trimmedEffort) return undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(trimmedEffort ? { thinking: { effort: trimmedEffort } } : {}),
   };
 }
 

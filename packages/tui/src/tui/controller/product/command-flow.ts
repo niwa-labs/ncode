@@ -1461,6 +1461,7 @@ export class TuiCommandFlow {
         this.options.onChanged();
       },
       model: async ({ args }) => this.options.featureFlow.showModelPicker(args),
+      thinker: async ({ args }) => this.options.featureFlow.showThinkerPicker(args),
       advisor: async ({ args }) => {
         if (!this.options.advisorFlow) {
           this.options.append(

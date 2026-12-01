@@ -1,10 +1,15 @@
 import type { ContextRewriteMode, ContextRewriteTopology } from '@mavis/context-projection';
 
 export type ContextRewriteRetention = 'r2' | 'r0';
-export type StructurerEffort = 'low' | 'medium' | 'high';
+export type StructurerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type StructurerBootstrapMode = 'async' | 'sync' | 'off';
 export type ContextStrategyPreset = 'raw' | 'graph' | 'fold';
 export type StageTrackingMode = 'off' | 'track' | 'steer';
+
+export interface SavedThinkerPreference {
+  readonly model?: string;
+  readonly effort?: string;
+}
 
 export interface ContextStructurerConfig {
   /** True when either context rewriting or stage tracking is active for this session. */
@@ -57,7 +62,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   topology: 'nested_graph',
   retention: 'r2',
   bootstrapMode: 'async',
-  bootstrapEffort: 'high',
+  bootstrapEffort: 'xhigh',
   /** Calibrated on 16 real full runs: ~3-4 tool calls (~7.5k msg tok) keeps progress bar live; ~12 tool calls (~32k msg tok + ~13k sys = ~45k total) hits first rewrite while keeping >= 12k raw tail verbatim. */
   stageUpdateTokens: 7_500,
   triggerTokens: 32_000,
@@ -65,7 +70,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   shelfMergeEvery: 4,
   selfRolloverRatio: 0.5,
   sync: false,
-  helperEffort: 'medium',
+  helperEffort: 'xhigh',
   maxMustKeepSteps: 3,
   minTailSteps: 3,
   minTailTokens: 12_000,
@@ -80,7 +85,14 @@ const VALID_TOPOLOGIES = new Set<ContextRewriteTopology>([
   'file_map',
 ]);
 const VALID_RETENTIONS = new Set<ContextRewriteRetention>(['r2', 'r0']);
-const VALID_EFFORTS = new Set<StructurerEffort>(['low', 'medium', 'high']);
+const VALID_EFFORTS = new Set<StructurerEffort>([
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
 const VALID_BOOTSTRAPS = new Set<StructurerBootstrapMode>(['async', 'sync', 'off']);
 
 export function parseContextStrategyPreset(raw: string | undefined): ContextStrategyPreset | undefined {
@@ -134,6 +146,7 @@ function parseRatioEnv(raw: string | undefined, fallback: number): number {
 export function resolveContextStructurerConfig(
   mainModelId: string | undefined,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  savedThinker?: SavedThinkerPreference,
 ): ContextStructurerConfig {
   const explicitEnabled = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER);
   const explicitPreset = parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
@@ -177,11 +190,15 @@ export function resolveContextStructurerConfig(
   const retention =
     rawRet && VALID_RETENTIONS.has(rawRet) ? rawRet : CONTEXT_STRUCTURER_DEFAULTS.retention;
 
-  const rawEffort = env.NCODE_CONTEXT_STRUCTURER_EFFORT?.trim().toLowerCase() as
-    | StructurerEffort
-    | undefined;
+  const parseEffortValue = (raw: string | undefined): StructurerEffort | undefined => {
+    const v = raw?.trim().toLowerCase() as StructurerEffort | undefined;
+    return v && VALID_EFFORTS.has(v) ? v : undefined;
+  };
+  const savedEffort = parseEffortValue(savedThinker?.effort);
   const helperEffort =
-    rawEffort && VALID_EFFORTS.has(rawEffort) ? rawEffort : CONTEXT_STRUCTURER_DEFAULTS.helperEffort;
+    parseEffortValue(env.NCODE_CONTEXT_STRUCTURER_EFFORT) ??
+    savedEffort ??
+    CONTEXT_STRUCTURER_DEFAULTS.helperEffort;
 
   const rawBootstrap = env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP?.trim().toLowerCase() as
     | StructurerBootstrapMode
@@ -193,15 +210,13 @@ export function resolveContextStructurerConfig(
         ? rawBootstrap
         : CONTEXT_STRUCTURER_DEFAULTS.bootstrapMode;
 
-  const rawBootstrapEffort = env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP_EFFORT?.trim().toLowerCase() as
-    | StructurerEffort
-    | undefined;
   const bootstrapEffort =
-    rawBootstrapEffort && VALID_EFFORTS.has(rawBootstrapEffort)
-      ? rawBootstrapEffort
-      : CONTEXT_STRUCTURER_DEFAULTS.bootstrapEffort;
+    parseEffortValue(env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP_EFFORT) ??
+    savedEffort ??
+    CONTEXT_STRUCTURER_DEFAULTS.bootstrapEffort;
 
-  const helperModel = env.NCODE_CONTEXT_STRUCTURER_MODEL?.trim() || undefined;
+  const helperModel =
+    env.NCODE_CONTEXT_STRUCTURER_MODEL?.trim() || savedThinker?.model?.trim() || undefined;
   const sync = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER_SYNC) ?? CONTEXT_STRUCTURER_DEFAULTS.sync;
 
   return {

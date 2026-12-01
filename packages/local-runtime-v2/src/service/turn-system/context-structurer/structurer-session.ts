@@ -150,8 +150,11 @@ function estimateMessageTokens(messages: readonly Message[]): number {
 }
 
 function mapEffortToReasoning(effort: StructurerEffort): SimpleStreamOptions['reasoning'] {
+  if (effort === 'minimal') return 'minimal';
   if (effort === 'low') return 'low';
   if (effort === 'high') return 'high';
+  if (effort === 'xhigh') return 'xhigh';
+  if (effort === 'max') return 'max';
   return 'medium';
 }
 

@@ -69,6 +69,10 @@ export interface TuiShellState {
   contextStructurer?: TuiContextStructurerSnapshot;
   /** Live companion (2nd session) activity phase when Thinker is currently taking a turn. */
   contextStructurerActivity?: 'planning' | 'updating' | 'structuring' | 'idle';
+  /** Saved/selected Thinker model override (`provider/model`), or undefined to reuse Worker model. */
+  thinkerModel?: string;
+  /** Saved/selected Thinker effort level (defaults to `xhigh`). */
+  thinkerEffort?: string;
   /** Current Session window, or the welcome model selection; used when usage omits one. */
   contextWindowTokens?: number;
   /**

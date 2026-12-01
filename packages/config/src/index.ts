@@ -47,6 +47,8 @@ export {
   parseStorageRetentionConfig,
   parseAdvisorConfig,
   parseDefaultAdvisorConfig,
+  parseDefaultThinkerConfig,
+  readDefaultThinkerFromDisk,
   isAdvisorReleasedInConfig,
   resolveAdvisorSwitch,
   withEffectiveAdvisor,
@@ -165,11 +167,13 @@ export {
   replaceLocalManagedMinimaxProvider,
   updateLocalByokConfig,
   updateLocalDefaultAdvisor,
+  updateLocalDefaultThinker,
   updateLocalModelSelection,
 } from './local-model-provider-write.js';
 export type {
   LocalByokConfigDraft,
   LocalDefaultAdvisorWriteInput,
+  LocalDefaultThinkerWriteInput,
   ManagedMinimaxProviderSnapshot,
   LocalModelContextCompareAndSetResult,
   LocalModelSelectionWriteInput,
@@ -339,6 +343,7 @@ export type {
   StorageRetentionSettingKey,
   AdvisorConfig,
   DefaultAdvisorConfig,
+  DefaultThinkerConfig,
   TuiCustomStatusLineConfig,
   ProfileConfigNotice,
 } from './config.js';

@@ -74,6 +74,7 @@ export class TuiChromeFlow {
       readonly selectedModel: () => TuiModel | undefined;
       readonly selectedEffort?: () => string | undefined;
       readonly selectedAdvisor?: () => TuiAdvisorState | undefined;
+      readonly selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
       readonly planMode?: () => TuiPlanModeSnapshot;
       /** W4 (§4.6): the daemon connection state getter (server mode only). */
@@ -204,6 +205,7 @@ export class TuiChromeFlow {
       selectedModel: this.options.selectedModel(),
       selectedEffort: this.options.selectedEffort?.(),
       selectedAdvisor: this.options.selectedAdvisor?.(),
+      selectedThinker: this.options.selectedThinker?.(),
       permissionMode: this.options.permissionMode(),
       planMode: this.options.planMode?.() ?? {
         displayMode: snapshot.session?.interactionMode === 'plan' ? 'plan' : 'default',

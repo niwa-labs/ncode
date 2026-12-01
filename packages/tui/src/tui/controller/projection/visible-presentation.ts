@@ -48,6 +48,8 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly selectedEffort?: string;
   /** Active advisor model binding for this Session, when known. */
   readonly selectedAdvisor?: TuiAdvisorState;
+  /** Selected Thinker (2nd context) model and effort override, when known. */
+  readonly selectedThinker?: { readonly model?: string; readonly effort?: string };
   readonly permissionMode?: TuiPermissionModeSnapshot;
   readonly planMode?: TuiPlanModeSnapshot;
   /**
@@ -365,6 +367,8 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     contextUsage: input.snapshot.contextSnapshot?.contextUsage,
     contextStructurer: input.snapshot.contextSnapshot?.structurer,
     contextStructurerActivity: input.snapshot.contextStructurerActivity,
+    ...(input.selectedThinker?.model ? { thinkerModel: input.selectedThinker.model } : {}),
+    ...(input.selectedThinker?.effort ? { thinkerEffort: input.selectedThinker.effort } : {}),
     contextWindowTokens:
       input.snapshot.contextSnapshot?.model?.contextWindow ??
       input.selectedModel?.contextLimit,

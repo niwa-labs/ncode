@@ -43,7 +43,7 @@ export const MINIMAX_MODELS: Record<string, ModelConfig> = {
     options: { reasoningSummary: "auto" },
     thinking: {
       effortOptions: ["default", "low", "medium", "high", "xhigh", "max"],
-      defaultEffort: "medium",
+      defaultEffort: "high",
     },
     thinking_config: { mode: "forced_on" },
     variants: {

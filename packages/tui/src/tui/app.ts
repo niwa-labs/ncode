@@ -937,6 +937,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     selectedModel: () => featureFlow.selectedModel(),
     selectedAdvisor: () => advisorFlow.state,
     selectedEffort: () => featureFlow.selectedEffort(),
+    selectedThinker: () => featureFlow.selectedThinker(),
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),
     // W4 (§4.6): the daemon state read at EVERY projection update; the

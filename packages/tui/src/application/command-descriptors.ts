@@ -16,6 +16,10 @@ export const TUI_COMMAND_DESCRIPTORS = {
     name: 'model',
     description: 'Choose a model',
   },
+  thinker: {
+    name: 'thinker',
+    description: 'Choose Thinker model and effort',
+  },
   status: {
     name: 'status',
     description: 'Show account and model status',

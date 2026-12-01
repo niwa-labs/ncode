@@ -464,6 +464,11 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     argumentHint: '[filter]',
   },
   {
+    ...TUI_COMMAND_DESCRIPTORS.thinker,
+    category: 'Runtime',
+    argumentHint: '[filter|effort|default]',
+  },
+  {
     name: 'provider',
     description: 'View providers and edit MiniMax credentials',
     category: 'Runtime',

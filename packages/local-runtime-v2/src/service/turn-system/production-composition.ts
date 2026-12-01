@@ -40,7 +40,7 @@ import { isValidCompactionTriggerSetting } from '@mavis/context-manager';
 import { createLogger } from '@mavis/logging';
 import { openCas, parseCasSpillRef, type CasStore } from '@mavis/cas';
 import { createCasToolOutputSpill } from '@mavis/agent-tools/truncation/cas-spill';
-import { readProfileEnv, resolveDurableRoot } from '@mavis/config';
+import { readDefaultThinkerFromDisk, readProfileEnv, resolveDurableRoot } from '@mavis/config';
 import type { AppDb } from '../../infra/db/client.js';
 
 import type { ContentSafetyService } from '../content-safety/index.js';
@@ -1054,6 +1054,15 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
 ): AgentExtension {
   return createContextStructurerExtension({
     sessionManager,
+    getSavedThinkerConfig: () => {
+      const saved = readDefaultThinkerFromDisk();
+      return saved
+        ? {
+            ...(saved.model ? { model: saved.model } : {}),
+            ...(saved.thinking?.effort ? { effort: saved.thinking.effort } : {}),
+          }
+        : undefined;
+    },
     resolveHelperModel: async ({ sessionId, modelSpec }) =>
       resolveStructurerHelperModel(options, { sessionId, modelSpec }),
     onActivityChange: (event) => {

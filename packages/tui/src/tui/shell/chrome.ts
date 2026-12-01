@@ -819,11 +819,9 @@ function renderModelEffortSuffix(
 
 function resolveThinkerEffort(
   structurer: TuiContextStructurerSnapshot | undefined,
-  activity: TuiShellState['contextStructurerActivity'],
+  state: TuiShellState,
 ): string {
-  if (activity === 'planning') return 'high';
-  if (activity === 'updating' || activity === 'structuring') return 'medium';
-  return structurer?.effort?.trim() || 'medium';
+  return state.thinkerEffort?.trim() || structurer?.effort?.trim() || 'xhigh';
 }
 
 function renderWorkerContextBar(state: TuiShellState, density: BarDensity): string {
@@ -1006,8 +1004,8 @@ function renderThinkerContextBar(
       ? chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
   const modelSuffix = renderModelEffortSuffix(
-    formatTelemetryModelName(structurer.modelId, state.model),
-    resolveThinkerEffort(structurer, activity),
+    formatTelemetryModelName(state.thinkerModel ?? structurer.modelId, state.model),
+    resolveThinkerEffort(structurer, state),
     undefined,
     density,
   );
@@ -1032,8 +1030,8 @@ function renderThinkerStandbyBar(
         ? chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M2')
         : chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M');
   const modelSuffix = renderModelEffortSuffix(
-    formatTelemetryModelName(state.contextStructurer?.modelId, state.model),
-    resolveThinkerEffort(state.contextStructurer, activity),
+    formatTelemetryModelName(state.thinkerModel ?? state.contextStructurer?.modelId, state.model),
+    resolveThinkerEffort(state.contextStructurer, state),
     undefined,
     density,
   );
