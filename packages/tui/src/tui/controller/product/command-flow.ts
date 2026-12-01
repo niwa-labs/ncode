@@ -158,11 +158,14 @@ export interface TuiCommandSubmitOptions {
 }
 
 const TUI_REVIEW_PROMPT = 'Please review my uncommitted changes.';
+const DEFAULT_IN_PROCESS_SETTLE_WAIT_MS = 1_000;
+const POST_SETTLE_RETRY_DELAYS_MS = [0, 50, 150] as const;
 
 type PreparedMessageSubmission =
   | { readonly disposition: TuiCommandSubmitDisposition }
   | {
       readonly primary: ReturnType<TuiChatController['submit']>;
+      readonly retryPrimary: () => ReturnType<TuiChatController['submit']>;
       readonly currentSubmission: () => TuiSubmissionSnapshot;
       readonly atomic: boolean;
     };
@@ -606,6 +609,7 @@ export class TuiCommandFlow {
             !this.options.runProjection.snapshot().queuePaused)
         ) {
           if (options.busyAction === 'steer') {
+            let fallthroughToFreshSubmit = false;
             try {
               await this.options.controller.requireLoginForAgentAction();
               const accepted = await this.options.activeRunFlow.steer(
@@ -617,20 +621,49 @@ export class TuiCommandFlow {
                   transcriptAttachments: submission.attachments,
                 },
               );
-              if (!accepted) {
+              if (accepted) {
+                options.onRuntimeAccepted?.();
+                this.options.onMessageAdmitted?.({
+                  attachmentCount: submission.attachments.length,
+                  isFirstMessage,
+                });
+                this.options.planModeFlow?.rejectSubmission(submission.submissionId);
+                await this.completeSubmittedResources(submission);
+                return { disposition: 'consumed' };
+              }
+              if (this.isRuntimeSettledWithoutActiveRun(currentChat.session?.sessionId)) {
+                if (this.options.controller.hasInProcessRun?.()) {
+                  await waitForControllerIdleWithin(
+                    this.options.controller,
+                    DEFAULT_IN_PROCESS_SETTLE_WAIT_MS,
+                  );
+                }
+                const afterWaitChat = this.options.controller.snapshot();
+                const canStartFresh =
+                  !this.options.isStopped?.() &&
+                  afterWaitChat.session?.sessionId === currentChat.session?.sessionId &&
+                  !afterWaitChat.cancelling &&
+                  !afterWaitChat.retiringTurnId &&
+                  !this.options.runtimeStopping() &&
+                  !this.options.controller.hasInProcessRun?.();
+                if (canStartFresh) {
+                  this.options.runProjection.reconcileRuntimeTurn?.(undefined);
+                  fallthroughToFreshSubmit = true;
+                } else if (!this.options.isStopped?.()) {
+                  this.options.setHint(
+                    afterWaitChat.retiringTurnId
+                      ? 'Runtime is still stopping; your draft is preserved.'
+                      : 'Stopping the current response. Your draft is preserved.',
+                  );
+                  this.options.onChanged();
+                }
+              }
+              if (!fallthroughToFreshSubmit) {
                 this.options.planModeFlow?.rejectSubmission(submission.submissionId);
                 return {
                   disposition: await this.restorePreparedSubmission(seed, submission, input),
                 };
               }
-              options.onRuntimeAccepted?.();
-              this.options.onMessageAdmitted?.({
-                attachmentCount: submission.attachments.length,
-                isFirstMessage,
-              });
-              this.options.planModeFlow?.rejectSubmission(submission.submissionId);
-              await this.completeSubmittedResources(submission);
-              return { disposition: 'consumed' };
             } catch (error) {
               this.options.planModeFlow?.rejectSubmission(submission.submissionId);
               this.appendProtectedActionError(
@@ -641,8 +674,7 @@ export class TuiCommandFlow {
                 disposition: await this.restorePreparedSubmission(seed, submission, input),
               };
             }
-          }
-          if (this.options.queueEnabled) {
+          } else if (this.options.queueEnabled) {
             // Owner bug 2026-11-06 (input lost): slash-shaped input that
             // reaches this park point is by definition NOT a catalog command
             // — the dispatch above already handled (or refused) every
@@ -714,12 +746,13 @@ export class TuiCommandFlow {
               });
             }
             return { disposition: 'consumed' };
+          } else {
+            this.options.setHint('Wait for the current response or press Esc to interrupt');
+            this.options.onChanged();
+            return {
+              disposition: await this.restorePreparedSubmission(seed, submission, input),
+            };
           }
-          this.options.setHint('Wait for the current response or press Esc to interrupt');
-          this.options.onChanged();
-          return {
-            disposition: await this.restorePreparedSubmission(seed, submission, input),
-          };
         }
 
         if (queueAdmissionId) this.options.queueFlow.cancelAdmission(queueAdmissionId);
@@ -730,73 +763,80 @@ export class TuiCommandFlow {
         }
         await this.options.featureFlow.waitForWelcomeModelSelection();
         let retainedTurnId: string | undefined;
+        const submitPrimary = (
+          activeOptimisticRequestId?: string,
+        ): ReturnType<TuiChatController['submit']> =>
+          this.options.controller.submit(submission.transportContent ?? command, {
+            ...(this.options.queueEnabled
+              ? {
+                  onQueuePaused: (sessionId, signal) =>
+                    this.options.queueFlow.requestPausedSendDecision(sessionId, signal),
+                }
+              : {}),
+            attachments: submission.transportAttachments ?? submission.attachments,
+            ...(submission.transportContent ? { displayContent: command } : {}),
+            ...(activeOptimisticRequestId
+              ? { optimisticRequestId: activeOptimisticRequestId }
+              : {}),
+            ...(submission.clientIntent ? { clientIntent: submission.clientIntent } : {}),
+            ...(submission.reviewRequest ? { reviewRequest: submission.reviewRequest } : {}),
+            onTurnStarted: (turnId) => {
+              // Retain the original submission for this turn so an early
+              // abort can replay it in full instead of reconstructing a
+              // lossy copy from the transcript cell.
+              retainedTurnId = turnId;
+              this.turnSubmissionRetainer.remember(turnId, submission);
+            },
+            onSessionResolved: (sessionId) => {
+              submission = { ...submission, sessionId };
+              preparingSubmission = submission;
+              // Re-remember with the resolved session id attached.
+              if (retainedTurnId !== undefined) {
+                this.turnSubmissionRetainer.remember(retainedTurnId, submission);
+              }
+              options.onSubmissionPrepared?.(submission);
+              if (submission.clientIntent) {
+                this.options.planModeFlow?.bindSubmissionToSession(
+                  submission.submissionId,
+                  sessionId,
+                );
+              }
+            },
+            beforeTurnAdmission: (sessionId) =>
+              this.options.featureFlow.applyPendingModelSelection(sessionId),
+            ...(options.onRuntimeAccepted ||
+            options.requireRuntimeAcceptance ||
+            submission.transportContent ||
+            this.options.onMessageAdmitted ||
+            submission.clientIntent
+              ? {
+                  onRuntimeAccepted: (sessionId) => {
+                    runtimeAccepted = true;
+                    this.options.planModeFlow?.bindSubmissionToSession(
+                      submission.submissionId,
+                      sessionId,
+                    );
+                    this.options.planModeFlow?.acceptDirect(
+                      submission.clientIntent,
+                      sessionId,
+                      submission.submissionId,
+                    );
+                    void this.options.controller
+                      .refreshSessionMetadata(sessionId)
+                      .catch(() => undefined);
+                    options.onRuntimeAccepted?.();
+                    this.options.onMessageAdmitted?.({
+                      attachmentCount: submission.attachments.length,
+                      isFirstMessage,
+                    });
+                  },
+                }
+              : {}),
+          });
         try {
           return {
-            primary: this.options.controller.submit(submission.transportContent ?? command, {
-              ...(this.options.queueEnabled
-                ? {
-                    onQueuePaused: (sessionId, signal) =>
-                      this.options.queueFlow.requestPausedSendDecision(sessionId, signal),
-                  }
-                : {}),
-              attachments: submission.transportAttachments ?? submission.attachments,
-              ...(submission.transportContent ? { displayContent: command } : {}),
-              ...(optimisticRequestId ? { optimisticRequestId } : {}),
-              ...(submission.clientIntent ? { clientIntent: submission.clientIntent } : {}),
-              ...(submission.reviewRequest ? { reviewRequest: submission.reviewRequest } : {}),
-              onTurnStarted: (turnId) => {
-                // Retain the original submission for this turn so an early
-                // abort can replay it in full instead of reconstructing a
-                // lossy copy from the transcript cell.
-                retainedTurnId = turnId;
-                this.turnSubmissionRetainer.remember(turnId, submission);
-              },
-              onSessionResolved: (sessionId) => {
-                submission = { ...submission, sessionId };
-                preparingSubmission = submission;
-                // Re-remember with the resolved session id attached.
-                if (retainedTurnId !== undefined) {
-                  this.turnSubmissionRetainer.remember(retainedTurnId, submission);
-                }
-                options.onSubmissionPrepared?.(submission);
-                if (submission.clientIntent) {
-                  this.options.planModeFlow?.bindSubmissionToSession(
-                    submission.submissionId,
-                    sessionId,
-                  );
-                }
-              },
-              beforeTurnAdmission: (sessionId) =>
-                this.options.featureFlow.applyPendingModelSelection(sessionId),
-              ...(options.onRuntimeAccepted ||
-              options.requireRuntimeAcceptance ||
-              submission.transportContent ||
-              this.options.onMessageAdmitted ||
-              submission.clientIntent
-                ? {
-                    onRuntimeAccepted: (sessionId) => {
-                      runtimeAccepted = true;
-                      this.options.planModeFlow?.bindSubmissionToSession(
-                        submission.submissionId,
-                        sessionId,
-                      );
-                      this.options.planModeFlow?.acceptDirect(
-                        submission.clientIntent,
-                        sessionId,
-                        submission.submissionId,
-                      );
-                      void this.options.controller
-                        .refreshSessionMetadata(sessionId)
-                        .catch(() => undefined);
-                      options.onRuntimeAccepted?.();
-                      this.options.onMessageAdmitted?.({
-                        attachmentCount: submission.attachments.length,
-                        isFirstMessage,
-                      });
-                    },
-                  }
-                : {}),
-            }),
+            primary: submitPrimary(optimisticRequestId),
+            retryPrimary: () => submitPrimary(undefined),
             currentSubmission: () => submission,
             atomic: Boolean(seed || submission.transportContent),
           };
@@ -837,7 +877,7 @@ export class TuiCommandFlow {
       this.appendProtectedActionError(error, message);
       return 'retained';
     }
-    const submission = prepared.currentSubmission();
+    let submission = prepared.currentSubmission();
     if (
       (options.requireRuntimeAcceptance ||
         (submission.transportContent && submitStatus !== 'queue-required')) &&
@@ -855,33 +895,105 @@ export class TuiCommandFlow {
     }
     if (submitStatus === 'queue-required' && options.busyAction === 'steer') {
       // The daemon may still own a live Turn after the local view went idle.
-      // Preserve Enter's guidance intent rather than silently queueing it.
+      // Preserve Enter's guidance intent rather than silently queueing it,
+      // and retry as a fresh Turn when a cancelled/completed Turn settled in the meantime.
       if (optimisticRequestId) {
         this.options.controller.removeOptimisticUserMessage?.(optimisticRequestId);
       }
+      let retryAttempt = 0;
       let accepted = false;
-      try {
-        if (!submission.clientIntent && !submission.reviewRequest) {
+      let retrySettledFreshTurn = false;
+      let exhaustedSettlingRetries = false;
+      while (!submission.clientIntent && !submission.reviewRequest) {
+        try {
           await this.options.controller.requireLoginForAgentAction();
-          accepted = await this.options.activeRunFlow.steer(submission.transportContent ?? command, {
-            requireActiveTurn: true,
-            ...(submission.transportContent ? { displayContent: command } : {}),
-            attachments: submission.transportAttachments ?? submission.attachments,
-            transcriptAttachments: submission.attachments,
-          });
+          accepted = await this.options.activeRunFlow.steer(
+            submission.transportContent ?? command,
+            {
+              requireActiveTurn: true,
+              ...(submission.transportContent ? { displayContent: command } : {}),
+              attachments: submission.transportAttachments ?? submission.attachments,
+              transcriptAttachments: submission.attachments,
+            },
+          );
+        } catch (error) {
+          this.appendProtectedActionError(error, "Couldn't send guidance to the active response.");
+          break;
         }
-      } catch (error) {
-        this.appendProtectedActionError(error, "Couldn't send guidance to the active response.");
+        if (accepted) break;
+        const targetSessionId =
+          submission.sessionId ?? this.options.controller.snapshot().session?.sessionId;
+        if (!this.isRuntimeSettledWithoutActiveRun(targetSessionId)) break;
+        if (retryAttempt >= POST_SETTLE_RETRY_DELAYS_MS.length) {
+          exhaustedSettlingRetries = true;
+          break;
+        }
+        const retryDelayMs = POST_SETTLE_RETRY_DELAYS_MS[retryAttempt] ?? 0;
+        retryAttempt += 1;
+        if (retryDelayMs > 0) await delayMs(retryDelayMs);
+        const currentChat = this.options.controller.snapshot();
+        if (
+          this.options.isStopped?.() ||
+          (targetSessionId && currentChat.session?.sessionId !== targetSessionId) ||
+          currentChat.cancelling ||
+          currentChat.retiringTurnId ||
+          this.options.runtimeStopping() ||
+          this.options.controller.hasInProcessRun?.()
+        ) {
+          exhaustedSettlingRetries = !this.options.isStopped?.();
+          break;
+        }
+        try {
+          submitStatus = await prepared.retryPrimary();
+          submission = prepared.currentSubmission();
+        } catch (error) {
+          submission = prepared.currentSubmission();
+          this.options.planModeFlow?.rejectSubmission(submission.submissionId);
+          const message = submitFailureMessage(error);
+          if (prepared.atomic) {
+            this.restoreSubmission(submission);
+          } else {
+            this.options.composerDraft.restoreSubmission({
+              attachments: submission.attachments,
+            });
+          }
+          this.appendProtectedActionError(error, message);
+          return 'retained';
+        }
+        if (submitStatus !== 'queue-required') {
+          retrySettledFreshTurn = true;
+          break;
+        }
       }
-      this.options.planModeFlow?.rejectSubmission(submission.submissionId);
-      if (!accepted) return this.restorePreparedSubmission(seed, submission, input);
-      options.onRuntimeAccepted?.();
-      this.options.onMessageAdmitted?.({
-        attachmentCount: submission.attachments.length,
-        isFirstMessage,
-      });
-      await this.completeSubmittedResources(submission);
-      return 'consumed';
+      if (accepted) {
+        this.options.planModeFlow?.rejectSubmission(submission.submissionId);
+        options.onRuntimeAccepted?.();
+        this.options.onMessageAdmitted?.({
+          attachmentCount: submission.attachments.length,
+          isFirstMessage,
+        });
+        await this.completeSubmittedResources(submission);
+        return 'consumed';
+      }
+      if (!retrySettledFreshTurn) {
+        if (exhaustedSettlingRetries) {
+          this.options.setHint('Stopping the current response. Your draft is preserved.');
+          this.options.onChanged();
+        }
+        this.options.planModeFlow?.rejectSubmission(submission.submissionId);
+        return this.restorePreparedSubmission(seed, submission, input);
+      }
+      if (this.options.isStopped?.()) {
+        await this.options.whenStopping?.();
+        await this.completeSubmittedResources(submission);
+        return 'consumed';
+      }
+      if ((options.requireRuntimeAcceptance || submission.transportContent) && !runtimeAccepted) {
+        this.updateRetryState(submitStatus, submission);
+        this.options.planModeFlow?.rejectSubmission(submission.submissionId);
+        this.restoreSubmission(submission);
+        return 'retained';
+      }
     }
     if (submitStatus === 'queue-required' && this.options.queueEnabled) {
       // Same owner rule as the live-run park above (bug 2026-11-06): an
@@ -1092,6 +1204,16 @@ export class TuiCommandFlow {
     return seed || submission.transportContent
       ? this.restoreSubmission(submission)
       : this.restoreSeed(undefined, input);
+  }
+
+  private isRuntimeSettledWithoutActiveRun(sessionId: string | undefined): boolean {
+    if (!sessionId) return false;
+    const snapshot = this.options.activeRunFlow.currentSnapshot?.();
+    return (
+      snapshot !== undefined &&
+      snapshot.sessionId === sessionId &&
+      (snapshot.state === 'idle' || snapshot.state === 'terminal')
+    );
   }
 
   private shouldQueueSubmission(busyAction?: 'steer' | 'queue'): boolean {
@@ -2189,4 +2311,30 @@ function formatDeleteGuardStatus(enabled: boolean | undefined): string {
 function formatSandboxStatus(mode: TuiSandboxFilesystemMode | undefined): string {
   if (mode === undefined) return 'Sandbox is managed by host.';
   return `Sandbox: ${formatTuiSandboxModeLabel(mode)}. ${describeTuiSandboxMode(mode)}`;
+}
+
+async function waitForControllerIdleWithin(
+  controller: Pick<TuiChatController, 'whenIdle'>,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (typeof controller.whenIdle !== 'function') return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      controller.whenIdle().then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }

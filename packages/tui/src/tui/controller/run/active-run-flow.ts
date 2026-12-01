@@ -562,12 +562,18 @@ export class TuiActiveRunFlow {
       (snapshot?.state === 'idle' || snapshot?.state === 'terminal');
     if (!snapshot || !matchesRequestedTurn || (!snapshot.actions.steer && !canActivate)) {
       this.options.controller.removeOptimisticUserMessage(requestId);
-      this.options.append(
-        snapshot?.state === 'decision-blocked'
-          ? 'Resolve the pending Runtime decision first.'
-          : 'Steer is not available for the current work.',
-        'warning',
-      );
+      const settledWithoutActiveTurn =
+        Boolean(options.requireActiveTurn) &&
+        !options.requestedTurnId &&
+        (snapshot?.state === 'idle' || snapshot?.state === 'terminal');
+      if (!settledWithoutActiveTurn) {
+        this.options.append(
+          snapshot?.state === 'decision-blocked'
+            ? 'Resolve the pending Runtime decision first.'
+            : 'Steer is not available for the current work.',
+          'warning',
+        );
+      }
       return false;
     }
     let receipt: Awaited<ReturnType<TuiConversationPort['steer']>>;

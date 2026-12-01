@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { TuiChatController } from "../../../../../src/tui/controller/chat-controller.js";
 import { TuiActiveRunFlow } from "../../../../../src/tui/controller/run/active-run-flow.js";
 import { TuiCommandFlow } from "../../../../../src/tui/controller/product/command-flow.js";
+import { TuiRunProjection } from "../../../../../src/tui/state/run-projection.js";
+import { TranscriptStore } from "../../../../../src/tui/transcript/store.js";
+import type { TuiStreamEvent } from "../../../../../src/runtime/stream-events.js";
 import {
   MINIMAX_CODE_TUI_LOGIN_REQUIRED_MESSAGE,
   TuiLoginRequiredError,
@@ -2051,5 +2055,456 @@ describe("guidance after a stale local run view", () => {
     });
     await expect(flow.steer("finish now", { requireActiveTurn: true })).resolves.toBe(true);
     expect(adoptRuntimeTurn).toHaveBeenCalledWith(session.sessionId, "daemon-turn", expect.any(Number));
+  });
+
+  it.each(["idle", "terminal"] as const)(
+    "omits the steer-unavailable warning when requireActiveTurn observes a settled %s runtime",
+    async (state) => {
+      const session = { sessionId: "session-1", workspaceDir: "/workspace" };
+      const append = vi.fn();
+      const removeOptimisticUserMessage = vi.fn();
+      const runtimeSteer = vi.fn();
+      const flow = new TuiActiveRunFlow({
+        runtime: {
+          getActiveRun: vi.fn(async () => ({
+            schemaVersion: 1 as const,
+            sessionId: session.sessionId,
+            state,
+            actions: { steer: false },
+          })),
+          steer: runtimeSteer,
+        } as never,
+        controller: {
+          snapshot: () => ({ session, sessions: [], status: "idle" }),
+          projectOptimisticUserMessage: vi.fn(),
+          removeOptimisticUserMessage,
+          acceptOptimisticUserMessage: vi.fn(),
+          requireLoginForAgentAction: vi.fn(async () => undefined),
+        } as never,
+        editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+        terminal: {} as never,
+        workspaceDir: "/workspace",
+        liveRunId: () => "turn-cancelled",
+        skillCommands: () => [],
+        requireSession: () => session,
+        append,
+        stage: vi.fn(),
+        showInteraction: vi.fn(),
+        closeInteraction: vi.fn(() => true),
+        onChanged: vi.fn(),
+        queueEnabled: true,
+      });
+
+      await expect(flow.steer("and now?", { requireActiveTurn: true })).resolves.toBe(false);
+      expect(removeOptimisticUserMessage).toHaveBeenCalledOnce();
+      expect(runtimeSteer).not.toHaveBeenCalled();
+      expect(append).not.toHaveBeenCalled();
+      expect(flow.currentSnapshot()).toMatchObject({
+        sessionId: session.sessionId,
+        state,
+        actions: { steer: false },
+      });
+    },
+  );
+
+  it("still warns when requireActiveTurn encounters non-steerable running work or a pending decision", async () => {
+    const session = { sessionId: "session-1", workspaceDir: "/workspace" };
+    const append = vi.fn();
+    let state: "running" | "decision-blocked" = "running";
+    const flow = new TuiActiveRunFlow({
+      runtime: {
+        getActiveRun: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          sessionId: session.sessionId,
+          turnId: "turn-compacting",
+          state,
+          actions: { steer: false },
+        })),
+        steer: vi.fn(),
+      } as never,
+      controller: {
+        snapshot: () => ({ session, sessions: [], status: "running" }),
+        projectOptimisticUserMessage: vi.fn(),
+        removeOptimisticUserMessage: vi.fn(),
+        acceptOptimisticUserMessage: vi.fn(),
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+      } as never,
+      editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+      terminal: {} as never,
+      workspaceDir: "/workspace",
+      liveRunId: () => "turn-compacting",
+      skillCommands: () => [],
+      requireSession: () => session,
+      append,
+      stage: vi.fn(),
+      showInteraction: vi.fn(),
+      closeInteraction: vi.fn(() => true),
+      onChanged: vi.fn(),
+      queueEnabled: true,
+    });
+
+    await expect(flow.steer("hello", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(append).toHaveBeenLastCalledWith(
+      "Steer is not available for the current work.",
+      "warning",
+    );
+
+    state = "decision-blocked";
+    await expect(flow.steer("hello", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(append).toHaveBeenLastCalledWith(
+      "Resolve the pending Runtime decision first.",
+      "warning",
+    );
+  });
+
+  it("falls through to a fresh turn when a stale liveRunId clears after cancel", async () => {
+    const session = { sessionId: "session-1", workspaceDir: "/workspace" };
+    const append = vi.fn();
+    const submit = vi.fn(async () => "succeeded" as const);
+    const runProjection = new TuiRunProjection();
+    runProjection.markRecoveredTurn("turn-cancelled");
+    const activeRunFlow = new TuiActiveRunFlow({
+      runtime: {
+        getActiveRun: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          sessionId: session.sessionId,
+          state: "terminal" as const,
+          actions: { steer: false },
+        })),
+        steer: vi.fn(),
+      } as never,
+      controller: {
+        snapshot: () => ({ session, sessions: [], status: "idle" }),
+        projectOptimisticUserMessage: vi.fn(),
+        removeOptimisticUserMessage: vi.fn(),
+        acceptOptimisticUserMessage: vi.fn(),
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+      } as never,
+      editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+      terminal: {} as never,
+      workspaceDir: "/workspace",
+      liveRunId: () => runProjection.snapshot().latestRuntimeTurnId,
+      skillCommands: () => [],
+      requireSession: () => session,
+      append,
+      stage: vi.fn(),
+      showInteraction: vi.fn(),
+      closeInteraction: vi.fn(() => true),
+      onChanged: vi.fn(),
+      queueEnabled: true,
+    });
+    const flow = new TuiCommandFlow({
+      workspaceDir: "/workspace",
+      controller: {
+        snapshot: vi.fn(() => ({
+          status: "idle" as const,
+          sessions: [session],
+          session,
+          activeTurnId: undefined,
+        })),
+        hasInProcessRun: vi.fn(() => false),
+        submit,
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+      } as never,
+      activeRunFlow,
+      featureFlow: createFeatureFlowMock() as never,
+      feedbackFlow: {} as never,
+      sessionMutationFlow: {} as never,
+      updateFlow: {} as never,
+      interactionFlow: {
+        handleCommand: vi.fn(async () => false),
+        hasPending: vi.fn(() => false),
+      } as never,
+      sessionFlow: {} as never,
+      queueFlow: {
+        beginAdmission: vi.fn(),
+        cancelAdmission: vi.fn(),
+        enqueue: vi.fn(),
+      } as never,
+      composerDraft: {
+        hasContent: vi.fn(() => false),
+        capture: vi.fn(() => ({ attachments: [] })),
+        reserveSubmission: vi.fn(() => ({ attachments: [] })),
+        restoreSubmission: vi.fn(),
+        completeSubmission: vi.fn(async () => undefined),
+      } as never,
+      workspaceRoots: { additionalDirectories: () => [] } as never,
+      runProjection,
+      editor: { restoreSubmittedDraft: vi.fn() } as never,
+      surface: {} as never,
+      surfaceHost: { setChatFocus: vi.fn() } as never,
+      queueEnabled: true,
+      liveRunId: () => runProjection.snapshot().latestRuntimeTurnId,
+      runtimeStopping: () => false,
+      abortLiveTurn: vi.fn(async () => false),
+      leaveUi: vi.fn(async () => undefined),
+      whenReady: vi.fn(async () => undefined),
+      append,
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+    });
+    const seed = {
+      sessionId: session.sessionId,
+      editor: {
+        schemaVersion: 1 as const,
+        text: "and now?",
+        cursor: 8,
+        pasteCounter: 0,
+        pastes: [],
+      },
+      resources: { attachments: [] },
+    };
+
+    await expect(flow.submit("and now?", seed, { busyAction: "steer" })).resolves.toBe("consumed");
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith("and now?", expect.any(Object));
+    expect(runProjection.snapshot().latestRuntimeTurnId).toBeUndefined();
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("retries as a fresh turn when sendMessage returns queue-required during post-cancel teardown", async () => {
+    const session = { sessionId: "session-1", workspaceDir: "/workspace" };
+    const append = vi.fn();
+    const submit = vi
+      .fn<() => Promise<"queue-required" | "succeeded">>()
+      .mockResolvedValueOnce("queue-required")
+      .mockResolvedValueOnce("queue-required")
+      .mockResolvedValueOnce("succeeded");
+    const activeRunFlow = new TuiActiveRunFlow({
+      runtime: {
+        getActiveRun: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          sessionId: session.sessionId,
+          state: "terminal" as const,
+          actions: { steer: false },
+        })),
+        steer: vi.fn(),
+      } as never,
+      controller: {
+        snapshot: () => ({ session, sessions: [], status: "idle" }),
+        projectOptimisticUserMessage: vi.fn(),
+        removeOptimisticUserMessage: vi.fn(),
+        acceptOptimisticUserMessage: vi.fn(),
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+      } as never,
+      editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+      terminal: {} as never,
+      workspaceDir: "/workspace",
+      liveRunId: () => undefined,
+      skillCommands: () => [],
+      requireSession: () => session,
+      append,
+      stage: vi.fn(),
+      showInteraction: vi.fn(),
+      closeInteraction: vi.fn(() => true),
+      onChanged: vi.fn(),
+      queueEnabled: true,
+    });
+    const flow = new TuiCommandFlow({
+      workspaceDir: "/workspace",
+      controller: {
+        snapshot: vi.fn(() => ({
+          status: "idle" as const,
+          sessions: [session],
+          session,
+          activeTurnId: undefined,
+        })),
+        hasInProcessRun: vi.fn(() => false),
+        submit,
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+        projectOptimisticUserMessage: vi.fn(),
+        removeOptimisticUserMessage: vi.fn(),
+      } as never,
+      activeRunFlow,
+      featureFlow: createFeatureFlowMock() as never,
+      feedbackFlow: {} as never,
+      sessionMutationFlow: {} as never,
+      updateFlow: {} as never,
+      interactionFlow: {
+        handleCommand: vi.fn(async () => false),
+        hasPending: vi.fn(() => false),
+      } as never,
+      sessionFlow: {} as never,
+      queueFlow: {
+        beginAdmission: vi.fn(),
+        cancelAdmission: vi.fn(),
+        enqueue: vi.fn(),
+      } as never,
+      composerDraft: {
+        hasContent: vi.fn(() => false),
+        capture: vi.fn(() => ({ attachments: [] })),
+        reserveSubmission: vi.fn(() => ({ attachments: [] })),
+        restoreSubmission: vi.fn(),
+        completeSubmission: vi.fn(async () => undefined),
+      } as never,
+      workspaceRoots: { additionalDirectories: () => [] } as never,
+      runProjection: new TuiRunProjection(),
+      editor: { restoreSubmittedDraft: vi.fn() } as never,
+      surface: {} as never,
+      surfaceHost: { setChatFocus: vi.fn() } as never,
+      queueEnabled: true,
+      liveRunId: () => undefined,
+      runtimeStopping: () => false,
+      abortLiveTurn: vi.fn(async () => false),
+      leaveUi: vi.fn(async () => undefined),
+      whenReady: vi.fn(async () => undefined),
+      append,
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+    });
+    const seed = {
+      sessionId: session.sessionId,
+      editor: {
+        schemaVersion: 1 as const,
+        text: "and now?",
+        cursor: 8,
+        pasteCounter: 0,
+        pastes: [],
+      },
+      resources: { attachments: [] },
+    };
+
+    await expect(flow.submit("and now?", seed, { busyAction: "steer" })).resolves.toBe("consumed");
+    expect(submit).toHaveBeenCalledTimes(3);
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("waits for a cancelled turn's metadata fence and starts a fresh turn instead of warning on steer", async () => {
+    const session = { sessionId: "session-cancel-race", workspaceDir: "/workspace" };
+    let resolveMetadataFence: ((value: typeof session) => void) | undefined;
+    let sendCall = 0;
+    let firstTurnAborted = false;
+    const append = vi.fn();
+    const runtime = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(async () => {
+        if (sendCall === 1 && !resolveMetadataFence) {
+          return await new Promise<typeof session>((resolve) => {
+            resolveMetadataFence = resolve;
+          });
+        }
+        return session;
+      }),
+      getActiveRun: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        sessionId: session.sessionId,
+        state: firstTurnAborted ? ("terminal" as const) : ("running" as const),
+        ...(firstTurnAborted ? {} : { turnId: "turn-1" }),
+        actions: { steer: !firstTurnAborted },
+      })),
+      steer: vi.fn(),
+      sendMessage: vi.fn(async function* sendMessage(req: { content: string; turnId?: string }): AsyncGenerator<TuiStreamEvent> {
+        sendCall += 1;
+        if (sendCall === 1) {
+          yield { type: "delta", turnId: req.turnId ?? "turn-1", content: "Checking..." };
+          firstTurnAborted = true;
+          yield { type: "session-status", turnId: req.turnId ?? "turn-1", status: "aborted" };
+          yield { type: "done", turnId: req.turnId ?? "turn-1" };
+          return;
+        }
+        yield { type: "delta", turnId: req.turnId ?? "turn-2", content: "Reachable now." };
+        yield { type: "done", turnId: req.turnId ?? "turn-2" };
+      }),
+      abortSession: vi.fn(async () => true),
+    };
+    const transcript = new TranscriptStore();
+    let turnCounter = 0;
+    const controller = new TuiChatController({
+      runtime: runtime as never,
+      transcript,
+      workspaceDir: "/workspace",
+      createTurnId: () => `turn-${String(++turnCounter)}`,
+    });
+    const runProjection = new TuiRunProjection();
+    const liveRunId = () =>
+      controller.snapshot().activeTurnId ?? runProjection.snapshot().latestRuntimeTurnId;
+    const activeRunFlow = new TuiActiveRunFlow({
+      runtime: runtime as never,
+      controller,
+      editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+      terminal: {} as never,
+      workspaceDir: "/workspace",
+      liveRunId,
+      skillCommands: () => [],
+      requireSession: () => controller.snapshot().session,
+      append,
+      stage: vi.fn(),
+      showInteraction: vi.fn(),
+      closeInteraction: vi.fn(() => true),
+      onChanged: vi.fn(),
+      queueEnabled: true,
+    });
+    const flow = new TuiCommandFlow({
+      workspaceDir: "/workspace",
+      controller,
+      activeRunFlow,
+      featureFlow: createFeatureFlowMock() as never,
+      feedbackFlow: {} as never,
+      sessionMutationFlow: {} as never,
+      updateFlow: {} as never,
+      interactionFlow: {
+        handleCommand: vi.fn(async () => false),
+        hasPending: vi.fn(() => false),
+      } as never,
+      sessionFlow: {} as never,
+      queueFlow: {
+        beginAdmission: vi.fn(),
+        cancelAdmission: vi.fn(),
+        enqueue: vi.fn(),
+      } as never,
+      composerDraft: {
+        hasContent: vi.fn(() => false),
+        capture: vi.fn(() => ({ attachments: [] })),
+        reserveSubmission: vi.fn(() => ({ attachments: [] })),
+        restoreSubmission: vi.fn(),
+        completeSubmission: vi.fn(async () => undefined),
+      } as never,
+      workspaceRoots: { additionalDirectories: () => [] } as never,
+      runProjection,
+      editor: { restoreSubmittedDraft: vi.fn() } as never,
+      surface: {} as never,
+      surfaceHost: { setChatFocus: vi.fn() } as never,
+      queueEnabled: true,
+      liveRunId,
+      runtimeStopping: () => false,
+      abortLiveTurn: vi.fn(async () => false),
+      leaveUi: vi.fn(async () => undefined),
+      whenReady: vi.fn(async () => undefined),
+      append,
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+    });
+
+    const firstTurn = controller.submit("check connectivity");
+    await vi.waitFor(() => expect(resolveMetadataFence).toBeTypeOf("function"));
+    // UI already settled to idle/cancelled, while controller still holds the metadata fence.
+    expect(controller.snapshot().status).toBe("idle");
+    expect(controller.snapshot().activeTurnId).toBeUndefined();
+    expect(controller.hasInProcessRun()).toBe(true);
+
+    const seed = {
+      sessionId: session.sessionId,
+      editor: {
+        schemaVersion: 1 as const,
+        text: "and now?",
+        cursor: 8,
+        pasteCounter: 0,
+        pastes: [],
+      },
+      resources: { attachments: [] },
+    };
+    const followUp = flow.submit("and now?", seed, { busyAction: "steer" });
+    await vi.waitFor(() => expect(runtime.getActiveRun).toHaveBeenCalled());
+    resolveMetadataFence?.(session);
+
+    await expect(firstTurn).resolves.toBe("cancelled");
+    await expect(followUp).resolves.toBe("consumed");
+    expect(runtime.steer).not.toHaveBeenCalled();
+    expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
+    expect(runtime.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ content: "and now?" }),
+      expect.any(AbortSignal),
+    );
+    expect(append).not.toHaveBeenCalled();
   });
 });
