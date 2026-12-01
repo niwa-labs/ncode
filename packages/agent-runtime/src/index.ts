@@ -40,7 +40,11 @@ export type {
 export { isPromptSnapshotInvalidError, PromptSnapshotInvalidError } from './prompt-read.js';
 export { BoundedInternalTurnPromptReadRegistry } from './internal-turn-prompt-read.js';
 export type { InternalTurnPromptReadRegistry } from './internal-turn-prompt-read.js';
-export { defineRuntimeTool } from '@mavis/agent-core/tools';
+export {
+  defineRuntimeTool,
+  TURN_STOPPING_TOOL_RESULT_DETAIL,
+  TURN_TERMINATING_TOOL_RESULT_DETAIL,
+} from '@mavis/agent-core/tools';
 export type { ToolExecutionContext } from '@mavis/agent-core/tools';
 export {
   buildToolCallCitationId,
@@ -55,3 +59,21 @@ export {
   resolveKnownCitationAlias,
 } from '@mavis/agent-core';
 export * from './types.js';
+export {
+  NEXT_STEP_APP_ACTIONS,
+  NEXT_STEP_ASK_MAX,
+  NEXT_STEP_ASK_TARGET,
+  NEXT_STEP_LABEL_MAX,
+  NEXT_STEP_LABEL_MIN,
+  NEXT_STEP_MAX_ACTIONS,
+  NEXT_STEP_RECAP_MAX,
+  breaksAppActionLimits,
+  isBackgroundTaskUserMessage,
+  isHostSubmittedUserInput,
+  isNextStepAction,
+  readNextStepCard,
+  trimNextStepActions,
+  type NextStepAction,
+  type NextStepAppAction,
+} from '@mavis/agent-core';
+export { readMiniAppSuggestion, type MiniAppSuggestionBrief } from '@mavis/agent-core';

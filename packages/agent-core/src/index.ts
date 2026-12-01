@@ -32,3 +32,22 @@ export {
   findUniqueSingleSubstitutionCitationAlias,
   resolveKnownCitationAlias,
 } from '@mavis/shared/source-citation-id';
+export {
+  NEXT_STEP_APP_ACTIONS,
+  NEXT_STEP_ASK_MAX,
+  NEXT_STEP_ASK_TARGET,
+  NEXT_STEP_LABEL_MAX,
+  NEXT_STEP_LABEL_MIN,
+  NEXT_STEP_MAX_ACTIONS,
+  NEXT_STEP_RECAP_MAX,
+  breaksAppActionLimits,
+  isNextStepAction,
+  readNextStepCard,
+  trimNextStepActions,
+  type NextStepAction,
+  type NextStepAppAction,
+} from '@mavis/shared/next-step';
+export {
+  readMiniAppSuggestion,
+  type MiniAppSuggestionBrief,
+} from '@mavis/shared/miniapp-suggestion';

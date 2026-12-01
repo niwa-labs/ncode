@@ -195,6 +195,9 @@ importers:
       '@mavis/agent-core':
         specifier: workspace:^
         version: link:../../agent-core
+      '@mavis/shared':
+        specifier: workspace:^
+        version: link:../../shared
       gpt-tokenizer:
         specifier: ^3.4.0
         version: 3.4.0

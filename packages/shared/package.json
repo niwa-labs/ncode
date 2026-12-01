@@ -248,6 +248,10 @@
       "types": "./src/next-step.ts",
       "import": "./dist/next-step.js"
     },
+    "./miniapp-suggestion": {
+      "types": "./src/miniapp-suggestion.ts",
+      "import": "./dist/miniapp-suggestion.js"
+    },
     "./storage-cleanup": {
       "types": "./src/storage-cleanup.ts",
       "import": "./dist/storage-cleanup.js",
@@ -416,6 +420,9 @@
       ],
       "next-step": [
         "src/next-step.ts"
+      ],
+      "miniapp-suggestion": [
+        "src/miniapp-suggestion.ts"
       ],
       "nested-runtime-guard": [
         "src/nested-runtime-guard.ts"

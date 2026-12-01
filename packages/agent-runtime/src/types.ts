@@ -77,6 +77,22 @@ export interface TurnIntent {
 }
 
 export interface ModelContextAssemblyCtx {
+  /**
+   * Host-validated Session that carries wrap_up and its guidance on every Turn, so the
+   * request prefix stays the same across Turn sources; absent means wrap_up is unavailable.
+   */
+  readonly nextStepSessionEligible?: boolean;
+  /** Foreground user action (including a card reply or resend), excluding peer and channel input. */
+  readonly directUserInput?: boolean;
+  /** Host-validated Turn that may show a card; other Turns get no card. */
+  readonly nextStepEligible?: boolean;
+  /**
+   * Nobody is waiting on this Turn (a cron run or a background-task notice). Its card never
+   * holds the queue, and a notice that starts it counts as its first message.
+   */
+  readonly nextStepUnattended?: boolean;
+  /** Interactive channel ingress may only offer textual replies, even on a Desktop-bound Session. */
+  readonly nextStepReplyOnly?: boolean;
   readonly sessionId: string;
   readonly turnId: string;
   readonly agentName: string;

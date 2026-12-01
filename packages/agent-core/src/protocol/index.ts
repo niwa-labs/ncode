@@ -14,3 +14,4 @@ export * from './agent-message.js';
 export * from './agent-event.js';
 export * from './context-usage.js';
 export * from './runtime-event.js';
+export * from './user-message-origin.js';

@@ -196,7 +196,7 @@ function convertTools(
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
-      ...(compat.supportsStrictMode !== false && { strict: false as const }),
+      ...(compat?.supportsStrictMode !== false && { strict: false as const }),
     },
   }));
 }
