@@ -209,11 +209,11 @@ export class ContextVisualization implements Component {
     lines.push(chalk.hex(colors.dim)(metaParts.join(' · ')));
 
     // Render the embedded 2nd session's own context map in the exact same grid + legend style
-    // as the main session (marking the 50% self-rollover zone with `⛝`).
+    // as the main session (marking the 15% self-rollover reserve above 85% with `⛝`).
     if (s.usedTokens !== undefined && s.contextWindowTokens && s.contextWindowTokens > 0) {
       const companionWindow = s.contextWindowTokens;
       const companionUsed = Math.max(0, s.usedTokens);
-      const rolloverThreshold = Math.floor(companionWindow * 0.5);
+      const rolloverThreshold = Math.floor(companionWindow * 0.85);
       const rolloverReserve = Math.min(
         Math.max(0, companionWindow - Math.min(companionWindow, companionUsed)),
         Math.max(0, companionWindow - rolloverThreshold),
@@ -519,7 +519,7 @@ function renderCompanionLegend(
         `${chalk.hex(category.color)(GRID_FILLED)} ${chalk.hex(colors.text)(category.label)}: ${chalk.hex(colors.dim)(`${formatCompact(category.tokens)} (${formatPercent(category.tokens, contextWindow)})`)}`,
     ),
     `${chalk.hex(colors.dim)(GRID_FREE)} ${chalk.hex(colors.text)('Headroom before rollover')}: ${chalk.hex(colors.dim)(`${formatCompact(freeBeforeRollover)} (${formatPercent(freeBeforeRollover, contextWindow)})`)}`,
-    `${chalk.hex(colors.warning)(GRID_COMPACTION)} ${chalk.hex(colors.muted)('Self-rollover reserve (50%)')}: ${chalk.hex(colors.dim)(`${formatCompact(rolloverReserve)} (${formatPercent(rolloverReserve, contextWindow)})`)}`,
+    `${chalk.hex(colors.warning)(GRID_COMPACTION)} ${chalk.hex(colors.muted)('Self-rollover reserve (15%)')}: ${chalk.hex(colors.dim)(`${formatCompact(rolloverReserve)} (${formatPercent(rolloverReserve, contextWindow)})`)}`,
   ];
 }
 

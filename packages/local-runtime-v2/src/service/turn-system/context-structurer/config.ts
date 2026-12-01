@@ -73,7 +73,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   triggerTokens: 32_000,
   flushTokens: 18_000,
   shelfMergeEvery: 4,
-  selfRolloverRatio: 0.5,
+  selfRolloverRatio: 0.85,
   sync: false,
   helperEffort: 'xhigh',
   maxMustKeepSteps: 3,

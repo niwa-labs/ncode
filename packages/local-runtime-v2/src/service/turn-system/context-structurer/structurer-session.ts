@@ -22,6 +22,7 @@ import type {
   ContextRewriteTopology,
 } from '@mavis/context-projection';
 import { createLogger } from '@mavis/logging';
+import { CHECKPOINT_SYSTEM_PROMPT } from '../compaction/algorithm/checkpoint-protocol.js';
 
 import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
 import type { ContextStructurerConfig, StructurerEffort } from './config.js';
@@ -848,9 +849,9 @@ export class ContextStructurerSessionManager {
     let rolloverCount = existing?.rolloverCount ?? 0;
     let rolledOver = false;
 
-    // Self-rollover inside the companion session when its own context reaches ~50% window:
-    // re-seed from its latest verified structured blocks + last user delta so the same
-    // structurerSessionId can run indefinitely without ever overflowing.
+    // Self-rollover inside the companion session when its own context reaches `selfRolloverRatio`
+    // (default 85% of its full window): combine native model compaction of the Thinker history
+    // with its latest verified structured blocks so the same structurerSessionId can run indefinitely.
     const projectedTokens =
       (existing?.usedTokens ?? estimateMessageTokens(historyMessages)) +
       Math.ceil(input.deltaText.length / 3.8);
@@ -859,12 +860,16 @@ export class ContextStructurerSessionManager {
       existing.blocks.length > 0 &&
       projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
     ) {
-      const seedContent = [
-        '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
-        `Original User Goal:\n${input.originalPrompt}`,
-        `Latest Verified Structured State (${existing.mode}/${existing.topology}, after ${existing.flushCount} flushes):`,
-        ...existing.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
-      ].join('\n\n');
+      const seedContent = await this.buildHybridRolloverSeed({
+        llm: input.llm,
+        effort: input.config.helperEffort,
+        history: historyMessages,
+        originalPrompt: input.originalPrompt,
+        mode: existing.mode,
+        topology: existing.topology,
+        flushCount: existing.flushCount,
+        blocks: existing.blocks,
+      });
       historyMessages = [
         { role: 'user', content: seedContent, timestamp: Date.now() },
         {
@@ -1036,19 +1041,23 @@ export class ContextStructurerSessionManager {
         : estimateMessageTokens(nextHistory);
 
     // Post-flush self-rollover: if this flush pushed the companion structurer past `selfRolloverRatio`
-    // (default 50% of its window), compact its saved conversation right away using its own verified
-    // structured blocks while keeping the same `structurerSessionId`.
+    // (default 85% of its full window), compact its saved conversation using native model compaction
+    // layered with its own latest verified structured blocks while keeping the same `structurerSessionId`.
     let persistedHistory: Message[] = nextHistory;
     if (
       !rolledOver &&
       usedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
     ) {
-      const seedContent = [
-        '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
-        `Original User Goal:\n${input.originalPrompt}`,
-        `Latest Verified Structured State (${input.config.mode}/${input.config.topology}, after ${flushCount} flushes):`,
-        ...nextBlocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
-      ].join('\n\n');
+      const seedContent = await this.buildHybridRolloverSeed({
+        llm: input.llm,
+        effort: input.config.helperEffort,
+        history: nextHistory,
+        originalPrompt: input.originalPrompt,
+        mode: input.config.mode,
+        topology: input.config.topology,
+        flushCount,
+        blocks: nextBlocks,
+      });
       persistedHistory = [
         { role: 'user', content: seedContent, timestamp: Date.now() },
         {
@@ -1155,5 +1164,77 @@ export class ContextStructurerSessionManager {
     };
     await this.save(nextState);
     return nextState;
+  }
+
+  /**
+   * Builds a hybrid rollover seed combining native model checkpoint summarization of the
+   * Thinker's own conversation with its latest verified structured blocks. Falls back cleanly
+   * to the structured blocks alone if native summarization fails or returns empty text.
+   */
+  private async buildHybridRolloverSeed(params: {
+    readonly llm: StructurerLlmCallEnv;
+    readonly effort: StructurerEffort;
+    readonly history: readonly Message[];
+    readonly originalPrompt: string;
+    readonly mode: ContextRewriteMode;
+    readonly topology: ContextRewriteTopology;
+    readonly flushCount: number;
+    readonly blocks: readonly ContextRewriteBlock[];
+  }): Promise<string> {
+    let nativeSummary = '';
+    if (params.history.length > 0) {
+      try {
+        const callStream = params.llm.streamFn ?? streamSimple;
+        const context: Context = {
+          systemPrompt: CHECKPOINT_SYSTEM_PROMPT,
+          messages: [
+            ...params.history,
+            {
+              role: 'user',
+              content:
+                'Summarize the companion context-structurer conversation above into a concise checkpoint preserving key findings, dead ends, and rationale.',
+              timestamp: Date.now(),
+            },
+          ],
+          tools: [],
+        };
+        const streamOpts: SimpleStreamOptions = {
+          apiKey: params.llm.apiKey,
+          headers: params.llm.headers,
+          maxTokens: 3_000,
+          reasoning: mapEffortToReasoning(params.effort),
+          signal: params.llm.signal,
+          ...(params.llm.auxiliaryPayloadTransform
+            ? {
+                onPayload: (payload, model) =>
+                  params.llm.auxiliaryPayloadTransform!(payload, model),
+              }
+            : {}),
+        };
+        const normalized = normalizeContext(context);
+        const stream = await callStream(params.llm.model, normalized, streamOpts);
+        const assistant = await stream.result();
+        const text = assistant.content
+          .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+          .map((block) => block.text)
+          .join('\n')
+          .trim();
+        if (text.length > 0) {
+          nativeSummary = text;
+        }
+      } catch (error) {
+        log.warn('context-structurer native compaction fallback during rollover', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return [
+      '## Self-Rollover Checkpoint (Native Compaction + Structured State)',
+      `Original User Goal:\n${params.originalPrompt}`,
+      ...(nativeSummary ? [`### Native Conversation Checkpoint\n${nativeSummary}`] : []),
+      `### Latest Verified Structured State (${params.mode}/${params.topology}, after ${params.flushCount} flushes):`,
+      ...params.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
+    ].join('\n\n');
   }
 }

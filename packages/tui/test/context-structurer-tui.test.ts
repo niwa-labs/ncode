@@ -102,7 +102,7 @@ describe('context-structurer TUI surface', () => {
     expect(rendered).toContain('System prompt: 2k');
     expect(rendered).toContain('Tools: 4k');
     expect(rendered).toContain('Messages: 36k');
-    expect(rendered).toContain('Self-rollover reserve (50%)');
+    expect(rendered).toContain('Self-rollover reserve (15%)');
     expect(rendered).toContain('Scope guard:');
     expect(rendered).toContain('Stage 1 done — move to Stage 2 patch.');
     expect(rendered).not.toContain('Stages & steps');
