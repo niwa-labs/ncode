@@ -976,7 +976,7 @@ describe('createContextStructurerExtension', () => {
     ).toBe(true);
   });
 
-  it('passes full verbatim messages with zero truncation, re-plans immediately on follow-up user prompts, and runs flushDelta on turn_end when rewrite threshold is met', async () => {
+  it('passes full verbatim messages with zero truncation, re-plans immediately on follow-up user prompts, and updates only stage progress on turn_end without context rewrite', async () => {
     const dir = createTempDir();
     const manager = new ContextStructurerSessionManager(dir);
 
@@ -998,31 +998,20 @@ describe('createContextStructurerExtension', () => {
           out_of_scope: [],
         },
       },
-      // 2. turn_end flushDelta (because flushTokens=1000 threshold is met!)
+      // 2. turn_end updates only stage progress (never runs flushDelta)
       {
-        toolName: 'emit_context_nested_graph',
+        toolName: 'update_stage_progress',
         args: {
-          global_constraints: [],
-          epics: [
+          stages: [
             {
               id: 'S1',
               title: 'Analyze large report',
               status: 'done',
               progress_pct: 100,
-              subtasks: [
-                {
-                  id: 'S1.1',
-                  title: 'Read full output',
-                  status: 'done',
-                  done: true,
-                  facts_and_edits: [],
-                },
-              ],
+              steps: [{ id: 'S1.1', title: 'Read full output', done: true }],
             },
           ],
-          code_relations: [],
-          dead_ends_and_do_not_repeat: [],
-          must_keep_steps: [],
+          out_of_scope: [],
         },
       },
       // 3. Follow-up user prompt -> immediate re-plan via init_stage_plan!
@@ -1053,6 +1042,8 @@ describe('createContextStructurerExtension', () => {
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '1000',
+        NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS: '1000',
+        NCODE_CONTEXT_STRUCTURER_TAIL_STEPS: '1',
       },
     });
 
@@ -1136,10 +1127,10 @@ describe('createContextStructurerExtension', () => {
     expect(turnEndPayloadText).toContain(toolTail);
     expect(turnEndPayloadText).toContain(replyTail);
 
-    // And turn_end ran flushDelta, populating structured blocks AND marking stage 100% done!
+    // And turn_end updated stage progress to 100% done without triggering a context rewrite!
     const afterTurn1 = await manager.load('sess-verbatim');
-    expect(afterTurn1?.blocks.length).toBeGreaterThan(0);
-    expect(afterTurn1?.flushCount).toBe(1);
+    expect(afterTurn1?.blocks).toHaveLength(0);
+    expect(afterTurn1?.flushCount).toBe(0);
     expect(afterTurn1?.subtasks.every((s) => s.status === 'done')).toBe(true);
 
     // Follow-up user prompt in the same session -> must IMMEDIATELY trigger init_stage_plan on before_llm_call!
@@ -1210,6 +1201,21 @@ describe('createContextStructurerExtension', () => {
         },
       },
       {
+        toolName: 'update_stage_progress',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Initial work',
+              status: 'done',
+              progress_pct: 100,
+              steps: [{ id: 'S1.1', title: 'Step 1', done: true }],
+            },
+          ],
+          out_of_scope: [],
+        },
+      },
+      {
         toolName: 'init_stage_plan',
         args: {
           request_summary: 'Follow-up stage',
@@ -1236,6 +1242,8 @@ describe('createContextStructurerExtension', () => {
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '1000',
+        NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS: '1000',
+        NCODE_CONTEXT_STRUCTURER_TAIL_STEPS: '1',
       },
     });
 
@@ -1250,25 +1258,98 @@ describe('createContextStructurerExtension', () => {
       },
     } as never);
 
-    const hugeHistory = {
+    const u1 = {
       id: 'u1',
       role: 'user',
-      content: 'X'.repeat(40_000),
+      content: 'Analyze the large file.',
       timestamp: 1000,
+    } as unknown as AgentMessage;
+    const aTool = {
+      id: 'a0',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc1', name: 'Read', arguments: { path: 'a.ts' } }],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+    const hugeToolResult = {
+      id: 'tr1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'Read',
+      isError: false,
+      content: [{ type: 'text', text: 'X'.repeat(80_000) }],
+      timestamp: 1002,
+    } as unknown as AgentMessage;
+    const aTool2 = {
+      id: 'a0b',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc2', name: 'Read', arguments: { path: 'b.ts' } }],
+      timestamp: 1003,
+    } as unknown as AgentMessage;
+    const tRes2 = {
+      id: 'tr2',
+      role: 'toolResult',
+      toolCallId: 'tc2',
+      toolName: 'Read',
+      isError: false,
+      content: [{ type: 'text', text: 'Y'.repeat(36_000) }],
+      timestamp: 1004,
+    } as unknown as AgentMessage;
+    const aTool3 = {
+      id: 'a0c',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc3', name: 'Read', arguments: { path: 'c.ts' } }],
+      timestamp: 1005,
+    } as unknown as AgentMessage;
+    const tRes3 = {
+      id: 'tr3',
+      role: 'toolResult',
+      toolCallId: 'tc3',
+      toolName: 'Read',
+      isError: false,
+      content: [{ type: 'text', text: 'ok' }],
+      timestamp: 1006,
+    } as unknown as AgentMessage;
+    const aTool4 = {
+      id: 'a0d',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc4', name: 'Read', arguments: { path: 'd.ts' } }],
+      timestamp: 1007,
+    } as unknown as AgentMessage;
+    const tRes4 = {
+      id: 'tr4',
+      role: 'toolResult',
+      toolCallId: 'tc4',
+      toolName: 'Read',
+      isError: false,
+      content: [{ type: 'text', text: 'ok' }],
+      timestamp: 1008,
     } as unknown as AgentMessage;
     const reply1 = {
       id: 'a1',
       role: 'assistant',
       content: [{ type: 'text', text: 'Done initial pass.' }],
-      timestamp: 1001,
+      timestamp: 1009,
     } as unknown as AgentMessage;
 
     await beforeLlm!({
       sessionId: 'sess-telemetry-cap',
       turnId: 'turn-1',
       phase: 'initial',
-      messages: [hugeHistory],
-      canonicalMessages: [hugeHistory],
+      messages: [u1],
+      canonicalMessages: [u1],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    // Mid-turn before_llm_call triggers sync context_rewrite (because hugeToolResult >= triggerTokens).
+    const turn1Messages = [u1, aTool, hugeToolResult, aTool2, tRes2, aTool3, tRes3, aTool4, tRes4, reply1];
+    await beforeLlm!({
+      sessionId: 'sess-telemetry-cap',
+      turnId: 'turn-1',
+      phase: 'tool_result',
+      messages: turn1Messages,
+      canonicalMessages: turn1Messages,
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1278,7 +1359,7 @@ describe('createContextStructurerExtension', () => {
       sessionId: 'sess-telemetry-cap',
       turnId: 'turn-1',
       message: reply1,
-      messages: [hugeHistory, reply1],
+      messages: turn1Messages,
     });
     await turnEnd!({
       sessionId: 'sess-telemetry-cap',
@@ -1290,8 +1371,8 @@ describe('createContextStructurerExtension', () => {
 
     const rewriteEvent = committed.find((ev) => ev.kind === 'context_rewrite');
     expect(rewriteEvent).toBeDefined();
-    // All messages up to a1 were just flushed into blocks: rawTailTokens must be 0, not ~10k!
-    expect(rewriteEvent!.payload.rawTailTokens).toBe(0);
+    // hugeToolResult (~20k tokens) was flushed into blocks: rawTailTokens only counts the ~9k tail, not ~29k!
+    expect(rewriteEvent!.payload.rawTailTokens).toBeLessThan(12_000);
     expect(rewriteEvent!.payload.structuredTokens).toBeGreaterThan(0);
 
     const followUp = {
@@ -1304,8 +1385,8 @@ describe('createContextStructurerExtension', () => {
       sessionId: 'sess-telemetry-cap',
       turnId: 'turn-2',
       phase: 'initial',
-      messages: [hugeHistory, reply1, followUp],
-      canonicalMessages: [hugeHistory, reply1, followUp],
+      messages: [...turn1Messages, followUp],
+      canonicalMessages: [...turn1Messages, followUp],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1314,9 +1395,9 @@ describe('createContextStructurerExtension', () => {
     const stagePlanEvents = committed.filter((ev) => ev.kind === 'stage_plan');
     const secondPlan = stagePlanEvents[stagePlanEvents.length - 1];
     expect(secondPlan).toBeDefined();
-    // Only followUp (after lastRewrittenEntryId='a1') is raw tail; hugeHistory must be excluded.
+    // Only the post-rewrite tail is counted; hugeToolResult (~20k tokens) must be excluded.
     expect(secondPlan!.payload.structuredTokens).toBeGreaterThan(0);
-    expect(secondPlan!.payload.rawTailTokens).toBeLessThan(100);
+    expect(secondPlan!.payload.rawTailTokens).toBeLessThan(12_000);
   });
 
   it('does not inflate estimateTokens above ~3k for a 600KB+ inline base64 PNG and does not trigger premature context_rewrite', async () => {

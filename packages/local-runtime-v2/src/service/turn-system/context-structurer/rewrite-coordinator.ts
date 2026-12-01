@@ -1365,20 +1365,7 @@ export function createContextStructurerExtension(
             savedThinker,
             sessionOverride,
           );
-          if (!freshConfig.enabled) return;
-
-          const rewriteStartIdx = resolveDeltaStartIndex(
-            finalMessages,
-            persisted?.lastRewrittenEntryId ?? persisted?.lastIngestedEntryId ?? null,
-          );
-          const rewriteDeltaTokens = estimateTokens(finalMessages.slice(rewriteStartIdx, endIdx));
-          const shouldFlushOnTurnEnd =
-            freshConfig.rewriteEnabled &&
-            ((persisted?.flushCount ?? 0) > 0 ||
-              tokensBefore >= freshConfig.triggerTokens ||
-              rewriteDeltaTokens >= freshConfig.flushTokens);
-
-          if (!shouldFlushOnTurnEnd && freshConfig.stages === 'off') return;
+          if (!freshConfig.enabled || freshConfig.stages === 'off') return;
 
           const resolvedOverride =
             freshConfig.helperModel && deps.resolveHelperModel
@@ -1400,93 +1387,30 @@ export function createContextStructurerExtension(
           deps.onActivityChange?.({
             sessionId: event.sessionId,
             turnId: event.turnId,
-            phase: shouldFlushOnTurnEnd ? 'structuring' : 'updating',
+            phase: 'updating',
           });
           try {
-            if (shouldFlushOnTurnEnd) {
-              const flushed = await deps.sessionManager.flushDelta({
-                mainSessionId: event.sessionId,
-                workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
-                config: freshConfig,
-                originalPrompt: lastCtx.originalPrompt,
-                deltaText: formatted.text,
-                deltaStepRange: formatted.stepRange,
-                snapshotMessageCount: endIdx,
-                snapshotEntryId,
-                isTurnEnd: true,
-                llm,
-              });
-              const contextWindowTokens = lastCtx.hookInput.model.contextWindow || 200_000;
-              const structuredTokens = estimateRewriteBlocksTokens(flushed.state.blocks);
-              const tailStartIdx = resolveDeltaStartIndex(
-                finalMessages,
-                flushed.state.lastRewrittenEntryId ?? snapshotEntryId,
-              );
-              const rawTailTokens = estimateTokens(finalMessages.slice(tailStartIdx));
-              // `turn_end` updates structured state without replacing `finalMessages`, so
-              // Worker's active context remains `tokensBefore`.
-              const tokensAfter = finalMessages.some(isRewriteMessage)
-                ? structuredTokens + rawTailTokens
-                : tokensBefore;
-              const payload: ContextRewritePayload = {
-                mode: flushed.state.mode,
-                topology: flushed.state.topology,
-                blocks: flushed.state.blocks,
-                subtasks: flushed.state.subtasks,
-                keptEntryIds: [],
-                cursorEntryId: snapshotEntryId,
-                structurerSessionId: flushed.state.structurerSessionId,
-                tokensBefore,
-                tokensAfter,
-                structuredTokens,
-                rawKeptTokens: 0,
-                rawTailTokens,
-                structurerUsedTokens: flushed.state.usedTokens,
-                structurerContextWindowTokens: flushed.state.contextWindowTokens,
-                ...(flushed.state.modelId ? { structurerModelId: flushed.state.modelId } : {}),
-                ...(flushed.state.effort ? { structurerEffort: flushed.state.effort } : {}),
-                flushCount: flushed.state.flushCount,
-                rolloverCount: flushed.state.rolloverCount,
-                ...(flushed.state.outOfScope && flushed.state.outOfScope.length > 0
-                  ? { outOfScope: flushed.state.outOfScope }
-                  : {}),
-                ...(flushed.state.stageGuidance ? { stageGuidance: flushed.state.stageGuidance } : {}),
-                createdAtMs: Date.now(),
-              };
-              deps.onRewriteCommitted?.({
-                kind: 'context_rewrite',
-                sessionId: event.sessionId,
-                turnId: event.turnId,
-                payload,
-                summary: `Context structured (${flushed.state.mode}/${flushed.state.topology}): ${summarizeSubtasksCounts(flushed.state.subtasks)}`,
-                messagesBefore: finalMessages.length,
-                messagesAfter: finalMessages.length,
-                contextWindowTokens,
-                latencyMs: flushed.latencyMs,
-                rolledOver: flushed.rolledOver,
-              });
-            } else {
-              const updated = await deps.sessionManager.updateStageProgress({
-                mainSessionId: event.sessionId,
-                workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
-                config: freshConfig,
-                originalPrompt: lastCtx.originalPrompt,
-                deltaText: formatted.text,
-                deltaStepRange: formatted.stepRange,
-                snapshotMessageCount: endIdx,
-                snapshotEntryId,
-                isTurnEnd: true,
-                llm,
-              });
-              emitStageTelemetryNow({
-                kind: 'stage_update',
-                hookInput: lastCtx.hookInput,
-                flush: updated,
-                snapshotEntryId,
-                tokensBefore,
-                messagesOverride: finalMessages,
-              });
-            }
+            // Final turn boundary: only finalize stage progress, never rewrite/restructure context.
+            const updated = await deps.sessionManager.updateStageProgress({
+              mainSessionId: event.sessionId,
+              workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
+              config: freshConfig,
+              originalPrompt: lastCtx.originalPrompt,
+              deltaText: formatted.text,
+              deltaStepRange: formatted.stepRange,
+              snapshotMessageCount: endIdx,
+              snapshotEntryId,
+              isTurnEnd: true,
+              llm,
+            });
+            emitStageTelemetryNow({
+              kind: 'stage_update',
+              hookInput: lastCtx.hookInput,
+              flush: updated,
+              snapshotEntryId,
+              tokensBefore,
+              messagesOverride: finalMessages,
+            });
           } catch (error) {
             log.warn('context-structurer turn_end push failed', {
               sessionId: event.sessionId,
