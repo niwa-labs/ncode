@@ -79,6 +79,8 @@ export interface StructurerPersistedState {
   readonly shelfBlocksSinceMerge: number;
   readonly rolloverCount: number;
   readonly usedTokens: number;
+  readonly systemTokens?: number;
+  readonly toolsTokens?: number;
   readonly contextWindowTokens: number;
   readonly modelId?: string;
   readonly effort?: StructurerEffort;
@@ -397,6 +399,8 @@ export class ContextStructurerSessionManager {
     readonly inputTokens: number;
     readonly outputTokens: number;
     readonly lastTurnUsedTokens: number;
+    readonly systemTokens: number;
+    readonly toolsTokens: number;
   }> {
     const callStream = params.llm.streamFn ?? streamSimple;
     const workingMessages: Message[] = [...params.initialMessages];
@@ -482,6 +486,8 @@ export class ContextStructurerSessionManager {
           inputTokens: totalInputTokens,
           outputTokens: totalOutputTokens,
           lastTurnUsedTokens: turnInputTokens + turnOutputTokens,
+          systemTokens: Math.max(0, Math.ceil(params.systemPrompt.length / 4)),
+          toolsTokens: Math.max(0, Math.ceil(JSON.stringify(params.tools).length / 4)),
         };
       }
 
@@ -612,8 +618,15 @@ export class ContextStructurerSessionManager {
       maxTokens: 6_000,
       effort: input.config.bootstrapEffort,
     });
-    const { parsed, nextMessages: nextHistory, inputTokens, outputTokens, lastTurnUsedTokens } =
-      callResult;
+    const {
+      parsed,
+      nextMessages: nextHistory,
+      inputTokens,
+      outputTokens,
+      lastTurnUsedTokens,
+      systemTokens,
+      toolsTokens,
+    } = callResult;
 
     const { subtasks, outOfScope } = extractStagesFromPlanOutput(parsed);
     const usedTokens =
@@ -641,6 +654,8 @@ export class ContextStructurerSessionManager {
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
       rolloverCount,
       usedTokens,
+      systemTokens,
+      toolsTokens,
       contextWindowTokens,
       modelId: input.llm.model.id,
       effort: input.config.bootstrapEffort,
@@ -751,8 +766,15 @@ export class ContextStructurerSessionManager {
       maxTokens: 6_000,
       effort: input.config.helperEffort,
     });
-    const { parsed, nextMessages: nextHistory, inputTokens, outputTokens, lastTurnUsedTokens } =
-      callResult;
+    const {
+      parsed,
+      nextMessages: nextHistory,
+      inputTokens,
+      outputTokens,
+      lastTurnUsedTokens,
+      systemTokens,
+      toolsTokens,
+    } = callResult;
 
     const { subtasks, outOfScope, stageGuidance } = extractStagesFromPlanOutput(parsed);
     const usedTokens =
@@ -785,6 +807,8 @@ export class ContextStructurerSessionManager {
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
       rolloverCount,
       usedTokens,
+      systemTokens,
+      toolsTokens,
       contextWindowTokens,
       modelId: input.llm.model.id,
       effort: input.config.helperEffort,
@@ -1083,6 +1107,8 @@ export class ContextStructurerSessionManager {
       shelfBlocksSinceMerge: nextShelfCount,
       rolloverCount,
       usedTokens,
+      systemTokens: leafRes.systemTokens,
+      toolsTokens: leafRes.toolsTokens,
       contextWindowTokens,
       modelId: input.llm.model.id,
       effort: input.config.helperEffort,

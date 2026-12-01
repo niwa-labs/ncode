@@ -405,13 +405,10 @@ function transcriptPromptAndTools(context: {
   readonly systemPrompt?: string;
   readonly tools?: Context['tools'];
 }): { readonly systemPrompt: string | undefined; readonly tools: NonNullable<Context['tools']> } {
-  if (context.systemPrompt !== undefined || context.tools !== undefined) {
-    return { systemPrompt: context.systemPrompt, tools: context.tools ?? [] };
-  }
   const messages = context.messages ?? [];
-  const initial = getInitialSystemMessage(messages);
+  const initial = context.systemPrompt === undefined ? getInitialSystemMessage(messages) : undefined;
   return {
-    systemPrompt: initial ? getSystemMessageText(initial) : undefined,
-    tools: getCurrentTools(messages),
+    systemPrompt: context.systemPrompt ?? (initial ? getSystemMessageText(initial) : undefined),
+    tools: context.tools ?? getCurrentTools(messages),
   };
 }

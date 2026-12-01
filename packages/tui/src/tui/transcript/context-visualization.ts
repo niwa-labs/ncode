@@ -222,10 +222,45 @@ export class ContextVisualization implements Component {
         width >= WIDE_GRID_MIN_WIDTH ? 10 : Math.min(5, Math.max(1, Math.floor((width + 1) / 2)));
       const gridRows = width >= WIDE_GRID_MIN_WIDTH ? 5 : 5;
       const totalCells = gridColumns * gridRows;
-      const companionCategories: ContextGridCategory[] =
-        companionUsed > 0
-          ? [{ label: 'Companion memory', tokens: companionUsed, color: COLOR_STRUCTURED }]
-          : [];
+      const companionCategories: ContextGridCategory[] = [];
+      const sysTok =
+        s.systemTokens !== undefined && s.systemTokens > 0
+          ? Math.min(companionUsed, Math.floor(s.systemTokens))
+          : 0;
+      const toolsTok =
+        s.toolsTokens !== undefined && s.toolsTokens > 0
+          ? Math.min(Math.max(0, companionUsed - sysTok), Math.floor(s.toolsTokens))
+          : 0;
+      if (sysTok > 0 || toolsTok > 0) {
+        const msgTok = Math.max(0, companionUsed - sysTok - toolsTok);
+        if (sysTok > 0) {
+          companionCategories.push({
+            label: COMPONENT_LABELS.SYSTEM_PROMPT,
+            tokens: sysTok,
+            color: componentColor('SYSTEM_PROMPT'),
+          });
+        }
+        if (toolsTok > 0) {
+          companionCategories.push({
+            label: COMPONENT_LABELS.TOOLS,
+            tokens: toolsTok,
+            color: componentColor('TOOLS'),
+          });
+        }
+        if (msgTok > 0) {
+          companionCategories.push({
+            label: COMPONENT_LABELS.MESSAGES,
+            tokens: msgTok,
+            color: componentColor('MESSAGES'),
+          });
+        }
+      } else if (companionUsed > 0) {
+        companionCategories.push({
+          label: 'Companion memory',
+          tokens: companionUsed,
+          color: COLOR_STRUCTURED,
+        });
+      }
       const companionCells = planGridCells(
         companionCategories,
         companionUsed,
@@ -235,6 +270,7 @@ export class ContextVisualization implements Component {
       );
       const companionGrid = renderGrid(companionCells, gridColumns, gridRows);
       const companionLegend = renderCompanionLegend(
+        companionCategories,
         companionUsed,
         companionWindow,
         rolloverReserve,
@@ -265,44 +301,6 @@ export class ContextVisualization implements Component {
       lines.push(
         `${chalk.hex(COLOR_STRUCTURED)('→ Guidance: ')}${chalk.hex(colors.text)(safeInline(s.stageGuidance))}`,
       );
-    }
-
-    if (s.subtasks.length > 0) {
-      const done = s.subtasks.filter((t) => t.status === 'done').length;
-      const active = s.subtasks.filter((t) => t.status === 'in_progress').length;
-      const blocked = s.subtasks.filter((t) => t.status === 'blocked').length;
-      const counts = [`${done}/${s.subtasks.length} done`];
-      if (active > 0) counts.push(`${active} active`);
-      if (blocked > 0) counts.push(`${blocked} blocked`);
-      lines.push('', chalk.italic.hex(colors.muted)(`Stages & steps (${counts.join(', ')})`));
-      const shown = s.subtasks.slice(0, 12);
-      for (const task of shown) {
-        const indent = task.parentId ? '  ' : '';
-        const marker =
-          task.status === 'done'
-            ? chalk.hex(colors.success)('✓')
-            : task.status === 'in_progress'
-              ? chalk.bold.hex(colors.signal)('●')
-              : task.status === 'blocked'
-                ? chalk.bold.hex(colors.warning)('!')
-                : chalk.hex(colors.dim)('○');
-        const label =
-          task.status === 'done'
-            ? chalk.hex(colors.muted)(safeInline(task.title))
-            : task.status === 'in_progress'
-              ? chalk.bold.hex(colors.text)(safeInline(task.title))
-              : task.status === 'blocked'
-                ? chalk.hex(colors.warning)(safeInline(task.title))
-                : chalk.hex(colors.text)(safeInline(task.title));
-        const progress =
-          task.progressPct !== undefined && (task.isStage || !task.parentId)
-            ? ` ${renderInlineProgressBar(task.progressPct, task.status)}`
-            : '';
-        lines.push(`${indent}${marker} ${label}${progress}`);
-      }
-      if (s.subtasks.length > shown.length) {
-        lines.push(chalk.hex(colors.dim)(`… +${s.subtasks.length - shown.length} more items`));
-      }
     }
     return lines;
   }
@@ -422,6 +420,8 @@ function gridCategories(
   structurer?: TranscriptContextVisualization['structurer'],
 ): ContextGridCategory[] {
   if (components.length === 0) {
+    const split = splitStructuredRawCategories(usedTokens, structurer);
+    if (split) return split;
     return usedTokens > 0
       ? [{ label: 'Used context', tokens: usedTokens, color: colors.accent }]
       : [];
@@ -503,6 +503,7 @@ function renderStructuredVsRawBar(
 }
 
 function renderCompanionLegend(
+  categories: readonly ContextGridCategory[],
   usedTokens: number,
   contextWindow: number,
   rolloverReserve: number,
@@ -513,7 +514,10 @@ function renderCompanionLegend(
     `${chalk.bold.hex(colors.text)(formatCompact(clampedUsed))}${chalk.hex(colors.dim)(
       `/${formatCompact(contextWindow)} tokens (${formatPercent(clampedUsed, contextWindow)} used)`,
     )}`,
-    `${chalk.hex(COLOR_STRUCTURED)(GRID_FILLED)} ${chalk.hex(colors.text)('Companion memory')}: ${chalk.hex(colors.dim)(`${formatCompact(clampedUsed)} (${formatPercent(clampedUsed, contextWindow)})`)}`,
+    ...categories.map(
+      (category) =>
+        `${chalk.hex(category.color)(GRID_FILLED)} ${chalk.hex(colors.text)(category.label)}: ${chalk.hex(colors.dim)(`${formatCompact(category.tokens)} (${formatPercent(category.tokens, contextWindow)})`)}`,
+    ),
     `${chalk.hex(colors.dim)(GRID_FREE)} ${chalk.hex(colors.text)('Headroom before rollover')}: ${chalk.hex(colors.dim)(`${formatCompact(freeBeforeRollover)} (${formatPercent(freeBeforeRollover, contextWindow)})`)}`,
     `${chalk.hex(colors.warning)(GRID_COMPACTION)} ${chalk.hex(colors.muted)('Self-rollover reserve (50%)')}: ${chalk.hex(colors.dim)(`${formatCompact(rolloverReserve)} (${formatPercent(rolloverReserve, contextWindow)})`)}`,
   ];

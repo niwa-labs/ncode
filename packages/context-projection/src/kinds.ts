@@ -372,6 +372,8 @@ export interface ContextRewritePayload {
 	readonly rawKeptTokens?: number;
 	readonly rawTailTokens?: number;
 	readonly structurerUsedTokens?: number;
+	readonly structurerSystemTokens?: number;
+	readonly structurerToolsTokens?: number;
 	readonly structurerContextWindowTokens?: number;
 	readonly structurerModelId?: string;
 	readonly structurerEffort?: string;
@@ -483,6 +485,8 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 	const rawKeptTokens = optNum(rec.rawKeptTokens);
 	const rawTailTokens = optNum(rec.rawTailTokens);
 	const structurerUsedTokens = optNum(rec.structurerUsedTokens);
+	const structurerSystemTokens = optNum(rec.structurerSystemTokens);
+	const structurerToolsTokens = optNum(rec.structurerToolsTokens);
 	const structurerContextWindowTokens = optNum(rec.structurerContextWindowTokens);
 	const structurerModelId =
 		typeof rec.structurerModelId === 'string' && rec.structurerModelId.trim()
@@ -514,6 +518,8 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		...(rawKeptTokens !== undefined ? { rawKeptTokens } : {}),
 		...(rawTailTokens !== undefined ? { rawTailTokens } : {}),
 		...(structurerUsedTokens !== undefined ? { structurerUsedTokens } : {}),
+		...(structurerSystemTokens !== undefined ? { structurerSystemTokens } : {}),
+		...(structurerToolsTokens !== undefined ? { structurerToolsTokens } : {}),
 		...(structurerContextWindowTokens !== undefined ? { structurerContextWindowTokens } : {}),
 		...(structurerModelId !== undefined ? { structurerModelId } : {}),
 		...(structurerEffort !== undefined ? { structurerEffort } : {}),

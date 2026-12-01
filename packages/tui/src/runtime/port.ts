@@ -592,6 +592,8 @@ export interface TuiContextStructurerSnapshot {
   readonly mode: 'living' | 'shelf' | 'tree_fold';
   readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
   readonly usedTokens?: number;
+  readonly systemTokens?: number;
+  readonly toolsTokens?: number;
   readonly contextWindowTokens?: number;
   readonly modelId?: string;
   readonly effort?: string;

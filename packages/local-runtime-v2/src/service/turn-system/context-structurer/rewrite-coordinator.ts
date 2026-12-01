@@ -576,6 +576,12 @@ export function createContextStructurerExtension(
       rawKeptTokens: 0,
       rawTailTokens,
       structurerUsedTokens: flush.state.usedTokens,
+      ...(flush.state.systemTokens !== undefined
+        ? { structurerSystemTokens: flush.state.systemTokens }
+        : {}),
+      ...(flush.state.toolsTokens !== undefined
+        ? { structurerToolsTokens: flush.state.toolsTokens }
+        : {}),
       structurerContextWindowTokens: flush.state.contextWindowTokens,
       ...(flush.state.modelId ? { structurerModelId: flush.state.modelId } : {}),
       ...(flush.state.effort ? { structurerEffort: flush.state.effort } : {}),
@@ -698,6 +704,12 @@ export function createContextStructurerExtension(
       rawKeptTokens: shouldReplace ? built.rawKeptTokens : 0,
       rawTailTokens: shouldReplace ? built.rawTailTokens : tokensBefore,
       structurerUsedTokens: flush.state.usedTokens,
+      ...(flush.state.systemTokens !== undefined
+        ? { structurerSystemTokens: flush.state.systemTokens }
+        : {}),
+      ...(flush.state.toolsTokens !== undefined
+        ? { structurerToolsTokens: flush.state.toolsTokens }
+        : {}),
       structurerContextWindowTokens: flush.state.contextWindowTokens,
       ...(flush.state.modelId ? { structurerModelId: flush.state.modelId } : {}),
       ...(flush.state.effort ? { structurerEffort: flush.state.effort } : {}),
@@ -755,12 +767,6 @@ export function createContextStructurerExtension(
       tokensAfter,
       messagesBefore: hookInput.canonicalMessages.length,
       messagesAfter: built.messages.length,
-      contextUsage: {
-        contextWindowTokens,
-        usedTokens: tokensAfter,
-        totalCountSource: 'LOCAL_ESTIMATE',
-        components: [{ kind: 'MESSAGES', tokens: tokensAfter }],
-      },
       contextRewrite: payload as unknown as Readonly<Record<string, unknown>>,
     };
 

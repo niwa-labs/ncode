@@ -941,6 +941,12 @@ export class TuiChatController {
       ...(num(rw.structurerUsedTokens) !== undefined
         ? { usedTokens: num(rw.structurerUsedTokens) }
         : {}),
+      ...(num(rw.structurerSystemTokens) !== undefined
+        ? { systemTokens: num(rw.structurerSystemTokens) }
+        : {}),
+      ...(num(rw.structurerToolsTokens) !== undefined
+        ? { toolsTokens: num(rw.structurerToolsTokens) }
+        : {}),
       ...(num(rw.structurerContextWindowTokens) !== undefined
         ? { contextWindowTokens: num(rw.structurerContextWindowTokens) }
         : {}),

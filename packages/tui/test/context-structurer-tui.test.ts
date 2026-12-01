@@ -39,6 +39,8 @@ describe('context-structurer TUI surface', () => {
     rawKeptTokens: 3_000,
     rawTailTokens: 8_000,
     structurerUsedTokens: 42_000,
+    structurerSystemTokens: 2_000,
+    structurerToolsTokens: 4_000,
     structurerContextWindowTokens: 200_000,
     outOfScope: ['Inspect GitLab pipelines', 'Run full test suite'],
     stageGuidance: 'Stage 1 done — move to Stage 2 patch.',
@@ -90,18 +92,20 @@ describe('context-structurer TUI surface', () => {
       .map(stripAnsi)
       .join('\n');
 
-    expect(rendered).toContain('Used context: 16k tokens (8%)');
+    expect(rendered).toContain('Structured:');
+    expect(rendered).toContain('Raw pinned:');
+    expect(rendered).toContain('Raw tail:');
     expect(rendered).toContain('Message mix');
-    expect(rendered).toContain('Structured 5k (31.3%) · ■ Pinned 3k (18.8%) · ■ Raw tail 8k (50%)');
     expect(rendered).toContain('Companion session (2nd context)');
     expect(rendered).toContain('living/nested_graph');
     expect(rendered).toContain('2 flushes · 1 rollover');
+    expect(rendered).toContain('System prompt: 2k');
+    expect(rendered).toContain('Tools: 4k');
+    expect(rendered).toContain('Messages: 36k');
     expect(rendered).toContain('Self-rollover reserve (50%)');
     expect(rendered).toContain('Scope guard:');
     expect(rendered).toContain('Stage 1 done — move to Stage 2 patch.');
-    expect(rendered).toContain('Stages & steps');
-    expect(rendered).toContain('Patch auth retry [████░░░░] 45%');
-    expect(rendered).toContain('Fix 401 guard');
+    expect(rendered).not.toContain('Stages & steps');
   });
 
   it('hydrates stage progress bars & boolean child steps into TuiTodoPanel and ignores raw TodoWrite overwrites', () => {
