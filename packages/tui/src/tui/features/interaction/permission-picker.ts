@@ -109,8 +109,8 @@ export class TuiPermissionPicker implements Component, Focusable {
         value: 'deny',
         label:
           request.allowAlwaysSupported === false
-            ? '2 Deny and guide MCode'
-            : '3 Deny and guide MCode',
+            ? '2 Deny and guide NCode'
+            : '3 Deny and guide NCode',
       },
     ];
     this.decisions = decisions.map((item) => item.value);
@@ -326,7 +326,7 @@ export class TuiPermissionPicker implements Component, Focusable {
         evidence: context.lines,
         trailing: [
           '',
-          chalk.hex(colors.muted)('Add guidance for MCode, or leave this blank.'),
+          chalk.hex(colors.muted)('Add guidance for NCode, or leave this blank.'),
           ...this.denyInput
             .render(Math.max(1, contentWidth))
             .map((line) => fitLine(line, contentWidth)),
@@ -550,8 +550,8 @@ function permissionDecisionDetail(
   if (decision === 'allowAlways') {
     return alwaysNeedsConfirm ? 'Review the saved scope next' : 'Stop asking for the scope below';
   }
-  if (decision === 'deny') return 'Add guidance for MCode';
-  return 'MCode asks again next time';
+  if (decision === 'deny') return 'Add guidance for NCode';
+  return 'NCode asks again next time';
 }
 
 export function alwaysRuleNeedsReview(
@@ -642,7 +642,7 @@ function fitPermissionDecisionLabel(
             `${prefix} Always allow matching`,
             `${prefix} Always allow`,
           ]
-        : [`${prefix} Deny and guide MCode`, `${prefix} Deny and guide`, `${prefix} Deny`];
+        : [`${prefix} Deny and guide NCode`, `${prefix} Deny and guide`, `${prefix} Deny`];
   return (
     candidates.find((candidate) => visibleWidth(candidate) <= width) ??
     truncateToWidth(candidates.at(-1) ?? prefix, Math.max(1, width), '')

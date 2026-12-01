@@ -142,13 +142,13 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   },
   {
     name: 'update',
-    description: 'Check for and install an MCode update',
+    description: 'Check for and install an NCode update',
     category: 'Application',
     discoverability: 'search-only',
   },
   {
     name: 'changelog',
-    description: 'Show the packaged MCode update history',
+    description: 'Show the packaged NCode update history',
     category: 'Application',
   },
   {
@@ -366,7 +366,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   },
   {
     name: 'login',
-    description: 'Sign in to use MiniMax Code Agent features',
+    description: 'Sign in to use NCode Agent features',
     category: 'Runtime',
     discoverability: 'contextual',
     visibleWhen: (context) => !context.managedTokenPresent,
@@ -431,7 +431,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   },
   {
     name: 'settings',
-    description: 'Configure the MCode terminal interface',
+    description: 'Configure the NCode terminal interface',
     category: 'Application',
   },
   {
@@ -444,7 +444,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   },
   {
     name: 'theme',
-    description: 'Choose the MCode color theme and terminal appearance',
+    description: 'Choose the NCode color theme and terminal appearance',
     category: 'Application',
     // Reachable by typing, but kept out of the default slash list: theme
     // selection is a preference, not a primary verb.
@@ -586,7 +586,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   {
     name: 'quit',
     aliases: ['exit'],
-    description: 'Exit Minimax Code',
+    description: 'Exit NCode',
     category: 'Application',
     readiness: 'immediate',
   },

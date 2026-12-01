@@ -501,7 +501,7 @@ function wrapSystemRefusal(directory: string, refusal: OwnerWriteLockError, wait
   return new DurableHistoryLogOwnedError(
     `${refusal.message}; the durable system log of ${directory} is owned by a live mcode runtime ` +
       `(pid ${String(refusal.ownerPid)}) — a second daemon cannot start against the same data dir. ` +
-      'Stop the other daemon first: mcode daemon stop.',
+      'Stop the other daemon first: ncode daemon stop.',
     {
       cause: refusal,
       directory,

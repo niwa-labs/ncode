@@ -388,7 +388,7 @@ describe('ACP busy session admission wait, single retry, and steer refusal', () 
       ).rejects.toMatchObject({
         code: -32603,
         message: expect.stringContaining(
-          'Another MiniMax Code process runs this Session Turn; nothing was sent.',
+          'Another NCode process runs this Session Turn; nothing was sent.',
         ),
         data: {
           code: 'local_session_busy',

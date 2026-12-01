@@ -331,7 +331,7 @@ export class McodeUpdateApplication {
   ): Promise<McodeUpdateOutcome> {
     if (isNiwaLabsSourceBuild() || plan.kind === 'source-build' || plan.kind === 'manual' ||
         plan.kind === 'current' || plan.kind === 'ahead') {
-      throw new Error(`MCode update plan ${plan.kind} cannot be applied automatically.`);
+      throw new Error(`NCode update plan ${plan.kind} cannot be applied automatically.`);
     }
     if (plan.kind === 'available') {
       const result = await this.dependencies.createManagedService().apply({
@@ -343,12 +343,12 @@ export class McodeUpdateApplication {
         ? {
             applied: true,
             message:
-              `MCode ${result.latestVersion} is installed. ` +
-              'Restart running MCode sessions to use it.',
+              `NCode ${result.latestVersion} is installed. ` +
+              'Restart running NCode sessions to use it.',
           }
         : {
             applied: false,
-            message: `MCode ${result.currentVersion} is already active.`,
+            message: `NCode ${result.currentVersion} is already active.`,
           };
     }
 
@@ -361,15 +361,15 @@ export class McodeUpdateApplication {
     const installedVersion = this.dependencies.readInstalledPackageVersion();
     if (installedVersion !== plan.latestVersion) {
       throw new Error(
-        `MCode update installed ${installedVersion || '<unknown>'}; expected ${plan.latestVersion}.`,
+        `NCode update installed ${installedVersion || '<unknown>'}; expected ${plan.latestVersion}.`,
       );
     }
     reportMcodeUpdatePhase(options, 'completed', false);
     return {
       applied: true,
       message:
-        `MCode ${plan.latestVersion} was installed through ${packageManagerName(plan.source)}. ` +
-        'Restart MCode to use the installed version.',
+        `NCode ${plan.latestVersion} was installed through ${packageManagerName(plan.source)}. ` +
+        'Restart NCode to use the installed version.',
     };
   }
 

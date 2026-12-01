@@ -295,7 +295,7 @@ describe('McodeUpdateApplication', () => {
     const onPhase = vi.fn();
     await expect(application.apply(plan, { signal, onPhase })).resolves.toMatchObject({
       applied: true,
-      message: 'MCode 1.2.4 is installed. Restart running MCode sessions to use it.',
+      message: 'NCode 1.2.4 is installed. Restart running NCode sessions to use it.',
     });
     expect(apply).toHaveBeenCalledWith({
       channel: 'stable',
@@ -345,7 +345,7 @@ describe('McodeUpdateApplication', () => {
     const signal = new AbortController().signal;
     await expect(application.apply(plan, { onOutput, onPhase, signal })).resolves.toMatchObject({
       applied: true,
-      message: 'MCode 1.2.4 was installed through pnpm. Restart MCode to use the installed version.',
+      message: 'NCode 1.2.4 was installed through pnpm. Restart NCode to use the installed version.',
     });
     expect(createManagedService).not.toHaveBeenCalled();
     expect(resolveLatestPackageVersion).toHaveBeenCalledWith('test');
@@ -607,7 +607,7 @@ describe('McodeUpdateApplication', () => {
     const plan = await application.inspect();
 
     await expect(application.apply(plan)).rejects.toThrow(
-      'MCode update installed 1.2.3; expected 1.2.4.',
+      'NCode update installed 1.2.3; expected 1.2.4.',
     );
   });
 });
@@ -742,7 +742,7 @@ describe('MCode update install-source commands', () => {
     ]);
     expect(() =>
       resolveMcodeNpmDistribution('@minimax-ai/code', 'https://registry.example.com/'),
-    ).toThrow('Unsupported MCode npm registry');
+    ).toThrow('Unsupported NCode npm registry');
   });
 
   it('uses the active package manifest entry when argv points at the npm bin shim', async () => {
@@ -783,7 +783,7 @@ describe('MCode update install-source commands', () => {
       applied: true,
       restartRequired: false,
       message:
-        'MCode 1.2.4 is installed. New MCode sessions will use it; running sessions can continue normally.',
+        'NCode 1.2.4 is installed. New NCode sessions will use it; running sessions can continue normally.',
     });
     expect(activateVersionedPrefix).toHaveBeenCalledWith({
       stagingPrefix: '/opt/minimax/releases/.staging-1.2.4',
@@ -835,7 +835,7 @@ describe('MCode update install-source commands', () => {
       );
 
       await expect(application.inspect()).rejects.toThrow(
-        `MCode pending update metadata is invalid at ${pendingFile}.`,
+        `NCode pending update metadata is invalid at ${pendingFile}.`,
       );
     } finally {
       rmSync(prefix, { recursive: true, force: true });
@@ -895,7 +895,7 @@ describe('MCode update install-source commands', () => {
       );
 
       await expect(application.inspect()).rejects.toThrow(
-        `MCode pending update file is outside its active prefix: ${pendingFile}`,
+        `NCode pending update file is outside its active prefix: ${pendingFile}`,
       );
     } finally {
       rmSync(prefix, { recursive: true, force: true });
@@ -975,7 +975,7 @@ describe('MCode update install-source commands', () => {
       await expect(application.apply(plan)).resolves.toEqual({
         applied: false,
         restartRequired: true,
-        message: 'MCode 1.2.4 is already staged. It will activate after this process exits.',
+        message: 'NCode 1.2.4 is already staged. It will activate after this process exits.',
       });
     } finally {
       rmSync(prefix, { recursive: true, force: true });
@@ -1034,7 +1034,7 @@ describe('MCode update install-source commands', () => {
       );
 
       await expect(application.inspect()).rejects.toThrow(
-        `MCode pending update artifacts are incomplete at ${pendingFile}.`,
+        `NCode pending update artifacts are incomplete at ${pendingFile}.`,
       );
     } finally {
       rmSync(prefix, { recursive: true, force: true });
@@ -1109,7 +1109,7 @@ describe('MCode update install-source commands', () => {
       await expect(application.apply(plan)).resolves.toEqual({
         applied: false,
         restartRequired: true,
-        message: 'MCode 1.2.4 is already active. Restarting will finish update cleanup.',
+        message: 'NCode 1.2.4 is already active. Restarting will finish update cleanup.',
       });
     } finally {
       rmSync(prefix, { recursive: true, force: true });

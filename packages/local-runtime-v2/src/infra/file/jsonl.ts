@@ -31,7 +31,7 @@ export class HardLinkUnsupportedError extends Error {
     const codeDetail = linkErrorCode ? ` (${linkErrorCode})` : '';
     super(
       `The data directory "${directoryPath}" is on a filesystem that does not support hard links${codeDetail}. ` +
-        'MiniMax Code requires hard-link support for atomic session history storage (such as NTFS, APFS, or ext4). ' +
+        'NCode requires hard-link support for atomic session history storage (such as NTFS, APFS, or ext4). ' +
         'Move your data directory to a local filesystem that supports hard links (for example, by setting MINIMAX_DATA_DIR or choosing a local drive).',
       cause === undefined ? undefined : { cause },
     );

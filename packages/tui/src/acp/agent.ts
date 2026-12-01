@@ -75,13 +75,13 @@ const AUTH_METHODS: readonly acp.AuthMethod[] = [
   {
     type: 'terminal',
     id: AUTH_METHOD_LOGIN_CN,
-    name: 'Sign in to MiniMax Code (Mainland China)',
+    name: 'Sign in to NCode (Mainland China)',
     args: ['login', '--region', 'cn'],
   },
   {
     type: 'terminal',
     id: AUTH_METHOD_LOGIN_GLOBAL,
-    name: 'Sign in to MiniMax Code (Global)',
+    name: 'Sign in to NCode (Global)',
     args: ['login', '--region', 'global'],
   },
   {
@@ -709,7 +709,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
 
   app.onConnect((connection) => {
     if (hasConnected) {
-      connection.close(new Error('MCode ACP supports exactly one Client connection per process.'));
+      connection.close(new Error('NCode ACP supports exactly one Client connection per process.'));
       return;
     }
     hasConnected = true;
@@ -1447,7 +1447,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       if (typeof params.value !== 'string') {
         throw acp.RequestError.invalidParams(
           undefined,
-          'MiniMax Code ACP configuration options are select controls.',
+          'NCode ACP configuration options are select controls.',
         );
       }
 
@@ -1857,7 +1857,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
             turnId,
             resumable: true,
           },
-          `MiniMax Code lost the turn window (turn may still be running): ${
+          `NCode lost the turn window (turn may still be running): ${
             result.error ?? failure.message
           }`,
         );
@@ -1869,7 +1869,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         const reason = activity.failureReason ?? null;
         throw acp.RequestError.internalError(
           { code: 'turn_failed', turnId, reason },
-          reason ?? 'MiniMax Code Runtime failed.',
+          reason ?? 'NCode Runtime failed.',
         );
       }
       const busyDetails = busyErrorDetails(result);
@@ -1877,10 +1877,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         throw acp.RequestError.internalError(
           busyDetails,
           failure?.code !== undefined
-            ? `MiniMax Code refused the prompt (${failure.code}): ${result.error ?? failure.message}`
+            ? `NCode refused the prompt (${failure.code}): ${result.error ?? failure.message}`
             : result.error
-              ? `MiniMax Code Runtime failed: ${result.error}`
-              : 'MiniMax Code Runtime failed.',
+              ? `NCode Runtime failed: ${result.error}`
+              : 'NCode Runtime failed.',
         );
       }
       // Structured reason (incident 2026-11-05): an admission-class refusal
@@ -1890,14 +1890,14 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       if (failure?.code !== undefined) {
         throw acp.RequestError.internalError(
           { code: failure.code, retryable: failure.retryable === true },
-          `MiniMax Code refused the prompt (${failure.code}): ${result.error ?? failure.message}`,
+          `NCode refused the prompt (${failure.code}): ${result.error ?? failure.message}`,
         );
       }
       throw acp.RequestError.internalError(
         undefined,
         result.error
-          ? `MiniMax Code Runtime failed: ${result.error}`
-          : 'MiniMax Code Runtime failed.',
+          ? `NCode Runtime failed: ${result.error}`
+          : 'NCode Runtime failed.',
       );
     } finally {
       // The local reader can close before the daemon has released its Turn.
@@ -2515,7 +2515,7 @@ function assertNoAdditionalDirectories(directories: readonly string[] | undefine
   if (!directories?.length) return;
   throw acp.RequestError.invalidParams(
     undefined,
-    'Additional directories are not supported by MiniMax Code ACP.',
+    'Additional directories are not supported by NCode ACP.',
   );
 }
 
@@ -3300,8 +3300,8 @@ async function followQuestionnaireContinuations(options: {
         throw acp.RequestError.internalError(
           undefined,
           transition.message
-            ? `MiniMax Code Runtime continuation failed: ${transition.message}`
-            : 'MiniMax Code Runtime continuation failed.',
+            ? `NCode Runtime continuation failed: ${transition.message}`
+            : 'NCode Runtime continuation failed.',
         );
       }
 
@@ -3327,7 +3327,7 @@ async function followQuestionnaireContinuations(options: {
     if (error instanceof acp.RequestError) throw error;
     throw acp.RequestError.internalError(
       undefined,
-      `MiniMax Code Runtime continuation failed: ${error instanceof Error ? error.message : String(error)}`,
+      `NCode Runtime continuation failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -3509,7 +3509,7 @@ function admissionWaitError(
     case 'running-elsewhere':
       return acpBusyRequestError(
         'turn-running-elsewhere',
-        'Another MiniMax Code process runs this Session Turn; nothing was sent.',
+        'Another NCode process runs this Session Turn; nothing was sent.',
       );
     case 'decision-blocked':
       return acpDecisionBlockedRequestError();
@@ -3794,7 +3794,7 @@ async function assertAuthenticated(runtime: TuiAcpRuntime): Promise<void> {
     await requireTuiAgentAccess(runtime);
   } catch (error) {
     if (error instanceof TuiLoginRequiredError) {
-      throw acp.RequestError.authRequired(undefined, 'Run `mcode login` and try again.');
+      throw acp.RequestError.authRequired(undefined, 'Run `ncode login` and try again.');
     }
     throw error;
   }

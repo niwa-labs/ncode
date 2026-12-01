@@ -30,8 +30,8 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
     expect(initialJoined).toContain('1 Allow once');
     expect(initialJoined).toContain('2 Always allow matching actions');
     expect(initialJoined).toContain('Stop asking for the scope below');
-    expect(initialJoined).toContain('3 Deny and guide MCode');
-    expect(initialJoined).toContain('Add guidance for MCode');
+    expect(initialJoined).toContain('3 Deny and guide NCode');
+    expect(initialJoined).toContain('Add guidance for NCode');
     expect(initialJoined).toContain('Always');
     expect(initialJoined).toContain('git status');
 

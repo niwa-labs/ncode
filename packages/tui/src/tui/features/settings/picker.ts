@@ -12,7 +12,7 @@ const TUI_MODES = ['regular', 'fullscreen'] as const satisfies readonly TuiMode[
 
 const TUI_MODE_DESCRIPTIONS: Record<TuiMode, string> = {
   regular: 'Uses terminal scrollback, selection, and copy.',
-  fullscreen: 'Keeps MCode in a fixed viewport with in-app scrolling.',
+  fullscreen: 'Keeps NCode in a fixed viewport with in-app scrolling.',
 };
 
 /** What a switch shows after a read or write. */
@@ -127,8 +127,8 @@ export class TuiSettingsPicker implements Component {
         body: [
           chalk.hex(colors.muted)(
             compact
-              ? 'Choose how MCode fills this terminal.'
-              : 'Choose how MCode uses this terminal.',
+              ? 'Choose how NCode fills this terminal.'
+              : 'Choose how NCode uses this terminal.',
           ),
           '',
           ...rows.flatMap((row, index) =>

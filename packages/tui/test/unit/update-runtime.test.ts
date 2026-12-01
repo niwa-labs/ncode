@@ -230,7 +230,7 @@ fs.writeFileSync(path.join(root, 'node_modules/better-sqlite3/index.js'), 'modul
     const missing = spawnSync(releaseLauncher, ['--version']);
     expect(missing.status).toBe(127);
     expect(missing.stderr.toString()).toMatch(/Node runtime is missing/u);
-    expect(missing.stderr.toString()).toMatch(/re-run the MCode installer/u);
+    expect(missing.stderr.toString()).toMatch(/re-run the NCode installer/u);
   });
 
   it('heals receipts pinned to a Homebrew Cellar keg via the stable opt path', async () => {

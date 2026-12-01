@@ -1926,7 +1926,7 @@ describe("TuiCommandFlow: slash commands vs the Queue while busy", () => {
     expect(queueFlow.cancelAdmission).toHaveBeenCalled();
     // ...the user is told NOW that the command does not exist...
     const warning = append.mock.calls.map(([text]) => text).join("\n");
-    expect(warning).toContain("/autocompact is not a recognized MCode command");
+    expect(warning).toContain("/autocompact is not a recognized NCode command");
     expect(warning).toContain("not queued");
     // ...and the draft is preserved for correction.
     expect(restoreSubmittedDraft).toHaveBeenCalled();
@@ -2023,7 +2023,7 @@ describe("TuiCommandFlow: slash commands vs the Queue while busy", () => {
     expect(disposition).toBe("retained");
     expect(queueFlow.enqueue).not.toHaveBeenCalled();
     const warning = append.mock.calls.map(([text]) => text).join("\n");
-    expect(warning).toContain("/nope is not a recognized MCode command");
+    expect(warning).toContain("/nope is not a recognized NCode command");
     expect(restoreSubmittedDraft).toHaveBeenCalled();
   });
 });

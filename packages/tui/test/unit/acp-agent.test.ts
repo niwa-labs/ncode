@@ -1319,13 +1319,13 @@ describe('MiniMax Code ACP agent', () => {
           {
             type: 'terminal',
             id: 'minimax-code-login',
-            name: 'Sign in to MiniMax Code (Mainland China)',
+            name: 'Sign in to NCode (Mainland China)',
             args: ['login', '--region', 'cn'],
           },
           {
             type: 'terminal',
             id: 'minimax-code-login-global',
-            name: 'Sign in to MiniMax Code (Global)',
+            name: 'Sign in to NCode (Global)',
             args: ['login', '--region', 'global'],
           },
           {
@@ -2711,13 +2711,13 @@ describe('MiniMax Code ACP agent', () => {
           {
             type: 'terminal',
             id: 'minimax-code-login',
-            name: 'Sign in to MiniMax Code (Mainland China)',
+            name: 'Sign in to NCode (Mainland China)',
             args: ['login', '--region', 'cn'],
           },
           {
             type: 'terminal',
             id: 'minimax-code-login-global',
-            name: 'Sign in to MiniMax Code (Global)',
+            name: 'Sign in to NCode (Global)',
             args: ['login', '--region', 'global'],
           },
           {
@@ -4119,7 +4119,7 @@ describe('MiniMax Code ACP agent', () => {
       ).rejects.toMatchObject({
         code: -32603,
         message:
-          'Internal error: MiniMax Code refused the prompt (local_session_busy): ' +
+          'Internal error: NCode refused the prompt (local_session_busy): ' +
           'This session already has an active turn.',
         data: { code: 'local_session_busy', retryable: true, reason: 'runtime-busy' },
       });
@@ -4164,7 +4164,7 @@ describe('MiniMax Code ACP agent', () => {
       ).rejects.toMatchObject({
         code: -32603,
         message:
-          'Internal error: MiniMax Code lost the turn window (turn may still be running): ' +
+          'Internal error: NCode lost the turn window (turn may still be running): ' +
           'The turn window closed before the turn ended; the turn may still be running. ' +
           '(reason: detached, attempts: 3)',
         data: { code: 'turn_detached', sessionId: session.sessionId, resumable: true },
@@ -4309,7 +4309,7 @@ describe('MiniMax Code ACP agent', () => {
         }),
       ).rejects.toMatchObject({
         code: -32603,
-        message: 'Internal error: MiniMax Code Runtime failed: the provider exploded',
+        message: 'Internal error: NCode Runtime failed: the provider exploded',
         data: undefined,
       });
     });
@@ -4339,7 +4339,7 @@ describe('MiniMax Code ACP agent', () => {
           cwd: '/workspace',
           mcpServers: [],
         }),
-      ).rejects.toThrow('mcode login');
+      ).rejects.toThrow('ncode login');
     });
 
     expect(createSession).not.toHaveBeenCalled();
@@ -7362,7 +7362,7 @@ describe('MiniMax Code ACP agent', () => {
           additionalDirectories: ['/other'],
           mcpServers: [],
         }),
-      ).rejects.toThrow('Additional directories are not supported by MiniMax Code ACP');
+      ).rejects.toThrow('Additional directories are not supported by NCode ACP');
     });
 
     expect(createSession).not.toHaveBeenCalled();

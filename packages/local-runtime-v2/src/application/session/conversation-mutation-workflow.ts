@@ -851,7 +851,7 @@ async function requireTurnNotOwnedByOtherRuntime(
   if (!(await activeTurn?.(sessionId))?.ownedByOtherRuntime) return;
   throw toApplicationError(
     CONVERSATION_MUTATION_BUSY,
-    'Rewind and Edit are unavailable while the Session is running in another MCode process',
+    'Rewind and Edit are unavailable while the Session is running in another NCode process',
   );
 }
 

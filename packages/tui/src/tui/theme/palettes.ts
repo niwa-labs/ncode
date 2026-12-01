@@ -370,8 +370,8 @@ export const DEFAULT_THEME_ID = 'minimax';
  */
 export const DEFAULT_THEME: TuiThemeDefinition = Object.freeze({
   id: MINIMAX_CODE_DARK_THEME.id,
-  label: 'MCode',
-  description: 'The default MCode blue palette',
+  label: 'NCode',
+  description: 'The default NCode blue palette',
   source: 'builtin',
   dark: MINIMAX_CODE_DARK_THEME,
   light: MINIMAX_CODE_LIGHT_THEME,

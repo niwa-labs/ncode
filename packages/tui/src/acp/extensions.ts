@@ -764,14 +764,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function acpBusyRequestError(reason: string, detail: string): acp.RequestError {
   return acp.RequestError.internalError(
     { code: 'local_session_busy', retryable: true, reason },
-    `MiniMax Code Runtime failed: Session already has an active Turn. ${detail}`,
+    `NCode Runtime failed: Session already has an active Turn. ${detail}`,
   );
 }
 
 export function acpDecisionBlockedRequestError(): acp.RequestError {
   return acp.RequestError.internalError(
     { code: 'local_session_busy', retryable: false, reason: 'turn-awaiting-decision' },
-    'MiniMax Code Runtime failed: This session is waiting for an answer to a pending question or permission request that this client cannot display. Nothing was sent; send the message again after that request is answered or dismissed.',
+    'NCode Runtime failed: This session is waiting for an answer to a pending question or permission request that this client cannot display. Nothing was sent; send the message again after that request is answered or dismissed.',
   );
 }
 

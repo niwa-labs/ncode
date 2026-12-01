@@ -172,7 +172,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const acp = applySystemPromptCliOptions(
     program
       .command('acp')
-      .description('Run MiniMax Code as an Agent Client Protocol server over stdio')
+      .description('Run NCode as an Agent Client Protocol server over stdio')
       .option(
         '--no-daemon',
         'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
@@ -224,7 +224,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   acp
     .command('login')
-    .description('Sign in to use MiniMax Code Agent features')
+    .description('Sign in to use NCode Agent features')
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .option('--no-browser', 'print the authorization URL without opening a browser')
     .allowExcessArguments(false)
@@ -246,7 +246,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   program
     .command('login')
-    .description('Sign in to use MiniMax Code Agent features')
+    .description('Sign in to use NCode Agent features')
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .option('--no-browser', 'print the authorization URL without opening a browser')
     .allowExcessArguments(false)
@@ -277,7 +277,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   program
     .command('update')
-    .description('Check for and install a Minimax Code update')
+    .description('Check for and install an NCode update')
     .allowExcessArguments(false)
     .action(options.runUpdate);
 
@@ -467,7 +467,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   const plugin = program
     .command('plugin')
-    .description('Manage MiniMax Code Plugins')
+    .description('Manage NCode Plugins')
     .allowExcessArguments(false)
     .action(() => options.launchTui(withLane({ initialPrompt: '/plugins' })));
 
@@ -514,7 +514,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   const marketplace = plugin
     .command('marketplace')
-    .description('List or refresh MiniMax Code Plugin sources');
+    .description('List or refresh NCode Plugin sources');
 
   marketplace
     .command('list')

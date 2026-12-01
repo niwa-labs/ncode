@@ -1864,7 +1864,7 @@ export class TuiCommandFlow {
           this.options.append(
             formatTuiActionFailure(error, {
               summary: "Couldn't save the TUI mode.",
-              nextStep: 'Check the MCode data directory permissions, then retry /settings.',
+              nextStep: 'Check the NCode data directory permissions, then retry /settings.',
               preservation: `The TUI remains in ${previousMode} mode.`,
             }),
             'warning',
@@ -2156,7 +2156,7 @@ function isSlashCommandAttempt(input: string): boolean {
 function unrecognizedSlashQueueMessage(input: string): string {
   const token = input.trim().split(/\s+/u, 1)[0] ?? input.trim();
   return (
-    `${token} is not a recognized MCode command — it was not queued. ` +
+    `${token} is not a recognized NCode command — it was not queued. ` +
     'Check the spelling in /help; send it as a plain message (without the slash) if it is meant as text.'
   );
 }

@@ -506,7 +506,7 @@ export async function runTuiExec(
     exitCode = exitCodeForExecError(normalized);
     if (exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe) {
       diagnostics.push(
-        `mcode exec failed: ${formatTuiExecFailure(normalized)}\n`,
+        `ncode exec failed: ${formatTuiExecFailure(normalized)}\n`,
       );
     }
   } finally {
@@ -522,7 +522,7 @@ export async function runTuiExec(
         shutdownFailure = "Runtime shutdown did not complete cleanly.";
     } catch (error) {
       shutdownFailure = formatTuiActionFailure(error, {
-        summary: "mcode exec shutdown failed.",
+        summary: "ncode exec shutdown failed.",
         nextStep: "Verify no process is still running.",
       });
     }
@@ -565,7 +565,7 @@ export async function runTuiExec(
         exitCode = exitCodeForExecResult(terminal.result);
         if (terminal.result.status !== "succeeded") {
           diagnostics.push(
-            `mcode exec ${terminal.result.status}: ${formatTuiExecResultFailure(terminal.result)}\n`,
+            `ncode exec ${terminal.result.status}: ${formatTuiExecResultFailure(terminal.result)}\n`,
           );
         }
       } catch (error) {
@@ -573,7 +573,7 @@ export async function runTuiExec(
         exitCode = exitCodeForExecError(normalized);
         if (exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe) {
           diagnostics.push(
-            `mcode exec failed: ${formatTuiExecFailure(normalized)}\n`,
+            `ncode exec failed: ${formatTuiExecFailure(normalized)}\n`,
           );
         }
       }

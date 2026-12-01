@@ -275,7 +275,7 @@ describe('durable history storage open under a competing writer', () => {
         if (!(error instanceof DurableHistoryLogOwnedError)) return;
         expect(error.message).toMatch(/pid \d+/);
         expect(error.message).toMatch(/a second daemon cannot start/);
-        expect(error.message).toMatch(/mcode daemon stop/);
+        expect(error.message).toMatch(/ncode daemon stop/);
         // Structured fields carry the live owner's identity (the backend
         // surfaces pid + instance; this process is the holder here).
         expect(error.ownerPid).toBe(process.pid);

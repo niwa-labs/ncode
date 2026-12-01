@@ -102,8 +102,8 @@ export const BROWSER_CONTROL_DISABLED_GUIDANCE_MARKER =
   'Browser control is unavailable in this turn. Report the unavailable Browser capability; do not call request_feature_enable.';
 
 export const BROWSER_USE_TOOLING_OFF_GUIDANCE = [
-  'Browser control is turned off for this MCode runtime: `beta.browserUseTooling` is not enabled.',
-  'Tell the user to set `beta.browserUseTooling: true` in the config.yaml of their MCode data directory and restart MCode, then retry the Browser task. It cannot be turned on during this session.',
+  'Browser control is turned off for this NCode runtime: `beta.browserUseTooling` is not enabled.',
+  'Tell the user to set `beta.browserUseTooling: true` in the config.yaml of their NCode data directory and restart NCode, then retry the Browser task. It cannot be turned on during this session.',
   'Do not call `request_feature_enable` or `ask_user` to enable it.',
   'Do not substitute WebFetch or another browser for interactive Browser work.',
 ].join('\n');

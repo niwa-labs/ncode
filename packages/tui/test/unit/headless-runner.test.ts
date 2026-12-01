@@ -498,7 +498,7 @@ describe('runTuiExec', () => {
       status: 'failed',
       error: { code: 'REVIEW_RESULT_INVALID' },
     });
-    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('mcode exec failed'));
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('ncode exec failed'));
   });
 
   it('writes the raw final message and reports durable per-Turn model and usage facts', async () => {
@@ -627,7 +627,7 @@ describe('runTuiExec', () => {
     expect(runtime.createSession).not.toHaveBeenCalled();
     expect(runtime.sendMessage).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalledWith(
-      'mcode exec failed: Sign in to MiniMax to use Agent features. Run `mcode login`, then retry.\n',
+      'ncode exec failed: Sign in to MiniMax to use Agent features. Run `ncode login`, then retry.\n',
     );
   });
 
