@@ -39,18 +39,24 @@ const StageSchema = Type.Object({
   id: Type.String(),
   title: Type.String(),
   status: StatusSchema,
-  progress_pct: Type.Number({ minimum: 0, maximum: 100 }),
+  progress_pct: Type.Number({
+    minimum: 0,
+    maximum: 100,
+    description:
+      'Current completion percentage of THIS individual stage ONLY (0..100 in 5% increments). Must be 0 for any unstarted (todo) stage — NEVER cumulative progress across the whole plan.',
+  }),
   steps: Type.Array(StageStepSchema),
 });
 
 export const INIT_STAGE_PLAN_SPEC: StructurerToolSpec = {
   toolName: 'init_stage_plan',
   description:
-    'Initialize the request stage plan from the user prompt: top-level stages with 5%-step progress (progress_pct), fine-grained child steps with boolean done flags, and explicit out_of_scope guardrails.',
+    'Initialize the request stage plan from the user prompt: top-level stages with 5%-step per-stage completion (starting at 0), fine-grained child steps with boolean done flags, and explicit out_of_scope guardrails.',
   systemPrompt:
     'You are the Companion Stage Planner & Context Structurer. On this FIRST turn you have ONLY ONE tool: `init_stage_plan`. ' +
     'Decompose the user request into 2-6 crisp sequential top-level STAGES strictly within the literal scope of what the user asked. ' +
-    'Each stage has `progress_pct` (0..100 in 5% increments, starting at 0) and 1-5 concise child `steps` using boolean `done: false` (never percentages on child steps). ' +
+    'Every stage MUST start with `progress_pct: 0` (Stage 1 `status: "in_progress"`, Stages 2..N `status: "todo"`) and 1-5 concise child `steps` using boolean `done: false` (never percentages on child steps). ' +
+    'CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion (0 = not started, 100 = this stage finished), NEVER cumulative position in the overall project! ' +
     'Populate `out_of_scope` with concrete tempting rabbit-holes the worker must NOT wander into unless explicitly asked (for example, if asked only to inspect production logs, put codebase deep-dives, GitLab browsing, or running test suites in `out_of_scope`). ' +
     'Keep titles compact and in the same language as the user request.',
   parameters: Type.Object({
@@ -63,11 +69,12 @@ export const INIT_STAGE_PLAN_SPEC: StructurerToolSpec = {
 export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
   toolName: 'update_stage_progress',
   description:
-    'Update stage progress percentages (5% steps), child step boolean done flags, and optional next-stage transition guidance from newly observed worker activity without rewriting full history.',
+    'Update per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), child step boolean done flags, and optional next-stage transition guidance from newly observed worker activity without rewriting full history.',
   systemPrompt:
     'You are the Companion Stage Tracker. Observe the new worker activity stream (including any tool outputs or TodoWrite calls) and call `update_stage_progress`. ' +
     'Keep the existing stage structure stable unless new evidence clearly requires adding a step. ' +
     'Update each stage `progress_pct` in 5% increments (0, 5, 10, ..., 100) and toggle child steps `done: true/false`. ' +
+    'CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion ONLY (0 = not started, 100 = all steps in THIS stage done), NEVER cumulative milestone position across the whole plan! Any unstarted (`todo`) stage MUST have `progress_pct: 0`. ' +
     'If the worker finished the current stage or is drifting into `out_of_scope`, set `stage_transition` to a short actionable nudge telling the worker to advance to the next stage (e.g. "Stage 1 complete — move to Stage 2: ..."). ' +
     'Omit `stage_transition` when the worker is already making normal progress inside the active stage.',
   parameters: Type.Object({
@@ -334,11 +341,24 @@ export function deriveStageProgressPct(
   status: ContextRewriteSubtaskStatus,
   childDoneFlags: readonly boolean[],
 ): number {
+  const doneCount = childDoneFlags.filter(Boolean).length;
+  const allChildrenDone = childDoneFlags.length > 0 && doneCount === childDoneFlags.length;
+  const noChildrenDone = childDoneFlags.length > 0 && doneCount === 0;
+
+  if (status === 'done' || allChildrenDone) return 100;
+  // An unstarted (`todo`) stage with zero completed steps MUST be 0% — prevents cumulative
+  // milestone numbers (20%, 45%, 70%, 90%) from appearing on future stages.
+  if (status === 'todo' && doneCount === 0) return 0;
+
   const explicit = snapProgressPct(rawProgress);
-  if (explicit !== undefined) return explicit;
-  if (status === 'done') return 100;
+  if (explicit !== undefined) {
+    if (childDoneFlags.length > 0) {
+      const maxPct = noChildrenDone ? 50 : 95;
+      return Math.min(maxPct, explicit);
+    }
+    return explicit;
+  }
   if (childDoneFlags.length > 0) {
-    const doneCount = childDoneFlags.filter(Boolean).length;
     return Math.round(((doneCount / childDoneFlags.length) * 100) / 5) * 5;
   }
   return status === 'in_progress' ? 25 : 0;

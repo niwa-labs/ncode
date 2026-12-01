@@ -751,4 +751,174 @@ describe('createContextStructurerExtension', () => {
     expect(rawOff.enabled).toBe(false);
     expect(rawOff.rewriteEnabled).toBe(false);
   });
+
+  it('pushes final turn delta into Thinker on turn_end, EXCEPT skips LLM and fast-forwards to 100% when TodoWrite closes all tasks', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+
+    const { streamFn, calls } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'ST1',
+              title: 'Inspect repo',
+              status: 'in_progress',
+              progress_pct: 5,
+              steps: [{ id: 'A1', title: 'Read package.json', done: false }],
+            },
+            {
+              id: 'ST2',
+              title: 'Write summary',
+              status: 'todo',
+              // Intentionally pass bogus cumulative 70% on an unstarted todo stage to assert clamp to 0%!
+              progress_pct: 70,
+              steps: [{ id: 'A2', title: 'Reply to user', done: false }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: {
+          stages: [
+            {
+              id: 'ST1',
+              title: 'Inspect repo',
+              status: 'done',
+              progress_pct: 100,
+              steps: [{ id: 'A1', title: 'Read package.json', done: true }],
+            },
+            {
+              id: 'ST2',
+              title: 'Write summary',
+              status: 'done',
+              progress_pct: 100,
+              steps: [{ id: 'A2', title: 'Reply to user', done: true }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'ST1',
+              title: 'Second task',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'B1', title: 'Complete step', done: false }],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const committed: ContextRewriteTelemetryEvent[] = [];
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    let afterLlm: ((input: Record<string, unknown>) => unknown) | undefined;
+    let afterTool: ((input: Record<string, unknown>, signal: unknown, ctx: Record<string, unknown>) => unknown) | undefined;
+    let turnEnd: ((event: Record<string, unknown>) => Promise<void>) | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+        if (event === 'after_llm_call') afterLlm = fn;
+        if (event === 'after_tool_call') afterTool = fn;
+        if (event === 'turn_end') turnEnd = fn;
+      },
+    } as never);
+
+    // 1. Normal chain end: before_llm_call (bootstrap) -> after_llm_call (final reply) -> turn_end pushes delta to Thinker!
+    const u1 = { role: 'user', content: 'Inspect repo and write summary', timestamp: 1000 } as unknown as AgentMessage;
+    await beforeLlm!({
+      sessionId: 'sess-te-1',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [u1],
+      canonicalMessages: [u1],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(calls).toHaveLength(1);
+    const afterBootstrap = await manager.load('sess-te-1');
+    // Unstarted todo stage with bogus cumulative 70% must clamp strictly to 0%!
+    expect(afterBootstrap?.subtasks.find((s) => s.id === 'ST2')?.progressPct).toBe(0);
+
+    const a1 = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Here is the final summary of the repository.' }],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+    afterLlm!({ sessionId: 'sess-te-1', turnId: 'turn-1', message: a1, messages: [u1, a1] });
+    await turnEnd!({
+      sessionId: 'sess-te-1',
+      turnId: 'turn-1',
+      agentName: 'main',
+      workspaceDir: dir,
+      reason: 'completed',
+    });
+    expect(calls).toHaveLength(2);
+    const afterNormal = await manager.load('sess-te-1');
+    expect(afterNormal?.subtasks.every((s) => s.status === 'done')).toBe(true);
+
+    // 2. TodoWrite closes ALL tasks -> turn_end skips Thinker LLM call AND fast-forwards all stages/steps to 100%!
+    const u2 = { role: 'user', content: 'Second task closed via TodoWrite', timestamp: 2000 } as unknown as AgentMessage;
+    await beforeLlm!({
+      sessionId: 'sess-te-2',
+      turnId: 'turn-2',
+      phase: 'initial',
+      messages: [u2],
+      canonicalMessages: [u2],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(calls).toHaveLength(3);
+    const a2 = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'All done via TodoWrite.' }],
+      timestamp: 2001,
+    } as unknown as AgentMessage;
+    afterTool!(
+      {
+        toolCall: { name: 'TodoWrite' },
+        args: {
+          todos: [
+            { content: 'Read package.json', status: 'completed' },
+            { content: 'Reply to user', status: 'completed' },
+          ],
+        },
+        isError: false,
+      },
+      undefined,
+      { sessionId: 'sess-te-2', turnId: 'turn-2' },
+    );
+    afterLlm!({ sessionId: 'sess-te-2', turnId: 'turn-2', message: a2, messages: [u2, a2] });
+    await turnEnd!({
+      sessionId: 'sess-te-2',
+      turnId: 'turn-2',
+      agentName: 'main',
+      workspaceDir: dir,
+      reason: 'completed',
+    });
+    // Zero extra Thinker LLM call!
+    expect(calls).toHaveLength(3);
+    const afterToolClose = await manager.load('sess-te-2');
+    expect(afterToolClose?.subtasks.every((s) => s.status === 'done')).toBe(true);
+    expect(
+      afterToolClose?.subtasks.filter((s) => s.isStage).every((s) => s.progressPct === 100),
+    ).toBe(true);
+  });
 });
