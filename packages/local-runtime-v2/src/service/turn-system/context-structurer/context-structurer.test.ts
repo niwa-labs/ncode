@@ -1103,4 +1103,147 @@ describe('createContextStructurerExtension', () => {
     expect(afterFollowUp?.lastPlannedUserEntryId).toBe('u2');
     expect(afterFollowUp?.subtasks.some((s) => s.title === 'Follow-up deployment task')).toBe(true);
   });
+
+  it('never counts already-compacted canonicalMessages before lastRewrittenEntryId in rawTailTokens', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+    const { streamFn } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Initial work',
+              status: 'in_progress',
+              progress_pct: 50,
+              steps: [{ id: 'S1.1', title: 'Step 1', done: true }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'emit_context_nested_graph',
+        args: {
+          epics: [
+            {
+              id: 'S1',
+              title: 'Initial work',
+              status: 'done',
+              progress_pct: 100,
+              subtasks: [{ id: 'S1.1', title: 'Step 1', status: 'done', done: true }],
+            },
+          ],
+          code_relations: [],
+          dead_ends_and_do_not_repeat: [],
+          must_keep_steps: [],
+        },
+      },
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S2',
+              title: 'Follow-up stage',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S2.1', title: 'Step 2', done: false }],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const committed: ContextRewriteTelemetryEvent[] = [];
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+        NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
+        NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '1000',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    let afterLlm: ((input: Record<string, unknown>) => unknown) | undefined;
+    let turnEnd: ((event: Record<string, unknown>) => Promise<void>) | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+        if (event === 'after_llm_call') afterLlm = fn;
+        if (event === 'turn_end') turnEnd = fn;
+      },
+    } as never);
+
+    const hugeHistory = {
+      id: 'u1',
+      role: 'user',
+      content: 'X'.repeat(40_000),
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+    const reply1 = {
+      id: 'a1',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Done initial pass.' }],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+
+    await beforeLlm!({
+      sessionId: 'sess-telemetry-cap',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [hugeHistory],
+      canonicalMessages: [hugeHistory],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    afterLlm!({
+      sessionId: 'sess-telemetry-cap',
+      turnId: 'turn-1',
+      message: reply1,
+      messages: [hugeHistory, reply1],
+    });
+    await turnEnd!({
+      sessionId: 'sess-telemetry-cap',
+      turnId: 'turn-1',
+      agentName: 'main',
+      workspaceDir: dir,
+      reason: 'completed',
+    });
+
+    const rewriteEvent = committed.find((ev) => ev.kind === 'context_rewrite');
+    expect(rewriteEvent).toBeDefined();
+    // All messages up to a1 were just flushed into blocks: rawTailTokens must be 0, not ~10k!
+    expect(rewriteEvent!.payload.rawTailTokens).toBe(0);
+    expect(rewriteEvent!.payload.structuredTokens).toBeGreaterThan(0);
+
+    const followUp = {
+      id: 'u2',
+      role: 'user',
+      content: 'Short follow-up',
+      timestamp: 2000,
+    } as unknown as AgentMessage;
+    await beforeLlm!({
+      sessionId: 'sess-telemetry-cap',
+      turnId: 'turn-2',
+      phase: 'initial',
+      messages: [hugeHistory, reply1, followUp],
+      canonicalMessages: [hugeHistory, reply1, followUp],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    const stagePlanEvents = committed.filter((ev) => ev.kind === 'stage_plan');
+    const secondPlan = stagePlanEvents[stagePlanEvents.length - 1];
+    expect(secondPlan).toBeDefined();
+    // Only followUp (after lastRewrittenEntryId='a1') is raw tail; hugeHistory must be excluded.
+    expect(secondPlan!.payload.structuredTokens).toBeGreaterThan(0);
+    expect(secondPlan!.payload.rawTailTokens).toBeLessThan(100);
+  });
 });

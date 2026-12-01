@@ -854,11 +854,16 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
     density,
   );
   const modeLabel = state.contextStructurer?.mode === 'tree_fold' ? 'fold' : 'graph';
-  const rawTokens =
+  const structuredTokens = state.contextStructurer?.structuredTokens ?? 0;
+  const reportedRawTokens =
     (state.contextStructurer?.rawKeptTokens ?? 0) + (state.contextStructurer?.rawTailTokens ?? 0);
+  const rawTokens =
+    structuredTokens > 0 && used >= structuredTokens
+      ? Math.min(reportedRawTokens, Math.max(0, used - structuredTokens))
+      : reportedRawTokens;
   const breakdown =
-    density === 'full' && state.contextStructurer && (state.contextStructurer.structuredTokens ?? 0) > 0
-      ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(state.contextStructurer.structuredTokens ?? 0)} ${modeLabel}`)}${statusDot()}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens(rawTokens)} raw`)}`
+    density === 'full' && state.contextStructurer && structuredTokens > 0
+      ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(structuredTokens)} ${modeLabel}`)}${statusDot()}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens(rawTokens)} raw`)}`
       : '';
   return `${prefix} ${bar} ${numbers}${modelSuffix}${breakdown}`;
 }

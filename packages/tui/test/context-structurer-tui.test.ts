@@ -330,4 +330,43 @@ describe('context-structurer TUI surface', () => {
     expect(pStage1!.indexOf('[')).toBe(pStage2!.indexOf('['));
     expect(stagesPage).toContain('Подготовить план');
   });
+
+  it('caps Worker status-bar raw tokens to usedTokens - structuredTokens so raw never exceeds Worker total', () => {
+    const lines = new TuiStatusLine({
+      version: '0.1.4',
+      workspace: '/Users/dev/ncode',
+      homeDir: '/Users/dev',
+      runtimeStatus: 'ready',
+      model: 'minimax/MiniMax-M3.1-Flash',
+      effort: 'medium',
+      permissionMode: 'auto',
+      contextUsage: {
+        usedTokens: 79_700,
+        contextWindowTokens: 1_000_000,
+        components: [
+          { kind: 'SYSTEM_PROMPT', tokens: 12_000 },
+          { kind: 'MESSAGES', tokens: 67_700 },
+        ],
+      },
+      contextStructurer: {
+        sessionId: 'sess-cap-raw',
+        mode: 'living',
+        topology: 'nested_graph',
+        flushCount: 3,
+        rolloverCount: 0,
+        usedTokens: 15_000,
+        contextWindowTokens: 200_000,
+        structuredTokens: 7_000,
+        rawKeptTokens: 0,
+        rawTailTokens: 535_000,
+        subtasks: [],
+      },
+    }).render(140);
+
+    const rowWorker = lines.map(stripAnsi).find((l) => l.includes('Worker'));
+    expect(rowWorker).toBeDefined();
+    expect(rowWorker).toContain('79.7k/1M (8%)');
+    expect(rowWorker).toContain('7k graph · 72.7k raw');
+    expect(rowWorker).not.toContain('535k raw');
+  });
 });

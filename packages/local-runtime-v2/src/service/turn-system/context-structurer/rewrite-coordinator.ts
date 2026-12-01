@@ -219,6 +219,19 @@ function isRewriteMessage(message: AgentMessage): boolean {
   return rec.role === 'custom' && rec.customType === 'context_rewrite';
 }
 
+function estimateRewriteBlocksTokens(blocks: readonly { readonly content: string }[]): number {
+  if (blocks.length === 0) return 0;
+  return estimateTokens([
+    {
+      role: 'custom',
+      customType: 'context_rewrite',
+      content: blocks.map((b) => b.content).join('\n\n'),
+      display: false,
+      timestamp: Date.now(),
+    } as unknown as AgentMessage,
+  ]);
+}
+
 function formatMessagesDeltaForStructurer(
   messages: readonly AgentMessage[],
   startIndex: number,
@@ -518,14 +531,32 @@ export function createContextStructurerExtension(
     readonly messagesOverride?: readonly AgentMessage[];
   }): void {
     const { kind, hookInput, flush, snapshotEntryId, tokensBefore, messagesOverride } = input;
-    const activeMessages = messagesOverride ?? hookInput.canonicalMessages;
+    const activeMessages =
+      messagesOverride ??
+      latestMessagesBySession.get(hookInput.sessionId) ??
+      hookInput.messages ??
+      hookInput.canonicalMessages;
     const contextWindowTokens = hookInput.model.contextWindow || 200_000;
     const currentTokens = estimateTokens(activeMessages);
     const hasRewriteBlock = flush.state.blocks.length > 0;
-    const structuredTokens = hasRewriteBlock
-      ? estimateTokens(activeMessages.filter(isRewriteMessage))
-      : 0;
-    const rawTailTokens = Math.max(0, currentTokens - structuredTokens);
+    const hasActiveRewriteMessage = activeMessages.some(isRewriteMessage);
+    let structuredTokens = 0;
+    let rawTailTokens = currentTokens;
+    let tokensAfter = currentTokens;
+    if (hasRewriteBlock) {
+      if (hasActiveRewriteMessage) {
+        structuredTokens = estimateTokens(activeMessages.filter(isRewriteMessage));
+        rawTailTokens = Math.max(0, currentTokens - structuredTokens);
+      } else {
+        structuredTokens = estimateRewriteBlocksTokens(flush.state.blocks);
+        const tailStartIdx = resolveDeltaStartIndex(
+          activeMessages,
+          flush.state.lastRewrittenEntryId ?? null,
+        );
+        rawTailTokens = estimateTokens(activeMessages.slice(tailStartIdx));
+        tokensAfter = structuredTokens + rawTailTokens;
+      }
+    }
 
     const payload: ContextRewritePayload = {
       mode: flush.state.mode,
@@ -536,7 +567,7 @@ export function createContextStructurerExtension(
       cursorEntryId: snapshotEntryId,
       structurerSessionId: flush.state.structurerSessionId,
       tokensBefore,
-      tokensAfter: currentTokens,
+      tokensAfter,
       structuredTokens,
       rawKeptTokens: 0,
       rawTailTokens,
@@ -1358,15 +1389,13 @@ export function createContextStructurerExtension(
                 llm,
               });
               const contextWindowTokens = lastCtx.hookInput.model.contextWindow || 200_000;
-              const structuredTokens = estimateTokens([
-                {
-                  role: 'custom',
-                  customType: 'context_rewrite',
-                  content: flushed.state.blocks.map((b) => b.content).join('\n\n'),
-                  display: false,
-                  timestamp: Date.now(),
-                } as unknown as AgentMessage,
-              ]);
+              const structuredTokens = estimateRewriteBlocksTokens(flushed.state.blocks);
+              const tailStartIdx = resolveDeltaStartIndex(
+                finalMessages,
+                flushed.state.lastRewrittenEntryId ?? snapshotEntryId,
+              );
+              const rawTailTokens = estimateTokens(finalMessages.slice(tailStartIdx));
+              const tokensAfter = structuredTokens + rawTailTokens;
               const payload: ContextRewritePayload = {
                 mode: flushed.state.mode,
                 topology: flushed.state.topology,
@@ -1376,10 +1405,10 @@ export function createContextStructurerExtension(
                 cursorEntryId: snapshotEntryId,
                 structurerSessionId: flushed.state.structurerSessionId,
                 tokensBefore,
-                tokensAfter: tokensBefore,
+                tokensAfter,
                 structuredTokens,
                 rawKeptTokens: 0,
-                rawTailTokens: Math.max(0, tokensBefore - structuredTokens),
+                rawTailTokens,
                 structurerUsedTokens: flushed.state.usedTokens,
                 structurerContextWindowTokens: flushed.state.contextWindowTokens,
                 ...(flushed.state.modelId ? { structurerModelId: flushed.state.modelId } : {}),
