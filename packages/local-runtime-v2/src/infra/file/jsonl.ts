@@ -1,16 +1,28 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { constants as fsConstants, createReadStream } from 'node:fs';
+import { constants as fsConstants, createReadStream, type Stats } from 'node:fs';
 import { chmod, copyFile, link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
+import {
+  HardLinkUnsupportedError,
+  HARD_LINK_UNSUPPORTED_ERROR_CODE,
+  isHardLinkUnsupportedError,
+} from '@mavis/shared/hard-link-support';
+
 import { logger } from '../logging/index.js';
 
-const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800] as const;
-const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const STREAM_HIGH_WATER_MARK = 256 * 1024;
+export { HardLinkUnsupportedError, isHardLinkUnsupportedError };
+export const HARD_LINK_UNSUPPORTED_CODE = HARD_LINK_UNSUPPORTED_ERROR_CODE;
 
-export const HARD_LINK_UNSUPPORTED_CODE = 'HARD_LINK_UNSUPPORTED';
+// Windows reports a handle held by another process (scanner, indexer, backup) as one of these
+// codes; the holder usually lets go within a second, so wait about 1.5s in total before failing.
+const FILE_LOCK_RETRY_DELAYS_MS = [50, 100, 200, 400, 800] as const;
+const TRANSIENT_FILE_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+// `link` codes that mean the filesystem cannot create hard links: Windows reports FAT32 and exFAT
+// as EISDIR, macOS and FUSE mounts as ENOTSUP, EOPNOTSUPP or ENOSYS, and Linux vfat as EPERM; a
+// link inside one directory fails with EXDEV only where the mount refuses links. Windows also
+// reports a held file as EPERM, so that code counts only once the lock retries are exhausted.
 const HARD_LINK_UNSUPPORTED_CODES = new Set([
   'EISDIR',
   'ENOTSUP',
@@ -19,88 +31,8 @@ const HARD_LINK_UNSUPPORTED_CODES = new Set([
   'EXDEV',
   'EPERM',
 ]);
-
-export class HardLinkUnsupportedError extends Error {
-  readonly code = HARD_LINK_UNSUPPORTED_CODE;
-  readonly directoryPath: string;
-  readonly linkErrorCode: string | undefined;
-  override readonly cause: unknown;
-
-  constructor(directoryPath: string, cause?: unknown) {
-    const linkErrorCode = errorCodeOf(cause);
-    const codeDetail = linkErrorCode ? ` (${linkErrorCode})` : '';
-    super(
-      `The data directory "${directoryPath}" is on a filesystem that does not support hard links${codeDetail}. ` +
-        'NCode requires hard-link support for atomic session history storage (such as NTFS, APFS, or ext4). ' +
-        'Move your data directory to a local filesystem that supports hard links (for example, by setting MINIMAX_DATA_DIR or choosing a local drive).',
-      cause === undefined ? undefined : { cause },
-    );
-    this.name = 'HardLinkUnsupportedError';
-    this.directoryPath = directoryPath;
-    this.linkErrorCode = linkErrorCode;
-    this.cause = cause;
-  }
-}
-
-export function isHardLinkUnsupportedError(error: unknown): error is HardLinkUnsupportedError {
-  return (
-    error instanceof HardLinkUnsupportedError ||
-    (error instanceof Error &&
-      (error as { code?: unknown }).code === HARD_LINK_UNSUPPORTED_CODE)
-  );
-}
-
-type HardLinkProbeResult =
-  | { readonly kind: 'supported' }
-  | { readonly kind: 'unsupported'; readonly error: unknown }
-  | { readonly kind: 'inconclusive' };
-
-async function probeHardLinks(directoryPath: string): Promise<HardLinkProbeResult> {
-  const probePrefix = `.hard-link-probe.${process.pid}.${randomUUID()}`;
-  const probePath = join(directoryPath, probePrefix);
-  const linkPath = join(directoryPath, `${probePrefix}.link`);
-  let probeCreated = false;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    try {
-      await mkdir(directoryPath, { recursive: true });
-      handle = await open(probePath, 'wx', 0o600);
-      probeCreated = true;
-      await handle.close();
-      handle = undefined;
-    } catch {
-      if (handle) await closeBestEffort(handle);
-      return { kind: 'inconclusive' };
-    }
-    try {
-      await withTransientRetry('link-probe', linkPath, () => link(probePath, linkPath));
-      return { kind: 'supported' };
-    } catch (error) {
-      const code = errorCodeOf(error);
-      if (code !== undefined && HARD_LINK_UNSUPPORTED_CODES.has(code)) {
-        return { kind: 'unsupported', error };
-      }
-      return { kind: 'inconclusive' };
-    }
-  } finally {
-    await removeBestEffort(linkPath);
-    if (probeCreated) await removeBestEffort(probePath);
-  }
-}
-
-export async function assertDataDirSupportsHardLinks(directoryPath: string): Promise<void> {
-  const probe = await probeHardLinks(directoryPath);
-  if (probe.kind === 'unsupported') {
-    throw new HardLinkUnsupportedError(directoryPath, probe.error);
-  }
-}
-
-async function wrapHardLinkError(directoryPath: string, error: unknown): Promise<unknown> {
-  if ((await probeHardLinks(directoryPath)).kind === 'unsupported') {
-    return new HardLinkUnsupportedError(directoryPath, error);
-  }
-  return error;
-}
+/** Read and write unit for streamed JSONL; a record longer than this spans several chunks. */
+const STREAM_CHUNK_BYTES = 256 * 1024;
 
 interface AppendAttempt {
   preAppendSize?: number;
@@ -127,22 +59,61 @@ export class JsonlAppendCommitUncertainError extends Error {
   }
 }
 
+/**
+ * Decoded complete lines of one file plus the identity and samples of the bytes they cover.
+ * A trailing line without a newline is decoded on every read and never cached.
+ */
 export interface JsonlReadCache<T> {
-  bytes: Buffer;
   records: readonly T[];
+  /** File bytes covered by `records`; always ends right after a newline. */
+  size?: number;
+  identity?: JsonlCachedIdentity;
+  /** Legacy byte-buffer cache used by `readJsonl`. */
+  bytes?: Buffer;
+}
+
+export interface JsonlLineLocation {
+  readonly lineNumber: number;
+  readonly byteOffset: number;
+}
+
+interface JsonlCachedIdentity {
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  /** First and last bytes of the covered prefix, compared before it is reused. */
+  readonly head: Buffer;
+  readonly tail: Buffer;
+}
+
+export interface JsonlIncrementalRead<T> {
+  /** Immutable; the same array as the previous read when the file has not changed. */
+  readonly records: readonly T[];
+  /** Leading records reused from the previous cached read. */
+  readonly reusedCount: number;
+  /** Leading records now covered by the cache (excludes an unterminated last line). */
+  readonly cachedCount: number;
+}
+
+const JSONL_PREFIX_SAMPLE_BYTES = 4 * 1024;
+
+export function createJsonlReadCache<T>(): JsonlReadCache<T> {
+  return { records: [], size: 0 };
 }
 
 export async function readJsonl<T>(
   filePath: string,
   decode: (value: unknown) => T,
   onMalformedLine?: (line: JsonlMalformedLine) => void,
-  /** Strict private reads return immutable arrays when a cache is supplied. */
   readCache?: JsonlReadCache<T>,
   onReadBytes?: (bytes: Buffer) => void,
 ): Promise<T[]> {
-  // Tolerant readers must still report every malformed line on every read.
-  if (readCache && !onMalformedLine) return readCachedJsonl(filePath, decode, readCache, onReadBytes);
-  const contents = await readFile(filePath, 'utf-8');
+  const rawBytes = await readFile(filePath);
+  onReadBytes?.(rawBytes);
+  if (readCache?.bytes && rawBytes.equals(readCache.bytes)) {
+    return [...readCache.records];
+  }
+  const contents = rawBytes.toString('utf-8');
   const records: T[] = [];
   const lines = contents.split('\n');
   if (lines.at(-1) === '') lines.pop();
@@ -156,107 +127,206 @@ export async function readJsonl<T>(
       onMalformedLine(malformed);
     }
   }
+  if (readCache && 'bytes' in readCache) {
+    readCache.bytes = rawBytes;
+    readCache.records = Object.freeze([...records]);
+  }
   return records;
 }
 
-async function readCachedJsonl<T>(
-  filePath: string,
-  decode: (value: unknown) => T,
-  cache: JsonlReadCache<T>,
-  onReadBytes?: (bytes: Buffer) => void,
-): Promise<T[]> {
-  // Always read fresh bytes: timestamps and file size cannot prove an unchanged
-  // prefix. Compare before decoding to avoid allocating a whole-history string.
-  const bytes = await readFile(filePath);
-  onReadBytes?.(bytes);
-  if (bytes.equals(cache.bytes)) return cache.records as T[];
-  const reuse = cache.bytes.at(-1) === 10 &&
-    bytes.length >= cache.bytes.length &&
-    bytes.subarray(0, cache.bytes.length).equals(cache.bytes);
-  const records: T[] = reuse ? [...cache.records] : [];
-  let offset = reuse ? cache.bytes.length : 0;
-  const limit = 4 * 1024 * 1024;
-  let retainedEnd = offset;
-  let retainedRecords = records.length;
-  while (offset < bytes.length) {
-    const newline = bytes.indexOf(10, offset);
-    const end = newline === -1 ? bytes.length : newline;
-    try {
-      // Decode each line separately so parsed values cannot retain a string
-      // slice of an older whole file.
-      const line = bytes.toString('utf8', offset, end);
-      if (line.trim().length === 0) throw new Error('blank line');
-      records.push(decode(parseJsonLine(line)));
-    } catch (error) {
-      throw malformedLineError({
-        path: filePath, lineNo: records.length + 1, reason: errorReason(error),
-      });
-    }
-    offset = newline === -1 ? bytes.length : newline + 1;
-    if (newline !== -1 && offset <= limit) {
-      retainedEnd = offset;
-      retainedRecords = records.length;
-    }
-  }
-  if (bytes.length <= limit) {
-    cache.bytes = bytes;
-    cache.records = Object.freeze(records);
-  } else {
-    // Copy the bounded prefix so it cannot retain the entire file's buffer.
-    cache.bytes = Buffer.from(bytes.subarray(0, retainedEnd));
-    cache.records = Object.freeze(records.slice(0, retainedRecords));
-  }
-  return Object.freeze(records) as T[];
-}
-
-export interface JsonlLineLocation {
-  readonly lineNumber: number;
-  readonly byteOffset: number;
-}
-
-/** Streams a JSONL file strictly line by line without materializing all decoded records. */
-export async function forEachJsonl<T>(
+/**
+ * Strict read that visits records in file order while holding one chunk and one line at a time.
+ * Lines follow readJsonl: a trailing newline ends the file and a blank line is malformed. Returns
+ * the number of records visited.
+ */
+export async function forEachJsonlRecord<T>(
   filePath: string,
   decode: (value: unknown) => T,
   visit: (record: T, index: number, location: JsonlLineLocation) => void | Promise<void>,
 ): Promise<number> {
   let count = 0;
-  let lineNumber = 0;
   let byteOffset = 0;
-  const processLine = async (line: string): Promise<void> => {
-    lineNumber += 1;
+  const visitLine = async (line: string): Promise<void> => {
+    const lineNumber = count + 1;
+    const record = decodeCachedLine(line, decode, { path: filePath, lineNo: lineNumber });
     const location: JsonlLineLocation = { lineNumber, byteOffset };
     byteOffset += Buffer.byteLength(line, 'utf8') + 1;
-    let decoded: T;
-    try {
-      if (line.trim().length === 0) throw new Error('blank line');
-      decoded = decode(parseJsonLine(line));
-    } catch (error) {
-      throw malformedLineError({ path: filePath, lineNo: lineNumber, reason: errorReason(error) });
-    }
     count += 1;
-    await visit(decoded, count - 1, location);
+    await visit(record, count - 1, location);
   };
-  let buffered = '';
+  let pending = '';
   const stream = createReadStream(filePath, {
     encoding: 'utf8',
-    highWaterMark: STREAM_HIGH_WATER_MARK,
+    highWaterMark: STREAM_CHUNK_BYTES,
   });
   for await (const chunk of stream) {
-    buffered += String(chunk);
+    pending += String(chunk);
     let start = 0;
-    let newline = buffered.indexOf('\n');
+    let newline = pending.indexOf('\n');
     while (newline >= 0) {
-      await processLine(buffered.slice(start, newline));
+      await visitLine(pending.slice(start, newline));
       start = newline + 1;
-      newline = buffered.indexOf('\n', start);
+      newline = pending.indexOf('\n', start);
     }
-    buffered = buffered.slice(start);
+    pending = pending.slice(start);
   }
-  if (buffered.length > 0) {
-    await processLine(buffered);
-  }
+  if (pending.length > 0) await visitLine(pending);
   return count;
+}
+
+/**
+ * Strict read that decodes only bytes appended since the cached read. The cached prefix is
+ * reused when the file identity matches, the file did not shrink, an unchanged size keeps its
+ * mtime, and the first and last bytes of the prefix still match; otherwise the whole file is
+ * decoded again. The caller must serialize reads and writes of one file.
+ */
+export async function readJsonlIncrementally<T>(
+  filePath: string,
+  decode: (value: unknown) => T,
+  cache: JsonlReadCache<T>,
+): Promise<JsonlIncrementalRead<T>> {
+  const handle = await open(filePath, 'r');
+  try {
+    const info = await handle.stat();
+    const reused = await canReuseCachedPrefix(handle, info, cache);
+    const start = reused ? (cache.size ?? 0) : 0;
+    const bytes = await readFileRange(handle, start, Math.max(0, info.size - start));
+    return decodeIncrement({ filePath, decode, cache, info }, { reused, start, bytes });
+  } finally {
+    await handle.close();
+  }
+}
+
+async function canReuseCachedPrefix<T>(
+  handle: Awaited<ReturnType<typeof open>>,
+  info: Stats,
+  cache: JsonlReadCache<T>,
+): Promise<boolean> {
+  const identity = cache.identity;
+  const cachedSize = cache.size ?? 0;
+  if (!identity || cachedSize === 0) return false;
+  if (info.dev !== identity.dev || info.ino !== identity.ino || info.size < cachedSize)
+    return false;
+  if (info.size === cachedSize && info.mtimeMs !== identity.mtimeMs) return false;
+  const head = await readFileRange(handle, 0, identity.head.length);
+  if (!head.equals(identity.head)) return false;
+  const tail = await readFileRange(handle, cachedSize - identity.tail.length, identity.tail.length);
+  return tail.equals(identity.tail);
+}
+
+interface IncrementTarget<T> {
+  readonly filePath: string;
+  readonly decode: (value: unknown) => T;
+  readonly cache: JsonlReadCache<T>;
+  readonly info: Stats;
+}
+
+function decodeIncrement<T>(
+  target: IncrementTarget<T>,
+  read: { readonly reused: boolean; readonly start: number; readonly bytes: Buffer },
+): JsonlIncrementalRead<T> {
+  const { cache } = target;
+  const previous = read.reused ? cache.records : [];
+  const completeEnd = read.bytes.lastIndexOf(10) + 1;
+  const decoded = decodeLines(target, read.bytes.subarray(0, completeEnd), previous.length);
+  const cached = decoded.length === 0 ? previous : Object.freeze([...previous, ...decoded]);
+  if (completeEnd > 0 || !read.reused) {
+    rememberCachedPrefix(target, {
+      records: cached,
+      previousIdentity: read.reused ? cache.identity : undefined,
+      covered: read.bytes.subarray(0, completeEnd),
+      size: read.start + completeEnd,
+    });
+  }
+  if (completeEnd === read.bytes.length) {
+    return { records: cached, reusedCount: previous.length, cachedCount: cached.length };
+  }
+  const trailing = decodeCachedLine(read.bytes.toString('utf8', completeEnd), target.decode, {
+    path: target.filePath,
+    lineNo: cached.length + 1,
+  });
+  return {
+    records: Object.freeze([...cached, trailing]),
+    reusedCount: previous.length,
+    cachedCount: cached.length,
+  };
+}
+
+function decodeLines<T>(target: IncrementTarget<T>, bytes: Buffer, lineOffset: number): T[] {
+  const records: T[] = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    const end = bytes.indexOf(10, offset);
+    // Decode each line separately so values cannot retain whole-file strings. On real histories
+    // the decoded records then take about 1.1x the file bytes; decoding the whole file as one
+    // string and splitting it measured about 3x.
+    records.push(
+      decodeCachedLine(bytes.toString('utf8', offset, end), target.decode, {
+        path: target.filePath,
+        lineNo: lineOffset + records.length + 1,
+      }),
+    );
+    offset = end + 1;
+  }
+  return records;
+}
+
+function rememberCachedPrefix<T>(
+  target: IncrementTarget<T>,
+  prefix: {
+    readonly records: readonly T[];
+    readonly previousIdentity: JsonlCachedIdentity | undefined;
+    readonly covered: Buffer;
+    readonly size: number;
+  },
+): void {
+  const previousHead = prefix.previousIdentity?.head ?? Buffer.alloc(0);
+  const previousTail = prefix.previousIdentity?.tail ?? Buffer.alloc(0);
+  target.cache.records = prefix.records;
+  target.cache.size = prefix.size;
+  target.cache.identity = {
+    dev: target.info.dev,
+    ino: target.info.ino,
+    mtimeMs: target.info.mtimeMs,
+    // Copy the samples so the cache never retains the read buffer.
+    // Concatenate at most one sample of new bytes so a full read is never copied whole.
+    head: Buffer.concat([
+      previousHead,
+      prefix.covered.subarray(0, JSONL_PREFIX_SAMPLE_BYTES - previousHead.length),
+    ]),
+    tail: Buffer.concat([
+      previousTail,
+      prefix.covered.subarray(-JSONL_PREFIX_SAMPLE_BYTES),
+    ]).subarray(-JSONL_PREFIX_SAMPLE_BYTES),
+  };
+}
+
+async function readFileRange(
+  handle: Awaited<ReturnType<typeof open>>,
+  position: number,
+  length: number,
+): Promise<Buffer> {
+  const contents = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(contents, offset, length - offset, position + offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return offset === length ? contents : contents.subarray(0, offset);
+}
+
+function decodeCachedLine<T>(
+  line: string,
+  decode: (value: unknown) => T,
+  location: { path: string; lineNo: number },
+): T {
+  try {
+    if (line.trim().length === 0) throw new Error('blank line');
+    return decode(parseJsonLine(line));
+  } catch (error) {
+    throw malformedLineError({ ...location, reason: errorReason(error) });
+  }
 }
 
 function parseJsonLine(line: string): unknown {
@@ -421,16 +491,24 @@ export async function publishJsonlIfAbsent(
   );
 }
 
-/** Publishes an existing file by cloning/copying to a same-directory staging path and hard-linking. */
-export async function publishCopiedFileIfAbsent(
+/**
+ * Publishes a byte copy of an existing file only when the target is absent. The copy shares
+ * storage where the filesystem supports copy-on-write; elsewhere Node copies the bytes.
+ */
+export async function publishFileCopyIfAbsent(
   sourcePath: string,
-  targetPath: string,
+  filePath: string,
   validateTemporary?: (temporaryPath: string) => void | Promise<void>,
 ): Promise<FilePublicationOutcome> {
   return publishStagedFileIfAbsent(
-    targetPath,
+    filePath,
     async (stagingPath) => {
-      await copyFile(sourcePath, stagingPath, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      await copyFile(
+        sourcePath,
+        stagingPath,
+        fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE,
+      );
+      // A copy inherits the source mode; publication keeps the private mode every writer uses.
       await chmod(stagingPath, 0o600);
       await syncFile(stagingPath);
     },
@@ -448,31 +526,83 @@ async function publishFileIfAbsentWithLabel(
   return publishStagedFileIfAbsent(
     filePath,
     async (stagingPath) => {
-      let handle: Awaited<ReturnType<typeof open>> | undefined;
+      const handle = await open(stagingPath, 'wx', 0o600);
       try {
-        handle = await open(stagingPath, 'wx', 0o600);
-        const { bytesWritten } = await handle.write(payload);
-        if (bytesWritten !== payload.length) {
-          throw new Error(
-            `Short ${label} publication: wrote ${bytesWritten} of ${payload.length} bytes`,
-          );
-        }
+        await writeInOneCall(handle, payload, label);
         await handle.sync();
-        await handle.close();
-        handle = undefined;
       } catch (error) {
-        if (handle) await closeBestEffort(handle);
+        await closeBestEffort(handle);
         throw error;
       }
+      await handle.close();
     },
     validateTemporary,
     label,
   );
 }
 
+/**
+ * Fails fast when the filesystem of a directory cannot create hard links, which the first
+ * publication of every file in this module needs. A probe that cannot create its own file, or
+ * whose link fails for a reason other than missing hard-link support, is inconclusive and returns,
+ * so the real write reports that failure instead.
+ */
+export async function assertHardLinkPublicationSupported(directoryPath: string): Promise<void> {
+  const probe = await probeHardLinkPublication(directoryPath);
+  if (probe.kind === 'unsupported') throw new HardLinkUnsupportedError(directoryPath, probe.error);
+}
+
+type HardLinkProbe =
+  | { readonly kind: 'supported' }
+  | { readonly kind: 'inconclusive' }
+  | { readonly kind: 'unsupported'; readonly error: unknown };
+
+/**
+ * Windows reports a filesystem without hard links and a file another process briefly holds with
+ * overlapping errno codes such as EPERM, so a failed publication link is blamed on the filesystem
+ * only when a fresh probe in the same directory fails as well.
+ */
+async function explainLinkFailure(directoryPath: string, linkError: unknown): Promise<unknown> {
+  const probe = await probeHardLinkPublication(directoryPath);
+  return probe.kind === 'unsupported'
+    ? new HardLinkUnsupportedError(directoryPath, linkError)
+    : linkError;
+}
+
+/** Creates a private file, links it, and removes both; the link waits out a transient lock. */
+async function probeHardLinkPublication(directoryPath: string): Promise<HardLinkProbe> {
+  const sourcePath = join(directoryPath, `.hard-link-probe.${process.pid}.${randomUUID()}`);
+  const linkPath = `${sourcePath}.link`;
+  try {
+    try {
+      await mkdir(directoryPath, { recursive: true });
+      const handle = await open(sourcePath, 'wx', 0o600);
+      await handle.close();
+    } catch {
+      return { kind: 'inconclusive' };
+    }
+    try {
+      await withFileLockRetries('link-probe', linkPath, () => link(sourcePath, linkPath));
+      return { kind: 'supported' };
+    } catch (error) {
+      // EIO, ENOENT, a full disk, or EBUSY/EACCES past the lock retries says nothing about links.
+      return linkErrorMeansNoHardLinks(error)
+        ? { kind: 'unsupported', error }
+        : { kind: 'inconclusive' };
+    }
+  } finally {
+    await removeBestEffort(linkPath);
+    await removeBestEffort(sourcePath);
+  }
+}
+
+/**
+ * The staging file is private, durable, and in the target directory. Publication uses an
+ * atomic hard link so a racing target is authoritative and is never overwritten.
+ */
 async function publishStagedFileIfAbsent(
   filePath: string,
-  populateStaging: (stagingPath: string) => Promise<void>,
+  createStaging: (stagingPath: string) => Promise<void>,
   validateTemporary: ((temporaryPath: string) => void | Promise<void>) | undefined,
   label: string,
 ): Promise<FilePublicationOutcome> {
@@ -486,7 +616,7 @@ async function publishStagedFileIfAbsent(
   let outcome: 'published' | 'already-exists' | undefined;
   let failure: unknown;
   try {
-    await populateStaging(stagingPath);
+    await createStaging(stagingPath);
     if (validateTemporary) {
       await validateTemporary(stagingPath);
       await syncFile(stagingPath);
@@ -495,18 +625,31 @@ async function publishStagedFileIfAbsent(
       await link(stagingPath, filePath);
       outcome = 'published';
     } catch (error) {
-      if (!hasErrorCode(error, 'EEXIST')) throw await wrapHardLinkError(parentPath, error);
+      if (!hasErrorCode(error, 'EEXIST')) throw await explainLinkFailure(parentPath, error);
       outcome = 'already-exists';
     }
   } catch (error) {
     failure = error;
   } finally {
+    // The staging name is unique to this call, so removing it never touches another writer.
     await removeBestEffort(stagingPath);
   }
   await syncDirectoryBestEffort(parentPath);
   if (failure !== undefined) throw failure;
   if (outcome === undefined) throw new Error(`${label} publication produced no outcome`);
   return outcome;
+}
+
+/** Writes the payload in one call; a short write fails the publication and is not resumed. */
+async function writeInOneCall(
+  handle: Awaited<ReturnType<typeof open>>,
+  payload: Buffer,
+  label: string,
+): Promise<void> {
+  const { bytesWritten } = await handle.write(payload);
+  if (bytesWritten !== payload.length) {
+    throw new Error(`Short ${label} publication: wrote ${bytesWritten} of ${payload.length} bytes`);
+  }
 }
 
 function errorReason(error: unknown): string {
@@ -606,7 +749,8 @@ async function openExistingAppendTarget(
 ): Promise<Awaited<ReturnType<typeof open>> | undefined> {
   try {
     // String append flags include O_CREAT; numeric flags let an absent target take the staged path.
-    return await withTransientRetry('append-open', filePath, () =>
+    // Nothing has been written yet, so waiting out a held target cannot duplicate records.
+    return await withFileLockRetries('append-open', filePath, () =>
       open(filePath, fsConstants.O_RDWR | fsConstants.O_APPEND),
     );
   } catch (error) {
@@ -619,7 +763,8 @@ async function openExistingAppendTarget(
  * Publishes a fully durable initial payload without ever exposing an empty target.
  * Hard-link creation is atomic and fails with EEXIST instead of replacing a racing target.
  * Node has no cross-platform unlink-by-handle or rename-no-replace API, so macOS/Windows
- * filesystems that reject hard links fail conservatively before the authoritative path exists.
+ * filesystems that reject hard links fail conservatively before the authoritative path exists,
+ * with an error that names the directory once a probe confirms the limitation.
  */
 async function publishInitialJsonl(filePath: string, payload: Buffer): Promise<boolean> {
   const parentPath = dirname(filePath);
@@ -645,7 +790,7 @@ async function publishInitialJsonl(filePath: string, payload: Buffer): Promise<b
       await link(stagingPath, filePath);
     } catch (error) {
       if (hasErrorCode(error, 'EEXIST')) return false;
-      throw await wrapHardLinkError(parentPath, error);
+      throw await explainLinkFailure(parentPath, error);
     }
     return true;
   } finally {
@@ -737,86 +882,82 @@ async function syncFile(filePath: string): Promise<void> {
 }
 
 function hasErrorCode(error: unknown, code: string): boolean {
-  return errorCodeOf(error) === code;
-}
-
-function errorCodeOf(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === 'string' && code.length > 0 ? code : undefined;
-}
-
-type TransientFileOperation = 'rename' | 'append-open' | 'link-probe';
-
-interface TransientFileContentionEvent {
-  readonly operation: TransientFileOperation;
-  readonly filePath: string;
-  readonly code: string | undefined;
-  readonly attempts: number;
-  readonly waitedMs: number;
-  readonly outcome: 'recovered' | 'exhausted' | 'failed';
+  return (
+    typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === code
+  );
 }
 
 async function renameWithRetries(temporaryPath: string, filePath: string): Promise<void> {
-  await withTransientRetry('rename', filePath, () => rename(temporaryPath, filePath));
+  await withFileLockRetries('rename', filePath, () => rename(temporaryPath, filePath));
 }
 
-async function withTransientRetry<T>(
-  operation: TransientFileOperation,
+async function withFileLockRetries<T>(
+  operation: FileLockRetry['operation'],
   filePath: string,
-  action: () => Promise<T>,
+  run: () => Promise<T>,
 ): Promise<T> {
   let waitedMs = 0;
-  let lastCode: string | undefined;
+  let lockCode: string | undefined;
   for (let attempt = 1; ; attempt += 1) {
+    const retry = (outcome: FileLockRetry['outcome'], code: string | undefined) => ({
+      operation,
+      filePath,
+      code,
+      attempts: attempt,
+      waitedMs,
+      outcome,
+    });
     try {
-      const result = await action();
-      logTransientFileContention({
-        operation,
-        filePath,
-        code: lastCode,
-        attempts: attempt,
-        waitedMs,
-        outcome: 'recovered',
-      });
+      const result = await run();
+      logFileLockRetry(retry('recovered', lockCode));
       return result;
     } catch (error) {
-      const code = transientErrorCode(error);
-      const delayMs = code === undefined ? undefined : RENAME_RETRY_DELAYS_MS[attempt - 1];
+      const code = transientFileLockCode(error);
+      const delayMs = code === undefined ? undefined : FILE_LOCK_RETRY_DELAYS_MS[attempt - 1];
       if (delayMs === undefined) {
-        logTransientFileContention({
-          operation,
-          filePath,
-          code: code ?? lastCode,
-          attempts: attempt,
-          waitedMs,
-          outcome: code ? 'exhausted' : 'failed',
-        });
+        logFileLockRetry(retry(code ? 'exhausted' : 'failed', code ?? lockCode));
         throw error;
       }
-      lastCode = code;
+      lockCode = code;
       await sleep(delayMs);
       waitedMs += delayMs;
     }
   }
 }
 
-function transientErrorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === 'string' && TRANSIENT_RENAME_CODES.has(code) ? code : undefined;
+interface FileLockRetry {
+  readonly operation: 'append-open' | 'link-probe' | 'rename';
+  readonly filePath: string;
+  /** Last lock code seen; a `failed` wait ended on a different, non-transient error. */
+  readonly code: string | undefined;
+  readonly attempts: number;
+  readonly waitedMs: number;
+  readonly outcome: 'recovered' | 'exhausted' | 'failed';
 }
 
-function logTransientFileContention(event: TransientFileContentionEvent): void {
-  if (event.code === undefined) return;
+function linkErrorMeansNoHardLinks(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code !== undefined && HARD_LINK_UNSUPPORTED_CODES.has(code);
+}
+
+function transientFileLockCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code !== undefined && TRANSIENT_FILE_LOCK_CODES.has(code) ? code : undefined;
+}
+
+/** Logs one line per wait; an operation that never met a lock logs nothing. */
+function logFileLockRetry(retry: FileLockRetry): void {
+  if (retry.code === undefined) return;
   logger.warn(
     {
-      operation: event.operation,
-      code: event.code,
-      attempts: event.attempts,
-      waited_ms: event.waitedMs,
-      outcome: event.outcome,
-      file: basename(event.filePath),
+      operation: retry.operation,
+      code: retry.code,
+      attempts: retry.attempts,
+      waited_ms: retry.waitedMs,
+      outcome: retry.outcome,
+      file: basename(retry.filePath),
     },
     '[jsonl] file held by another process',
   );
@@ -861,3 +1002,7 @@ async function syncDirectoryBestEffort(directoryPath: string): Promise<void> {
     }
   }
 }
+
+export const assertDataDirSupportsHardLinks = assertHardLinkPublicationSupported;
+export const publishCopiedFileIfAbsent = publishFileCopyIfAbsent;
+export const forEachJsonl = forEachJsonlRecord;

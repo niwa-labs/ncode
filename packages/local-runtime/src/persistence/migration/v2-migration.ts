@@ -69,6 +69,7 @@ export interface V2MigrationDbIdentity {
 const MANIFEST_PREFIX = 'current-local-runtime';
 const ASSET_REF_MIGRATION_VERSION = 1;
 const ASSET_REF_MIGRATION_CURRENT_SKIP = 'sqlite:asset-refs:migration-current';
+const ROW_KEY_PAGE_SIZE = 1000;
 const RESERVED_RECONCILE_TABLES = new Set(['local_runtime_schema_migrations']);
 const REQUIRED_LOCAL_RUNTIME_TABLES = getLocalRuntimeSqliteTableRoleLegend().tables.map(
   (entry) => entry.table,
@@ -504,26 +505,21 @@ function migrateJsonRows(
   },
 ): number {
   if (!tableExists(db, input.table)) return 0;
-  // Page by the primary key instead of materializing the table: a legacy
-  // profile can hold gigabytes of message rows (the OOM repro was a 4 GB
-  // runtime-state.sqlite), and `.all()` on the whole table reached the heap
-  // limit before the first update. Pages are bounded (200 rows), so memory
-  // no longer depends on history size.
-  const select = db.prepare(
-    `SELECT ${input.idColumn} AS id, ${input.jsonColumn} AS data, ${input.sessionColumn} AS sessionId FROM ${input.table} WHERE ${input.idColumn} > ? ORDER BY ${input.idColumn} LIMIT 200`,
+  const selectRow = db.prepare(
+    `SELECT ${input.jsonColumn} AS data, ${input.sessionColumn} AS sessionId FROM ${input.table} WHERE ${input.idColumn} = ?`,
   );
-  const update = db.prepare(
+  const updateRow = db.prepare(
     `UPDATE ${input.table} SET ${input.jsonColumn} = ? WHERE ${input.idColumn} = ?`,
   );
   let updated = 0;
-  let cursor: number | string = -1;
-  for (;;) {
-    const rows = select.all(cursor) as Array<{ id: number | string; data: string; sessionId: string }>;
-    if (rows.length === 0) break;
-    for (const row of rows) {
-      cursor = row.id;
+  forEachAttachmentRowKey(
+    db,
+    { table: input.table, keyColumn: input.idColumn, jsonColumns: [input.jsonColumn] },
+    (id) => {
+      const row = selectRow.get(id) as { data: string; sessionId: string } | undefined;
+      if (!row) return;
       const parsed = parseJsonRecord(row.data);
-      if (parsed === undefined) continue;
+      if (parsed === undefined) return;
       const result = migrateAttachmentRefs(
         parsed,
         input.dataDir,
@@ -532,12 +528,40 @@ function migrateJsonRows(
         row.sessionId,
         input.migratedAssets,
       );
-      if (!result.changed) continue;
-      update.run(JSON.stringify(result.value), row.id);
+      if (!result.changed) return;
+      updateRow.run(JSON.stringify(result.value), id);
       updated += result.updated;
-    }
-  }
+    },
+  );
   return updated;
+}
+
+function forEachAttachmentRowKey(
+  db: DatabaseLike,
+  input: { table: string; keyColumn: string; jsonColumns: readonly string[] },
+  visit: (key: number | string) => void,
+): void {
+  const mentionsAttachments = input.jsonColumns
+    .map((column) => `instr(${column}, '"attachments"') > 0`)
+    .join(' OR ');
+  const select = `SELECT ${input.keyColumn} AS rowKey FROM ${input.table}`;
+  const order = `ORDER BY ${input.keyColumn} LIMIT ?`;
+  const selectFirstPage = db.prepare(`${select} WHERE (${mentionsAttachments}) ${order}`);
+  const selectNextPage = db.prepare(
+    `${select} WHERE ${input.keyColumn} > ? AND (${mentionsAttachments}) ${order}`,
+  );
+  let cursor: number | string | undefined;
+  for (;;) {
+    const page = (
+      cursor === undefined
+        ? selectFirstPage.all(ROW_KEY_PAGE_SIZE)
+        : selectNextPage.all(cursor, ROW_KEY_PAGE_SIZE)
+    ) as Array<{ rowKey: number | string }>;
+    const last = page.at(-1);
+    if (!last) return;
+    cursor = last.rowKey;
+    for (const row of page) visit(row.rowKey);
+  }
 }
 
 function migratePackedMessageRows(
@@ -548,21 +572,25 @@ function migratePackedMessageRows(
   migratedAssets: Map<string, LocalRuntimeAssetRecord>,
 ): number {
   if (!tableExists(db, 'local_runtime_messages')) return 0;
-  // Keyed pages, same OOM rationale as migrateJsonRows: the packed history of
-  // a large legacy profile must never be materialized in one array.
-  const select = db.prepare(
-    'SELECT session_id AS sessionId, display_messages_json AS displayMessages, pi_history_json AS piHistory FROM local_runtime_messages WHERE session_id > ? ORDER BY session_id LIMIT 50',
+  const selectRow = db.prepare(
+    'SELECT display_messages_json AS displayMessages, pi_history_json AS piHistory FROM local_runtime_messages WHERE session_id = ?',
   );
-  const update = db.prepare(
+  const updateRow = db.prepare(
     'UPDATE local_runtime_messages SET display_messages_json = ?, pi_history_json = ? WHERE session_id = ?',
   );
   let updated = 0;
-  let cursor = '';
-  for (;;) {
-    const rows = select.all(cursor) as Array<{ sessionId: string; displayMessages: string; piHistory: string }>;
-    if (rows.length === 0) break;
-    for (const row of rows) {
-      cursor = row.sessionId;
+  forEachAttachmentRowKey(
+    db,
+    {
+      table: 'local_runtime_messages',
+      keyColumn: 'session_id',
+      jsonColumns: ['display_messages_json', 'pi_history_json'],
+    },
+    (sessionId) => {
+      const row = selectRow.get(sessionId) as
+        | { displayMessages: string; piHistory: string }
+        | undefined;
+      if (!row) return;
       const displayMessages = parseJsonRecord(row.displayMessages);
       const piHistory = parseJsonRecord(row.piHistory);
       let changed = false;
@@ -573,7 +601,7 @@ function migratePackedMessageRows(
           dataDir,
           nowMs,
           errors,
-          row.sessionId,
+          String(sessionId),
           migratedAssets,
         );
         changed = changed || result.changed;
@@ -586,18 +614,18 @@ function migratePackedMessageRows(
           dataDir,
           nowMs,
           errors,
-          row.sessionId,
+          String(sessionId),
           migratedAssets,
         );
         changed = changed || result.changed;
         rowUpdated += result.updated;
         row.piHistory = JSON.stringify(result.value);
       }
-      if (!changed) continue;
-      update.run(row.displayMessages, row.piHistory, row.sessionId);
+      if (!changed) return;
+      updateRow.run(row.displayMessages, row.piHistory, String(sessionId));
       updated += rowUpdated;
-    }
-  }
+    },
+  );
   return updated;
 }
 

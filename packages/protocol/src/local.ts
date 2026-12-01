@@ -328,6 +328,7 @@ export interface SessionToolCallView {
   toolCallArgs?: string;
   toolCallResultData?: string;
   pluginProvenances?: PluginCapabilityProvenance[];
+  toolCallResultOriginalBytes?: number;
 }
 
 export interface SessionMessageUsageView {
@@ -337,6 +338,18 @@ export interface SessionMessageUsageView {
   outputTokens?: number;
   cacheRead?: number;
   cacheWrite?: number;
+}
+
+export interface SessionMessageContextUsageComponentView {
+  kind?: string;
+  tokens?: number;
+}
+
+export interface SessionMessageContextUsageView {
+  contextWindowTokens?: number;
+  usedTokens?: number;
+  totalCountSource?: string;
+  components?: SessionMessageContextUsageComponentView[];
 }
 
 export interface SessionMessageActionCapabilities {
@@ -385,6 +398,13 @@ export interface SessionConversationCapabilities {
   rewind: boolean;
 }
 
+export interface SessionFeatures {
+  backgroundTasks?: boolean;
+  manualCompaction?: boolean;
+  sessionUsage?: boolean;
+  questionnaireContextImages?: boolean;
+}
+
 export interface SessionForkOriginView {
   sourceSessionId: string;
   sourceMessageId: string;
@@ -423,6 +443,7 @@ export interface SessionMessageView {
   actions?: SessionMessageActionCapabilities;
   forkOrigin?: SessionForkOriginView;
   memoryReferences?: MemoryReferenceView[];
+  contextUsage?: SessionMessageContextUsageView;
 }
 
 export interface QueryCollapseView {
@@ -452,6 +473,9 @@ export interface GetMessagesInput {
   id: string;
   limit?: number;
   before?: string;
+  source?: string;
+  systemEventsOnly?: boolean;
+  toolResultInlineBytes?: number;
   includeAttachmentReadUrls?: boolean;
 }
 
@@ -737,6 +761,14 @@ export interface ModelInfoView {
   thinking?: ModelThinkingInput;
 }
 
+export interface SessionAdvisorView {
+  enabled: boolean;
+  providerId?: string;
+  modelId?: string;
+  thinking?: ModelThinkingInput;
+  contextLimit?: number;
+}
+
 export interface SessionStatusInfoView {
   statusType?: SessionStatusView;
   message?: string;
@@ -808,6 +840,9 @@ export interface SessionInfoView {
   conversationCapabilities?: SessionConversationCapabilities;
   memoryPolicy?: SessionMemoryPolicyView;
   collaboration?: SessionCollaborationView;
+  projectId?: number;
+  advisor?: SessionAdvisorView;
+  features?: SessionFeatures;
 }
 
 export interface SessionTreeChildView {
@@ -1219,6 +1254,9 @@ export interface PluginMarketplaceSummary {
   category?: MarketplaceCategory;
   darkIconUrl?: string;
   installationPolicy?: PluginInstallationPolicy;
+  marketplace?: string;
+  nameOwner?: string;
+  unavailableReason?: string;
 }
 
 export interface PluginMarketplaceDetail {
@@ -1291,6 +1329,9 @@ export interface InstalledPluginSummary {
   category?: MarketplaceCategory;
   darkIconUrl?: string;
   installationPolicy?: PluginInstallationPolicy;
+  marketplace?: string;
+  nameOwner?: string;
+  unavailableReason?: string;
 }
 
 export interface ListMarketplacePluginsInput {
@@ -1817,6 +1858,15 @@ export interface GetQuestionnaireResult {
   dismissedAt?: number;
 }
 
+export interface LocalMcpOAuthConfig {
+  clientId?: string;
+  scopes?: string[];
+  callbackPort?: number;
+  callbackHost?: string;
+  authServerMetadataUrl?: string;
+  clientSecretConfigured?: boolean;
+}
+
 export interface LocalMcpServerSummary {
   name: string;
   enabled: boolean;
@@ -1824,6 +1874,7 @@ export interface LocalMcpServerSummary {
   description?: string;
   configJson: string;
   endpoint?: string;
+  authState?: string;
 }
 
 export interface ListLocalMcpServersInput {
@@ -1832,4 +1883,48 @@ export interface ListLocalMcpServersInput {
 
 export interface ListLocalMcpServersResult {
   servers: LocalMcpServerSummary[];
+}
+
+export interface SelectAdvisorModelInput {
+  enabled: boolean;
+  providerId?: string;
+  modelId?: string;
+  sessionId?: string;
+  thinking?: ModelThinkingInput;
+  contextLimit?: number;
+}
+
+export interface SelectAdvisorModelResult {
+  advisor?: SessionAdvisorView;
+}
+
+export interface ApiKeyRest {
+  reason: string;
+  status?: number;
+  until: number;
+}
+
+export interface ApiKeyProbe {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  ms?: number;
+  modelId?: string;
+  at: number;
+}
+
+export interface ApiKeyInfo {
+  id: string;
+  name?: string;
+  masked: string;
+  enabled: boolean;
+  rest?: ApiKeyRest;
+  lastProbe?: ApiKeyProbe;
+}
+
+export interface ApiKeyDraft {
+  id?: string;
+  name?: string;
+  key?: string;
+  enabled: boolean;
 }

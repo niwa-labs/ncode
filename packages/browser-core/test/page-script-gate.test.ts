@@ -184,7 +184,7 @@ describe('page-script-gate & WriteLedger', () => {
 
     // A read action clears the unverified write marker.
     const dialog = await session.execute('get_js_dialog', {});
-    expect(dialog).toMatchObject({ success: true, open: false });
+    expect(dialog).toMatchObject({ success: true, dialog: null });
     session.dispose();
   });
 });

@@ -57,6 +57,7 @@ export const GLOBAL_EVENT_ROUTES = {
 	'session.publish_conflict': 'session',
 	'permission.ask': 'session',
 	'permission.resolved': 'session',
+	'questionnaire.state': 'session',
 	'questionnaire.ask': 'session',
 	'questionnaire.dismiss': 'session',
 	'questionnaire.superseded': 'session',
@@ -66,10 +67,12 @@ export const GLOBAL_EVENT_ROUTES = {
 	'thread_goal.cleared': 'session',
 	'thread_goal.objective_updated_steering': 'session',
 	'workspace.git.changed': 'session',
+	'subagent.execution': 'session',
 	'turn.prompt_suggestion.status': 'session',
 	'turn.prompt_suggestion.generated': 'session',
 	'mcp.auth_required': 'catalog',
 	'mcp.auth_updated': 'catalog',
+	'content.review.slow': 'session',
 } as const satisfies Record<GlobalEventType, GlobalEventRoute>;
 
 /** Classify one event type; `'unknown'` types follow the fail-open rule. */

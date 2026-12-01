@@ -1,4 +1,4 @@
-import type { AskQuestionnaireRequest } from "./questionnaire.js";
+import type { AskQuestionnaireRequest, AskQuestionnaireState } from "./questionnaire.js";
 import type { SessionLLMRetryEventPayload } from "./llm-retry-event.js";
 
 // Contract admission rules: ./global-events/README.md
@@ -30,6 +30,7 @@ export const GLOBAL_EVENT_TYPES = [
   "permission.resolved",
   "config.permission_mode.changed",
   "config.browser_use_tooling.changed",
+  "questionnaire.state",
   "questionnaire.ask",
   "questionnaire.dismiss",
   "questionnaire.superseded",
@@ -42,8 +43,10 @@ export const GLOBAL_EVENT_TYPES = [
   "thread_goal.cleared",
   "thread_goal.objective_updated_steering",
   "workspace.git.changed",
+  "subagent.execution",
   "mcp.auth_required",
   "mcp.auth_updated",
+  "content.review.slow",
 ] as const satisfies readonly (keyof GlobalEventPayloadMap)[];
 
 export type GlobalEventType = keyof GlobalEventPayloadMap;
@@ -55,6 +58,32 @@ export interface CompactionTokenUsage {
   cacheWriteTokens: number;
   totalTokens: number;
   incomplete: boolean;
+}
+
+export interface CompactionEventDisplay {
+  display?: false;
+}
+
+export type GlobalMcpAuthState =
+  | "unknown"
+  | "not_required"
+  | "static"
+  | "needs_auth"
+  | "authorizing"
+  | "authorized"
+  | "needs_reauth"
+  | "failed";
+
+export type GlobalMcpAuthAttemptOutcome = "authorized" | "failed" | "cancelled" | "expired";
+
+export interface GlobalMcpAuthTarget {
+  kind: "user" | "project" | "plugin";
+  serverName: string;
+  pluginName?: string;
+  pluginMarketplace?: string;
+  pluginSource?: string;
+  sessionId?: string;
+  workspaceRoot?: string;
 }
 
 /** Correlated event name + payload emitted by backend product-event producers. */
@@ -81,6 +110,9 @@ type SessionTerminalPayload<
   agentName: string;
   turnId: string;
   status: Status;
+  goalId?: string;
+  waitingForUser?: boolean;
+  hasNextStepCard?: true;
   taskId?: string;
   source?: SessionTerminalSource;
   date?: string;
@@ -97,8 +129,10 @@ export type GlobalThreadGoalStatusReason =
   | "complete(user_requested)"
   | "paused(user_requested)"
   | "paused(retracted)"
+  | "paused(message_undelivered)"
   | "paused(infra_retryable)"
   | "paused(accounting_unavailable)"
+  | "paused(questionnaire_failed)"
   | "paused(verifier_unavailable)"
   | "paused(route_unavailable)"
   | "paused(verifier_timeout)"
@@ -243,6 +277,7 @@ export type GlobalEventPayloadMap = {
     variant?: string | null;
     thinking?: { effort?: string } | null;
     contextLimit?: number | null;
+    replacedFrom?: { providerId: string; modelId: string; reason?: "unavailable" };
   };
   "session.interaction_mode.changed": {
     sessionId: string;
@@ -295,7 +330,7 @@ export type GlobalEventPayloadMap = {
     errorSource?: string;
     error?: string;
   };
-  "session.compaction.started": { sessionId: string; compactionId: string };
+  "session.compaction.started": { sessionId: string; compactionId: string } & CompactionEventDisplay;
   "session.compaction.progress": {
     sessionId: string;
     progressId: string;
@@ -309,12 +344,12 @@ export type GlobalEventPayloadMap = {
     tokensBefore: number;
     tokensAfter: number;
     tokenUsage?: CompactionTokenUsage;
-  };
+  } & CompactionEventDisplay;
   "session.compaction.failed": {
     sessionId: string;
     compactionId: string;
     tokenUsage?: CompactionTokenUsage;
-  };
+  } & CompactionEventDisplay;
   "session.llm_retry": SessionLLMRetryEventPayload;
   /**
    * W1 §3.4: the durable→jsonl publisher hit a foreign-rewrite conflict — the
@@ -343,6 +378,12 @@ export type GlobalEventPayloadMap = {
     ruleContents: string[];
     toolInput?: string;
     toolDescription?: string;
+    /** Parent run_code id for a PTC child request. */
+    parentToolCallId?: string;
+    /** Model-provided outer run_code description, displayed by current Desktop UI. */
+    parentToolDescription?: string;
+    /** Denial stops only the enclosing PTC program, never the entire Turn. */
+    stopPtcOnDeny?: boolean;
     reason: string;
     allowAlwaysSupported: boolean;
     createdAt: number;
@@ -361,6 +402,12 @@ export type GlobalEventPayloadMap = {
       | "off";
   };
   "config.browser_use_tooling.changed": { browserUseTooling: boolean };
+  "questionnaire.state": {
+    requestId: string;
+    sessionId: string;
+    agentName?: string;
+    state: AskQuestionnaireState;
+  };
   "questionnaire.ask": {
     requestId: string;
     sessionId: string;
@@ -409,7 +456,8 @@ export type GlobalEventPayloadMap = {
   };
   "content.retry.exceeded": {
     sessionId: string;
-    variant: "content" | "network" | "auth";
+    turnId?: string;
+    variant: "content" | "network" | "auth" | "reply";
     lastUserMsgId?: string;
   };
   "rotation.completed": {
@@ -432,6 +480,18 @@ export type GlobalEventPayloadMap = {
     snapshotId: string;
     kind: "workspace" | "repository";
     reason: "watcher" | "watcher-error" | "mutation" | "manual";
+  };
+  "subagent.execution": {
+    eventType: "subagent.execution";
+    sessionId: string;
+    msgId: string;
+    timestamp: number;
+    parent_session_id: string;
+    child_session_id: string;
+    turn_id: string;
+    agent_name: string;
+    agent_display_name?: string;
+    status: "started" | "completed" | "failed" | "aborted" | "interrupted";
   };
   "mcp.auth_required": {
     target: {
@@ -456,6 +516,7 @@ export type GlobalEventPayloadMap = {
     state: Record<string, unknown>;
     errorCode?: string;
   };
+  "content.review.slow": { sessionId: string; turnId: string; cleared?: boolean };
 };
 
 type AssertNever<Value extends never> = Value;
@@ -539,4 +600,22 @@ export function compactionProgressText(stage: GlobalEventPayloadMap['session.com
     installed: 'Context replaced with the summary and recent messages.',
     failed: 'Context compaction could not finish.',
   }[stage];
+}
+
+export type GlobalEventPublisher = (event: GlobalEventInput) => void;
+
+export function publishBestEffort(
+  publisher: GlobalEventPublisher,
+  event: GlobalEventInput,
+  onFailure?: (event: GlobalEventInput, error: unknown) => void,
+): void {
+  try {
+    publisher(event);
+  } catch (error) {
+    try {
+      onFailure?.(event, error);
+    } catch {
+      // A committed business result remains primary.
+    }
+  }
 }

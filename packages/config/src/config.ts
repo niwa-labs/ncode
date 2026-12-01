@@ -1,4 +1,4 @@
-import { MINIMAX_MODELS } from "./minimax-model-catalog.js";
+import { MINIMAX_FIRST_RUN_DEFAULT_MODEL_ID, MINIMAX_MODELS } from "./minimax-model-catalog.js";
 import {
   resolveRunawayGuardConfig,
   type RunawayGuardSettings,
@@ -14,13 +14,32 @@ import {
   sha256Text,
   type ConfigEnsureMetadata,
 } from "./config-state.js";
+import { configFileSignature } from "./config-file-signature.js";
+import {
+  readConfigFileForResolve,
+  reportConfigIssues,
+  snapshotConfigFile,
+  trackConfigFileLifecycle,
+  withWholeFileFallback,
+} from "./config-file-state.js";
+import { acknowledgeConfigReset } from "./config-issue-notice.js";
+import {
+  parseAdvisorConfigFields,
+  type AdvisorConfigFields,
+} from "./advisor-config.js";
+import { parseExplicitPtc, type PtcConfigFields } from "./ptc-default-config.js";
+import { parseStorageRetentionConfig } from "./storage-retention-config.js";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 import { parseTuiConfig, type TuiConfig } from "./tui-config.js";
-import type { PromptSuggestionRemotePolicy } from "./prompt-suggestion-config.js";
+import {
+  parseExplicitEnabled,
+  type NextStepBoxConfig,
+  type PromptSuggestionRemotePolicy,
+} from "./prompt-suggestion-config.js";
 import {
   CUSTOM_PROVIDER_ID_PREFIX,
   MANAGED_MINIMAX_PROVIDER_ID,
@@ -126,6 +145,9 @@ import {
 } from "./sandbox-config.js";
 
 export type { TuiConfig, TuiCustomStatusLineConfig } from "./tui-config.js";
+export type { ConfigIssue, ConfigIssueKind } from "./config-issues.js";
+export type { PluginsConfig } from "./plugins-config.js";
+export type StartupRecoveryFaultConfig = Record<string, unknown>;
 
 /** Set to `true` by esbuild during `pnpm build:npm`; undefined in dev (tsx). */
 declare const __IS_NPM_BUILD__: boolean | undefined;
@@ -566,6 +588,10 @@ export interface BetaConfig {
    */
   runCode: boolean;
   /**
+   * Programmatic Tool Calling (`run_code`).
+   */
+  ptc: boolean;
+  /**
    * Reusable saved `run_code` scripts (`save_run_code_script`, `run_code({ path, args })`,
    * relative `import()` inside `run_code`, and `<run-code-scripts>` catalog reminder).
    */
@@ -734,6 +760,11 @@ export const BETA_FEATURE_DEFS = {
     configurableVisibility: "online",
   },
   runCode: { defaultVisibility: "none", configurableVisibility: "online" },
+  ptc: {
+    defaultVisibility: "test",
+    defaultBuildVariants: ["internal", "inside"],
+    configurableVisibility: "online",
+  },
   ptcScripts: {
     defaultVisibility: "test",
     defaultBuildVariants: ["internal", "inside"],
@@ -795,7 +826,7 @@ function isDefaultEnabledForBuildEnvironment(
   return def.defaultBuildEnvironments?.includes(buildEnv) === true;
 }
 
-function getBetaDefaultBuildEnvironment(): MavisBuildEnv {
+export function getBetaDefaultBuildEnvironment(): MavisBuildEnv {
   const electronBuildEnv = isElectronProcess()
     ? process.env.NEXT_PUBLIC_BUILD_ENV
     : undefined;
@@ -858,7 +889,7 @@ export function isInternalBuild(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.__MAVIS_BUILD_INTERNAL === "true";
 }
 
-function isInsideBuild(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isInsideBuild(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.__MAVIS_BUILD_INSIDE === "true";
 }
 
@@ -1166,6 +1197,12 @@ export interface Config {
   defaultAdvisor?: DefaultAdvisorConfig;
   /** Saved default Thinker (companion context structurer) model and effort (`defaultThinker`). */
   defaultThinker?: DefaultThinkerConfig;
+  /** Explicit `beta.ptc` boolean from config.yaml when set by the user. */
+  explicitPtc?: PtcConfigFields['explicitPtc'];
+  /** User-facing opt-in for the end-of-turn Next Step card. */
+  nextStepBox?: NextStepBoxConfig;
+  /** User-facing opt-in for task suggestion cards. */
+  taskSuggestion?: { enabled?: boolean };
 }
 
 export interface AdvisorConfig {
@@ -2125,21 +2162,34 @@ export function prepareConfigFileForRead(configPath: string): void {
   if (managedPresetBaseUrlSyncEnabled) syncManagedPresetBaseUrl(configPath);
 }
 
+let cachedConfigSignature: string | undefined;
+
 export function resetConfig(): void {
   _cached = null;
+  cachedConfigSignature = undefined;
 }
 
 export function getConfig(): Config {
-  if (_cached) return _cached;
-
   const configPath = getConfigPath();
-  const beforeEnsure = captureConfigExistenceBeforeEnsure(configPath);
-  const ensureMeta = ensureConfigFile();
-  const document = readConfigDocumentLenient(configPath);
-  const stateIssues = reconcileConfigState(configPath, beforeEnsure, ensureMeta, document);
-  _cached = resolveConfigFromRaw(document.raw, getDataDir(), {
-    fileIssues: [...stateIssues, ...document.issues],
-  });
+  const signature = configFileSignature(configPath);
+  if (_cached && signature === cachedConfigSignature) return _cached;
+  _cached = null;
+
+  const before = snapshotConfigFile(configPath);
+  const write = ensureConfigFile();
+  const readSignature = configFileSignature(configPath);
+  const file = readConfigFileForResolve(configPath);
+  const fileIssues = [
+    ...trackConfigFileLifecycle(configPath, before, write, file),
+    ...file.issues,
+  ];
+  const resolved = withWholeFileFallback(
+    resolveConfigFromRaw(file.raw, getDataDir(), { fileIssues }),
+    file,
+  );
+  _cached = resolved;
+  cachedConfigSignature = readSignature;
+  reportConfigIssues(_cached.configIssues);
   return _cached;
 }
 
@@ -2155,6 +2205,7 @@ export function acknowledgeConfigIssues(
 ): void {
   const flags = issues ? collectStateResetIssueFlags(issues) : { missing: true };
   if (!flags.missing && !flags.empty) return;
+  if (flags.missing) acknowledgeConfigReset(configPath, flags);
   acknowledgeConfigStateIssues(configPath, flags);
   if (path.resolve(configPath) === path.resolve(getConfigPath())) {
     resetConfig();
@@ -2362,9 +2413,10 @@ export function resolveConfigFromRaw(
     agentRuntime: resolve("agentRuntime", (r) => parseAgentRuntimeConfig(r.agentRuntime)),
     logRetentionDays: resolve("logRetentionDays", parseLogRetentionDays),
     smartCleanup: resolve("smartCleanup", parseSmartCleanupConfig),
-    ...(raw.storageRetention !== undefined
-      ? { storageRetention: parseStorageRetentionConfig(raw.storageRetention) }
-      : {}),
+    ...(() => {
+      const storageRetention = parseStorageRetentionConfig(raw);
+      return storageRetention ? { storageRetention } : {};
+    })(),
     contentReview: resolve("contentReview", parseContentReviewConfig),
     mcpToolSearch: resolve("mcpToolSearch", parseMcpToolSearchConfig),
     cuBackend: resolve("cuBackend", (r) => parseCuBackend(r.cuBackend)),
@@ -2373,10 +2425,23 @@ export function resolveConfigFromRaw(
     promptConfig: resolve("promptConfig", (r) => resolvePromptConfig(r.promptConfig)),
     goal: goalParsed.config,
     goalWarnings: goalParsed.warnings,
-    advisor: resolve("advisor", parseAdvisorConfig),
-    defaultAdvisor: resolve("defaultAdvisor", parseDefaultAdvisorConfig),
+    ...parseAdvisorConfigFields(raw),
     defaultThinker: resolve("defaultThinker", parseDefaultThinkerConfig),
-    sandbox: resolveSandbox(raw, resolve),
+    ...parseExplicitPtc(raw),
+    nextStepBox: resolve("nextStepBox", (r) => parseExplicitEnabled(r.nextStepBox)),
+    taskSuggestion: resolve("taskSuggestion", (r) => parseExplicitEnabled(r.taskSuggestion)),
+    sandbox: (() => {
+      const before = sectionIssues.length;
+      const parsed = resolve("sandbox", (r) => parseSandboxConfig(r.sandbox));
+      if (sectionIssues.length === before) return parsed;
+      const rawSandbox = raw.sandbox;
+      const saysDisabled =
+        typeof rawSandbox === "object" &&
+        rawSandbox !== null &&
+        !Array.isArray(rawSandbox) &&
+        (rawSandbox as Record<string, unknown>).enabled === false;
+      return saysDisabled ? parsed : { ...parsed, enabled: true };
+    })(),
     configIssues: [],
   };
   const issues = [...fileIssues, ...sectionIssues];
@@ -2386,34 +2451,6 @@ export function resolveConfigFromRaw(
     config.plugins = failClosedPluginsConfig();
   }
   return config;
-}
-
-/**
- * The sandbox is a safety setting, so a section that cannot be read must not
- * quietly turn it off. Only a section that plainly says `enabled: false` may
- * be reset to its default; anything else stops startup with the parse error.
- */
-function resolveSandbox(
-  raw: Record<string, unknown>,
-  resolve: SectionResolver,
-): SandboxConfig {
-  try {
-    return parseSandboxConfig(raw.sandbox);
-  } catch (error) {
-    const section = raw.sandbox;
-    const saysDisabled =
-      typeof section === "object" &&
-      section !== null &&
-      !Array.isArray(section) &&
-      (section as Record<string, unknown>).enabled === false;
-    if (!saysDisabled) {
-      throw new Error(
-        `Invalid sandbox settings in config.yaml, so Ncode will not start with the sandbox possibly off: ${maskConfigErrorMessage(error)}`,
-        { cause: error },
-      );
-    }
-    return resolve("sandbox", (r) => parseSandboxConfig(r.sandbox));
-  }
 }
 
 function disableSkillEvolve(value: SkillEvolveConfig): SkillEvolveConfig {
@@ -3115,22 +3152,6 @@ export function parseSmartCleanupConfig(raw: Record<string, unknown>): SmartClea
   if (obj == null || typeof obj !== "object" || Array.isArray(obj)) return {};
   const enabled = Reflect.get(obj, "enabled");
   return typeof enabled === "boolean" ? { enabled } : {};
-}
-
-export function parseStorageRetentionConfig(raw: unknown): StorageRetentionConfig {
-  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
-    return Object.fromEntries(
-      STORAGE_RETENTION_SETTING_KEYS.map((key) => [key, Number.NaN]),
-    ) as StorageRetentionConfig;
-  }
-  const record = raw as Record<string, unknown>;
-  const parsed: StorageRetentionConfig = {};
-  for (const key of STORAGE_RETENTION_SETTING_KEYS) {
-    if (!Object.hasOwn(record, key) || record[key] === undefined) continue;
-    const value = record[key];
-    parsed[key] = typeof value === "number" ? value : Number.NaN;
-  }
-  return parsed;
 }
 
 // ── Content Review config parsing ───────────────────────────────
