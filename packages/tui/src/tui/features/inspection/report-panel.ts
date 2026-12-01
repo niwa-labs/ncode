@@ -20,6 +20,7 @@ export interface TuiReportInspectionPanelOptions {
   readonly title: string;
   readonly loadingMessage: string;
   readonly maxRows?: number | (() => number);
+  readonly preserveAnsi?: boolean;
   readonly requestRender: () => void;
   readonly onCancel: () => void;
   readonly onDispose?: () => void;
@@ -151,7 +152,9 @@ export class TuiReportInspectionPanel implements Component, Focusable {
         ? chalk.hex(colors.muted)(cleanText(this.state.message))
         : this.state.kind === 'error'
           ? chalk.hex(colors.error)(cleanText(this.state.message))
-          : chalk.hex(colors.text)(cleanText(this.state.content));
+          : this.options.preserveAnsi
+            ? this.state.content
+            : chalk.hex(colors.text)(cleanText(this.state.content));
     return wrapMultiline(message, width);
   }
 

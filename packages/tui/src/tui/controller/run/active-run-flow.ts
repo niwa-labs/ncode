@@ -392,6 +392,7 @@ export class TuiActiveRunFlow {
     const panel = new TuiReportInspectionPanel({
       title: 'Stages',
       loadingMessage: 'Loading stage plan…',
+      preserveAnsi: true,
       maxRows: () => {
         const rows = Number.isFinite(this.options.terminal.rows) ? this.options.terminal.rows : 24;
         return Math.max(4, rows - 4);
