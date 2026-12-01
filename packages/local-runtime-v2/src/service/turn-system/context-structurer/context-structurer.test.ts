@@ -10,6 +10,7 @@ import type { PiBeforeLlmCallHook, PiBeforeLlmCallHookInput } from '@mavis/agent
 import {
   ContextStructurerSessionManager,
   createContextStructurerExtension,
+  estimateTokens,
   extractMustKeepSteps,
   extractSubtasksFromStructuredOutput,
   resolveContextStructurerConfig,
@@ -1245,5 +1246,370 @@ describe('createContextStructurerExtension', () => {
     // Only followUp (after lastRewrittenEntryId='a1') is raw tail; hugeHistory must be excluded.
     expect(secondPlan!.payload.structuredTokens).toBeGreaterThan(0);
     expect(secondPlan!.payload.rawTailTokens).toBeLessThan(100);
+  });
+
+  it('does not inflate estimateTokens above ~3k for a 600KB+ inline base64 PNG and does not trigger premature context_rewrite', async () => {
+    const base64Png = 'A'.repeat(862_596); // ~646KB PNG in base64
+    const imgUserMsg = {
+      id: 'u-img',
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Inspect this screenshot and fix the bug.' },
+        { type: 'image', data: base64Png, mimeType: 'image/png' },
+      ],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+
+    const estimated = estimateTokens([imgUserMsg]);
+    expect(estimated).toBeGreaterThanOrEqual(1500);
+    expect(estimated).toBeLessThan(3000);
+
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+    const { calls, streamFn } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Inspect screenshot',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Read screenshot', done: false }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Inspect screenshot',
+              status: 'in_progress',
+              progress_pct: 50,
+              steps: [{ id: 'S1.1', title: 'Read screenshot', done: true }],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const committed: ContextRewriteTelemetryEvent[] = [];
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+        NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
+        NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '10000',
+        NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '5000',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+      },
+    } as never);
+
+    await beforeLlm!({
+      sessionId: 'sess-img-tokens',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [imgUserMsg],
+      canonicalMessages: [imgUserMsg],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    const aTool = {
+      id: 'a1',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'ls' } }],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+    const tRes = {
+      id: 't1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'file1.ts '.repeat(300) }],
+      timestamp: 1002,
+    } as unknown as AgentMessage;
+
+    const secondDecision = await beforeLlm!({
+      sessionId: 'sess-img-tokens',
+      turnId: 'turn-1',
+      phase: 'tool_continuation',
+      messages: [imgUserMsg, aTool, tRes],
+      canonicalMessages: [imgUserMsg, aTool, tRes],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    expect(calls.map((c) => c.toolNames)).toEqual([
+      ['init_stage_plan'],
+      ['update_stage_progress', 'emit_context_nested_graph'],
+    ]);
+    expect(committed.some((ev) => ev.kind === 'context_rewrite')).toBe(false);
+    expect(secondDecision.type).toBe('continue');
+  });
+
+  it('does not re-trigger init_stage_plan when image-offload mutates user message id', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+    const { calls, streamFn } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Analyze logs',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Extract archive', done: false }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Analyze logs',
+              status: 'in_progress',
+              progress_pct: 50,
+              steps: [{ id: 'S1.1', title: 'Extract archive', done: true }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S2',
+              title: 'Follow-up check',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S2.1', title: 'Verify fix', done: false }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'update_stage_progress',
+        args: {
+          stages: [
+            {
+              id: 'S2',
+              title: 'Follow-up check',
+              status: 'in_progress',
+              progress_pct: 50,
+              steps: [{ id: 'S2.1', title: 'Verify fix', done: true }],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+        NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+      },
+    } as never);
+
+    const u1 = {
+      id: 'u1-original',
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Diagnose the testline issue from logs.' },
+        { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+      ],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+
+    await beforeLlm!({
+      sessionId: 'sess-id-mutation',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [u1],
+      canonicalMessages: [u1],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    // Simulate image-offload replacing u1's id mid-turn!
+    const u1Offloaded = {
+      id: 'u1-offloaded-99',
+      role: 'user',
+      content: [{ type: 'text', text: 'Diagnose the testline issue from logs.' }],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+    const aTool1 = {
+      id: 'a1',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'tar -tzf logs.tar.gz' } }],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+    const tRes1 = {
+      id: 't1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'app.log '.repeat(300) }],
+      timestamp: 1002,
+    } as unknown as AgentMessage;
+
+    await beforeLlm!({
+      sessionId: 'sess-id-mutation',
+      turnId: 'turn-1',
+      phase: 'tool_continuation',
+      messages: [u1Offloaded, aTool1, tRes1],
+      canonicalMessages: [u1Offloaded, aTool1, tRes1],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.toolNames).not.toEqual(['init_stage_plan']);
+
+    // Now add a genuine follow-up user turn -> MUST trigger init_stage_plan once,
+    // and mutating u2's id mid-turn must NOT re-trigger init_stage_plan.
+    const u2 = {
+      id: 'u2-original',
+      role: 'user',
+      content: 'Now verify the fix.',
+      timestamp: 2000,
+    } as unknown as AgentMessage;
+
+    await beforeLlm!({
+      sessionId: 'sess-id-mutation',
+      turnId: 'turn-2',
+      phase: 'initial',
+      messages: [u1Offloaded, aTool1, tRes1, u2],
+      canonicalMessages: [u1Offloaded, aTool1, tRes1, u2],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.toolNames).toEqual(['init_stage_plan']);
+
+    const u2Offloaded = {
+      id: 'u2-offloaded-42',
+      role: 'user',
+      content: 'Now verify the fix.',
+      timestamp: 2000,
+    } as unknown as AgentMessage;
+    const aTool2 = {
+      id: 'a2',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc2', name: 'bash', arguments: { command: 'echo ok' } }],
+      timestamp: 2001,
+    } as unknown as AgentMessage;
+    const tRes2 = {
+      id: 't2',
+      role: 'toolResult',
+      toolCallId: 'tc2',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'ok '.repeat(800) }],
+      timestamp: 2002,
+    } as unknown as AgentMessage;
+
+    await beforeLlm!({
+      sessionId: 'sess-id-mutation',
+      turnId: 'turn-2',
+      phase: 'tool_continuation',
+      messages: [u1Offloaded, aTool1, tRes1, u2Offloaded, aTool2, tRes2],
+      canonicalMessages: [u1Offloaded, aTool1, tRes1, u2Offloaded, aTool2, tRes2],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    expect(calls).toHaveLength(4);
+    expect(calls[3]!.toolNames).not.toEqual(['init_stage_plan']);
+  });
+
+  it('preserves existing subtasks in flushDelta when the model returns 0 subtasks', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager(dir);
+    const { streamFn } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          stages: [
+            {
+              id: 'S1',
+              title: 'Stage 1',
+              status: 'in_progress',
+              progress_pct: 20,
+              steps: [{ id: 'S1.1', title: 'Step 1', done: false }],
+            },
+          ],
+        },
+      },
+      {
+        toolName: 'emit_context_nested_graph',
+        args: {
+          epics: [],
+          code_relations: [],
+          dead_ends_and_do_not_repeat: [],
+          must_keep_steps: [],
+        },
+      },
+    ]);
+
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_STRUCTURER: '1',
+    });
+
+    await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-preserve-subtasks',
+      config,
+      originalPrompt: 'Do work',
+      firstUserEntryId: 'u1',
+      userMessageCount: 1,
+      llm: { model: fakeModel(), streamFn: streamFn as never },
+    });
+
+    const flushed = await manager.flushDelta({
+      mainSessionId: 'sess-preserve-subtasks',
+      config,
+      originalPrompt: 'Do work',
+      deltaText: 'step 1 output',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 2,
+      snapshotEntryId: 'a1',
+      llm: { model: fakeModel(), streamFn: streamFn as never },
+    });
+
+    expect(flushed.state.subtasks.length).toBeGreaterThan(0);
+    expect(flushed.state.subtasks[0]?.id).toBe('S1');
   });
 });

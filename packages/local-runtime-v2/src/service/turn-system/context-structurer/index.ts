@@ -42,6 +42,7 @@ export {
   STAGE_GUIDANCE_CUSTOM_TYPE,
   STAGE_PLAN_CUSTOM_TYPE,
   createContextStructurerExtension,
+  estimateTokens,
   type ContextRewriteEventKind,
   type ContextRewriteTelemetryEvent,
   type ContextStructurerExtensionDeps,

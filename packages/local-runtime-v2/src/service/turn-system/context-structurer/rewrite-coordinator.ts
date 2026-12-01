@@ -20,6 +20,8 @@ import {
 } from './config.js';
 import {
   ContextStructurerSessionManager,
+  estimateMessageTokens,
+  hashNormalizedPrompt,
   type StructurerFlushResult,
   type StructurerPersistedState,
 } from './structurer-session.js';
@@ -147,12 +149,8 @@ function formatStageGuidanceMessage(guidance: string, state: StructurerPersisted
   return lines.join('\n');
 }
 
-function estimateTokens(messages: readonly AgentMessage[]): number {
-  let chars = 0;
-  for (const m of messages) {
-    chars += JSON.stringify(m).length;
-  }
-  return Math.ceil(chars / 3.8);
+export function estimateTokens(messages: readonly AgentMessage[]): number {
+  return estimateMessageTokens(messages);
 }
 
 function extractMessageText(message: AgentMessage): string {
@@ -877,12 +875,13 @@ export function createContextStructurerExtension(
         const firstUserEntryId =
           firstUser && firstUserIndex >= 0 ? messageIdOf(firstUser, firstUserIndex) : null;
 
+        let userMessageCount = 0;
         let latestUserIndex = -1;
-        for (let i = hookInput.canonicalMessages.length - 1; i >= 0; i -= 1) {
+        for (let i = 0; i < hookInput.canonicalMessages.length; i += 1) {
           const msg = hookInput.canonicalMessages[i]!;
-          if (isUserMessage(msg) && !isRewriteMessage(msg)) {
+          if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
+            userMessageCount += 1;
             latestUserIndex = i;
-            break;
           }
         }
         const latestUser =
@@ -890,6 +889,7 @@ export function createContextStructurerExtension(
         const latestUserEntryId =
           latestUser && latestUserIndex >= 0 ? messageIdOf(latestUser, latestUserIndex) : null;
         const latestUserPrompt = latestUser ? extractMessageText(latestUser).trim() : '';
+        const latestUserPromptHash = latestUserPrompt ? hashNormalizedPrompt(latestUserPrompt) : null;
 
         const resolveLlmEnv = async () => {
           const resolvedOverride =
@@ -915,11 +915,24 @@ export function createContextStructurerExtension(
         const isInitialBootstrap = !persisted?.stagePlanInitialized;
         const knownLastPlannedUserId =
           persisted?.lastPlannedUserEntryId ?? (persisted?.stagePlanInitialized ? firstUserEntryId : null);
+        const hasNewUserMessageCount =
+          persisted?.plannedUserMessageCount !== undefined
+            ? userMessageCount > persisted.plannedUserMessageCount
+            : Boolean(
+                latestUserEntryId &&
+                  latestUserEntryId !== knownLastPlannedUserId &&
+                  latestUserIndex > firstUserIndex,
+              );
+        const isSamePlannedPrompt =
+          persisted?.lastPlannedUserPromptHash != null &&
+          latestUserPromptHash === persisted.lastPlannedUserPromptHash &&
+          (persisted.plannedUserMessageCount === undefined ||
+            userMessageCount <= persisted.plannedUserMessageCount);
         const isFollowUpUserTurn = Boolean(
           persisted?.stagePlanInitialized &&
-            latestUserEntryId &&
-            latestUserEntryId !== knownLastPlannedUserId &&
-            latestUserIndex > firstUserIndex,
+            hasNewUserMessageCount &&
+            !isSamePlannedPrompt &&
+            latestUserPrompt.length > 0,
         );
         const promptToPlan = isFollowUpUserTurn ? latestUserPrompt : originalPrompt;
         const plannedEntryId = isFollowUpUserTurn ? latestUserEntryId : firstUserEntryId;
@@ -964,6 +977,7 @@ export function createContextStructurerExtension(
                 config,
                 originalPrompt: promptToPlan,
                 firstUserEntryId: plannedEntryId,
+                userMessageCount,
                 ...(isFollowUpUserTurn ? { isFollowUp: true } : {}),
                 ...(priorDeltaText ? { priorDeltaText } : {}),
                 llm,

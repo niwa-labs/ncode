@@ -57,6 +57,10 @@ export interface StructurerPersistedState {
   readonly lastRewrittenEntryId?: string | null;
   /** Entry/message ID of the most recent user message for which a stage plan was created. */
   readonly lastPlannedUserEntryId?: string | null;
+  /** Number of genuine non-rewrite user messages present when the stage plan was created. */
+  readonly plannedUserMessageCount?: number;
+  /** Normalized SHA-256 prefix of the user prompt for which the stage plan was created. */
+  readonly lastPlannedUserPromptHash?: string | null;
   /** Whether the initial stage plan has been established via `init_stage_plan`. */
   readonly stagePlanInitialized?: boolean;
   /** Out-of-scope guardrails generated from the literal user request. */
@@ -103,6 +107,7 @@ export interface StructurerBootstrapInput {
   readonly config: ContextStructurerConfig;
   readonly originalPrompt: string;
   readonly firstUserEntryId: string | null;
+  readonly userMessageCount?: number;
   readonly isFollowUp?: boolean;
   readonly priorDeltaText?: string;
   readonly llm: StructurerLlmCallEnv;
@@ -147,12 +152,41 @@ function sessionHash(sessionId: string): string {
   return createHash('sha256').update(sessionId).digest('hex');
 }
 
-function estimateMessageTokens(messages: readonly Message[]): number {
+const TOKENS_PER_IMAGE = 1500;
+
+export function hashNormalizedPrompt(prompt: string): string {
+  const normalized = prompt.trim().replace(/\s+/g, ' ');
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+export function estimateMessageTokens(messages: readonly unknown[]): number {
   let chars = 0;
+  let imageCount = 0;
   for (const m of messages) {
-    chars += JSON.stringify(m).length;
+    const serialized = JSON.stringify(m, function (key, value) {
+      if (this && typeof this === 'object') {
+        const rec = this as Record<string, unknown>;
+        if (rec.type === 'image' && key === 'data' && typeof value === 'string') {
+          imageCount += 1;
+          return '';
+        }
+        if (rec.type === 'image_url' && key === 'image_url') {
+          imageCount += 1;
+          return '';
+        }
+        if (rec.type === 'image' && key === 'source' && value && typeof value === 'object') {
+          const src = value as Record<string, unknown>;
+          if (typeof src.data === 'string') {
+            imageCount += 1;
+            return { ...src, data: '' };
+          }
+        }
+      }
+      return value;
+    });
+    if (serialized) chars += serialized.length;
   }
-  return Math.ceil(chars / 3.8);
+  return Math.ceil(chars / 3.8) + imageCount * TOKENS_PER_IMAGE;
 }
 
 function mapEffortToReasoning(effort: StructurerEffort): SimpleStreamOptions['reasoning'] {
@@ -497,10 +531,12 @@ export class ContextStructurerSessionManager {
       lastIngestedEntryId: input.firstUserEntryId ?? existing?.lastIngestedEntryId ?? null,
       lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
       lastPlannedUserEntryId: input.firstUserEntryId ?? existing?.lastPlannedUserEntryId ?? null,
+      plannedUserMessageCount: input.userMessageCount ?? existing?.plannedUserMessageCount ?? 1,
+      lastPlannedUserPromptHash: hashNormalizedPrompt(input.originalPrompt),
       stagePlanInitialized: true,
       outOfScope,
       blocks: existing?.blocks ?? [],
-      subtasks,
+      subtasks: subtasks.length > 0 ? subtasks : (existing?.subtasks ?? []),
       mustKeepSteps: existing?.mustKeepSteps ?? [],
       flushCount: existing?.flushCount ?? 0,
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
@@ -671,6 +707,12 @@ export class ContextStructurerSessionManager {
       lastIngestedEntryId: input.snapshotEntryId,
       lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
       lastPlannedUserEntryId: existing?.lastPlannedUserEntryId ?? null,
+      ...(existing?.plannedUserMessageCount !== undefined
+        ? { plannedUserMessageCount: existing.plannedUserMessageCount }
+        : {}),
+      ...(existing?.lastPlannedUserPromptHash !== undefined
+        ? { lastPlannedUserPromptHash: existing.lastPlannedUserPromptHash }
+        : {}),
       stagePlanInitialized: true,
       outOfScope: outOfScope.length > 0 ? outOfScope : existing?.outOfScope,
       ...(stageGuidance ? { stageGuidance } : {}),
@@ -937,7 +979,9 @@ export class ContextStructurerSessionManager {
       nextShelfCount = (existing?.shelfBlocksSinceMerge ?? 0) + 1;
     }
 
-    const subtasks = extractSubtasksFromStructuredOutput(input.config.topology, parsed);
+    const extractedSubtasks = extractSubtasksFromStructuredOutput(input.config.topology, parsed);
+    const subtasks =
+      extractedSubtasks.length > 0 ? extractedSubtasks : (existing?.subtasks ?? []);
     const mustKeepSteps = extractMustKeepSteps(parsed).slice(0, input.config.maxMustKeepSteps);
     const parsedOutOfScope = extractOutOfScope(parsed);
     const outOfScope = parsedOutOfScope.length > 0 ? parsedOutOfScope : existing?.outOfScope;
@@ -1007,6 +1051,12 @@ export class ContextStructurerSessionManager {
       lastIngestedEntryId: input.snapshotEntryId,
       lastRewrittenEntryId: input.snapshotEntryId,
       lastPlannedUserEntryId: existing?.lastPlannedUserEntryId ?? null,
+      ...(existing?.plannedUserMessageCount !== undefined
+        ? { plannedUserMessageCount: existing.plannedUserMessageCount }
+        : {}),
+      ...(existing?.lastPlannedUserPromptHash !== undefined
+        ? { lastPlannedUserPromptHash: existing.lastPlannedUserPromptHash }
+        : {}),
       stagePlanInitialized: true,
       ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
       ...(stageGuidance ? { stageGuidance } : {}),
