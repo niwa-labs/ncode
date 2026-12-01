@@ -119,6 +119,17 @@ export class TuiTurnProjection {
     if (existing && existing.title === formatted.title && existing.content === formatted.content) {
       return;
     }
+    // Avoid duplicating a thinker card that already came from history or a live event
+    // with the exact same rendered summary (for example on session resume refreshContext).
+    const cells = this.transcript.snapshot();
+    for (let i = cells.length - 1; i >= 0; i -= 1) {
+      const cell = cells[i];
+      if (!cell || cell.kind !== 'thinker') continue;
+      if (cell.title === formatted.title && cell.content === formatted.content) {
+        return;
+      }
+      break;
+    }
     this.transcript.upsert({
       id,
       kind: 'thinker',
