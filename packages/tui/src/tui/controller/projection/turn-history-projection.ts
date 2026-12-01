@@ -79,30 +79,24 @@ export function hydrateTuiHistory(options: HydrateTuiHistoryOptions): void {
           : message.kind === 'compaction_failed'
             ? 'failed'
             : 'succeeded';
-      const rw = message.contextRewrite;
       const title =
         message.kind === 'compaction_start'
           ? 'Compacting context'
           : message.kind === 'compaction_failed'
             ? 'Context compaction failed'
-            : rw
-              ? `Context rewritten (${rw.mode ?? 'living'}/${rw.topology ?? 'file_map'})`
-              : 'Context compacted';
+            : 'Context compacted';
       transcript.upsert({
         id: `history:compaction:${messageId}`,
         kind: 'compaction',
         status,
         title,
-        content: rw && message.content ? message.content : '',
+        content: '',
         tokensBefore: message.tokensBefore,
         tokensAfter: message.tokensAfter,
         turnId,
         createdAtMs: timestamp,
         updatedAtMs: timestamp,
       });
-      if (rw?.subtasks?.length) {
-        todoProjection.applyContextSubtasks(turnId, rw.subtasks);
-      }
       return;
     }
     if (message.role === 'user') {

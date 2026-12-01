@@ -3,7 +3,7 @@ import { Markdown, Text } from '../engine/public.js';
 import { projectAssistantContentForTerminal } from '../../application/assistant-content.js';
 import { formatTuiDuration } from '../rendering/duration.js';
 import type { Component } from '../rendering/component.js';
-import { stripAnsi, truncateToWidth, visibleWidth } from '../rendering/text.js';
+import { stripAnsi, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '../rendering/text.js';
 import { sanitizeTerminalText } from '../rendering/terminal-text.js';
 import { wrapLiteralUserText } from './presentation/literal-text.js';
 import type { TranscriptAttachment, TranscriptCell } from './model.js';

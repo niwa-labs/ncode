@@ -84,6 +84,57 @@ export class TuiTurnProjection {
     }
   }
 
+  upsertThinkerSnapshotCell(
+    structurer: {
+      readonly mode: string;
+      readonly topology: string;
+      readonly tokensBefore?: number;
+      readonly tokensAfter?: number;
+      readonly stageGuidance?: string;
+      readonly outOfScope?: readonly string[];
+      readonly lastRewrittenAtMs?: number;
+      readonly flushCount: number;
+      readonly subtasks: readonly unknown[];
+    },
+    turnId: string,
+  ): void {
+    const ts = structurer.lastRewrittenAtMs ?? this.now();
+    const isRewrite =
+      structurer.flushCount > 0 &&
+      structurer.tokensBefore !== undefined &&
+      structurer.tokensAfter !== undefined &&
+      structurer.tokensAfter < structurer.tokensBefore;
+    const formatted = formatThinkerTranscriptEntry(
+      {
+        mode: structurer.mode,
+        topology: structurer.topology,
+        stageGuidance: structurer.stageGuidance,
+        outOfScope: structurer.outOfScope,
+        subtasks: structurer.subtasks,
+      },
+      { kind: isRewrite ? 'context_rewrite' : 'stage_update' },
+    );
+    const id = `thinker:snapshot:${ts}`;
+    const existing = this.transcript.get(id);
+    if (existing && existing.title === formatted.title && existing.content === formatted.content) {
+      return;
+    }
+    this.transcript.upsert({
+      id,
+      kind: 'thinker',
+      status: 'succeeded',
+      title: formatted.title,
+      content: formatted.content,
+      ...(isRewrite
+        ? { tokensBefore: structurer.tokensBefore, tokensAfter: structurer.tokensAfter }
+        : {}),
+      turnId,
+      createdAtMs: ts,
+      updatedAtMs: ts,
+    });
+    this.onChange();
+  }
+
   beginTurn(turnId: string, timestamp: number): void {
     let changed = this.todoProjection.clearSettled();
     changed = this.removePreviousTerminalDuration(turnId) || changed;

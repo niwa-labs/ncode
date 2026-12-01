@@ -853,8 +853,8 @@ export class TuiChatController {
     void this.statusMetrics.refreshSessionUsage(sessionId);
     void this.statusMetrics.refreshContext(sessionId);
     // Companion post-turn sync (`turn_end` push or initial bootstrap) settles a few seconds after
-    // the main turn finishes; refresh context so Thinker tokens, drawer, and /stages catch up.
-    for (const delayMs of [3_500, 8_000]) {
+    // the main turn finishes; refresh context so Thinker tokens, transcript card, drawer, and /stages catch up.
+    for (const delayMs of [3_500, 10_000, 22_000, 35_000]) {
       const timer = setTimeout(() => {
         if (this.state.session?.sessionId === sessionId) {
           void this.statusMetrics.refreshContext(sessionId);
@@ -1119,6 +1119,15 @@ export class TuiChatController {
         mergedStructurer !== prevStruct
       ) {
         this.turnProjection.applyContextSubtasksSnapshot(mergedStructurer.subtasks);
+        if (
+          'contextSnapshot' in patch &&
+          (mergedStructurer.lastRewrittenAtMs ?? 0) > (prevStruct?.lastRewrittenAtMs ?? 0)
+        ) {
+          this.turnProjection.upsertThinkerSnapshotCell(
+            mergedStructurer,
+            this.state.activeTurnId ?? this.state.lastSettledTurn?.turnId ?? 'thinker',
+          );
+        }
       }
     } else if (
       mergedContextSnapshot?.structurer &&
@@ -1126,6 +1135,12 @@ export class TuiChatController {
       mergedContextSnapshot.structurer !== this.state.contextSnapshot?.structurer
     ) {
       this.turnProjection.applyContextSubtasksSnapshot(mergedContextSnapshot.structurer.subtasks);
+      if ('contextSnapshot' in patch) {
+        this.turnProjection.upsertThinkerSnapshotCell(
+          mergedContextSnapshot.structurer,
+          this.state.activeTurnId ?? this.state.lastSettledTurn?.turnId ?? 'thinker',
+        );
+      }
     }
 
     this.state = {

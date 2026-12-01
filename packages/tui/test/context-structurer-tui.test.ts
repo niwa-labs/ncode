@@ -11,6 +11,7 @@ import { TuiTodoProjection } from '../src/tui/controller/projection/turn-todo-pr
 import { TuiTodoPanel } from '../src/tui/shell/todo-panel.js';
 import { hydrateTuiHistory } from '../src/tui/controller/projection/turn-history-projection.js';
 import { TranscriptStore } from '../src/tui/transcript/store.js';
+import { TranscriptView } from '../src/tui/transcript/view.js';
 import { TuiToolProjection } from '../src/tui/controller/projection/turn-tool-projection.js';
 import { TuiUserProjection } from '../src/tui/controller/projection/turn-user-projection.js';
 import type { TuiTodoItem } from '../src/tui/todo/model.js';
@@ -150,6 +151,15 @@ describe('context-structurer TUI surface', () => {
     expect(lines).toContain('    ✓ Read client.ts');
     expect(lines).toContain('    ! Fix 401 guard');
     expect(lines).toContain('    ○ Run pytest');
+
+    // Hydrated contextRewrite must also render as a distinct Thinker card in TranscriptView without throwing.
+    const transcriptRendered = new TranscriptView(() => transcript.snapshot())
+      .render(100)
+      .map(stripAnsi)
+      .join('\n');
+    expect(transcriptRendered).toContain('◈ Thinker');
+    expect(transcriptRendered).toContain('Patch auth retry 45%');
+    expect(transcriptRendered).toContain('→ Stage 1 done — move to Stage 2 patch.');
   });
 
   it('exports companion stages with 5%-step progress bars to native ACP plan updates (live + history replay)', () => {
