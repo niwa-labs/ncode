@@ -1,5 +1,10 @@
 # Ncode 更新日志
 
+## 0.2.2 · 2026-12-01
+
+- 修复下一步输入提示（`Suggested next message` / `Tab accept`）安全校验返回值反转问题（`!reviewBlocks(result)`），避免合法提示被误判为 `rejected_safety`。
+- 基于 MCode 0.7.2（含 0.8.0 同步改进），内置 Pi 1.6.0。
+
 ## 0.2.1 · 2026-12-01
 
 - 将 `--context-mode`（`graph | fold | raw`）与 `--stages`（`steer | track | off`）完整透传至 `ncoded` RPC 及 ACP `_meta` / `configOptions`。

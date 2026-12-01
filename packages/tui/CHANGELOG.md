@@ -1,5 +1,10 @@
 # Ncode changelog
 
+## 0.2.2 · 2026-12-01
+
+- Fix inverted safety verdict check in prompt suggestion service (`!reviewBlocks(result)`) so valid next-message suggestions (`Tab accept`) are no longer rejected as `rejected_safety`.
+- Based on MCode 0.7.2 (with 0.8.0 parity updates) and Pi 1.6.0.
+
 ## 0.2.1 · 2026-12-01
 
 - Forward `--context-mode` (`graph | fold | raw`) and `--stages` (`steer | track | off`) from CLI/TUI/exec/ACP through `ncoded` RPC and ACP `_meta` / `configOptions`.

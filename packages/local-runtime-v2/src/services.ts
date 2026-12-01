@@ -1430,7 +1430,7 @@ async function initializeRuntimeTurnSystem(
             // an account-level signal, not a transport blip).
             if (result.errorKind === 'local_error') return true;
           }
-          return reviewBlocks(result);
+          return !reviewBlocks(result);
         },
         policy: () => ({ killSwitch: false, sampleRate: 1 }),
         identity: {
