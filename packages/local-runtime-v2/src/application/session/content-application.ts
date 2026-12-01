@@ -562,6 +562,8 @@ function toSessionMessageRawJson(
   return isRecord(
     firstDefined([message.contextUsage, message.context_usage]),
   ) ||
+    (isRecord(message.metadata) && isRecord(message.metadata.contextRewrite)) ||
+    isRecord(message.contextRewrite) ||
     (isRecord(message.usage) &&
       (message.usage.request_duration_ms !== undefined ||
         message.usage.decode_duration_ms !== undefined))
