@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.2.3 · 2026-12-02
+
+- Sync main-screen stage drawer with fetched `/stages` and `/context` snapshots and extend post-turn refresh polling.
+- Restore full Worker category breakdown (`System prompt`, `Memory`, `Tools`, `Skills`, `Messages` split into `Structured` / `Raw pinned` / `Raw tail`, `Other`) in `/context`, remove `Stages & steps` from `/context`, and add category breakdown (`System prompt`, `Tools`, `Messages`) to the Thinker context grid.
+- Expand Thinker's usable context window from 50% to 85% (`15%` rollover reserve) and use hybrid native checkpoint summarization plus latest verified structured blocks on rollover.
+- Based on MCode 0.7.2 (with 0.8.0 parity updates) and Pi 1.6.0.
+
 ## 0.2.2 · 2026-12-01
 
 - Fix inverted safety verdict check in prompt suggestion service (`!reviewBlocks(result)`) so valid next-message suggestions (`Tab accept`) are no longer rejected as `rejected_safety`.

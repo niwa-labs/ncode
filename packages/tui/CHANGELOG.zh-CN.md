@@ -1,5 +1,12 @@
 # Ncode 更新日志
 
+## 0.2.3 · 2026-12-02
+
+- 在打开 `/stages` 或 `/context` 时同步更新主界面阶段进度条，并延长回合结束后的上下文刷新轮询。
+- 恢复 `/context` 中 Worker 的完整分类统计（`System prompt`、`Memory`、`Tools`、`Skills`、按 `Structured` / `Raw pinned` / `Raw tail` 拆分的 `Messages` 及 `Other`），移除 `/context` 中的 `Stages & steps` 列表，并为 Thinker 上下文网格补充按类型的诚实拆分。
+- 将 Thinker 可用上下文窗口从 50% 放宽至 85%（保留 15% 压缩余量），并在 rollover 时结合原生模型摘要与最新已校验的结构化状态。
+- 基于 MCode 0.7.2（含 0.8.0 同步改进），内置 Pi 1.6.0。
+
 ## 0.2.2 · 2026-12-01
 
 - 修复下一步输入提示（`Suggested next message` / `Tab accept`）安全校验返回值反转问题（`!reviewBlocks(result)`），避免合法提示被误判为 `rejected_safety`。
