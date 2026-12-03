@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.3.0 · 2026-12-03
+
+- Consolidate the Thinker companion, structured context rewrite (`--context-mode` / `--stages` across CLI, `ncoded` RPC, and ACP), PTC (`run_code`) parity, MCP progressive disclosure, and MiniMax Code 0.8.0 parity updates onto `main` for release.
+- Fix `/context` Worker category breakdown under Pi 1.6 sectioned system messages by replaying all system messages (`getCurrentSystemMessage`) and excluding system messages from `MESSAGES` token estimates (also fixing `dynamic-max-tokens` input budget estimation).
+- Fix first-flush context rewrite starvation when lightweight stage updates advance `lastIngestedEntryId` before the first `flushDelta` commits (`flushCount === 0`), while avoiding duplicate re-ingestion of already-ingested messages.
+- Unify all Thinker rollover paths (`initStagePlan`, `updateStageProgress`, pre-flush, and post-flush `flushDelta`) to use hybrid native checkpoint summarization (`maxTokens: 8000`) layered with latest verified structured blocks at 85% window, and abort fast when a companion call is cancelled instead of requesting self-repair.
+- Based on MCode 0.7.2 (with 0.8.0 parity updates) and Pi 1.6.0.
+
 ## 0.2.3 · 2026-12-02
 
 - Sync main-screen stage drawer with fetched `/stages` and `/context` snapshots and extend post-turn refresh polling.

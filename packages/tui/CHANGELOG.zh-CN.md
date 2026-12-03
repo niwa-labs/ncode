@@ -1,5 +1,13 @@
 # Ncode 更新日志
 
+## 0.3.0 · 2026-12-03
+
+- 将 Thinker 协同会话、结构化上下文重写（CLI、`ncoded` RPC 与 ACP 透传 `--context-mode` / `--stages`）、PTC（`run_code`）对齐、MCP 渐进式披露以及 MiniMax Code 0.8.0 同步改进合并至 `main` 发布。
+- 修复 Pi 1.6 分段系统消息下 `/context` 分类统计为空的问题：通过 `getCurrentSystemMessage` 完整重放系统消息并在 `MESSAGES` 估算中排除系统消息（同时修复 `dynamic-max-tokens` 的输入预算估算）。
+- 修复首次完整上下文重写前（`flushCount === 0`）因阶段更新推进 `lastIngestedEntryId` 导致 `flushDelta` 饿死的问题，同时避免向 Thinker 重复投喂已摄取消息。
+- 统一 Thinker 所有 rollover 路径（`initStagePlan`、`updateStageProgress`、flush 前/后）在 85% 窗口处使用「原生模型摘要（`maxTokens: 8000`）+ 最新已校验结构化状态」混合检查点，并在请求被中止时立即退出而非触发自修复重试。
+- 基于 MCode 0.7.2（含 0.8.0 同步改进），内置 Pi 1.6.0。
+
 ## 0.2.3 · 2026-12-02
 
 - 在打开 `/stages` 或 `/context` 时同步更新主界面阶段进度条，并延长回合结束后的上下文刷新轮询。
