@@ -6,19 +6,19 @@ import type {
   ConversationSteerInput,
   ConversationSteerResult,
   GetSessionActivityResp,
-} from "@mavis/local-runtime-v2/cli-service";
-import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from "../product-context.js";
-import { TuiEventAccess } from "./adapters/event-access.js";
-import { TuiRuntimeAccessContext } from "./adapters/access-context.js";
-import { TuiWorkspaceAccess } from "./adapters/workspace-access.js";
-import { TuiSessionAccess } from "./adapters/session-access.js";
-import { TuiProductAccess } from "./adapters/product-access.js";
-import { TuiInteractionAccess } from "./adapters/interaction-access.js";
-import { TuiDelegationAccess } from "./adapters/delegation-access.js";
-import { TuiConversationAccess } from "./adapters/conversation-access.js";
-import { TuiPluginAccess } from "./adapters/plugin-access.js";
-import { TuiGoalAccess } from "./adapters/goal-access.js";
-import type { TuiMessage, TuiStreamEvent } from "./stream-events.js";
+} from '@mavis/local-runtime-v2/cli-service';
+import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from '../product-context.js';
+import { TuiEventAccess } from './adapters/event-access.js';
+import { TuiRuntimeAccessContext } from './adapters/access-context.js';
+import { TuiWorkspaceAccess } from './adapters/workspace-access.js';
+import { TuiSessionAccess } from './adapters/session-access.js';
+import { TuiProductAccess } from './adapters/product-access.js';
+import { TuiInteractionAccess } from './adapters/interaction-access.js';
+import { TuiDelegationAccess } from './adapters/delegation-access.js';
+import { TuiConversationAccess } from './adapters/conversation-access.js';
+import { TuiPluginAccess } from './adapters/plugin-access.js';
+import { TuiGoalAccess } from './adapters/goal-access.js';
+import type { TuiMessage, TuiStreamEvent } from './stream-events.js';
 import type {
   CreateTuiSessionInput,
   EnqueueTuiMessageOptions,
@@ -28,9 +28,12 @@ import type {
   TuiAccountStatus,
   TuiAccountStatusOptions,
   TuiActiveRunSnapshot,
+  TuiAdvisor,
+  TuiAdvisorSelection,
   TuiBackgroundTask,
   TuiCompactionResult,
   TuiDelegationSnapshot,
+  TuiDelegationStopOptions,
   TuiDelegationStopReceipt,
   TuiFeedbackPreview,
   TuiFeedbackSubmitOptions,
@@ -38,6 +41,12 @@ import type {
   TuiEditMessageInput,
   TuiEditMessageResult,
   TuiInstructionSource,
+  TuiMcpAuthClearResult,
+  TuiMcpAuthOutcome,
+  TuiMcpAuthScope,
+  TuiMcpAuthStartResult,
+  TuiMcpAuthStateView,
+  TuiMcpAuthTarget,
   TuiMcpServer,
   TuiProjectMcpPreview,
   TuiMessagePage,
@@ -46,6 +55,7 @@ import type {
   TuiModelSelection,
   TuiPendingPermission,
   TuiPermissionDecision,
+  TuiPtcSetting,
   TuiQuestionnaireReplyAnswer,
   TuiQuestionnaireRequest,
   TuiQueueReceipt,
@@ -112,6 +122,12 @@ export interface TuiRuntimeAdapterOptions {
   synchronizeAuth?: () => Promise<void>;
   accountIdentityGetter?: () => TuiAccountStatus["identity"];
   /**
+   * Re-reads the account profile from the server. Used only by explicit,
+   * force-refreshed inspections so a name changed elsewhere shows up without a
+   * new login; failures fall back to `accountIdentityGetter`.
+   */
+  accountIdentityRefresher?: () => Promise<TuiAccountStatus["identity"]>;
+  /**
    * The login epoch of THIS window's auth context (opus 2026-11-01, правка
    * 5). The daemon reports its own epoch in every account status; the client
    * may enrich the panel with its identity/quota view only when the two
@@ -124,6 +140,18 @@ export interface TuiRuntimeAdapterOptions {
   contextMode?: McodeContextMode;
   contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
   stages?: import('@mavis/protocol/local').StageTrackingMode;
+  /** `--ptc` forced PTC on for this process. */
+  ptcLaunchOverride?: boolean;
+  /**
+   * Reads `beta.ptc` from config.yaml without the `--ptc` override; the
+   * Runtime only sees the overridden value. Required with `ptcLaunchOverride`.
+   */
+  readSavedPtc?: () => boolean;
+  /**
+   * Applies a permission mode change inside this process instead of writing the
+   * profile config. Set only for Runtimes whose permission mode is process-scoped.
+   */
+  writeProcessPermissionMode?: (mode: TuiPermissionMode) => Promise<TuiPermissionMode>;
   tokenPlanAccountStatusGetter?: (options?: {
     readonly forceRefresh?: boolean;
   }) => Promise<TuiTokenPlanAccountStatus>;
@@ -162,26 +190,33 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     | undefined;
   private readonly synchronizeAuth: TuiRuntimeAdapterOptions["synchronizeAuth"];
   private readonly accountIdentityGetter: TuiRuntimeAdapterOptions["accountIdentityGetter"];
+  private readonly accountIdentityRefresher: TuiRuntimeAdapterOptions["accountIdentityRefresher"];
   private readonly authLoginEpochGetter: TuiRuntimeAdapterOptions["authLoginEpochGetter"];
   private readonly feedback: TuiRuntimeAdapterOptions["feedback"];
   private readonly dailyCheckin: TuiRuntimeAdapterOptions["dailyCheckin"];
   private readonly contextMode: McodeContextMode;
   private readonly contextStrategy: import('@mavis/protocol/local').ContextStrategyPreset | undefined;
   private readonly stages: import('@mavis/protocol/local').StageTrackingMode | undefined;
+  private readonly ptcLaunchOverride: boolean;
+  private readonly readSavedPtc: (() => boolean) | undefined;
+  private readonly writeProcessPermissionMode: TuiRuntimeAdapterOptions['writeProcessPermissionMode'];
 
   constructor(cliService: CliService, options: TuiRuntimeAdapterOptions = {}) {
     this.cliService = cliService;
-    const defaultAgentName =
-      options.defaultAgentName ?? MINIMAX_CODE_DEFAULT_AGENT_NAME;
+    const defaultAgentName = options.defaultAgentName ?? MINIMAX_CODE_DEFAULT_AGENT_NAME;
     this.tokenPlanAccountStatusGetter = options.tokenPlanAccountStatusGetter;
     this.synchronizeAuth = options.synchronizeAuth;
     this.accountIdentityGetter = options.accountIdentityGetter;
+    this.accountIdentityRefresher = options.accountIdentityRefresher;
     this.authLoginEpochGetter = options.authLoginEpochGetter;
     this.feedback = options.feedback;
     this.dailyCheckin = options.dailyCheckin;
     this.contextMode = options.contextMode ?? "standard";
     this.contextStrategy = options.contextStrategy;
     this.stages = options.stages;
+    this.ptcLaunchOverride = options.ptcLaunchOverride === true;
+    this.readSavedPtc = options.readSavedPtc;
+    this.writeProcessPermissionMode = options.writeProcessPermissionMode;
     this.conversationAccess = new TuiConversationAccess(cliService);
     this.pluginAccess = new TuiPluginAccess(cliService);
     this.context = new TuiRuntimeAccessContext({
@@ -208,6 +243,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     );
     this.eventAccess = new TuiEventAccess(cliService, options.observability);
     this.delegationAccess = new TuiDelegationAccess({
+      defaultAgentName,
       listSessionPage: (input) => this.sessionAccess.listSessionPage(input),
       abortSession: (req) => this.abortSession(req),
     });
@@ -236,6 +272,21 @@ export class TuiRuntimeAdapter implements TuiRuntime {
 
   abortSession(req: AbortSessionReq): Promise<boolean> {
     return this.conversationAccess.abortSession(req);
+  }
+
+  markNextPluginHookSessionStart(sessionId: string, source: 'clear'): void {
+    this.cliService.pluginHookSessions?.markNextSessionStart(sessionId, source);
+  }
+
+  async abortPluginHookSessionTurn(
+    sessionId: string,
+    _abortSession?: (executionSessionId: string) => Promise<unknown>,
+  ): Promise<void> {
+    await this.cliService.pluginHookSessions?.abortSessionTurn(sessionId);
+  }
+
+  async endPluginHookSession(sessionId: string, reason: 'clear' | 'resume_other'): Promise<void> {
+    await this.cliService.pluginHookSessions?.endSession(sessionId, reason);
   }
 
   steer(input: ConversationSteerInput): Promise<ConversationSteerResult> {
@@ -456,7 +507,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       };
     }
     const identity = account.managedTokenPresent
-      ? this.accountIdentityGetter?.()
+      ? await this.resolveAccountIdentity(options?.forceRefresh === true)
       : undefined;
     if (identity)
       account = {
@@ -490,6 +541,15 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         ? { tokenPlanSummary: tokenPlan.summary }
         : {}),
     };
+  }
+  private async resolveAccountIdentity(
+    refresh: boolean,
+  ): Promise<TuiAccountStatus["identity"]> {
+    if (refresh && this.accountIdentityRefresher) {
+      const refreshed = await this.accountIdentityRefresher().catch(() => undefined);
+      if (refreshed) return refreshed;
+    }
+    return this.accountIdentityGetter?.();
   }
   getRuntimeDiagnostics(): Promise<TuiRuntimeDiagnostics> {
     return this.productAccess.getRuntimeDiagnostics();
@@ -530,6 +590,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     return this.productAccess.getPermissionMode();
   }
   setPermissionMode(mode: TuiPermissionMode): Promise<TuiPermissionMode> {
+    if (this.writeProcessPermissionMode) return this.writeProcessPermissionMode(mode);
     return this.productAccess.setPermissionMode(mode);
   }
   bindSessionPermissionMode(
@@ -606,6 +667,25 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   setSandboxFilesystemMode(mode: TuiSandboxFilesystemMode): Promise<TuiSandboxFilesystemMode> {
     return this.productAccess.setSandboxFilesystemMode(mode);
   }
+  getPromptSuggestionEnabled(): Promise<boolean | undefined> {
+    return this.productAccess.getPromptSuggestionEnabled();
+  }
+  setPromptSuggestionEnabled(enabled: boolean): Promise<boolean | undefined> {
+    return this.productAccess.setPromptSuggestionEnabled(enabled);
+  }
+  async getPtcSetting(): Promise<TuiPtcSetting | undefined> {
+    return this.projectPtcSetting(await this.productAccess.getPtcEnabled());
+  }
+  async setPtcEnabled(enabled: boolean): Promise<TuiPtcSetting | undefined> {
+    return this.projectPtcSetting(await this.productAccess.setPtcEnabled(enabled));
+  }
+  private projectPtcSetting(enabled: boolean | undefined): TuiPtcSetting | undefined {
+    if (enabled === undefined) return undefined;
+    if (!this.ptcLaunchOverride) return { enabled, saved: enabled, launchOverride: false };
+    // The Runtime reads the overridden config, so the saved choice comes from the file.
+    const saved = this.readSavedPtc?.();
+    return saved === undefined ? undefined : { enabled, saved, launchOverride: true };
+  }
   listModels(sessionId?: string): Promise<TuiModel[]> {
     return this.productAccess.listModels(sessionId);
   }
@@ -621,30 +701,25 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   setModelFavorite(model: TuiModelSelection, favorite: boolean): Promise<boolean> {
     return this.productAccess.setModelFavorite(model, favorite);
   }
-  getAdvisorEnabled(): Promise<boolean> {
-    return this.productAccess.getAdvisorEnabled();
-  }
-  setAdvisorEnabled(enabled: boolean): Promise<boolean> {
-    return this.productAccess.setAdvisorEnabled(enabled);
-  }
-  getAdvisor(sessionId?: string): Promise<import("./port.js").TuiAdvisorState> {
+  getAdvisor(sessionId?: string): Promise<TuiAdvisor> {
     return this.productAccess.getAdvisor(sessionId);
   }
-  selectAdvisor(
-    selection: import("./port.js").TuiAdvisorSelection,
-    sessionId?: string,
-  ): Promise<import("./port.js").TuiAdvisorState> {
+  selectAdvisor(selection: TuiAdvisorSelection, sessionId?: string): Promise<TuiAdvisor> {
     return this.productAccess.selectAdvisor(selection, sessionId);
   }
-  selectSessionAdvisor(
-    selection: import("./port.js").TuiAdvisorSelection,
-    sessionId: string,
-  ): Promise<import("./port.js").TuiAdvisorState> {
+  selectSessionAdvisor(selection: TuiAdvisorSelection, sessionId: string): Promise<TuiAdvisor> {
     return this.productAccess.selectSessionAdvisor(selection, sessionId);
+  }
+  getAdvisorEnabled(): Promise<boolean | undefined> {
+    return this.productAccess.getAdvisorEnabled();
+  }
+  setAdvisorEnabled(enabled: boolean): Promise<boolean | undefined> {
+    return this.productAccess.setAdvisorEnabled(enabled);
   }
   listUserModelProviders() {
     return this.productAccess.listUserModelProviders();
   }
+
   listProviderPresets() {
     return this.productAccess.listProviderPresets();
   }
@@ -729,12 +804,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     sessionId: string,
     agentName?: string,
     customInstructions?: string,
+    reason?: string,
   ): Promise<TuiCompactionResult> {
-    return this.productAccess.requestCompaction(
-      sessionId,
-      agentName,
-      customInstructions,
-    );
+    return this.productAccess.requestCompaction(sessionId, agentName, customInstructions, reason);
   }
   getContextSnapshot(sessionId: string) {
     return this.productAccess.getContextSnapshot(sessionId);
@@ -760,40 +832,28 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   ): Promise<TuiMcpServer[]> {
     return this.productAccess.listMcpServers(keyword, sessionId);
   }
-
-  listMcpAuthStates(options?: {
-    readonly workspaceRoot?: string;
-    readonly sessionId?: string;
-  }) {
-    return this.productAccess.listMcpAuthStates(options);
+  listMcpAuthStates(scope?: TuiMcpAuthScope): Promise<TuiMcpAuthStateView[]> {
+    return this.productAccess.listMcpAuthStates(scope);
   }
-
-  testMcpAuth(target: import("./port.js").TuiMcpAuthTarget) {
-    return this.productAccess.testMcpAuth(target);
+  startMcpAuth(
+    target: TuiMcpAuthTarget,
+    options?: { readonly force?: boolean },
+  ): Promise<TuiMcpAuthStartResult> {
+    return this.productAccess.startMcpAuth(target, options);
   }
-
-  startMcpAuth(input: import("./port.js").TuiMcpAuthStartInput) {
-    return this.productAccess.startMcpAuth(input);
-  }
-
-  cancelMcpAuth(attemptId: string) {
+  cancelMcpAuth(attemptId: string): Promise<boolean> {
     return this.productAccess.cancelMcpAuth(attemptId);
   }
-
-  completeMcpAuth(attemptId: string, redirectUrl: string) {
-    return this.productAccess.completeMcpAuth(attemptId, redirectUrl);
+  completeMcpAuth(attemptId: string, callbackUrl: string): Promise<TuiMcpAuthOutcome> {
+    return this.productAccess.completeMcpAuth(attemptId, callbackUrl);
   }
-
-  clearMcpAuth(target: import("./port.js").TuiMcpAuthTarget) {
+  clearMcpAuth(target: TuiMcpAuthTarget): Promise<TuiMcpAuthClearResult> {
     return this.productAccess.clearMcpAuth(target);
   }
-
-  setMcpUserClientSecret(serverName: string, secret: string | null) {
+  setMcpUserClientSecret(serverName: string, secret: string | undefined): Promise<boolean> {
     return this.productAccess.setMcpUserClientSecret(serverName, secret);
   }
-  listInstalledPlugins(
-    input?: Parameters<TuiPluginAccess["listInstalledPlugins"]>[0],
-  ) {
+  listInstalledPlugins(input?: Parameters<TuiPluginAccess['listInstalledPlugins']>[0]) {
     return this.pluginAccess.listInstalledPlugins(input);
   }
   listMarketplacePlugins(
@@ -996,7 +1056,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
 
   stopDelegation(
     rootSessionId: string,
-    options?: Parameters<TuiDelegationAccess['stop']>[1],
+    options?: TuiDelegationStopOptions,
   ): Promise<TuiDelegationStopReceipt> {
     return this.delegationAccess.stop(rootSessionId, options);
   }

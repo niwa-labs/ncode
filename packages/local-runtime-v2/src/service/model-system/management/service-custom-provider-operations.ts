@@ -22,8 +22,7 @@ import {
   mergeModelsFromInputs,
   modelsFromInputs,
   normalizeApiFormat,
-  normalizeApiKeyUpdate,
-  normalizeHeaderNames,
+  normalizeProviderCredentialUpdate,
   normalizeHeaders,
   removeHeaderCaseInsensitive,
 } from './service-input.js';
@@ -31,21 +30,21 @@ import {
 interface UserProviderUpdateInput {
   providerId: string;
   name?: string;
-  baseUrl?: string;
+  enabled?: boolean;
   apiKey?: string;
+  baseUrl?: string;
   apiFormat?: string;
   headers?: Record<string, string>;
   removeHeaders?: string[];
-  enabled?: boolean;
   models?: UserModelInputView[];
   saveAndUse?: boolean;
 }
 
 interface PreparedUserProviderUpdate {
-  apiKeyUpdate: ReturnType<typeof normalizeApiKeyUpdate>;
-  baseUrl?: string;
-  apiFormat?: ReturnType<typeof normalizeApiFormat>;
-  headers?: Record<string, string>;
+  apiKeyUpdate: ReturnType<typeof normalizeProviderCredentialUpdate>;
+  baseUrl: string | undefined;
+  apiFormat: ReturnType<typeof normalizeApiFormat> | undefined;
+  headers: Record<string, string> | undefined;
   removeHeaders: string[];
   implicitCustomProviderThinking: boolean;
 }
@@ -85,7 +84,7 @@ export async function createUserProvider(
       existingKeys: Object.keys(tree),
       ...(context.deps.randomHex ? { randomHex: context.deps.randomHex } : {}),
     });
-    tree[providerKey] = {
+    const provider: LocalCustomProviderConfig = {
       ...(name ? { name } : {}),
       kind: 'custom',
       enabled: true,
@@ -106,6 +105,7 @@ export async function createUserProvider(
           }
         : {}),
     };
+    tree[providerKey] = provider;
     draft.custom_provider = tree as Record<string, unknown>;
   });
   return context.requireCustomProviderView(providerKey);
@@ -121,25 +121,25 @@ export async function updateUserProvider(
   );
   // Tri-state api_key: absent keeps the stored key, empty string clears it,
   // masked placeholders are rejected so a sanitized read can't be written back.
-  const apiKeyUpdate = normalizeApiKeyUpdate(input.apiKey);
-  const baseUrl = input.baseUrl?.trim();
+  const apiKeyUpdate = normalizeProviderCredentialUpdate({ apiKey: input.apiKey });
+  const baseUrl = input.baseUrl === undefined ? undefined : input.baseUrl.trim();
   if (input.baseUrl !== undefined && !baseUrl) {
     throw new LocalModelProviderError(400, 'base_url must not be empty', 'VALIDATION_ERROR');
   }
-  const apiFormat = input.apiFormat !== undefined ? normalizeApiFormat(input.apiFormat) : undefined;
-  const headers = input.headers !== undefined ? normalizeHeaders(input.headers) : undefined;
-  const removeHeaders = normalizeHeaderNames(input.removeHeaders);
+  const apiFormat = input.apiFormat === undefined ? undefined : normalizeApiFormat(input.apiFormat);
+  const headers = normalizeHeaders(input.headers);
+  const removeHeaders = (input.removeHeaders ?? []).map((item) => item.trim()).filter(Boolean);
   const prepared: PreparedUserProviderUpdate = {
     apiKeyUpdate,
-    ...(baseUrl ? { baseUrl } : {}),
-    ...(apiFormat ? { apiFormat } : {}),
-    ...(headers ? { headers } : {}),
+    baseUrl,
+    apiFormat,
+    headers,
     removeHeaders,
     implicitCustomProviderThinking: context.deps.implicitCustomProviderThinking === true,
   };
-  await context.deps.updateByokConfig((draft) => {
+  await context.deps.updateByokConfig((draft, currentConfig) => {
     applyUserProviderUpdate(draft, providerKey, input, prepared);
-    resetUnavailableCustomDefaultModel(draft);
+    resetUnavailableCustomDefaultModel(draft, currentConfig);
   });
   clearRemovedKeyRests(context, providerKey, previousKeys);
   await activateUpdatedProvider(context, providerKey, input.saveAndUse === true);
@@ -181,7 +181,6 @@ function applyProviderFields(
   apiFormat: PreparedUserProviderUpdate['apiFormat'],
   implicitCustomProviderThinking: boolean,
 ): void {
-  // provider_key is immutable: renames only change the display name.
   if (input.name !== undefined) provider.name = input.name.trim();
   if (input.enabled !== undefined) provider.enabled = input.enabled;
   if (apiFormat !== undefined) provider.api = apiFormat;
@@ -263,7 +262,7 @@ export async function deleteUserProvider(
   input: { providerId: string },
 ): Promise<void> {
   const providerKey = context.requireExistingProviderKey(input.providerId);
-  await context.deps.updateByokConfig(async (draft) => {
+  await context.deps.updateByokConfig(async (draft, currentConfig) => {
     const tree = (draft.custom_provider ?? {}) as LocalCustomProvidersConfig;
     const provider = tree[providerKey];
     if (provider?.kind === 'oauth') {
@@ -288,7 +287,7 @@ export async function deleteUserProvider(
     delete tree[providerKey];
     draft.custom_provider =
       Object.keys(tree).length > 0 ? (tree as Record<string, unknown>) : undefined;
-    resetUnavailableCustomDefaultModel(draft);
+    resetUnavailableCustomDefaultModel(draft, currentConfig);
   });
   await context.deps.cache.removeProvider(`${CUSTOM_PROVIDER_ID_PREFIX}${providerKey}`);
   (context.deps.byokKeyPool ?? defaultByokKeyPool()).clearProvider(providerKey);

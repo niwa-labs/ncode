@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
 
 import type { LocalBrowserScreenshotPreprocessor } from '@mavis/agent-tools/desktop';
-import { encodeRequestImageDetails } from '@mavis/context-manager';
+import {
+  encodeRequestImageDetails,
+  isImageDecodeDeferral,
+  type EncodedRequestImageDetails,
+} from '@mavis/context-manager';
 import { parseImageDimensionsFromBytes } from '@mavis/shared/image-dimensions';
 
-import type { BrowserScreenshotImageEncoding, BrowserUseServiceOptions } from './contracts.js';
+import type { BrowserScreenshotImageEncoding, BrowserUseServiceOptions } from '../contracts.js';
 
 type BrowserGeneratedAssetRegistrar = BrowserUseServiceOptions['registerGeneratedAsset'];
 
@@ -49,6 +53,8 @@ export function createBrowserScreenshotPreprocessor(options: {
         postActionEncoding(options.getImageEncoding()),
       );
       throwIfAborted(signal);
+      // Script captures are deliberate observations, including unchanged frames.
+      if (preprocessOptions.action === 'run_script') return prepared.result;
       return preprocessPostActionScreenshot(
         prepared,
         ctx.sessionId,
@@ -104,8 +110,7 @@ async function prepareScreenshot(
   const result = encoding
     ? await encodeRequestImageDetails(captured, capturedMime, encoding)
     : undefined;
-  // An undecodable capture stays as is; the host encoder replaces it in the tool result.
-  const encoded = result === 'undecodable' ? undefined : result;
+  const encoded = usableEncoding(result);
   const bytes = encoded ? Buffer.from(encoded.image.data, 'base64') : captured;
   const mimeType = encoded?.image.mimeType ?? capturedMime;
   const size = encoded ?? parseImageDimensionsFromBytes(captured);
@@ -122,6 +127,13 @@ async function prepareScreenshot(
       ...(encoding ? { visualBudget: encoding } : {}),
     },
   };
+}
+
+/** An undecodable or deferred capture stays as is; the host encoder handles it in the tool result. */
+function usableEncoding(
+  result: Awaited<ReturnType<typeof encodeRequestImageDetails>> | undefined,
+): EncodedRequestImageDetails | undefined {
+  return result === 'undecodable' || isImageDecodeDeferral(result) ? undefined : result;
 }
 
 function screenshotMimeType(bytes: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | undefined {

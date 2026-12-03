@@ -32,11 +32,12 @@ export class ConfigFileError extends Error {
 export interface LoadConfigFromFileOptions {
   dataDir: string;
   /**
-   * What to do with a section that cannot be parsed. `reset` (the default)
-   * uses the section's default and records it in `configIssues`; `reject`
-   * throws `CONFIG_SECTION_INVALID`. An unusable file always throws.
+   * What to do with a section that cannot be parsed. `fallback` / `reset` (the default)
+   * matches getConfig(): uses the section's default and records it in `configIssues`;
+   * `reject` throws `CONFIG_SECTION_INVALID` (e.g. for explicitly chosen `--config` files).
+   * An unusable file always throws.
    */
-  invalidSections?: 'reset' | 'reject';
+  invalidSections?: 'reset' | 'reject' | 'fallback';
 }
 
 export function readConfigDocument(configPath: string): Record<string, unknown> {
@@ -74,6 +75,11 @@ export function readConfigDocument(configPath: string): Record<string, unknown> 
   return parsed as Record<string, unknown>;
 }
 
+/**
+ * Loads a config file by path. Unreadable, malformed or non-mapping files always
+ * throw. An invalid section falls back like getConfig() unless the caller asks
+ * for `invalidSections: 'reject'`.
+ */
 export function loadConfigFromFile(configPath: string, options: LoadConfigFromFileOptions): Config {
   if (fs.existsSync(configPath)) prepareConfigFileForRead(configPath);
 
@@ -102,9 +108,11 @@ export function inspectConfigIssues(configPath: string, dataDir: string): Config
   try {
     const document = readConfigDocumentLenient(configPath);
     const stateIssues = inspectPendingConfigStateIssues(configPath, document);
-    return resolveConfigFromRaw(document.raw, dataDir, {
-      fileIssues: [...stateIssues, ...document.issues],
-    }).configIssues;
+    return [
+      ...resolveConfigFromRaw(document.raw, dataDir, {
+        fileIssues: [...stateIssues, ...document.issues],
+      }).configIssues,
+    ];
   } catch {
     return [];
   }

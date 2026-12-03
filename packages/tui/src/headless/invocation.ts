@@ -14,7 +14,8 @@ import {
 import { inferTuiNativeVideoMimeType } from '../application/video-mime.js';
 import { resolveWslPath } from '../host/wsl-path.js';
 import { TuiExecError } from './exit-policy.js';
-import { parseHeadlessAdvisorOverride } from './model-selection.js';
+import { parseAdvisorOverride } from './model-selection.js';
+import type { TuiAdvisorSelection } from '../runtime/port.js';
 import {
   resolveSystemPromptOverrides,
   type RawSystemPromptOptions,
@@ -38,8 +39,8 @@ export interface RawTuiExecOptions extends RawSystemPromptOptions {
   cwd?: string;
   file?: string[];
   model?: string;
-  advisor?: string;
   effort?: string;
+  advisor?: string;
   mode?: string;
   contextMode?: ContextStrategyPreset;
   stages?: StageTrackingMode;
@@ -69,8 +70,9 @@ export interface ResolvedTuiExecInvocation {
   workspaceDir: string;
   attachments: TuiAttachment[];
   model?: string;
-  advisor?: string;
   effort?: string;
+  /** `--advisor`: written to the Run's Session before its first Turn, never to the default. */
+  advisor?: TuiAdvisorSelection;
   contextMode?: McodeContextMode;
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
@@ -172,7 +174,7 @@ export async function resolveTuiExecInvocation(
   }
   const permission: TuiPermissionPolicy = requestedPermission;
   const effort = readEffortOption(options);
-  const advisor = readAdvisorOption(options);
+  const advisor = options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -229,8 +231,8 @@ export async function resolveTuiExecInvocation(
     workspaceDir,
     attachments,
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
-    ...(advisor === undefined ? {} : { advisor }),
     ...(effort === undefined ? {} : { effort }),
+    ...(advisor ? { advisor } : {}),
     ...(contextMode === 'lightweight' ? { contextMode } : {}),
     ...(options.contextMode ? { contextStrategy: options.contextMode } : {}),
     ...(options.stages ? { stages: options.stages } : {}),
@@ -280,7 +282,7 @@ async function resolveTuiExecReviewInvocation(
     );
   }
   const effort = readEffortOption(options);
-  const advisor = readAdvisorOption(options);
+  const advisor = options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -324,12 +326,6 @@ function readSystemPromptOverrides(options: RawTuiExecOptions): SystemPromptOver
   } catch (error) {
     throw invocationError(errorMessage(error), error);
   }
-}
-
-function readAdvisorOption(options: RawTuiExecOptions): string | undefined {
-  if (options.advisor === undefined) return undefined;
-  parseHeadlessAdvisorOverride(options.advisor);
-  return options.advisor.trim();
 }
 
 async function resolveOutputSchema(

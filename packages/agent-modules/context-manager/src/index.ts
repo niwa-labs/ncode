@@ -1,5 +1,24 @@
 export { ContextManager } from './manager.js';
 export { countProjectedReplayMessages } from './replay-token-counting.js';
+export { computeCompactionTriggerAt, DEFAULT_CONTEXT_MANAGER_SETTINGS } from './settings.js';
+export {
+  isValidCompactionTriggerSetting,
+  resolveCompactionTokenBudget,
+  resolveConfiguredCompactionTrigger,
+  resolveSegmentCompactionBudget,
+  type SegmentCompactionTokenBudget,
+  type SegmentForegroundBudget,
+  type SegmentRebuildShares,
+  resolveDynamicMaxTokens,
+} from './provider-budget.js';
+export {
+  BpeTokenEstimator,
+  createDefaultContextTokenEstimator,
+  createDefaultTokenEstimator,
+  type ContextTokenEstimate,
+  type EncodeFn,
+  type TokenEstimator,
+} from './token-estimator.js';
 export {
   countMessagesWithVisualPricing,
   estimateImageBlockTokens,
@@ -11,29 +30,6 @@ export {
   type ImageTokenEstimateOptions,
   type VisualPricingModel,
 } from './visual-token-pricing.js';
-export {
-  acquireImageDecode,
-  configureImageDecoding,
-  IMAGE_DECODE_DEFER_REASONS,
-  IMAGE_DECODE_SKIP_REASONS,
-  imageDecodeLimits,
-  imageDecodeStats,
-  isImageDecodeDeferral,
-  recordImageDecodeSkipped,
-  type ImageDecodeDeferReason,
-  type ImageDecodeDeferral,
-  type ImageDecodeLease,
-  type ImageDecodeLimits,
-  type ImageDecodeSkipReason,
-  type ImageDecodeStats,
-} from './image-decode-gate.js';
-export { computeCompactionTriggerAt, DEFAULT_CONTEXT_MANAGER_SETTINGS } from './settings.js';
-export {
-  isValidCompactionTriggerSetting,
-  resolveCompactionTokenBudget,
-  resolveConfiguredCompactionTrigger,
-  resolveDynamicMaxTokens,
-} from './provider-budget.js';
 export {
   measureSkillCatalogDescriptionTokens,
   normalizeSkillCatalogDescription,
@@ -49,14 +45,6 @@ export {
   type SkillCatalogUsage,
   type SkillCatalogUsageMap,
 } from './skill-catalog.js';
-export {
-  BpeTokenEstimator,
-  createDefaultContextTokenEstimator,
-  createDefaultTokenEstimator,
-  type ContextTokenEstimate,
-  type EncodeFn,
-  type TokenEstimator,
-} from './token-estimator.js';
 export {
   buildCountTokensRequestBody,
   cjkFallbackTokens,
@@ -104,13 +92,38 @@ export interface DeferredScreenshotImageDetails {
 // preprocessor gets the actual re-encode chain (with the honest fallback
 // when the image processor cannot load). The old deferred-media stub is gone.
 export {
+  acquireImageDecode,
+  configureImageDecoding,
+  IMAGE_DECODE_DEFER_REASONS,
+  IMAGE_DECODE_SKIP_REASONS,
+  imageDecodeLimits,
+  imageDecodeStats,
+  isImageDecodeDeferral,
+  recordImageDecodeSkipped,
+  type ImageDecodeDeferReason,
+  type ImageDecodeDeferral,
+  type ImageDecodeLease,
+  type ImageDecodeLimits,
+  type ImageDecodeSkipReason,
+  type ImageDecodeStats,
+} from './image-decode-gate.js';
+export {
+  boundRequestMedia,
+  checkpointImageText,
+  DEFAULT_REQUEST_IMAGE_ENCODING,
   encodeRequestImage,
   encodeRequestImageBlocks,
   encodeRequestImageDetails,
   isRequestMediaRejection,
+  omittedRequestImageText,
+  PROVIDER_IMAGE_MAX_BASE64_BYTES,
+  resolveRequestMediaBudget,
+  selectRequestImages,
   type EncodedRequestImage,
   type EncodedRequestImageDetails,
   type RequestImageEncoding,
+  type RequestMediaBudget,
+  withoutThinking,
 } from './request-media.js';
 export {
   DEFAULT_OUTPUT_LIMIT_MAX_RETRIES,
@@ -119,3 +132,7 @@ export {
   decideOutputLimitRecovery,
   type OutputLimitRecoveryDecision,
 } from './output-limit.js';
+
+export function archivedImageText(mimeType = 'image'): string {
+  return `[Archived image (${mimeType}) omitted during compaction]`;
+}

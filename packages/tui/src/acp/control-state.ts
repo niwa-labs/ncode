@@ -6,6 +6,7 @@ import {
   type StageTrackingMode,
 } from '@mavis/protocol/local';
 
+import { resolveTuiDefaultEffort } from '../application/model-effort.js';
 import {
   formatTuiPermissionMode,
   MINIMAX_CODE_PERMISSION_MODES,
@@ -28,16 +29,22 @@ export interface TuiAcpSessionControlState {
   readonly configOptions: acp.SessionConfigOption[];
 }
 
+export interface TuiAcpSessionControlStateOptions {
+  /**
+   * False while session/new has only reserved the ID: the Runtime has no such Session yet, so
+   * models come from the global roster and the reserved Session carries any buffered choice.
+   */
+  readonly persisted?: boolean;
+  readonly pendingStrategy?: {
+    readonly contextMode?: ContextStrategyPreset;
+    readonly stages?: StageTrackingMode;
+  };
+}
+
 export async function getTuiAcpSessionControlState(
   runtime: TuiAcpRuntime,
   session: TuiSession,
-  options: {
-    readonly persisted?: boolean;
-    readonly pendingStrategy?: {
-      readonly contextMode?: ContextStrategyPreset;
-      readonly stages?: StageTrackingMode;
-    };
-  } = {},
+  options: TuiAcpSessionControlStateOptions = {},
 ): Promise<TuiAcpSessionControlState> {
   const persisted = options.persisted ?? true;
   const [planCapabilities, sessionMode, processMode, models, sessionStrategy] = await Promise.all([
@@ -290,10 +297,7 @@ function thinkingEffortOption(
   if (efforts.length === 0) return undefined;
   const persistedEffort = session.model?.thinking?.effort;
   if (persistedEffort && !efforts.includes(persistedEffort)) return undefined;
-  const configuredDefault = model?.thinkingConfig?.defaultValue;
-  const current =
-    persistedEffort ??
-    (configuredDefault && efforts.includes(configuredDefault) ? configuredDefault : efforts[0]);
+  const current = persistedEffort ?? resolveTuiDefaultEffort(model);
   if (!current) return undefined;
   return {
     type: 'select',

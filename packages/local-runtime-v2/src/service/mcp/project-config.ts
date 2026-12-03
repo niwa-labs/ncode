@@ -3,8 +3,8 @@ import { open, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { LocalMcpServerConfig } from './contracts.js';
-import { validateProjectMcpOAuthConfig } from './oauth/index.js';
 import { normalizeServerName, readRecord } from './runtime/config.js';
+import { assertOAuthHeaderExclusive, parseMcpOAuthConfig } from './auth/oauth-config.js';
 
 export interface ProjectMcpDocument {
   root: string;
@@ -133,13 +133,11 @@ function remoteServer(
     throw new Error('MCP URL must be HTTP or HTTPS without embedded credentials.');
   }
   const headers = expandRecord(raw['headers'], env);
-  const oauth = validateProjectMcpOAuthConfig(raw['oauth'], headers);
-  return {
-    type,
-    url,
-    headers,
-    ...(oauth ? { oauth } : {}),
-  };
+  // Repository-owned config may only pin the callback port (plan §6.1, §8).
+  const oauth =
+    raw['oauth'] === undefined ? undefined : parseMcpOAuthConfig(raw['oauth'], 'project');
+  assertOAuthHeaderExclusive(oauth, headers);
+  return { type, url, headers, ...(oauth ? { oauth: { ...oauth } } : {}) };
 }
 
 function nonemptyCommand(command: string): string {

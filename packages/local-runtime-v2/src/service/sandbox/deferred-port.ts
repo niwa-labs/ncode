@@ -7,6 +7,7 @@
 import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent';
 import type { BashEnvPolicy } from '@mavis/agent-core/bash-subprocess-env';
 import type { LocalSandboxBashOperationsFactory } from '@mavis/agent-tools/desktop';
+import { nestedRuntimeGuardEnv } from '@mavis/shared/nested-runtime-guard';
 
 import { initializeLocalBackgroundBashExecutor } from '../background-bash/index.js';
 import type { DeferredLocalSandboxBashOperationsFactory } from './contracts.js';
@@ -126,10 +127,15 @@ async function executeObserved(
     wrapped = await wrapInvocation(input, signal);
     await input.onPreflightComplete?.();
     lease.trace.stage('exec.requested');
+    const baseEnv = wrapped?.env ?? options.env;
+    const childEnv =
+      lease.sandboxed && lease.filesystemMode === 'delete_guard'
+        ? { ...baseEnv, ...nestedRuntimeGuardEnv() }
+        : baseEnv;
     const result = await nativeOperations.exec(wrapped?.command ?? command, cwd, {
       ...options,
       signal,
-      env: wrapped?.env ?? options.env,
+      env: childEnv,
       onProcessEvent: processFacts.observe,
     });
     outcome = exitOutcome(result.exitCode);

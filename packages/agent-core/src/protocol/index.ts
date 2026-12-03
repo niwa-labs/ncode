@@ -11,6 +11,7 @@
  */
 
 export * from './agent-message.js';
+export * from './stream-reset.js';
 export * from './agent-event.js';
 export * from './context-usage.js';
 export * from './runtime-event.js';

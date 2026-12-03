@@ -363,7 +363,9 @@ function unwrapByokFailure(failure: LLMCallLifecycleFailureInput): NormalizedFai
 
 function normalizeFailureInput(failure: LLMCallLifecycleFailureInput): NormalizedFailure {
   const thrown = asRecord(failure.thrown);
-  const providerError = asRecord(failure.providerError);
+  const providerError = asRecord(
+    (failure as { readonly providerError?: unknown }).providerError,
+  );
   const rawText =
     asString(failure.final?.errorMessage) ??
     asString(thrown?.message) ??

@@ -66,6 +66,22 @@ export function parseHeadlessAdvisorOverride(value: string): TuiAdvisorSelection
 }
 
 /**
+ * `--advisor` takes the `--model` syntax without `#variant`, because an advisor stores only a
+ * model, its effort and its window; `off` in any case switches it off and keeps that model.
+ */
+export function parseAdvisorOverride(value: string): TuiAdvisorSelection {
+  const trimmed = value.trim();
+  if (trimmed.toLowerCase() === 'off') return { enabled: false };
+  const slash = trimmed.indexOf('/');
+  if (slash < 1 || slash === trimmed.length - 1) throw invocationError(ADVISOR_SYNTAX);
+  const modelId = trimmed.slice(slash + 1);
+  if (modelId.includes('#')) {
+    throw invocationError('--advisor does not take a #variant; use provider/model or off.');
+  }
+  return { enabled: true, providerId: trimmed.slice(0, slash), modelId };
+}
+
+/**
  * Builds the per-Turn model selection for one headless Run.
  *
  * `variant` and `effort` are separate concepts and stay separate here:

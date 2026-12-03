@@ -1,18 +1,26 @@
+import { readEnvSwitch } from './browser-beta-flags.js';
+
 /** Screenshot automation settings for Browser tool calls. */
 export interface BrowserScreenshotConfig {
   /** Whether post-action screenshots run automatically inside PTC (`run_code`) calls. Defaults to true. */
   ptcAuto?: boolean;
 }
 
-/** Headless Browser runtime configuration shared by local providers. */
+/** Browser configuration shared by local providers (`browser:` in config.yaml). */
 export interface BrowserConfig {
   /** Optional Chrome executable path. Omit it to use Chrome for Testing / platform discovery. */
   chromePath?: string;
-  /** Whether local Chrome launches headless (`--headless=new`). Defaults to true. */
+  /** `false` shows the Chrome window; omitted or `true` keeps Chrome headless. */
   headless?: boolean;
-  /** Screenshot settings for Browser tool calls. */
+  /** Automatic post-action screenshots. */
   screenshot?: BrowserScreenshotConfig;
-  /** Whether `inspect` and semantic `query` use compact line format and short Browser texts. Defaults to true. */
+  /**
+   * The model reads `inspect` and semantic `query` pages as one line per
+   * element (`ref role name [state]`), and gets the short Browser description
+   * and the short builtin Skill. Omitted: on. Resolved by
+   * `resolveBrowserCompactInspect`, where `ARCHON_BROWSER_COMPACT_INSPECT`
+   * overrides this value.
+   */
   compactInspect?: boolean;
 }
 
@@ -51,13 +59,12 @@ export function parseBrowserConfig(raw: unknown): BrowserConfig {
   }
   const chromePath = Reflect.get(raw, 'chromePath');
   const headless = Reflect.get(raw, 'headless');
-  const screenshot = Reflect.get(raw, 'screenshot');
+  const screenshot: unknown = Reflect.get(raw, 'screenshot');
   const ptcAuto =
     screenshot !== null && typeof screenshot === 'object' && !Array.isArray(screenshot)
       ? Reflect.get(screenshot, 'ptcAuto')
       : undefined;
   const compactInspect = Reflect.get(raw, 'compactInspect');
-
   return {
     ...BROWSER_CONFIG_DEFAULTS,
     ...(typeof chromePath === 'string' && chromePath.trim()
@@ -67,4 +74,18 @@ export function parseBrowserConfig(raw: unknown): BrowserConfig {
     ...(typeof ptcAuto === 'boolean' ? { screenshot: { ptcAuto } } : {}),
     ...(typeof compactInspect === 'boolean' ? { compactInspect } : {}),
   };
+}
+
+/**
+ * `browser.compactInspect`: compact `inspect`/semantic `query` text for the
+ * model plus the short Browser description and builtin Skill. On unless
+ * config.yaml says `browser.compactInspect: false`; a set
+ * `ARCHON_BROWSER_COMPACT_INSPECT` wins over config.yaml (`1`/`true`/`on`
+ * enables, `0`/`false`/`off` disables; any other value keeps config.yaml).
+ */
+export function resolveBrowserCompactInspect(
+  configured: boolean | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return readEnvSwitch(env, 'ARCHON_BROWSER_COMPACT_INSPECT') ?? configured !== false;
 }

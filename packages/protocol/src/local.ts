@@ -35,7 +35,7 @@ export const SessionActivityState = {
 export type SessionActivityState =
   (typeof SessionActivityState)[keyof typeof SessionActivityState];
 
-export const SessionActivityItemKind = {
+export const SessionActivityKind = {
   Turn: 1,
   QueuedMessages: 2,
   BackgroundTask: 3,
@@ -49,15 +49,19 @@ export const SessionActivityItemKind = {
   PausedQueue: 11,
 } as const;
 
-export type SessionActivityItemKind =
-  (typeof SessionActivityItemKind)[keyof typeof SessionActivityItemKind];
+export type SessionActivityKind =
+  (typeof SessionActivityKind)[keyof typeof SessionActivityKind];
+
+export const SessionActivityItemKind = SessionActivityKind;
+
+export type SessionActivityItemKind = SessionActivityKind;
 
 export interface GetSessionActivityInput {
   id: string;
 }
 
 export interface SessionActivityItem {
-  kind: SessionActivityItemKind;
+  kind: SessionActivityKind;
   sessionId: string;
   refId?: string;
   status?: string;

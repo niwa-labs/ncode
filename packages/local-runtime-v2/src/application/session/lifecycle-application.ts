@@ -15,11 +15,11 @@ import {
 } from "@mavis/protocol/local";
 
 import {
-  createSessionId,
-  isValidReservedSessionId,
   LocalRunLocationError,
   SESSION_KINDS,
   SessionServiceError,
+  createRuntimeSessionId,
+  isRuntimeSessionId,
   readLocalRunLocationInput,
   type DomainSessionCreateInput,
   type MaintenanceMutationLane,
@@ -186,22 +186,24 @@ export class SessionLifecycleEventProjector implements SessionFactSink {
   }
 }
 
-export interface CreateSessionOptions {
+/** Owns generated lifecycle mapping and the required fenced deletion workflow. */
+export interface SessionCreateOptions {
   readonly sessionId?: string;
 }
 
-/** Owns generated lifecycle mapping and the required fenced deletion workflow. */
+export type CreateSessionOptions = SessionCreateOptions;
+
 export class SessionLifecycleApplication {
   constructor(private readonly options: SessionLifecycleApplicationOptions) {}
 
   newSessionId(): string {
-    return createSessionId();
+    return createRuntimeSessionId();
   }
 
   async createSession(
     context: ApplicationContext,
     req: CreateSessionReq,
-    options: CreateSessionOptions = {},
+    options: SessionCreateOptions = {},
   ): Promise<CreateSessionResp> {
     return this.createSessionWithWorkspaceIdentity(context, req, undefined, options);
   }
@@ -209,7 +211,7 @@ export class SessionLifecycleApplication {
   async createExplicitWorkspaceSession(
     context: ApplicationContext,
     req: CreateSessionReq,
-    options: CreateSessionOptions = {},
+    options: SessionCreateOptions = {},
   ): Promise<CreateSessionResp> {
     return this.createSessionWithWorkspaceIdentity(context, req, false, options);
   }
@@ -218,17 +220,13 @@ export class SessionLifecycleApplication {
     _context: ApplicationContext,
     req: CreateSessionReq,
     isDefaultWorkspace?: boolean,
-    options: CreateSessionOptions = {},
+    options: SessionCreateOptions = {},
   ): Promise<CreateSessionResp> {
     rejectUnsupportedProjectId(req);
     const reservedSessionId = options.sessionId;
     if (reservedSessionId !== undefined) {
-      if (!isValidReservedSessionId(reservedSessionId)) {
-        throw new AppError(
-          400,
-          "VALIDATION_ERROR",
-          "Reserved Session ID has an invalid format",
-        );
+      if (!isRuntimeSessionId(reservedSessionId)) {
+        throw new AppError(400, "VALIDATION_ERROR", "Reserved Session ID has an invalid format");
       }
       if (isBtwSideSessionRequest(req)) {
         throw new AppError(

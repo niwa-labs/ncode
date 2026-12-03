@@ -1,3 +1,5 @@
+import { logger } from '@mavis/shared/local-runtime-logging/logger';
+
 export interface PreparedAskUserOption {
   id?: string;
   label: string;
@@ -18,7 +20,7 @@ export interface PreparedAskUserStep {
 
 export type PreparedAskUserArguments = {
   mode?: 'questionnaire';
-  requiresExplicitResponse?: boolean;
+  async?: boolean;
   title?: string;
   steps: PreparedAskUserStep[];
 };
@@ -42,7 +44,7 @@ const TOP_LEVEL_STEP_KEYS = [
 export function prepareAskUserArguments(args: unknown): PreparedAskUserArguments {
   if (!isRecord(args)) return args as PreparedAskUserArguments;
 
-  let prepared = args;
+  let prepared = stripRetiredAskUserFields(args);
   if (typeof prepared.question === 'string' && prepared.options !== undefined) {
     const questionnaire: Record<string, unknown> = { ...prepared };
     const step: Record<string, unknown> = {};
@@ -78,6 +80,29 @@ export function prepareAskUserArguments(args: unknown): PreparedAskUserArguments
   }
 
   return prepared as PreparedAskUserArguments;
+}
+
+/**
+ * `requiresExplicitResponse` was replaced by `async`. The schema forbids unknown
+ * properties, so models trained on the old contract would fail validation;
+ * drop the field instead. It carries no meaning any more: an omitted `async`
+ * already waits for the reply, which is what `requiresExplicitResponse: true`
+ * asked for. Logged so a model still sending the retired field is visible.
+ */
+function stripRetiredAskUserFields(args: Record<string, unknown>): Record<string, unknown> {
+  if (!('requiresExplicitResponse' in args)) return args;
+  const rest = { ...args };
+  delete rest.requiresExplicitResponse;
+  logger.info(
+    {
+      reason: 'retired_field_stripped',
+      field: 'requiresExplicitResponse',
+      value: String(args.requiresExplicitResponse),
+      asyncProvided: 'async' in args,
+    },
+    'ask_user retired argument stripped before validation',
+  );
+  return rest;
 }
 
 function unwrapLegacyItems(value: unknown): Record<string, unknown>[] | undefined {

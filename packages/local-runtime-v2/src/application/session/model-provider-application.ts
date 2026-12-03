@@ -14,29 +14,56 @@ import {
   type ManagedModelParameterSnapshot,
   parseSourceQualifiedModelKey,
   resolveLegacyMinimaxModel,
+  validateAdvisorModel,
+  isAdvisorReleased,
+  type AdvisorModelSelectionInput,
   type ModelProviderModelEntry,
 } from '../../service/model-system/index.js';
 
+import {
+  advisorWriteNeedsValidation,
+  nextAdvisorSelection,
+  readStoredAdvisor,
+  toAdvisorSelectionError,
+  toAdvisorSelectionView,
+  toDefaultAdvisorConfig,
+  toDefaultAdvisorSelectionView,
+} from './model-provider-advisor.js';
 import type {
+  AdvisorSelectionView,
   ModelProviderApplicationDeps,
   ModelProviderSessionView,
+  SelectAdvisorInput,
   SelectRuntimeModelInput,
 } from './model-provider-contracts.js';
-import {
-  isActiveAdvisorSelection,
-  readAdvisorSelectionView,
-  resolveAdvisorSelectionWrite,
-  toDefaultAdvisorWriteInput,
-  type AdvisorSelectionView,
-  type SelectRuntimeAdvisorInput,
-} from './advisor-selection.js';
-import type { SessionAdvisorSelection } from '../../service/session-system/index.js';
 
 /** Cross-capability model catalog and selection workflow owned by Runtime V2. */
 export class ModelProviderApplication {
   constructor(private readonly deps: ModelProviderApplicationDeps) {}
 
   async list(input: { readonly sessionId?: string } = {}): Promise<ModelProviderModelEntry[]> {
+    return (await this.readCatalog(input)).models;
+  }
+
+  async listWithAdvisor(input: { readonly sessionId?: string } = {}): Promise<{
+    readonly models: ModelProviderModelEntry[];
+    readonly advisor: AdvisorSelectionView;
+  }> {
+    const { models, session, config } = await this.readCatalog(input);
+    const advisor = input.sessionId
+      ? toAdvisorSelectionView(config, session?.advisor)
+      : toDefaultAdvisorSelectionView(config, config.defaultAdvisor);
+    return { models, advisor };
+  }
+
+  async readAdvisor(input: { readonly sessionId?: string } = {}): Promise<AdvisorSelectionView> {
+    const config = this.deps.config();
+    if (!input.sessionId) return toDefaultAdvisorSelectionView(config, config.defaultAdvisor);
+    const session = await this.deps.sessions.get(input.sessionId);
+    return toAdvisorSelectionView(config, session?.advisor);
+  }
+
+  private async readCatalog(input: { readonly sessionId?: string }) {
     await this.refresh();
     const session = input.sessionId ? await this.deps.sessions.get(input.sessionId) : undefined;
     const config = this.deps.config();
@@ -52,26 +79,19 @@ export class ModelProviderApplication {
           effectiveModelContextWindow: config.defaultModelContextWindow,
           effectiveModelThinking: config.defaultModelThinking,
         };
-    if (
+    const projected =
       input.sessionId &&
       selected &&
       session?.effectiveModel !== `${selected.providerId}/${selected.modelId}`
-    )
-      return catalog;
-    return projectStoredParameters(catalog, stored);
+        ? catalog
+        : projectStoredParameters(catalog, stored);
+    return { models: projected, session, config };
   }
 
-  async readAdvisor(input: { readonly sessionId?: string } = {}): Promise<AdvisorSelectionView> {
-    const config = this.deps.config();
-    if (!input.sessionId) {
-      return readAdvisorSelectionView(config, config.defaultAdvisor, { applyReleaseGate: true });
-    }
-    const session = await this.deps.sessions.get(input.sessionId);
-    return readAdvisorSelectionView(config, session?.advisor);
-  }
-
-  async selectAdvisor(input: SelectRuntimeAdvisorInput): Promise<AdvisorSelectionView> {
-    const session = input.sessionId ? await this.deps.sessions.get(input.sessionId) : undefined;
+  async selectAdvisor(input: SelectAdvisorInput): Promise<AdvisorSelectionView> {
+    const session = input.sessionId
+      ? await this.deps.sessions.get(input.sessionId)
+      : undefined;
     if (input.sessionId && !session) {
       throw new LocalModelProviderError(404, 'Session not found', 'SESSION_NOT_FOUND');
     }
@@ -83,66 +103,14 @@ export class ModelProviderApplication {
       );
     }
     const config = this.deps.config();
-    const next = this.resolveAdvisorWrite(
+    const selection = this.resolveAdvisorWrite(
       session ? session.advisor : config.defaultAdvisor,
       input,
     );
     if (input.sessionId) {
-      if (!this.deps.sessions.updateAdvisor) {
-        throw new LocalModelProviderError(
-          501,
-          'Session advisor updates are not supported',
-          'NOT_IMPLEMENTED',
-        );
-      }
-      await this.deps.sessions.updateAdvisor(input.sessionId, next);
-      return readAdvisorSelectionView(this.deps.config(), next);
+      await this.deps.sessions.updateAdvisor(input.sessionId, selection);
+      return toAdvisorSelectionView(this.deps.config(), selection);
     }
-    await this.selectDefaultAdvisor(next);
-    return readAdvisorSelectionView(this.deps.config(), next, { applyReleaseGate: true });
-  }
-
-  resolveAdvisorWrite(
-    existing: SessionAdvisorSelection | undefined,
-    input: SelectRuntimeAdvisorInput,
-  ): SessionAdvisorSelection {
-    const config = this.deps.config();
-    const next = resolveAdvisorSelectionWrite(config, existing, input);
-    if (isActiveAdvisorSelection(next)) {
-      this.assertAdvisorUsable(next, input.contextLimit);
-    }
-    return next;
-  }
-
-  private assertAdvisorUsable(
-    selection: SessionAdvisorSelection,
-    requestedContextLimit: number | undefined,
-  ): void {
-    const parsed = parseSourceQualifiedModelKey(selection.model);
-    if (!parsed) {
-      throw new LocalModelProviderError(
-        400,
-        `Unknown advisor model ${String(selection.model)}`,
-        'MODEL_NOT_AVAILABLE_FOR_ROUTE',
-      );
-    }
-    const { providerId, modelId } = parsed;
-    this.assertModelAvailable(providerId, modelId);
-    this.deps.providers.assertModelSelectable(providerId, modelId);
-    const config = this.deps.config();
-    if (requestedContextLimit !== undefined) {
-      const catalogEntry = listLocalRuntimeModels(config, undefined, {
-        cache: this.deps.providers.loadCacheData(),
-      }).find((entry) => entry.providerId === providerId && entry.modelId === modelId);
-      validateContextLimit(
-        { contextLimit: requestedContextLimit },
-        catalogEntry,
-        modelConfigForRef(config, providerId, modelId),
-      );
-    }
-  }
-
-  private async selectDefaultAdvisor(selection: SessionAdvisorSelection): Promise<void> {
     if (!this.deps.setDefaultAdvisor) {
       throw new LocalModelProviderError(
         501,
@@ -151,7 +119,7 @@ export class ModelProviderApplication {
       );
     }
     try {
-      await this.deps.setDefaultAdvisor(toDefaultAdvisorWriteInput(selection));
+      await this.deps.setDefaultAdvisor(toDefaultAdvisorConfig(selection));
     } catch (error) {
       throw new LocalModelProviderError(
         400,
@@ -160,6 +128,59 @@ export class ModelProviderApplication {
       );
     }
     this.publishDefaultModelChanged();
+    return toDefaultAdvisorSelectionView(this.deps.config(), selection);
+  }
+
+  resolveAdvisorWrite(
+    stored: AdvisorModelSelectionInput | null | undefined,
+    input: Omit<SelectAdvisorInput, 'sessionId'>,
+  ): AdvisorModelSelectionInput {
+    const config = this.deps.config();
+    if (!isAdvisorReleased(config)) {
+      throw new LocalModelProviderError(
+        403,
+        'The advisor is turned off (beta.advisor: false in config.yaml).',
+        'ADVISOR_DISABLED',
+      );
+    }
+    const selection = nextAdvisorSelection(readStoredAdvisor(config, stored), input);
+    if (advisorWriteNeedsValidation(selection)) {
+      this.assertAdvisorUsable(selection, input.contextLimit);
+    }
+    return selection;
+  }
+
+  private assertAdvisorUsable(
+    selection: AdvisorModelSelectionInput & { readonly model: string },
+    contextLimit: number | undefined,
+  ): void {
+    const parsed = parseSourceQualifiedModelKey(selection.model);
+    if (!parsed) {
+      throw new LocalModelProviderError(
+        400,
+        `Unknown advisor model ${selection.model}`,
+        'MODEL_NOT_AVAILABLE_FOR_ROUTE',
+      );
+    }
+    const { providerId, modelId } = parsed;
+    this.assertModelAvailable(providerId, modelId);
+    this.deps.providers.assertModelSelectable(providerId, modelId);
+    const config = this.deps.config();
+    if (contextLimit !== undefined) {
+      const catalogEntry = listLocalRuntimeModels(config, undefined, {
+        cache: this.deps.providers.loadCacheData(),
+      }).find((entry) => entry.providerId === providerId && entry.modelId === modelId);
+      validateContextLimit(
+        { contextLimit },
+        catalogEntry,
+        modelConfigForRef(config, providerId, modelId),
+      );
+    }
+    try {
+      validateAdvisorModel(config, selection);
+    } catch (error) {
+      throw toAdvisorSelectionError(error);
+    }
   }
 
   private resolveLegacySelection(

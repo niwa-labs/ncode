@@ -220,6 +220,10 @@
       "types": "./src/platform-error-codes.ts",
       "import": "./dist/platform-error-codes.js"
     },
+    "./mcp-invoke-arguments": {
+      "types": "./src/mcp-invoke-arguments.ts",
+      "import": "./dist/mcp-invoke-arguments.js"
+    },
     "./thinking-effort": {
       "types": "./src/thinking-effort.ts",
       "import": "./dist/thinking-effort.js"
@@ -244,18 +248,27 @@
       "types": "./src/rollout-bucket.ts",
       "import": "./dist/rollout-bucket.js"
     },
+    "./local-runtime-managed-skills": {
+      "types": "./src/local-runtime-managed-skills.ts",
+      "import": "./dist/local-runtime-managed-skills.js"
+    },
     "./next-step": {
       "types": "./src/next-step.ts",
       "import": "./dist/next-step.js"
     },
-    "./miniapp-suggestion": {
-      "types": "./src/miniapp-suggestion.ts",
-      "import": "./dist/miniapp-suggestion.js"
+    "./local-runtime-logging/metric-registry": {
+      "types": "./src/local-runtime-logging/metric-registry.ts",
+      "import": "./dist/local-runtime-logging/metric-registry.js",
+      "default": "./dist/local-runtime-logging/metric-registry.js"
     },
     "./storage-cleanup": {
       "types": "./src/storage-cleanup.ts",
       "import": "./dist/storage-cleanup.js",
       "default": "./dist/storage-cleanup.js"
+    },
+    "./miniapp-suggestion": {
+      "types": "./src/miniapp-suggestion.ts",
+      "import": "./dist/miniapp-suggestion.js"
     },
     "./nested-runtime-guard": {
       "types": "./src/nested-runtime-guard.ts",
@@ -400,6 +413,9 @@
       "platform-error-codes": [
         "src/platform-error-codes.ts"
       ],
+      "mcp-invoke-arguments": [
+        "src/mcp-invoke-arguments.ts"
+      ],
       "thinking-effort": [
         "src/thinking-effort.ts"
       ],
@@ -418,6 +434,9 @@
       "rollout-bucket": [
         "src/rollout-bucket.ts"
       ],
+      "local-runtime-managed-skills": [
+        "src/local-runtime-managed-skills.ts"
+      ],
       "next-step": [
         "src/next-step.ts"
       ],
@@ -431,7 +450,8 @@
   },
   "dependencies": {
     "pino": "^10",
-    "pino-pretty": "^11"
+    "pino-pretty": "^11",
+    "minimatch": "10.2.6"
   },
   "devDependencies": {
     "@types/node": "^20",

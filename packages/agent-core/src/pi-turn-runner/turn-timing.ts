@@ -142,7 +142,7 @@ export function createTurnVisibleTextMark(): TurnVisibleTextMark {
       marked = true;
       onMark?.();
     },
-    bind(next: () => void) {
+    bind(next) {
       onMark ??= next;
     },
   };

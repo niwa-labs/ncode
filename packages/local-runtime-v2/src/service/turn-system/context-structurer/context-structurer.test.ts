@@ -146,21 +146,29 @@ function makeToolConversation(rounds: number, payloadChars = 1_600): AgentMessag
 }
 
 describe('context-structurer config & schemas', () => {
-  it('enables by default for MiniMax-M3.1-Flash with nested_graph topology and stays opt-in for other models', () => {
+  it('stays opt-in (raw + stages off) by default for all models including M4 and M3.1-Flash', () => {
     const flash = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {});
-    expect(flash.enabled).toBe(true);
-    expect(flash.mode).toBe('living');
+    expect(flash.enabled).toBe(false);
+    expect(flash.rewriteEnabled).toBe(false);
+    expect(flash.contextPreset).toBe('raw');
+    expect(flash.stages).toBe('off');
     expect(flash.topology).toBe('nested_graph');
     expect(flash.retention).toBe('r2');
     expect(flash.sync).toBe(false);
     expect(flash.bootstrapEffort).toBe('xhigh');
     expect(flash.helperEffort).toBe('xhigh');
 
+    const m4 = resolveContextStructurerConfig('MiniMax-M4', {});
+    expect(m4.enabled).toBe(false);
+    expect(m4.contextPreset).toBe('raw');
+    expect(m4.stages).toBe('off');
+
     const withSaved = resolveContextStructurerConfig(
       'MiniMax-M3.1-Flash',
       {},
       { model: 'minimax/MiniMax-M3', effort: 'max' },
     );
+    expect(withSaved.enabled).toBe(false);
     expect(withSaved.helperModel).toBe('minimax/MiniMax-M3');
     expect(withSaved.helperEffort).toBe('max');
     expect(withSaved.bootstrapEffort).toBe('max');
@@ -178,6 +186,9 @@ describe('context-structurer config & schemas', () => {
       NCODE_CONTEXT_STRUCTURER_EFFORT: 'low',
     });
     expect(override.enabled).toBe(true);
+    expect(override.rewriteEnabled).toBe(true);
+    expect(override.contextPreset).toBe('graph');
+    expect(override.stages).toBe('steer');
     expect(override.mode).toBe('shelf');
     expect(override.topology).toBe('nested_graph');
     expect(override.retention).toBe('r0');

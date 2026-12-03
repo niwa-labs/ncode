@@ -24,7 +24,26 @@ export {
   type PiMessageIdAllocator,
   type PiTurnRunnerOptions,
 } from './pi-turn-runner.js';
-export { composeStreamFn } from './llm.js';
+export { composeStreamFn, withSessionIdentity } from './llm.js';
+export { abortLLMCallWithFailure, withLLMStreamCleanup } from './llm-call-lifecycle.js';
+export type {
+  LLMCallFailure,
+  LLMCallLifecycle,
+  LLMCallLease,
+  LLMCallRetryDecision,
+  MaybePromise,
+} from './llm-call-lifecycle.js';
+export {
+  CONTENT_REVIEW_REGENERATE_ATTEMPT_HEADER,
+  CONTENT_REVIEW_REGENERATE_OF_HEADER,
+  DEFAULT_CONTENT_REVIEW_MAX_REGENERATIONS,
+  parseContentReviewError,
+  type ContentReviewError,
+  type ContentReviewKind,
+  type ContentReviewOutcome,
+  type ContentReviewRejection,
+  type ContentReviewTurnOptions,
+} from './content-review.js';
 export {
   LLM_FIRST_EVENT_TIMEOUT_ENV,
   LLM_FIRST_EVENT_TIMEOUT_MS,
@@ -33,10 +52,13 @@ export {
 } from './defaults.js';
 export {
   LLM_RESUME_STALL_MESSAGE_PREFIX,
+  LLM_RESUME_STALL_MS,
   LLM_RESUME_STALL_TIMEOUT_MS,
   LLM_STREAM_TIMEOUT_MESSAGE_PREFIX,
+  LLMStreamTimeoutError,
   resolveLLMStreamTimeouts,
   withLLMStreamTimeouts,
+  type LLMStreamResumeGuard,
   type LLMStreamResumeWatch,
   type LLMStreamTimeoutConfig,
   type LLMStreamTimeouts,
@@ -69,21 +91,34 @@ export {
   type OfflineWaitHandle,
   type OfflineWaitObserver,
 } from './network-recovery.js';
-export { normalizeAbortSource } from './types.js';
+export { agentKindField, isRunYieldAbort, normalizeAbortSource, wakeField } from './types.js';
 export {
+  LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE,
+  LLM_STREAM_FAILURE_KINDS,
+  readLLMStreamFailureKind,
+  type LLMStreamFailureKind,
+} from './llm-stream-failure.js';
+export {
+  LLM_PARTIAL_STREAM_RESET,
+  isLLMPartialStreamResetEvent,
+} from '../protocol/stream-reset.js';
+export {
+  DEFAULT_EMPTY_RESPONSE_RETRIES,
   DEFAULT_LLM_REPLY_GUARD_POLICY,
   DEFAULT_LLM_RETRY_POLICY,
   LLM_RETRY_CALL_IDENTITY,
+  LLM_RETRY_BEFORE_REQUEST,
+  overranSystemSleep,
+  SYSTEM_SLEEP_GAP_MS,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
-  LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE,
+  LLMRequestStoppedError,
   ReplyLoopGuard,
+  isEmptyResponse,
   readStreamFailureCode,
   withLLMRetry,
   type LLMContextOverflowRecovery,
   type LLMFailedOverflowAttempt,
   type LLMCallErrorKind,
-  type LLMCallLease,
-  type LLMCallLifecycle,
   type LLMCallLifecycleDecision,
   type LLMCallLifecycleFailureInput,
   type LLMCallOutcome,
@@ -92,6 +127,11 @@ export {
   type LLMCallUsage,
   type LLMExpectedToolIdentity,
   type LLMReplyGuardPolicy,
+  type LLMRequestAdmission,
+  type LLMRequestLifecycle,
+  type LLMUsageRecorder,
+  type LLMRequestLifecycleSettlement,
+  type LLMRequestRoute,
   type LLMRequestSettledEvent,
   type LLMRequestSettledObserver,
   type LLMRetryError,
@@ -102,8 +142,25 @@ export {
   type LLMStreamFailureCode,
   type ReplyLoopHit,
 } from './llm-retry.js';
+export { refusalCooldownMs } from './llm-retry-support.js';
+export {
+  createLLMCallPreemption,
+  LLM_CALL_PREEMPTED_CUSTOM_TYPE,
+  LLM_CALL_PREEMPTED_NOTICE,
+  type LLMCallPreemption,
+  type LLMCallPreemptionResult,
+} from './llm-preemption.js';
 export type { LlmCaptureAgentEventSource, LlmCaptureRecorder } from './turn.js';
 export { createPiTurnHistogramBucketsByName, recordPiLLMCallMetrics } from './metrics.js';
+export {
+  TURN_REQUEST_PHASE,
+  createTurnVisibleTextMark,
+  parseGatewayServerTiming,
+  readTurnRequestPhase,
+  withTurnRequestPhase,
+  type GatewayServerTiming,
+  type TurnRequestPhase,
+} from './turn-timing.js';
 export type {
   PiLLMCacheOutcome,
   PiLLMRequestObserver,
@@ -114,9 +171,12 @@ export type {
   PiLLMRequestStartedInfo,
 } from './metrics.js';
 export {
-  imageDataRejectionReason,
+  findDegenerateImageReason,
+  findDegenerateImageReason as imageDataRejectionReason,
+  normalizeOutboundMessagesForModel,
   projectAgentMessagesForModel,
   removeOrphanToolResults,
+  thinkingToPortableText,
 } from './outbound-message-normalizer.js';
 export {
   MAX_VIDEOS_PER_REQUEST,
@@ -151,21 +211,6 @@ export {
   type ModelThinkingPrefixBinding,
 } from './thinking-prefix-binding.js';
 export {
-  LLM_STREAM_FAILURE_KINDS,
-  readLLMStreamFailureKind,
-  type LLMStreamFailureKind,
-} from './llm-stream-failure.js';
-export {
-  createLLMCallPreemption,
-  type LLMCallPreemption,
-  type LLMCallPreemptionResult,
-} from './llm-preemption.js';
-export {
-  TURN_REQUEST_PHASE,
-  readTurnRequestPhase,
-  type TurnRequestPhase,
-} from './turn-timing.js';
-export {
   MAX_MEDIA_REJECTION_RETRIES,
   MediaRejectionRegistry,
   fingerprintMedia,
@@ -176,7 +221,6 @@ export {
 } from './media-rejection-retry.js';
 export {
   DEFAULT_MAX_IMAGES_PER_REQUEST,
-  keepsRequestImages,
   limitRequestImages,
   listRequestImages,
   knownMaxImagesPerRequestForBaseUrl,
@@ -192,9 +236,11 @@ export type {
 export {
   isLLMContextOverflowMessage,
   isLLMImageLimitMessage,
+  isLLMMediaContentRejectionMessage,
   isLLMMediaRejectionMessage,
   isLLMRequestTooLargeMessage,
   parseLLMMediaCountLimit,
+  parseLLMMediaCountLimitMessage,
 } from '@mavis/shared/llm-error-classifier';
 export { toPiUserMessage } from './agent.js';
 export {
@@ -206,6 +252,7 @@ export {
   type ContextWireRecordToolCall,
   type ContextWireRequest,
 } from './context-wire.js';
+export { PTC_DEFAULT_WALL_CLOCK_MS as PTC_BATCH_WALL_CLOCK_MS } from '../tools/ptc.js';
 export {
   createToolContextHistogramBucketsByName,
   measureToolArguments,
@@ -222,12 +269,17 @@ export type {
   PiAgentMessage,
   PiEventWriter,
   PiTurnRunnerLogger,
+  PiTurnTiming,
+  RunTurnAgentKind,
   RunTurnCaller,
   RunTurnInput,
+  RunTurnResult,
   RunTurnStartMode,
+  RunTurnWake,
   RuntimeEvent,
   SteeringPollContext,
   TurnEventReporter,
+  TurnVisibleTextMark,
   ToolConfig,
   UserMessageInput,
 } from './types.js';
@@ -244,16 +296,24 @@ export type {
   PiBeforeLlmCallReplaceMetadata,
   PiBeforeToolCallHook,
   PiHistoryChangedHookInput,
+  PiAssistantMessageId,
   PiHistoryChangeReason,
   PiLlmCallPreparedHookInput,
+  PiLlmCallPreparedObservation,
+  PiLlmCallRecovery,
   PiOnLlmCallPreparedHook,
   PiOnHistoryChangedHook,
   PiOnStepEndHook,
   PiOnTurnEndHook,
   PiStepEndHookInput,
   PiToolExecutionStartHook,
+  PiTurnFailure,
+  PiTurnFailureHook,
+  PiTurnFailureHookDecision,
+  PiTurnFailureHookInput,
   PiTurnHooks,
   PiTurnEndHookInput,
 } from './hooks.js';
 
 export { createRequestFork, RequestForkIneligibleError } from './request-fork.js';
+export { hasThinkingPrefixBinding as keepsRequestImages } from './thinking-prefix-binding.js';

@@ -1,6 +1,7 @@
 import type {
   BrowserLifecycleEvent,
   LocalBrowserAdapter,
+  LocalBrowserAdapterAction,
   LocalBrowserToolAction,
   LocalRuntimeToolContext,
 } from '@mavis/agent-tools/desktop';
@@ -208,7 +209,7 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
 
   async execute(
     ctx: LocalRuntimeToolContext,
-    action: LocalBrowserToolAction,
+    action: LocalBrowserAdapterAction,
     input: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {

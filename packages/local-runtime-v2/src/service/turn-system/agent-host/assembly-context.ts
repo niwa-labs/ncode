@@ -93,6 +93,7 @@ export function createSecretFreeTurnAssemblyContext<TAgent extends AgentExecutio
       : undefined;
   return {
     ...context,
+    sendsUserMessage: false,
     userInput: { text: canonicalUserInput.text },
     ...(outputSchema !== undefined || scope.preparation.outputRevisionInstruction !== undefined
       ? {

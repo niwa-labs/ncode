@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import * as acp from '@agentclientprotocol/sdk';
 
 import { pendingQuestionnaireForTurn } from '../application/pending-questionnaire.js';
-import type { TuiSession } from '../runtime/port.js';
+import type { TuiDelegationSnapshot, TuiSession } from '../runtime/port.js';
+import { projectTuiAcpHistoryMessage } from './history-updates.js';
 import type { TuiAcpRuntime } from './runtime.js';
 import { readTuiAcpSessionTools } from './tool-policy.js';
-import { projectTuiAcpHistoryMessage, TuiAcpUpdateProjector } from './updates.js';
+import { TuiAcpUpdateProjector } from './updates.js';
 
 export const TUI_ACP_EXTENSION_VERSION = 1;
-const DEFAULT_DELEGATION_TRANSCRIPT_LIMIT = 50;
-const MAX_DELEGATION_TRANSCRIPT_LIMIT = 100;
+const DELEGATION_TRANSCRIPT_DEFAULT_LIMIT = 50;
+const DELEGATION_TRANSCRIPT_MAX_LIMIT = 100;
 
 const TUI_ACP_GOAL_METHODS = [
   'mcode/session/goal/get',
@@ -71,13 +72,20 @@ export interface RegisterTuiAcpExtensionsOptions {
   readonly app: acp.AgentApp;
   readonly runtime: TuiAcpRuntime;
   readonly resolveSession: (sessionId: string) => TuiSession | undefined;
+  /**
+   * Whether an attached ACP Session has no Runtime Session yet: session/new only reserves the
+   * ID. Reads answer with the empty state such a Session has instead of creating it.
+   */
+  readonly isRuntimeSessionPending?: (sessionId: string) => boolean;
+  /** Creates the Runtime Session of a pending ACP Session before a method changes its state. */
+  readonly ensureRuntimeSession?: (sessionId: string) => Promise<void>;
   readonly activateSession: (sessionId: string) => void;
   readonly extensionNotificationsEnabled: () => boolean;
   readonly activePromptTurnId: (sessionId: string) => string | undefined;
+  /** Distinguishes a questionnaire-waiting prompt from a cancelled prompt that is stopping. */
   readonly activePromptState?: (sessionId: string) => TuiAcpPromptState;
+  /** Whether a Runtime Turn was started by the last ACP prompt of this Session (or its continuations). */
   readonly isLastPromptTurn?: (sessionId: string, turnId: string) => boolean;
-  readonly isRuntimeSessionPending?: (sessionId: string) => boolean;
-  readonly ensureRuntimeSession?: (sessionId: string) => Promise<void>;
   readonly createRequestId?: () => string;
 }
 
@@ -89,6 +97,11 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     if (isPending(sessionId)) {
       await options.ensureRuntimeSession?.(sessionId);
     }
+  };
+  const resolveForWrite = async (sessionId: string) => {
+    resolve(sessionId);
+    await options.ensureRuntimeSession?.(sessionId);
+    return resolve(sessionId);
   };
   /**
    * Durable session resolution for the queue family. Queue operations are
@@ -336,8 +349,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
 
   options.app.onRequest('mcode/session/goal/create', parseGoalCreateRequest, async ({ params }) => {
     requireGoalEnabled();
-    resolve(params.sessionId);
-    await ensureIfPending(params.sessionId);
+    await resolveForWrite(params.sessionId);
     return {
       goal: await options.runtime.createGoal({
         sessionId: params.sessionId,
@@ -349,8 +361,7 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
 
   options.app.onRequest('mcode/session/goal/patch', parseGoalPatchRequest, async ({ params }) => {
     requireGoalEnabled();
-    resolve(params.sessionId);
-    await ensureIfPending(params.sessionId);
+    await resolveForWrite(params.sessionId);
     return {
       goal: await options.runtime.patchGoal(params.sessionId, {
         ...(params.status !== undefined ? { status: params.status } : {}),
@@ -367,19 +378,15 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     return { cleared: await options.runtime.clearGoal(params.sessionId) };
   });
 
-  const resolveDelegationTarget = async (
-    sessionId: string,
-    targetSessionId: string,
-  ): Promise<string> => {
+  /** A delegated agent is addressed through an attached Session of the same delegation tree. */
+  const requireDelegatedAgent = async (sessionId: string, targetSessionId: string) => {
     const session = resolve(sessionId);
-    if (isPending(sessionId)) {
-      throw acp.RequestError.invalidParams(
-        undefined,
-        `targetSessionId ${targetSessionId} is not a delegated agent of root Session ${session.sessionId}.`,
-      );
-    }
-    const rootSessionId = await resolveRootSessionId(options.runtime, session);
-    const snapshot = await options.runtime.getDelegationSnapshot(rootSessionId);
+    const rootSessionId = isPending(sessionId)
+      ? session.sessionId
+      : await resolveRootSessionId(options.runtime, session);
+    const snapshot = isPending(sessionId)
+      ? emptyDelegationSnapshot(rootSessionId)
+      : await options.runtime.getDelegationSnapshot(rootSessionId);
     if (!snapshot.members.some((member) => member.sessionId === targetSessionId)) {
       throw acp.RequestError.invalidParams(
         undefined,
@@ -391,17 +398,11 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
 
   options.app.onRequest(
     'mcode/session/delegation/get',
-    parseDelegationGetRequest,
+    parseDelegationTreeRequest,
     async ({ params }) => {
       const session = resolve(params.sessionId);
       if (isPending(params.sessionId)) {
-        return {
-          snapshot: {
-            schemaVersion: 1 as const,
-            rootSessionId: session.sessionId,
-            members: [],
-          },
-        };
+        return { snapshot: emptyDelegationSnapshot(session.sessionId) };
       }
       const rootSessionId = await resolveRootSessionId(options.runtime, session);
       return { snapshot: await options.runtime.getDelegationSnapshot(rootSessionId) };
@@ -413,15 +414,11 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     parseDelegationStopRequest,
     async ({ params }) => {
       if (params.targetSessionId === undefined) {
-        const session = resolve(params.sessionId);
-        await ensureIfPending(params.sessionId);
+        const session = await resolveForWrite(params.sessionId);
         const rootSessionId = await resolveRootSessionId(options.runtime, session);
         return { receipt: await options.runtime.stopDelegation(rootSessionId) };
       }
-      const rootSessionId = await resolveDelegationTarget(
-        params.sessionId,
-        params.targetSessionId,
-      );
+      const rootSessionId = await requireDelegatedAgent(params.sessionId, params.targetSessionId);
       return {
         receipt: await options.runtime.stopDelegation(rootSessionId, {
           targetSessionId: params.targetSessionId,
@@ -434,15 +431,17 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     'mcode/session/delegation/message',
     parseDelegationMessageRequest,
     async ({ params }) => {
-      await resolveDelegationTarget(params.sessionId, params.targetSessionId);
-      const noRunningTurnError = () =>
+      await requireDelegatedAgent(params.sessionId, params.targetSessionId);
+      const noRunningTurn = () =>
         acp.RequestError.invalidParams(
           undefined,
           'The delegated agent has no running Turn to receive this message.',
         );
-      if (!options.runtime.getActiveRun) throw noRunningTurnError();
-      const run = await options.runtime.getActiveRun(params.targetSessionId);
-      if (!run.turnId || !run.actions.steer) throw noRunningTurnError();
+      // Like `mcode/session/steer`: join the running Turn only. Starting a Turn here would
+      // bypass the delegation that owns the agent, so its parent would never get the answer.
+      // Check first: steering an idle Session admits a Turn before delivery runs.
+      const activeRun = await options.runtime.getActiveRun(params.targetSessionId);
+      if (!activeRun.turnId || !activeRun.actions.steer) throw noRunningTurn();
       let result: Awaited<ReturnType<TuiAcpRuntime['steer']>>;
       try {
         // Use wire-safe expectActiveTurnId (not in-process preDelivery) so the
@@ -453,26 +452,22 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
           message: { content: params.text },
           producerId: 'mcode-acp',
           idempotencyKey: params.clientRequestId ?? createRequestId(),
-          expectActiveTurnId: run.turnId,
+          expectActiveTurnId: activeRun.turnId,
         });
       } catch (error) {
         const remoteName = (error as { readonly errorName?: unknown } | null)?.errorName;
         const errorName =
           typeof remoteName === 'string' ? remoteName : error instanceof Error ? error.name : '';
         if (errorName === 'ConversationTurnRejectedError' || isAbortError(error)) {
-          throw noRunningTurnError();
+          throw noRunningTurn();
         }
         throw error;
       }
       if (result.mode === 'activated') {
         void result.completion.catch(() => undefined);
-        throw noRunningTurnError();
+        throw noRunningTurn();
       }
-      return {
-        targetSessionId: params.targetSessionId,
-        turnId: result.turnId,
-        mode: result.mode,
-      };
+      return { targetSessionId: params.targetSessionId, turnId: result.turnId, mode: result.mode };
     },
   );
 
@@ -480,15 +475,16 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
     'mcode/session/delegation/transcript',
     parseDelegationTranscriptRequest,
     async ({ params }) => {
-      await resolveDelegationTarget(params.sessionId, params.targetSessionId);
+      await requireDelegatedAgent(params.sessionId, params.targetSessionId);
       const page = await options.runtime.listMessagePage(params.targetSessionId, {
-        limit: params.limit ?? DEFAULT_DELEGATION_TRANSCRIPT_LIMIT,
+        limit: params.limit ?? DELEGATION_TRANSCRIPT_DEFAULT_LIMIT,
         ...(params.before ? { before: params.before } : {}),
       });
       const projector = new TuiAcpUpdateProjector();
-      const updates = page.messages.flatMap((message) =>
-        projectTuiAcpHistoryMessage(message, projector),
-      );
+      const updates: acp.SessionUpdate[] = [];
+      for (const message of page.messages) {
+        updates.push(...(await projectTuiAcpHistoryMessage(message, projector)));
+      }
       return {
         targetSessionId: params.targetSessionId,
         updates,
@@ -534,20 +530,33 @@ async function readCommittedTurnAnswer(
 ): Promise<string | null> {
   let before: string | undefined;
   for (;;) {
-    const page = await runtime.listMessagePage(sessionId, { limit: 100, ...(before ? { before } : {}) });
-    const lastAssistant = page.messages.findLast((message) =>
-      message.turnId === turnId && message.role === 'assistant' &&
-      (message.kind === undefined || message.kind === 'final' || message.kind === 'preamble'),
+    const page = await runtime.listMessagePage(sessionId, {
+      limit: 100,
+      ...(before ? { before } : {}),
+    });
+    const lastAssistant = page.messages.findLast(
+      (message) =>
+        message.turnId === turnId &&
+        message.role === 'assistant' &&
+        (message.kind === undefined || message.kind === 'final' || message.kind === 'preamble'),
     );
     if (lastAssistant) {
-      const final = lastAssistant.kind === 'final' ||
+      const final =
+        lastAssistant.kind === 'final' ||
         ['stop', 'end_turn', 'stop_sequence'].includes(lastAssistant.finishReason ?? '');
-      if (!final || lastAssistant.kind === 'preamble' || lastAssistant.toolCalls?.length) return null;
+      if (!final || lastAssistant.kind === 'preamble' || lastAssistant.toolCalls?.length) {
+        return null;
+      }
       return lastAssistant.content?.trim() ? lastAssistant.content : null;
     }
     if (!page.hasMore || !page.nextCursor || page.nextCursor === before) return null;
     before = page.nextCursor;
   }
+}
+
+/** A Session that was never written has no delegated agents. */
+function emptyDelegationSnapshot(rootSessionId: string): TuiDelegationSnapshot {
+  return { schemaVersion: 1, rootSessionId, members: [] };
 }
 
 function requireSession(
@@ -564,21 +573,25 @@ function parseSessionRequest(value: unknown): { sessionId: string } {
   return { sessionId: requireText(record.sessionId, 'sessionId') };
 }
 
-function requireAllowedParams(
+/**
+ * Delegation methods act on a tree or on one named member, so a field they do not read must
+ * fail instead of being answered for a different target.
+ */
+function requireDelegationParams(
   value: unknown,
-  allowedKeys: readonly string[],
+  supported: readonly string[],
 ): Record<string, unknown> {
   const record = requireRecord(value);
   for (const key of Object.keys(record)) {
-    if (key !== '_meta' && !allowedKeys.includes(key)) {
+    if (key !== '_meta' && !supported.includes(key)) {
       throw acp.RequestError.invalidParams(undefined, `${key} is not supported by this method.`);
     }
   }
   return record;
 }
 
-function parseDelegationGetRequest(value: unknown): { sessionId: string } {
-  const record = requireAllowedParams(value, ['sessionId']);
+function parseDelegationTreeRequest(value: unknown): { sessionId: string } {
+  const record = requireDelegationParams(value, ['sessionId']);
   return { sessionId: requireText(record.sessionId, 'sessionId') };
 }
 
@@ -586,7 +599,7 @@ function parseDelegationStopRequest(value: unknown): {
   sessionId: string;
   targetSessionId?: string;
 } {
-  const record = requireAllowedParams(value, ['sessionId', 'targetSessionId']);
+  const record = requireDelegationParams(value, ['sessionId', 'targetSessionId']);
   return {
     sessionId: requireText(record.sessionId, 'sessionId'),
     ...(record.targetSessionId === undefined
@@ -601,7 +614,7 @@ function parseDelegationMessageRequest(value: unknown): {
   text: string;
   clientRequestId?: string;
 } {
-  const record = requireAllowedParams(value, [
+  const record = requireDelegationParams(value, [
     'sessionId',
     'targetSessionId',
     'text',
@@ -623,18 +636,23 @@ function parseDelegationTranscriptRequest(value: unknown): {
   limit?: number;
   before?: string;
 } {
-  const record = requireAllowedParams(value, ['sessionId', 'targetSessionId', 'limit', 'before']);
+  const record = requireDelegationParams(value, [
+    'sessionId',
+    'targetSessionId',
+    'limit',
+    'before',
+  ]);
   const limit = record.limit;
   if (
     limit !== undefined &&
     (typeof limit !== 'number' ||
       !Number.isInteger(limit) ||
       limit <= 0 ||
-      limit > MAX_DELEGATION_TRANSCRIPT_LIMIT)
+      limit > DELEGATION_TRANSCRIPT_MAX_LIMIT)
   ) {
     throw acp.RequestError.invalidParams(
       undefined,
-      `limit must be an integer from 1 to ${MAX_DELEGATION_TRANSCRIPT_LIMIT}.`,
+      `limit must be an integer from 1 to ${DELEGATION_TRANSCRIPT_MAX_LIMIT}.`,
     );
   }
   return {
@@ -643,10 +661,6 @@ function parseDelegationTranscriptRequest(value: unknown): {
     ...(limit === undefined ? {} : { limit }),
     ...(record.before === undefined ? {} : { before: requireText(record.before, 'before') }),
   };
-}
-
-function isAbortError(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && 'name' in value && value.name === 'AbortError';
 }
 
 function parseTextRequest(value: unknown): {
@@ -757,8 +771,57 @@ function requireRecord(value: unknown): Record<string, unknown> {
   return value;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+  );
+}
+
+/**
+ * Why an ACP request met a Session whose Runtime Turn it must not join or queue behind:
+ * - `prompt-turn-stopping`: session/cancel stopped the prompt Turn and it has not returned yet;
+ * - `prompt-turn-settling`: the cancelled prompt returned, but the Runtime still settles its Turn;
+ * - `turn-wait-timeout`: a new prompt waited for an active Runtime Turn up to its bound;
+ * - `turn-running-elsewhere`: another live MCode process runs the Session Turn;
+ * - `runtime-busy`: the Runtime rejected the direct send because a Turn holds the Session lock;
+ * - `turn-awaiting-decision`: the Session Turn waits for an answer to a questionnaire or a
+ *   permission request (not retryable, see `createTuiAcpSessionAwaitingDecisionError`).
+ */
+export type TuiAcpSessionBusyReason =
+  | 'prompt-turn-stopping'
+  | 'prompt-turn-settling'
+  | 'turn-wait-timeout'
+  | 'turn-running-elsewhere'
+  | 'runtime-busy'
+  | 'turn-awaiting-decision';
+
+/**
+ * The retryable "Session busy" error ACP Clients already handle: the same -32603 message the
+ * Runtime `local_session_busy` rejection produces, plus structured data. Nothing was delivered or
+ * queued, so the Client may send the same content again.
+ */
+export function createTuiAcpSessionBusyError(
+  reason: TuiAcpSessionBusyReason,
+  detail: string,
+): acp.RequestError {
+  return acp.RequestError.internalError(
+    { code: 'local_session_busy', retryable: true, reason },
+    `NCode Runtime failed: Session already has an active Turn. ${detail}`,
+  );
+}
+
+/**
+ * The Session Turn waits for a person to answer a questionnaire or a permission request. ACP
+ * forwards those only inside an active prompt (elicitation / request_permission), so a Client
+ * between prompts cannot see or answer this one, and waiting or retrying cannot clear it: it is
+ * not retryable. The message names the blocker instead of the generic busy text, so Clients that
+ * resend on "Session already has an active Turn" do not resend into the same block.
+ */
+export function createTuiAcpSessionAwaitingDecisionError(): acp.RequestError {
+  return acp.RequestError.internalError(
+    { code: 'local_session_busy', retryable: false, reason: 'turn-awaiting-decision' },
+    'NCode Runtime failed: This session is waiting for an answer to a pending question or permission request that this client cannot display. Nothing was sent; send the message again after that request is answered or dismissed.',
+  );
 }
 
 export function acpBusyRequestError(reason: string, detail: string): acp.RequestError {
@@ -769,25 +832,39 @@ export function acpBusyRequestError(reason: string, detail: string): acp.Request
 }
 
 export function acpDecisionBlockedRequestError(): acp.RequestError {
-  return acp.RequestError.internalError(
-    { code: 'local_session_busy', retryable: false, reason: 'turn-awaiting-decision' },
-    'NCode Runtime failed: This session is waiting for an answer to a pending question or permission request that this client cannot display. Nothing was sent; send the message again after that request is answered or dismissed.',
-  );
+  return createTuiAcpSessionAwaitingDecisionError();
 }
 
+/**
+ * Steering without a steerable ACP prompt Turn never falls back to the Runtime queue.
+ *
+ * Runtime settlement pauses the queue whenever a foreground Turn ends aborted by `user_stop` (or
+ * fails) while any item is pending (execution.coordinator.ts `terminalQueuePauseCause`,
+ * turn-priority-fence.ts `settledInTransaction`). ACP cannot prove a running Turn will settle
+ * otherwise, and its own session/cancel is exactly a `user_stop`: one queued item would pause the
+ * queue, every later direct send would be rejected as queue-paused, and ACP has no Continue to
+ * resume it. A Turn this Session's prompts did not start must not get queued input either: it would
+ * run outside any prompt as a hidden Turn. So only the reason differs:
+ * - the cancelled prompt Turn still stopping or settling: retryable busy error, nothing queued;
+ * - anything else (no prompt, a questionnaire/permission wait, a Turn of another entry): the
+ *   original invalid-params rejection.
+ */
 async function maybeBusySteerRequestError(
-  options: Pick<RegisterTuiAcpExtensionsOptions, 'runtime' | 'activePromptState' | 'isLastPromptTurn'>,
+  options: Pick<
+    RegisterTuiAcpExtensionsOptions,
+    'runtime' | 'activePromptState' | 'isLastPromptTurn'
+  >,
   sessionId: string,
 ): Promise<acp.RequestError | undefined> {
   const state = options.activePromptState?.(sessionId) ?? 'none';
   if (state === 'stopping') {
-    return acpBusyRequestError(
+    return createTuiAcpSessionBusyError(
       'prompt-turn-stopping',
       'The cancelled ACP prompt Turn is still stopping; nothing was queued. Send the message as a new session/prompt once the cancelled prompt returns.',
     );
   }
-  if (state === 'none' && (await isSettlingLastPromptTurn(options, sessionId))) {
-    return acpBusyRequestError(
+  if (state === 'none' && (await lastPromptTurnStillSettling(options, sessionId))) {
+    return createTuiAcpSessionBusyError(
       'prompt-turn-settling',
       'The Runtime is still settling the last ACP prompt Turn; nothing was queued. Send the message as a new session/prompt; it waits for the settlement.',
     );
@@ -796,7 +873,10 @@ async function maybeBusySteerRequestError(
 }
 
 async function inactiveSteerRequestError(
-  options: Pick<RegisterTuiAcpExtensionsOptions, 'runtime' | 'activePromptState' | 'isLastPromptTurn'>,
+  options: Pick<
+    RegisterTuiAcpExtensionsOptions,
+    'runtime' | 'activePromptState' | 'isLastPromptTurn'
+  >,
   sessionId: string,
 ): Promise<acp.RequestError> {
   return (
@@ -808,19 +888,25 @@ async function inactiveSteerRequestError(
   );
 }
 
-async function isSettlingLastPromptTurn(
+/** The Runtime still runs a Turn that the last ACP prompt of this Session started. */
+async function lastPromptTurnStillSettling(
   options: Pick<RegisterTuiAcpExtensionsOptions, 'runtime' | 'isLastPromptTurn'>,
   sessionId: string,
 ): Promise<boolean> {
   if (!options.isLastPromptTurn || !options.runtime.getActiveRun) return false;
   try {
-    const run = await options.runtime.getActiveRun(sessionId);
+    const activeRun = await options.runtime.getActiveRun(sessionId);
+    // A decision-blocked Turn waits for a person, not for settlement; it keeps the plain rejection.
     return (
-      run.turnId !== undefined &&
-      run.state === 'running' &&
-      options.isLastPromptTurn(sessionId, run.turnId)
+      activeRun.turnId !== undefined &&
+      activeRun.state === 'running' &&
+      options.isLastPromptTurn(sessionId, activeRun.turnId)
     );
   } catch {
     return false;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }

@@ -44,8 +44,8 @@ export const GLOBAL_EVENT_TYPES = [
   "thread_goal.objective_updated_steering",
   "workspace.git.changed",
   "subagent.execution",
-  "mcp.auth_required",
   "mcp.auth_updated",
+  "mcp.auth_required",
   "content.review.slow",
 ] as const satisfies readonly (keyof GlobalEventPayloadMap)[];
 
@@ -493,28 +493,20 @@ export type GlobalEventPayloadMap = {
     agent_display_name?: string;
     status: "started" | "completed" | "failed" | "aborted" | "interrupted";
   };
+  "mcp.auth_updated": {
+    target: GlobalMcpAuthTarget;
+    authState: GlobalMcpAuthState;
+    state?: Record<string, unknown>;
+    reason?: string;
+    attemptId?: string;
+    attemptOutcome?: GlobalMcpAuthAttemptOutcome;
+    errorCode?: string;
+  };
   "mcp.auth_required": {
-    target: {
-      kind: "user" | "project" | "plugin";
-      serverName: string;
-      workspaceRoot?: string;
-      pluginName?: string;
-      pluginMarketplace?: string;
-    };
-    reason: string;
+    target: GlobalMcpAuthTarget;
+    reason: "auth_required" | "insufficient_scope" | "reauth_required";
     sessionId?: string;
     turnId?: string;
-  };
-  "mcp.auth_updated": {
-    target: {
-      kind: "user" | "project" | "plugin";
-      serverName: string;
-      workspaceRoot?: string;
-      pluginName?: string;
-      pluginMarketplace?: string;
-    };
-    state: Record<string, unknown>;
-    errorCode?: string;
   };
   "content.review.slow": { sessionId: string; turnId: string; cleared?: boolean };
 };

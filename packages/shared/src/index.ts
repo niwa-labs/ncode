@@ -440,3 +440,4 @@ export {
   type PluginId,
   type PluginSelector,
 } from './plugin-id.js';
+export { MINIMAX_CODE_USER_AGENT, withMiniMaxCodeUserAgent } from './minimax-code-user-agent.js';

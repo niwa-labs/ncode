@@ -1,6 +1,14 @@
 import { Ajv } from 'ajv';
 
-import type { TuiTurnRunOutcome } from '../application/turn-run-outcome.js';
+import {
+  isExecAdvisorSummary,
+  type ExecAdvisorCall,
+  type ExecAdvisorSummary,
+} from '../application/advisor-calls.js';
+import type { TuiModelReplacement, TuiTurnRunOutcome } from '../application/turn-run-outcome.js';
+
+export type { ExecAdvisorCall, ExecAdvisorSummary };
+export type ExecAdvisorCallRecord = ExecAdvisorCall;
 
 export type ExecResultStatus = 'succeeded' | 'failed' | 'timeout' | 'cancelled' | 'limit_exceeded';
 
@@ -34,7 +42,7 @@ export interface ExecModelReplacement {
 }
 
 export interface ExecTokenUsage {
-  /** Input, output, cache read and cache write; reasoning is already part of output. */
+  /** Sum of input, output, cache read and cache write; reasoning is reported within output. */
   readonly totalTokens?: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
@@ -44,25 +52,6 @@ export interface ExecTokenUsage {
 }
 
 export type ExecUsageSource = 'completed_responses' | 'analytics_fallback' | 'unavailable';
-
-export interface ExecAdvisorCallRecord {
-  readonly toolCallId?: string;
-  readonly stepNumber: number;
-  readonly toolCallNumber: number;
-  readonly outcome: string;
-  readonly providerId?: string;
-  readonly modelId?: string;
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly durationMs: number;
-  readonly omittedMessages?: number;
-}
-
-export interface ExecAdvisorSummary {
-  readonly stepCount: number;
-  readonly toolCallCount: number;
-  readonly calls: readonly ExecAdvisorCallRecord[];
-}
 
 /** Stable public result emitted by mcode exec. */
 export interface ExecResult {
@@ -74,17 +63,17 @@ export interface ExecResult {
   readonly status: ExecResultStatus;
   readonly output?: unknown;
   readonly error?: ExecError;
-  readonly model?: ExecModelIdentity;
+  /** The model explicitly requested by --model or the Session selection. */
   readonly requestedModel?: ExecModelIdentity;
-  readonly modelReplacement?: ExecModelReplacement;
+  /** The model that actually served the Turn; this preserves the existing model field meaning. */
+  readonly model?: ExecModelIdentity;
+  readonly modelReplacement?: TuiModelReplacement;
   readonly usage?: ExecTokenUsage;
   readonly usageSource?: ExecUsageSource;
   readonly usageIncomplete?: boolean;
-  /**
-   * Present with `usage`. `true` means `usage.totalTokens` includes cache read
-   * and cache write tokens, which older versions left out of the total.
-   */
+  /** True when usage.totalTokens includes input, output, cache read and cache write tokens. */
   readonly usageTotalIncludesCacheRead?: boolean;
+  /** Present only when the main model called the advisor in this Run. */
   readonly advisor?: ExecAdvisorSummary;
   readonly durationMs: number;
 }
@@ -129,9 +118,9 @@ export function createExecResult(
   options: {
     readonly runId: string;
     readonly outputSchema?: Readonly<Record<string, unknown>>;
-    readonly model?: ExecModelIdentity;
     readonly requestedModel?: ExecModelIdentity;
-    readonly modelReplacement?: ExecModelReplacement;
+    readonly model?: ExecModelIdentity;
+    readonly modelReplacement?: TuiModelReplacement;
     readonly usage?: ExecTokenUsage;
     readonly usageSource?: ExecUsageSource;
     readonly usageIncomplete?: boolean;
@@ -145,6 +134,7 @@ export function createExecResult(
       ? (options.validation ?? validateExecOutput(outcome.answer, options.outputSchema))
       : undefined;
   const normalized = normalizeOutcome(outcome, validation);
+  const advisor = options.advisor ?? outcome.advisor;
   return {
     schemaVersion: 1,
     type: 'exec.result',
@@ -154,8 +144,8 @@ export function createExecResult(
     status: normalized.status === 'awaiting-user-continuation' ? 'failed' : normalized.status,
     ...(normalized.status === 'succeeded' && validation?.ok ? { output: validation.value } : {}),
     ...(normalized.error ? { error: { ...normalized.error } } : {}),
-    ...(options.model ? { model: { ...options.model } } : {}),
     ...(options.requestedModel ? { requestedModel: { ...options.requestedModel } } : {}),
+    ...(options.model ? { model: { ...options.model } } : {}),
     ...(options.modelReplacement
       ? {
           modelReplacement: {
@@ -172,7 +162,7 @@ export function createExecResult(
     ...(options.usage && options.usageTotalIncludesCacheRead !== undefined
       ? { usageTotalIncludesCacheRead: options.usageTotalIncludesCacheRead }
       : {}),
-    ...(options.advisor ? { advisor: options.advisor } : {}),
+    ...(advisor ? { advisor } : {}),
     durationMs: normalized.durationMs,
   };
 }
@@ -188,8 +178,8 @@ export function isExecResult(value: unknown): value is ExecResult {
     typeof value.durationMs === 'number' &&
     Number.isFinite(value.durationMs) &&
     isExecStatus(value.status) &&
-    isModel(value.model) &&
     isModel(value.requestedModel) &&
+    isModel(value.model) &&
     isModelReplacement(value.modelReplacement) &&
     isUsage(value.usage) &&
     (value.usageSource === undefined ||
@@ -199,6 +189,7 @@ export function isExecResult(value: unknown): value is ExecResult {
     (value.usageIncomplete === undefined || typeof value.usageIncomplete === 'boolean') &&
     (value.usageTotalIncludesCacheRead === undefined ||
       typeof value.usageTotalIncludesCacheRead === 'boolean') &&
+    (value.advisor === undefined || isExecAdvisorSummary(value.advisor)) &&
     isError(value.error)
   );
 }

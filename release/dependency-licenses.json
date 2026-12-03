@@ -20,7 +20,8 @@
     {
       "name": "@anthropic-ai/sdk",
       "versions": [
-        "0.129.0"
+        "0.129.0",
+        "0.91.1"
       ],
       "license": "MIT",
       "homepage": "https://github.com/anthropics/anthropic-sdk-typescript#readme"
@@ -34,8 +35,41 @@
       "homepage": "https://github.com/ata-core/ata-validator#readme"
     },
     {
+      "name": "@aws-crypto/sha256-browser",
+      "versions": [
+        "5.2.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/aws/aws-sdk-js-crypto-helpers/tree/master/packages/sha256-browser"
+    },
+    {
+      "name": "@aws-crypto/sha256-js",
+      "versions": [
+        "5.2.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/aws/aws-sdk-js-crypto-helpers/tree/master/packages/sha256-js"
+    },
+    {
+      "name": "@aws-crypto/supports-web-crypto",
+      "versions": [
+        "5.2.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/aws/aws-sdk-js-crypto-helpers/tree/master/packages/supports-web-crypto"
+    },
+    {
+      "name": "@aws-crypto/util",
+      "versions": [
+        "5.2.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/aws/aws-sdk-js-crypto-helpers/tree/master/packages/util"
+    },
+    {
       "name": "@aws-sdk/client-bedrock-runtime",
       "versions": [
+        "3.1048.0",
         "3.1127.0"
       ],
       "license": "Apache-2.0",
@@ -84,7 +118,8 @@
     {
       "name": "@aws-sdk/credential-provider-node",
       "versions": [
-        "3.972.82"
+        "3.972.82",
+        "3.972.83"
       ],
       "license": "Apache-2.0",
       "homepage": "https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-node"
@@ -156,6 +191,7 @@
     {
       "name": "@aws-sdk/token-providers",
       "versions": [
+        "3.1048.0",
         "3.1127.0",
         "3.1129.0"
       ],
@@ -169,6 +205,14 @@
       ],
       "license": "Apache-2.0",
       "homepage": "https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/types"
+    },
+    {
+      "name": "@aws-sdk/util-locate-window",
+      "versions": [
+        "3.965.10"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/util-locate-window"
     },
     {
       "name": "@aws-sdk/xml-builder",
@@ -420,6 +464,46 @@
       "homepage": "https://github.com/istanbuljs/schema#readme"
     },
     {
+      "name": "@jitl/quickjs-ffi-types",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
+    },
+    {
+      "name": "@jitl/quickjs-wasmfile-debug-asyncify",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
+    },
+    {
+      "name": "@jitl/quickjs-wasmfile-debug-sync",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
+    },
+    {
+      "name": "@jitl/quickjs-wasmfile-release-asyncify",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
+    },
+    {
+      "name": "@jitl/quickjs-wasmfile-release-sync",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
+    },
+    {
       "name": "@jridgewell/gen-mapping",
       "versions": [
         "0.3.13"
@@ -446,8 +530,8 @@
     {
       "name": "@jridgewell/trace-mapping",
       "versions": [
-        "0.3.9",
-        "0.3.31"
+        "0.3.31",
+        "0.3.9"
       ],
       "license": "MIT",
       "homepage": "https://github.com/jridgewell/sourcemaps/tree/main/packages/trace-mapping"
@@ -483,6 +567,14 @@
       ],
       "license": "MIT",
       "homepage": "https://github.com/badlogic/clipboard#readme"
+    },
+    {
+      "name": "@mistralai/mistralai",
+      "versions": [
+        "2.7.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/mistralai/client-ts#readme"
     },
     {
       "name": "@modelcontextprotocol/sdk",
@@ -531,6 +623,14 @@
       ],
       "license": "Apache-2.0",
       "homepage": "https://github.com/open-telemetry/opentelemetry-js/tree/main/api"
+    },
+    {
+      "name": "@opentelemetry/semantic-conventions",
+      "versions": [
+        "1.43.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/open-telemetry/opentelemetry-js/tree/main/semantic-conventions"
     },
     {
       "name": "@oxc-parser/binding-darwin-arm64",
@@ -757,9 +857,18 @@
       "homepage": "https://github.com/smithy-lang/smithy-typescript/tree/main/packages/fetch-http-handler"
     },
     {
+      "name": "@smithy/is-array-buffer",
+      "versions": [
+        "2.2.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/awslabs/smithy-typescript/tree/main/packages/is-array-buffer"
+    },
+    {
       "name": "@smithy/node-http-handler",
       "versions": [
-        "4.12.1"
+        "4.12.1",
+        "4.7.3"
       ],
       "license": "Apache-2.0",
       "homepage": "https://github.com/smithy-lang/smithy-typescript/tree/main/packages/node-http-handler"
@@ -779,6 +888,22 @@
       ],
       "license": "Apache-2.0",
       "homepage": "https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types"
+    },
+    {
+      "name": "@smithy/util-buffer-from",
+      "versions": [
+        "2.2.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/awslabs/smithy-typescript/tree/main/packages/util-buffer-from"
+    },
+    {
+      "name": "@smithy/util-utf8",
+      "versions": [
+        "2.3.0"
+      ],
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/awslabs/smithy-typescript/tree/main/packages/util-utf8"
     },
     {
       "name": "@speed-highlight/core",
@@ -829,6 +954,30 @@
       "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/deep-eql"
     },
     {
+      "name": "@types/diff",
+      "versions": [
+        "7.0.2"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/diff"
+    },
+    {
+      "name": "@types/dom-mediacapture-transform",
+      "versions": [
+        "0.1.12"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/dom-mediacapture-transform"
+    },
+    {
+      "name": "@types/dom-webcodecs",
+      "versions": [
+        "0.1.13"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/dom-webcodecs"
+    },
+    {
       "name": "@types/estree",
       "versions": [
         "1.0.9"
@@ -867,6 +1016,14 @@
       ],
       "license": "MIT",
       "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/lazystream"
+    },
+    {
+      "name": "@types/ms",
+      "versions": [
+        "2.1.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/ms"
     },
     {
       "name": "@types/node",
@@ -1491,8 +1648,8 @@
       "versions": [
         "1.1.21",
         "2.1.7",
-        "5.0.9",
-        "5.0.12"
+        "5.0.12",
+        "5.0.9"
       ],
       "license": "MIT",
       "homepage": "https://github.com/juliangruber/brace-expansion#readme"
@@ -1608,17 +1765,10 @@
     {
       "name": "chownr",
       "versions": [
-        "1.1.4"
-      ],
-      "license": "ISC",
-      "homepage": "https://github.com/isaacs/chownr#readme"
-    },
-    {
-      "name": "chownr",
-      "versions": [
+        "1.1.4",
         "3.0.0"
       ],
-      "license": "BlueOak-1.0.0",
+      "license": "ISC",
       "homepage": "https://github.com/isaacs/chownr#readme"
     },
     {
@@ -2713,8 +2863,9 @@
     {
       "name": "glob",
       "versions": [
-        "7.2.3",
-        "10.5.0"
+        "10.5.0",
+        "13.0.6",
+        "7.2.3"
       ],
       "license": "ISC",
       "homepage": "https://github.com/isaacs/node-glob#readme"
@@ -2923,6 +3074,7 @@
     {
       "name": "http-proxy-agent",
       "versions": [
+        "7.0.2",
         "9.1.0"
       ],
       "license": "MIT",
@@ -2958,6 +3110,7 @@
       "name": "ignore",
       "versions": [
         "5.3.2",
+        "7.0.5",
         "7.0.8",
         "7.0.9"
       ],
@@ -3606,17 +3759,10 @@
     {
       "name": "lru-cache",
       "versions": [
-        "10.4.3"
-      ],
-      "license": "ISC",
-      "homepage": "https://github.com/isaacs/node-lru-cache#readme"
-    },
-    {
-      "name": "lru-cache",
-      "versions": [
+        "10.4.3",
         "11.5.2"
       ],
-      "license": "BlueOak-1.0.0",
+      "license": "ISC",
       "homepage": "https://github.com/isaacs/node-lru-cache#readme"
     },
     {
@@ -3676,6 +3822,14 @@
       ],
       "license": "MIT",
       "homepage": "https://github.com/jshttp/media-typer#readme"
+    },
+    {
+      "name": "mediabunny",
+      "versions": [
+        "1.64.0"
+      ],
+      "license": "MPL-2.0",
+      "homepage": "https://mediabunny.dev/"
     },
     {
       "name": "merge-descriptors",
@@ -3738,19 +3892,12 @@
     {
       "name": "minimatch",
       "versions": [
+        "10.2.6",
+        "11.0.3",
         "3.1.5",
         "9.0.9"
       ],
       "license": "ISC",
-      "homepage": "https://github.com/isaacs/minimatch#readme"
-    },
-    {
-      "name": "minimatch",
-      "versions": [
-        "10.2.6",
-        "11.0.3"
-      ],
-      "license": "BlueOak-1.0.0",
       "homepage": "https://github.com/isaacs/minimatch#readme"
     },
     {
@@ -4012,6 +4159,7 @@
     {
       "name": "openai",
       "versions": [
+        "6.26.0",
         "7.59.0"
       ],
       "license": "Apache-2.0",
@@ -4182,7 +4330,8 @@
     {
       "name": "path-scurry",
       "versions": [
-        "1.11.1"
+        "1.11.1",
+        "2.0.2"
       ],
       "license": "BlueOak-1.0.0",
       "homepage": "https://github.com/isaacs/path-scurry#readme"
@@ -4446,6 +4595,22 @@
       ],
       "license": "MIT",
       "homepage": "https://github.com/davidmarkclements/quick-format#readme"
+    },
+    {
+      "name": "quickjs-emscripten",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
+    },
+    {
+      "name": "quickjs-emscripten-core",
+      "versions": [
+        "0.31.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/justjake/quickjs-emscripten#readme"
     },
     {
       "name": "quickjs-wasi",
@@ -4998,6 +5163,15 @@
       "homepage": "https://github.com/ljharb/stop-iteration-iterator#readme"
     },
     {
+      "name": "string_decoder",
+      "versions": [
+        "1.1.1",
+        "1.3.0"
+      ],
+      "license": "MIT",
+      "homepage": "https://github.com/nodejs/string_decoder"
+    },
+    {
       "name": "string-width",
       "versions": [
         "4.2.3",
@@ -5029,15 +5203,6 @@
       ],
       "license": "MIT",
       "homepage": "https://github.com/es-shims/String.prototype.trimStart#readme"
-    },
-    {
-      "name": "string_decoder",
-      "versions": [
-        "1.1.1",
-        "1.3.0"
-      ],
-      "license": "MIT",
-      "homepage": "https://github.com/nodejs/string_decoder"
     },
     {
       "name": "strip-ansi",
@@ -5077,8 +5242,8 @@
     {
       "name": "supports-color",
       "versions": [
-        "7.2.0",
-        "10.2.2"
+        "10.2.2",
+        "7.2.0"
       ],
       "license": "MIT",
       "homepage": "https://github.com/chalk/supports-color#readme"

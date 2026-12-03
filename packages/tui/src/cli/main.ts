@@ -7,10 +7,12 @@ import type { RawTuiExecOptions } from '../headless/invocation.js';
 import type { MavisRegion } from '@mavis/config';
 import { createTuiProgram, type CreateTuiProgramOptions, type TuiInteractiveLaunchRequest } from './program.js';
 import type { McodeProviderCliRequest } from './provider-command.js';
-import type { McodeMcpCliRequest } from './mcp-command.js';
 import type { McodePluginCliRequest } from '../plugin/contract.js';
+import type { McodeMcpCliRequest } from './mcp-command.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import { configureTuiNetworkProxy } from './network-proxy.js';
+import { shouldExposeTuiManagedBackendLane } from './environment.js';
+import { isMcodeInternalFeatureReleased } from '../auth/environment.js';
 import { consumeLoginRestartHandoff } from '../tui/login-restart-handoff.js';
 import type { McodeTelemetryCliAction } from './telemetry-command.js';
 import type { McodeProfileCliRequest } from './profile-command.js';
@@ -121,6 +123,8 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
     await createProgram({
       version: MINIMAX_CODE_VERSION,
       allowStartupEnvironmentSelection: dependencies.allowStartupEnvironmentSelection,
+      exposeManagedBackendLane: shouldExposeTuiManagedBackendLane(),
+      exposeAdvisor: isMcodeInternalFeatureReleased('advisor'),
       launchTui: async ({
         initialPrompt,
         model,

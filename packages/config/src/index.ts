@@ -34,6 +34,7 @@ export {
   type AdvisorConfigFields,
   type AdvisorSwitchConfigView,
 } from './advisor-config.js';
+export { type AdvisorSwitchConfig } from './advisor-switch.js';
 export {
   readEnvSwitch,
   resolveBrowserPtcAutoScreenshot,
@@ -247,6 +248,7 @@ export {
   compareAndSetLocalModelContext,
   removeLocalProviderConfig,
   replaceLocalManagedMinimaxProvider,
+  updateLocalAdvisorSelection,
   updateLocalByokConfig,
   updateLocalDefaultAdvisor,
   updateLocalDefaultThinker,
@@ -313,6 +315,7 @@ export type { AgentRuntimeConfig, AgentRuntimeFramework } from './agent-runtime-
 export {
   BROWSER_CONFIG_DEFAULTS,
   parseBrowserConfig,
+  resolveBrowserCompactInspect,
   resolveBrowserScreenshotPtcAuto,
   resolveCompactInspect,
 } from './browser-config.js';

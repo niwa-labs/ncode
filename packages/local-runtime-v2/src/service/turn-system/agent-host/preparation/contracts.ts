@@ -7,7 +7,10 @@ import type {
 } from '@mavis/config';
 import type { PromptReadScope } from '@mavis/agent-runtime';
 import type { InputSafetyDecision } from '../../../content-safety/index.js';
-import type { LocalResolvedModelConfig } from '../../../model-system/index.js';
+import type {
+  LocalResolvedModelConfig,
+  ResolvedAdvisorModel,
+} from '../../../model-system/index.js';
 import type {
   SessionRecord,
   TaskSessionBinding,
@@ -15,7 +18,6 @@ import type {
 } from '../../../session-system/index.js';
 import type { CanonicalHistorySnapshot } from '../history/contracts.js';
 import type { AgentHostTurnCapabilityView } from '../assembly/turn-capability-lifecycle.js';
-import type { AdvisorBinding } from '../../../../application/session/advisor-selection.js';
 
 export interface AgentHostInputAttachment {
   readonly type?: string;
@@ -270,7 +272,7 @@ export interface LocalTurnPreparation {
   /** Replaces the persisted retry fallback only for this model call. */
   readonly retryContinuationPrompt?: string;
   readonly promptRead?: PromptReadScope;
-  readonly advisor?: AdvisorBinding;
+  readonly advisor?: ResolvedAdvisorModel;
 }
 
 export interface LocalTurnPreparationInput<

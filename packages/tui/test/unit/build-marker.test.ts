@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildChannelSuffix,
+  MCODE_BASE_VERSION,
   PI_VENDOR_VERSION,
   resolveBuildChannel,
 } from '../../src/application/build-marker.js';
@@ -60,5 +61,15 @@ describe('build marker', () => {
       ),
     ) as { version: string };
     expect(PI_VENDOR_VERSION).toBe(vendored.version);
+  });
+
+  it('derives the advertised MCode baseline from release/extraction.json', async () => {
+    const extraction = JSON.parse(
+      await readFile(
+        fileURLToPath(new URL('../../../../release/extraction.json', import.meta.url)),
+        'utf8',
+      ),
+    ) as { mcodeBaseVersion?: string; productBaseline: string };
+    expect(MCODE_BASE_VERSION).toBe(extraction.mcodeBaseVersion ?? extraction.productBaseline);
   });
 });

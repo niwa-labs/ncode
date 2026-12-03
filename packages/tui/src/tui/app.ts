@@ -1,4 +1,4 @@
-import { formatConfigIssueNotice } from '@mavis/config';
+import { readConversationStopConfig } from '@mavis/config';
 
 import { disposeComponents } from './rendering/component.js';
 import {
@@ -29,6 +29,7 @@ import { FeedbackFlow as Feedback } from './controller/product/feedback-flow.js'
 import { TranscriptStore } from './transcript/store.js';
 import { TranscriptVisibilityProjection } from './transcript/presentation/visibility.js';
 import { createLocalTranscriptAppender } from './transcript/local-appender.js';
+import { formatConfigIssueNotice } from './features/config-issues/notice.js';
 import { TuiBashFlow } from './controller/product/bash-flow.js';
 import { TranscriptPresentationController } from './transcript/presentation/state.js';
 import { TuiActiveRunFlow } from './controller/run/active-run-flow.js';
@@ -139,6 +140,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       // A broken notice must not stop the TUI from starting.
     }
   };
+  const commandContributions = [...(options.commandContributions ?? [])];
   const bashFlow = new TuiBashFlow({
     transcript,
     onChanged: () => {
@@ -155,6 +157,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     workspaceDir: options.workspaceDir,
     version: options.version,
     defaultAgentName,
+    refreshActiveDelegatedAgentCount: async () => {
+      await delegationFlow.refresh();
+      return delegationFlow.agentCounts().active;
+    },
     ...automationResultDelivery,
     onAutomationResultPublished: (result) => delegationFlow.handleAutomationResultPublished(result),
     onTodoChange: (items) => tasks.setItems(items),
@@ -166,6 +172,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       if (!sessionId) bashFlow.clearUnboundContext();
       sessionLifecycle.onSessionLifecycle(sessionId);
     },
+    // Runtime never copies the default advisor into a Session it creates.
+    prepareCreatedSession: (session): Promise<void> =>
+      featureFlow.applyDefaultAdvisor(session.sessionId),
     onChange: (snapshot) => {
       if (stopped) return;
       const sessionId = snapshot.session?.sessionId;
@@ -341,7 +350,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   });
   const businessEventTracker = createTuiBusinessEventTracker({
     telemetry: options.businessTelemetry,
-    workspaceDir: options.workspaceDir,
     controller,
     featureFlow,
     stateStore,
@@ -425,6 +433,14 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       if (!stopped) tui.requestRender();
     },
     append: appendLocalCell,
+    // getConfigPath() in this process: the embedded Runtime pins it to the TUI data
+    // directory when it starts, and its own stop cascade reads the same file with
+    // the same function. Esc and the Runtime must decide from one file, or Esc
+    // could stop subagents whose cancellation notices the Runtime does not silence.
+    readStopPolicy: () => readConversationStopConfig(),
+    // Abort hints must remain synchronous and use the currently rendered snapshot.
+    activeDelegatedAgentCount: () => delegationFlow.agentCounts().active,
+    observability: options.observability,
     onLiveTurnAborted: ({ turnId }) => {
       // Return the aborted prompt to the composer only when the turn produced
       // no user-visible output: any assistant text, tool call, or steer
@@ -456,9 +472,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       // (complete attachment set, transport content, client intent, editor
       // state) instead of reconstructing a lossy copy from the display cell.
       const retained = commandFlow.getRetainedSubmission(turnId);
-      const retainedFiltered = retained
-        ? filterRetainedSubmissionForRestore(retained)
-        : undefined;
+      const retainedFiltered = retained ? filterRetainedSubmissionForRestore(retained) : undefined;
       if (retained && retainedFiltered) {
         commandFlow.restoreSubmission(retainedFiltered);
         commandFlow.markAbortSubmissionRestored(retained.submissionId);
@@ -639,7 +653,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     abortSessionRun: (sessionId) =>
       options.runtime.abortSession({ id: sessionId, reason: 'user_stop' }),
     currentRunId: liveRunId,
-    onSideSessionOpened: (input) => businessEventTracker?.trackBtwSessionOpened(input),
+    onSideSessionOpened: (input) =>
+      businessEventTracker?.trackBtwSessionOpened(input),
     onSideSessionClosed: (input) => businessEventTracker?.trackBtwSessionClosed(input),
     onSideConversationChanged: () => {
       updateChrome(controller.snapshot());
@@ -681,12 +696,11 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   commandFlow = new TuiCommandFlow({
     bashFlow,
     workspaceDir: options.workspaceDir,
-    ...(options.commandContributions ? { contributions: options.commandContributions } : {}),
+    ...(commandContributions.length > 0 ? { contributions: commandContributions } : {}),
     controller,
     activeRunFlow,
     featureFlow,
     advisorFlow,
-    advisorAvailable: productFeatures.advisor,
     feedbackFlow,
     sessionMutationFlow,
     updateFlow,
@@ -726,6 +740,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     getPtcMode: options.getPtcMode,
     setPtcMode: options.setPtcMode,
     queueEnabled: productFeatures.queue,
+    advisorAvailable: productFeatures.advisor,
     liveRunId,
     runtimeStopping: () => Boolean(runProjection.snapshot().stoppingRuntimeTurnId),
     isLlmRetrying: () => chromeFlow?.isLlmRetrying() ?? false,
@@ -777,12 +792,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       chromeFlow?.setLlmRetry(event);
       updateChrome(controller.snapshot());
     },
-    onMcpAuthEvent: (event) => {
-      featureFlow.handleMcpAuthEvent(event);
-    },
     onRetryAvailabilityChanged: (sessionId, retryable) =>
       commandFlow.setSessionRetryable(sessionId, retryable),
     goalFlow,
+    mcpAuth: featureFlow,
     updateFollowUpPanel: () => queueFlow.updatePanel(),
     onChanged: updateChromeAndRequestRender,
     append: appendLocalCell,
@@ -936,9 +949,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     expandedDraft: () => editor.getExpandedText(),
     inputCommands: () => [...commandFlow.catalog.inputCommands, ...featureFlow.skillCommands()],
     selectedModel: () => featureFlow.selectedModel(),
-    selectedAdvisor: () => advisorFlow.state,
     selectedEffort: () => featureFlow.selectedEffort(),
     selectedThinker: () => featureFlow.selectedThinker(),
+    selectedAdvisor: () => featureFlow.selectedAdvisor(),
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),
     // W4 (§4.6): the daemon state read at EVERY projection update; the
@@ -1019,7 +1032,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     themeController.dispose();
     unsubscribeDaemonConnection?.();
     options.daemonConnection?.dispose();
-    advisorFlow.dispose();
+    advisorFlow.stop();
     activity.dispose();
     widgets.imagePreview.dispose();
     renderer.prepareTranscriptExit();
@@ -1103,6 +1116,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       void activeRunFlow.refresh().catch(() => undefined);
       void goalFlow?.refresh().catch(() => undefined);
       checkTuiApplicationUpdate(options, updateNotice, () => stopped, tui);
+      void ready.then(() => featureFlow.noticeMcpAuthAttention()).catch(() => undefined);
+      showConfigNotice();
     },
     suspend,
     resume,
@@ -1144,9 +1159,7 @@ function fileExists(filePath: string): boolean {
 function filterRetainedSubmissionForRestore(
   snapshot: TuiSubmissionSnapshot,
 ): TuiSubmissionSnapshot | undefined {
-  const attachments = snapshot.attachments.filter((attachment) =>
-    fileExists(attachment.filePath),
-  );
+  const attachments = snapshot.attachments.filter((attachment) => fileExists(attachment.filePath));
   const transportAttachments = (snapshot.transportAttachments ?? []).filter((attachment) =>
     attachment.assetId ? true : attachment.filePath ? fileExists(attachment.filePath) : false,
   );

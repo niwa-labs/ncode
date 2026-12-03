@@ -1,4 +1,4 @@
-import type { TuiTransportAttachment } from '../../../types/invocation.js';
+import type { TuiPastedTextSummary, TuiTransportAttachment } from '../../../types/invocation.js';
 import { loadTuiImagePreview, type TuiImagePreviewData } from '../../../host/image-preview.js';
 import { getCapabilities, Image } from '../../engine/public.js';
 import type { Component } from '../../rendering/component.js';
@@ -23,6 +23,7 @@ type PreviewAttachment = Pick<
   'type' | 'fileName' | 'mimeType' | 'filePath' | 'sizeBytes' | 'pastedText'
 > & {
   readonly id?: string;
+  readonly pastedText?: TuiPastedTextSummary;
 };
 
 /** A transient composer view. Loading or decode failure never changes the draft. */
@@ -60,19 +61,13 @@ export class TuiComposerImagePreview implements Component {
 
   render(width: number): string[] {
     const selection = this.options.editor.getAttachmentPreview();
-    const matchedAttachment =
-      selection &&
-      this.attachments().find((item) => (item.id ?? item.filePath) === selection.id);
-    if (!this.disposed && selection && matchedAttachment?.pastedText && width >= 12) {
+    const selected =
+      selection && this.attachments().find((item) => (item.id ?? item.filePath) === selection.id);
+    if (!this.disposed && selection && selected?.pastedText && width >= 12) {
       this.clear();
-      return renderPastedTextPreview(
-        selection.label,
-        matchedAttachment,
-        matchedAttachment.pastedText,
-        width,
-      );
+      return renderPastedTextPreview(selection.label, selected, selected.pastedText, width);
     }
-    const attachment = matchedAttachment?.type === 'image' ? matchedAttachment : undefined;
+    const attachment = selected?.type === 'image' ? selected : undefined;
     if (this.disposed || !selection || !attachment || width < 12) {
       this.clear();
       return [];
@@ -151,10 +146,11 @@ export class TuiComposerImagePreview implements Component {
   }
 }
 
+/** Long pastes saved as `pasted-text.txt`: label, size, and line count. */
 function renderPastedTextPreview(
   label: string,
-  attachment: Pick<PreviewAttachment, 'mimeType' | 'sizeBytes'>,
-  pastedText: NonNullable<PreviewAttachment['pastedText']>,
+  attachment: PreviewAttachment,
+  pastedText: TuiPastedTextSummary,
   width: number,
 ): string[] {
   const line = (text: string): string => truncateToWidth(text, width, '…');

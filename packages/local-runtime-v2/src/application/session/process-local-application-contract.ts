@@ -9,7 +9,8 @@ import type {
 } from "@mavis/shared/questionnaire";
 import type { LocalSkillService } from "@mavis/local-runtime";
 import type { SandboxFilesystemMode } from "@mavis/config";
-import type { LocalMcpPublicFacade } from "../../service/mcp/index.js";
+import type { LocalMcpPublicFacade, McpAuthFacade } from "../../service/mcp/index.js";
+import type { AdvisorSelectionView, SelectAdvisorInput } from "./model-provider-contracts.js";
 import type {
   ListInstalledPluginsInput as ListInstalledPluginsReq,
   ListInstalledPluginsResult as ListInstalledPluginsResp,
@@ -23,16 +24,20 @@ import type {
 import type { MiniAppSurfaceSummary } from "@mavis/shared/miniapp-surface";
 import type { SessionReportManifest } from "../../service/session-system/index.js";
 import type {
-  AdvisorSelectionView,
-  SelectRuntimeAdvisorInput,
-} from "./advisor-selection.js";
-import type {
   ByokProviderPresetView,
   CodexOAuthStartResult,
   CodexOAuthLoginOptions,
   CodexOAuthStatus,
   UserModelInputView,
 } from "../../service/model-system/index.js";
+
+export type {
+  McpAuthStartResult,
+  McpAuthState,
+  McpAuthStateView,
+  McpAuthTarget,
+  McpAuthTestResult,
+} from "../../service/mcp/index.js";
 
 export type ProcessLocalModelInput = Omit<UserModelInputView, "modalities"> & {
   modalities?: { input?: readonly string[]; output?: readonly string[] };
@@ -59,7 +64,7 @@ export interface MiniAppPresenter {
   close(input: { readonly pluginId: string }): Promise<void>;
 }
 
-type LocalRuntimeBackgroundTaskStatus =
+export type LocalRuntimeBackgroundTaskStatus =
   | "queued"
   | "running"
   | "stopping"
@@ -96,6 +101,10 @@ export interface LocalRuntimeBackgroundTaskQuery {
   readonly kinds?: readonly LocalRuntimeBackgroundTaskView["kind"][];
   readonly undeliveredOnly?: boolean;
   readonly excludeDeliveryDeferred?: boolean;
+  /**
+   * Read each terminal Task's root notification receipt and project `notification`. Off by
+   * default: only machine-status consumers need it, and other callers skip the ledger read.
+   */
   readonly includeNotification?: boolean;
   readonly limit?: number;
 }
@@ -152,6 +161,11 @@ export interface LocalRuntimeApplication {
     ): Promise<GlobalThreadGoal>;
     clear(sessionId: string): Promise<boolean>;
   };
+  readonly pluginHookSessions?: {
+    markNextSessionStart(sessionId: string, source: "clear" | "fork"): void;
+    abortSessionTurn(sessionId: string): Promise<void>;
+    endSession(sessionId: string, reason: "clear" | "archive" | "resume_other"): Promise<void>;
+  };
   readonly mcp?: Pick<
     LocalMcpPublicFacade,
     | "listLocalMcpServers"
@@ -167,6 +181,7 @@ export interface LocalRuntimeApplication {
     | "clearMcpAuth"
     | "setMcpUserClientSecret"
   >;
+  readonly mcpAuth?: McpAuthFacade;
   readonly questionnaires?: {
     getPending(input: {
       agentName: string;
@@ -282,7 +297,17 @@ export interface LocalRuntimeApplication {
     setSandboxFilesystemMode(input: {
       mode: SandboxFilesystemMode;
     }): Promise<SandboxFilesystemMode>;
+    /** Effective next-message suggestion switch, as this host's config projection sees it. */
+    getPromptSuggestionEnabled?(): Promise<boolean>;
+    /** Persists `promptSuggestion.enabled` in config.yaml and returns the effective value. */
+    setPromptSuggestionEnabled?(input: { enabled: boolean }): Promise<boolean>;
+    /** Effective `beta.ptc` for Sessions created (or compacted) from now on. */
+    getPtcEnabled?(): Promise<boolean>;
+    /** Persists `beta.ptc` in config.yaml and returns the effective value. */
+    setPtcEnabled?(input: { enabled: boolean }): Promise<boolean>;
+    /** Effective global advisor switch, as this host's config projection sees it. */
     getAdvisorEnabled?(): Promise<boolean>;
+    /** Persists `advisor.enabled` in config.yaml and returns the effective value. */
     setAdvisorEnabled?(input: { enabled: boolean }): Promise<boolean>;
   };
   readonly models?: {
@@ -293,14 +318,14 @@ export interface LocalRuntimeApplication {
       variant?: string;
       sessionId?: string;
     }): Promise<boolean>;
+    getAdvisor(input?: { sessionId?: string }): Promise<AdvisorSelectionView>;
+    selectAdvisor(input: SelectAdvisorInput): Promise<AdvisorSelectionView>;
     /** Adds or removes a model favorite; absent when the host has no preference store. */
     setFavorite?(input: {
       providerId: string;
       modelId: string;
       favorite: boolean;
     }): Promise<boolean>;
-    getAdvisor?(input?: { sessionId?: string }): Promise<AdvisorSelectionView>;
-    selectAdvisor?(input: SelectRuntimeAdvisorInput): Promise<AdvisorSelectionView>;
   };
   readonly modelProviders?: {
     listProviderPresets(): Promise<readonly ByokProviderPresetView[]>;

@@ -17,7 +17,7 @@ import { TUI_DISABLED_BUILTIN_SKILL_NAMES } from "./lib/builtin-skills.mjs";
 import { copyMcodeToolsArtifact } from './lib/mcode-tools-artifact.mjs';
 import { workspacePackageExports, resolveExportSpecifier } from "./lib/package-exports.mjs";
 import { readExtraction } from "./lib/release-metadata.mjs";
-import { cliBuildVersion, cliExternalModules, ncodeReleaseIdentity } from './lib/cli-release.mjs';
+import { cliBuildVersion, cliComponentVersions, cliExternalModules, ncodeReleaseIdentity } from './lib/cli-release.mjs';
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const metadata = readExtraction(root);
@@ -47,6 +47,7 @@ const sourcePlugin = {
   },
 };
 const version = cliBuildVersion(root);
+const componentVersions = cliComponentVersions(root);
 const result = await build({
   absWorkingDir: root,
   entryPoints: {
@@ -85,6 +86,8 @@ const result = await build({
   define: {
     ...location.define,
     __CLI_VERSION__: JSON.stringify(version),
+    __MCODE_BASE_VERSION__: JSON.stringify(componentVersions.mcodeBaseVersion),
+    __PI_VENDOR_VERSION__: JSON.stringify(componentVersions.piVendorVersion),
     __CLI_CHANNEL__: '"source"',
     __IS_NPM_BUILD__: "true",
     __NIWA_LABS_SOURCE_BUILD__: "true",

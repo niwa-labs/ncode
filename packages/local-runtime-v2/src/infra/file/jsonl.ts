@@ -66,7 +66,7 @@ export class JsonlAppendCommitUncertainError extends Error {
 export interface JsonlReadCache<T> {
   records: readonly T[];
   /** File bytes covered by `records`; always ends right after a newline. */
-  size?: number;
+  size: number;
   identity?: JsonlCachedIdentity;
   /** Legacy byte-buffer cache used by `readJsonl`. */
   bytes?: Buffer;
@@ -189,7 +189,7 @@ export async function readJsonlIncrementally<T>(
   try {
     const info = await handle.stat();
     const reused = await canReuseCachedPrefix(handle, info, cache);
-    const start = reused ? (cache.size ?? 0) : 0;
+    const start = reused ? cache.size : 0;
     const bytes = await readFileRange(handle, start, Math.max(0, info.size - start));
     return decodeIncrement({ filePath, decode, cache, info }, { reused, start, bytes });
   } finally {
@@ -203,14 +203,13 @@ async function canReuseCachedPrefix<T>(
   cache: JsonlReadCache<T>,
 ): Promise<boolean> {
   const identity = cache.identity;
-  const cachedSize = cache.size ?? 0;
-  if (!identity || cachedSize === 0) return false;
-  if (info.dev !== identity.dev || info.ino !== identity.ino || info.size < cachedSize)
+  if (!identity || cache.size === 0) return false;
+  if (info.dev !== identity.dev || info.ino !== identity.ino || info.size < cache.size)
     return false;
-  if (info.size === cachedSize && info.mtimeMs !== identity.mtimeMs) return false;
+  if (info.size === cache.size && info.mtimeMs !== identity.mtimeMs) return false;
   const head = await readFileRange(handle, 0, identity.head.length);
   if (!head.equals(identity.head)) return false;
-  const tail = await readFileRange(handle, cachedSize - identity.tail.length, identity.tail.length);
+  const tail = await readFileRange(handle, cache.size - identity.tail.length, identity.tail.length);
   return tail.equals(identity.tail);
 }
 

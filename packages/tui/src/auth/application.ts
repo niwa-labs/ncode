@@ -1,11 +1,11 @@
 import type { MavisBuildEnv, MavisRegion } from '@mavis/config';
 import {
   MCODE_OAUTH_SCOPES,
+  requiresLocalCredentialReset,
   type AccessTokenLease,
   type AccessTokenOptions,
   type AuthStatusSnapshot,
   type DeviceAuthorizationPrompt,
-  requiresLocalCredentialReset,
   type LoginOptions,
   type LoginResult,
   type LogoutResult,

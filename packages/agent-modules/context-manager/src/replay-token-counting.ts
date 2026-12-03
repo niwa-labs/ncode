@@ -1,7 +1,13 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-responses-shared';
-import type { Api, AssistantMessage, Model, TextContent, TranscriptContext } from '@earendil-works/pi-ai';
+import {
+  normalizeContext,
+  type Api,
+  type AssistantMessage,
+  type Model,
+  type TextContent,
+} from '@earendil-works/pi-ai';
 import { convertMessages } from '@earendil-works/pi-ai/api/openai-completions';
+import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-responses-shared';
 
 import { createDefaultTokenEstimator } from './token-estimator.js';
 import { countMessagesWithVisualPricing } from './visual-token-pricing.js';
@@ -37,7 +43,7 @@ function countAssistantReplay(message: AssistantMessage, model: Model<Api>): num
     if (model.api === 'openai-completions') {
       const items = convertMessages(
         model as Model<'openai-completions'>,
-        { messages: [message] } as TranscriptContext,
+        normalizeContext({ messages: [message] }),
       );
       for (const item of items) {
         // transformMessages may synthesize tool results; the caller counts real results.
@@ -70,7 +76,7 @@ function countAssistantReplay(message: AssistantMessage, model: Model<Api>): num
       // This set only controls tool ID normalization; IDs do not enter the estimate.
       const items = convertResponsesMessages(
         model,
-        { messages: [message] } as TranscriptContext,
+        normalizeContext({ messages: [message] }),
         new Set([model.provider]),
       );
       for (const item of items) {

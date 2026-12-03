@@ -1,11 +1,17 @@
-import { resolve } from "node:path";
+import { resolve } from 'node:path';
 
-import { createLogger } from "@mavis/logging";
-import type { TuiAttachment } from "../application/invocation.js";
-import { TuiRunCoordinator } from "../application/run-coordinator.js";
-import type { TuiTurnRunOutcome } from "../application/turn-run-outcome.js";
-import { createTuiTurnId } from "../application/turn-id.js";
+import { createLogger } from '@mavis/logging';
+import type { TuiAttachment } from '../application/invocation.js';
+import { TuiRunCoordinator, sessionModelReference } from '../application/run-coordinator.js';
+import type { TuiTurnRunOutcome } from '../application/turn-run-outcome.js';
+import { createTuiTurnId } from '../application/turn-id.js';
+import {
+  resolveTurnExecutionFacts,
+  resolveTurnModelFacts,
+  type TuiTurnExecutionFacts,
+} from '../application/turn-execution-facts.js';
 import type {
+  TuiAdvisorSelection,
   TuiBackgroundTaskCapability,
   TuiConfigurationPort,
   TuiConversationPort,
@@ -15,18 +21,18 @@ import type {
   TuiSession,
   TuiSessionPort,
   TuiSessionTurnPort,
-} from "../runtime/port.js";
+} from '../runtime/port.js';
 import {
   BACKGROUND_DELIVERY_DRAIN_TIMEOUT_NOTE,
   waitForBackgroundDeliveryDrain,
   type PendingBackgroundWork,
-} from "./background-drain.js";
+} from './background-drain.js';
 import {
   exitCodeForExecError,
   exitCodeForExecResult,
   MINIMAX_CODE_EXEC_EXIT_CODES,
   TuiExecError,
-} from "./exit-policy.js";
+} from './exit-policy.js';
 import {
   createHeadlessOutputEncoder,
   createNodeStreamWriter,
@@ -34,38 +40,23 @@ import {
   type TuiExecFormat,
   type TuiHeadlessOutputEncoder,
   type TuiOutputWrite,
-} from "./output.js";
-import type { TuiPermissionPolicy } from "./invocation.js";
+} from './output.js';
+import type { TuiPermissionPolicy } from './invocation.js';
 import {
   ADVISOR_AUTO_ENABLE_NOTICE,
-  parseHeadlessAdvisorOverride,
+  parseAdvisorOverride,
   parseHeadlessModelOverride,
   resolveHeadlessModelSelection,
-} from "./model-selection.js";
-import { TuiFailure } from "../failure.js";
-import {
-  formatTuiExecFailure,
-  formatTuiExecResultFailure,
-} from "./error-presentation.js";
-import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from "../product-context.js";
-import { requireTuiAgentAccess } from "../application/login-gate.js";
-import { formatTuiActionFailure } from "../user-facing-failure.js";
-import { isTuiInternalSubagentSession } from "../runtime/delegation.js";
-import { ExecRunSupervisor } from "./supervisor.js";
-import {
-  resolveExecutionFacts,
-  resolveModelReplacementFacts,
-  sessionExplicitModel,
-} from "./execution-facts.js";
-import {
-  createExecResult,
-  validateExecOutput,
-  type ExecAdvisorCallRecord,
-  type ExecAdvisorSummary,
-  type ExecModelReplacement,
-  type ExecResult,
-} from "./contract.js";
-import { ExecEventProjector } from "./events.js";
+} from './model-selection.js';
+import { TuiFailure } from '../failure.js';
+import { formatTuiExecFailure, formatTuiExecResultFailure } from './error-presentation.js';
+import { MINIMAX_CODE_DEFAULT_AGENT_NAME } from '../product-context.js';
+import { requireTuiAgentAccess } from '../application/login-gate.js';
+import { formatTuiActionFailure } from '../user-facing-failure.js';
+import { isTuiInternalSubagentSession } from '../runtime/delegation.js';
+import { ExecRunSupervisor } from './supervisor.js';
+import { createExecResult, validateExecOutput, type ExecResult } from './contract.js';
+import { ExecEventProjector } from './events.js';
 import {
   createPassingReviewResult,
   parseTuiReviewResult,
@@ -73,11 +64,11 @@ import {
   reviewOutcomeFromOrigin,
   type ReviewResultV1,
   type TuiReviewOutcome,
-} from "../review/result.js";
-import type { TuiStreamEvent } from "../runtime/stream-events.js";
-import { ExecDiagnostics, outputSchemaHash } from "./diagnostics.js";
-import { waitForExecSettlement } from "./settlement.js";
-import { ExecProgress } from "./progress.js";
+} from '../review/result.js';
+import type { TuiStreamEvent } from '../runtime/stream-events.js';
+import { ExecDiagnostics, outputSchemaHash } from './diagnostics.js';
+import { waitForExecSettlement } from './settlement.js';
+import { ExecProgress } from './progress.js';
 
 /**
  * mcode:tui lifecycle (spec §4: `mcode:<package>`): termination of the headless
@@ -97,8 +88,8 @@ export interface TuiExecInput {
   attachments?: readonly TuiAttachment[];
   format?: TuiExecFormat;
   model?: string;
-  advisor?: string;
   effort?: string;
+  advisor?: string | TuiAdvisorSelection;
   sessionId?: string;
   continueSession?: boolean;
   permission?: TuiPermissionPolicy;
@@ -106,7 +97,7 @@ export interface TuiExecInput {
   maxSteps?: number;
   outputSchema?: Readonly<Record<string, unknown>>;
   outputLastMessagePath?: string;
-  reviewRequest?: { readonly scope: "local_changes" };
+  reviewRequest?: { readonly scope: 'local_changes' };
   diagnosticsDir?: string;
   /**
    * Bound for the §5.4 №20 background-delivery drain after the Turn ends.
@@ -125,27 +116,24 @@ export interface TuiExecInput {
 
 export type TuiHeadlessRuntime = Pick<
   TuiSessionPort,
-  "createSession" | "getSession" | "listSessionPage" | "listMessagePage"
+  'createSession' | 'getSession' | 'listSessionPage' | 'listMessagePage'
 > &
   TuiConversationPort &
   TuiSessionTurnPort &
   TuiActiveRunControlPort &
-  Pick<TuiInspectionPort, "getSessionUsage"> &
-  Pick<
-    TuiInteractionPort,
-    "getPendingQuestionnaire" | "listPendingPermissions"
-  > &
+  Pick<TuiInspectionPort, 'getSessionUsage'> &
+  Pick<TuiInteractionPort, 'getPendingQuestionnaire' | 'listPendingPermissions'> &
   Pick<
     TuiConfigurationPort,
-    | "getAccountStatus"
-    | "listModels"
-    | "selectSessionAdvisor"
-    | "getAdvisorEnabled"
-    | "setAdvisorEnabled"
+    | 'getAccountStatus'
+    | 'listModels'
+    | 'selectSessionAdvisor'
+    | 'getAdvisorEnabled'
+    | 'setAdvisorEnabled'
   > &
   // Lifetime projection (§5.4 №20): the drain reads owned background work
   // (all kinds, subagents included) before the process may exit.
-  Partial<Pick<TuiBackgroundTaskCapability, "listBackgroundTasks">>;
+  Partial<Pick<TuiBackgroundTaskCapability, 'listBackgroundTasks'>>;
 
 export interface TuiExecDependencies {
   runtime: TuiHeadlessRuntime;
@@ -153,9 +141,18 @@ export interface TuiExecDependencies {
   stderr?: TuiOutputWrite;
   shutdown: () => Promise<void | boolean>;
   signal?: AbortSignal;
-  processRef?: Pick<NodeJS.Process, "once" | "off">;
+  processRef?: Pick<NodeJS.Process, 'once' | 'off'>;
   createTurnId?: () => string;
+  /** Overrides how long a stopped run waits for remaining output to drain. */
+  stopOutputGraceMs?: number;
 }
+
+/**
+ * How long a stopped run (timeout, cancellation or step limit) keeps waiting
+ * for stdout/stderr. A reader that stops reading must not keep the run from
+ * returning; the CLI entry then exits with the run's exit code.
+ */
+export const HEADLESS_STOP_OUTPUT_GRACE_MS = 2_000;
 
 export async function runTuiExec(
   input: TuiExecInput,
@@ -171,10 +168,7 @@ export async function runTuiExec(
     | {
         readonly encoder: TuiHeadlessOutputEncoder;
         result: ExecResult;
-        readonly lastMessage?: {
-          readonly filePath: string;
-          readonly answer: string;
-        };
+        readonly lastMessage?: { readonly filePath: string; readonly answer: string };
       }
     | undefined;
   const diagnostics: string[] = [];
@@ -184,13 +178,18 @@ export async function runTuiExec(
   let stoppedForRecovery = false;
   let originalAnswer: string | null | undefined;
   const progress = input.diagnosticsDir
-    ? new ExecProgress((event) =>
-        evidence?.record({ ...executionMetadata, ...event }),
-      )
+    ? new ExecProgress((event) => evidence?.record({ ...executionMetadata, ...event }))
     : undefined;
   const startedAt = Date.now();
+  const stopOutput = createStopOutputRelease(
+    dependencies.stopOutputGraceMs ?? HEADLESS_STOP_OUTPUT_GRACE_MS,
+  );
+  let observations: Promise<void> | undefined;
+  let runStopped = false;
+  let finalOutputStarted = false;
   const supervisor = new ExecRunSupervisor(dependencies.runtime);
   const coordinator = new TuiRunCoordinator(supervisor.conversationPort(), {
+    releaseObserverOnStop: true,
     ...(input.diagnosticsDir
       ? {
           onAnswerSelection: (event: Readonly<Record<string, unknown>>) => {
@@ -200,23 +199,22 @@ export async function runTuiExec(
         }
       : {}),
   });
-  let reviewTerminal:
-    | { readonly outcome: TuiReviewOutcome; readonly content: string }
-    | undefined;
+  let reviewTerminal: { readonly outcome: TuiReviewOutcome; readonly content: string } | undefined;
 
   let cancelled = dependencies.signal?.aborted ?? false;
   const cancel = () => {
     cancelled = true;
+    // Shutdown can legitimately take a while; only bound the final output wait.
+    if (finalOutputStarted) stopOutput.start();
     void coordinator.abort();
   };
   const assertNotCancelled = () => {
-    if (cancelled)
-      throw new TuiExecError("cancelled", "Execution was cancelled.");
+    if (cancelled) throw new TuiExecError('cancelled', 'Execution was cancelled.');
   };
-  dependencies.signal?.addEventListener("abort", cancel, { once: true });
-  processRef.once("SIGINT", cancel);
-  processRef.once("SIGTERM", cancel);
-  processRef.once("SIGHUP", cancel);
+  dependencies.signal?.addEventListener('abort', cancel, { once: true });
+  processRef.once('SIGINT', cancel);
+  processRef.once('SIGTERM', cancel);
+  processRef.once('SIGHUP', cancel);
   try {
     assertNotCancelled();
     if (input.diagnosticsDir) {
@@ -227,15 +225,14 @@ export async function runTuiExec(
     }
     const loginModel = input.model ? parseHeadlessModelOverride(input.model) : undefined;
     await requireTuiAgentAccess(
-      dependencies.runtime, input.sessionId, undefined, undefined,
+      dependencies.runtime,
+      input.sessionId,
+      undefined,
+      undefined,
       loginModel ? { model: loginModel } : undefined,
     );
     assertNotCancelled();
-    const session = await resolveSession(
-      input,
-      dependencies.runtime,
-      assertNotCancelled,
-    );
+    const session = await resolveSession(input, dependencies.runtime, assertNotCancelled);
     assertNotCancelled();
     await assertSessionHasNoPendingInteraction(dependencies.runtime, session);
     assertNotCancelled();
@@ -245,24 +242,27 @@ export async function runTuiExec(
       session,
       runtime: dependencies.runtime,
     });
+    // The requested model is what this Run asked Runtime for: the resolved model
+    // selection (--model, including the --effort default) else the Session's model.
     const requestedModel = model
       ? {
           providerId: model.providerId,
           modelId: model.modelId,
           ...(model.variant !== undefined ? { variant: model.variant } : {}),
         }
-      : sessionExplicitModel(session);
+      : sessionModelReference(session);
     assertNotCancelled();
     if (input.advisor !== undefined) {
-      await applyHeadlessAdvisorSelection({
-        advisor: input.advisor,
-        sessionId: session.sessionId,
-        runtime: dependencies.runtime,
-        stderr,
-      });
+      const advisorSelection =
+        typeof input.advisor === 'string' ? parseAdvisorOverride(input.advisor) : input.advisor;
+      const notice = await applyHeadlessAdvisor(
+        dependencies.runtime,
+        advisorSelection,
+        session.sessionId,
+      );
+      if (notice) diagnostics.push(`${notice}\n`);
       assertNotCancelled();
     }
-    const advisorTracker = new ExecAdvisorTracker();
     const turnId = createTurnId();
     const runId = `exec_${turnId}`;
     executionMetadata = {
@@ -274,27 +274,19 @@ export async function runTuiExec(
       schemaHash: outputSchemaHash(input.outputSchema),
     };
     evidence?.execution(executionMetadata);
-    evidence?.record({
-      kind: "execution_started",
-      sessionId: session.sessionId,
-      turnId,
+    evidence?.record({ kind: 'execution_started', sessionId: session.sessionId, turnId });
+    const encoder = createHeadlessOutputEncoder(input.format ?? 'text', stdout, {
+      ...(input.format === 'stream-json'
+        ? {
+            eventProjector: new ExecEventProjector({
+              runId,
+              sessionId: session.sessionId,
+              turnId,
+              resumed: Boolean(input.sessionId || input.continueSession),
+            }),
+          }
+        : {}),
     });
-    const encoder = createHeadlessOutputEncoder(
-      input.format ?? "text",
-      stdout,
-      {
-        ...(input.format === "stream-json"
-          ? {
-              eventProjector: new ExecEventProjector({
-                runId,
-                sessionId: session.sessionId,
-                turnId,
-                resumed: Boolean(input.sessionId || input.continueSession),
-              }),
-            }
-          : {}),
-      },
-    );
     const execution = await coordinator.execute(
       {
         turnId,
@@ -312,12 +304,8 @@ export async function runTuiExec(
         ...(input.timeoutMs !== undefined || input.maxSteps !== undefined
           ? {
               policy: {
-                ...(input.timeoutMs !== undefined
-                  ? { timeoutMs: input.timeoutMs }
-                  : {}),
-                ...(input.maxSteps !== undefined
-                  ? { maxSteps: input.maxSteps }
-                  : {}),
+                ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+                ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
                 requireAnswer: true,
               },
             }
@@ -325,34 +313,28 @@ export async function runTuiExec(
       },
       async (event) => {
         let reviewOutcome: TuiReviewOutcome | undefined;
-        if (event.type === "message") {
+        if (event.type === 'message') {
           reviewOutcome = reviewOutcomeFromOrigin(event.message.origin);
           if (reviewOutcome) {
             reviewTerminal = {
               outcome: reviewOutcome,
-              content: event.message.content ?? "",
+              content: event.message.content ?? '',
             };
           }
         }
         progress?.observe(event);
-        advisorTracker.observe(event);
-        if (event.type === "session-status") {
-          evidence?.record({ kind: "session_status", status: event.status });
-        } else if (
-          event.type === "message" &&
-          event.message.role === "assistant"
-        ) {
+        if (event.type === 'session-status') {
+          evidence?.record({ kind: 'session_status', status: event.status });
+        } else if (event.type === 'message' && event.message.role === 'assistant') {
           evidence?.record({
-            kind: "assistant_completed",
+            kind: 'assistant_completed',
             messageId: event.message.id,
             finishReason: event.message.finishReason,
             requestDurationMs: event.message.usage?.requestDurationMs,
           });
         }
         try {
-          await encoder.event(
-            projectHeadlessReviewStreamEvent(event, reviewOutcome),
-          );
+          await encoder.event(projectHeadlessReviewStreamEvent(event, reviewOutcome));
         } catch (error) {
           streamOutputFailure ??= error;
           void coordinator.abort();
@@ -360,15 +342,17 @@ export async function runTuiExec(
         }
       },
     );
+    observations = execution.observations;
+    runStopped = isStoppedRunStatus(execution.outcome.status);
     if (streamOutputFailure) throw streamOutputFailure;
     let outcome = toHeadlessOutcome(execution.outcome);
     let reviewResult: ReviewResultV1 | undefined;
-    if (input.reviewRequest && outcome.status === "succeeded") {
+    if (input.reviewRequest && outcome.status === 'succeeded') {
       const projected = projectHeadlessReviewResult(reviewTerminal);
-      if ("error" in projected) {
+      if ('error' in projected) {
         outcome = {
           ...outcome,
-          status: "failed",
+          status: 'failed',
           answer: null,
           error: projected.error,
         };
@@ -378,12 +362,12 @@ export async function runTuiExec(
     }
     originalAnswer = outcome.answer;
     const validation =
-      outcome.status === "succeeded"
+      outcome.status === 'succeeded'
         ? validateExecOutput(outcome.answer, input.outputSchema)
         : undefined;
-    const collectFullFacts = isMachineFormat(input.format) || Boolean(evidence);
-    const facts = collectFullFacts
-      ? await resolveExecutionFacts(
+    const needsExecutionFacts = isMachineFormat(input.format) || Boolean(evidence);
+    const facts: Partial<TuiTurnExecutionFacts> = needsExecutionFacts
+      ? await resolveTurnExecutionFacts(
           dependencies.runtime,
           session.sessionId,
           turnId,
@@ -391,19 +375,21 @@ export async function runTuiExec(
           requestedModel,
         )
       : {};
+    // The replacement notice is not a machine-format feature: a plain text Run
+    // reports it on stderr as well, so the default output format stays honest.
     const modelReplacement =
       facts.modelReplacement ??
-      (!collectFullFacts && requestedModel
-        ? (
-            await resolveModelReplacementFacts(
+      (needsExecutionFacts || !requestedModel
+        ? undefined
+        : (
+            await resolveTurnModelFacts(
               dependencies.runtime,
               session.sessionId,
               turnId,
               outcome,
               requestedModel,
             )
-          ).modelReplacement
-        : undefined);
+          ).modelReplacement);
     if (modelReplacement) {
       diagnostics.push(formatModelReplacementWarning(modelReplacement));
     }
@@ -411,39 +397,28 @@ export async function runTuiExec(
       runId,
       ...(validation ? { validation } : {}),
       ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+      ...(facts.requestedModel ? { requestedModel: facts.requestedModel } : {}),
+      ...(modelReplacement ? { modelReplacement } : {}),
       ...(facts.model
         ? {
             model: {
               ...facts.model,
-              ...(input.outputSchema && outcome.status === "succeeded"
-                ? { structuredOutputMode: "native_strict" as const }
+              ...(input.outputSchema && outcome.status === 'succeeded'
+                ? { structuredOutputMode: 'native_strict' as const }
                 : {}),
             },
           }
         : {}),
-      ...(facts.requestedModel ? { requestedModel: facts.requestedModel } : {}),
-      ...(modelReplacement ? { modelReplacement } : {}),
-      ...(facts.usage
-        ? { usage: facts.usage, usageTotalIncludesCacheRead: true as const }
+      ...(facts.usage ? { usage: facts.usage, usageTotalIncludesCacheRead: true as const } : {}),
+      ...('usageSource' in facts
+        ? { usageSource: facts.usageSource, usageIncomplete: facts.usageIncomplete }
         : {}),
-      ...("usageSource" in facts
-        ? {
-            usageSource: facts.usageSource,
-            usageIncomplete: facts.usageIncomplete,
-          }
-        : {}),
-      ...(advisorTracker.summary() ? { advisor: advisorTracker.summary() } : {}),
     };
     const execResult = createExecResult(outcome, resultOptions);
-    const result: ExecResult = reviewResult
-      ? { ...execResult, output: reviewResult }
-      : execResult;
-    if (evidence && result.status === "timeout") {
-      stoppedForRecovery = await waitForExecSettlement(
-        dependencies.runtime,
-        session.sessionId,
-      );
-      evidence.record({ kind: "stop_confirmed", stopped: stoppedForRecovery });
+    const result: ExecResult = reviewResult ? { ...execResult, output: reviewResult } : execResult;
+    if (evidence && result.status === 'timeout') {
+      stoppedForRecovery = await waitForExecSettlement(dependencies.runtime, session.sessionId);
+      evidence.record({ kind: 'stop_confirmed', stopped: stoppedForRecovery });
     }
     executionMetadata = {
       ...executionMetadata,
@@ -451,27 +426,23 @@ export async function runTuiExec(
       status: result.status,
       durationMs: result.durationMs,
     };
-    if (result.status !== "succeeded") {
+    if (result.status !== 'succeeded') {
       evidence?.failure(outcome.answer, {
         ...progress?.summary(),
         ...answerSelection,
         error: result.error,
         status: result.status,
-        ...(validation && !validation.ok
-          ? { validationKind: validation.kind }
-          : {}),
+        ...(validation && !validation.ok ? { validationKind: validation.kind } : {}),
       });
     }
     terminal = {
       encoder,
       result,
-      ...(result.status === "succeeded" && input.outputLastMessagePath
+      ...(result.status === 'succeeded' && input.outputLastMessagePath
         ? {
             lastMessage: {
               filePath: input.outputLastMessagePath,
-              answer: reviewResult
-                ? renderReviewResultText(reviewResult)
-                : (outcome.answer ?? ""),
+              answer: reviewResult ? renderReviewResultText(reviewResult) : (outcome.answer ?? ''),
             },
           }
         : {}),
@@ -499,44 +470,43 @@ export async function runTuiExec(
     }
   } catch (error) {
     const normalized = normalizeRunError(error);
-    evidence?.failure(undefined, {
-      error: { message: normalized.message },
-      phase: "execution",
-    });
+    evidence?.failure(undefined, { error: { message: normalized.message }, phase: 'execution' });
     exitCode = exitCodeForExecError(normalized);
     if (exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe) {
-      diagnostics.push(
-        `ncode exec failed: ${formatTuiExecFailure(normalized)}\n`,
-      );
+      diagnostics.push(`ncode exec failed: ${formatTuiExecFailure(normalized)}\n`);
     }
   } finally {
-    dependencies.signal?.removeEventListener("abort", cancel);
-    processRef.off("SIGINT", cancel);
-    processRef.off("SIGTERM", cancel);
-    processRef.off("SIGHUP", cancel);
     let shutdownFailure: string | undefined;
     let shutdownFailurePublished = false;
     try {
       const shutdownFailed = await dependencies.shutdown();
-      if (shutdownFailed === true)
-        shutdownFailure = "Runtime shutdown did not complete cleanly.";
+      if (shutdownFailed === true) shutdownFailure = 'Runtime shutdown did not complete cleanly.';
     } catch (error) {
       shutdownFailure = formatTuiActionFailure(error, {
-        summary: "ncode exec shutdown failed.",
-        nextStep: "Verify no process is still running.",
+        summary: 'ncode exec shutdown failed.',
+        nextStep: 'Verify no process is still running.',
       });
     }
 
+    finalOutputStarted = true;
+    if (runStopped || cancelled) stopOutput.start();
+    // A stopped run returns without waiting for the observer; let pending event
+    // lines finish first so the terminal result stays last.
+    const eventsDelivered = await untilOutputReleased(
+      observations ?? Promise.resolve(),
+      stopOutput.signal,
+    );
+
     if (terminal) {
-      if (shutdownFailure && terminal.result.status === "succeeded") {
+      if (shutdownFailure && terminal.result.status === 'succeeded') {
         terminal.result = internalFailureResult(
           terminal.result,
-          "RUNTIME_SHUTDOWN_FAILED",
+          'RUNTIME_SHUTDOWN_FAILED',
           shutdownFailure,
         );
         shutdownFailurePublished = true;
       }
-      if (terminal.result.status === "succeeded" && terminal.lastMessage) {
+      if (terminal.result.status === 'succeeded' && terminal.lastMessage) {
         try {
           await writeHeadlessLastMessage(
             terminal.lastMessage.filePath,
@@ -545,15 +515,15 @@ export async function runTuiExec(
         } catch (error) {
           terminal.result = internalFailureResult(
             terminal.result,
-            "OUTPUT_LAST_MESSAGE_WRITE_FAILED",
+            'OUTPUT_LAST_MESSAGE_WRITE_FAILED',
             error instanceof Error ? error.message : String(error),
           );
         }
       }
       try {
         if (
-          terminal.result.status !== "succeeded" &&
-          terminal.result.error?.category === "internal"
+          terminal.result.status !== 'succeeded' &&
+          terminal.result.error?.category === 'internal'
         ) {
           evidence?.failure(originalAnswer, {
             ...answerSelection,
@@ -561,9 +531,13 @@ export async function runTuiExec(
             error: terminal.result.error,
           });
         }
-        await terminal.encoder.result(terminal.result);
+        // Skip the result when earlier event lines are still stuck: it could not
+        // be delivered ahead of them, and the exit code carries the outcome.
+        if (eventsDelivered) {
+          await untilOutputReleased(terminal.encoder.result(terminal.result), stopOutput.signal);
+        }
         exitCode = exitCodeForExecResult(terminal.result);
-        if (terminal.result.status !== "succeeded") {
+        if (terminal.result.status !== 'succeeded') {
           diagnostics.push(
             `ncode exec ${terminal.result.status}: ${formatTuiExecResultFailure(terminal.result)}\n`,
           );
@@ -572,19 +546,13 @@ export async function runTuiExec(
         const normalized = normalizeRunError(error);
         exitCode = exitCodeForExecError(normalized);
         if (exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe) {
-          diagnostics.push(
-            `ncode exec failed: ${formatTuiExecFailure(normalized)}\n`,
-          );
+          diagnostics.push(`ncode exec failed: ${formatTuiExecFailure(normalized)}\n`);
         }
       }
-    } else if (
-      shutdownFailure &&
-      exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe
-    ) {
+    } else if (shutdownFailure && exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe) {
       exitCode = MINIMAX_CODE_EXEC_EXIT_CODES.internal;
     }
-    if (shutdownFailure && !shutdownFailurePublished)
-      diagnostics.push(`${shutdownFailure}\n`);
+    if (shutdownFailure && !shutdownFailurePublished) diagnostics.push(`${shutdownFailure}\n`);
     evidence?.execution({
       ...executionMetadata,
       endedAt: Date.now(),
@@ -592,7 +560,7 @@ export async function runTuiExec(
       exitCode,
     });
     evidence?.record({
-      kind: "execution_finished",
+      kind: 'execution_finished',
       ...executionMetadata,
       exitCode,
       shutdownComplete: !shutdownFailure,
@@ -608,68 +576,72 @@ export async function runTuiExec(
       recoveryReady: stoppedForRecovery && !shutdownFailure,
     });
     // Process result is final here (spec §6): log once, right after the run.
-    log.info("exec exit", {
-      ...(typeof executionMetadata["runId"] === "string"
-        ? { runId: executionMetadata["runId"] }
+    log.info('exec exit', {
+      ...(typeof executionMetadata['runId'] === 'string'
+        ? { runId: executionMetadata['runId'] }
         : {}),
-      ...(typeof executionMetadata["sessionId"] === "string"
-        ? { sessionId: executionMetadata["sessionId"] }
+      ...(typeof executionMetadata['sessionId'] === 'string'
+        ? { sessionId: executionMetadata['sessionId'] }
         : {}),
-      ...(typeof executionMetadata["turnId"] === "string"
-        ? { turnId: executionMetadata["turnId"] }
+      ...(typeof executionMetadata['turnId'] === 'string'
+        ? { turnId: executionMetadata['turnId'] }
         : {}),
       exitCode,
       durationMs: Date.now() - startedAt,
       shutdownComplete: !shutdownFailure,
     });
     if (exitCode !== MINIMAX_CODE_EXEC_EXIT_CODES.brokenPipe) {
-      for (const diagnostic of diagnostics)
-        await writeDiagnostic(stderr, diagnostic);
+      for (const diagnostic of diagnostics) {
+        if (!(await untilOutputReleased(writeDiagnostic(stderr, diagnostic), stopOutput.signal))) {
+          break;
+        }
+      }
     }
+    stopOutput.dispose();
+    dependencies.signal?.removeEventListener('abort', cancel);
+    processRef.off('SIGINT', cancel);
+    processRef.off('SIGTERM', cancel);
+    processRef.off('SIGHUP', cancel);
   }
   return exitCode;
 }
 
 function projectHeadlessReviewResult(
-  terminal:
-    | { readonly outcome: TuiReviewOutcome; readonly content: string }
-    | undefined,
+  terminal: { readonly outcome: TuiReviewOutcome; readonly content: string } | undefined,
 ):
   | { readonly result: ReviewResultV1 }
-  | { readonly error: NonNullable<TuiTurnRunOutcome["error"]> } {
+  | { readonly error: NonNullable<TuiTurnRunOutcome['error']> } {
   if (!terminal) {
     return {
       error: {
-        category: "runtime",
-        code: "REVIEW_RESULT_MISSING",
-        message: "Runtime completed without a validated code review result.",
+        category: 'runtime',
+        code: 'REVIEW_RESULT_MISSING',
+        message: 'Runtime completed without a validated code review result.',
         retryable: true,
       },
     };
   }
-  if (terminal.outcome === "failed") {
+  if (terminal.outcome === 'failed') {
     return {
       error: {
-        category: "runtime",
-        code: "REVIEW_RESULT_INVALID",
-        message:
-          terminal.content.trim() ||
-          "Runtime rejected an invalid code review result.",
+        category: 'runtime',
+        code: 'REVIEW_RESULT_INVALID',
+        message: terminal.content.trim() || 'Runtime rejected an invalid code review result.',
         retryable: true,
       },
     };
   }
   const result =
-    terminal.outcome === "pass"
+    terminal.outcome === 'pass'
       ? createPassingReviewResult(terminal.content)
       : parseTuiReviewResult(terminal.content);
   return result
     ? { result }
     : {
         error: {
-          category: "runtime",
-          code: "REVIEW_RESULT_INVALID",
-          message: "Runtime returned an invalid code review result.",
+          category: 'runtime',
+          code: 'REVIEW_RESULT_INVALID',
+          message: 'Runtime returned an invalid code review result.',
           retryable: true,
         },
       };
@@ -679,42 +651,37 @@ function projectHeadlessReviewStreamEvent(
   event: TuiStreamEvent,
   outcome: TuiReviewOutcome | undefined,
 ): TuiStreamEvent {
-  if (event.type !== "message" || outcome !== "needs_changes") return event;
-  const result = parseTuiReviewResult(event.message.content ?? "");
+  if (event.type !== 'message' || outcome !== 'needs_changes') return event;
+  const result = parseTuiReviewResult(event.message.content ?? '');
   return {
     ...event,
     message: {
       ...event.message,
       content: result
         ? renderReviewResultText(result)
-        : "Runtime returned an invalid code review result.",
+        : 'Runtime returned an invalid code review result.',
     },
   };
 }
 
-function internalFailureResult(
-  result: ExecResult,
-  code: string,
-  message: string,
-): ExecResult {
+function internalFailureResult(result: ExecResult, code: string, message: string): ExecResult {
   return {
     ...result,
-    status: "failed",
+    status: 'failed',
     output: undefined,
-    error: { category: "internal", code, message, retryable: false },
+    error: { category: 'internal', code, message, retryable: false },
   };
 }
 
 function toHeadlessOutcome(outcome: TuiTurnRunOutcome): TuiTurnRunOutcome {
-  if (outcome.status !== "awaiting-user-continuation") return outcome;
+  if (outcome.status !== 'awaiting-user-continuation') return outcome;
   return {
     ...outcome,
-    status: "failed",
+    status: 'failed',
     error: {
-      category: "runtime",
-      code: "INTERACTION_NOT_AVAILABLE",
-      message:
-        "The Runtime requested user interaction from a non-interactive Exec host.",
+      category: 'runtime',
+      code: 'INTERACTION_NOT_AVAILABLE',
+      message: 'The Runtime requested user interaction from a non-interactive Exec host.',
       retryable: false,
     },
   };
@@ -733,40 +700,81 @@ async function assertSessionHasNoPendingInteraction(
     (permission) => permission.sessionId === session.sessionId,
   );
   if (!questionnaire && !pendingPermission) return;
-  const interaction = questionnaire
-    ? "a pending questionnaire"
-    : "a pending permission request";
+  const interaction = questionnaire ? 'a pending questionnaire' : 'a pending permission request';
   throw new TuiExecError(
-    "runtime",
+    'runtime',
     `Session ${session.sessionId} has ${interaction} and requires an interactive host. Continue it in the TUI or ACP.`,
   );
 }
 
-function formatModelReplacementWarning(replacement: ExecModelReplacement): string {
-  const requested = `${replacement.requestedModel.providerId}/${replacement.requestedModel.modelId}`;
-  const actual = `${replacement.actualModel.providerId}/${replacement.actualModel.modelId}`;
-  return `Warning: requested model ${requested} was replaced with ${actual} by tier ${replacement.tier} (${replacement.reason}).\n`;
+/**
+ * `--advisor` writes only this Session's advisor, after every other check so a rejected Run
+ * leaves an existing Session as it was. A selection Runtime refuses is a configuration error.
+ * A model is an explicit choice to use the advisor, so it also turns the global switch on when
+ * it is off; the returned notice says so on stderr.
+ */
+async function applyHeadlessAdvisor(
+  runtime: TuiHeadlessRuntime,
+  selection: TuiAdvisorSelection,
+  sessionId: string,
+): Promise<string | undefined> {
+  const requested = selection.enabled ? `${selection.providerId}/${selection.modelId}` : 'off';
+  if (!runtime.selectSessionAdvisor) {
+    throw new TuiExecError(
+      'config',
+      `--advisor ${requested} cannot be applied: this Runtime has no advisor.`,
+    );
+  }
+  try {
+    await runtime.selectSessionAdvisor(selection, sessionId);
+    if (!selection.enabled || (await runtime.getAdvisorEnabled?.()) !== false) return undefined;
+    await runtime.setAdvisorEnabled?.(true);
+  } catch (error) {
+    throw new TuiExecError(
+      'config',
+      `--advisor ${requested} could not be applied: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  return ADVISOR_AUTO_ENABLE_NOTICE;
+}
+
+function formatModelReplacementWarning(
+  replacement: NonNullable<TuiTurnExecutionFacts['modelReplacement']>,
+): string {
+  return (
+    `Warning: requested model ${formatModelReference(replacement.requestedModel)} was replaced with ` +
+    `${formatModelReference(replacement.actualModel)} by tier ${replacement.tier} ` +
+    `(${replacement.reason}).\n`
+  );
+}
+
+function formatModelReference(model: {
+  readonly providerId: string;
+  readonly modelId: string;
+}): string {
+  return `${model.providerId}/${model.modelId}`;
 }
 
 function isMachineFormat(format: TuiExecFormat | undefined): boolean {
-  return format === "json" || format === "stream-json";
+  return format === 'json' || format === 'stream-json';
 }
 
 function normalizeRunError(error: unknown): TuiExecError {
   if (error instanceof TuiExecError) return error;
   if (error instanceof TuiFailure) {
     const kind =
-      error.category === "config" ||
-      error.category === "invocation" ||
-      error.category === "cancelled" ||
-      error.category === "brokenPipe" ||
-      error.category === "internal"
+      error.category === 'config' ||
+      error.category === 'invocation' ||
+      error.category === 'cancelled' ||
+      error.category === 'brokenPipe' ||
+      error.category === 'internal'
         ? error.category
-        : "runtime";
+        : 'runtime';
     return new TuiExecError(kind, error.message, { cause: error });
   }
   const message = error instanceof Error ? error.message : String(error);
-  return new TuiExecError("runtime", message, { cause: error });
+  return new TuiExecError('runtime', message, { cause: error });
 }
 
 async function resolveSession(
@@ -787,8 +795,9 @@ async function resolveSession(
     );
     if (!session) {
       throw new TuiExecError(
-        "runtime",
-        `No active Session exists for workspace ${input.workspaceDir}.`,
+        'runtime',
+        `No active Session exists for workspace ${input.workspaceDir}; omit --continue to start a new Session.`,
+        { retryable: false },
       );
     }
     assertSessionUsable(session, input.workspaceDir);
@@ -828,24 +837,27 @@ async function findLatestWorkspaceSession(
 
 function assertSessionUsable(session: TuiSession, workspaceDir: string): void {
   if (isTuiInternalSubagentSession(session)) {
-    throw new TuiExecError(
-      "invocation",
-      "Sub-agent Sessions are internal and cannot be opened.",
-    );
+    throw new TuiExecError('invocation', 'Sub-agent Sessions are internal and cannot be opened.');
   }
   if (session.archived) {
     throw new TuiExecError(
-      "runtime",
-      `Session is archived: ${session.sessionId}`,
+      'runtime',
+      `Session ${session.sessionId} is archived; unarchive it in NCode or start a new Session.`,
+      { retryable: false },
     );
   }
-  if (
-    !session.workspaceDir ||
-    !sameWorkspace(session.workspaceDir, workspaceDir)
-  ) {
+  if (!session.workspaceDir) {
     throw new TuiExecError(
-      "runtime",
-      `Session workspace does not match --cwd: ${session.sessionId}`,
+      'runtime',
+      `Session ${session.sessionId} has no recorded workspace and cannot be continued.`,
+      { retryable: false },
+    );
+  }
+  if (!sameWorkspace(session.workspaceDir, workspaceDir)) {
+    throw new TuiExecError(
+      'runtime',
+      `Session ${session.sessionId} belongs to workspace ${session.workspaceDir}, not --cwd ${workspaceDir}; rerun with --cwd ${session.workspaceDir}.`,
+      { retryable: false },
     );
   }
 }
@@ -853,15 +865,12 @@ function assertSessionUsable(session: TuiSession, workspaceDir: string): void {
 function sameWorkspace(left: string, right: string): boolean {
   const normalizedLeft = resolve(left);
   const normalizedRight = resolve(right);
-  return process.platform === "win32"
+  return process.platform === 'win32'
     ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
     : normalizedLeft === normalizedRight;
 }
 
-async function writeDiagnostic(
-  write: TuiOutputWrite,
-  value: string,
-): Promise<void> {
+async function writeDiagnostic(write: TuiOutputWrite, value: string): Promise<void> {
   try {
     await write(value);
   } catch {
@@ -869,134 +878,64 @@ async function writeDiagnostic(
   }
 }
 
-function summarizePrompt(prompt: string, attachmentCount: number): string {
-  const normalized = prompt.replace(/\s+/g, " ").trim();
-  if (!normalized)
-    return attachmentCount === 1
-      ? "Attachment run"
-      : `${attachmentCount} attachments`;
-  return normalized.length <= 80 ? normalized : `${normalized.slice(0, 77)}...`;
+function isStoppedRunStatus(status: TuiTurnRunOutcome['status']): boolean {
+  return status === 'timeout' || status === 'cancelled' || status === 'limit_exceeded';
 }
 
-async function applyHeadlessAdvisorSelection(input: {
-  readonly advisor: string;
-  readonly sessionId: string;
-  readonly runtime: TuiHeadlessRuntime;
-  readonly stderr: TuiOutputWrite;
-}): Promise<void> {
-  const selection = parseHeadlessAdvisorOverride(input.advisor);
-  if (!input.runtime.selectSessionAdvisor) {
-    throw new TuiExecError(
-      "config",
-      `Could not select --advisor ${input.advisor.trim()}: this Runtime has no advisor.`,
-    );
-  }
-  try {
-    await input.runtime.selectSessionAdvisor(selection, input.sessionId);
-  } catch (error) {
-    throw new TuiExecError(
-      "config",
-      error instanceof Error ? error.message : String(error),
-      { cause: error },
-    );
-  }
-  if (selection.enabled) {
-    const enabled = await input.runtime.getAdvisorEnabled?.().catch(() => undefined);
-    if (enabled === false) {
-      try {
-        await input.runtime.setAdvisorEnabled?.(true);
-      } catch (error) {
-        throw new TuiExecError(
-          "config",
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
-        );
-      }
-      await writeDiagnostic(input.stderr, `${ADVISOR_AUTO_ENABLE_NOTICE}\n`);
-    }
-  }
+interface StopOutputRelease {
+  readonly signal: AbortSignal;
+  /** Starts the grace period once; later calls keep the original deadline. */
+  start(): void;
+  dispose(): void;
 }
 
-class ExecAdvisorTracker {
-  private stepCount = 0;
-  private toolCallCount = 0;
-  private readonly stepNumberByMessageId = new Map<string, number>();
-  private readonly toolCallNumberByKey = new Map<string, number>();
-  private readonly seenCalls = new Set<string>();
-  private readonly calls: ExecAdvisorCallRecord[] = [];
+function createStopOutputRelease(graceMs: number): StopOutputRelease {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    signal: controller.signal,
+    start() {
+      if (timer || controller.signal.aborted) return;
+      timer = setTimeout(() => controller.abort(), Math.max(0, graceMs));
+      timer.unref?.();
+    },
+    dispose() {
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
 
-  observe(event: TuiStreamEvent): void {
-    let messageId: string | undefined;
-    let toolCalls: readonly import("../runtime/stream-events.js").TuiToolCall[] | undefined;
-    let countStep = false;
-    if (event.type === "message" && event.message.role === "assistant") {
-      messageId = event.message.id;
-      toolCalls = event.message.toolCalls;
-      countStep = true;
-    } else if (
-      event.type === "delta" &&
-      event.role === "assistant" &&
-      event.toolCalls?.length
-    ) {
-      messageId = event.messageId;
-      toolCalls = event.toolCalls;
-      countStep = Boolean(messageId);
-    } else {
-      return;
-    }
-
-    let stepNumber: number;
-    if (messageId) {
-      const existing = this.stepNumberByMessageId.get(messageId);
-      if (existing !== undefined) {
-        stepNumber = existing;
-      } else {
-        this.stepCount += 1;
-        stepNumber = this.stepCount;
-        this.stepNumberByMessageId.set(messageId, stepNumber);
-      }
-    } else if (countStep) {
-      this.stepCount += 1;
-      stepNumber = this.stepCount;
-    } else {
-      stepNumber = Math.max(1, this.stepCount);
-    }
-
-    for (let index = 0; index < (toolCalls?.length ?? 0); index += 1) {
-      const toolCall = toolCalls![index]!;
-      const toolKey = toolCall.id ?? `${stepNumber}:${index}`;
-      let toolCallNumber = this.toolCallNumberByKey.get(toolKey);
-      if (toolCallNumber === undefined) {
-        this.toolCallCount += 1;
-        toolCallNumber = this.toolCallCount;
-        this.toolCallNumberByKey.set(toolKey, toolCallNumber);
-      }
-      if (toolCall.name !== "advisor" || !toolCall.advisor) continue;
-      if (this.seenCalls.has(toolKey)) continue;
-      this.seenCalls.add(toolKey);
-      this.calls.push({
-        ...(toolCall.id ? { toolCallId: toolCall.id } : {}),
-        stepNumber,
-        toolCallNumber,
-        outcome: toolCall.advisor.outcome,
-        ...(toolCall.advisor.providerId ? { providerId: toolCall.advisor.providerId } : {}),
-        ...(toolCall.advisor.modelId ? { modelId: toolCall.advisor.modelId } : {}),
-        inputTokens: toolCall.advisor.inputTokens,
-        outputTokens: toolCall.advisor.outputTokens,
-        durationMs: toolCall.advisor.durationMs,
-        ...(toolCall.advisor.omittedMessages !== undefined
-          ? { omittedMessages: toolCall.advisor.omittedMessages }
-          : {}),
-      });
-    }
+/**
+ * Waits for `work` unless the stop-output grace period ends first. Returns
+ * false when the wait was released; rejections from `work` still propagate.
+ */
+function untilOutputReleased(work: Promise<unknown>, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    return Promise.resolve(false);
   }
-
-  summary(): ExecAdvisorSummary | undefined {
-    if (this.calls.length === 0) return undefined;
-    return {
-      stepCount: this.stepCount,
-      toolCallCount: this.toolCallCount,
-      calls: [...this.calls],
+  return new Promise<boolean>((settle, fail) => {
+    const release = () => {
+      void work.catch(() => undefined);
+      settle(false);
     };
-  }
+    signal.addEventListener('abort', release, { once: true });
+    work.then(
+      () => {
+        signal.removeEventListener('abort', release);
+        settle(true);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', release);
+        fail(error);
+      },
+    );
+  });
+}
+
+function summarizePrompt(prompt: string, attachmentCount: number): string {
+  const normalized = prompt.replace(/\s+/g, ' ').trim();
+  if (!normalized)
+    return attachmentCount === 1 ? 'Attachment run' : `${attachmentCount} attachments`;
+  return normalized.length <= 80 ? normalized : `${normalized.slice(0, 77)}...`;
 }

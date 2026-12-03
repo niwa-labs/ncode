@@ -819,6 +819,15 @@ function createPeripheralApplication(
         });
         return host.apiHost.configGetter().advisor?.enabled === true;
       },
+      getPtcEnabled: async () =>
+        host.apiHost.configGetter().beta?.ptc === true,
+      setPtcEnabled: async ({ enabled }) => {
+        await host.apiHost.updateConfig({
+          field: "beta.ptc",
+          set: enabled,
+        });
+        return host.apiHost.configGetter().beta?.ptc === true;
+      },
     },
     backgroundTasks: {
       list: async ({

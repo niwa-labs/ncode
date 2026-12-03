@@ -8,6 +8,7 @@ import { captureTuiStderr, type TuiStderrCapture } from './stderr-capture.js';
 import { detectProcessTerminalCapabilities } from './platform/terminal-capabilities.js';
 import {
   installTuiProcessGuards,
+  installTuiProcessWarningGuard,
   type TuiProcessFailureContext,
 } from './platform/process-guards.js';
 import { deferProcessWarnings } from './platform/process-warnings.js';
@@ -24,11 +25,8 @@ import {
 import { createTuiApp, type CreateTuiAppOptions, type TuiApp } from './app.js';
 import { createTuiDaemonConnectionSurface } from './daemon-connection-surface.js';
 import type { CreatedTuiRuntime, CreateTuiRuntimeDependencies } from '../runtime/lifecycle.js';
-import {
-  parseHeadlessAdvisorOverride,
-  parseHeadlessModelOverride,
-} from '../headless/model-selection.js';
-import type { TuiRuntime, TuiWorkspaceRoot } from '../runtime/port.js';
+import { parseAdvisorOverride, parseHeadlessModelOverride } from '../headless/model-selection.js';
+import type { TuiAdvisorSelection, TuiRuntime, TuiWorkspaceRoot } from '../runtime/port.js';
 import { createDeferredTuiRuntime } from '../runtime/deferred.js';
 import {
   captureTuiIncidentBestEffort,
@@ -39,7 +37,21 @@ import {
   type TuiIncidentReporter,
   type TuiObservability,
 } from '../observability/index.js';
-import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
+import {
+  TUI_CRASH_OUTCOMES,
+  createTuiClientMetrics,
+  noopTuiClientMetrics,
+  resolveTuiRunOutcome,
+  withTuiClientMetrics,
+  type CreateTuiClientMetricsOptions,
+  type TuiClientMetrics,
+} from '../observability/client-metrics.js';
+import { isVitestRuntime } from '../observability/vitest-runtime.js';
+import {
+  isMcodeAdvisorAvailable,
+  readMcodeAdvisorConfigured,
+  resolveMcodeAuthEnvironment,
+} from '../auth/environment.js';
 import { TuiMatrixAccountClient } from '../account/matrix-account-client.js';
 import {
   createMcodeBusinessTelemetry,
@@ -52,7 +64,6 @@ import { createMcodeSharedAuthSession } from '../runtime/auth-session.js';
 import {
   MCODE_OAUTH_SCOPES,
   resolveMCodeOAuthEndpointConfig,
-  type AccessTokenLease,
   type MCodeOAuthCore,
 } from '@mavis/oauth-core';
 import {
@@ -65,10 +76,8 @@ import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
   acknowledgeConfigIssues,
   inspectConfigIssues,
-  isAdvisorReleasedInConfig,
   isValidProfileName,
   PROFILE_ENV_VAR,
-  readExplicitBetaFeatureFromFile,
   readTelemetryConsent,
   resetConfig,
   writeTuiStatusLineSetting,
@@ -87,6 +96,10 @@ import {
   type SystemPromptOverrides,
 } from '../cli/system-prompt-options.js';
 import { MCODE_TUI_RESULT_PATH_ENV } from './automation/result-writer.js';
+import {
+  MINIMAX_CODE_DEFAULT_AGENT_NAME,
+  createTuiProductContext,
+} from '../product-context.js';
 import { startTuiStartupStatus, type TuiStartupStatus } from './startup-status.js';
 import type { McodeContextMode } from '@mavis/protocol/local';
 
@@ -96,6 +109,10 @@ export interface LaunchTuiOptions {
   version: string;
   initialPrompt?: string;
   model?: string;
+  /**
+   * `--advisor`: provider/model or off for the startup Session only; the default is unchanged. A
+   * model also turns the global advisor switch on when it is off.
+   */
   advisor?: string;
   sessionId?: string;
   showSessionPicker?: boolean;
@@ -141,11 +158,12 @@ interface RuntimeLifecycleModule {
       workspaceDir: string;
       version: string;
       surface: 'tui';
+      defaultAgentName: string;
+      ptcLaunchOverride?: boolean;
       observability: TuiObservability;
       contextMode?: McodeContextMode;
       contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
       stages?: import('@mavis/protocol/local').StageTrackingMode;
-      ptcLaunchOverride?: boolean;
       lane?: string;
       profile?: string;
       noDaemon?: boolean;
@@ -181,6 +199,7 @@ export interface LaunchTuiDependencies {
   createBusinessTelemetry?: typeof createMcodeBusinessTelemetry;
   readTelemetryEnabled?: () => boolean;
   createIncidentReporter?: typeof createTuiIncidentReporter;
+  createClientMetrics?: typeof createTuiClientMetrics;
   readTuiMode?: typeof readTuiModeSetting;
   writeTuiMode?: typeof writeTuiModeSetting;
   readTuiTheme?: typeof readTuiThemeSetting;
@@ -207,13 +226,14 @@ export async function launchTui(
   options: LaunchTuiOptions,
   dependencies: LaunchTuiDependencies = {},
 ): Promise<void> {
+  const { defaultAgentName } = createTuiProductContext('tui');
   if (options.model !== undefined) parseHeadlessModelOverride(options.model.trim());
   if (options.model !== undefined && options.showSessionPicker) {
     throw new Error(
       '--model requires a Session id with --session; use --session <id> or --continue.',
     );
   }
-  if (options.advisor !== undefined) parseHeadlessAdvisorOverride(options.advisor.trim());
+  if (options.advisor !== undefined) parseAdvisorOverride(options.advisor);
   if (options.advisor !== undefined && options.showSessionPicker) {
     throw new Error(
       '--advisor requires a Session id with --session; use --session <id> or --continue.',
@@ -231,6 +251,8 @@ export async function launchTui(
   // the doubled-welcome class. Captured to the observability log until the UI
   // is released in the shutdown path below.
   const stderrCapture: TuiStderrCapture = (dependencies.captureStderr ?? captureTuiStderr)(dataDir);
+  const telemetryConsent = readTelemetryConsent(path.join(dataDir, 'config.yaml'), process.env);
+  const { diagnosticUploadsEnabled, usageEnabled } = telemetryConsent;
   const baseTerminal = options.terminal ?? new ProcessTerminal();
   const tuiMode = options.tuiMode ?? (dependencies.readTuiMode ?? readTuiModeSetting)(dataDir);
   const theme = options.theme ?? (dependencies.readTuiTheme ?? readTuiThemeSetting)(dataDir);
@@ -245,50 +267,47 @@ export async function launchTui(
     ...authEnvironment,
     oauthEndpoints: resolveMCodeOAuthEndpointConfig(process.env, authEnvironment),
   });
-  let accountAuthContext: { accessToken: string; realUserID?: string } | undefined;
-  const accountIdentityClient = new TuiMatrixAccountClient({
-    authContextGetter: () => accountAuthContext,
+  const incidentIdentityClient = new TuiMatrixAccountClient({
+    authContextGetter: () => undefined,
     ...(routingContext ? { routingContextGetter: () => routingContext } : {}),
     ...authEnvironment,
   });
-  const resolveAccessTokenLease = async (): Promise<AccessTokenLease | undefined> => {
-    try {
-      const lease = await sharedAuthCore.getAccessToken({
-        requiredScopes: [...MCODE_OAUTH_SCOPES],
-        minValidityMs: 30_000,
-      });
-      if (accountAuthContext?.accessToken !== lease.accessToken) {
-        accountAuthContext = { accessToken: lease.accessToken };
-      }
-      return lease;
-    } catch {
-      accountAuthContext = undefined;
-      return undefined;
-    }
+  const resolveIncidentUserId = createTokenScopedAsyncResolver((accessToken) =>
+    incidentIdentityClient.getRealUserIDForAuth({ accessToken }),
+  );
+  const clientMetricsOptions: CreateTuiClientMetricsOptions = {
+    appVersion: options.version,
+    environment: {
+      os: terminalCapabilities.platform,
+      transport: terminalCapabilities.transport,
+      multiplexer: terminalCapabilities.multiplexer,
+    },
   };
-  const resolveIdentityForToken = createTokenScopedAsyncResolver(async () => {
-    const accessToken = accountAuthContext?.accessToken;
-    if (!accessToken) return undefined;
-    const realUserID = await accountIdentityClient.getRealUserID();
-    if (realUserID && accountAuthContext?.accessToken === accessToken) {
-      accountAuthContext = { ...accountAuthContext, realUserID };
-    }
-    return realUserID;
-  });
-  const telemetryConsent = readTelemetryConsent(path.join(dataDir, 'config.yaml'), process.env);
+  const createClientMetrics =
+    dependencies.createClientMetrics ?? (isVitestRuntime() ? undefined : createTuiClientMetrics);
+  const clientMetrics: TuiClientMetrics =
+    (diagnosticUploadsEnabled ? createClientMetrics?.(clientMetricsOptions) : undefined) ??
+    noopTuiClientMetrics;
   const incidentReporterOptions = {
     dataDir,
     appVersion: options.version,
+    onUncleanRunRecovered: (recovery) => clientMetrics.uncleanExitRecovered(recovery),
+    onCapture: (summary) => clientMetrics.incidentCaptured(summary),
+    runLabels: clientMetrics.runLabels,
     ...authEnvironment,
     terminal: terminalCapabilities.terminalId,
     tuiMode,
-    localOnly: !telemetryConsent.diagnosticUploadsEnabled,
-    readTelemetryEnabled: () => telemetryConsent.diagnosticUploadsEnabled,
+    localOnly: !diagnosticUploadsEnabled,
+    readTelemetryEnabled: () => diagnosticUploadsEnabled,
     resolveAuthContext: async () => {
-      const auth = await resolveAccessTokenLease();
-      if (!auth) return undefined;
-      const realUserID = await resolveIdentityForToken(auth.accessToken.trim());
-      return realUserID ? { accessToken: auth.accessToken, realUserID } : undefined;
+      const { accessToken } = await sharedAuthCore.getAccessToken({
+        requiredScopes: [...MCODE_OAUTH_SCOPES],
+        minValidityMs: 30_000,
+      });
+      return {
+        accessToken,
+        realUserID: await resolveIncidentUserId(accessToken.trim()),
+      };
     },
   } satisfies CreateTuiIncidentReporterOptions;
   const incidentReporter: TuiIncidentReporter = dependencies.createIncidentReporter
@@ -309,24 +328,15 @@ export async function launchTui(
       handled: false,
     });
   };
-  const businessTelemetry = createConfiguredTuiBusinessTelemetry({
-    configEnabled: (dependencies.readTelemetryEnabled ?? (() => telemetryConsent.usageEnabled))(),
-    environment: process.env,
-    telemetryOptions: {
-      ...authEnvironment,
-      version: options.version,
-    },
-    ...(dependencies.createBusinessTelemetry
-      ? { createTelemetry: dependencies.createBusinessTelemetry }
-      : isVitestRuntime()
-        ? {
-            createTelemetry: () => ({
-              track: () => undefined,
-              flush: async () => undefined,
-            }),
-          }
-        : {}),
-  });
+  const createBusinessTelemetry =
+    dependencies.createBusinessTelemetry ??
+    (isVitestRuntime() ? undefined : createMcodeBusinessTelemetry);
+  const effectiveUsageEnabled = dependencies.readTelemetryEnabled
+    ? resolveMcodeBusinessTelemetryPolicy({ configEnabled: dependencies.readTelemetryEnabled() }).enabled
+    : usageEnabled;
+  const businessTelemetry: McodeBusinessTelemetry | undefined = effectiveUsageEnabled
+    ? createBusinessTelemetry?.({ ...authEnvironment, version: options.version })
+    : undefined;
   const trackTuiLaunch = (launchType: 'cold' | 'hot'): void => {
     try {
       businessTelemetry?.track('tui_launch', { launch_type: launchType });
@@ -334,15 +344,18 @@ export async function launchTui(
       // Business telemetry must not affect TUI lifecycle.
     }
   };
-  const observability: TuiObservability = (
-    dependencies.createObservability ?? createTuiObservability
-  )(dataDir, { surface: 'tui' });
+  const observability: TuiObservability = withTuiClientMetrics(
+    (dependencies.createObservability ?? createTuiObservability)(dataDir, { surface: 'tui' }),
+    clientMetrics,
+  );
   let processStopRecorded = false;
   let terminalDeadObserved = false;
+  let firstProcessStopCause: TuiProcessStopCause | undefined;
   const recordFirstProcessStop = (cause: TuiProcessStopCause): void => {
     if (cause.terminalDead) terminalDeadObserved = true;
     if (processStopRecorded) return;
     processStopRecorded = true;
+    firstProcessStopCause = cause;
     try {
       observability.recordProcessStop(
         createTuiProcessStopObservation(cause, { homeDirectory, workspaceDir }),
@@ -353,6 +366,7 @@ export async function launchTui(
   };
   const terminal = createObservedTerminal(baseTerminal, recordFirstProcessStop);
   observability.recordStartup({ phase: 'cli.process', outcome: 'started' });
+  clientMetrics.runStarted();
   observability.recordTerminal({
     ...terminalCapabilities,
     columns: terminal.columns,
@@ -389,7 +403,9 @@ export async function launchTui(
   let restartRequested = false;
   let restartRegion: MavisRegion | undefined;
   let restartInitialPrompt: string | undefined;
-  const restoreProcessWarnings = deferProcessWarnings({
+  let launchFailed = false;
+  let launchError: unknown;
+  const restoreProcessWarnings = installTuiProcessWarningGuard({
     process,
     onWarning: (name) => incidentReporter.breadcrumb('process.warning', { name }),
   });
@@ -410,6 +426,7 @@ export async function launchTui(
           workspaceDir,
           version: options.version,
           surface: 'tui',
+          defaultAgentName,
           observability,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
           ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
@@ -421,7 +438,7 @@ export async function launchTui(
           ...(options.systemPromptOverrides
             ? { systemPromptOverrides: options.systemPromptOverrides }
             : {}),
-          diagnosticUploadsEnabled: telemetryConsent.diagnosticUploadsEnabled,
+          diagnosticUploadsEnabled,
           metricsEnabled: telemetryConsent.metricsEnabled,
         },
         { sharedAuthCore },
@@ -441,6 +458,9 @@ export async function launchTui(
     const tuiStartedAt = performance.now();
     observability.recordStartup({ phase: 'tui.start', outcome: 'started' });
     const presentationConfig = await readTuiPresentationConfig(dataDir);
+    // The `/advisor` entry follows the same rule as the Runtime projection, so it never shows an
+    // action the Runtime would reject.
+    const advisorConfigured = readMcodeAdvisorConfigured(dataDir);
     const tuiKeybindingRead = readTuiKeybindingOverrides(dataDir);
     let tuiKeybindingOverrides = tuiKeybindingRead.overrides;
     let initialStateReady = true;
@@ -456,21 +476,12 @@ export async function launchTui(
         userOverrides: tuiKeybindingOverrides,
       });
       setKeybindings(keybindings.manager);
-      let explicitAdvisorBeta: boolean | undefined;
-      try {
-        explicitAdvisorBeta = readExplicitBetaFeatureFromFile(
-          path.join(dataDir, 'config.yaml'),
-          'advisor',
-        );
-      } catch {
-        explicitAdvisorBeta = undefined;
-      }
-      const advisorAvailable = isAdvisorReleasedInConfig({
-        beta: explicitAdvisorBeta === undefined ? {} : { advisor: explicitAdvisorBeta },
-      });
       app = (dependencies.createApp ?? createTuiApp)({
         runtime: createDeferredTuiRuntime(initializingRuntime.then((created) => created.adapter)),
-        productFeatures: { advisor: advisorAvailable },
+        defaultAgentName,
+        // The Runtime config is projected from the same package identity and config.yaml value
+        // (embedded-host), so the entry and the action agree.
+        productFeatures: { advisor: isMcodeAdvisorAvailable(advisorConfigured) },
         // W4 (§4.6): the daemon connection surface (server mode only — the
         // lifecycle leaves `connection` undefined on the off path, so the
         // surface adopts nothing and the status line stays silent).
@@ -534,8 +545,6 @@ export async function launchTui(
           const activeRuntime = await initializingRuntime;
           await activeRuntime.synchronizeAuthContext(authState);
           await activeRuntime.host.notifyAuthContextChanged?.(authState);
-          if (authState === 'authenticated') await resolveAccessTokenLease();
-          else accountAuthContext = undefined;
           incidentReporter.breadcrumb('cli.auth.context.changed', { authState });
           if (authState === 'authenticated') void incidentReporter.drain();
         },
@@ -657,7 +666,12 @@ export async function launchTui(
         durationMs: performance.now() - runtimeStartedAt,
       });
       await app.ready;
-      initialStateReady = await prepareInitialTuiState(app, observability, options, runtime.adapter);
+      initialStateReady = await prepareInitialTuiState(
+        app,
+        observability,
+        options,
+        runtime.adapter,
+      );
       startupStatus.stop();
       startupStatus = undefined;
       if (app.editor) app.editor.disableSubmit = false;
@@ -705,6 +719,8 @@ export async function launchTui(
       }
     }
   } catch (error) {
+    launchFailed = true;
+    launchError = error;
     captureTuiIncidentBestEffort(incidentReporter, {
       eventType: tuiRunning ? 'cli_process_error' : 'cli_startup_error',
       error,
@@ -726,6 +742,7 @@ export async function launchTui(
       stopStartupStatus(startupStatus);
       removeProcessGuards?.();
       if (app) {
+        incidentReporter.setStep('ui');
         try {
           await Promise.resolve(app.stop());
         } catch (error) {
@@ -733,6 +750,7 @@ export async function launchTui(
         }
       }
       if (runtime && lifecycle) {
+        incidentReporter.setStep('runtime');
         try {
           runtimeShutdownFailed = await lifecycle.shutdownTuiRuntime(runtime, {
             reportFailure: (step, error) => {
@@ -754,6 +772,7 @@ export async function launchTui(
       } else if (runtimePromise && lifecycle) {
         schedulePendingRuntimeShutdown(runtimePromise, lifecycle, incidentReporter);
       }
+      incidentReporter.setStep('flush');
       try {
         await observability.flush();
       } catch (error) {
@@ -773,6 +792,20 @@ export async function launchTui(
       } catch {
         // Business telemetry must not affect TUI shutdown.
       }
+      const runOutcome = resolveTuiRunOutcome({
+        ...(firstProcessStopCause ? { stopCause: firstProcessStopCause } : {}),
+        launchError: launchFailed,
+        tuiRunning,
+        stoppedNormally,
+      });
+      const crashError = firstProcessStopCause ? firstProcessStopCause.error : launchError;
+      clientMetrics.runEnded(runOutcome, crashError);
+      // A crash report is the one metric worth waiting a little longer for on the way out.
+      await clientMetrics.flush(
+        TUI_CRASH_OUTCOMES.has(runOutcome)
+          ? TUI_CLIENT_METRICS_CRASH_FLUSH_TIMEOUT_MS
+          : TUI_CLIENT_METRICS_FLUSH_TIMEOUT_MS,
+      );
       incidentReporter.completeRun();
       await incidentReporter.flush();
       if (incidentReporter.runId) {
@@ -899,7 +932,7 @@ async function observeFirstTuiFrame(
 }
 
 function createTokenScopedAsyncResolver(
-  resolveValue: () => Promise<string | undefined>,
+  resolveValue: (accessToken: string) => Promise<string | undefined>,
 ): (accessToken: string | undefined) => Promise<string | undefined> {
   let activeAccessToken: string | undefined;
   let resolvedValue: string | undefined;
@@ -918,14 +951,16 @@ function createTokenScopedAsyncResolver(
     if (Date.now() < retryAfter) return undefined;
     const pending =
       resolvePromise ??
-      resolveValue()
+      resolveValue(accessToken)
         .then((value) => {
-          if (value) resolvedValue = value;
-          else retryAfter = Date.now() + 60_000;
+          if (activeAccessToken === accessToken) {
+            if (value) resolvedValue = value;
+            else retryAfter = Date.now() + 60_000;
+          }
           return value;
         })
         .catch(() => {
-          retryAfter = Date.now() + 60_000;
+          if (activeAccessToken === accessToken) retryAfter = Date.now() + 60_000;
           return undefined;
         });
     resolvePromise = pending;
@@ -1116,12 +1151,8 @@ function isNodeExecutable(executable: string): boolean {
   return base === 'node' || base === 'node.exe';
 }
 
-function isVitestRuntime(): boolean {
-  return (
-    Boolean((import.meta as ImportMeta & { vitest?: unknown }).vitest) ||
-    process.env.VITEST === 'true'
-  );
-}
+const TUI_CLIENT_METRICS_FLUSH_TIMEOUT_MS = 300;
+const TUI_CLIENT_METRICS_CRASH_FLUSH_TIMEOUT_MS = 1_000;
 
 function isExistingFile(file: string): boolean {
   try {
@@ -1179,45 +1210,60 @@ async function prepareInitialTuiState(
   }
   if (options.model !== undefined || options.advisor !== undefined) {
     const model =
-      options.model !== undefined ? parseHeadlessModelOverride(options.model.trim()) : undefined;
+      options.model === undefined ? undefined : parseHeadlessModelOverride(options.model.trim());
     const advisor =
-      options.advisor !== undefined
-        ? parseHeadlessAdvisorOverride(options.advisor.trim())
-        : undefined;
+      options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
     if (!app.controller?.ensureSession || !app.openSession) {
       throw new Error('TUI Session model selection is unavailable.');
     }
+    // A Session this TUI creates is returned only after the default advisor was copied into
+    // it, so the startup advisor below replaces that copy rather than racing it.
     const session = await app.controller.ensureSession();
-    // The normal model picker also saves the global default. Startup overrides
-    // must use the Session-only operation, before login checks or any submission.
+    // The normal pickers also save the global default. Startup overrides
+    // must use the Session-only operations, before login checks or any submission.
     if (model && !(await runtime.selectSessionModel(model, session.sessionId))) {
       throw new Error(
         `Could not select --model ${options.model}. Check the provider and model id.`,
       );
     }
     if (advisor) {
-      if (!runtime.selectSessionAdvisor) {
-        throw new Error(
-          `Could not select --advisor ${options.advisor!.trim()}: this Runtime has no advisor.`,
-        );
-      }
-      try {
-        await runtime.selectSessionAdvisor(advisor, session.sessionId);
-      } catch (error) {
-        throw new Error(
-          `Could not select --advisor ${options.advisor!.trim()}: ${tuiErrorDiagnostic(error)}`,
-          { cause: error },
-        );
-      }
+      await selectStartupAdvisor(runtime, advisor, options.advisor ?? '', session.sessionId);
     }
-    // Rehydrate account status, model/effort and queued-input state from Runtime.
+    // Rehydrate account status, model/effort, advisor and queued-input state from Runtime.
     await app.openSession(session.sessionId);
-    if (advisor?.enabled && (await runtime.getAdvisorEnabled?.().catch(() => undefined)) === false) {
+    // A model named with --advisor is an explicit choice to use it, as a pick in /advisor is:
+    // with the global switch off, `/advisor on` turns it on and says so in the Transcript.
+    if (
+      advisor?.enabled &&
+      (await runtime.getAdvisorEnabled?.().catch(() => undefined)) === false
+    ) {
       await app.submit('/advisor on');
     }
   }
   if (options.showSessionPicker) await app.submit('/sessions');
   return true;
+}
+
+
+async function selectStartupAdvisor(
+  runtime: TuiRuntime,
+  selection: TuiAdvisorSelection,
+  requested: string,
+  sessionId: string,
+): Promise<void> {
+  if (!runtime.selectSessionAdvisor) {
+    throw new Error(`Could not select --advisor ${requested.trim()}: this Runtime has no advisor.`);
+  }
+  try {
+    await runtime.selectSessionAdvisor(selection, sessionId);
+  } catch (error) {
+    throw new Error(
+      `Could not select --advisor ${requested.trim()}: ${tuiErrorDiagnostic(error)}`,
+      {
+        cause: error,
+      },
+    );
+  }
 }
 
 async function submitInitialTuiPrompt(

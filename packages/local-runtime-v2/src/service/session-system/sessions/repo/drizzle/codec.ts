@@ -8,11 +8,11 @@ import {
   SESSION_STATUSES,
   SESSION_VISIBILITIES,
   type AppMode,
+  type SessionAdvisorSelection,
   type SessionToolCallMode,
   type SessionDataOrigin,
   type SessionOrigin,
   type SessionInteractionMode,
-  type SessionAdvisorSelection,
   type SessionRecord,
   type SessionRunLocation,
   type SessionTitleReviewState,
@@ -253,57 +253,56 @@ export function parseSessionExtraData(raw: string): SessionExtraData {
       'extra_data_json',
     ),
     toolCallMode: readToolCallMode(record.toolCallMode),
-    advisor: readOptionalSessionAdvisor(record.advisor),
+    advisor: readAdvisorSelection(record.advisor),
   });
 }
 
-function isValidAdvisorModelString(value: unknown): value is string {
+function readAdvisorSelection(value: unknown): SessionAdvisorSelection | undefined {
+  if (!isPlainObject(value) || !hasAdvisorScalars(value)) return undefined;
+  const { enabled, model, contextWindow } = value;
+  let thinking: ConversationModelThinkingSelection | null | undefined;
+  try {
+    thinking = readOptionalModelThinkingSelection(value, 'thinking', 'extra_data_json.advisor');
+  } catch {
+    return undefined;
+  }
+  return {
+    enabled,
+    ...(model === undefined ? {} : { model }),
+    ...(thinking ? { thinking } : {}),
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+  };
+}
+
+function hasAdvisorScalars(value: Record<string, unknown>): value is {
+  readonly enabled: boolean;
+  readonly model?: string;
+  readonly contextWindow?: number;
+} {
+  return (
+    typeof value.enabled === 'boolean' &&
+    (value.model === undefined || isAdvisorModelKey(value.model)) &&
+    (value.contextWindow === undefined || isPositiveSafeInteger(value.contextWindow))
+  );
+}
+
+function validateAdvisorSelection(selection: SessionAdvisorSelection, field: string): void {
+  if (typeof selection.enabled !== 'boolean') throw new Error(`${field}.enabled must be a boolean`);
+  if (selection.model !== undefined && !isAdvisorModelKey(selection.model)) {
+    throw new Error(`${field}.model must be a providerId/modelId string`);
+  }
+  assertOptionalPositiveSafeInteger(selection.contextWindow, `${field}.contextWindow`);
+  if (selection.thinking) validateModelThinkingSelection(selection.thinking, `${field}.thinking`);
+}
+
+function isAdvisorModelKey(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const slash = value.indexOf('/');
   return slash > 0 && slash < value.length - 1;
 }
 
-function isPositiveSafeInt(value: unknown): value is number {
+function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
-
-function readOptionalSessionAdvisor(value: unknown): SessionAdvisorSelection | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.enabled !== 'boolean' ||
-    (record.model !== undefined && !isValidAdvisorModelString(record.model)) ||
-    (record.contextWindow !== undefined && !isPositiveSafeInt(record.contextWindow))
-  ) {
-    return undefined;
-  }
-  let thinking: ConversationModelThinkingSelection | undefined;
-  try {
-    thinking =
-      readOptionalModelThinkingSelection(record, 'thinking', 'extra_data_json.advisor') ??
-      undefined;
-  } catch {
-    return undefined;
-  }
-  return {
-    enabled: record.enabled,
-    ...(record.model === undefined ? {} : { model: record.model }),
-    ...(thinking ? { thinking } : {}),
-    ...(record.contextWindow === undefined ? {} : { contextWindow: record.contextWindow }),
-  };
-}
-
-function validateSessionAdvisor(value: SessionAdvisorSelection, field: string): void {
-  if (typeof value.enabled !== 'boolean') {
-    throw new Error(`${field}.enabled must be a boolean`);
-  }
-  if (value.model !== undefined && !isValidAdvisorModelString(value.model)) {
-    throw new Error(`${field}.model must be a providerId/modelId string`);
-  }
-  assertOptionalPositiveSafeInteger(value.contextWindow, `${field}.contextWindow`);
-  if (value.thinking) {
-    validateModelThinkingSelection(value.thinking, `${field}.thinking`);
-  }
 }
 
 function readOptionalTitleReviewState(
@@ -330,7 +329,6 @@ function readOptionalNonNegativeSafeInteger(
   }
   return value;
 }
-
 /**
  * Lenient: a value this build does not know (written by a newer client) reads as absent,
  * i.e. `native`, instead of making the whole Session undecodable.
@@ -363,9 +361,7 @@ function validateExtraData(data: SessionExtraData): void {
   if (data.memoryPolicy) {
     readSessionMemoryPolicy(data.memoryPolicy, 'extra_data_json.memoryPolicy');
   }
-  if (data.advisor) {
-    validateSessionAdvisor(data.advisor, 'extra_data_json.advisor');
-  }
+  if (data.advisor) validateAdvisorSelection(data.advisor, 'extra_data_json.advisor');
   if (data.titleReviewAttempts !== undefined) {
     assertSafeInteger(data.titleReviewAttempts, 'extra_data_json.titleReviewAttempts');
     if (data.titleReviewAttempts < 0) {

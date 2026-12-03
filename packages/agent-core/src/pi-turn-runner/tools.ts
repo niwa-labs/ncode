@@ -16,11 +16,10 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createBashEnvSpawnHook, resolveBashEnvPolicy } from '../bash-subprocess-env.js';
 import type { TSchema } from '@sinclair/typebox';
-import {
-  createSteerInterruptibleSignal,
-  type RuntimeTool,
-  type ToolExecutionContext,
-} from '../tools/index.js';
+import { isTurnTerminatingToolResultDetails } from '../tools/turn-termination.js';
+import { toolResultIsError } from '../tools/result-error.js';
+import { steerInterruptibleSignal } from '../tools/steer-interruption.js';
+import type { RuntimeTool, ToolExecutionContext, ToolResult } from '../tools/index.js';
 import type { NestedToolEventSink, RuntimeToolSource } from '../tools/types.js';
 import type { turnState } from './turn.js';
 
@@ -82,6 +81,18 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
       .map((tool) => [tool.name, readRuntimeToolSource(tool)] as const)
       .filter((entry): entry is readonly [string, RuntimeToolSource] => entry[1] !== undefined),
   );
+  for (const tool of [
+    ...(turn.input.toolConfig.ptcTools ?? []),
+    ...(turn.input.toolConfig.deferredTools ?? []),
+  ]) {
+    if (tool.source === undefined) continue;
+    const existing = sourceByToolName.get(tool.def.name);
+    if (existing !== undefined && existing !== tool.source) {
+      throw new Error(`PiTurnRunner: conflicting source for hidden tool '${tool.def.name}'`);
+    }
+    if (existing !== undefined) continue;
+    sourceByToolName.set(tool.def.name, tool.source);
+  }
 
   if (turn.hooks.beforeTool.length > 0) {
     agent.beforeToolCall = async (toolContext, signal) => {
@@ -133,11 +144,17 @@ function withFallbackExecutionMode(
   return { ...tool, executionMode: tool.executionMode ?? executionMode };
 }
 
-function newTool<TCtx extends ToolExecutionContext>(
+export interface RuntimeToolResultObserver {
+  onResult(result: ToolResult): void;
+  onError(error: unknown): void;
+}
+
+export function newRuntimeTool<TCtx extends ToolExecutionContext>(
   b: RuntimeTool<TSchema, TCtx>,
   ctx: TCtx,
   readAssistantMessageId?: () => string | undefined,
   nestedToolEvents?: NestedToolEventSink,
+  observer?: RuntimeToolResultObserver,
 ): AgentTool<any> {
   const tool: SourcedAgentTool = {
     name: b.def.name,
@@ -167,18 +184,20 @@ function newTool<TCtx extends ToolExecutionContext>(
         ...(assistantMessageId ? { assistantMessageId } : {}),
         ...(nestedToolEvents ? { nestedToolEvents } : {}),
       } as TCtx;
-      const userSteering = b.def.interruptOnSteer ? callCtx.userSteering : undefined;
-      const cleanup = userSteering ? new AbortController() : undefined;
-      const effectiveSignal =
-        userSteering && cleanup
-          ? createSteerInterruptibleSignal(signal, userSteering, cleanup.signal)
-          : signal;
-      let result;
+      const steering = b.def.interruptOnSteer ? callCtx.userSteering : undefined;
+      const settled = steering ? new AbortController() : undefined;
+      const toolSignal =
+        steering && settled ? steerInterruptibleSignal(signal, steering, settled.signal) : signal;
+      let result: ToolResult;
       try {
-        result = await b.impl.execute(callCtx, input, effectiveSignal, onUpdate);
+        result = await b.impl.execute(callCtx, input, toolSignal, onUpdate);
+      } catch (error) {
+        observer?.onError(error);
+        throw error;
       } finally {
-        cleanup?.abort();
+        settled?.abort();
       }
+      observer?.onResult(result);
       return {
         content: result.content as AgentToolResult<Record<string, unknown>>['content'],
         details: toolResultDetails(result.details, result.isError),
@@ -194,6 +213,16 @@ function newTool<TCtx extends ToolExecutionContext>(
   return tool;
 }
 
+const newTool = newRuntimeTool;
+
+/**
+ * Whether Pi will treat this tool result as failed. Mirrors
+ * `toolResultErrorPatch` on the details this adapter produces, so the PTC
+ * executor can tell the tool's own error state from one a hook changed.
+ */
+export function runtimeToolResultIsError(result: ToolResult): boolean {
+  return toolResultIsError(result);
+}
 function readRuntimeToolSource(tool: AgentTool): RuntimeToolSource | undefined {
   const source = (tool as { source?: unknown }).source;
   return source === 'builtin' || source === 'builtin-matrix' || source === 'configured'
@@ -262,7 +291,8 @@ function toolResultErrorPatch(context: AfterToolCallContext): AfterToolCallResul
   if (context.isError || !isRecord(context.result?.details)) {
     return undefined;
   }
-  return context.result.details.is_error === true || context.result.details.ok === false
+  // Pi reported no error: the details decide, by the rule every host shares.
+  return toolResultIsError({ details: context.result.details })
     ? { isError: true }
     : undefined;
 }

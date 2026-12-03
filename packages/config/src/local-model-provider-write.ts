@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import yaml from 'js-yaml';
 import lockfile from 'proper-lockfile';
 
+import { isAdvisorContextWindow, isModelKey, type DefaultAdvisorConfig } from './advisor-config.js';
 import { getConfig, getConfigPath, resetConfig, type Config } from './config.js';
 import { minimaxApiModels } from './byok-config.js';
 import { MANAGED_MINIMAX_PROVIDER_ID, MINIMAX_API_PROVIDER_ID } from './model-availability.js';
@@ -162,12 +163,7 @@ export async function updateLocalModelSelection(
   }).then(({ config }) => ({ config }));
 }
 
-export interface LocalDefaultAdvisorWriteInput {
-  readonly enabled: boolean;
-  readonly model?: string;
-  readonly thinking?: { readonly effort: string };
-  readonly contextWindow?: number;
-}
+export interface LocalDefaultAdvisorWriteInput extends DefaultAdvisorConfig {}
 
 /** Atomically persist `defaultAdvisor` in config.yaml. */
 export async function updateLocalDefaultAdvisor(
@@ -177,24 +173,13 @@ export async function updateLocalDefaultAdvisor(
     throw new LocalModelProviderConfigValidationError('Invalid default advisor');
   }
   const model = input.model?.trim();
-  if (model !== undefined) {
-    const slash = model.indexOf('/');
-    if (slash <= 0 || slash >= model.length - 1) {
-      throw new LocalModelProviderConfigValidationError('Invalid default advisor model');
-    }
-  }
-  if (
-    input.contextWindow !== undefined &&
-    (!Number.isSafeInteger(input.contextWindow) ||
-      input.contextWindow <= 0 ||
-      input.contextWindow > 2_147_483_647)
-  ) {
+  if (model !== undefined && !isModelKey(model))
+    throw new LocalModelProviderConfigValidationError('Invalid default advisor model');
+  if (input.contextWindow !== undefined && !isAdvisorContextWindow(input.contextWindow))
     throw new LocalModelProviderConfigValidationError('Invalid default advisor context');
-  }
   const effort = input.thinking?.effort;
-  if (input.thinking !== undefined && (typeof effort !== 'string' || !effort.trim())) {
+  if (input.thinking !== undefined && (typeof effort !== 'string' || !effort.trim()))
     throw new LocalModelProviderConfigValidationError('Invalid default advisor effort');
-  }
   return withLockedConfig(async (raw) => {
     raw.defaultAdvisor = {
       enabled: input.enabled,
@@ -216,11 +201,8 @@ export async function updateLocalDefaultThinker(
   input: LocalDefaultThinkerWriteInput,
 ): Promise<{ readonly config: Config }> {
   const model = input.model?.trim();
-  if (model !== undefined && model.length > 0) {
-    const slash = model.indexOf('/');
-    if (slash <= 0 || slash >= model.length - 1) {
-      throw new LocalModelProviderConfigValidationError('Invalid default thinker model');
-    }
+  if (model !== undefined && model.length > 0 && !isModelKey(model)) {
+    throw new LocalModelProviderConfigValidationError('Invalid default thinker model');
   }
   const effort = input.thinking?.effort?.trim();
   if (
@@ -243,7 +225,10 @@ export async function updateLocalDefaultThinker(
   }).then(({ config }) => ({ config }));
 }
 
+/** Atomically replace the new-conversation advisor selection. */
 export const updateLocalAdvisorSelection = updateLocalDefaultAdvisor;
+
+/** Compare, remote-test, and persist a managed MiniMax model Context under one config lock. */
 export async function compareAndSetLocalModelContext(
   input: {
     readonly providerId: string;

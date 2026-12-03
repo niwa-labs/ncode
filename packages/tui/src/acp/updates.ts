@@ -29,6 +29,13 @@ export function projectTuiAcpHistoryMessage(
   return projector.project({ type: 'message', message });
 }
 
+interface AnonymousToolCall {
+  readonly toolCallId: string;
+  readonly name: string;
+  readonly parentToolCallId?: string;
+  readonly identityKey?: string;
+}
+
 export class TuiAcpUpdateProjector {
   private readonly toolIds = new Map<string, string>();
   /** Open calls that arrived without an id, by the synthetic id given to them. */
@@ -171,29 +178,12 @@ export class TuiAcpUpdateProjector {
       return undefined;
     }
     const status = toolStatus(tool.status);
-    const settled = status === 'completed' || status === 'failed';
-    const key = tool.id ? `id:${tool.id}` : undefined;
-    let toolCallId: string;
-    let existing: boolean;
-    if (tool.id !== undefined && key !== undefined) {
-      const existingId = this.toolIds.get(key);
-      toolCallId = existingId ?? tool.id;
-      existing = existingId !== undefined;
-    } else {
-      ({ toolCallId, existing } = this.resolveAnonymousTool(tool, settled));
-    }
     const content = toolContent(tool);
     const locations = toolLocations(tool);
     const rawOutput = tool.output ?? (tool.error === undefined ? undefined : { error: tool.error });
     const meta = toolMeta(tool);
-
-    if (!existing) {
-      if (settled) {
-        if (tool.id) this.completedToolIds.add(tool.id);
-      } else if (key !== undefined) {
-        this.toolIds.set(key, toolCallId);
-      }
-      return compact({
+    const start = (toolCallId: string) =>
+      compact({
         sessionUpdate: 'tool_call' as const,
         toolCallId,
         title: tool.name,
@@ -206,27 +196,44 @@ export class TuiAcpUpdateProjector {
         locations,
         ...(meta.size > 0 ? { _meta: Object.fromEntries(meta) } : {}),
       });
+    const update = (toolCallId: string) =>
+      compact({
+        sessionUpdate: 'tool_call_update' as const,
+        toolCallId,
+        status,
+        rawInput: tool.input,
+        rawOutput,
+        content,
+        locations,
+        ...(meta.size > 0 ? { _meta: Object.fromEntries(meta) } : {}),
+      });
+
+    if (!tool.id) {
+      const resolved = this.resolveAnonymousTool(tool, status);
+      if (!resolved.existing) return start(resolved.toolCallId);
+      if (isTerminalToolStatus(status)) this.forgetAnonymousTool(resolved.toolCallId);
+      return update(resolved.toolCallId);
     }
 
-    if (settled) {
-      if (key !== undefined) {
-        this.toolIds.delete(key);
-        if (tool.id) this.completedToolIds.add(tool.id);
+    const key = `id:${tool.id}`;
+    const existingId = this.toolIds.get(key);
+    const toolCallId = existingId ?? tool.id;
+    if (!existingId) {
+      if (isTerminalToolStatus(status)) {
+        this.completedToolIds.add(tool.id);
       } else {
-        this.forgetAnonymousTool(toolCallId);
+        this.toolIds.set(key, toolCallId);
       }
+      return start(toolCallId);
     }
-    return compact({
-      sessionUpdate: 'tool_call_update' as const,
-      toolCallId,
-      status,
-      rawInput: tool.input,
-      rawOutput,
-      content,
-      locations,
-      ...(meta.size > 0 ? { _meta: Object.fromEntries(meta) } : {}),
-    });
+
+    if (isTerminalToolStatus(status)) {
+      this.toolIds.delete(key);
+      this.completedToolIds.add(tool.id);
+    }
+    return update(toolCallId);
   }
+
   /**
    * A call without an id cannot be told apart by name alone: two parallel
    * calls to one tool would share a toolCallId. A later event belongs to an
@@ -236,52 +243,58 @@ export class TuiAcpUpdateProjector {
    */
   private resolveAnonymousTool(
     tool: TuiToolCall,
-    settled: boolean,
+    status: acp.ToolCallStatus | undefined,
   ): { toolCallId: string; existing: boolean } {
-    const identityKey = anonymousToolIdentityKey(tool);
+    const identityKey = anonymousToolIdentity(tool);
     if (identityKey !== undefined) {
-      const known = this.anonymousToolCallIdsByIdentity.get(identityKey);
-      if (known !== undefined) return { toolCallId: known, existing: true };
+      const existingId = this.anonymousToolCallIdsByIdentity.get(identityKey);
+      if (existingId) return { toolCallId: existingId, existing: true };
     }
-    if (settled || hasSettledPayload(tool)) {
-      const open = [...this.anonymousToolCalls.values()].filter(
-        (call) => call.name === tool.name && call.parentToolCallId === tool.parentToolCallId,
+
+    if (isTerminalToolStatus(status) || hasAnonymousToolUpdatePayload(tool)) {
+      const candidates = [...this.anonymousToolCalls.values()].filter(
+        (candidate) =>
+          candidate.name === tool.name && candidate.parentToolCallId === tool.parentToolCallId,
       );
-      const [only] = open;
-      if (open.length === 1 && only) return { toolCallId: only.toolCallId, existing: true };
+      const [candidate] = candidates;
+      if (candidates.length === 1 && candidate) {
+        return { toolCallId: candidate.toolCallId, existing: true };
+      }
     }
+
     const toolCallId = `minimax-code-tool-${this.nextAnonymousToolId++}`;
-    if (!settled) {
-      this.anonymousToolCalls.set(toolCallId, {
+    if (!isTerminalToolStatus(status)) {
+      const candidate: AnonymousToolCall = {
         toolCallId,
         name: tool.name,
-        ...(tool.parentToolCallId !== undefined ? { parentToolCallId: tool.parentToolCallId } : {}),
+        ...(tool.parentToolCallId ? { parentToolCallId: tool.parentToolCallId } : {}),
         ...(identityKey !== undefined ? { identityKey } : {}),
-      });
-      if (identityKey !== undefined) this.anonymousToolCallIdsByIdentity.set(identityKey, toolCallId);
+      };
+      this.anonymousToolCalls.set(toolCallId, candidate);
+      if (identityKey !== undefined) {
+        this.anonymousToolCallIdsByIdentity.set(identityKey, toolCallId);
+      }
     }
     return { toolCallId, existing: false };
   }
 
   private forgetAnonymousTool(toolCallId: string): void {
-    const call = this.anonymousToolCalls.get(toolCallId);
+    const candidate = this.anonymousToolCalls.get(toolCallId);
+    if (!candidate) return;
     this.anonymousToolCalls.delete(toolCallId);
     if (
-      call?.identityKey !== undefined &&
-      this.anonymousToolCallIdsByIdentity.get(call.identityKey) === toolCallId
+      candidate.identityKey &&
+      this.anonymousToolCallIdsByIdentity.get(candidate.identityKey) === toolCallId
     ) {
-      this.anonymousToolCallIdsByIdentity.delete(call.identityKey);
+      this.anonymousToolCallIdsByIdentity.delete(candidate.identityKey);
     }
   }
 }
 
-interface AnonymousToolCall {
-  readonly toolCallId: string;
-  readonly name: string;
-  readonly parentToolCallId?: string;
-  readonly identityKey?: string;
-}
-
+/**
+ * Runtime replaced the requested model, so the client has to learn which model
+ * actually answered this Turn.
+ */
 function formatAcpModelReplacement(data: Readonly<Record<string, unknown>>): string | undefined {
   const requested = formatAcpModelPair(data.requestedModel);
   const actual = formatAcpModelPair(data.actualModel);
@@ -423,37 +436,6 @@ function projectRawTodoPlanUpdate(rawTodos: unknown): acp.SessionUpdate | undefi
   return entries.length > 0 ? { sessionUpdate: 'plan', entries } : undefined;
 }
 
-function hasSettledPayload(tool: TuiToolCall): boolean {
-  return tool.output !== undefined || tool.error !== undefined || tool.durationMs !== undefined;
-}
-
-function anonymousToolIdentityKey(tool: TuiToolCall): string | undefined {
-  const input = stableInputKey(tool.input);
-  if (input === undefined) return undefined;
-  return [tool.parentToolCallId ?? '', tool.name, input].join('\0');
-}
-
-/** JSON with sorted keys and without undefined fields; undefined when there is no usable input. */
-function stableInputKey(input: unknown): string | undefined {
-  if (input === undefined) return undefined;
-  try {
-    return JSON.stringify(sortKeys(input));
-  } catch {
-    return undefined;
-  }
-}
-
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, entry]) => [key, sortKeys(entry)]),
-  );
-}
-
 /**
  * §4 `decidedBy`: the permission mark rides the `_meta` of `tool_call` and
  * of every `tool_call_update` that carries it (in_progress and the final
@@ -519,6 +501,35 @@ function toolStatus(status: TuiToolCall['status']): acp.ToolCallStatus | undefin
   }
   if (normalized === '3' || normalized === 'failed' || normalized === 'error') return 'failed';
   return undefined;
+}
+
+function isTerminalToolStatus(status: acp.ToolCallStatus | undefined): boolean {
+  return status === 'completed' || status === 'failed';
+}
+
+function hasAnonymousToolUpdatePayload(tool: TuiToolCall): boolean {
+  return tool.output !== undefined || tool.error !== undefined || tool.durationMs !== undefined;
+}
+
+function anonymousToolIdentity(tool: TuiToolCall): string | undefined {
+  const inputKey = stableSerialize(tool.input);
+  if (inputKey === undefined) return undefined;
+  return [tool.parentToolCallId ?? '', tool.name, inputKey].join('\u0000');
+}
+
+function stableSerialize(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableSerialize(item) ?? 'undefined').join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .flatMap(([key, entry]) => {
+      const serialized = stableSerialize(entry);
+      return serialized === undefined ? [] : [`${JSON.stringify(key)}:${serialized}`];
+    });
+  return `{${entries.join(',')}}`;
 }
 
 function toolContent(tool: TuiToolCall): acp.ToolCallContent[] | undefined {

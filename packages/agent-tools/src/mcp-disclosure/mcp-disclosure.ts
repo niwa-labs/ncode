@@ -12,6 +12,7 @@ export {
 export {
   DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
   MAX_INLINE_CONFIGURED_TOOLS,
+  estimateToolDefinitionTokens,
   planMcpDisclosure,
   modelInWhitelist,
 } from './plan.js';

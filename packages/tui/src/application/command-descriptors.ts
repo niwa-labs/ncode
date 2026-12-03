@@ -20,6 +20,10 @@ export const TUI_COMMAND_DESCRIPTORS = {
     name: 'thinker',
     description: 'Choose Thinker model and effort',
   },
+  advisor: {
+    name: 'advisor',
+    description: 'Choose an advisor model the agent can consult',
+  },
   status: {
     name: 'status',
     description: 'Show account and model status',

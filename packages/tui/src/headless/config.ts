@@ -9,11 +9,11 @@ import { TuiExecError } from './exit-policy.js';
 
 export async function loadTuiRuntimeConfig(
   configPath: string,
-  options: LoadConfigFromFileOptions,
+  options: Omit<LoadConfigFromFileOptions, 'invalidSections'>,
 ): Promise<Config> {
   try {
-    // An explicit config is a statement of intent, often in CI: a section that
-    // cannot be used is an error, not a quiet fallback to defaults.
+    // A file passed with --config is a deliberate choice: report invalid
+    // sections instead of silently running with their defaults.
     return loadConfigFromFile(configPath, { ...options, invalidSections: 'reject' });
   } catch (error) {
     const message =

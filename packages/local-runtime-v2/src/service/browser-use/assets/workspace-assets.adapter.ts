@@ -8,10 +8,11 @@ import {
   type LocalBrowserToolAction,
   type LocalRuntimeToolContext,
 } from '@mavis/agent-tools/desktop';
-import { BROWSER_SCRIPT_CODE_MAX_BYTES } from '@mavis/browser-core';
 
 const MAX_BROWSER_UPLOAD_FILES = 20;
 const MAX_BROWSER_UPLOAD_TOTAL_BYTES = 512 * 1024 * 1024;
+const MAX_BROWSER_SCRIPT_BYTES = 200 * 1024;
+const BROWSER_SCRIPT_EXTENSIONS: Readonly<Record<string, true>> = { '.js': true, '.mjs': true };
 const LEGACY_BROWSER_ACTIONS = [
   'wait_for',
   'get_dom',
@@ -49,11 +50,15 @@ export function createWorkspaceBrowserAssetAdapter(
     notifyLifecycle: (event) => delegate.notifyLifecycle?.(event),
     async execute(ctx, action, input, signal) {
       throwIfAborted(signal);
-      if (action === 'run_script') {
-        return delegate.execute(ctx, action, await resolveRunScriptInput(input, options.workspaceRoot), signal);
+      if (action === 'run_script' && typeof input.path === 'string') {
+        return delegate.execute(
+          ctx,
+          action,
+          await readWorkspaceScript(input, options.workspaceRoot),
+          signal,
+        );
       }
       if (action !== 'upload_files') return delegate.execute(ctx, action, input, signal);
-
       const files = await resolveAuthorizedUploadPaths(ctx, input, options.workspaceRoot, signal);
       return delegate.execute(
         { ...ctx, browserAssets: files },
@@ -66,42 +71,41 @@ export function createWorkspaceBrowserAssetAdapter(
 }
 
 /**
- * run_script accepts an active-workspace `.js` file instead of inline code.
- * The file is read here — the only layer that knows the workspace root — so
- * the provider and Browser Core only ever see inline code.
+ * Replace a workspace script path with its source. The script keeps its
+ * workspace-relative filename so error locations point at the saved file.
  */
-async function resolveRunScriptInput(
+async function readWorkspaceScript(
   input: Record<string, unknown>,
   workspaceRoot: string,
 ): Promise<Record<string, unknown>> {
-  const path = typeof input.path === 'string' ? input.path : undefined;
-  if (path === undefined) {
-    if (typeof input.code !== 'string' || input.code.length === 0) {
-      throw new Error('RUN_SCRIPT_INPUT_INVALID: exactly one of code or path is required');
-    }
-    return input;
-  }
-  if (typeof input.code === 'string' && input.code.length > 0) {
-    throw new Error('RUN_SCRIPT_INPUT_INVALID: pass either code or path, not both');
-  }
-  if (!path.endsWith('.js')) {
-    throw new Error('RUN_SCRIPT_INPUT_INVALID: path must point to a .js file');
-  }
+  const submitted = String(input.path).trim();
   const root = await realpath(workspaceRoot);
-  const candidate = isAbsolute(path) ? path : resolve(root, path);
-  const real = await realpath(candidate).catch(() => {
-    throw new Error('RUN_SCRIPT_INPUT_INVALID: script file does not exist');
-  });
-  if (!isPathInside(root, real)) {
-    throw new Error('RUN_SCRIPT_INPUT_INVALID: script path must be inside the active workspace');
+  const candidate = isAbsolute(submitted) ? submitted : resolve(root, submitted);
+  let fileRealPath: string;
+  try {
+    fileRealPath = await realpath(candidate);
+  } catch {
+    throw new Error('SCRIPT_NOT_FOUND: run_script path does not exist');
   }
-  const content = await readFile(real, 'utf8').catch(() => {
-    throw new Error('RUN_SCRIPT_INPUT_INVALID: script file could not be read');
-  });
-  if (Buffer.byteLength(content, 'utf8') > BROWSER_SCRIPT_CODE_MAX_BYTES) {
-    throw new Error(`RUN_SCRIPT_INPUT_INVALID: script file exceeds ${BROWSER_SCRIPT_CODE_MAX_BYTES} bytes`);
+  if (!isPathInside(root, fileRealPath)) {
+    throw new Error('SCRIPT_NOT_AUTHORIZED: run_script path must be inside the active workspace');
   }
-  return { ...input, code: content, filename: basename(real), path: undefined };
+  if (!BROWSER_SCRIPT_EXTENSIONS[extname(fileRealPath).toLowerCase()]) {
+    throw new Error('SCRIPT_NOT_AUTHORIZED: run_script path must be a .js or .mjs file');
+  }
+  const fileStat = await stat(fileRealPath);
+  if (!fileStat.isFile()) throw new Error('SCRIPT_NOT_AUTHORIZED: run_script path is not a file');
+  if (fileStat.size > MAX_BROWSER_SCRIPT_BYTES) {
+    throw new Error(`SCRIPT_TOO_LARGE: run_script file exceeds ${MAX_BROWSER_SCRIPT_BYTES} bytes`);
+  }
+  const code = await readFile(fileRealPath, 'utf8');
+  const forwarded: Record<string, unknown> = {
+    ...input,
+    code,
+    filename: relative(root, fileRealPath).split(sep).join('/'),
+  };
+  delete forwarded.path;
+  return forwarded;
 }
 
 async function resolveAuthorizedUploadPaths(

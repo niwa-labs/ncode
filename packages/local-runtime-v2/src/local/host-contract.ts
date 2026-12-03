@@ -1,4 +1,7 @@
-import type { RunawayGuardOverride } from '@mavis/config';
+import type {
+  PromptSuggestionRemotePolicy,
+  RunawayGuardOverride,
+} from '@mavis/config';
 import type {
   CreateLocalRuntimeHostOptions as V1CreateLocalRuntimeHostOptions,
   CreatedLocalRuntimeHost as V1CreatedLocalRuntimeHost,
@@ -52,6 +55,17 @@ interface LocalRuntimeProductHostOptions extends V1LocalRuntimeProductHostOption
   browserToolExposure?: LocalBrowserToolExposure;
   /** Optional live config source; missing/invalid fields retain runtime defaults. */
   readonly getRunawayGuardConfig?: () => RunawayGuardOverride | undefined;
+  /** Optional live remote rollout policy for the next-message suggestion. */
+  readonly getPromptSuggestionPolicy?: () => PromptSuggestionRemotePolicy | undefined;
+  /**
+   * Whether this host renders the next-message suggestion in an interactive
+   * composer. Command-line owners (`cli`, `tui`) default to `false`: headless
+   * exec, ACP and provider commands share the `tui` owner but have no
+   * composer, so a suggestion would cost a request nobody can see. The
+   * interactive TUI opts in explicitly. Other owners keep the default `true`.
+   */
+  readonly promptSuggestionSurface?: boolean;
+  readonly partialStreamRecoverySurface?: boolean;
   getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
   promptConfigKey?: Uint8Array;
   /** Selects a complete package-local mode template and freezes prompt assets for this process. */
@@ -71,6 +85,10 @@ interface CreateLocalRuntimeHostOptions extends V1CreateLocalRuntimeHostOptions 
   browserToolExposure?: LocalBrowserToolExposure;
   /** Optional live config source; missing/invalid fields retain runtime defaults. */
   readonly getRunawayGuardConfig?: () => RunawayGuardOverride | undefined;
+  /** Optional live remote rollout policy for the next-message suggestion. */
+  readonly getPromptSuggestionPolicy?: () => PromptSuggestionRemotePolicy | undefined;
+  readonly promptSuggestionSurface?: boolean;
+  readonly partialStreamRecoverySurface?: boolean;
   getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
   promptConfigKey?: Uint8Array;
   /** Selects a complete package-local mode template and freezes prompt assets for this process. */

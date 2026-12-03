@@ -29,7 +29,7 @@ export class HardLinkUnsupportedError extends Error {
     super(
       `Cannot store data in ${directoryPath}: its filesystem does not support hard links${
         linkErrorCode ? ` (${linkErrorCode})` : ''
-      }. NCode writes its data directory with atomic hard links, so the data directory must be on a filesystem that supports them, such as NTFS, APFS, or ext4; FAT32, exFAT, and some network or cloud-synced drives do not. Move the data directory to a supported drive.`,
+      }. MiniMax Code writes its data directory with atomic hard links, so the data directory must be on a filesystem that supports them, such as NTFS, APFS, or ext4; FAT32, exFAT, and some network or cloud-synced drives do not. Move the data directory to a supported drive.`,
       { cause },
     );
     this.name = 'HardLinkUnsupportedError';

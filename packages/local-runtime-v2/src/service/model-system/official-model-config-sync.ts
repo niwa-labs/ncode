@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { LocalModelConfig, LocalProviderConfig } from './contracts.js';
+import type { LocalModelConfig, LocalProviderConfig } from '../../infra/config/types.js';
 
 type RefreshReason = 'network' | 'http' | 'invalid' | 'write';
 /** Callers wait for the refresh, so an unreachable gateway is retried at most once a minute. */

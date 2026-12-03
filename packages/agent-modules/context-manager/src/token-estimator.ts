@@ -30,7 +30,9 @@
  * ----------------------
  * {@link BpeTokenEstimator} uses gpt-tokenizer's `o200k_base` (GPT-4o BPE) for
  * bounded word runs and a UTF-8 byte upper bound for oversized word runs or
- * tokenizer failures. o200k_base is not the provider tokenizer, but for MiniMax /
+ * tokenizer failures. Long whitespace and symbol runs are counted in bounded
+ * segments, because gpt-tokenizer merges one pre-tokenizer piece in quadratic
+ * time. o200k_base is not the provider tokenizer, but for MiniMax /
  * Messages-compatible endpoints it consistently over-estimates a touch (safe:
  * earlier trigger), which is the direction we want when capacity
  * miscalculation means a hard 4xx.
@@ -96,83 +98,95 @@ const VISUAL_TOKEN_STAND_IN = 4_800;
 export type EncodeFn = (text: string) => number[] | Uint32Array;
 
 const MAX_EXACT_TOKENIZER_CHARS = 4_096;
-const MAX_NON_ALNUM_RUN = 256;
+/**
+ * Longest whitespace or symbol run sent to one tokenizer call. o200k keeps such
+ * a run in a single pre-tokenizer piece and gpt-tokenizer merges a piece in
+ * quadratic time: 32k repeated `⭐` took 4.4s, and model output looping on
+ * `⭐` or U+3000 blocked the event loop for over a minute per request.
+ */
+const MAX_EXACT_SYMBOL_RUN_CHARS = 256;
 
-const CHAR_KIND_WHITESPACE = 1;
-const CHAR_KIND_LETTER = 2;
-const CHAR_KIND_NUMBER = 3;
-const CHAR_KIND_MARK = 4;
-const CHAR_KIND_OTHER = 5;
+const CHAR_CLASS_SPACE = 1;
+const CHAR_CLASS_LETTER = 2;
+const CHAR_CLASS_NUMBER = 3;
+const CHAR_CLASS_MARK = 4;
+const CHAR_CLASS_SYMBOL = 5;
 
-const UNICODE_WHITESPACE = /\s/u;
+const WHITESPACE = /\s/u;
 const UNICODE_LETTER = /\p{L}/u;
 const UNICODE_NUMBER = /\p{N}/u;
 const UNICODE_MARK = /\p{M}/u;
 
-let bmpCharKinds: Uint8Array | undefined;
+let bmpCharClasses: Uint8Array | undefined;
 
-function classifyCharacterKind(character: string): number {
+function classifyCharacter(character: string): number {
   const codePoint = character.codePointAt(0) ?? 0;
-  if (codePoint > 0xffff) return classifyCharacterKindUncached(character);
-  bmpCharKinds ??= new Uint8Array(65_536);
-  const cached = bmpCharKinds[codePoint] ?? 0;
+  if (codePoint > 0xffff) return classifyUnicodeCharacter(character);
+  bmpCharClasses ??= new Uint8Array(0x1_0000);
+  const cached = bmpCharClasses[codePoint] ?? 0;
   if (cached !== 0) return cached;
-  const kind = classifyCharacterKindUncached(character);
-  bmpCharKinds[codePoint] = kind;
-  return kind;
+  const charClass = classifyUnicodeCharacter(character);
+  bmpCharClasses[codePoint] = charClass;
+  return charClass;
 }
 
-function classifyCharacterKindUncached(character: string): number {
-  if (UNICODE_WHITESPACE.test(character)) return CHAR_KIND_WHITESPACE;
-  if (UNICODE_LETTER.test(character)) return CHAR_KIND_LETTER;
-  if (UNICODE_NUMBER.test(character)) return CHAR_KIND_NUMBER;
-  if (UNICODE_MARK.test(character)) return CHAR_KIND_MARK;
-  return CHAR_KIND_OTHER;
+function classifyUnicodeCharacter(character: string): number {
+  if (WHITESPACE.test(character)) return CHAR_CLASS_SPACE;
+  if (UNICODE_LETTER.test(character)) return CHAR_CLASS_LETTER;
+  if (UNICODE_NUMBER.test(character)) return CHAR_CLASS_NUMBER;
+  if (UNICODE_MARK.test(character)) return CHAR_CLASS_MARK;
+  return CHAR_CLASS_SYMBOL;
 }
 
-function effectiveRunKind(kind: number, previousKind: number): number {
-  return kind !== CHAR_KIND_MARK
-    ? kind
-    : previousKind === CHAR_KIND_OTHER
-      ? CHAR_KIND_OTHER
-      : CHAR_KIND_LETTER;
+/** A combining mark extends a letter or symbol piece and otherwise starts a letter piece. */
+function pieceClassOf(charClass: number, previousPieceClass: number): number {
+  if (charClass !== CHAR_CLASS_MARK) return charClass;
+  return previousPieceClass === CHAR_CLASS_SYMBOL ? CHAR_CLASS_SYMBOL : CHAR_CLASS_LETTER;
 }
 
-function runLimitForKind(kind: number): number {
-  return kind === CHAR_KIND_NUMBER
-    ? Number.POSITIVE_INFINITY
-    : kind === CHAR_KIND_LETTER
-      ? MAX_EXACT_TOKENIZER_CHARS
-      : MAX_NON_ALNUM_RUN;
+/** o200k splits numbers into pieces of at most three digits, so their runs never need a cut. */
+function maxRunLength(pieceClass: number): number {
+  if (pieceClass === CHAR_CLASS_NUMBER) return Number.POSITIVE_INFINITY;
+  if (pieceClass === CHAR_CLASS_LETTER) return MAX_EXACT_TOKENIZER_CHARS;
+  return MAX_EXACT_SYMBOL_RUN_CHARS;
 }
 
-function chunkText(text: string): string[] | undefined {
-  const chunks: string[] = [];
-  let chunkStart = 0;
+/**
+ * Splits `text` at code-point boundaries so that no o200k pre-tokenizer piece
+ * in a segment outgrows a bounded length. Runs follow the o200k piece classes:
+ * whitespace, letters, numbers and everything else. Text without an oversized
+ * run comes back as one segment, so its count is unchanged.
+ *
+ * Returns `undefined` for the legacy byte-bound case: a run of letters and
+ * numbers longer than {@link MAX_EXACT_TOKENIZER_CHARS} code points.
+ */
+function splitIntoBoundedRuns(text: string): string[] | undefined {
+  const segments: string[] = [];
+  let segmentStart = 0;
   let offset = 0;
-  let alnumRun = 0;
-  let currentKind = 0;
+  let alphanumericRunLength = 0;
+  let pieceClass = 0;
   let runLength = 0;
   for (const character of text) {
-    const charKind = classifyCharacterKind(character);
-    if (charKind === CHAR_KIND_LETTER || charKind === CHAR_KIND_NUMBER) {
-      alnumRun += 1;
-      if (alnumRun > MAX_EXACT_TOKENIZER_CHARS) return undefined;
+    const charClass = classifyCharacter(character);
+    if (charClass === CHAR_CLASS_LETTER || charClass === CHAR_CLASS_NUMBER) {
+      alphanumericRunLength += 1;
+      if (alphanumericRunLength > MAX_EXACT_TOKENIZER_CHARS) return undefined;
     } else {
-      alnumRun = 0;
+      alphanumericRunLength = 0;
     }
-    const nextKind = effectiveRunKind(charKind, currentKind);
-    runLength = nextKind === currentKind ? runLength + 1 : 1;
-    currentKind = nextKind;
-    if (runLength > runLimitForKind(currentKind)) {
-      chunks.push(text.slice(chunkStart, offset));
-      chunkStart = offset;
+    const nextPieceClass = pieceClassOf(charClass, pieceClass);
+    runLength = nextPieceClass === pieceClass ? runLength + 1 : 1;
+    pieceClass = nextPieceClass;
+    if (runLength > maxRunLength(pieceClass)) {
+      segments.push(text.slice(segmentStart, offset));
+      segmentStart = offset;
       runLength = 1;
     }
     offset += character.length;
   }
-  chunks.push(text.slice(chunkStart));
-  return chunks;
+  segments.push(text.slice(segmentStart));
+  return segments;
 }
 
 function estimateTextTokensUpperBound(text: string): number {
@@ -264,8 +278,27 @@ function getLastAssistantUsageInfo(
 }
 
 const MAX_INLINE_CACHE_KEY_UNITS = 256;
+/**
+ * The cloud runtime decodes stored history into fresh objects on every run, so
+ * whole-history counts across runs reuse only this content-keyed cache. A cron
+ * session held ~6.9k distinct texts: at 2_048 entries one pass evicted
+ * everything it had counted and every later pass re-ran BPE over the whole
+ * history. Keys are at most 261 UTF-16 units (inline text or a sha256 hex), so
+ * the unit budget keeps the map to a few MB.
+ */
 const MAX_CACHED_TEXT_ENTRIES = 32_768;
 const MAX_CACHED_TEXT_KEY_UNITS = 2_097_152;
+
+interface TextCount {
+  tokens: number;
+  /** `false` when the tokenizer failed and the byte bound stands in for this call only. */
+  reusable: boolean;
+}
+
+interface OwnedTextCount {
+  text: string;
+  tokens: number;
+}
 
 export class BpeTokenEstimator implements TokenEstimator {
   private readonly countExactTokens: (text: string) => number;
@@ -273,7 +306,11 @@ export class BpeTokenEstimator implements TokenEstimator {
   // message bodies. Hash UTF-16 units so lone surrogates stay distinct.
   private readonly textTokens = new Map<string, number>();
   private cachedTextKeyUnits = 0;
-  private readonly ownedTextTokens = new WeakMap<object, { text: string; tokens: number }>();
+  // Whole-history passes over the same objects (checkpoint candidates, the
+  // compaction trigger, usage) skip hashing and outlive LRU eviction while the
+  // message is alive. The entry holds the block's own string and is compared on
+  // read, so in-place edits are recounted.
+  private readonly ownedTextTokens = new WeakMap<object, OwnedTextCount>();
 
   /**
    * @param encoder Override the default o200k_base tokenizer. Tests inject
@@ -297,7 +334,7 @@ export class BpeTokenEstimator implements TokenEstimator {
     return this.countText(text).tokens;
   }
 
-  private countText(text: string): { tokens: number; reusable: boolean } {
+  private countText(text: string): TextCount {
     if (!text) return { tokens: 0, reusable: true };
     const key =
       text.length <= MAX_INLINE_CACHE_KEY_UNITS
@@ -316,6 +353,7 @@ export class BpeTokenEstimator implements TokenEstimator {
       return { tokens: estimateTextTokensUpperBound(text), reusable: false };
     }
     if (tokens === undefined) {
+      // An oversized letter run deterministically takes the byte bound.
       tokens = estimateTextTokensUpperBound(text);
     } else if (!Number.isFinite(tokens) || tokens < 0) {
       return { tokens: estimateTextTokensUpperBound(text), reusable: false };
@@ -339,29 +377,28 @@ export class BpeTokenEstimator implements TokenEstimator {
     this.cachedTextKeyUnits += key.length;
   }
 
+  /** Counts the one text field of `owner` (a content block, or a message with string content). */
   private estimateOwnedText(owner: object, text: string): number {
-    const cached = this.ownedTextTokens.get(owner);
-    if (cached !== undefined && cached.text === text) return cached.tokens;
-    const result = this.countText(text);
-    if (result.reusable) {
-      this.ownedTextTokens.set(owner, { text, tokens: result.tokens });
-    } else {
-      this.ownedTextTokens.delete(owner);
-    }
-    return result.tokens;
+    const owned = this.ownedTextTokens.get(owner);
+    if (owned !== undefined && owned.text === text) return owned.tokens;
+    const count = this.countText(text);
+    if (count.reusable) this.ownedTextTokens.set(owner, { text, tokens: count.tokens });
+    else this.ownedTextTokens.delete(owner);
+    return count.tokens;
   }
 
+  /** `undefined` selects the UTF-8 byte upper bound. */
   private countBoundedExactTokens(text: string): number | undefined {
-    if (text.length <= MAX_NON_ALNUM_RUN) return this.countExactTokens(text);
-    const chunks = chunkText(text);
-    if (!chunks) return undefined;
-    let total = 0;
-    for (const chunk of chunks) {
-      const count = this.countExactTokens(chunk);
-      if (!Number.isFinite(count) || count < 0) return count;
-      total += count;
+    if (text.length <= MAX_EXACT_SYMBOL_RUN_CHARS) return this.countExactTokens(text);
+    const segments = splitIntoBoundedRuns(text);
+    if (!segments) return undefined;
+    let tokens = 0;
+    for (const segment of segments) {
+      const segmentTokens = this.countExactTokens(segment);
+      if (!Number.isFinite(segmentTokens) || segmentTokens < 0) return segmentTokens;
+      tokens += segmentTokens;
     }
-    return total;
+    return tokens;
   }
 
   estimateVisualTokens(): number {

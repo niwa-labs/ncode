@@ -95,8 +95,14 @@ import type {
 } from "../application/conversation/conversation-application.js";
 import type { TurnStatusSnapshot } from "../application/conversation/conversation-application.js";
 import type { RuntimeApplications } from "../application/initialize.js";
-import type { CreateSessionOptions } from "../application/session/lifecycle-application.js";
-import type { LocalRuntimeApplication } from "../application/session/process-local-application-contract.js";
+import type { SessionCreateOptions } from "../application/session/lifecycle-application.js";
+import type {
+  LocalRuntimeApplication,
+  McpAuthStartResult,
+  McpAuthStateView,
+  McpAuthTarget,
+  McpAuthTestResult,
+} from "../application/session/process-local-application-contract.js";
 import type { SessionActivityApplication } from "../application/session/session-activity-application.js";
 import type {
   AcpPermissionMode,
@@ -115,14 +121,6 @@ import type {
 } from "../service/turn-system/context-structurer/index.js";
 import type { StorageSmartCleanupPort } from "../background-runtime.js";
 import { validateProtectedSessionIds } from "../infra/storage-retention/registry.js";
-import type {
-  McpOAuthCompleteResult,
-  McpOAuthStartInput,
-  McpOAuthStartResult,
-  McpOAuthTarget,
-  McpOAuthTargetState,
-  McpOAuthTestResult,
-} from "../service/mcp/contracts.js";
 
 export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
@@ -150,6 +148,10 @@ export type {
 export class CliService {
   constructor(private readonly options: CliServiceOptions) {}
 
+  get pluginHookSessions(): LocalRuntimeApplication["pluginHookSessions"] {
+    return this.options.application.pluginHookSessions;
+  }
+
   listSessions(
     req: ListSessionsReq,
     ctx: ProcessLocalContext = {},
@@ -164,7 +166,7 @@ export class CliService {
   async createSession(
     req: CreateSessionReq,
     ctx: ProcessLocalContext = {},
-    options: CreateSessionOptions = {},
+    options: SessionCreateOptions = {},
   ): Promise<CreateSessionResp> {
     const resp = req.workspaceDir?.trim()
       ? await this.options.applications.session.lifecycle.createExplicitWorkspaceSession(
@@ -209,6 +211,50 @@ export class CliService {
     if (!workspaceRoot)
       throw new Error("Session has no workspace for project MCP.");
     return { sessionId, workspaceRoot };
+  }
+
+  async listMcpAuthStates(input: {
+    sessionId?: string;
+    workspaceRoot?: string;
+  }): Promise<{ states: McpAuthStateView[] }> {
+    const mcpAuth = this.requireCapability("mcpAuth", "MCP Auth");
+    const context =
+      input.sessionId && !input.workspaceRoot
+        ? await this.projectMcpContext(input.sessionId)
+        : input;
+    return { states: await mcpAuth.listStates(context) };
+  }
+
+  testMcpAuthTarget(target: McpAuthTarget): Promise<McpAuthTestResult> {
+    return this.requireCapability("mcpAuth", "MCP Auth").test(target);
+  }
+
+  /** Alias for `testMcpAuthTarget`, preserved for daemon RPC / `mcoded` compatibility. */
+  testMcpAuth(target: McpAuthTarget): Promise<McpAuthTestResult> {
+    return this.testMcpAuthTarget(target);
+  }
+
+  startMcpAuth(target: McpAuthTarget, options?: { force?: boolean }): Promise<McpAuthStartResult> {
+    return this.requireCapability("mcpAuth", "MCP Auth").start(target, options);
+  }
+
+  cancelMcpAuth(attemptId: string): Promise<boolean> {
+    return this.requireCapability("mcpAuth", "MCP Auth").cancel(attemptId);
+  }
+
+  completeMcpAuth(
+    attemptId: string,
+    callbackUrl: string,
+  ): Promise<{ state: McpAuthStateView; errorCode?: string }> {
+    return this.requireCapability("mcpAuth", "MCP Auth").complete(attemptId, callbackUrl);
+  }
+
+  clearMcpAuth(target: McpAuthTarget): Promise<{ state: McpAuthStateView; revoked: boolean }> {
+    return this.requireCapability("mcpAuth", "MCP Auth").clear(target);
+  }
+
+  setMcpUserClientSecret(serverName: string, secret: string | undefined): Promise<boolean> {
+    return this.requireCapability("mcpAuth", "MCP Auth").setUserClientSecret(serverName, secret);
   }
 
   clearSessionMcpServers(sessionId: string): Promise<void> {
@@ -911,18 +957,49 @@ export class CliService {
     );
   }
 
+  async getPromptSuggestionEnabled(): Promise<boolean | undefined> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.getPromptSuggestionEnabled) return undefined;
+    return config.getPromptSuggestionEnabled();
+  }
+
+  async setPromptSuggestionEnabled(
+    input: boolean | { enabled: boolean },
+  ): Promise<boolean | undefined> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.setPromptSuggestionEnabled) return undefined;
+    const enabled = typeof input === "boolean" ? input : input.enabled;
+    return config.setPromptSuggestionEnabled({ enabled });
+  }
+
+  async getPtcEnabled(): Promise<boolean | undefined> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.getPtcEnabled) return undefined;
+    return config.getPtcEnabled();
+  }
+
+  async setPtcEnabled(
+    input: boolean | { enabled: boolean },
+  ): Promise<boolean | undefined> {
+    const config = this.requireCapability("configuration", "Configuration");
+    if (!config.setPtcEnabled) return undefined;
+    const enabled = typeof input === "boolean" ? input : input.enabled;
+    return config.setPtcEnabled({ enabled });
+  }
+
   async getAdvisorEnabled(): Promise<boolean> {
     const config = this.requireCapability("configuration", "Configuration");
     if (!config.getAdvisorEnabled) return false;
     return config.getAdvisorEnabled();
   }
 
-  async setAdvisorEnabled(input: { enabled: boolean }): Promise<boolean> {
+  async setAdvisorEnabled(input: boolean | { enabled: boolean }): Promise<boolean> {
     const config = this.requireCapability("configuration", "Configuration");
     if (!config.setAdvisorEnabled) {
       throw new Error("Runtime does not support toggling advisor.enabled.");
     }
-    return config.setAdvisorEnabled(input);
+    const enabled = typeof input === "boolean" ? input : input.enabled;
+    return config.setAdvisorEnabled({ enabled });
   }
 
   listModels(
@@ -941,6 +1018,16 @@ export class CliService {
     return this.requireCapability("models", "Model").select(input);
   }
 
+  getAdvisor(input?: Parameters<NonNullable<LocalRuntimeApplication["models"]>["getAdvisor"]>[0]) {
+    return this.requireCapability("models", "Model").getAdvisor(input);
+  }
+
+  selectAdvisor(
+    input: Parameters<NonNullable<LocalRuntimeApplication["models"]>["selectAdvisor"]>[0],
+  ) {
+    return this.requireCapability("models", "Model").selectAdvisor(input);
+  }
+
   /** Resolves false when the host has no model-favorite store. */
   async setModelFavorite(
     input: Parameters<
@@ -952,30 +1039,6 @@ export class CliService {
     const models = this.requireCapability("models", "Model");
     if (!models.setFavorite) return false;
     return models.setFavorite(input);
-  }
-
-  getAdvisor(
-    input?: Parameters<
-      NonNullable<NonNullable<LocalRuntimeApplication["models"]>["getAdvisor"]>
-    >[0],
-  ) {
-    const models = this.requireCapability("models", "Model");
-    if (!models.getAdvisor) {
-      throw new Error("Runtime does not expose advisor state.");
-    }
-    return models.getAdvisor(input);
-  }
-
-  selectAdvisor(
-    input: Parameters<
-      NonNullable<NonNullable<LocalRuntimeApplication["models"]>["selectAdvisor"]>
-    >[0],
-  ) {
-    const models = this.requireCapability("models", "Model");
-    if (!models.selectAdvisor) {
-      throw new Error("Runtime does not expose advisor selection.");
-    }
-    return models.selectAdvisor(input);
   }
 
   listUserModelProviders() {
@@ -1169,6 +1232,15 @@ export class CliService {
     return this.options.application.skills.listRuntimeSkills(input);
   }
 
+  getSessionActivity(
+    req: GetSessionActivityReq,
+    ctx: ProcessLocalContext = {},
+  ): Promise<GetSessionActivityResp> {
+    const activity = this.options.sessionActivity;
+    if (!activity) throw new Error("Runtime does not expose Session Activity.");
+    return activity.getSessionActivity(ctx, req);
+  }
+
   listBackgroundTasks(
     input: Parameters<
       NonNullable<LocalRuntimeApplication["backgroundTasks"]>["list"]
@@ -1181,16 +1253,6 @@ export class CliService {
     );
   }
 
-  getSessionActivity(
-    req: GetSessionActivityReq,
-    ctx: ProcessLocalContext = {},
-  ): Promise<GetSessionActivityResp> {
-    if (!this.options.sessionActivity) {
-      throw new Error("Runtime does not expose Session Activity.");
-    }
-    return this.options.sessionActivity.getSessionActivity(ctx, req);
-  }
-
   async listMcpServers(input: { keyword?: string; sessionId?: string }) {
     const mcp = this.requireCapability("mcp", "MCP");
     const context = input.sessionId
@@ -1199,58 +1261,6 @@ export class CliService {
     return mcp.listMcpCapabilities
       ? mcp.listMcpCapabilities({ keyword: input.keyword, context })
       : mcp.listLocalMcpServers(input);
-  }
-
-  async listMcpAuthStates(input?: {
-    readonly workspaceRoot?: string;
-    readonly sessionId?: string;
-  }): Promise<readonly McpOAuthTargetState[]> {
-    const mcp = this.requireCapability("mcp", "MCP");
-    let workspaceRoot = input?.workspaceRoot;
-    if (!workspaceRoot && input?.sessionId) {
-      const ctx = await this.projectMcpContext(input.sessionId).catch(() => undefined);
-      workspaceRoot = ctx?.workspaceRoot;
-    }
-    return mcp.listMcpAuthStates({
-      ...(workspaceRoot ? { workspaceRoot } : {}),
-      ...(input?.sessionId ? { sessionId: input.sessionId } : {}),
-    });
-  }
-
-  testMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTestResult> {
-    return this.requireCapability("mcp", "MCP").testMcpAuth(target);
-  }
-
-  startMcpAuth(input: McpOAuthStartInput): Promise<McpOAuthStartResult> {
-    return this.requireCapability("mcp", "MCP").startMcpAuth(input);
-  }
-
-  cancelMcpAuth(attemptId: string): Promise<{ readonly cancelled: boolean }> {
-    return this.requireCapability("mcp", "MCP").cancelMcpAuth(attemptId);
-  }
-
-  completeMcpAuth(input: {
-    readonly attemptId: string;
-    readonly redirectUrl: string;
-  }): Promise<McpOAuthCompleteResult> {
-    return this.requireCapability("mcp", "MCP").completeMcpAuth(
-      input.attemptId,
-      input.redirectUrl,
-    );
-  }
-
-  clearMcpAuth(target: McpOAuthTarget): Promise<McpOAuthTargetState> {
-    return this.requireCapability("mcp", "MCP").clearMcpAuth(target);
-  }
-
-  setMcpUserClientSecret(input: {
-    readonly serverName: string;
-    readonly secret: string | null;
-  }): Promise<{ readonly configured: boolean }> {
-    return this.requireCapability("mcp", "MCP").setMcpUserClientSecret(
-      input.serverName,
-      input.secret,
-    );
   }
 
   private requireQuestionnaires(): NonNullable<

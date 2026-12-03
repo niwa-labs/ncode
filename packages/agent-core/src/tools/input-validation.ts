@@ -1347,8 +1347,3 @@ function isCompilableSchema(root: Schema.XSchema): boolean {
   };
   return visit(root, root);
 }
-
-/** Backward-compatible wrapper for callers expecting coerced value directly. */
-export function coerceRuntimeToolInput(schema: unknown, value: unknown): unknown {
-  return repairRuntimeToolInput(schema, value).value;
-}

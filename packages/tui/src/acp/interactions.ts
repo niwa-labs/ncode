@@ -42,8 +42,16 @@ interface TuiAcpRuntimeInteraction {
 class RuntimeInteractionTerminated extends Error {}
 
 export interface RunTuiAcpInteractionsOptions {
+  /**
+   * The one Runtime whose event stream this loop consumes. Replies go back to this Runtime, the
+   * one that asked, even after another Runtime has replaced it.
+   */
   readonly runtime: TuiAcpRuntime;
   readonly connection: acp.AgentConnection;
+  /**
+   * Ends this loop without closing the connection, for example when a region switch replaced
+   * the Runtime. The loop then cancels its own pending interactions and projections.
+   */
   readonly signal?: AbortSignal;
   readonly resolveSession: (runtimeSessionId: string) => ResolvedInteractionSession | undefined;
   readonly clientCapabilities: () => acp.ClientCapabilities;

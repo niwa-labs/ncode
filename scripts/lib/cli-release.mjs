@@ -29,6 +29,23 @@ export function cliBuildVersion(root, tag = process.env.MCODE_RELEASE_TAG) {
   return version;
 }
 
+export function cliComponentVersions(root) {
+  const extraction = JSON.parse(readFileSync(path.join(root, 'release/extraction.json'), 'utf8'));
+  const piPkg = JSON.parse(readFileSync(path.join(root, 'third_party/pi-mono/packages/coding-agent/package.json'), 'utf8'));
+  const mcodeBaseVersion = extraction.mcodeBaseVersion || extraction.productBaseline;
+  const piVendorVersion = piPkg.version;
+  if (typeof mcodeBaseVersion !== 'string' || !mcodeBaseVersion.trim()) {
+    throw new Error('release/extraction.json must declare mcodeBaseVersion.');
+  }
+  if (typeof piVendorVersion !== 'string' || !piVendorVersion.trim()) {
+    throw new Error('third_party/pi-mono/packages/coding-agent/package.json must declare version.');
+  }
+  return {
+    mcodeBaseVersion: mcodeBaseVersion.trim(),
+    piVendorVersion: piVendorVersion.trim(),
+  };
+}
+
 // These modules stay outside the JS bundle and must travel with an installation.
 export const cliExternalModules = [
   'better-sqlite3',

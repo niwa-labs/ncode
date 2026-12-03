@@ -2,16 +2,31 @@ import { ProjectMcpRuntime } from '../project-mcp.service.js';
 import { SessionMcpServers } from './session-servers.js';
 import { projectNativeTools, reserveConfiguredServerNames } from './native-tool-projection.js';
 import { noBuiltinToolsFromEnv, sessionMcpOnlyFromEnv } from '@mavis/config';
-import { isMcpAuthRequiredError, McpNameRegistry } from '@mavis/mcp';
-import { coerceRuntimeToolInput } from '@mavis/agent-core/tools';
+import {
+  isMcpAuthRequiredError,
+  McpNameRegistry,
+  McpToolCallNotDispatchedError,
+  type McpRequestAuthorizer,
+} from '@mavis/mcp';
+import { repairRuntimeToolInput } from '@mavis/agent-core/tools';
 import type { RuntimeTool, ToolResult } from '@mavis/agent-core/tools';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { LocalMavisMcpServiceAdapter } from '../tools/local-mavis-adapter.js';
-import { mapMcpContent, normalizeCallResult } from '../tools/result-mapping.js';
+import {
+  localMcpCallFailureResult,
+  mapMcpContent,
+  normalizeCallResult,
+} from '../tools/result-mapping.js';
+import { authorizerToAuthProvider } from '../oauth/authorizer.js';
+import { callLocalMcpToolUnfolded, type LocalMcpUnfoldedCall } from '../tools/miniapp-call.js';
 import { listMcpRuntimeToolEntriesForTurn } from '../tools/runtime-tools.js';
 import { readConfiguredMcpServerNames } from './config-file.js';
-import { readLocalMcpFile, writeLocalMcpFile } from './configuration.repository.js';
+import {
+  readLocalMcpFile,
+  writeLocalMcpFile,
+  writeLocalMcpRawDocument,
+} from './configuration.repository.js';
 import {
   configuredConnectionFailure,
   configuredDetail,
@@ -26,39 +41,39 @@ import {
   toTypeSchema,
   toManagedServerSummary,
   validateConfiguredServerName,
-  withConfiguredConnectionTimeout,
+  withValidatedOAuth,
 } from './settings-config.js';
-
 import type { McpServerLookup } from '@mavis/mcp/runtime/connection-pool';
 import type { McpConnectionTokenOverrides, ResolvedMcpServer } from '@mavis/mcp/runtime/types';
-import { MCP_DEFAULTS } from '@mavis/mcp/runtime/types';
+import { authFailureMessage, CONNECTION_FAILED_ERROR, McpServerAuth } from '../auth/server-auth.js';
 import {
   buildBuiltinMatrixServerConfig,
-  buildBuiltinMatrixTokenOverrides,
   BUILTIN_MATRIX_SERVER_NAME,
   isBuiltinMatrixConfig,
   isRetiredLegacyMatrixMcpServerConfig,
   listBuiltinMatrixMcpToolDescriptors,
+  matrixTokenOverrides,
 } from './builtin-matrix.js';
 import {
   configToTransportConfig,
+  configuredTimeout,
+  remoteDiscoveryTimeoutFromEnv,
+  stdioDiscoveryTimeoutFromEnv,
   hasLocalCallAdapter,
-  inferAuthStatus,
   inferTransport,
   normalizeServerConfig,
   normalizeServerName,
   readConfiguredTools,
   readRecord,
-  readStringArray,
 } from './config.js';
 import { isRetiredLegacyCuMcpServerConfig } from './retired-cu.js';
-import { resolveTurnDiscoveryTimeoutMs } from './discovery-budget.js';
 
 import type {
   ConfiguredMcpConnectionTestResult,
   ConfiguredMcpServerDetail,
   ConfiguredMcpServerInput,
   ConfiguredMcpServerSummary,
+  LocalMcpCallOptions,
   LocalMcpCallResult,
   LocalMcpManagedServerSummary,
   LocalMcpNativeToolInfo,
@@ -74,8 +89,8 @@ import { LocalMcpSettingsError } from '../errors.js';
 import { readProjectMcpConfig } from '../project-config.js';
 import {
   McpOAuthError,
+  normalizeMcpOAuthConfigLenient,
   resolveMcpOAuthBinding,
-  type McpOAuthBinding,
   type McpOAuthCompleteResult,
   type McpOAuthConfig,
   type McpOAuthManager,
@@ -85,6 +100,7 @@ import {
   type McpOAuthTargetState,
   type McpOAuthTestResult,
 } from '../oauth/index.js';
+import type { McpOAuthBinding as LegacyMcpOAuthBinding } from '../oauth/types.js';
 
 export interface LocalMcpPluginAuthServerDescriptor {
   readonly serverName: string;
@@ -94,12 +110,15 @@ export interface LocalMcpPluginAuthServerDescriptor {
   readonly headers?: Readonly<Record<string, string>>;
   readonly oauth?: McpOAuthConfig;
   readonly disconnect: () => Promise<void>;
-  readonly probe?: (binding: McpOAuthBinding) => Promise<void>;
+  readonly probe?: (binding: LegacyMcpOAuthBinding) => Promise<void>;
 }
 
 interface LocalMcpFile extends Record<string, unknown> {
   mcpServers: Record<string, LocalMcpServerConfig>;
 }
+
+const CONNECTION_TIMEOUT_ERROR =
+  'MCP server connection timed out. Retry or check its configuration.';
 
 interface LocalMcpRawDocument {
   document: Record<string, unknown>;
@@ -146,6 +165,7 @@ export class LocalMcpService {
   private readonly serverChangeListeners = new Set<() => void>();
   private readonly sessionServers: SessionMcpServers;
   private readonly projectMcp: ProjectMcpRuntime;
+  readonly serverAuth: McpServerAuth;
 
   constructor(
     private readonly dataDir: () => string,
@@ -153,6 +173,30 @@ export class LocalMcpService {
   ) {
     this.sessionServers = new SessionMcpServers(options.connectionPool);
     this.projectMcp = new ProjectMcpRuntime(options.connectionPool);
+    this.serverAuth = new McpServerAuth({
+      runtime: options,
+      dataDir,
+      projectSource: (config) => this.projectMcp.authSource(config),
+      isSessionServer: (server, context) => this.isSessionServer(server, context),
+      resolveOverrides: ({ server, config, context }, authorizer) =>
+        this.resolveConnectionOverrides(server, config, context, authorizer),
+      owner: {
+        assertOpen: () => this.assertOpen(),
+        readUserServers: async () => (await this.readFile()).mcpServers,
+        resolveProject: (context) => this.enqueueMutation(() => this.projectMcp.resolve(context)),
+        getServerConfig: (name, context) => this.getServerConfig(name, context),
+        connectionSignal: (config, signal) => this.connectionSignal(config, signal),
+        record: ({ server, context, config }, error) =>
+          error
+            ? this.recordPublicRuntimeFailure(server, context, error, config)
+            : this.recordPublicRuntimeSuccess(server, context, config),
+        reset: async (target) => {
+          await this.options.connectionPool?.disconnect(target.serverName);
+          if (target.kind === 'user') this.resetPublicRuntimeStatus(target.serverName);
+          this.notifyServerChangeListeners();
+        },
+      },
+    });
   }
 
   getSessionMcpServers(sessionId: string) {
@@ -160,6 +204,7 @@ export class LocalMcpService {
   }
 
   async disposeSession(sessionId: string): Promise<void> {
+    this.serverAuth.gate.forgetSession(sessionId);
     await this.enqueueMutation(async () => {
       await this.projectMcp.clearSession(sessionId);
       await this.sessionServers.remove(sessionId);
@@ -355,12 +400,13 @@ export class LocalMcpService {
   async listServers(context?: LocalMcpRuntimeContext) {
     this.assertOpen();
     const file = this.withBuiltinServers(await this.readFile(), context);
-    return Object.entries(file.mcpServers).map(([name, config]) => {
+    const statuses = await this.serverAuth.legacyStatuses(file.mcpServers);
+    return Object.entries(file.mcpServers).map(([name, config], index) => {
       const tools = readConfiguredTools(config);
       return {
         name,
         transport: inferTransport(config),
-        authStatus: inferAuthStatus(config),
+        authStatus: statuses[index]?.status ?? 'none',
         skillStatus: tools.length > 0 ? 'active' : 'not_generated',
         enabled: config.enabled !== false,
         configured: config.configured !== false,
@@ -382,13 +428,14 @@ export class LocalMcpService {
     this.assertOpen();
     const file = await this.readFile(true);
     const normalizedKeyword = keyword?.trim().toLocaleLowerCase();
-    return Object.entries(file.mcpServers).flatMap(([name, config]) => {
+    const summaries = Object.entries(file.mcpServers).flatMap(([name, config]) => {
       if (!isUserConfiguredServer(config)) return [];
       if (normalizedKeyword && !name.toLocaleLowerCase().includes(normalizedKeyword)) return [];
       const input = configuredInputFromStored(config);
       if (!input) return [];
-      return [configuredSummary(name, config, input)];
+      return [{ summary: configuredSummary(name, config, input), config }];
     });
+    return this.serverAuth.withAuthStates(summaries);
   }
 
   /** Existing configuration keys must be addressed exactly, without creation-time normalization. */
@@ -468,37 +515,7 @@ export class LocalMcpService {
         ...file,
         mcpServers: remainingServers,
       });
-      if (this.options.oauthManager) {
-        if (removed.url) {
-          const binding = resolveMcpOAuthBinding({
-            target: { kind: 'user', serverName },
-            serverUrl: removed.url,
-            oauth: removed.oauth,
-            headers: removed.headers,
-          });
-          const stillReferenced = Object.entries(remainingServers).some(([otherName, otherCfg]) => {
-            if (!otherCfg?.url) return false;
-            try {
-              return (
-                resolveMcpOAuthBinding({
-                  target: { kind: 'user', serverName: otherName },
-                  serverUrl: otherCfg.url,
-                  oauth: otherCfg.oauth,
-                  headers: otherCfg.headers,
-                }).credentialKey === binding.credentialKey
-              );
-            } catch {
-              return false;
-            }
-          });
-          if (!stillReferenced) {
-            await this.options.oauthManager.clear(binding).catch(() => undefined);
-          }
-        }
-        await this.options.oauthManager.fileStore
-          .deleteUserClientSecret(serverName)
-          .catch(() => undefined);
-      }
+      await this.serverAuth.deleteUnusedUserCredentials(serverName, removed, remainingServers);
       return true;
     });
   }
@@ -549,24 +566,16 @@ export class LocalMcpService {
         errorMessage: 'MCP connections are unavailable in this runtime.',
       };
     }
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, this.shutdownSignal.signal]);
     try {
-      const timeoutMs =
-        config.timeout && config.timeout > 0 ? config.timeout : MCP_DEFAULTS.timeout;
-      const tools = await withConfiguredConnectionTimeout(
-        (async () => {
-          const overrides = await this.resolveConnectionOverrides(serverName, config);
-          this.assertOpen();
-          signal.throwIfAborted();
-          return pool.listTools(serverName, overrides, { signal });
-        })(),
-        timeoutMs,
-        () => controller.abort(),
+      const tools = await this.serverAuth.listToolsInteractive(
+        { server: serverName, config },
+        pool,
       );
       return { success: true, toolCount: tools.length };
     } catch (error) {
-      return configuredConnectionFailure(error, config);
+      return (
+        this.serverAuth.connectionTestFailure(error) ?? configuredConnectionFailure(error, config)
+      );
     }
   }
 
@@ -582,13 +591,13 @@ export class LocalMcpService {
         enabled: next.enabled ?? true,
         configured: next.configured ?? true,
       };
-      file.mcpServers[serverName] = serverConfig;
+      file.mcpServers[serverName] = withValidatedOAuth(serverConfig);
       await this.writeConfiguredMutation(serverName, file);
       const tools = readConfiguredTools(serverConfig);
       return {
         name: serverName,
         transport: inferTransport(serverConfig),
-        authStatus: inferAuthStatus(serverConfig),
+        authStatus: await this.serverAuth.legacyStatus(serverName, serverConfig),
         skillStatus: tools.length > 0 ? 'active' : 'not_generated',
         enabled: serverConfig.enabled !== false,
         configured: serverConfig.configured !== false,
@@ -636,26 +645,17 @@ export class LocalMcpService {
   async getAuthStatus() {
     this.assertOpen();
     const file = this.withBuiltinServers(await this.readFile());
-    return Object.entries(file.mcpServers).map(([name, config]) => ({
-      name,
-      status: inferAuthStatus(config),
-      authenticated: inferAuthStatus(config) === 'authenticated',
-      scopes: readStringArray(config.auth?.['scopes']),
-    }));
+    return this.serverAuth.legacyStatuses(file.mcpServers);
   }
 
+  /** Old single-server entry: starts OAuth for a user `mcp.json` server only. */
   async startAuth(server: string) {
     this.assertOpen();
-    const config = await this.getServerConfig(server);
+    const config = (await this.readFile()).mcpServers[server];
     if (!config) {
       return { ok: false, status: 'not_found', error: `MCP server "${server}" not found` };
     }
-    return {
-      ok: true,
-      status: inferAuthStatus(config),
-      authUrl: undefined,
-      localRuntime: true,
-    };
+    return this.serverAuth.startLegacy(server, config);
   }
 
   async sync() {
@@ -704,29 +704,7 @@ export class LocalMcpService {
     server: string,
     context?: LocalMcpRuntimeContext,
   ): Promise<LocalMcpToolInfo[]> {
-    this.assertOpen();
-    const config = await this.getServerConfig(server, context);
-    if (!config || config.enabled === false) return [];
-    const pool = this.options.connectionPool;
-    if (!pool) return readConfiguredTools(config);
-    if (!configToTransportConfig(config)) return readConfiguredTools(config);
-    try {
-      const overrides = await this.resolveConnectionOverrides(server, config, context);
-      this.assertOpen();
-      const tools = await pool.listTools(server, overrides, {
-        signal: this.connectionSignal(config),
-      });
-      this.recordPublicRuntimeSuccess(server, context, config);
-      return tools;
-    } catch {
-      this.recordPublicRuntimeFailure(
-        server,
-        context,
-        'MCP server connection failed. Retry or check its configuration.',
-        config,
-      );
-      return readConfiguredTools(config);
-    }
+    return (await this.serverAuth.listToolsLive(server, context)).tools;
   }
 
   async listNativeTools(context?: LocalMcpRuntimeContext): Promise<LocalMcpNativeToolInfo[]> {
@@ -795,7 +773,7 @@ export class LocalMcpService {
             // declared type), like pi's own agent-loop coercion. No model-
             // facing note: every studied harness (pi/deepseek/MiMo/QwenPaw/
             // grok) keeps this quiet (owner decision 2026-11-17).
-            const coerced = coerceRuntimeToolInput(def.schema, input);
+            const coerced = repairRuntimeToolInput(def.schema, input).value;
             const result = await this.call(
               tool.server,
               tool.toolName,
@@ -834,36 +812,23 @@ export class LocalMcpService {
     const pool = this.options.connectionPool;
     const transport = configToTransportConfig(config);
     if (!pool || !transport) return [];
-    const timeoutMs = resolveTurnDiscoveryTimeoutMs({
-      transportType: transport.type,
-      serverTimeoutMs: configuredTimeout(config),
-      ...(this.options.turnDiscoveryTimeoutMs !== undefined
-        ? { turnDiscoveryTimeoutMs: this.options.turnDiscoveryTimeoutMs }
-        : {}),
-      ...(this.options.turnStdioDiscoveryTimeoutMs !== undefined
-        ? { turnStdioDiscoveryTimeoutMs: this.options.turnStdioDiscoveryTimeoutMs }
-        : {}),
-    });
+    const discoveryTimeoutMs =
+      transport.type === 'stdio'
+        ? (this.options.turnStdioDiscoveryTimeoutMs ??
+          this.options.turnDiscoveryTimeoutMs ??
+          stdioDiscoveryTimeoutFromEnv())
+        : (this.options.turnDiscoveryTimeoutMs ?? remoteDiscoveryTimeoutFromEnv());
+    const timeoutMs = Math.min(configuredTimeout(config), discoveryTimeoutMs);
     const controller = new AbortController();
     try {
-      const tools = await withConfiguredConnectionTimeout(
-        (async () => {
-          const overrides = await this.resolveConnectionOverrides(server, config, context, {
-            background: true,
-          });
-          this.assertOpen();
-          // zcode-model freshness (cross-harness study 2026-11-17: codex /
-          // zcode / grok all cache tools/list on the connection; exact
-          // per-question schema rides the tools/list_changed notification,
-          // which invalidates the pool snapshot — the next turn's cached
-          // listTools refetches it). Upstream behavior restored.
-          return pool.listTools(server, overrides, {
+      const tools = await this.serverAuth.connect(
+        { server, config, context },
+        { background: true, announce: true, timeoutMs, onTimeout: () => controller.abort() },
+        (overrides) =>
+          pool.listTools(server, overrides, {
             signal: this.connectionSignal(config, controller.signal),
             timeout: timeoutMs,
-          });
-        })(),
-        timeoutMs,
-        () => controller.abort(),
+          }),
       );
       this.recordPublicRuntimeSuccess(server, context, config);
       const binding = this.resolveOAuthBindingForConfig(server, config, context);
@@ -890,9 +855,10 @@ export class LocalMcpService {
       this.recordPublicRuntimeFailure(
         server,
         context,
-        error instanceof ConfiguredMcpConnectionTimeoutError
-          ? 'MCP server connection timed out. Retry or check its configuration.'
-          : 'MCP server connection failed. Retry or check its configuration.',
+        authFailureMessage(error) ??
+          (error instanceof ConfiguredMcpConnectionTimeoutError
+            ? CONNECTION_TIMEOUT_ERROR
+            : CONNECTION_FAILED_ERROR),
         config,
       );
       return [];
@@ -931,9 +897,9 @@ export class LocalMcpService {
     server: string,
     toolName: string,
     args: Record<string, unknown>,
-    options: { context?: LocalMcpRuntimeContext; signal?: AbortSignal } = {},
+    options: LocalMcpCallOptions = {},
   ): Promise<LocalMcpCallResult> {
-    const { context, signal } = options;
+    const { context } = options;
     this.assertOpen();
     const config = await this.getServerConfig(server, context);
     if (!config || config.enabled === false) {
@@ -943,32 +909,28 @@ export class LocalMcpService {
       };
     }
     const configuredTool = readConfiguredTools(config).find((item) => item.name === toolName);
-    const tool =
-      configuredTool ??
-      (await this.listToolsLive(server, context)).find((item) => item.name === toolName);
+    const live = configuredTool ? undefined : await this.serverAuth.listToolsLive(server, context);
+    const tool = configuredTool ?? live?.tools.find((item) => item.name === toolName);
     if (!tool) {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: `MCP tool "${toolName}" not found on "${server}".` }],
-      };
+      return (
+        this.serverAuth.callFailure(live?.authError) ?? {
+          isError: true,
+          content: [{ type: 'text', text: `MCP tool "${toolName}" not found on "${server}".` }],
+        }
+      );
     }
     const mockResponses = readRecord(config.metadata?.['mockResponses']);
     const key = toolName;
     const mocked = readRecord(mockResponses?.[key]);
     if (mocked) return normalizeCallResult(mocked);
 
-    return this.callLive(server, config, { toolName, args, context, signal });
+    return this.callLive(server, config, { ...options, toolName, args });
   }
 
   private async callLive(
     server: string,
     config: LocalMcpServerConfig,
-    input: {
-      toolName: string;
-      args: Record<string, unknown>;
-      context?: LocalMcpRuntimeContext;
-      signal?: AbortSignal;
-    },
+    input: LocalMcpCallOptions & { toolName: string; args: Record<string, unknown> },
   ): Promise<LocalMcpCallResult> {
     const { toolName, args, context, signal } = input;
     // Live path: route through the injected connection pool when configured.
@@ -989,54 +951,29 @@ export class LocalMcpService {
         };
       }
       try {
-        const overrides = await this.resolveConnectionOverrides(server, config, context, {
-          background: true,
-        });
-        this.assertOpen();
-        const result = await pool.callTool(server, toolName, args, overrides, {
-          ...(config.timeout && config.timeout > 0 ? { timeout: config.timeout } : {}),
-          signal: this.connectionSignal(config, signal),
-        });
+        const result = await this.serverAuth.connect(
+          { server, config, context },
+          { background: true, announce: true },
+          (overrides) =>
+            pool.callTool(server, toolName, args, overrides, {
+              ...(config.timeout && config.timeout > 0 ? { timeout: config.timeout } : {}),
+              signal: this.connectionSignal(config, signal),
+            }),
+        );
         this.recordPublicRuntimeSuccess(server, context, config);
         const binding = this.resolveOAuthBindingForConfig(server, config, context);
         if (binding) this.options.oauthManager?.recordConnectionSuccess(binding);
         return result;
       } catch (err) {
-        if (isMcpAuthRequiredError(err)) {
-          const binding = this.resolveOAuthBindingForConfig(server, config, context);
-          if (binding) {
-            await this.options.oauthManager
-              ?.recordAuthRequired(binding, {
-                sessionId: context?.sessionId,
-              })
-              .catch(() => undefined);
-          }
-          this.recordPublicRuntimeFailure(
-            server,
-            context,
-            'MCP server requires authorization. Run /mcp to authorize.',
-            config,
-          );
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `MCP server "${server}" requires authorization. Run /mcp to authorize.`,
-              },
-            ],
-          };
-        }
+        // An abort that never reached the server is the caller's, not a server failure.
+        if (err instanceof McpToolCallNotDispatchedError) throw err;
         this.recordPublicRuntimeFailure(
           server,
           context,
-          'MCP server connection failed. Retry or check its configuration.',
+          authFailureMessage(err) ?? CONNECTION_FAILED_ERROR,
           config,
         );
-        return {
-          isError: true,
-          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
-        };
+        return this.serverAuth.callFailure(err) ?? localMcpCallFailureResult(err);
       }
     }
 
@@ -1051,6 +988,16 @@ export class LocalMcpService {
         },
       ],
     };
+  }
+
+  /** Mini App tool port only; the Agent path is `call`. See `callLocalMcpToolUnfolded`. */
+  callForMiniApp(input: LocalMcpUnfoldedCall): Promise<LocalMcpCallResult> {
+    return callLocalMcpToolUnfolded(this, input, {
+      pool: this.options.connectionPool,
+      overrides: (config) => this.serverAuth.authorizedOverrides(input.server, config),
+      signal: (config) => this.connectionSignal(config, input.signal),
+      recorded: (config) => this.recordPublicRuntimeSuccess(input.server, undefined, config),
+    });
   }
 
   /**
@@ -1122,7 +1069,7 @@ export class LocalMcpService {
     server: string,
     config: LocalMcpServerConfig,
     context?: LocalMcpRuntimeContext,
-  ): McpOAuthBinding | undefined {
+  ): LegacyMcpOAuthBinding | undefined {
     if (!this.options.oauthManager) return undefined;
     if (config.builtin === true || isBuiltinMatrixConfig(server, config)) return undefined;
     if (this.sessionServers.signal(config) || this.isSessionServer(server, context)) {
@@ -1137,7 +1084,7 @@ export class LocalMcpService {
     return resolveMcpOAuthBinding({
       target,
       serverUrl: transport.url,
-      oauth: config.oauth,
+      oauth: normalizeMcpOAuthConfigLenient(config.oauth),
       headers: config.headers,
     });
   }
@@ -1146,7 +1093,7 @@ export class LocalMcpService {
     server: string,
     config: LocalMcpServerConfig,
     context?: LocalMcpRuntimeContext,
-    options?: { readonly background?: boolean },
+    authorizer?: McpRequestAuthorizer,
   ): Promise<McpConnectionTokenOverrides | undefined> {
     const session = this.sessionServers.overrides(server, config, context?.sessionId);
     if (session) return session;
@@ -1155,41 +1102,20 @@ export class LocalMcpService {
     }
     const project = this.projectMcp.overrides(config);
     if (project) {
-      return this.attachOAuthOverrides(server, config, context, project, options);
+      return authorizer
+        ? { ...project, authProvider: authorizerToAuthProvider(authorizer) }
+        : project;
     }
     const base =
       context === undefined
         ? await this.options.resolveTokenOverrides?.(server, config)
         : await this.options.resolveTokenOverrides?.(server, config, context);
-    if (isBuiltinMatrixConfig(server, config)) {
-      return matrixTokenOverrides(this.dataDir(), base, context);
+    if (!isBuiltinMatrixConfig(server, config)) {
+      return authorizer
+        ? { ...base, authProvider: authorizerToAuthProvider(authorizer) }
+        : (base ?? undefined);
     }
-    return this.attachOAuthOverrides(server, config, context, base ?? undefined, options);
-  }
-
-  private async attachOAuthOverrides(
-    server: string,
-    config: LocalMcpServerConfig,
-    context: LocalMcpRuntimeContext | undefined,
-    base: McpConnectionTokenOverrides | undefined,
-    options?: { readonly background?: boolean },
-  ): Promise<McpConnectionTokenOverrides | undefined> {
-    const oauthManager = this.options.oauthManager;
-    if (!oauthManager) return base;
-    const binding = this.resolveOAuthBindingForConfig(server, config, context);
-    if (!binding) return base;
-    const authProvider = await oauthManager.createAuthProvider(binding, {
-      background: options?.background,
-      sessionId: context?.sessionId,
-    });
-    const fetchImpl =
-      binding.privateNetwork === 'deny' ? oauthManager.fetchForBinding(binding) : undefined;
-    if (!authProvider && !fetchImpl) return base;
-    return {
-      ...(base ?? {}),
-      ...(authProvider ? { authProvider } : {}),
-      ...(fetchImpl ? { fetchImpl } : {}),
-    };
+    return matrixTokenOverrides(this.dataDir(), base, context);
   }
 
   async listMcpAuthStates(options?: {
@@ -1199,7 +1125,7 @@ export class LocalMcpService {
     this.assertOpen();
     const oauthManager = this.options.oauthManager;
     if (!oauthManager) return [];
-    const bindings: McpOAuthBinding[] = [];
+    const bindings: LegacyMcpOAuthBinding[] = [];
 
     const userFile = await this.readFile();
     for (const [serverName, config] of Object.entries(userFile.mcpServers)) {
@@ -1210,7 +1136,7 @@ export class LocalMcpService {
         resolveMcpOAuthBinding({
           target: { kind: 'user', serverName },
           serverUrl: transport.url,
-          oauth: config.oauth,
+          oauth: normalizeMcpOAuthConfigLenient(config.oauth),
           headers: config.headers,
         }),
       );
@@ -1226,7 +1152,7 @@ export class LocalMcpService {
           resolveMcpOAuthBinding({
             target: { kind: 'project', serverName: entry.name, workspaceRoot: projectDoc.root },
             serverUrl: transport.url,
-            oauth: entry.config.oauth,
+            oauth: normalizeMcpOAuthConfigLenient(entry.config.oauth),
             headers: entry.config.headers,
           }),
         );
@@ -1255,8 +1181,8 @@ export class LocalMcpService {
   }
 
   private async resolveTargetBinding(target: McpOAuthTarget): Promise<{
-    readonly binding: McpOAuthBinding;
-    readonly probe: (binding: McpOAuthBinding) => Promise<void>;
+    readonly binding: LegacyMcpOAuthBinding;
+    readonly probe: (binding: LegacyMcpOAuthBinding) => Promise<void>;
     readonly disconnect: () => Promise<void>;
   }> {
     if (target.kind === 'user') {
@@ -1272,7 +1198,7 @@ export class LocalMcpService {
       const binding = resolveMcpOAuthBinding({
         target,
         serverUrl: transport.url,
-        oauth: config.oauth,
+        oauth: normalizeMcpOAuthConfigLenient(config.oauth),
         headers: config.headers,
       });
       return {
@@ -1307,7 +1233,7 @@ export class LocalMcpService {
       const binding = resolveMcpOAuthBinding({
         target: normalizedTarget,
         serverUrl: transport.url,
-        oauth: entry.config.oauth,
+        oauth: normalizeMcpOAuthConfigLenient(entry.config.oauth),
         headers: entry.config.headers,
       });
       return {
@@ -1427,7 +1353,7 @@ export class LocalMcpService {
     return result;
   }
 
-  async disconnectForOAuthBinding(binding: McpOAuthBinding): Promise<void> {
+  async disconnectForOAuthBinding(binding: LegacyMcpOAuthBinding): Promise<void> {
     const target = binding.target;
     if (target.kind === 'user') {
       await this.options.connectionPool?.disconnect(target.serverName);
@@ -1540,7 +1466,7 @@ export class LocalMcpService {
   }
 
   private async readFileWithinMutation(failClosed = false): Promise<LocalMcpFile> {
-    const pending = readLocalMcpFile(this.filePath(), failClosed);
+    const pending = readLocalMcpFile(this.filePath(), failClosed, this.serverAuth.ignoreLegacyAuth);
     this.pendingReads.add(pending);
     try {
       const file = await pending;
@@ -1568,9 +1494,7 @@ export class LocalMcpService {
   }
 
   private async writeRawDocument(document: Record<string, unknown>): Promise<void> {
-    const filePath = this.filePath();
-    await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, `${JSON.stringify(document, null, 2)}\n`, 'utf8');
+    await writeLocalMcpRawDocument(this.filePath(), document);
   }
 
   private async writeConfiguredMutation(serverName: string, file: LocalMcpFile): Promise<void> {
@@ -1638,27 +1562,4 @@ export class LocalMcpService {
     })();
     return result;
   }
-}
-
-function configuredTimeout(config: LocalMcpServerConfig): number {
-  return config.timeout && config.timeout > 0 ? config.timeout : MCP_DEFAULTS.timeout;
-}
-function matrixTokenOverrides(
-  dataDir: string,
-  base: McpConnectionTokenOverrides | undefined,
-  context?: LocalMcpRuntimeContext,
-): McpConnectionTokenOverrides {
-  const matrixOverrides = buildBuiltinMatrixTokenOverrides({
-    ...(context ?? {}),
-    dataDir,
-  });
-  return {
-    ...(base ?? {}),
-    connectionKey: matrixOverrides.connectionKey,
-    env: {
-      ...(base?.env ?? {}),
-      ...matrixOverrides.env,
-    },
-    ...(base?.headers ? { headers: base.headers } : {}),
-  };
 }

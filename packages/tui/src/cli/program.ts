@@ -1,6 +1,8 @@
+import { resolve } from 'node:path';
 import { formatComponentVersions } from '../application/build-marker.js';
 import { Command, InvalidArgumentError } from 'commander';
 import type { MavisRegion } from '@mavis/config';
+import { parsePluginSelector } from '@mavis/shared';
 import { TuiContributionRegistry } from '../contributions/index.js';
 import type { RawTuiExecOptions } from '../headless/invocation.js';
 import {
@@ -21,7 +23,7 @@ import {
   type TuiInteractiveLaunchRequest,
 } from './contract.js';
 import type { McodeProviderCliRequest } from './provider-command.js';
-import type { McodeMcpCliRequest } from './mcp-command.js';
+import type { McodeMcpCliRequest, McodeMcpPluginSelector } from './mcp-command.js';
 import type { McodeProfileCliRequest } from './profile-command.js';
 import type { McodeDaemonCliRequest } from './run-daemon-command.js';
 import {
@@ -84,6 +86,9 @@ export interface CreateTuiProgramOptions {
   runPlugin?: (request: McodePluginCliRequest, lane?: string) => Promise<void>;
   runTelemetry?: (action: McodeTelemetryCliAction) => Promise<void>;
   runDaemon?: (request: McodeDaemonCliRequest) => Promise<void>;
+  exposeManagedBackendLane?: boolean;
+  /** False in a package without the advisor (`beta.advisor`): `--advisor` is not registered. */
+  exposeAdvisor?: boolean;
   resolveLane?: typeof resolveTuiManagedBackendLane;
   allowStartupEnvironmentSelection?: boolean;
   commandContributions?: readonly TuiCliCommandContribution[];
@@ -121,7 +126,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       .description('Ncode — terminal coding agent for MiniMax\nAn independent Niwa Labs fork of MiniMax Code (MCode), built with Pi.')
       .version(formatComponentVersions(options.version))
       .enablePositionalOptions(),
-    { allowStartupEnvironmentSelection: options.allowStartupEnvironmentSelection },
+    {
+      allowStartupEnvironmentSelection: options.allowStartupEnvironmentSelection,
+      exposeManagedBackendLane: options.exposeManagedBackendLane,
+      exposeAdvisor: options.exposeAdvisor,
+    },
   ).action((prompt: string | undefined, commandOptions: RawTuiInteractiveOptions) =>
     options.launchTui(withLane(resolveInteractiveLaunchRequest(prompt, commandOptions))),
   );
@@ -152,8 +161,9 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       options.launchTui(withLane({ initialPrompt: '/init', workspaceDir: directory })),
     );
 
+
   const exec = program.command('exec').description('Run one prompt without starting the TUI');
-  applyExecCliContract(exec).action(
+  applyExecCliContract(exec, { exposeAdvisor: options.exposeAdvisor }).action(
     (prompt: string | undefined, commandOptions: RawTuiExecOptions) => {
       const rootOpts = program.opts<{
         contextMode?: ContextStrategyCliValue;
@@ -322,68 +332,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .description('Show a representative decoded request without sending it')
     .allowExcessArguments(false)
     .action(() => requireTelemetryRunner(options)('preview'));
-
-  const mcp = program
-    .command('mcp')
-    .description('Manage MCP servers and OAuth authorization')
-    .allowExcessArguments(false)
-    .action(() => options.launchTui(withLane({ initialPrompt: '/mcp' })));
-
-  mcp
-    .command('login')
-    .description('Authorize an MCP server with OAuth')
-    .argument('<name>', 'MCP server name')
-    .option('--plugin <plugin>', 'local plugin name or plugin@marketplace')
-    .option('--project [dir]', 'project workspace directory containing .mcp.json')
-    .option('--no-browser', 'print the authorization URL without opening a browser')
-    .option('--client-secret', 'prompt for and store an OAuth client secret (user servers only)')
-    .allowExcessArguments(false)
-    .action(
-      (
-        name: string,
-        commandOptions: {
-          plugin?: string;
-          project?: string | boolean;
-          browser?: boolean;
-          clientSecret?: boolean;
-        },
-      ) =>
-        runMcp({
-          action: 'login',
-          serverName: name,
-          ...(commandOptions.plugin !== undefined ? { plugin: commandOptions.plugin } : {}),
-          ...(commandOptions.project !== undefined
-            ? { projectDir: typeof commandOptions.project === 'string' ? commandOptions.project : '.' }
-            : {}),
-          openBrowser: commandOptions.browser !== false,
-          ...(commandOptions.clientSecret ? { clientSecret: true } : {}),
-        }),
-    );
-
-  mcp
-    .command('logout')
-    .description('Clear stored OAuth credentials for an MCP server')
-    .argument('<name>', 'MCP server name')
-    .option('--plugin <plugin>', 'local plugin name or plugin@marketplace')
-    .option('--project [dir]', 'project workspace directory containing .mcp.json')
-    .allowExcessArguments(false)
-    .action(
-      (
-        name: string,
-        commandOptions: {
-          plugin?: string;
-          project?: string | boolean;
-        },
-      ) =>
-        runMcp({
-          action: 'logout',
-          serverName: name,
-          ...(commandOptions.plugin !== undefined ? { plugin: commandOptions.plugin } : {}),
-          ...(commandOptions.project !== undefined
-            ? { projectDir: typeof commandOptions.project === 'string' ? commandOptions.project : '.' }
-            : {}),
-        }),
-    );
 
   const provider = program
     .command('provider')
@@ -638,6 +586,53 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       runDaemon({ action: 'recover', profile: profileOf(command) }),
     );
 
+  const mcp = program
+    .command('mcp')
+    .description('Manage MCP server authorization')
+    .allowExcessArguments(false)
+    .action(() => options.launchTui(withLane({ initialPrompt: '/mcp' })));
+
+  mcp
+    .command('login')
+    .description('Authorize a remote MCP server in the browser')
+    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
+    .option(
+      '--plugin <plugin[@marketplace]>',
+      'server provided by a local (custom) Plugin; official Plugin servers need no OAuth',
+      parseMcpPluginSelector,
+    )
+    .option('--project [dir]', "server from a project's .mcp.json (default: current directory)")
+    .option('--no-browser', 'print the sign-in address and paste the redirect URL')
+    .option('--client-secret', 'enter a client secret first; input is hidden (user servers only)')
+    .allowExcessArguments(false)
+    .action(
+      (
+        name: string,
+        commandOptions: McpTargetOptions & { browser?: boolean; clientSecret?: boolean },
+      ) =>
+        runMcp({
+          action: 'login',
+          ...mcpTarget(name, commandOptions),
+          openBrowser: commandOptions.browser !== false,
+          setClientSecret: Boolean(commandOptions.clientSecret),
+        }),
+    );
+
+  mcp
+    .command('logout')
+    .description('Remove the stored authorization for a remote MCP server')
+    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
+    .option(
+      '--plugin <plugin[@marketplace]>',
+      'server provided by a local (custom) Plugin; official Plugin servers need no OAuth',
+      parseMcpPluginSelector,
+    )
+    .option('--project [dir]', "server from a project's .mcp.json (default: current directory)")
+    .allowExcessArguments(false)
+    .action((name: string, commandOptions: McpTargetOptions) =>
+      runMcp({ action: 'logout', ...mcpTarget(name, commandOptions) }),
+    );
+
   const contributionRegistry = new TuiContributionRegistry<TuiCliCommandContribution>();
   contributionRegistry.registerAll(options.commandContributions ?? []);
   for (const contribution of contributionRegistry.freeze()) {
@@ -733,6 +728,42 @@ function parsePluginMarketplace(value: string): McodePluginMarketplace {
   throw new InvalidArgumentError('expected "official" or "local"');
 }
 
+interface McpTargetOptions {
+  readonly plugin?: McodeMcpPluginSelector;
+  readonly project?: string | true;
+}
+
+function mcpTarget(
+  serverName: string,
+  commandOptions: McpTargetOptions,
+): { serverName: string; plugin?: McodeMcpPluginSelector; projectDir?: string } {
+  if (commandOptions.plugin && commandOptions.project !== undefined) {
+    throw new Error('Use either --plugin or --project, not both.');
+  }
+  return {
+    serverName,
+    ...(commandOptions.plugin ? { plugin: commandOptions.plugin } : {}),
+    ...(commandOptions.project !== undefined
+      ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
+      : {}),
+  };
+}
+
+function parseMcpPluginSelector(value: string): McodeMcpPluginSelector {
+  const parsed = parsePluginSelector(value);
+  if (!parsed.name) throw new InvalidArgumentError('expected <plugin> or <plugin>@<marketplace>');
+  if (parsed.marketplace === undefined) return { name: parsed.name };
+  return { name: parsed.name, marketplace: parsePluginMarketplace(parsed.marketplace) };
+}
+
+function requiredText(label: string): (value: string) => string {
+  return (value) => {
+    const trimmed = value.trim();
+    if (!trimmed) throw new InvalidArgumentError(`expected ${label}`);
+    return trimmed;
+  };
+}
+
 function pluginActionLabel(action: 'add' | 'remove' | 'enable' | 'disable'): string {
   if (action === 'add') return 'Install';
   if (action === 'remove') return 'Uninstall';
@@ -744,14 +775,14 @@ function requireProviderRunner(options: CreateTuiProgramOptions) {
   return options.runProvider;
 }
 
-function requireMcpRunner(options: CreateTuiProgramOptions) {
-  if (!options.runMcp) throw new Error('MCP OAuth management is unavailable.');
-  return options.runMcp;
-}
-
 function requirePluginRunner(options: CreateTuiProgramOptions) {
   if (!options.runPlugin) throw new Error('Plugin management is unavailable.');
   return options.runPlugin;
+}
+
+function requireMcpRunner(options: CreateTuiProgramOptions) {
+  if (!options.runMcp) throw new Error('MCP management is unavailable.');
+  return options.runMcp;
 }
 
 function requireAcpRunner(options: CreateTuiProgramOptions) {

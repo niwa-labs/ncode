@@ -10,9 +10,9 @@ import type {
 } from './permission-core.js';
 import { resolvePermissionPath } from './path-resolver.js';
 import { readWindowsTrashExecution } from './windows-trash-execution.js';
-import { isRmCommand, parseRmTargets } from './tools/bash-permission.js';
+import { isRmCommand, parseRmTargets, resolveRmCommandPaths } from './tools/bash-permission.js';
 import { splitCommand } from './tools/bash-split.js';
-import { shellTokenize } from './tools/shell-tokenize.js';
+import { shellTokenize, shellTokenizeWithMetadata } from './tools/shell-tokenize.js';
 import { parseWindowsNativeDelete } from './tools/windows-native-delete.js';
 
 export type { ExecutionPlan } from './permission-core.js';
@@ -25,7 +25,9 @@ export type CreatePermissionExecutionPlanInput = Pick<
   'toolName' | 'input'
 > & {
   shell?: ShellFamily;
-  context?: Pick<PermissionEvaluationInput['context'], 'workingDirectory' | 'homeDir'>;
+  context?: Pick<PermissionEvaluationInput['context'], 'workingDirectory' | 'homeDir'> & {
+    platform?: NodeJS.Platform;
+  };
   rewrittenInput?: Readonly<Record<string, unknown>>;
   /**
    * Whether a delete intent must be backed by a recoverable-delete transform.
@@ -65,7 +67,9 @@ export function inferPermissionCommandIntents(
   if (input.toolName === 'bash' && typeof input.input.command === 'string') {
     const command = input.input.command;
     const segments = splitCommand(command);
-    if (segments.length > 1) {
+    // A leading inert assignment/control-flow header may leave only one
+    // executable segment. Infer from that segment, not the unsplit script.
+    if (segments.length > 0) {
       return segments.flatMap((segment) => inferBashSegmentIntent(segment, input, shell));
     }
     return inferBashSegmentIntent(command, input, shell);
@@ -162,6 +166,9 @@ function inferBashSegmentIntent(
     effectiveShell === 'cmd' || effectiveShell === 'powershell'
       ? parseWindowsNativeDelete(command, effectiveShell)
       : undefined;
+  const rmPaths = isRmCommand(command)
+    ? resolveRmCommandPaths(command, input.context, shell)
+    : undefined;
   if (nativeDelete && nativeDelete.shell === effectiveShell) {
     return [
       {
@@ -174,13 +181,13 @@ function inferBashSegmentIntent(
       },
     ];
   }
-  if (isRmCommand(command)) {
+  if (rmPaths) {
     return [
       {
         kind: 'filesystem',
         action: 'delete',
-        paths: parseRmTargets(command).map((raw) => toPathValue(raw, input)),
-        shell: effectiveShell,
+        paths: rmPaths,
+        shell,
       },
     ];
   }
@@ -296,7 +303,8 @@ function validateTransformConsistency(
   const recoverableTargets = transforms.flatMap((transform) =>
     'targets' in transform ? (transform.targets as readonly string[]) : [],
   );
-  const executedTargets = readRecoverableDeleteTargets(effectiveInput);
+  const shell = deleteIntents.every((intent) => intent.shell === 'posix') ? 'posix' : 'unknown';
+  const executedTargets = readRecoverableDeleteTargets(effectiveInput, shell);
   if (!executedTargets) {
     throw new TypeError('Recoverable-delete execution plan must execute mavis-trash.');
   }
@@ -333,6 +341,7 @@ function validateTransformConsistency(
 
 function readRecoverableDeleteTargets(
   input: Readonly<Record<string, unknown>>,
+  shell: ShellFamily,
 ): string[] | undefined {
   const command = readDataProperty(input, 'command');
   if (typeof command !== 'string') return undefined;
@@ -340,7 +349,10 @@ function readRecoverableDeleteTargets(
     const tokens = shellTokenize(segment);
     const executable = readExecutableBasename(segment, tokens[0]);
     if (executable !== 'mavis-trash' && executable !== 'mavis-trash.cmd') return [];
-    return tokens.slice(tokens[1] === '--' ? 2 : 1);
+    const executableToken = shellTokenizeWithMetadata(segment)[0];
+    return executableToken
+      ? parseRmTargets(`rm ${segment.slice(executableToken.end)}`, undefined, shell)
+      : [];
   });
   return targets.length > 0 || readWindowsTrashExecution(input) ? targets : undefined;
 }

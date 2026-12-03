@@ -35,7 +35,7 @@ const MODEL_CONTROL_ROWS = 3;
 type ModelKey = string;
 const CONNECT_CODEX_ITEM_VALUE = '\u0000connect-codex';
 const ADD_PROVIDER_ITEM_VALUE = '\u0000add-provider';
-const LEADING_OPTION_ITEM_VALUE = '\u0000leading-option';
+const LEADING_ITEM_VALUE = '\u0000leading';
 /** Favorite rows repeat a provider row, so they need a distinct list value. */
 const FAVORITE_ROW_PREFIX = '\u0000favorite\u0000';
 const FAVORITE_UPDATE_FAILED = "Couldn't update favorites. Press ctrl+s to retry.";
@@ -63,7 +63,7 @@ export class TuiModelPicker implements Component, Focusable {
   private deleteArmedFor?: string;
   /** Last delete rejection text (for example the selected-provider guard). */
   private deleteStatus?: string;
-    private favoriteKeys: ModelKey[];
+  private favoriteKeys: ModelKey[];
   private favoriteStatus: string | undefined;
   private _focused = false;
 
@@ -72,11 +72,15 @@ export class TuiModelPicker implements Component, Focusable {
     private readonly onSelectModel: (model: TuiModel, effort?: string) => void,
     private readonly onCancel: () => void,
     private readonly availability: {
+      /** Panel title; `Models` by default. */
       title?: string;
+      /** Drops the add-provider and Codex rows when the picker only chooses among configured models. */
       hideProviderActions?: boolean;
+      /** A row above the models, such as the advisor's `Off`; hidden while searching. */
       leadingOption?: {
         readonly label: string;
         readonly description?: string;
+        /** Marks the row as the current choice, as `selected` does for a model. */
         readonly selected?: boolean;
         readonly onSelect: () => void;
       };
@@ -96,7 +100,10 @@ export class TuiModelPicker implements Component, Focusable {
        */
       onDeleteProvider?: (providerId: string) => Promise<void>;
       /** Persists a favorite toggle; `false` or a rejection rolls the row back. */
-      onToggleFavorite?: (model: TuiModel, favorite: boolean) => Promise<boolean | void> | boolean | void;
+      onToggleFavorite?: (
+        model: TuiModel,
+        favorite: boolean,
+      ) => Promise<boolean | void> | boolean | void;
       requestRender?: () => void;
     } = {},
     /** Think effort already stored for the current Session, when known. */
@@ -108,10 +115,10 @@ export class TuiModelPicker implements Component, Focusable {
       .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity))
       .map(modelKey);
     const selectedModel = models.find((model) => model.selected);
-    this.selectedModelKey = selectedModel
-      ? modelKey(selectedModel)
-      : availability.leadingOption?.selected
-        ? LEADING_OPTION_ITEM_VALUE
+    this.selectedModelKey = availability.leadingOption?.selected
+      ? LEADING_ITEM_VALUE
+      : selectedModel
+        ? modelKey(selectedModel)
         : undefined;
     this.focusBeforeSearchKey = this.selectedModelKey;
     this.searchInput.setValue(initialQuery.trim());
@@ -182,11 +189,10 @@ export class TuiModelPicker implements Component, Focusable {
       this.list = this.createList();
       return;
     }
-    const query = this.searchInput.getValue();
-    if (
-      model &&
-      (matchesKey(data, 'left') || matchesKey(data, 'right'))
-    ) {
+    // Left/right always drive the focused model's reasoning control, matching
+    // the footer hint even while a search query is active. Models without one
+    // fall through, so the keys still move the search cursor.
+    if (model && (matchesKey(data, 'left') || matchesKey(data, 'right'))) {
       if (supportsTuiEffort(model)) {
         this.moveEffort(model, matchesKey(data, 'left') ? -1 : 1);
         return;
@@ -206,7 +212,7 @@ export class TuiModelPicker implements Component, Focusable {
       return;
     }
 
-    const previousQuery = query;
+    const previousQuery = this.searchInput.getValue();
     this.searchInput.handleInput(data);
     if (this.searchInput.getValue() !== previousQuery) {
       const nextQuery = this.searchInput.getValue();
@@ -265,7 +271,7 @@ export class TuiModelPicker implements Component, Focusable {
       body: [
         ...header,
         ...(this.visibleModels().length === 0 &&
-        !this.availability.leadingOption &&
+        !this.leadingOptionVisible() &&
         (this.availability.hideProviderActions ||
           (!this.availability.onAddProvider && !this.availability.codexOAuth))
           ? [chalk.hex(colors.muted)('No matching models')]
@@ -320,13 +326,10 @@ export class TuiModelPicker implements Component, Focusable {
       rollback();
       return;
     }
-    void Promise.resolve(result).then(
-      (saved) => {
-        this.pendingFavorites.delete(key);
-        if (saved === false) rollback();
-      },
-      rollback,
-    );
+    void Promise.resolve(result).then((saved) => {
+      this.pendingFavorites.delete(key);
+      if (saved === false) rollback();
+    }, rollback);
   }
 
   private contextChoice(model: TuiModel): number | undefined {
@@ -398,25 +401,21 @@ export class TuiModelPicker implements Component, Focusable {
       const model = visibleKeys.has(key) ? this.modelByKey.get(key) : undefined;
       return model ? [model] : [];
     });
+    const leading = this.leadingOptionVisible() ? this.availability.leadingOption : undefined;
     const items = [
-      ...(this.availability.leadingOption
+      ...(leading
         ? [
             {
-              value: LEADING_OPTION_ITEM_VALUE,
-              label: `${this.availability.leadingOption.selected ? '● ' : ''}${sanitizeTerminalText(this.availability.leadingOption.label)}`,
-              description: this.availability.leadingOption.description
-                ? sanitizeTerminalText(this.availability.leadingOption.description)
+              value: LEADING_ITEM_VALUE,
+              label: `${leading.selected ? '● ' : ''}${sanitizeTerminalText(leading.label)}`,
+              description: leading.description
+                ? sanitizeTerminalText(leading.description)
                 : undefined,
             },
           ]
         : []),
       ...favorites.map((model) =>
-        row(
-          model,
-          favoriteRowValue(modelKey(model)),
-          `★ Favorites · ${favorites.length}`,
-          false,
-        ),
+        row(model, favoriteRowValue(modelKey(model)), `★ Favorites · ${favorites.length}`, false),
       ),
       ...groups.flatMap((group) =>
         group.models.map((model) =>
@@ -432,7 +431,7 @@ export class TuiModelPicker implements Component, Focusable {
     if (!this.availability.hideProviderActions) {
       items.push({
         value: ADD_PROVIDER_ITEM_VALUE,
-        label: '+ Add 3rd-party provider…',
+        label: '+ Add provider…',
         description: 'Configure an API Key provider and add its models',
         groupLabel: 'Providers',
       });
@@ -453,7 +452,7 @@ export class TuiModelPicker implements Component, Focusable {
       this.focusedModelKey = item.value;
     };
     list.onSelect = (item) => {
-      if (item.value === LEADING_OPTION_ITEM_VALUE) {
+      if (item.value === LEADING_ITEM_VALUE) {
         this.availability.leadingOption?.onSelect();
         return;
       }
@@ -488,8 +487,7 @@ export class TuiModelPicker implements Component, Focusable {
     // row, so the selected favorite opens on its Favorites row at the top.
     // The leading row, when shown, is the first focusable row.
     const modelRows = items.filter(
-      (item) =>
-        item.value === LEADING_OPTION_ITEM_VALUE || this.modelByKey.has(rowModelKey(item.value)),
+      (item) => item.value === LEADING_ITEM_VALUE || this.modelByKey.has(rowModelKey(item.value)),
     );
     const target = this.focusedModelKey ?? this.selectedModelKey;
     let preferredIndex = this.focusedModelKey
@@ -507,6 +505,10 @@ export class TuiModelPicker implements Component, Focusable {
       this.focusedModelKey = modelRows[0].value;
     }
     return list;
+  }
+
+  private leadingOptionVisible(): boolean {
+    return Boolean(this.availability.leadingOption) && !this.searchInput.getValue().trim();
   }
 
   private visibleModels(): TuiModel[] {

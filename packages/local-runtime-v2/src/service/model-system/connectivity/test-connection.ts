@@ -8,6 +8,9 @@
 import type { Model, ThinkingLevel } from '@earendil-works/pi-ai';
 import { buildGoogleThinkingConfig } from '@earendil-works/pi-ai/api/google-generative-ai';
 
+import { logger } from '@mavis/shared/local-runtime-logging';
+
+import { describeFetchFailure } from './fetch-failure.js';
 import { buildProviderHeaders, providerCompletionUrl } from './provider-request.js';
 import {
   resolveMiniMaxM3ThinkingProtocol,
@@ -26,25 +29,19 @@ export interface ModelConnectionTesterOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const MAX_STREAM_RESPONSE_BYTES = 256 * 1024;
 const MAX_UPSTREAM_ERROR_CHARS = 1_200;
-
-const INVALID_RESPONSE_RESULT: ModelConnectionTestResult = {
-  ok: false,
-  errorCode: 'invalid_response',
-  errorMessage: 'Invalid response from model provider',
-};
+const MAX_GEMINI_PROBE_STREAM_CHARS = 256 * 1_024;
 
 class InvalidTestRequestError extends Error {}
 
 export class ModelConnectionTester {
   private readonly fetchImpl: typeof fetch;
-  private readonly timeoutMs: number | undefined;
+  private readonly timeoutMs: number;
   private readonly inFlight = new Map<string, Promise<ModelConnectionTestResult>>();
 
   constructor(options: ModelConnectionTesterOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutMs = options.timeoutMs;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   // One in-flight test per dedup key (provider or provider/model): concurrent
@@ -69,12 +66,13 @@ export class ModelConnectionTester {
   }
 
   private async runTest(target: ModelConnectionTestTarget): Promise<ModelConnectionTestResult> {
-    const timeoutMs = this.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    let url = '';
     try {
-      const { url, init } = buildTestRequest(target);
-      const response = await this.fetchImpl(url, { ...init, signal: controller.signal });
+      const built = buildTestRequest(target);
+      url = built.url;
+      const response = await this.fetchImpl(url, { ...built.init, signal: controller.signal });
       if (response.ok) return await validateSuccessResponse(response, target.api, target);
       if (response.status === 401 || response.status === 403) {
         return {
@@ -94,7 +92,7 @@ export class ModelConnectionTester {
         return {
           ok: false,
           errorCode: 'timeout',
-          errorMessage: `Request timed out after ${timeoutMs}ms`,
+          errorMessage: `Request timed out after ${this.timeoutMs}ms`,
         };
       }
       if (err instanceof InvalidTestRequestError) {
@@ -104,6 +102,10 @@ export class ModelConnectionTester {
           errorMessage: redactConnectionTestError(err.message, target) ?? 'Model provider error',
         };
       }
+      logger.warn(
+        { event: 'model_provider_request_failed', op: 'test', ...describeFetchFailure(err, url) },
+        'Model provider request failed',
+      );
       return { ok: false, errorCode: 'network', errorMessage: 'Network error' };
     } finally {
       clearTimeout(timer);
@@ -175,9 +177,9 @@ function normalizeProviderStatusCode(value: unknown): string | undefined {
   return value.trim() || undefined;
 }
 
-function redactConnectionTestError(
+export function redactConnectionTestError(
   value: string,
-  target: ModelConnectionTestTarget,
+  target: Pick<ModelConnectionTestTarget, 'apiKey' | 'headers'>,
 ): string | undefined {
   let message = value.replace(/\s+/gu, ' ').trim();
   const secrets = [target.apiKey, ...Object.values(target.headers ?? {})]
@@ -211,64 +213,38 @@ function resolveTestOutputLimit(target: ModelConnectionTestTarget): number {
   return configured;
 }
 
-function buildGoogleTestThinkingConfig(
-  target: ModelConnectionTestTarget,
-  maxTokens: number,
-  thinking: ReturnType<typeof resolveModelThinkingProtocol>,
-): Record<string, unknown> | undefined {
-  if (!thinking) return undefined;
-  const model: Model<'google-generative-ai'> = {
-    id: target.modelId,
-    name: target.modelId,
-    api: 'google-generative-ai',
-    provider: 'google',
-    baseUrl: target.baseUrl,
-    reasoning: true,
-    thinkingLevelMap: thinking.thinkingLevelMap,
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 200_000,
-    maxTokens,
-  };
-  const reasoning = thinking.enabled === false ? undefined : (thinking.piLevel as ThinkingLevel);
-  try {
-    const config = buildGoogleThinkingConfig(model, reasoning);
-    return config ? { ...config } : undefined;
-  } catch (err) {
-    throw new InvalidTestRequestError(err instanceof Error ? err.message : String(err));
-  }
-}
-
 function buildTestRequest(target: ModelConnectionTestTarget): { url: string; init: RequestInit } {
-  const messages = [{ role: 'user', content: 'ping' }];
-  const thinking = resolveModelThinkingProtocol(target.api, target.effort, target.modelId);
-  const requestPatch = target.minimaxM3ThinkingMode
-    ? resolveMiniMaxM3ThinkingProtocol(target.api, target.minimaxM3ThinkingMode)
-    : (thinking?.requestPatch ?? {});
+  const url = providerCompletionUrl(target.api, target.baseUrl, target.modelId);
+  const headers = buildProviderHeaders(target);
   const maxTokens = resolveTestOutputLimit(target);
   if (target.api === 'google-generative-ai') {
-    const thinkingConfig = buildGoogleTestThinkingConfig(target, maxTokens, thinking);
+    const thinkingConfig = geminiProbeThinkingConfig(target, maxTokens);
     return {
-      url: providerCompletionUrl(target.api, target.baseUrl, target.modelId),
+      url,
       init: {
         method: 'POST',
-        headers: buildProviderHeaders(target),
+        headers,
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
           generationConfig: {
             maxOutputTokens: maxTokens,
-            ...(thinkingConfig ? { thinkingConfig } : {}),
+            ...(thinkingConfig && { thinkingConfig }),
           },
         }),
       },
     };
   }
+  const messages = [{ role: 'user', content: 'ping' }];
+  const thinking = resolveModelThinkingProtocol(target.api, target.effort, target.modelId);
+  const requestPatch = target.minimaxM3ThinkingMode
+    ? resolveMiniMaxM3ThinkingProtocol(target.api, target.minimaxM3ThinkingMode)
+    : (thinking?.requestPatch ?? {});
   if (target.api === 'anthropic-messages') {
     return {
-      url: providerCompletionUrl(target.api, target.baseUrl),
+      url,
       init: {
         method: 'POST',
-        headers: buildProviderHeaders(target),
+        headers,
         body: JSON.stringify({
           model: target.modelId,
           max_tokens: maxTokens,
@@ -281,10 +257,10 @@ function buildTestRequest(target: ModelConnectionTestTarget): { url: string; ini
   }
   if (target.api === 'openai-responses') {
     return {
-      url: providerCompletionUrl(target.api, target.baseUrl),
+      url,
       init: {
         method: 'POST',
-        headers: buildProviderHeaders(target),
+        headers,
         body: JSON.stringify({
           model: target.modelId,
           input: 'ping',
@@ -296,10 +272,10 @@ function buildTestRequest(target: ModelConnectionTestTarget): { url: string; ini
     };
   }
   return {
-    url: providerCompletionUrl(target.api, target.baseUrl),
+    url,
     init: {
       method: 'POST',
-      headers: buildProviderHeaders(target),
+      headers,
       body: JSON.stringify({
         model: target.modelId,
         max_tokens: maxTokens,
@@ -311,13 +287,48 @@ function buildTestRequest(target: ModelConnectionTestTarget): { url: string; ini
   };
 }
 
+/**
+ * Gemini thinking is not a request patch: Pi's Google transport derives
+ * `thinkingConfig` from the resolved model and level. Rebuild the same model
+ * fields the resolver produces so the probe sends what a real turn sends.
+ */
+function geminiProbeThinkingConfig(
+  target: ModelConnectionTestTarget,
+  maxTokens: number,
+): Record<string, unknown> | undefined {
+  const thinking = resolveModelThinkingProtocol(target.api, target.effort, target.modelId);
+  if (!thinking) return undefined;
+  const enabled = thinking.enabled !== false;
+  const model: Model<'google-generative-ai'> = {
+    id: target.modelId,
+    name: target.modelId,
+    api: 'google-generative-ai',
+    provider: 'byok-probe',
+    baseUrl: target.baseUrl,
+    reasoning: true,
+    thinkingLevelMap: thinking.thinkingLevelMap,
+    input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 0,
+    maxTokens,
+  };
+  const reasoning =
+    enabled && thinking.piLevel !== 'off' ? (thinking.piLevel as ThinkingLevel) : undefined;
+  try {
+    const config = buildGoogleThinkingConfig(model, reasoning);
+    return config ? { ...config } : undefined;
+  } catch (err) {
+    throw new InvalidTestRequestError(err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function validateSuccessResponse(
   response: Response,
   api: ModelProviderTestApi,
   target: ModelConnectionTestTarget,
 ): Promise<ModelConnectionTestResult> {
   if (api === 'google-generative-ai') {
-    return validateGoogleResponse(response, target);
+    return validateGeminiStreamResponse(response, target);
   }
   const payload = await readJsonBody(response);
   const providerError = extractExplicitProviderErrorReason(readRecord(payload));
@@ -328,207 +339,165 @@ async function validateSuccessResponse(
       errorMessage: redactConnectionTestError(providerError, target) ?? 'Model provider error',
     };
   }
-  if (api === 'anthropic-messages' && isMessagesResponse(payload)) {
+  if (SUCCESS_RESPONSE_SHAPES[api](payload)) {
     return { ok: true };
   }
-  if (api === 'openai-completions' && isOpenAiChatCompletionsResponse(payload)) {
-    return { ok: true };
-  }
-  if (api === 'openai-responses' && isOpenAiResponsesResponse(payload)) {
-    return { ok: true };
-  }
-  return INVALID_RESPONSE_RESULT;
+  return invalidProviderResponse();
 }
 
-async function validateGoogleResponse(
-  response: Response,
-  target: ModelConnectionTestTarget,
-): Promise<ModelConnectionTestResult> {
-  const contentType = response.headers?.get('content-type')?.toLowerCase() ?? '';
-  if (contentType.includes('text/event-stream')) {
-    return validateGoogleSseStream(response, target);
-  }
-  return validateGoogleFallbackBody(response, target);
+function invalidProviderResponse(): ModelConnectionTestResult {
+  return {
+    ok: false,
+    errorCode: 'invalid_response',
+    errorMessage: 'Invalid response from model provider',
+  };
 }
 
-function evaluateGooglePayload(
+function inspectGeminiProbePayload(
   payload: unknown,
   target: ModelConnectionTestTarget,
 ): ModelConnectionTestResult | undefined {
-  if (Array.isArray(payload)) {
-    for (const item of payload) {
-      const evaluated = evaluateGooglePayload(item, target);
-      if (evaluated) return evaluated;
+  const items = Array.isArray(payload) ? payload : [payload];
+  for (const item of items) {
+    const providerError = extractExplicitProviderErrorReason(readRecord(item));
+    if (providerError) {
+      return {
+        ok: false,
+        errorCode: 'provider_error',
+        errorMessage: redactConnectionTestError(providerError, target) ?? 'Model provider error',
+      };
     }
-    return undefined;
-  }
-  const record = readRecord(payload);
-  const providerError = extractExplicitProviderErrorReason(record);
-  if (providerError) {
-    return {
-      ok: false,
-      errorCode: 'provider_error',
-      errorMessage: redactConnectionTestError(providerError, target) ?? 'Model provider error',
-    };
-  }
-  if (Array.isArray(record.candidates)) {
-    return { ok: true };
+    if (isGeminiGenerateContentResponse(item)) {
+      return { ok: true };
+    }
   }
   return undefined;
 }
 
-function evaluateSseEventData(
-  dataLines: readonly string[],
+function inspectGeminiSseBlock(
+  block: string,
+  target: ModelConnectionTestTarget,
+): { sawDataLine: boolean; verdict?: ModelConnectionTestResult } {
+  const dataLines: string[] = [];
+  for (const line of block.split(/\r?\n/u)) {
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice('data:'.length).trimStart());
+    }
+  }
+  if (dataLines.length === 0) return { sawDataLine: false };
+  const joined = dataLines.join('\n').trim();
+  if (!joined || joined === '[DONE]') return { sawDataLine: true };
+  try {
+    return {
+      sawDataLine: true,
+      verdict: inspectGeminiProbePayload(JSON.parse(joined), target),
+    };
+  } catch {
+    return { sawDataLine: true };
+  }
+}
+
+async function cancelStreamReaderQuietly(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<void> {
+  try {
+    await reader.cancel();
+  } catch {
+    // Closing an already-settled or aborted stream is harmless.
+  }
+}
+
+/**
+ * Gemini probes `streamGenerateContent?alt=sse` — the same endpoint real turns
+ * hit — and cancels the stream as soon as the first valid `candidates` event
+ * arrives. Plain JSON responses from gateways that buffer or ignore `alt=sse`
+ * are accepted as well.
+ */
+interface GeminiProbeStreamState {
+  raw: string;
+  pendingSse: string;
+  sawSseDataLine: boolean;
+}
+
+function consumeGeminiProbeChunk(
+  state: GeminiProbeStreamState,
+  chunk: string,
   target: ModelConnectionTestTarget,
 ): ModelConnectionTestResult | undefined {
-  if (dataLines.length === 0) return undefined;
-  const raw = dataLines.join('\n').trim();
-  if (!raw || raw === '[DONE]') return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return undefined;
+  state.raw += chunk;
+  state.pendingSse += chunk;
+  const blocks = state.pendingSse.split(/\r?\n\r?\n/u);
+  state.pendingSse = blocks.pop() ?? '';
+  for (const block of blocks) {
+    const { sawDataLine, verdict } = inspectGeminiSseBlock(block, target);
+    if (sawDataLine) state.sawSseDataLine = true;
+    if (verdict) return verdict;
   }
-  return evaluateGooglePayload(parsed, target);
+  if (state.raw.length > MAX_GEMINI_PROBE_STREAM_CHARS) {
+    return invalidProviderResponse();
+  }
+  return undefined;
 }
 
-async function validateGoogleSseStream(
+function finalizeGeminiProbeBuffer(
+  state: GeminiProbeStreamState,
+  target: ModelConnectionTestTarget,
+): ModelConnectionTestResult {
+  if (state.pendingSse.trim()) {
+    const { sawDataLine, verdict } = inspectGeminiSseBlock(state.pendingSse, target);
+    if (sawDataLine) state.sawSseDataLine = true;
+    if (verdict) return verdict;
+  }
+  if (!state.sawSseDataLine && state.raw.trim()) {
+    try {
+      return (
+        inspectGeminiProbePayload(JSON.parse(state.raw.trim()), target) ?? invalidProviderResponse()
+      );
+    } catch {
+      return invalidProviderResponse();
+    }
+  }
+  return invalidProviderResponse();
+}
+
+async function readGeminiProbeStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  target: ModelConnectionTestTarget,
+): Promise<ModelConnectionTestResult> {
+  const decoder = new TextDecoder('utf-8');
+  const state: GeminiProbeStreamState = { raw: '', pendingSse: '', sawSseDataLine: false };
+  for (;;) {
+    const { value, done } = await reader.read();
+    const chunk = value ? decoder.decode(value, { stream: !done }) : decoder.decode();
+    const verdict = chunk ? consumeGeminiProbeChunk(state, chunk, target) : undefined;
+    if (verdict) {
+      await cancelStreamReaderQuietly(reader);
+      return verdict;
+    }
+    if (done) return finalizeGeminiProbeBuffer(state, target);
+  }
+}
+
+async function validateGeminiStreamResponse(
   response: Response,
   target: ModelConnectionTestTarget,
 ): Promise<ModelConnectionTestResult> {
-  if (!response.body) {
-    return validateGoogleFallbackBody(response, target);
-  }
+  if (!response.body) return invalidProviderResponse();
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let totalBytes = 0;
-  let buffer = '';
-  let dataLines: string[] = [];
-  let finished = false;
-
-  const cancelReader = async (): Promise<void> => {
-    if (finished) return;
-    finished = true;
-    await reader.cancel().catch(() => undefined);
-  };
-
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (value) {
-        totalBytes += value.byteLength;
-        if (totalBytes > MAX_STREAM_RESPONSE_BYTES) {
-          await cancelReader();
-          return INVALID_RESPONSE_RESULT;
-        }
-        buffer += decoder.decode(value, { stream: true });
-      }
-      if (done) {
-        finished = true;
-        buffer += decoder.decode();
-      }
-
-      const lines = buffer.split(/\r?\n/u);
-      buffer = done ? '' : (lines.pop() ?? '');
-      for (const line of lines) {
-        if (line === '') {
-          const outcome = evaluateSseEventData(dataLines, target);
-          dataLines = [];
-          if (outcome) {
-            await cancelReader();
-            return outcome;
-          }
-          continue;
-        }
-        if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      }
-
-      if (done) {
-        return evaluateSseEventData(dataLines, target) ?? INVALID_RESPONSE_RESULT;
-      }
-    }
+    return await readGeminiProbeStream(reader, target);
   } catch (err) {
-    await cancelReader();
     if (isAbortError(err)) throw err;
-    return INVALID_RESPONSE_RESULT;
-  } finally {
-    reader.releaseLock();
+    return invalidProviderResponse();
   }
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
-  if (!response.body) {
-    if (typeof response.text === 'function') {
-      const text = await response.text();
-      return Buffer.byteLength(text, 'utf8') <= maxBytes ? text : undefined;
-    }
-    return undefined;
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let totalBytes = 0;
-  let text = '';
-  let finished = false;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (value) {
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          finished = true;
-          await reader.cancel().catch(() => undefined);
-          return undefined;
-        }
-        text += decoder.decode(value, { stream: true });
-      }
-      if (done) {
-        finished = true;
-        text += decoder.decode();
-        return text;
-      }
-    }
-  } catch (err) {
-    if (!finished) await reader.cancel().catch(() => undefined);
-    throw err;
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-async function validateGoogleFallbackBody(
-  response: Response,
-  target: ModelConnectionTestTarget,
-): Promise<ModelConnectionTestResult> {
-  if (!response.body && typeof response.text !== 'function') {
-    const payload = await readJsonBody(response);
-    return evaluateGooglePayload(payload, target) ?? INVALID_RESPONSE_RESULT;
-  }
-  const raw = await readBoundedText(response, MAX_STREAM_RESPONSE_BYTES);
-  if (raw === undefined) return INVALID_RESPONSE_RESULT;
-  const trimmed = raw.trim();
-  if (!trimmed) return INVALID_RESPONSE_RESULT;
-  try {
-    const parsed = JSON.parse(trimmed);
-    return evaluateGooglePayload(parsed, target) ?? INVALID_RESPONSE_RESULT;
-  } catch {
-    let dataLines: string[] = [];
-    for (const line of raw.split(/\r?\n/u)) {
-      if (line === '') {
-        const outcome = evaluateSseEventData(dataLines, target);
-        dataLines = [];
-        if (outcome) return outcome;
-        continue;
-      }
-      if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    return evaluateSseEventData(dataLines, target) ?? INVALID_RESPONSE_RESULT;
-  }
-}
+const SUCCESS_RESPONSE_SHAPES: Record<ModelProviderTestApi, (payload: unknown) => boolean> = {
+  'anthropic-messages': isMessagesResponse,
+  'openai-completions': isOpenAiChatCompletionsResponse,
+  'openai-responses': isOpenAiResponsesResponse,
+  'google-generative-ai': isGeminiGenerateContentResponse,
+};
 
 async function readJsonBody(response: Response): Promise<unknown> {
   try {
@@ -556,6 +525,10 @@ function isOpenAiChatCompletionsResponse(payload: unknown): boolean {
 function isOpenAiResponsesResponse(payload: unknown): boolean {
   const data = readRecord(payload);
   return data.object === 'response' && typeof data.id === 'string' && Array.isArray(data.output);
+}
+
+function isGeminiGenerateContentResponse(payload: unknown): boolean {
+  return Array.isArray(readRecord(payload).candidates);
 }
 
 function readRecord(value: unknown): Record<string, unknown> {

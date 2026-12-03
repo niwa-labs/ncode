@@ -1,12 +1,8 @@
-import path from 'node:path';
-
 import {
-  acknowledgeConfigIssues,
-  formatConfigIssueNotice,
-  inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
   sessionMcpOnlyFromEnv,
+  type ConfigIssue,
 } from '@mavis/config';
 
 import { loadTuiRuntimeConfig } from '../headless/config.js';
@@ -17,6 +13,7 @@ import { runTuiExec } from '../headless/runner.js';
 import { prepareTuiDataDir } from '../runtime/data-dir.js';
 import { createTuiRuntime, shutdownTuiRuntime } from '../runtime/lifecycle.js';
 import { resolveTuiServerMode } from '../runtime/remote-host.js';
+import { formatConfigIssueNotice } from '../tui/features/config-issues/notice.js';
 
 type TuiTerminationSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP';
 
@@ -32,11 +29,19 @@ export interface RunTuiExecCommandDependencies {
   readonly resolveInvocation?: typeof resolveTuiExecInvocation;
   readonly resolveDataDir?: () => string | Promise<string>;
   readonly loadConfig?: typeof loadTuiRuntimeConfig;
-  readonly inspectConfigIssues?: typeof inspectConfigIssues;
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly runExec?: typeof runTuiExec;
   readonly readStdin?: (signal: AbortSignal) => Promise<string>;
+  /**
+   * Problems in the profile config.yaml, printed on stderr when no --config is
+   * given. Never acknowledged here: stderr may go unread, so a lost-settings
+   * notice stays for the Desktop window or the TUI.
+   */
+  readonly readConfigIssues?: () => Promise<{
+    issues: readonly ConfigIssue[];
+    configPath?: string;
+  }>;
 }
 
 export async function runTuiExecCommand(
@@ -50,11 +55,11 @@ export async function runTuiExecCommand(
   const resolveInvocation = dependencies.resolveInvocation ?? resolveTuiExecInvocation;
   const resolveDataDir = dependencies.resolveDataDir ?? prepareTuiDataDir;
   const loadConfig = dependencies.loadConfig ?? loadTuiRuntimeConfig;
-  const inspectIssues = dependencies.inspectConfigIssues ?? inspectConfigIssues;
   const createRuntime = dependencies.createRuntime ?? createTuiRuntime;
   const shutdownRuntime = dependencies.shutdownRuntime ?? shutdownTuiRuntime;
   const runExec = dependencies.runExec ?? runTuiExec;
   const readStdin = dependencies.readStdin ?? readTuiStdinToEnd;
+  const readConfigIssues = dependencies.readConfigIssues ?? readProfileConfigIssues;
   const invocationController = new AbortController();
   const cancelInvocation = () => invocationController.abort();
   const assertNotCancelled = () => {
@@ -78,19 +83,8 @@ export async function runTuiExecCommand(
     const explicitConfig = invocation.configPath
       ? await loadConfig(invocation.configPath, { dataDir })
       : undefined;
+    if (!explicitConfig) await noticeProfileConfigIssues(readConfigIssues, writeError);
     assertNotCancelled();
-    // The notice is advisory: reading it must never stop the invocation.
-    try {
-      const configPath = invocation.configPath ?? path.join(dataDir, 'config.yaml');
-      const issues = explicitConfig?.configIssues ?? inspectIssues(configPath, dataDir);
-      const notice = formatConfigIssueNotice(issues, configPath);
-      if (notice) {
-        writeError(`${notice}\n`);
-        acknowledgeConfigIssues(configPath, issues);
-      }
-    } catch {
-      // Ignore a failing writer or reader.
-    }
     if (invocation.noBuiltinTools) {
       // The runtime reads the mode from the environment (NO_BUILTIN_TOOLS_ENV),
       // so the flag's whole job is to publish it before the runtime exists.
@@ -138,8 +132,8 @@ export async function runTuiExecCommand(
         attachments: invocation.attachments,
         format: invocation.format,
         ...(invocation.model ? { model: invocation.model } : {}),
-        ...(invocation.advisor ? { advisor: invocation.advisor } : {}),
         ...(invocation.effort ? { effort: invocation.effort } : {}),
+        ...(invocation.advisor ? { advisor: invocation.advisor } : {}),
         ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
         continueSession: invocation.continueSession,
         permission: invocation.permission,
@@ -237,4 +231,31 @@ function readNextStdinChunk(
       },
     );
   });
+}
+
+/**
+ * Headless runs have no window or transcript; stderr is the only place to say
+ * that the profile config.yaml was partly or wholly replaced by defaults.
+ * Advisory: failing to read or print it never fails the run.
+ */
+async function noticeProfileConfigIssues(
+  readConfigIssues: NonNullable<RunTuiExecCommandDependencies['readConfigIssues']>,
+  writeError: (value: string) => void,
+): Promise<void> {
+  try {
+    const loaded = await readConfigIssues();
+    const notice = formatConfigIssueNotice(loaded.issues, loaded.configPath);
+    if (!notice) return;
+    writeError(`${notice}\n`);
+  } catch {
+    // Advisory only.
+  }
+}
+
+async function readProfileConfigIssues(): Promise<{
+  issues: readonly ConfigIssue[];
+  configPath: string;
+}> {
+  const { issues, configPath } = (await import('@mavis/config')).readProfileConfigNotice();
+  return { issues, configPath };
 }

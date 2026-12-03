@@ -94,7 +94,6 @@ function redirectedRequestInit(request: Request, status: number, headers: Header
     redirect: 'manual',
   };
 }
-
 function mergeHeaders(
   configHeaders?: Record<string, string>,
   extraHeaders?: Record<string, string>,

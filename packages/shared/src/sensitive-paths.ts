@@ -1,3 +1,5 @@
+import { Minimatch } from 'minimatch';
+
 /**
  * Sensitive-file deny-list shared by the desktop and cloud rg-based tools
  * (grep / glob) and by Desktop Main, which never writes these files from an SSH host to
@@ -61,39 +63,25 @@ export const SENSITIVE_GLOB_EXCLUDES = [
   ...SECRET_GLOB_EXCLUDES,
 ] as const;
 
-const SENSITIVE_DIR_SEGMENTS = new Set([
-  '.git',
-  '.svn',
-  '.hg',
-  '.bzr',
-  '.jj',
-  '.sl',
-  '.ssh',
-  '.aws',
-  '.kube',
-]);
-
-const SENSITIVE_FILE_EXACT = new Set([
-  '.env',
-  '.npmrc',
-  'id_rsa',
-  'id_dsa',
-  'id_ecdsa',
-  'id_ed25519',
-]);
-
-const SENSITIVE_FILE_PATTERN = /^(?:\.env\..*|.*\.(?:key|pem|p12|pfx))$/i;
+/**
+ * Compiled once: Workspace indexing checks every inventory path, and compiling
+ * the globs per call made a 10k-file scan block the runtime for seconds.
+ */
+const SENSITIVE_PATH_MATCHERS = LOCAL_SENSITIVE_GLOB_EXCLUDES.map((exclude) => {
+  const pattern = exclude.slice(1);
+  return {
+    perSegment: !pattern.includes('/'),
+    matcher: new Minimatch(pattern, { dot: true, nocase: true }),
+  };
+});
 
 /** Whether `path` (absolute or relative, either separator) is VCS metadata or a secret. */
 export function isSensitivePath(path: string): boolean {
   const normalized = path.replaceAll('\\', '/').replace(/\/$/, '');
   const segments = normalized.split('/').filter(Boolean);
-  return segments.some((segment) => {
-    const lower = segment.toLowerCase();
-    return (
-      SENSITIVE_DIR_SEGMENTS.has(lower) ||
-      SENSITIVE_FILE_EXACT.has(lower) ||
-      SENSITIVE_FILE_PATTERN.test(segment)
-    );
-  });
+  return SENSITIVE_PATH_MATCHERS.some(({ perSegment, matcher }) =>
+    perSegment
+      ? segments.some((segment) => matcher.match(segment))
+      : matcher.match(normalized) || matcher.match(`${normalized}/__mavis_sensitive_root_probe__`),
+  );
 }

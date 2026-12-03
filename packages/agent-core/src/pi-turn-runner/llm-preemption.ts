@@ -1,10 +1,10 @@
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import {
+  streamSimple,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
-} from '@earendil-works/pi-ai';
-import { streamSimple } from '@earendil-works/pi-ai/compat';
+} from '@earendil-works/pi-ai/compat';
 import type { PiBeforeLlmCallAppendMessage } from './hooks.js';
 import { readTurnRequestPhase, type TurnRequestPhase } from './turn-timing.js';
 

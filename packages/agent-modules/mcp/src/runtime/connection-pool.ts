@@ -35,10 +35,8 @@ import {
   type McpClientOptions,
   McpClient,
   type McpRequestOptions,
+  McpTimeoutError,
   type McpTransport,
-  type ReadResourceResult,
-  type Resource,
-  type ResourceTemplate,
   type Tool,
 } from '@earendil-works/pi-mcp';
 import { findMcpAuthRequiredError } from '../oauth.js';
@@ -104,6 +102,33 @@ export interface McpConnectionPoolOptions {
       onStderrChunk?: (chunk: string) => void;
     },
   ) => McpTransport;
+}
+
+/** Raised when a call is cancelled before the MCP request is dispatched. */
+export class McpToolCallNotDispatchedError extends Error {
+  constructor(serverName: string, toolName: string) {
+    super(`MCP tool call aborted before dispatch: ${serverName}/${toolName}`);
+    this.name = 'McpToolCallNotDispatchedError';
+  }
+}
+
+/**
+ * The call was dispatched and the server did not answer within its timeout (the pool's own bound
+ * or the client request timeout), while the caller's signal was not aborted. The tool may have run.
+ */
+export class McpToolCallTimeoutError extends Error {
+  constructor(
+    serverName: string,
+    toolName: string,
+    readonly timeoutMs: number,
+    options?: ErrorOptions,
+  ) {
+    super(
+      `MCP tool call failed: MCP tool call "${toolName}" on "${serverName}" timed out after ${timeoutMs}ms`,
+      options,
+    );
+    this.name = 'McpToolCallTimeoutError';
+  }
 }
 
 class Semaphore {
@@ -303,7 +328,7 @@ export class McpConnectionPool {
     // would otherwise sit until an in-flight callTool releases it — turning an
     // "immediate cancel" into "wait for the head of the queue to finish".
     if (options?.signal?.aborted) {
-      throw new Error(`MCP tool call aborted before dispatch: ${serverName}/${toolName}`);
+      throw new McpToolCallNotDispatchedError(serverName, toolName);
     }
     // Abortable acquire: while queued behind an in-flight long-running call
     // (e.g. `image_synthesize`), an abort on `options.signal` splices this
@@ -318,7 +343,7 @@ export class McpConnectionPool {
       // Normalise to the same wire-shape as the other pre-dispatch aborts so
       // callers see a consistent "aborted before dispatch" surface regardless
       // of whether the abort landed on the pre-check or on the queue splice.
-      throw new Error(`MCP tool call aborted before dispatch: ${serverName}/${toolName}`);
+      throw new McpToolCallNotDispatchedError(serverName, toolName);
     }
     // Metrics cover DISPATCHED calls only (permit acquired): the pre-acquire
     // abort short-circuits above never reached a connection and are pure
@@ -329,7 +354,7 @@ export class McpConnectionPool {
     const startMs = Date.now();
     try {
       if (options?.signal?.aborted) {
-        throw new Error(`MCP tool call aborted before dispatch: ${serverName}/${toolName}`);
+        throw new McpToolCallNotDispatchedError(serverName, toolName);
       }
       const conn = await this.ensureConnection(serverName, connectionKey, tokenOverrides);
       conn.lastUsed = Date.now();
@@ -343,7 +368,7 @@ export class McpConnectionPool {
         // bookkeeping: it rejects the promise and sends a
         // `notifications/cancelled` frame, so an aborted turn stops waiting on
         // the remote MCP server instantly instead of ticking down the pool
-        // timeout. `timeout` is still honoured as a belt-and-suspenders bound.
+        // timeout. `timeoutMs` is still honoured as a belt-and-suspenders bound.
         const result = await client.callTool(toolName, args, {
           timeoutMs,
           ...(options?.signal ? { signal: options.signal } : {}),
@@ -367,6 +392,9 @@ export class McpConnectionPool {
             `MCP tool call failed: MCP server "${serverName}" requires sign-in (run /mcp to sign in)`,
             { cause: err },
           );
+        }
+        if (!options?.signal?.aborted && isToolCallTimeout(err)) {
+          throw new McpToolCallTimeoutError(serverName, toolName, timeoutMs, { cause: err });
         }
         // Upstream 0.7.2 call-error classification: attach the machine-readable
         // reason (JSON-RPC code / innermost cause) without altering the rendered
@@ -652,7 +680,14 @@ export class McpConnectionPool {
           // and surface that to the caller of THIS `ensureConnection` as a
           // disconnected error rather than handing back a stale child.
           await closeConnectionSafely(connection, this.logger, serverName);
-          throw new Error(`MCP server "${serverName}" was disconnected while connecting`);
+          throw (
+            connection.lastAuthFailure ??
+            new Error(`MCP server "${serverName}" was disconnected while connecting`)
+          );
+        }
+        if (connection.lastAuthFailure) {
+          await closeConnectionSafely(connection, this.logger, serverName);
+          throw connection.lastAuthFailure;
         }
         this.connections.set(connectionKey, connection);
         return connection;
@@ -727,6 +762,7 @@ export class McpConnectionPool {
       throw new Error(`MCP server "${serverName}" is disabled`);
     }
 
+    let connection: McpConnection | null = null;
     const transportOverrides = { ...(tokenOverrides ?? {}) };
     delete transportOverrides.serverOverride;
     const authProvider = this.resolveAuthProvider(tokenOverrides);
@@ -751,7 +787,6 @@ export class McpConnectionPool {
       ],
     };
 
-    let connection: McpConnection | null = null;
     const connectStartedAtMs = Date.now();
     this.logger.info(`Connecting MCP server`, {
       serverName,
@@ -1101,11 +1136,22 @@ async function closeConnectionSafely(
   }
 }
 
+/** Raised by `withTimeout` when the pool's own bound fires. */
+class PoolTimeoutError extends Error {}
+
+function isToolCallTimeout(error: unknown): boolean {
+  return (
+    error instanceof PoolTimeoutError ||
+    error instanceof McpTimeoutError ||
+    (error instanceof Error && error.name === 'McpTimeoutError')
+  );
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   if (ms <= 0 || !Number.isFinite(ms)) return promise;
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(message));
+      reject(new PoolTimeoutError(message));
     }, ms);
     promise.then(
       (value) => {

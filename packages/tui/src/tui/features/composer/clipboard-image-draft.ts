@@ -5,50 +5,12 @@ import {
   type TuiClipboardImageLease,
 } from '../../../host/clipboard-image.js';
 import type { TuiTextClipboardReader } from '../../../host/clipboard-text.js';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createTuiPastedTextLease } from '../../../host/pasted-text-attachment.js';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
-const PASTED_TEXT_FILE_NAME = 'pasted-text.txt';
-
-export async function createPastedTextLease(
-  text: string,
-  options: { readonly tempRoot?: string } = {},
-): Promise<TuiClipboardImageLease> {
-  const directory = await mkdtemp(join(options.tempRoot ?? tmpdir(), 'minimax-code-clipboard-'));
-  const filePath = join(directory, PASTED_TEXT_FILE_NAME);
-  let disposed = false;
-  const dispose = async (): Promise<void> => {
-    if (disposed) return;
-    disposed = true;
-    await rm(directory, { force: true, recursive: true });
-  };
-  try {
-    await writeFile(filePath, text, { encoding: 'utf8', mode: 0o600 });
-  } catch (error) {
-    await dispose().catch(() => undefined);
-    throw error;
-  }
-  return {
-    attachment: {
-      type: 'file',
-      filePath,
-      fileName: PASTED_TEXT_FILE_NAME,
-      mimeType: 'text/plain',
-      sizeBytes: Buffer.byteLength(text, 'utf8'),
-      pastedText: summarizePastedText(text),
-    },
-    dispose,
-  };
-}
-
-function summarizePastedText(text: string): { readonly lineCount: number; readonly charCount: number } {
-  return {
-    lineCount: text.split('\n').length,
-    charCount: text.length,
-  };
-}
+export { createTuiPastedTextLease as createPastedTextLease };
 
 export type ClipboardImageReader = (signal?: AbortSignal) => Promise<TuiClipboardImageLease>;
 
@@ -73,7 +35,7 @@ export class ClipboardImageDraft {
       attachment: TuiAttachment,
     ) => Promise<TuiClipboardImageLease | undefined>,
     private readonly draftRecoveryDataDir?: string,
-    private readonly createPastedTextLeaseFn?: (text: string) => Promise<TuiClipboardImageLease>,
+    private readonly createPastedTextLease?: (text: string) => Promise<TuiClipboardImageLease>,
   ) {}
 
   async paste(callbacks: ClipboardImagePasteCallbacks): Promise<void> {
@@ -135,12 +97,16 @@ export class ClipboardImageDraft {
     return true;
   }
 
+  /**
+   * Saves a long paste as a text file attachment. `onPasted` returning false releases the
+   * file. A write failure rejects so the caller can keep the text inline instead.
+   */
   async attachPastedText(
     text: string,
-    onAttached: (attachment: TuiAttachment) => boolean,
+    onPasted: (attachment: TuiAttachment) => boolean,
   ): Promise<boolean> {
-    const lease = await (this.createPastedTextLeaseFn ?? createPastedTextLease)(text);
-    if (onAttached(lease.attachment)) {
+    const lease = await (this.createPastedTextLease ?? createTuiPastedTextLease)(text);
+    if (onPasted(lease.attachment)) {
       this.pendingDisposals.set(lease.attachment.filePath, lease.dispose);
       return true;
     }

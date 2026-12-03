@@ -83,6 +83,7 @@ export interface LocalRuntimeConfig {
   advisor?: AdvisorConfig;
   defaultAdvisor?: DefaultAdvisorConfig;
   permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | 'off';
+  smartCleanup?: Config['smartCleanup'];
   /** Permission policy rollout; omitted local views inherit the config default. */
   permission?: Partial<Config['permission']>;
   dataDir: string;
@@ -97,7 +98,6 @@ export interface LocalRuntimeConfig {
   asr?: Partial<AsrConfig>;
   contentReview?: Config['contentReview'];
   review?: Config['review'];
-  smartCleanup?: Config['smartCleanup'];
   storageRetention?: Config['storageRetention'];
   worktreeRefreshBeforeCreate?: boolean;
   /** Read-only projection. Sandbox writes use the dedicated transaction endpoint. */

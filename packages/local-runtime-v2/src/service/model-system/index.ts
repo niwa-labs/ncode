@@ -1,15 +1,18 @@
 export type {
   ApiKeyDraft,
+  ApiKeyDraftView,
   ApiKeyInfo,
   ApiKeyProbeResult,
   ApiKeyRestReason,
   ApiKeyRestState,
+  ApiKeyView,
   LocalByokProviderConfig,
   ByokProviderPresetView,
   LocalBetaConfig,
   LocalConversationRuntimeConfig,
   LocalCustomProviderConfig,
   LocalCustomProvidersConfig,
+  LocalDefaultAdvisorConfig,
   LocalMinimaxApiConfig,
   LocalModelConfig,
   LocalModelResolveInput,
@@ -20,7 +23,6 @@ export type {
   LocalModelsConfig,
   LocalProviderConfig,
   LocalProviderOptions,
-  LocalRuntimeAuthContext,
   LocalRuntimeConfig,
   ModelSystemConfigPort,
   LocalModelProviderServiceDeps,
@@ -32,12 +34,19 @@ export type {
   UserModelInputView,
   UserModelProviderCandidateView,
 } from './contracts.js';
-export { LocalModelProviderError } from './contracts.js';
+export type { LocalRuntimeAuthContext } from '../../infra/config/auth-context.js';
+export {
+  LocalModelProviderError,
+  ModelLoginRequiredError,
+  modelLoginRequiredMessage,
+} from './contracts.js';
+export { normalizeProviderIdentityBaseUrl, isApiKeyProvider } from './provider-identity.js';
 export {
   createLocalModelSystemConfigPort,
   initializeModelSystem,
   type InitializeModelSystemOptions,
   type ModelSystemOwner,
+  type RankModelsByRecency,
 } from './initialize.js';
 export * from './codex-oauth.js';
 export {
@@ -89,20 +98,25 @@ export {
 } from './resolution/byok-key-rotation.js';
 export {
   LocalModelResolver,
-  lookupLocalModelLimits,
   resolveLocalProviderCredentials,
 } from './resolution/local-model-resolver.js';
 export {
+  lookupLocalCatalogModel,
+  lookupLocalModelLimits,
+} from '../../infra/config/model-catalog.js';
+export {
   capabilitiesFromModelConfig,
+  isGeminiRejectedEffort,
   isMiniMaxM3ModelId,
   isMiniMaxM3ThinkingMode,
   MINIMAX_M3_MODEL_ID,
   modelLimitsFromConfig,
   modelRefForModel,
+  withMinimumModelThinking,
   normalizeModelThinkingEffort,
   normalizeModelThinkingEffortOptions,
   resolveMiniMaxM3ThinkingProtocol,
-  resolveModelThinkingMiddleEffort,
+  resolveDefaultThinkingEffort,
   resolveModelThinkingProtocol,
   resolveThinkingLevel,
   type MiniMaxM3ThinkingMode,
@@ -110,6 +124,7 @@ export {
 } from './resolution/model-ref.js';
 export {
   AgentModelSelectionError,
+  canonicalSelectionModelKey,
   resolveBuiltinAgentModelGroup,
   resolveEffectiveAgentModelSelection,
   previewAgentModelSelection,
@@ -120,9 +135,19 @@ export {
   type ResolvedAgentModelSelection,
 } from './catalog/agent-model-selection.js';
 export {
+  isAdvisorReleased,
+  readAdvisorSelection,
+  readStoredAdvisorSelection,
+  validateAdvisorModel,
+  type AdvisorModelSelectionInput,
+  type ResolvedAdvisorModel,
+} from './catalog/advisor-selection.js';
+export {
   formatModelKey,
+  formatRuntimeModelIdentity,
   parseSourceQualifiedModelKey,
   parseProviderId,
+  readRuntimeModelId,
 } from './resolution/model-key.js';
 
 export type { ManagedModelParameterSnapshot } from './resolution/model-ref.js';
@@ -133,9 +158,13 @@ export {
   OfficialModelConfigSync,
   resolveOfficialModelConfigUrl,
 } from './official-model-config-sync.js';
+export { MANAGED_PROVIDER_API_KEY_PLACEHOLDER } from './resolution/local-model-resolver.js';
+export { normalizeLocalFileApiCapabilities } from './resolution/file-api-capabilities.js';
+export { resolveProviderInputLimit } from './resolution/dynamic-max-tokens.js';
 export { buildMessagesVideoPatcher } from './stream/messages-video-patcher.js';
 export {
   buildOpenPlatformThinkingPatcher,
   OPENPLATFORM_THINKING_VARIANTS_CAPABILITY,
   type OpenPlatformThinkingVariants,
 } from './stream/openplatform-thinking-patcher.js';
+export { parseByokErrorStatus } from './resolution/byok-error-attribution.js';

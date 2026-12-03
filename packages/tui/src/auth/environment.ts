@@ -58,7 +58,7 @@ export function resolveMcodeBuildIdentity(
  * internal-package flag, so the config file's resolved value cannot tell them apart.
  */
 export function isMcodeInternalFeatureReleased(
-  feature: 'advisor',
+  feature: 'pluginMarketplaces' | 'advisor',
   buildIdentity: Pick<ProductBuildIdentity, 'isInternalBuild'> &
     Partial<Pick<ProductBuildIdentity, 'buildEnv'>> = resolveMcodeBuildIdentity(),
 ): boolean {

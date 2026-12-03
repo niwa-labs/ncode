@@ -6,6 +6,7 @@ import type {
 
 export const SESSION_INTERRUPTION_MESSAGE =
   'This session was interrupted because the previous local runtime stopped.';
+const SESSION_CRASH_RECOVERY_SOURCE = 'crash-recovery';
 
 const DEFAULT_RECOVERY_BATCH_SIZE = 1000;
 
@@ -45,20 +46,24 @@ export class SessionRecoveryService implements SessionProcessRestartRecovery {
         limit: this.batchSize,
       });
       for (const candidate of candidates) {
-        const updated = await this.options.sessions.update(candidate.sessionId, {
-          status: 'interrupted',
-          errorMessage: SESSION_INTERRUPTION_MESSAGE,
-          errorCode: undefined,
-          errorSource: 'crash-recovery',
-          errorDetail: undefined,
-          errorProviderId: undefined,
-        });
-        if (updated?.status === 'interrupted') {
+        if (await this.markSessionInterrupted(candidate.sessionId)) {
           interruptedSessionIds.push(candidate.sessionId);
         }
       }
     } while (candidates.length === this.batchSize);
     return { interruptedSessionIds };
+  }
+
+  private async markSessionInterrupted(sessionId: string): Promise<boolean> {
+    const updated = await this.options.sessions.update(sessionId, {
+      status: 'interrupted',
+      errorMessage: SESSION_INTERRUPTION_MESSAGE,
+      errorCode: undefined,
+      errorSource: SESSION_CRASH_RECOVERY_SOURCE,
+      errorDetail: undefined,
+      errorProviderId: undefined,
+    });
+    return updated?.status === 'interrupted';
   }
 }
 

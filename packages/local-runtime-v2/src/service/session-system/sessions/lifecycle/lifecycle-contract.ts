@@ -4,7 +4,6 @@ import type {
   TaskSessionBindingCreate,
 } from '../repo/agent-binding.js';
 import type {
-  SessionAdvisorSelection,
   SessionExpectedTitleGuard,
   SessionInteractionMode,
   SessionRecord,
@@ -38,7 +37,7 @@ export interface SessionMutationFields {
   readonly interactionMode?: SessionInteractionMode;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
-  readonly advisor?: SessionAdvisorSelection;
+  readonly advisor?: SessionRecord['advisor'];
   readonly memoryPolicy?: SessionMemoryPolicyPatch;
 }
 
@@ -71,6 +70,7 @@ export interface SessionMetadataCreateInput {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number;
   readonly effectiveModelMaxOutputTokens?: number;
+  readonly advisor?: NonNullable<SessionRecord['advisor']>;
   readonly memoryPolicy?: SessionRecord['memoryPolicy'];
   readonly agentDefinition?: SessionAgentDefinitionCreate;
   readonly taskAgentBinding?: TaskSessionBindingCreate;

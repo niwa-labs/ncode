@@ -1565,6 +1565,26 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['setSandboxFilesystemMode']>>> {
 		return this.invoke('setSandboxFilesystemMode', ...params);
 	}
+	getPromptSuggestionEnabled(
+		...params: RemoteCallParams<'getPromptSuggestionEnabled'>
+	): Promise<Awaited<ReturnType<CliService['getPromptSuggestionEnabled']>>> {
+		return this.invoke('getPromptSuggestionEnabled', ...params);
+	}
+	setPromptSuggestionEnabled(
+		...params: RemoteCallParams<'setPromptSuggestionEnabled'>
+	): Promise<Awaited<ReturnType<CliService['setPromptSuggestionEnabled']>>> {
+		return this.invoke('setPromptSuggestionEnabled', ...params);
+	}
+	getPtcEnabled(
+		...params: RemoteCallParams<'getPtcEnabled'>
+	): Promise<Awaited<ReturnType<CliService['getPtcEnabled']>>> {
+		return this.invoke('getPtcEnabled', ...params);
+	}
+	setPtcEnabled(
+		...params: RemoteCallParams<'setPtcEnabled'>
+	): Promise<Awaited<ReturnType<CliService['setPtcEnabled']>>> {
+		return this.invoke('setPtcEnabled', ...params);
+	}
 	getAdvisorEnabled(
 		...params: RemoteCallParams<'getAdvisorEnabled'>
 	): Promise<Awaited<ReturnType<CliService['getAdvisorEnabled']>>> {
@@ -1727,10 +1747,10 @@ export class RemoteCliService implements RemoteCliSurface {
 		return this.invoke('listMcpAuthStates', ...params);
 	}
 
-	testMcpAuth(
-		...params: RemoteCallParams<'testMcpAuth'>
-	): Promise<Awaited<ReturnType<CliService['testMcpAuth']>>> {
-		return this.invoke('testMcpAuth', ...params);
+	testMcpAuthTarget(
+		...params: RemoteCallParams<'testMcpAuthTarget'>
+	): Promise<Awaited<ReturnType<CliService['testMcpAuthTarget']>>> {
+		return this.invoke('testMcpAuthTarget', ...params);
 	}
 
 	startMcpAuth(

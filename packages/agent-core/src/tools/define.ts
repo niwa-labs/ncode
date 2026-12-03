@@ -31,6 +31,8 @@ export function defineRuntimeTool<
     label,
     description,
     schema,
+    loading,
+    namespace,
     promptGuidelines,
     prepareArguments,
     executionMode,
@@ -45,6 +47,8 @@ export function defineRuntimeTool<
     ...(label !== undefined ? { label } : {}),
     description,
     schema,
+    ...(loading !== undefined ? { loading } : {}),
+    ...(namespace !== undefined ? { namespace } : {}),
     ...(promptGuidelines !== undefined ? { promptGuidelines } : {}),
     ...(prepareArguments !== undefined
       ? { prepareArguments: prepareArguments as (args: unknown) => Static<S> }

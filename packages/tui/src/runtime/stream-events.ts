@@ -17,16 +17,6 @@ export interface TuiPermissionMark {
   reason: string;
 }
 
-export interface TuiAdvisorCallMetadata {
-  readonly outcome: string;
-  readonly providerId?: string;
-  readonly modelId?: string;
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly durationMs: number;
-  readonly omittedMessages?: number;
-}
-
 export interface TuiToolCall {
   id?: string;
   name: string;
@@ -40,9 +30,32 @@ export interface TuiToolCall {
   structuredPreview?: TuiStructuredPreview;
   /** §4 mark; present once the runtime resolved this call's permission. */
   permission?: TuiPermissionMark;
-  /** Structured metadata when `name === 'advisor'`. */
-  advisor?: TuiAdvisorCallMetadata;
+  /** Facts of an `advisor` call, present once Runtime returned its result. */
+  advisor?: TuiAdvisorCallFacts;
 }
+
+export const TUI_ADVISOR_TOOL_NAME = 'advisor';
+
+/**
+ * The scalar facts the Runtime advisor tool reports in its result `details`. The advice text
+ * stays in `output` only, so automation summaries never carry it.
+ */
+export interface TuiAdvisorCallFacts {
+  /**
+   * advice, truncated, context_overflow, provider_error, model_unavailable, cancelled, steered,
+   * timed_out or withheld.
+   */
+  outcome?: string;
+  providerId?: string;
+  modelId?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  durationMs?: number;
+  /** Older messages the advisor's transcript left out to fit its input limit; absent when none. */
+  omittedMessages?: number;
+}
+
+export type TuiAdvisorCallMetadata = TuiAdvisorCallFacts;
 
 export interface TuiToolResult {
   toolCallId: string;
@@ -89,7 +102,8 @@ export interface TuiMessage {
     | 'review_result'
     | 'review_failed'
     | 'review_aborted'
-    | 'review_interrupted';
+    | 'review_interrupted'
+    | 'context_reset';
   /**
    * Durable `custom` marker (`customType`/`eventType` of the source record):
    * lets history readers distinguish e.g. todo cadence reminders from guard
@@ -280,6 +294,7 @@ function projectWireMessage(
   raw: Record<string, unknown>,
   turnId: string | undefined,
 ): TuiStreamEvent | undefined {
+  if (isUndeliveredSideMessage(raw)) return undefined;
   const systemEvent = projectWireSystemEvent(raw, turnId);
   if (systemEvent) return systemEvent;
   const message = normalizeTuiMessage(raw, turnId);
@@ -436,6 +451,15 @@ function runtimeProjectedSessionStatus(
 
 function withFrameCursor<T extends TuiStreamEvent>(event: T, frame: SessionStreamFrameView): T {
   return frame.cursor ? ({ ...event, cursor: frame.cursor } as T) : event;
+}
+
+/**
+ * A side message the runtime kept as undelivered while a Goal ran. The TUI has
+ * no retry or delete for it (spec 4.8), so it is not shown as a sent message;
+ * the existing failure notice and the paused Goal banner tell the user.
+ */
+export function isUndeliveredSideMessage(raw: unknown): boolean {
+  return readRecord(raw)?.kind === 'undelivered_user';
 }
 
 export function normalizeTuiMessage(raw: unknown, fallbackTurnId?: string): TuiMessage {
@@ -621,7 +645,8 @@ function normalizeMessageKind(kind: string | undefined): TuiMessage['kind'] {
     kind === 'review_result' ||
     kind === 'review_failed' ||
     kind === 'review_aborted' ||
-    kind === 'review_interrupted'
+    kind === 'review_interrupted' ||
+    kind === 'context_reset'
   ) {
     return kind;
   }
@@ -758,10 +783,6 @@ function normalizeToolCalls(raw: unknown[] | undefined): TuiToolCall[] | undefin
       ]),
       permission: readPermissionMark(record.permission),
     });
-    const advisor =
-      toolCall.name === 'advisor'
-        ? readAdvisorCallMetadata(record, toolCall.output)
-        : undefined;
     const structuredPreview = buildTuiToolPreview({
       toolName: toolCall.name,
       status: toolCall.status,
@@ -769,11 +790,12 @@ function normalizeToolCalls(raw: unknown[] | undefined): TuiToolCall[] | undefin
       output: toolCall.output,
       error: toolCall.error,
     });
+    const advisor = readAdvisorCallFacts(toolCall.name, record, toolCall.output);
     return [
       {
         ...toolCall,
-        ...(advisor ? { advisor } : {}),
         ...(structuredPreview ? { structuredPreview } : {}),
+        ...(advisor ? { advisor } : {}),
       },
     ];
   });
@@ -781,57 +803,32 @@ function normalizeToolCalls(raw: unknown[] | undefined): TuiToolCall[] | undefin
   return toolCalls.length > 0 ? toolCalls : undefined;
 }
 
-function toOptionalRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function readAdvisorCallMetadata(
+function readAdvisorCallFacts(
+  name: string,
   record: Record<string, unknown>,
   output: unknown,
-): TuiAdvisorCallMetadata | undefined {
-  const candidates = [
-    toOptionalRecord(record.advisor),
-    toOptionalRecord(record.details),
-    toOptionalRecord(toOptionalRecord(output)?.details),
-    toOptionalRecord(output),
-  ];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const outcome = typeof candidate.outcome === 'string' ? candidate.outcome : undefined;
-    if (!outcome) continue;
-    const providerId = typeof candidate.providerId === 'string' ? candidate.providerId : undefined;
-    const modelId = typeof candidate.modelId === 'string' ? candidate.modelId : undefined;
-    const inputTokens =
-      typeof candidate.inputTokens === 'number' && Number.isFinite(candidate.inputTokens)
-        ? candidate.inputTokens
-        : 0;
-    const outputTokens =
-      typeof candidate.outputTokens === 'number' && Number.isFinite(candidate.outputTokens)
-        ? candidate.outputTokens
-        : 0;
-    const durationMs =
-      typeof candidate.durationMs === 'number' && Number.isFinite(candidate.durationMs)
-        ? candidate.durationMs
-        : 0;
-    const omittedMessages =
-      typeof candidate.omittedMessages === 'number' &&
-      Number.isSafeInteger(candidate.omittedMessages) &&
-      candidate.omittedMessages > 0
-        ? candidate.omittedMessages
-        : undefined;
-    return {
-      outcome,
-      ...(providerId ? { providerId } : {}),
-      ...(modelId ? { modelId } : {}),
-      inputTokens,
-      outputTokens,
-      durationMs,
-      ...(omittedMessages !== undefined ? { omittedMessages } : {}),
-    };
-  }
-  return undefined;
+): TuiAdvisorCallFacts | undefined {
+  if (name !== TUI_ADVISOR_TOOL_NAME) return undefined;
+  const details =
+    readRecord(readRecord(output)?.details) ??
+    readRecord(record.advisor) ??
+    readRecord(record.details);
+  if (!details) return undefined;
+  const facts: TuiAdvisorCallFacts = compact({
+    outcome: readString(details, ['outcome']),
+    providerId: readString(details, ['providerId']),
+    modelId: readString(details, ['modelId']),
+    inputTokens: readCount(details, 'inputTokens'),
+    outputTokens: readCount(details, 'outputTokens'),
+    durationMs: readCount(details, 'durationMs'),
+    omittedMessages: readCount(details, 'omittedMessages'),
+  });
+  return Object.keys(facts).length > 0 ? facts : undefined;
+}
+
+function readCount(record: Record<string, unknown>, key: string): number | undefined {
+  const value = readNumber(record, [key]);
+  return value !== undefined && value >= 0 ? value : undefined;
 }
 
 /** Blank wire values (e.g. a padded placeholder) mean "no parent". */

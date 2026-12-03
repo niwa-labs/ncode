@@ -12,10 +12,8 @@ import {
   formatThinkerTranscriptEntry,
   hydrateTuiHistory,
 } from './turn-history-projection.js';
-import {
-  projectHookSystemMessage,
-  projectModelReplacementMessage,
-} from './turn-hook-message-projection.js';
+import { projectHookSystemMessage } from './turn-hook-message-projection.js';
+import { projectModelReplacementMessage } from './turn-model-replacement-projection.js';
 import { TuiLiveTurnProjection } from './turn-live-projection.js';
 import { TuiToolProjection } from './turn-tool-projection.js';
 import { TuiTodoProjection } from './turn-todo-projection.js';
@@ -282,6 +280,16 @@ export class TuiTurnProjection {
       return undefined;
     }
     if (event.type === 'generic') {
+      if (event.eventType === 'assistant.response_discarded') {
+        const ids = event.data.messageIds;
+        if (
+          Array.isArray(ids) &&
+          this.liveProjection.discardResponse(event.turnId ?? turnId, ids)
+        ) {
+          this.onChange();
+        }
+        return undefined;
+      }
       const eventTurnId = event.turnId ?? turnId;
       const timestamp = event.timestamp ?? this.now();
       const hookMessage = projectHookSystemMessage({
@@ -294,13 +302,14 @@ export class TuiTurnProjection {
         this.keepPendingSteersTrailing();
         this.onChange();
       }
-      const modelReplacement = projectModelReplacementMessage({
-        ...event,
+      const replacementMessage = projectModelReplacementMessage({
+        eventType: event.eventType,
+        data: event.data,
         turnId: eventTurnId,
         timestamp,
       });
-      if (modelReplacement) {
-        this.transcript.upsert(modelReplacement);
+      if (replacementMessage) {
+        this.transcript.upsert(replacementMessage);
         this.keepPendingSteersTrailing();
         this.onChange();
       }

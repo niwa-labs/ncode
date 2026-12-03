@@ -155,22 +155,18 @@ async function encodeInlineImageCandidate(
 ): Promise<PreparedInlineMediaCandidate | undefined> {
   const encoded = await encodeRequestImageDetails(bytes, candidate.mime);
   if (encoded === 'undecodable') return undefined;
-  if (encoded) {
-    return {
-      ...candidate,
-      data: encoded.image.data,
-      mime: encoded.image.mimeType,
-      sizeBytes: Buffer.byteLength(encoded.image.data, 'base64'),
-      ...(encoded.dimensionNote ? { dimensionNote: encoded.dimensionNote } : {}),
-    };
+  if (!encoded || 'deferred' in encoded) {
+    return candidate.data
+      ? candidate
+      : { ...candidate, data: Buffer.from(bytes).toString('base64'), sizeBytes: bytes.length };
   }
-  return candidate.data
-    ? candidate
-    : {
-        ...candidate,
-        data: Buffer.from(bytes).toString('base64'),
-        sizeBytes: bytes.length,
-      };
+  return {
+    ...candidate,
+    data: encoded.image.data,
+    mime: encoded.image.mimeType,
+    sizeBytes: Buffer.byteLength(encoded.image.data, 'base64'),
+    ...(encoded.dimensionNote ? { dimensionNote: encoded.dimensionNote } : {}),
+  };
 }
 
 async function materializeCandidate(

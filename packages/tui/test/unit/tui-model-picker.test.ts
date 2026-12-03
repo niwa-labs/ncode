@@ -146,7 +146,7 @@ describe("TuiModelPicker", () => {
     const picker = new TuiModelPicker([], vi.fn(), vi.fn(), { onAddProvider });
 
     expect(stripAnsi(picker.render(90).join("\n"))).toContain(
-      "Add 3rd-party provider",
+      "Add provider…",
     );
     expect(stripAnsi(picker.render(90).join("\n"))).toContain(
       "No matching models",
@@ -270,7 +270,7 @@ describe("TuiModelPicker", () => {
     );
   });
 
-  it("switches Think effort and switchable thinking with left/right while a search query is active", () => {
+  it("toggles switchable thinking with left and right while a search query is active", () => {
     const onSelect = vi.fn();
     const picker = new TuiModelPicker(
       [
@@ -279,7 +279,7 @@ describe("TuiModelPicker", () => {
           modelId: "model-a",
           displayName: "Model A",
           selected: true,
-          effortOptions: ["low", "medium", "high"],
+          thinkingConfig: { mode: "switchable", defaultValue: "false" },
         },
         {
           providerId: "provider",
@@ -290,42 +290,27 @@ describe("TuiModelPicker", () => {
       ],
       onSelect,
       vi.fn(),
-      {},
-      "low",
     );
 
-    picker.handleInput("model-a");
-    expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ low ]");
+    picker.handleInput("model");
+    expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ Off ]");
     picker.handleInput("\u001b[C");
-    expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ medium ]");
+    expect(stripAnsi(picker.render(90).join("\n"))).toContain("[ On ]");
+  });
 
-    picker.handleInput("\r");
-    expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({ modelId: "model-a" }),
-      "medium",
-    );
-
-    const onSelectSwitchable = vi.fn();
-    const switchablePicker = new TuiModelPicker(
-      [
-        {
-          providerId: "provider",
-          modelId: "model-b",
-          displayName: "Model B",
-          thinkingConfig: { mode: "switchable", defaultValue: "true" },
-        },
-      ],
-      onSelectSwitchable,
+  it("keeps left and right as search cursor keys for models without reasoning controls", () => {
+    const picker = new TuiModelPicker(
+      [{ providerId: "provider", modelId: "model-a", displayName: "Model A", selected: true }],
+      vi.fn(),
       vi.fn(),
     );
-    switchablePicker.handleInput("model-b");
-    expect(stripAnsi(switchablePicker.render(90).join("\n"))).toContain("[ On ]");
-    switchablePicker.handleInput("\u001b[D");
-    expect(stripAnsi(switchablePicker.render(90).join("\n"))).toContain("[ Off ]");
-    switchablePicker.handleInput("\r");
-    expect(onSelectSwitchable).toHaveBeenCalledWith(
-      expect.objectContaining({ modelId: "model-b", variant: "" }),
-    );
+
+    picker.handleInput("mdel");
+    picker.handleInput("\u001b[D");
+    picker.handleInput("\u001b[D");
+    picker.handleInput("\u001b[D");
+    picker.handleInput("o");
+    expect(stripAnsi(picker.render(90).join("\n"))).toContain("Search: model");
   });
 
   it("renders Desktop-owned models and returns the selected model", () => {

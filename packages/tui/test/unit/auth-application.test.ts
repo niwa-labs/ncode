@@ -279,7 +279,6 @@ describe('McodeAuthApplication', () => {
       await fixture.cleanup();
     }
   });
-
   it('reports OAuth telemetry and preserves login failures', async () => {
     const events: McodeBusinessEvent[] = [];
     const core = sharedCore();

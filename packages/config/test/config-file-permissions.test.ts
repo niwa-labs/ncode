@@ -107,6 +107,7 @@ describe.skipIf(process.platform === "win32")(
         expect(temporaryMode).toBe(0o600);
         expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
         expect(fs.readFileSync(configPath, "utf8")).toBe(document);
+        // No temporary credential file may remain; config state artifacts are not ones.
         expect(
           fs.readdirSync(dataDir).filter((name) => !isConfigStateArtifactName(name)),
         ).toEqual(["config.yaml"]);

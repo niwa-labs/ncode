@@ -55,6 +55,11 @@ export interface V2MigrationManifest {
   rootSessionsDedupErrors?: string[];
 }
 
+/**
+ * `dev` is still recorded for diagnostics, but identity checks compare only
+ * (ino, birthtimeMs): macOS may assign a different st_dev to the same APFS
+ * volume after a reboot, which must not invalidate a completed migration.
+ */
 export interface V2MigrationDbIdentity {
   /**
    * Recorded for diagnostics only. The device number of a volume can change

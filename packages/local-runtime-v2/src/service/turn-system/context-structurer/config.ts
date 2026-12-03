@@ -60,8 +60,8 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   ContextStructurerConfig,
   'enabled' | 'rewriteEnabled'
 > = {
-  contextPreset: 'graph',
-  stages: 'steer',
+  contextPreset: 'raw',
+  stages: 'off',
   mode: 'living',
   /** Blind-verified #1 overall across 104 full live runs (88.8 composite, 44.69/50 judge, 8/8 natural done). */
   topology: 'nested_graph',
@@ -118,9 +118,8 @@ export function parseStageTrackingMode(raw: string | undefined): StageTrackingMo
   return undefined;
 }
 
-export function isFlashDefaultEligibleModel(modelId: string | undefined): boolean {
-  if (!modelId) return false;
-  return /minimax-m3\.1-flash/i.test(modelId);
+export function isFlashDefaultEligibleModel(_modelId: string | undefined): boolean {
+  return false;
 }
 
 function parseBoolEnv(raw: string | undefined): boolean | undefined {
@@ -144,9 +143,9 @@ function parseRatioEnv(raw: string | undefined, fallback: number): number {
 }
 
 /**
- * Resolves model-agnostic context-structurer config from environment overrides.
- * Defaults to enabled for `MiniMax-M3.1-Flash` on this feature branch and opt-in
- * for other models unless `NCODE_CONTEXT_STRUCTURER` is explicitly set.
+ * Resolves model-agnostic context-structurer config from environment and session overrides.
+ * Disabled (`raw` context + `stages: 'off'`) by default for all models; strictly opt-in via
+ * `--context-mode`, `--stages`, `NCODE_CONTEXT_MODE`, `NCODE_STAGES`, or `NCODE_CONTEXT_STRUCTURER=1`.
  */
 export function resolveContextStructurerConfig(
   mainModelId: string | undefined,
@@ -163,10 +162,6 @@ export function resolveContextStructurerConfig(
     sessionOverride?.stages ?? parseStageTrackingMode(env.NCODE_STAGES);
 
   const defaultActive = isFlashDefaultEligibleModel(mainModelId);
-  const contextPreset: ContextStrategyPreset =
-    explicitPreset ??
-    (effectiveEnabled === false ? 'raw' : CONTEXT_STRUCTURER_DEFAULTS.contextPreset);
-
   const rewriteEnabled =
     sessionOverride?.contextMode !== undefined
       ? sessionOverride.contextMode !== 'raw'
@@ -176,13 +171,16 @@ export function resolveContextStructurerConfig(
           ? explicitPreset !== 'raw'
           : effectiveEnabled ?? defaultActive;
 
+  const contextPreset: ContextStrategyPreset =
+    explicitPreset ?? (rewriteEnabled ? 'graph' : CONTEXT_STRUCTURER_DEFAULTS.contextPreset);
+
   const stages: StageTrackingMode =
     explicitStages ??
     (effectiveEnabled === false
       ? 'off'
       : rewriteEnabled || defaultActive
-        ? CONTEXT_STRUCTURER_DEFAULTS.stages
-        : 'off');
+        ? 'steer'
+        : CONTEXT_STRUCTURER_DEFAULTS.stages);
 
   const enabled = rewriteEnabled || stages !== 'off';
 

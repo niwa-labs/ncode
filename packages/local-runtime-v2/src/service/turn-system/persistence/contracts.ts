@@ -118,7 +118,7 @@ type ReserveSteeringReceiptResult =
   | { readonly status: 'duplicate'; readonly turnId: string }
   | { readonly status: 'not-accepted' };
 
-type SessionDeletionState =
+export type SessionDeletionState =
   | { readonly status: 'not-started' | 'quiescent' | 'maintenance' }
   | { readonly status: 'active'; readonly turnId: string };
 

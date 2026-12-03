@@ -1,6 +1,11 @@
 import type { CliSendMessageReq } from '@mavis/local-runtime-v2/cli-service';
+import { isTurnLifecycleMessageKind } from '@mavis/shared/turn-message-kind';
 
 import type { TuiTransportAttachment } from '../types/invocation.js';
+import {
+  tuiAutomationDiagnosticSinkConfigured,
+  writeTuiAutomationDiagnostic,
+} from './automation-diagnostics.js';
 import { TuiFailure } from '../failure.js';
 import { TurnDeliveryRetired, TurnStreamDetached } from '../runtime/remote-host.js';
 import type {
@@ -13,11 +18,7 @@ import type {
   TuiInteractionPort,
 } from '../runtime/port.js';
 import type { TuiStreamEvent } from '../runtime/stream-events.js';
-import {
-  resolveModelReplacementFacts,
-  sessionExplicitModel,
-  type ModelReplacementFactsRuntime,
-} from '../headless/execution-facts.js';
+import { resolveTurnModelFacts } from './turn-execution-facts.js';
 import type {
   TuiTurnRunError,
   TuiTurnRunOutcome,
@@ -34,6 +35,7 @@ import {
   hasQuestionnaireToolResult,
   pendingQuestionnaireForTurn,
 } from './pending-questionnaire.js';
+import { TuiAdvisorCallLedger } from './advisor-calls.js';
 
 export type TuiRunRuntime = TuiConversationPort &
   Partial<Pick<TuiInteractionPort, 'getPendingQuestionnaire'>> &
@@ -80,6 +82,12 @@ export interface TuiRunResult {
   status: TuiRunStatus;
   outcome: TuiTurnRunOutcome;
   error?: string;
+  /**
+   * Settles after every observer call for this run has finished. Present only
+   * when `releaseObserverOnStop` is enabled, because the run may then return
+   * before a blocked observer completes.
+   */
+  observations?: Promise<void>;
 }
 
 export type TuiRunObserver = (event: TuiStreamEvent) => void | Promise<void>;
@@ -104,6 +112,13 @@ export interface TuiRunCoordinatorOptions {
   onAnswerSelection?: (event: Readonly<Record<string, unknown>>) => void;
   cancellationSettlementTimeoutMs?: number;
   nowMs?: () => number;
+  /**
+   * Stop waiting for the observer once the run is stopping (timeout, limit or
+   * abort). Observer calls still run in event order in the background. Headless
+   * Exec enables this because a stdout reader that stops reading must not keep
+   * a stopped run from settling.
+   */
+  releaseObserverOnStop?: boolean;
 }
 
 export const DEFAULT_CANCELLATION_SETTLEMENT_TIMEOUT_MS = 1_000;
@@ -210,6 +225,7 @@ export class TuiRunCoordinator {
     let assistantDraft = '';
     let failure: TuiTurnRunError | undefined;
     let completedAssistantSteps = 0;
+    const advisorCalls = new TuiAdvisorCallLedger();
     const usageResponses: TuiTurnResponseUsage[] = [];
     let usageIncomplete = false;
     let questionnaireRequested = false;
@@ -217,6 +233,14 @@ export class TuiRunCoordinator {
     // with — the projected `[DONE]` frame. A source that ends without it did
     // not confirm the turn's end; the net below refuses to report success.
     let sawTerminal = false;
+    const releaseObserverOnStop = this.options.releaseObserverOnStop === true;
+    let observations: Promise<void> = Promise.resolve();
+    const observeEvent = (event: TuiStreamEvent): Promise<void> => {
+      if (!releaseObserverOnStop) return observeBestEffort(observe, event);
+      // Chain observer calls so output order never depends on whether we wait.
+      observations = observations.then(() => observeBestEffort(observe, event));
+      return untilSettledOrAborted(observations, activeRun.controller.signal);
+    };
 
     try {
       session = await waitForSession(request.session, activeRun.controller.signal);
@@ -229,12 +253,9 @@ export class TuiRunCoordinator {
       let executionDeadlineAtMs: number | undefined;
       if (request.policy?.timeoutMs !== undefined) {
         executionDeadlineAtMs = this.nowMs() + request.policy.timeoutMs;
-        timeout = scheduleTimeoutChunks(
-          () => {
-            void this.stopActive(activeRun, 'timeout').catch(() => undefined);
-          },
-          request.policy.timeoutMs,
-        );
+        timeout = scheduleTimeoutChunks(() => {
+          void this.stopActive(activeRun, 'timeout').catch(() => undefined);
+        }, request.policy.timeoutMs);
       }
 
       const source = this.sendWithQueueRecovery(
@@ -258,26 +279,22 @@ export class TuiRunCoordinator {
           if (continuation) {
             status = 'awaiting-user-continuation';
             failure = continuation;
-            await observeBestEffort(observe, event);
+            await observeEvent(event);
             break;
           }
-          if (isCompletedAssistantMessage(event)) {
-            // Automatic context compaction reports its lifecycle inside the
-            // turn stream as assistant-role display markers (`compaction*`
-            // kinds). They are runtime maintenance, not model steps: the usage
-            // accounting below already excludes them, and the step budget must
-            // exclude them for the same reason — otherwise a compaction the
-            // runtime starts before the FIRST model call consumes the exec's
-            // `--max-steps` budget and the real answer is refused as
-            // `limit_exceeded` (BYOK regression over reactive subagents
-            // wave 2, whose larger tool description legitimately pushed a
-            // 32k-window fixture over the compaction trigger).
-            const isCompactionMarker = isTurnCompactionMessage(event.message, request.turnId);
-            usageIncomplete ||= isCompactionMarker;
+          if (
+            isCompletedAssistantMessage(event) &&
+            (isTurnLifecycleMessageKind(event.message.kind) ||
+              isTurnCompactionMessage(event.message, request.turnId))
+          ) {
+            // Lifecycle frames are runtime bookkeeping, not model responses: they
+            // never consume a step or replace the answer. Compaction still spends
+            // an auxiliary provider call whose usage is not exposed here.
+            usageIncomplete ||= isTurnCompactionMessage(event.message, request.turnId);
+          } else if (isCompletedAssistantMessage(event)) {
             const responseUsage = responseUsageFromMessage(event.message, request.turnId);
             if (responseUsage) upsertResponseUsage(usageResponses, responseUsage);
             if (
-              !isCompactionMarker &&
               request.policy?.maxSteps !== undefined &&
               completedAssistantSteps >= request.policy.maxSteps
             ) {
@@ -285,41 +302,78 @@ export class TuiRunCoordinator {
               await this.stopActive(activeRun, 'limit');
               break;
             }
-            if (!isCompactionMarker) completedAssistantSteps += 1;
+            completedAssistantSteps += 1;
+            advisorCalls.observe(event);
+            // Automation-only forensics: an EMPTY_RESPONSE verdict is otherwise
+            // indistinguishable from a Turn that genuinely produced no prose, because
+            // the selected answer never leaves this process.
+            if (request.policy?.requireAnswer === true && answerDiagnosticsEnabled()) {
+              reportAnswerCandidate({
+                step: completedAssistantSteps,
+                messageId: event.message.id,
+                eventTurnId: event.message.turnId,
+                requestTurnId: request.turnId,
+                kind: event.message.kind,
+                contentChars: event.message.content?.length ?? 0,
+                draftChars: assistantDraft.length,
+                toolCalls: event.message.toolCalls?.length ?? 0,
+                selectedChars: answer?.length ?? 0,
+              });
+            }
             if (event.message.toolCalls?.length) {
               // Pre-tool prose is not the final answer.
+              answer = null;
               this.reportAnswerSelection({
                 kind: 'answer_excluded',
                 messageId: event.message.id,
                 reason: 'tool_calls',
+                retainedAnswer: answer !== null,
               });
-              answer = null;
               assistantDraft = '';
             } else {
               const completed = event.message.content?.trim()
                 ? event.message.content
                 : assistantDraft;
-              answer = completed.trim() ? completed : null;
-              this.reportAnswerSelection({
-                kind: 'answer_selected',
-                messageId: event.message.id,
-                answerSource: event.message.content?.trim()
-                  ? 'completed_message'
-                  : 'completed_message_draft',
-                answerBytes: Buffer.byteLength(completed),
-                finishReason: event.message.finishReason,
-              });
+              // An empty completion carries no answer of its own, and it must not retract
+              // one an earlier row already delivered. A Turn whose last frame settles with
+              // no prose still answered earlier in the same Turn, and overwriting the
+              // selection with null there turned a delivered reply into EMPTY_RESPONSE.
+              if (completed.trim()) {
+                const replacedAnswer = answer !== null;
+                answer = completed;
+                this.reportAnswerSelection({
+                  kind: 'answer_selected',
+                  messageId: event.message.id,
+                  answerSource: event.message.content?.trim()
+                    ? 'completed_message'
+                    : 'completed_message_draft',
+                  answerBytes: Buffer.byteLength(completed),
+                  finishReason: event.message.finishReason,
+                  replacedAnswer,
+                });
+              } else {
+                answer = null;
+                this.reportAnswerSelection({
+                  kind: 'answer_excluded',
+                  messageId: event.message.id,
+                  reason: 'empty_completion',
+                  retainedAnswer: answer !== null,
+                });
+              }
               assistantDraft = '';
             }
           } else if (isAssistantTextDelta(event)) {
             assistantDraft += event.content;
+          } else if (isSingleReplyRewind(event)) {
+            // Discard text streamed from a withdrawn single reply while the Turn continues.
+            assistantDraft = '';
           }
           const eventFailure = failureFromEvent(event);
           if (eventFailure) {
             status = eventFailure.status;
             failure = eventFailure.error;
           }
-          await observeBestEffort(observe, event);
+          await observeEvent(event);
         }
       } finally {
         await source.return?.(undefined);
@@ -374,6 +428,13 @@ export class TuiRunCoordinator {
         answer = null;
       }
       if (request.policy?.requireAnswer === true && status === 'succeeded' && answer === null) {
+        if (answerDiagnosticsEnabled())
+          reportAnswerMissing({
+            steps: completedAssistantSteps,
+            draftChars: assistantDraft.length,
+            sessionId: session.sessionId,
+            turnId: request.turnId,
+          });
         status = 'failed';
         failure = {
           category: 'runtime',
@@ -396,6 +457,7 @@ export class TuiRunCoordinator {
     }
 
     const { usage } = sumResponseUsage(usageResponses);
+    const advisor = advisorCalls.summary();
     let outcome: TuiTurnRunOutcome = {
       sessionId: session?.sessionId ?? '',
       turnId: request.turnId,
@@ -406,12 +468,15 @@ export class TuiRunCoordinator {
       ...(usageResponses.length ? { usageResponses } : {}),
       ...(usageIncomplete ? { usageIncomplete: true } : {}),
       ...(failure ? { error: failure } : {}),
+      ...(advisor ? { advisor } : {}),
       durationMs: Math.max(0, this.nowMs() - startedAtMs),
     };
     if (session) {
-      const requestedModel = request.model ?? sessionExplicitModel(session);
-      if (requestedModel && canReadModelReplacement(this.runtime)) {
-        const replacement = await resolveModelReplacementFacts(
+      const requestedModel = request.model ?? sessionModelReference(session);
+      if (requestedModel && canReadModelFacts(this.runtime)) {
+        // Model facts only: the usage reconciliation history scan does not belong
+        // in the interactive Turn path.
+        const facts = await resolveTurnModelFacts(
           this.runtime,
           session.sessionId,
           request.turnId,
@@ -420,17 +485,15 @@ export class TuiRunCoordinator {
         );
         outcome = {
           ...outcome,
-          ...(replacement.requestedModel ? { requestedModel: replacement.requestedModel } : {}),
-          ...(replacement.modelReplacement
-            ? { modelReplacement: replacement.modelReplacement }
-            : {}),
+          ...(facts.requestedModel ? { requestedModel: facts.requestedModel } : {}),
+          ...(facts.modelReplacement ? { modelReplacement: facts.modelReplacement } : {}),
         };
-        if (replacement.modelReplacement) {
-          await observeBestEffort(observe, {
+        if (facts.modelReplacement) {
+          await observeEvent({
             type: 'generic',
             eventType: 'model_replacement',
             turnId: request.turnId,
-            data: { ...replacement.modelReplacement },
+            data: { ...facts.modelReplacement },
           });
         }
       }
@@ -458,6 +521,7 @@ export class TuiRunCoordinator {
       status,
       outcome,
       ...(failure?.message ? { error: failure.message } : {}),
+      ...(releaseObserverOnStop ? { observations } : {}),
     };
   }
 
@@ -551,6 +615,60 @@ function toSendMessageRequest(
   };
 }
 
+/**
+ * Automation answer forensics on stderr, which reaches the sandbox container log.
+ * Written only under `policy.requireAnswer`, so interactive Turns stay silent.
+ */
+function reportAnswerCandidate(facts: {
+  readonly step: number;
+  readonly messageId: string | undefined;
+  readonly eventTurnId: string | undefined;
+  readonly requestTurnId: string;
+  readonly kind: string | undefined;
+  readonly contentChars: number;
+  readonly draftChars: number;
+  readonly toolCalls: number;
+  readonly selectedChars: number;
+}): void {
+  writeAutomationDiagnostic(
+    `answer candidate step=${facts.step} message=${facts.messageId ?? '-'} ` +
+      `eventTurn=${facts.eventTurnId ?? '-'} requestTurn=${facts.requestTurnId} ` +
+      `kind=${facts.kind ?? '-'} contentChars=${facts.contentChars} ` +
+      `draftChars=${facts.draftChars} toolCalls=${facts.toolCalls} ` +
+      `selectedChars=${facts.selectedChars}`,
+  );
+}
+
+/** Why a Turn that Runtime reported as succeeded produced no selectable answer. */
+function reportAnswerMissing(facts: {
+  readonly steps: number;
+  readonly draftChars: number;
+  readonly sessionId: string;
+  readonly turnId: string;
+}): void {
+  writeAutomationDiagnostic(
+    `no answer selected after ${facts.steps} assistant step(s); ` +
+      `trailingDraftChars=${facts.draftChars} session=${facts.sessionId} turn=${facts.turnId}`,
+  );
+}
+
+function writeAutomationDiagnostic(detail: string): void {
+  writeTuiAutomationDiagnostic(`[mcode-tui] automation result: ${detail}`);
+}
+
+/**
+ * Answer-selection forensics are opt-in.
+ *
+ * `mcode exec` is a machine contract whose stderr must stay empty on success, and its
+ * stderr is a pipe rather than a terminal, so the diagnostic writer's stderr fallback put
+ * one `answer candidate …` line per assistant step into that contract. A harness that wants
+ * these lines names a sink (`MCODE_TUI_DIAGNOSTIC_PATH`, or `MCODE_TUI_RESULT_PATH` to get
+ * them in a sibling `.diagnostics.log`); without one, nothing is written.
+ */
+function answerDiagnosticsEnabled(): boolean {
+  return tuiAutomationDiagnosticSinkConfigured();
+}
+
 function isCompletedAssistantMessage(
   event: TuiStreamEvent,
 ): event is Extract<TuiStreamEvent, { type: 'message' }> {
@@ -593,30 +711,10 @@ function rewindPayload(data: Record<string, unknown>): Record<string, unknown> {
     : data;
 }
 
-/** Why the review withdrew the turn: it blocked it, did not answer, or the login expired. */
-function contentReviewError(variant: unknown): TuiTurnRunError {
-  if (variant === 'network') {
-    return {
-      category: 'runtime',
-      code: 'CONTENT_REVIEW_UNAVAILABLE',
-      message: 'Content review did not return a usable result, so the response was withheld.',
-      retryable: true,
-    };
-  }
-  if (variant === 'auth') {
-    return {
-      category: 'runtime',
-      code: 'CONTENT_REVIEW_AUTH_EXPIRED',
-      message: 'Content review authentication expired. Sign in again, then retry.',
-      retryable: true,
-    };
-  }
-  return {
-    category: 'runtime',
-    code: 'CONTENT_REVIEW_BLOCKED',
-    message: 'Content review blocked the request.',
-    retryable: true,
-  };
+/** True when the Runtime withdrew only a single reply (`messagesOnly: true`) and kept the Turn running. */
+function isSingleReplyRewind(event: TuiStreamEvent): boolean {
+  if (event.type !== 'generic' || event.eventType !== 'messages-rewound') return false;
+  return rewindPayload(event.data).messagesOnly === true;
 }
 
 function failureFromEvent(event: TuiStreamEvent):
@@ -625,11 +723,13 @@ function failureFromEvent(event: TuiStreamEvent):
       readonly error?: TuiTurnRunError;
     }
   | undefined {
-  if (event.type === 'generic' && event.eventType === 'messages-rewound') {
-    const payload = rewindPayload(event.data);
-    // A recalled attempt is replaced by a retry; only a withdrawn turn fails.
-    if (payload.messagesOnly === true) return undefined;
-    return { status: 'failed', error: contentReviewError(payload.variant) };
+  // Only a full-turn rewind ends the Turn here; a single-reply rewind continues or soft-stops later.
+  if (
+    event.type === 'generic' &&
+    event.eventType === 'messages-rewound' &&
+    !isSingleReplyRewind(event)
+  ) {
+    return { status: 'failed', error: contentReviewRewindError(event.data) };
   }
   if (event.type === 'error') {
     return {
@@ -652,6 +752,33 @@ function failureFromEvent(event: TuiStreamEvent):
     return { status: 'cancelled' };
   }
   return undefined;
+}
+
+/** The rewind frame ({ data: { messageIds, variant } }) says why the Turn was withdrawn. */
+function contentReviewRewindError(data: Record<string, unknown>): TuiTurnRunError {
+  const variant = rewindPayload(data).variant;
+  if (variant === 'network') {
+    return {
+      category: 'runtime',
+      code: 'CONTENT_REVIEW_UNAVAILABLE',
+      message: 'Content review did not return a usable result, so the response was withheld.',
+      retryable: true,
+    };
+  }
+  if (variant === 'auth') {
+    return {
+      category: 'runtime',
+      code: 'CONTENT_REVIEW_AUTH_EXPIRED',
+      message: 'Content review authentication expired. Sign in again, then retry.',
+      retryable: true,
+    };
+  }
+  return {
+    category: 'runtime',
+    code: 'CONTENT_REVIEW_BLOCKED',
+    message: 'Content review blocked the request.',
+    retryable: true,
+  };
 }
 
 function execError(error: unknown): TuiTurnRunError {
@@ -715,13 +842,6 @@ function statusFromStopReason(
   return fallback;
 }
 
-function canReadModelReplacement(runtime: TuiRunRuntime): runtime is TuiRunRuntime & ModelReplacementFactsRuntime {
-  return (
-    typeof runtime.getSessionUsage === 'function' &&
-    typeof runtime.listModels === 'function'
-  );
-}
-
 async function observeBestEffort(observe: TuiRunObserver, event: TuiStreamEvent): Promise<void> {
   try {
     await observe(event);
@@ -730,6 +850,35 @@ async function observeBestEffort(observe: TuiRunObserver, event: TuiStreamEvent)
   }
 }
 
+/** Resolves when `work` settles or `signal` aborts, whichever happens first. */
+function untilSettledOrAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const release = () => {
+      signal.removeEventListener('abort', release);
+      resolve();
+    };
+    signal.addEventListener('abort', release, { once: true });
+    void work.then(release, release);
+  });
+}
+
+export function sessionModelReference(session: TuiSession): TuiTurnRunOutcome['model'] | undefined {
+  return session.model?.providerId && session.model.modelId
+    ? {
+        providerId: session.model.providerId,
+        modelId: session.model.modelId,
+        ...(session.model.variant !== undefined ? { variant: session.model.variant } : {}),
+      }
+    : undefined;
+}
+
+function canReadModelFacts(runtime: TuiRunRuntime): runtime is TuiRunRuntime & {
+  getSessionUsage: NonNullable<TuiInspectionPort['getSessionUsage']>;
+  listModels: NonNullable<TuiConfigurationPort['listModels']>;
+} {
+  return typeof runtime.getSessionUsage === 'function' && typeof runtime.listModels === 'function';
+}
 function createActiveRun(turnId: string): ActiveRun {
   let resolveSettled: () => void = () => undefined;
   const settled = new Promise<void>((resolve) => {

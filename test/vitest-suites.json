@@ -681,7 +681,23 @@
       "packages/agent-modules/mcp/test/connection-pool-auth-provider.test.ts",
       "packages/local-runtime-v2/test/unit/mcp/oauth-store-and-guard.test.ts",
       "packages/local-runtime-v2/test/unit/mcp/oauth-config-validation.test.ts",
-      "packages/tui/test/unit/tui/mcp-oauth-panel-and-cli.test.ts"
+      "packages/tui/test/unit/tui/mcp-oauth-panel-and-cli.test.ts",
+      "packages/agent-modules/context-manager/test/request-media.test.ts",
+      "packages/local-runtime-v2/src/service/model-system/resolution/byok-error-attribution.test.ts",
+      "packages/browser-core/test/browser-run-script.test.ts",
+      "packages/tui/test/unit/acp-prompt-content.test.ts",
+      "packages/agent-modules/permission/test/unit/permission/tools/fs-permission-runtime-read.test.ts",
+      "packages/tui/test/unit/nested-runtime-guard.test.ts",
+      "packages/tui/test/unit/homebrew-node-path.test.ts",
+      "packages/tui/test/unit/mcp-command.test.ts",
+      "packages/tui/test/unit/tui-mcp-manager.test.ts",
+      "packages/tui/test/unit/tui/controller/product/advisor-flow.test.ts",
+      "packages/local-runtime-v2/src/application/session/advisor-capture.test.ts",
+      "packages/local-runtime-v2/src/application/session/advisor-tool.test.ts",
+      "packages/local-runtime-v2/src/application/session/advisor-transcript.test.ts",
+      "packages/config/test/plugins-config.test.ts",
+      "packages/shared/test/unit/base64.test.ts",
+      "packages/shared/test/unit/local-runtime-managed-skills.test.ts"
     ],
     "status-contract": [
       "packages/tui/test/unit/tui-build-mode-contract.test.ts"

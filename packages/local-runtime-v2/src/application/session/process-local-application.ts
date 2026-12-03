@@ -13,6 +13,7 @@ import {
 } from '../../service/model-system/index.js';
 import { watchGlobalEvents, watchProcessEvents } from '../events.js';
 import type { ModelProviderApplication } from './model-provider-application.js';
+import type { SelectAdvisorInput } from './model-provider-contracts.js';
 import type {
   LocalRuntimeApplication,
   ProcessLocalModelInput,
@@ -44,7 +45,7 @@ export interface ProcessLocalApplicationOptions {
   readonly modelProvider: {
     readonly application: Pick<
       ModelProviderApplication,
-      'list' | 'select' | 'readAdvisor' | 'selectAdvisor'
+      'list' | 'readAdvisor' | 'select' | 'selectAdvisor'
     >;
     readonly providers: LocalModelProviderService;
     readonly listProviderPresets: ModelSystemOwner['listProviderPresets'];
@@ -262,20 +263,17 @@ function createModelsApplication(
   const favorites = modelProvider.favorites;
   const list = (request: { sessionId?: string } = {}) =>
     modelProvider.application.list(request);
-  const advisorMethods = {
+  const advisor = {
     getAdvisor: (request: { sessionId?: string } = {}) =>
       modelProvider.application.readAdvisor(request),
-    selectAdvisor: (request: Parameters<typeof modelProvider.application.selectAdvisor>[0]) =>
+    selectAdvisor: (request: SelectAdvisorInput) =>
       modelProvider.application.selectAdvisor(request),
   };
   if (!favorites) {
-    return {
-      list,
-      select: (request) => modelProvider.application.select(request),
-      ...advisorMethods,
-    };
+    return { list, select: (request) => modelProvider.application.select(request), ...advisor };
   }
   return {
+    ...advisor,
     list: async (request = {}) => {
       const models = await list(request);
       // A broken preference row must never hide the catalog.
@@ -288,7 +286,6 @@ function createModelsApplication(
       return annotateModelFavorites(models, saved);
     },
     select: (request) => modelProvider.application.select(request),
-    ...advisorMethods,
     setFavorite: async (request) => {
       // Prune stale favorites only against a catalog we actually read.
       let catalog: ReturnType<typeof modelFavoriteRefs> | undefined;

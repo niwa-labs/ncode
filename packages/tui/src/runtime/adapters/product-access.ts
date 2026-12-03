@@ -12,9 +12,17 @@ import type {
   TuiAccountStatus,
   TuiAccountStatusOptions,
   TuiActiveRunSnapshot,
+  TuiAdvisor,
+  TuiAdvisorSelection,
   TuiCompactionResult,
   TuiContextSnapshotResponse,
   TuiInstructionSource,
+  TuiMcpAuthClearResult,
+  TuiMcpAuthOutcome,
+  TuiMcpAuthScope,
+  TuiMcpAuthStartResult,
+  TuiMcpAuthStateView,
+  TuiMcpAuthTarget,
   TuiMcpServer,
   TuiProjectMcpPreview,
   TuiModel,
@@ -118,6 +126,38 @@ export class TuiProductAccess {
     );
   }
 
+  /** Undefined when this Runtime cannot read the switch. */
+  async getPromptSuggestionEnabled(): Promise<boolean | undefined> {
+    return this.context.service('config.prompt-suggestion.read').getPromptSuggestionEnabled();
+  }
+
+  /** Undefined when this Runtime cannot persist the switch. */
+  async setPromptSuggestionEnabled(enabled: boolean): Promise<boolean | undefined> {
+    return this.context
+      .service('config.prompt-suggestion.write')
+      .setPromptSuggestionEnabled(enabled);
+  }
+
+  /** Undefined when this Runtime cannot read the switch. */
+  async getAdvisorEnabled(): Promise<boolean | undefined> {
+    return this.context.service('config.advisor.read').getAdvisorEnabled();
+  }
+
+  /** Undefined when this Runtime cannot persist the switch. */
+  async setAdvisorEnabled(enabled: boolean): Promise<boolean | undefined> {
+    return this.context.service('config.advisor.write').setAdvisorEnabled(enabled);
+  }
+
+  /** Undefined when this Runtime cannot read the switch. */
+  async getPtcEnabled(): Promise<boolean | undefined> {
+    return this.context.service('config.ptc.read').getPtcEnabled();
+  }
+
+  /** Undefined when this Runtime cannot persist the switch. */
+  async setPtcEnabled(enabled: boolean): Promise<boolean | undefined> {
+    return this.context.service('config.ptc.write').setPtcEnabled(enabled);
+  }
+
   /**
    * The runtime owns the sandbox level, not the TUI: an `undefined` read means
    * the host runs no sandbox, and the UI reports that instead of implying a
@@ -126,7 +166,7 @@ export class TuiProductAccess {
   async getSandboxFilesystemMode(): Promise<TuiSandboxFilesystemMode | undefined> {
     return normalizeTuiSandboxFilesystemMode(
       await this.context
-        .service("config.permission.read")
+        .service('config.permission.read')
         .getSandboxFilesystemMode(),
     );
   }
@@ -183,37 +223,23 @@ export class TuiProductAccess {
     });
   }
 
-  getAdvisorEnabled(): Promise<boolean> {
-    return this.context.service("config.advisor.read").getAdvisorEnabled();
-  }
-
-  setAdvisorEnabled(enabled: boolean): Promise<boolean> {
+  getAdvisor(sessionId?: string): Promise<TuiAdvisor> {
     return this.context
-      .service("config.advisor.write")
-      .setAdvisorEnabled({ enabled });
+      .service('model.advisor.read')
+      .getAdvisor({ ...(sessionId ? { sessionId } : {}) });
   }
 
-  getAdvisor(sessionId?: string): Promise<import("../port.js").TuiAdvisorState> {
-    return this.context.service("model.advisor.read").getAdvisor({
-      ...(sessionId ? { sessionId } : {}),
-    });
-  }
-
-  async selectAdvisor(
-    selection: import("../port.js").TuiAdvisorSelection,
-    sessionId?: string,
-  ): Promise<import("../port.js").TuiAdvisorState> {
+  /** Same order as `selectModel`: the default first, so a rejected default leaves the Session alone. */
+  async selectAdvisor(selection: TuiAdvisorSelection, sessionId?: string): Promise<TuiAdvisor> {
     const saved = await this.context
-      .service("model.advisor.select")
+      .service('model.advisor.select')
       .selectAdvisor(advisorRequest(selection));
-    return sessionId ? this.selectSessionAdvisor(selection, sessionId) : saved;
+    if (!sessionId) return saved;
+    return this.selectSessionAdvisor(selection, sessionId);
   }
 
-  selectSessionAdvisor(
-    selection: import("../port.js").TuiAdvisorSelection,
-    sessionId: string,
-  ): Promise<import("../port.js").TuiAdvisorState> {
-    return this.context.service("model.advisor.select").selectAdvisor({
+  selectSessionAdvisor(selection: TuiAdvisorSelection, sessionId: string): Promise<TuiAdvisor> {
+    return this.context.service('model.advisor.select').selectAdvisor({
       ...advisorRequest(selection),
       sessionId,
     });
@@ -420,15 +446,14 @@ export class TuiProductAccess {
     sessionId: string,
     agentName = this.defaultAgentName,
     customInstructions?: string,
+    reason = 'ui_request',
   ): Promise<TuiCompactionResult> {
-    const response = await this.context
-      .service("session.compaction")
-      .requestCompaction({
-        name: agentName,
-        id: sessionId,
-        reason: "ui_request",
-        ...(customInstructions ? { customInstructions } : {}),
-      });
+    const response = await this.context.service('session.compaction').requestCompaction({
+      name: agentName,
+      id: sessionId,
+      reason,
+      ...(customInstructions ? { customInstructions } : {}),
+    });
     return {
       ...response,
       ...(response.tokensBefore !== undefined
@@ -555,40 +580,31 @@ export class TuiProductAccess {
       .listMcpServers(request);
     return result.servers as TuiMcpServer[];
   }
-
-  listMcpAuthStates(options?: {
-    readonly workspaceRoot?: string;
-    readonly sessionId?: string;
-  }) {
-    return this.context.service("mcp.auth.list").listMcpAuthStates(options);
+  async listMcpAuthStates(scope: TuiMcpAuthScope = {}): Promise<TuiMcpAuthStateView[]> {
+    const result = await this.context.service('mcp.auth.list').listMcpAuthStates(scope);
+    return result.states;
   }
-
-  testMcpAuth(target: import("../port.js").TuiMcpAuthTarget) {
-    return this.context.service("mcp.auth.test").testMcpAuth(target);
-  }
-
-  startMcpAuth(input: import("../port.js").TuiMcpAuthStartInput) {
-    return this.context.service("mcp.auth.start").startMcpAuth(input);
-  }
-
-  cancelMcpAuth(attemptId: string) {
-    return this.context.service("mcp.auth.cancel").cancelMcpAuth(attemptId);
-  }
-
-  completeMcpAuth(attemptId: string, redirectUrl: string) {
+  startMcpAuth(
+    target: TuiMcpAuthTarget,
+    options: { readonly force?: boolean } = {},
+  ): Promise<TuiMcpAuthStartResult> {
     return this.context
-      .service("mcp.auth.complete")
-      .completeMcpAuth({ attemptId, redirectUrl });
+      .service('mcp.auth.start')
+      .startMcpAuth(target, options.force ? { force: true } : {});
   }
-
-  clearMcpAuth(target: import("../port.js").TuiMcpAuthTarget) {
-    return this.context.service("mcp.auth.clear").clearMcpAuth(target);
+  cancelMcpAuth(attemptId: string): Promise<boolean> {
+    return this.context.service('mcp.auth.cancel').cancelMcpAuth(attemptId);
   }
-
-  setMcpUserClientSecret(serverName: string, secret: string | null) {
+  completeMcpAuth(attemptId: string, callbackUrl: string): Promise<TuiMcpAuthOutcome> {
+    return this.context.service('mcp.auth.complete').completeMcpAuth(attemptId, callbackUrl);
+  }
+  clearMcpAuth(target: TuiMcpAuthTarget): Promise<TuiMcpAuthClearResult> {
+    return this.context.service('mcp.auth.clear').clearMcpAuth(target);
+  }
+  setMcpUserClientSecret(serverName: string, secret: string | undefined): Promise<boolean> {
     return this.context
-      .service("mcp.auth.client-secret")
-      .setMcpUserClientSecret({ serverName, secret });
+      .service('mcp.auth.client-secret')
+      .setMcpUserClientSecret(serverName, secret);
   }
 }
 
@@ -611,15 +627,21 @@ function modelRequest(model: TuiModelSelection): {
   };
 }
 
-function advisorRequest(selection: import("../port.js").TuiAdvisorSelection) {
+/** A thinking without an effort clears the stored one (`null`); no thinking keeps it. */
+function advisorRequest(selection: TuiAdvisorSelection): {
+  enabled: boolean;
+  providerId?: string;
+  modelId?: string;
+  thinking?: { effort: string } | null;
+  contextLimit?: number;
+} {
   const effort = selection.thinking?.effort?.trim();
   return {
     enabled: selection.enabled,
-    ...(selection.providerId !== undefined ? { providerId: selection.providerId } : {}),
-    ...(selection.modelId !== undefined ? { modelId: selection.modelId } : {}),
-    ...(selection.thinking !== undefined
-      ? { thinking: effort ? { effort } : null }
+    ...(selection.providerId && selection.modelId
+      ? { providerId: selection.providerId, modelId: selection.modelId }
       : {}),
+    ...(selection.thinking !== undefined ? { thinking: effort ? { effort } : null } : {}),
     ...(selection.contextLimit !== undefined ? { contextLimit: selection.contextLimit } : {}),
   };
 }

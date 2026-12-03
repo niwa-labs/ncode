@@ -16,6 +16,7 @@ import {
   LLM_STREAM_IDLE_TIMEOUT_ENV,
   LLM_STREAM_IDLE_TIMEOUT_MS,
 } from './defaults.js';
+import { withLLMStreamFailure, type LLMStreamFailureKind } from './llm-stream-failure.js';
 
 /**
  * Per-attempt watchdog for provider streams.
@@ -41,18 +42,30 @@ export interface LLMStreamTimeoutConfig {
   readonly streamIdleTimeoutMs?: number;
 }
 
-export const LLM_RESUME_STALL_TIMEOUT_MS = 20_000;
-
 /** Marker included in every synthesized timeout message; matches the shared timeout classifier. */
 export const LLM_STREAM_TIMEOUT_MESSAGE_PREFIX = 'LLM request timed out';
 
-/** Marker included in synthesized post-resume stalled stream errors; matches the shared network classifier. */
+/**
+ * Marker of a stream dropped after a system resume. It names the network, so
+ * the shared classifier treats it as a retryable network failure.
+ */
 export const LLM_RESUME_STALL_MESSAGE_PREFIX = 'LLM network connection lost after system resume';
 
-export interface LLMStreamResumeWatch {
+/** Default wait for a provider event after a system resume before the stream counts as dead. */
+export const LLM_RESUME_STALL_MS = 20_000;
+export const LLM_RESUME_STALL_TIMEOUT_MS = LLM_RESUME_STALL_MS;
+
+/**
+ * A connection open across a system sleep usually died with it, and the
+ * transport may only notice minutes later. After each resume hint the stream
+ * must deliver an event within `stallMs` or it fails as a network error.
+ */
+export interface LLMStreamResumeGuard {
   readonly onResume: (listener: () => void) => () => void;
   readonly stallMs: number;
 }
+
+export type LLMStreamResumeWatch = LLMStreamResumeGuard;
 
 /**
  * Resolve effective timeouts. Precedence: explicit host config, then the
@@ -79,6 +92,12 @@ export function resolveLLMStreamTimeouts(
  * Wrap a StreamFn so each invocation (each physical request, including every
  * retry attempt made by `withLLMRetry`) is guarded by the watchdog.
  *
+ * The returned stream is a pull-through proxy: events are read from the inner
+ * stream only when the consumer asks for them, `result()` delegates to the
+ * inner stream, and a rejected provider call propagates unchanged. The idle
+ * bound therefore measures time spent waiting on the provider, not on the
+ * consumer.
+ *
  * On timeout the inner request is aborted through a linked signal and the
  * returned stream ends with a terminal `error` event whose stop reason is
  * `error` (not `aborted`), so the retry layer treats it as a retryable
@@ -88,162 +107,195 @@ export function resolveLLMStreamTimeouts(
 export function withLLMStreamTimeouts(
   inner: StreamFn | undefined,
   timeouts: LLMStreamTimeouts,
-  resume?: LLMStreamResumeWatch,
+  resume?: LLMStreamResumeGuard,
 ): StreamFn {
   const base = inner ?? streamSimple;
-  const resumeWatch = resume && resume.stallMs > 0 ? resume : undefined;
-  if (timeouts.firstEventTimeoutMs <= 0 && timeouts.idleTimeoutMs <= 0 && !resumeWatch) return base;
-  return ((model, context, options) => {
-    const callerSignal = options?.signal;
-    const controller = new AbortController();
-    const out = createAssistantMessageEventStream();
-    let finished = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let lastPartial: AssistantMessage | undefined;
-    let unsubscribeResume: (() => void) | undefined;
-    // Resolves when the wrapper is finished for any reason, so the read loop
-    // below stops even if the inner stream ignores the abort and never yields
-    // or settles again.
-    let signalStopped!: () => void;
-    const stopped = new Promise<typeof STOPPED>((resolve) => {
-      signalStopped = () => resolve(STOPPED);
-    });
-
-    const clearTimer = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      timer = undefined;
-    };
-    const onCallerAbort = () => {
-      if (finished) return;
-      finish();
-      controller.abort(callerSignal?.reason);
-      out.push({
-        type: 'error', reason: 'aborted',
-        error: { ...snapshot(lastPartial, model), stopReason: 'aborted' },
-      });
-      out.end();
-    };
-    const finish = () => {
-      finished = true;
-      clearTimer();
-      callerSignal?.removeEventListener('abort', onCallerAbort);
-      const unsub = unsubscribeResume;
-      unsubscribeResume = undefined;
-      unsub?.();
-      signalStopped();
-    };
-    const arm = (ms: number, phase: 'first' | 'idle' | 'resume') => {
-      clearTimer();
-      if (ms <= 0 || finished) return;
-      timer = setTimeout(() => {
-        if (finished || callerSignal?.aborted) return;
-        finish();
-        const message = timeoutMessage(phase, ms);
-        controller.abort(
-          phase === 'resume' ? new Error(message) : new LLMStreamTimeoutError(message),
-        );
-        const error: AssistantMessage = {
-          ...snapshot(lastPartial, model),
-          stopReason: 'error',
-          errorMessage: message,
-        };
-        out.push({ type: 'error', reason: 'error', error });
-        out.end();
-      }, ms);
-      // Never keep the process alive only for the watchdog.
-      (timer as { unref?: () => void }).unref?.();
-    };
-
-    if (callerSignal?.aborted) {
-      onCallerAbort();
-      return out;
-    } else {
-      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
-      arm(timeouts.firstEventTimeoutMs, 'first');
-      unsubscribeResume = resumeWatch?.onResume(() => {
-        if (finished || callerSignal?.aborted) return;
-        arm(resumeWatch.stallMs, 'resume');
-      });
+  const resumeGuard = resume && resume.stallMs > 0 ? resume : undefined;
+  if (timeouts.firstEventTimeoutMs <= 0 && timeouts.idleTimeoutMs <= 0 && !resumeGuard) return base;
+  return (async (model, context, options) => {
+    const watchdog = new StreamWatchdog(model, options?.signal, timeouts, resumeGuard);
+    let opened: AssistantMessageEventStream | typeof TIMED_OUT;
+    try {
+      opened = await watchdog.untilTimeout(
+        Promise.resolve(base(model, context, { ...(options ?? {}), signal: watchdog.signal })),
+      );
+    } catch (error) {
+      watchdog.settle();
+      throw error;
     }
-
-    void (async () => {
-      try {
-        const opened = await Promise.race([
-          Promise.resolve(base(model, context, { ...(options ?? {}), signal: controller.signal })),
-          stopped,
-        ]);
-        if (opened === STOPPED) return;
-        const stream: AssistantMessageEventStream = opened;
-        const iterator = stream[Symbol.asyncIterator]();
-        for (;;) {
-          const next = await Promise.race([iterator.next(), stopped]);
-          if (next === STOPPED || finished) {
-            releaseIterator(iterator);
-            return;
-          }
-          if (next.done) break;
-          const event = next.value;
-          const partial = partialOf(event);
-          if (partial) lastPartial = partial;
-          if (event.type === 'done' || event.type === 'error') {
-            finish();
-            out.push(event);
-            out.end();
-            return;
-          }
-          arm(timeouts.idleTimeoutMs, 'idle');
-          out.push(event);
-        }
-        if (!finished) {
-          // Inner stream ended without a terminal event; mirror its result.
-          // EOF does not guarantee result() has settled. Keep the watchdog
-          // and caller cancellation alive while waiting for that promise.
-          const final = await Promise.race([stream.result(), stopped]);
-          if (final === STOPPED || finished) return;
-          finish();
-          // `result()` resolves from done/error events only, so a final
-          // message is terminal by the pi contract; a `pending` final is a
-          // stream-contract violation and degrades to an explicit error
-          // instead of an impossible done event.
-          const terminal =
-            final.stopReason === 'error' || final.stopReason === 'aborted'
-              ? ({ type: 'error', reason: final.stopReason, error: final } as const)
-              : final.stopReason === 'pending'
-                ? ({
-                    type: 'error',
-                    reason: 'error',
-                    error: {
-                      ...final,
-                      stopReason: 'error',
-                      errorMessage: 'inner stream ended in a non-terminal (pending) state',
-                    },
-                  } as const)
-                : ({ type: 'done', reason: final.stopReason, message: final } as const);
-          out.push(terminal);
-          out.end();
-        }
-      } catch (error) {
-        if (finished) return;
-        finish();
-        const aborted = callerSignal?.aborted === true;
-        out.push({
-          type: 'error',
-          reason: aborted ? 'aborted' : 'error',
-          error: {
-            ...snapshot(lastPartial, model),
-            stopReason: aborted ? 'aborted' : 'error',
-            errorMessage: error instanceof Error ? error.message : String(error),
-          },
-        });
-        out.end();
-      }
-    })();
-
-    return out;
+    return opened === TIMED_OUT ? watchdog.timedOutStream() : watchdog.guard(opened);
   }) as StreamFn;
 }
 
-const STOPPED: unique symbol = Symbol('llm-stream-timeout-stopped');
+const TIMED_OUT: unique symbol = Symbol('llm-stream-timed-out');
+
+type WatchdogPhase = 'first' | 'idle' | 'resume';
+
+class StreamWatchdog {
+  private readonly controller = new AbortController();
+  private readonly timedOut: Promise<typeof TIMED_OUT>;
+  private resolveTimedOut!: (value: typeof TIMED_OUT) => void;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private settled = false;
+  private lastPartial: AssistantMessage | undefined;
+  private timeoutMessage: AssistantMessage | undefined;
+  private unsubscribeResume: (() => void) | undefined;
+  /** A resume hint arrived and no provider event has proved the connection alive since. */
+  private resumePending = false;
+
+  constructor(
+    private readonly model: Model<Api>,
+    private readonly callerSignal: AbortSignal | undefined,
+    private readonly timeouts: LLMStreamTimeouts,
+    private readonly resume?: LLMStreamResumeGuard,
+  ) {
+    this.timedOut = new Promise((resolve) => {
+      this.resolveTimedOut = resolve;
+    });
+    if (callerSignal?.aborted) {
+      this.controller.abort(callerSignal.reason);
+      this.settled = true;
+      return;
+    }
+    callerSignal?.addEventListener('abort', this.onCallerAbort, { once: true });
+    this.arm(timeouts.firstEventTimeoutMs, 'first');
+    this.unsubscribeResume = resume?.onResume(this.onResume);
+  }
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  untilTimeout<T>(pending: Promise<T>): Promise<T | typeof TIMED_OUT> {
+    return Promise.race([this.timedOut, pending]);
+  }
+
+  settle(): void {
+    this.settled = true;
+    this.clearTimer();
+    this.callerSignal?.removeEventListener('abort', this.onCallerAbort);
+    this.unsubscribeResume?.();
+    this.unsubscribeResume = undefined;
+  }
+
+  timedOutStream(): AssistantMessageEventStream {
+    const out = createAssistantMessageEventStream();
+    out.push(this.timeoutEvent());
+    out.end();
+    return out;
+  }
+
+  guard(stream: AssistantMessageEventStream): AssistantMessageEventStream {
+    const events = this.read(stream);
+    return {
+      [Symbol.asyncIterator]: () => events,
+      result: async () => {
+        const final = await this.untilTimeout(stream.result());
+        return final === TIMED_OUT ? this.timeoutMessage! : final;
+      },
+    } as unknown as AssistantMessageEventStream;
+  }
+
+  private async *read(stream: AssistantMessageEventStream): AsyncGenerator<AssistantMessageEvent> {
+    const iterator = stream[Symbol.asyncIterator]();
+    let receivedFirst = false;
+    let completed = false;
+    try {
+      for (;;) {
+        if (receivedFirst) this.armBetweenEvents();
+        const next = await this.untilTimeout(iterator.next());
+        if (next === TIMED_OUT) {
+          releaseIterator(iterator);
+          completed = true;
+          yield this.timeoutEvent();
+          return;
+        }
+        this.clearTimer();
+        this.resumePending = false;
+        if (next.done) {
+          completed = true;
+          return;
+        }
+        receivedFirst = true;
+        const event = next.value;
+        const partial = partialOf(event);
+        if (partial) this.lastPartial = partial;
+        if (event.type === 'done' || event.type === 'error') this.settle();
+        yield event;
+      }
+    } finally {
+      this.settle();
+      if (!completed) releaseIterator(iterator);
+    }
+  }
+
+  private readonly onCallerAbort = (): void => {
+    this.clearTimer();
+    this.controller.abort(this.callerSignal?.reason);
+  };
+
+  /** Until the next provider event, every wait on the provider uses the resume bound. */
+  private readonly onResume = (): void => {
+    if (!this.resume || this.settled) return;
+    this.resumePending = true;
+    this.arm(this.resume.stallMs, 'resume');
+  };
+
+  private armBetweenEvents(): void {
+    if (this.resumePending && this.resume) this.arm(this.resume.stallMs, 'resume');
+    else this.arm(this.timeouts.idleTimeoutMs, 'idle');
+  }
+
+  private arm(ms: number, phase: WatchdogPhase): void {
+    this.clearTimer();
+    if (ms <= 0 || this.settled || this.callerSignal?.aborted) return;
+    this.timer = setTimeout(() => this.fire(phase, ms), ms);
+    // Never keep the process alive only for the watchdog.
+    (this.timer as { unref?: () => void }).unref?.();
+  }
+
+  private fire(phase: WatchdogPhase, ms: number): void {
+    if (this.settled || this.callerSignal?.aborted) return;
+    if (phase === 'resume') {
+      // A connection that did not survive a system sleep is a network loss, not
+      // a stream-layer timeout: no failure marker, so it classifies as network.
+      const message = resumeStallMessage(ms);
+      this.timeoutMessage = {
+        ...snapshot(this.lastPartial, this.model),
+        stopReason: 'error',
+        errorMessage: message,
+      };
+      this.settle();
+      this.resolveTimedOut(TIMED_OUT);
+      this.controller.abort(new Error(message));
+      return;
+    }
+    const message = timeoutMessage(phase, ms);
+    const kind = timeoutKind(phase);
+    // The marker lets a host lease tell a watchdog timeout from a provider failure
+    // (see llm-stream-failure.ts); the words stay as before for the shared classifier.
+    this.timeoutMessage = withLLMStreamFailure(
+      snapshot(this.lastPartial, this.model),
+      kind,
+      message,
+      {
+        timeoutMs: ms,
+      },
+    );
+    this.settle();
+    this.resolveTimedOut(TIMED_OUT);
+    this.controller.abort(new LLMStreamTimeoutError(message, kind));
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private timeoutEvent(): AssistantMessageEvent {
+    return { type: 'error', reason: 'error', error: this.timeoutMessage! };
+  }
+}
 
 /** Ask the inner stream to stop without waiting on one that may never settle. */
 function releaseIterator(iterator: AsyncIterator<AssistantMessageEvent>): void {
@@ -252,8 +304,33 @@ function releaseIterator(iterator: AsyncIterator<AssistantMessageEvent>): void {
     .catch(() => undefined);
 }
 
+/**
+ * The abort reason of a timed-out attempt. `code` is the stable stream-failure
+ * kind (`llm_first_event_timeout` / `llm_stream_idle_timeout`) and `llmStreamFailure` marks it
+ * as decided by this layer, not by the provider.
+ */
 export class LLMStreamTimeoutError extends Error {
   override readonly name = 'TimeoutError';
+  readonly llmStreamFailure = true;
+  readonly errorKind = 'timeout';
+  readonly timeoutPhase: 'first' | 'idle';
+
+  constructor(
+    message: string,
+    readonly code: Extract<
+      LLMStreamFailureKind,
+      'llm_first_event_timeout' | 'llm_stream_idle_timeout'
+    >,
+  ) {
+    super(message);
+    this.timeoutPhase = code === 'llm_first_event_timeout' ? 'first' : 'idle';
+  }
+}
+
+function timeoutKind(
+  phase: 'first' | 'idle',
+): Extract<LLMStreamFailureKind, 'llm_first_event_timeout' | 'llm_stream_idle_timeout'> {
+  return phase === 'first' ? 'llm_first_event_timeout' : 'llm_stream_idle_timeout';
 }
 
 function timeoutMessage(phase: 'first' | 'idle' | 'resume', ms: number): string {
@@ -265,6 +342,10 @@ function timeoutMessage(phase: 'first' | 'idle' | 'resume', ms: number): string 
         `Raise it with ${LLM_FIRST_EVENT_TIMEOUT_ENV} (milliseconds, 0 disables) or the host's per-model firstEventTimeoutMs.`
     : `${LLM_STREAM_TIMEOUT_MESSAGE_PREFIX}: the provider stream was idle for ${ms}ms. ` +
         `Raise it with ${LLM_STREAM_IDLE_TIMEOUT_ENV} (milliseconds, 0 disables) or the host's per-model streamIdleTimeoutMs.`;
+}
+
+function resumeStallMessage(ms: number): string {
+  return `${LLM_RESUME_STALL_MESSAGE_PREFIX}: no provider event within ${ms}ms after the system resumed.`;
 }
 
 function partialOf(event: AssistantMessageEvent): AssistantMessage | undefined {
@@ -308,5 +389,7 @@ function parseTimeout(raw: string | undefined): number | undefined {
 }
 
 function readProcessEnv(): Readonly<Record<string, string | undefined>> {
-  return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+  return (
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+  );
 }

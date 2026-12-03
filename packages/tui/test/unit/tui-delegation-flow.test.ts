@@ -76,7 +76,7 @@ describe("TuiDelegationFlow", () => {
       ],
     });
     expect(transcript.snapshot()).toEqual([]);
-    expect(flow.agentCounts()).toEqual({ active: 1, total: 1 });
+    expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
     const permissionResolvers = flow.permissionResolvers(() => "root-turn");
     expect(permissionResolvers.permissionOwnerTurnId("root")).toBe("root-turn");
     expect(permissionResolvers.permissionOwnerTurnId("child-1")).toBe("turn-1");
@@ -129,7 +129,7 @@ describe("TuiDelegationFlow", () => {
 
     expect(flow.snapshot().summary).toMatchObject({ failed: 1, running: 1 });
     expect(transcript.snapshot()).toEqual([]);
-    expect(flow.agentCounts()).toEqual({ active: 1, total: 2 });
+    expect(flow.agentCounts()).toEqual({ active: 1, total: 2, waiting: 0 });
     flow.stop();
   });
 
@@ -166,7 +166,7 @@ describe("TuiDelegationFlow", () => {
 
     expect(flow.snapshot().summary).toMatchObject({ done: 1, queued: 0 });
     expect(transcript.snapshot()).toEqual([]);
-    expect(flow.agentCounts()).toEqual({ active: 0, total: 1 });
+    expect(flow.agentCounts()).toEqual({ active: 0, total: 1, waiting: 0 });
     flow.stop();
   });
 
@@ -209,7 +209,7 @@ describe("TuiDelegationFlow", () => {
 
     expect(flow.snapshot().summary).toMatchObject({ done: 1, queued: 0 });
     expect(transcript.snapshot()).toEqual([]);
-    expect(flow.agentCounts()).toEqual({ active: 0, total: 1 });
+    expect(flow.agentCounts()).toEqual({ active: 0, total: 1, waiting: 0 });
     flow.stop();
   });
 
@@ -252,8 +252,173 @@ describe("TuiDelegationFlow", () => {
 
     await flow.refresh();
 
-    expect(flow.agentCounts()).toEqual({ active: 1, total: 1 });
+    expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
     flow.stop();
+  });
+
+  describe("sub-Agent root notification settlement", () => {
+    function agentTask(
+      overrides: Partial<TuiBackgroundTask> = {},
+    ): TuiBackgroundTask {
+      return {
+        taskId: "agent-task-a",
+        kind: "subagent",
+        status: "succeeded",
+        ownerSessionId: "root",
+        childSessionId: "child-a",
+        createdAtMs: 100,
+        updatedAtMs: 200,
+        endedAtMs: 200,
+        notification: { state: "pending" },
+        ...overrides,
+      };
+    }
+
+    function completedMembers(...sessionIds: string[]) {
+      return vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        rootSessionId: "root",
+        members: sessionIds.map((sessionId) => ({
+          sessionId,
+          parentSessionId: "root",
+          status: "completed" as const,
+        })),
+      }));
+    }
+
+    it("keeps a finished child active until the Runtime settles its root notification", async () => {
+      let tasks: TuiBackgroundTask[] = [agentTask()];
+      const listBackgroundTasks = vi.fn(async () => tasks);
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          getDelegationSnapshot: completedMembers("child-a"),
+          listBackgroundTasks,
+        }),
+        currentSession: () => ({ sessionId: "root" }),
+        machineStatus: true,
+        onChanged: vi.fn(),
+      });
+
+      await flow.refresh();
+      expect(listBackgroundTasks).toHaveBeenCalledWith("root", {
+        machineStatus: true,
+      });
+      expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
+
+      // Settled once a parent Turn takes the report, even while that Turn is still running.
+      tasks = [
+        agentTask({
+          notification: { state: "settled", turnId: "turn-delivery" },
+        }),
+      ];
+      await flow.refresh();
+      expect(flow.agentCounts()).toEqual({ active: 0, total: 1, waiting: 0 });
+      flow.stop();
+    });
+
+    it("pairs sub-Agent Tasks with their members by child Session", async () => {
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          getDelegationSnapshot: vi.fn(async () => ({
+            schemaVersion: 1 as const,
+            rootSessionId: "root",
+            members: [
+              {
+                sessionId: "child-a",
+                parentSessionId: "root",
+                status: "running" as const,
+              },
+              {
+                sessionId: "child-b",
+                parentSessionId: "root",
+                status: "completed" as const,
+              },
+            ],
+          })),
+          listBackgroundTasks: vi.fn(async () => [
+            agentTask({
+              status: "running",
+              endedAtMs: undefined,
+              notification: undefined,
+            }),
+            agentTask({ taskId: "agent-task-b", childSessionId: "child-b" }),
+            // Failed before its child Session existed: no member, keyed by its Task.
+            agentTask({
+              taskId: "agent-task-c",
+              status: "failed",
+              childSessionId: undefined,
+            }),
+            // Not created yet: the spawning root Turn owns it, no member to pair with.
+            agentTask({
+              taskId: "agent-task-d",
+              status: "queued",
+              childSessionId: undefined,
+              notification: undefined,
+            }),
+          ]),
+        }),
+        currentSession: () => ({ sessionId: "root" }),
+        onChanged: vi.fn(),
+      });
+
+      await flow.refresh();
+
+      expect(flow.agentCounts()).toEqual({ active: 3, total: 2, waiting: 0 });
+      flow.stop();
+    });
+
+    it("counts a child whose Task is still listed as running after the member finished", async () => {
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          getDelegationSnapshot: completedMembers("child-a"),
+          listBackgroundTasks: vi.fn(async () => [
+            agentTask({
+              status: "running",
+              endedAtMs: undefined,
+              notification: undefined,
+            }),
+          ]),
+        }),
+        currentSession: () => ({ sessionId: "root" }),
+        onChanged: vi.fn(),
+      });
+
+      await flow.refresh();
+
+      expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
+      flow.stop();
+    });
+
+    it("keeps sub-Agent Tasks out of the Tasks surfaces and the background count", async () => {
+      const onBackgroundTasksChanged = vi.fn();
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          getDelegationSnapshot: completedMembers("child-a"),
+          listBackgroundTasks: vi.fn(async () => [
+            agentTask(),
+            {
+              taskId: "bash-1",
+              kind: "bash" as const,
+              status: "running" as const,
+              ownerSessionId: "root",
+              createdAtMs: 100,
+              updatedAtMs: 100,
+            },
+          ]),
+        }),
+        currentSession: () => ({ sessionId: "root" }),
+        onBackgroundTasksChanged,
+        onChanged: vi.fn(),
+      });
+
+      await flow.refresh();
+
+      expect(flow.backgroundTaskCount()).toBe(1);
+      expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([
+        expect.objectContaining({ taskId: "bash-1" }),
+      ]);
+      flow.stop();
+    });
   });
 
   it("keeps background members active until every root delivery Turn is settled", async () => {
@@ -1585,7 +1750,7 @@ describe("TuiDelegationFlow", () => {
     ]);
     expect(runtimePort.getDelegationSnapshot).toHaveBeenCalledWith("root");
     expect(transcript.get("agent-team:root")).toBeUndefined();
-    expect(flow.agentCounts()).toEqual({ active: 0, total: 0 });
+    expect(flow.agentCounts()).toEqual({ active: 0, total: 0, waiting: 0 });
   });
 
   it("marks a child as waiting when its Runtime interaction blocks", async () => {
@@ -1722,7 +1887,7 @@ describe("TuiDelegationFlow", () => {
       });
       await flow.refresh();
 
-      expect(flow.agentCounts()).toEqual({ active: 1, total: 1 });
+      expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
       expect(flow.backgroundTaskCount()).toBe(0);
       flow.stop();
     });

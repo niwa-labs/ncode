@@ -15,10 +15,18 @@ export {
   QuestionnaireSelectionMode,
   QuestionnaireStatus,
   SessionActivityItemKind,
+  SessionActivityKind,
   SessionActivityState,
   SessionTypeView,
   InstalledPluginSource,
 } from "@mavis/protocol/local";
+export type {
+  McpAuthStartResult,
+  McpAuthState,
+  McpAuthStateView,
+  McpAuthTarget,
+  McpAuthTestResult,
+} from "../application/session/process-local-application-contract.js";
 export type {
   ConversationSteerInput,
   ConversationSteerResult,

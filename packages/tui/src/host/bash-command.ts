@@ -1,4 +1,3 @@
-import { StringDecoder } from 'node:string_decoder';
 import { stripRuntimeBoundaryKeysFrom } from '@mavis/shared/runtime-boundary-env';
 
 export interface TuiBashResult {
@@ -8,25 +7,25 @@ export interface TuiBashResult {
 
 export type ExecuteTuiBash = (input: {
   readonly command: string;
+  readonly dataDir?: string;
   readonly cwd: string;
   readonly signal: AbortSignal;
   readonly onOutput: (text: string) => void;
 }) => Promise<TuiBashResult>;
 
 export const executeTuiBash: ExecuteTuiBash = async (input) => {
-  // Port-mode (W01): the pin's coding-agent export map exposes only `.` and
-  // `./rpc-entry`, so the dynamic import targets the package root. The
-  // `parentDeathGuard` option came from our vendored 0.79 patch (ledger §5.1
-  // family `parent-death-guard`); the pin removed it and W01-C reapply
-  // restores the guard. Until then host bash runs unguarded, as upstream does.
-  const { createLocalBashOperations } = await import('@earendil-works/pi-coding-agent');
+  // Port-mode (W01): the `parentDeathGuard` option came from our vendored 0.79
+  // patch (ledger §5.1 family `parent-death-guard`); upstream pi-coding-agent
+  // 1.x does not accept it yet, so host bash runs unguarded until restored.
+  const { createLocalBashOperations, createShellOutputDecoder } =
+    await import('@earendil-works/pi-coding-agent/tools');
   const operations = createLocalBashOperations();
   const env = { ...process.env };
   stripRuntimeBoundaryKeysFrom(env, 'agent-runtime');
   const decoders = {
-    stdout: new StringDecoder('utf8'),
-    stderr: new StringDecoder('utf8'),
-    combined: new StringDecoder('utf8'),
+    stdout: createShellOutputDecoder(),
+    stderr: createShellOutputDecoder(),
+    combined: createShellOutputDecoder(),
   };
   try {
     const result = await operations.exec(input.command, input.cwd, {

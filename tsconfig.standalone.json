@@ -295,11 +295,20 @@
       "@mavis/agent-tools": [
         "./packages/agent-tools/src/index.ts"
       ],
+      "@mavis/agent-tools/ask-user": [
+        "./packages/agent-tools/src/ask-user/index.ts"
+      ],
+      "@mavis/agent-tools/core-tools": [
+        "./packages/agent-tools/src/core-tools/index.ts"
+      ],
       "@mavis/agent-tools/desktop": [
         "./packages/agent-tools/src/desktop/index.ts"
       ],
       "@mavis/agent-tools/desktop/managed-routing": [
         "./packages/agent-tools/src/desktop/managed-routing.ts"
+      ],
+      "@mavis/agent-tools/desktop/matrix-client": [
+        "./packages/agent-tools/src/desktop/matrix-client.ts"
       ],
       "@mavis/agent-tools/desktop/subagent-roles": [
         "./packages/agent-tools/src/desktop/subagent-roles.ts"
@@ -307,11 +316,35 @@
       "@mavis/agent-tools/matrix": [
         "./packages/agent-tools/src/cloud/matrix-tools/index.ts"
       ],
+      "@mavis/agent-tools/mcp-disclosure": [
+        "./packages/agent-tools/src/mcp-disclosure/mcp-disclosure.ts"
+      ],
+      "@mavis/agent-tools/multimodal-attachments": [
+        "./packages/agent-tools/src/shared/multimodal-attachments.ts"
+      ],
       "@mavis/agent-tools/plugin-hooks": [
         "./packages/agent-tools/src/plugin-hooks/index.ts"
       ],
+      "@mavis/agent-tools/plugin-hooks/vendor-tool-response": [
+        "./packages/agent-tools/src/plugin-hooks/vendor-tool-response.ts"
+      ],
+      "@mavis/agent-tools/ptc": [
+        "./packages/agent-tools/src/ptc/index.ts"
+      ],
+      "@mavis/agent-tools/ptc-script": [
+        "./packages/agent-tools/src/ptc-script/index.ts"
+      ],
       "@mavis/agent-tools/read-contract": [
         "./packages/agent-tools/src/shared/read-contract.ts"
+      ],
+      "@mavis/agent-tools/shell-quote": [
+        "./packages/agent-tools/src/shared/shell-quote.ts"
+      ],
+      "@mavis/agent-tools/skill-catalog-window": [
+        "./packages/agent-tools/src/skill-catalog-window/index.ts"
+      ],
+      "@mavis/agent-tools/tool-policy": [
+        "./packages/agent-tools/src/tool-policy/index.ts"
       ],
       "@mavis/agent-tools/truncation/cas-spill": [
         "./packages/agent-tools/src/truncation/cas-spill.ts"
@@ -577,8 +610,14 @@
       "@mavis/shared/local-runtime-logging/logger": [
         "./packages/shared/src/local-runtime-logging/logger.ts"
       ],
+      "@mavis/shared/local-runtime-logging/metric-registry": [
+        "./packages/shared/src/local-runtime-logging/metric-registry.ts"
+      ],
       "@mavis/shared/local-runtime-logging/metrics": [
         "./packages/shared/src/local-runtime-logging/metrics.ts"
+      ],
+      "@mavis/shared/local-runtime-managed-skills": [
+        "./packages/shared/src/local-runtime-managed-skills.ts"
       ],
       "@mavis/shared/local-runtime-paths": [
         "./packages/shared/src/local-runtime-paths.ts"
@@ -594,6 +633,9 @@
       ],
       "@mavis/shared/mavis-widget-types": [
         "./packages/shared/src/mavis-widget-types.ts"
+      ],
+      "@mavis/shared/mcp-invoke-arguments": [
+        "./packages/shared/src/mcp-invoke-arguments.ts"
       ],
       "@mavis/shared/media-asset-meta": [
         "./packages/shared/src/media-asset-meta.ts"

@@ -18,6 +18,8 @@
  */
 
 export type {
+  ProgrammaticToolCompleteness,
+  ProgrammaticToolResult,
   ToolDefinition,
   ToolImpl,
   ToolResult,
@@ -25,7 +27,10 @@ export type {
   ToolExecutionContext,
   ToolExecutionMode,
   ToolOperationClassifier,
+  ToolUserSteering,
   ToolUserSteeringPort,
+  NestedToolEventInput,
+  NestedToolEventSink,
   RuntimeTool,
   RuntimeToolSource,
   ToolCallProvenanceResolutionInput,
@@ -41,6 +46,36 @@ export {
   recordImageEncodedContent,
   withProgrammaticResult,
 } from './programmatic.js';
+export {
+  createPtcToolFactCollector,
+  PTC_DEFAULT_WALL_CLOCK_MS,
+  PTC_MAX_WALL_CLOCK_MS,
+  readPtcChildExecutionDetails,
+  readPtcExecutionDetails,
+  readPtcToolCallRecords,
+  resolvePtcWallClock,
+  type PtcChildCallStatus,
+  type PtcChildDeadline,
+  type PtcChildTimeoutDecision,
+  type PtcChildDisplayResult,
+  type PtcChildDisplayResultInput,
+  type PtcChildDisplayResultShaper,
+  type PtcChildExecutionDetails,
+  type PtcExecutionDetails,
+  type PtcRetainedFact,
+  type PtcToolCallRecord,
+  type PtcToolExecutionBatch,
+  type PtcToolExecutionError,
+  type PtcToolExecutionOutcome,
+  type PtcToolExecutionRequest,
+  type PtcToolExecutor,
+  type PtcToolFactCollector,
+  type PtcToolResultProjection,
+  type PtcToolResultProjectionInput,
+  type PtcToolSource,
+  type PtcWallClock,
+  type PtcWallClockSource,
+} from './ptc.js';
 export {
   defineRuntimeTool,
   TOOL_STEER_INTERRUPTION_ERROR_NAME,
@@ -58,7 +93,6 @@ export {
 export { isToolSteerInterruption, steerInterruptibleSignal } from './steer-interruption.js';
 export { prepareEditArguments, type PreparedEditArguments } from './edit-prepare-arguments.js';
 export {
-  coerceRuntimeToolInput,
   isRuntimeToolInputValid,
   repairRuntimeToolInput,
   validateRuntimeToolInput,

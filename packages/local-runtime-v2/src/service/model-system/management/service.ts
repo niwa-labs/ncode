@@ -19,6 +19,7 @@ import {
   testProvider as testProviderOperation,
 } from './service-connection-operations.js';
 import { ModelProviderServiceContext } from './service-context.js';
+import { customProviderViewOptions } from './service-helpers.js';
 import { parseProviderId } from '../resolution/model-key.js';
 import {
   createUserProvider as createUserProviderOperation,
@@ -27,6 +28,7 @@ import {
   updateUserProvider as updateUserProviderOperation,
 } from './service-custom-provider-operations.js';
 import {
+  deleteMinimaxApiKey as deleteMinimaxApiKeyOperation,
   getMinimaxApiKeyStatus as getMinimaxApiKeyStatusOperation,
   getMinimaxModelSource as getMinimaxModelSourceOperation,
   setMinimaxModelSource as setMinimaxModelSourceOperation,
@@ -36,7 +38,9 @@ import {
 import {
   type ApiKeyInfo,
   type ApiKeyProbeResult,
+  type LocalCustomProviderConfig,
   type LocalModelProviderServiceDeps,
+  type LocalRuntimeConfig,
   type ModelContextUpdateOutcome,
   type ModelProviderTestOutcome,
   type SaveUserModelProviderCandidateOutcome,
@@ -68,6 +72,10 @@ export class LocalModelProviderService {
     this.context = new ModelProviderServiceContext(deps);
   }
 
+  modelCatalogConfig(): LocalRuntimeConfig {
+    return this.context.deps.configGetter();
+  }
+
   loadCacheData(): ModelCacheData {
     return this.context.deps.cache.load();
   }
@@ -80,23 +88,25 @@ export class LocalModelProviderService {
     const providers: ModelProviderView[] = Object.entries(config.provider ?? {}).map(
       ([providerId, provider]) => buildBuiltinProviderView(config, cache, providerId, provider),
     );
+    const viewOptions = customProviderViewOptions(this.context.deps);
     for (const [providerKey, provider] of enabledCustomProviders(config)) {
       providers.push(
-        buildCustomProviderView(config, cache, providerKey, provider, {
-          byokKeyPool: this.context.deps.byokKeyPool,
-        }),
+        buildCustomProviderView(config, cache, { providerKey, provider }, viewOptions),
       );
     }
     return providers;
   }
 
+  listVisibleUserProviders(): ModelProviderView[] {
+    return this.listUserProviders();
+  }
+
   listUserProviders(): ModelProviderView[] {
     const config = this.context.deps.configGetter();
     const cache = this.context.deps.cache.load();
+    const viewOptions = customProviderViewOptions(this.context.deps);
     return Object.entries(config.custom_provider ?? {}).map(([providerKey, provider]) =>
-      buildCustomProviderView(config, cache, providerKey, provider, {
-        byokKeyPool: this.context.deps.byokKeyPool,
-      }),
+      buildCustomProviderView(config, cache, { providerKey, provider }, viewOptions),
     );
   }
 
@@ -117,17 +127,7 @@ export class LocalModelProviderService {
     if (!provider) {
       throw new LocalModelProviderError(404, 'Model provider not found', 'PROVIDER_NOT_FOUND');
     }
-    if (
-      provider.kind === 'oauth' ||
-      provider.options?.authMode === 'oauth' ||
-      provider.api === 'openai-codex-responses'
-    ) {
-      throw new LocalModelProviderError(
-        400,
-        'OAuth credentials cannot be revealed',
-        'VALIDATION_ERROR',
-      );
-    }
+    assertProviderKeyRevealable(provider);
     if (input.keyId !== undefined) {
       const entry = normalizeApiKeys(provider).find((item) => item.id === input.keyId);
       if (!entry) {
@@ -220,6 +220,7 @@ export class LocalModelProviderService {
     return discoverUserModelsCandidateOperation(this.context, candidate);
   }
 
+  /** One key of a draft; remembers only its latest result (no rest, no reorder). */
   async testUserModelApiKey(input: {
     candidate: UserModelProviderCandidateView;
     keyIndex: number;
@@ -237,6 +238,10 @@ export class LocalModelProviderService {
     modelId?: string;
     saveAndUse?: boolean;
     skipConnectionTest?: boolean;
+    /** Process-local guard; never part of the DesktopService request. */
+    beforeCommit?: () => void;
+    /** Import-only idempotency; never part of the DesktopService request. */
+    importIfExisting?: boolean;
   }): Promise<SaveUserModelProviderCandidateOutcome> {
     return saveUserModelProviderCandidateOperation(this.context, input);
   }
@@ -253,6 +258,9 @@ export class LocalModelProviderService {
   }
 
   async deleteUserProvider(input: { providerId: string }): Promise<void> {
+    if (input.providerId === MINIMAX_API_PROVIDER_ID) {
+      return deleteMinimaxApiKeyOperation(this.context);
+    }
     return deleteUserProviderOperation(this.context, input);
   }
 
@@ -273,5 +281,20 @@ export class LocalModelProviderService {
 
   assertModelSelectable(providerId: string, modelId: string): void {
     assertModelSelectableOperation(this.context, providerId, modelId);
+  }
+}
+
+/** Only a stored BYOK key can be revealed; extension and OAuth credentials cannot. */
+function assertProviderKeyRevealable(provider: LocalCustomProviderConfig): void {
+  if (
+    provider.kind === 'oauth' ||
+    provider.options?.authMode === 'oauth' ||
+    provider.api === 'openai-codex-responses'
+  ) {
+    throw new LocalModelProviderError(
+      400,
+      'OAuth credentials cannot be revealed',
+      'VALIDATION_ERROR',
+    );
   }
 }

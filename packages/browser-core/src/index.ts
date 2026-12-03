@@ -24,6 +24,7 @@ export type {
   SnapshotNode,
   BrowserAXNode,
   BrowserDOMNode,
+  BrowserFormState,
   BrowserInteractiveElement,
   BrowserSnapshotNode,
   BrowserWaitInput,
@@ -34,11 +35,41 @@ export * from './browser-action-targets.js';
 export * from './browser-actions.js';
 export * from './browser-constants.js';
 export * from './browser-core.js';
+export * from './browser-errors.js';
+export * from './browser-js-dialog.js';
 export * from './browser-extended-actions.js';
 export * from './browser-keyboard.js';
+export * from './browser-write-record.js';
 export * from './clipboard.js';
 export * from './browser-query.js';
 export * from './browser-snapshot-helpers.js';
+export {
+  BROWSER_SCRIPT_CLEANUP_BUDGET_MS,
+  BROWSER_SCRIPT_MAX_CODE_BYTES,
+  BrowserScriptRun,
+  browserScriptActionDeadlineMs,
+  browserScriptTimeoutMs,
+  deliverInputRelease,
+  stopPageExecution,
+  type BrowserScriptCallSite,
+  type BrowserScriptPageScriptAudit,
+  type BrowserScriptRunOptions,
+} from './browser-script.js';
+export * from './browser-tabs.js';
+export {
+  AGENT_READ_ACTIONS,
+  AgentBrowserControl,
+  MINIAPP_NAVIGATE_BLOCKED_MESSAGE,
+  PROGRAM_READ_OPS,
+  browserUserTakeoverError,
+  miniAppNavigateBlockedError,
+  type BeginAgentCallResult,
+  type BrowserControlSnapshot,
+  type BrowserSessionControl,
+  type BrowserTabControlRecord,
+  type BrowserTakeoverReason,
+  type BrowserTurnFinalization,
+} from './tabs/agent-browser-control.js';
 export * from './cdp-file-upload.js';
 export * from './cdp-helper.js';
 export * from './cdp-helper-contracts.js';
@@ -46,6 +77,7 @@ export * from './console-diagnostic-sanitizer.js';
 export * from './dom-serializer.js';
 export * from './element-map-manager.js';
 export * from './operation-timeout.js';
+export * from './program/host-results.js';
 export {
   BrowserSnapshotSupport,
   type AccessibilityNode,
@@ -84,6 +116,16 @@ export * from './browser-program-ops.js';
 export * from './page-script-gate.js';
 export * from './tab-control.js';
 export * from './write-ledger.js';
+export {
+  CARRYOVER_NOTICE,
+  PROGRAM_CARRYOVER_NOTICE,
+  programTabNotControlledError,
+} from './program/host-results.js';
+export {
+  BROWSER_WRITE_ACTIONS,
+  unverifiedWriteRetryError,
+  unverifiedWriteRetryWarning,
+} from './write-ledger.js';
 export {
   BROWSER_SCRIPT_BOOTSTRAP_SOURCE,
   BROWSER_SCRIPT_LOG_ENTRY_MAX_CHARS,

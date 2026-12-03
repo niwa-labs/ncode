@@ -1,17 +1,22 @@
-import { bindTool, type ToolImpl, type ToolResult } from '@mavis/agent-core/tools';
+import {
+  bindTool,
+  type ToolExecutionContext,
+  type ToolImpl,
+  type ToolResult,
+} from '@mavis/agent-core/tools';
 
-import { LocalFeatureEnableToolDef, type LocalFeatureEnableToolInput } from './builtin-defs.js';
-import type { LocalAskUserAdapter, LocalRuntimeToolContext } from './types.js';
+import { LocalFeatureEnableToolDef, type LocalFeatureEnableToolInput } from './defs.js';
+import type { AskUserAdapter } from './types.js';
 
 @bindTool(LocalFeatureEnableToolDef)
-export class LocalFeatureEnableTool implements ToolImpl<
+export class LocalFeatureEnableTool<TContext extends ToolExecutionContext> implements ToolImpl<
   typeof LocalFeatureEnableToolDef.schema,
-  LocalRuntimeToolContext
+  TContext
 > {
-  constructor(private readonly adapter: LocalAskUserAdapter) {}
+  constructor(private readonly adapter: AskUserAdapter<TContext>) {}
 
   async execute(
-    ctx: LocalRuntimeToolContext,
+    ctx: TContext,
     input: LocalFeatureEnableToolInput,
     signal?: AbortSignal,
   ): Promise<ToolResult> {

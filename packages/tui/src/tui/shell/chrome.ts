@@ -12,6 +12,7 @@ import { tuiChalk as chalk, tuiColors as colors } from '../theme/runtime.js';
 import { getCapabilities, hyperlink } from '../engine/public.js';
 import type {
   TuiContextStructurerSnapshot,
+  TuiReviewStatus,
   TuiTokenPlanQuota,
   TuiTokenPlanQuotaWindow,
   TuiWorkspaceGitMetadata,
@@ -379,6 +380,7 @@ function renderBuildMode(state: TuiShellState): string {
     requestId: state.agentRequestId,
     activeAgents: state.agentActiveCount,
     totalAgents: state.agentTotalCount,
+    waitingAgents: state.agentWaitingCount,
     backgroundTasks: state.agentBackgroundCount,
   });
 }
@@ -478,7 +480,12 @@ function renderStatusIdentity(
       : density === 'compact'
         ? `Eff ${state.effort}`
         : `Effort ${state.effort}`;
-  const detail = [thinking, effort]
+  // The advisor yields with the other details: minimal keeps only the model.
+  const advisor =
+    density === 'minimal' || !state.advisor
+      ? undefined
+      : `adv ${sanitizeTerminalText(formatStatusContextLabel(state.advisor))}`;
+  const detail = [thinking, effort, advisor]
     .filter((part): part is string => Boolean(part))
     .map((part) => `${statusDot()}${chalk.hex(colors.muted)(part)}`)
     .join('');
@@ -566,10 +573,10 @@ function renderGitContext(
 /**
  * Renders the pull request / merge request the current branch belongs to.
  *
- * Renders nothing when no review was recorded for the branch, which is the
- * common case: the link only exists once an agent turn has run `gh pr` or
- * `glab mr` on this machine. The vendor prefix (`#` / `!`) matches each host's
- * own shorthand so the number reads the way it does everywhere else.
+ * Renders nothing when the Runtime knows no review for the branch. The vendor
+ * prefix (`#` / `!`) matches each host's own shorthand so the number reads the
+ * way it does everywhere else, and its color shows the review's last known
+ * status, so a failed pipeline or a conflict stands out without opening it.
  *
  * The whole segment is wrapped in an OSC 8 hyperlink so the review can be
  * opened straight from the status line, but only where the terminal forwards
@@ -585,12 +592,36 @@ function renderReviewLink(
   const review = metadata?.reviewLink;
   if (!metadata?.isGitRepo || !review) return '';
   const isMergeRequest = review.vendor === 'gitlab';
-  const number = chalk.hex(colors.muted)(`${isMergeRequest ? '!' : '#'}${review.number}`);
+  const number = chalk.hex(reviewStatusColor(review.status))(
+    `${isMergeRequest ? '!' : '#'}${review.number}`,
+  );
   const rendered =
     density === 'full'
       ? `${chalk.hex(colors.accent)(isMergeRequest ? 'MR' : 'PR')} ${number}`
       : number;
   return getCapabilities().hyperlinks ? hyperlink(rendered, review.url) : rendered;
+}
+
+/**
+ * Red when the author must act, yellow for review feedback, the accent while
+ * CI runs, green once it can merge or has merged, muted for everything else.
+ */
+function reviewStatusColor(status: TuiReviewStatus | undefined): string {
+  switch (status) {
+    case 'pipeline_failed':
+    case 'conflict':
+      return colors.error;
+    case 'changes_requested':
+    case 'unresolved_discussions':
+      return colors.warning;
+    case 'pipeline_running':
+      return colors.accent;
+    case 'ready_to_merge':
+    case 'merged':
+      return colors.success;
+    default:
+      return colors.muted;
+  }
 }
 
 function renderTokenPlanAlert(
@@ -710,10 +741,11 @@ function renderTelemetryBars(
     hasFiveHour && quota
       ? renderQuotaPaceBar('5h', quota.fiveHour, FIVE_HOUR_WINDOW_MS, density, nowMs)
       : '';
-  const buildLeft2 = (density: BarDensity) =>
-    state.contextStructurer &&
-    state.contextStructurer.usedTokens !== undefined &&
-    Number.isFinite(state.contextStructurer.usedTokens)
+  const buildLeft2 = (density: BarDensity) => {
+    if (!hasThinker) return '';
+    return state.contextStructurer &&
+      state.contextStructurer.usedTokens !== undefined &&
+      Number.isFinite(state.contextStructurer.usedTokens)
       ? renderThinkerContextBar(
           state.contextStructurer,
           state,
@@ -721,13 +753,14 @@ function renderTelemetryBars(
           state.contextStructurerActivity,
         )
       : renderThinkerStandbyBar(state, density, state.contextStructurerActivity);
+  };
   const buildRight2 = (density: BarDensity) =>
     hasWeekly && quota
       ? renderQuotaPaceBar('Wk', quota.weekly, WEEKLY_WINDOW_MS, density, nowMs)
       : '';
 
   const showRow1 = hasWorker || hasFiveHour || hasThinker;
-  const showRow2 = hasThinker || hasWeekly || (hasWorker && hasFiveHour);
+  const showRow2 = hasThinker || hasWeekly;
 
   // Pick ONE shared density so Row 1 (Worker / 5h) and Row 2 (Thinker / Wk) always align column-for-column.
   const density = pickSharedBarDensity(width, [

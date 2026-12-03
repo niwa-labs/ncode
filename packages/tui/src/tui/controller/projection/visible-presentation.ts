@@ -6,7 +6,7 @@ import { formatTuiKeybinding, type TuiKeybindingRegistry } from '../../shell/key
 import { resolveTuiSessionCacheMetrics } from '../../../application/session-cache-metrics.js';
 import type { TuiState } from '../../state/index.js';
 import type { TranscriptActivitySource } from '../../transcript/store.js';
-import type { TuiAccountStatus, TuiAdvisorState, TuiModel } from '../../../runtime/port.js';
+import type { TuiAccountStatus, TuiAdvisor, TuiModel } from '../../../runtime/port.js';
 import { tuiAccountNeedsLoginPrompt } from '../../../application/login-gate.js';
 import type { TuiPermissionModeSnapshot } from '../interaction/permission-mode-flow.js';
 import { isTuiDelegatedSession } from '../../../runtime/delegation.js';
@@ -19,6 +19,8 @@ import {
   type TuiSideConversationPresentation,
 } from '../../commands/side-session.js';
 import { LIGHTWEIGHT_SESSION_PURPOSE } from '@mavis/protocol/local';
+import { ADVISOR_CALL_TIMEOUT_MS, ADVISOR_LIMIT_HINT_MS } from '@mavis/shared/advisor-call';
+import { TUI_ADVISOR_TOOL_NAME } from '../../../runtime/stream-events.js';
 
 export interface ResolveTuiVisiblePresentationInput {
   readonly snapshot: TuiChatSnapshot;
@@ -46,8 +48,8 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly selectedModel?: TuiModel;
   /** Session-scoped think effort; the roster never reports the chosen level. */
   readonly selectedEffort?: string;
-  /** Active advisor model binding for this Session, when known. */
-  readonly selectedAdvisor?: TuiAdvisorState;
+  /** The current Session's advisor, or the new-conversation default on welcome. */
+  readonly selectedAdvisor?: TuiAdvisor;
   /** Selected Thinker (2nd context) model and effort override, when known. */
   readonly selectedThinker?: { readonly model?: string; readonly effort?: string };
   readonly permissionMode?: TuiPermissionModeSnapshot;
@@ -192,29 +194,31 @@ function resolveVisibleActivity(input: ResolveTuiVisiblePresentationInput): TuiA
   }
   if (runId) {
     return input.transcript.hasConcreteTurnActivity(runId)
-      ? { phase: 'running', runId, ...controls, ...resolveAdvisorActivity(input, runId) }
+      ? { phase: 'running', runId, ...controls, ...resolveAdvisorWait(input, runId) }
       : { phase: 'loading', runId, ...controls };
   }
   return { phase: 'idle' };
 }
 
-const ADVISOR_LONG_NOTE_AFTER_MS = 35_000;
-const ADVISOR_TIMEOUT_MINUTES = 5;
-
-function resolveAdvisorActivity(
+/**
+ * An advisor call streams nothing for up to the call limit, so the line names it, times this
+ * call instead of the Turn, and on the slow tail states the limit and how to cut it short.
+ */
+function resolveAdvisorWait(
   input: ResolveTuiVisiblePresentationInput,
   runId: string,
 ): Pick<TuiActivityLineState, 'label' | 'stepStartedAtMs' | 'note'> {
-  const startedAtMs = input.transcript.runningToolStartedAt?.(runId, 'advisor');
-  if (startedAtMs === undefined) return {};
+  const stepStartedAtMs = input.transcript.runningToolStartedAt?.(runId, TUI_ADVISOR_TOOL_NAME);
+  if (stepStartedAtMs === undefined) return {};
   const modelId = input.selectedAdvisor?.modelId?.trim();
-  const maxText = `max ${String(ADVISOR_TIMEOUT_MINUTES)}min`;
+  const limit = `max ${String(Math.round(ADVISOR_CALL_TIMEOUT_MS / 60_000))}min`;
   return {
     label: modelId ? `Consulting advisor · ${modelId}` : 'Consulting advisor',
-    stepStartedAtMs: startedAtMs,
+    stepStartedAtMs,
+    // A steer ends the call with a normal result; Esc stops the whole run, so it is not offered.
     note: {
-      text: input.queueEnabled ? `${maxText} · steering interrupts it` : maxText,
-      afterMs: ADVISOR_LONG_NOTE_AFTER_MS,
+      text: input.queueEnabled ? `${limit} · steering interrupts it` : limit,
+      afterMs: ADVISOR_LIMIT_HINT_MS,
     },
   };
 }
@@ -362,6 +366,7 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
       ? (parentSession?.title ?? delegatedSession.parentSessionId)
       : undefined,
     ...resolveAccountShellState(input.snapshot.account, input.selectedModel, input.selectedEffort),
+    ...resolveAdvisorShellState(input.selectedAdvisor),
     sessionCount: input.snapshot.sessions.length,
     sessionCacheReadRatio: sessionCacheMetrics?.cacheReadRatio,
     contextUsage: input.snapshot.contextSnapshot?.contextUsage,
@@ -408,6 +413,11 @@ function resolveAccountShellState(
       : undefined,
     tokenPlanQuota: tokenPlan ? account.tokenPlanQuota : undefined,
   };
+}
+
+function resolveAdvisorShellState(advisor: TuiAdvisor | undefined): Partial<TuiShellState> {
+  if (!advisor?.enabled || !advisor.providerId || !advisor.modelId) return {};
+  return { advisor: `${advisor.providerId}/${advisor.modelId}` };
 }
 
 function resolveWelcomeAccountStatus(account: TuiAccountStatus | undefined): string {

@@ -286,6 +286,7 @@ export class Editor implements Component, Focusable {
     this.dismissAttachmentPreview();
   }
 
+  /** Inserts text through the regular bracketed-paste path without the `onPaste` hook. */
   pasteInline(text: string): void {
     const onPaste = this.onPaste;
     this.onPaste = undefined;

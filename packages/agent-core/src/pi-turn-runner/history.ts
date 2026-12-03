@@ -1,5 +1,6 @@
 import type { Agent, AgentMessage } from '@earendil-works/pi-agent-core';
 import type { PiBeforeLlmCallReplaceMetadata, PiHistoryChangedHookInput } from './hooks.js';
+import type { NonLLMTurnErrorKind } from './metrics.js';
 import type { turnState } from './turn.js';
 
 export interface turnHistory {
@@ -13,25 +14,10 @@ export interface turnHistory {
    * Explicit delivery-cursor reconciliation after the host removed messages
    * from `agent.state.messages` outside a canonical replacement (a rejected
    * response-control attempt, the overflow recovery's failed-tail surgery).
-   *
-   * Two cases exist and they need OPPOSITE handling:
-   * - the removed tail was never delivered (the discard path skips
-   *   `flushTail` for rejected `message_end`s) — the cursor already sits at
-   *   the new live length and this call is a no-op snap;
-   * - the removed tail WAS already delivered (the overflow recovery removes
-   *   the failed assistant only after its `message_end` flushed it to
-   *   `onHistory`) — the durable side owns those records now, and the cursor
-   *   must snap BACK to the live length so the replacement tail (the
-   *   recovery answer) is delivered as a fresh delta. A stale cursor would
-   *   swallow it: `total <= lastSnapshotLength` when the removal and the
-   *   replacement have the same length.
-   *
-   * This is deliberately NOT `min(oldCursor, newLength)`: the cursor indexes
-   * delivery progress, not a message identity, and the explicit snap to the
-   * live transcript is the only value that keeps subsequent deltas correct
-   * after an out-of-band removal.
    */
   reconcileRemoval(): void;
+  /** A history change failed to persist; nothing is written for the rest of the Turn. */
+  deliveryFailed(): boolean;
 }
 
 export function newHistory(turn: turnState, agent: Agent): turnHistory {
@@ -45,7 +31,7 @@ export function newHistory(turn: turnState, agent: Agent): turnHistory {
   // replayable; tool-only declarations stay runtime-owned. The cursor starts
   // after the construction-time history, so neither baseline is duplicated.
   let lastSnapshotLength = agent.state.messages.length;
-  let deliveryFailed = false;
+  let deliveryFailure: Error | undefined;
 
   const notify = async (change: PiHistoryChangedHookInput): Promise<void> => {
     if (turn.hooks.onHistory.length === 0) return;
@@ -55,17 +41,17 @@ export function newHistory(turn: turnState, agent: Agent): turnHistory {
   };
 
   const deliver = async (change: PiHistoryChangedHookInput): Promise<boolean> => {
-    if (deliveryFailed) return false;
+    if (deliveryFailure) throw deliveryFailure;
     try {
       await notify(change);
       if (turn.hooks.onHistory.length > 0) await turn.input.contextWire?.commitResponses?.(change.messages);
       return true;
     } catch (err) {
-      deliveryFailed = true;
-      turn.metrics.tryRecordTerminalFailure({
-        errorSource: 'history',
-        errorKind: 'persistence',
-      });
+      deliveryFailure = err instanceof Error ? err : new Error(String(err));
+      turn.metrics.tryRecordTerminalFailure(
+        { errorSource: 'history', errorKind: historyFailureKind(err) },
+        err,
+      );
       try {
         const errors = flattenHistoryErrors(err);
         const loggedErrors = errors.slice(0, MAX_LOGGED_HISTORY_ERRORS);
@@ -127,7 +113,7 @@ export function newHistory(turn: turnState, agent: Agent): turnHistory {
       if (delivered) lastSnapshotLength = agent.state.messages.length;
     },
     async flushTail(): Promise<void> {
-      if (deliveryFailed) return;
+      if (deliveryFailure) return;
       const total = agent.state.messages.length;
       if (total <= lastSnapshotLength) return;
       const delta = agent.state.messages
@@ -146,24 +132,26 @@ export function newHistory(turn: turnState, agent: Agent): turnHistory {
       // unclosed trailing tool round — it would land on top of assistant
       // calls that have no results yet, which the canonical sequence
       // validator rejects ("tool results must immediately follow their
-      // assistant call"). In durable mode the abort-cascade delta used to be
-      // committed first and rejected after, leaving the session permanently
-      // unreadable. The delta is HELD instead: the cursor stays put, so the
-      // messages ride the next flush once the round closed; if the round
-      // never closes (the turn died), they are dropped with it — the abort
-      // reconcile owns closing the round honestly.
+      // assistant call"). The delta is HELD instead: the cursor stays put,
+      // so the messages ride the next flush once the round closed.
       if (deltaHeldByOpenToolRound(agent.state.messages, lastSnapshotLength, delta)) return;
+      const assistantMessageIds = delta.flatMap((message, index) => {
+        const messageId = turn.assistantMessageIds.get(message);
+        return messageId ? [{ index, messageId }] : [];
+      });
       const delivered = await deliver({
         sessionId: turn.input.sessionId,
         turnId: turn.input.turnId,
         reason: 'messageDelta',
         messages: [...delta],
+        ...(assistantMessageIds.length > 0 ? { assistantMessageIds } : {}),
       });
       if (delivered) lastSnapshotLength = total;
     },
     reconcileRemoval(): void {
       lastSnapshotLength = agent.state.messages.length;
     },
+    deliveryFailed: () => deliveryFailure !== undefined,
   };
 }
 
@@ -354,6 +342,48 @@ const MAX_HISTORY_ERROR_STACK_LENGTH = 4_096;
 function flattenHistoryErrors(error: unknown): readonly unknown[] {
   if (!(error instanceof AggregateError)) return [error];
   return error.errors.flatMap(flattenHistoryErrors);
+}
+
+const DUPLICATE_APPEND_MESSAGE = 'Canonical history append identity is duplicated';
+
+/**
+ * @internal Exported only for focused tests.
+ *
+ * Which kind of history write failure this is.
+ *
+ * The three concurrency and ordering conflicts are counted apart from a real
+ * storage failure: they all used to land in `persistence`, which left the
+ * dashboards and alerts unable to tell "the object store is unhealthy" from
+ * "two writers raced" or "an append reused an existing identity".
+ *
+ * - `revision_conflict`: the revision checked before writing no longer matches,
+ *   so another writer moved the object and this write was refused;
+ * - `duplicate_append`: an append reuses an identity the history already holds
+ *   with different content (an unchanged replay is dropped by `planAppend`
+ *   before it gets here);
+ * - `late_write`: a Turn whose ownership was taken away by force wrote anyway.
+ *
+ * Anything else stays `persistence`.
+ */
+export function historyFailureKind(error: unknown): NonLLMTurnErrorKind {
+  for (const candidate of flattenHistoryErrors(error)) {
+    const kind = classifyHistoryError(candidate);
+    if (kind !== undefined) return kind;
+  }
+  return 'persistence';
+}
+
+function classifyHistoryError(error: unknown): NonLLMTurnErrorKind | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  if (name === 'HistoryMutationError' && code === 'revision-conflict') return 'revision_conflict';
+  if (name === 'ForceReleasedTurnWriteError') return 'late_write';
+  // Only the append identity conflict is split out. A duplicate identity in a
+  // replacement or a user message is a planning error and stays `persistence`.
+  if (error instanceof TypeError && error.message.startsWith(DUPLICATE_APPEND_MESSAGE)) {
+    return 'duplicate_append';
+  }
+  return undefined;
 }
 
 function summarizeHistoryError(error: unknown): Readonly<Record<string, unknown>> {

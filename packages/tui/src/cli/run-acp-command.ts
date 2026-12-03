@@ -16,8 +16,8 @@ import {
   type MavisRegion,
 } from '@mavis/config';
 
-import { takeAcpApiKey } from '../acp/agent.js';
 import type { TuiAcpRuntime } from '../acp/runtime.js';
+import { takeAcpAuthApiKeyFromEnvironment } from '../acp/agent.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
 import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { writeTuiRegionPreference } from '../auth/region-preference.js';
@@ -81,13 +81,15 @@ export async function runTuiAcpCommand(
   const restoreConsole = redirectConsoleOutputToStderr(processRef.stderr);
   let runtime: CreatedTuiRuntime | undefined;
   let shutdownRuntime = dependencies.shutdownRuntime;
-  let regionSwitch: Promise<void> = Promise.resolve();
+  let pendingRegionSwitch: Promise<unknown> = Promise.resolve();
   let serveSettled = false;
   processRef.once('SIGINT', cancel);
   processRef.once('SIGTERM', cancel);
   processRef.once('SIGHUP', cancel);
   try {
-    const authApiKey = takeAcpApiKey();
+    // Taken before the embedded Runtime exists, which spawns model Bash commands with this process
+    // environment: a client may pass the key at every start even when it never calls authenticate.
+    const authApiKey = takeAcpAuthApiKeyFromEnvironment();
     const dataDir = await (dependencies.prepareDataDir ?? prepareTuiDataDir)();
     // stdout is the protocol channel, so the notice goes to stderr. It is
     // advisory: reading it must never stop the adapter.
@@ -124,6 +126,8 @@ export async function runTuiAcpCommand(
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
       version,
       surface: 'acp' as const,
+      // ACP clients choose a mode per process; it must not change Desktop or other
+      // Runtimes that share this profile's config.yaml.
       permissionModeScope: 'process' as const,
       ...(lane ? { lane } : {}),
       ...(profile ? { profile } : {}),
@@ -133,6 +137,7 @@ export async function runTuiAcpCommand(
       ...(stages ? { stages } : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
+
     let loadedLifecycle: ResolvedRuntimeLifecycle | undefined =
       dependencies.createRuntime && dependencies.shutdownRuntime
         ? {
@@ -156,6 +161,8 @@ export async function runTuiAcpCommand(
       return lifecyclePromise;
     };
 
+    // Start Runtime loading in the background so ACP stdio can answer `initialize` immediately
+    // instead of blocking behind chunk imports, auth checks, and SQLite/Runtime initialization.
     const initialAdapterPromise = (async (): Promise<TuiAcpRuntime> => {
       const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
       shutdownRuntime ??= lifecycle.shutdownTuiRuntime;
@@ -166,46 +173,47 @@ export async function runTuiAcpCommand(
       return runtime.adapter;
     })();
     void initialAdapterPromise.catch(() => undefined);
-    regionSwitch = initialAdapterPromise.then(
-      () => undefined,
-      () => undefined,
-    );
+    pendingRegionSwitch = initialAdapterPromise.catch(() => undefined);
 
     const resetRuntimeConfig = dependencies.resetConfig ?? resetConfig;
     const writeRegionPref = dependencies.writeRegionPreference ?? writeTuiRegionPreference;
+    // Serialized after initial startup so concurrent authenticate requests cannot stop or start a Runtime twice.
     const switchRegion = (region: MavisRegion): Promise<TuiAcpRuntime> => {
-      const next = regionSwitch.then(async () => {
+      const next = pendingRegionSwitch.then(async () => {
         if (runtime && process.env.MAVIS_REGION === region) return runtime.adapter;
         const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
         const stopRuntime = shutdownRuntime ?? lifecycle.shutdownTuiRuntime;
         shutdownRuntime ??= stopRuntime;
-        const previous = runtime;
+        const previousRuntime = runtime;
+        // A failed rebuild must not leave the stopped Runtime for a retry or the final shutdown.
         runtime = undefined;
-        if (previous) await stopRuntime(previous);
+        if (previousRuntime) await stopRuntime(previousRuntime);
         process.env.MAVIS_REGION = region;
+        // Config caches region-derived defaults such as the managed MiniMax gateway.
         resetRuntimeConfig();
         runtime = await lifecycle.createTuiRuntime(runtimeOptions);
         return runtime.adapter;
       });
-      regionSwitch = next.then(
-        () => undefined,
-        () => undefined,
-      );
+      pendingRegionSwitch = next.catch(() => undefined);
       return next;
     };
     const rememberRegion = (region: MavisRegion): void => {
       try {
+        // The record `mcode login --region` writes; the next ACP or CLI start reads it.
         writeRegionPref(dataDir, {
           region,
           buildEnv: resolveMcodeAuthEnvironment().buildEnv,
         });
       } catch (error) {
+        // As with `mcode login`, the completed authentication stands; only the next start's
+        // region default is lost.
         const message = error instanceof Error ? error.message : String(error);
         processRef.stderr.write(
           `[minimax-code] Could not remember the account region for the next start: ${message}\n`,
         );
       }
     };
+
     const deferredRuntime = createDeferredTuiRuntime(initialAdapterPromise, {
       isGoalEnabled: () => {
         try {
@@ -217,6 +225,7 @@ export async function runTuiAcpCommand(
         }
       },
     });
+
     try {
       await (dependencies.serve ?? serveTuiAcpStdio)({
         runtime: deferredRuntime,
@@ -246,7 +255,8 @@ export async function runTuiAcpCommand(
     processRef.off('SIGTERM', cancel);
     processRef.off('SIGHUP', cancel);
     try {
-      await regionSwitch;
+      // The connection can close while startup or authenticate is still building the Runtime.
+      await pendingRegionSwitch;
       if (runtime && shutdownRuntime) await shutdownRuntime(runtime);
     } finally {
       restoreConsole();

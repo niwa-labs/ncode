@@ -20,6 +20,7 @@ export * from './protocol/index.js';
 export * from './prompt-read.js';
 export { collectFetchedWebSources } from '@mavis/shared/fetched-web-sources';
 export { shellSourceStages } from '@mavis/shared/shell-source-stages';
+export { readMcpInvokeArguments } from '@mavis/shared/mcp-invoke-arguments';
 export { collapseAdjacentDuplicateFileCitations } from '@mavis/shared/file-source-citation';
 export {
   collectWebSourceCitations,

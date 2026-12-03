@@ -33,7 +33,7 @@ export interface TuiProcessStopCause {
 const DEAD_TERMINAL_CODES = new Set(['EIO', 'EPIPE', 'ENOTCONN', 'EOF']);
 
 export function isDeadTerminalFailure(source: TuiProcessStopSource, error: unknown): boolean {
-  return isTerminalOutputSource(source) && hasDeadTerminalCode(error);
+  return isTerminalStreamSource(source) && hasDeadTerminalCode(error);
 }
 
 function hasDeadTerminalCode(error: unknown): boolean {
@@ -50,7 +50,7 @@ function hasDeadTerminalCode(error: unknown): boolean {
  * Streams of the controlling terminal. The input side counts too: when the
  * terminal window closes, stdin fails with `read EIO`.
  */
-function isTerminalOutputSource(source: TuiProcessStopSource): boolean {
+function isTerminalStreamSource(source: TuiProcessStopSource): boolean {
   return (
     source === 'stdin.error' ||
     source === 'stdout.error' ||

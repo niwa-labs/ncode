@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import lockfile from 'proper-lockfile';
 
+import { settleInBackground } from '../async/settle.js';
 import { readProcessStartToken, type ProcessStartProbe } from './process-start-time.js';
 import {
   parseRuntimeOwnerLease,
@@ -122,8 +123,6 @@ function createRuntimeOwnerLiveness(
     ) {
       return false;
     }
-    // A delayed heartbeat alone is not proof that this exact foreign owner died.
-    // Its process must close the lease or exit before another Runtime may recover its work.
     return true;
   };
 }
@@ -190,16 +189,18 @@ function createOwnerProcessReplacedDetector(
     const recorded = readLeaseStartToken(ownerLeasePath(ownerDirectory, instanceId), pid);
     if (recorded === undefined) return false;
     probing.add(key);
-    void (async () => {
-      try {
-        const { token } = await readStartToken(pid);
-        if (token !== undefined && token !== recorded) replaced.add(key);
-      } catch {
-        // A probe that fails decides nothing; the lease keeps its verdict.
-      } finally {
-        probing.delete(key);
-      }
-    })();
+    settleInBackground(
+      (async () => {
+        try {
+          const { token } = await readStartToken(pid);
+          if (token !== undefined && token !== recorded) replaced.add(key);
+        } catch {
+          // A probe that fails decides nothing; the lease keeps its verdict.
+        } finally {
+          probing.delete(key);
+        }
+      })(),
+    );
     return false;
   };
 }
@@ -223,9 +224,9 @@ export async function createRuntimeOwnerIdentity(options: {
   readonly staleMs?: number;
   /** @internal Direct-module test seam for deterministic foreign-process liveness. */
   readonly isProcessAlive?: (pid: number) => boolean;
-  /** @internal Test seam for the process start-time probe. */
+  /** @internal Direct-module test seam for deterministic process start tokens. */
   readonly readProcessStartToken?: (pid: number) => Promise<ProcessStartProbe>;
-  /** @internal Test seam for the system boot instant. */
+  /** @internal Direct-module test seam for the current boot instant. */
   readonly bootTimeMs?: () => number;
 }): Promise<RuntimeOwnerIdentity> {
   const pid = options.pid ?? process.pid;

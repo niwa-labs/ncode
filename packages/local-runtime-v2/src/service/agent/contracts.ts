@@ -202,8 +202,11 @@ export interface AgentEffectiveConfigForNewSession {
   readonly maxOutputTokens?: number;
   readonly tools?: readonly string[];
   readonly mcpServers?: readonly string[];
+  /**
+   * Agent `skills`: Skills whose full content is preloaded on the Session's
+   * first Turn. Not an allowlist: every ready Skill stays usable.
+   */
   readonly skills?: readonly string[];
-  readonly extensionSkills?: readonly string[];
 }
 
 export interface AgentConfigDiagnostic {
@@ -550,8 +553,10 @@ export interface FrozenAgentExecutionDefinition {
   readonly systemPrompt: string;
   readonly capabilities: Pick<
     AgentConfigurationSelection,
-    'tools' | 'disallowedTools' | 'mcpServers' | 'skills' | 'extensionSkills'
+    'tools' | 'disallowedTools' | 'mcpServers'
   > & {
+    readonly skills?: readonly string[];
+    readonly extensionSkills?: readonly string[];
     readonly preloadSkills?: readonly string[];
     readonly selectorVersion?: typeof FROZEN_SELECTOR_VERSION;
   };

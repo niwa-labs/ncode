@@ -6,15 +6,8 @@ import type {
   BrowserTurnContextCapability,
   BrowserTurnContextRecordInput,
   InAppBrowserSurfaceState,
-  InAppBrowserTabSummary,
+  InAppBrowserTabState,
 } from './contracts.js';
-
-const MAX_TURN_CONTEXT_TABS = 12;
-const MAX_TAB_TITLE_LENGTH = 120;
-const MAX_TAB_URL_LENGTH = 300;
-const VALID_TAB_OWNERS = new Set(['user', 'agent']);
-const VALID_TAB_RETENTIONS = new Set(['temporary', 'carryover', 'deliverable']);
-const VALID_TAB_SURFACE_KINDS = new Set(['web', 'miniapp']);
 
 export class BrowserSkillSessionStore implements LocalBrowserSkillSessionStore {
   private readonly loadedContentDigests = new Map<string, string | undefined>();
@@ -59,14 +52,14 @@ export class BrowserTurnContextStore implements BrowserTurnContextCapability {
     if (!input.sessionId.trim()) throw new TypeError('sessionId must be a non-empty string');
     if (!input.turnId.trim()) throw new TypeError('turnId must be a non-empty string');
     assertInAppBrowserSurfaceState(input.inAppBrowser);
-    const limited = limitTurnContextTabs(input.inAppBrowser.tabs);
-    const omitted = (limited?.omitted ?? 0) + normalizeOmittedCount(input.inAppBrowser.tabsOmitted);
+    const listed = listInAppBrowserTabs(input.inAppBrowser.tabs);
+    const omitted = (listed?.omitted ?? 0) + readTabsOmitted(input.inAppBrowser.tabsOmitted);
     this.records.set(input.sessionId, {
       turnId: input.turnId,
       inAppBrowser: {
         visible: input.inAppBrowser.visible,
         selectedTab: input.inAppBrowser.selectedTab,
-        ...(limited ? { tabs: limited.tabs } : {}),
+        ...(listed ? { tabs: listed.tabs } : {}),
         ...(omitted > 0 ? { tabsOmitted: omitted } : {}),
       },
     });
@@ -101,66 +94,79 @@ function assertInAppBrowserSurfaceState(value: unknown): asserts value is InAppB
   }
 }
 
-function limitTurnContextTabs(
-  rawTabs: unknown,
-): { readonly tabs: readonly InAppBrowserTabSummary[]; readonly omitted: number } | undefined {
-  if (!Array.isArray(rawTabs)) return undefined;
-  const list = rawTabs
-    .map(normalizeTurnContextTab)
-    .filter((tab): tab is InAppBrowserTabSummary => tab !== undefined);
-  if (list.length <= MAX_TURN_CONTEXT_TABS) {
-    return { tabs: list, omitted: 0 };
-  }
-  const current = list.find((tab) => tab.visible === true);
-  const rest = list.filter((tab) => tab !== current);
-  const keep = new Set(rest.slice(-(MAX_TURN_CONTEXT_TABS - (current ? 1 : 0))));
-  if (current) keep.add(current);
-  return {
-    tabs: list.filter((tab) => keep.has(tab)),
-    omitted: list.length - keep.size,
-  };
+/** At most this many tabs reach the turn context; the model lists the rest with list_tabs. */
+const IN_APP_BROWSER_CONTEXT_MAX_TABS = 12;
+const MAX_TAB_TITLE_LENGTH = 120;
+const MAX_TAB_URL_LENGTH = 300;
+
+const TAB_OWNERS: ReadonlySet<unknown> = new Set(['user', 'agent']);
+const TAB_RETENTIONS: ReadonlySet<unknown> = new Set(['temporary', 'carryover', 'deliverable']);
+const TAB_SURFACES: ReadonlySet<unknown> = new Set(['web', 'miniapp']);
+
+/**
+ * Tabs reported by the desktop shell for the turn context. Entries that are
+ * not well formed are dropped rather than failing the whole turn context.
+ */
+export function normalizeInAppBrowserTabs(value: unknown): InAppBrowserTabState[] | undefined {
+  return listInAppBrowserTabs(value)?.tabs;
 }
 
-function normalizeOmittedCount(value: unknown): number {
+/**
+ * The tabs the turn context lists, at most {@link IN_APP_BROWSER_CONTEXT_MAX_TABS},
+ * and how many it leaves out. The page the user is viewing always stays; the
+ * rest are the most recently opened ones (the shell reports tabs oldest first).
+ * List order is kept.
+ */
+export function listInAppBrowserTabs(
+  value: unknown,
+): { tabs: InAppBrowserTabState[]; omitted: number } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const all = value.map(normalizeTab).filter((tab): tab is InAppBrowserTabState => !!tab);
+  if (all.length <= IN_APP_BROWSER_CONTEXT_MAX_TABS) return { tabs: all, omitted: 0 };
+  const visible = all.find((tab) => tab.visible);
+  const recent = all.filter((tab) => tab !== visible);
+  const kept = new Set(recent.slice(-(IN_APP_BROWSER_CONTEXT_MAX_TABS - (visible ? 1 : 0))));
+  if (visible) kept.add(visible);
+  return { tabs: all.filter((tab) => kept.has(tab)), omitted: all.length - kept.size };
+}
+
+/** A tab count left out upstream (the route already capped the list). */
+function readTabsOmitted(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
-function normalizeTurnContextTab(raw: unknown): InAppBrowserTabSummary | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const record = raw as Record<string, unknown>;
-  const tabId = record.tabId;
-  if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || tabId < 0) {
-    return undefined;
-  }
-  const title = readBoundedString(record.title, MAX_TAB_TITLE_LENGTH);
-  const url = readBoundedString(record.url, MAX_TAB_URL_LENGTH);
-  const owner =
-    typeof record.owner === 'string' && VALID_TAB_OWNERS.has(record.owner)
-      ? (record.owner as 'user' | 'agent')
-      : undefined;
-  const retention =
-    typeof record.retention === 'string' && VALID_TAB_RETENTIONS.has(record.retention)
-      ? (record.retention as 'temporary' | 'carryover' | 'deliverable')
-      : undefined;
-  const surfaceKind =
-    typeof record.surfaceKind === 'string' && VALID_TAB_SURFACE_KINDS.has(record.surfaceKind)
-      ? (record.surfaceKind as 'web' | 'miniapp')
-      : undefined;
+function normalizeTab(item: unknown): InAppBrowserTabState | undefined {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+  const raw = item as Record<string, unknown>;
+  const tabId = raw.tabId;
+  if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || tabId < 0) return undefined;
   return {
     tabId,
-    ...(title !== undefined ? { title } : {}),
-    ...(url !== undefined ? { url } : {}),
-    ...(owner !== undefined ? { owner } : {}),
-    ...(retention !== undefined ? { retention } : {}),
-    ...(surfaceKind !== undefined ? { surfaceKind } : {}),
-    ...(typeof record.visible === 'boolean' ? { visible: record.visible } : {}),
-    ...(typeof record.asleep === 'boolean' ? { asleep: record.asleep } : {}),
-  };
+    ...pickText(raw, 'title', MAX_TAB_TITLE_LENGTH),
+    ...pickText(raw, 'url', MAX_TAB_URL_LENGTH),
+    ...pickEnum(raw, 'owner', TAB_OWNERS),
+    ...pickEnum(raw, 'retention', TAB_RETENTIONS),
+    ...pickEnum(raw, 'surfaceKind', TAB_SURFACES),
+    ...pickTrue(raw, 'visible'),
+    ...pickTrue(raw, 'asleep'),
+  } as InAppBrowserTabState;
 }
 
-function readBoundedString(value: unknown, maxLength: number): string | undefined {
+function pickText(raw: Record<string, unknown>, key: string, maxLength: number) {
+  const text = boundedText(raw[key], maxLength);
+  return text ? { [key]: text } : {};
+}
+
+function pickEnum(raw: Record<string, unknown>, key: string, allowed: ReadonlySet<unknown>) {
+  return allowed.has(raw[key]) ? { [key]: raw[key] } : {};
+}
+
+function pickTrue(raw: Record<string, unknown>, key: string) {
+  return raw[key] === true ? { [key]: true } : {};
+}
+
+function boundedText(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+  const text = value.trim();
+  return text ? text.slice(0, maxLength) : undefined;
 }

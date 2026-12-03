@@ -15,6 +15,7 @@
 import type {
   AuthProvider,
   CallToolResult,
+  McpAuthRequiredError,
   McpClient,
   McpTransport,
   Resource,
@@ -111,6 +112,8 @@ export interface McpConnection {
   tools: McpToolInfo[] | null;
   lastUsed: number;
   error?: string;
+  /** Set by the authorized fetch layer when this connection can no longer authorize. */
+  lastAuthFailure?: McpAuthRequiredError;
 }
 
 /** Host-supplied bearer token source, bridged to the pi-mcp `AuthProvider`. */
@@ -154,6 +157,11 @@ export interface McpCallOptions {
    * immediately instead of waiting for the pool timeout.
    */
   signal?: AbortSignal;
+  /**
+   * Request `_meta` sent with this `tools/call`. Hosts use it for call context the
+   * tool schema does not carry, such as an opaque conversation id.
+   */
+  meta?: Record<string, unknown>;
 }
 
 /**

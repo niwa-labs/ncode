@@ -333,7 +333,7 @@ export interface AskUserToolStepInput {
 }
 
 /** Model-authored renderer modes carried by the generic ask_user wire contract. */
-export type AskUserToolMode = Exclude<AskQuestionnaireMode, 'plan' | 'plugin-preparation'>;
+export type AskUserToolMode = Exclude<AskQuestionnaireMode, "plan" | "plugin-preparation">;
 
 export interface AskUserToolModePayload {
   featureKey?: string;
@@ -373,7 +373,7 @@ export const ASK_OTHER_PLACEHOLDER = 'Others...' as const;
 export const ASK_USER_TOOL_NAME = 'ask_user' as const;
 
 export interface AskQuestionnaireState {
-  status: 'pending' | 'answered' | 'expired' | 'superseded' | 'dismissed';
+  status: "pending" | "answered" | "expired" | "superseded" | "dismissed";
   answeredAt?: number;
   injectedAt?: number;
   dismissedAt?: number;

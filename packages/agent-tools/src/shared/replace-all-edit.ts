@@ -11,7 +11,8 @@
  * edit.
  */
 
-import { readFile as fsReadFile } from 'fs/promises';
+import type { CoreToolFs } from '../core-tools/ports.js';
+import { physicalToolFs } from './physical-fs.js';
 
 export interface ReplaceAllEditInput {
   path: string;
@@ -41,6 +42,7 @@ export async function buildReplaceAllEdit(
   absolutePath: string,
   oldString: string,
   newString: string,
+  fs: Pick<CoreToolFs, 'readFile'> = physicalToolFs,
 ): Promise<ReplaceAllEditInput> {
   if (oldString === '') {
     throw new ReplaceAllError(
@@ -51,7 +53,7 @@ export async function buildReplaceAllEdit(
 
   let rawContent: string;
   try {
-    const buffer = await fsReadFile(absolutePath);
+    const buffer = await fs.readFile(absolutePath);
     rawContent = buffer.toString('utf-8');
   } catch (err) {
     const code = (err as { code?: unknown })?.code;
@@ -91,6 +93,24 @@ export async function buildReplaceAllEdit(
     path: absolutePath,
     edits: [{ oldText: content, newText: newContent }],
     replacedCount,
+  };
+}
+
+/**
+ * pi reports the collapsed full-file edit as "Successfully replaced 1
+ * block(s)", which tells the model only one spot changed. Replace pi's
+ * success text with the real occurrence count; non-text content and
+ * details (diff / patch) are kept as-is.
+ */
+export function withReplaceAllCount<T extends { content: ReadonlyArray<{ type: string }> }>(
+  result: T,
+  path: string,
+  replacedCount: number,
+): T {
+  const text = `Successfully replaced ${replacedCount} occurrence(s) in ${path}.`;
+  return {
+    ...result,
+    content: [{ type: 'text', text }, ...result.content.filter((item) => item.type !== 'text')],
   };
 }
 

@@ -1185,7 +1185,7 @@ function directoriesInRoots(
   directories: readonly string[],
 ): ProtectedDirectory[] {
   const result: ProtectedDirectory[] = [];
-  for (const directory of new Set(directories.map(resolveExistingPath))) {
+  for (const directory of new Set(directories.map((dir) => resolveExistingPath(dir)))) {
     const root = matcher.roots.find(
       (candidate) =>
         containsOrEquals(candidate.canonicalRoot, directory) ||

@@ -109,7 +109,8 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
   readConfigIssues?: () =>
     | {
         issues: readonly ConfigIssue[];
-        configPath: string;
+        configPath?: string;
+        /** Marks a deleted config.yaml as told once the notice is shown. */
         acknowledge?: () => void;
       }
     | undefined;

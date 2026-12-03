@@ -74,7 +74,11 @@ export {
 // ── Decision engine ──
 export { PermissionEngine } from './engine.js';
 export { registerDefaultCheckers } from './tools/index.js';
-export { unwrapCommandWrappers } from './tools/bash-wrapper-unwrap.js';
+export {
+  unwrapCommandWrappers,
+  unwrapBashCommandWrappers,
+  readBashInlineScript,
+} from './tools/bash-wrapper-unwrap.js';
 export { isRmCommand, parseRmTargets, splitCommand } from './tools/bash-permission.js';
 export { stripDataHeredocBodies } from './tools/bash-safety-scan.js';
 export { splitShellSourceSegments } from './tools/bash-split.js';
@@ -100,7 +104,12 @@ export {
 export type { CreatePermissionExecutionPlanInput } from './execution-plan.js';
 export { isKnownSafeCommand } from './tools/safe-command.js';
 export { isKnownSafePowerShellCommand } from './tools/safe-command.js';
+export { findGitSubcommand } from './tools/safe-command.js';
+export { shellTokenize } from './tools/shell-tokenize.js';
 export { isSameResolvedPath, reachesRootInOtherCase } from './tools/path-identity.js';
+export { READ_ONLY_TOOLS, TEMPLATE_SUFFIXES } from './tools/fs-permission.js';
+export { WRITE_TOOLS } from './tools/fs-input.js';
+export { resolveWriteTargetLocation, type WriteTargetLocation } from './tools/fs-input.js';
 export {
   isShellCommentStart,
   findShellCommentLineEnd,
@@ -132,6 +141,12 @@ export type { ToolPermissionChecker } from './engine.js';
 export { createToolPermissionContext } from './context.js';
 export { resolvePermissionPath } from './path-resolver.js';
 export { extractBashPathIntents } from './tools/path-capability.js';
+export { readBashCommand, gitBashCommandName } from './tools/bash-command.js';
+export { findHeredocBodies } from './tools/bash-split.js';
+export {
+  commandHasExecutedHeredocBody,
+  commandHasShellScriptHeredocBody,
+} from './tools/bash-safety-scan.js';
 export type { PermissionPathResolutionContext } from './path-resolver.js';
 export {
   isProtectedServiceWriteTool,
@@ -226,6 +241,7 @@ export { renderConversationContext } from './conversation-renderer.js';
 export type { RenderConversationContextInput } from './conversation-renderer.js';
 export type {
   CloudGatewayClient,
+  CloudClassifyFailureReason,
   CloudClassifyRequest,
   CloudClassifyVerdict,
 } from './cloud-gateway.js';
@@ -233,3 +249,14 @@ export { HttpCloudGatewayClient } from './http-cloud-gateway-client.js';
 export type { HttpCloudGatewayClientOptions } from './http-cloud-gateway-client.js';
 export { InMemoryCloudGatewayClient } from './in-memory-cloud-gateway-client.js';
 export type { InMemoryCloudGatewayClientOptions } from './in-memory-cloud-gateway-client.js';
+
+export { createDeferredPluginHookPermissionCapability } from './plugin-hook-permission-port.js';
+export type {
+  PluginHookPermissionUpdateDestination,
+  PluginHookPermissionUpdateMode,
+  PluginHookPermissionRuleValue,
+  PluginHookPermissionUpdate,
+  LocalPluginHookEffectivePermissions,
+  LocalPluginHookPermissionMutationInput,
+  LocalPluginHookPermissionCapability,
+} from './plugin-hook-permission-port.js';

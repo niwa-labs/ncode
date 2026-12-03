@@ -4,12 +4,14 @@ import type {
   TranscriptProjectionSource,
   TranscriptTurnRange,
 } from './projection-window.js';
+import { normalizeToolName } from './tool-definitions.js';
 
 export interface TranscriptActivitySource {
   readonly length: number;
   findVisibleError(error: string): { readonly turnId?: string } | undefined;
   latestSettledFailure(): { readonly turnId?: string } | undefined;
   hasConcreteTurnActivity(turnId: string): boolean;
+  /** Start of the latest still-open `toolName` call in a Turn; undefined once none is open. */
   runningToolStartedAt?(turnId: string, toolName: string): number | undefined;
 }
 
@@ -115,15 +117,12 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
   }
 
   runningToolStartedAt(turnId: string, toolName: string): number | undefined {
-    const target = toolName.trim().toLowerCase();
+    const name = normalizeToolName(toolName);
     for (let index = this.orderedIds.length - 1; index >= 0; index -= 1) {
       const cell = this.cellAt(index);
-      if (!cell || cell.turnId !== turnId || cell.kind !== 'tool') continue;
+      if (cell?.kind !== 'tool' || cell.turnId !== turnId) continue;
       if (cell.status !== 'pending' && cell.status !== 'running') continue;
-      const cellName = (cell.title ?? '').trim().toLowerCase();
-      if (cellName === target) {
-        return cell.createdAtMs;
-      }
+      if (normalizeToolName(cell.title) === name) return cell.createdAtMs;
     }
     return undefined;
   }

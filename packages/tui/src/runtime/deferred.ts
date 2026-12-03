@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-
 import type { TuiRuntime } from './port.js';
 
 const ASYNC_GENERATOR_METHODS = new Set([
@@ -30,6 +29,15 @@ export function createDeferredTuiRuntime<TRuntime extends object = TuiRuntime>(
   return new Proxy({} as TRuntime, {
     get(_target, property) {
       if (property === 'then') return undefined;
+      if (property === 'newSessionId') {
+        return () => {
+          if (resolvedRuntime) {
+            const fn = Reflect.get(resolvedRuntime, 'newSessionId') as (() => string) | undefined;
+            if (typeof fn === 'function') return fn.call(resolvedRuntime);
+          }
+          return `mvs_${randomUUID().replace(/-/g, '')}`;
+        };
+      }
       if (property === 'isGoalEnabled') {
         return () => {
           if (resolvedRuntime) {
@@ -47,15 +55,6 @@ export function createDeferredTuiRuntime<TRuntime extends object = TuiRuntime>(
             | ((id: string) => string | undefined)
             | undefined;
           return typeof fn === 'function' ? fn.call(resolvedRuntime, sessionId) : undefined;
-        };
-      }
-      if (property === 'newSessionId') {
-        return () => {
-          if (resolvedRuntime) {
-            const fn = Reflect.get(resolvedRuntime, 'newSessionId') as (() => string) | undefined;
-            if (typeof fn === 'function') return fn.call(resolvedRuntime);
-          }
-          return `mvs_${randomUUID().replaceAll('-', '')}`;
         };
       }
       if (typeof property !== 'string') return undefined;

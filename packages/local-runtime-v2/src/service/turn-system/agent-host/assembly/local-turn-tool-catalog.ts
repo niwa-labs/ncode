@@ -47,12 +47,19 @@ import type {
   LocalAgentExecutionProfile,
 } from '../preparation/contracts.js';
 
-export function prepareBashTurnTools(admittedTools: readonly RuntimeTool[], background: boolean) {
+export const ADVISOR_TOOL_NAME = 'advisor';
+
+export function prepareBashTurnTools(
+  admittedTools: readonly RuntimeTool[],
+  background: boolean,
+  nativeDelete = false,
+) {
   const hasNativeBash = admittedTools.some(
     (tool) => tool.def.name === 'bash' && (tool.source === undefined || tool.source === 'builtin'),
   );
   const bashCapabilities = {
     background,
+    nativeDelete,
     shell: hasNativeBash ? resolveLocalBashShell() : ('unavailable' as const),
   };
   return admittedTools.map((tool) => {
@@ -162,6 +169,8 @@ export interface BuildLocalTurnToolCatalogInput {
    * before executing each concrete target.
    */
   readonly liveSessionToolPolicy?: (tool: RuntimeTool) => boolean;
+  /** Trusted local top-level provenance and beta state, frozen before assembly. */
+  readonly ptcEnabled?: boolean;
   /** True when the current turn has a resolved advisor model binding. */
   readonly advisorBound?: boolean;
 }
@@ -299,7 +308,8 @@ export function buildLocalTurnToolCatalog(
   const options = resolveLocalMcpDisclosureOptions(input.config, input.env);
   const excludedNames = getSuppressedToolNamesForModelCapabilities(input.modelCapabilities);
   const inventory = filterLocalTurnCapabilityInventory(input);
-  const { nativeTools, mcpEntries, threadGoalTools } = inventory;
+  const { mcpEntries, threadGoalTools } = inventory;
+  const nativeTools = withoutUnboundAdvisor(inventory.nativeTools, input.advisorBound === true);
   // Keep small external harness MCP servers inline by default, while still
   // allowing large or explicitly-deferred session MCP servers to defer via tool_search.
   const externalOnly = input.sources.externalToolsOnly === true;
@@ -309,7 +319,7 @@ export function buildLocalTurnToolCatalog(
   const ptcTurn =
     !externalOnly &&
     sessionPolicyAllows(input.builtinToolAllowlist, 'run_code') &&
-    isRunCodeEnabled(input.beta);
+    (input.ptcEnabled === true || isRunCodeEnabled(input.beta));
   const plan = planMcpDisclosure({
     entries: mcpEntries,
     model,
@@ -432,7 +442,15 @@ function isReadyTurnToolAllowed(input: {
 }): boolean {
   if (input.excludedNames.has(input.tool.def.name)) return false;
   if (!isDesktopToolAvailable(input.tool, input.cuRuntimeAvailable)) return false;
-  if (!input.selector.allowsTool(input.tool.def.name, isSessionHistoryOnlyTool(input.tool) ? 'read' : input.options.selectorAlias)) return false;
+  if (
+    !isUserSelectedBuiltinTool(input.profile, input.tool.def.name, input.source) &&
+    !input.selector.allowsTool(
+      input.tool.def.name,
+      isSessionHistoryOnlyTool(input.tool) ? 'read' : input.options.selectorAlias,
+    )
+  ) {
+    return false;
+  }
   if (!isMcpServerAllowed(input.selector, input.options)) return false;
   if (
     (DELEGATION_TOOL_NAMES.has(input.tool.def.name) ||
@@ -446,9 +464,21 @@ function isReadyTurnToolAllowed(input: {
 }
 
 function isDesktopToolAvailable(tool: RuntimeTool, cuRuntimeAvailable: boolean): boolean {
-  return cuRuntimeAvailable || !tool.def.name.startsWith('desktop_');
+  return (
+    cuRuntimeAvailable ||
+    (!tool.def.name.startsWith('desktop_') && !tool.def.name.startsWith('computer_'))
+  );
 }
 
+function isUserSelectedBuiltinTool(
+  profile: LocalTurnAgentProfileFacts | undefined,
+  name: string,
+  source: RuntimeToolSource,
+): boolean {
+  return name === ADVISOR_TOOL_NAME && source === 'builtin' && profile?.surface !== 'task-child';
+}
+
+/** `mcpServers` applies to MCP tools only; without a server it fails closed. */
 function isMcpServerAllowed(
   selector: LocalAgentCapabilitySelector,
   options: { readonly mcp?: boolean; readonly serverName?: string },
@@ -469,7 +499,15 @@ function isProfileToolAllowed(
   if (profile.surface === 'task-child' && TASK_CHILD_BLOCKED_TOOL_NAMES.has(tool.def.name)) {
     return false;
   }
+  if (
+    profile.surface === 'task-child' &&
+    TASK_CHILD_EXPLICIT_TOOL_NAMES.has(tool.def.name) &&
+    !selectsToolExplicitly(profile.configSelection, tool.def.name)
+  ) {
+    return false;
+  }
   if (isBuiltinSubagentTaskChild(profile) && tool.def.name === 'mavis') return false;
+  if (isUserSelectedBuiltinTool(profile, tool.def.name, source)) return true;
   return isProfileCapabilityEnabled(profile.capabilityCeiling, tool.def.name, source);
 }
 
@@ -660,7 +698,48 @@ function renderUserPromptPrefix(
 const TASK_CONTROL_TOOL_NAMES = new Set(['task_query', 'task_output', 'task_stop']);
 const DELEGATION_TOOL_NAMES = new Set(['task', 'task_append']);
 const TASK_CHILD_BLOCKED_TOOL_NAMES = new Set([...DELEGATION_TOOL_NAMES, 'todowrite', 'ask_user']);
+const TASK_CHILD_EXPLICIT_TOOL_NAMES = new Set<string>([ADVISOR_TOOL_NAME]);
 const BUILTIN_NATIVE_TOOL_NAMES = new Set<string>(AGENT_BUILTIN_TOOL_IDS);
+
+function selectsToolExplicitly(
+  selection: LocalTurnAgentProfileFacts['configSelection'],
+  name: string,
+): boolean {
+  const target = name.trim().toLowerCase();
+  return selection?.tools?.some((entry) => entry.trim().toLowerCase() === target) === true;
+}
+
+function withoutUnboundAdvisor(
+  tools: readonly RuntimeTool[],
+  advisorBound: boolean,
+): readonly RuntimeTool[] {
+  if (advisorBound) return tools;
+  return tools.filter((tool) => tool.def.name !== ADVISOR_TOOL_NAME);
+}
+
+export function isLocalTurnBuiltinToolAllowed(
+  name: string,
+  agentProfile: LocalTurnAgentProfileFacts | undefined,
+): boolean {
+  const probe: RuntimeTool = {
+    def: { name, description: '', schema: {} as RuntimeTool['def']['schema'] },
+    impl: {
+      execute: () => Promise.reject(new Error('Capability probe tools are never executed.')),
+    },
+    source: 'builtin',
+  };
+  return (
+    filterLocalTurnCapabilityInventory({
+      sources: {
+        nativeTools: [probe],
+        mcpEntries: [],
+        threadGoalTools: [],
+        cuRuntimeAvailable: false,
+      },
+      ...(agentProfile ? { agentProfile } : {}),
+    }).nativeTools.length > 0
+  );
+}
 const BUILTIN_MCP_TOOL_NAMES = new Set<string>(AGENT_BUILTIN_MCP_TOOL_IDS);
 
 function isProfileCapabilityEnabled(

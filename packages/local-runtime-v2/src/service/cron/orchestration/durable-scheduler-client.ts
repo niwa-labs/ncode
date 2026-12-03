@@ -217,7 +217,7 @@ export class DurableSchedulerClient implements SchedulerClient {
     }
     const startedAtMs = this.#nowMs();
     try {
-      await handler(schedulerId);
+      await handler(schedulerId, row.nextRunAtMs ?? startedAtMs);
       this.#metric('scheduler_trigger_total', 1, { handlerKey: row.handlerKey, outcome: 'success' });
     } catch (error) {
       this.#metric('scheduler_trigger_total', 1, { handlerKey: row.handlerKey, outcome: 'failure' });

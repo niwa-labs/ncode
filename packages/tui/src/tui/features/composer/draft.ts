@@ -7,6 +7,7 @@ import {
 import {
   MINIMAX_CODE_MAX_ATTACHMENT_COUNT,
   MINIMAX_CODE_MAX_TOTAL_ATTACHMENT_BYTES,
+  MINIMAX_CODE_PASTED_TEXT_ATTACHMENT_THRESHOLD,
 } from '../../../application/attachment-policy.js';
 import { tuiAttachmentLabel, type ResolveTuiAttachmentOptions } from './attachments.js';
 import type { TuiClipboardImageLease } from '../../../host/clipboard-image.js';
@@ -25,7 +26,7 @@ interface ComposerDraftClipboard {
   abortRead(): boolean;
   attachPastedText?(
     text: string,
-    onAttached: (attachment: TuiAttachment) => boolean,
+    onPasted: (attachment: TuiAttachment) => boolean,
   ): Promise<boolean>;
   transferToQueue(itemId: string, attachments: readonly TuiAttachment[]): void;
   releaseAttachments(attachments: readonly TuiAttachment[]): Promise<void>;
@@ -60,6 +61,7 @@ export class TuiComposerDraft {
       readClipboardImage?: ClipboardImageReader;
       readClipboardText?: () => Promise<string | null>;
       insertTextAtCursor?(text: string): void;
+      /** False while the draft cannot carry attachments, such as a `!` shell command. */
       acceptsPastedTextAttachment?(): boolean;
       draftRecoveryDataDir?: string;
       prepareQueueAttachmentLease?(
@@ -172,7 +174,7 @@ export class TuiComposerDraft {
         return true;
       },
       onTextPasted: (text) => {
-        const insert = (value: string): void => {
+        const insert = (value: string) => {
           this.options.insertTextAtCursor?.(value);
           this.notifyChanged();
         };
@@ -183,30 +185,28 @@ export class TuiComposerDraft {
     });
   }
 
+  /**
+   * Takes a paste of at least {@link MINIMAX_CODE_PASTED_TEXT_ATTACHMENT_THRESHOLD}
+   * characters as a `pasted-text.txt` attachment, like the Desktop composer, so the
+   * message text and history stay short. Returns false when the caller should insert
+   * the text itself. If the file cannot be written the text goes to `insertInline`
+   * so the paste is never lost.
+   */
   pasteLongText(text: string, insertInline: (text: string) => void): boolean {
-    if (
-      text.length < 5_000 ||
-      !this.clipboard.attachPastedText ||
-      this.options.acceptsPastedTextAttachment?.() === false
-    ) {
-      return false;
-    }
-    const generation = this.draftGeneration;
+    if (text.length < MINIMAX_CODE_PASTED_TEXT_ATTACHMENT_THRESHOLD) return false;
+    if (!this.clipboard.attachPastedText) return false;
+    if (this.options.acceptsPastedTextAttachment?.() === false) return false;
+    const draftGeneration = this.draftGeneration;
     void this.clipboard
       .attachPastedText(text, (attachment) => {
-        if (
-          generation !== this.draftGeneration ||
-          this.options.isStopped?.() ||
-          !this.canAddAttachment(attachment)
-        ) {
-          return false;
-        }
+        if (draftGeneration !== this.draftGeneration || this.options.isStopped?.()) return false;
+        if (!this.canAddAttachment(attachment)) return false;
         this.attachments = [...this.attachments, attachment];
         this.notifyChanged();
         return true;
       })
       .catch(() => {
-        if (generation !== this.draftGeneration || this.options.isStopped?.()) return;
+        if (draftGeneration !== this.draftGeneration || this.options.isStopped?.()) return;
         this.options.append(
           "Couldn't save the long paste as an attachment. It was kept in the message instead.",
           'warning',

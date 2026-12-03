@@ -37,17 +37,8 @@ export function buildToolLoadingCatalog<T extends RuntimeTool>(
     entries: inventory.map(
       (tool) => provenance.get(tool) ?? { tool, source: tool.source ?? 'builtin' },
     ),
-    model: input.model ?? { provider: '', id: '', contextWindow: 0 },
-    options: input.options ?? {
-      enabled: true,
-      modelWhitelist: [],
-      thresholdPct: 0.1,
-      minDeferCount: 0,
-      topKDefault: 5,
-      topKMax: 20,
-      systemHint: true,
-      maxSchemaTextLen: 4000,
-    },
+    model: input.model,
+    options: input.options,
     retainedDeferredTools: new Set(existing?.registry.values()),
     ...(input.ptc ? { ptc: true } : {}),
     ...(input.inlineOnDemandToolNames

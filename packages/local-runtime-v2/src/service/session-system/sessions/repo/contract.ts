@@ -42,6 +42,13 @@ export type AppMode = 'coding' | 'work';
 export type SessionToolCallMode = 'native' | 'ptc';
 export type SessionInteractionMode = 'plan' | 'goal';
 
+export interface SessionAdvisorSelection {
+  readonly enabled: boolean;
+  readonly model?: string;
+  readonly thinking?: ConversationModelThinkingSelection;
+  readonly contextWindow?: number;
+}
+
 export interface SessionRunLocation {
   readonly mode: SessionRunLocationMode;
   readonly resolvedDir: string;
@@ -52,13 +59,6 @@ export interface SessionRunLocation {
 
 export type SessionTitleSource = 'default' | 'auto' | 'manual';
 export type SessionTitleReviewState = 'pending' | 'completed';
-
-export interface SessionAdvisorSelection {
-  readonly enabled: boolean;
-  readonly model?: string;
-  readonly thinking?: ConversationModelThinkingSelection;
-  readonly contextWindow?: number;
-}
 
 export interface SessionExpectedTitle {
   readonly title?: string | null;
@@ -108,7 +108,7 @@ export interface SessionRecord {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
-  readonly advisor?: SessionAdvisorSelection;
+  readonly advisor?: SessionAdvisorSelection | null;
   readonly scratchpadPath?: string;
   readonly origin?: SessionOrigin;
   readonly sessionDataVersion?: number;
@@ -163,7 +163,7 @@ export interface SessionCreateInput {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   readonly effectiveModelContextWindow?: number | null;
   readonly effectiveModelMaxOutputTokens?: number | null;
-  readonly advisor?: SessionAdvisorSelection;
+  readonly advisor?: SessionAdvisorSelection | null;
   readonly memoryPolicy?: SessionMemoryPolicy;
   readonly origin?: SessionOrigin;
   readonly sessionOrigin?: SessionDataOrigin;

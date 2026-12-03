@@ -1,4 +1,55 @@
 import { MINIMAX_FIRST_RUN_DEFAULT_MODEL_ID, MINIMAX_MODELS } from "./minimax-model-catalog.js";
+import { configFileSignature } from "./config-file-signature.js";
+import { createSectionFallback } from "./config-section-fallback.js";
+import { parseContextManagementConfig } from "./context-management-config.js";
+import {
+  fileSha256,
+  reportConfigIssues,
+  type ConfigFileWrite,
+  readConfigFileForResolve,
+  holdsOnlyDefaults,
+  readConfigTextWithSha256,
+  snapshotConfigFile,
+  textSha256,
+  trackConfigFileLifecycle,
+  withWholeFileFallback,
+} from "./config-file-state.js";
+import {
+  parseNotificationsConfig,
+  parseStartupRecoveryFault,
+} from "./config-section-parsers.js";
+import { parseConfigText } from "./comment-preserving-config-write.js";
+import { parseExplicitPtc, type PtcConfigFields } from "./ptc-default-config.js";
+import { parseDiagnosticsConfig, type DiagnosticsConfig } from "./diagnostics-config.js";
+import { parseWorktreeConfig, type WorktreeConfig } from "./worktree-config.js";
+import {
+  parseExplicitEnabled,
+  type NextStepBoxConfig,
+  type PromptSuggestionRemotePolicy,
+} from "./prompt-suggestion-config.js";
+import {
+  isModelKey,
+  parseAdvisorConfigFields,
+  parseDefaultAdvisorConfig,
+  type AdvisorConfig,
+  type AdvisorConfigFields,
+  type DefaultAdvisorConfig,
+} from "./advisor-config.js";
+import {
+  isAdvisorReleasedInConfig,
+  resolveAdvisorSwitch,
+  withEffectiveAdvisor,
+} from "./advisor-switch.js";
+import { parsePluginRecommendationConfig } from "./plugin-recommendation-config.js";
+import {
+  parseMcpToolSearchConfig as parseBaseMcpToolSearchConfig,
+  type McpToolSearchConfig as BaseMcpToolSearchConfig,
+} from "./mcp-tool-search-config.js";
+import {
+  parseStorageRetentionConfig,
+  type StorageRetentionConfig,
+} from "./storage-retention-config.js";
+import { betaResolutionContextFor } from "./beta-resolution-context.js";
 import {
   resolveRunawayGuardConfig,
   type RunawayGuardSettings,
@@ -7,39 +58,15 @@ import fs from "node:fs";
 import { restrictConfigFileSync, writePrivateConfigFileSync } from "./private-config-file.js";
 import {
   acknowledgeConfigStateIssues,
-  captureConfigExistenceBeforeEnsure,
   collectStateResetIssueFlags,
-  readConfigFileHashInfo,
-  reconcileConfigState,
-  sha256Text,
-  type ConfigEnsureMetadata,
 } from "./config-state.js";
-import { configFileSignature } from "./config-file-signature.js";
-import {
-  readConfigFileForResolve,
-  reportConfigIssues,
-  snapshotConfigFile,
-  trackConfigFileLifecycle,
-  withWholeFileFallback,
-} from "./config-file-state.js";
 import { acknowledgeConfigReset } from "./config-issue-notice.js";
-import {
-  parseAdvisorConfigFields,
-  type AdvisorConfigFields,
-} from "./advisor-config.js";
-import { parseExplicitPtc, type PtcConfigFields } from "./ptc-default-config.js";
-import { parseStorageRetentionConfig } from "./storage-retention-config.js";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 import { parseTuiConfig, type TuiConfig } from "./tui-config.js";
-import {
-  parseExplicitEnabled,
-  type NextStepBoxConfig,
-  type PromptSuggestionRemotePolicy,
-} from "./prompt-suggestion-config.js";
 import {
   CUSTOM_PROVIDER_ID_PREFIX,
   MANAGED_MINIMAX_PROVIDER_ID,
@@ -85,14 +112,14 @@ import {
   type PermissionConfig,
 } from "./permission-config.js";
 
-import type { SkillEvolveConfig } from "./skill-evolve-config.js";
 import {
-  createFailClosedResolver,
-  createSectionResolver,
-  maskConfigErrorMessage,
+  parseSkillEvolveConfig,
+  SKILL_EVOLVE_CONFIG_DEFAULTS,
+  type SkillEvolveConfig,
+} from "./skill-evolve-config.js";
+import {
   readConfigDocumentLenient,
   type ConfigIssue,
-  type SectionResolver,
 } from "./config-issues.js";
 import {
   failClosedPluginsConfig,
@@ -144,10 +171,25 @@ import {
   type SandboxConfig,
 } from "./sandbox-config.js";
 
+export {
+  betaResolutionContextFor,
+  currentBetaResolutionContext,
+  productionBetaResolutionContext,
+} from "./beta-resolution-context.js";
+export {
+  parseDefaultAdvisorConfig,
+  type AdvisorConfig,
+  type DefaultAdvisorConfig,
+} from "./advisor-config.js";
+export {
+  isAdvisorReleasedInConfig,
+  resolveAdvisorSwitch,
+  withEffectiveAdvisor,
+} from "./advisor-switch.js";
 export type { TuiConfig, TuiCustomStatusLineConfig } from "./tui-config.js";
 export type { ConfigIssue, ConfigIssueKind } from "./config-issues.js";
 export type { PluginsConfig } from "./plugins-config.js";
-export type StartupRecoveryFaultConfig = Record<string, unknown>;
+export type { StorageRetentionConfig } from "./storage-retention-config.js";
 
 /** Set to `true` by esbuild during `pnpm build:npm`; undefined in dev (tsx). */
 declare const __IS_NPM_BUILD__: boolean | undefined;
@@ -323,6 +365,11 @@ export interface NotificationsConfig {
   branchFinish?: boolean;
 }
 
+export interface StartupRecoveryFaultConfig {
+  readonly step: string;
+  readonly mode: "hang" | "fail";
+}
+
 export interface PromptConfig {
   /** Automatic prompt delivery switch; enabled by default in official prod and inside builds, disabled in internal and non-prod builds. */
   autoUpdate: boolean;
@@ -490,6 +537,7 @@ export interface BetaConfig {
    * `beta.browserAgentCursor: false` remains available as a kill switch.
    */
   browserAgentCursor: boolean;
+  browserReadV2: boolean;
   /**
    * Desktop Plan Mode. Available online by default, with explicit `false` as
    * an emergency kill switch for new entry. Runtime owners must keep exit and
@@ -506,6 +554,22 @@ export interface BetaConfig {
    * a controlled rollback while the parent Plan Mode switch remains enabled.
    */
   desktopPlanModeAgentEntry: boolean;
+  /**
+   * Programmatic Tool Calling for eligible local root conversations. Read only when a
+   * conversation is created or has just compacted: the conversation keeps that run mode
+   * (`toolCallMode`) so toggling this never rewrites an existing prompt prefix.
+   */
+  ptc: boolean;
+  /**
+   * Reusable saved `run_code` scripts (`save_run_code_script`, `run_code({ path, args })`,
+   * relative `import()` inside `run_code`, and `<run-code-scripts>` catalog reminder).
+   */
+  ptcScripts: boolean;
+  /**
+   * Session-local persistent `store(key, value, desc?)` / `load(key)` inside `run_code`,
+   * backed by `<sessionTempDir>/ptc-var/store.jsonl` until runtime restart.
+   */
+  ptcStore: boolean;
   /**
    * /btw side-question peek command (the UI's "Aside" slash palette row). Both visibility fields
    * are `test`, so dev/test ships ON by default while prod is force-off regardless of config.yaml
@@ -587,24 +651,7 @@ export interface BetaConfig {
    * opts in. `MCODE_CODEMODE=1` keeps working as a dev/probe escape hatch.
    */
   runCode: boolean;
-  /**
-   * Programmatic Tool Calling (`run_code`).
-   */
-  ptc: boolean;
-  /**
-   * Reusable saved `run_code` scripts (`save_run_code_script`, `run_code({ path, args })`,
-   * relative `import()` inside `run_code`, and `<run-code-scripts>` catalog reminder).
-   */
-  ptcScripts: boolean;
-  /**
-   * Session-local persistent `store(key, value, desc?)` / `load(key)` inside `run_code`,
-   * backed by `<sessionTempDir>/ptc-var/store.jsonl` until runtime restart.
-   */
-  ptcStore: boolean;
-  /**
-   * Live form-state capture and enhanced network-query diagnostics for Browser reads.
-   */
-  browserReadV2: boolean;
+  pluginMarketplaces: boolean;
   /**
    * Advisor tool (`advisor`), `--advisor`, and `/advisor` model consultation.
    * Enabled by default in every channel; set `beta.advisor: false` to hide it.
@@ -731,12 +778,31 @@ export const BETA_FEATURE_DEFS = {
     defaultVisibility: "online",
     configurableVisibility: "online",
   },
+  browserReadV2: { defaultVisibility: "none", configurableVisibility: "online" },
   desktopPlanMode: {
     defaultVisibility: "online",
     configurableVisibility: "online",
   },
   desktopPlanModeAgentEntry: {
     defaultVisibility: "none",
+    configurableVisibility: "online",
+  },
+  // On by default everywhere except the public production build: dev/test/staging through the
+  // test channel, Internal and inside packages through their build variant. An explicit `false`
+  // always wins, and explicit `true` still opts a production install in.
+  ptc: {
+    defaultVisibility: "test",
+    defaultBuildVariants: ["internal", "inside"],
+    configurableVisibility: "online",
+  },
+  ptcScripts: {
+    defaultVisibility: "test",
+    defaultBuildVariants: ["internal", "inside"],
+    configurableVisibility: "online",
+  },
+  ptcStore: {
+    defaultVisibility: "test",
+    defaultBuildVariants: ["internal", "inside"],
     configurableVisibility: "online",
   },
   peek: { defaultVisibility: "test", configurableVisibility: "test" },
@@ -760,25 +826,7 @@ export const BETA_FEATURE_DEFS = {
     configurableVisibility: "online",
   },
   runCode: { defaultVisibility: "none", configurableVisibility: "online" },
-  ptc: {
-    defaultVisibility: "test",
-    defaultBuildVariants: ["internal", "inside"],
-    configurableVisibility: "online",
-  },
-  ptcScripts: {
-    defaultVisibility: "test",
-    defaultBuildVariants: ["internal", "inside"],
-    configurableVisibility: "online",
-  },
-  ptcStore: {
-    defaultVisibility: "test",
-    defaultBuildVariants: ["internal", "inside"],
-    configurableVisibility: "online",
-  },
-  browserReadV2: {
-    defaultVisibility: "none",
-    configurableVisibility: "online",
-  },
+  pluginMarketplaces: { defaultVisibility: "internal", configurableVisibility: "internal" },
   advisor: { defaultVisibility: "online", configurableVisibility: "online" },
 } satisfies Record<keyof BetaConfig, BetaFeatureDef>;
 
@@ -1039,15 +1087,7 @@ export type McpServerDisclosureMode = "inline" | "deferred";
  * model whitelist and per-server auto-deferral above 16 tools). Set
  * `enabled: false` or `modelWhitelist: []` to opt out.
  */
-export interface McpToolSearchConfig {
-  enabled?: boolean;
-  modelWhitelist?: string[];
-  thresholdPct?: number;
-  minDeferCount?: number;
-  topKDefault?: number;
-  topKMax?: number;
-  systemHint?: boolean;
-  maxSchemaTextLen?: number;
+export interface McpToolSearchConfig extends BaseMcpToolSearchConfig {
   /** Auto-defer any configured MCP server whose tool count exceeds this limit (default: 16). */
   perServerMaxInlineTools?: number;
   /** Explicit per-server disclosure overrides keyed by MCP server name (`'inline' | 'deferred'`). */
@@ -1071,7 +1111,7 @@ export interface TelemetryConfig {
   diagnostics?: boolean;
 }
 
-export interface Config {
+export interface Config extends WorktreeConfig, PtcConfigFields, AdvisorConfigFields {
   logLevel: string;
   devPort: number;
   provider: ModelsConfig;
@@ -1098,6 +1138,11 @@ export interface Config {
   defaultLightModel?: string;
   /** Permission mode for tool call authorization. */
   permissionMode: PermissionMode;
+  /** Explicit Windows TUI hard-safety opt-out; defaults to false and is read at startup. */
+  skipWindowsHardSafetyChecks: boolean;
+  skipParentDeathGuard: boolean;
+  diagnostics?: DiagnosticsConfig;
+  startupRecoveryFault?: StartupRecoveryFaultConfig;
   permission: PermissionConfig;
   /** Global SSE error event publishing controls. */
   sseErrorPush: SSEErrorPushConfig;
@@ -1125,8 +1170,6 @@ export interface Config {
   skillEvolve: SkillEvolveConfig;
   /** Plugin policy. Fails closed (official plugins only) when the section is unreadable. */
   plugins: PluginsConfig;
-  /** Problems found while resolving this config; the affected settings use defaults. */
-  configIssues: ConfigIssue[];
   /** Session rotation configuration. */
   sessionRotate: SessionRotateConfig;
   /** AgentStop detector tunables (debounce, active-span backstop). */
@@ -1146,6 +1189,10 @@ export interface Config {
    * `resolvePromptSuggestionEnabled`.
    */
   promptSuggestion: PromptSuggestionConfig;
+  productionParity: boolean;
+  nextStepBox: NextStepBoxConfig;
+  pluginRecommendation: ReturnType<typeof parsePluginRecommendationConfig>;
+  taskSuggestion: { enabled?: boolean };
   /** CLI feature flags. */
   cli: CliConfig;
   /** Browser provider options; activation is owned by V2 Plugin/config policy. */
@@ -1182,7 +1229,6 @@ export interface Config {
   /** Built-in local code review behavior. */
   review: ReviewConfig;
   /** Fetch the selected upstream before creating a new worktree. */
-  worktreeRefreshBeforeCreate: boolean;
   /** Automatic prompt delivery policy. */
   promptConfig: PromptConfig;
   /** Durable Goal policy, budgets, breaker, and verifier defaults. */
@@ -1191,29 +1237,10 @@ export interface Config {
   sandbox: SandboxConfig;
   /** Non-fatal corrections made while parsing Goal policy. */
   goalWarnings: readonly string[];
-  /** User-facing master switch for the advisor feature (`advisor.enabled`). */
-  advisor?: AdvisorConfig;
-  /** Saved default advisor model and parameters (`defaultAdvisor`). */
-  defaultAdvisor?: DefaultAdvisorConfig;
   /** Saved default Thinker (companion context structurer) model and effort (`defaultThinker`). */
   defaultThinker?: DefaultThinkerConfig;
-  /** Explicit `beta.ptc` boolean from config.yaml when set by the user. */
-  explicitPtc?: PtcConfigFields['explicitPtc'];
-  /** User-facing opt-in for the end-of-turn Next Step card. */
-  nextStepBox?: NextStepBoxConfig;
-  /** User-facing opt-in for task suggestion cards. */
-  taskSuggestion?: { enabled?: boolean };
-}
-
-export interface AdvisorConfig {
-  enabled?: boolean;
-}
-
-export interface DefaultAdvisorConfig {
-  enabled: boolean;
-  model?: string;
-  thinking?: { effort: EffortLevel };
-  contextWindow?: number;
+  /** Problems found while resolving this config; the affected settings use defaults. */
+  configIssues: readonly ConfigIssue[];
 }
 
 export interface DefaultThinkerConfig {
@@ -1231,8 +1258,6 @@ export type StorageRetentionSettingKey =
   | "backgroundTasksDays"
   | "historyMutationReceiptsHours"
   | "legacyHistoryDays";
-
-export type StorageRetentionConfig = Partial<Record<StorageRetentionSettingKey, number>>;
 
 // --- Modality & Status ---
 
@@ -1284,6 +1309,7 @@ export interface ModelCapabilitiesConfig {
   max_attachments_count?: number | string;
   /** Most images one provider request may carry; older history images become placeholders. */
   max_images_per_request?: number | string;
+  thinking_prefix_binding?: boolean;
   [key: string]: unknown;
 }
 
@@ -1310,6 +1336,7 @@ export interface ModelConfig {
   parameterErrors?: { contextOptions?: true; effortOptions?: true };
   /** Semantic UI hints keyed by decimal context-window size. */
   contextWindowOptionHints?: Record<string, ModelContextWindowOptionHint>;
+  hint?: string;
   modalities?: ModelModalities;
   experimental?: boolean;
   status?: ModelStatus;
@@ -1893,7 +1920,7 @@ function buildPresetEntry(key: PresetKey) {
   };
   return {
     provider: { minimax: provider } as ModelsConfig,
-    defaultModel: "minimax/MiniMax-M3.1-Flash",
+    defaultModel: `minimax/${MINIMAX_FIRST_RUN_DEFAULT_MODEL_ID}`,
   };
 }
 
@@ -1933,6 +1960,8 @@ const DEFAULTS: Omit<
   logLevel: "info",
   devPort: DEFAULT_UI_PORT,
   permissionMode: "auto",
+  skipWindowsHardSafetyChecks: false,
+  skipParentDeathGuard: false,
   sseErrorPush: {
     history: true,
     stream: true,
@@ -1951,27 +1980,7 @@ const DEFAULTS: Omit<
       enabled: false,
     },
   },
-  skillEvolve: {
-    enabled: true,
-    inSession: {
-      N: 20,
-      minIntervalSeconds: 30,
-      maxPendingPerSession: 1,
-    },
-    signalCooldownHours: 24,
-    minConfidence: 0.7,
-    excludeAgents: ["skill-editor"],
-    disableModelPrefixes: ["MiniMax-M2"],
-    builtinMrEnabled: false,
-    sourceRepo: undefined,
-    proposal: {
-      enabled: false,
-      eligibleAgents: ["mavis"],
-      minMessageCount: 40,
-      skipPassiveSessionEnd: true,
-    },
-    lifecycle: { staleThresholdDays: 15, archiveThresholdDays: 30 }, // tightened from legacy 30d/90d
-  },
+  skillEvolve: SKILL_EVOLVE_CONFIG_DEFAULTS,
   sessionRotate: {
     enabled: true,
     activeSessionLookbackHours: 12,
@@ -1988,6 +1997,13 @@ const DEFAULTS: Omit<
     enabled: true,
   },
   requestMedia: REQUEST_MEDIA_DEFAULTS,
+  promptSuggestion: {
+    // Unset: the effective default is resolved with the remote policy.
+  },
+  productionParity: false,
+  nextStepBox: {},
+  pluginRecommendation: parsePluginRecommendationConfig({}),
+  taskSuggestion: {},
   cli: {
     spawn: {
       enabled: false,
@@ -2025,7 +2041,7 @@ const DEFAULTS: Omit<
   logRetentionDays: 3,
   smartCleanup: {},
   cuBackend: DEFAULT_CU_BACKEND,
-  worktreeRefreshBeforeCreate: true,
+  ...parseWorktreeConfig({}),
   review: {
     mode: "subagent",
     modeSource: "default",
@@ -2033,72 +2049,29 @@ const DEFAULTS: Omit<
   goal: structuredClone(GOAL_CONFIG_DEFAULTS),
   sandbox: structuredClone(SANDBOX_CONFIG_DEFAULTS),
   goalWarnings: [],
-  promptSuggestion: {},
   advisor: {},
 };
 
-function buildManagedDefaultConfigPayload(
-  presetKey: PresetKey = getRuntimePresetKey(),
-  includeProvider = managedPresetBaseUrlSyncEnabled,
-): Record<string, unknown> {
-  const preset = DEFAULT_MODEL_PRESETS[presetKey];
-  return {
-    logLevel: DEFAULTS.logLevel,
-    ...(includeProvider ? { provider: preset.provider } : {}),
-    defaultModel: preset.defaultModel,
-  };
-}
-
-let cachedDefaultSerializedConfigs: ReadonlyArray<string> | undefined;
-
-function getManagedDefaultSerializedConfigs(): ReadonlyArray<string> {
-  cachedDefaultSerializedConfigs ??= (
-    Object.keys(DEFAULT_MODEL_PRESETS) as PresetKey[]
-  ).flatMap((presetKey) =>
-    [true, false].map((includeProvider) =>
-      yaml.dump(buildManagedDefaultConfigPayload(presetKey, includeProvider)),
-    ),
-  );
-  return cachedDefaultSerializedConfigs;
-}
-
-function ensureConfigFile(): ConfigEnsureMetadata {
+function ensureConfigFile(): ConfigFileWrite {
   const configPath = getConfigPath();
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
   if (fs.existsSync(configPath)) {
-    const beforeSha256 = readConfigFileHashInfo(configPath).sha256;
+    const fromSha256 = fileSha256(configPath);
     prepareConfigFileForRead(configPath);
-    const after = readConfigFileHashInfo(configPath);
+    const { text, sha256: toSha256 } = readConfigTextWithSha256(configPath);
     const matchesDefaults =
-      after.text !== undefined &&
+      text !== undefined &&
       isManagedRuntime() &&
-      getManagedDefaultSerializedConfigs().includes(after.text);
+      holdsOnlyDefaults(parseConfigText(text), defaultConfigDocuments());
     return {
-      ...(after.sha256 !== beforeSha256
-        ? {
-            rewrite: {
-              fromSha256: beforeSha256,
-              toSha256: after.sha256,
-            },
-          }
-        : {}),
-      ...(matchesDefaults && after.sha256 ? { matchesDefaultsSha256: after.sha256 } : {}),
+      ...(toSha256 !== fromSha256 ? { rewrite: { fromSha256, toSha256 } } : {}),
+      ...(matchesDefaults ? { matchesDefaultsSha256: toSha256 } : {}),
     };
   }
 
-  // In non-managed runtime (pnpm dev / npm package), the UI onboarding flow
-  // owns config.yaml generation — it walks the user through getting an API
-  // key and writes the file. Daemon must NOT pre-seed a placeholder here,
-  // otherwise the UI flow has no way to know whether the user has actually
-  // configured anything.
-  //
-  // However, when a worktree daemon starts with a derived dataDir (e.g.
-  // <dataDir>-feature-foo/), the developer's API keys live in the default
-  // dataDir (<dataDir>/config.yaml). Copy it over so the worktree daemon
-  // inherits the existing configuration.
   if (!isManagedRuntime()) {
     const defaultDataDir = resolveDataDir({ homeDir: os.homedir() });
     const defaultConfigPath = path.join(defaultDataDir, "config.yaml");
@@ -2110,26 +2083,45 @@ function ensureConfigFile(): ConfigEnsureMetadata {
     return {};
   }
 
-  const content = yaml.dump(buildManagedDefaultConfigPayload());
-  writePrivateConfigFileSync(configPath, content, true);
-  return { generatedSha256: sha256Text(content) };
+  const defaults = yaml.dump(defaultConfigDocument());
+  writePrivateConfigFileSync(configPath, defaults, true);
+  return { generatedSha256: textSha256(defaults) };
 }
 
-let _cached: Config | null = null;
+let cachedDefaultConfigDocuments: Record<string, unknown>[] | undefined;
+function defaultConfigDocuments(): Record<string, unknown>[] {
+  cachedDefaultConfigDocuments ??= (Object.keys(DEFAULT_MODEL_PRESETS) as PresetKey[]).flatMap(
+    (key) =>
+      [true, false].map((withProvider) =>
+        parseConfigText(yaml.dump(defaultConfigDocument(key, withProvider))),
+      ),
+  );
+  return cachedDefaultConfigDocuments;
+}
 
-function parseNotificationsConfig(
-  raw: unknown,
-): NotificationsConfig | undefined {
-  if (raw == null || typeof raw !== "object" || Array.isArray(raw))
-    return undefined;
-  const obj = raw as Record<string, unknown>;
+function defaultConfigDocument(
+  presetKey = getRuntimePresetKey(),
+  withProvider = managedPresetBaseUrlSyncEnabled,
+): Record<string, unknown> {
+  const preset = DEFAULT_MODEL_PRESETS[presetKey];
   return {
-    branchFinish:
-      typeof obj.branchFinish === "boolean" ? obj.branchFinish : false,
+    logLevel: DEFAULTS.logLevel,
+    provider: withProvider ? preset.provider : undefined,
+    defaultModel: preset.defaultModel,
+    skipWindowsHardSafetyChecks: DEFAULTS.skipWindowsHardSafetyChecks,
+    skipParentDeathGuard: DEFAULTS.skipParentDeathGuard,
   };
 }
 
-// ── BYOK config parsing + required provider overrides: see ./byok-config.ts ──
+function readConfigFile(configPath = getConfigPath()): Record<string, unknown> {
+  try {
+    return parseConfigText(fs.readFileSync(configPath, "utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+let _cached: Config | null = null;
 
 const REQUIRED_PROVIDER_OVERRIDE_DEPS: RequiredProviderOverrideDeps = {
   isManagedRuntime,
@@ -2145,7 +2137,6 @@ export function setLegacyByokProviderMigrationEnabled(enabled: boolean): void {
   legacyByokProviderMigrationEnabled = enabled;
 }
 
-/** Hosts sharing config with older clients can use the current preset without persisting it. */
 export function setManagedPresetBaseUrlSyncEnabled(enabled: boolean): void {
   managedPresetBaseUrlSyncEnabled = enabled;
 }
@@ -2235,11 +2226,24 @@ export function resolveConfigFromRaw(
   dataDir: string,
   options: ResolveConfigOptions = {},
 ): Config {
+  const storageRetention = parseStorageRetentionConfig(raw);
   const sectionIssues: ConfigIssue[] = [];
-  const resolve = createSectionResolver(raw, sectionIssues);
-  const resolveFailClosed = createFailClosedResolver(resolve, sectionIssues);
   const fileIssues = options.fileIssues ?? [];
-
+  const section = createSectionFallback(raw, sectionIssues);
+  const failClosed = <T>(
+    name: string,
+    parse: (source: Record<string, unknown>) => T,
+    strict: (value: T) => T,
+    fallback?: () => T,
+  ): T => {
+    const start = sectionIssues.length;
+    const value = section(name, parse, fallback);
+    if (sectionIssues.length === start) return value;
+    for (let index = start; index < sectionIssues.length; index += 1) {
+      sectionIssues[index] = { ...sectionIssues[index]!, failClosed: true };
+    }
+    return strict(value);
+  };
   const rawSSEErrorPush = raw.sseErrorPush;
   const sseErrorPush =
     rawSSEErrorPush != null &&
@@ -2248,7 +2252,6 @@ export function resolveConfigFromRaw(
       ? (rawSSEErrorPush as Record<string, unknown>)
       : undefined;
 
-  // devPort resolution (kept in Config for UI dev server)
   let devPort =
     typeof raw.devPort === "number" ? raw.devPort : DEFAULTS.devPort;
   if (shouldUseGitAutoConfig() && !shouldPreferExplicitPort()) {
@@ -2257,34 +2260,42 @@ export function resolveConfigFromRaw(
       devPort = gitInfo.uiPort;
     }
   }
-  const goalParsed = resolve("goal", (r) => parseGoalConfig(r.goal));
-  const managedProvider = applyRequiredProviderOverrides(
-    {
-      provider:
-        raw.provider != null &&
-        typeof raw.provider === "object" &&
-        !Array.isArray(raw.provider)
-          ? normalizeLegacyThinkingEfforts(raw.provider as ModelsConfig)
-          : {},
-      defaultModel:
-        typeof raw.defaultModel === "string" ? raw.defaultModel : undefined,
+  const goalParsed = section("goal", (source) => parseGoalConfig(source.goal));
+  const managedProvider = section(["provider", "defaultModel"], (source) =>
+    applyRequiredProviderOverrides(
+      {
+        provider:
+          source.provider != null &&
+          typeof source.provider === "object" &&
+          !Array.isArray(source.provider)
+            ? normalizeLegacyThinkingEfforts(source.provider as ModelsConfig)
+            : {},
+        defaultModel:
+          typeof source.defaultModel === "string" ? source.defaultModel : undefined,
+      },
+      REQUIRED_PROVIDER_OVERRIDE_DEPS,
+    ),
+  );
+  const managedContext = section(
+    "minimaxModelContextLimits",
+    (source) => {
+      const limits = parseModelContextLimits(source.minimaxModelContextLimits);
+      return {
+        limits,
+        provider: applyManagedMinimaxContextLimits(managedProvider.provider, limits),
+      };
     },
-    REQUIRED_PROVIDER_OVERRIDE_DEPS,
+    () => ({ limits: undefined, provider: managedProvider.provider }),
   );
-  const minimaxModelContextLimits = parseModelContextLimits(
-    raw.minimaxModelContextLimits,
-  );
-  const beta = resolve("beta", parseBetaConfig);
+  const minimaxModelContextLimits = managedContext.limits;
+  const { explicitPtc, ...beta } = section("beta", (source) => parseBetaConfig(source));
 
   const config: Config = {
     logLevel:
       typeof raw.logLevel === "string" ? raw.logLevel : DEFAULTS.logLevel,
     devPort,
     ...managedProvider,
-    provider: applyManagedMinimaxContextLimits(
-      managedProvider.provider,
-      minimaxModelContextLimits,
-    ),
+    provider: managedContext.provider,
     defaultModelVariant:
       typeof raw.defaultModelVariant === "string"
         ? raw.defaultModelVariant
@@ -2302,9 +2313,12 @@ export function resolveConfigFromRaw(
       Number(raw.defaultModelContextWindow) <= 2_147_483_647
         ? Number(raw.defaultModelContextWindow)
         : undefined,
-    minimax_api: parseMinimaxApiConfig(raw.minimax_api),
+    ...section(["advisor", "defaultAdvisor"], (source) => parseAdvisorConfigFields(source)),
+    minimax_api: section("minimax_api", (source) => parseMinimaxApiConfig(source.minimax_api)),
     minimaxModelContextLimits,
-    custom_provider: parseCustomProvidersConfig(raw.custom_provider),
+    custom_provider: section("custom_provider", (source) =>
+      parseCustomProvidersConfig(source.custom_provider),
+    ),
     minimaxModelSource:
       typeof raw.minimaxModelSource === "string" &&
       (raw.minimaxModelSource === "token_plan" ||
@@ -2320,7 +2334,6 @@ export function resolveConfigFromRaw(
             if (typeof Reflect.get(raw.nexus, "enabled") === "boolean") {
               parsed.enabled = Reflect.get(raw.nexus, "enabled") as boolean;
             }
-
             const rawModel = Reflect.get(raw.nexus, "model");
             if (
               rawModel != null &&
@@ -2333,13 +2346,10 @@ export function resolveConfigFromRaw(
                 providerID: Reflect.get(rawModel, "providerID") as string,
                 modelID: Reflect.get(rawModel, "modelID") as string,
                 ...(typeof Reflect.get(rawModel, "variant") === "string"
-                  ? {
-                      variant: Reflect.get(rawModel, "variant") as string,
-                    }
+                  ? { variant: Reflect.get(rawModel, "variant") as string }
                   : {}),
               };
             }
-
             return Object.keys(parsed).length > 0 ? parsed : undefined;
           })()
         : undefined,
@@ -2347,6 +2357,12 @@ export function resolveConfigFromRaw(
       typeof raw.defaultLightModel === "string"
         ? raw.defaultLightModel
         : undefined,
+    skipWindowsHardSafetyChecks: raw.skipWindowsHardSafetyChecks === true,
+    skipParentDeathGuard: raw.skipParentDeathGuard === true,
+    diagnostics: section("diagnostics", (source) => parseDiagnosticsConfig(source.diagnostics)),
+    ...section("startupRecoveryFault", (source) =>
+      parseStartupRecoveryFault(source.startupRecoveryFault),
+    ),
     permissionMode:
       typeof raw.permissionMode === "string" &&
       ["default", "bypassPermissions", "auto", "off"].includes(
@@ -2354,7 +2370,7 @@ export function resolveConfigFromRaw(
       )
         ? (raw.permissionMode as PermissionMode)
         : DEFAULTS.permissionMode,
-    permission: resolve("permission", parsePermissionConfig),
+    permission: section("permission", (source) => parsePermissionConfig(source)),
     sseErrorPush: {
       history:
         typeof sseErrorPush?.history === "boolean"
@@ -2365,7 +2381,9 @@ export function resolveConfigFromRaw(
           ? (sseErrorPush.stream as boolean)
           : DEFAULTS.sseErrorPush.stream,
     },
-    notifications: resolve("notifications", (r) => parseNotificationsConfig(r.notifications)),
+    notifications: section("notifications", (source) =>
+      parseNotificationsConfig(source.notifications),
+    ),
     dataDir,
     agentsDir: path.join(dataDir, "agents"),
     sessionsDir: path.join(dataDir, "sessions"),
@@ -2378,61 +2396,80 @@ export function resolveConfigFromRaw(
     harnessesDir: path.join(dataDir, "harnesses"),
     subAgentsDir: path.join(dataDir, "subagents"),
     beta,
-    agents: resolve("agents", (r) => parseAgentsConfig(r.agents)),
-    memory: resolve("memory", parseMemoryConfig),
-    skillEvolve: resolveFailClosed(
+    explicitPtc,
+    agents: section("agents", (source) => parseAgentsConfig(source.agents)),
+    memory: section("memory", (source) => parseMemoryConfig(source)),
+    skillEvolve: failClosed(
       "skillEvolve",
-      (r) => parseSkillEvolveConfig(r, beta),
-      disableSkillEvolve,
+      (source) => parseSkillEvolveConfig(source, beta),
+      (value) => ({
+        ...structuredClone(value),
+        enabled: false,
+        builtinMrEnabled: false,
+        proposal: { ...structuredClone(value.proposal), enabled: false },
+      }),
       () => structuredClone(DEFAULTS.skillEvolve),
     ),
-    plugins: resolveFailClosed(
+    sessionRotate: section("sessionRotate", (source) => parseSessionRotateConfig(source)),
+    agentStop: section("agentStop", (source) => parseAgentStopDetectorConfig(source)),
+    asr: section("asr", (source) => parseAsrConfig(source)),
+    skills: section("skills", (source) => parseSkillsConfig(source)),
+    askUser: section("askUser", (source) => parseAskUserConfig(source, DEFAULTS.askUser)),
+    sessionTitle: section("sessionTitle", (source) => parseSessionTitleConfig(source)),
+    promptSuggestion: section("promptSuggestion", (source) =>
+      parseExplicitEnabled(source.promptSuggestion),
+    ),
+    productionParity: raw.productionParity === true,
+    nextStepBox: section("nextStepBox", (source) => parseExplicitEnabled(source.nextStepBox)),
+    plugins: failClosed(
       "plugins",
-      (r) => parsePluginsConfig(r.plugins),
-      () => failClosedPluginsConfig(raw.plugins),
+      (source) => parsePluginsConfig(source.plugins),
       () => failClosedPluginsConfig(raw.plugins),
     ),
-    sessionRotate: resolve("sessionRotate", parseSessionRotateConfig),
-    agentStop: resolve("agentStop", parseAgentStopDetectorConfig),
-    asr: resolve("asr", parseAsrConfig),
-    skills: resolve("skills", parseSkillsConfig),
-    askUser: resolve("askUser", (r) => parseAskUserConfig(r, DEFAULTS.askUser)),
-    sessionTitle: resolve("sessionTitle", parseSessionTitleConfig),
-    requestMedia: resolve("requestMedia", (r) => parseRequestMediaConfig(r.requestMedia)),
-    promptSuggestion: resolve("promptSuggestion", parsePromptSuggestionConfig),
-    cli: resolve("cli", parseCliConfig),
-    browser: resolve("browser", (r) => parseBrowserConfig(r.browser)),
-    tui: resolve("tui", parseTuiConfig),
-    telemetry: resolve("telemetry", (r) => parseTelemetryConfig(r.telemetry)),
-    opencode: resolve("opencode", (r) => parseOpenCodeAdapterConfig(r, DEFAULTS.opencode)),
-    contextManagement: resolve("contextManagement", parseContextManagementConfig),
-    runawayGuard: resolve("runawayGuard", (r) => resolveRunawayGuardConfig(r.runawayGuard)),
-    toolResultCompaction: resolve("toolResultCompaction", (r) =>
-      parseToolResultCompactionConfig(r.toolResultCompaction),
+    pluginRecommendation: section("pluginRecommendation", (source) =>
+      parsePluginRecommendationConfig(source),
     ),
-    agentRuntime: resolve("agentRuntime", (r) => parseAgentRuntimeConfig(r.agentRuntime)),
-    logRetentionDays: resolve("logRetentionDays", parseLogRetentionDays),
-    smartCleanup: resolve("smartCleanup", parseSmartCleanupConfig),
-    ...(() => {
-      const storageRetention = parseStorageRetentionConfig(raw);
-      return storageRetention ? { storageRetention } : {};
-    })(),
-    contentReview: resolve("contentReview", parseContentReviewConfig),
-    mcpToolSearch: resolve("mcpToolSearch", parseMcpToolSearchConfig),
-    cuBackend: resolve("cuBackend", (r) => parseCuBackend(r.cuBackend)),
-    review: resolve("review", (r) => parseReviewConfig(r.review, DEFAULTS.review)),
-    worktreeRefreshBeforeCreate: raw.worktreeRefreshBeforeCreate !== false,
-    promptConfig: resolve("promptConfig", (r) => resolvePromptConfig(r.promptConfig)),
+    taskSuggestion: section("taskSuggestion", (source) =>
+      parseExplicitEnabled(source.taskSuggestion),
+    ),
+    cli: section("cli", (source) => parseCliConfig(source)),
+    browser: section("browser", (source) => parseBrowserConfig(source.browser)),
+    tui: section("tui", (source) => parseTuiConfig(source)),
+    telemetry: section("telemetry", (source) => parseTelemetryConfig(source.telemetry)),
+    opencode: section("opencode", (source) =>
+      parseOpenCodeAdapterConfig(source, DEFAULTS.opencode),
+    ),
+    contextManagement: section("contextManagement", (source) =>
+      parseContextManagementConfig(source, DEFAULTS.contextManagement),
+    ),
+    runawayGuard: section("runawayGuard", (source) =>
+      resolveRunawayGuardConfig(source.runawayGuard),
+    ),
+    toolResultCompaction: section("toolResultCompaction", (source) =>
+      parseToolResultCompactionConfig(source.toolResultCompaction),
+    ),
+    requestMedia: section("requestMedia", (source) => parseRequestMediaConfig(source.requestMedia)),
+    agentRuntime: section("agentRuntime", (source) => parseAgentRuntimeConfig(source.agentRuntime)),
+    logRetentionDays: parseLogRetentionDays(raw),
+    contentReview: section("contentReview", (source) => parseContentReviewConfig(source)),
+    mcpToolSearch: section("mcpToolSearch", (source) => parseMcpToolSearchConfig(source)),
+    cuBackend: section("cuBackend", (source) => parseCuBackend(source.cuBackend)),
+    review: section("review", (source) =>
+      parseReviewConfig(source.review, structuredClone(DEFAULTS.review)),
+    ),
+    ...section(
+      ["worktreeAutoCleanupEnabled", "worktreeKeepCount", "worktreeRefreshBeforeCreate"],
+      (source) => parseWorktreeConfig(source),
+    ),
+    promptConfig: section("promptConfig", (source) => resolvePromptConfig(source.promptConfig)),
+    smartCleanup: section("smartCleanup", (source) => parseExplicitEnabled(source.smartCleanup)),
+    ...(storageRetention ? { storageRetention } : {}),
+    defaultThinker: section("defaultThinker", (source) => parseDefaultThinkerConfig(source)),
     goal: goalParsed.config,
     goalWarnings: goalParsed.warnings,
-    ...parseAdvisorConfigFields(raw),
-    defaultThinker: resolve("defaultThinker", parseDefaultThinkerConfig),
-    ...parseExplicitPtc(raw),
-    nextStepBox: resolve("nextStepBox", (r) => parseExplicitEnabled(r.nextStepBox)),
-    taskSuggestion: resolve("taskSuggestion", (r) => parseExplicitEnabled(r.taskSuggestion)),
     sandbox: (() => {
       const before = sectionIssues.length;
-      const parsed = resolve("sandbox", (r) => parseSandboxConfig(r.sandbox));
+      const parsed = section("sandbox", (source) => parseSandboxConfig(source.sandbox));
       if (sectionIssues.length === before) return parsed;
       const rawSandbox = raw.sandbox;
       const saysDisabled =
@@ -2442,24 +2479,13 @@ export function resolveConfigFromRaw(
         (rawSandbox as Record<string, unknown>).enabled === false;
       return saysDisabled ? parsed : { ...parsed, enabled: true };
     })(),
-    configIssues: [],
+    configIssues: [...fileIssues, ...sectionIssues],
   };
-  const issues = [...fileIssues, ...sectionIssues];
-  config.configIssues = issues;
   // An unreadable file also hides the plugin deny-list, so only official plugins may load.
   if (fileIssues.some((issue) => issue.failClosed)) {
     config.plugins = failClosedPluginsConfig();
   }
   return config;
-}
-
-function disableSkillEvolve(value: SkillEvolveConfig): SkillEvolveConfig {
-  return {
-    ...structuredClone(value),
-    enabled: false,
-    builtinMrEnabled: false,
-    proposal: { ...structuredClone(value.proposal), enabled: false },
-  };
 }
 
 // ── Memory config parsing ──────────────────────────────────────
@@ -2512,31 +2538,18 @@ function parseMemoryConfig(raw: Record<string, unknown>): MemoryConfig {
 
 // ── Beta features config parsing ────────────────────────────────
 
-function parseBetaConfig(raw: Record<string, unknown>): BetaConfig {
+function parseBetaConfig(raw: Record<string, unknown>): BetaConfig & PtcConfigFields {
   const obj =
     raw.beta != null && typeof raw.beta === "object" && !Array.isArray(raw.beta)
       ? (raw.beta as Record<string, unknown>)
       : {};
 
-  const context = currentBetaResolutionContext();
+  const context = betaResolutionContextFor(raw);
   const result = {} as BetaConfig;
   for (const key of Object.keys(BETA_FEATURE_DEFS) as (keyof BetaConfig)[]) {
     result[key] = resolveBetaFeature(key, configuredBetaValue(key, obj), context);
   }
-  return result;
-}
-
-function currentBetaResolutionContext(): BetaFeatureResolutionContext {
-  return {
-    buildEnv: getRuntimeBuildEnv(),
-    defaultBuildEnvironment: getBetaDefaultBuildEnvironment(),
-    internalBuild: isInternalBuild(),
-    insideBuild: isInsideBuild(),
-    mcodeToolsDevMode:
-      process.env.MAVIS_DEV_MCODE_TOOLS_MODE === "published"
-        ? "published"
-        : undefined,
-  };
+  return Object.assign(result, parseExplicitPtc(raw));
 }
 
 /**
@@ -2555,219 +2568,6 @@ function configuredBetaValue(
   }
   return obj[key];
 }
-
-// ── Skill Evolve config parsing ─────────────────────────────────
-
-/**
- * Collect all model IDs from the provider config.
- * Returns an empty array when no models are configured.
- */
-function collectModelIds(raw: Record<string, unknown>): string[] {
-  const providerRaw = raw.provider;
-  if (
-    providerRaw == null ||
-    typeof providerRaw !== "object" ||
-    Array.isArray(providerRaw)
-  ) {
-    return [];
-  }
-  const ids: string[] = [];
-  for (const prov of Object.values(providerRaw as Record<string, unknown>)) {
-    if (prov == null || typeof prov !== "object" || Array.isArray(prov))
-      continue;
-    const { models } = prov as Record<string, unknown>;
-    if (models == null || typeof models !== "object" || Array.isArray(models))
-      continue;
-    ids.push(...Object.keys(models as Record<string, unknown>));
-  }
-  return ids;
-}
-
-/**
- * Auto-derive the `skillEvolve.enabled` flag from the configured model list.
- *
- * When **every** configured model ID starts with one of the
- * `disableModelPrefixes` (case-insensitive), skill-evolve has no capable
- * model to work with, so it is disabled automatically.
- * If at least one model does NOT match, the feature is enabled.
- *
- * Edge cases: no providers / no models configured → `false`
- * (no capable model means the feature cannot operate).
- */
-function deriveSkillEvolveEnabled(
-  raw: Record<string, unknown>,
-  disableModelPrefixes: string[],
-): boolean {
-  if (disableModelPrefixes.length === 0) return true;
-  const modelIds = collectModelIds(raw);
-  if (modelIds.length === 0) return false;
-  const lowerPrefixes = disableModelPrefixes.map((p) => p.toLowerCase());
-  return !modelIds.every((id) =>
-    lowerPrefixes.some((p) => id.toLowerCase().startsWith(p)),
-  );
-}
-
-function parsePositiveDays(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : fallback;
-}
-
-function parseSkillEvolveConfig(
-  raw: Record<string, unknown>,
-  betaConfig: BetaConfig,
-): SkillEvolveConfig {
-  const defaults = DEFAULTS.skillEvolve;
-  const se = raw.skillEvolve;
-  const hasSection = se != null && typeof se === "object" && !Array.isArray(se);
-  const obj = hasSection
-    ? (se as Record<string, unknown>)
-    : ({} as Record<string, unknown>);
-
-  const inSessionRaw = obj.inSession;
-  let { inSession } = defaults;
-  if (
-    inSessionRaw != null &&
-    typeof inSessionRaw === "object" &&
-    !Array.isArray(inSessionRaw)
-  ) {
-    const ins = inSessionRaw as Record<string, unknown>;
-    inSession = {
-      N: typeof ins.N === "number" && ins.N > 0 ? ins.N : defaults.inSession.N,
-      minIntervalSeconds:
-        typeof ins.minIntervalSeconds === "number" &&
-        ins.minIntervalSeconds >= 0
-          ? ins.minIntervalSeconds
-          : defaults.inSession.minIntervalSeconds,
-      maxPendingPerSession:
-        typeof ins.maxPendingPerSession === "number" &&
-        ins.maxPendingPerSession >= 1
-          ? ins.maxPendingPerSession
-          : defaults.inSession.maxPendingPerSession,
-    };
-  }
-
-  const excludeRaw = obj.excludeAgents;
-  const excludeAgents =
-    Array.isArray(excludeRaw) && excludeRaw.every((e) => typeof e === "string")
-      ? (excludeRaw as string[])
-      : defaults.excludeAgents;
-
-  const disableModelPrefixes =
-    Array.isArray(obj.disableModelPrefixes) &&
-    obj.disableModelPrefixes.every((e: unknown) => typeof e === "string")
-      ? (obj.disableModelPrefixes as string[])
-      : defaults.disableModelPrefixes;
-
-  // `enabled` — beta gate wins first; then explicit config; then auto-derive from model list.
-  const enabled = !betaConfig.skillEvolve
-    ? false
-    : typeof obj.enabled === "boolean"
-      ? obj.enabled
-      : deriveSkillEvolveEnabled(raw, disableModelPrefixes);
-
-  // `builtinMrEnabled` — beta gate wins first; then explicit config; then default.
-  // Implicitly false when the parent `enabled` is false (no point evolving built-ins
-  // when the pipeline as a whole is off).
-  const builtinMrEnabled = !enabled
-    ? false
-    : !betaConfig.skillEvolveBuiltinMr
-      ? false
-      : typeof obj.builtinMrEnabled === "boolean"
-        ? obj.builtinMrEnabled
-        : defaults.builtinMrEnabled;
-
-  const sourceRepoRaw = obj.sourceRepo;
-  const sourceRepo =
-    typeof sourceRepoRaw === "string" && sourceRepoRaw.trim().length > 0
-      ? sourceRepoRaw.trim()
-      : defaults.sourceRepo;
-
-  // v3: `proposal` — beta gate + parent gate must both be true; otherwise
-  // resolved sub-config still parses but `enabled` is forced false. Other
-  // fields (eligibleAgents, minMessageCount, skipPassiveSessionEnd) are
-  // honored even when the gate is off so operators can pre-stage config.
-  const proposalRaw = obj.proposal;
-  const proposalDefaults = defaults.proposal;
-  const proposalObj =
-    proposalRaw != null &&
-    typeof proposalRaw === "object" &&
-    !Array.isArray(proposalRaw)
-      ? (proposalRaw as Record<string, unknown>)
-      : ({} as Record<string, unknown>);
-
-  const proposalEligibleAgents =
-    Array.isArray(proposalObj.eligibleAgents) &&
-    proposalObj.eligibleAgents.every((e) => typeof e === "string")
-      ? (proposalObj.eligibleAgents as string[])
-      : proposalDefaults.eligibleAgents;
-
-  const proposalMinMessageCount =
-    typeof proposalObj.minMessageCount === "number" &&
-    proposalObj.minMessageCount >= 1
-      ? Math.floor(proposalObj.minMessageCount)
-      : proposalDefaults.minMessageCount;
-
-  const proposalSkipPassiveSessionEnd =
-    typeof proposalObj.skipPassiveSessionEnd === "boolean"
-      ? proposalObj.skipPassiveSessionEnd
-      : proposalDefaults.skipPassiveSessionEnd;
-
-  const proposalEnabledExplicit =
-    typeof proposalObj.enabled === "boolean" ? proposalObj.enabled : null;
-  const proposalEnabled = !enabled
-    ? false
-    : !betaConfig.skillProposal
-      ? false
-      : (proposalEnabledExplicit ?? true);
-
-  // `lifecycle` — strict invariant stale < archive (fail-fast at boot).
-  const lcRaw = obj.lifecycle;
-  const lc =
-    lcRaw && typeof lcRaw === "object" && !Array.isArray(lcRaw)
-      ? (lcRaw as Record<string, unknown>)
-      : {};
-  const staleThresholdDays = parsePositiveDays(lc.staleThresholdDays, defaults.lifecycle.staleThresholdDays); // prettier-ignore
-  const archiveThresholdDays = parsePositiveDays(lc.archiveThresholdDays, defaults.lifecycle.archiveThresholdDays); // prettier-ignore
-  if (!(staleThresholdDays < archiveThresholdDays)) {
-    throw new Error(
-      `Invalid skillEvolve.lifecycle config: staleThresholdDays (${staleThresholdDays}) must be strictly less than archiveThresholdDays (${archiveThresholdDays}).`,
-    );
-  }
-
-  return {
-    enabled,
-    inSession,
-    signalCooldownHours:
-      typeof obj.signalCooldownHours === "number" && obj.signalCooldownHours > 0
-        ? obj.signalCooldownHours
-        : defaults.signalCooldownHours,
-    minConfidence:
-      typeof obj.minConfidence === "number" &&
-      obj.minConfidence >= 0 &&
-      obj.minConfidence <= 1
-        ? obj.minConfidence
-        : defaults.minConfidence,
-    scannerModel:
-      typeof obj.scannerModel === "string" ? obj.scannerModel : undefined,
-    excludeAgents,
-    disableModelPrefixes,
-    builtinMrEnabled,
-    sourceRepo,
-    proposal: {
-      enabled: proposalEnabled,
-      eligibleAgents: proposalEligibleAgents,
-      minMessageCount: proposalMinMessageCount,
-      skipPassiveSessionEnd: proposalSkipPassiveSessionEnd,
-    },
-    lifecycle: { staleThresholdDays, archiveThresholdDays },
-  };
-}
-
-/**
- * v3 helper: `isProposalEligibleAgent` lives in `./skill-evolve-config.ts`
- * — re-exported above with the rest of the SkillEvolve types.
- */
 
 // ── Session Rotate config parsing ───────────────────────────────
 
@@ -2855,36 +2655,7 @@ function parseSessionTitleConfig(
   };
 }
 
-// ── prompt suggestion config parsing ────────────────────────────
-
-function parsePromptSuggestionConfig(raw: Record<string, unknown>): PromptSuggestionConfig {
-  const value = raw.promptSuggestion;
-  const enabled =
-    value != null && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>).enabled
-      : undefined;
-  // Keep "never chose" distinct from an explicit `false`: the effective default
-  // depends on the remote policy, which parsing cannot see.
-  return typeof enabled === "boolean" ? { enabled } : {};
-}
-
-// ── advisor config parsing ──────────────────────────────────────
-
-const MAX_ADVISOR_CONTEXT_WINDOW = 2_147_483_647;
-
-function isValidAdvisorModelKey(value: string): boolean {
-  const slash = value.indexOf("/");
-  return slash > 0 && slash < value.length - 1;
-}
-
-function isValidAdvisorContextWindow(value: unknown): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value > 0 &&
-    value <= MAX_ADVISOR_CONTEXT_WINDOW
-  );
-}
+// ── advisor & thinker config parsing ────────────────────────────
 
 export function parseAdvisorConfig(raw: Record<string, unknown>): AdvisorConfig {
   const value = raw.advisor;
@@ -2893,32 +2664,6 @@ export function parseAdvisorConfig(raw: Record<string, unknown>): AdvisorConfig 
       ? Reflect.get(value, "enabled")
       : undefined;
   return typeof enabled === "boolean" ? { enabled } : {};
-}
-
-export function parseDefaultAdvisorConfig(
-  raw: Record<string, unknown>,
-): DefaultAdvisorConfig | undefined {
-  const value = raw.defaultAdvisor;
-  if (value == null || typeof value !== "object" || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record.enabled !== "boolean") return undefined;
-  const model =
-    typeof record.model === "string" && isValidAdvisorModelKey(record.model)
-      ? record.model
-      : undefined;
-  const effort =
-    record.thinking !== null && typeof record.thinking === "object"
-      ? Reflect.get(record.thinking, "effort")
-      : undefined;
-  const contextWindow = record.contextWindow;
-  return {
-    enabled: record.enabled,
-    ...(model ? { model } : {}),
-    ...(typeof effort === "string" && effort.trim() ? { thinking: { effort } } : {}),
-    ...(isValidAdvisorContextWindow(contextWindow) ? { contextWindow } : {}),
-  };
 }
 
 export function readDefaultThinkerFromDisk(): DefaultThinkerConfig | undefined {
@@ -2940,7 +2685,7 @@ export function parseDefaultThinkerConfig(
   }
   const record = value as Record<string, unknown>;
   const model =
-    typeof record.model === "string" && isValidAdvisorModelKey(record.model)
+    typeof record.model === "string" && isModelKey(record.model)
       ? record.model.trim()
       : undefined;
   const effort =
@@ -2953,105 +2698,6 @@ export function parseDefaultThinkerConfig(
   return {
     ...(model ? { model } : {}),
     ...(trimmedEffort ? { thinking: { effort: trimmedEffort } } : {}),
-  };
-}
-
-export function isAdvisorReleasedInConfig(
-  config: { readonly beta?: Partial<BetaConfig> },
-): boolean {
-  return (
-    config.beta?.advisor ??
-    resolveBetaFeature("advisor", undefined, currentBetaResolutionContext())
-  );
-}
-
-function readCustomProviderBaseUrl(
-  provider: { readonly options?: { readonly baseURL?: unknown } } | undefined,
-): string | undefined {
-  const baseURL = provider?.options?.baseURL;
-  return typeof baseURL === "string" ? baseURL : undefined;
-}
-
-function toPresetKey(presetOrRegion?: PresetKey | MavisRegion): PresetKey {
-  if (!presetOrRegion) return getRuntimePresetKey();
-  if (presetOrRegion === "cn" || presetOrRegion === "en") {
-    return `${presetOrRegion}-${getRuntimeBuildEnv()}` as PresetKey;
-  }
-  return presetOrRegion;
-}
-
-type AdvisorSwitchConfigView = ModelAvailabilityConfigView & {
-  readonly advisor?: AdvisorConfig;
-  readonly provider?: Record<
-    string,
-    {
-      readonly models?: Record<
-        string,
-        { readonly enabled?: boolean; readonly advisorRecommended?: boolean } | undefined
-      >;
-      readonly model_order?: readonly string[];
-    }
-  >;
-  readonly custom_provider?: Record<
-    string,
-    {
-      readonly enabled?: boolean;
-      readonly options?: { readonly baseURL?: unknown };
-      readonly models?: Record<string, { readonly enabled?: boolean } | undefined>;
-      readonly model_order?: readonly string[];
-    }
-  >;
-};
-
-function hasDefaultAdvisorCandidate(
-  config: AdvisorSwitchConfigView,
-  preset: PresetKey,
-): boolean {
-  const userProviderIds = [
-    ...Object.keys(config.provider ?? {}).filter(
-      (id) => id !== MANAGED_MINIMAX_PROVIDER_ID && id !== MINIMAX_API_PROVIDER_ID,
-    ),
-    ...Object.entries(config.custom_provider ?? {})
-      .map(([key, provider]) => ({
-        id: `${CUSTOM_PROVIDER_ID_PREFIX}${key}`,
-        provider,
-      }))
-      .filter(
-        ({ id, provider }) =>
-          !isLegacyManagedMinimaxProvider(id, readCustomProviderBaseUrl(provider)),
-      )
-      .map(({ id }) => id),
-  ];
-  if (userProviderIds.some((id) => listRouteModelIds(config, id, preset).length > 0)) {
-    return true;
-  }
-  const managedModels = config.provider?.[MANAGED_MINIMAX_PROVIDER_ID]?.models ?? {};
-  return listRouteModelIds(config, MANAGED_MINIMAX_PROVIDER_ID, preset).some(
-    (modelId) => managedModels[modelId]?.advisorRecommended === true,
-  );
-}
-
-export function resolveAdvisorSwitch(
-  config: AdvisorSwitchConfigView,
-  presetOrRegion?: PresetKey | MavisRegion,
-): boolean {
-  const explicit = config.advisor?.enabled;
-  if (typeof explicit === "boolean") return explicit;
-  return hasDefaultAdvisorCandidate(config, toPresetKey(presetOrRegion));
-}
-
-export function withEffectiveAdvisor<
-  T extends AdvisorSwitchConfigView & { readonly beta?: Partial<BetaConfig> },
->(config: T, presetOrRegion?: PresetKey | MavisRegion): T {
-  const enabled =
-    isAdvisorReleasedInConfig(config) &&
-    resolveAdvisorSwitch(config, presetOrRegion);
-  return {
-    ...config,
-    advisor: {
-      ...config.advisor,
-      enabled,
-    },
   };
 }
 
@@ -3081,53 +2727,6 @@ function parseCliConfig(raw: Record<string, unknown>): CliConfig {
     },
   };
 }
-
-// ── Context Management config parsing ───────────────────────────
-
-function parseContextManagementConfig(
-  raw: Record<string, unknown>,
-): ContextManagementConfig {
-  const defaults = DEFAULTS.contextManagement;
-  const rawCm = raw.contextManagement;
-  if (rawCm == null || typeof rawCm !== "object" || Array.isArray(rawCm)) {
-    return {
-      disableSystemReminderModels: [...defaults.disableSystemReminderModels],
-      cuMaxScreenshotsInContext: defaults.cuMaxScreenshotsInContext,
-    };
-  }
-  const obj = rawCm as Record<string, unknown>;
-  const rawList = obj.disableSystemReminderModels;
-  const disableSystemReminderModels =
-    Array.isArray(rawList) &&
-    rawList.every((e) => typeof e === "string" && e.length > 0)
-      ? (rawList as string[])
-      : [...defaults.disableSystemReminderModels];
-
-  const rawCuMax = obj.cuMaxScreenshotsInContext;
-  const cuMaxScreenshotsInContext =
-    typeof rawCuMax === "number" && Number.isFinite(rawCuMax) && rawCuMax >= 0
-      ? Math.floor(rawCuMax)
-      : defaults.cuMaxScreenshotsInContext;
-
-  // Semantic validation (ratio vs. token count) lives with the trigger in
-  // @mavis/context-manager; keep numbers so the runtime can warn on bad ones.
-  const compactionTriggerAt =
-    typeof obj.compactionTriggerAt === "number"
-      ? obj.compactionTriggerAt
-      : undefined;
-
-  return {
-    disableSystemReminderModels,
-    cuMaxScreenshotsInContext,
-    ...(compactionTriggerAt === undefined ? {} : { compactionTriggerAt }),
-  };
-}
-
-// ── Agent Runtime config parsing — see ./agent-runtime-config.ts for the
-// canonical implementation. Re-exposed here so the public `getConfig()`
-// surface keeps a single import point for callers; the helper is the
-// source of truth for the `AgentRuntimeFramework` string union and the
-// Pi-only runtime selection parser.
 
 // ── Log Retention config parsing ────────────────────────────────
 
@@ -3172,38 +2771,15 @@ function parseContentReviewConfig(
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
-// ── MCP tool-search config parsing ──────────────────────────────
+
 
 function parseMcpToolSearchConfig(
   raw: Record<string, unknown>,
 ): McpToolSearchConfig | undefined {
   const obj = raw.mcpToolSearch;
-  if (obj == null || typeof obj !== "object" || Array.isArray(obj))
-    return undefined;
+  if (obj == null || typeof obj !== "object" || Array.isArray(obj)) return undefined;
 
-  const result: McpToolSearchConfig = {};
-
-  const enabled = Reflect.get(obj, "enabled");
-  if (typeof enabled === "boolean") result.enabled = enabled;
-
-  const systemHint = Reflect.get(obj, "systemHint");
-  if (typeof systemHint === "boolean") result.systemHint = systemHint;
-
-  const thresholdPct = Reflect.get(obj, "thresholdPct");
-  if (typeof thresholdPct === "number") result.thresholdPct = thresholdPct;
-
-  const minDeferCount = Reflect.get(obj, "minDeferCount");
-  if (typeof minDeferCount === "number") result.minDeferCount = minDeferCount;
-
-  const topKDefault = Reflect.get(obj, "topKDefault");
-  if (typeof topKDefault === "number") result.topKDefault = topKDefault;
-
-  const topKMax = Reflect.get(obj, "topKMax");
-  if (typeof topKMax === "number") result.topKMax = topKMax;
-
-  const maxSchemaTextLen = Reflect.get(obj, "maxSchemaTextLen");
-  if (typeof maxSchemaTextLen === "number")
-    result.maxSchemaTextLen = maxSchemaTextLen;
+  const result: McpToolSearchConfig = { ...(parseBaseMcpToolSearchConfig(raw) ?? {}) };
 
   const perServerMaxInlineTools = Reflect.get(obj, "perServerMaxInlineTools");
   if (
@@ -3220,13 +2796,6 @@ function parseMcpToolSearchConfig(
 
   const servers = parseMcpToolSearchServers(Reflect.get(obj, "servers"));
   if (servers) result.servers = servers;
-
-  const modelWhitelist = Reflect.get(obj, "modelWhitelist");
-  if (Array.isArray(modelWhitelist)) {
-    result.modelWhitelist = modelWhitelist.filter(
-      (v): v is string => typeof v === "string",
-    );
-  }
 
   return Object.keys(result).length > 0 ? result : undefined;
 }

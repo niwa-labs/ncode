@@ -301,8 +301,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     preparingHint: 'Loading account status…',
   },
   {
-    name: 'advisor',
-    description: 'Choose or switch the advisor model',
+    ...TUI_COMMAND_DESCRIPTORS.advisor,
     category: 'Runtime',
     argumentHint: '[on | off]',
     visibleWhen: (context) => context.advisorAvailable !== false,
@@ -500,7 +499,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   },
   {
     name: 'add-dir',
-    description: 'Add a readable and writable workspace directory',
+    description: 'Add a directory to @ path completion',
     category: 'Input',
     argumentHint: '<path>',
     discoverability: 'search-only',

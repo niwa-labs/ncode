@@ -1,5 +1,8 @@
+import { resolveProviderCredential } from '@mavis/config';
+
 import { CUSTOM_PROVIDER_ID_PREFIX, formatModelKey } from '../resolution/model-key.js';
 import { defaultByokKeyPool, type ByokKeyPool } from '../resolution/byok-key-pool.js';
+import { normalizeProviderIdentityBaseUrl, isApiKeyProvider } from '../provider-identity.js';
 import {
   LocalModelProviderError,
   type ApiKeyInfo,
@@ -18,6 +21,7 @@ import {
 import type { DiscoveredModel } from '../connectivity/discover-models.js';
 import { modelConfigFingerprint, type ModelCacheStatusEntry } from '../catalog/model-cache.js';
 import {
+  enabledApiKeys,
   maskStoredApiKey,
   normalizeApiKeys,
   resolveStoredApiKey,
@@ -42,6 +46,10 @@ interface SaveCandidateInput {
   modelId?: string;
   saveAndUse?: boolean;
   skipConnectionTest?: boolean;
+  /** Process-local admission guard, checked inside the config transaction. */
+  beforeCommit?: () => void;
+  /** Import-only idempotency, checked inside the config transaction. */
+  importIfExisting?: boolean;
 }
 
 interface PreparedCandidateTest {
@@ -63,6 +71,7 @@ interface CandidateSaveTransaction {
   modelId?: string;
   test: PreparedCandidateTest;
   commit: CandidateCommitState;
+  existingProviderId?: string;
 }
 
 interface UpdateModelParametersInput {
@@ -220,6 +229,12 @@ export function unrestUserModelApiKey(
   };
 }
 
+function byokTestKeyLabel(provider: LocalCustomProviderConfig | undefined): string | undefined {
+  if (!isApiKeyProvider(provider)) return undefined;
+  const first = enabledApiKeys(provider)[0];
+  return first ? first.name?.trim() || maskStoredApiKey(first) : undefined;
+}
+
 export async function testUserModelCandidate(
   context: ModelProviderServiceContext,
   candidate: UserModelProviderCandidateView,
@@ -230,9 +245,11 @@ export async function testUserModelCandidate(
     customProviderOverride: resolved.provider,
   });
   const result = await context.testResolvedTarget(target);
+  const keyLabel = byokTestKeyLabel(resolved.provider);
   return {
     ok: result.ok,
     status: requireCacheStatusView(context.toCacheEntry(result, target.fingerprint)),
+    ...(keyLabel ? { keyLabel } : {}),
   };
 }
 
@@ -277,12 +294,16 @@ export async function saveUserModelProviderCandidate(
     await restoreCandidateAfterFailure(context, transaction, error);
   }
   throwCandidateCommitError(commit.blocked, input.skipConnectionTest === true);
-  clearRemovedKeyRests(context, resolved.providerKey, previousKeys);
+  if (!transaction.existingProviderId) {
+    clearRemovedKeyRests(context, resolved.providerKey, previousKeys);
+  }
   return {
     ok: true,
     ...(test.status ? { status: test.status } : {}),
     ...(input.skipConnectionTest ? { skippedTest: true } : {}),
-    provider: context.requireCustomProviderView(resolved.providerKey),
+    provider: context.requireCustomProviderView(
+      transaction.existingProviderId ?? resolved.providerKey,
+    ),
   };
 }
 
@@ -327,17 +348,55 @@ async function persistCandidate(
   transaction: CandidateSaveTransaction,
 ): Promise<void> {
   await context.deps.updateByokConfig(async (draft, currentConfig) => {
+    transaction.input.beforeCommit?.();
     const tree = (draft.custom_provider ?? {}) as LocalCustomProvidersConfig;
+    if (transaction.input.importIfExisting) {
+      const existingProviderId = findMatchingByokProvider(currentConfig, transaction.input.candidate);
+      if (existingProviderId) {
+        transaction.existingProviderId = existingProviderId;
+        return;
+      }
+    }
     if (candidateRevisionChanged(transaction.resolved, tree, currentConfig)) {
       transaction.commit.blocked = 'config_changed';
       return;
     }
     if (!(await persistCandidateCache(context, transaction))) return;
+    transaction.input.beforeCommit?.();
     tree[transaction.resolved.providerKey] = transaction.resolved.provider;
     draft.custom_provider = tree as Record<string, unknown>;
     activateSavedCandidate(draft, transaction);
-    resetUnavailableCustomDefaultModel(draft);
-  });
+    resetUnavailableCustomDefaultModel(draft, currentConfig);
+  }, transaction.input.beforeCommit);
+}
+
+function findMatchingByokProvider(
+  config: LocalRuntimeConfig,
+  candidate: UserModelProviderCandidateView,
+): string | undefined {
+  const key = candidate.apiKey?.trim();
+  const baseUrl = normalizeProviderIdentityBaseUrl(candidate.baseUrl);
+  if (!key || !baseUrl) return undefined;
+  for (const [id, provider] of Object.entries(config.custom_provider ?? {})) {
+    if (!isApiKeyProvider(provider)) continue;
+    let providerKey: string | undefined;
+    try {
+      providerKey = resolveProviderCredential({
+        field: 'custom_provider options.apiKey',
+        provider: id,
+        value: provider.options?.apiKey,
+      })?.trim();
+    } catch {
+      continue;
+    }
+    if (
+      providerKey === key &&
+      provider.options?.baseURL &&
+      normalizeProviderIdentityBaseUrl(provider.options.baseURL) === baseUrl
+    )
+      return id;
+  }
+  return undefined;
 }
 
 function candidateRevisionChanged(

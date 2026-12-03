@@ -1,8 +1,8 @@
 import type { TuiMessage, TuiStreamEvent, TuiToolCall } from '../runtime/stream-events.js';
+import type { TuiModelReplacement } from '../application/turn-run-outcome.js';
 import type {
   ExecError,
   ExecModelIdentity,
-  ExecModelReplacement,
   ExecResult,
   ExecTokenUsage,
   ExecUsageSource,
@@ -46,7 +46,13 @@ export type ExecEvent = ExecEventBase &
         readonly error?: ExecError;
         readonly durationMs: number;
       }
-    | ({ readonly type: 'model.replaced' } & ExecModelReplacement)
+    | {
+        readonly type: 'model.replaced';
+        readonly requestedModel: TuiModelReplacement['requestedModel'];
+        readonly actualModel: TuiModelReplacement['actualModel'];
+        readonly tier: TuiModelReplacement['tier'];
+        readonly reason: TuiModelReplacement['reason'];
+      }
     | { readonly type: 'exec.completed'; readonly result: ExecResult }
   );
 

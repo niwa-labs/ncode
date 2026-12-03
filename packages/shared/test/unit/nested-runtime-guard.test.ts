@@ -51,7 +51,7 @@ describe('assertNestedRuntimeAllowed', () => {
 
   it('presents the guard reason in Chinese for a Chinese runtime locale', () => {
     expect(() => assertNestedRuntimeAllowed(nestedRuntimeGuardEnv(), 'zh-CN')).toThrow(
-      /已开启删除防护.*delete_guard.*无法在其中嵌套启动 NCode/u,
+      /已开启删除防护.*delete_guard.*无法在其中嵌套启动 MiniMax Code/u,
     );
   });
 

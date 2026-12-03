@@ -140,7 +140,7 @@ export class BuiltinAgentCatalog {
     const agentDir = join(await this.assetsDir(), canonical);
     const persona = await this.readLocalizedPersona(agentDir, 'en');
     const frontmatter = parseFrontmatter(persona ?? '').frontmatter;
-    const { capabilityOverride, preloadSkills } = await this.readAgentConfig(agentDir);
+    const { capabilityOverride, preloadSkills } = await this.readAgentSelectors(agentDir);
     const identity: AgentStoreIdentity = {
       ...(typeof frontmatter.display_name === 'string'
         ? { displayName: frontmatter.display_name }
@@ -427,28 +427,24 @@ export class BuiltinAgentCatalog {
     return names.map((name) => canonicalBuiltinName(name));
   }
 
-  private async readAgentConfig(agentDir: string): Promise<{
+  private async readAgentSelectors(agentDir: string): Promise<{
     readonly capabilityOverride?: AgentCapabilityConfig;
     readonly preloadSkills?: readonly string[];
   }> {
-    const path = `${agentDir}/agent.md`;
     const raw = await this.readOptionalFile(join(agentDir, 'agent.md'));
     if (raw === undefined) return {};
+    const path = `${agentDir}/agent.md`;
     const frontmatter = parseFrontmatter(raw).frontmatter;
     const capabilityFields = Object.fromEntries(
       ['persona', 'tools', 'builtinTools', 'features']
         .filter((key) => Object.hasOwn(frontmatter, key))
         .map((key) => [key, frontmatter[key]]),
     );
-    const capabilityOverride =
-      Object.keys(capabilityFields).length > 0
-        ? parseAgentCapabilityConfig(capabilityFields, path)
-        : undefined;
-    const preloadSkills = Object.hasOwn(frontmatter, 'skills')
-      ? parsePreloadSkills(frontmatter.skills, path)
-      : undefined;
+    const preloadSkills = parseBuiltinPreloadSkills(frontmatter.skills, path);
     return {
-      ...(capabilityOverride ? { capabilityOverride } : {}),
+      ...(Object.keys(capabilityFields).length > 0
+        ? { capabilityOverride: parseAgentCapabilityConfig(capabilityFields, path) }
+        : {}),
       ...(preloadSkills ? { preloadSkills } : {}),
     };
   }
@@ -653,14 +649,13 @@ function isPromptReadScope(value: BuiltinPromptReadScope | undefined): value is 
   return Boolean(value && 'source' in value && 'snapshot' in value);
 }
 
-function parsePreloadSkills(value: unknown, path: string): readonly string[] {
-  if (!Array.isArray(value)) {
+function parseBuiltinPreloadSkills(value: unknown, path: string): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)
+  ) {
     throw new Error(`Invalid configuration at ${path}.skills: must be an array of Skill names`);
   }
-  return value.map((entry) => {
-    if (typeof entry !== 'string' || !entry.trim()) {
-      throw new Error(`Invalid configuration at ${path}.skills: must be an array of Skill names`);
-    }
-    return entry.trim();
-  });
+  return value.map((entry: string) => entry.trim());
 }

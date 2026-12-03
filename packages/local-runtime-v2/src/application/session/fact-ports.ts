@@ -1,5 +1,4 @@
 import type {
-  SessionAdvisorSelection,
   SessionCompactionFact,
   SessionSystemFactPorts,
 } from '../../service/session-system/index.js';
@@ -16,7 +15,9 @@ export interface CreateApplicationFactPortsOptions {
   readonly publish: GlobalEventPublisher;
 }
 
-type ModelProviderSessionUpdate = Parameters<ModelProviderSessionPort['update']>[1];
+type ModelProviderSessionUpdate =
+  | Parameters<ModelProviderSessionPort['update']>[1]
+  | { readonly advisor: Parameters<ModelProviderSessionPort['updateAdvisor']>[1] };
 
 /** Preserves write-before-event ordering for model selection composed before SessionLifecycleService. */
 export function createCommittedModelProviderSessionPort<TSession extends ModelProviderSessionView>(
@@ -25,7 +26,7 @@ export function createCommittedModelProviderSessionPort<TSession extends ModelPr
     readonly update: (sessionId: string, fields: ModelProviderSessionUpdate) => Promise<TSession>;
     readonly updateAdvisor?: (
       sessionId: string,
-      advisor: SessionAdvisorSelection,
+      advisor: Parameters<ModelProviderSessionPort['updateAdvisor']>[1],
     ) => Promise<TSession>;
     readonly onCommittedUpdate: (session: TSession) => void;
   },
@@ -37,15 +38,13 @@ export function createCommittedModelProviderSessionPort<TSession extends ModelPr
       input.onCommittedUpdate(updated);
       return updated;
     },
-    ...(input.updateAdvisor
-      ? {
-          updateAdvisor: async (sessionId: string, advisor: SessionAdvisorSelection) => {
-            const updated = await input.updateAdvisor!(sessionId, advisor);
-            input.onCommittedUpdate(updated);
-            return updated;
-          },
-        }
-      : {}),
+    updateAdvisor: async (sessionId, advisor) => {
+      const updated = input.updateAdvisor
+        ? await input.updateAdvisor(sessionId, advisor)
+        : await input.update(sessionId, { advisor });
+      input.onCommittedUpdate(updated);
+      return updated;
+    },
   };
 }
 

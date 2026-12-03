@@ -73,6 +73,12 @@ export class TuiAcpPromptContinuation {
     this.wake();
   }
 
+  /**
+   * A questionnaire this session asked is still with the Client, or its answer is still
+   * being admitted. The Runtime records an answer before it admits the continuation Turn,
+   * so between the two the activity snapshot shows neither; the ACP side settles the
+   * questionnaire only after that admission returns.
+   */
   hasOpenQuestionnaire(): boolean {
     return this.openQuestionnaires.size > 0;
   }
@@ -90,21 +96,23 @@ export class TuiAcpPromptContinuation {
     throw signal.reason ?? new Error('ACP prompt cancelled.');
   }
 
+  /** Earliest Turn started on this session that is not in `known`, consumed once. */
   takeStartedTurn(known: ReadonlySet<string>): string | undefined {
     const index = this.nextTurnIds.findIndex((candidate) => !known.has(candidate));
     if (index < 0) return undefined;
     return this.nextTurnIds.splice(index, 1)[0];
   }
 
+  /** Resolves at the next Turn lifecycle change of this session or after `timeoutMs`. */
   async waitForEvent(signal: AbortSignal, timeoutMs: number): Promise<void> {
-    const timer = new AbortController();
-    const handle = setTimeout(() => timer.abort(), timeoutMs);
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), timeoutMs);
     try {
-      await this.waitForChange(AbortSignal.any([signal, timer.signal]));
+      await this.waitForChange(AbortSignal.any([signal, timeout.signal]));
     } catch {
-      // Abort or timeout simply returns control to the caller's settle loop.
+      // Timeout and cancellation both end the wait; the caller checks `signal` itself.
     } finally {
-      clearTimeout(handle);
+      clearTimeout(timer);
     }
   }
 

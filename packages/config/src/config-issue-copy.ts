@@ -80,8 +80,6 @@ export function describeConfigIssue(issue: ConfigIssue, language: ConfigIssueLan
       return zh
         ? '文件内容为空，全部配置已改用默认值'
         : 'The file is empty; all settings use defaults';
-    default:
-      return issue.message;
   }
 }
 
@@ -100,7 +98,7 @@ export function configIssuesLostKinds(
   issues: readonly ConfigIssue[],
 ): Partial<Record<LostSettingsKind, true>> {
   const kinds: Partial<Record<LostSettingsKind, true>> = {};
-  for (const issue of issues) if (isLostSettingsIssue(issue)) kinds[issue.kind as LostSettingsKind] = true;
+  for (const issue of issues) if (isLostSettingsIssue(issue)) kinds[issue.kind] = true;
   return kinds;
 }
 
