@@ -22,8 +22,15 @@
  *
  * @module
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
+import type { GlobalEvent } from '@mavis/shared/global-events';
+
+import { LocalRuntimeV2Adapter } from '../src/local-runtime-adapter.js';
 import type { RuntimeAdapter, RuntimeSubmission } from '../src/runtime-adapter.js';
 import { PushableIterable } from '../src/runtime-adapter.js';
 import { McodedHub } from '../src/hub.js';
@@ -171,6 +178,108 @@ describe('Wave 1 hub surface for runtime-internal turns', () => {
 		const idleData = idle.data as { activeTurns: number; activeRuns: unknown[] };
 		expect(idleData.activeTurns).toBe(0);
 		expect(idleData.activeRuns).toEqual([]);
+	});
+
+	it('LocalRuntimeV2Adapter.internalTurns() tracks reactive wake turns for v2 sessions', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'mcoded-v2-internal-'));
+		const eventStream = new PushableIterable<GlobalEvent>();
+		const adapter = new LocalRuntimeV2Adapter({
+			root,
+			createHost: async () =>
+				({
+					dataDir: root,
+					ready: Promise.resolve(),
+					cliService: {} as never,
+					application: {
+						events: {
+							watch: async function* (signal?: AbortSignal) {
+								for await (const event of eventStream) {
+									if (signal?.aborted) return;
+									yield event;
+								}
+							},
+						},
+					},
+					apiHost: {
+						ensureBuiltinAgents: async () => undefined,
+						close: async () => {
+							eventStream.end();
+						},
+					},
+					metricsClient: { close: async () => undefined },
+				}) as never,
+		});
+		try {
+			await adapter.start();
+			// Create a v2 root session (never submitted through v1 adapter.submit).
+			eventStream.push({
+				type: 'session.created',
+				timestamp: Date.now(),
+				source: 'local-runtime',
+				payload: { sessionId: 'v2-owner-1', agentName: 'mavis', sessionType: 'root' },
+			});
+			// A reactive wake starts on that v2 session.
+			eventStream.push({
+				type: 'session.start',
+				timestamp: Date.now(),
+				source: 'local-runtime',
+				payload: {
+					sessionId: 'v2-owner-1',
+					agentName: 'mavis',
+					turnId: 'turn-v2-wake-1',
+					source: 'background-task-delivery',
+				},
+			});
+			await vi.waitFor(() => expect(adapter.internalTurns()).toHaveLength(1));
+			expect(adapter.internalTurns()[0]).toMatchObject({
+				sessionId: 'v2-owner-1',
+				turnId: 'turn-v2-wake-1',
+			});
+
+			// A child session wake is ignored unless tracked as an owner session.
+			eventStream.push({
+				type: 'session.created',
+				timestamp: Date.now(),
+				source: 'local-runtime',
+				payload: {
+					sessionId: 'v2-child-1',
+					agentName: 'worker',
+					sessionType: 'branch',
+					parentSessionId: 'v2-owner-1',
+				},
+			});
+			eventStream.push({
+				type: 'session.start',
+				timestamp: Date.now(),
+				source: 'local-runtime',
+				payload: {
+					sessionId: 'v2-child-1',
+					agentName: 'worker',
+					turnId: 'turn-v2-child-wake',
+					source: 'background-task-delivery',
+				},
+			});
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(adapter.internalTurns()).toHaveLength(1);
+
+			// Terminal clears the tracked v2 wake turn.
+			eventStream.push({
+				type: 'session.finish',
+				timestamp: Date.now(),
+				source: 'local-runtime',
+				payload: {
+					sessionId: 'v2-owner-1',
+					agentName: 'mavis',
+					turnId: 'turn-v2-wake-1',
+					status: 'finished',
+				},
+			});
+			await vi.waitFor(() => expect(adapter.internalTurns()).toHaveLength(0));
+		} finally {
+			eventStream.end();
+			await adapter.close();
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
 

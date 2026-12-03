@@ -103,7 +103,7 @@ import type {
   McpAuthTarget,
   McpAuthTestResult,
 } from "../application/session/process-local-application-contract.js";
-import type { SessionActivityApplication } from "../application/session/session-activity-application.js";
+import type { SessionActivityApplication } from "../application/session/activity-application.js";
 import type {
   AcpPermissionMode,
   SessionPermissionModeEntry,
@@ -120,13 +120,22 @@ import type {
   SessionContextStrategyRegistry,
 } from "../service/turn-system/context-structurer/index.js";
 import type { StorageSmartCleanupPort } from "../background-runtime.js";
-import { validateProtectedSessionIds } from "../infra/storage-retention/registry.js";
+import { validateProtectedSessionIds } from "../infra/storage-retention/index.js";
+
+export interface CliServicePtcModeControl {
+  getPtcMode(): { readonly enabled: boolean; readonly launchOverride: boolean };
+  setPtcMode(
+    enabled: boolean,
+    options?: { readonly launchOverride?: boolean },
+  ): boolean;
+}
 
 export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
   readonly application: LocalRuntimeApplication;
   readonly conversation: ConversationApplication;
   readonly sessionActivity?: SessionActivityApplication;
+  readonly ptcMode?: CliServicePtcModeControl;
   /** §2.1 per-session permission-mode registry (the runtime's ONE instance). */
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
@@ -146,10 +155,39 @@ export type {
 
 /** In-process CLI entry point: call local Application directly, without HTTP or RPC envelopes. */
 export class CliService {
+  private fallbackPtcOverride?: boolean;
+  private fallbackPtcLaunchOverride = false;
+
   constructor(private readonly options: CliServiceOptions) {}
 
   get pluginHookSessions(): LocalRuntimeApplication["pluginHookSessions"] {
     return this.options.application.pluginHookSessions;
+  }
+
+  async markNextPluginHookSessionStart(
+    sessionId: string,
+    source: "clear" | "fork",
+  ): Promise<void> {
+    this.options.application.pluginHookSessions?.markNextSessionStart(
+      sessionId,
+      source,
+    );
+  }
+
+  async abortPluginHookSessionTurn(sessionId: string): Promise<void> {
+    await this.options.application.pluginHookSessions?.abortSessionTurn(
+      sessionId,
+    );
+  }
+
+  async endPluginHookSession(
+    sessionId: string,
+    reason: "clear" | "archive" | "resume_other",
+  ): Promise<void> {
+    await this.options.application.pluginHookSessions?.endSession(
+      sessionId,
+      reason,
+    );
   }
 
   listSessions(
@@ -985,6 +1023,33 @@ export class CliService {
     if (!config.setPtcEnabled) return undefined;
     const enabled = typeof input === "boolean" ? input : input.enabled;
     return config.setPtcEnabled({ enabled });
+  }
+
+  async getPtcMode(): Promise<{
+    readonly enabled: boolean;
+    readonly launchOverride: boolean;
+  }> {
+    if (this.options.ptcMode) {
+      return this.options.ptcMode.getPtcMode();
+    }
+    return {
+      enabled: this.fallbackPtcOverride ?? false,
+      launchOverride: this.fallbackPtcLaunchOverride,
+    };
+  }
+
+  async setPtcMode(
+    enabled: boolean,
+    options?: { readonly launchOverride?: boolean },
+  ): Promise<boolean> {
+    if (this.options.ptcMode) {
+      return this.options.ptcMode.setPtcMode(enabled, options);
+    }
+    this.fallbackPtcOverride = enabled;
+    if (options?.launchOverride === true) {
+      this.fallbackPtcLaunchOverride = true;
+    }
+    return enabled;
   }
 
   async getAdvisorEnabled(): Promise<boolean> {

@@ -27,9 +27,8 @@
 
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { Api, Model, SimpleStreamOptions, TranscriptContext } from '@earendil-works/pi-ai';
-// pi 48c8f32: the simple-call helpers live in the `./compat` entry (compat
-// re-exports the whole root surface) — the same default the agent-core
-// wrappers fall back to (`llm.ts` withCacheRetention/withHeaders).
+// Pi 1.8.0 exports streamSimple only via @earendil-works/pi-ai/compat — the
+// same default the agent-core wrappers fall back to (`llm.ts`).
 import { streamSimple } from '@earendil-works/pi-ai/compat';
 
 import type { CacheWarmer, WarmIntentionSource, WarmRevision } from './warmer.js';

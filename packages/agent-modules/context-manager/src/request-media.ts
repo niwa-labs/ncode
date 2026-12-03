@@ -366,7 +366,7 @@ async function encodeImageOrUnavailable(
     const dimensionNote = shrunk ? formatDimensionNote(resized) : undefined;
     return dimensionNote ? { ...encoded, dimensionNote } : encoded;
   } catch (error) {
-    // Pi 1.6 falls back to in-process resizing internally, so a resizeImage
+    // Pi 1.8 falls back to in-process resizing internally, so a resizeImage
     // throw means the image-processing runtime itself cannot load — the honest
     // 'processor unavailable' outcome for every throw.
     void error;

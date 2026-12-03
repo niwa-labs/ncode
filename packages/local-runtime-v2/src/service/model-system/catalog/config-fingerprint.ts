@@ -1,7 +1,7 @@
 import { probeProviderCredential } from '@mavis/config';
 
 import type { LocalModelConfig, LocalRuntimeConfig } from '../contracts.js';
-import { enabledApiKeys } from '../management/api-keys.js';
+import { enabledApiKeys } from '../byok-keys/key-list.js';
 import { MINIMAX_API_PROVIDER_ID, parseProviderId } from '../resolution/model-key.js';
 import { minimaxApiBaseUrl, minimaxApiModels } from './minimax-api.js';
 import {

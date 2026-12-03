@@ -14,7 +14,7 @@ import { updateLocalByokConfig } from "../src/local-model-provider-write.js";
 import { writeTuiStatusLineSetting } from "../src/tui-status-line-write.js";
 import { setCuBackend } from "../src/cu-backend-io.js";
 import { writePrivateConfigFileSync } from "../src/private-config-file.js";
-import { isConfigStateArtifactName } from "../src/config-state.js";
+import { isConfigStateEntry } from "../src/config-state-paths.js";
 import { migrateLegacyByokProvidersOnDisk } from "../src/byok-config.js";
 import {
   updateLocalConfigFile,
@@ -109,7 +109,7 @@ describe.skipIf(process.platform === "win32")(
         expect(fs.readFileSync(configPath, "utf8")).toBe(document);
         // No temporary credential file may remain; config state artifacts are not ones.
         expect(
-          fs.readdirSync(dataDir).filter((name) => !isConfigStateArtifactName(name)),
+          fs.readdirSync(dataDir).filter((name) => !isConfigStateEntry(name)),
         ).toEqual(["config.yaml"]);
       },
     );
@@ -124,7 +124,7 @@ describe.skipIf(process.platform === "win32")(
         await expect(write()).rejects.toThrow();
         expect(fs.readFileSync(configPath, "utf8")).toBe(document);
         expect(
-          fs.readdirSync(dataDir).filter((name) => !isConfigStateArtifactName(name)),
+          fs.readdirSync(dataDir).filter((name) => !isConfigStateEntry(name)),
         ).toEqual(["config.yaml"]);
       },
     );

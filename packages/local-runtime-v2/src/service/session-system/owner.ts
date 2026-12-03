@@ -119,7 +119,7 @@ import {
   createSessionStorageRetention,
   createTurnDiffsRetentionPolicy,
 } from './storage-retention.js';
-import type { StorageRetentionPolicy } from '../../infra/storage-retention/registry.js';
+import type { StorageRetentionPolicy } from '../../infra/storage-retention/index.js';
 import {
   repairRootProjectHistory,
   type RootProjectHistoryRepairDiagnostics,

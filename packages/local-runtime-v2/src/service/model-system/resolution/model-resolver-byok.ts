@@ -14,7 +14,7 @@ import {
   isModelProviderApi,
   MINIMAX_API_PROVIDER_ID,
 } from '../identity.js';
-import { enabledApiKeys, resolveStoredApiKey } from '../management/api-keys.js';
+import { enabledApiKeys, resolveApiKeyValue } from '../byok-keys/key-list.js';
 
 const BYOK_FALLBACK_MODEL_LIMITS = {
   contextWindow: 200_000,
@@ -167,7 +167,7 @@ function resolveCustomProviderApiKeys(
   let firstError: unknown;
   for (const entry of enabledApiKeys(config)) {
     try {
-      const value = resolveStoredApiKey(entry, providerName)?.trim();
+      const value = resolveApiKeyValue(entry, providerName)?.trim();
       if (value) resolved.push({ id: entry.id, value });
     } catch (error) {
       firstError ??= error;

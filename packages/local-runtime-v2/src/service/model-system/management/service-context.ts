@@ -36,12 +36,12 @@ import {
   removeHeaderCaseInsensitive,
 } from './service-input.js';
 import {
-  applyKeyList,
   enabledApiKeys,
   mergeApiKeyDrafts,
-  normalizeApiKeys,
+  readApiKeys,
   replaceFirstApiKey,
-} from './api-keys.js';
+  writeApiKeys,
+} from '../byok-keys/key-list.js';
 import {
   customProviderKeyFromId,
   customProviderViewOptions,
@@ -123,15 +123,15 @@ function applyCandidateApiKeys(
   apiKeyUpdate: ReturnType<typeof normalizeProviderCredentialUpdate>,
 ): void {
   if (input.apiKeys !== undefined) {
-    applyKeyList(options, mergeApiKeyDrafts(normalizeApiKeys(current), input.apiKeys));
+    writeApiKeys(options, mergeApiKeyDrafts(readApiKeys(current), input.apiKeys));
     return;
   }
   if (apiKeyUpdate.kind === 'set' && current) {
-    applyKeyList(options, replaceFirstApiKey(normalizeApiKeys(current), apiKeyUpdate.apiKey));
+    writeApiKeys(options, replaceFirstApiKey(readApiKeys(current), apiKeyUpdate.apiKey));
     return;
   }
   if (apiKeyUpdate.kind === 'clear') {
-    applyKeyList(options, []);
+    writeApiKeys(options, []);
     return;
   }
   applyProviderCredentialUpdate(options, apiKeyUpdate);

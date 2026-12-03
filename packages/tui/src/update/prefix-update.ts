@@ -756,7 +756,7 @@ const writeStatus = (state, error) => {
   }
 };
 // The pending journal is durable. Keep the detached handoff alive until every process using the
-// old prefix exits; a TUI-owned Runtime or another MCode session may legitimately take over 30s.
+// old prefix exits; a TUI-owned Runtime or another NCode session may legitimately take over 30s.
 async function waitForExit(pid) {
   while (alive(pid)) await sleep(100);
 }

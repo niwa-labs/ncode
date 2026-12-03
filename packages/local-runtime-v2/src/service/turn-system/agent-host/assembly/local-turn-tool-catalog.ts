@@ -4,7 +4,7 @@ import {
   createLocalBashToolDefinition,
   isSessionHistoryOnlyTool,
   resolveLocalBashShell,
-  type BuildPtcScriptRootsInput,
+  type PtcScriptDirectoryInput,
 } from '@mavis/agent-tools/desktop';
 import {
   DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
@@ -136,7 +136,7 @@ export interface BuildLocalTurnToolCatalogInput {
   /** Resolved `beta` of the owning conversation config (`runCode`, `ptcScripts`, `ptcStore`). */
   readonly beta?: CodemodeBetaFlags;
   /** Script roots context for `beta.ptcScripts` (`save_run_code_script`, `run_code({ path, args })`, `import()`). */
-  readonly ptcScripts?: BuildPtcScriptRootsInput;
+  readonly ptcScripts?: PtcScriptDirectoryInput;
   /** Persistent session store for `beta.ptcStore` (`store(key, value, desc)` / `load(key)`). */
   readonly ptcSessionStore?: PtcSessionStore;
   readonly env?: Readonly<Record<string, string | undefined>>;

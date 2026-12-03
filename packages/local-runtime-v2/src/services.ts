@@ -77,7 +77,10 @@ import {
   type ProductionSessionComposition,
 } from "./application/session/runtime-session-composition.js";
 import { createRuntimeUserApplications } from "./application/session/runtime-user-applications.js";
-import { SessionActivityApplication } from "./application/session/session-activity-application.js";
+import {
+  sessionActivityFor,
+  type SessionActivityApplication,
+} from "./application/session/activity-application.js";
 import { bindTaskAgentBindingCapture } from "./application/session/task-agent-ready-inventory.js";
 import {
   createSessionTurnLifecycleEvents,
@@ -619,6 +622,7 @@ export async function createRuntimeServices(
     browserUse: browserUseComposition.service,
     promptSnapshots,
     globalInstructions,
+    sessionToolPolicy,
     ...(durableHistory ? { durableHistory } : {}),
   });
   bindSessionSystem(productionSessionComposition.sessionSystem);
@@ -779,11 +783,11 @@ export async function createRuntimeServices(
     lifecycle,
   });
   ownerLifecycle.bind(promptLifecycle);
-  const sessionActivity = createOptionalSessionActivity({
+  const { sessionActivity } = sessionActivityFor({
     owners,
     sessionSystem,
     application,
-    goals: options.compatibility.sessionV2.goals,
+    goalPort: options.compatibility.sessionV2.goals,
     nowMs,
   });
   return {
@@ -842,33 +846,6 @@ export async function createRuntimeServices(
   };
 }
 
-function createOptionalSessionActivity(input: {
-  readonly owners: {
-    readonly turnSystem: TurnSystemOwner;
-    readonly cron?: InitializedCronService;
-  };
-  readonly sessionSystem: SessionSystemOwner;
-  readonly application: LocalRuntimeApplication;
-  readonly goals: V1ServiceCompatibility["sessionV2"]["goals"];
-  readonly nowMs: () => number;
-}): SessionActivityApplication | undefined {
-  const turns = input.owners.turnSystem.inspection;
-  if (!turns) return undefined;
-  const { backgroundTasks, questionnaires, permissions } = input.application;
-  const cron = input.owners.cron?.service;
-  return new SessionActivityApplication({
-    sessions: input.sessionSystem.sessions.repository,
-    turns,
-    queue: input.sessionSystem.queue.committed,
-    ...(backgroundTasks ? { backgroundTasks } : {}),
-    ...(questionnaires ? { questionnaires } : {}),
-    ...(permissions ? { permissions } : {}),
-    goals: input.goals,
-    ...(cron ? { cron } : {}),
-    nowMs: input.nowMs,
-  });
-}
-
 function createRuntimeGlobalEventSubscription(
   eventBus: EventBusClient<GlobalEvent>,
 ): Pick<EventBusClient<GlobalEvent>, "subscribe"> {
@@ -925,7 +902,16 @@ async function initializeRuntimeServiceOwners(
         ),
         database: input.options.db,
         logger: pluginLogger,
-        pluginPolicy: () => input.product.preparation.configBuilder.config().plugins,
+        pluginPolicy: () => {
+          const policy =
+            input.product.preparation.configBuilder.config().plugins;
+          return policy
+            ? {
+                forbidden: policy.forbidden,
+                onlyOfficial: policy.onlyOfficial === true,
+              }
+            : undefined;
+        },
       },
       input.turnCapabilities,
       deactivateLocalPluginHooks,
@@ -1498,7 +1484,14 @@ async function initializeRuntimeTurnSystem(
         input.sessionToolPolicy.release(sessionId);
         input.sessionContextStrategies.release(sessionId);
         sessionCacheWarming.disposeSession(sessionId);
-        await dependencies.disposeMcpSession(sessionId);
+        const browserAdapter = input.options.browserUse?.adapter as
+          | { disposeSession?(sessionId: string): Promise<unknown> }
+          | undefined;
+        try {
+          await browserAdapter?.disposeSession?.(sessionId);
+        } finally {
+          await dependencies.disposeMcpSession(sessionId);
+        }
       }
     },
     admissionPolicy: composeTurnAdmissionPolicies(

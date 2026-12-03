@@ -234,6 +234,27 @@ describe('advisor System Prompt guidance', () => {
     expect(bound.systemPromptPrefix).toContain('When you believe the task is complete.');
     expect(unbound.systemPromptPrefix).toBe('');
   });
+
+  it('suppresses advisor system prompt and capture hooks when tools are disabled via isEnabled', async () => {
+    const store = new AdvisorCaptureStore();
+    const runtime = await createAgentRuntime({
+      base: [createAdvisorExtension(store, { isEnabled: () => false })],
+    });
+    const assembly = await runtime.assembleTurn({
+      sessionId: SESSION_ID,
+      turnId: TURN_ID,
+      agentName: 'mavis',
+      workspaceDir: '/workspace',
+      agentConfig: { advisor: BINDING },
+      model: {},
+      history: [],
+      userInput: { text: 'Fix the parser' },
+      sendsUserMessage: true,
+    });
+
+    expect(assembly.systemPromptPrefix).toBe('');
+    expect(store.size).toBe(0);
+  });
 });
 
 describe('advisor capture through AgentRuntime and PiTurnRunner', () => {

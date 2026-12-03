@@ -661,7 +661,9 @@ export class TuiActiveRunFlow {
     ) {
       this.options.adoptRuntimeTurn?.(session.sessionId, receipt.turnId, Date.now());
     }
-    if (receipt.mode === 'activated') void receipt.completion.catch(() => undefined);
+    if (receipt.mode === 'activated' && typeof receipt.completion?.catch === 'function') {
+      void receipt.completion.catch(() => undefined);
+    }
     try {
       await this.refresh(true);
     } catch (error) {

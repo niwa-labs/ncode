@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createTuiProgram } from '../../src/cli/program.js';
 import {
   runMcodeMcpCommand,
   type McodeMcpCliRequest,
@@ -362,5 +363,56 @@ describe('mcode mcp', () => {
     const pluginRun = run(login({ setClientSecret: true, plugin: { name: 'notion' } }), auth, io);
     await expect(pluginRun.result).rejects.toThrow('--client-secret is only supported');
     expect(pluginRun.createContext).not.toHaveBeenCalled();
+  });
+});
+
+describe('CLI ncode mcp [login|logout] routing', () => {
+  it('routes bare mcp to TUI /mcp and parses login/logout flags', async () => {
+    const launchTui = vi.fn(async () => undefined);
+    const runMcp = vi.fn(async () => undefined);
+    const makeProgram = () =>
+      createTuiProgram({
+        version: '0.1.4',
+        launchTui,
+        runExec: vi.fn(async () => undefined),
+        runLogin: vi.fn(async () => undefined),
+        runLogout: vi.fn(async () => undefined),
+        runUpdate: vi.fn(async () => undefined),
+        runMcp,
+      });
+
+    await makeProgram().parseAsync(['node', 'ncode', 'mcp']);
+    expect(launchTui).toHaveBeenCalledWith({ initialPrompt: '/mcp' });
+
+    await makeProgram().parseAsync([
+      'node',
+      'ncode',
+      'mcp',
+      'login',
+      'github',
+      '--no-browser',
+      '--client-secret',
+    ]);
+    expect(runMcp).toHaveBeenCalledWith({
+      action: 'login',
+      serverName: 'github',
+      openBrowser: false,
+      setClientSecret: true,
+    });
+
+    await makeProgram().parseAsync([
+      'node',
+      'ncode',
+      'mcp',
+      'logout',
+      'docs',
+      '--plugin',
+      'myplug@local',
+    ]);
+    expect(runMcp).toHaveBeenCalledWith({
+      action: 'logout',
+      serverName: 'docs',
+      plugin: { name: 'myplug', marketplace: 'local' },
+    });
   });
 });

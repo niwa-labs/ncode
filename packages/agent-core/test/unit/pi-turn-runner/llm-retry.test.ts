@@ -23,7 +23,6 @@ import {
   LLMRequestStoppedError,
   LLM_RETRY_BEFORE_REQUEST,
   isEmptyResponse,
-  readStreamFailureCode,
   withLLMRetry,
   type LLMCallSettledEvent,
   type LLMRequestAdmission,
@@ -33,6 +32,7 @@ import {
   type LLMUsageRecorder,
   type LLMRetryEvent,
 } from '../../../src/pi-turn-runner/llm-retry.js';
+import { readLLMStreamFailureKind } from '../../../src/pi-turn-runner/llm-stream-failure.js';
 import type { LLMNetworkRecovery } from '../../../src/pi-turn-runner/network-recovery.js';
 import { TurnMetricsRecorder } from '../../../src/pi-turn-runner/metrics.js';
 import {
@@ -2934,7 +2934,7 @@ describe("LLMCallLifecycle integration", () => {
       expect(attempts).toBe(2);
       expect(final.stopReason).toBe("error");
       expect(final.errorMessage).toContain("model's reasoning was stuck in a loop");
-      expect(readStreamFailureCode({ final })).toBe("llm_reply_loop");
+      expect(readLLMStreamFailureKind({ final })).toBe("llm_reply_loop");
       expect(final.diagnostics?.[0]?.type).toBe(LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE);
       expect(final.diagnostics?.[0]?.details).toEqual({
         channel: "reasoning",
@@ -2988,7 +2988,7 @@ describe("LLMCallLifecycle integration", () => {
       expect(final.stopReason).toBe("error");
       expect(final.content).toEqual([{ type: "text", text: REPEATED_TEXT }]);
       expect(final.errorMessage).toContain("model's text was stuck in a loop");
-      expect(readStreamFailureCode({ final })).toBe("llm_reply_loop");
+      expect(readLLMStreamFailureKind({ final })).toBe("llm_reply_loop");
       expect(events.some((event) => event.type === "text_delta")).toBe(true);
       expect(events.at(-1)).toMatchObject({ type: "error", reason: "error", error: final });
       expect(settled[0]?.final).toEqual({ outcome: "error", errorKind: "reply_loop" });
@@ -3041,7 +3041,7 @@ describe("LLMCallLifecycle integration", () => {
       expect(abortedError).toBeInstanceOf(Error);
       expect((abortedError as Error).name).toBe("AbortError");
       expect(final.stopReason).toBe("error");
-      expect(readStreamFailureCode({ final })).toBe("llm_reply_loop");
+      expect(readLLMStreamFailureKind({ final })).toBe("llm_reply_loop");
       expect(events.some((event) => event.type === "done")).toBe(false);
       expect(events.at(-1)).toMatchObject({ type: "error", reason: "error", error: final });
       expect(settled[0]?.final).toEqual({ outcome: "error", errorKind: "reply_loop" });

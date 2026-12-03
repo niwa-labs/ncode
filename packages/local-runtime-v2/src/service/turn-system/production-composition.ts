@@ -138,27 +138,20 @@ import { createTodoCadenceReminderHook } from './execution/reminder/todo-cadence
 import { createPtcScriptCatalogReminderHook } from './execution/reminder/ptc-script-catalog-reminder.js';
 import { isPtcScriptsEnabled, isPtcStoreEnabled } from './agent-host/codemode-gate.js';
 import { PtcSessionStore } from './agent-host/execution/ptc-session-store.js';
+import { homedir } from 'node:os';
 import path from 'node:path';
+import { createPtcStoreTempFiles } from '../sandbox/index.js';
 import { createBackgroundCadenceReminder } from './execution/reminder/background-cadence-reminder.js';
 import { createSessionIdentityReminderHook } from './execution/reminder/session-identity-reminder.js';
 import { createCompactionContinuationReminderHook } from './execution/reminder/compaction-continuation-reminder.js';
 import { fitsReminderInFinalRequest } from './execution/reminder/reminder-admission.js';
 import { readSessionAgentExecutionSnapshot } from './agent-host/preparation/session-agent-execution-snapshot.js';
 import {
-  AdvisorCaptureStore,
-  createAdvisorExtension,
-  createAdvisorTool,
-  type AdvisorBinding,
-  type AdvisorResolvedModel,
-} from './agent-host/advisor/index.js';
-import {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
   createContextStructurerExtension,
   type SessionContextStrategyRegistry,
 } from './context-structurer/index.js';
-import { buildLocalRequestPayloadTransform } from './agent-host/assembly/local-turn-payload-transform.js';
-import { formatModelKey } from '../model-system/index.js';
 import { McpToolResultHistoryExternalizer } from './agent-host/execution/mcp-tool-result-history-externalizer.js';
 import { createBrowserHostCapabilityAdapter } from './agent-host/assembly/host-capability/browser.js';
 import { HostCapabilityRegistry } from './agent-host/assembly/host-capability/registry.js';
@@ -516,26 +509,6 @@ export async function createLocalAgentHost<
     toolOutputArtifacts,
     getToolResultCompactionConfig,
   );
-  const advisorCaptures = new AdvisorCaptureStore();
-  const advisorTool = createAdvisorTool({
-    captures: advisorCaptures,
-    resolveModel: ({ sessionId, turnId, binding }) =>
-      resolveAdvisorTurnModel(options, { sessionId, turnId, binding }),
-    buildPayloadTransform: (input) =>
-      buildLocalRequestPayloadTransform(
-        {
-          agentConfig: input.agentConfig as unknown as Readonly<Record<string, unknown>>,
-          llm: input.llm,
-          sessionId: input.sessionId,
-          signal: input.signal,
-        },
-        {
-          ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-        },
-      ),
-    recordUsage: (record) => options.sessions.usage.projector.record(record),
-    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-  });
   const contextStructurerManager = new ContextStructurerSessionManager({
     stateDir: path.join(
       options.product.preparation.configBuilder.config().dataDir,
@@ -567,29 +540,13 @@ export async function createLocalAgentHost<
       },
     },
   });
-  const hostNormalExtensions =
+  const normalExtensions =
     createHostNormalExtensions(
       options,
       toolOutputArtifacts,
       getToolResultCompactionConfig,
       contextStructurerManager,
     ) ?? [];
-  const normalExtensions = hostNormalExtensions.some((ext) => ext.id === 'advisor')
-    ? hostNormalExtensions
-    : [
-        createAdvisorExtension(advisorCaptures, {
-          isEnabled: (sessionId) => {
-            if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
-            if (noBuiltinToolsFromEnv(process.env)) return false;
-            if (sessionId && options.sessionToolPolicy) {
-              const policy = options.sessionToolPolicy.get(sessionId);
-              if (policy && !policy.allow.has('advisor')) return false;
-            }
-            return true;
-          },
-        }),
-        ...hostNormalExtensions,
-      ];
   // SE-SW-002: the fail-closed durability barrier of the turn path — composed
   // around the storage worker this composition runs against; an explicitly
   // composed barrier on the executor options wins. Without either, the turn
@@ -666,6 +623,7 @@ export async function createLocalAgentHost<
     options.sessions.sessions.historyMutation,
   );
   const ptcSessionStore = new PtcSessionStore({
+    files: createPtcStoreTempFiles(),
     logger: {
       warn: (message, context) => {
         options.product.runner.logger?.warn?.(context ?? {}, message);
@@ -694,8 +652,9 @@ export async function createLocalAgentHost<
         return {
           workspaceDir: input.workspaceDir,
           dataDir,
+          homeDir: homedir(),
           skillRoots: [
-            path.join(dataDir, 'skills'),
+            { rootPath: path.join(dataDir, 'skills') },
             ...(input.workspaceDir
               ? [
                   {
@@ -710,7 +669,7 @@ export async function createLocalAgentHost<
       resolveSources: async (input) => {
         const session = await requireExecutionSession(options.sessions, input);
         const toolsDisabled = process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1';
-        const resolved = await options.product.toolSources.resolve({
+        return options.product.toolSources.resolve({
           session,
           turnId: input.turnId,
           resourceAgentName: input.resourceAgentName,
@@ -737,9 +696,6 @@ export async function createLocalAgentHost<
             : { allowedExtensionSkillNames: input.allowedExtensionSkillNames }),
           ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
         });
-        return toolsDisabled || resolved.externalToolsOnly === true
-          ? resolved
-          : { ...resolved, nativeTools: [...resolved.nativeTools, advisorTool] };
       },
       config: options.product.preparation.configBuilder.config().mcpToolSearch,
       env: process.env,
@@ -814,8 +770,9 @@ export async function createLocalAgentHost<
             return {
               workspaceDir,
               dataDir: config.dataDir,
+              homeDir: homedir(),
               skillRoots: [
-                path.join(config.dataDir, 'skills'),
+                { rootPath: path.join(config.dataDir, 'skills') },
                 ...(workspaceDir
                   ? [
                       {
@@ -1888,69 +1845,4 @@ function mutableTitleContext(context: {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function readAgentConfigModelKey(model: IAgentConfig['model'] | undefined): string | undefined {
-  if (!model || typeof model !== 'object') return undefined;
-  const providerId = typeof model.provider === 'string' ? model.provider.trim() : '';
-  const modelId = typeof model.model_id === 'string' ? model.model_id.trim() : '';
-  return providerId && modelId ? formatModelKey(providerId, modelId) : undefined;
-}
-
-async function resolveAdvisorTurnModel<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-  input: {
-    readonly sessionId: string;
-    readonly turnId: string;
-    readonly binding: AdvisorBinding;
-  },
-): Promise<AdvisorResolvedModel | undefined> {
-  const warn = (code: string, reason: string): undefined => {
-    options.product.runner.logger?.warn?.(
-      {
-        session_id: input.sessionId,
-        turn_id: input.turnId,
-        advisor_model: formatModelKey(input.binding.providerId, input.binding.modelId),
-        code,
-        reason,
-      },
-      '[advisor] the selected advisor model cannot be resolved; this call returns no advice',
-    );
-    return undefined;
-  };
-  try {
-    const session = await options.sessions.sessions.execution.getExecutionSnapshot(input.sessionId);
-    if (!session) return warn('session_missing', 'the Session no longer exists');
-    const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
-    if (!agent) return warn('agent_missing', "the Session's Agent cannot be read");
-    const { binding } = input;
-    const agentConfig = await options.preparation.buildAgentConfig({
-      session,
-      agent,
-      model: {
-        provider_id: binding.providerId,
-        model_id: binding.modelId,
-        ...(binding.effort === undefined ? {} : { thinking: { effort: binding.effort } }),
-        ...(binding.contextWindow === undefined ? {} : { contextLimit: binding.contextWindow }),
-        frozen: true,
-      },
-      isSessionFirstTurn: false,
-    });
-    const expectedKey = formatModelKey(binding.providerId, binding.modelId);
-    const resolvedKey = readAgentConfigModelKey(agentConfig.model);
-    if (resolvedKey !== expectedKey) {
-      return warn('model_mismatch', `resolved to ${resolvedKey ?? 'no model'}`);
-    }
-    const llm = await options.preparation.resolveModel({
-      sessionId: input.sessionId,
-      turnId: `${input.turnId}:advisor`,
-      agentConfig,
-    });
-    return {
-      agentConfig: { ...agentConfig },
-      llm,
-    };
-  } catch (error) {
-    return warn('resolution_failed', describeError(error));
-  }
 }

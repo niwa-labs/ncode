@@ -1,5 +1,5 @@
 import { CUSTOM_PROVIDER_ID_PREFIX, formatModelKey } from '../resolution/model-key.js';
-import { defaultByokKeyPool } from '../resolution/byok-key-pool.js';
+import { defaultByokKeyPool } from '../byok-keys/key-pool.js';
 import {
   LocalModelProviderError,
   type LocalByokConfigDraft,
@@ -7,10 +7,10 @@ import {
   type LocalCustomProvidersConfig,
   type UserModelInputView,
 } from '../contracts.js';
-import { applyKeyList, normalizeApiKeys, replaceFirstApiKey } from './api-keys.js';
+import { readApiKeys, replaceFirstApiKey, writeApiKeys } from '../byok-keys/key-list.js';
+import { forgetDroppedApiKeys } from '../byok-keys/operations.js';
 import { generateProviderKey } from './provider-key.js';
 import { type ModelProviderView } from '../catalog/provider-views.js';
-import { clearRemovedKeyRests } from './service-candidate-operations.js';
 import { ModelProviderServiceContext } from './service-context.js';
 import {
   nextDuplicateProviderName,
@@ -116,7 +116,7 @@ export async function updateUserProvider(
   input: UserProviderUpdateInput,
 ): Promise<ModelProviderView> {
   const providerKey = context.requireExistingProviderKey(input.providerId);
-  const previousKeys = normalizeApiKeys(
+  const previousKeys = readApiKeys(
     context.deps.configGetter().custom_provider?.[providerKey],
   );
   // Tri-state api_key: absent keeps the stored key, empty string clears it,
@@ -141,7 +141,7 @@ export async function updateUserProvider(
     applyUserProviderUpdate(draft, providerKey, input, prepared);
     resetUnavailableCustomDefaultModel(draft, currentConfig);
   });
-  clearRemovedKeyRests(context, providerKey, previousKeys);
+  forgetDroppedApiKeys(context, providerKey, previousKeys);
   await activateUpdatedProvider(context, providerKey, input.saveAndUse === true);
   return context.requireCustomProviderView(providerKey);
 }
@@ -201,10 +201,10 @@ function updatedProviderOptions(
   const options: NonNullable<LocalCustomProviderConfig['options']> = { ...(provider.options ?? {}) };
   if (prepared.baseUrl !== undefined) options.baseURL = prepared.baseUrl;
   if (prepared.apiKeyUpdate.kind === 'set') {
-    applyKeyList(options, replaceFirstApiKey(normalizeApiKeys(provider), prepared.apiKeyUpdate.apiKey));
+    writeApiKeys(options, replaceFirstApiKey(readApiKeys(provider), prepared.apiKeyUpdate.apiKey));
   }
   if (prepared.apiKeyUpdate.kind === 'clear') {
-    applyKeyList(options, []);
+    writeApiKeys(options, []);
   }
   applyProviderHeaderUpdate(options, input, prepared);
   return options;

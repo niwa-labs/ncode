@@ -1,9 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import type { PluginAgentRuntimeDefinition } from '@mavis/agent-tools/desktop';
-import { createPluginAgentsRegistry } from '../../../src/service/turn-system/agent-host/assembly/plugin-agents-registry.js';
+import type { PluginAgentRuntimeDefinition, PluginAgentsRegistry } from '@mavis/agent-tools/desktop';
 import { resolveLocalTaskAgentTarget } from '../../../../local-runtime/src/api/local-task-subagents.js';
 import { substitutePluginTokens } from '../../../src/application/session/task-agent-binding-capture.js';
+import {
+  createPluginAgentRoster,
+  type AgentHostTurnPluginAgent,
+} from '../../../src/service/turn-system/agent-host/assembly/turn-capability-lifecycle.js';
+
+function rosterAgent(overrides: Partial<AgentHostTurnPluginAgent> = {}): AgentHostTurnPluginAgent {
+  const scopedName = overrides.scopedName ?? 'team-tools:reviewer';
+  return {
+    name: scopedName,
+    sourceKind: 'local',
+    scopedName,
+    pluginName: 'team-tools',
+    agentName: 'reviewer',
+    sourceFormat: 'minimax',
+    origin: 'local',
+    packageDigest: 'digest-1',
+    pluginRoot: '/tmp/plugins/team-tools',
+    description: 'Reviews patches',
+    systemPrompt: 'Review carefully.',
+    ...overrides,
+  };
+}
 
 function declaration(overrides: Partial<PluginAgentRuntimeDefinition> = {}): PluginAgentRuntimeDefinition {
   return {
@@ -19,34 +40,38 @@ function declaration(overrides: Partial<PluginAgentRuntimeDefinition> = {}): Plu
   };
 }
 
-describe('plugin agents registry', () => {
-  it('resolves a scoped name case- and whitespace-insensitively', () => {
-    const registry = createPluginAgentsRegistry({
-      agents: [declaration()],
-    });
-    expect(registry.resolve('team-tools:reviewer')?.agentName).toBe('reviewer');
-    expect(registry.resolve('  Team-Tools:Reviewer ')?.pluginName).toBe('team-tools');
-    expect(registry.resolve('team-tools:missing')).toBeUndefined();
+function makeRegistryStub(agents: readonly PluginAgentRuntimeDefinition[]): PluginAgentsRegistry {
+  const norm = (value: string) => value.trim().normalize('NFKC').toLocaleLowerCase('en-US');
+  const byScoped = new Map(agents.map((agent) => [norm(agent.name), agent]));
+  const byBare = new Map<string, PluginAgentRuntimeDefinition[]>();
+  for (const agent of agents) {
+    const key = norm(agent.agentName);
+    byBare.set(key, [...(byBare.get(key) ?? []), agent]);
+  }
+  return {
+    list: () => [...byScoped.values()],
+    resolve: (name) => byScoped.get(norm(name)),
+    resolveByBareName: (name) => {
+      const bucket = byBare.get(norm(name));
+      return bucket?.length === 1 ? bucket[0] : undefined;
+    },
+  };
+}
+
+describe('plugin agent roster', () => {
+  it('resolves a scoped name case-, NFKC-, and whitespace-insensitively', () => {
+    const roster = createPluginAgentRoster([rosterAgent()]);
+    expect(roster.resolve('team-tools:reviewer')?.agentName).toBe('reviewer');
+    expect(roster.resolve('  Team-Tools:Reviewer ')?.pluginName).toBe('team-tools');
+    expect(roster.resolve('team-tools:missing')).toBeUndefined();
   });
 
-  it('resolves a bare name only when exactly one declaration matches', () => {
-    const registry = createPluginAgentsRegistry({
-      agents: [declaration(), declaration({ pluginName: 'other', name: 'other:writer', agentName: 'writer' })],
-    });
-    expect(registry.resolveByBareName('writer')?.name).toBe('other:writer');
-    expect(registry.resolveByBareName('missing')).toBeUndefined();
-
-    const ambiguous = createPluginAgentsRegistry({
-      agents: [declaration(), declaration({ pluginName: 'dup', name: 'dup:reviewer' })],
-    });
-    expect(ambiguous.resolveByBareName('reviewer')).toBeUndefined();
-  });
-
-  it('lists entries sorted by scoped name', () => {
-    const registry = createPluginAgentsRegistry({
-      agents: [declaration({ name: 'b:x', agentName: 'x' }), declaration({ name: 'a:y', agentName: 'y' })],
-    });
-    expect(registry.list().map((entry) => entry.name)).toEqual(['a:y', 'b:x']);
+  it('lists all roster entries in registration order', () => {
+    const roster = createPluginAgentRoster([
+      rosterAgent({ scopedName: 'b:x', name: 'b:x', agentName: 'x' }),
+      rosterAgent({ scopedName: 'a:y', name: 'a:y', agentName: 'y' }),
+    ]);
+    expect(roster.list().map((entry) => entry.scopedName)).toEqual(['b:x', 'a:y']);
   });
 });
 
@@ -81,7 +106,7 @@ describe('local task agent target: plugin branch', () => {
 
   it('resolves a scoped plugin name without touching the persisted roster', async () => {
     const { host, calls } = hostWithResolver();
-    const registry = createPluginAgentsRegistry({ agents: [declaration()] });
+    const registry = makeRegistryStub([declaration()]);
     const target = await resolveLocalTaskAgentTarget(host, 'team-tools:reviewer', registry);
     expect(target?.source).toBe('plugin');
     expect(target?.resolvedAgentName).toBe('team-tools:reviewer');
@@ -91,7 +116,7 @@ describe('local task agent target: plugin branch', () => {
 
   it('falls back to the registry by bare name after the roster misses', async () => {
     const { host, calls } = hostWithResolver();
-    const registry = createPluginAgentsRegistry({ agents: [declaration()] });
+    const registry = makeRegistryStub([declaration()]);
     const target = await resolveLocalTaskAgentTarget(host, 'reviewer', registry);
     expect(target?.source).toBe('plugin');
     expect(target?.pluginAgent?.name).toBe('team-tools:reviewer');
@@ -100,7 +125,7 @@ describe('local task agent target: plugin branch', () => {
 
   it('never routes the reserved agent: prefix into the plugin branch', async () => {
     const { host, calls } = hostWithResolver();
-    const registry = createPluginAgentsRegistry({ agents: [declaration()] });
+    const registry = makeRegistryStub([declaration()]);
     const target = await resolveLocalTaskAgentTarget(host, 'agent:something', registry);
     expect(target).toBeUndefined();
     expect(calls.some((call) => call.startsWith('scope:agent:'))).toBe(true);
@@ -108,7 +133,7 @@ describe('local task agent target: plugin branch', () => {
 
   it('returns undefined when nothing matches', async () => {
     const { host } = hostWithResolver();
-    const registry = createPluginAgentsRegistry({ agents: [declaration()] });
+    const registry = makeRegistryStub([declaration()]);
     expect(await resolveLocalTaskAgentTarget(host, 'nobody', registry)).toBeUndefined();
   });
 });

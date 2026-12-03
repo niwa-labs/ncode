@@ -22,7 +22,6 @@ export {
   type CronTriggerMetricsContext,
 } from './registry.js';
 export { CronExecutor, type ExecuteResult } from './executor.js';
-export { cleanupRetiredCronTasks, type RetiredCronFileStore } from './retired-cleanup.js';
 export { BusyQueue, TTL_MS, type QueuedEntry } from './busy-queue.js';
 export { getCurrentTime, parseTime, timeToMinutes, isWithinActiveHours } from './active-hours.js';
 

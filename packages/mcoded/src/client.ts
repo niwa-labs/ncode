@@ -705,6 +705,7 @@ export class McodedClient {
 			throw error;
 		}
 		this.welcome = welcome;
+		const priorAttempts = this.reconnectAttempts;
 		this.reconnectAttempts = 0;
 		this.setState('ready');
 		// §4.6.3 order: attach precedes subscribe; both precede consumer hooks.
@@ -724,10 +725,8 @@ export class McodedClient {
 		for (const handle of this.subscriptions) {
 			void this.sendSubscribe(handle);
 		}
-		if (this.reconnectAttempts > 0) {
-			const attempts = this.reconnectAttempts;
-			this.reconnectAttempts = 0;
-			for (const listener of this.reconnectedListeners) listener({ attempts });
+		if (priorAttempts > 0) {
+			for (const listener of this.reconnectedListeners) listener({ attempts: priorAttempts });
 		}
 		return welcome;
 	}
@@ -1228,13 +1227,35 @@ export class RemoteCliService implements RemoteCliSurface {
 	}
 
 	/** `watchSessionUsageCommits` as a remote stream of commit ids. */
-	watchSessionUsageCommits(): AsyncGenerator<string> {
+	watchSessionUsageCommits(signal?: AbortSignal): AsyncGenerator<string> {
 		const open = (): Promise<RemoteStream<string>> =>
 			this.client.openStream<string>('watchSessionUsageCommits', []);
 		const iterator: AsyncGenerator<string> = (async function* () {
+			if (signal?.aborted) return;
 			const stream = await open();
-			for await (const commit of stream.frames) {
-				if (typeof commit === 'string') yield commit;
+			let streamEnded = false;
+			void stream.ended.then(() => {
+				streamEnded = true;
+			});
+			let detached = false;
+			const detachOnce = (): void => {
+				if (detached || streamEnded) return;
+				detached = true;
+				stream.detach();
+			};
+			signal?.addEventListener('abort', detachOnce, { once: true });
+			try {
+				if (signal?.aborted) {
+					detachOnce();
+					return;
+				}
+				for await (const commit of stream.frames) {
+					if (signal?.aborted) break;
+					if (typeof commit === 'string') yield commit;
+				}
+			} finally {
+				signal?.removeEventListener('abort', detachOnce);
+				detachOnce();
 			}
 		})();
 		return iterator;
@@ -1585,6 +1606,16 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['setPtcEnabled']>>> {
 		return this.invoke('setPtcEnabled', ...params);
 	}
+	getPtcMode(
+		...params: RemoteCallParams<'getPtcMode'>
+	): Promise<Awaited<ReturnType<CliService['getPtcMode']>>> {
+		return this.invoke('getPtcMode', ...params);
+	}
+	setPtcMode(
+		...params: RemoteCallParams<'setPtcMode'>
+	): Promise<Awaited<ReturnType<CliService['setPtcMode']>>> {
+		return this.invoke('setPtcMode', ...params);
+	}
 	getAdvisorEnabled(
 		...params: RemoteCallParams<'getAdvisorEnabled'>
 	): Promise<Awaited<ReturnType<CliService['getAdvisorEnabled']>>> {
@@ -1871,5 +1902,20 @@ export class RemoteCliService implements RemoteCliSurface {
 		...params: RemoteCallParams<'unrestUserModelApiKey'>
 	): Promise<Awaited<ReturnType<CliService['unrestUserModelApiKey']>>> {
 		return this.invoke('unrestUserModelApiKey', ...params);
+	}
+	markNextPluginHookSessionStart(
+		...params: RemoteCallParams<'markNextPluginHookSessionStart'>
+	): Promise<Awaited<ReturnType<CliService['markNextPluginHookSessionStart']>>> {
+		return this.invoke('markNextPluginHookSessionStart', ...params);
+	}
+	abortPluginHookSessionTurn(
+		...params: RemoteCallParams<'abortPluginHookSessionTurn'>
+	): Promise<Awaited<ReturnType<CliService['abortPluginHookSessionTurn']>>> {
+		return this.invoke('abortPluginHookSessionTurn', ...params);
+	}
+	endPluginHookSession(
+		...params: RemoteCallParams<'endPluginHookSession'>
+	): Promise<Awaited<ReturnType<CliService['endPluginHookSession']>>> {
+		return this.invoke('endPluginHookSession', ...params);
 	}
 }

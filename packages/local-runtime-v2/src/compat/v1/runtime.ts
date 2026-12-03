@@ -51,10 +51,10 @@ import type {
   McpRuntimeCapability,
 } from "../../service/mcp/index.js";
 import {
-  buildOfficialModelConfigUrl,
-  fetchOfficialModelConfigSnapshot,
-  OfficialModelConfigError,
-  OfficialModelConfigRefresher,
+  fetchOfficialModelConfig,
+  OfficialModelConfigFetchError,
+  OfficialModelConfigSync,
+  resolveOfficialModelConfigUrl,
 } from "../../service/model-system/index.js";
 
 import type {
@@ -220,6 +220,14 @@ export function withAgentStorageLock<T>(
       active = false;
     }
   });
+}
+
+function throwIfSignalAborted(signal: AbortSignal | undefined): void {
+  if (typeof signal?.throwIfAborted === "function") {
+    signal.throwIfAborted();
+  } else if (signal?.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
 }
 
 function legacyCollisionMigrationId(error: unknown): string | undefined {
@@ -476,7 +484,7 @@ export function createV1RuntimeCompatibility(
       const api = host.apiHost;
       if (isManagedRuntime()) {
         const officialConfigLogger = createLogger("mcode:runtime");
-        const refresher = new OfficialModelConfigRefresher({
+        const refresher = new OfficialModelConfigSync({
           fetchSnapshot: async () => {
             const baseUrl = api.configGetter().provider?.minimax?.options?.baseURL;
             if (typeof baseUrl !== "string" || !baseUrl.trim()) {
@@ -484,14 +492,14 @@ export function createV1RuntimeCompatibility(
             }
             const region = getRuntimeRegion();
             const buildEnv = getRuntimeBuildEnv();
-            const url = buildOfficialModelConfigUrl(baseUrl, region, buildEnv);
+            const url = resolveOfficialModelConfigUrl(baseUrl, region, buildEnv);
             const headers = managedBackendRoutingHeaders(
               api.routingContextGetter?.(),
               buildEnv,
             );
             const token = api.authContextGetter?.()?.accessToken?.trim();
             try {
-              return await fetchOfficialModelConfigSnapshot(
+              return await fetchOfficialModelConfig(
                 url,
                 api.fetchImpl,
                 token,
@@ -499,13 +507,13 @@ export function createV1RuntimeCompatibility(
               );
             } catch (error) {
               if (
-                !(error instanceof OfficialModelConfigError) ||
+                !(error instanceof OfficialModelConfigFetchError) ||
                 (error.status !== 401 && error.status !== 403) ||
                 !token
               ) {
                 throw error;
               }
-              return fetchOfficialModelConfigSnapshot(
+              return fetchOfficialModelConfig(
                 url,
                 api.fetchImpl,
                 undefined,
@@ -759,21 +767,21 @@ function createPeripheralApplication(
     workspace: {
       git: createLocalWorkspaceGitFacade(),
       listFileTree: async ({ workspaceDir, path = "", signal }) => {
-        signal?.throwIfAborted();
+        throwIfSignalAborted(signal);
         const entries = await listFileTree(workspaceDir, path);
-        signal?.throwIfAborted();
+        throwIfSignalAborted(signal);
         return entries;
       },
       searchFiles: async ({ workspaceDir, query, limit, signal }) => {
-        signal?.throwIfAborted();
+        throwIfSignalAborted(signal);
         const matches = await searchFiles(workspaceDir, query, limit);
-        signal?.throwIfAborted();
+        throwIfSignalAborted(signal);
         return matches;
       },
     },
     permissions: {
       listPending: async ({ signal } = {}) => {
-        signal?.throwIfAborted();
+        throwIfSignalAborted(signal);
         return host.apiHost
           .permissionRouteContext()
           .approvalService.listPending();

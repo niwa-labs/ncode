@@ -157,7 +157,7 @@ function errorCode(error: unknown): string | undefined {
 
 function formatConflictDiagnostic(conflict: TuiRuntimeOwnerConflict): string {
   return (
-    '[mcode-tui] runtime owner: another minimax Code instance is already running on this ' +
+    '[ncode] runtime owner: another NCode instance is already running on this ' +
     `dataDir (pid=${String(conflict.pid)} lease=${conflict.leaseFile} ` +
     `dataDir=${conflict.dataDir})\n`
   );
@@ -166,7 +166,7 @@ function formatConflictDiagnostic(conflict: TuiRuntimeOwnerConflict): string {
 function runtimeOwnerConflictError(conflict: TuiRuntimeOwnerConflict): Error {
   return Object.assign(
     new Error(
-      'Another minimax Code instance is already running on this dataDir ' +
+      'Another NCode instance is already running on this dataDir ' +
         `(pid=${String(conflict.pid)} lease=${conflict.leaseFile} dataDir=${conflict.dataDir}). ` +
         `Close it first, or set ${TUI_RUNTIME_OWNER_GUARD_ENV}=warn to continue anyway.`,
     ),

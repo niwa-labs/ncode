@@ -133,29 +133,44 @@ export class AdvisorCaptureStore {
   }
 }
 
+export interface AdvisorExtensionOptions {
+  /** Optional gate hiding the `<advisor>` prompt and capture hooks when tools or advisor are disabled. */
+  readonly isEnabled?: (sessionId?: string) => boolean;
+}
+
 /**
  * The advisor's part of a Turn: the System Prompt guidance on when to call it, and the capture
  * store fed from the Turn hooks (an ordinary Turn's user input, the final prepared request of
  * each main model call, the assistant message of each top-level `advisor` call, and cleanup).
  */
-export function createAdvisorExtension(store: AdvisorCaptureStore): AgentExtension {
+export function createAdvisorExtension(
+  store: AdvisorCaptureStore,
+  options?: AdvisorExtensionOptions,
+): AgentExtension {
+  const isEnabled = options?.isEnabled ?? (() => true);
   return {
     id: 'advisor',
     description:
       'Tell the main model when to call the advisor, and capture the conversation it sees for those calls.',
     init(api) {
       api.contributeSystemPrompt((context) =>
-        readAdvisorBinding(context.agentConfig.advisor)
+        isEnabled(context.sessionId) && readAdvisorBinding(context.agentConfig.advisor)
           ? ADVISOR_SYSTEM_PROMPT_GUIDANCE
           : undefined,
       );
       api.on('turn_start', (event, ctx) => {
-        if (event.isOrdinaryInputTurn && readAdvisorBinding(ctx.agentConfig.advisor)) {
+        if (
+          event.isOrdinaryInputTurn &&
+          isEnabled(event.sessionId) &&
+          readAdvisorBinding(ctx.agentConfig.advisor)
+        ) {
           store.observeUserInput(event.sessionId, event.turnId, event.userInput.text);
         }
       });
       api.on('on_llm_call_prepared', (input, ctx) => {
-        if (readAdvisorBinding(ctx.agentConfig.advisor)) store.observePrepared(input);
+        if (isEnabled(ctx.sessionId) && readAdvisorBinding(ctx.agentConfig.advisor)) {
+          store.observePrepared(input);
+        }
       });
       api.on('before_tool_call', (toolContext, _signal, ctx) => {
         const parentToolCallId = (toolContext as { readonly parentToolCallId?: string })
@@ -163,6 +178,7 @@ export function createAdvisorExtension(store: AdvisorCaptureStore): AgentExtensi
         if (toolContext.toolCall.name !== ADVISOR_TOOL_NAME || parentToolCallId) {
           return undefined;
         }
+        if (!isEnabled(ctx.sessionId)) return undefined;
         const binding = readAdvisorBinding(ctx.agentConfig.advisor);
         if (!binding) return undefined;
         store.captureCall({

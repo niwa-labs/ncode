@@ -24,7 +24,7 @@ import { isTaskSession } from '../../service/session-system/index.js';
  * poll (including a Queue write transaction) and automation clients poll once a second,
  * so the bound also caps the per-poll load one status query puts on the runtime.
  */
-const SESSION_ACTIVITY_MAX_SESSIONS = 64;
+export const SESSION_ACTIVITY_MAX_SESSIONS = 64;
 
 export const ACTIVE_TASK_STATUSES: readonly LocalRuntimeBackgroundTaskStatus[] = [
   'queued',
@@ -38,13 +38,13 @@ export const TERMINAL_TASK_STATUSES: readonly LocalRuntimeBackgroundTaskStatus[]
   'lost',
 ];
 /** The process-local task list caps a page at 100 rows. */
-const TASK_PAGE_LIMIT = 100;
+export const TASK_PAGE_LIMIT = 100;
 /**
  * `refId` of the stand-in TaskNotification item reported when a session's undelivered
  * terminal Tasks fill a whole page: the rows beyond it were not read, so a pending
  * notification among them cannot be ruled out.
  */
-const TASK_PAGE_FULL_REF = 'page_full';
+export const TASK_PAGE_FULL_REF = 'page_full';
 /**
  * Thread Goal states that still schedule continuation Turns. `budget_limited` is terminal:
  * the budget wraps up inside the Goal Turn that hit it and no summary Turn follows.
@@ -211,7 +211,7 @@ export class SessionActivityApplication {
     if (!root) throw new AppError(404, 'SESSION_NOT_FOUND', `Session not found: ${rootId}`);
 
     const checkedAtMs = this.nowMs();
-    const pendingPermissions = (await this.options.permissions?.listPending()) ?? [];
+    let pendingPermissions = (await this.options.permissions?.listPending()) ?? [];
     let { sessions, marks, truncated } = await this.collectTree(root);
     let inspected = await Promise.all(
       sessions.map((session) => this.inspectSession(session, marks, pendingPermissions)),
@@ -220,6 +220,7 @@ export class SessionActivityApplication {
     // started background work (or a child session) those reads missed. Re-walk once from
     // fresh producer facts so the work shows up instead of the tree reading as Idle.
     if (inspected.some((result) => result.turnChangedDuringRead)) {
+      pendingPermissions = (await this.options.permissions?.listPending()) ?? [];
       ({ sessions, marks, truncated } = await this.collectTree(root));
       inspected = await Promise.all(
         sessions.map((session) => this.inspectSession(session, marks, pendingPermissions)),

@@ -6,12 +6,17 @@ import { Type } from '@sinclair/typebox';
 
 import { normalizeMavisCommand } from '../shared/mavis-operation-classifier.js';
 import { LocalMavisToolDef, type LocalMavisToolInput } from './builtin-defs.js';
-import { LOCAL_MAVIS_COMMANDS, type LocalMavisCommandName } from './local-mavis-commands.js';
 import {
-  LocalMavisCronUnsupportedError,
-  LocalMavisCronValidationError,
-} from './local-mavis-cron-adapter.js';
-import { createDesktopOutputContinuation } from './output-limit.js';
+  LOCAL_MAVIS_COMMANDS,
+  localMavisArchiveCall,
+  ptcMavisHelpOutput,
+  ptcMavisRunCodeTool,
+  type LocalMavisCommandName,
+} from './local-mavis-commands.js';
+import { LocalMavisCronValidationError } from '../shared/cron-schedule-input.js';
+import { projectSessionMessagesPage, sessionMessagesView } from './local-mavis-session-messages.js';
+import { createDesktopOutputContinuation, isPtcChildCall } from './output-limit.js';
+import { withDesktopCompletenessReport } from './ptc-result-projection.js';
 import { toAgentRequestRef } from './subagent-roles.js';
 import type {
   LocalMavisAgentAdapter,
@@ -60,6 +65,7 @@ interface LocalMavisCommandContext {
   currentAgentName?: string;
   currentSessionId?: string;
   currentModel?: string;
+  isPtcChild?: boolean;
 }
 
 const optionalString = z.string().optional();
@@ -206,12 +212,18 @@ const sessionUpdateSchema = z.object({
   archived: optionalBoolean,
 });
 const sessionDeleteSchema = z.object({ session_id: idString });
-const sessionMessagesSchema = z.object({
-  session_id: idString,
-  source: sessionReadSource,
-  limit: z.number().int().min(1).max(100).optional(),
-  before: z.string().min(1).optional(),
-}).strict();
+const sessionMessagesSchema = z
+  .object({
+    session_id: idString,
+    source: sessionReadSource,
+    limit: z.number().int().min(1).max(100).optional(),
+    before: z.string().min(1).optional(),
+    include_tool_outputs: optionalBoolean,
+    // Values above SESSION_MESSAGES_MAX_OUTPUT_CHARS use the maximum.
+    max_output_chars: z.number().int().positive().optional(),
+    include_thinking: optionalBoolean,
+  })
+  .strict();
 
 const mcpTransportSchema = z.enum(['stdio', 'http', 'streamable-http', 'sse']);
 const mcpStringMapSchema = z.record(z.string(), z.string());
@@ -283,8 +295,9 @@ const mcpUpdateSchema = z
 const mcpDeleteSchema = z.object({ name: z.string().min(1) }).strict();
 
 // `Record<LocalMavisCommandName, ...>` keeps this table strictly synchronized with `LOCAL_MAVIS_COMMANDS`:
-// any missing or extra command causes a compilation error.
-const COMMAND_SCHEMAS: Record<LocalMavisCommandName, z.ZodTypeAny> = {
+// any missing or extra command causes a compilation error. PTC's mavis_* child
+// tools take their argument schema from here.
+export const LOCAL_MAVIS_COMMAND_SCHEMAS: Record<LocalMavisCommandName, z.ZodTypeAny> = {
   'agent list': pageParamSchema,
   'agent get': agentGetSchema,
   'agent create': agentCreateSchema,
@@ -375,6 +388,36 @@ export class LocalMavisTool implements ToolImpl<
     input: LocalMavisToolInput,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
+    if (normalizeCommand(input.command) === 'session create') {
+      const text = JSON.stringify({
+        ok: false,
+        command: 'session create',
+        error: {
+          kind: 'validation',
+          code: 'SESSION_CREATE_MOVED',
+          message: isCallableInRunCode(ctx, 'session_create')
+            ? 'Search for session_create with tool_search, then call it inside run_code, e.g. await tools.session_create(args).'
+            : 'Search for session_create with tool_search, then call mcp_invoke.',
+        },
+      });
+      return mavisRefusal(text);
+    }
+    if (normalizeCommand(input.command) === 'session delete') {
+      // Deletion stays a user action. Answering here, before the unknown-command
+      // branch, keeps the command out of the advertised vocabulary while still
+      // telling the model what to do instead.
+      const text = JSON.stringify({
+        ok: false,
+        command: 'session delete',
+        error: {
+          kind: 'validation',
+          code: 'SESSION_DELETE_NOT_ALLOWED',
+          message: `Deleting a session is reserved for the user. Ask the user to delete it in the app, or archive it with ${localMavisArchiveCall(ctx)}.`,
+        },
+      });
+      return mavisRefusal(text);
+    }
+    const isPtcChild = isPtcChildCall(ctx);
     let output = await dispatchLocalMavis(
       {
         agentAdapter: this.agentAdapter,
@@ -384,14 +427,21 @@ export class LocalMavisTool implements ToolImpl<
         currentAgentName: ctx.agentName,
         currentSessionId: ctx.sessionId,
         currentModel: currentTurnModel(ctx),
+        isPtcChild,
       },
       input.command,
       input.args,
       signal,
     );
-    if (output.ok && output.command === 'session messages') output = boundHistoryOutput(ctx, output);
-    const text = JSON.stringify(output, null, 2);
-    const historyOutput: unknown = JSON.parse(text);
+    if (
+      output.ok &&
+      output.command === 'session messages' &&
+      (output.response as { format?: string } | undefined)?.format === 'text'
+    ) {
+      output = boundHistoryOutput(ctx, output);
+    }
+    const text = JSON.stringify(ptcMavisHelpOutput(ctx, output), null, 2);
+    const historyOutput = JSON.parse(text) as Record<string, unknown>;
     const result: ToolResult = {
       tool_name: LocalMavisToolDef.name,
       text,
@@ -399,33 +449,68 @@ export class LocalMavisTool implements ToolImpl<
       details: { command: output.command, output: historyOutput },
       ...(output.ok ? {} : { isError: true }),
     };
-    const limited = limitMavisOutputByEstimatedTokens(ctx, text, output);
-    if (!limited.truncated) return result;
+    if (isPtcChild) {
+      // A run_code child gets the whole response in output and data; only the
+      // program's return value reaches the model (see isPtcChildCall).
+      const uncappedOutput =
+        estimateMavisResultTokens(ctx, text, !output.ok) > DESKTOP_MAVIS_MAX_TOKENS;
+      return withDesktopCompletenessReport(LocalMavisToolDef.name, result, {
+        data: historyOutput,
+        ...(uncappedOutput ? { uncappedOutput } : {}),
+      });
+    }
+    const recovery = mavisRecoveryInstruction(
+      output.command,
+      ptcMavisRunCodeTool(ctx, output.command),
+    );
+    const limited = limitMavisOutputByEstimatedTokens(ctx, text, output, recovery);
+    // PTC data is the object the text serializes; a head+tail preview cannot
+    // be matched by a partial object, so a cut keeps only ok and command.
+    if (!limited.truncated) {
+      return withDesktopCompletenessReport(LocalMavisToolDef.name, result, {
+        data: historyOutput,
+      });
+    }
     const continuation = createDesktopOutputContinuation({
       continuation_hint: {
         tool: 'mavis',
         preserve_args: ['command', 'args'],
-        instruction: mavisRecoveryInstruction(output.command),
+        instruction: recovery,
       },
     });
-    return {
-      ...result,
-      text: limited.text,
-      content: [{ type: 'text', text: limited.text }],
-      details: {
-        ...result.details,
-        desktop_output_truncation: {
-          truncated: true,
-          has_more: true,
-          strategy: 'head_tail_tokens',
-          original_estimated_tokens: limited.originalTokens,
-          returned_estimated_tokens: limited.returnedTokens,
-          max_tokens: DESKTOP_MAVIS_MAX_TOKENS,
+    return withDesktopCompletenessReport(
+      LocalMavisToolDef.name,
+      {
+        ...result,
+        text: limited.text,
+        content: [{ type: 'text', text: limited.text }],
+        details: {
+          ...result.details,
+          desktop_output_truncation: {
+            truncated: true,
+            has_more: true,
+            strategy: 'head_tail_tokens',
+            original_estimated_tokens: limited.originalTokens,
+            returned_estimated_tokens: limited.returnedTokens,
+            max_tokens: DESKTOP_MAVIS_MAX_TOKENS,
+          },
+          desktop_output_continuation: continuation,
         },
-        desktop_output_continuation: continuation,
       },
-    };
+      { data: { ok: output.ok, command: output.command } },
+    );
   }
+}
+
+/** A command answered before dispatch; PTC data is the same object as the text. */
+function mavisRefusal(text: string): ToolResult {
+  return {
+    tool_name: LocalMavisToolDef.name,
+    text,
+    content: [{ type: 'text', text }],
+    isError: true,
+    programmatic: { data: JSON.parse(text) as Record<string, unknown> },
+  };
 }
 
 interface MavisTokenLimitResult {
@@ -439,6 +524,7 @@ function limitMavisOutputByEstimatedTokens(
   ctx: LocalRuntimeToolContext,
   text: string,
   output: LocalMavisOutput,
+  recoveryInstruction = mavisRecoveryInstruction(output.command),
 ): MavisTokenLimitResult {
   const originalTokens = estimateMavisResultTokens(ctx, text, !output.ok);
   if (originalTokens <= DESKTOP_MAVIS_MAX_TOKENS) {
@@ -453,7 +539,7 @@ function limitMavisOutputByEstimatedTokens(
   const notice =
     `\n\n[desktop mavis output truncated: original_estimated_tokens=${originalTokens}; ` +
     `max_tokens=${DESKTOP_MAVIS_MAX_TOKENS}; head+tail shown; ` +
-    `if the omitted response is needed, ${mavisRecoveryInstruction(output.command)}]\n\n`;
+    `if the omitted response is needed, ${recoveryInstruction}]\n\n`;
   const noticeOnly = notice.trim();
   let low = 0;
   let high = text.length;
@@ -540,6 +626,7 @@ const LOCAL_MAVIS_MUTATION_COMMANDS = new Set([
   'cron delete',
   'cron trigger',
   'session update',
+  'session interrupt',
   'session delete',
   'session send',
   'mcp create',
@@ -547,15 +634,19 @@ const LOCAL_MAVIS_MUTATION_COMMANDS = new Set([
   'mcp delete',
 ]);
 
-function mavisRecoveryInstruction(command: string): string {
+function mavisRecoveryInstruction(command: string, runCodeTool?: string): string {
   if (LOCAL_MAVIS_MUTATION_COMMANDS.has(command)) {
     return (
       `do not repeat the mutation command ${JSON.stringify(command)} automatically; ` +
       'inspect current state with the corresponding get/list command'
     );
   }
+  // A PTC Turn runs this command as its mavis_* run_code tool, the only form it accepts there.
+  const again = runCodeTool
+    ? `tools.${runCodeTool} again inside run_code`
+    : `mavis again with command=${JSON.stringify(command)}`;
   return (
-    `call mavis again with command=${JSON.stringify(command)} and narrower args ` +
+    `call ${again} and narrower args ` +
     '(prefer a smaller limit, tighter search/filter, pagination cursor, or a specific get command); ' +
     'preserve the same logical query'
   );
@@ -601,7 +692,7 @@ export async function dispatchLocalMavis(
     return errorToFailure(command, cronUnsupportedHostError());
   }
 
-  const schema = COMMAND_SCHEMAS[command];
+  const schema = LOCAL_MAVIS_COMMAND_SCHEMAS[command];
   let substitutedArgs: Record<string, unknown>;
   try {
     substitutedArgs = substituteMe(rawArgs ?? {}, ctx.currentAgentName, ctx.currentSessionId);
@@ -931,6 +1022,11 @@ function currentTurnModel(ctx: LocalRuntimeToolContext): string | undefined {
   return `${provider}/${modelId}`;
 }
 
+/** Same check for one on-demand tool, such as session_create. */
+function isCallableInRunCode(ctx: LocalRuntimeToolContext, toolName: string): boolean {
+  return ctx.ptcExecutor?.getToolExecutionMode(toolName) !== undefined;
+}
+
 async function handleCronUpdate(
   ctx: LocalMavisCommandContext,
   args: z.infer<typeof cronUpdateSchema>,
@@ -1246,14 +1342,31 @@ async function handleSessionMessages(
   signal?: AbortSignal,
 ): Promise<LocalMavisOutput> {
   const sessionId = resolveSessionId(ctx, args.session_id);
-  const page = await requireSessionAdapter(ctx).listMessages({
-    sessionId,
-    ...(args.source ? { source: args.source } : {}),
-    limit: args.limit ?? 20,
-    ...(args.before ? { before: args.before } : {}),
-  }, signal);
+  const page = await requireSessionAdapter(ctx).listMessages(
+    {
+      sessionId,
+      ...(args.source ? { source: args.source } : {}),
+      limit: args.limit ?? 20,
+      ...(args.before ? { before: args.before } : {}),
+    },
+    signal,
+  );
   if (signal?.aborted) return failure(ctx.command, 'local_runtime', 'Operation aborted');
-  return success(ctx.command, { ...page, format: 'text', messages: (page.messages ?? []).flatMap(historyTextMessage) });
+  if (
+    !ctx.isPtcChild &&
+    !args.include_tool_outputs &&
+    !args.include_thinking &&
+    args.max_output_chars === undefined
+  ) {
+    return success(ctx.command, {
+      ...page,
+      format: 'text',
+      messages: (page.messages ?? []).flatMap(historyTextMessage),
+    });
+  }
+  // Projected here, before the caller serializes and token-counts the response,
+  // so a stored multi-megabyte tool result is never copied whole.
+  return success(ctx.command, projectSessionMessagesPage(page, sessionMessagesView(args)));
 }
 
 async function handleSessionHelp(ctx: LocalMavisCommandContext): Promise<LocalMavisOutput> {
@@ -1275,8 +1388,17 @@ async function handleSessionHelp(ctx: LocalMavisCommandContext): Promise<LocalMa
           'mavis({ command: "session send", args: { session_id: "mvs_target", content: "Continue with the follow-up requirement." } })',
         ],
       },
-      { command: 'session update', args: ['session_id', 'title?', 'archived?'] },
-      { command: 'session delete', args: ['session_id'] },
+      {
+        command: 'session update',
+        args: ['session_id', 'title?', 'archived?', 'model?'],
+      },
+      {
+        command: 'session interrupt',
+        args: ['session_id', 'turn_id?'],
+        summary:
+          "Stop the target session's current turn and keep the session. Queued messages still run afterwards; background work and the goal are untouched. Returns outcome aborted or not_running. Cannot target the calling session.",
+        examples: ['mavis({ command: "session interrupt", args: { session_id: "mvs_target" } })'],
+      },
       {
         command: 'session messages',
         args: [
@@ -1284,7 +1406,12 @@ async function handleSessionHelp(ctx: LocalMavisCommandContext): Promise<LocalMa
           'source? (local|cloud; default local)',
           'limit? (default 20, range 1–100; counts source records)',
           'before?',
+          'include_tool_outputs? (default false)',
+          'max_output_chars? (default 2000, max 20000)',
+          'include_thinking? (default false)',
         ],
+        summary:
+          'Message text is returned in full. Each tool call is summarized as tool_name, tool_call_id, status, parent_tool_call_id (the run_code that made a child call), args_preview (first 200 characters), args_chars and result_chars, without its result; thinking and usage statistics are omitted. include_tool_outputs: true returns args and result instead, include_thinking: true adds thinking_content, each cut to max_output_chars with *_truncated: true when cut.',
       },
     ],
   });
@@ -1784,12 +1911,6 @@ class LocalMavisRuntimeError extends Error {
 function errorToFailure(command: string, error: unknown): LocalMavisFailure {
   if (error instanceof LocalMavisValidationError) {
     return failure(command, 'validation', error.message, error.details);
-  }
-  if (error instanceof LocalMavisCronUnsupportedError) {
-    return failure(command, 'validation', error.message, {
-      code: error.code,
-      parameter: error.parameter,
-    });
   }
   if (error instanceof LocalMavisCronValidationError) {
     return failure(command, 'validation', error.message, { code: error.code });

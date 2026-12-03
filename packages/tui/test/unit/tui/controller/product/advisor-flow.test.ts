@@ -2,10 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { TuiAdvisor, TuiAdvisorSelection, TuiModel } from '../../../../../src/runtime/port.js';
 import {
+  createTuiCommandCatalog,
+  type TuiCommandContext,
+} from '../../../../../src/tui/commands/catalog.js';
+import {
   projectAdvisorRoster,
   TuiAdvisorFlow,
 } from '../../../../../src/tui/controller/product/advisor-flow.js';
+import { resolveTuiVisiblePresentation } from '../../../../../src/tui/controller/projection/visible-presentation.js';
 import { stripAnsi } from '../../../../../src/tui/rendering/text.js';
+import { TuiActivityLine } from '../../../../../src/tui/shell/activity-line.js';
+import { TranscriptStore } from '../../../../../src/tui/transcript/store.js';
+import { resolveTranscriptToolDefinition } from '../../../../../src/tui/transcript/tool-definitions.js';
 
 const waitFor: typeof vi.waitFor = (callback, options) =>
   vi.waitFor(callback, {
@@ -426,5 +434,105 @@ describe('projectAdvisorRoster', () => {
     expect(off?.thinkingConfig?.mode).toBe('forced_off');
     expect(off).not.toHaveProperty('effortOptions');
     expect(off).not.toHaveProperty('defaultEffort');
+  });
+});
+
+const BASE_COMMAND_CONTEXT: TuiCommandContext = {
+  hasSession: true,
+  hasParentSession: false,
+  managedTokenPresent: false,
+  queueEnabled: true,
+  hasLiveRun: false,
+  queuedCount: 0,
+  canRetry: false,
+  advisorAvailable: true,
+};
+
+describe('TUI /advisor catalog gating, invalid usage, transcript labels & activity line', () => {
+  it('registers /advisor in catalog with visibility gating and on/off completions', () => {
+    const catalog = createTuiCommandCatalog();
+    const cmd = catalog.commands.find((item) => item.name === 'advisor');
+    expect(cmd).toBeDefined();
+    expect(cmd?.category).toBe('Runtime');
+    expect(cmd?.argumentHint).toBe('[on | off]');
+    expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: true })).toBe(true);
+    expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: false })).toBe(false);
+    expect(cmd?.unavailableReason).toBe(
+      'The advisor is turned off (beta.advisor: false in config.yaml).',
+    );
+    const completions = cmd?.getArgumentCompletions?.('') ?? [];
+    expect(completions.map((item) => item.value)).toEqual(['on', 'off']);
+  });
+
+  it('warns on invalid /advisor usage arguments', async () => {
+    const harness = createHarness();
+
+    await harness.flow.show('bogus');
+
+    expect(harness.append).toHaveBeenCalledWith('Usage: /advisor [on | off]', 'warning');
+  });
+
+  it('renders advisor transcript labels and activity line with 35s max 5min note', () => {
+    const def = resolveTranscriptToolDefinition('advisor');
+    expect(def).toMatchObject({
+      runningAction: 'Consulting advisor',
+      completedAction: 'Consulted advisor',
+      failedAction: 'Advisor failed',
+    });
+
+    const store = new TranscriptStore();
+    store.upsert({
+      id: 'tool-adv-1',
+      kind: 'tool',
+      status: 'running',
+      turnId: 'turn-1',
+      title: 'advisor',
+      content: '',
+      createdAtMs: 10_000,
+    });
+
+    const presentation = resolveTuiVisiblePresentation({
+      snapshot: {
+        session: { sessionId: 's-1', agentName: 'mavis', workspaceDir: '/tmp/ws', status: 'running' },
+        sessions: [],
+        activeTurnId: 'turn-1',
+        status: 'running',
+      } as never,
+      connection: { phase: 'connected', generation: 1 },
+      surface: 'conversation',
+      currentLiveRunId: 'turn-1',
+      transcript: store,
+      runtimeQueuedCount: 0,
+      queueEnabled: true,
+      activePermission: false,
+      activeQuestionnaire: false,
+      compacting: false,
+      attachmentCount: 0,
+      version: '0.1.4',
+      workspace: '/tmp/ws',
+      selectedAdvisor: { enabled: true, providerId: 'openai', modelId: 'gpt-5' },
+    });
+
+    expect(presentation.activity.label).toBe('Consulting advisor · gpt-5');
+    expect(presentation.activity.note).toEqual({
+      text: 'max 5min · steering interrupts it',
+      afterMs: 35_000,
+    });
+
+    // Before 35s: no max 5min note.
+    let now = 20_000;
+    const line = new TuiActivityLine(presentation.activity, {
+      animate: false,
+      now: () => now,
+    });
+    const before = line.render(120).join('');
+    expect(before).toContain('Consulting advisor · gpt-5');
+    expect(before).not.toContain('max 5min');
+
+    // After 35s: max 5min note appears.
+    now = 46_000;
+    const after = line.render(120).join('');
+    expect(after).toContain('Consulting advisor · gpt-5');
+    expect(after).toContain('max 5min · steering interrupts it');
   });
 });

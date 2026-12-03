@@ -22,7 +22,7 @@ const argv = process.argv.slice(2);
 
 if (argv[0] === '--version') {
   if (env.FAKE_NCODE_VERSION_LOG) appendFileSync(env.FAKE_NCODE_VERSION_LOG, 'version\n');
-  process.stdout.write(`${env.FAKE_NCODE_VERSION ?? 'Ncode 0.1.2\nMCode 0.7.2\nPi 1.6.0'}\n`);
+  process.stdout.write(`${env.FAKE_NCODE_VERSION ?? 'Ncode 0.1.2\nMCode 0.8.0\nPi 1.8.0'}\n`);
   process.exit(0);
 }
 

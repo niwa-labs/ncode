@@ -2651,4 +2651,78 @@ describe('createContextStructurerExtension', () => {
     // No turn_end updateStageProgress call when stages is empty!
     expect(calls).toHaveLength(2);
   });
+
+  it('skips getSavedThinkerConfig and ignores after_tool_call/after_llm_call when disabled (raw/off)', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ baseDir: join(dir, 'structurer') });
+    let savedConfigReads = 0;
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      env: {},
+      getSavedThinkerConfig: () => {
+        savedConfigReads += 1;
+        return { model: 'minimax/MiniMax-M2.5', effort: 'low' };
+      },
+    });
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    ext.init({
+      on: (eventName: string, handler: (...args: unknown[]) => unknown) => {
+        handlers.set(eventName, handler);
+      },
+    } as never);
+
+    const beforeLlm = handlers.get('before_llm_call') as PiBeforeLlmCallHook;
+    const afterTool = handlers.get('after_tool_call') as (
+      input: unknown,
+      signal: unknown,
+      ctx: { sessionId: string; turnId: string },
+    ) => unknown;
+    const afterLlm = handlers.get('after_llm_call') as (input: unknown) => unknown;
+    const turnEnd = handlers.get('turn_end') as (event: unknown) => Promise<void>;
+
+    const u1 = { id: 'u1', role: 'user', content: 'hi', timestamp: 1000 } as unknown as AgentMessage;
+    const decision = await beforeLlm({
+      sessionId: 'sess-off',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [u1],
+      canonicalMessages: [u1],
+      model: fakeModel(),
+      streamFn: (() => {
+        throw new Error('streamFn must not be called when disabled');
+      }) as never,
+      thinkingLevel: 'off',
+    } as PiBeforeLlmCallHookInput);
+    expect(decision).toEqual({ type: 'continue' });
+    expect(savedConfigReads).toBe(0);
+
+    expect(
+      afterTool(
+        {
+          toolCall: { name: 'todowrite' },
+          args: { todos: [{ content: 'a', status: 'completed' }] },
+          isError: false,
+        },
+        undefined,
+        { sessionId: 'sess-off', turnId: 'turn-1' },
+      ),
+    ).toBeUndefined();
+    expect(
+      afterLlm({
+        sessionId: 'sess-off',
+        turnId: 'turn-1',
+        messages: [u1],
+      }),
+    ).toEqual({ type: 'continue' });
+    await expect(
+      turnEnd({
+        sessionId: 'sess-off',
+        turnId: 'turn-1',
+        agentName: 'main',
+        workspaceDir: dir,
+        reason: 'completed',
+      }),
+    ).resolves.toBeUndefined();
+    expect(savedConfigReads).toBe(0);
+  });
 });

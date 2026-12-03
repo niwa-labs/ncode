@@ -199,4 +199,32 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     expect(createRemoteRuntimeHost).not.toHaveBeenCalled();
     expect(createEmbeddedRuntimeHost).not.toHaveBeenCalled();
   });
+
+  it('--ptc stays on daemon rails in auto mode and routes getPtcMode/setPtcMode over cliService', async () => {
+    process.env['MCODE_SERVER_MODE'] = 'auto';
+    const getPtcMode = vi.fn(async () => ({ enabled: true, launchOverride: true }));
+    const setPtcMode = vi.fn(async (enabled: boolean) => enabled);
+    createRemoteRuntimeHost.mockResolvedValueOnce({
+      apiHost: { close: async () => undefined },
+      cliService: { getPtcMode, setPtcMode },
+      ready: Promise.resolve(),
+      connectionState: () => 'ready' as const,
+      onConnectionStateChange: () => () => undefined,
+      notifyAuthContextChanged: async () => undefined,
+      clientInstanceId: 'test-window-ptc',
+      socketPath: '/tmp/test.sock',
+    } as never);
+
+    const runtime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test', ptcLaunchOverride: true },
+      stubDeps() as never,
+    );
+    expect(createRemoteRuntimeHost).toHaveBeenCalledTimes(1);
+    expect(createEmbeddedRuntimeHost).not.toHaveBeenCalled();
+    expect(setPtcMode).toHaveBeenCalledWith(true, { launchOverride: true });
+    await expect(runtime.getPtcMode?.()).resolves.toEqual({ enabled: true, launchOverride: true });
+    await expect(runtime.setPtcMode?.(false)).resolves.toBe(false);
+    expect(setPtcMode).toHaveBeenLastCalledWith(false);
+    await runtime.host.apiHost.close();
+  });
 });

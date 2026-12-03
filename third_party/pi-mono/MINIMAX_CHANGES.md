@@ -5,9 +5,13 @@ This directory vendors `pi-mono` as source so MiniMax can patch, validate, and s
 ## Import baseline
 
 - Upstream: `https://github.com/earendil-works/pi.git` (the pi monorepo; the 0.79.x baseline was published as `pi-mono.git`, both share history)
-- Ref: `refs/heads/main`, commit `780bf31fcaeb252fa9b68df3964c735eae75bde3` (43 commits after v1.6.0)
-- Imported at: 2026-11-22
-- Previous baseline: v1.5.2, commit `b4afdddf44e059c67ccf5097e5317d913521b470`, imported 2026-11-11
+- Ref: `refs/tags/v1.8.0`, commit `867444aa64f64a5dd69efe74a620530fa5fd37ea`
+- Imported at: 2026-12-04
+- Previous baseline: v1.6.0+, commit `780bf31fcaeb252fa9b68df3964c735eae75bde3`, imported 2026-11-22
+
+## 2026-12-04 — Pi 1.8.0 rebaseline
+
+Rebased vendored `pi-mono` packages from `780bf31fcaeb252fa9b68df3964c735eae75bde3` to `v1.8.0` (`867444aa64f64a5dd69efe74a620530fa5fd37ea`), retaining NCode/MiniMax provider patches, model catalog entries, and workspace exports.
 
 ## 2026-11-22 — Pi 1.6.0 and subsequent main updates
 

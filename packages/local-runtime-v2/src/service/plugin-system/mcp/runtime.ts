@@ -4,6 +4,7 @@ import type {
 } from '../../turn-system/index.js';
 import { attachProgrammaticErrorRaw } from '@mavis/agent-core/tools';
 import {
+  describeMcpCallError,
   McpNameRegistry,
   pluginMcpNameKey,
   McpConnectionPool,
@@ -20,7 +21,6 @@ import {
   findMcpAuthRequiredError,
   type McpAuthRequiredError,
 } from '../../mcp/index.js';
-import { describeMcpCallError } from '../../mcp/tools/result-mapping.js';
 
 import type {
   PluginSnapshotDiagnostic,

@@ -64,11 +64,14 @@ export class TuiWorkspaceAccess {
     path?: string,
     signal?: AbortSignal,
   ): Promise<TuiWorkspaceFileEntry[]> {
-    const entries = await this.context.service('workspace.tree.list').listWorkspaceFileTree({
-      workspaceDir,
-      ...(path ? { path } : {}),
-      ...(signal ? { signal } : {}),
-    });
+    signal?.throwIfAborted();
+    const entries = await raceWithAbort(
+      this.context.service('workspace.tree.list').listWorkspaceFileTree({
+        workspaceDir,
+        ...(path ? { path } : {}),
+      }),
+      signal,
+    );
     return normalizeFileTreeEntries(entries);
   }
 
@@ -78,13 +81,16 @@ export class TuiWorkspaceAccess {
     limit = 20,
     signal?: AbortSignal,
   ): Promise<string[]> {
+    signal?.throwIfAborted();
     return [
-      ...(await this.context.service('workspace.search').searchWorkspaceFiles({
-        workspaceDir,
-        query,
-        limit,
-        ...(signal ? { signal } : {}),
-      })),
+      ...(await raceWithAbort(
+        this.context.service('workspace.search').searchWorkspaceFiles({
+          workspaceDir,
+          query,
+          limit,
+        }),
+        signal,
+      )),
     ];
   }
 
@@ -181,4 +187,25 @@ function readReviewStatus(value: unknown): { status?: TuiReviewStatus } {
   return typeof value === 'string' && REVIEW_STATUSES.has(value)
     ? { status: value as TuiReviewStatus }
     : {};
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }

@@ -182,7 +182,9 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
       result: Awaited<ReturnType<TuiAcpRuntime['steer']>>,
     ): acp.RequestError => {
       if (result.mode === 'activated') {
-        void result.completion.catch(() => undefined);
+        if (typeof result.completion?.catch === 'function') {
+          void result.completion.catch(() => undefined);
+        }
         return acp.RequestError.invalidParams(
           undefined,
           'Steering cannot activate a new Turn for an ACP prompt.',
@@ -464,7 +466,9 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
         throw error;
       }
       if (result.mode === 'activated') {
-        void result.completion.catch(() => undefined);
+        if (typeof result.completion?.catch === 'function') {
+          void result.completion.catch(() => undefined);
+        }
         throw noRunningTurn();
       }
       return { targetSessionId: params.targetSessionId, turnId: result.turnId, mode: result.mode };

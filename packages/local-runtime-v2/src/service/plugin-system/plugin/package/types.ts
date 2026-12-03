@@ -37,8 +37,6 @@ export interface PluginAppReference {
   readonly provider: string;
 }
 
-import type { McpOAuthConfig } from '../../../mcp/oauth/types.js';
-
 export interface PluginDeclaredTool {
   readonly name: string;
   readonly description?: string;
@@ -64,7 +62,6 @@ export interface PluginMcpServer {
   readonly resolvedServer: PluginResolvedMcpServer;
   readonly declaredTools: readonly PluginDeclaredTool[];
   readonly configJson: string;
-  readonly oauth?: McpOAuthConfig;
 }
 
 export interface PluginSkill {

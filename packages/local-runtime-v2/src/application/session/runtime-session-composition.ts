@@ -103,6 +103,9 @@ export interface RuntimeSessionCompositionInput {
   readonly locale?: () => string | undefined;
   /** Ш1: the runtime's single durable-history storage; present only in durable mode. */
   readonly durableHistory?: Parameters<typeof initializeSessionSystem>[0]['durableHistory'];
+  readonly sessionToolPolicy?: {
+    get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
+  };
 }
 
 export function createProductionSessionComposition(
@@ -150,6 +153,7 @@ export function createProductionSessionComposition(
     fileApi: createFileApiRuntime({ db: input.db, nowMs: input.nowMs, product: rawProduct.fileApi }),
     logger: input.logger,
     nowMs: input.nowMs,
+    ...(input.sessionToolPolicy ? { sessionToolPolicy: input.sessionToolPolicy } : {}),
   });
   const modelSystem = initializeModelSystem({
     config: input.modelConfig,

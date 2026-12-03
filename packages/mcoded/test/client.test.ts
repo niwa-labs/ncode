@@ -218,6 +218,54 @@ describe('McodedClient end-to-end', () => {
 		client.close();
 		void draining;
 	});
+
+	it('fires onReconnected with prior attempt count after a severed connection reconnects', async () => {
+		const rig = makeServerRig();
+		const client = rig.connect();
+		const reconnected: Array<{ attempts: number }> = [];
+		client.onReconnected((info) => reconnected.push(info));
+		await client.connect();
+		expect(reconnected).toEqual([]);
+
+		rig.sever(client);
+		await vi.waitFor(() => expect(reconnected).toHaveLength(1));
+		expect(reconnected[0]?.attempts).toBeGreaterThanOrEqual(1);
+		client.close();
+	});
+
+	it('watchSessionUsageCommits detaches the stream when AbortSignal aborts', async () => {
+		const rig = makeServerRig();
+		let sourceEnded = false;
+		rig.cli.watchSessionUsageCommits.mockImplementationOnce(
+			async function* (signal?: AbortSignal) {
+				yield 'commit-1';
+				await new Promise<void>((resolve) => {
+					if (signal?.aborted) {
+						resolve();
+						return;
+					}
+					signal?.addEventListener('abort', () => resolve(), { once: true });
+				});
+				sourceEnded = true;
+			},
+		);
+		const client = rig.connect();
+		await client.connect();
+		const remote = new RemoteCliService(client);
+		const controller = new AbortController();
+		const commits: string[] = [];
+		const iter = remote.watchSessionUsageCommits(controller.signal);
+		const first = await iter.next();
+		expect(first).toEqual({ done: false, value: 'commit-1' });
+		commits.push(first.value);
+
+		controller.abort();
+		const tail = await iter.next();
+		expect(tail.done).toBe(true);
+		expect(commits).toEqual(['commit-1']);
+		expect(sourceEnded).toBe(false);
+		client.close();
+	});
 });
 
 describe('McodedClient connect failure paths (auto-spawn honesty)', () => {

@@ -47,7 +47,7 @@ export {
   describeConfigNotice,
   type ConfigIssueLanguage,
 } from './config-issue-copy.js';
-export { acknowledgeConfigReset } from './config-issue-notice.js';
+export { acknowledgeConfigReset, formatConfigIssueNotice } from './config-issue-notice.js';
 export { configIssuesFingerprint, setConfigIssueReporter } from './config-file-state.js';
 export {
   CARRIED_CONFIG_STATE_FILES,
@@ -55,7 +55,7 @@ export {
   CONFIG_STATE_FILE,
   isConfigStateEntry,
 } from './config-state-paths.js';
-export { normalizePluginName } from './config-section-parsers.js';
+export { normalizePluginName, parsePluginsConfig } from './config-section-parsers.js';
 export {
   isPluginRecommendationPluginName,
   parsePluginRecommendationConfig,
@@ -123,7 +123,6 @@ export {
   DEFAULT_MODEL_PRESETS,
   isProposalEligibleAgent,
   parseSmartCleanupConfig,
-  parseAdvisorConfig,
   parseDefaultAdvisorConfig,
   parseDefaultThinkerConfig,
   readDefaultThinkerFromDisk,
@@ -229,16 +228,6 @@ export {
   resolveSessionsDbPath,
 } from './durable-paths.js';
 export type { DaemonControlRootOptions, DataDirProfileInference, ServerMode } from './durable-paths.js';
-export {
-  extractEnvVarReference,
-  inspectProviderSecret,
-  isEnvVarReference,
-  resolveProviderSecret,
-} from './provider-secret.js';
-export type {
-  ProviderSecretInspection,
-  ResolveProviderSecretInput,
-} from './provider-secret.js';
 export {
   isLegacyManagedMinimaxProvider,
   isManagedProviderBaseUrl,
@@ -378,6 +367,9 @@ export type {
 } from './session-tool-policy.js';
 export type {
   Config,
+  ConfigIssue,
+  ConfigIssueKind,
+  PluginsConfig,
   TelemetryConfig,
   EffortLevel,
   ThinkingConfig,
@@ -438,21 +430,6 @@ export {
   readExplicitBetaFeatureFromFile,
   resolveTuiTelemetryPolicy,
 } from './file-loader.js';
-export {
-  buildConfigNotice,
-  formatConfigIssue,
-  formatConfigIssueNotice,
-  resolveConfigNoticeLocale,
-} from './config-issues.js';
-export type {
-  ConfigIssue,
-  ConfigIssueKind,
-  ConfigNoticeBlock,
-  ConfigNoticeLocale,
-} from './config-issues.js';
-export { isConfigStateArtifactName } from './config-state.js';
-export { failClosedPluginsConfig, parsePluginsConfig } from './plugins-config.js';
-export type { PluginsConfig } from './plugins-config.js';
 export type { ConfigFileErrorCode, LoadConfigFromFileOptions } from './file-loader.js';
 export type {
   PermissionConfig,
@@ -468,11 +445,14 @@ export type {
 
 export {
   CONVERSATION_STOP_CONFIG_DEFAULTS,
+  parseConversationStopConfig,
   readConversationStopConfig,
 } from './conversation-config.js';
 export type {
   ConversationStopConfig,
   ConversationStopConfigRead,
+  ConversationStopReadFailure,
+  ConversationStopValueSource,
 } from './conversation-config.js';
 
 export { REQUEST_MEDIA_DEFAULTS, parseRequestMediaConfig } from './request-media-config.js';

@@ -757,7 +757,7 @@ export async function launchTui(
               captureShutdownFailure(incidentReporter, step, error);
               try {
                 process.stderr.write(
-                  `[minimax-code] ${step} cleanup failed: ${tuiErrorDiagnostic(error)}\n`,
+                  `[ncode] ${step} cleanup failed: ${tuiErrorDiagnostic(error)}\n`,
                 );
               } catch {
                 // The terminal may already be disconnected.

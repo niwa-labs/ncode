@@ -256,6 +256,8 @@ interface ObservedInternalTurn {
 	readonly requestId: string;
 	readonly sessionId: string;
 	readonly startedAtMs: number;
+	/** True when this turn belongs to the v1 adapter session and should mirror onto `this.stream`. */
+	readonly mirrorToStream: boolean;
 }
 
 /**
@@ -311,6 +313,8 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 	private observerTask: Promise<void> | undefined;
 	/** Observed internal turns awaiting their real terminal (busy input). */
 	private readonly internalTurnsById = new Map<string, ObservedInternalTurn>();
+	/** V2 owner sessions tracked via lifecycle events (for internal wake accounting). */
+	private readonly trackedV2Sessions = new Set<string>();
 
 	readonly events: AsyncIterable<LocalRuntimeAdapterEvent> = this.stream;
 
@@ -507,7 +511,21 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		this.observerTask = (async () => {
 			try {
 				for await (const event of events.watch(abort.signal)) {
+					if (event.type === 'session.created' && !event.payload.parentSessionId) {
+						this.trackedV2Sessions.add(event.payload.sessionId);
+						continue;
+					}
+					if (event.type === 'session.deleted') {
+						this.trackedV2Sessions.delete(event.payload.sessionId);
+						continue;
+					}
 					if (event.type === 'session.start') {
+						if (
+							event.payload.source === undefined ||
+							event.payload.source === 'queued-drain'
+						) {
+							this.trackedV2Sessions.add(event.payload.sessionId);
+						}
 						this.observeInternalTurnStart(event.payload);
 						continue;
 					}
@@ -538,7 +556,8 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		payload: Extract<GlobalEvent, { type: 'session.start' }>['payload'],
 	): void {
 		if (payload.source !== 'background-task-delivery') return;
-		if (payload.sessionId !== this.sessionId) return;
+		const isV1Session = payload.sessionId === this.sessionId;
+		if (!isV1Session && !this.trackedV2Sessions.has(payload.sessionId)) return;
 		const turnId = payload.turnId;
 		if (!turnId || this.internalTurnsById.has(turnId)) return;
 		const requestId = `background-delivery:${turnId}`;
@@ -547,8 +566,10 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 			requestId,
 			sessionId: payload.sessionId,
 			startedAtMs: Date.now(),
+			mirrorToStream: isV1Session,
 		});
 		log.info('internal-turn-started', { sessionId: payload.sessionId, turnId });
+		if (!isV1Session) return;
 		this.stream.push({
 			type: 'turn_started',
 			requestId,
@@ -593,6 +614,7 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		const observed = this.internalTurnsById.get(turnId);
 		if (!observed || observed.sessionId !== event.payload.sessionId) return;
 		this.internalTurnsById.delete(turnId);
+		if (!observed.mirrorToStream) return;
 		const base = {
 			requestId: observed.requestId,
 			sessionId: observed.sessionId,
@@ -858,6 +880,7 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		this.cli = undefined;
 		this.starting = undefined;
 		this.internalTurnsById.clear();
+		this.trackedV2Sessions.clear();
 		if (host) {
 			try {
 				await host.apiHost.close();

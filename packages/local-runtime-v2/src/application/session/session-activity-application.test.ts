@@ -15,12 +15,12 @@ import type { CronDefinitionRecord } from '../../service/cron/contracts.js';
 import { AppError } from '../errors.js';
 import type { LocalRuntimeBackgroundTaskView } from './process-local-application-contract.js';
 import {
-  ACTIVITY_PAGE_FULL_REF_ID,
-  ACTIVITY_TASK_LIMIT,
-  MAX_ACTIVITY_SESSIONS,
+  TASK_PAGE_FULL_REF as ACTIVITY_PAGE_FULL_REF_ID,
+  TASK_PAGE_LIMIT as ACTIVITY_TASK_LIMIT,
+  SESSION_ACTIVITY_MAX_SESSIONS as MAX_ACTIVITY_SESSIONS,
   SessionActivityApplication,
   type SessionActivityApplicationOptions,
-} from './session-activity-application.js';
+} from './activity-application.js';
 
 function makeSession(
   sessionId: string,

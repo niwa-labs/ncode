@@ -1,11 +1,10 @@
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 import type { ModelContextAssemblyCtx } from '@mavis/agent-runtime';
 import type { IModelCapabilities } from '@mavis/protocol';
-import type { ResolvedAgentCapabilities } from '@mavis/config';
+import { noBuiltinToolsFromEnv, type ResolvedAgentCapabilities } from '@mavis/config';
 import type { ResolvedAdvisorModel } from '../../../model-system/index.js';
 import type { LocalTurnAgentProfileFacts } from './local-turn-tool-catalog.js';
 import type { AgentHostTurnCapabilityView } from './turn-capability-lifecycle.js';
-import { readAdvisorBindingFromAgentConfig } from '../advisor/types.js';
 
 export interface LocalTurnToolCatalogSource {
   build(input: LocalTurnToolCatalogBuildInput): Promise<{
@@ -66,8 +65,9 @@ export function createLocalTurnToolCatalogInput(
     ...(modelCapabilities ? { modelCapabilities } : {}),
     ...(agentProfile ? { agentProfile } : {}),
     ...(desktopCapabilities ? { desktopCapabilities } : {}),
-    ...(readAdvisorBinding(context.agentConfig.advisor) ||
-    readAdvisorBindingFromAgentConfig(context.agentConfig)
+    ...(!noBuiltinToolsFromEnv(process.env) &&
+    process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS !== '1' &&
+    readAdvisorBinding(context.agentConfig.advisor)
       ? { advisorBound: true }
       : {}),
   };

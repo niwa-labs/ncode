@@ -291,10 +291,28 @@ async function createLocalRuntimeHostV2Internal(
   // session: this composition never starts a process, and a machine without
   // any Chrome executable fails the first Browser action with an honest setup
   // error instead of misconfiguring startup.
+  let ptcProcessOverride: boolean | undefined;
+  let ptcLaunchOverride = false;
+  const rawConfigGetter = options.configGetter;
+  const effectiveConfigGetter = rawConfigGetter
+    ? () => {
+        const cfg = rawConfigGetter();
+        if (ptcProcessOverride === undefined) return cfg;
+        return {
+          ...cfg,
+          beta: {
+            ...cfg?.beta,
+            runCode: ptcProcessOverride,
+          },
+        };
+      }
+    : undefined;
   const defaultBrowserProvider = resolveDefaultBrowserProvider(options);
-  const effectiveOptions: LocalRuntimeProductHostOptions = defaultBrowserProvider
-    ? { ...options, browserAdapter: defaultBrowserProvider }
-    : options;
+  const effectiveOptions: LocalRuntimeProductHostOptions = {
+    ...options,
+    ...(effectiveConfigGetter ? { configGetter: effectiveConfigGetter } : {}),
+    ...(defaultBrowserProvider ? { browserAdapter: defaultBrowserProvider } : {}),
+  };
   let agentOwner: AgentRuntimeOwner | undefined;
   let v1: V1CreatedLocalRuntimeHost | undefined;
   let legacyClose: (() => Promise<void>) | undefined;
@@ -515,6 +533,21 @@ async function createLocalRuntimeHostV2Internal(
           ...(ownerRuntime.background.storageSmartCleanup
             ? { storageSmartCleanup: ownerRuntime.background.storageSmartCleanup }
             : {}),
+          ptcMode: {
+            getPtcMode: () => ({
+              enabled:
+                ptcProcessOverride ??
+                rawConfigGetter?.()?.beta?.runCode === true,
+              launchOverride: ptcLaunchOverride,
+            }),
+            setPtcMode: (enabled, setOptions) => {
+              ptcProcessOverride = enabled;
+              if (setOptions?.launchOverride === true) {
+                ptcLaunchOverride = true;
+              }
+              return enabled;
+            },
+          },
         })
       : undefined;
 

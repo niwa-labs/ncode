@@ -93,7 +93,7 @@ export class TuiModelPicker implements Component, Focusable {
       };
       onAddProvider?: () => void;
       /**
-       * OUR UX extension (not upstream 0.7.2): provider deletion from the
+       * OUR UX extension: provider deletion from the
        * picker. Ctrl+D arms the focused custom-provider row, Enter confirms,
        * any cancel disarms; a rejection (for example the selected-provider
        * guard) renders as a warning banner.

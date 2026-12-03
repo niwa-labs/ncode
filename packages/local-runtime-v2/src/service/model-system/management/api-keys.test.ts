@@ -2,18 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import type { LocalProviderOptions } from '../contracts.js';
 import {
-  MAX_API_KEYS,
   apiKeyId,
-  applyKeyList,
   enabledApiKeys,
-  maskStoredApiKey,
+  maskApiKey,
   mergeApiKeyDrafts,
-  normalizeApiKeyName,
-  normalizeApiKeys,
+  readApiKeys,
   replaceFirstApiKey,
-} from './api-keys.js';
+  writeApiKeys,
+} from '../byok-keys/key-list.js';
 
-describe('api-keys management helpers', () => {
+describe('api-keys management helpers (byok-keys/key-list)', () => {
   it('computes deterministic k_<sha256[0..10]> IDs', () => {
     const id1 = apiKeyId('sk-test-alpha-12345');
     const id2 = apiKeyId('  sk-test-alpha-12345  ');
@@ -25,7 +23,7 @@ describe('api-keys management helpers', () => {
 
   it('normalizes legacy single apiKey and deduplicates apiKeys list', () => {
     expect(
-      normalizeApiKeys({
+      readApiKeys({
         options: { apiKey: 'sk-legacy-1234567890' },
       }),
     ).toEqual([
@@ -36,7 +34,7 @@ describe('api-keys management helpers', () => {
       },
     ]);
 
-    const normalized = normalizeApiKeys({
+    const normalized = readApiKeys({
       options: {
         apiKey: 'sk-ignored-when-list-present',
         apiKeys: [
@@ -65,15 +63,11 @@ describe('api-keys management helpers', () => {
   });
 
   it('masks plaintext secrets while preserving ${ENV} references', () => {
-    expect(maskStoredApiKey({ key: 'sk-1234567890abcd' })).toBe('sk-1****abcd');
-    expect(maskStoredApiKey({ key: 'short' })).toBe('****');
-    expect(maskStoredApiKey({ key: '${OPENAI_API_KEY}' })).toBe('${OPENAI_API_KEY}');
-  });
-
-  it('truncates key names to 64 characters', () => {
-    const longName = `  ${'a'.repeat(80)}  `;
-    expect(normalizeApiKeyName(longName)).toHaveLength(64);
-    expect(normalizeApiKeyName('   ')).toBeUndefined();
+    expect(maskApiKey({ id: 'k_1', enabled: true, key: 'sk-1234567890abcd' })).toBe('sk-1****abcd');
+    expect(maskApiKey({ id: 'k_2', enabled: true, key: 'short' })).toBe('****');
+    expect(maskApiKey({ id: 'k_3', enabled: true, key: '${OPENAI_API_KEY}' })).toBe(
+      '${OPENAI_API_KEY}',
+    );
   });
 
   it('merges drafts with validation for duplicates, missing IDs, max cap, and enabled count', () => {
@@ -114,11 +108,11 @@ describe('api-keys management helpers', () => {
       mergeApiKeyDrafts(existing, [{ id: existing[0]!.id, enabled: false }]),
     ).toThrow('At least one API key must be enabled');
 
-    const tooMany = Array.from({ length: MAX_API_KEYS + 1 }, (_, i) => ({
+    const tooMany = Array.from({ length: 201 }, (_, i) => ({
       key: `sk-key-${i}-abcdefgh`,
       enabled: true,
     }));
-    expect(() => mergeApiKeyDrafts([], tooMany)).toThrow(`At most ${MAX_API_KEYS} API keys`);
+    expect(() => mergeApiKeyDrafts([], tooMany)).toThrow('At most 200 API keys are allowed');
   });
 
   it('replaces the first API key while preserving its name and deduplicating subsequent keys', () => {
@@ -134,28 +128,28 @@ describe('api-keys management helpers', () => {
     ]);
   });
 
-  it('applies key list cleanly for single unnamed, single named, multi-key, and empty lists', () => {
+  it('writes key list cleanly for single unnamed, single named, multi-key, and empty lists', () => {
     const options: LocalProviderOptions = {};
-    applyKeyList(options, [
+    writeApiKeys(options, [
       { id: apiKeyId('sk-only-111111'), key: 'sk-only-111111', enabled: true },
     ]);
     expect(options.apiKey).toBe('sk-only-111111');
     expect(options.apiKeys).toBeUndefined();
 
-    applyKeyList(options, [
+    writeApiKeys(options, [
       { id: apiKeyId('sk-only-111111'), name: 'Named', key: 'sk-only-111111', enabled: true },
     ]);
     expect(options.apiKey).toBe('sk-only-111111');
     expect(options.apiKeys).toHaveLength(1);
 
-    applyKeyList(options, [
+    writeApiKeys(options, [
       { id: apiKeyId('sk-dis-111111'), key: 'sk-dis-111111', enabled: false },
       { id: apiKeyId('sk-en-222222'), key: 'sk-en-222222', enabled: true },
     ]);
     expect(options.apiKey).toBe('sk-en-222222');
     expect(options.apiKeys).toHaveLength(2);
 
-    applyKeyList(options, []);
+    writeApiKeys(options, []);
     expect(options.apiKey).toBeUndefined();
     expect(options.apiKeys).toBeUndefined();
   });

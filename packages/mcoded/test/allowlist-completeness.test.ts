@@ -46,11 +46,25 @@ function listTsFiles(dir: string): string[] {
 /** Method names invoked on a cliService-named receiver. */
 function grepDirectCliServiceCalls(files: string[]): Set<string> {
 	const found = new Set<string>();
-	const pattern = /\b(?:cliService|this\.cli)\.([a-zA-Z][a-zA-Z0-9_]*)\(/g;
+	const pattern = /\b(?:cliService|this\.cli)(?:\?\.)?\.([a-zA-Z][a-zA-Z0-9_]*)(?:\?\.)?\(/g;
 	for (const file of files) {
 		const source = readFileSync(file, 'utf8');
 		for (const match of source.matchAll(pattern)) {
 			found.add(match[1]!);
+		}
+	}
+	return found;
+}
+
+/** Nested namespace-getter calls like `cliService.pluginHookSessions?.endSession(...)`. */
+function grepNestedCliServiceCalls(files: string[]): Set<string> {
+	const found = new Set<string>();
+	const pattern =
+		/\b(?:cliService|this\.cli)(?:\?\.)?\.([a-zA-Z][a-zA-Z0-9_]*)(?:\?\.)?\.([a-zA-Z][a-zA-Z0-9_]*)(?:\?\.)?\(/g;
+	for (const file of files) {
+		const source = readFileSync(file, 'utf8');
+		for (const match of source.matchAll(pattern)) {
+			found.add(`${match[1]!}.${match[2]!}`);
 		}
 	}
 	return found;
@@ -86,6 +100,11 @@ describe('allowlist completeness vs packages/tui/src (arch §4.3.6)', () => {
 			if (!allowlist.has(method) && !exceptions.has(method)) missing.push(method);
 		}
 		expect(missing, `methods the TUI calls but the v2 wire does not carry: ${missing.join(', ')}`).toEqual([]);
+		const nestedCalls = [...grepNestedCliServiceCalls(files)];
+		expect(
+			nestedCalls,
+			`nested CliService getter calls cannot cross the flat RPC wire: ${nestedCalls.join(', ')}`,
+		).toEqual([]);
 	});
 
 	it('watchEvents is the ONLY exception (it rides subscribe, arch §4.3.6)', () => {

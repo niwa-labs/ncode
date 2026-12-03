@@ -1,15 +1,14 @@
 import type { StreamFn } from '@earendil-works/pi-agent-core';
-// pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry, not the
-// root index; compat re-exports the root surface plus the simple helpers.
 import {
   createAssistantMessageEventStream,
-  streamSimple,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
   type Model,
   type Api,
-} from '@earendil-works/pi-ai/compat';
+} from '@earendil-works/pi-ai';
+// Pi 1.8.0 exports streamSimple only via @earendil-works/pi-ai/compat.
+import { streamSimple } from '@earendil-works/pi-ai/compat';
 import {
   LLM_FIRST_EVENT_TIMEOUT_MS,
   LLM_FIRST_EVENT_TIMEOUT_ENV,

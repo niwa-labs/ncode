@@ -1,3 +1,4 @@
+import { noBuiltinToolsFromEnv } from '@mavis/config';
 import {
   formatModelKey,
   formatRuntimeModelIdentity,
@@ -6,6 +7,7 @@ import {
 } from '../../service/model-system/index.js';
 import type { SessionRecord } from '../../service/session-system/index.js';
 import {
+  ADVISOR_TOOL_NAME,
   buildLocalRequestPayloadTransform,
   readSessionAgentExecutionSnapshot,
   type ProductionAgentPreparation,
@@ -34,6 +36,9 @@ export interface AdvisorAgentProductDependencies {
   /** Records why a call found its model unavailable; the main model is only told that it is. */
   readonly logger: { warn(fields: Record<string, unknown>, message: string): void };
   readonly nowMs?: () => number;
+  readonly sessionToolPolicy?: {
+    get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
+  };
 }
 
 /**
@@ -75,10 +80,35 @@ export function withAdvisorAgentProduct(
     toolSources: {
       resolve: async (input) => {
         const base = await product.toolSources.resolve(input);
-        return input.toolsDisabled ? base : { ...base, nativeTools: [...base.nativeTools, tool] };
+        if (
+          input.toolsDisabled ||
+          input.noBuiltinTools === true ||
+          base.externalToolsOnly === true ||
+          noBuiltinToolsFromEnv(process.env)
+        ) {
+          return base;
+        }
+        const policy = dependencies.sessionToolPolicy?.get(input.session.sessionId);
+        if (policy && !policy.allow.has(ADVISOR_TOOL_NAME)) {
+          return base;
+        }
+        return { ...base, nativeTools: [...base.nativeTools, tool] };
       },
     },
-    normalExtensions: [createAdvisorExtension(captures), ...(product.normalExtensions ?? [])],
+    normalExtensions: [
+      createAdvisorExtension(captures, {
+        isEnabled: (sessionId) => {
+          if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
+          if (noBuiltinToolsFromEnv(process.env)) return false;
+          if (sessionId && dependencies.sessionToolPolicy) {
+            const policy = dependencies.sessionToolPolicy.get(sessionId);
+            if (policy && !policy.allow.has(ADVISOR_TOOL_NAME)) return false;
+          }
+          return true;
+        },
+      }),
+      ...(product.normalExtensions ?? []),
+    ],
   };
 }
 

@@ -178,7 +178,7 @@ describe('runTuiAcpCommand region switching and API key handling', () => {
     });
 
     expect(stderrText()).toContain(
-      '[minimax-code] Could not remember the account region for the next start: disk full\n',
+      '[ncode] Could not remember the account region for the next start: disk full\n',
     );
   });
 });

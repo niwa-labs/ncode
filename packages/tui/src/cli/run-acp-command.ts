@@ -209,7 +209,7 @@ export async function runTuiAcpCommand(
         // region default is lost.
         const message = error instanceof Error ? error.message : String(error);
         processRef.stderr.write(
-          `[minimax-code] Could not remember the account region for the next start: ${message}\n`,
+          `[ncode] Could not remember the account region for the next start: ${message}\n`,
         );
       }
     };

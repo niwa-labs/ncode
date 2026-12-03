@@ -1,7 +1,7 @@
 import { readImageEncodedContent } from '@mavis/agent-core/tools';
 import { describe, expect, it, vi } from 'vitest';
 
-// OUR vendor 1.5.2 has no ImageProcessorUnavailableError: it falls back to
+// Bundled Pi 1.8 has no ImageProcessorUnavailableError: it falls back to
 // in-process resizing internally, so a resizeImage throw means the image
 // processing runtime itself cannot load — the request-media pipeline maps
 // every throw to the processor-unavailable outcome.

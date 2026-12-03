@@ -483,6 +483,7 @@ export class TuiRemoteCliService {
       source: abortAwareSource(opened.source, ctx?.signal, {
         sessionId: sessionId ?? '',
         ...(req.turnId === undefined ? {} : { turnId: req.turnId }),
+        detachOnAbort: true,
         readyMs: this.reattachReadyMs,
         sleep: this.reattachSleep,
         resume: (afterCursor, afterMsgId) => this.reopenTurnStream(sessionId, afterCursor, afterMsgId, req.turnId),
@@ -587,7 +588,9 @@ export class TuiRemoteCliService {
     req: { id?: unknown; sessionId?: unknown } & Record<string, unknown>,
   ): Promise<unknown> {
     await this.attachBestEffort(sessionIdOf(req));
-    return await (this.remote.getSessionTree as (r: unknown) => Promise<unknown>)(req);
+    const response = await (this.remote.getSessionTree as (r: unknown) => Promise<unknown>)(req);
+    await this.attachSessionTreeChildren(response);
+    return response;
   }
 
   async listSessionInputSummaries(
@@ -672,6 +675,41 @@ export class TuiRemoteCliService {
       await this.listPendingPermissions({});
     } catch {
       // Same honesty: a failed refresh is retried by the next trigger.
+    }
+  }
+
+  private async attachSessionTreeChildren(response: unknown): Promise<void> {
+    if (!response || typeof response !== 'object') return;
+    const sessions = (response as { sessions?: unknown }).sessions;
+    if (!Array.isArray(sessions)) return;
+    for (const node of sessions) {
+      if (!node || typeof node !== 'object') continue;
+      const entry = node as {
+        session?: { sessionId?: unknown; parentSessionId?: unknown };
+        childSessions?: unknown;
+      };
+      const sessionId =
+        typeof entry.session?.sessionId === 'string' && entry.session.sessionId.length > 0
+          ? entry.session.sessionId
+          : undefined;
+      const parentSessionId =
+        typeof entry.session?.parentSessionId === 'string' && entry.session.parentSessionId.length > 0
+          ? entry.session.parentSessionId
+          : undefined;
+      if (sessionId && parentSessionId && this.attachedSessions.has(parentSessionId)) {
+        if (!this.attachedSessions.has(sessionId)) {
+          await this.attachBestEffort(sessionId);
+        }
+      }
+      if (!sessionId || !this.attachedSessions.has(sessionId)) continue;
+      if (!Array.isArray(entry.childSessions)) continue;
+      for (const child of entry.childSessions) {
+        if (!child || typeof child !== 'object') continue;
+        const childId = (child as { sessionId?: unknown }).sessionId;
+        if (typeof childId === 'string' && childId.length > 0 && !this.attachedSessions.has(childId)) {
+          await this.attachBestEffort(childId);
+        }
+      }
     }
   }
 
@@ -914,6 +952,8 @@ export class TurnStreamDetached extends Error {
 interface TurnReattachSeams {
   readonly sessionId: string;
   readonly turnId?: string;
+  /** Observer-only streams (resumeSession) detach instead of aborting the live turn. */
+  readonly detachOnAbort?: boolean;
   /** Bounded wait for the client's own reconnect to reach `ready`. */
   readonly readyMs: number;
   /** Re-opens `resumeSession` from a cursor (the daemon replays after it). */
@@ -934,8 +974,11 @@ function abortAwareSource(
   const sendAbort = (): void => {
     if (abortSent || signal === undefined) return;
     abortSent = true;
-    if (signal.reason instanceof TurnDeliveryRetired) activeStream.detach();
-    else void activeStream.abort().catch(() => undefined);
+    if (reattach.detachOnAbort || signal.reason instanceof TurnDeliveryRetired) {
+      activeStream.detach();
+    } else {
+      void activeStream.abort().catch(() => undefined);
+    }
   };
   signal?.addEventListener('abort', sendAbort, { once: true });
   const sleep = reattach.sleep ?? delayWithAbort;
@@ -984,7 +1027,12 @@ function abortAwareSource(
           yield frame;
         }
         const end = await current.ended;
-        if (signal?.reason instanceof TurnDeliveryRetired) return;
+        if (
+          signal?.aborted &&
+          (reattach.detachOnAbort || signal.reason instanceof TurnDeliveryRetired)
+        ) {
+          return;
+        }
         log.info('turn-stream-ended', {
           sessionId: reattach.sessionId, turnId: reattach.turnId, streamId: current.streamId,
           reason: end.reason, resumable: end.resumable, frames, skipped,

@@ -4,14 +4,16 @@ import type { ModelCacheData } from '../catalog/model-cache.js';
 import { MINIMAX_API_PROVIDER_ID } from '../identity.js';
 import { LocalModelProviderError } from '../contracts.js';
 import {
-  discoverUserModelsCandidate as discoverUserModelsCandidateOperation,
   saveUserModelProviderCandidate as saveUserModelProviderCandidateOperation,
-  testUserModelApiKey as testUserModelApiKeyOperation,
   testUserModelCandidate as testUserModelCandidateOperation,
-  unrestUserModelApiKey as unrestUserModelApiKeyOperation,
+  discoverUserModelsCandidate as discoverUserModelsCandidateOperation,
   updateUserModelParameters as updateUserModelParametersOperation,
 } from './service-candidate-operations.js';
-import { normalizeApiKeys } from './api-keys.js';
+import { readApiKeys } from '../byok-keys/key-list.js';
+import {
+  testUserModelApiKey as testUserModelApiKeyOperation,
+  unrestUserModelApiKey as unrestUserModelApiKeyOperation,
+} from '../byok-keys/operations.js';
 import {
   assertModelSelectable as assertModelSelectableOperation,
   discoverModels as discoverModelsOperation,
@@ -129,7 +131,7 @@ export class LocalModelProviderService {
     }
     assertProviderKeyRevealable(provider);
     if (input.keyId !== undefined) {
-      const entry = normalizeApiKeys(provider).find((item) => item.id === input.keyId);
+      const entry = readApiKeys(provider).find((item) => item.id === input.keyId);
       if (!entry) {
         throw new LocalModelProviderError(404, 'API key not found', 'API_KEY_NOT_FOUND');
       }

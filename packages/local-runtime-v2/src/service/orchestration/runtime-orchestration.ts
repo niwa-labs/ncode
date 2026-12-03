@@ -4,8 +4,6 @@ import type { ConversationId } from '@earendil-works/pi-durable';
 import type { Models } from '@earendil-works/pi-ai';
 import {
   CronJobBridge,
-  DurableBackgroundTaskStore,
-  DurableThreadGoalStore,
   OrchestrationHosts,
   openOrchestrationHarness,
   replaceRoster,
@@ -87,10 +85,6 @@ export interface RuntimeOrchestration {
   readonly foregroundLoop?: (sessionId: string) => typeof runAgentLoop;
   /** Host-intent ports (cron fire/nextFire registered by the cron composition). */
   readonly hosts: OrchestrationHosts;
-  /** Durable thread-goal store (v1 `SqliteThreadGoalStore` swap). */
-  readonly goals: DurableThreadGoalStore;
-  /** Durable background-task store (v1 `SqliteLocalBackgroundTaskStore` swap). */
-  readonly backgroundTasks: DurableBackgroundTaskStore;
   /** The cron wake bridge (durable WHEN of every cron job). */
   readonly cron: CronJobBridge;
   /** Delegation-supervisor adapter writer: replace the whole roster in one commit. */
@@ -132,16 +126,6 @@ export async function openRuntimeOrchestration(
   // OWN instance (a separately created OrchestrationHosts would be an orphan:
   // the wake/background definitions would fault with "no cron host bound").
   const hosts = harness.hosts;
-  const goals = new DurableThreadGoalStore({
-    harness,
-    conversationOfSession: options.conversationOfSession,
-    ...(options.nowMs !== undefined ? { now: options.nowMs } : {}),
-  });
-  const backgroundTasks = new DurableBackgroundTaskStore({
-    harness,
-    resolveConversation: requireResolved(options.conversationOfSession),
-    ...(options.nowMs !== undefined ? { now: options.nowMs } : {}),
-  });
   const cron = new CronJobBridge({ harness, hosts });
   log.info('runtime orchestration opened', {
     bridgedConversationId: options.storage.bridgedConversationId,
@@ -158,8 +142,6 @@ export async function openRuntimeOrchestration(
       }),
     } : {}),
     hosts,
-    goals,
-    backgroundTasks,
     cron,
     replaceRoster: (conversationId, members) => replaceRoster(harness, conversationId, members),
     rosterOf: (conversationId) => rosterOf(harness, conversationId),
@@ -179,17 +161,6 @@ export async function openRuntimeOrchestration(
   };
 }
 
-function requireResolved(resolve: ConversationOfSession): (sessionId: string) => Promise<ConversationId> {
-  return async (sessionId: string) => {
-    const conversationId = await resolve(sessionId);
-    if (conversationId === undefined) {
-      throw new Error(
-        `Session ${sessionId} is not mapped to a pi conversation (fail-closed conversation resolution)`,
-      );
-    }
-    return conversationId;
-  };
-}
 
 // ---------------------------------------------------------------------------
 // The runtime composition entry (services.ts Ш1 → orchestration → cron swap)

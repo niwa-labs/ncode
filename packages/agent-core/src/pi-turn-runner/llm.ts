@@ -1,14 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Agent, AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
-// pi 48c8f322: the simple-call helpers moved out of the pi-ai root index
-// into the `./compat` entry (compat re-exports the whole root surface).
-import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
 import {
-  streamSimple,
+  getCurrentSystemMessage,
   type CacheRetention,
   type ProviderHeaders,
   type SimpleStreamOptions,
-} from '@earendil-works/pi-ai/compat';
+} from '@earendil-works/pi-ai';
+// Pi 1.8.0 exports streamSimple only via @earendil-works/pi-ai/compat.
+import { streamSimple } from '@earendil-works/pi-ai/compat';
 import { withContentReviewErrorShield } from './content-review.js';
 import { LLM_REQUEST_TIMEOUT_MS } from './defaults.js';
 import {

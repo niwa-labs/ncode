@@ -12,6 +12,17 @@ export {
   sanitizePtcExecutionDetailsForSafety,
   type DesktopPtcTruncationVerdict,
 } from '../desktop/ptc-result-projection.js';
+export {
+  createPtcMavisTools,
+  PTC_MAVIS_RUN_CODE_NOTE,
+  readPtcMavisChildTarget,
+} from '../desktop/local-mavis-ptc.js';
+export {
+  isPtcMavisChildToolName,
+  isPtcMavisDirectCommand,
+  ptcMavisChildToolName,
+  ptcMavisRunCodeCall,
+} from '../desktop/local-mavis-commands.js';
 export { PTC_CHILD_FULL_OUTPUT_MAX_BYTES } from '../desktop/output-limit.js';
 export { normalizeMavisCommand } from '../shared/mavis-operation-classifier.js';
 /**

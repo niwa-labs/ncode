@@ -44,8 +44,8 @@ import {
   createTurnDiffsRetentionPolicy,
 } from '../../service/session-system/storage-retention.js';
 import {
-  createLogsRetentionPolicy,
-  createStorageRetention,
+  createLogRetentionPolicy,
+  createStorageRetentionRunner,
   validateProtectedSessionIds,
   type StorageRetentionPolicy,
 } from './index.js';
@@ -134,7 +134,7 @@ describe('storage retention registry', () => {
     const infos: Array<{ fields: Record<string, unknown>; message: string }> = [];
     const reclaimSpace = vi.fn(async () => ({ outcome: 'reclaimed' as const, freedBytes: 4096 }));
 
-    const registry = createStorageRetention({
+    const registry = createStorageRetentionRunner({
       nowMs: () => NOW_MS,
       readSettings: () => ({ logsDays: Number.NaN, turnDiffsDays: 5 }),
       reclaimSpace,
@@ -165,10 +165,10 @@ describe('storage retention registry', () => {
       },
     });
     registry.register({
-      name: 'manual_only',
+      name: 'llm_inspector',
       retention: { kind: 'manual' },
       run: async () => {
-        ran.push('manual_only');
+        ran.push('llm_inspector');
         return { deletedEntries: 1, deletedBytes: 64 };
       },
     });
@@ -191,14 +191,14 @@ describe('storage retention registry', () => {
 
     // Manual mode skips age settings, uses cutoffMs = nowMs, and runs manual policies.
     const manualSummaries = await registry.run(undefined, 'manual', ['sess-protected']);
-    expect(manualSummaries.map((s) => s.policy)).toEqual(['logs', 'turn_diffs', 'manual_only']);
+    expect(manualSummaries.map((s) => s.policy)).toEqual(['logs', 'turn_diffs', 'llm_inspector']);
     expect(manualSummaries.every((s) => s.outcome === 'ok')).toBe(true);
   });
 
   it('rejects duplicate registrations, registration after start, and invalid protectedSessionIds', async () => {
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
     const policy: StorageRetentionPolicy = {
-      name: 'p1',
+      name: 'logs',
       retention: { kind: 'manual' },
       run: async () => ({ deletedEntries: 0, deletedBytes: 0 }),
     };
@@ -207,7 +207,7 @@ describe('storage retention registry', () => {
     await registry.run();
     expect(() =>
       registry.register({
-        name: 'p2',
+        name: 'turn_diffs',
         retention: { kind: 'manual' },
         run: async () => ({ deletedEntries: 0, deletedBytes: 0 }),
       }),
@@ -226,11 +226,11 @@ describe('storage retention registry', () => {
   it('aborts cleanly before subsequent policies and skips space reclaim', async () => {
     const controller = new AbortController();
     const reclaimSpace = vi.fn(async () => ({ outcome: 'reclaimed' as const, freedBytes: 1024 }));
-    const registry = createStorageRetention({ nowMs: () => NOW_MS, reclaimSpace });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS, reclaimSpace });
     const secondRun = vi.fn(async () => ({ deletedEntries: 0, deletedBytes: 0 }));
 
     registry.register({
-      name: 'first',
+      name: 'logs',
       retention: { kind: 'manual' },
       run: async () => {
         controller.abort();
@@ -238,15 +238,15 @@ describe('storage retention registry', () => {
       },
     });
     registry.register({
-      name: 'second',
+      name: 'turn_diffs',
       retention: { kind: 'manual' },
       run: secondRun,
     });
 
     const summaries = await registry.run(controller.signal, 'manual');
     expect(summaries).toEqual([
-      { policy: 'first', outcome: 'partial', deletedEntries: 1, deletedBytes: 10, durationMs: 0 },
-      { policy: 'second', outcome: 'partial', deletedEntries: 0, deletedBytes: 0, durationMs: 0 },
+      { policy: 'logs', outcome: 'partial', deletedEntries: 1, deletedBytes: 10, durationMs: 0 },
+      { policy: 'turn_diffs', outcome: 'partial', deletedEntries: 0, deletedBytes: 0, durationMs: 0 },
     ]);
     expect(secondRun).not.toHaveBeenCalled();
     expect(reclaimSpace).not.toHaveBeenCalled();
@@ -273,8 +273,8 @@ describe('logs retention policy', () => {
     await setMtime(oldLog, NOW_MS - 10 * DAY_MS);
     await setMtime(freshLog, NOW_MS - 1 * DAY_MS);
 
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
-    registry.register(createLogsRetentionPolicy(dataDir));
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
+    registry.register(createLogRetentionPolicy(dataDir));
 
     const autoSummaries = await registry.run();
     expect(autoSummaries[0]?.outcome).toBe('ok');
@@ -325,7 +325,7 @@ describe('sqlite_backups retention policy and preview', () => {
     expect(preview.kept.map((item) => item.id)).toEqual([youngUnverifiedId]);
     expect(preview.removableBytes).toBeGreaterThan(0);
 
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
     registry.register(createSqliteBackupsRetentionPolicy({ dataDir }));
     const autoRun = await registry.run();
     expect(autoRun[0]?.outcome).toBe('ok');
@@ -348,7 +348,7 @@ describe('sqlite_backups retention policy and preview', () => {
     expect(verified.created).toBe(true);
     if (!verified.created) throw new Error('expected backup');
 
-    const manualRegistry = createStorageRetention({ nowMs: () => Date.now() + 1_000 });
+    const manualRegistry = createStorageRetentionRunner({ nowMs: () => Date.now() + 1_000 });
     manualRegistry.register(createSqliteBackupsRetentionPolicy({ dataDir }));
     const manualRun = await manualRegistry.run(undefined, 'manual');
     expect(manualRun[0]?.outcome).toBe('ok');
@@ -387,7 +387,7 @@ describe('turn_diffs retention policy with protectedSessionIds', () => {
       undoable: false,
     });
 
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
     registry.register(
       createTurnDiffsRetentionPolicy({
         pruneTurnDiffs: async (cutoffMs, batchSize, protectedIds) => {
@@ -472,7 +472,7 @@ describe('background_tasks retention policy', () => {
     await setMtime(join(freshOrphanDir, 'output.log'), NOW_MS - 1 * DAY_MS);
     await setMtime(freshOrphanDir, NOW_MS - 1 * DAY_MS);
 
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
     registry.register(createBackgroundTasksRetentionPolicy({ tasks, outputs }));
 
     const summaries = await registry.run(undefined, 'automatic', ['sess-protected']);
@@ -535,7 +535,7 @@ describe('history_mutation_receipts and legacy_history retention policies', () =
     const expiredUnpublished = await makeSessionReceipt('sess-a', 'op-pending', false, oldAt);
     const protectedPublished = await makeSessionReceipt('sess-protected', 'op-prot', true, oldAt);
 
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
     registry.register(createHistoryMutationReceiptsRetentionPolicy({ dataDir, ioLane }));
 
     const summaries = await registry.run(undefined, 'automatic', ['sess-protected']);
@@ -606,7 +606,7 @@ describe('history_mutation_receipts and legacy_history retention policies', () =
       })
       .run();
 
-    const registry = createStorageRetention({ nowMs: () => NOW_MS });
+    const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
     registry.register(createLegacyHistoryRetentionPolicy({ db: db.db, dataDir }));
 
     const summaries = await registry.run();
@@ -643,7 +643,7 @@ describe('background-runtime smartCleanup integration', () => {
     });
     cleanup.push(() => background.close());
     background.registerRetentionPolicy({
-      name: 'probe',
+      name: 'llm_inspector',
       retention: { kind: 'age', defaultValue: 1, unitMs: DAY_MS },
       run: ran,
     });
@@ -662,7 +662,7 @@ describe('background-runtime smartCleanup integration', () => {
     expect(preview.removable).toEqual([]);
     const manual = await background.storageSmartCleanup!.run();
     expect(ran).toHaveBeenCalledTimes(1);
-    expect(manual.some((summary) => summary.policy === 'probe' && summary.outcome === 'ok')).toBe(
+    expect(manual.some((summary) => summary.policy === 'llm_inspector' && summary.outcome === 'ok')).toBe(
       true,
     );
   });

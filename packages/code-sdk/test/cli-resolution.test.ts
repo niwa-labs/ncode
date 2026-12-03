@@ -146,7 +146,7 @@ describe('CLI version check', () => {
 
   it('checks the Ncode version in the banner instead of the bundled component versions', async () => {
     const cli = resolveCli({ bin: FAKE_NCODE, env: {} });
-    const components = 'MCode 0.7.2\nPi 1.6.0';
+    const components = 'MCode 0.8.0\nPi 1.8.0';
     await expect(
       checkCliVersion(cli, { FAKE_NCODE_VERSION: `Ncode ${MIN_CLI_VERSION}\n${components}` }),
     ).resolves.toBe(MIN_CLI_VERSION);

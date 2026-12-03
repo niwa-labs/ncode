@@ -71,8 +71,8 @@ import {
 } from './model-resolver-helpers.js';
 import { hasOpenPlatformThinkingVariants } from './openplatform-thinking.js';
 import { withByokErrorAttribution } from './byok-error-attribution.js';
-import { defaultByokKeyPool, type ResolvedPoolApiKey } from './byok-key-pool.js';
-import { createByokKeyRotationLifecycle } from './byok-key-rotation.js';
+import { defaultByokKeyPool, type ResolvedPoolApiKey } from '../byok-keys/key-pool.js';
+import { createByokKeyLifecycle } from '../byok-keys/key-lifecycle.js';
 import { withLocalDynamicMaxTokens } from './dynamic-max-tokens.js';
 import { resolveLocalRequestBodyBytes } from './file-api-capabilities.js';
 import { resolveLocalFileApiGatewayAuth } from './file-api-gateway-auth.js';
@@ -211,7 +211,7 @@ export class LocalModelResolver implements LocalModelResolverLike {
     return {
       ...resolved,
       ...(picked ? { apiKey: picked.value } : {}),
-      callLifecycle: createByokKeyRotationLifecycle({
+      callLifecycle: createByokKeyLifecycle({
         pool,
         providerKey: apiKeys.providerKey,
         providerName,

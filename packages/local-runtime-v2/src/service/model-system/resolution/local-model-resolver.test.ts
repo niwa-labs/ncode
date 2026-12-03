@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { streamSimple } from '@earendil-works/pi-ai/compat';
 import { hasThinkingPrefixBinding } from '@mavis/agent-core/pi-turn-runner';
 
-import { ByokKeyPool } from './byok-key-pool.js';
+import { ByokKeyPool } from '../byok-keys/key-pool.js';
 import { LocalModelResolver } from './local-model-resolver.js';
 import { lookupLocalModelLimits } from '../../../infra/config/model-catalog.js';
 import { OPENPLATFORM_THINKING_VARIANTS_CAPABILITY } from './openplatform-thinking.js';
@@ -22,7 +22,7 @@ import type {
   LocalModelsConfig,
 } from '../contracts.js';
 import type { LocalRuntimeAuthContext } from '../../../infra/config/auth-context.js';
-import { apiKeyId } from '../management/api-keys.js';
+import { apiKeyId } from '../byok-keys/key-list.js';
 
 const AGENT_CONFIG: IAgentConfig = {
   system_prompt: 'system',
@@ -2235,7 +2235,7 @@ describe('Google custom providers', () => {
     expect(first.callLifecycle).toBeDefined();
 
     // Rest key1 in the shared pool and confirm resolver now picks key2.
-    const { apiKeyId } = await import('../management/api-keys.js');
+    const { apiKeyId } = await import('../byok-keys/key-list.js');
     pool.restKey('pool', apiKeyId(key1), 'rate', { status: 429 });
     const second = await resolver.resolveModel({
       sessionId: 'pool-s1',

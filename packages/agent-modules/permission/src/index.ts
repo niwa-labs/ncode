@@ -116,13 +116,6 @@ export {
   readBashExpansion,
   type BashExpansion,
 } from './tools/bash-expansion.js';
-export {
-  POSIX_TRASH_EXECUTION,
-  withPosixTrashExecution,
-  readPosixTrashExecution,
-  rewritePosixRm,
-  type PosixTrashExecution,
-} from './tools/rm-shell-rewrite.js';
 export { powerShellCopyMoveIsAllowed } from './tools/powershell-copy-move.js';
 export { powerShellReadsAreAllowed } from './tools/powershell-read-only.js';
 export {
@@ -182,16 +175,6 @@ export type {
   PermissionApprovalRequest,
   PermissionEvaluation,
 } from './permission-core.js';
-
-export {
-  adaptLegacyPermissionResult,
-  evaluateLegacyPermission,
-} from './legacy-permission-adapter.js';
-export type {
-  LegacyAdapterInput,
-  LegacyEvaluationInput,
-  LegacyParserAdapterResult,
-} from './legacy-permission-adapter.js';
 
 // ── Cloud gateway gating ──
 export { shouldUseCloudClassify } from './classifier/cloud-classify-client.js';

@@ -21,7 +21,7 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   MCP_OAUTH_DISCOVERY_FAILED: "Couldn't discover this server's authorization settings.",
   MCP_OAUTH_METADATA_INVALID: 'The authorization server returned invalid or unsafe metadata.',
   MCP_OAUTH_PKCE_UNSUPPORTED: "The authorization server doesn't support PKCE (S256).",
-  MCP_OAUTH_REGISTRATION_FAILED: "Couldn't register MiniMax Code with the authorization server.",
+  MCP_OAUTH_REGISTRATION_FAILED: "Couldn't register NCode with the authorization server.",
   MCP_OAUTH_CALLBACK_PORT_IN_USE:
     'The configured callback port is in use. Free the port or change oauth.callbackPort.',
   MCP_OAUTH_ISSUER_MISMATCH: 'The authorization response came from an unexpected issuer.',

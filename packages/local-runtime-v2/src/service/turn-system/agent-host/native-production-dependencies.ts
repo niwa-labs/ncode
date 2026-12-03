@@ -1,6 +1,6 @@
 import { createAgentRuntime, type AgentExtension, type AgentRuntime } from '@mavis/agent-runtime';
 import { getLocalBashEnvironment } from '@mavis/agent-tools';
-import type { BuildPtcScriptRootsInput } from '@mavis/agent-tools/desktop';
+import type { PtcScriptDirectoryInput } from '@mavis/agent-tools/desktop';
 import type { ResolvedAgentCapabilities } from '@mavis/config';
 import type { CodemodeBetaFlags } from './codemode-gate.js';
 import type { PtcSessionStore } from './execution/ptc-session-store.js';
@@ -87,7 +87,7 @@ export interface NativeLocalTurnToolCatalogOptions {
   /** Optional PTC script root context resolver for `beta.ptcScripts`. */
   readonly resolvePtcScripts?: (
     input: LocalTurnToolCatalogBuildInput,
-  ) => BuildPtcScriptRootsInput | undefined;
+  ) => PtcScriptDirectoryInput | undefined;
   /** Optional persistent session store for `beta.ptcStore`. */
   readonly ptcSessionStore?: PtcSessionStore;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -359,7 +359,9 @@ async function buildToolCatalog(
     ...(options.beta ? { beta: options.beta() } : {}),
     ...(ptcScripts ? { ptcScripts } : {}),
     ...(options.ptcSessionStore ? { ptcSessionStore: options.ptcSessionStore } : {}),
-    ...(input.advisorBound ? { advisorBound: true } : {}),
+    ...(input.advisorBound && (!policy || policy.allow.has('advisor'))
+      ? { advisorBound: true }
+      : {}),
     ...toolCatalogBuildOptions(options, input),
     ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
     ...(policy ? { builtinToolServers: policy.servers } : {}),

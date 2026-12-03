@@ -121,7 +121,7 @@ export class TuiFeedbackService {
       draftId,
       description,
       diagnostics: [
-        { label: 'Client', value: `mcode ${cleanFeedbackText(this.options.appVersion)}` },
+        { label: 'Client', value: `ncode ${cleanFeedbackText(this.options.appVersion)}` },
         { label: 'Runtime', value: 'clean · cli' },
         {
           label: 'Platform',

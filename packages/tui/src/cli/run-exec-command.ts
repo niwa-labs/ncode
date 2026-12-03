@@ -144,6 +144,8 @@ export async function runTuiExecCommand(
           }
         : {},
     );
+    const effectiveServerMode =
+      invocation.noDaemon || externalToolsOnly ? 'off' : resolveTuiServerMode();
     processRef.exitCode = await runExec(
       {
         prompt: invocation.prompt,
@@ -168,7 +170,7 @@ export async function runTuiExecCommand(
         // §5.4 №20: only the process HOSTING the runtime owes the wake. In
         // daemon mode the mcoded daemon outlives this thin client and performs
         // the completion notice itself.
-        ownsBackgroundWake: resolveTuiServerMode() === 'off',
+        ownsBackgroundWake: effectiveServerMode === 'off',
       },
       {
         runtime: runtime.adapter,

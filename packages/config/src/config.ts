@@ -3,6 +3,7 @@ import { configFileSignature } from "./config-file-signature.js";
 import { createSectionFallback } from "./config-section-fallback.js";
 import { parseContextManagementConfig } from "./context-management-config.js";
 import {
+  acknowledgeConfigResetAt,
   fileSha256,
   reportConfigIssues,
   type ConfigFileWrite,
@@ -14,8 +15,11 @@ import {
   trackConfigFileLifecycle,
   withWholeFileFallback,
 } from "./config-file-state.js";
+import { configIssuesLostKinds } from "./config-issue-copy.js";
 import {
   parseNotificationsConfig,
+  parsePluginsConfig,
+  readableForbiddenPlugins,
   parseStartupRecoveryFault,
 } from "./config-section-parsers.js";
 import { parseConfigText } from "./comment-preserving-config-write.js";
@@ -56,11 +60,6 @@ import {
 } from "./runaway-guard-config.js";
 import fs from "node:fs";
 import { restrictConfigFileSync, writePrivateConfigFileSync } from "./private-config-file.js";
-import {
-  acknowledgeConfigStateIssues,
-  collectStateResetIssueFlags,
-} from "./config-state.js";
-import { acknowledgeConfigReset } from "./config-issue-notice.js";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
@@ -117,15 +116,6 @@ import {
   SKILL_EVOLVE_CONFIG_DEFAULTS,
   type SkillEvolveConfig,
 } from "./skill-evolve-config.js";
-import {
-  readConfigDocumentLenient,
-  type ConfigIssue,
-} from "./config-issues.js";
-import {
-  failClosedPluginsConfig,
-  parsePluginsConfig,
-  type PluginsConfig,
-} from "./plugins-config.js";
 import {
   REQUEST_MEDIA_DEFAULTS,
   parseRequestMediaConfig,
@@ -187,8 +177,6 @@ export {
   withEffectiveAdvisor,
 } from "./advisor-switch.js";
 export type { TuiConfig, TuiCustomStatusLineConfig } from "./tui-config.js";
-export type { ConfigIssue, ConfigIssueKind } from "./config-issues.js";
-export type { PluginsConfig } from "./plugins-config.js";
 export type { StorageRetentionConfig } from "./storage-retention-config.js";
 
 /** Set to `true` by esbuild during `pnpm build:npm`; undefined in dev (tsx). */
@@ -1243,6 +1231,29 @@ export interface Config extends WorktreeConfig, PtcConfigFields, AdvisorConfigFi
   configIssues: readonly ConfigIssue[];
 }
 
+export interface PluginsConfig {
+  forbidden: string[];
+  onlyOfficial?: boolean;
+}
+
+export type ConfigIssueKind =
+  | "unreadable"
+  | "invalid_yaml"
+  | "invalid_root"
+  | "invalid_section"
+  | "missing"
+  | "empty";
+
+export interface ConfigIssue {
+  kind: ConfigIssueKind;
+  section?: string;
+  line?: number;
+  code?: string;
+  fileInUse?: boolean;
+  failClosed?: boolean;
+  message: string;
+}
+
 export interface DefaultThinkerConfig {
   model?: string;
   thinking?: { effort: EffortLevel };
@@ -1856,7 +1867,7 @@ function syncManagedPresetBaseUrl(configPath: string): void {
     return;
   }
 
-  const { raw } = readConfigDocumentLenient(configPath);
+  const { raw } = readConfigFileForResolve(configPath);
   const { provider } = raw;
   if (
     provider == null ||
@@ -2194,10 +2205,11 @@ export function acknowledgeConfigIssues(
   configPath: string = getConfigPath(),
   issues?: readonly ConfigIssue[],
 ): void {
-  const flags = issues ? collectStateResetIssueFlags(issues) : { missing: true };
+  const flags: { missing?: boolean; empty?: boolean } = issues
+    ? configIssuesLostKinds(issues)
+    : { missing: true };
   if (!flags.missing && !flags.empty) return;
-  if (flags.missing) acknowledgeConfigReset(configPath, flags);
-  acknowledgeConfigStateIssues(configPath, flags);
+  acknowledgeConfigResetAt(configPath, flags);
   if (path.resolve(configPath) === path.resolve(getConfigPath())) {
     resetConfig();
   }
@@ -2424,7 +2436,7 @@ export function resolveConfigFromRaw(
     plugins: failClosed(
       "plugins",
       (source) => parsePluginsConfig(source.plugins),
-      () => failClosedPluginsConfig(raw.plugins),
+      () => ({ forbidden: readableForbiddenPlugins(raw.plugins), onlyOfficial: true }),
     ),
     pluginRecommendation: section("pluginRecommendation", (source) =>
       parsePluginRecommendationConfig(source),
@@ -2483,7 +2495,7 @@ export function resolveConfigFromRaw(
   };
   // An unreadable file also hides the plugin deny-list, so only official plugins may load.
   if (fileIssues.some((issue) => issue.failClosed)) {
-    config.plugins = failClosedPluginsConfig();
+    config.plugins = { forbidden: [], onlyOfficial: true };
   }
   return config;
 }
@@ -2655,21 +2667,12 @@ function parseSessionTitleConfig(
   };
 }
 
-// ── advisor & thinker config parsing ────────────────────────────
-
-export function parseAdvisorConfig(raw: Record<string, unknown>): AdvisorConfig {
-  const value = raw.advisor;
-  const enabled =
-    value != null && typeof value === "object" && !Array.isArray(value)
-      ? Reflect.get(value, "enabled")
-      : undefined;
-  return typeof enabled === "boolean" ? { enabled } : {};
-}
+// ── thinker config parsing ─────────────────────────────────────
 
 export function readDefaultThinkerFromDisk(): DefaultThinkerConfig | undefined {
   try {
     const configPath = getConfigPath();
-    const document = readConfigDocumentLenient(configPath);
+    const document = readConfigFileForResolve(configPath);
     return parseDefaultThinkerConfig(document.raw);
   } catch {
     return undefined;

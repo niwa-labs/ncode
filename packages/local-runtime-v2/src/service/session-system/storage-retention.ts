@@ -7,8 +7,8 @@ import { fileHistoryMigrations, legacyPiHistoryRows } from '../../infra/db/schem
 import { sessions } from '../../infra/db/schema/sessions.js';
 import type {
   StorageRetentionPolicy,
-  StorageRetentionPolicyControls,
-} from '../../infra/storage-retention/registry.js';
+  StorageRetentionRunControls,
+} from '../../infra/storage-retention/index.js';
 import type { SessionHistoryIoLane } from './messages/history/mutation/session-history-coordination.js';
 import {
   inspectHistoryMutationReceipt,
@@ -117,7 +117,7 @@ export function createTurnDiffsRetentionPolicy(options: {
     },
     run: async ({ cutoffMs, consumeEntry, yieldToOtherWriters, protectedSessionIds }) => {
       let deletedEntries = 0;
-      const protectedIds = [...protectedSessionIds];
+      const protectedIds = [...(protectedSessionIds ?? [])];
       for (;;) {
         if (!consumeEntry()) {
           return { deletedEntries, deletedBytes: 0, truncated: true };
@@ -321,7 +321,7 @@ export function createHistoryMutationReceiptsRetentionPolicy(options: {
 
 interface ReceiptWalkState {
   readonly ioLane: SessionHistoryIoLane;
-  readonly controls: StorageRetentionPolicyControls;
+  readonly controls: StorageRetentionRunControls & { readonly cutoffMs: number };
   deletedEntries: number;
   deletedBytes: number;
   truncated: boolean;
@@ -357,7 +357,7 @@ async function pruneSessionMutationReceipts(
   if (stagingDirs.length === 0) return;
   const sessionId = (await readSessionManifestIdentity(join(sessionDir, 'manifest.json')))
     ?.sessionId;
-  if (sessionId === undefined || state.controls.protectedSessionIds.has(sessionId)) return;
+  if (sessionId === undefined || state.controls.protectedSessionIds?.has(sessionId)) return;
   await state.ioLane.run(sessionId, async () => {
     for (const dirName of stagingDirs) {
       if (state.controls.shouldStop()) {
@@ -482,7 +482,7 @@ interface LegacyHistoryCandidate {
 
 async function pruneLegacyHistory(
   options: { readonly db: AppDb; readonly dataDir: string },
-  controls: StorageRetentionPolicyControls,
+  controls: StorageRetentionRunControls & { readonly cutoffMs: number },
 ): Promise<{ readonly deletedEntries: number; readonly deletedBytes: number; readonly truncated?: boolean }> {
   const legacyRows = createLegacyPiRowsPort(options.db);
   const hasLegacyTable = legacyRows.tableExists();
@@ -501,7 +501,7 @@ async function pruneLegacyHistory(
       if (!controls.consumeEntry()) {
         return { deletedEntries, deletedBytes, truncated: true };
       }
-      if (controls.protectedSessionIds.has(candidate.sessionId)) continue;
+      if (controls.protectedSessionIds?.has(candidate.sessionId)) continue;
       const cleaned = await pruneLegacyHistorySession(options.dataDir, candidate, legacyRows);
       deletedEntries += cleaned.entries;
       deletedBytes += cleaned.bytes;

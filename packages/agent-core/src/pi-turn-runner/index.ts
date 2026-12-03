@@ -112,14 +112,11 @@ export {
   SYSTEM_SLEEP_GAP_MS,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
   LLMRequestStoppedError,
-  ReplyLoopGuard,
   isEmptyResponse,
-  readStreamFailureCode,
   withLLMRetry,
   type LLMContextOverflowRecovery,
   type LLMFailedOverflowAttempt,
   type LLMCallErrorKind,
-  type LLMCallLifecycleDecision,
   type LLMCallLifecycleFailureInput,
   type LLMCallOutcome,
   type LLMCallScope,
@@ -139,8 +136,6 @@ export {
   type LLMRetryOptions,
   type LLMRetryPolicy,
   type LLMRetryStatus,
-  type LLMStreamFailureCode,
-  type ReplyLoopHit,
 } from './llm-retry.js';
 export { refusalCooldownMs } from './llm-retry-support.js';
 export {
@@ -210,15 +205,6 @@ export {
   hasThinkingPrefixBinding,
   type ModelThinkingPrefixBinding,
 } from './thinking-prefix-binding.js';
-export {
-  MAX_MEDIA_REJECTION_RETRIES,
-  MediaRejectionRegistry,
-  fingerprintMedia,
-  withMediaRejectionRetry,
-  type MediaKind,
-  type MediaRejectionRetryOptions,
-  type MediaRejectionVerdict,
-} from './media-rejection-retry.js';
 export {
   DEFAULT_MAX_IMAGES_PER_REQUEST,
   limitRequestImages,

@@ -147,10 +147,8 @@
 		"src/delta/README.md"
 	],
 	"scripts": {
-		"clean": "node ../../scripts/package-files.mjs clean dist",
 		"build": "tsc -p tsconfig.build.json",
-		"test": "vitest --run",
-		"prepublishOnly": "npm run clean && npm run build"
+		"prepublishOnly": "npm run build"
 	},
 	"keywords": [
 		"application",

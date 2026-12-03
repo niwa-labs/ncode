@@ -20,7 +20,7 @@ import type {
   ByokProviderPresetView,
 } from './contracts.js';
 import { LocalModelProviderService } from './management/service.js';
-import { defaultByokKeyPool } from './resolution/byok-key-pool.js';
+import { defaultByokKeyPool } from './byok-keys/key-pool.js';
 import { LocalModelResolver } from './resolution/local-model-resolver.js';
 
 export interface InitializeModelSystemOptions {

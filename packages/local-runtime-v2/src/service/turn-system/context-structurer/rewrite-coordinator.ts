@@ -27,7 +27,7 @@ import {
   type StructurerPersistedState,
 } from './structurer-session.js';
 
-const log = createLogger('mcode:context-structurer');
+const log = createLogger('ncode:context-structurer');
 
 export const CONTEXT_REWRITE_TAG = 'structured-context-rewrite';
 export const STAGE_PLAN_CUSTOM_TYPE = 'context_stage_plan';
@@ -870,16 +870,32 @@ export function createContextStructurerExtension(
       });
 
       pi.on('before_llm_call', async (hookInput) => {
-        const savedThinker = await deps.getSavedThinkerConfig?.();
         const sessionOverride = deps.getSessionStrategyOverride?.(hookInput.sessionId);
-        const config = resolveContextStructurerConfig(
+        const baseConfig = resolveContextStructurerConfig(
           hookInput.model.id,
           deps.env,
-          savedThinker,
+          undefined,
           sessionOverride,
         );
+        if (!baseConfig.enabled) {
+          sessionConfigBySession.set(hookInput.sessionId, baseConfig);
+          latestMessagesBySession.delete(hookInput.sessionId);
+          return { type: 'continue' };
+        }
+        const savedThinker = await deps.getSavedThinkerConfig?.();
+        const config = savedThinker
+          ? resolveContextStructurerConfig(
+              hookInput.model.id,
+              deps.env,
+              savedThinker,
+              sessionOverride,
+            )
+          : baseConfig;
         sessionConfigBySession.set(hookInput.sessionId, config);
-        if (!config.enabled) return { type: 'continue' };
+        if (!config.enabled) {
+          latestMessagesBySession.delete(hookInput.sessionId);
+          return { type: 'continue' };
+        }
         const initialUserIdx = hookInput.canonicalMessages.findIndex(isUserMessage);
         const initialUserMsg =
           initialUserIdx >= 0 ? hookInput.canonicalMessages[initialUserIdx] : undefined;
@@ -1311,6 +1327,8 @@ export function createContextStructurerExtension(
       // Track Worker #1 TodoWrite outcomes: if Worker closes all tasks via tool, we fast-forward
       // stage progress to 100% at turn_end without spending an extra Thinker LLM call.
       pi.on('after_tool_call', (input, _signal, ctx) => {
+        const config = sessionConfigBySession.get(ctx.sessionId);
+        if (!config?.enabled) return undefined;
         if (input.isError) return undefined;
         const toolName = input.toolCall?.name;
         if (!toolName || !TODO_WRITE_TOOL_RE.test(toolName)) return undefined;
@@ -1335,6 +1353,11 @@ export function createContextStructurerExtension(
       // Capture the latest transcript projection including the final assistant response so
       // `turn_end` has the complete chain of actions to push into Thinker.
       pi.on('after_llm_call', (hookInput) => {
+        const config = sessionConfigBySession.get(hookInput.sessionId);
+        if (!config?.enabled) {
+          latestMessagesBySession.delete(hookInput.sessionId);
+          return { type: 'continue' };
+        }
         if (Array.isArray(hookInput.messages) && hookInput.messages.length > 0) {
           latestMessagesBySession.set(hookInput.sessionId, [...hookInput.messages]);
         }
@@ -1353,12 +1376,14 @@ export function createContextStructurerExtension(
           reason.includes('fail')
         ) {
           toolTodosClosedBySession.delete(event.sessionId);
+          latestMessagesBySession.delete(event.sessionId);
           return;
         }
 
         const lastCtx = lastTurnContextBySession.get(event.sessionId);
         const finalMessages =
           latestMessagesBySession.get(event.sessionId) ?? lastCtx?.hookInput.canonicalMessages;
+        latestMessagesBySession.delete(event.sessionId);
         const toolTodoState = toolTodosClosedBySession.get(event.sessionId);
         toolTodosClosedBySession.delete(event.sessionId);
         if (!lastCtx || !lastCtx.config.enabled || !finalMessages || finalMessages.length === 0) {
@@ -1426,14 +1451,23 @@ export function createContextStructurerExtension(
           const formatted = formatMessagesDeltaForStructurer(finalMessages, ingestStartIdx, endIdx);
           if (!formatted.text.trim()) return;
 
-          const savedThinker = await deps.getSavedThinkerConfig?.();
           const sessionOverride = deps.getSessionStrategyOverride?.(event.sessionId);
-          const freshConfig = resolveContextStructurerConfig(
+          const baseFreshConfig = resolveContextStructurerConfig(
             lastCtx.hookInput.model.id,
             deps.env,
-            savedThinker,
+            undefined,
             sessionOverride,
           );
+          if (!baseFreshConfig.enabled || baseFreshConfig.stages === 'off') return;
+          const savedThinker = await deps.getSavedThinkerConfig?.();
+          const freshConfig = savedThinker
+            ? resolveContextStructurerConfig(
+                lastCtx.hookInput.model.id,
+                deps.env,
+                savedThinker,
+                sessionOverride,
+              )
+            : baseFreshConfig;
           if (!freshConfig.enabled || freshConfig.stages === 'off') return;
 
           const resolvedOverride =

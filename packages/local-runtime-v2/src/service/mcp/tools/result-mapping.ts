@@ -227,61 +227,6 @@ function nonemptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-export type McpCallErrorRaw =
-  | { readonly code: number; readonly message: string; readonly data?: unknown }
-  | { readonly name?: string; readonly message?: string; readonly code?: string };
-
-const MAX_CALL_ERROR_CAUSE_DEPTH = 4;
-
-/**
- * Describes why an MCP tool call failed below the tool itself, for PTC
- * `error.raw` and structured error reporting.
- */
-export function describeMcpCallError(error: unknown): McpCallErrorRaw | undefined {
-  const chain: object[] = [];
-  let current: unknown = error;
-  while (
-    current !== null &&
-    typeof current === 'object' &&
-    chain.length < MAX_CALL_ERROR_CAUSE_DEPTH
-  ) {
-    if (chain.includes(current)) break;
-    chain.push(current);
-    current = Reflect.get(current, 'cause');
-  }
-  const innermost = chain.at(-1);
-  if (innermost === undefined) return undefined;
-  const rpc = chain.find((entry) => Number.isInteger(Reflect.get(entry, 'code')));
-  if (rpc) {
-    const code = Reflect.get(rpc, 'code') as number;
-    const rawMessage = Reflect.get(rpc, 'message');
-    const message = typeof rawMessage === 'string' ? rawMessage : '';
-    const data = Reflect.get(rpc, 'data');
-    return {
-      code,
-      message: message.startsWith(`MCP error ${code}: `)
-        ? message.slice(`MCP error ${code}: `.length)
-        : message,
-      ...(data === undefined ? {} : { data }),
-    };
-  }
-  const code = chain
-    .map((entry) => {
-      const value = Reflect.get(entry, 'code');
-      return typeof value === 'string' ? value : undefined;
-    })
-    .find((value) => value);
-  const rawName = Reflect.get(innermost, 'name');
-  const rawMessage = Reflect.get(innermost, 'message');
-  const name = typeof rawName === 'string' ? rawName : undefined;
-  const message = typeof rawMessage === 'string' ? rawMessage : undefined;
-  return {
-    ...(name ? { name } : {}),
-    ...(message !== undefined ? { message } : {}),
-    ...(code ? { code } : {}),
-  };
-}
-
 export function localMcpCallFailureResult(error: unknown): LocalMcpCallResult {
   const message = error instanceof Error ? error.message : String(error);
   return {

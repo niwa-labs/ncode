@@ -275,18 +275,18 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   }
 
   markNextPluginHookSessionStart(sessionId: string, source: 'clear'): void {
-    this.cliService.pluginHookSessions?.markNextSessionStart(sessionId, source);
+    void this.cliService.markNextPluginHookSessionStart?.(sessionId, source)?.catch(() => undefined);
   }
 
   async abortPluginHookSessionTurn(
     sessionId: string,
     _abortSession?: (executionSessionId: string) => Promise<unknown>,
   ): Promise<void> {
-    await this.cliService.pluginHookSessions?.abortSessionTurn(sessionId);
+    await this.cliService.abortPluginHookSessionTurn?.(sessionId);
   }
 
   async endPluginHookSession(sessionId: string, reason: 'clear' | 'resume_other'): Promise<void> {
-    await this.cliService.pluginHookSessions?.endSession(sessionId, reason);
+    await this.cliService.endPluginHookSession?.(sessionId, reason);
   }
 
   steer(input: ConversationSteerInput): Promise<ConversationSteerResult> {

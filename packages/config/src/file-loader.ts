@@ -1,9 +1,16 @@
 import fs from 'node:fs';
 import yaml from 'js-yaml';
 
-import { prepareConfigFileForRead, resolveConfigFromRaw, type Config } from './config.js';
-import { readConfigDocumentLenient, type ConfigIssue } from './config-issues.js';
-import { inspectPendingConfigStateIssues } from './config-state.js';
+import {
+  prepareConfigFileForRead,
+  resolveConfigFromRaw,
+  type Config,
+  type ConfigIssue,
+} from './config.js';
+import {
+  inspectPendingConfigFileIssues,
+  readConfigFileForResolve,
+} from './config-file-state.js';
 import { readTelemetryConsent } from './telemetry-policy.js';
 
 export type ConfigFileErrorCode =
@@ -106,11 +113,11 @@ export function loadConfigFromFile(configPath: string, options: LoadConfigFromFi
  */
 export function inspectConfigIssues(configPath: string, dataDir: string): ConfigIssue[] {
   try {
-    const document = readConfigDocumentLenient(configPath);
-    const stateIssues = inspectPendingConfigStateIssues(configPath, document);
+    const file = readConfigFileForResolve(configPath);
+    const stateIssues = inspectPendingConfigFileIssues(configPath, file);
     return [
-      ...resolveConfigFromRaw(document.raw, dataDir, {
-        fileIssues: [...stateIssues, ...document.issues],
+      ...resolveConfigFromRaw(file.raw, dataDir, {
+        fileIssues: [...stateIssues, ...file.issues],
       }).configIssues,
     ];
   } catch {

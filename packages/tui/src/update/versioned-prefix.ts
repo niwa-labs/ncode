@@ -207,7 +207,7 @@ function withStableToolchain(
 
 function assertReleaseKey(releaseKey: string): void {
   if (!RELEASE_KEY_PATTERN.test(releaseKey)) {
-    throw new Error(`Invalid MCode release key: ${releaseKey}`);
+    throw new Error(`Invalid NCode release key: ${releaseKey}`);
   }
 }
 

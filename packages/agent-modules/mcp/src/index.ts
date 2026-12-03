@@ -5,6 +5,7 @@ export {
   type McpConnectionPoolOptions,
   type McpServerLookup,
 } from './runtime/connection-pool.js';
+export { describeMcpCallError, type McpCallErrorRaw } from './runtime/call-error.js';
 export {
   type McpAuthChallenge,
   type McpAuthRequiredListener,

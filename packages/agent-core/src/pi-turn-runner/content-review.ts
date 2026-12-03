@@ -16,11 +16,12 @@
  */
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import {
-  streamSimple,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
-} from '@earendil-works/pi-ai/compat';
+} from '@earendil-works/pi-ai';
+// Pi 1.8.0 exports streamSimple only via @earendil-works/pi-ai/compat.
+import { streamSimple } from '@earendil-works/pi-ai/compat';
 
 /** action=4 时同一次模型调用默认最多重发几次（沿用 outputSafetyMaxRegenerations）。 */
 export const DEFAULT_CONTENT_REVIEW_MAX_REGENERATIONS = 3;

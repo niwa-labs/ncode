@@ -451,6 +451,45 @@ export function trackConfigFileLifecycle(
 }
 
 /**
+ * Read-only check for `missing` / `empty` state issues without mutating
+ * `.config-state.json` or `.config-reset-pending`. Used by `inspectConfigIssues`.
+ */
+export function inspectPendingConfigFileIssues(
+  configPath: string,
+  file: ConfigFileRead,
+): ConfigIssue[] {
+  const state = readConfigFileState(configPath);
+  const afterSha256 = file.sha256;
+  const exists = file.exists;
+  const readable = file.issues.length === 0;
+  const empty = exists && readable && Object.keys(file.raw).length === 0;
+  const userContent =
+    afterSha256 !== undefined && !empty && afterSha256 !== state.generatedSha256;
+  const pendingToken = resetPendingToken(configPath);
+  const pending =
+    pendingToken !== undefined &&
+    !(pendingToken !== '' && pendingToken === state.acknowledgedReset) &&
+    !(userContent && afterSha256 === state.lastUserSha256);
+
+  const unrecordedNow = unrecordedAcknowledgements.get(configPath);
+  const shownHere =
+    unrecordedNow !== undefined &&
+    (unrecordedNow.token === undefined || unrecordedNow.token === pendingToken);
+  if (shownHere) return [];
+
+  if (empty && state.hadUserSettings && !state.emptyAcknowledged) {
+    return [EMPTY_CONFIG_ISSUE];
+  }
+  if (pending) {
+    return [userContent ? { ...MISSING_CONFIG_ISSUE, fileInUse: true } : MISSING_CONFIG_ISSUE];
+  }
+  if (!exists && state.hadUserSettings) {
+    return [MISSING_CONFIG_ISSUE];
+  }
+  return [];
+}
+
+/**
  * An interactive host showed these lost-settings issues. A deletion then counts
  * as a fresh start, so settings the user adds later are tracked again. An empty
  * file stays quiet until the user adds settings again; deleting it afterwards is

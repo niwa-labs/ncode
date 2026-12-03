@@ -25,11 +25,10 @@
 		"THIRD_PARTY_NOTICES"
 	],
 	"scripts": {
-		"clean": "node ../../scripts/package-files.mjs clean dist",
 		"build": "tsc -p tsconfig.build.json",
 		"test": "vitest --run",
 		"bench": "node --expose-gc test/bench/all.ts",
-		"prepublishOnly": "npm run clean && npm run build"
+		"prepublishOnly": "npm run build"
 	},
 	"keywords": [
 		"json-schema",

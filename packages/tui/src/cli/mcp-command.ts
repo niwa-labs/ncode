@@ -414,6 +414,7 @@ async function createMcpCommandContext(
     workspaceDir,
     version,
     surface: 'headless',
+    managementSurface: true,
     ...(lane ? { lane } : {}),
   });
   return {

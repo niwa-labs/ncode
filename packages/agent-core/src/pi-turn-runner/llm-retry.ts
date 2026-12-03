@@ -37,6 +37,7 @@ import {
   type LLMReplyLoopTrip,
 } from './llm-reply-loop-guard.js';
 import { withLLMStreamFailure, type LLMStreamFailureKind } from './llm-stream-failure.js';
+import type { LLMNetworkRecovery } from './network-recovery.js';
 import {
   type RetryBudget,
   abortError,
@@ -69,17 +70,11 @@ import {
 
 export { isEmptyReply as isEmptyResponse } from './llm-retry-support.js';
 export { LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE } from './llm-stream-failure.js';
-export {
-  ReplyLoopGuard,
-  readStreamFailureCode,
-  type LLMStreamFailureCode,
-  type ReplyLoopHit,
-} from './reply-loop-guard.js';
+export type { LLMNetworkRecovery } from './network-recovery.js';
 export type {
   LLMCallFailure as LLMCallLifecycleFailureInput,
   LLMCallLease,
   LLMCallLifecycle,
-  LLMCallRetryDecision as LLMCallLifecycleDecision,
 } from './llm-call-lifecycle.js';
 
 function isByokProvider(provider: string): boolean {
@@ -239,30 +234,6 @@ export interface LLMRetryEvent {
   /** Set on `waiting` while the device is offline; such waits never consume `maxRetries`. */
   waitingFor?: 'network';
   error?: LLMRetryError;
-}
-
-/**
- * Host view of device connectivity. The retry layer only asks whether a
- * retryable network failure means the device itself is offline, and wakes
- * early on resume and online hints; probing, sleep detection and watching the
- * network stay with the host.
- */
-export interface LLMNetworkRecovery {
-  /** Longest offline period one logical call waits through before it fails. */
-  readonly maxOfflineWaitMs: number;
-  /** A provider answered at this endpoint, so the device has reached it before. */
-  markReachable(baseUrl: string): void;
-  /** Whether a retryable network failure at this endpoint means the device is offline. */
-  isOffline(baseUrl: string, signal?: AbortSignal): Promise<boolean>;
-  /** Subscribe to system resume hints; returns the unsubscribe. */
-  onResume(listener: () => void): () => void;
-  /**
-   * Subscribe to hints that the device has a network again; returns the
-   * unsubscribe. An offline wait retries at once on one instead of sleeping
-   * out its backoff, and keeps its offline window, so a network that keeps
-   * flapping still ends the call.
-   */
-  onOnline(listener: () => void): () => void;
 }
 
 /** Raw provider token buckets from the final attempt of a successful call. */

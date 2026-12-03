@@ -15,7 +15,6 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import type {
   AgentContext,
   AgentMessage,
@@ -24,7 +23,13 @@ import type {
   StreamFn,
   ThinkingLevel,
 } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage, Model, TranscriptContext, Usage } from '@earendil-works/pi-ai';
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Model,
+  type TranscriptContext,
+  type Usage,
+} from '@earendil-works/pi-ai';
 import { Type } from '@sinclair/typebox';
 
 import { PiTurnRunner } from '../../../src/pi-turn-runner/pi-turn-runner.js';

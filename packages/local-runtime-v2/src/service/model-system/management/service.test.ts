@@ -16,7 +16,7 @@ import { LocalModelCache } from '../catalog/model-cache.js';
 import { MINIMAX_API_DEFAULT_BASE_URL, minimaxApiModels } from '../catalog/minimax-api.js';
 import { listLocalRuntimeModels } from '../catalog/catalog.js';
 import { LocalModelProviderError, LocalModelProviderService } from './service.js';
-import { ByokKeyPool } from '../resolution/byok-key-pool.js';
+import { ByokKeyPool } from '../byok-keys/key-pool.js';
 
 const RAW_KEY = 'sk-user-minimax-key-12345678';
 const CUSTOM_KEY = 'sk-custom-key-abcdefgh';

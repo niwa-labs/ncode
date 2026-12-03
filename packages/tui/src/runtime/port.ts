@@ -509,8 +509,6 @@ export interface TuiAdvisor {
   readonly contextLimit?: number;
 }
 
-export type TuiAdvisorState = TuiAdvisor;
-
 export interface TuiAccountStatusOptions {
   /** Inspect the model selected for this invocation without changing saved configuration. */
   readonly model?: TuiModelSelection;
@@ -921,8 +919,6 @@ export interface TuiDelegationStopOptions {
    */
   targetSessionId?: string;
 }
-
-export type TuiStopDelegationOptions = TuiDelegationStopOptions;
 
 export interface TuiDelegationPort {
   getDelegationSnapshot(rootSessionId: string): Promise<TuiDelegationSnapshot>;

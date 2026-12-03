@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolveProviderCredential } from '@mavis/config';
 
 import {
@@ -5,7 +6,6 @@ import {
   type ApiKeyDraftView,
   type LocalCustomProviderConfig,
 } from '../contracts.js';
-import { apiKeyId } from '../management/api-keys.js';
 import { assertValidRawApiKey } from '../management/service-input.js';
 import { maskSecret } from '../secret.js';
 
@@ -25,8 +25,10 @@ export interface StoredApiKey {
 const BYOK_API_KEY_LIMIT = 200;
 const NAME_LIMIT = 64;
 
-/** Re-export the canonical key ID derivation from `management/api-keys.ts`. @internal */
-export { apiKeyId };
+/** Deterministic key ID derived from the trimmed raw key. */
+export function apiKeyId(rawKey: string): string {
+  return `k_${createHash('sha256').update(rawKey.trim()).digest('hex').slice(0, 10)}`;
+}
 
 /** Splits pasted text into keys on newlines, commas and spaces. @internal */
 export function splitApiKeys(text: string): string[] {

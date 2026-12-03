@@ -115,6 +115,8 @@ export const REMOTE_CLI_METHODS = [
 	'setPromptSuggestionEnabled',
 	'getPtcEnabled',
 	'setPtcEnabled',
+	'getPtcMode',
+	'setPtcMode',
 	'getAdvisorEnabled',
 	'setAdvisorEnabled',
 	'listModels',
@@ -177,6 +179,10 @@ export const REMOTE_CLI_METHODS = [
 	'testUserModel',
 	'testUserModelApiKey',
 	'unrestUserModelApiKey',
+	// Plugin hook session lifecycle
+	'markNextPluginHookSessionStart',
+	'abortPluginHookSessionTurn',
+	'endPluginHookSession',
 ] as const satisfies readonly (keyof CliService)[];
 
 /** Allowlist method-name union. */
@@ -278,6 +284,8 @@ export const REMOTE_CALL_PLANS = {
 	setPromptSuggestionEnabled: { kind: 'raw' },
 	getPtcEnabled: { kind: 'raw' },
 	setPtcEnabled: { kind: 'raw' },
+	getPtcMode: { kind: 'raw' },
+	setPtcMode: { kind: 'raw' },
 	getAdvisorEnabled: { kind: 'raw' },
 	setAdvisorEnabled: { kind: 'raw' },
 	listModels: { kind: 'raw' },
@@ -340,6 +348,10 @@ export const REMOTE_CALL_PLANS = {
 	testUserModel: { kind: 'raw' },
 	testUserModelApiKey: { kind: 'raw' },
 	unrestUserModelApiKey: { kind: 'raw' },
+	// Plugin hook session lifecycle
+	markNextPluginHookSessionStart: { kind: 'raw' },
+	abortPluginHookSessionTurn: { kind: 'raw' },
+	endPluginHookSession: { kind: 'raw' },
 } as const satisfies Record<RemoteCliMethod, RemoteCallPlan>;
 
 /** `watchEvents` rides the `subscribe` frame — the allowlist's one exclusion. */

@@ -15,7 +15,7 @@ import type { Dirent, Stats } from 'node:fs';
 import { join } from 'node:path';
 
 import type { DatabaseClient } from './client.js';
-import type { StorageRetentionPolicy, StorageRetentionPolicyControls } from '../storage-retention/registry.js';
+import type { StorageRetentionPolicy, StorageRetentionRunControls } from '../storage-retention/index.js';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const DEFAULT_BACKUP_RETENTION_DAYS = 3;
@@ -841,7 +841,7 @@ async function statBackupMember(
 
 async function scanBackupFamilies(
   directory: string,
-  controls?: Pick<StorageRetentionPolicyControls, 'shouldStop' | 'consumeEntry'>,
+  controls?: Pick<StorageRetentionRunControls, 'shouldStop' | 'consumeEntry'>,
 ): Promise<{ readonly families: Map<string, BackupFamily>; readonly truncated: boolean }> {
   let entries: Dirent[];
   try {

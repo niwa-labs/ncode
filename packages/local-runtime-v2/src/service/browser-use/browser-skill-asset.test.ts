@@ -1,19 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  appendBrowserProgramsSection,
-  appendDeferredMcpBrowserHostNote,
   readBrowserUseBuiltinSkillAsset,
-  readBrowserUseProgramBuiltinSkillAsset,
-  readBrowserUseShortBuiltinSkillAsset,
-} from './browser-skill-asset.js';
+  readBrowserUseProgramSkillAsset,
+  readBrowserUseShortSkillAsset,
+  withBrowserOnDemandNote,
+  withBrowserProgramSection,
+} from './assets/browser-skill-asset.js';
 
 describe('browser-skill-asset variants', () => {
   it('builds all 4 built-in variants (full, short, program, program-short) cleanly', () => {
     const full = readBrowserUseBuiltinSkillAsset();
-    const short = readBrowserUseShortBuiltinSkillAsset();
-    const program = readBrowserUseProgramBuiltinSkillAsset(false);
-    const programShort = readBrowserUseProgramBuiltinSkillAsset(true);
+    const short = readBrowserUseShortSkillAsset();
+    const program = readBrowserUseProgramSkillAsset(false);
+    const programShort = readBrowserUseProgramSkillAsset(true);
 
     expect(full.name).toBe('control-in-app-browser');
     expect(full.content).toContain('## Scripted Input With run_script');
@@ -45,12 +45,12 @@ describe('browser-skill-asset variants', () => {
       '',
     ].join('\n');
 
-    const withPrograms = appendBrowserProgramsSection(base, 'mcp_browser');
+    const withPrograms = withBrowserProgramSection(base, 'mcp_browser');
     expect(withPrograms).toContain('## Browser Programs');
     expect(withPrograms).toContain('tools.mcp_browser(');
     expect(withPrograms).toContain("Page JavaScript runs only through a program's `page.evaluate` family");
 
-    const withHostNote = appendDeferredMcpBrowserHostNote(withPrograms);
+    const withHostNote = withBrowserOnDemandNote(withPrograms);
     expect(withHostNote).toContain('Host note for this app: `mcp_browser` is loaded on demand');
   });
 });

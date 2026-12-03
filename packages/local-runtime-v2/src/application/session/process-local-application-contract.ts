@@ -173,13 +173,6 @@ export interface LocalRuntimeApplication {
     | "configureSessionServers"
     | "clearSessionServers"
     | "inspectProjectMcp"
-    | "listMcpAuthStates"
-    | "testMcpAuth"
-    | "startMcpAuth"
-    | "cancelMcpAuth"
-    | "completeMcpAuth"
-    | "clearMcpAuth"
-    | "setMcpUserClientSecret"
   >;
   readonly mcpAuth?: McpAuthFacade;
   readonly questionnaires?: {

@@ -27,6 +27,8 @@ import { parseMcodedArgs, resolveDaemonTargets, McodedRemoteError } from '@mavis
 import type { StreamEnd } from '@mavis/mcoded';
 
 import { TuiConversationAccess } from '../../src/runtime/adapters/conversation-access.js';
+import { TuiWorkspaceAccess } from '../../src/runtime/adapters/workspace-access.js';
+import { TuiRuntimeAccessContext } from '../../src/runtime/adapters/access-context.js';
 import {
   createDaemonAutoSpawnHook,
   resolveTuiServerMode,
@@ -507,6 +509,7 @@ function fakeRemote(goalEnabled = true) {
   return {
     isGoalEnabled: vi.fn(async () => goalEnabled),
     getSession: vi.fn(async (req: unknown) => ({ session: { id: (req as { id?: string }).id } })),
+    getSessionTree: vi.fn(async () => ({ sessions: [] })),
     getMessages: vi.fn(async () => ({ messages: [] })),
     createSession: vi.fn(async () => ({ session: { id: 'sess-created' } })),
     listPendingPermissions: vi.fn(async () => ({
@@ -808,12 +811,14 @@ interface FakeTurnStream {
   /** Settle `ended` (the wire `stream.end`) and finish the frames iterable. */
   end(end: StreamEnd): void;
   readonly abort: ReturnType<typeof vi.fn>;
+  readonly detach: ReturnType<typeof vi.fn>;
   /** The `RemoteStream` face the service consumes. */
   readonly remote: {
     readonly streamId: string;
     readonly frames: AsyncIterable<unknown>;
     readonly ended: Promise<StreamEnd>;
     abort(): Promise<void>;
+    detach(): void;
   };
 }
 
@@ -837,6 +842,7 @@ function fakeTurnStream(streamId: string): FakeTurnStream {
     }),
   };
   const abort = vi.fn(async () => undefined);
+  const detach = vi.fn(() => undefined);
   return {
     push: (frame) => {
       const waiter = waiters.shift();
@@ -850,7 +856,8 @@ function fakeTurnStream(streamId: string): FakeTurnStream {
       settleEnd(end);
     },
     abort,
-    remote: { streamId, frames, ended, abort: () => abort() },
+    detach,
+    remote: { streamId, frames, ended, abort: () => abort(), detach: () => detach() },
   };
 }
 
@@ -1246,5 +1253,85 @@ describe('TuiConversationAccess consumes the mirrored refusal (embedded = remote
     await expect(
       busy.sendMessage({ id: 'sess-1', turnId: 'turn-1', content: 'x' } as never).next(),
     ).rejects.toMatchObject({ code: 'local_session_busy', retryable: false });
+  });
+});
+
+describe('WS1 daemon wire regressions', () => {
+  it('resumeSession detaches instead of aborting the live daemon turn when signal aborts', async () => {
+    const client = fakeReattachClient();
+    const tui = reattachService(client);
+    const controller = new AbortController();
+    const opened = await tui.resumeSession({ id: 'sess-watch' } as never, { signal: controller.signal });
+    const first = client.streams[0]!;
+    const { frames, settled } = collect((opened as { source: AsyncGenerator<unknown> }).source);
+    await vi.waitFor(() => expect(client.opens).toHaveLength(1));
+    first.push({ dataJson: '{"type":2}', cursor: '1' });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+
+    controller.abort();
+    first.end({ reason: 'detached', resumable: true });
+    const { error } = await settled;
+    expect(error).toBeUndefined();
+    expect(first.detach).toHaveBeenCalledTimes(1);
+    expect(first.abort).not.toHaveBeenCalled();
+    expect(client.opens).toHaveLength(1);
+  });
+
+  it('getSessionTree attaches existing delegated childSessions for an already-attached parent', async () => {
+    const client = fakeClient();
+    const remote = fakeRemote();
+    remote.getSessionTree.mockResolvedValue({
+      sessions: [
+        {
+          session: { sessionId: 'root-resumed' },
+          childSessions: [{ sessionId: 'child-existing-1' }, { sessionId: 'child-existing-2' }],
+        },
+        {
+          session: { sessionId: 'root-unviewed' },
+          childSessions: [{ sessionId: 'child-unrelated' }],
+        },
+      ],
+    });
+    const tui = new TuiRemoteCliService(client as never, remote as never);
+    await tui.getSession({ id: 'root-resumed' });
+    await tui.getSessionTree({ name: 'mavis' });
+
+    expect(client.sessionAttach).toHaveBeenCalledWith('child-existing-1', 'owner', expect.anything());
+    expect(client.sessionAttach).toHaveBeenCalledWith('child-existing-2', 'owner', expect.anything());
+    expect(client.sessionAttach).not.toHaveBeenCalledWith(
+      'child-unrelated',
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it('TuiWorkspaceAccess strips signal from RPC args and still aborts locally', async () => {
+    const listCalls: unknown[] = [];
+    const searchCalls: unknown[] = [];
+    const access = new TuiWorkspaceAccess(
+      new TuiRuntimeAccessContext({
+        cliService: {
+          listWorkspaceFileTree: async (req: unknown) => {
+            listCalls.push(req);
+            return [{ name: 'a.ts', path: 'a.ts', type: 'file' }];
+          },
+          searchWorkspaceFiles: async (req: unknown) => {
+            searchCalls.push(req);
+            return new Promise<string[]>(() => {});
+          },
+        } as never,
+      }),
+    );
+
+    const okController = new AbortController();
+    const entries = await access.listWorkspaceFileTree('/ws', 'src', okController.signal);
+    expect(entries).toEqual([{ name: 'a.ts', path: 'a.ts', type: 'file' }]);
+    expect(listCalls).toEqual([{ workspaceDir: '/ws', path: 'src' }]);
+
+    const abortController = new AbortController();
+    const pendingSearch = access.searchWorkspaceFiles('/ws', 'foo', 10, abortController.signal);
+    expect(searchCalls).toEqual([{ workspaceDir: '/ws', query: 'foo', limit: 10 }]);
+    abortController.abort(new Error('cancelled-search'));
+    await expect(pendingSearch).rejects.toThrow('cancelled-search');
   });
 });

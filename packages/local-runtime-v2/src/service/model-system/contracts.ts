@@ -22,7 +22,7 @@ import type {
   ApiKeyRestState,
   ByokKeyPool,
   ResolvedPoolApiKey,
-} from './resolution/byok-key-pool.js';
+} from './byok-keys/key-pool.js';
 
 export type {
   ApiKeyProbeResult,

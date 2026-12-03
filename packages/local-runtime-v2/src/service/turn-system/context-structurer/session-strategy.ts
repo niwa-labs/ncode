@@ -23,7 +23,6 @@ export interface SessionContextStrategyRegistry {
     entry: SessionContextStrategyEntry,
     options?: { readonly replace?: boolean },
   ): SessionContextStrategyEntry;
-  inherit(childSessionId: string, parentSessionId: string): void;
   release(sessionId: string): void;
 }
 
@@ -87,12 +86,6 @@ export function createSessionContextStrategyRegistry(
       entries.set(sessionId, merged);
       store?.write(sessionId, merged);
       return merged;
-    },
-    inherit: (childSessionId, parentSessionId) => {
-      const parent = readEntry(parentSessionId);
-      if (!parent || isEmptyEntry(parent)) return;
-      entries.set(childSessionId, parent);
-      store?.write(childSessionId, parent);
     },
     release: (sessionId) => {
       entries.delete(sessionId);

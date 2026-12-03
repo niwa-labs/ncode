@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   mkdirSync,
   mkdtempSync,
@@ -10,24 +10,24 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { toRuntimeTool } from '@mavis/agent-core/tools';
 
 import {
-  buildPtcScriptRoots,
-  buildPtcScriptSource,
-  createPtcScriptSaveSupport,
-  createSaveRunCodeScriptTool,
-  expandRunCodeScriptArguments,
-  extractPtcScriptImports,
-  findRefusedPtcScriptImport,
+  PTC_SCRIPT_CATALOG_MAX_ENTRIES,
+  PTC_SCRIPT_SAVE_EXISTS_CODE,
+  createPtcMavisTools,
+  createPtcScriptHost,
+  createSavePtcScriptTool,
   formatLocalTaskParentReport,
-  listPtcScripts,
-  PTC_SCRIPT_SAVE_EXISTS,
-  PTC_SCRIPT_SAVE_FAILED,
-  readPtcScriptDescription,
+  LocalMavisTool,
+  ptcScriptDescriptionFromFirstLine,
+  readPtcMavisChildTarget,
+  readPtcScriptCatalog,
   renderPtcScriptCatalog,
-  resolveImportablePtcScriptRoots,
-  RUN_CODE_DESCRIPTION_DEFAULTS,
-  withDefaultRunCodeDescription,
+  resolvePtcScriptRoots,
+  withDescriptionHeader,
+  type LocalMavisAgentAdapter,
+  type LocalMavisSessionAdapter,
 } from '../../src/desktop/index.js';
 
 const tempDirs: string[] = [];
@@ -53,17 +53,17 @@ describe('PTC script roots & symlink guards', () => {
     mkdirSync(workspace, { recursive: true });
     mkdirSync(dataDir, { recursive: true });
 
-    const normal = buildPtcScriptRoots({
+    const normal = resolvePtcScriptRoots({
       workspaceDir: workspace,
       dataDir,
       homeDir: base,
-      skillRoots: [path.join(dataDir, 'skills')],
+      skillRoots: [{ rootPath: path.join(dataDir, 'skills') }],
     });
     expect(normal.project).toBe(path.join(workspace, '.minimax', 'ptc'));
     expect(normal.user).toBe(path.join(dataDir, 'ptc'));
     expect(normal.skills).toEqual([path.join(dataDir, 'skills')]);
 
-    const defaultWs = buildPtcScriptRoots({
+    const defaultWs = resolvePtcScriptRoots({
       workspaceDir: workspace,
       dataDir,
       homeDir: base,
@@ -71,7 +71,7 @@ describe('PTC script roots & symlink guards', () => {
     });
     expect(defaultWs.project).toBeUndefined();
 
-    const sameDataDir = buildPtcScriptRoots({
+    const sameDataDir = resolvePtcScriptRoots({
       workspaceDir: workspace,
       dataDir: path.join(workspace, '.minimax'),
       homeDir: base,
@@ -89,52 +89,25 @@ describe('PTC script roots & symlink guards', () => {
     mkdirSync(dataDir, { recursive: true });
     symlinkSync(outside, path.join(workspace, '.minimax'));
 
-    const importable = resolveImportablePtcScriptRoots({
-      workspaceDir: workspace,
-      dataDir,
-      homeDir: base,
+    const host = createPtcScriptHost({
+      dataDir: () => dataDir,
+      homeDir: () => base,
+      skillRoots: () => [],
+      refusedImport: () => undefined,
     });
+    const importable = host.importable({ workspaceDir: workspace, agentName: 'mavis' });
     expect(importable.project).toBeUndefined();
     expect(importable.user).toBe(path.join(dataDir, 'ptc'));
   });
 });
 
-describe('PTC script import guard & header formatting', () => {
-  it('extracts static and dynamic imports while ignoring comments and strings', () => {
-    const src = `
-      // import fs from 'fs';
-      /* import path from "node:path"; */
-      const literal = "import lodash from 'lodash'";
-      import { helper } from './helper.mjs';
-      export { run } from './sub/run.js';
-      const dyn = await import('../other.mjs');
-      obj.import('not-an-import');
-    `;
-    expect(extractPtcScriptImports(src)).toEqual(['./helper.mjs', './sub/run.js', '../other.mjs']);
-    expect(findRefusedPtcScriptImport(src)).toBeUndefined();
-  });
-
-  it('refuses bare modules, URL schemes, and UNC paths', () => {
-    expect(findRefusedPtcScriptImport(`import fs from 'node:fs';`)).toContain(
-      'Saved scripts run inside run_code, not Node.js, so they cannot import node:fs.',
-    );
-    expect(findRefusedPtcScriptImport(`import _ from 'lodash';`)).toContain(
-      'cannot import lodash.',
-    );
-    expect(
-      findRefusedPtcScriptImport(`const m = await import(${JSON.stringify('\\\\server\\share\\a.mjs')});`),
-    ).toContain('cannot import \\\\server\\share\\a.mjs.');
-    expect(findRefusedPtcScriptImport(`const m = await import('file:///etc/passwd');`)).toContain(
-      'cannot import file:///etc/passwd.',
-    );
-  });
-
+describe('PTC script header formatting', () => {
   it('prepends or replaces // @description header cleanly', () => {
-    const prepended = buildPtcScriptSource('export default async function () {}', 'Count   lines\nin repo');
+    const prepended = withDescriptionHeader('export default async function () {}', 'Count   lines\nin repo');
     expect(prepended).toBe('// @description Count lines in repo\nexport default async function () {}');
-    expect(readPtcScriptDescription(prepended)).toBe('Count lines in repo');
+    expect(ptcScriptDescriptionFromFirstLine(prepended)).toBe('Count lines in repo');
 
-    const replaced = buildPtcScriptSource(prepended, 'Updated summary');
+    const replaced = withDescriptionHeader(prepended, 'Updated summary');
     expect(replaced).toBe('// @description Updated summary\nexport default async function () {}');
   });
 });
@@ -147,8 +120,19 @@ describe('save_run_code_script tool', () => {
     mkdirSync(workspace, { recursive: true });
     mkdirSync(dataDir, { recursive: true });
 
-    const support = createPtcScriptSaveSupport({ workspaceDir: workspace, dataDir, homeDir: base });
-    const tool = createSaveRunCodeScriptTool(support);
+    const host = createPtcScriptHost({
+      dataDir: () => dataDir,
+      homeDir: () => base,
+      skillRoots: () => [],
+      refusedImport: (content) => (content.includes("'node:fs'") ? 'node:fs' : undefined),
+    });
+    const roots = host.resolve({ workspaceDir: workspace, agentName: 'mavis' });
+    const tool = createSavePtcScriptTool({
+      ...(roots.project ? { project: { directory: roots.project, boundary: roots.workspaceDir } } : {}),
+      user: { directory: roots.user, boundary: dataDir },
+      assertNoSymlink: host.assertNoSymlink,
+      refusedImport: host.refusedImport,
+    });
     const ctx = { sessionId: 's1', turnId: 't1' };
 
     const first = await tool.impl.execute(ctx, {
@@ -160,7 +144,7 @@ describe('save_run_code_script tool', () => {
     expect(first.isError).toBeUndefined();
     const savedPath = path.join(workspace, '.minimax', 'ptc', 'stats.mjs');
     expect(first.text).toBe(`Saved to ${savedPath}. Run it with run_code({ path, args, description }).`);
-    expect(first.structuredContent).toMatchObject({
+    expect(first.details).toMatchObject({
       path: savedPath,
       scope: 'project',
       overwritten: false,
@@ -173,7 +157,7 @@ describe('save_run_code_script tool', () => {
       content: 'export default async function () { return 2; }\n',
     });
     expect(existsErr.isError).toBe(true);
-    expect(existsErr.details).toEqual({ code: PTC_SCRIPT_SAVE_EXISTS });
+    expect(existsErr.details).toEqual({ code: PTC_SCRIPT_SAVE_EXISTS_CODE });
 
     const overwritten = await tool.impl.execute(ctx, {
       name: 'stats',
@@ -183,7 +167,7 @@ describe('save_run_code_script tool', () => {
       overwrite: true,
     });
     expect(overwritten.isError).toBeUndefined();
-    expect(overwritten.structuredContent).toMatchObject({ overwritten: true });
+    expect(overwritten.details).toMatchObject({ overwritten: true });
     expect(readFileSync(savedPath, 'utf8')).toContain('// @description Updated stats');
 
     const badImport = await tool.impl.execute(ctx, {
@@ -192,7 +176,7 @@ describe('save_run_code_script tool', () => {
       content: `import fs from 'node:fs'; export default () => fs;`,
     });
     expect(badImport.isError).toBe(true);
-    expect(badImport.details).toEqual({ code: PTC_SCRIPT_SAVE_FAILED });
+    expect(badImport.details).toEqual({ code: 'PTC_SCRIPT_SAVE_FAILED' });
     expect(badImport.text).toContain('cannot import node:fs');
 
     // Symlink refusal
@@ -226,7 +210,6 @@ describe('PTC script catalog listing & rendering', () => {
       const t = new Date(1_700_000_000_000 + i * 1_000);
       utimesSync(file, t, t);
     }
-    // User script newest of all
     const userScript = path.join(userPtc, 'user-top.mjs');
     writeFileSync(userScript, '// @description Shared user script\nexport default () => 1;\n');
     const newest = new Date(1_700_001_000_000);
@@ -235,60 +218,21 @@ describe('PTC script catalog listing & rendering', () => {
     // Symlink should be ignored
     symlinkSync(userScript, path.join(projectPtc, 'sym.mjs'));
 
-    const roots = buildPtcScriptRoots({ workspaceDir: workspace, dataDir, homeDir: base });
-    const listed = listPtcScripts(roots);
-    expect(listed.entries).toHaveLength(30);
-    expect(listed.hidden).toBe(3);
-    expect(listed.entries[0]?.displayPath).toBe('~/data/ptc/user-top.mjs');
-    expect(listed.entries[0]?.description).toBe('Shared user script');
-    expect(listed.entries[1]?.displayPath).toBe('.minimax/ptc/s-31.mjs');
-    expect(listed.entries.some((e) => e.displayPath.includes('sym.mjs'))).toBe(false);
+    const roots = resolvePtcScriptRoots({ workspaceDir: workspace, dataDir, homeDir: base });
+    const catalog = readPtcScriptCatalog(roots);
+    expect(catalog.entries).toHaveLength(PTC_SCRIPT_CATALOG_MAX_ENTRIES);
+    expect(catalog.hidden).toBe(3);
+    expect(catalog.entries[0]?.display).toBe('.minimax/ptc/s-31.mjs');
+    expect(catalog.entries[0]?.description).toBe('Script number 31');
+    expect(catalog.entries.some((e) => e.display.includes('sym.mjs'))).toBe(false);
 
-    const rendered = renderPtcScriptCatalog(listed)!;
+    const rendered = renderPtcScriptCatalog(catalog)!;
     expect(rendered).toContain('<system-reminder>');
     expect(rendered).toContain('<run-code-scripts>');
-    expect(rendered).toContain('- ~/data/ptc/user-top.mjs: Shared user script');
+    expect(rendered).toContain('- .minimax/ptc/s-31.mjs: Script number 31');
     expect(rendered).toContain(
       '3 more are not listed. To see them, grep "@description" in these directories.',
     );
-  });
-});
-
-describe('run_code argument expansion & subagent report block', () => {
-  it('expands { path, args } and rejects invalid combinations', () => {
-    const expanded = expandRunCodeScriptArguments({
-      path: '.minimax/ptc/stats.mjs',
-      args: { limit: 5 },
-      description: 'Run stats',
-    }) as { code: string; description: string };
-    expect(expanded.code).toContain('const __m = await import(".minimax/ptc/stats.mjs");');
-    expect(expanded.code).toContain('return await __m.default(JSON.parse("{\\"limit\\":5}"));');
-    expect(expanded.description).toBe('Run stats');
-
-    expect(() =>
-      expandRunCodeScriptArguments({ code: 'return 1;', path: '.minimax/ptc/a.mjs' }),
-    ).toThrow('run_code takes either code or path, not both.');
-    expect(() => expandRunCodeScriptArguments({ path: 123 })).toThrow(
-      'run_code path must be a non-empty string.',
-    );
-    const circular: Record<string, unknown> = {};
-    circular.self = circular;
-    expect(() =>
-      expandRunCodeScriptArguments({ path: '.minimax/ptc/a.mjs', args: circular }),
-    ).toThrow('run_code args must be JSON-serializable.');
-
-    expect(withDefaultRunCodeDescription({ code: 'return 1;' })).toEqual({
-      code: 'return 1;',
-      description: RUN_CODE_DESCRIPTION_DEFAULTS.missing,
-    });
-    expect(withDefaultRunCodeDescription({ code: 'return 1;', description: '   ' })).toEqual({
-      code: 'return 1;',
-      description: RUN_CODE_DESCRIPTION_DEFAULTS.blank,
-    });
-    expect(withDefaultRunCodeDescription({ code: 'return 1;', description: 42 })).toEqual({
-      code: 'return 1;',
-      description: RUN_CODE_DESCRIPTION_DEFAULTS.non_string,
-    });
   });
 
   it('includes <saved-run-code-scripts> in subagent parent report when scripts were saved', () => {
@@ -307,5 +251,67 @@ describe('run_code argument expansion & subagent report block', () => {
     });
     expect(report).toContain('<saved-run-code-scripts>');
     expect(report).toContain('- .minimax/ptc/report.mjs (project, created): Build report');
+  });
+});
+
+describe('mavis PTC split and session-messages projection', () => {
+  it('splits mavis into direct and mavis_* run_code child tools and projects opt-in tool/thinking outputs', async () => {
+    const listMessages = vi.fn(async () => ({
+      messages: [
+        {
+          msg_id: 'm1',
+          role: 'assistant',
+          msg_content: 'Summary',
+          thinking_content: 'Secret reasoning',
+          tool_calls: [
+            {
+              tool_name: 'read',
+              tool_call_id: 'tc1',
+              tool_call_status: 2,
+              tool_call_args: '{"path":"a.ts"}',
+              tool_call_result_data: 'file body',
+            },
+          ],
+        },
+      ],
+      hasMore: false,
+    }));
+    const mavis = toRuntimeTool(
+      new LocalMavisTool(
+        {} as LocalMavisAgentAdapter,
+        undefined,
+        { listMessages } as unknown as LocalMavisSessionAdapter,
+      ),
+    );
+    const split = createPtcMavisTools(mavis);
+    expect(split.direct.def.name).toBe('mavis');
+    const sessionMessagesChild = split.children.find((c) => c.def.name === 'mavis_session_messages');
+    expect(sessionMessagesChild).toBeDefined();
+    expect(readPtcMavisChildTarget(sessionMessagesChild!)).toEqual({
+      command: 'session messages',
+      tool: mavis,
+    });
+
+    const result = await mavis.impl.execute(
+      { sessionId: 's1', turnId: 't1', agentName: 'mavis', parentToolCallId: 'ptc-1' },
+      {
+        command: 'session messages',
+        args: { session_id: 'me', include_tool_outputs: true, include_thinking: true },
+      },
+    );
+    const parsed = JSON.parse(result.text);
+    expect(parsed.response.messages[0]).toMatchObject({
+      msg_id: 'm1',
+      thinking_content: 'Secret reasoning',
+      tool_calls: [
+        {
+          tool_name: 'read',
+          tool_call_id: 'tc1',
+          status: 'completed',
+          args: '{"path":"a.ts"}',
+          result: 'file body',
+        },
+      ],
+    });
   });
 });

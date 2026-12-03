@@ -12,9 +12,18 @@ import type { RuntimeTool } from '@mavis/agent-core/tools';
 import type { LocalRuntimeToolContext } from '@mavis/agent-tools/desktop';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { LocalResolvedModelConfig } from '../../service/model-system/index.js';
+import {
+  LocalModelProviderError,
+  type LocalResolvedModelConfig,
+  type LocalRuntimeConfig,
+} from '../../service/model-system/index.js';
+import {
+  decodeSessionRow,
+  encodeSessionRow,
+} from '../../service/session-system/sessions/repo/drizzle/codec.js';
 import type { AdvisorCallMaterial } from './advisor-capture.js';
 import { createAdvisorTool, type AdvisorToolDependencies } from './advisor-tool.js';
+import { ModelProviderApplication } from './model-provider-application.js';
 
 const BINDING = {
   providerId: 'provider-advisor',
@@ -548,5 +557,181 @@ describe('advisor tool interrupted by user steering', () => {
     expect(turn.toolResult).toMatchObject({ content: [{ type: 'text', text: STEERED_TEXT }] });
     expect(fixture.resolveModel).not.toHaveBeenCalled();
     expect(fixture.provider.requests).toHaveLength(0);
+  });
+});
+
+describe('advisor tool definition and empty length outcome', () => {
+  it('declares sequential executionMode, interruptOnSteer, and builtin source', () => {
+    const { tool } = setup({});
+    expect(tool.def.name).toBe('advisor');
+    expect(tool.def.executionMode).toBe('sequential');
+    expect(tool.def.interruptOnSteer).toBe(true);
+    expect(tool.source).toBe('builtin');
+  });
+
+  it('treats an empty stopReason length response as provider_error', async () => {
+    const { tool, ctx } = setup({
+      response: final('length', []),
+    });
+
+    const result = await tool.impl.execute(ctx, {});
+
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('reached its output limit before writing advice');
+    expect(result.details).toMatchObject({ outcome: 'provider_error' });
+  });
+});
+
+describe('ModelProviderApplication.selectAdvisor & session codec', () => {
+  const baseConfig: LocalRuntimeConfig = {
+    dataDir: '/tmp/ncode-test',
+    beta: { advisor: true },
+    advisor: { enabled: true },
+    provider: {},
+    custom_provider: {
+      acme: {
+        name: 'Acme',
+        enabled: true,
+        options: { baseURL: 'https://example.invalid/v1', apiKey: 'synthetic' },
+        models: {
+          'reviewer-pro': {
+            enabled: true,
+            limit: { context: 128_000, output: 8_192 },
+            thinking: { effortOptions: ['low', 'medium', 'high'] },
+          },
+        },
+      },
+    },
+  };
+
+  it('rejects disabled beta with 403 ADVISOR_DISABLED and channel sessions with 409 ADVISOR_SESSION_UNSUPPORTED', async () => {
+    const disabledApp = new ModelProviderApplication({
+      config: () => ({ ...baseConfig, beta: { advisor: false } }),
+      providers: {
+        loadCacheData: () => ({}),
+        assertModelSelectable: vi.fn(),
+      } as never,
+      sessions: {
+        get: async () => ({ sessionKind: 'conversation' }),
+        update: vi.fn(),
+        updateAdvisor: vi.fn(),
+      },
+      setDefaultModel: vi.fn(),
+      setDefaultAdvisor: vi.fn(),
+    });
+
+    await expect(
+      disabledApp.selectAdvisor({
+        enabled: true,
+        providerId: 'custom_provider:acme',
+        modelId: 'reviewer-pro',
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'ADVISOR_DISABLED',
+      message: 'The advisor is turned off (beta.advisor: false in config.yaml).',
+    });
+
+    const channelApp = new ModelProviderApplication({
+      config: () => baseConfig,
+      providers: {
+        loadCacheData: () => ({}),
+        assertModelSelectable: vi.fn(),
+      } as never,
+      sessions: {
+        get: async () => ({ sessionKind: 'channel' }),
+        update: vi.fn(),
+        updateAdvisor: vi.fn(),
+      },
+      setDefaultModel: vi.fn(),
+      setDefaultAdvisor: vi.fn(),
+    });
+
+    await expect(
+      channelApp.selectAdvisor({
+        sessionId: 'ch-1',
+        enabled: true,
+        providerId: 'custom_provider:acme',
+        modelId: 'reviewer-pro',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'ADVISOR_SESSION_UNSUPPORTED',
+      message: 'The advisor is not available for IM channel Sessions.',
+    });
+  });
+
+  it('persists session advisor selection and round-trips through session codec', async () => {
+    let savedAdvisor: unknown;
+    const app = new ModelProviderApplication({
+      config: () => baseConfig,
+      providers: {
+        loadCacheData: () => ({}),
+        assertModelSelectable: vi.fn(),
+      } as never,
+      sessions: {
+        get: async () => ({ sessionKind: 'conversation' }),
+        update: vi.fn(),
+        updateAdvisor: async (_id, advisor) => {
+          savedAdvisor = advisor;
+        },
+      },
+      setDefaultModel: vi.fn(),
+      setDefaultAdvisor: vi.fn(),
+    });
+
+    const selected = await app.selectAdvisor({
+      sessionId: 's-1',
+      enabled: true,
+      providerId: 'custom_provider:acme',
+      modelId: 'reviewer-pro',
+      thinking: { effort: 'high' },
+    });
+    expect(selected).toEqual({
+      enabled: true,
+      providerId: 'custom_provider:acme',
+      modelId: 'reviewer-pro',
+      thinking: { effort: 'high' },
+    });
+    expect(savedAdvisor).toEqual({
+      enabled: true,
+      model: 'custom_provider:acme/reviewer-pro',
+      thinking: { effort: 'high' },
+    });
+
+    await expect(
+      app.selectAdvisor({
+        sessionId: 's-1',
+        enabled: true,
+        providerId: 'custom_provider:acme',
+        modelId: 'missing-model',
+      }),
+    ).rejects.toBeInstanceOf(LocalModelProviderError);
+
+    const row = encodeSessionRow({
+      sessionId: 's-1',
+      agentName: 'mavis',
+      workspaceDir: '/tmp/ws',
+      runtime: 'pi-agent',
+      sessionType: 'branch',
+      sessionKind: 'conversation',
+      archived: false,
+      status: 'idle',
+      advisor: {
+        enabled: true,
+        model: 'custom_provider:acme/reviewer-pro',
+        thinking: { effort: 'high' },
+        contextWindow: 128_000,
+      },
+      createdAtMs: 1_000,
+      updatedAtMs: 2_000,
+    });
+    const decoded = decodeSessionRow(row);
+    expect(decoded.advisor).toEqual({
+      enabled: true,
+      model: 'custom_provider:acme/reviewer-pro',
+      thinking: { effort: 'high' },
+      contextWindow: 128_000,
+    });
   });
 });

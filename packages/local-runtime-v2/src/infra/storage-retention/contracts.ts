@@ -72,3 +72,36 @@ export interface ManualCleanupPolicy extends StorageRetentionPolicyBase {
 }
 
 export type StorageRetentionPolicy = AgeRetentionPolicy | ManualCleanupPolicy;
+
+const MAX_PROTECTED_SESSION_IDS = 100;
+const MAX_PROTECTED_SESSION_ID_LENGTH = 512;
+
+/**
+ * Validates optional `protectedSessionIds` passed into a manual cleanup run:
+ * up to 100 non-empty strings of length 1..512.
+ */
+export function validateProtectedSessionIds(value: unknown): readonly string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error('protectedSessionIds must be an array of session IDs');
+  }
+  if (value.length > MAX_PROTECTED_SESSION_IDS) {
+    throw new Error(
+      `protectedSessionIds must contain at most ${String(MAX_PROTECTED_SESSION_IDS)} entries`,
+    );
+  }
+  const result: string[] = [];
+  for (const item of value) {
+    if (
+      typeof item !== 'string' ||
+      item.length < 1 ||
+      item.length > MAX_PROTECTED_SESSION_ID_LENGTH
+    ) {
+      throw new Error(
+        `Each protectedSessionIds entry must be a string of length 1..${String(MAX_PROTECTED_SESSION_ID_LENGTH)}`,
+      );
+    }
+    result.push(item);
+  }
+  return result;
+}

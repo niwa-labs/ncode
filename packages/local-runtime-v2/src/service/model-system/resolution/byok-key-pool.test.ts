@@ -7,7 +7,7 @@ import {
   REST_AUTH_CAP_MS,
   REST_BASE_MS,
   REST_LIMIT_CAP_MS,
-} from './byok-key-pool.js';
+} from '../byok-keys/key-pool.js';
 
 describe('ByokKeyPool', () => {
   it('applies exponential backoff with separate caps for auth and rate/quota errors', () => {

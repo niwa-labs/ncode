@@ -55,6 +55,7 @@ import {
   TuiAuthenticationError,
   TuiMatrixAccountClient,
 } from '../account/matrix-account-client.js';
+import { projectAccountDisplayIdentity } from '../account/display-identity.js';
 import {
   invalidateCliAuthContext,
   importSharedCliAuthContext,
@@ -196,8 +197,10 @@ export interface CreatedTuiRuntime {
     onChange(listener: (state: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed') => void): () => void;
   };
   /** Process-local PTC mode inspection & toggle (embedded runtime only; never mutates config.yaml). */
-  getPtcMode?: () => { readonly enabled: boolean; readonly launchOverride: boolean };
-  setPtcMode?: (enabled: boolean) => boolean;
+  getPtcMode?: () =>
+    | { readonly enabled: boolean; readonly launchOverride: boolean }
+    | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
+  setPtcMode?: (enabled: boolean) => boolean | Promise<boolean>;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;
   shutdownAuth(): Promise<void>;
   shutdownLogging(): Promise<void>;
@@ -231,8 +234,7 @@ export async function createTuiRuntime(
   // the flag gets a warning, not a refusal, for the same reason: the flag is
   // the more specific statement of intent for this invocation. An INVALID
   // env value still throws (the config package's fail-closed contract).
-  const cliServerMode =
-    options.noDaemon === true || options.ptcLaunchOverride === true ? 'off' : resolveTuiServerMode();
+  const cliServerMode = options.noDaemon === true ? 'off' : resolveTuiServerMode();
   let ptcProcessOverride: boolean | undefined =
     options.ptcLaunchOverride === true ? true : undefined;
   if (options.noDaemon === true) {
@@ -668,7 +670,6 @@ export async function createTuiRuntime(
       ? { startupExecutionPolicy: 'quarantined' as const }
       : {}),
     promptSuggestionSurface: options.surface === 'tui',
-    partialStreamRecoverySurface: options.surface === 'tui',
   };
   const startupStartedAt = performance.now();
   if (ownsObservability) {
@@ -746,6 +747,9 @@ export async function createTuiRuntime(
     // remote handshake before the surface is handed to the runtime.
     if (serverMode !== 'off') {
       await logging.runDuringStartup((): Promise<void> => host.ready);
+      if (options.ptcLaunchOverride === true) {
+        await host.cliService.setPtcMode?.(true, { launchOverride: true });
+      }
     }
 mcodeToolsReadiness.ensureCommandPath();
     if (ownsObservability) {
@@ -855,7 +859,10 @@ mcodeToolsReadiness.ensureCommandPath();
               return enabled;
             },
           }
-        : {}),
+        : {
+            getPtcMode: () => host.cliService.getPtcMode(),
+            setPtcMode: (enabled: boolean) => host.cliService.setPtcMode(enabled),
+          }),
       ...(serverMode !== 'off'
         ? {
             connection: {
@@ -924,17 +931,6 @@ mcodeToolsReadiness.ensureCommandPath();
     }
     throw error;
   }
-}
-
-function projectAccountDisplayIdentity(
-  identity: Pick<LocalRuntimeAuthContext, 'userEmail' | 'userName' | 'subUserName'>,
-): { readonly email?: string; readonly name?: string } {
-  const name = identity.subUserName?.trim() || identity.userName?.trim();
-  const email = identity.userEmail?.trim();
-  return {
-    ...(email ? { email } : {}),
-    ...(name ? { name } : {}),
-  };
 }
 
 /**
@@ -1169,7 +1165,7 @@ export async function shutdownTuiRuntime(
     dependencies.reportFailure ??
     ((step: string, error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`[minimax-code] ${step} cleanup failed: ${message}\n`);
+      process.stderr.write(`[ncode] ${step} cleanup failed: ${message}\n`);
     });
   const shutdownTimeoutMs = normalizeShutdownTimeout(dependencies.shutdownTimeoutMs);
   const shutdownDeadline = shutdownStartedAt + shutdownTimeoutMs;

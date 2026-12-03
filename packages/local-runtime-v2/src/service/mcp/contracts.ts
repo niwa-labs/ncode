@@ -10,30 +10,7 @@ import type {
   McpToolCallResult,
 } from '@mavis/mcp/runtime/types';
 import type { GlobalEventInput } from '@mavis/shared/global-events';
-import type {
-  McpAuthState,
-  McpOAuthCompleteResult,
-  McpOAuthConfig,
-  McpOAuthConfirmation,
-  McpOAuthManager,
-  McpOAuthService,
-  McpOAuthStartInput,
-  McpOAuthStartResult,
-  McpOAuthTarget,
-  McpOAuthTargetState,
-  McpOAuthTestResult,
-} from './oauth/index.js';
-
-export type {
-  McpOAuthCompleteResult,
-  McpOAuthConfig,
-  McpOAuthConfirmation,
-  McpOAuthStartInput,
-  McpOAuthStartResult,
-  McpOAuthTarget,
-  McpOAuthTargetState,
-  McpOAuthTestResult,
-} from './oauth/index.js';
+import type { McpAuthState, McpOAuthService } from './oauth/index.js';
 
 /** Public OAuth client settings of a remote server (plan §6.1); never holds a secret. */
 export interface LocalMcpOAuthConfig {
@@ -278,7 +255,6 @@ export interface LocalMcpServiceOptions {
   builtinMatrix?: LocalMcpBuiltinMatrixOptions;
   /** OAuth for user `mcp.json` and project `.mcp.json` remote servers. */
   oauth?: McpOAuthService;
-  oauthManager?: McpOAuthManager;
   publishGlobalEvent?: (event: GlobalEventInput<'mcp.auth_required'>) => void;
   logger?: McpRuntimeLogger;
   resolveTokenOverrides?: (

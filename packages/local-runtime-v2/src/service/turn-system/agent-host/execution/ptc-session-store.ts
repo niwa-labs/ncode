@@ -38,7 +38,18 @@ export interface PtcSessionStoreLogger {
   warn(message: string, context?: Record<string, unknown>): void;
 }
 
+export interface PtcStoreFilePort {
+  ensureDirectory(sessionId: string): Promise<void>;
+  append(sessionId: string, chunk: Uint8Array): Promise<void>;
+  size(sessionId: string): Promise<number>;
+  read(sessionId: string, offset: number, length: number): Promise<string>;
+  truncate(sessionId: string, length: number): Promise<void>;
+  removeSession(sessionId: string): Promise<void>;
+  close?(): Promise<void>;
+}
+
 export interface PtcSessionStoreOptions {
+  readonly files?: PtcStoreFilePort;
   readonly tempManager?: SandboxSessionTempManager;
   readonly readLiveTurnIds?: (sessionId: string) => Promise<ReadonlySet<string>>;
   readonly now?: () => number;
@@ -125,6 +136,7 @@ export function validatePtcStoreWrite(
 }
 
 export class PtcSessionStore {
+  readonly #files?: PtcStoreFilePort;
   readonly #tempManager: SandboxSessionTempManager;
   readonly #ownsTempManager: boolean;
   readonly #readLiveTurnIds?: (sessionId: string) => Promise<ReadonlySet<string>>;
@@ -134,7 +146,8 @@ export class PtcSessionStore {
   #initialized?: Promise<void>;
 
   constructor(options: PtcSessionStoreOptions = {}) {
-    this.#ownsTempManager = options.tempManager === undefined;
+    this.#files = options.files;
+    this.#ownsTempManager = options.files === undefined && options.tempManager === undefined;
     this.#tempManager = options.tempManager ?? new SandboxSessionTempManager();
     this.#readLiveTurnIds = options.readLiveTurnIds;
     this.#now = options.now ?? Date.now;
@@ -278,14 +291,16 @@ export class PtcSessionStore {
     await this.prepare(sessionId);
     return this.#enqueue(sessionId, async (state) => {
       if (state.records.length === 0) return {};
-      const filePath = await this.#storeFilePath(sessionId);
+      const filePath = this.#files ? undefined : await this.#storeFilePath(sessionId);
       const latest = new Map<string, PtcStoreRecord>();
       for (const record of state.records) {
         latest.set(record.key, record);
       }
       const out: Record<string, unknown> = {};
       for (const [key, record] of latest) {
-        const raw = await this.#readValueBytes(filePath, record.offset, record.bytes);
+        const raw = this.#files
+          ? await this.#files.read(sessionId, record.offset, record.bytes)
+          : await this.#readValueBytes(filePath!, record.offset, record.bytes);
         out[key] = JSON.parse(raw);
       }
       return out;
@@ -304,6 +319,9 @@ export class PtcSessionStore {
         }
       }
       if (!matched) return undefined;
+      if (this.#files) {
+        return this.#files.read(sessionId, matched.offset, matched.bytes);
+      }
       const filePath = await this.#storeFilePath(sessionId);
       return this.#readValueBytes(filePath, matched.offset, matched.bytes);
     });
@@ -323,8 +341,10 @@ export class PtcSessionStore {
       if (state.poisoned) {
         throw new Error('PTC session store offsets are no longer trustworthy for this session.');
       }
-      const filePath = await this.#storeFilePath(sessionId);
-      const actualSize = await this.#fileSize(filePath);
+      const filePath = this.#files ? undefined : await this.#storeFilePath(sessionId);
+      const actualSize = this.#files
+        ? await this.#files.size(sessionId)
+        : await this.#fileSize(filePath!);
       if (actualSize !== state.fileBytes) {
         this.#logger?.warn('ptc session store file changed outside the store', {
           sessionId,
@@ -381,11 +401,20 @@ export class PtcSessionStore {
       }
 
       const payload = Buffer.concat(buffers);
-      await this.#appendBuffer(filePath, payload);
+      if (this.#files) {
+        await this.#files.ensureDirectory(sessionId);
+        await this.#files.append(sessionId, payload);
+      } else {
+        await this.#appendBuffer(filePath!, payload);
+      }
 
       if (options.isStillCommitted && !options.isStillCommitted()) {
         try {
-          await truncate(filePath, startOffset);
+          if (this.#files) {
+            await this.#files.truncate(sessionId, startOffset);
+          } else {
+            await truncate(filePath!, startOffset);
+          }
         } catch {
           state.poisoned = true;
         }
@@ -467,10 +496,12 @@ export class PtcSessionStore {
         ? state.records.filter((record) => survivingTurnIds.has(record.turnId))
         : [...state.records];
       if (filtered.length === 0) return [];
-      const filePath = await this.#storeFilePath(fromSessionId);
+      const filePath = this.#files ? undefined : await this.#storeFilePath(fromSessionId);
       const copied: { turnId: string; write: PtcStoreWriteEntry }[] = [];
       for (const record of filtered) {
-        const valueJson = await this.#readValueBytes(filePath, record.offset, record.bytes);
+        const valueJson = this.#files
+          ? await this.#files.read(fromSessionId, record.offset, record.bytes)
+          : await this.#readValueBytes(filePath!, record.offset, record.bytes);
         copied.push({
           turnId: record.turnId,
           write: {
@@ -493,6 +524,14 @@ export class PtcSessionStore {
     if (existing) {
       await existing.tail;
       this.#sessions.delete(sessionId);
+    }
+    if (this.#files) {
+      try {
+        await this.#files.removeSession(sessionId);
+      } catch {
+        // Best-effort cleanup on session deletion.
+      }
+      return;
     }
     if (!this.#initialized) return;
     try {
@@ -521,9 +560,13 @@ export class PtcSessionStore {
     return lines.join('\n');
   }
 
-  /** Dispose store state and close the underlying temp manager if owned. */
+  /** Dispose store state and close the underlying temp manager or files port. */
   async close(): Promise<void> {
     this.#sessions.clear();
+    if (this.#files) {
+      await this.#files.close?.();
+      return;
+    }
     if (this.#ownsTempManager && this.#initialized) {
       try {
         await this.#initialized;

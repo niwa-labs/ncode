@@ -15,9 +15,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage, Model, TranscriptContext, Usage } from '@earendil-works/pi-ai';
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Model,
+  type TranscriptContext,
+  type Usage,
+} from '@earendil-works/pi-ai';
 
 import { PiTurnRunner } from '../../../src/pi-turn-runner/pi-turn-runner.js';
 import type { LLMContextOverflowRecovery } from '../../../src/pi-turn-runner/llm-retry.js';

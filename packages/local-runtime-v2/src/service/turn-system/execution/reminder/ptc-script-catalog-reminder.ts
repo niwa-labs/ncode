@@ -1,9 +1,10 @@
 import type { PiBeforeLlmCallHook } from '@mavis/agent-core/pi-turn-runner';
 import {
-  listPtcScripts,
+  assertNoSymlinkBelow,
+  readPtcScriptCatalog,
   renderPtcScriptCatalog,
-  resolveImportablePtcScriptRoots,
-  type BuildPtcScriptRootsInput,
+  resolvePtcScriptRoots,
+  type PtcScriptDirectoryInput,
 } from '@mavis/agent-tools/desktop';
 
 import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
@@ -15,7 +16,7 @@ export interface PtcScriptCatalogReminderOptions {
   readonly isEnabled: (sessionId: string) => boolean | Promise<boolean>;
   readonly resolveRootsInput: (
     sessionId: string,
-  ) => BuildPtcScriptRootsInput | undefined | Promise<BuildPtcScriptRootsInput | undefined>;
+  ) => PtcScriptDirectoryInput | undefined | Promise<PtcScriptDirectoryInput | undefined>;
   readonly usageAnchor?: ContextUsageAnchorState;
 }
 
@@ -65,8 +66,22 @@ export function createPtcScriptCatalogReminderHook(
     if (!(await options.isEnabled(input.sessionId))) return undefined;
     const rootsInput = await options.resolveRootsInput(input.sessionId);
     if (!rootsInput) return undefined;
-    const roots = resolveImportablePtcScriptRoots(rootsInput);
-    const listed = listPtcScripts(roots);
+    const rawRoots = resolvePtcScriptRoots(rootsInput);
+    const roots = (() => {
+      if (!rawRoots.project) return rawRoots;
+      try {
+        assertNoSymlinkBelow(rawRoots.workspaceDir, rawRoots.project);
+        return rawRoots;
+      } catch {
+        return {
+          user: rawRoots.user,
+          skills: rawRoots.skills,
+          homeDir: rawRoots.homeDir,
+          workspaceDir: rawRoots.workspaceDir,
+        };
+      }
+    })();
+    const listed = readPtcScriptCatalog(roots);
     const content = renderPtcScriptCatalog(listed);
     if (!content) return undefined;
 

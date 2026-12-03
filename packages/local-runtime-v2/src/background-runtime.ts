@@ -16,11 +16,12 @@ import {
 } from './infra/runtime-owner/index.js';
 import { Scheduler, type SchedulerClient, type SchedulerOptions } from './infra/scheduler/index.js';
 import {
-  createLogsRetentionPolicy,
-  createStorageRetention,
-  type StorageRetentionOptions,
+  createLogRetentionPolicy,
+  createStorageRetentionRunner,
   type StorageRetentionPolicy,
-  type StorageRetentionPolicySummary,
+  type StorageRetentionPolicyReport,
+  type StorageRetentionRunner,
+  type StorageRetentionRunnerOptions,
 } from './infra/storage-retention/index.js';
 
 interface BackgroundRuntimeClients {
@@ -36,7 +37,7 @@ export interface StorageSmartCleanupPort {
   run(
     signal?: AbortSignal,
     protectedSessionIds?: readonly string[],
-  ): Promise<readonly StorageRetentionPolicySummary[]>;
+  ): Promise<readonly StorageRetentionPolicyReport[]>;
 }
 
 export interface CreateBackgroundRuntimeOptions {
@@ -57,7 +58,7 @@ export interface CreateBackgroundRuntimeOptions {
   /** Live reader for `storageRetention` per-policy age overrides. */
   readonly readStorageRetentionSettings?: () => StorageRetentionConfig | undefined;
   /** Post-pass SQLite incremental free-page reclaim hook. */
-  readonly reclaimDatabaseSpace?: StorageRetentionOptions['reclaimSpace'];
+  readonly reclaimDatabaseSpace?: StorageRetentionRunnerOptions['reclaimSpace'];
   /** Backup filename created in this startup run that must not be expired immediately. */
   readonly backupToKeep?: string;
 }
@@ -243,7 +244,7 @@ export async function createBackgroundRuntime(
 }
 
 function createStorageRetentionRegistry(options: CreateBackgroundRuntimeOptions) {
-  const registry = createStorageRetention({
+  const registry = createStorageRetentionRunner({
     ...(options.readStorageRetentionSettings
       ? { readSettings: options.readStorageRetentionSettings }
       : {}),
@@ -253,7 +254,7 @@ function createStorageRetentionRegistry(options: CreateBackgroundRuntimeOptions)
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
   if (options.dataDir) {
-    registry.register(createLogsRetentionPolicy(options.dataDir));
+    registry.register(createLogRetentionPolicy(options.dataDir));
     registry.register(
       createSqliteBackupsRetentionPolicy({
         dataDir: options.dataDir,
@@ -267,7 +268,7 @@ function createStorageRetentionRegistry(options: CreateBackgroundRuntimeOptions)
 
 function createStorageSmartCleanupPort(
   options: CreateBackgroundRuntimeOptions,
-  registry: ReturnType<typeof createStorageRetention>,
+  registry: StorageRetentionRunner,
   shutdownSignal: AbortSignal,
 ): StorageSmartCleanupPort | undefined {
   if (!options.dataDir) return undefined;

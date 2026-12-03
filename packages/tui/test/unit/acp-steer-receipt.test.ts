@@ -492,4 +492,28 @@ describe('mcode/session/steer replay receipts over the REAL daemon wire', () => 
     expect(wireInput['expectActiveTurnId']).toBeUndefined();
     expect(wireInput['idempotencyKey']).toBe('req-wire-1');
   });
+
+  it('handles mode: activated over the JSON wire when receipt.completion is serialized as {}', async () => {
+    const steer = vi.fn(
+      async (): Promise<ConversationSteerResult> =>
+        // Over JSON-RPC, Promise completion becomes `{}` (no `.catch` method).
+        ({ turnId: 'turn-activated', mode: 'activated', completion: {} as Promise<void> }),
+    );
+    const app = mountSteerExtensions({
+      runtime: { steer } as unknown as TuiAcpRuntime,
+      activePromptTurnId: () => 'turn-running',
+    });
+    await withSteerConnection(app, async (connection) => {
+      await expect(
+        steerRequest(connection, {
+          sessionId: 'sess-1',
+          text: 'steer',
+          clientRequestId: 'req-activated-1',
+        }),
+      ).rejects.toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('Steering cannot activate a new Turn'),
+      });
+    });
+  });
 });

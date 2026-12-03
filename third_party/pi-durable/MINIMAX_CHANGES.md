@@ -12,9 +12,14 @@ Upstream is never upgraded without a deliberate rebase. Do not bump the pin, cop
 ## Import baseline
 
 - Upstream: `https://github.com/earendil-works/pi.git`
-- Ref: upstream snapshot after `refs/tags/v1.6.0`
-- Commit: `780bf31fcaeb252fa9b68df3964c735eae75bde3`
-- Imported at: 2026-11-22
+- Ref: `refs/tags/v1.8.0`
+- Commit: `867444aa64f64a5dd69efe74a620530fa5fd37ea`
+- Imported at: 2026-12-04
+- Previous baseline: v1.6.0+, commit `780bf31fcaeb252fa9b68df3964c735eae75bde3`, imported 2026-11-22
+
+## 2026-12-04 — Pi 1.8.0 runtime and Chord rebaseline
+
+Rebased both packages from `780bf31fcaeb252fa9b68df3964c735eae75bde3` to `v1.8.0` (`867444aa64f64a5dd69efe74a620530fa5fd37ea`), retaining workspace dependency links, SQLite storage integration, and foreground/plugin host adaptations.
 
 ## 2026-11-22 — Pi 1.6.0 runtime and Chord snapshot
 

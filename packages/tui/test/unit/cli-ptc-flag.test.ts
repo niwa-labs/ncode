@@ -146,6 +146,7 @@ describe('createTuiRuntime ptcLaunchOverride & process-local /ptc toggle', () =>
         workspaceDir,
         version: '0.7.10-test',
         surface: 'headless',
+        noDaemon: true,
         ptcLaunchOverride: true,
         diagnosticUploadsEnabled: false,
         metricsEnabled: false,

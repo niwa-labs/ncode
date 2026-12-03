@@ -65,7 +65,7 @@ export async function buildReplaceAllEdit(
 
   // BOM stripped and line endings normalized before matching (our decision
   // the sync reverted): a CRLF/BOM file still matches, and the written file
-  // comes back normalized. Vendor 1.5.2 no longer ships these helpers, so
+  // comes back normalized. Bundled Pi 1.8 no longer ships these helpers, so
   // they are inlined here.
   const content = normalizeToLf(stripBom(rawContent));
   const needle = normalizeToLf(oldString);

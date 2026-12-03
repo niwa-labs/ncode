@@ -39,7 +39,7 @@ import {
   validateAndNormalizeStructurerPayload,
 } from './schemas.js';
 
-const log = createLogger('mcode:context-structurer');
+const log = createLogger('ncode:context-structurer');
 
 export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
 const MAX_SCHEMA_REPAIR_RETRIES = 2;

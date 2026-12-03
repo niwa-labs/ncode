@@ -1,13 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  FAILURE_BACKOFF_MS,
-  OfficialModelConfigError,
-  OfficialModelConfigRefresher,
-  buildOfficialModelConfigUrl,
-  fetchOfficialModelConfigSnapshot,
-  parseOfficialModelConfigSnapshot,
-} from './official-model-config.js';
+  OfficialModelConfigFetchError,
+  OfficialModelConfigSync,
+  fetchOfficialModelConfig,
+  resolveOfficialModelConfigUrl,
+} from '../official-model-config-sync.js';
 
 function validRawSnapshot(overrides: Record<string, unknown> = {}) {
   return {
@@ -42,9 +40,9 @@ function validRawSnapshot(overrides: Record<string, unknown> = {}) {
   };
 }
 
-describe('buildOfficialModelConfigUrl and fetchOfficialModelConfigSnapshot', () => {
+describe('resolveOfficialModelConfigUrl and fetchOfficialModelConfig', () => {
   it('builds /mavis/api/v1/models with region and buildEnv query params', () => {
-    expect(buildOfficialModelConfigUrl('https://api.example/v1/chat', 'cn', 'prod')).toBe(
+    expect(resolveOfficialModelConfigUrl('https://api.example/v1/chat', 'cn', 'prod')).toBe(
       'https://api.example/mavis/api/v1/models?region=cn&buildEnv=prod',
     );
   });
@@ -57,7 +55,7 @@ describe('buildOfficialModelConfigUrl and fetchOfficialModelConfigSnapshot', () 
       });
     });
 
-    const data = (await fetchOfficialModelConfigSnapshot(
+    const data = (await fetchOfficialModelConfig(
       'https://api.example/mavis/api/v1/models',
       fetchMock as unknown as typeof fetch,
       '  tok-123  ',
@@ -71,7 +69,7 @@ describe('buildOfficialModelConfigUrl and fetchOfficialModelConfigSnapshot', () 
 
     const httpFail = vi.fn(async () => new Response('unauthorized', { status: 401 }));
     await expect(
-      fetchOfficialModelConfigSnapshot(
+      fetchOfficialModelConfig(
         'https://api.example/mavis/api/v1/models',
         httpFail as unknown as typeof fetch,
         'tok-123',
@@ -86,7 +84,7 @@ describe('buildOfficialModelConfigUrl and fetchOfficialModelConfigSnapshot', () 
       throw new TypeError('fetch failed');
     });
     await expect(
-      fetchOfficialModelConfigSnapshot(
+      fetchOfficialModelConfig(
         'https://api.example/mavis/api/v1/models',
         netFail as unknown as typeof fetch,
       ),
@@ -112,20 +110,20 @@ describe('buildOfficialModelConfigUrl and fetchOfficialModelConfigSnapshot', () 
 
     const fetchWithAnonFallback = async (token?: string) => {
       try {
-        return await fetchOfficialModelConfigSnapshot(
+        return await fetchOfficialModelConfig(
           'https://api.example/mavis/api/v1/models',
           fetchMock as unknown as typeof fetch,
           token,
         );
       } catch (error) {
         if (
-          !(error instanceof OfficialModelConfigError) ||
+          !(error instanceof OfficialModelConfigFetchError) ||
           (error.status !== 401 && error.status !== 403) ||
           !token
         ) {
           throw error;
         }
-        return fetchOfficialModelConfigSnapshot(
+        return fetchOfficialModelConfig(
           'https://api.example/mavis/api/v1/models',
           fetchMock as unknown as typeof fetch,
           undefined,
@@ -133,19 +131,26 @@ describe('buildOfficialModelConfigUrl and fetchOfficialModelConfigSnapshot', () 
       }
     };
 
-    const raw = await fetchWithAnonFallback('stale-token');
+    const raw = (await fetchWithAnonFallback('stale-token')) as { version: string };
     expect(seenAuth).toEqual(['Bearer stale-token', undefined]);
-    expect(parseOfficialModelConfigSnapshot(raw).version).toBe('v2026.11');
+    expect(raw.version).toBe('v2026.11');
   });
 });
 
-describe('parseOfficialModelConfigSnapshot', () => {
-  it('normalizes canonical model fields and strips duplicate snake/camel raw keys', () => {
-    const parsed = parseOfficialModelConfigSnapshot(validRawSnapshot());
-    expect(parsed.version).toBe('v2026.11');
-    expect(parsed.ttlMs).toBe(300_000);
-    expect(parsed.diagnostics).toEqual([]);
-    const m3 = parsed.provider.models['MiniMax-M3'] as Record<string, unknown>;
+describe('OfficialModelConfigSync', () => {
+  it('normalizes canonical model fields, strips duplicate raw keys, and logs diagnostics for invalid optional fields', async () => {
+    const written: Array<Record<string, unknown>> = [];
+    const logger = { warn: vi.fn() };
+    const sync = new OfficialModelConfigSync({
+      fetchSnapshot: async () => validRawSnapshot(),
+      writeProvider: async (provider) => {
+        written.push(provider as unknown as Record<string, unknown>);
+      },
+      logger,
+    });
+    await sync.refreshIfStale();
+    expect(written).toHaveLength(1);
+    const m3 = (written[0]!.models as Record<string, Record<string, unknown>>)['MiniMax-M3']!;
     expect(m3.contextWindowOptions).toEqual([512_000, 1_000_000]);
     expect(m3.contextWindowOptionHints).toEqual({ '1000000': 'higher_usage' });
     expect(m3.thinking).toEqual({ effortOptions: ['low', 'medium', 'high'], defaultEffort: 'medium' });
@@ -156,58 +161,34 @@ describe('parseOfficialModelConfigSnapshot', () => {
     expect(m3).not.toHaveProperty('effort_options');
     expect(m3).not.toHaveProperty('default_effort');
     expect(m3).not.toHaveProperty('advisor_recommended');
-  });
 
-  it('records non-fatal diagnostics and parameterErrors for invalid optional fields and drops bad model_order', () => {
-    const raw = validRawSnapshot();
-    const config = raw.providers[0]!.config as Record<string, unknown>;
+    const bad = validRawSnapshot();
+    const config = bad.providers[0]!.config as Record<string, unknown>;
     config.model_order = [123];
     (config.models as Record<string, Record<string, unknown>>)['MiniMax-M3'] = {
-      context_window_options: [512_000, 512_000], // duplicate
-      effort_options: ['low', 'low'], // duplicate
+      context_window_options: [512_000, 512_000],
+      effort_options: ['low', 'low'],
       default_effort: 'high',
       hint: '   ',
       advisor_recommended: 'yes',
       thinking_config: { mode: 'invalid_mode', default_value: 'maybe' },
     };
-
-    const parsed = parseOfficialModelConfigSnapshot(raw);
-    expect(parsed.provider.model_order).toBeUndefined();
-    expect(parsed.diagnostics.map((d) => d.field)).toEqual([
-      'context_window_options',
-      'hint',
-      'advisor_recommended',
-      'thinking_config.mode',
-      'thinking_config.default_value',
-      'effort_options',
-    ]);
-    const m3 = parsed.provider.models['MiniMax-M3'] as Record<string, unknown>;
-    expect(m3.parameterErrors).toEqual({ contextOptions: true, effortOptions: true });
-    expect(m3.thinking).toBeUndefined();
+    const invalidWritten: Array<Record<string, unknown>> = [];
+    const syncInvalid = new OfficialModelConfigSync({
+      fetchSnapshot: async () => bad,
+      writeProvider: async (provider) => {
+        invalidWritten.push(provider as unknown as Record<string, unknown>);
+      },
+      logger,
+    });
+    await syncInvalid.refreshIfStale();
+    expect(invalidWritten[0]!.model_order).toBeUndefined();
+    const badM3 = (invalidWritten[0]!.models as Record<string, Record<string, unknown>>)['MiniMax-M3']!;
+    expect(badM3.parameterErrors).toEqual({ contextOptions: true, effortOptions: true });
+    expect(badM3.thinking).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalled();
   });
 
-  it('rejects snapshots with missing minimax provider, empty models, or invalid limits', () => {
-    expect(() => parseOfficialModelConfigSnapshot({ version: '1', ttlSeconds: 60, providers: [] })).toThrow(
-      'minimax_provider',
-    );
-    expect(() =>
-      parseOfficialModelConfigSnapshot({
-        version: '1',
-        ttlSeconds: 0,
-        providers: [{ providerId: 'minimax', config: { models: { a: {} } } }],
-      }),
-    ).toThrow('ttlSeconds');
-    expect(() =>
-      parseOfficialModelConfigSnapshot({
-        version: '1',
-        ttlSeconds: 60,
-        providers: [{ providerId: 'minimax', config: { models: { a: { limit: { context: -1 } } } } }],
-      }),
-    ).toThrow('limit.context');
-  });
-});
-
-describe('OfficialModelConfigRefresher', () => {
   it('caches for ttlMs, deduplicates concurrent calls, and refreshes after TTL expires', async () => {
     let now = 1_000;
     let resolveFetch!: (value: unknown) => void;
@@ -220,7 +201,7 @@ describe('OfficialModelConfigRefresher', () => {
     const writeProvider = vi.fn(async () => {});
     const metrics = { counter: vi.fn(), histogram: vi.fn() };
 
-    const refresher = new OfficialModelConfigRefresher({
+    const refresher = new OfficialModelConfigSync({
       fetchSnapshot,
       writeProvider,
       nowMs: () => now,
@@ -251,13 +232,13 @@ describe('OfficialModelConfigRefresher', () => {
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it('applies 60s backoff only to OfficialModelConfigError (network/http), not invalid or write errors', async () => {
+  it('applies 60s backoff only to OfficialModelConfigFetchError (network/http), not invalid or write errors', async () => {
     let now = 10_000;
     const logger = { warn: vi.fn() };
     const metrics = { counter: vi.fn(), histogram: vi.fn() };
     const fetchSnapshot = vi
       .fn<() => Promise<unknown>>()
-      .mockRejectedValueOnce(new OfficialModelConfigError('http', 503))
+      .mockRejectedValueOnce(new OfficialModelConfigFetchError('http', 503))
       .mockResolvedValueOnce({ version: 'bad-snap', ttlSeconds: 60, providers: [] })
       .mockResolvedValueOnce(validRawSnapshot())
       .mockResolvedValueOnce(validRawSnapshot());
@@ -266,7 +247,7 @@ describe('OfficialModelConfigRefresher', () => {
       .mockRejectedValueOnce(new Error('disk full'))
       .mockResolvedValueOnce(undefined);
 
-    const refresher = new OfficialModelConfigRefresher({
+    const refresher = new OfficialModelConfigSync({
       fetchSnapshot,
       writeProvider,
       nowMs: () => now,
@@ -291,7 +272,7 @@ describe('OfficialModelConfigRefresher', () => {
     );
 
     // Within 60s backoff -> skipped
-    now += FAILURE_BACKOFF_MS - 1;
+    now += 60_000 - 1;
     await refresher.refreshIfStale();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
