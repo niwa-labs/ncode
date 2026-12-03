@@ -24,10 +24,10 @@ export type ContextStrategyCliValue = 'raw' | 'graph' | 'fold';
 export type StageTrackingCliValue = 'off' | 'track' | 'steer';
 
 export const CONTEXT_MODE_OPTION_DESCRIPTION =
-  'context compression strategy: graph (default, living nested_graph), fold (fast tree_fold), or raw (no structured rewrite)';
+  'context compression strategy: raw (default, no structured rewrite), graph (living nested_graph), or fold (fast tree_fold)';
 
 export const STAGES_OPTION_DESCRIPTION =
-  'companion stage progress & steering: steer (default, progress bar + stage nudges), track (read-only progress bar), or off';
+  'companion stage progress & steering: off (default), track (read-only progress bar), or steer (progress bar + stage nudges)';
 
 export function parseContextStrategyCliOption(value: string): ContextStrategyCliValue {
   const v = value.trim().toLowerCase();
