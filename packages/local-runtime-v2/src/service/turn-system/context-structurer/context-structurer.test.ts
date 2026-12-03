@@ -2044,4 +2044,222 @@ describe('createContextStructurerExtension', () => {
       }).get('sess-override-1'),
     ).toBeUndefined();
   });
+
+  it('triggers first full context rewrite even after stage updates advanced lastIngestedEntryId while flushCount is 0', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+
+    const seenDeltas: string[] = [];
+    const seenToolNames: string[] = [];
+    const makeToolResp = (name: string, args: Record<string, unknown>) => ({
+      role: 'assistant' as const,
+      content: [{ type: 'toolCall' as const, id: `tc_${name}`, name, arguments: args }],
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      usage: { input: 200, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 300, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse' as const,
+      timestamp: Date.now(),
+    });
+    const streamFn: StreamFn = ((_model: unknown, context: { messages: Array<{ role: string; content: unknown; toolsAdded?: Array<{ name: string }> }> }) => {
+      const lastUser = [...context.messages].reverse().find((m) => m.role === 'user');
+      const userText = typeof lastUser?.content === 'string' ? lastUser.content : '';
+      seenDeltas.push(userText);
+      const toolName = userText.includes('init_stage_plan')
+        ? 'init_stage_plan'
+        : userText.includes('update_stage_progress')
+          ? 'update_stage_progress'
+          : 'emit_context_nested_graph';
+      seenToolNames.push(toolName);
+
+      const response =
+        toolName === 'init_stage_plan'
+          ? makeToolResp('init_stage_plan', {
+              request_summary: 'Audit the repository',
+              stages: [
+                {
+                  id: 's1',
+                  title: 'Audit',
+                  status: 'in_progress',
+                  progress_pct: 0,
+                  steps: [{ id: 's1-1', title: 'Scan', done: false }],
+                },
+              ],
+              out_of_scope: [],
+            })
+          : toolName === 'update_stage_progress'
+            ? makeToolResp('update_stage_progress', {
+                stages: [
+                  {
+                    id: 's1',
+                    title: 'Audit',
+                    status: 'in_progress',
+                    progress_pct: 40,
+                    steps: [{ id: 's1-1', title: 'Scan', done: true }],
+                  },
+                ],
+              })
+            : makeToolResp('emit_context_nested_graph', {
+                global_constraints: ['Read-only audit'],
+                epics: [
+                  {
+                    id: 's1',
+                    title: 'Audit',
+                    status: 'in_progress',
+                    progress_pct: 50,
+                    subtasks: [
+                      {
+                        id: 's1-1',
+                        title: 'Scan',
+                        status: 'done',
+                        done: true,
+                        touches_files: ['README.md'],
+                        facts_and_edits: ['Scanned files'],
+                      },
+                    ],
+                  },
+                ],
+                code_relations: [],
+                dead_ends_and_do_not_repeat: [],
+                must_keep_steps: [],
+              });
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => response,
+      } as unknown as ReturnType<StreamFn>;
+    }) as StreamFn;
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      env: {
+        NCODE_CONTEXT_STRUCTURER: 'true',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+        NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'sync',
+        NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
+        NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '1200',
+        NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS: '100',
+        NCODE_CONTEXT_STRUCTURER_TAIL_STEPS: '1',
+      },
+      resolveHelperModel: async () => ({ model: fakeModel(), apiKey: 'test-key' }),
+    });
+
+    let beforeLlmHook: PiBeforeLlmCallHook | undefined;
+    ext.init({
+      on: (eventName: string, handler: unknown) => {
+        if (eventName === 'before_llm_call') beforeLlmHook = handler as PiBeforeLlmCallHook;
+      },
+    } as never);
+
+    const mkMsg = (id: string, role: 'user' | 'assistant', text: string): AgentMessage =>
+      ({
+        id,
+        role,
+        content: role === 'user' ? text : [{ type: 'text', text }],
+        timestamp: Date.now(),
+      }) as unknown as AgentMessage;
+
+    const mkToolResult = (id: string, text: string): AgentMessage =>
+      ({
+        id,
+        role: 'toolResult',
+        toolCallId: `tc_${id}`,
+        toolName: 'Read',
+        content: [{ type: 'text', text }],
+        isError: false,
+        timestamp: Date.now(),
+      }) as unknown as AgentMessage;
+
+    // Step 1: bootstrap stage plan (< triggerTokens)
+    const step1Msgs = [mkMsg('m0', 'user', 'Audit the repository carefully.')];
+    await beforeLlmHook?.({
+      sessionId: 'sess-starve-fix',
+      turnId: 't1',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      canonicalMessages: step1Msgs,
+      messages: step1Msgs,
+      tools: [],
+      streamFn,
+    } as PiBeforeLlmCallHookInput);
+
+    // Step 2: stage update advances lastIngestedEntryId (flushCount still 0, total tokens < 1200)
+    const step2Msgs = [
+      ...step1Msgs,
+      mkMsg('m1', 'assistant', 'a'.repeat(2800)),
+      mkToolResult('m2', 'tool output step 2'),
+    ];
+    await beforeLlmHook?.({
+      sessionId: 'sess-starve-fix',
+      turnId: 't1',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      canonicalMessages: step2Msgs,
+      messages: step2Msgs,
+      tools: [],
+      streamFn,
+    } as PiBeforeLlmCallHookInput);
+    const afterStage = await manager.load('sess-starve-fix');
+    expect(afterStage?.flushCount).toBe(0);
+    expect(afterStage?.lastRewrittenEntryId).toBeNull();
+    expect(afterStage?.lastIngestedEntryId).toBe('m2');
+
+    // Step 3: total raw history crosses triggerTokens (1200) even though delta since m2 is small
+    const step3Msgs = [
+      ...step2Msgs,
+      mkMsg('m3', 'assistant', 'b'.repeat(2400)),
+      mkToolResult('m4', 'c'.repeat(1200)),
+      mkMsg('m5', 'assistant', 'final tail'),
+    ];
+    const decision = await beforeLlmHook?.({
+      sessionId: 'sess-starve-fix',
+      turnId: 't1',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      canonicalMessages: step3Msgs,
+      messages: step3Msgs,
+      tools: [],
+      streamFn,
+    } as PiBeforeLlmCallHookInput);
+
+    expect(decision?.type).toBe('replaceMessages');
+    const afterFlush = await manager.load('sess-starve-fix');
+    expect(afterFlush?.flushCount).toBe(1);
+    expect(afterFlush?.blocks.length).toBeGreaterThan(0);
+    expect(seenToolNames).toContain('emit_context_nested_graph');
+  });
+
+  it('aborts immediately without requesting self-repair when the companion call stops with stopReason aborted', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+
+    let callCount = 0;
+    const streamFn: StreamFn = (() => {
+      callCount += 1;
+      const abortedAssistant = {
+        role: 'assistant',
+        content: [],
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: 'aborted',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => abortedAssistant,
+      } as unknown as ReturnType<StreamFn>;
+    }) as StreamFn;
+
+    await expect(
+      manager.bootstrapStagePlan({
+        mainSessionId: 'sess-abort',
+        config: resolveContextStructurerConfig(fakeModel(), { NCODE_CONTEXT_STRUCTURER: 'true' }),
+        originalPrompt: 'Do work',
+        firstUserEntryId: 'u1',
+        llm: { model: fakeModel(), apiKey: 'test-key', streamFn },
+      }),
+    ).rejects.toThrow(/aborted/i);
+    expect(callCount).toBe(1);
+  });
 });

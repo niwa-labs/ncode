@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { RespDataType } from '@mavis/agent-core/protocol/agent-message';
+import { RuntimeEventType } from '@mavis/protocol';
+import { ContextUsageTurnTracker } from '../../src/context/context-usage-turn-tracker.js';
 import { resolveRemoteTokenCounterAdapter } from '../../src/context/token-counter-adapters/registry.js';
 import { buildResponsesInputTokensUrl } from '../../src/context/token-counter-adapters/responses.js';
 import type { RemoteTokenCountContext } from '../../src/context/token-counter-adapters/types.js';
@@ -102,5 +105,99 @@ describe('buildResponsesInputTokensUrl version handling (issue #258)', () => {
     expect(buildResponsesInputTokensUrl('not a url/api/paas/v4')).toBe(
       'not a url/api/paas/v4/responses/input_tokens',
     );
+  });
+});
+
+describe('ContextUsageTurnTracker with Pi 1.6 sectioned system messages', () => {
+  it('replays system sections across multiple system messages and emits all 6 anchored components without double-counting system text in MESSAGES', async () => {
+    const baseText = 'You are Ncode, a helpful coding assistant.';
+    const memoryText = '<memory>Project uses pnpm and vitest.</memory>';
+    const skillsText = '<skills>testing-workflow: run pnpm verify</skills>';
+    const fullPrompt = [baseText, memoryText, skillsText].join('\n\n');
+    const memoryStart = fullPrompt.indexOf(memoryText);
+    const skillsStart = fullPrompt.indexOf(skillsText);
+
+    const tracker = new ContextUsageTurnTracker(1_000_000, [
+      { kind: 'MEMORY', startOffset: memoryStart, endOffset: memoryStart + memoryText.length },
+      { kind: 'SKILLS', startOffset: skillsStart, endOffset: skillsStart + skillsText.length },
+    ]);
+
+    const wrapped = tracker.wrapStreamFn((() => ({
+      async *[Symbol.asyncIterator]() {},
+      result: async () => ({}),
+    })) as never);
+
+    // Pi 1.6 context-wire shape: runtime tool-only header (content: '') followed by sections patch
+    await wrapped(
+      { id: 'MiniMax-M3.1-Flash', api: 'anthropic-messages', provider: 'minimax', contextWindow: 1_000_000 } as never,
+      {
+        messages: [
+          {
+            role: 'system',
+            content: '',
+            toolsAdded: [
+              {
+                name: 'Read',
+                description: 'Read a file from disk',
+                parameters: { type: 'object', properties: { path: { type: 'string' } } },
+              },
+            ],
+            timestamp: 0,
+          },
+          {
+            role: 'system',
+            content: '',
+            sections: {
+              base: baseText,
+              memory: memoryText,
+              skills: skillsText,
+            },
+            timestamp: 1,
+          },
+          {
+            role: 'user',
+            content: 'Reply OK',
+            timestamp: 2,
+          },
+        ],
+      } as never,
+      undefined,
+    );
+
+    const decorated = await tracker.decorateRuntimeEvent({
+      type: RuntimeEventType.STREAM_RESP,
+      payload: {
+        stream_resp: JSON.stringify({
+          type: RespDataType.AgentMessage,
+          agent_message: {
+            role: 'assistant',
+            content: 'OK',
+            usage: {
+              input_tokens: 1000,
+              output_tokens: 10,
+              cache_read_tokens: 500,
+              cache_write_tokens: 0,
+              context_window: 1_000_000,
+            },
+          },
+        }),
+      },
+    } as never);
+
+    const parsed = JSON.parse(decorated.payload!.stream_resp as string);
+    const cu = parsed.agent_message.context_usage;
+    expect(cu).toBeDefined();
+    expect(cu.totalCountSource).toBe('PROVIDER_USAGE_ANCHORED');
+    expect(cu.components).toHaveLength(6);
+    const byKind = Object.fromEntries(
+      cu.components.map((c: { kind: string; tokens: number }) => [c.kind, c.tokens]),
+    );
+    expect(byKind.SYSTEM_PROMPT).toBeGreaterThan(0);
+    expect(byKind.MEMORY).toBeGreaterThan(0);
+    expect(byKind.TOOLS).toBeGreaterThan(0);
+    expect(byKind.SKILLS).toBeGreaterThan(0);
+    expect(byKind.MESSAGES).toBeGreaterThan(0);
+    // MESSAGES must be much smaller than SYSTEM_PROMPT + MEMORY + SKILLS + TOOLS since user message is just "Reply OK"
+    expect(byKind.MESSAGES).toBeLessThan(byKind.SYSTEM_PROMPT + byKind.TOOLS);
   });
 });

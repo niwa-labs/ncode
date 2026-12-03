@@ -2,8 +2,8 @@
 // take the normalized TranscriptContext, where the system prompt and tool
 // declarations fold into the leading system message.
 import {
+  getCurrentSystemMessage,
   getCurrentTools,
-  getInitialSystemMessage,
   getSystemMessageText,
   normalizeContext,
   streamSimple,
@@ -53,20 +53,30 @@ function contextPromptAndTools(context: StreamContext): {
   readonly systemPrompt?: string;
   readonly tools?: Tool[];
 } {
-  if ('systemPrompt' in context || 'tools' in context) {
-    return { systemPrompt: context.systemPrompt, tools: context.tools };
-  }
-  const messages = (context as TranscriptContext).messages;
-  const initial = getInitialSystemMessage(messages);
+  const messages = (context as TranscriptContext).messages ?? [];
+  const currentSystem =
+    !('systemPrompt' in context) || context.systemPrompt === undefined
+      ? getCurrentSystemMessage(messages)
+      : undefined;
   return {
-    systemPrompt: initial ? getSystemMessageText(initial) : undefined,
-    tools: getCurrentTools(messages),
+    systemPrompt:
+      'systemPrompt' in context && context.systemPrompt !== undefined
+        ? context.systemPrompt
+        : currentSystem
+          ? getSystemMessageText(currentSystem)
+          : undefined,
+    tools:
+      'tools' in context && context.tools !== undefined
+        ? context.tools
+        : getCurrentTools(messages),
   };
 }
 
 function estimatePiContextTokens(context: StreamContext): number {
   const estimator = createDefaultTokenEstimator();
-  const messages = [...(context.messages ?? [])] as AgentMessage[];
+  const messages = [...(context.messages ?? [])].filter(
+    (message) => message.role !== 'system',
+  ) as AgentMessage[];
   const { systemPrompt, tools } = contextPromptAndTools(context);
   const systemTokens = systemPrompt ? estimator.estimateTextTokens(systemPrompt) : 0;
   const toolTokens = (tools ?? []).reduce(

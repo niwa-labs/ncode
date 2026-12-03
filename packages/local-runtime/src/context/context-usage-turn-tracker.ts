@@ -3,8 +3,8 @@ import type { AgentMessage as PiAgentMessage, StreamFn } from '@earendil-works/p
 // take the normalized TranscriptContext, where the system prompt and tool
 // declarations fold into the leading system message.
 import {
+  getCurrentSystemMessage,
   getCurrentTools,
-  getInitialSystemMessage,
   getSystemMessageText,
   streamSimple,
   type Api,
@@ -89,7 +89,7 @@ export class ContextUsageTurnTracker {
       const rawContext: Context = {
         systemPrompt,
         tools: [...tools],
-        messages: [...(context.messages ?? [])],
+        messages: (context.messages ?? []).filter((message) => message.role !== 'system'),
       };
       const diagnosticInput: PreparedMeasurement['diagnosticInput'] = this.providerDiagnosticCounter
         ? {
@@ -397,8 +397,10 @@ function parseJsonValue(raw: string | undefined): unknown {
 
 /**
  * The prompt and tool declarations of a stream context. pi 48c8f322: a
- * normalized TranscriptContext folds them into the leading system message, so
- * they are read back from there; a raw `Context` keeps its own fields.
+ * normalized TranscriptContext folds them into system messages (including
+ * runtime tool-only headers followed by named `sections` patches), so replay
+ * every system message with `getCurrentSystemMessage` to recover the exact
+ * rendered prompt; a raw `Context` keeps its own fields.
  */
 function transcriptPromptAndTools(context: {
   readonly messages?: Context['messages'];
@@ -406,9 +408,11 @@ function transcriptPromptAndTools(context: {
   readonly tools?: Context['tools'];
 }): { readonly systemPrompt: string | undefined; readonly tools: NonNullable<Context['tools']> } {
   const messages = context.messages ?? [];
-  const initial = context.systemPrompt === undefined ? getInitialSystemMessage(messages) : undefined;
+  const currentSystem =
+    context.systemPrompt === undefined ? getCurrentSystemMessage(messages) : undefined;
   return {
-    systemPrompt: context.systemPrompt ?? (initial ? getSystemMessageText(initial) : undefined),
+    systemPrompt:
+      context.systemPrompt ?? (currentSystem ? getSystemMessageText(currentSystem) : undefined),
     tools: context.tools ?? getCurrentTools(messages),
   };
 }

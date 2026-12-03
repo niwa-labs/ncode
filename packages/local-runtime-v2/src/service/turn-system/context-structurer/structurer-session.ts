@@ -448,6 +448,9 @@ export class ContextStructurerSessionManager {
       const extracted = extractToolCallResult(assistant, params.expectedToolName);
       const rawParsed = extracted?.args ?? parseJsonFallback(assistant);
       if (!rawParsed) {
+        if (params.llm.signal?.aborted || assistant.stopReason === 'aborted') {
+          throw new Error('This operation was aborted');
+        }
         if (attempt < MAX_SCHEMA_REPAIR_RETRIES) {
           log.warn('context-structurer missing tool payload; requesting self-repair', {
             toolName: params.expectedToolName,
@@ -572,14 +575,21 @@ export class ContextStructurerSessionManager {
         (existing.blocks.length > 0 || existing.subtasks.length > 0) &&
         projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
       ) {
-        const seedSections = [
-          '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
-          ...(existing.blocks.length > 0
-            ? existing.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`)
-            : [`Previous Stages:\n${JSON.stringify({ subtasks: existing.subtasks })}`]),
-        ];
+        const rollover = await this.buildHybridRolloverSeed({
+          llm: input.llm,
+          effort: input.config.bootstrapEffort,
+          history: historyMessages,
+          originalPrompt: input.originalPrompt,
+          mode: existing.mode,
+          topology: existing.topology,
+          flushCount: existing.flushCount,
+          blocks: existing.blocks,
+          subtasks: existing.subtasks,
+          outOfScope: existing.outOfScope,
+          stageGuidance: existing.stageGuidance,
+        });
         historyMessages = [
-          { role: 'user', content: seedSections.join('\n\n'), timestamp: Date.now() },
+          { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
           {
             role: 'assistant',
             content: [{ type: 'text', text: 'Understood. Continuing session planning from this checkpoint.' }],
@@ -600,6 +610,16 @@ export class ContextStructurerSessionManager {
         ];
         rolloverCount += 1;
         rolledOver = true;
+        log.info('context-structurer self-rollover completed', {
+          mainSessionId: input.mainSessionId,
+          structurerSessionId,
+          phase: 'init_stage_plan',
+          rolloverCount,
+          projectedTokens,
+          contextWindowTokens,
+          usedNativeSummary: rollover.usedNativeSummary,
+          nativeSummaryChars: rollover.nativeSummaryChars,
+        });
       }
     }
 
@@ -701,27 +721,21 @@ export class ContextStructurerSessionManager {
       (existing.blocks.length > 0 || existing.subtasks.length > 0) &&
       projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
     ) {
-      const seedSections = [
-        '## Self-Rollover Checkpoint (Earlier Structurer History Compacted)',
-        `Original User Goal:\n${input.originalPrompt}`,
-      ];
-      if (existing.subtasks.length > 0) {
-        seedSections.push(
-          `Latest Stage Plan & Progress:\n${JSON.stringify({
-            subtasks: existing.subtasks,
-            ...(existing.outOfScope ? { out_of_scope: existing.outOfScope } : {}),
-            ...(existing.stageGuidance ? { stage_transition: existing.stageGuidance } : {}),
-          })}`,
-        );
-      }
-      if (existing.blocks.length > 0) {
-        seedSections.push(
-          `Latest Verified Structured State (${existing.mode}/${existing.topology}, after ${existing.flushCount} flushes):`,
-          ...existing.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
-        );
-      }
+      const rollover = await this.buildHybridRolloverSeed({
+        llm: input.llm,
+        effort: input.config.helperEffort,
+        history: historyMessages,
+        originalPrompt: input.originalPrompt,
+        mode: existing.mode,
+        topology: existing.topology,
+        flushCount: existing.flushCount,
+        blocks: existing.blocks,
+        subtasks: existing.subtasks,
+        outOfScope: existing.outOfScope,
+        stageGuidance: existing.stageGuidance,
+      });
       historyMessages = [
-        { role: 'user', content: seedSections.join('\n\n'), timestamp: Date.now() },
+        { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
         {
           role: 'assistant',
           content: [{ type: 'text', text: 'Understood. Continuing stage tracking from this checkpoint.' }],
@@ -742,6 +756,16 @@ export class ContextStructurerSessionManager {
       ];
       rolloverCount += 1;
       rolledOver = true;
+      log.info('context-structurer self-rollover completed', {
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        phase: 'update_stage_progress',
+        rolloverCount,
+        projectedTokens,
+        contextWindowTokens,
+        usedNativeSummary: rollover.usedNativeSummary,
+        nativeSummaryChars: rollover.nativeSummaryChars,
+      });
     }
     const tools = [...this.buildCompanionTools(input.config.topology)];
 
@@ -860,7 +884,7 @@ export class ContextStructurerSessionManager {
       existing.blocks.length > 0 &&
       projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
     ) {
-      const seedContent = await this.buildHybridRolloverSeed({
+      const rollover = await this.buildHybridRolloverSeed({
         llm: input.llm,
         effort: input.config.helperEffort,
         history: historyMessages,
@@ -869,9 +893,12 @@ export class ContextStructurerSessionManager {
         topology: existing.topology,
         flushCount: existing.flushCount,
         blocks: existing.blocks,
+        subtasks: existing.subtasks,
+        outOfScope: existing.outOfScope,
+        stageGuidance: existing.stageGuidance,
       });
       historyMessages = [
-        { role: 'user', content: seedContent, timestamp: Date.now() },
+        { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
         {
           role: 'assistant',
           content: [{ type: 'text', text: 'Understood. Continuing incremental context structuring from this checkpoint.' }],
@@ -895,9 +922,12 @@ export class ContextStructurerSessionManager {
       log.info('context-structurer self-rollover completed', {
         mainSessionId: input.mainSessionId,
         structurerSessionId,
+        phase: 'pre_flush',
         rolloverCount,
         projectedTokens,
         contextWindowTokens,
+        usedNativeSummary: rollover.usedNativeSummary,
+        nativeSummaryChars: rollover.nativeSummaryChars,
       });
     }
 
@@ -1048,7 +1078,7 @@ export class ContextStructurerSessionManager {
       !rolledOver &&
       usedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
     ) {
-      const seedContent = await this.buildHybridRolloverSeed({
+      const rollover = await this.buildHybridRolloverSeed({
         llm: input.llm,
         effort: input.config.helperEffort,
         history: nextHistory,
@@ -1057,9 +1087,12 @@ export class ContextStructurerSessionManager {
         topology: input.config.topology,
         flushCount,
         blocks: nextBlocks,
+        subtasks,
+        outOfScope,
+        stageGuidance,
       });
       persistedHistory = [
-        { role: 'user', content: seedContent, timestamp: Date.now() },
+        { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
         {
           role: 'assistant',
           content: [{ type: 'text', text: 'Understood. Continuing incremental context structuring from this checkpoint.' }],
@@ -1084,8 +1117,11 @@ export class ContextStructurerSessionManager {
       log.info('context-structurer post-flush self-rollover completed', {
         mainSessionId: input.mainSessionId,
         structurerSessionId,
+        phase: 'post_flush',
         rolloverCount,
         contextWindowTokens,
+        usedNativeSummary: rollover.usedNativeSummary,
+        nativeSummaryChars: rollover.nativeSummaryChars,
       });
     }
 
@@ -1180,9 +1216,16 @@ export class ContextStructurerSessionManager {
     readonly topology: ContextRewriteTopology;
     readonly flushCount: number;
     readonly blocks: readonly ContextRewriteBlock[];
-  }): Promise<string> {
+    readonly subtasks?: readonly ContextRewriteSubtask[];
+    readonly outOfScope?: readonly string[];
+    readonly stageGuidance?: string;
+  }): Promise<{
+    readonly seedContent: string;
+    readonly usedNativeSummary: boolean;
+    readonly nativeSummaryChars: number;
+  }> {
     let nativeSummary = '';
-    if (params.history.length > 0) {
+    if (params.history.length > 0 && !params.llm.signal?.aborted) {
       try {
         const callStream = params.llm.streamFn ?? streamSimple;
         const context: Context = {
@@ -1201,7 +1244,7 @@ export class ContextStructurerSessionManager {
         const streamOpts: SimpleStreamOptions = {
           apiKey: params.llm.apiKey,
           headers: params.llm.headers,
-          maxTokens: 3_000,
+          maxTokens: 8_000,
           reasoning: mapEffortToReasoning(params.effort),
           signal: params.llm.signal,
           ...(params.llm.auxiliaryPayloadTransform
@@ -1229,12 +1272,34 @@ export class ContextStructurerSessionManager {
       }
     }
 
-    return [
+    const sections: string[] = [
       '## Self-Rollover Checkpoint (Native Compaction + Structured State)',
       `Original User Goal:\n${params.originalPrompt}`,
-      ...(nativeSummary ? [`### Native Conversation Checkpoint\n${nativeSummary}`] : []),
-      `### Latest Verified Structured State (${params.mode}/${params.topology}, after ${params.flushCount} flushes):`,
-      ...params.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
-    ].join('\n\n');
+    ];
+    if (nativeSummary) {
+      sections.push(`### Native Conversation Checkpoint\n${nativeSummary}`);
+    }
+    if (params.subtasks && params.subtasks.length > 0) {
+      sections.push(
+        `### Latest Stage Plan & Progress\n${JSON.stringify({
+          subtasks: params.subtasks,
+          ...(params.outOfScope && params.outOfScope.length > 0
+            ? { out_of_scope: params.outOfScope }
+            : {}),
+          ...(params.stageGuidance ? { stage_transition: params.stageGuidance } : {}),
+        })}`,
+      );
+    }
+    if (params.blocks.length > 0) {
+      sections.push(
+        `### Latest Verified Structured State (${params.mode}/${params.topology}, after ${params.flushCount} flushes):`,
+        ...params.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
+      );
+    }
+    return {
+      seedContent: sections.join('\n\n'),
+      usedNativeSummary: nativeSummary.length > 0,
+      nativeSummaryChars: nativeSummary.length,
+    };
   }
 }

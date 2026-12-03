@@ -1060,9 +1060,12 @@ export function createContextStructurerExtension(
           hookInput.canonicalMessages,
           persisted?.lastIngestedEntryId ?? null,
         );
+        const effectiveRewrittenEntryId =
+          persisted?.lastRewrittenEntryId ??
+          (persisted && persisted.flushCount > 0 ? persisted.lastIngestedEntryId : null);
         const rewriteStartIdx = resolveDeltaStartIndex(
           hookInput.canonicalMessages,
-          persisted?.lastRewrittenEntryId ?? persisted?.lastIngestedEntryId ?? null,
+          effectiveRewrittenEntryId,
         );
 
         const rewriteDeltaMessages = hookInput.canonicalMessages.slice(rewriteStartIdx, endIdx);
@@ -1092,7 +1095,13 @@ export function createContextStructurerExtension(
         }
 
         const targetEndIdx = shouldRunFullRewrite ? compactEndIdx : endIdx;
-        const deltaStartForCompanion = ingestStartIdx < targetEndIdx ? ingestStartIdx : rewriteStartIdx;
+        const companionHasIngestedTarget =
+          Boolean(persisted && persisted.messages.length > 0) && ingestStartIdx >= targetEndIdx;
+        const deltaStartForCompanion = shouldRunFullRewrite
+          ? companionHasIngestedTarget
+            ? targetEndIdx
+            : Math.min(ingestStartIdx, targetEndIdx)
+          : ingestStartIdx;
         const formatted = formatMessagesDeltaForStructurer(
           hookInput.canonicalMessages,
           deltaStartForCompanion,
