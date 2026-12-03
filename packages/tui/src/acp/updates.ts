@@ -88,6 +88,9 @@ export class TuiAcpUpdateProjector {
         this.managedPlanByStructurer = true;
         return [planUpdate];
       }
+      if (rw && Array.isArray(rw.subtasks) && rw.subtasks.length === 0) {
+        this.managedPlanByStructurer = false;
+      }
       return [];
     }
     if (event.eventType === 'todo_updated') {

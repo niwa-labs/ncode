@@ -51,11 +51,12 @@ const StageSchema = Type.Object({
 export const INIT_STAGE_PLAN_SPEC: StructurerToolSpec = {
   toolName: 'init_stage_plan',
   description:
-    'Initialize the request stage plan from the user prompt: top-level stages with 5%-step per-stage completion (starting at 0), fine-grained child steps with boolean done flags, and explicit out_of_scope guardrails.',
+    'Initialize the request stage plan when the task warrants decomposition: top-level stages with 5%-step per-stage completion (starting at 0), concise child steps with boolean done flags, and explicit out_of_scope guardrails — or empty arrays when no plan is needed.',
   systemPrompt:
-    'You are the Companion Stage Planner & Context Structurer. On this FIRST turn you have ONLY ONE tool: `init_stage_plan`. ' +
-    'Decompose the user request into 2-6 crisp sequential top-level STAGES strictly within the literal scope of what the user asked. ' +
-    'Every stage MUST start with `progress_pct: 0` (Stage 1 `status: "in_progress"`, Stages 2..N `status: "todo"`) and 1-5 concise child `steps` using boolean `done: false` (never percentages on child steps). ' +
+    'You are the Companion Stage Planner & Context Structurer. On this planning pass you have ONLY ONE tool: `init_stage_plan`. ' +
+    'First decide whether the user request actually needs a stage plan at all. If it is a greeting, acknowledgement, casual chat, simple one-step question, or trivial single lookup/command with nothing meaningful to decompose, return `stages: []` and `out_of_scope: []` — NEVER invent synthetic stages such as "Respond to greeting" or "Await user instructions". ' +
+    'When the request involves real work, decompose it strictly within the literal scope of what the user asked into as many sequential top-level STAGES and concise boolean child `steps` (`done: false`) as the work genuinely requires (no arbitrary minimum or maximum; never use percentages on child steps). ' +
+    'Every stage MUST start with `progress_pct: 0` (Stage 1 `status: "in_progress"`, subsequent stages `status: "todo"`). ' +
     'CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion (0 = not started, 100 = this stage finished), NEVER cumulative position in the overall project! ' +
     'Populate `out_of_scope` with concrete tempting rabbit-holes the worker must NOT wander into unless explicitly asked (for example, if asked only to inspect production logs, put codebase deep-dives, GitLab browsing, or running test suites in `out_of_scope`). ' +
     'Keep titles compact and in the same language as the user request.',
@@ -72,7 +73,8 @@ export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
     'Update per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), child step boolean done flags, and optional next-stage transition guidance from newly observed worker activity without rewriting full history.',
   systemPrompt:
     'You are the Companion Stage Tracker. Observe the new worker activity stream (including any tool outputs or TodoWrite calls) and call `update_stage_progress`. ' +
-    'Keep the existing stage structure stable unless new evidence clearly requires adding a step. ' +
+    'Keep the existing stage structure stable unless new evidence clearly requires adding or adjusting a step. ' +
+    'NEVER invent meta-stages such as "Await user instructions" or "Hold for feedback"; when all real work is done, mark those stages `done` (`100%`). Returning `stages: []` is valid if no stage plan is needed. ' +
     'Update each stage `progress_pct` in 5% increments (0, 5, 10, ..., 100) and toggle child steps `done: true/false`. ' +
     'CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion ONLY (0 = not started, 100 = all steps in THIS stage done), NEVER cumulative milestone position across the whole plan! Any unstarted (`todo`) stage MUST have `progress_pct: 0`. ' +
     'If the worker finished the current stage or is drifting into `out_of_scope`, set `stage_transition` to a short actionable nudge telling the worker to advance to the next stage (e.g. "Stage 1 complete — move to Stage 2: ..."). ' +
@@ -890,11 +892,7 @@ function validateStageArray(
   v: ValidationCollector,
 ): Record<string, unknown>[] {
   if (!Array.isArray(rawStages)) {
-    v.add(path, 'non-empty array of stage objects', rawStages);
-    return [];
-  }
-  if (rawStages.length === 0) {
-    v.add(path, 'non-empty array of stage objects', rawStages, 'must contain at least 1 stage');
+    v.add(path, 'array of stage objects', rawStages);
     return [];
   }
   const stages: Record<string, unknown>[] = [];

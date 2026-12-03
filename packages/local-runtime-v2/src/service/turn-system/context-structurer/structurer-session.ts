@@ -115,6 +115,9 @@ export interface StructurerBootstrapInput {
   readonly userMessageCount?: number;
   readonly isFollowUp?: boolean;
   readonly priorDeltaText?: string;
+  readonly currentTurnDeltaText?: string;
+  readonly snapshotEntryId?: string;
+  readonly snapshotMessageCount?: number;
   readonly llm: StructurerLlmCallEnv;
 }
 
@@ -550,19 +553,24 @@ export class ContextStructurerSessionManager {
     let rolledOver = false;
 
     const userSections: string[] = [];
+    if (input.priorDeltaText && input.priorDeltaText.trim().length > 0) {
+      userSections.push(`## Prior Un-ingested Activity\n\n${input.priorDeltaText}`);
+    }
     if (isFollowUp) {
-      if (input.priorDeltaText && input.priorDeltaText.trim().length > 0) {
-        userSections.push(`## Prior Un-ingested Activity\n\n${input.priorDeltaText}`);
+      userSections.push(`## New User Follow-up Request\n\n${input.originalPrompt}`);
+      if (input.currentTurnDeltaText && input.currentTurnDeltaText.trim().length > 0) {
+        userSections.push(`## Initial Worker Activity\n\n${input.currentTurnDeltaText}`);
       }
       userSections.push(
-        `## New User Follow-up Request\n\n${input.originalPrompt}`,
-        'The user just submitted a new follow-up request in this session. Call `init_stage_plan` now with fresh sequential stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and strict `out_of_scope` guardrails tailored to this new request.',
+        'The user submitted a new follow-up request in this session. Call `init_stage_plan` now: if the request genuinely warrants a plan, emit sequential stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails tailored to this request; if there is nothing meaningful to decompose, return `stages: []` and `out_of_scope: []`.',
       );
     } else {
+      userSections.push('## Initial User Request', input.originalPrompt);
+      if (input.currentTurnDeltaText && input.currentTurnDeltaText.trim().length > 0) {
+        userSections.push(`## Initial Worker Activity\n\n${input.currentTurnDeltaText}`);
+      }
       userSections.push(
-        '## Initial User Request',
-        input.originalPrompt,
-        'Call `init_stage_plan` now with top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and strict `out_of_scope` guardrails.',
+        'Call `init_stage_plan` now: if the request genuinely warrants a plan, emit top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails; if there is nothing meaningful to decompose, return `stages: []` and `out_of_scope: []`.',
       );
     }
     const userContent = userSections.join('\n\n');
@@ -660,16 +668,18 @@ export class ContextStructurerSessionManager {
       mode: input.config.mode,
       topology: input.config.topology,
       messages: nextHistory,
-      lastIngestedMessageCount: existing?.lastIngestedMessageCount ?? 0,
-      lastIngestedEntryId: input.firstUserEntryId ?? existing?.lastIngestedEntryId ?? null,
+      lastIngestedMessageCount:
+        input.snapshotMessageCount ?? existing?.lastIngestedMessageCount ?? 0,
+      lastIngestedEntryId:
+        input.snapshotEntryId ?? input.firstUserEntryId ?? existing?.lastIngestedEntryId ?? null,
       lastRewrittenEntryId: existing?.lastRewrittenEntryId ?? null,
       lastPlannedUserEntryId: input.firstUserEntryId ?? existing?.lastPlannedUserEntryId ?? null,
       plannedUserMessageCount: input.userMessageCount ?? existing?.plannedUserMessageCount ?? 1,
       lastPlannedUserPromptHash: hashNormalizedPrompt(input.originalPrompt),
       stagePlanInitialized: true,
-      outOfScope,
+      outOfScope: subtasks.length > 0 ? outOfScope : [],
       blocks: existing?.blocks ?? [],
-      subtasks: subtasks.length > 0 ? subtasks : (existing?.subtasks ?? []),
+      subtasks,
       mustKeepSteps: existing?.mustKeepSteps ?? [],
       flushCount: existing?.flushCount ?? 0,
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,
@@ -826,7 +836,7 @@ export class ContextStructurerSessionManager {
       outOfScope: outOfScope.length > 0 ? outOfScope : existing?.outOfScope,
       ...(stageGuidance ? { stageGuidance } : {}),
       blocks: existing?.blocks ?? [],
-      subtasks: subtasks.length > 0 ? subtasks : (existing?.subtasks ?? []),
+      subtasks: Array.isArray(parsed.stages) ? subtasks : (existing?.subtasks ?? []),
       mustKeepSteps: existing?.mustKeepSteps ?? [],
       flushCount: existing?.flushCount ?? 0,
       shelfBlocksSinceMerge: existing?.shelfBlocksSinceMerge ?? 0,

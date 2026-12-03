@@ -606,7 +606,7 @@ function normalizeContextRewriteMeta(
     rawTailTokens: readNumber(rw, ['rawTailTokens']),
     stageGuidance: readString(rw, ['stageGuidance']),
     outOfScope: outOfScope && outOfScope.length > 0 ? outOfScope : undefined,
-    subtasks: subtasks.length > 0 ? subtasks : undefined,
+    subtasks: Array.isArray(rw.subtasks) ? subtasks : undefined,
   });
 }
 

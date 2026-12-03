@@ -1123,14 +1123,10 @@ export class TuiChatController {
       mergedContextSnapshot = reconcileContextSnapshots(prevSnap, nextSnap);
       const mergedStructurer = mergedContextSnapshot.structurer;
       const keepPrevStruct = prevStruct !== undefined && mergedStructurer === prevStruct;
-      if (
-        !keepPrevStruct &&
-        mergedStructurer &&
-        mergedStructurer.subtasks.length > 0 &&
-        mergedStructurer !== prevStruct
-      ) {
+      if (!keepPrevStruct && mergedStructurer && mergedStructurer !== prevStruct) {
         this.turnProjection.applyContextSubtasksSnapshot(mergedStructurer.subtasks);
         if (
+          mergedStructurer.subtasks.length > 0 &&
           !this.syncingFromLiveContextRewrite &&
           !this.activeTurn &&
           'contextSnapshot' in patch &&
@@ -1144,11 +1140,15 @@ export class TuiChatController {
       }
     } else if (
       mergedContextSnapshot?.structurer &&
-      mergedContextSnapshot.structurer.subtasks.length > 0 &&
       mergedContextSnapshot.structurer !== this.state.contextSnapshot?.structurer
     ) {
       this.turnProjection.applyContextSubtasksSnapshot(mergedContextSnapshot.structurer.subtasks);
-      if (!this.syncingFromLiveContextRewrite && !this.activeTurn && 'contextSnapshot' in patch) {
+      if (
+        mergedContextSnapshot.structurer.subtasks.length > 0 &&
+        !this.syncingFromLiveContextRewrite &&
+        !this.activeTurn &&
+        'contextSnapshot' in patch
+      ) {
         this.turnProjection.upsertThinkerSnapshotCell(
           mergedContextSnapshot.structurer,
           this.state.lastSettledTurn?.turnId ?? 'thinker',

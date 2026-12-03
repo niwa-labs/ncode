@@ -285,6 +285,29 @@ function isToolResultMessage(message: AgentMessage): boolean {
   return (message as unknown as Record<string, unknown>).role === 'toolResult';
 }
 
+function hasToolActivitySince(
+  messages: readonly AgentMessage[],
+  startIndex: number,
+): boolean {
+  for (let i = Math.max(0, startIndex); i < messages.length; i += 1) {
+    const msg = messages[i]!;
+    if (isAssistantWithToolCalls(msg) || isToolResultMessage(msg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findLatestUserMessageIndex(messages: readonly AgentMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 /**
  * Expands `keepIndexes` so every kept `toolResult` brings its preceding `assistant`
  * tool-call turn and every kept `assistant` with `toolCall` blocks brings all its
@@ -595,9 +618,11 @@ export function createContextStructurerExtension(
     };
 
     const summary =
-      kind === 'stage_plan'
-        ? `Stage plan ready: ${summarizeSubtasksCounts(flush.state.subtasks)}`
-        : `Stages updated: ${summarizeSubtasksCounts(flush.state.subtasks)}`;
+      flush.state.subtasks.length === 0
+        ? 'No stage plan needed'
+        : kind === 'stage_plan'
+          ? `Stage plan ready: ${summarizeSubtasksCounts(flush.state.subtasks)}`
+          : `Stages updated: ${summarizeSubtasksCounts(flush.state.subtasks)}`;
 
     deps.onRewriteCommitted?.({
       kind,
@@ -627,7 +652,7 @@ export function createContextStructurerExtension(
       emitStageTelemetryNow({ kind, hookInput, flush, snapshotEntryId, tokensBefore });
     }
 
-    if (config.stages !== 'steer') {
+    if (config.stages !== 'steer' || flush.state.subtasks.length === 0) {
       return { type: 'continue' };
     }
 
@@ -824,8 +849,8 @@ export function createContextStructurerExtension(
     description:
       'Maintains a hidden companion stage planner & context structurer session with live progress bars, stage steering, and durable context rewrites.',
     init(pi) {
-      // Wait-guard: in `steer` mode, hold Worker #1's TodoWrite calls until the companion
-      // finishes initializing the request stage plan so Worker #1 doesn't race the planner.
+      // Wait-guard: in `steer` mode, hold Worker #1's TodoWrite calls while an active
+      // companion stage-plan bootstrap is in flight so Worker #1 doesn't race the planner.
       pi.on('before_tool_call', async (input, _signal, ctx) => {
         const toolName = input.toolCall?.name;
         if (!toolName || !TODO_WRITE_TOOL_RE.test(toolName)) return undefined;
@@ -833,17 +858,15 @@ export function createContextStructurerExtension(
         if (!config || config.stages !== 'steer' || config.bootstrapMode === 'off') {
           return undefined;
         }
-        const persisted =
-          deps.sessionManager.getCached(ctx.sessionId) ??
-          (await deps.sessionManager.load(ctx.sessionId));
-        if (persisted?.stagePlanInitialized) {
-          return undefined;
+        const pendingJob = inflight.get(ctx.sessionId);
+        if (pendingJob?.kind === 'stage_plan' && !pendingJob.result) {
+          return {
+            block: true,
+            reason:
+              'The companion stage planner is still setting up the work plan for this request and will attach it shortly. Continue your immediate work and wait for the plan to arrive instead of creating tasks yet.',
+          };
         }
-        return {
-          block: true,
-          reason:
-            'The companion stage planner is still setting up the work plan for this request and will attach it shortly. Continue your immediate work and wait for the plan to arrive instead of creating tasks yet.',
-        };
+        return undefined;
       });
 
       pi.on('before_llm_call', async (hookInput) => {
@@ -927,9 +950,9 @@ export function createContextStructurerExtension(
           };
         };
 
-        // 2. Call #1 Bootstrap AND immediate follow-up user turn re-planning:
-        //    Initialize (or re-plan on a new user message in the same session) the 5%-step stage plan
-        //    so Thinker immediately plans the new task instead of waiting for token thresholds.
+        // 2. Tool-gated bootstrap AND follow-up user turn re-planning:
+        //    Only wake Thinker for stage planning once Worker #1 actually invokes a tool
+        //    in the current turn, so direct text-only replies stay zero-overhead.
         const isInitialBootstrap = !persisted?.stagePlanInitialized;
         const knownLastPlannedUserId =
           persisted?.lastPlannedUserEntryId ?? (persisted?.stagePlanInitialized ? firstUserEntryId : null);
@@ -952,32 +975,52 @@ export function createContextStructurerExtension(
             !isSamePlannedPrompt &&
             latestUserPrompt.length > 0,
         );
-        const promptToPlan = isFollowUpUserTurn ? latestUserPrompt : originalPrompt;
-        const plannedEntryId = isFollowUpUserTurn ? latestUserEntryId : firstUserEntryId;
+        const hasToolActivityInCurrentTurn =
+          latestUserIndex >= 0 &&
+          hasToolActivitySince(hookInput.canonicalMessages, latestUserIndex + 1);
+        const promptToPlan = latestUserPrompt || originalPrompt;
+        const plannedEntryId = latestUserEntryId ?? firstUserEntryId;
 
         if (
           config.stages !== 'off' &&
           config.bootstrapMode !== 'off' &&
           (isInitialBootstrap || isFollowUpUserTurn) &&
+          hasToolActivityInCurrentTurn &&
           promptToPlan.length > 0
         ) {
           const tokensBefore = estimateTokens(hookInput.canonicalMessages);
+          const bootstrapEndIdx = hookInput.canonicalMessages.length;
+          const bootstrapSnapshotEntryId =
+            bootstrapEndIdx > 0
+              ? messageIdOf(hookInput.canonicalMessages[bootstrapEndIdx - 1]!, bootstrapEndIdx - 1)
+              : (plannedEntryId ?? 'msg_1');
           let priorDeltaText: string | undefined;
           if (isFollowUpUserTurn) {
             deliveredStagePlan.delete(hookInput.sessionId);
-            const priorStartIdx = resolveDeltaStartIndex(
+          }
+          const priorStartIdx = resolveDeltaStartIndex(
+            hookInput.canonicalMessages,
+            persisted?.lastIngestedEntryId ?? null,
+          );
+          if (latestUserIndex > priorStartIdx) {
+            const priorFormatted = formatMessagesDeltaForStructurer(
               hookInput.canonicalMessages,
-              persisted?.lastIngestedEntryId ?? null,
+              priorStartIdx,
+              latestUserIndex,
             );
-            if (latestUserIndex > priorStartIdx) {
-              const priorFormatted = formatMessagesDeltaForStructurer(
-                hookInput.canonicalMessages,
-                priorStartIdx,
-                latestUserIndex,
-              );
-              if (priorFormatted.text.trim().length > 0) {
-                priorDeltaText = priorFormatted.text;
-              }
+            if (priorFormatted.text.trim().length > 0) {
+              priorDeltaText = priorFormatted.text;
+            }
+          }
+          let currentTurnDeltaText: string | undefined;
+          if (latestUserIndex >= 0 && bootstrapEndIdx > latestUserIndex + 1) {
+            const currentFormatted = formatMessagesDeltaForStructurer(
+              hookInput.canonicalMessages,
+              latestUserIndex + 1,
+              bootstrapEndIdx,
+            );
+            if (currentFormatted.text.trim().length > 0) {
+              currentTurnDeltaText = currentFormatted.text;
             }
           }
           const llm = await resolveLlmEnv();
@@ -998,6 +1041,9 @@ export function createContextStructurerExtension(
                 userMessageCount,
                 ...(isFollowUpUserTurn ? { isFollowUp: true } : {}),
                 ...(priorDeltaText ? { priorDeltaText } : {}),
+                ...(currentTurnDeltaText ? { currentTurnDeltaText } : {}),
+                snapshotEntryId: bootstrapSnapshotEntryId,
+                snapshotMessageCount: bootstrapEndIdx,
                 llm,
               });
             } catch (error) {
@@ -1023,15 +1069,15 @@ export function createContextStructurerExtension(
               hookInput,
               config,
               flush: bootstrapped,
-              snapshotEntryId: plannedEntryId ?? 'msg_1',
+              snapshotEntryId: bootstrapSnapshotEntryId,
               tokensBefore,
             });
           }
 
           const job: PendingRewriteJob = {
             kind: 'stage_plan',
-            snapshotMessageCount: hookInput.canonicalMessages.length,
-            snapshotEntryId: plannedEntryId ?? 'msg_1',
+            snapshotMessageCount: bootstrapEndIdx,
+            snapshotEntryId: bootstrapSnapshotEntryId,
             tokensBefore,
             promise: runBootstrap().then((res) => {
               if (res) {
@@ -1041,7 +1087,7 @@ export function createContextStructurerExtension(
                   kind: 'stage_plan',
                   hookInput,
                   flush: res,
-                  snapshotEntryId: plannedEntryId ?? 'msg_1',
+                  snapshotEntryId: bootstrapSnapshotEntryId,
                   tokensBefore,
                 });
               } else if (inflight.get(hookInput.sessionId) === job) {
@@ -1082,11 +1128,13 @@ export function createContextStructurerExtension(
           compactEndIdx > rewriteStartIdx &&
           rewriteDeltaTokens >= rewriteThreshold;
 
+        const hasActiveStagePlan = Boolean(persisted && persisted.subtasks.length > 0);
         const ingestDeltaMessages = hookInput.canonicalMessages.slice(ingestStartIdx, endIdx);
         const ingestDeltaTokens = estimateTokens(ingestDeltaMessages);
         const shouldRunStageUpdate =
           !shouldRunFullRewrite &&
           config.stages !== 'off' &&
+          hasActiveStagePlan &&
           endIdx > ingestStartIdx + 1 &&
           (ingestDeltaTokens >= config.stageUpdateTokens || deltaContainsTodoWrite(ingestDeltaMessages));
 
@@ -1362,10 +1410,16 @@ export function createContextStructurerExtension(
             return;
           }
 
+          const latestUserIdx = findLatestUserMessageIndex(finalMessages);
+          const hadToolActivity =
+            latestUserIdx >= 0 && hasToolActivitySince(finalMessages, latestUserIdx + 1);
+          if (!hadToolActivity) return;
+
           const persisted = await deps.sessionManager.load(event.sessionId);
+          if (!persisted || persisted.subtasks.length === 0) return;
           const ingestStartIdx = resolveDeltaStartIndex(
             finalMessages,
-            persisted?.lastIngestedEntryId ?? null,
+            persisted.lastIngestedEntryId ?? null,
           );
           if (endIdx <= ingestStartIdx) return;
 

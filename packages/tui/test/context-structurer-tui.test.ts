@@ -455,4 +455,59 @@ describe('context-structurer TUI surface', () => {
     expect(renderedContext).toContain('38.5k/200k');
     expect(renderedBar).toContain('38.5k/200k');
   });
+
+  it('hides the stage widget and omits empty thinker cards when subtasks becomes empty []', () => {
+    const captured: TuiTodoItem[][] = [];
+    const todoProjection = new TuiTodoProjection((items) => captured.push([...items]));
+    const transcript = new TranscriptStore();
+    const toolProjection = new TuiToolProjection(transcript);
+    const userProjection = new TuiUserProjection(transcript);
+
+    const populated = normalizeTuiMessage({
+      msg_id: 'thinker-plan-1',
+      role: 'system',
+      content: 'Stage plan ready: 1 stage',
+      timestamp: 1_700_000_000_000,
+      rawJson: JSON.stringify({ metadata: { contextRewrite: sampleRewrite } }),
+    });
+    const cleared = normalizeTuiMessage({
+      msg_id: 'thinker-plan-2',
+      role: 'system',
+      content: 'No stage plan needed',
+      timestamp: 1_700_000_001_000,
+      rawJson: JSON.stringify({
+        metadata: {
+          contextRewrite: {
+            ...sampleRewrite,
+            subtasks: [],
+            stageGuidance: undefined,
+            outOfScope: [],
+            tokensBefore: 16_000,
+            tokensAfter: 16_000,
+            createdAtMs: 1_700_000_001_000,
+          },
+        },
+      }),
+    });
+
+    hydrateTuiHistory({
+      messages: [populated, cleared],
+      transcript,
+      toolProjection,
+      todoProjection,
+      userProjection,
+      now: () => 1_700_000_001_000,
+    });
+
+    // Latest todo emission cleared the stage widget completely!
+    expect(captured.at(-1)).toEqual([]);
+    const panel = new TuiTodoPanel();
+    panel.setItems(captured.at(-1)!);
+    expect(panel.render(100)).toEqual([]);
+
+    // Only the populated thinker card is rendered; empty stage_plan produces no empty card.
+    const thinkerCells = transcript.snapshot().filter((c) => c.kind === 'thinker');
+    expect(thinkerCells).toHaveLength(1);
+    expect(thinkerCells[0]?.content).toContain('Patch auth retry 45%');
+  });
 });

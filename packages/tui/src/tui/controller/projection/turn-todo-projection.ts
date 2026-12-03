@@ -28,7 +28,10 @@ export class TuiTodoProjection {
    * into the live TUI todo drawer (preserving nesting depth, 5%-step stage progress bars, and blocked state).
    */
   applyContextSubtasks(turnId: string, rawSubtasks: unknown): boolean {
-    if (!Array.isArray(rawSubtasks) || rawSubtasks.length === 0) return false;
+    if (!Array.isArray(rawSubtasks)) return false;
+    if (rawSubtasks.length === 0) {
+      return this.managedByStructurer ? this.clear() : false;
+    }
     const byId = new Map<string, { parentId?: string }>();
     const parsed: Array<{
       id: string;
@@ -64,7 +67,9 @@ export class TuiTodoProjection {
         ...(done !== undefined ? { done } : {}),
       });
     }
-    if (parsed.length === 0) return false;
+    if (parsed.length === 0) {
+      return this.managedByStructurer ? this.clear() : false;
+    }
     const todoItems: TuiTodoItem[] = parsed.map((entry) => {
       let depth = 0;
       let cursor = entry.parentId;

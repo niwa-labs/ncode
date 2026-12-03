@@ -670,7 +670,24 @@ describe('createContextStructurerExtension', () => {
     } as never);
 
     const firstMsgs: AgentMessage[] = [
-      { role: 'user', content: 'Check the production logs for 500 errors.', timestamp: 1_000 } as unknown as AgentMessage,
+      { id: 'u1', role: 'user', content: 'Check the production logs for 500 errors.', timestamp: 1_000 } as unknown as AgentMessage,
+    ];
+    const firstToolMsgs: AgentMessage[] = [
+      ...firstMsgs,
+      {
+        id: 'a0',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'tc0', name: 'bash', arguments: { command: 'tail -n 20 app.log' } }],
+        timestamp: 1_001,
+      } as unknown as AgentMessage,
+      {
+        id: 't0',
+        role: 'toolResult',
+        toolCallId: 'tc0',
+        toolName: 'bash',
+        content: [{ type: 'text', text: '500 Internal Server Error on /checkout' }],
+        timestamp: 1_002,
+      } as unknown as AgentMessage,
     ];
     const baseInput: PiBeforeLlmCallHookInput = {
       sessionId: 'sess-stage-dyn-1',
@@ -683,11 +700,22 @@ describe('createContextStructurerExtension', () => {
       thinkingLevel: 'medium',
     };
 
-    // Call 1 kicks off async bootstrap with ONLY 1 tool (`init_stage_plan`) at `high` reasoning.
-    const d1 = await beforeLlm!(baseInput);
+    // Initial user-only before_llm_call does NOT wake Thinker yet (tool-gated bootstrap).
+    const d0 = await beforeLlm!(baseInput);
+    expect(d0?.type).toBe('continue');
+    expect(calls).toHaveLength(0);
+
+    // Call 1 after first tool call kicks off async bootstrap with ONLY 1 tool (`init_stage_plan`) at `xhigh` reasoning.
+    const toolTurnInput: PiBeforeLlmCallHookInput = {
+      ...baseInput,
+      phase: 'iteration',
+      messages: firstToolMsgs,
+      canonicalMessages: firstToolMsgs,
+    };
+    const d1 = await beforeLlm!(toolTurnInput);
     expect(d1?.type).toBe('continue');
 
-    // Before bootstrap finishes (if we clear cache to simulate in-flight), TodoWrite is blocked!
+    // While bootstrap is actively in-flight, TodoWrite is blocked!
     const preManager = new ContextStructurerSessionManager({ stateDir: createTempDir() });
     const preExt = createContextStructurerExtension({
       sessionManager: preManager,
@@ -701,9 +729,9 @@ describe('createContextStructurerExtension', () => {
         if (event === 'before_tool_call') preBeforeTool = fn as typeof beforeTool;
       },
     } as never);
-    // Prime session config via a slow-pending bootstrap
+    // Prime session config via a slow-pending bootstrap after tool activity
     await preBeforeLlm!({
-      ...baseInput,
+      ...toolTurnInput,
       sessionId: 'sess-guard-pending',
       streamFn: (() => new Promise(() => {})) as never,
     });
@@ -736,7 +764,7 @@ describe('createContextStructurerExtension', () => {
     expect(allowed).toBeUndefined();
 
     // Next before_llm_call commits the stage plan via soft `appendMessage` (no history rewrite!)
-    const d2 = await beforeLlm!(baseInput);
+    const d2 = await beforeLlm!(toolTurnInput);
     expect(d2?.type).toBe('appendMessage');
     if (d2?.type === 'appendMessage') {
       expect(d2.message.customType).toBe('context_stage_plan');
@@ -893,14 +921,28 @@ describe('createContextStructurerExtension', () => {
       },
     } as never);
 
-    // 1. Normal chain end: before_llm_call (bootstrap) -> after_llm_call (final reply) -> turn_end pushes delta to Thinker!
-    const u1 = { role: 'user', content: 'Inspect repo and write summary', timestamp: 1000 } as unknown as AgentMessage;
+    // 1. Normal chain end: tool call triggers bootstrap -> after_llm_call (final reply) -> turn_end pushes delta to Thinker!
+    const u1 = { id: 'u1', role: 'user', content: 'Inspect repo and write summary', timestamp: 1000 } as unknown as AgentMessage;
+    const tc1 = {
+      id: 'at1',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc1', name: 'Read', arguments: { path: 'package.json' } }],
+      timestamp: 1001,
+    } as unknown as AgentMessage;
+    const tr1 = {
+      id: 'tr1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'Read',
+      content: [{ type: 'text', text: '{"name":"ncode"}' }],
+      timestamp: 1002,
+    } as unknown as AgentMessage;
     await beforeLlm!({
       sessionId: 'sess-te-1',
       turnId: 'turn-1',
-      phase: 'initial',
-      messages: [u1],
-      canonicalMessages: [u1],
+      phase: 'iteration',
+      messages: [u1, tc1, tr1],
+      canonicalMessages: [u1, tc1, tr1],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -911,11 +953,12 @@ describe('createContextStructurerExtension', () => {
     expect(afterBootstrap?.subtasks.find((s) => s.id === 'ST2')?.progressPct).toBe(0);
 
     const a1 = {
+      id: 'af1',
       role: 'assistant',
       content: [{ type: 'text', text: 'Here is the final summary of the repository.' }],
-      timestamp: 1001,
+      timestamp: 1003,
     } as unknown as AgentMessage;
-    afterLlm!({ sessionId: 'sess-te-1', turnId: 'turn-1', message: a1, messages: [u1, a1] });
+    afterLlm!({ sessionId: 'sess-te-1', turnId: 'turn-1', message: a1, messages: [u1, tc1, tr1, a1] });
     await turnEnd!({
       sessionId: 'sess-te-1',
       turnId: 'turn-1',
@@ -928,22 +971,37 @@ describe('createContextStructurerExtension', () => {
     expect(afterNormal?.subtasks.every((s) => s.status === 'done')).toBe(true);
 
     // 2. TodoWrite closes ALL tasks -> turn_end skips Thinker LLM call AND fast-forwards all stages/steps to 100%!
-    const u2 = { role: 'user', content: 'Second task closed via TodoWrite', timestamp: 2000 } as unknown as AgentMessage;
+    const u2 = { id: 'u2', role: 'user', content: 'Second task closed via TodoWrite', timestamp: 2000 } as unknown as AgentMessage;
+    const tc2 = {
+      id: 'at2',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc2', name: 'Read', arguments: { path: 'README.md' } }],
+      timestamp: 2001,
+    } as unknown as AgentMessage;
+    const tr2 = {
+      id: 'tr2',
+      role: 'toolResult',
+      toolCallId: 'tc2',
+      toolName: 'Read',
+      content: [{ type: 'text', text: '# readme' }],
+      timestamp: 2002,
+    } as unknown as AgentMessage;
     await beforeLlm!({
       sessionId: 'sess-te-2',
       turnId: 'turn-2',
-      phase: 'initial',
-      messages: [u2],
-      canonicalMessages: [u2],
+      phase: 'iteration',
+      messages: [u2, tc2, tr2],
+      canonicalMessages: [u2, tc2, tr2],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
     } as PiBeforeLlmCallHookInput);
     expect(calls).toHaveLength(3);
     const a2 = {
+      id: 'af2',
       role: 'assistant',
       content: [{ type: 'text', text: 'All done via TodoWrite.' }],
-      timestamp: 2001,
+      timestamp: 2003,
     } as unknown as AgentMessage;
     afterTool!(
       {
@@ -959,7 +1017,7 @@ describe('createContextStructurerExtension', () => {
       undefined,
       { sessionId: 'sess-te-2', turnId: 'turn-2' },
     );
-    afterLlm!({ sessionId: 'sess-te-2', turnId: 'turn-2', message: a2, messages: [u2, a2] });
+    afterLlm!({ sessionId: 'sess-te-2', turnId: 'turn-2', message: a2, messages: [u2, tc2, tr2, a2] });
     await turnEnd!({
       sessionId: 'sess-te-2',
       turnId: 'turn-2',
@@ -1066,20 +1124,6 @@ describe('createContextStructurerExtension', () => {
 
     const longPrompt = `${'P'.repeat(5500)} ${promptTail}`;
     const u1 = { id: 'u1', role: 'user', content: longPrompt, timestamp: 1000 } as unknown as AgentMessage;
-    await beforeLlm!({
-      sessionId: 'sess-verbatim',
-      turnId: 'turn-1',
-      phase: 'initial',
-      messages: [u1],
-      canonicalMessages: [u1],
-      model: fakeModel(),
-      streamFn: streamFn as never,
-      thinkingLevel: 'high',
-    } as PiBeforeLlmCallHookInput);
-
-    // Call #1 (bootstrap) must contain the FULL user prompt without 4000-char truncation.
-    expect(JSON.stringify(calls[0]!.messages)).toContain(promptTail);
-
     const aTool = {
       id: 'a1',
       role: 'assistant',
@@ -1105,6 +1149,24 @@ describe('createContextStructurerExtension', () => {
       timestamp: 1003,
     } as unknown as AgentMessage;
 
+    await beforeLlm!({
+      sessionId: 'sess-verbatim',
+      turnId: 'turn-1',
+      phase: 'tool_continuation',
+      messages: [u1, aTool, tRes],
+      canonicalMessages: [u1, aTool, tRes],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+
+    // Call #1 (bootstrap after first tool round) must contain the FULL user prompt AND full tool activity without truncation.
+    const bootstrapPayloadText = JSON.stringify(calls[0]!.messages);
+    expect(bootstrapPayloadText).toContain(promptTail);
+    expect(bootstrapPayloadText).toContain(thoughtTail);
+    expect(bootstrapPayloadText).toContain(argsTail);
+    expect(bootstrapPayloadText).toContain(toolTail);
+
     afterLlm!({
       sessionId: 'sess-verbatim',
       turnId: 'turn-1',
@@ -1119,12 +1181,9 @@ describe('createContextStructurerExtension', () => {
       reason: 'completed',
     });
 
-    // Call #2 (turn_end flushDelta) must have received EVERY SINGLE tail sentinel verbatim!
+    // Call #2 (turn_end updateStageProgress) must receive the FULL final reply verbatim!
     expect(calls).toHaveLength(2);
     const turnEndPayloadText = JSON.stringify(calls[1]!.messages);
-    expect(turnEndPayloadText).toContain(thoughtTail);
-    expect(turnEndPayloadText).toContain(argsTail);
-    expect(turnEndPayloadText).toContain(toolTail);
     expect(turnEndPayloadText).toContain(replyTail);
 
     // And turn_end updated stage progress to 100% done without triggering a context rewrite!
@@ -1133,19 +1192,34 @@ describe('createContextStructurerExtension', () => {
     expect(afterTurn1?.flushCount).toBe(0);
     expect(afterTurn1?.subtasks.every((s) => s.status === 'done')).toBe(true);
 
-    // Follow-up user prompt in the same session -> must IMMEDIATELY trigger init_stage_plan on before_llm_call!
+    // Follow-up user prompt in the same session -> triggers init_stage_plan once Worker invokes a tool!
     const u2 = {
       id: 'u2',
       role: 'user',
       content: 'Now deploy the built artifact to staging.',
       timestamp: 2000,
     } as unknown as AgentMessage;
+    const aTool2 = {
+      id: 'a3',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc2', name: 'bash', arguments: { command: 'deploy staging' } }],
+      timestamp: 2001,
+    } as unknown as AgentMessage;
+    const tRes2 = {
+      id: 'tr2',
+      role: 'toolResult',
+      toolCallId: 'tc2',
+      toolName: 'bash',
+      isError: false,
+      content: [{ type: 'text', text: 'deploying...' }],
+      timestamp: 2002,
+    } as unknown as AgentMessage;
     const followUpDecision = await beforeLlm!({
       sessionId: 'sess-verbatim',
       turnId: 'turn-2',
-      phase: 'initial',
-      messages: [u1, aTool, tRes, aFinal, u2],
-      canonicalMessages: [u1, aTool, tRes, aFinal, u2],
+      phase: 'tool_continuation',
+      messages: [u1, aTool, tRes, aFinal, u2, aTool2, tRes2],
+      canonicalMessages: [u1, aTool, tRes, aFinal, u2, aTool2, tRes2],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1331,12 +1405,13 @@ describe('createContextStructurerExtension', () => {
       timestamp: 1009,
     } as unknown as AgentMessage;
 
+    // Bootstrap after first tool call
     await beforeLlm!({
       sessionId: 'sess-telemetry-cap',
       turnId: 'turn-1',
-      phase: 'initial',
-      messages: [u1],
-      canonicalMessages: [u1],
+      phase: 'tool_result',
+      messages: [u1, aTool, hugeToolResult],
+      canonicalMessages: [u1, aTool, hugeToolResult],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1381,12 +1456,27 @@ describe('createContextStructurerExtension', () => {
       content: 'Short follow-up',
       timestamp: 2000,
     } as unknown as AgentMessage;
+    const followUpTool = {
+      id: 'a2-tool',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc5', name: 'Read', arguments: { path: 'e.ts' } }],
+      timestamp: 2001,
+    } as unknown as AgentMessage;
+    const followUpToolRes = {
+      id: 'tr5',
+      role: 'toolResult',
+      toolCallId: 'tc5',
+      toolName: 'Read',
+      isError: false,
+      content: [{ type: 'text', text: 'ok' }],
+      timestamp: 2002,
+    } as unknown as AgentMessage;
     await beforeLlm!({
       sessionId: 'sess-telemetry-cap',
       turnId: 'turn-2',
-      phase: 'initial',
-      messages: [...turn1Messages, followUp],
-      canonicalMessages: [...turn1Messages, followUp],
+      phase: 'tool_result',
+      messages: [...turn1Messages, followUp, followUpTool, followUpToolRes],
+      canonicalMessages: [...turn1Messages, followUp, followUpTool, followUpToolRes],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1471,12 +1561,27 @@ describe('createContextStructurerExtension', () => {
       },
     } as never);
 
+    const aTool0 = {
+      id: 'a0',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc0', name: 'bash', arguments: { command: 'pwd' } }],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+    const tRes0 = {
+      id: 't0',
+      role: 'toolResult',
+      toolCallId: 'tc0',
+      toolName: 'bash',
+      content: [{ type: 'text', text: '/workspace' }],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+
     await beforeLlm!({
       sessionId: 'sess-img-tokens',
       turnId: 'turn-1',
-      phase: 'initial',
-      messages: [imgUserMsg],
-      canonicalMessages: [imgUserMsg],
+      phase: 'tool_continuation',
+      messages: [imgUserMsg, aTool0, tRes0],
+      canonicalMessages: [imgUserMsg, aTool0, tRes0],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1501,8 +1606,8 @@ describe('createContextStructurerExtension', () => {
       sessionId: 'sess-img-tokens',
       turnId: 'turn-1',
       phase: 'tool_continuation',
-      messages: [imgUserMsg, aTool, tRes],
-      canonicalMessages: [imgUserMsg, aTool, tRes],
+      messages: [imgUserMsg, aTool0, tRes0, aTool, tRes],
+      canonicalMessages: [imgUserMsg, aTool0, tRes0, aTool, tRes],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1608,12 +1713,27 @@ describe('createContextStructurerExtension', () => {
       timestamp: 1000,
     } as unknown as AgentMessage;
 
+    const aTool0 = {
+      id: 'a0',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc0', name: 'bash', arguments: { command: 'ls' } }],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+    const tRes0 = {
+      id: 't0',
+      role: 'toolResult',
+      toolCallId: 'tc0',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'logs.tar.gz' }],
+      timestamp: 1000,
+    } as unknown as AgentMessage;
+
     await beforeLlm!({
       sessionId: 'sess-id-mutation',
       turnId: 'turn-1',
-      phase: 'initial',
-      messages: [u1],
-      canonicalMessages: [u1],
+      phase: 'tool_continuation',
+      messages: [u1, aTool0, tRes0],
+      canonicalMessages: [u1, aTool0, tRes0],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1645,8 +1765,8 @@ describe('createContextStructurerExtension', () => {
       sessionId: 'sess-id-mutation',
       turnId: 'turn-1',
       phase: 'tool_continuation',
-      messages: [u1Offloaded, aTool1, tRes1],
-      canonicalMessages: [u1Offloaded, aTool1, tRes1],
+      messages: [u1Offloaded, aTool0, tRes0, aTool1, tRes1],
+      canonicalMessages: [u1Offloaded, aTool0, tRes0, aTool1, tRes1],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1655,7 +1775,7 @@ describe('createContextStructurerExtension', () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]!.toolNames).not.toEqual(['init_stage_plan']);
 
-    // Now add a genuine follow-up user turn -> MUST trigger init_stage_plan once,
+    // Now add a genuine follow-up user turn -> MUST trigger init_stage_plan once after tool activity,
     // and mutating u2's id mid-turn must NOT re-trigger init_stage_plan.
     const u2 = {
       id: 'u2-original',
@@ -1663,13 +1783,27 @@ describe('createContextStructurerExtension', () => {
       content: 'Now verify the fix.',
       timestamp: 2000,
     } as unknown as AgentMessage;
+    const aTool2Init = {
+      id: 'a2-init',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc2-init', name: 'bash', arguments: { command: 'git status' } }],
+      timestamp: 2000,
+    } as unknown as AgentMessage;
+    const tRes2Init = {
+      id: 't2-init',
+      role: 'toolResult',
+      toolCallId: 'tc2-init',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'clean' }],
+      timestamp: 2000,
+    } as unknown as AgentMessage;
 
     await beforeLlm!({
       sessionId: 'sess-id-mutation',
       turnId: 'turn-2',
-      phase: 'initial',
-      messages: [u1Offloaded, aTool1, tRes1, u2],
-      canonicalMessages: [u1Offloaded, aTool1, tRes1, u2],
+      phase: 'tool_continuation',
+      messages: [u1Offloaded, aTool0, tRes0, aTool1, tRes1, u2, aTool2Init, tRes2Init],
+      canonicalMessages: [u1Offloaded, aTool0, tRes0, aTool1, tRes1, u2, aTool2Init, tRes2Init],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1703,8 +1837,8 @@ describe('createContextStructurerExtension', () => {
       sessionId: 'sess-id-mutation',
       turnId: 'turn-2',
       phase: 'tool_continuation',
-      messages: [u1Offloaded, aTool1, tRes1, u2Offloaded, aTool2, tRes2],
-      canonicalMessages: [u1Offloaded, aTool1, tRes1, u2Offloaded, aTool2, tRes2],
+      messages: [u1Offloaded, aTool0, tRes0, aTool1, tRes1, u2Offloaded, aTool2Init, tRes2Init, aTool2, tRes2],
+      canonicalMessages: [u1Offloaded, aTool0, tRes0, aTool1, tRes1, u2Offloaded, aTool2Init, tRes2Init, aTool2, tRes2],
       model: fakeModel(),
       streamFn: streamFn as never,
       thinkingLevel: 'high',
@@ -1839,8 +1973,20 @@ describe('createContextStructurerExtension', () => {
       expect(leaked.errorText).toContain('leaked JSON');
     }
 
-    const missing = validateAndNormalizeStructurerPayload('init_stage_plan', {
+    // Empty stages array is explicitly valid when no plan is needed.
+    const emptyPlan = validateAndNormalizeStructurerPayload('init_stage_plan', {
+      request_summary: 'Simple greeting',
       stages: [],
+      out_of_scope: [],
+    });
+    expect(emptyPlan.ok).toBe(true);
+    if (emptyPlan.ok) {
+      expect(emptyPlan.value.stages).toEqual([]);
+      expect(emptyPlan.value.out_of_scope).toEqual([]);
+    }
+
+    const missing = validateAndNormalizeStructurerPayload('init_stage_plan', {
+      stages: 'not-an-array',
     });
     expect(missing.ok).toBe(false);
     if (!missing.ok) {
@@ -2261,5 +2407,237 @@ describe('createContextStructurerExtension', () => {
       }),
     ).rejects.toThrow(/aborted/i);
     expect(callCount).toBe(1);
+  });
+
+  it('skips Thinker completely on text-only turns without tools and plans the later tool turn using latestUserPrompt', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const committed: ContextRewriteTelemetryEvent[] = [];
+    const { streamFn, calls } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          request_summary: 'Fix failing tests',
+          stages: [
+            {
+              id: 'S1',
+              title: 'Run tests and fix failures',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Inspect test failure', done: false }],
+            },
+          ],
+          out_of_scope: [],
+        },
+      },
+    ]);
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    let afterLlm: ((input: Record<string, unknown>) => unknown) | undefined;
+    let turnEnd: ((event: Record<string, unknown>) => Promise<void>) | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+        if (event === 'after_llm_call') afterLlm = fn;
+        if (event === 'turn_end') turnEnd = fn;
+      },
+    } as never);
+
+    // Turn 1: user says "hi", assistant replies with plain text and zero tools -> ZERO Thinker calls!
+    const u1 = { id: 'u1', role: 'user', content: 'hi', timestamp: 1000 } as unknown as AgentMessage;
+    const a1 = { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'Hi! How can I help?' }], timestamp: 1001 } as unknown as AgentMessage;
+
+    const d1 = await beforeLlm!({
+      sessionId: 'sess-text-only',
+      turnId: 'turn-1',
+      phase: 'initial',
+      messages: [u1],
+      canonicalMessages: [u1],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(d1?.type).toBe('continue');
+
+    afterLlm!({ sessionId: 'sess-text-only', turnId: 'turn-1', message: a1, messages: [u1, a1] });
+    await turnEnd!({
+      sessionId: 'sess-text-only',
+      turnId: 'turn-1',
+      agentName: 'main',
+      workspaceDir: dir,
+      reason: 'completed',
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(committed).toHaveLength(0);
+    expect(await manager.load('sess-text-only')).toBeUndefined();
+
+    // Turn 2: real task invokes a tool -> Thinker wakes on tool continuation and plans Turn 2's prompt ("Fix failing tests"), NOT "hi"!
+    const u2 = { id: 'u2', role: 'user', content: 'Fix failing tests', timestamp: 2000 } as unknown as AgentMessage;
+    const a2Tool = {
+      id: 'a2',
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'pnpm test' } }],
+      timestamp: 2001,
+    } as unknown as AgentMessage;
+    const t2Res = {
+      id: 'tr1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'FAIL auth.test.ts' }],
+      timestamp: 2002,
+    } as unknown as AgentMessage;
+
+    const d2Initial = await beforeLlm!({
+      sessionId: 'sess-text-only',
+      turnId: 'turn-2',
+      phase: 'initial',
+      messages: [u1, a1, u2],
+      canonicalMessages: [u1, a1, u2],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(d2Initial?.type).toBe('continue');
+    expect(calls).toHaveLength(0);
+
+    const d2Tool = await beforeLlm!({
+      sessionId: 'sess-text-only',
+      turnId: 'turn-2',
+      phase: 'tool_continuation',
+      messages: [u1, a1, u2, a2Tool, t2Res],
+      canonicalMessages: [u1, a1, u2, a2Tool, t2Res],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(d2Tool?.type).toBe('appendMessage');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.toolNames).toEqual(['init_stage_plan']);
+    const promptPayload = JSON.stringify(calls[0]!.messages);
+    expect(promptPayload).toContain('Fix failing tests');
+    expect(promptPayload).toContain('FAIL auth.test.ts');
+    const persisted = await manager.load('sess-text-only');
+    expect(persisted?.lastPlannedUserEntryId).toBe('u2');
+    expect(persisted?.plannedUserMessageCount).toBe(2);
+  });
+
+  it('supports empty stages: [] plans without injecting <stage-plan>, clears prior stages, and skips turn_end updates', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const committed: ContextRewriteTelemetryEvent[] = [];
+    const { streamFn, calls } = makeFakeStreamFn([
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          request_summary: 'Refactor parser',
+          stages: [
+            {
+              id: 'S1',
+              title: 'Refactor parser',
+              status: 'in_progress',
+              progress_pct: 0,
+              steps: [{ id: 'S1.1', title: 'Update tokenizer', done: false }],
+            },
+          ],
+          out_of_scope: [],
+        },
+      },
+      {
+        toolName: 'init_stage_plan',
+        args: {
+          request_summary: 'Quick git status check',
+          stages: [],
+          out_of_scope: [],
+        },
+      },
+    ]);
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      onRewriteCommitted: (ev) => committed.push(ev),
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
+      },
+    });
+
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    let afterLlm: ((input: Record<string, unknown>) => unknown) | undefined;
+    let turnEnd: ((event: Record<string, unknown>) => Promise<void>) | undefined;
+    ext.init({
+      on: (event: string, fn: never) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+        if (event === 'after_llm_call') afterLlm = fn;
+        if (event === 'turn_end') turnEnd = fn;
+      },
+    } as never);
+
+    // Turn 1 builds an active stage plan.
+    const u1 = { id: 'u1', role: 'user', content: 'Refactor parser', timestamp: 1000 } as unknown as AgentMessage;
+    const a1Tool = { id: 'a1', role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'Read', arguments: { path: 'parser.ts' } }], timestamp: 1001 } as unknown as AgentMessage;
+    const t1Res = { id: 'tr1', role: 'toolResult', toolCallId: 'tc1', toolName: 'Read', content: [{ type: 'text', text: 'export function parse() {}' }], timestamp: 1002 } as unknown as AgentMessage;
+    const a1Done = { id: 'a1d', role: 'assistant', content: [{ type: 'text', text: 'Done.' }], timestamp: 1003 } as unknown as AgentMessage;
+
+    const d1 = await beforeLlm!({
+      sessionId: 'sess-empty-plan',
+      turnId: 'turn-1',
+      phase: 'tool_continuation',
+      messages: [u1, a1Tool, t1Res],
+      canonicalMessages: [u1, a1Tool, t1Res],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(d1?.type).toBe('appendMessage');
+    expect((await manager.load('sess-empty-plan'))?.subtasks.length).toBeGreaterThan(0);
+
+    // Turn 2: simple one-off tool lookup -> Thinker returns stages: [] -> clears prior stages, no <stage-plan> injected, no turn_end LLM call!
+    const u2 = { id: 'u2', role: 'user', content: 'git status?', timestamp: 2000 } as unknown as AgentMessage;
+    const a2Tool = { id: 'a2', role: 'assistant', content: [{ type: 'toolCall', id: 'tc2', name: 'bash', arguments: { command: 'git status' } }], timestamp: 2001 } as unknown as AgentMessage;
+    const t2Res = { id: 'tr2', role: 'toolResult', toolCallId: 'tc2', toolName: 'bash', content: [{ type: 'text', text: 'nothing to commit' }], timestamp: 2002 } as unknown as AgentMessage;
+    const a2Done = { id: 'a2d', role: 'assistant', content: [{ type: 'text', text: 'Working tree is clean.' }], timestamp: 2003 } as unknown as AgentMessage;
+
+    const d2 = await beforeLlm!({
+      sessionId: 'sess-empty-plan',
+      turnId: 'turn-2',
+      phase: 'tool_continuation',
+      messages: [u1, a1Tool, t1Res, a1Done, u2, a2Tool, t2Res],
+      canonicalMessages: [u1, a1Tool, t1Res, a1Done, u2, a2Tool, t2Res],
+      model: fakeModel(),
+      streamFn: streamFn as never,
+      thinkingLevel: 'high',
+    } as PiBeforeLlmCallHookInput);
+    expect(d2?.type).toBe('continue');
+    expect(calls).toHaveLength(2);
+    const afterEmptyPlan = await manager.load('sess-empty-plan');
+    expect(afterEmptyPlan?.subtasks).toEqual([]);
+    expect(committed.at(-1)?.payload.subtasks).toEqual([]);
+
+    afterLlm!({
+      sessionId: 'sess-empty-plan',
+      turnId: 'turn-2',
+      message: a2Done,
+      messages: [u1, a1Tool, t1Res, a1Done, u2, a2Tool, t2Res, a2Done],
+    });
+    await turnEnd!({
+      sessionId: 'sess-empty-plan',
+      turnId: 'turn-2',
+      agentName: 'main',
+      workspaceDir: dir,
+      reason: 'completed',
+    });
+    // No turn_end updateStageProgress call when stages is empty!
+    expect(calls).toHaveLength(2);
   });
 });

@@ -47,27 +47,30 @@ export function hydrateTuiHistory(options: HydrateTuiHistoryOptions): void {
         typeof message.tokensBefore === 'number' &&
         typeof message.tokensAfter === 'number' &&
         message.tokensAfter < message.tokensBefore;
-      const formatted = formatThinkerTranscriptEntry(rw, {
-        kind: isRewrite
-          ? 'context_rewrite'
-          : message.content?.startsWith('Stage plan ready')
-            ? 'stage_plan'
-            : 'stage_update',
-      });
-      transcript.upsert({
-        id: `history:thinker:${messageId}`,
-        kind: 'thinker',
-        status: 'succeeded',
-        title: formatted.title,
-        content: formatted.content,
-        ...(isRewrite
-          ? { tokensBefore: message.tokensBefore, tokensAfter: message.tokensAfter }
-          : {}),
-        turnId,
-        createdAtMs: timestamp,
-        updatedAtMs: timestamp,
-      });
-      if (rw.subtasks?.length) {
+      const hasSubtasks = Array.isArray(rw.subtasks) && rw.subtasks.length > 0;
+      if (isRewrite || hasSubtasks) {
+        const formatted = formatThinkerTranscriptEntry(rw, {
+          kind: isRewrite
+            ? 'context_rewrite'
+            : message.content?.startsWith('Stage plan ready')
+              ? 'stage_plan'
+              : 'stage_update',
+        });
+        transcript.upsert({
+          id: `history:thinker:${messageId}`,
+          kind: 'thinker',
+          status: 'succeeded',
+          title: formatted.title,
+          content: formatted.content,
+          ...(isRewrite
+            ? { tokensBefore: message.tokensBefore, tokensAfter: message.tokensAfter }
+            : {}),
+          turnId,
+          createdAtMs: timestamp,
+          updatedAtMs: timestamp,
+        });
+      }
+      if (Array.isArray(rw.subtasks)) {
         todoProjection.applyContextSubtasks(turnId, rw.subtasks);
       }
       return;

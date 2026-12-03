@@ -104,6 +104,9 @@ export class TuiTurnProjection {
       structurer.tokensBefore !== undefined &&
       structurer.tokensAfter !== undefined &&
       structurer.tokensAfter < structurer.tokensBefore;
+    if (!isRewrite && structurer.subtasks.length === 0) {
+      return;
+    }
     const formatted = formatThinkerTranscriptEntry(
       {
         mode: structurer.mode,
@@ -335,36 +338,39 @@ export class TuiTurnProjection {
             typeof record.tokensAfter === 'number' && Number.isFinite(record.tokensAfter)
               ? record.tokensAfter
               : undefined;
-          const formatted = formatThinkerTranscriptEntry(record, { kind: eventKind });
-          const existingCells = this.transcript.snapshot();
-          let isDuplicate = false;
-          for (let i = existingCells.length - 1; i >= 0; i -= 1) {
-            const cell = existingCells[i];
-            if (!cell || cell.kind !== 'thinker') continue;
-            if (
-              (cell.title === formatted.title && cell.content === formatted.content) ||
-              (typeof cell.createdAtMs === 'number' && Math.abs(cell.createdAtMs - createdAtMs) <= 2_000 && cell.content === formatted.content)
-            ) {
-              isDuplicate = true;
+          const hasSubtasks = Array.isArray(record.subtasks) && record.subtasks.length > 0;
+          if (eventKind === 'context_rewrite' || hasSubtasks) {
+            const formatted = formatThinkerTranscriptEntry(record, { kind: eventKind });
+            const existingCells = this.transcript.snapshot();
+            let isDuplicate = false;
+            for (let i = existingCells.length - 1; i >= 0; i -= 1) {
+              const cell = existingCells[i];
+              if (!cell || cell.kind !== 'thinker') continue;
+              if (
+                (cell.title === formatted.title && cell.content === formatted.content) ||
+                (typeof cell.createdAtMs === 'number' && Math.abs(cell.createdAtMs - createdAtMs) <= 2_000 && cell.content === formatted.content)
+              ) {
+                isDuplicate = true;
+              }
+              break;
             }
-            break;
-          }
-          if (!isDuplicate) {
-            this.transcript.upsert({
-              id: `thinker:${eventTurnId}:${createdAtMs}`,
-              kind: 'thinker',
-              status: 'succeeded',
-              title: formatted.title,
-              content: formatted.content,
-              ...(eventKind === 'context_rewrite' &&
-              tokensBefore !== undefined &&
-              tokensAfter !== undefined
-                ? { tokensBefore, tokensAfter }
-                : {}),
-              turnId: eventTurnId,
-              createdAtMs,
-              updatedAtMs: createdAtMs,
-            });
+            if (!isDuplicate) {
+              this.transcript.upsert({
+                id: `thinker:${eventTurnId}:${createdAtMs}`,
+                kind: 'thinker',
+                status: 'succeeded',
+                title: formatted.title,
+                content: formatted.content,
+                ...(eventKind === 'context_rewrite' &&
+                tokensBefore !== undefined &&
+                tokensAfter !== undefined
+                  ? { tokensBefore, tokensAfter }
+                  : {}),
+                turnId: eventTurnId,
+                createdAtMs,
+                updatedAtMs: createdAtMs,
+              });
+            }
           }
           this.onContextRewrite?.(record);
           this.todoProjection.applyContextSubtasks(eventTurnId, record.subtasks);
