@@ -736,6 +736,7 @@ export function isLocalTurnBuiltinToolAllowed(
         threadGoalTools: [],
         cuRuntimeAvailable: false,
       },
+      advisorBound: true,
       ...(agentProfile ? { agentProfile } : {}),
     }).nativeTools.length > 0
   );

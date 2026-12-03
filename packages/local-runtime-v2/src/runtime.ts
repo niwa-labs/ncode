@@ -1,4 +1,4 @@
-import { resolveBrowserReadV2 } from "@mavis/config";
+import { resolveBrowserReadV2, resolveEffectivePtc } from "@mavis/config";
 import { DeferredRuntimeConversation } from "@mavis/conversation-contract";
 import {
   FsLocalTaskOutputStore,
@@ -300,8 +300,10 @@ async function createLocalRuntimeHostV2Internal(
         if (ptcProcessOverride === undefined) return cfg;
         return {
           ...cfg,
+          explicitPtc: ptcProcessOverride,
           beta: {
             ...cfg?.beta,
+            ptc: ptcProcessOverride,
             runCode: ptcProcessOverride,
           },
         };
@@ -442,7 +444,7 @@ async function createLocalRuntimeHostV2Internal(
         })
       : undefined;
     const configuredOptions = configureV1HostOptions(
-      options,
+      effectiveOptions,
       compatibility,
       agentRuntimePort,
       {
@@ -537,7 +539,7 @@ async function createLocalRuntimeHostV2Internal(
             getPtcMode: () => ({
               enabled:
                 ptcProcessOverride ??
-                rawConfigGetter?.()?.beta?.runCode === true,
+                resolveEffectivePtc(rawConfigGetter?.() ?? {}).mode === "ptc",
               launchOverride: ptcLaunchOverride,
             }),
             setPtcMode: (enabled, setOptions) => {
