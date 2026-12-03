@@ -34,12 +34,12 @@ const loggingCalls = vi.hoisted(() => ({
   warnings: [] as Array<{ msg: string; fields: Record<string, unknown> }>,
 }));
 
-vi.mock('@mavis/logging', () => ({
-  createLogger: () => ({
+vi.mock('../../../infra/logging/logger.js', () => ({
+  logger: {
     trace: () => undefined,
     debug: () => undefined,
     info: () => undefined,
-    warn: (msg: string, fields?: Record<string, unknown>) => {
+    warn: (fields: Record<string, unknown>, msg: string) => {
       loggingCalls.warnings.push({ msg, fields: fields ?? {} });
     },
     error: () => undefined,
@@ -47,8 +47,7 @@ vi.mock('@mavis/logging', () => ({
       throw new Error('child() is not used by Session deletion');
     },
     enabled: () => false,
-  }),
-  traffic: () => undefined,
+  },
 }));
 
 const SESSION = 'session-1';

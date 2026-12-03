@@ -1,4 +1,4 @@
-import { readConversationStopConfig } from '@mavis/config';
+import { formatConfigIssueNotice, readConversationStopConfig } from '@mavis/config';
 
 import { disposeComponents } from './rendering/component.js';
 import {
@@ -29,7 +29,6 @@ import { FeedbackFlow as Feedback } from './controller/product/feedback-flow.js'
 import { TranscriptStore } from './transcript/store.js';
 import { TranscriptVisibilityProjection } from './transcript/presentation/visibility.js';
 import { createLocalTranscriptAppender } from './transcript/local-appender.js';
-import { formatConfigIssueNotice } from './features/config-issues/notice.js';
 import { TuiBashFlow } from './controller/product/bash-flow.js';
 import { TranscriptPresentationController } from './transcript/presentation/state.js';
 import { TuiActiveRunFlow } from './controller/run/active-run-flow.js';
@@ -131,7 +130,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     configNoticeShown = true;
     try {
       const report = options.readConfigIssues?.();
-      const text = report && formatConfigIssueNotice(report.issues, report.configPath);
+      const text =
+        report && formatConfigIssueNotice(report.issues, report.configPath ?? 'config.yaml');
       if (text) {
         appendLocalCell(text, 'warning');
         report.acknowledge?.();
@@ -1117,7 +1117,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       void goalFlow?.refresh().catch(() => undefined);
       checkTuiApplicationUpdate(options, updateNotice, () => stopped, tui);
       void ready.then(() => featureFlow.noticeMcpAuthAttention()).catch(() => undefined);
-      showConfigNotice();
     },
     suspend,
     resume,

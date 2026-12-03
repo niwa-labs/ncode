@@ -17,9 +17,17 @@ const { packageRoots } = readExtraction(root);
 const vendoredRoots = packageRoots.filter((directory) =>
   directory.startsWith("third_party/"),
 );
+const vendoredPackageNames = new Set(
+  vendoredRoots.map((directory) => {
+    const pkg = JSON.parse(
+      readFileSync(path.join(root, directory, "package.json"), "utf8"),
+    ) as { name?: string };
+    return pkg.name ?? "";
+  }),
+);
 
 describe("vendored dependency closure", () => {
-  it("resolves every @earendil-works dependency of vendored packages to a workspace link", () => {
+  it("resolves every vendored @earendil-works dependency of vendored packages to a workspace link", () => {
     const lock = readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8");
     const importerBlocks = lock.split(/\n(?=  \S)/);
     const vendoredImporters = importerBlocks.filter((block) =>
@@ -33,6 +41,7 @@ describe("vendored dependency closure", () => {
         /'(@earendil-works\/[^']+)':\n\s+specifier: [^\n]+\n\s+version: (\S[^\n]*)/gu,
       )) {
         const [, dependency, version] = match;
+        if (!vendoredPackageNames.has(dependency)) continue;
         if (!version.startsWith("link:"))
           offenders.push(`${importer} -> ${dependency}: ${version}`);
       }
@@ -40,13 +49,15 @@ describe("vendored dependency closure", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("keeps the resolution graph free of registry @earendil-works packages", () => {
+  it("keeps the resolution graph free of registry copies of vendored @earendil-works packages", () => {
     const lock = readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8");
     const registryEntries = [
       ...lock.matchAll(
         /^  '(@earendil-works\/[^']+)':\n\s+resolution: \{integrity:/gmu,
       ),
-    ].map((match) => match[1]);
+    ]
+      .map((match) => match[1])
+      .filter((entry) => vendoredPackageNames.has(entry.slice(0, entry.lastIndexOf("@"))));
     expect(registryEntries).toEqual([]);
   });
 });

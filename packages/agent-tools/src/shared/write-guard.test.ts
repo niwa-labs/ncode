@@ -2,8 +2,9 @@ import { mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { localCoreToolHost } from '../desktop/local-core-tool-host.js';
 import { LocalEditTool, LocalReadTool, LocalWriteTool } from '../desktop/local-pi-tools.js';
 import {
   FileReadRegistry,
@@ -16,17 +17,15 @@ const context = (sessionId: string) => ({ sessionId, turnId: 'turn-1' });
 
 describe('write guard through the local tools', () => {
   let directory: string;
-  let registry: FileReadRegistry;
   let read: LocalReadTool;
   let write: LocalWriteTool;
   let edit: LocalEditTool;
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'write-guard-'));
-    registry = new FileReadRegistry();
-    read = new LocalReadTool(directory, registry);
-    write = new LocalWriteTool(directory, registry);
-    edit = new LocalEditTool(directory, registry);
+    read = new LocalReadTool(directory);
+    write = new LocalWriteTool(directory);
+    edit = new LocalEditTool(directory);
   });
 
   afterEach(async () => {
@@ -117,14 +116,22 @@ describe('write guard through the local tools', () => {
     expect(result.isError).toBeUndefined();
   });
 
-  it('does not record a failed read', async () => {
+  it('does not record a missing file read, while allowing overwrite after a binary read refusal', async () => {
+    // Missing file: read fails and records nothing, so an externally created
+    // file afterwards is still refused as unread.
+    await expect(doRead('s1', 'missing.txt')).rejects.toThrow();
+    await writeFile(join(directory, 'missing.txt'), 'external\n');
+    const missingWrite = await doWrite('s1', 'missing.txt', 'text\n');
+    expect(missingWrite.details).toMatchObject({ error_code: 'WRITE_NOT_READ' });
+
+    // Existing regular binary file: read refuses binary content by design,
+    // so LocalReadTool still records the file version to allow overwriting.
     await writeFile(join(directory, 'blob.bin'), Buffer.from([0, 1, 2, 3, 0, 0, 0]));
-    const failed = await doRead('s1', 'blob.bin');
-    expect(failed.isError).toBe(true);
+    const refused = await doRead('s1', 'blob.bin');
+    expect(refused.isError).toBe(true);
 
-    const result = await doWrite('s1', 'blob.bin', 'text\n');
-
-    expect(result.details).toMatchObject({ error_code: 'WRITE_NOT_READ' });
+    const overwritten = await doWrite('s1', 'blob.bin', 'text\n');
+    expect(overwritten.isError).toBeUndefined();
   });
 
   it('creates new files without a read, and can overwrite them afterwards', async () => {
@@ -182,26 +189,13 @@ describe('write guard through the local tools', () => {
 });
 
 describe('write guard and the file mutation queue', () => {
-  class GatedRegistry extends FileReadRegistry {
-    gate: Promise<void> | undefined;
-    entered: (() => void) | undefined;
-
-    override async assertWritable(sessionId: string, path: string) {
-      if (sessionId === 'other' && this.gate) {
-        this.entered?.();
-        await this.gate;
-      }
-      return super.assertWritable(sessionId, path);
-    }
-  }
-
   it('judges an edit against the file as the queue hands it over, not as it was when the edit was submitted', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'write-guard-queue-'));
+    let writeSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
-      const registry = new GatedRegistry();
-      const read = new LocalReadTool(directory, registry);
-      const write = new LocalWriteTool(directory, registry);
-      const edit = new LocalEditTool(directory, registry);
+      const read = new LocalReadTool(directory);
+      const write = new LocalWriteTool(directory);
+      const edit = new LocalEditTool(directory);
       const file = join(directory, 'a.txt');
       await writeFile(file, 'alpha\nbeta\n');
       await read.execute(context('mine'), { path: 'a.txt' });
@@ -209,12 +203,26 @@ describe('write guard and the file mutation queue', () => {
 
       // The other session's write takes the file's queue slot and holds it.
       let release!: () => void;
-      registry.gate = new Promise<void>((resolve) => {
+      const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
+      let entered!: () => void;
       const held = new Promise<void>((resolve) => {
-        registry.entered = resolve;
+        entered = resolve;
       });
+      const realWriteFile = localCoreToolHost.fs.writeFile.bind(localCoreToolHost.fs);
+      let gatedOnce = false;
+      writeSpy = vi
+        .spyOn(localCoreToolHost.fs, 'writeFile')
+        .mockImplementation(async (targetPath, content) => {
+          if (!gatedOnce) {
+            gatedOnce = true;
+            entered();
+            await gate;
+          }
+          return realWriteFile(targetPath, content);
+        });
+
       const otherWrite = write.execute(context('other'), {
         path: 'a.txt',
         content: 'alpha\nbeta\nadded by the other session\n',
@@ -238,6 +246,7 @@ describe('write guard and the file mutation queue', () => {
       expect(result.details).toMatchObject({ error_code: 'WRITE_STALE_READ' });
       expect(await readFile(file, 'utf8')).toBe('ALPHA\nbeta\nadded by the other session\n');
     } finally {
+      writeSpy?.mockRestore();
       await rm(directory, { recursive: true, force: true });
     }
   });

@@ -3,10 +3,10 @@ import type * as acp from '@agentclientprotocol/sdk';
 import type { TuiTurnRunOutcome } from '../application/turn-run-outcome.js';
 import type { ExecTokenUsage } from '../headless/contract.js';
 import {
-  resolveExecutionFacts,
-  type ExecutionFacts,
-  type ExecutionFactsRuntime,
-} from '../headless/execution-facts.js';
+  resolveTurnExecutionFacts,
+  type TuiTurnExecutionFacts,
+  type TuiTurnExecutionFactsRuntime,
+} from '../application/turn-execution-facts.js';
 
 /** `_meta` key on the `session/prompt` response; the namespace is the protocol's, not the product's. */
 export const ACP_TURN_META_KEY = 'minimax-code/turn';
@@ -14,7 +14,7 @@ export const ACP_TURN_META_KEY = 'minimax-code/turn';
 export type AcpPromptStopReason = 'end_turn' | 'cancelled' | 'max_turn_requests';
 
 export interface BuildAcpPromptResponseOptions {
-  readonly runtime: ExecutionFactsRuntime;
+  readonly runtime: TuiTurnExecutionFactsRuntime;
   readonly sessionId: string;
   readonly stopReason: AcpPromptStopReason;
   /** Outcome of the Turn the prompt started. */
@@ -68,13 +68,18 @@ export async function buildAcpPromptResponse(
     })),
   ];
   const parts = await Promise.all(
-    turns.map(async (turn): Promise<ExecutionFacts | undefined> => {
+    turns.map(async (turn): Promise<TuiTurnExecutionFacts | undefined> => {
       try {
-        return await resolveExecutionFacts(
+        return await resolveTurnExecutionFacts(
           options.runtime,
           options.sessionId,
           turn.turnId,
-          turn.outcome,
+          {
+            sessionId: options.sessionId,
+            turnId: turn.turnId,
+            durationMs: 0,
+            ...turn.outcome,
+          },
         );
       } catch {
         return undefined;

@@ -1754,28 +1754,41 @@ describe('LocalModelResolver custom provider session affinity', () => {
 });
 
 describe('LocalModelResolver request image ceiling (#425)', () => {
-  const resolveWith = async (modelConfig: LocalModelConfig, baseURL = 'https://gateway.example/v1') => {
+  const resolveModelWith = async (
+    modelConfig: LocalModelConfig,
+    baseURL = 'https://gateway.example/v1',
+    { api = 'openai-completions', modelId = 'vision' } = {},
+  ) => {
     const resolver = new LocalModelResolver({
       byokConfigGetter: () => ({
         custom_provider: {
           gateway: {
-            api: 'openai-completions',
+            api,
             options: { apiKey: 'gateway-key', baseURL },
-            models: { vision: modelConfig },
+            models: { [modelId]: modelConfig },
           },
         },
       }),
     });
-    const resolved = await resolver.resolveModel({
+    return resolver.resolveModel({
       sessionId: 'session-image-ceiling',
       turnId: 'turn-image-ceiling',
       agentConfig: {
         ...AGENT_CONFIG,
-        model: modelRefForModel('custom_provider:gateway', 'vision', modelConfig),
+        model: modelRefForModel('custom_provider:gateway', modelId, modelConfig),
       },
     });
-    return (resolved.model as { maxImagesPerRequest?: number }).maxImagesPerRequest;
   };
+  const resolveWith = async (
+    modelConfig: LocalModelConfig,
+    baseURL?: string,
+    options?: { readonly modelId?: string },
+  ) =>
+    (
+      (await resolveModelWith(modelConfig, baseURL, options)).model as {
+        maxImagesPerRequest?: number;
+      }
+    ).maxImagesPerRequest;
 
   it('carries separate image and video support from capabilities onto the executor model', async () => {
     const media = async (capabilities: LocalModelConfig['capabilities']) => {

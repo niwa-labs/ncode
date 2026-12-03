@@ -38,28 +38,37 @@ const options = { get dataDir(): string {
 } };
 
 describe('local plugin agent definitions', () => {
-  it.each(['CLAUDE_CODE', 'CODEX'] as const)(
-    'retains invalid-agent diagnostics for %s plugins',
-    async (kind) => {
-      const directory = kind === 'CODEX' ? '.codex-plugin' : '.claude-plugin';
-      const pluginRoot = await writePlugin(`compatible-broken-${kind}`, {
-        [`${directory}/plugin.json`]: JSON.stringify({
-          name: 'compatible-tools',
-        }),
-        'agents/Bad_Name/AGENT.md': '---\nname: Bad_Name\ndescription: x\n---\nBody.\n',
-        'skills/real-skill/SKILL.md':
-          '---\nname: real-skill\ndescription: A real skill\n---\nBody.\n',
-      });
-      const pkg = await readCompatiblePluginPackage(pluginRoot, { kind });
-      expect(pkg.skills).toHaveLength(1);
-      expect(pkg.agents).toBeUndefined();
-      expect(pkg.diagnostics).toContainEqual({
-        code: 'AGENT_SCHEMA_INVALID',
-        capability: 'AGENT',
-        name: 'Bad_Name',
-      });
-    },
-  );
+  it('retains invalid-agent diagnostics for CLAUDE_CODE plugins and ignores agents/ for CODEX plugins', async () => {
+    const claudeRoot = await writePlugin('compatible-broken-CLAUDE_CODE', {
+      '.claude-plugin/plugin.json': JSON.stringify({
+        name: 'compatible-tools',
+      }),
+      'agents/Bad_Name/AGENT.md': '---\nname: Bad_Name\ndescription: x\n---\nBody.\n',
+      'skills/real-skill/SKILL.md':
+        '---\nname: real-skill\ndescription: A real skill\n---\nBody.\n',
+    });
+    const claudePkg = await readCompatiblePluginPackage(claudeRoot, { kind: 'CLAUDE_CODE' });
+    expect(claudePkg.skills).toHaveLength(1);
+    expect(claudePkg.agents).toBeUndefined();
+    expect(claudePkg.diagnostics).toContainEqual({
+      code: 'AGENT_SCHEMA_INVALID',
+      capability: 'AGENT',
+      name: 'Bad_Name',
+    });
+
+    const codexRoot = await writePlugin('compatible-broken-CODEX', {
+      '.codex-plugin/plugin.json': JSON.stringify({
+        name: 'compatible-tools',
+      }),
+      'agents/Bad_Name/AGENT.md': '---\nname: Bad_Name\ndescription: x\n---\nBody.\n',
+      'skills/real-skill/SKILL.md':
+        '---\nname: real-skill\ndescription: A real skill\n---\nBody.\n',
+    });
+    const codexPkg = await readCompatiblePluginPackage(codexRoot, { kind: 'CODEX' });
+    expect(codexPkg.skills).toHaveLength(1);
+    expect(codexPkg.agents).toBeUndefined();
+    expect(codexPkg.diagnostics).toEqual([]);
+  });
 
   it('reads agents/<name>/AGENT.md into scoped definitions', async () => {
     const pluginRoot = await writePlugin('helper-tools', {

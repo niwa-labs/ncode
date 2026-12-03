@@ -155,7 +155,10 @@ const RETRIES = DEFAULT_LLM_RETRY_POLICY.maxRetries;
 
 /** Every default wait at zero jitter: half of each 5 s-based step, capped at 30 s. */
 const ZERO_JITTER_DELAYS = [
-  2_500, 5_000, 10_000, 15_000, 15_000, 15_000, 15_000, 15_000, 15_000, 15_000,
+  2_500,
+  5_000,
+  10_000,
+  ...Array.from({ length: RETRIES - 3 }, () => 15_000),
 ];
 
 function retryOptions(overrides: Record<string, unknown> = {}) {
@@ -3661,10 +3664,10 @@ describe('unified backoff', () => {
   // So every retryable reason backs off the same way, from the same budget.
   it('pins the default budget', () => {
     expect(DEFAULT_LLM_RETRY_POLICY).toEqual({
-      maxRetries: 10,
+      maxRetries: 100,
       baseDelayMs: 5_000,
       maxDelayMs: 30_000,
-      maxRetryElapsedMs: 300_000,
+      maxRetryElapsedMs: 3_600_000,
     });
   });
 
@@ -3672,7 +3675,8 @@ describe('unified backoff', () => {
     ['fake-provider', '[Error] 429 Too Many Requests', 'rate_limited'],
     ['fake-provider', '[Error] 529 overloaded', 'overloaded'],
     ['fake-provider', 'net::ERR_SSL_BAD_RECORD_MAC_ALERT', 'network'],
-    ['custom_provider:work', '502 Bad Gateway', 'server_error'],
+    ['custom_provider:work', '502 Bad Gateway', 'network'],
+    ['custom_provider:work', '500 Internal Server Error', 'server_error'],
     ['custom_provider:work', '[Error] 400 Bad Request', 'bad_request'],
   ] as const)('backs off %s "%s" on the one schedule and keeps its reason', async (provider, message, reason) => {
     let attempts = 0;
@@ -3705,10 +3709,13 @@ describe('unified backoff', () => {
     );
 
     expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual([
-      5_000, 10_000, 20_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000,
+      5_000,
+      10_000,
+      20_000,
+      ...Array.from({ length: RETRIES - 3 }, () => 30_000),
     ]);
     const waited = sleep.mock.calls.reduce((sum, [delayMs]) => sum + (delayMs as number), 0);
-    expect(waited).toBe(245_000);
+    expect(waited).toBe(2_945_000);
     expect(waited).toBeLessThanOrEqual(DEFAULT_LLM_RETRY_POLICY.maxRetryElapsedMs);
   });
 
@@ -3727,6 +3734,7 @@ describe('unified backoff', () => {
       await withLLMRetry(
         inner,
         retryOptions({
+          policy: { maxRetryElapsedMs: 300_000 },
           nowMs: () => now,
           sleep: vi.fn(async (delayMs: number) => {
             now += delayMs;

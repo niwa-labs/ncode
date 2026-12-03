@@ -5,15 +5,7 @@ import { truncateToWidth, wrapTextWithAnsi } from '../../rendering/text.js';
 import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
 import { panelLayout } from '../../widgets/panel-frame.js';
 import { isSshSession } from '../../platform/terminal-capabilities.js';
-import type {
-  TuiMcpAuthCompleteResult,
-  TuiMcpAuthConfirmation,
-  TuiMcpAuthStartInput,
-  TuiMcpAuthStartResult,
-  TuiMcpAuthTarget,
-  TuiMcpAuthTargetState,
-  TuiMcpServer,
-} from '../../../runtime/port.js';
+import type { TuiMcpAuthTarget, TuiMcpServer } from '../../../runtime/port.js';
 import type { TuiMcpAuthEvent } from '../../../types/runtime-events.js';
 import type { TuiTextClipboardWriter } from '../../../host/clipboard-text.js';
 import type { TuiExternalTargetOpener } from '../../../host/open-external.js';
@@ -30,6 +22,11 @@ import {
   isMcpAuthDisconnectable,
   isSafeAuthorizationUrl,
   sameMcpOAuthTarget,
+  type TuiMcpAuthCompleteResult,
+  type TuiMcpAuthPanelConfirmation as TuiMcpAuthConfirmation,
+  type TuiMcpAuthPanelStartResult as TuiMcpAuthStartResult,
+  type TuiMcpAuthStartInput,
+  type TuiMcpAuthTargetState,
 } from './oauth-format.js';
 
 const POLL_INTERVAL_MS = 2_000;

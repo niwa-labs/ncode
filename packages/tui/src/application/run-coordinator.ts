@@ -282,6 +282,9 @@ export class TuiRunCoordinator {
             await observeEvent(event);
             break;
           }
+          if (event.type === 'delta') {
+            advisorCalls.observe(event);
+          }
           if (
             isCompletedAssistantMessage(event) &&
             (isTurnLifecycleMessageKind(event.message.kind) ||

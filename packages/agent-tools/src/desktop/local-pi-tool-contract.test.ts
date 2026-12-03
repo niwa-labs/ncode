@@ -15,6 +15,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 
+const piReadExecute = vi.hoisted(() => ({
+  override: undefined as undefined | ((...args: unknown[]) => Promise<unknown>),
+}));
+vi.mock('@earendil-works/pi-coding-agent/tools', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@earendil-works/pi-coding-agent/tools')>();
+  return {
+    ...actual,
+    createReadTool: (...args: Parameters<typeof actual.createReadTool>) => {
+      const tool = actual.createReadTool(...args);
+      const override = piReadExecute.override;
+      return override ? { ...tool, execute: override } : tool;
+    },
+  };
+});
+
 import { piReadResultToToolResult } from '../shared/read-result.js';
 import { localBashResultFromPi } from './local-bash-result.js';
 import { LocalBashTool, LocalReadTool, toToolResult } from './local-pi-tools.js';
@@ -46,6 +61,7 @@ describe('per-tool pi→ToolResult contract preservation', () => {
     directory = await mkdtemp(join(tmpdir(), 'local-pi-tool-contract-'));
   });
   afterEach(async () => {
+    piReadExecute.override = undefined;
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -53,13 +69,12 @@ describe('per-tool pi→ToolResult contract preservation', () => {
     const file = join(directory, 'subject.txt');
     await writeFile(file, 'hello');
     const tool = new LocalReadTool(directory);
-    vi.spyOn((tool as unknown as { tool: { execute: unknown } }).tool, 'execute').mockResolvedValue(
+    piReadExecute.override = async () =>
       piResult({
         isError: true,
         structuredContent: { kind: 'text', value: 'hello' },
         usage,
-      }),
-    );
+      });
 
     const result = await tool.execute(context, { path: 'subject.txt' });
 
@@ -89,15 +104,13 @@ describe('per-tool pi→ToolResult contract preservation', () => {
     const file = join(directory, 'other.txt');
     await writeFile(file, 'content');
     const tool = new LocalReadTool(directory);
-    const inner = (tool as unknown as { tool: { execute: unknown } }).tool;
-    vi.spyOn(inner as { execute: unknown }, 'execute').mockResolvedValue(
+    piReadExecute.override = async () =>
       piResult({
         content: [{ type: 'text', text: 'boom' }],
         isError: true,
         structuredContent: { error: 'boom' },
         usage,
-      }),
-    );
+      });
     const result = await tool.execute(context, { path: 'other.txt' });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({ error: 'boom' });

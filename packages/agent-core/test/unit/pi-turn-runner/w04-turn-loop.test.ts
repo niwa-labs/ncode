@@ -268,7 +268,7 @@ describe('W04 canonical request snapshot boundary (prepareRequest, W03 C3)', () 
       },
     });
 
-    await expect(new PiTurnRunner().runTurn(input)).resolves.toBeUndefined();
+    await expect(new PiTurnRunner().runTurn(input)).resolves.toEqual({});
     expect(provider.requests).toHaveLength(1);
   });
 

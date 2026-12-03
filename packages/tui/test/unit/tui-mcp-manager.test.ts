@@ -7,7 +7,12 @@ import type {
   TuiMcpServer,
 } from '../../src/runtime/port.js';
 import { TuiMcpManager, type TuiMcpManagerOptions } from '../../src/tui/features/mcp/manager.js';
-import { waitFor } from '../helpers/wait-for.js';
+
+const waitFor: typeof vi.waitFor = (callback, options) =>
+  vi.waitFor(callback, {
+    interval: 5,
+    ...(typeof options === 'number' ? { timeout: options } : options),
+  });
 
 const LINEAR: TuiMcpAuthTarget = { kind: 'user', serverName: 'linear' };
 const DOCS: TuiMcpAuthTarget = {

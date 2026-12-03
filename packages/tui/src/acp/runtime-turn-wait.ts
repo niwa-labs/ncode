@@ -51,7 +51,7 @@ export function admissionWaitError(
     case 'running-elsewhere':
       return createTuiAcpSessionBusyError(
         'turn-running-elsewhere',
-        'Another MiniMax Code process runs this Session Turn; nothing was sent.',
+        'Another NCode process runs this Session Turn; nothing was sent.',
       );
     case 'decision-blocked':
       return createTuiAcpSessionAwaitingDecisionError();
@@ -186,7 +186,8 @@ async function watchTurnUntilStateChange(
         // Left behind when a re-read ends the watch; its settlement after the abort is not news.
         pending.catch(() => undefined);
       }
-      const step = await raceWithTimer(pending, recheckMs);
+      const step = await raceWithTimer(pending, recheckMs, signal);
+      if (step === 'aborted') return 'ended';
       if (step === 'timer') {
         if (signal.aborted) return 'ended';
         let active;
@@ -218,13 +219,27 @@ async function watchTurnUntilStateChange(
   }
 }
 
-/** Settles with `promise`, or with `'timer'` after `ms`; the timer is cleared either way. */
-function raceWithTimer<T>(promise: Promise<T>, ms: number): Promise<T | 'timer'> {
+/**
+ * Settles with `promise`, with `'aborted'` if `signal` aborts, or with `'timer'` after `ms`;
+ * both the timer and abort listener are cleaned up whichever settles first.
+ */
+function raceWithTimer<T>(
+  promise: Promise<T>,
+  ms: number,
+  signal: AbortSignal,
+): Promise<T | 'timer' | 'aborted'> {
+  if (signal.aborted) return Promise.resolve('aborted');
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const elapsed = new Promise<'timer'>((resolveTimer) => {
-    timer = setTimeout(() => resolveTimer('timer'), ms);
+  let onAbort: (() => void) | undefined;
+  const elapsedOrAborted = new Promise<'timer' | 'aborted'>((resolve) => {
+    onAbort = () => resolve('aborted');
+    signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => resolve('timer'), ms);
   });
-  return Promise.race([promise, elapsed]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, elapsedOrAborted]).finally(() => {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  });
 }
 
 /**

@@ -567,25 +567,29 @@ export async function createLocalAgentHost<
       },
     },
   });
-  const normalExtensions = [
-    createAdvisorExtension(advisorCaptures, {
-      isEnabled: (sessionId) => {
-        if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
-        if (noBuiltinToolsFromEnv(process.env)) return false;
-        if (sessionId && options.sessionToolPolicy) {
-          const policy = options.sessionToolPolicy.get(sessionId);
-          if (policy && !policy.allow.has('advisor')) return false;
-        }
-        return true;
-      },
-    }),
-    ...(createHostNormalExtensions(
+  const hostNormalExtensions =
+    createHostNormalExtensions(
       options,
       toolOutputArtifacts,
       getToolResultCompactionConfig,
       contextStructurerManager,
-    ) ?? []),
-  ];
+    ) ?? [];
+  const normalExtensions = hostNormalExtensions.some((ext) => ext.id === 'advisor')
+    ? hostNormalExtensions
+    : [
+        createAdvisorExtension(advisorCaptures, {
+          isEnabled: (sessionId) => {
+            if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
+            if (noBuiltinToolsFromEnv(process.env)) return false;
+            if (sessionId && options.sessionToolPolicy) {
+              const policy = options.sessionToolPolicy.get(sessionId);
+              if (policy && !policy.allow.has('advisor')) return false;
+            }
+            return true;
+          },
+        }),
+        ...hostNormalExtensions,
+      ];
   // SE-SW-002: the fail-closed durability barrier of the turn path — composed
   // around the storage worker this composition runs against; an explicitly
   // composed barrier on the executor options wins. Without either, the turn

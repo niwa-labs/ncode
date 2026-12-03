@@ -62,6 +62,7 @@ function stubHistory(initial: { role: string; [key: string]: unknown }[]) {
   const delivered: unknown[][] = [];
   const turn = {
     input: { sessionId: 'session-1', turnId: 'turn-1' },
+    assistantMessageIds: new WeakMap(),
     hooks: {
       onHistory: [
         vi.fn(async (change: { messages: unknown[] }) => {

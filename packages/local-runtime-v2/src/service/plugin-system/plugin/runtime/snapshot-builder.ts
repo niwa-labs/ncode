@@ -139,10 +139,15 @@ interface SnapshotBuildState {
 }
 
 export class PluginSnapshotBuilder {
+  private readonly options: PluginSnapshotBuilderOptions;
+
   constructor(
     private readonly names = new McpNameRegistry(),
-    private readonly options: PluginSnapshotBuilderOptions = {},
-  ) {}
+    optionsOrPolicy: PluginSnapshotBuilderOptions | (() => PluginPolicy | undefined) = {},
+  ) {
+    this.options =
+      typeof optionsOrPolicy === 'function' ? { pluginPolicy: optionsOrPolicy } : optionsOrPolicy;
+  }
   build(input: BuildPluginSnapshotInput): PluginSnapshot {
     const state = createSnapshotBuildState(input.reservations);
     const policy = this.options.pluginPolicy?.();

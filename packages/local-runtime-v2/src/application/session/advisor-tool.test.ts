@@ -158,11 +158,17 @@ describe('advisor tool execution', () => {
     });
     const request = provider.requests[0];
     expect(provider.requests).toHaveLength(1);
-    expect(request?.context.systemPrompt).toContain('You are an advisor to a coding agent.');
+    const systemMessage = request?.context.messages.find((m) => m.role === 'system');
+    const systemPrompt =
+      typeof systemMessage?.content === 'string'
+        ? systemMessage.content
+        : request?.context.systemPrompt;
+    const userMessages = request?.context.messages.filter((m) => m.role === 'user') ?? [];
+    expect(systemPrompt).toContain('You are an advisor to a coding agent.');
     expect(request?.context.tools).toBeUndefined();
-    expect(request?.context.messages).toHaveLength(1);
-    expect(request?.context.messages[0]?.role).toBe('user');
-    expect(JSON.stringify(request?.context.messages[0])).toContain('Refactor the parser');
+    expect(userMessages).toHaveLength(1);
+    expect(userMessages[0]?.role).toBe('user');
+    expect(JSON.stringify(userMessages[0])).toContain('Refactor the parser');
     expect(request?.options).toMatchObject({ apiKey: 'advisor-key', reasoning: 'high' });
     expect(recordUsage).toHaveBeenCalledWith({
       sessionId: 'session-main',
@@ -228,7 +234,9 @@ describe('advisor tool execution', () => {
     expect(omitted).toBeGreaterThan(0);
     expect(omitted).toBeLessThan(8);
     expect(result.details).toMatchObject({ outcome: 'advice', omittedMessages: omitted });
-    const transcript = JSON.stringify(provider.requests[0]?.context.messages[0]);
+    const transcript = JSON.stringify(
+      provider.requests[0]?.context.messages.find((m) => m.role === 'user'),
+    );
     expect(transcript).toContain('Refactor the parser');
     expect(transcript).toContain(
       `[${omitted} earlier messages omitted to fit the advisor's context window]`,
@@ -312,7 +320,9 @@ describe('advisor tool execution', () => {
     await textOnly.tool.impl.execute(textOnly.ctx, {});
 
     const sent = (provider: ReturnType<typeof setup>['provider']) =>
-      provider.requests[0]?.context.messages[0]?.content as { type: string }[];
+      provider.requests[0]?.context.messages.find((m) => m.role === 'user')?.content as {
+        type: string;
+      }[];
     expect(sent(withImages.provider).map((part) => part.type)).toEqual(['text', 'image', 'text']);
     expect(sent(textOnly.provider).map((part) => part.type)).toEqual(['text']);
     expect(JSON.stringify(sent(textOnly.provider))).toContain('[image omitted]');
@@ -383,7 +393,11 @@ describe('advisor tool review, accounting and call limit', () => {
     expect(result.details).toMatchObject({ outcome: 'advice' });
     expect(result.text).toBe('Run the tests.');
     expect(provider.requests).toHaveLength(1);
-    const systemPrompt = provider.requests[0]?.context.systemPrompt ?? '';
+    const systemMessage = provider.requests[0]?.context.messages.find((m) => m.role === 'system');
+    const systemPrompt =
+      (typeof systemMessage?.content === 'string'
+        ? systemMessage.content
+        : provider.requests[0]?.context.systemPrompt) ?? '';
     expect(systemPrompt.startsWith('You are an advisor')).toBe(true);
     expect(
       systemPrompt.endsWith(

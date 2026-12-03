@@ -5,18 +5,18 @@
   "upstream": {
     "type": "git",
     "url": "https://github.com/earendil-works/pi.git",
-    "ref": "refs/heads/main",
-    "commit": "780bf31fcaeb252fa9b68df3964c735eae75bde3",
-    "commitSubject": "fix(p2): subagent models action lists every provider, unknown models suggest close matches",
-    "baseTag": "v1.6.0",
+    "ref": "refs/tags/v1.8.0",
+    "commit": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+    "commitSubject": "chore(release): 1.8.0",
+    "baseTag": "v1.8.0",
     "previousBaseline": {
       "url": "https://github.com/earendil-works/pi.git",
-      "ref": "refs/tags/v1.5.2",
-      "commit": "b4afdddf44e059c67ccf5097e5317d913521b470",
-      "importedAt": "2026-11-11"
+      "ref": "refs/heads/main",
+      "commit": "780bf31fcaeb252fa9b68df3964c735eae75bde3",
+      "importedAt": "2026-11-22"
     }
   },
-  "importedAt": "2026-11-22",
+  "importedAt": "2026-12-03",
   "strategy": "source-vendor",
   "localChangeLog": "MINIMAX_CHANGES.md",
   "policy": "../AGENTS.md"

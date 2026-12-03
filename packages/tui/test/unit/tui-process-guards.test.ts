@@ -49,7 +49,7 @@ describe('installTuiProcessGuards stream errors', () => {
     await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
 
     expect(onStopCause).toHaveBeenCalledWith({ source: 'stdin.error', error, terminalDead: true });
-    expect(capture).toHaveBeenCalledWith(error, { origin: 'stdin', terminalDead: true });
+    expect(capture).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
     expect(report).not.toHaveBeenCalled();
   });
@@ -77,7 +77,7 @@ describe('installTuiProcessGuards stream errors', () => {
       process[stream].emit('error', error);
       await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
 
-      expect(capture).toHaveBeenCalledWith(error, { origin: stream, terminalDead: true });
+      expect(capture).not.toHaveBeenCalled();
       expect(report).not.toHaveBeenCalled();
     }
   });

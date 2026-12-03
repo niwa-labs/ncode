@@ -72,7 +72,7 @@ describe('nested MCode Runtime guard', () => {
 
     await expect(
       createTuiRuntime(
-        { dataDir, workspaceDir: '/workspace', version: '0.1.0' },
+        { dataDir, workspaceDir: '/workspace', version: '0.1.0', noDaemon: true },
         runtimeDependencies(factory),
       ),
     ).rejects.toBe(startupFailure);

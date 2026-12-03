@@ -16,7 +16,7 @@ function openaiCompletionsModel(): Model<"openai-completions"> {
 }
 
 function anthropicModel(): Model<"anthropic-messages"> {
-	const baseModel = getModel("anthropic", "claude-sonnet-4-5")!;
+	const baseModel = getModel("anthropic", "claude-sonnet-4-6")!;
 	return { ...baseModel, baseUrl: "https://example.invalid" };
 }
 

@@ -723,6 +723,7 @@ export class LocalRuntimeTurnExecutor<
       // configured/MCP namesake cannot read the native background task store.
       allowBashAutoPromotion: canConsumeBackgroundBashOutput,
       canConsumeBackgroundBashOutput,
+      canConsumeBackgroundTaskOutput: canConsumeBackgroundBashOutput,
     } as TContext;
     const caller = preparedExecution.caller;
     const standardSystemPrompt = joinPrompt(input.assembly.systemPromptPrefix, baseSystemPrompt);

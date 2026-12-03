@@ -446,15 +446,20 @@ describe('mcp_invoke — the fail-closed deferred bridge', () => {
     const target = makeTool('mcp_three', 'ref target', Type.Object({}));
     const invoke = createMcpInvokeTool(new Map([['mcp_three', target]]));
 
-    const tooBig = await invoke.impl.execute({} as ToolExecutionContext, {
+    const both = await invoke.impl.execute({} as ToolExecutionContext, {
       tool_name: 'mcp_three',
-      // tool_name + arguments_json is rejected before any byte check
+      arguments: {},
       arguments_json: '{}',
     } as never);
-    expect(tooBig.isError).toBe(true);
+    expect(both.isError).toBe(true);
 
     const reference = { tool: target, pluginName: 'skill', inputSchema: target.def.schema };
     const refInvoke = createMcpInvokeTool(new Map(), new Map([['ref-1', reference]]));
+    const tooBig = await refInvoke.impl.execute({} as ToolExecutionContext, {
+      tool_ref: 'ref-1',
+      arguments_json: JSON.stringify({ payload: 'x'.repeat(256 * 1024 + 1) }),
+    });
+    expect(tooBig.isError).toBe(true);
     const unsafe = await refInvoke.impl.execute({} as ToolExecutionContext, {
       tool_ref: 'ref-1',
       arguments_json: '{"__proto__": {}}',

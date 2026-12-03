@@ -1,5 +1,4 @@
 import { TranscriptReplayCache, type TranscriptRenderedUnit } from './replay-cache.js';
-export { TranscriptReplayCache as ReplayLineCache } from './replay-cache.js';
 import { formatTokensPerSecond } from '../rendering/output-rate.js';
 import { Markdown, Text } from '../engine/public.js';
 import { projectAssistantContentForTerminal } from '../../application/assistant-content.js';
@@ -45,6 +44,8 @@ import {
   type StreamingPresentationClock,
 } from './streaming-presentation.js';
 
+export { TranscriptReplayCache as ReplayLineCache } from './replay-cache.js';
+
 const ASSISTANT_ANCHOR_WIDTH = 2;
 const ASSISTANT_ANCHOR_MARKER = '●';
 const OSC133_ZONE_START = '\x1b]133;A\x07';
@@ -84,6 +85,7 @@ export class TranscriptView implements Component {
         presentationRevision: number;
         appendOnly: boolean;
         stableRows: number;
+        holdMutableRows: boolean;
       }
     | undefined;
   private performanceSnapshot = {
@@ -109,6 +111,7 @@ export class TranscriptView implements Component {
   private readonly appendOnly: () => boolean;
   private readonly retainedRows: { readonly high: number; readonly low: number };
   private stableRows = 0;
+  private holdMutableRows = false;
   /** First cell kept after trimming final rows in append-only mode. */
   private trimmedBeforeCellId: string | undefined;
   private discardedRows = 0;
@@ -203,6 +206,7 @@ export class TranscriptView implements Component {
     this.trimmedBeforeCellId = undefined;
     this.discardedRows = 0;
     this.stableRows = 0;
+    this.holdMutableRows = false;
     this.previousStableUnits = [];
     this.previousStableRows = 0;
     this.previousFrameWidth = undefined;
@@ -242,6 +246,7 @@ export class TranscriptView implements Component {
       !canTrimPreviouslyRendered
     ) {
       this.stableRows = this.frameCache.stableRows;
+      this.holdMutableRows = this.frameCache.holdMutableRows;
       this.recordFrameCacheHit();
       return this.frameCache.lines;
     }
@@ -260,6 +265,13 @@ export class TranscriptView implements Component {
     }
     const trimmed = this.trimmedBeforeCellId !== undefined;
     const units = createRenderUnits(projectedCells);
+    this.holdMutableRows = projectedCells.some(
+      (cell) =>
+        isMutableCell(cell) &&
+        cell.kind !== 'user' &&
+        cell.kind !== 'assistant' &&
+        cell.kind !== 'assistant-preamble',
+    );
     const unitSignatures = units.map((unit) => renderUnitSignature(unit, source));
     const frameSignature = `${presentationRevision}\u001C${
       projection.hiddenTurns
@@ -272,6 +284,7 @@ export class TranscriptView implements Component {
       !canTrimPreviouslyRendered
     ) {
       this.stableRows = this.frameCache.stableRows;
+      this.holdMutableRows = this.frameCache.holdMutableRows;
       this.recordFrameCacheHit();
       return this.frameCache.lines;
     }
@@ -386,6 +399,7 @@ export class TranscriptView implements Component {
           presentationRevision,
           appendOnly,
           stableRows,
+          holdMutableRows: this.holdMutableRows,
         };
     this.previousStableUnits = appendOnly ? renderedStableUnits : [];
     this.previousStableRows = appendOnly ? stableRows : 0;
@@ -407,6 +421,10 @@ export class TranscriptView implements Component {
       frameCacheHit: false,
     };
     return lines;
+  }
+
+  shouldHoldMutableRows(): boolean {
+    return this.holdMutableRows;
   }
 
   /**

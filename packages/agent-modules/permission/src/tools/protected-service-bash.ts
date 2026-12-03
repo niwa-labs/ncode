@@ -1291,7 +1291,7 @@ function foreignScriptHits(
   file: string,
 ): ProtectedServiceRoot | undefined {
   const script = stripComments(text, file);
-  if (!buildPieces(script).some((piece) => !piece.data && WRITE_CALL.test(piece.text))) {
+  if (!WRITE_CALL.test(script)) {
     return undefined;
   }
   return (

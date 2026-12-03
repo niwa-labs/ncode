@@ -351,7 +351,7 @@ describe('reactive subagents wave 4: JSONL honesty (§5.4 №19)', () => {
           taskDescriptionSeen = taskTool.def.description;
           const result = await taskTool.impl.execute(
             callContext(input, 'call_jsonl_fg'),
-            { agent_name: 'worker', description: 'Jsonl child', prompt: 'work until done' },
+            { agent_name: 'worker', description: 'Jsonl child', prompt: 'work until done', run_in_background: false },
             input.signal,
           );
           toolText = result.text ?? '';

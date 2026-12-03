@@ -135,7 +135,7 @@ describe('turn-sequence allocator repair at database open', () => {
     expect(allocateNextSequence(database, 'turn-next')).toBe(10);
   });
 
-  it('deduplicates duplicate sqlite_sequence rows and replaces numeric-string seq values cleanly', async () => {
+  it('raises lagging duplicate sqlite_sequence rows without lowering ahead rows or numeric-string seqs', async () => {
     const { database, dataDir } = await openInitializedDatabase();
     insertTurnIngress(database, { turnId: 'turn-1', sessionId: 'sess-1', acceptedSequence: 9 });
     database.rawDb
@@ -147,13 +147,14 @@ describe('turn-sequence allocator repair at database open', () => {
 
     const dupResult = await initializeDatabase({ database, dataDir });
     expect(dupResult.repairedTurnIngressAllocator).toEqual({
-      previousState: 'malformed',
-      repairedHighWater: 15,
+      previousState: 'behind',
+      previousHighWater: 4,
+      repairedHighWater: 9,
     });
     const rowsAfterDup = database.rawDb
-      .prepare('SELECT seq FROM sqlite_sequence WHERE name = ?')
+      .prepare('SELECT seq FROM sqlite_sequence WHERE name = ? ORDER BY seq ASC')
       .all(SEQUENCE_TABLE);
-    expect(rowsAfterDup).toEqual([{ seq: 15 }]);
+    expect(rowsAfterDup).toEqual([{ seq: 9 }, { seq: 15 }]);
 
     // Subsequent open must be healthy and take zero write transaction.
     const txSpyHealthy = vi.spyOn(database.rawDb, 'transaction');
@@ -162,17 +163,18 @@ describe('turn-sequence allocator repair at database open', () => {
     expect(txSpyHealthy).not.toHaveBeenCalled();
     txSpyHealthy.mockRestore();
 
-    // A string-typed numeric seq >= highWater must also be replaced with a clean integer row.
+    // A string-typed numeric seq >= highWater resumes at 25 under SQLite CAST semantics,
+    // so it is healthy and must never be rewritten lower.
     database.rawDb.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(SEQUENCE_TABLE);
     database.rawDb
       .prepare('INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)')
       .run(SEQUENCE_TABLE, '25');
+    const txSpyNumericStr = vi.spyOn(database.rawDb, 'transaction');
     const strResult = await initializeDatabase({ database, dataDir });
-    expect(strResult.repairedTurnIngressAllocator).toEqual({
-      previousState: 'malformed',
-      repairedHighWater: 9,
-    });
-    expect(readSequenceRow(database)).toEqual({ seq: 9 });
+    expect(strResult.repairedTurnIngressAllocator).toBeUndefined();
+    expect(txSpyNumericStr).not.toHaveBeenCalled();
+    txSpyNumericStr.mockRestore();
+    expect(readSequenceRow(database)).toEqual({ seq: '25' });
   });
 
   it('leaves an equal or ahead sqlite_sequence row untouched and takes no write transaction', async () => {

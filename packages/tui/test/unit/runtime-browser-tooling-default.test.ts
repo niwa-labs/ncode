@@ -138,10 +138,22 @@ describe('TUI Browser tooling default (out of the box, kill switch preserved)', 
     await runtime.host.apiHost.close();
   });
 
+  it('composes the Browser provider on fresh installs when config.yaml does not exist yet', { timeout: 20000 }, async () => {
+    const { deps, providerCalls, seenBetas } = stubDeps();
+    const runtime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test' },
+      deps as never,
+    );
+    expect(seenBetas).toEqual([true]);
+    expect(providerCalls[0]?.betaBrowserUseTooling).toBe(true);
+    expect(runtime.browserProvider).toBeDefined();
+    await runtime.host.apiHost.close();
+  });
+
   it('stays fail-closed when the config file cannot be read', { timeout: 20000 }, async () => {
-    // No config.yaml in the temp dataDir: readExplicitBetaFeatureFromFile
-    // throws CONFIG_READ_FAILED and the lifecycle keeps the provider off —
-    // an unreadable config carries no owner intent to honor.
+    // Malformed config.yaml: readExplicitBetaFeatureFromFile throws a non-ENOENT
+    // error and the lifecycle keeps the provider off.
+    writeFileSync(join(dataDir, 'config.yaml'), 'beta: [\n', 'utf8');
     const { deps, providerCalls, seenBetas } = stubDeps();
     const runtime = await createTuiRuntime(
       { dataDir, workspaceDir: dataDir, version: 'test' },

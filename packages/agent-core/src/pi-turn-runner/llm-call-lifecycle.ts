@@ -12,6 +12,7 @@ export interface LLMCallFailure {
   readonly thrown?: unknown;
   readonly final?: AssistantMessage;
   readonly response?: ProviderResponse;
+  readonly providerError?: unknown;
 }
 
 export interface LLMCallRetryDecision {

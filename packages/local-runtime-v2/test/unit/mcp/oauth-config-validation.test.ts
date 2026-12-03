@@ -152,49 +152,52 @@ describe('MCP OAuth config validation (user, project, plugin)', () => {
     });
 
     // Compatible local plugin allows safe oauth fields, rejects clientSecret / unknown / legacy / static combo.
-    const parsed = await parseCompatibleMcpObject(root, {
-      mcpServers: {
-        good: {
-          type: 'http',
-          url: 'https://mcp.example.com/rpc',
-          oauth: {
-            clientId: 'cid-plugin',
-            scopes: ['tools:read'],
-            callbackPort: 9001,
-            callbackUrl: 'http://127.0.0.1:9001/callback',
-            authServerMetadataUrl: 'https://auth.example.com/meta',
+    const parsed = await parseCompatibleMcpObject(
+      root,
+      {
+        mcpServers: {
+          good: {
+            type: 'http',
+            url: 'https://mcp.example.com/rpc',
+            oauth: {
+              clientId: 'cid-plugin',
+              scopes: 'tools:read',
+              callbackPort: 9001,
+              authServerMetadataUrl: 'https://auth.example.com/meta',
+            },
+          },
+          withSecret: {
+            type: 'http',
+            url: 'https://mcp.example.com/rpc',
+            oauth: { clientId: 'cid', clientSecret: 'forbidden' },
+          },
+          withUnknown: {
+            type: 'http',
+            url: 'https://mcp.example.com/rpc',
+            oauth: { foo: 'bar' },
+          },
+          withLegacy: {
+            type: 'http',
+            url: 'https://mcp.example.com/rpc',
+            accessToken: 'legacy-token',
+          },
+          withStaticAuth: {
+            type: 'http',
+            url: 'https://mcp.example.com/rpc',
+            headers: { Authorization: 'Bearer abc' },
+            oauth: { clientId: 'cid' },
           },
         },
-        withSecret: {
-          type: 'http',
-          url: 'https://mcp.example.com/rpc',
-          oauth: { clientId: 'cid', clientSecret: 'forbidden' },
-        },
-        withUnknown: {
-          type: 'http',
-          url: 'https://mcp.example.com/rpc',
-          oauth: { foo: 'bar' },
-        },
-        withLegacy: {
-          type: 'http',
-          url: 'https://mcp.example.com/rpc',
-          accessToken: 'legacy-token',
-        },
-        withStaticAuth: {
-          type: 'http',
-          url: 'https://mcp.example.com/rpc',
-          headers: { Authorization: 'Bearer abc' },
-          oauth: { clientId: 'cid' },
-        },
       },
-    });
+      'localhost-callback',
+    );
 
     expect(parsed.servers.map((s) => s.name)).toEqual(['good']);
-    expect(parsed.servers[0]?.oauth).toEqual({
+    expect(parsed.servers[0]?.resolvedServer.oauth).toEqual({
+      redirectFormat: 'localhost-callback',
       clientId: 'cid-plugin',
       scopes: ['tools:read'],
       callbackPort: 9001,
-      callbackUrl: 'http://127.0.0.1:9001/callback',
       authServerMetadataUrl: 'https://auth.example.com/meta',
     });
     const diagByName = Object.fromEntries(parsed.diagnostics.map((d) => [d.name, d.code]));
@@ -202,14 +205,48 @@ describe('MCP OAuth config validation (user, project, plugin)', () => {
     expect(diagByName['withUnknown']).toBe('MCP_CONFIG_UNSUPPORTED');
     expect(diagByName['withLegacy']).toBe('MCP_OAUTH_UNSUPPORTED');
     expect(diagByName['withStaticAuth']).toBe('MCP_SCHEMA_INVALID');
+
+    const codexParsed = await parseCompatibleMcpObject(
+      root,
+      {
+        mcpServers: {
+          goodCodex: {
+            type: 'http',
+            url: 'https://mcp.example.com/rpc',
+            scopes: ['tools:read'],
+            oauth: {
+              clientId: 'cid-codex',
+              callbackPort: 9001,
+              callbackUrl: 'http://127.0.0.1:9001/callback',
+            },
+          },
+        },
+      },
+      'codex',
+    );
+    expect(codexParsed.servers[0]?.resolvedServer.oauth).toEqual({
+      redirectFormat: 'codex',
+      clientId: 'cid-codex',
+      scopes: ['tools:read'],
+      callbackPort: 9001,
+      codexCallbackUrl: 'http://127.0.0.1:9001/callback',
+    });
   });
 
   it('marks PluginMcpRuntime inventory auth_required and emits MCP_SERVER_AUTH_REQUIRED on auth failure', async () => {
     const recordAuthRequired = vi.fn();
+    const markObserved = vi.fn(async () => undefined);
     const runtime = new PluginMcpRuntime({
-      authPort: {
-        resolveConnectionOverrides: vi.fn(async () => undefined),
-        recordAuthRequired,
+      auth: {
+        resolve: () => ({
+          authorizer: {
+            prepareHeaders: vi.fn(async () => undefined),
+            onUnauthorized: vi.fn(async () => false),
+          } as never,
+          shouldSkipBackground: vi.fn(async () => false),
+          markObserved,
+          authRequired: recordAuthRequired,
+        }),
       },
       pool: {
         listTools: vi.fn(async () => {
@@ -224,6 +261,7 @@ describe('MCP OAuth config validation (user, project, plugin)', () => {
     const result = await runtime.reconcile([
       {
         pluginName: 'custom-plug',
+        pluginId: 'custom-plug@local',
         source: 'LOCAL_MINIMAX',
         packageContentDigest: 'digest-1',
         server: {
@@ -240,6 +278,7 @@ describe('MCP OAuth config validation (user, project, plugin)', () => {
     ]);
 
     expect(recordAuthRequired).toHaveBeenCalledTimes(1);
+    expect(markObserved).toHaveBeenCalledTimes(1);
     expect(result.diagnostics).toEqual([
       {
         code: 'MCP_SERVER_AUTH_REQUIRED',

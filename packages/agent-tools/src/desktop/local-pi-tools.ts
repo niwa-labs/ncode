@@ -486,11 +486,12 @@ export class LocalBashTool extends CoreBashTool<LocalRuntimeToolContext> {
     envPolicy: LocalBashEnvPolicySource,
     hostTrashRuntime?: LocalHostTrashRuntime,
     sandboxOperationsFactory?: LocalSandboxBashOperationsFactory,
-    _toolOutputSpill?: ToolOutputSpill,
+    toolOutputSpill?: ToolOutputSpill,
   ) {
     super(workspaceRoot, {
       backgroundAdapter,
       envPolicy,
+      ...(toolOutputSpill ? { toolOutputSpill } : {}),
       executeHostTrash: ({ toolInput, permissionExecutionPlan, timeoutSeconds, signal }) =>
         executeLocalHostTrashIfRequested({
           toolInput,

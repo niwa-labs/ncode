@@ -1,11 +1,54 @@
-import type {
-  TuiMcpAuthCompleteResult,
-  TuiMcpAuthConfirmation,
-  TuiMcpAuthState,
-  TuiMcpAuthTarget,
-  TuiMcpAuthTargetState,
-} from '../../../runtime/port.js';
+import type { TuiMcpAuthState, TuiMcpAuthTarget } from '../../../runtime/port.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
+
+export interface TuiMcpAuthTargetState {
+  readonly target: TuiMcpAuthTarget;
+  readonly authState: TuiMcpAuthState;
+  readonly trust: 'trusted' | 'confirm';
+  readonly serverOrigin?: string;
+  readonly reason?: string;
+  readonly missingScopes?: readonly string[];
+  readonly attemptId?: string;
+  readonly lastAttemptId?: string;
+  readonly lastAttemptOutcome?: 'authorized' | 'failed' | 'cancelled';
+  readonly lastAttemptErrorCode?: string;
+  readonly clientSecretConfigured?: boolean;
+}
+
+export interface TuiMcpAuthPanelConfirmation {
+  readonly sourceLabel: string;
+  readonly serverOrigin: string;
+  readonly issuer: string;
+  readonly authorizationHost?: string;
+  readonly clientId: string;
+  readonly confirmationToken: string;
+}
+
+export interface TuiMcpAuthStartInput {
+  readonly target: TuiMcpAuthTarget;
+  readonly forceReauth?: boolean;
+  readonly confirmationToken?: string;
+}
+
+export type TuiMcpAuthPanelStartResult =
+  | { readonly status: 'authorized'; readonly state: TuiMcpAuthTargetState }
+  | {
+      readonly status: 'confirm';
+      readonly confirmation: TuiMcpAuthPanelConfirmation;
+      readonly state: TuiMcpAuthTargetState;
+    }
+  | {
+      readonly status: 'pending';
+      readonly attemptId: string;
+      readonly authorizationUrl: string;
+      readonly redirectUrl: string;
+      readonly state: TuiMcpAuthTargetState;
+    };
+
+export interface TuiMcpAuthCompleteResult {
+  readonly state: TuiMcpAuthTargetState;
+  readonly errorCode?: string;
+}
 
 export const MCP_OAUTH_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   MCP_AUTH_REQUIRED: 'Authorization is required.',
@@ -129,7 +172,7 @@ export function isSafeAuthorizationUrl(url: string): boolean {
   return parsed.protocol === 'http:' && Object.hasOwn(SAFE_LOOPBACK_HOSTS, parsed.hostname);
 }
 
-export function formatMcpConfirmationLines(confirmation: TuiMcpAuthConfirmation): string[] {
+export function formatMcpConfirmationLines(confirmation: TuiMcpAuthPanelConfirmation): string[] {
   return [
     `Source: ${sanitizeTerminalText(confirmation.sourceLabel)}`,
     `MCP server: ${sanitizeTerminalText(confirmation.serverOrigin)}`,

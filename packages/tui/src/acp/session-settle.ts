@@ -55,6 +55,7 @@ export async function settleTuiAcpSession(options: {
         // A later failed read proves nothing either way; the next read decides.
         if (!polled) return 'end_turn';
       }
+      if (!activity && !polled) return 'end_turn';
       polled = true;
       if (activity) {
         next = activity.items?.find(

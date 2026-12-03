@@ -406,7 +406,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_no', 'short work')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_no'),
-            { agent_name: 'worker', description: 'Short child', prompt: 'answer quickly' },
+            { agent_name: 'worker', description: 'Short child', prompt: 'answer quickly', run_in_background: false },
             input.signal,
           );
           toolText = result.text ?? '';
@@ -466,7 +466,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_bg', 'long work')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_bg'),
-            { agent_name: 'worker', description: 'Long child', prompt: 'work until told' },
+            { agent_name: 'worker', description: 'Long child', prompt: 'work until told', run_in_background: false },
             input.signal,
           );
           toolText = result.text ?? '';
@@ -570,7 +570,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_race_a', 'race a')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_race_a'),
-            { agent_name: 'worker', description: 'Race A', prompt: 'finish fast' },
+            { agent_name: 'worker', description: 'Race A', prompt: 'finish fast', run_in_background: false },
             input.signal,
           );
           inlineText = result.text ?? '';
@@ -608,7 +608,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_race_b', 'race b')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_race_b'),
-            { agent_name: 'worker', description: 'Race B', prompt: 'finish late' },
+            { agent_name: 'worker', description: 'Race B', prompt: 'finish late', run_in_background: false },
             input.signal,
           );
           releaseText = result.text ?? '';
@@ -681,7 +681,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_hold', 'hold')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_hold'),
-            { agent_name: 'worker', description: 'Held child', prompt: 'hold' },
+            { agent_name: 'worker', description: 'Held child', prompt: 'hold', run_in_background: false },
             input.signal,
           );
           toolText = result.text ?? '';
@@ -789,7 +789,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_stop', 'stop me later')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_stop'),
-            { agent_name: 'worker', description: 'Stopped child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Stopped child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           void result;
@@ -861,7 +861,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_fresh', 'fresh work')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_fresh'),
-            { agent_name: 'worker', description: 'Fresh child', prompt: 'quick' },
+            { agent_name: 'worker', description: 'Fresh child', prompt: 'quick', run_in_background: false },
             input.signal,
           );
           freshText = result.text ?? '';
@@ -912,7 +912,7 @@ describe('reactive foreground task release over the production host', () => {
           await deliverDelta(input, [assistantToolCallDelta('call_held', 'held')]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_held'),
-            { agent_name: 'worker', description: 'Held', prompt: 'hold' },
+            { agent_name: 'worker', description: 'Held', prompt: 'hold', run_in_background: false },
             input.signal,
           );
           void result;

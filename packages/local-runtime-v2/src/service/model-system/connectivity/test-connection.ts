@@ -287,10 +287,21 @@ function buildTestRequest(target: ModelConnectionTestTarget): { url: string; ini
   };
 }
 
+function isLegacyGeminiBudgetModelId(modelId: string): boolean {
+  const id = modelId.toLowerCase();
+  return /gemini-[12](?:\.\d+)?(?:-|$)/u.test(id) || id.includes('2.5-') || id.includes('2.0-');
+}
+
+function isGemma4ModelId(modelId: string): boolean {
+  return /gemma-?4/u.test(modelId.toLowerCase());
+}
+
 /**
  * Gemini thinking is not a request patch: Pi's Google transport derives
  * `thinkingConfig` from the resolved model and level. Rebuild the same model
- * fields the resolver produces so the probe sends what a real turn sends.
+ * fields the resolver produces so the probe sends what a real turn sends,
+ * forwarding custom discrete effort levels verbatim for non-legacy/gateway
+ * Gemini models.
  */
 function geminiProbeThinkingConfig(
   target: ModelConnectionTestTarget,
@@ -299,6 +310,22 @@ function geminiProbeThinkingConfig(
   const thinking = resolveModelThinkingProtocol(target.api, target.effort, target.modelId);
   if (!thinking) return undefined;
   const enabled = thinking.enabled !== false;
+  const isLegacyBudget = isLegacyGeminiBudgetModelId(target.modelId);
+  const hasExplicitLevelMap = Boolean(
+    thinking.thinkingLevelMap && Object.keys(thinking.thinkingLevelMap).length > 0,
+  );
+  if (!isLegacyBudget && !isGemma4ModelId(target.modelId) && hasExplicitLevelMap) {
+    if (!enabled || thinking.piLevel === 'off') {
+      return { thinkingLevel: 'LOW' };
+    }
+    const explicitMapped = thinking.thinkingLevelMap?.[thinking.piLevel];
+    if (typeof explicitMapped === 'string' && explicitMapped.trim()) {
+      return {
+        includeThoughts: true,
+        thinkingLevel: explicitMapped.trim().toUpperCase(),
+      };
+    }
+  }
   const model: Model<'google-generative-ai'> = {
     id: target.modelId,
     name: target.modelId,

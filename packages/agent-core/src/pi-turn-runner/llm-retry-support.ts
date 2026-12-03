@@ -119,6 +119,7 @@ export function classifyCallOutcome(
     ...(providerError !== undefined ? { providerError } : {}),
     ...(final?.stopReason ? { finishReason: final.stopReason } : {}),
     ...(final?.errorMessage ? { errorMessage: final.errorMessage } : {}),
+    ...(final?.rawStopReason ? { rawStopReason: final.rawStopReason } : {}),
     explicitAbort: explicitAbort || final?.stopReason === 'aborted',
   });
   const errorKind = toLLMFailureErrorKind(normalized.facts);
@@ -573,7 +574,11 @@ export function retryTimeout(): Error {
   return error;
 }
 
-export function createRetryBudget(callerSignal: AbortSignal, deadlineAt: number): RetryBudget {
+export function createRetryBudget(
+  callerSignal: AbortSignal,
+  deadlineAt: number,
+  nowMs: () => number = Date.now,
+): RetryBudget {
   const controller = new AbortController();
   let expired = false;
   const expire = () => {
@@ -585,7 +590,7 @@ export function createRetryBudget(callerSignal: AbortSignal, deadlineAt: number)
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     if (expired || at === undefined) return;
-    const delay = Math.max(0, at - Date.now());
+    const delay = Math.max(0, at - nowMs());
     if (delay === 0) return expire();
     timer = setTimeout(expire, delay);
     timer.unref?.();

@@ -14,7 +14,12 @@ import type {
   TuiMcpAuthStateView,
   TuiMcpAuthTarget,
 } from '../../src/runtime/port.js';
-import { waitFor } from '../helpers/wait-for.js';
+
+const waitFor: typeof vi.waitFor = (callback, options) =>
+  vi.waitFor(callback, {
+    interval: 5,
+    ...(typeof options === 'number' ? { timeout: options } : options),
+  });
 
 const AUTH_URL = 'https://auth.example/authorize?client_id=pub-id&state=opaque';
 

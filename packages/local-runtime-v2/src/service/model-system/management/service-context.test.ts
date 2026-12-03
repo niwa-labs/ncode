@@ -273,7 +273,7 @@ describe('connectivity check request identity', () => {
     expect(new Set(sessionsOf(requests)).size).toBe(1);
     expect(requests[0]?.headers.get('x-opencode-session')).toMatch(/^[0-9a-f-]{36}$/u);
     for (const { headers } of requests) {
-      expect(headers.get('user-agent')).toBe('MiniMaxCode');
+      expect(headers.get('user-agent')).toBe('MiniMaxCode ncode/dev');
       expect(headers.get('authorization')).toBe(`Bearer ${CUSTOM_KEY}`);
       expect(headers.get('x-tenant')).toBe('tenant-a');
     }

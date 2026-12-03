@@ -6,7 +6,12 @@ import {
   TuiAdvisorFlow,
 } from '../../../../../src/tui/controller/product/advisor-flow.js';
 import { stripAnsi } from '../../../../../src/tui/rendering/text.js';
-import { waitFor } from '../../../../helpers/wait-for.js';
+
+const waitFor: typeof vi.waitFor = (callback, options) =>
+  vi.waitFor(callback, {
+    interval: 5,
+    ...(typeof options === 'number' ? { timeout: options } : options),
+  });
 
 const UP = '\u001b[A';
 const DOWN = '\u001b[B';
@@ -66,9 +71,8 @@ function createHarness(
     })),
     // Runtime lists a Session's advisor as off while the switch is off, and the
     // new-conversation default as stored, since new Sessions copy it.
-    getAdvisor: vi.fn(
-      async (forSession?: string): Promise<TuiAdvisor> =>
-        switchOn || !forSession ? (options.advisor ?? { enabled: false }) : { enabled: false },
+    getAdvisor: vi.fn(async (forSession?: string): Promise<TuiAdvisor> =>
+      switchOn || !forSession ? (options.advisor ?? { enabled: false }) : { enabled: false },
     ),
     selectAdvisor: vi.fn(async (selection: TuiAdvisorSelection) => view(selection)),
     selectSessionAdvisor: vi.fn(async (selection: TuiAdvisorSelection) => view(selection)),

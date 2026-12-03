@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTuiProgram } from '../../../src/cli/program.js';
 import {
-  resolveMcpCliTarget,
   runMcodeMcpCommand,
-  type McodeMcpCommandRuntime,
+  type McodeMcpCommandIo,
 } from '../../../src/cli/mcp-command.js';
 import { TuiMcpManagerPanel } from '../../../src/tui/features/mcp/manager-panel.js';
 import {
@@ -12,7 +11,7 @@ import {
   MCP_OAUTH_ERROR_MESSAGES,
   summarizeMcpAuthRequired,
 } from '../../../src/tui/features/mcp/oauth-format.js';
-import type { TuiMcpAuthTargetState } from '../../../src/runtime/port.js';
+import type { TuiMcpAuthPort, TuiMcpAuthTargetState } from '../../../src/runtime/port.js';
 
 describe('MCP OAuth formatting & startup summary', () => {
   it('maps all 16 verbatim error codes and summarizes auth_required notices', () => {
@@ -195,7 +194,7 @@ describe('CLI ncode mcp [login|logout]', () => {
       action: 'login',
       serverName: 'github',
       openBrowser: false,
-      clientSecret: true,
+      setClientSecret: true,
     });
 
     await makeProgram().parseAsync([
@@ -210,53 +209,62 @@ describe('CLI ncode mcp [login|logout]', () => {
     expect(runMcp).toHaveBeenCalledWith({
       action: 'logout',
       serverName: 'docs',
-      plugin: 'myplug@local',
+      plugin: { name: 'myplug', marketplace: 'local' },
     });
   });
 
-  it('resolves targets, enforces --client-secret user-only, and completes login/logout via runtime', async () => {
-    await expect(
-      resolveMcpCliTarget({ serverName: 's', plugin: 'p', projectDir: '.' }, '/tmp'),
-    ).rejects.toThrow('Cannot combine --plugin with --project.');
-
-    expect(
-      await resolveMcpCliTarget({ serverName: 's', plugin: 'plug@mkt' }, '/tmp'),
-    ).toEqual({
-      kind: 'plugin',
-      serverName: 's',
-      pluginName: 'plug',
-      pluginMarketplace: 'mkt',
-    });
-
-    const runtime: McodeMcpCommandRuntime = {
-      listMcpAuthStates: vi.fn(async () => []),
+  it('enforces --client-secret user-only and completes login/logout via runtime', async () => {
+    const auth: TuiMcpAuthPort = {
+      listMcpAuthStates: vi.fn(async () => [
+        {
+          target: { kind: 'user' as const, serverName: 'github' },
+          authState: 'authorized' as const,
+        },
+      ]),
       startMcpAuth: vi.fn(async () => ({
         status: 'pending' as const,
         attemptId: 'att-cli-1',
-        authorizationUrl: 'https://auth.example.com/authorize',
-        redirectUrl: 'http://127.0.0.1:9999/callback',
-        state: {
-          target: { kind: 'user' as const, serverName: 'github' },
-          authState: 'authorizing' as const,
-          trust: 'trusted' as const,
-          attemptId: 'att-cli-1',
-        },
+        authUrl: 'https://auth.example.com/authorize',
+        requiresConfirmation: false,
       })),
-      cancelMcpAuth: vi.fn(async () => ({ cancelled: true })),
+      cancelMcpAuth: vi.fn(async () => true),
       completeMcpAuth: vi.fn(async () => ({
+        status: 'authorized' as const,
         state: {
           target: { kind: 'user' as const, serverName: 'github' },
           authState: 'authorized' as const,
-          trust: 'trusted' as const,
         },
       })),
-      clearMcpAuth: vi.fn(async () => ({
-        target: { kind: 'user' as const, serverName: 'github' },
-        authState: 'needs_auth' as const,
-        trust: 'trusted' as const,
+      clearMcpAuth: vi.fn(async (target) => ({
+        state: { target, authState: 'needs_auth' as const },
+        revoked: true,
       })),
-      setMcpUserClientSecret: vi.fn(async () => ({ configured: true })),
+      setMcpUserClientSecret: vi.fn(async () => true),
     };
+    const io: McodeMcpCommandIo = {
+      env: {},
+      write: () => undefined,
+      readSecret: vi.fn(async () => 'my-secret'),
+      confirm: vi.fn(async () => true),
+      readLine: vi.fn(async () => 'http://127.0.0.1:9999/callback?code=123&state=ok'),
+      openExternal: vi.fn(async () => undefined),
+      onInterrupt: () => () => undefined,
+    };
+
+    await expect(
+      runMcodeMcpCommand({
+        version: '0.1.4',
+        request: {
+          action: 'login',
+          serverName: 'docs',
+          plugin: { name: 'plug', marketplace: 'local' },
+          openBrowser: false,
+          setClientSecret: true,
+        },
+        createContext: async () => ({ auth, shutdown: async () => undefined }),
+        io,
+      }),
+    ).rejects.toThrow('--client-secret is only supported for servers in your user MCP configuration.');
 
     const loginOut = await runMcodeMcpCommand({
       version: '0.1.4',
@@ -264,16 +272,15 @@ describe('CLI ncode mcp [login|logout]', () => {
         action: 'login',
         serverName: 'github',
         openBrowser: false,
-        clientSecret: true,
+        setClientSecret: true,
       },
-      createContext: async () => ({ runtime, shutdown: async () => undefined }),
-      readSecret: async () => 'my-secret',
-      promptLine: async () => 'http://127.0.0.1:9999/callback?code=123&state=ok',
-      writeOutput: () => undefined,
+      createContext: async () => ({ auth, shutdown: async () => undefined }),
+      io,
+      pollIntervalMs: 1,
     });
-    expect(loginOut).toBe('github is authorized.');
-    expect(runtime.setMcpUserClientSecret).toHaveBeenCalledWith('github', 'my-secret');
-    expect(runtime.completeMcpAuth).toHaveBeenCalledWith(
+    expect(loginOut).toBe('github authorized.');
+    expect(auth.setMcpUserClientSecret).toHaveBeenCalledWith('github', 'my-secret');
+    expect(auth.completeMcpAuth).toHaveBeenCalledWith(
       'att-cli-1',
       'http://127.0.0.1:9999/callback?code=123&state=ok',
     );
@@ -281,10 +288,10 @@ describe('CLI ncode mcp [login|logout]', () => {
     const logoutOut = await runMcodeMcpCommand({
       version: '0.1.4',
       request: { action: 'logout', serverName: 'github' },
-      createContext: async () => ({ runtime, shutdown: async () => undefined }),
-      writeOutput: () => undefined,
+      createContext: async () => ({ auth, shutdown: async () => undefined }),
+      io,
     });
-    expect(logoutOut).toBe('Disconnected github.');
-    expect(runtime.clearMcpAuth).toHaveBeenCalledWith({ kind: 'user', serverName: 'github' });
+    expect(logoutOut).toBe('github disconnected. The authorization server revoked the token.');
+    expect(auth.clearMcpAuth).toHaveBeenCalledWith({ kind: 'user', serverName: 'github' });
   });
 });

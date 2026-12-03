@@ -74,6 +74,7 @@ export class TuiToolProjection {
         title: toolCall.name,
         content: content.text,
         detail: detail.text,
+        ...(toolCall.id ? { toolCallId: toolCall.id } : {}),
         ...(toolErrorCode ? { toolErrorCode } : {}),
         ...(toolCall.parentToolCallId !== undefined
           ? { parentToolCallId: toolCall.parentToolCallId }

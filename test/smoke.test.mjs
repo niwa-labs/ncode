@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { parse as parseYaml } from "yaml";
 import { withoutProxyEnvironment } from "./offline-environment.mjs";
-import { cliBuildVersion } from '../scripts/lib/cli-release.mjs';
+import { cliBuildVersion, cliComponentVersions } from '../scripts/lib/cli-release.mjs';
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cli = process.env.MCODE_TEST_CLI ?? path.join(root, "dist/cli.js");
@@ -21,6 +21,7 @@ function assertSuccessfulChild(result) {
   assert.equal(result.status, 0, result.stderr);
 }
 const version = cliBuildVersion(root);
+const { mcodeBaseVersion, piVendorVersion } = cliComponentVersions(root);
 function fixture(t, environment = process.env) {
   const dataDir = mkdtempSync(path.join(tmpdir(), "minimax-code-smoke-"));
   const audit = path.join(dataDir, "network-attempts.log");
@@ -56,7 +57,7 @@ function fixture(t, environment = process.env) {
 test("CLI version and command help work outside the source directory", (t) => {
   const options = fixture(t);
   for (const [args, expected] of [
-    [["--version"], `Ncode ${version}\nMCode 0.7.2\nPi 1.6.0`],
+    [["--version"], `Ncode ${version}\nMCode ${mcodeBaseVersion}\nPi ${piVendorVersion}`],
     [["--help"], "Ncode — terminal coding agent for MiniMax"],
     [["exec", "--help"], "prompt"],
     [["update"], "npm install --global @niwa-labs/ncode"],

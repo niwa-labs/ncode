@@ -199,7 +199,7 @@ function permissionModeOption(
 function contextModeOption(
   contextMode: ContextStrategyPreset | undefined,
 ): acp.SessionConfigOption {
-  const current = CONTEXT_STRATEGY_PRESETS.find((preset) => preset === contextMode) ?? 'graph';
+  const current = CONTEXT_STRATEGY_PRESETS.find((preset) => preset === contextMode) ?? 'raw';
   return {
     type: 'select',
     id: ACP_CONFIG_CONTEXT_MODE,
@@ -207,9 +207,9 @@ function contextModeOption(
     description: 'Context compression strategy: graph (living nested_graph), fold (tree_fold), or raw',
     currentValue: current,
     options: [
+      { value: 'raw', name: 'Raw' },
       { value: 'graph', name: 'Graph' },
       { value: 'fold', name: 'Fold' },
-      { value: 'raw', name: 'Raw' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };
@@ -218,7 +218,7 @@ function contextModeOption(
 function stagesOption(
   stages: StageTrackingMode | undefined,
 ): acp.SessionConfigOption {
-  const current = STAGE_TRACKING_MODES.find((mode) => mode === stages) ?? 'steer';
+  const current = STAGE_TRACKING_MODES.find((mode) => mode === stages) ?? 'off';
   return {
     type: 'select',
     id: ACP_CONFIG_STAGES,
@@ -226,9 +226,9 @@ function stagesOption(
     description: 'Companion stage progress & steering: steer, track, or off',
     currentValue: current,
     options: [
-      { value: 'steer', name: 'Steer' },
-      { value: 'track', name: 'Track' },
       { value: 'off', name: 'Off' },
+      { value: 'track', name: 'Track' },
+      { value: 'steer', name: 'Steer' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };

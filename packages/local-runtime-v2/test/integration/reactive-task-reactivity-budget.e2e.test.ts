@@ -363,7 +363,7 @@ describe('reactive subagents wave 4: the measured release budget (§5.5)', () =>
           await deliverDelta(input, [assistantToolCallDelta(callId)]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, callId),
-            { agent_name: 'worker', description: 'Budget child', prompt: 'work until told' },
+            { agent_name: 'worker', description: 'Budget child', prompt: 'work until told', run_in_background: false },
             input.signal,
           );
           expect(result.text ?? '').toContain('<task_background');

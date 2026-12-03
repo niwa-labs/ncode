@@ -7,7 +7,10 @@ describe('plugins.forbidden config', () => {
   it.each([{}, { plugins: {} }, { plugins: { forbidden: [] } }])(
     'defaults to an empty list for %j',
     (raw) => {
-      expect(resolveConfigFromRaw(raw, process.cwd()).plugins).toEqual({ forbidden: [] });
+      expect(resolveConfigFromRaw(raw, process.cwd()).plugins).toEqual({
+        forbidden: [],
+        onlyOfficial: false,
+      });
     },
   );
 
@@ -17,6 +20,7 @@ describe('plugins.forbidden config', () => {
 
     expect(resolveConfigFromRaw({ plugins: { forbidden } }, process.cwd()).plugins).toEqual({
       forbidden: ['mcode', 'café', 'i', '插件'],
+      onlyOfficial: false,
     });
     expect(forbidden).toEqual(original);
   });

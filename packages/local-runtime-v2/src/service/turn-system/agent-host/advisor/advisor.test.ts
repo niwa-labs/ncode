@@ -384,6 +384,7 @@ describe('ModelProviderApplication.selectAdvisor & session codec', () => {
           'reviewer-pro': {
             enabled: true,
             limit: { context: 128_000, output: 8_192 },
+            thinking: { effortOptions: ['low', 'medium', 'high'] },
           },
         },
       },

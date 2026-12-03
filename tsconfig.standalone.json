@@ -184,6 +184,15 @@
       "@earendil-works/pi-durable/images/node": [
         "./third_party/pi-durable/src/images/node.ts"
       ],
+      "@earendil-works/pi-durable/images/pi-images": [
+        "./third_party/pi-durable/src/images/pi-images/index.ts"
+      ],
+      "@earendil-works/pi-durable/images/pi-images/cloudflare": [
+        "./third_party/pi-durable/src/images/pi-images/cloudflare.ts"
+      ],
+      "@earendil-works/pi-durable/images/pi-images/node": [
+        "./third_party/pi-durable/src/images/pi-images/node.ts"
+      ],
       "@earendil-works/pi-durable/package.json": [
         "./third_party/pi-durable/package.json"
       ],
@@ -225,6 +234,9 @@
       ],
       "@earendil-works/pi-mcp": [
         "./third_party/pi-mono/packages/mcp/src/index.ts"
+      ],
+      "@earendil-works/pi-mcp/config-schema": [
+        "./third_party/pi-mono/packages/mcp/src/config-schema.ts"
       ],
       "@earendil-works/pi-mcp/oauth": [
         "./third_party/pi-mono/packages/mcp/src/oauth/index.ts"

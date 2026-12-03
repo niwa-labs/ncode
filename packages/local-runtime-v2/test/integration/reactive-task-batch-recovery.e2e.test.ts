@@ -489,7 +489,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           ]);
           const resultA = await tool(input, 'task').impl.execute(
             callContext(input, 'call_a'),
-            { agent_name: 'worker', description: 'Child A', prompt: 'work until told' },
+            { agent_name: 'worker', description: 'Child A', prompt: 'work until told', run_in_background: false },
             input.signal,
           );
           noteText = resultA.text ?? '';
@@ -645,7 +645,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           await deliverDelta(input, [assistantBatchDelta([{ id: 'call_setup', prompt: 'slow setup' }])]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_setup'),
-            { agent_name: 'worker', description: 'Setup child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Setup child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           noteText = result.text ?? '';
@@ -741,7 +741,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           await deliverDelta(input, [assistantBatchDelta([{ id: 'call_park', prompt: 'park' }])]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_park'),
-            { agent_name: 'worker', description: 'Parked child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Parked child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           noteText = result.text ?? '';
@@ -841,7 +841,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           await deliverDelta(input, [assistantBatchDelta([{ id: 'call_crash', prompt: 'crash work' }])]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_crash'),
-            { agent_name: 'worker', description: 'Crash child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Crash child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           void result.text;
@@ -934,7 +934,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           await deliverDelta(input, [assistantBatchDelta([{ id: 'call_lost', prompt: 'lost wake' }])]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_lost'),
-            { agent_name: 'worker', description: 'Lost child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Lost child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           await deliverDelta(input, [toolResultDelta('call_lost', result.text ?? '')]);
@@ -1019,7 +1019,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           await deliverDelta(input, [assistantBatchDelta([{ id: 'call_ack', prompt: 'ack work' }])]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_ack'),
-            { agent_name: 'worker', description: 'Ack child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Ack child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           await deliverDelta(input, [toolResultDelta('call_ack', result.text ?? '')]);
@@ -1097,7 +1097,7 @@ describe('reactive subagents wave 3 over the production host', () => {
           await deliverDelta(input, [assistantBatchDelta([{ id: 'call_stop', prompt: 'shutdown work' }])]);
           const result = await tool(input, 'task').impl.execute(
             callContext(input, 'call_stop'),
-            { agent_name: 'worker', description: 'Shutdown child', prompt: 'work' },
+            { agent_name: 'worker', description: 'Shutdown child', prompt: 'work', run_in_background: false },
             input.signal,
           );
           await deliverDelta(input, [toolResultDelta('call_stop', result.text ?? '')]);

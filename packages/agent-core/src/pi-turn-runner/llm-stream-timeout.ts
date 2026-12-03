@@ -114,31 +114,38 @@ export function withLLMStreamTimeouts(
   if (timeouts.firstEventTimeoutMs <= 0 && timeouts.idleTimeoutMs <= 0 && !resumeGuard) return base;
   return (async (model, context, options) => {
     const watchdog = new StreamWatchdog(model, options?.signal, timeouts, resumeGuard);
-    let opened: AssistantMessageEventStream | typeof TIMED_OUT;
+    if (watchdog.isAborted) return watchdog.abortedStream();
+    let opened: AssistantMessageEventStream | typeof TIMED_OUT | typeof ABORTED;
     try {
-      opened = await watchdog.untilTimeout(
+      opened = await watchdog.untilInterrupted(
         Promise.resolve(base(model, context, { ...(options ?? {}), signal: watchdog.signal })),
       );
     } catch (error) {
       watchdog.settle();
       throw error;
     }
-    return opened === TIMED_OUT ? watchdog.timedOutStream() : watchdog.guard(opened);
+    if (opened === TIMED_OUT) return watchdog.timedOutStream();
+    if (opened === ABORTED) return watchdog.abortedStream();
+    return watchdog.guard(opened);
   }) as StreamFn;
 }
 
 const TIMED_OUT: unique symbol = Symbol('llm-stream-timed-out');
+const ABORTED: unique symbol = Symbol('llm-stream-aborted');
 
 type WatchdogPhase = 'first' | 'idle' | 'resume';
 
 class StreamWatchdog {
   private readonly controller = new AbortController();
-  private readonly timedOut: Promise<typeof TIMED_OUT>;
-  private resolveTimedOut!: (value: typeof TIMED_OUT) => void;
+  private readonly interrupted: Promise<typeof TIMED_OUT | typeof ABORTED>;
+  private resolveInterrupted!: (value: typeof TIMED_OUT | typeof ABORTED) => void;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private settled = false;
+  private terminalReceived = false;
+  private aborted = false;
   private lastPartial: AssistantMessage | undefined;
   private timeoutMessage: AssistantMessage | undefined;
+  private abortedMessage: AssistantMessage | undefined;
   private unsubscribeResume: (() => void) | undefined;
   /** A resume hint arrived and no provider event has proved the connection alive since. */
   private resumePending = false;
@@ -149,12 +156,15 @@ class StreamWatchdog {
     private readonly timeouts: LLMStreamTimeouts,
     private readonly resume?: LLMStreamResumeGuard,
   ) {
-    this.timedOut = new Promise((resolve) => {
-      this.resolveTimedOut = resolve;
+    this.interrupted = new Promise((resolve) => {
+      this.resolveInterrupted = resolve;
     });
     if (callerSignal?.aborted) {
+      this.aborted = true;
+      this.abortedMessage = { ...snapshot(this.lastPartial, this.model), stopReason: 'aborted' };
       this.controller.abort(callerSignal.reason);
       this.settled = true;
+      this.resolveInterrupted(ABORTED);
       return;
     }
     callerSignal?.addEventListener('abort', this.onCallerAbort, { once: true });
@@ -166,8 +176,12 @@ class StreamWatchdog {
     return this.controller.signal;
   }
 
-  untilTimeout<T>(pending: Promise<T>): Promise<T | typeof TIMED_OUT> {
-    return Promise.race([this.timedOut, pending]);
+  get isAborted(): boolean {
+    return this.aborted;
+  }
+
+  untilInterrupted<T>(pending: Promise<T>): Promise<T | typeof TIMED_OUT | typeof ABORTED> {
+    return Promise.race([pending, this.interrupted]);
   }
 
   settle(): void {
@@ -185,13 +199,26 @@ class StreamWatchdog {
     return out;
   }
 
+  abortedStream(): AssistantMessageEventStream {
+    const out = createAssistantMessageEventStream();
+    out.push(this.abortedEvent());
+    out.end();
+    return out;
+  }
+
   guard(stream: AssistantMessageEventStream): AssistantMessageEventStream {
     const events = this.read(stream);
     return {
       [Symbol.asyncIterator]: () => events,
       result: async () => {
-        const final = await this.untilTimeout(stream.result());
-        return final === TIMED_OUT ? this.timeoutMessage! : final;
+        try {
+          const final = await this.untilInterrupted(stream.result());
+          if (final === TIMED_OUT) return this.timeoutMessage!;
+          if (final === ABORTED) return this.abortedMessage!;
+          return final;
+        } finally {
+          this.settle();
+        }
       },
     } as unknown as AssistantMessageEventStream;
   }
@@ -203,11 +230,17 @@ class StreamWatchdog {
     try {
       for (;;) {
         if (receivedFirst) this.armBetweenEvents();
-        const next = await this.untilTimeout(iterator.next());
+        const next = await this.untilInterrupted(iterator.next());
         if (next === TIMED_OUT) {
           releaseIterator(iterator);
           completed = true;
           yield this.timeoutEvent();
+          return;
+        }
+        if (next === ABORTED) {
+          releaseIterator(iterator);
+          completed = true;
+          yield this.abortedEvent();
           return;
         }
         this.clearTimer();
@@ -220,18 +253,36 @@ class StreamWatchdog {
         const event = next.value;
         const partial = partialOf(event);
         if (partial) this.lastPartial = partial;
-        if (event.type === 'done' || event.type === 'error') this.settle();
+        if (event.type === 'done' || event.type === 'error') {
+          this.terminalReceived = true;
+          this.settle();
+        }
         yield event;
       }
     } finally {
-      this.settle();
+      if (!completed || this.terminalReceived || this.settled) {
+        this.settle();
+      } else {
+        // EOF without a terminal event does not guarantee stream.result() has
+        // settled: keep the watchdog armed until result() resolves or fires.
+        if (receivedFirst) this.armBetweenEvents();
+        else this.arm(this.timeouts.firstEventTimeoutMs, 'first');
+        void stream.result().then(
+          () => this.settle(),
+          () => this.settle(),
+        );
+      }
       if (!completed) releaseIterator(iterator);
     }
   }
 
   private readonly onCallerAbort = (): void => {
-    this.clearTimer();
+    if (this.settled) return;
+    this.aborted = true;
+    this.abortedMessage = { ...snapshot(this.lastPartial, this.model), stopReason: 'aborted' };
+    this.settle();
     this.controller.abort(this.callerSignal?.reason);
+    this.resolveInterrupted(ABORTED);
   };
 
   /** Until the next provider event, every wait on the provider uses the resume bound. */
@@ -266,7 +317,7 @@ class StreamWatchdog {
         errorMessage: message,
       };
       this.settle();
-      this.resolveTimedOut(TIMED_OUT);
+      this.resolveInterrupted(TIMED_OUT);
       this.controller.abort(new Error(message));
       return;
     }
@@ -283,7 +334,7 @@ class StreamWatchdog {
       },
     );
     this.settle();
-    this.resolveTimedOut(TIMED_OUT);
+    this.resolveInterrupted(TIMED_OUT);
     this.controller.abort(new LLMStreamTimeoutError(message, kind));
   }
 
@@ -294,6 +345,10 @@ class StreamWatchdog {
 
   private timeoutEvent(): AssistantMessageEvent {
     return { type: 'error', reason: 'error', error: this.timeoutMessage! };
+  }
+
+  private abortedEvent(): AssistantMessageEvent {
+    return { type: 'error', reason: 'aborted', error: this.abortedMessage! };
   }
 }
 

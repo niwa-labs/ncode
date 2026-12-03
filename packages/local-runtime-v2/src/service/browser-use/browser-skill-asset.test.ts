@@ -17,7 +17,7 @@ describe('browser-skill-asset variants', () => {
 
     expect(full.name).toBe('control-in-app-browser');
     expect(full.content).toContain('## Scripted Input With run_script');
-    expect(full.content).toContain('## Controlled Tabs And Retention');
+    expect(full.content).toContain('## Start With Inspect');
     expect(full.content).toContain('mark_tab');
 
     expect(short.content.length).toBeLessThan(full.content.length);

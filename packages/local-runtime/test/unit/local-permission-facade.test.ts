@@ -2729,10 +2729,15 @@ describe('LocalPermissionFacade', () => {
       // An agent-authored asset keeps its ordinary boundary ask.
       ['skills/generated/SKILL.md', undefined],
     ] as const)('keeps the ordinary ask for %s', async (relativePath, bypassImmune) => {
-      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      const { facade, dataDir } = freshFacade({
+        permissionMode: 'default',
+        dataDirParent: homedir(),
+        workspaceDir: path.join(homedir(), 'synthetic-workspace'),
+      });
       try {
         const result = await facade.checkPermission({
           toolName: 'write',
+          agentName: 'fixture-agent',
           input: { path: under(dataDir, relativePath), content: '# synthetic' },
         });
         expect(result.behavior).toBe('ask');
@@ -2744,11 +2749,16 @@ describe('LocalPermissionFacade', () => {
     });
 
     it('keeps the ordinary boundary ask outside the data directory', async () => {
-      const { facade, dataDir } = freshFacade({ permissionMode: 'default' });
+      const { facade, dataDir } = freshFacade({
+        permissionMode: 'default',
+        dataDirParent: homedir(),
+        workspaceDir: path.join(homedir(), 'synthetic-workspace'),
+      });
       try {
         const result = await facade.checkPermission({
           toolName: 'write',
-          input: { path: path.join(tmpdir(), 'aa-outside', 'notes.md'), content: '# synthetic' },
+          agentName: 'fixture-agent',
+          input: { path: path.join(homedir(), 'aa-outside', 'notes.md'), content: '# synthetic' },
         });
         expect(result).toMatchObject({ behavior: 'ask', hookAutoApprovalEligible: true });
         expect(result.denySource).toBeUndefined();

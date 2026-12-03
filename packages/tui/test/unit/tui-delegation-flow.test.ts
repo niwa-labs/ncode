@@ -295,13 +295,12 @@ describe("TuiDelegationFlow", () => {
           listBackgroundTasks,
         }),
         currentSession: () => ({ sessionId: "root" }),
-        machineStatus: true,
         onChanged: vi.fn(),
       });
 
       await flow.refresh();
       expect(listBackgroundTasks).toHaveBeenCalledWith("root", {
-        machineStatus: true,
+        includeSubagent: true,
       });
       expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
 
@@ -414,8 +413,11 @@ describe("TuiDelegationFlow", () => {
       await flow.refresh();
 
       expect(flow.backgroundTaskCount()).toBe(1);
+      // NCode keeps sub-Agent rows in the work-bar task feed (owner bug 2026-11-06)
+      // while backgroundTaskCount() only counts active (non-terminal) tasks.
       expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([
-        expect.objectContaining({ taskId: "bash-1" }),
+        expect.objectContaining({ taskId: "agent-task-a", kind: "subagent" }),
+        expect.objectContaining({ taskId: "bash-1", kind: "bash" }),
       ]);
       flow.stop();
     });
@@ -459,19 +461,19 @@ describe("TuiDelegationFlow", () => {
       queueItemIds: [],
     };
 
-    expect(flow.agentCounts()).toEqual({ active: 2, total: 2 });
+    expect(flow.agentCounts()).toEqual({ active: 2, total: 2, waiting: 0 });
     await flow.handleRuntimeEvent(firstDelivery);
-    expect(flow.agentCounts()).toEqual({ active: 2, total: 2 });
+    expect(flow.agentCounts()).toEqual({ active: 2, total: 2, waiting: 0 });
 
     flow.handleSettledRuntimeEvent(firstDelivery);
-    expect(flow.agentCounts()).toEqual({ active: 1, total: 2 });
+    expect(flow.agentCounts()).toEqual({ active: 1, total: 2, waiting: 0 });
     flow.handleSettledRuntimeEvent({
       ...firstDelivery,
       timestampMs: 600,
       turnId: "delivery-b",
       taskId: "task-b",
     });
-    expect(flow.agentCounts()).toEqual({ active: 0, total: 2 });
+    expect(flow.agentCounts()).toEqual({ active: 0, total: 2, waiting: 0 });
     expect(onChanged).toHaveBeenCalledTimes(3);
     flow.stop();
   });
@@ -526,13 +528,13 @@ describe("TuiDelegationFlow", () => {
       sessionId: "root",
       turnId: "turn-unrelated",
     });
-    expect(flow.agentCounts()).toEqual({ active: 3, total: 3 });
+    expect(flow.agentCounts()).toEqual({ active: 3, total: 3, waiting: 0 });
 
     flow.handleAutomationResultPublished({
       sessionId: "root",
       turnId: "turn-owner",
     });
-    expect(flow.agentCounts()).toEqual({ active: 1, total: 3 });
+    expect(flow.agentCounts()).toEqual({ active: 1, total: 3, waiting: 0 });
 
     flow.handleAutomationResultPublished({
       sessionId: "root",
@@ -544,10 +546,10 @@ describe("TuiDelegationFlow", () => {
       turnId: "turn-late-event",
       taskId: "task-c",
     });
-    expect(flow.agentCounts()).toEqual({ active: 0, total: 3 });
+    expect(flow.agentCounts()).toEqual({ active: 0, total: 3, waiting: 0 });
 
     await flow.handleRuntimeEvent({ ...steeredStart, timestampMs: 600 });
-    expect(flow.agentCounts()).toEqual({ active: 0, total: 3 });
+    expect(flow.agentCounts()).toEqual({ active: 0, total: 3, waiting: 0 });
     expect(onChanged).toHaveBeenCalledTimes(3);
     flow.stop();
   });
@@ -584,7 +586,7 @@ describe("TuiDelegationFlow", () => {
       queueItemIds: [],
     });
 
-    expect(flow.agentCounts()).toEqual({ active: 1, total: 1 });
+    expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
     flow.stop();
   });
 

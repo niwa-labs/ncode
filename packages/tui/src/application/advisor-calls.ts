@@ -39,9 +39,24 @@ export class TuiAdvisorCallLedger {
   private readonly stepByMessageId = new Map<string, number>();
   /** Tool call id to its index in `calls`, or -1 for a tool other than the advisor. */
   private readonly callIndexById = new Map<string, number>();
+  /** Streaming delta facts keyed by toolCallId so a final message without repeated facts keeps them. */
+  private readonly deltaFactsById = new Map<string, TuiAdvisorCallFacts>();
   private readonly calls: ExecAdvisorCall[] = [];
 
   observe(event: TuiStreamEvent): void {
+    if (event.type === 'delta' && event.role === 'assistant') {
+      for (const toolCall of event.toolCalls ?? []) {
+        if (toolCall.parentToolCallId || !toolCall.id || !toolCall.advisor) continue;
+        const merged = { ...this.deltaFactsById.get(toolCall.id), ...toolCall.advisor };
+        this.deltaFactsById.set(toolCall.id, merged);
+        const known = this.callIndexById.get(toolCall.id);
+        if (known !== undefined && known >= 0) {
+          const call = this.calls[known];
+          if (call) this.calls[known] = { ...call, ...merged };
+        }
+      }
+      return;
+    }
     if (event.type !== 'message' || event.message.role !== 'assistant') return;
     if (isTurnLifecycleMessageKind(event.message.kind)) return;
     this.recordStep(event.message);
@@ -64,10 +79,13 @@ export class TuiAdvisorCallLedger {
     }
     for (const toolCall of message.toolCalls ?? []) {
       if (toolCall.parentToolCallId) continue;
+      const deltaFacts = toolCall.id ? this.deltaFactsById.get(toolCall.id) : undefined;
+      const advisorFacts =
+        deltaFacts || toolCall.advisor ? { ...deltaFacts, ...toolCall.advisor } : undefined;
       const known = toolCall.id ? this.callIndexById.get(toolCall.id) : undefined;
       if (known !== undefined) {
         const call = this.calls[known];
-        if (call && toolCall.advisor) this.calls[known] = { ...call, ...toolCall.advisor };
+        if (call && advisorFacts) this.calls[known] = { ...call, ...advisorFacts };
         continue;
       }
       const toolCallNumber = ++this.toolCallCount;
@@ -78,7 +96,7 @@ export class TuiAdvisorCallLedger {
           ...(toolCall.id ? { toolCallId: toolCall.id } : {}),
           stepNumber,
           toolCallNumber,
-          ...toolCall.advisor,
+          ...advisorFacts,
         });
       }
       if (toolCall.id) this.callIndexById.set(toolCall.id, index);

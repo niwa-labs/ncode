@@ -307,7 +307,14 @@ async function adviseOn(
     if (parseContentReviewError(error)) return { outcome: 'withheld', text: WITHHELD_TEXT };
     return { outcome: 'provider_error', text: providerFailureText(shortReason(error)) };
   }
-  return { ...settleFinal(final, resolved.llm.model, signal), final };
+  const settled = settleFinal(final, resolved.llm.model, signal);
+  const isSyntheticAbort =
+    (settled.outcome === 'steered' ||
+      settled.outcome === 'cancelled' ||
+      settled.outcome === 'timed_out') &&
+    final.stopReason === 'aborted' &&
+    final.usage.totalTokens === 0;
+  return isSyntheticAbort ? settled : { ...settled, final };
 }
 
 /** Same stream composition, retry policy and timeouts as the main model's requests. */

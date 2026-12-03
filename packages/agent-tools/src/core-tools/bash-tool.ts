@@ -49,6 +49,8 @@ import {
   withDesktopOutputContinuation,
 } from '../desktop/output-limit.js';
 import { readFile, stat } from '../shared/physical-fs.js';
+import { fileSpillFromHook } from '../truncation/cas-spill.js';
+import type { ToolOutputSpill } from '../truncation/spill.js';
 import { LocalBashToolDef, type LocalBashToolInput } from './defs.js';
 import { runPiBash } from './pi-bash.js';
 
@@ -56,6 +58,32 @@ import { runPiBash } from './pi-bash.js';
 export interface CoreBashContext extends ToolExecutionContext {
   readonly canConsumeBackgroundBashOutput?: boolean;
   readonly allowBashAutoPromotion?: boolean;
+  readonly toolEnv?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> };
+}
+
+/**
+ * W4 (§4.4/R5): overlay the session's attach snapshot onto a bash spawn
+ * context BEFORE the sanitizer — the window-supplied env wins over the
+ * daemon's process env, `cwd` only when the snapshot carries one. Daemon-
+ * reserved prefixes are stripped HERE too (defense in depth).
+ */
+const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['MCODE_', 'MINIMAX_'];
+
+function overlaySessionToolEnv<T extends { cwd: string; env: NodeJS.ProcessEnv }>(
+  ctx: T,
+  toolEnv: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> } | undefined,
+): T {
+  if (toolEnv === undefined) return ctx;
+  const env: NodeJS.ProcessEnv = { ...ctx.env };
+  for (const [name, value] of Object.entries(toolEnv.env ?? {})) {
+    if (SESSION_TOOL_ENV_RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
+    env[name] = value;
+  }
+  return {
+    ...ctx,
+    ...(toolEnv.cwd !== undefined ? { cwd: toolEnv.cwd } : {}),
+    env,
+  };
 }
 
 /** Background-task owner of the host (desktop LocalBashAdapter has this shape). */
@@ -135,6 +163,8 @@ export interface CoreBashToolOptions<Ctx> {
    * background time together. Absent keeps the desktop 3600s.
    */
   readonly maxManagedTimeoutSeconds?: number;
+  /** Optional sink for delegating truncated full output (e.g., CAS spill). */
+  readonly toolOutputSpill?: ToolOutputSpill;
 }
 
 export type CoreBashBackgroundCompletion = 'next_turn_reminder' | 'task_output';
@@ -342,12 +372,14 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
           : {}),
         ...(this.options.persistOutput === false ? { persistOutput: false } : {}),
         // Bind the approved policy to this invocation, including its spawn hook.
-        ...(envPolicy
+        ...(envPolicy || ctx.toolEnv
           ? {
               spawnHook: (spawnContext) => {
-                const { env, removed } = sanitizeBashSubprocessEnv(spawnContext.env, envPolicy());
+                const overlaid = overlaySessionToolEnv(spawnContext, ctx.toolEnv);
+                if (!envPolicy) return overlaid;
+                const { env, removed } = sanitizeBashSubprocessEnv(overlaid.env, envPolicy());
                 this.lastEnvRemoved = removed;
-                return { ...spawnContext, env };
+                return { ...overlaid, env };
               },
             }
           : {}),
@@ -374,8 +406,18 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
         typeof result.details?.fullOutputPath === 'string'
           ? result.details.fullOutputPath
           : undefined;
-      const limited = limitDesktopBashOutput(result.text, fullOutputPath, result.details);
+      const spillReference = await this.spillFullOutput(result, fullOutputPath);
+      const limited = limitDesktopBashOutput(
+        result.text,
+        fullOutputPath,
+        result.details,
+        undefined,
+        spillReference,
+      );
       result = applyDesktopTextLimit(result, limited);
+      if (spillReference) {
+        result = { ...result, details: { ...result.details, spill_reference: spillReference } };
+      }
     }
     result.details = this.consumeEnvSanitizationHint({
       ...(result.details ?? {}),
@@ -434,10 +476,50 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
     );
     const childOutput = isPtcChildCall(ctx) ? await this.childFullOutput(ctx, result) : undefined;
     if (childOutput) return childOutput;
-    return applyDesktopTextLimit(
+    const managedSpillReference = await this.spillFullOutput(result, managedFullOutputPath);
+    const managedLimited = applyDesktopTextLimit(
       result,
-      limitDesktopBashOutput(result.text, managedFullOutputPath, result.details, managed.taskId),
+      limitDesktopBashOutput(
+        result.text,
+        managedFullOutputPath,
+        result.details,
+        managed.taskId,
+        managedSpillReference,
+      ),
     );
+    if (!managedSpillReference) return managedLimited;
+    return {
+      ...managedLimited,
+      details: { ...managedLimited.details, spill_reference: managedSpillReference },
+    };
+  }
+
+  /**
+   * Delegate the persisted full output to the optional spill hook. Only runs
+   * when the output was actually truncated — at the pi preview cap or the
+   * desktop cap — so untruncated output is never persisted twice. Best-effort:
+   * any failure keeps the persisted file as the full-output reference.
+   */
+  private async spillFullOutput(
+    result: ToolResult,
+    fullOutputPath: string | undefined,
+  ): Promise<string | undefined> {
+    const spill = this.options.toolOutputSpill;
+    if (!spill || !fullOutputPath) return undefined;
+    const truncated =
+      (result.details as { truncation?: { truncated?: boolean } } | undefined)?.truncation
+        ?.truncated === true;
+    if (!truncated && Buffer.byteLength(result.text, 'utf8') <= DESKTOP_BASH_MAX_BYTES) {
+      return undefined;
+    }
+    try {
+      const spillFile = fileSpillFromHook(spill);
+      if (spillFile) return await spillFile(fullOutputPath);
+      const payload = await readFile(fullOutputPath, 'utf8');
+      return await spill.spill(payload);
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -578,16 +660,17 @@ function limitDesktopBashOutput(
   fullOutputPath?: string,
   details?: Record<string, unknown>,
   taskId?: string,
+  spillReference?: string,
 ) {
   const output = details?.output as
     | { rawBytes?: number; persistenceError?: string; partialOutputPath?: string }
     | undefined;
-  const readableOutputPath = fullOutputPath ?? output?.partialOutputPath;
-  const outputLabel = fullOutputPath ? 'Full output' : 'Saved partial output';
+  const readableOutputPath = spillReference ?? fullOutputPath ?? output?.partialOutputPath;
+  const outputLabel = spillReference || fullOutputPath ? 'Full output' : 'Saved partial output';
   let previewText = text;
   if (!taskId) {
     if ((details?.truncation as { truncated?: boolean } | undefined)?.truncated) {
-      previewText += `\n\n[desktop bash output truncated: original_bytes=${output?.rawBytes}; ${output?.partialOutputPath ? 'saved output' : 'original'} head+tail shown.${readableOutputPath ? ` ${outputLabel}: ${readableOutputPath}` : ''}]`;
+      previewText += `\n\n[desktop bash output truncated: original_bytes=${output?.rawBytes}; ${!spillReference && output?.partialOutputPath ? 'saved output' : 'original'} head+tail shown.${readableOutputPath ? ` ${outputLabel}: ${readableOutputPath}` : ''}]`;
     }
     if (output?.persistenceError) {
       previewText += `\n\n[Output persistence failed; complete output is unavailable: ${output.persistenceError}]`;
@@ -625,7 +708,7 @@ function limitDesktopBashOutput(
         ? {
             tool: 'read',
             preserve_args: ['path'],
-            instruction: `Read the ${fullOutputPath ? 'full' : 'saved partial'} output at ${readableOutputPath}; continue long reads with the returned next_offset.`,
+            instruction: `Read the ${spillReference || fullOutputPath ? 'full' : 'saved partial'} output at ${readableOutputPath}; continue long reads with the returned next_offset.`,
           }
         : {
             tool: 'bash',

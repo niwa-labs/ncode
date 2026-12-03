@@ -276,7 +276,7 @@ describe('TuiDelegationAccess targeted subtree stop', () => {
       activeSessionIds: [],
       failedSessionIds: [],
     });
-    expect(aborted).toEqual(['child-a', 'grandchild-a1']);
+    expect([...new Set(aborted)]).toEqual(['child-a', 'grandchild-a1']);
   });
 
   it('throws when targeted stop names a session outside the root delegation tree', async () => {

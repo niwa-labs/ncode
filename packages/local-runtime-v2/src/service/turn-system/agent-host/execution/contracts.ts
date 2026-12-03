@@ -112,6 +112,7 @@ export interface LocalRuntimeTurnToolContext extends ToolExecutionContext {
    * when its owner can consume output through trusted native `task_output`.
    */
   readonly canConsumeBackgroundBashOutput?: boolean;
+  readonly canConsumeBackgroundTaskOutput?: boolean;
   /**
    * Set only by the trusted built-in Explore Turn profile. When the local
    * sandbox is enabled, Bash uses its existing read-only filesystem policy.

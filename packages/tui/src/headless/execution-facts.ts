@@ -18,7 +18,7 @@ import type {
   ExecResult,
   ExecTokenUsage,
 } from "./contract.js";
-import { loadTurnHistory } from "./supervisor.js";
+import { loadTurnHistory } from "../application/turn-execution-facts.js";
 
 /** What reading a Turn's model and usage needs from the Runtime. */
 export type ExecutionFactsRuntime = Pick<TuiSessionPort, "listMessagePage"> &

@@ -1,4 +1,9 @@
+import path from 'node:path';
+
 import {
+  acknowledgeConfigIssues,
+  formatConfigIssueNotice,
+  inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
   sessionMcpOnlyFromEnv,
@@ -13,7 +18,6 @@ import { runTuiExec } from '../headless/runner.js';
 import { prepareTuiDataDir } from '../runtime/data-dir.js';
 import { createTuiRuntime, shutdownTuiRuntime } from '../runtime/lifecycle.js';
 import { resolveTuiServerMode } from '../runtime/remote-host.js';
-import { formatConfigIssueNotice } from '../tui/features/config-issues/notice.js';
 
 type TuiTerminationSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP';
 
@@ -29,14 +33,13 @@ export interface RunTuiExecCommandDependencies {
   readonly resolveInvocation?: typeof resolveTuiExecInvocation;
   readonly resolveDataDir?: () => string | Promise<string>;
   readonly loadConfig?: typeof loadTuiRuntimeConfig;
+  readonly inspectConfigIssues?: typeof inspectConfigIssues;
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly runExec?: typeof runTuiExec;
   readonly readStdin?: (signal: AbortSignal) => Promise<string>;
   /**
-   * Problems in the profile config.yaml, printed on stderr when no --config is
-   * given. Never acknowledged here: stderr may go unread, so a lost-settings
-   * notice stays for the Desktop window or the TUI.
+   * Optional override for reading profile config.yaml issues when no --config is given.
    */
   readonly readConfigIssues?: () => Promise<{
     issues: readonly ConfigIssue[];
@@ -55,11 +58,12 @@ export async function runTuiExecCommand(
   const resolveInvocation = dependencies.resolveInvocation ?? resolveTuiExecInvocation;
   const resolveDataDir = dependencies.resolveDataDir ?? prepareTuiDataDir;
   const loadConfig = dependencies.loadConfig ?? loadTuiRuntimeConfig;
+  const inspectIssues = dependencies.inspectConfigIssues ?? inspectConfigIssues;
   const createRuntime = dependencies.createRuntime ?? createTuiRuntime;
   const shutdownRuntime = dependencies.shutdownRuntime ?? shutdownTuiRuntime;
   const runExec = dependencies.runExec ?? runTuiExec;
   const readStdin = dependencies.readStdin ?? readTuiStdinToEnd;
-  const readConfigIssues = dependencies.readConfigIssues ?? readProfileConfigIssues;
+  const readConfigIssues = dependencies.readConfigIssues;
   const invocationController = new AbortController();
   const cancelInvocation = () => invocationController.abort();
   const assertNotCancelled = () => {
@@ -83,7 +87,23 @@ export async function runTuiExecCommand(
     const explicitConfig = invocation.configPath
       ? await loadConfig(invocation.configPath, { dataDir })
       : undefined;
-    if (!explicitConfig) await noticeProfileConfigIssues(readConfigIssues, writeError);
+    if (!explicitConfig) {
+      if (readConfigIssues) {
+        await noticeProfileConfigIssues(readConfigIssues, writeError);
+      } else {
+        try {
+          const configPath = path.join(dataDir, 'config.yaml');
+          const issues = inspectIssues(configPath, dataDir);
+          const notice = formatConfigIssueNotice(issues, configPath);
+          if (notice) {
+            writeError(`${notice}\n`);
+            acknowledgeConfigIssues(configPath, issues);
+          }
+        } catch {
+          // Advisory only.
+        }
+      }
+    }
     assertNotCancelled();
     if (invocation.noBuiltinTools) {
       // The runtime reads the mode from the environment (NO_BUILTIN_TOOLS_ENV),
@@ -244,18 +264,10 @@ async function noticeProfileConfigIssues(
 ): Promise<void> {
   try {
     const loaded = await readConfigIssues();
-    const notice = formatConfigIssueNotice(loaded.issues, loaded.configPath);
+    const notice = formatConfigIssueNotice(loaded.issues, loaded.configPath ?? 'config.yaml');
     if (!notice) return;
     writeError(`${notice}\n`);
   } catch {
     // Advisory only.
   }
-}
-
-async function readProfileConfigIssues(): Promise<{
-  issues: readonly ConfigIssue[];
-  configPath: string;
-}> {
-  const { issues, configPath } = (await import('@mavis/config')).readProfileConfigNotice();
-  return { issues, configPath };
 }

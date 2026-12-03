@@ -1,4 +1,3 @@
-import { scryptSync } from 'node:crypto';
 import { resolveProviderCredential } from '@mavis/config';
 
 import {
@@ -6,6 +5,7 @@ import {
   type ApiKeyDraftView,
   type LocalCustomProviderConfig,
 } from '../contracts.js';
+import { apiKeyId } from '../management/api-keys.js';
 import { assertValidRawApiKey } from '../management/service-input.js';
 import { maskSecret } from '../secret.js';
 
@@ -25,10 +25,8 @@ export interface StoredApiKey {
 const BYOK_API_KEY_LIMIT = 200;
 const NAME_LIMIT = 64;
 
-/** `k_` and the first 10 hex characters of the key value's derived digest. @internal */
-export function apiKeyId(key: string): string {
-  return `k_${scryptSync(key.trim(), 'mcode-byok-key-id-v1', 5, { N: 1024 }).toString('hex')}`;
-}
+/** Re-export the canonical key ID derivation from `management/api-keys.ts`. @internal */
+export { apiKeyId };
 
 /** Splits pasted text into keys on newlines, commas and spaces. @internal */
 export function splitApiKeys(text: string): string[] {

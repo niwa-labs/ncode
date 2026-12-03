@@ -269,6 +269,7 @@ export function createByokKeyRotationLifecycle(
 class ByokKeyRotationLease implements LLMCallLease {
   private current: ResolvedPoolApiKey;
   private pending?: ResolvedPoolApiKey;
+  private lastProviderError: unknown;
 
   constructor(
     private readonly input: ByokKeyRotationLifecycleInput,
@@ -286,10 +287,16 @@ class ByokKeyRotationLease implements LLMCallLease {
       } else {
         this.current = this.freeKey() ?? this.current;
       }
+      this.lastProviderError = undefined;
       const key = this.current;
+      const callerOnProviderError = options?.onProviderError;
       const stream = await inner(model, context, {
         ...(options ?? {}),
         apiKey: key.value,
+        onProviderError: (error, responseModel) => {
+          this.lastProviderError = error;
+          callerOnProviderError?.(error, responseModel);
+        },
       });
       this.observe(key, stream);
       return stream;
@@ -300,7 +307,13 @@ class ByokKeyRotationLease implements LLMCallLease {
     failure: LLMCallLifecycleFailureInput,
   ): LLMCallLifecycleDecision | undefined {
     const { pool, providerKey, keys } = this.input;
-    const classified = classifyByokFailure(failure, pool.now());
+    const providerError =
+      (failure as { readonly providerError?: unknown }).providerError ?? this.lastProviderError;
+    const enrichedFailure =
+      providerError !== undefined
+        ? ({ ...failure, providerError } as LLMCallLifecycleFailureInput)
+        : failure;
+    const classified = classifyByokFailure(enrichedFailure, pool.now());
     const decision = rotationDecisionForFailure(classified);
     if (!decision) return undefined;
     pool.restKey(providerKey, this.current.id, decision.reason, {

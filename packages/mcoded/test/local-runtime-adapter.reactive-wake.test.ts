@@ -352,7 +352,7 @@ describe('Wave 4: the daemon surface of a reactive wake (§5.4 №18)', () => {
 					};
 					const result = await taskTool.impl.execute(
 						context,
-						{ agent_name: 'worker', description: 'Wake child', prompt: 'work until released' },
+						{ agent_name: 'worker', description: 'Wake child', prompt: 'work until released', run_in_background: false },
 						input.signal,
 					);
 					noteText = result.text ?? '';

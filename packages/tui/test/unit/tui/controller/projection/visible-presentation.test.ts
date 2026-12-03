@@ -7,6 +7,10 @@ import { formatTuiShortcut } from "../../../../../src/tui/shell/shortcut-labels.
 import { normalizeAccountStatus } from "../../../../../src/runtime/adapters/normalizers.js";
 import { TuiWelcome } from "../../../../../src/tui/shell/welcome/component.js";
 import { stripAnsi } from "../../../../../src/tui/rendering/text.js";
+import {
+  MCODE_BASE_VERSION,
+  PI_VENDOR_VERSION,
+} from "../../../../../src/application/build-marker.js";
 import { LIGHTWEIGHT_SESSION_PURPOSE } from "@mavis/protocol/local";
 
 const defaultQueueLabel = `${formatTuiShortcut("alt+enter")} queue`;
@@ -699,8 +703,8 @@ describe("visible presentation selector", () => {
       for (const width of [50, 80, 120]) {
         const rendered = stripAnsi(new TuiWelcome(shell).render(width).join("\n"));
         expect(rendered).toContain("Ncode by Niwa Labs");
-        expect(rendered).toContain("Independent fork of MiniMax Code (MCode) 0.7.2");
-        expect(rendered).toContain("Built with Pi 1.6.0");
+        expect(rendered).toContain(`Independent fork of MiniMax Code (MCode) ${MCODE_BASE_VERSION}`);
+        expect(rendered).toContain(`Built with Pi ${PI_VENDOR_VERSION}`);
         expect(rendered).toContain(activity);
         expect(rendered.includes("Sign in with /login")).toBe(loginRequired);
         expect(rendered.includes("Login required")).toBe(loginRequired);

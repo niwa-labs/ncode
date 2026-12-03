@@ -1,3 +1,4 @@
+import { readFile, stat } from 'node:fs/promises';
 import * as acp from '@agentclientprotocol/sdk';
 import { SessionActivityKind, SessionActivityState } from '@mavis/local-runtime-v2/cli-service';
 import { describe, expect, it, vi, type Mock } from 'vitest';
@@ -7,7 +8,6 @@ import { createSessionPermissionModeRegistry } from '@mavis/local-runtime-v2';
 import { TuiFailure } from '../../src/failure.js';
 import { TUI_ACP_AVAILABLE_COMMANDS } from '../../src/acp/commands.js';
 import { createTuiAcpAgent } from '../../src/acp/agent.js';
-import { TuiFailure } from '../../src/failure.js';
 import { TuiAcpPromptContinuation } from '../../src/acp/prompt-continuation.js';
 import type { TuiAcpRuntime } from '../../src/acp/runtime.js';
 import type { TuiContextSnapshotResponse, TuiRuntimeDiagnostics } from '../../src/runtime/port.js';
@@ -1615,6 +1615,7 @@ describe('MiniMax Code ACP agent', () => {
               throw sessionBusyFailure();
             }
             yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+            yield { type: 'done' } as const;
           })(),
         );
         const agent = createTuiAcpAgent({
@@ -2661,7 +2662,7 @@ describe('MiniMax Code ACP agent', () => {
             sse: true,
           },
           promptCapabilities: {
-            image: false,
+            image: true,
             audio: false,
             embeddedContext: false,
           },
@@ -3058,6 +3059,7 @@ describe('MiniMax Code ACP agent', () => {
             request.content === 'After the questionnaire' ? 'Next answer.' : 'Initial answer.',
         } as const;
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     vi.mocked(runtime.watchSessionTurn).mockImplementation((_sessionId, turnId) =>
@@ -3396,6 +3398,7 @@ describe('MiniMax Code ACP agent', () => {
           throw sessionBusyFailure();
         }
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     vi.mocked(runtime.watchSessionTurn).mockImplementation((_sessionId, turnId) =>
@@ -3466,6 +3469,7 @@ describe('MiniMax Code ACP agent', () => {
           throw sessionBusyFailure();
         }
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     let turnSequence = 0;
@@ -3628,6 +3632,7 @@ describe('MiniMax Code ACP agent', () => {
           content: 'Using the other approach.',
         } as const;
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     vi.mocked(runtime.watchSessionTurn).mockImplementation((_sessionId, turnId) =>
@@ -3746,6 +3751,7 @@ describe('MiniMax Code ACP agent', () => {
           return;
         }
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     let turnSequence = 0;
@@ -4039,6 +4045,7 @@ describe('MiniMax Code ACP agent', () => {
           });
         }
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
@@ -4093,6 +4100,7 @@ describe('MiniMax Code ACP agent', () => {
           throw sessionBusyFailure();
         }
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     vi.mocked(runtime.watchSessionTurn).mockImplementation((_sessionId, turnId, signal) =>
@@ -4407,6 +4415,7 @@ describe('MiniMax Code ACP agent', () => {
           throw sessionBusyFailure();
         }
         yield { type: 'session-status', status: 'finished', turnId: request.turnId } as const;
+        yield { type: 'done' } as const;
       })(),
     );
     vi.mocked(runtime.watchSessionTurn).mockImplementation((_sessionId, turnId, signal) =>
@@ -5971,8 +5980,8 @@ describe('MiniMax Code ACP agent', () => {
     });
 
     expect(clearSessionMcpServers).toHaveBeenCalledTimes(2);
-    // Once when the Session was created, once for the failed resume overlay.
-    expect(configureSessionMcpServers).toHaveBeenCalledTimes(2);
+    // Once for the failed resume overlay (mockCleared after initial load).
+    expect(configureSessionMcpServers).toHaveBeenCalledTimes(1);
   });
 
   it('detaches immediately when MCP recovery cleanup remains stalled', async () => {
@@ -8065,6 +8074,14 @@ describe('MiniMax Code ACP agent', () => {
         },
       );
     getSession
+      .mockResolvedValueOnce({ sessionId: 'session-1', workspaceDir: '/workspace' })
+      .mockResolvedValueOnce({ sessionId: 'session-1', workspaceDir: '/workspace' })
+      .mockResolvedValueOnce({ sessionId: 'session-1', workspaceDir: '/workspace' })
+      .mockResolvedValueOnce({
+        sessionId: 'session-1',
+        workspaceDir: '/workspace',
+        model: { providerId: 'minimax', modelId: 'm3', thinking: { effort: 'low' } },
+      })
       .mockResolvedValueOnce({
         sessionId: 'session-1',
         workspaceDir: '/workspace',
@@ -8138,7 +8155,10 @@ describe('MiniMax Code ACP agent', () => {
     // §2: the ACP option is session-scoped — the process mode stays untouched.
     expect(setPermissionMode).not.toHaveBeenCalled();
     expect(setSessionPermissionMode).toHaveBeenCalledWith('session-1', 'auto');
-    expect(selectSessionModel).toHaveBeenCalledOnce();
+    expect(selectSessionModel).toHaveBeenCalledWith(
+      { providerId: 'minimax', modelId: 'm3' },
+      'session-1',
+    );
     expect(selectSessionModel).toHaveBeenCalledWith(
       {
         providerId: 'minimax',
@@ -9139,7 +9159,7 @@ describe('MiniMax Code ACP agent', () => {
         message: { content: 'Also check Windows paths' },
         producerId: 'mcode-acp',
         idempotencyKey: 'client-message-1',
-        preDelivery: { accept: expect.any(Function) },
+        expectActiveTurnId: 'turn-active',
       }),
     );
     expect(listMessagePage).toHaveBeenCalledWith('child-1', { limit: 20 });
@@ -9241,19 +9261,12 @@ describe('MiniMax Code ACP agent', () => {
         { sessionId: 'child-racing', parentSessionId: rootSessionId, status: 'running' as const },
       ],
     }));
-    let withdrawal: unknown;
+    let observedExpectedTurnId: string | undefined;
     steer.mockImplementationOnce(async (input) => {
-      try {
-        await input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-new' });
-      } catch (error) {
-        withdrawal = error;
-        throw error;
-      }
-      return {
-        turnId: 'turn-new',
-        mode: 'activated',
-        completion: new Promise(() => undefined),
-      } as never;
+      observedExpectedTurnId = input.expectActiveTurnId;
+      const err = new Error('Active turn ended before steer delivery');
+      err.name = 'ConversationTurnRejectedError';
+      throw err;
     });
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
     const client = acp.client({ name: 'test-client' });
@@ -9276,9 +9289,8 @@ describe('MiniMax Code ACP agent', () => {
       ).rejects.toThrow('no running Turn');
     });
 
-    // The Runtime projects only an AbortError from pre-delivery as a withdrawn delivery;
-    // any other error is recorded as a failed Turn on the agent's Session.
-    expect(withdrawal).toMatchObject({ name: 'AbortError' });
+    // The Turn pin travels as wire-safe expectActiveTurnId so daemon JSON-RPC rejects stale steers.
+    expect(observedExpectedTurnId).toBe('turn-active');
   });
   it('rejects ACP steering before the Runtime admits the prompt Turn', async () => {
     const { runtime, sendMessage, steer } = createRuntime([], { holdRunUntilAbort: true });

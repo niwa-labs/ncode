@@ -8,10 +8,10 @@ installers and registry packages.
 | Concern | Version or revision |
 | --- | --- |
 | Ncode CLI and workspace | 0.3.0 |
-| Upstream MCode | 0.7.2 |
-| Git fork base | `3c21163c85a9684030cb147bfef48c6284fa3c46` |
+| Upstream MCode | 0.8.0 |
+| Git fork base | `009354d72657d021b5b7492e1783f8fba702e9b6` |
 | Earlier upstream source extraction | `9b9885e42a3cf1a3df1cfa52a46e4fdb034cfcee` in `release/extraction.json` |
-| Pi, Pi Durable and Chord | Pi v1.6.0 + 43 commits (`780bf31f`), with fork changes noted under `third_party/` |
+| Pi, Pi Durable and Chord | Pi v1.8.0 (`867444aa`), with fork changes noted under `third_party/` |
 | Embedded mcode-tools | 0.0.4, extracted from the pinned public npm archive |
 
 The product version identifies the CLI interface. The build receipt records the

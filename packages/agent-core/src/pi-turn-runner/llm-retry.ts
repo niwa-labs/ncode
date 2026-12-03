@@ -156,10 +156,13 @@ export function overranSystemSleep(sleptFromMs: number, nowMs: number, delayMs: 
  * computed wait (`retryDelayMs`), and a refusal cool-down still sets a floor.
  */
 export const DEFAULT_LLM_RETRY_POLICY: Readonly<LLMRetryPolicy> = {
-  maxRetries: 10,
+  maxRetries: 100,
   baseDelayMs: 5_000,
   maxDelayMs: 30_000,
-  maxRetryElapsedMs: 300_000,
+  // 100 retries at the 30s backoff cap sum to ~49 min, so the elapsed
+  // deadline must exceed that or the loop stops retrying long before
+  // maxRetries is reached.
+  maxRetryElapsedMs: 3_600_000,
 };
 
 /**
@@ -589,12 +592,13 @@ export function withLLMRetry(inner: StreamFn, input: LLMRetryOptions): StreamFn 
     // admission the lease runs before it sends (an account's queue for a free slot). The request
     // itself is not: once sent, only the caller's own timeout bounds it, as without a host lease
     // (agent-core's first-event and idle watchdogs bound the wait for a reply).
+    const nowMs = input.nowMs ?? Date.now;
     const deadlineAt =
-      Date.now() + Math.floor(Math.min(resolvePolicy(input.policy).maxRetryElapsedMs, timeoutMs));
+      nowMs() + Math.floor(Math.min(resolvePolicy(input.policy).maxRetryElapsedMs, timeoutMs));
     const hardDeadlineAt = Number.isFinite(timeoutMs)
-      ? Date.now() + Math.floor(timeoutMs)
+      ? nowMs() + Math.floor(timeoutMs)
       : undefined;
-    const budget = createRetryBudget(callerSignal, deadlineAt);
+    const budget = createRetryBudget(callerSignal, deadlineAt, nowMs);
     // The lease calls this once its admission is done and the request goes out.
     const sent: StreamFn = (sentModel, sentContext, sentOptions) => {
       budget.arm(hardDeadlineAt);
@@ -692,14 +696,16 @@ function createRetryLoop(
     let offlinePolls = 0;
     // With a host lease: retries and recovery share the retry budget from the first failure.
     let retryDeadlineAt: number | undefined;
+    let currentAdmissionDeadlineAt = admissionDeadlineAt;
     const deadlineAt = (): number | undefined => retryDeadlineAt ?? hardDeadlineAt;
-    // A host lease bounds the whole call itself, so offline waits and wake resets stay off.
+    // A host lease bounds the whole call itself, so offline waits stay off,
+    // while system resume still refreshes the retry window after machine sleep.
     const offlineRecovery = lease === undefined ? input.networkRecovery : undefined;
     let requestAttempt = 1;
     // Asks spent on empty and looping replies; each is also a retry of the policy's budget.
     let emptyRetries = 0;
     let loopRetries = 0;
-    const wake = createSystemWakeLatch(offlineRecovery);
+    const wake = createSystemWakeLatch(input.networkRecovery);
     const event = (status: LLMRetryStatus, error?: LLMRetryError): LLMRetryEvent => ({
       sessionId: input.sessionId,
       turnId: input.turnId,
@@ -715,11 +721,11 @@ function createRetryLoop(
       while (retriesUsed <= policy.maxRetries) {
         if (options?.signal?.aborted) throw abortError(options.signal);
         const attemptDeadlineAt = deadlineAt();
-        if (attemptDeadlineAt !== undefined && Date.now() >= attemptDeadlineAt)
+        if (attemptDeadlineAt !== undefined && nowMs() >= attemptDeadlineAt)
           throw retryTimeout();
         // The lease's admission for this attempt is bounded by the retry budget; the wrapped inner
         // re-arms the caller's own timeout once the request is sent.
-        budget?.arm(retryDeadlineAt ?? admissionDeadlineAt);
+        budget?.arm(retryDeadlineAt ?? currentAdmissionDeadlineAt);
         state.terminalErrorKind = undefined;
         state.providerError = undefined;
         const beforeRequest = (
@@ -811,6 +817,9 @@ function createRetryLoop(
                 ...(failure.thrown !== undefined ? { thrown: failure.thrown } : {}),
                 ...(failure.final !== undefined ? { final: failure.final } : {}),
                 ...(failure.response !== undefined ? { response: failure.response } : {}),
+                ...(state.providerError !== undefined
+                  ? { providerError: state.providerError }
+                  : {}),
               });
         const ownDecision: LLMCallRetryDecision = {
           kind: preflight.kind === 'failure' ? 'retry' : 'terminal',
@@ -969,15 +978,19 @@ function createRetryLoop(
           requestAttempt += 1;
           continue;
         }
+        offlineSinceMs = undefined;
         offlinePolls = 0;
         // A wake since the window opened restarts it: time asleep is not time retrying.
-        if (wake.take()) retryStartedAtMs = undefined;
+        if (wake.take()) {
+          retryStartedAtMs = undefined;
+          retryDeadlineAt = undefined;
+        }
         retryStartedAtMs ??= failureAtMs;
         wake.arm();
         if (budget && retryDeadlineAt === undefined) {
           retryDeadlineAt = Math.min(
             hardDeadlineAt ?? Infinity,
-            Date.now() + policy.maxRetryElapsedMs,
+            failureAtMs + policy.maxRetryElapsedMs,
           );
           budget.arm(retryDeadlineAt);
         }
@@ -992,7 +1005,7 @@ function createRetryLoop(
         );
         const expired =
           retryDeadlineAt !== undefined
-            ? Date.now() + delayMs >= retryDeadlineAt
+            ? failureAtMs + delayMs >= retryDeadlineAt
             : failureAtMs + delayMs - retryStartedAtMs > policy.maxRetryElapsedMs;
         const cannotRecover =
           decision.kind === 'recover' && (!lease?.recover || retryDeadlineAt === undefined);
@@ -1025,11 +1038,11 @@ function createRetryLoop(
         await discardAttempt(failure);
         if (options?.signal?.aborted) throw abortError(options.signal);
         if (decision.kind === 'recover' && lease?.recover && retryDeadlineAt !== undefined) {
-          if (Date.now() >= retryDeadlineAt) throw retryTimeout();
+          if (nowMs() >= retryDeadlineAt) throw retryTimeout();
           await lease.recover({ signal: lease.signal, deadlineAt: retryDeadlineAt });
         }
         if (options?.signal?.aborted) throw abortError(options.signal);
-        if (retryDeadlineAt !== undefined && Date.now() + delayMs >= retryDeadlineAt)
+        if (retryDeadlineAt !== undefined && nowMs() + delayMs >= retryDeadlineAt)
           throw retryTimeout();
         state.retryTriggered = true;
         retriesUsed += 1;
@@ -1048,6 +1061,17 @@ function createRetryLoop(
           const sleptFromMs = nowMs();
           await sleep(delayMs, options?.signal);
           if (overranSystemSleep(sleptFromMs, nowMs(), delayMs)) wake.mark();
+          if (wake.take()) {
+            retryStartedAtMs = undefined;
+            retryDeadlineAt = undefined;
+            if (currentAdmissionDeadlineAt !== undefined) {
+              currentAdmissionDeadlineAt = Math.min(
+                hardDeadlineAt ?? Infinity,
+                nowMs() + policy.maxRetryElapsedMs,
+              );
+            }
+            budget?.arm(hardDeadlineAt);
+          }
         } catch (error) {
           await notify(input.observer, {
             ...event('cancelled', failure.error),
@@ -1196,6 +1220,12 @@ function projectAdmittedContext(
   admission: Extract<LLMRequestAdmission, { kind: 'send' }>,
 ): Parameters<StreamFn>[1] {
   if (admission.tools === 'all' && !admission.instruction) return context;
+  const legacyContext = context as Parameters<StreamFn>[1] & {
+    systemPrompt?: string;
+    tools?: unknown[];
+  };
+  const hasSystemPrompt = 'systemPrompt' in legacyContext;
+  const hasTools = 'tools' in legacyContext;
   let messages = context.messages;
   if (admission.tools === 'none') {
     messages = messages.map((message) => {
@@ -1204,7 +1234,7 @@ function projectAdmittedContext(
       return rest;
     });
   }
-  if (admission.instruction) {
+  if (admission.instruction && !hasSystemPrompt) {
     const instruction = admission.instruction;
     const first = messages[0];
     if (first?.role === 'system') {
@@ -1219,7 +1249,18 @@ function projectAdmittedContext(
       messages = [{ role: 'system', content: instruction, timestamp: 0 }, ...messages];
     }
   }
-  return { ...context, messages };
+  return {
+    ...context,
+    messages,
+    ...(admission.tools === 'none' && hasTools ? { tools: [] } : {}),
+    ...(admission.instruction && hasSystemPrompt
+      ? {
+          systemPrompt: legacyContext.systemPrompt
+            ? `${legacyContext.systemPrompt}\n\n${admission.instruction}`
+            : admission.instruction,
+        }
+      : {}),
+  };
 }
 
 /**
