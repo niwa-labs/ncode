@@ -78,6 +78,7 @@ export class TuiChromeFlow {
       readonly selectedModel: () => TuiModel | undefined;
       readonly selectedEffort?: () => string | undefined;
       readonly selectedAdvisor?: () => TuiAdvisor | undefined;
+      readonly thinkerEnabled?: boolean;
       readonly selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
       readonly planMode?: () => TuiPlanModeSnapshot;
@@ -215,7 +216,12 @@ export class TuiChromeFlow {
       selectedModel: this.options.selectedModel(),
       selectedEffort: this.options.selectedEffort?.(),
       selectedAdvisor: this.options.selectedAdvisor?.(),
-      selectedThinker: this.options.selectedThinker?.(),
+      ...(this.options.thinkerEnabled === true
+        ? {
+            thinkerEnabled: true,
+            selectedThinker: this.options.selectedThinker?.(),
+          }
+        : {}),
       permissionMode: this.options.permissionMode(),
       planMode: this.options.planMode?.() ?? {
         displayMode: snapshot.session?.interactionMode === 'plan' ? 'plan' : 'default',

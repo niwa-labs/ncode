@@ -23,6 +23,7 @@ import {
   writeTuiKeybindingOverrides,
 } from '../host/tui-keybindings.js';
 import { createTuiApp, type CreateTuiAppOptions, type TuiApp } from './app.js';
+import { isTuiThinkerEnabled } from './product-features.js';
 import { createTuiDaemonConnectionSurface } from './daemon-connection-surface.js';
 import type { CreatedTuiRuntime, CreateTuiRuntimeDependencies } from '../runtime/lifecycle.js';
 import { parseAdvisorOverride, parseHeadlessModelOverride } from '../headless/model-selection.js';
@@ -481,7 +482,14 @@ export async function launchTui(
         defaultAgentName,
         // The Runtime config is projected from the same package identity and config.yaml value
         // (embedded-host), so the entry and the action agree.
-        productFeatures: { advisor: isMcodeAdvisorAvailable(advisorConfigured) },
+        productFeatures: {
+          advisor: isMcodeAdvisorAvailable(advisorConfigured),
+          thinker: isTuiThinkerEnabled({
+            contextMode: options.contextMode,
+            stages: options.stages,
+            env: process.env,
+          }),
+        },
         // W4 (§4.6): the daemon connection surface (server mode only — the
         // lifecycle leaves `connection` undefined on the off path, so the
         // surface adopts nothing and the status line stays silent).

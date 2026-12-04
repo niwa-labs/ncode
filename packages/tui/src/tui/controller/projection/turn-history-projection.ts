@@ -14,6 +14,8 @@ interface HydrateTuiHistoryOptions {
   todoProjection: TuiTodoProjection;
   userProjection: TuiUserProjection;
   now: () => number;
+  /** When false, skip Thinker cards and stage overlays when replaying older sessions. */
+  thinkerEnabled?: boolean;
 }
 
 const DISPLAY_ONLY_SYSTEM_EVENTS: ReadonlySet<string> = new Set([
@@ -49,6 +51,9 @@ export function hydrateTuiHistory(options: HydrateTuiHistoryOptions): void {
       return;
     }
     if (message.contextRewrite) {
+      if (options.thinkerEnabled === false) {
+        return;
+      }
       const rw = message.contextRewrite;
       const isRewrite =
         message.kind === 'compaction' &&

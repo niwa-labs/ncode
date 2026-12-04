@@ -44,7 +44,10 @@ import {
 import { TuiReportInspectionPanel } from '../../features/inspection/report-panel.js';
 import type { TranscriptInspectionReport } from '../../transcript/model.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
-import { reconcileContextSnapshots } from '../../../runtime/projections/context-snapshot.js';
+import {
+  reconcileContextSnapshots,
+  stripContextStructurer,
+} from '../../../runtime/projections/context-snapshot.js';
 import type { TuiKeybindingRegistry } from '../../shell/keybindings.js';
 import { TuiBashAutocomplete } from '../../commands/bash-autocomplete.js';
 
@@ -202,6 +205,7 @@ export class TuiActiveRunFlow {
       commandCatalog?: TuiCommandCatalog;
       keybindings?: TuiKeybindingRegistry;
       queueEnabled: boolean;
+      thinkerEnabled?: boolean;
       isStopped?: () => boolean;
     },
   ) {
@@ -387,13 +391,20 @@ export class TuiActiveRunFlow {
       if (!this.isCurrentContextInspection(panel)) {
         return;
       }
-      this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, response);
-      const reconciled = reconcileContextSnapshots(
-        this.options.controller.snapshot().contextSnapshot,
-        response,
-      );
-      const inspection = createTuiContextInspection(reconciled);
-      panel.setResult(formatTuiContextSnapshot(reconciled), inspection);
+      if (this.options.thinkerEnabled === true) {
+        this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, response);
+        const reconciled = reconcileContextSnapshots(
+          this.options.controller.snapshot().contextSnapshot,
+          response,
+        );
+        const inspection = createTuiContextInspection(reconciled);
+        panel.setResult(formatTuiContextSnapshot(reconciled), inspection);
+      } else {
+        const cleanResponse = stripContextStructurer(response);
+        this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, cleanResponse);
+        const inspection = createTuiContextInspection(cleanResponse);
+        panel.setResult(formatTuiContextSnapshot(cleanResponse), inspection);
+      }
     } catch (error) {
       if (this.isStopped()) return;
       if (this.options.controller.snapshot().session?.sessionId !== session.sessionId) {
@@ -510,7 +521,7 @@ export class TuiActiveRunFlow {
       this.closeContextInspection();
       return;
     }
-    if (this.contextInspection.kind !== 'stages') return;
+    if (this.options.thinkerEnabled !== true || this.contextInspection.kind !== 'stages') return;
     const todos = this.options.controller.currentTodos();
     const structurer = chat.contextSnapshot?.structurer;
     if (!structurer && todos.length === 0) return;

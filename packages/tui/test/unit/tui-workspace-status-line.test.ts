@@ -58,7 +58,8 @@ describe('TuiWorkspaceStatusLine', () => {
       status.setState(state);
       expect(status.getConfiguredItems()).toBeUndefined();
       const restored = status.render(80).join('');
-      expect(restored).toContain('20/100 (20%)');
+      expect(restored).toContain('80%');
+      expect(restored).not.toContain('Worker');
       expect(restored).not.toContain('Context 100');
       expect(restored).toContain('/repo');
     } finally { status.dispose(); }

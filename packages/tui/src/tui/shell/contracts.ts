@@ -69,6 +69,8 @@ export interface TuiShellState {
   tokenPlanQuota?: TuiTokenPlanQuota;
   /** Latest known context usage for the active Session. */
   contextUsage?: TuiShellContextUsage;
+  /** True only when Thinker / structured-context mode is explicitly enabled. */
+  thinkerEnabled?: boolean;
   /** Latest known companion (2nd session) context structurer snapshot. */
   contextStructurer?: TuiContextStructurerSnapshot;
   /** Live companion (2nd session) activity phase when Thinker is currently taking a turn. */

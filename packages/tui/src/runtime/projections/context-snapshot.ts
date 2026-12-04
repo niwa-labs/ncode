@@ -263,6 +263,15 @@ function isLiveStructurerFresher(
   return (live.rolloverCount ?? 0) > (fetched.rolloverCount ?? 0);
 }
 
+/** Returns a context snapshot with any Thinker/structurer projection stripped out. */
+export function stripContextStructurer(
+  snapshot: TuiContextSnapshotResponse,
+): TuiContextSnapshotResponse {
+  if (snapshot.structurer === undefined) return snapshot;
+  const { structurer: _omitted, ...rest } = snapshot;
+  return rest;
+}
+
 /**
  * Reconciles a persisted `getContextSnapshot()` response with the live in-memory
  * `contextSnapshot` used by the bottom status bar so `/context` and the status bar
@@ -281,14 +290,10 @@ export function reconcileContextSnapshots(
 
   const liveUsage = live.contextUsage;
   const fetchedUsage = fetched.contextUsage;
-  const fetchedStructFresher =
-    fetchedStruct !== undefined &&
-    (liveStruct === undefined || isLiveStructurerFresher(fetchedStruct, liveStruct));
-  const preferLiveUsage =
-    liveUsage !== undefined &&
-    (fetchedUsage === undefined ||
-      keepLiveStruct ||
-      (fetched.status === 'stale' && !fetchedStructFresher));
+  // Only prefer in-memory live usage when the fetched snapshot has no usage yet or when an
+  // in-memory live Thinker rewrite is newer than what persistence returned. Never freeze
+  // contextUsage on stale active-turn snapshots when no newer live rewrite exists.
+  const preferLiveUsage = liveUsage !== undefined && (fetchedUsage === undefined || keepLiveStruct);
   const contextUsage = preferLiveUsage ? liveUsage : fetchedUsage;
 
   const status =

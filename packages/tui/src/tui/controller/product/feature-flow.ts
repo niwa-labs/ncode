@@ -166,6 +166,7 @@ export interface TuiFeatureFlowOptions {
   readonly loadProviderTemplates?: () => Promise<readonly McodeProviderTemplate[]>;
   readonly isStopped?: () => boolean;
   readonly hasLiveRun?: () => boolean;
+  readonly thinkerEnabled?: boolean;
 }
 
 export interface TuiSessionManagerOpenOptions {
@@ -235,7 +236,9 @@ export class TuiFeatureFlow {
       onOpenSession: options.onOpenSession,
       isStopped: () => this.isStopped(),
     });
-    void this.refreshThinkerSelection();
+    if (options.thinkerEnabled === true) {
+      void this.refreshThinkerSelection();
+    }
   }
 
   selectedModel(): TuiModel | undefined {
@@ -247,7 +250,7 @@ export class TuiFeatureFlow {
   }
 
   selectedThinker(): { readonly model?: string; readonly effort?: string } | undefined {
-    return this.thinkerSelection;
+    return this.options.thinkerEnabled === true ? this.thinkerSelection : undefined;
   }
 
   private async refreshThinkerSelection(): Promise<void> {

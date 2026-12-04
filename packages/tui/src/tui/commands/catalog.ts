@@ -30,6 +30,8 @@ export interface TuiCommandContext {
   readonly sideMode?: boolean;
   /** False when `beta.advisor: false` hides the advisor feature. */
   readonly advisorAvailable?: boolean;
+  /** True only when Thinker / structured-context mode is explicitly enabled. */
+  readonly thinkerAvailable?: boolean;
 }
 
 /**
@@ -323,8 +325,10 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ...TUI_COMMAND_DESCRIPTORS.stages,
     aliases: ['progress'],
     category: 'Runtime',
-    visibleWhen: (context) => context.hasSession,
-    unavailableReason: 'Start or resume a Session before opening stages.',
+    discoverability: 'contextual',
+    visibleWhen: (context) => context.thinkerAvailable === true && context.hasSession,
+    unavailableReason:
+      'Stage tracking is off or no Session is active. Start Ncode with --stages track|steer or --context-mode graph|fold to enable it.',
   },
   {
     name: 'permission',
@@ -473,6 +477,9 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ...TUI_COMMAND_DESCRIPTORS.thinker,
     category: 'Runtime',
     argumentHint: '[filter|effort|default]',
+    visibleWhen: (context) => context.thinkerAvailable === true,
+    unavailableReason:
+      'Thinker mode is off. Start Ncode with --context-mode graph|fold or --stages track|steer to enable it.',
   },
   {
     name: 'provider',

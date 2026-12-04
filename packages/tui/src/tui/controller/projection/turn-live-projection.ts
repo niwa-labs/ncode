@@ -21,6 +21,7 @@ interface TuiLiveTurnProjectionOptions {
   toolProjection: TuiToolProjection;
   userProjection: TuiUserProjection;
   now: () => number;
+  thinkerEnabled?: boolean;
 }
 
 export class TuiLiveTurnProjection {
@@ -28,6 +29,7 @@ export class TuiLiveTurnProjection {
   private readonly toolProjection: TuiToolProjection;
   private readonly userProjection: TuiUserProjection;
   private readonly now: () => number;
+  private readonly thinkerEnabled: boolean;
   private readonly turns = new Map<string, TurnStreamProjection>();
 
   constructor(options: TuiLiveTurnProjectionOptions) {
@@ -35,6 +37,7 @@ export class TuiLiveTurnProjection {
     this.toolProjection = options.toolProjection;
     this.userProjection = options.userProjection;
     this.now = options.now;
+    this.thinkerEnabled = options.thinkerEnabled === true;
   }
 
   beginTurn(turnId: string, timestamp: number): void {
@@ -92,6 +95,9 @@ export class TuiLiveTurnProjection {
       });
       return;
     }
+    if (message.contextRewrite && !this.thinkerEnabled) {
+      return;
+    }
     if (
       message.kind === 'compaction' ||
       message.kind === 'compaction_start' ||
@@ -107,7 +113,7 @@ export class TuiLiveTurnProjection {
           : message.kind === 'compaction_failed'
             ? 'failed'
             : 'succeeded';
-      const rw = message.contextRewrite;
+      const rw = this.thinkerEnabled ? message.contextRewrite : undefined;
       const title =
         message.kind === 'compaction_start'
           ? 'Compacting context'

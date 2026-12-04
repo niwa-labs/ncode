@@ -37,7 +37,10 @@ import {
   resolveTuiSessionFailureState,
 } from './chat-controller-failure.js';
 import { toErrorMessage } from './support.js';
-import { reconcileContextSnapshots } from '../../runtime/projections/context-snapshot.js';
+import {
+  reconcileContextSnapshots,
+  stripContextStructurer,
+} from '../../runtime/projections/context-snapshot.js';
 import { formatTuiActionFailure } from '../../user-facing-failure.js';
 import type {
   CreateTuiChatControllerOptions,
@@ -92,6 +95,7 @@ export class TuiChatController {
   private notificationPending = false;
   private latestTodos: readonly TuiTodoItem[] = [];
   private syncingFromLiveContextRewrite = false;
+  private readonly thinkerEnabled: boolean;
 
   constructor(private readonly options: CreateTuiChatControllerOptions) {
     this.runtime = options.runtime;
@@ -99,6 +103,7 @@ export class TuiChatController {
     this.workspaceDir = options.workspaceDir;
     this.version = options.version ?? 'development';
     this.defaultAgentName = options.defaultAgentName ?? MINIMAX_CODE_DEFAULT_AGENT_NAME;
+    this.thinkerEnabled = options.thinkerEnabled === true;
     this.createTurnId = options.createTurnId ?? createTuiTurnId;
     this.runCoordinator = options.runCoordinator ?? new TuiRunCoordinator(options.runtime);
     this.retirementWarningTimeoutMs = options.retirementWarningTimeoutMs ?? 5_000;
@@ -121,9 +126,14 @@ export class TuiChatController {
         this.latestTodos = items;
         options.onTodoChange?.(items);
       },
-      onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),
-      onContextStructurerActivity: (phase) =>
-        this.updateState({ contextStructurerActivity: phase }),
+      thinkerEnabled: this.thinkerEnabled,
+      ...(this.thinkerEnabled
+        ? {
+            onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),
+            onContextStructurerActivity: (phase) =>
+              this.updateState({ contextStructurerActivity: phase }),
+          }
+        : {}),
     });
     this.runtimeTurnSettlement = new TuiRuntimeTurnSettlement({
       turnProjection: this.turnProjection,
@@ -876,6 +886,7 @@ export class TuiChatController {
     if (this.state.session?.sessionId !== sessionId) return;
     void this.statusMetrics.refreshSessionUsage(sessionId);
     void this.statusMetrics.refreshContext(sessionId);
+    if (!this.thinkerEnabled) return;
     // Companion post-turn sync (`turn_end` push or initial bootstrap) settles a few seconds after
     // the main turn finishes; refresh context so Thinker tokens, transcript card, drawer, and /stages catch up.
     for (const delayMs of [3_500, 10_000, 22_000, 35_000, 60_000, 90_000]) {
@@ -889,6 +900,7 @@ export class TuiChatController {
   }
 
   private applyLiveContextRewrite(rw: Readonly<Record<string, unknown>>): void {
+    if (!this.thinkerEnabled) return;
     const prev = this.state.contextSnapshot;
     const sessionId =
       typeof rw.structurerSessionId === 'string' ? rw.structurerSessionId.trim() : '';
@@ -1130,7 +1142,11 @@ export class TuiChatController {
         : sameSession
           ? this.state.contextSnapshot
           : undefined;
-    if (sameSession && mergedContextSnapshot && this.state.contextSnapshot) {
+    if (!this.thinkerEnabled) {
+      if (mergedContextSnapshot) {
+        mergedContextSnapshot = stripContextStructurer(mergedContextSnapshot);
+      }
+    } else if (sameSession && mergedContextSnapshot && this.state.contextSnapshot) {
       const prevSnap = this.state.contextSnapshot;
       const nextSnap = mergedContextSnapshot;
       const prevStruct = prevSnap.structurer;
@@ -1175,11 +1191,13 @@ export class TuiChatController {
       ...patch,
       account: mergedAccount,
       contextSnapshot: mergedContextSnapshot,
-      ...(!sameSession && !('contextStructurerActivity' in patch)
-        ? { contextStructurerActivity: 'idle' as const }
-        : patch.status === 'idle' && !('contextStructurerActivity' in patch)
+      ...(this.thinkerEnabled
+        ? !sameSession && !('contextStructurerActivity' in patch)
           ? { contextStructurerActivity: 'idle' as const }
-          : {}),
+          : patch.status === 'idle' && !('contextStructurerActivity' in patch)
+            ? { contextStructurerActivity: 'idle' as const }
+            : {}
+        : { contextStructurerActivity: undefined }),
       ...(!sameSession && !('sessionUsage' in patch) ? { sessionUsage: undefined } : {}),
     };
     this.notify();

@@ -72,6 +72,8 @@ export interface CreateTuiChatControllerOptions {
   writeAutomationResult?: (result: ExecResultV1) => void | Promise<void>;
   /** Runs only after the optional automation result sink has completed successfully. */
   onAutomationResultPublished?: (result: ExecResultV1) => void;
+  /** True only when Thinker / structured-context mode is explicitly enabled. */
+  thinkerEnabled?: boolean;
 }
 
 export interface TuiSubmitOptions {

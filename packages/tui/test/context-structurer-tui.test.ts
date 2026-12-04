@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   projectTuiContextSnapshot,
   reconcileContextSnapshots,
+  stripContextStructurer,
 } from '../src/runtime/projections/context-snapshot.js';
+import { isTuiThinkerEnabled } from '../src/tui/product-features.js';
+import { createTuiCommandCatalog } from '../src/tui/commands/catalog.js';
 import { normalizeTuiMessage } from '../src/runtime/stream-events.js';
 import { ContextVisualization } from '../src/tui/transcript/context-visualization.js';
 import {
@@ -509,5 +512,172 @@ describe('context-structurer TUI surface', () => {
     const thinkerCells = transcript.snapshot().filter((c) => c.kind === 'thinker');
     expect(thinkerCells).toHaveLength(1);
     expect(thinkerCells[0]?.content).toContain('Patch auth retry 45%');
+  });
+
+  it('leaves zero Thinker/Worker traces in status bar, /context, slash commands, and history replay when Thinker is off', async () => {
+    expect(isTuiThinkerEnabled({ env: {} })).toBe(false);
+    expect(isTuiThinkerEnabled({ contextMode: 'raw', stages: 'off', env: {} })).toBe(false);
+    expect(isTuiThinkerEnabled({ contextMode: 'graph', env: {} })).toBe(true);
+    expect(isTuiThinkerEnabled({ stages: 'track', env: {} })).toBe(true);
+    expect(isTuiThinkerEnabled({ env: { NCODE_CONTEXT_STRUCTURER: '1' } })).toBe(true);
+    expect(
+      isTuiThinkerEnabled({
+        contextMode: 'raw',
+        stages: 'off',
+        env: { NCODE_CONTEXT_STRUCTURER: '1' },
+      }),
+    ).toBe(false);
+
+    // 1. Default status line renders standard MCode inline context/meter without any Worker bar.
+    const statusLines = new TuiStatusLine({
+      version: '0.4.0',
+      workspace: '/Users/dev/ncode',
+      homeDir: '/Users/dev',
+      runtimeStatus: 'ready',
+      model: 'minimax/MiniMax-M4',
+      effort: 'max',
+      permissionMode: 'full',
+      statusLineItems: [
+        'current-dir',
+        'git-branch',
+        'approval-mode',
+        'model-with-reasoning',
+        'context-meter',
+      ],
+      contextUsage: { usedTokens: 29_900, contextWindowTokens: 1_000_000 },
+    })
+      .render(140)
+      .map(stripAnsi)
+      .join('\n');
+    expect(statusLines).not.toContain('Worker');
+    expect(statusLines).not.toContain('Thinker');
+    expect(statusLines).toContain('Context ');
+    expect(statusLines).toContain('97% left');
+
+    // 2. /thinker and /stages stay hidden when thinkerAvailable is off, and appear when enabled.
+    const baseCtx = {
+      hasSession: true,
+      hasParentSession: false,
+      managedTokenPresent: false,
+      queueEnabled: true,
+      hasLiveRun: false,
+      queuedCount: 0,
+      canRetry: false,
+    };
+    const offCatalog = createTuiCommandCatalog([], {}, () => baseCtx);
+    expect(offCatalog.discoverableCommands.map((c) => c.name)).not.toContain('thinker');
+    expect(offCatalog.discoverableCommands.map((c) => c.name)).not.toContain('stages');
+    expect(offCatalog.slashCommands.map((c) => c.name)).not.toContain('thinker');
+    expect(offCatalog.slashCommands.map((c) => c.name)).not.toContain('stages');
+    expect(offCatalog.searchableCommands.map((c) => c.name)).not.toContain('thinker');
+    expect(offCatalog.searchableCommands.map((c) => c.name)).not.toContain('stages');
+    await expect(offCatalog.dispatch('/thinker')).resolves.toMatchObject({ status: 'unavailable' });
+    await expect(offCatalog.dispatch('/stages')).resolves.toMatchObject({ status: 'unavailable' });
+
+    const onCatalog = createTuiCommandCatalog([], {}, () => ({ ...baseCtx, thinkerAvailable: true }));
+    expect(onCatalog.discoverableCommands.map((c) => c.name)).toContain('thinker');
+    expect(onCatalog.discoverableCommands.map((c) => c.name)).toContain('stages');
+
+    // 3. /context strips historical structurer metadata when Thinker is off so upstream grid renders cleanly.
+    const rawJson = JSON.stringify({
+      msg_id: 'context-rewrite-old',
+      role: 'assistant',
+      kind: 'compaction',
+      metadata: { contextRewrite: sampleRewrite },
+      context_usage: {
+        contextWindowTokens: 1_000_000,
+        usedTokens: 120_000,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [
+          { kind: 'SYSTEM_PROMPT', tokens: 3_000 },
+          { kind: 'MEMORY', tokens: 0 },
+          { kind: 'TOOLS', tokens: 18_000 },
+          { kind: 'SKILLS', tokens: 4_000 },
+          { kind: 'MESSAGES', tokens: 93_000 },
+          { kind: 'OTHER', tokens: 2_000 },
+        ],
+      },
+    });
+    const projected = projectTuiContextSnapshot({
+      active: false,
+      model: { providerId: 'minimax', modelId: 'MiniMax-M4', contextLimit: 1_000_000 },
+      messages: [{ kind: 'compaction', timestamp: 1_700_000_000_000, rawJson }],
+    });
+    const stripped = stripContextStructurer(projected);
+    expect(stripped.structurer).toBeUndefined();
+    const inspection = createTuiContextInspection(stripped);
+    expect(inspection?.visualization?.kind).toBe('context');
+    const renderedContext = new ContextVisualization(inspection!.visualization!)
+      .render(100)
+      .map(stripAnsi)
+      .join('\n');
+    expect(renderedContext).toContain('System prompt:');
+    expect(renderedContext).toContain('Tools:');
+    expect(renderedContext).toContain('Messages:');
+    expect(renderedContext).not.toContain('Companion session');
+    expect(renderedContext).not.toContain('Message mix');
+    expect(renderedContext).not.toContain('Structured:');
+    expect(renderedContext).not.toContain('Scope guard');
+
+    // 4. reconcileContextSnapshots does not freeze active-turn usage when no newer live structurer exists.
+    const reconciled = reconcileContextSnapshots(
+      {
+        status: 'live',
+        contextUsage: {
+          contextWindowTokens: 1_000_000,
+          usedTokens: 29_900,
+          totalCountSource: 'LOCAL_ESTIMATE',
+          components: [],
+        },
+      },
+      {
+        status: 'stale',
+        contextUsage: {
+          contextWindowTokens: 1_000_000,
+          usedTokens: 121_000,
+          totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+          components: [
+            { kind: 'SYSTEM_PROMPT', tokens: 3_000 },
+            { kind: 'MEMORY', tokens: 0 },
+            { kind: 'TOOLS', tokens: 18_000 },
+            { kind: 'SKILLS', tokens: 4_000 },
+            { kind: 'MESSAGES', tokens: 94_000 },
+            { kind: 'OTHER', tokens: 2_000 },
+          ],
+        },
+      },
+    );
+    expect(reconciled.contextUsage?.usedTokens).toBe(121_000);
+    expect(reconciled.contextUsage?.components).toHaveLength(6);
+
+    // 5. History replay with thinkerEnabled: false skips historical Thinker cards and stage todo overrides.
+    const capturedTodos: TuiTodoItem[][] = [];
+    const todoProjection = new TuiTodoProjection((items) => capturedTodos.push([...items]));
+    const cleanTranscript = new TranscriptStore();
+    hydrateTuiHistory({
+      messages: [
+        normalizeTuiMessage({
+          msg_id: 'old-rewrite',
+          role: 'assistant',
+          kind: 'compaction',
+          content: 'Context rewritten',
+          timestamp: 1_700_000_000_000,
+          rawJson: JSON.stringify({ metadata: { contextRewrite: sampleRewrite } }),
+        }),
+      ],
+      transcript: cleanTranscript,
+      toolProjection: new TuiToolProjection(cleanTranscript),
+      todoProjection,
+      userProjection: new TuiUserProjection(cleanTranscript),
+      now: () => 1_700_000_000_000,
+      thinkerEnabled: false,
+    });
+    expect(cleanTranscript.snapshot()).toEqual([]);
+    expect(capturedTodos).toEqual([]);
+    expect(
+      todoProjection.apply('turn-1', {
+        todos: [{ content: 'Regular todo works', status: 'in_progress' }],
+      }),
+    ).toBe(true);
   });
 });

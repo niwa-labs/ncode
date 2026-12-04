@@ -157,6 +157,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     workspaceDir: options.workspaceDir,
     version: options.version,
     defaultAgentName,
+    thinkerEnabled: productFeatures.thinker,
     refreshActiveDelegatedAgentCount: async () => {
       await delegationFlow.refresh();
       return delegationFlow.agentCounts().active;
@@ -347,6 +348,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     onStartMiniMaxLogin: () => commandFlow.startMiniMaxLogin(), // Wired below.
     isStopped: () => stopped,
     hasLiveRun,
+    thinkerEnabled: productFeatures.thinker,
   });
   const businessEventTracker = createTuiBusinessEventTracker({
     telemetry: options.businessTelemetry,
@@ -414,6 +416,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     // earlier before the new message joins the live Turn.
     drainQueueBeforeSteer: () => queueFlow.drainIntoActiveTurn(),
     queueEnabled: productFeatures.queue,
+    thinkerEnabled: productFeatures.thinker,
     keybindings: options.keybindings,
     isStopped: () => stopped,
   });
@@ -741,6 +744,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     setPtcMode: options.setPtcMode,
     queueEnabled: productFeatures.queue,
     advisorAvailable: productFeatures.advisor,
+    thinkerAvailable: productFeatures.thinker,
     liveRunId,
     runtimeStopping: () => Boolean(runProjection.snapshot().stoppingRuntimeTurnId),
     isLlmRetrying: () => chromeFlow?.isLlmRetrying() ?? false,
@@ -950,7 +954,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     inputCommands: () => [...commandFlow.catalog.inputCommands, ...featureFlow.skillCommands()],
     selectedModel: () => featureFlow.selectedModel(),
     selectedEffort: () => featureFlow.selectedEffort(),
-    selectedThinker: () => featureFlow.selectedThinker(),
+    thinkerEnabled: productFeatures.thinker,
+    selectedThinker: productFeatures.thinker ? () => featureFlow.selectedThinker() : undefined,
     selectedAdvisor: () => featureFlow.selectedAdvisor(),
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),

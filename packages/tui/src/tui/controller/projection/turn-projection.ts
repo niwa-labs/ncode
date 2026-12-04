@@ -29,6 +29,7 @@ interface TuiTurnProjectionOptions {
   now: () => number;
   onChange: () => void;
   onTodoChange?: (items: readonly TuiTodoItem[]) => void;
+  thinkerEnabled?: boolean;
   onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
   onContextStructurerActivity?: (phase: 'planning' | 'updating' | 'structuring' | 'idle') => void;
 }
@@ -39,6 +40,7 @@ export class TuiTurnProjection {
   private readonly transcript: TranscriptStore;
   private readonly now: () => number;
   private readonly onChange: () => void;
+  private readonly thinkerEnabled: boolean;
   private readonly onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
   private readonly onContextStructurerActivity?: (
     phase: 'planning' | 'updating' | 'structuring' | 'idle',
@@ -52,6 +54,7 @@ export class TuiTurnProjection {
     this.transcript = options.transcript;
     this.now = options.now;
     this.onChange = options.onChange;
+    this.thinkerEnabled = options.thinkerEnabled === true;
     this.onContextRewrite = options.onContextRewrite;
     this.onContextStructurerActivity = options.onContextStructurerActivity;
     this.toolProjection = new TuiToolProjection(options.transcript);
@@ -62,6 +65,7 @@ export class TuiTurnProjection {
       toolProjection: this.toolProjection,
       userProjection: this.userProjection,
       now: options.now,
+      thinkerEnabled: this.thinkerEnabled,
     });
   }
 
@@ -73,10 +77,12 @@ export class TuiTurnProjection {
       todoProjection: this.todoProjection,
       userProjection: this.userProjection,
       now: this.now,
+      thinkerEnabled: this.thinkerEnabled,
     });
   }
 
   applyContextSubtasksSnapshot(rawSubtasks: unknown): void {
+    if (!this.thinkerEnabled) return;
     if (this.todoProjection.applyContextSubtasks('context-snapshot', rawSubtasks)) {
       this.onChange();
     }
@@ -96,6 +102,7 @@ export class TuiTurnProjection {
     },
     turnId: string,
   ): void {
+    if (!this.thinkerEnabled) return;
     const ts = structurer.lastRewrittenAtMs ?? this.now();
     const isRewrite =
       structurer.flushCount > 0 &&
@@ -319,7 +326,7 @@ export class TuiTurnProjection {
       ) {
         this.onChange();
       }
-      if (event.eventType === 'context_structurer_status') {
+      if (this.thinkerEnabled && event.eventType === 'context_structurer_status') {
         const rawPhase = event.data.phase;
         if (
           rawPhase === 'planning' ||
@@ -330,7 +337,7 @@ export class TuiTurnProjection {
           this.onContextStructurerActivity?.(rawPhase);
         }
       }
-      if (event.eventType === 'context_rewrite') {
+      if (this.thinkerEnabled && event.eventType === 'context_rewrite') {
         const rw = event.data.contextRewrite;
         if (rw && typeof rw === 'object' && !Array.isArray(rw)) {
           const record = rw as Readonly<Record<string, unknown>>;

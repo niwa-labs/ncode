@@ -106,7 +106,14 @@ export class TuiStatusLine implements Component {
     if (items.length === 0) return daemonLine === undefined ? [] : [daemonLine];
 
     const block = this.customStatusConfig?.display === 'block' && items.includes('custom-command');
+    const hasThinkerTelemetry =
+      this.state.thinkerEnabled === true ||
+      (this.state.thinkerEnabled !== false &&
+        (this.state.contextStructurer !== undefined ||
+          (this.state.contextStructurerActivity !== undefined &&
+            this.state.contextStructurerActivity !== 'idle')));
     const showTelemetry =
+      hasThinkerTelemetry &&
       !items.includes('build-mode') &&
       safeWidth >= 40 &&
       (this.state.statusLineItems === undefined ||

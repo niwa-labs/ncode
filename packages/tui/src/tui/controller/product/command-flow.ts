@@ -110,6 +110,8 @@ export interface TuiCommandFlowOptions {
   readonly queueEnabled: boolean;
   /** False in a package that does not ship the advisor; `/advisor` is then unavailable. */
   readonly advisorAvailable?: boolean;
+  /** True only when Thinker / structured-context mode is explicitly enabled. */
+  readonly thinkerAvailable?: boolean;
   readonly liveRunId: () => string | undefined;
   readonly runtimeStopping: () => boolean;
   readonly isLlmRetrying?: () => boolean;
@@ -1700,6 +1702,7 @@ export class TuiCommandFlow {
       canRetry: this.isSessionRetryable(session) && !this.options.isLlmRetrying?.(),
       sideMode: this.options.sessionFlow.isSideModeActive?.() === true,
       advisorAvailable: this.options.advisorAvailable !== false,
+      thinkerAvailable: this.options.thinkerAvailable === true,
     };
   }
 

@@ -50,6 +50,8 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly selectedEffort?: string;
   /** The current Session's advisor, or the new-conversation default on welcome. */
   readonly selectedAdvisor?: TuiAdvisor;
+  /** True only when Thinker / structured-context mode is explicitly enabled. */
+  readonly thinkerEnabled?: boolean;
   /** Selected Thinker (2nd context) model and effort override, when known. */
   readonly selectedThinker?: { readonly model?: string; readonly effort?: string };
   readonly permissionMode?: TuiPermissionModeSnapshot;
@@ -370,10 +372,15 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     sessionCount: input.snapshot.sessions.length,
     sessionCacheReadRatio: sessionCacheMetrics?.cacheReadRatio,
     contextUsage: input.snapshot.contextSnapshot?.contextUsage,
-    contextStructurer: input.snapshot.contextSnapshot?.structurer,
-    contextStructurerActivity: input.snapshot.contextStructurerActivity,
-    ...(input.selectedThinker?.model ? { thinkerModel: input.selectedThinker.model } : {}),
-    ...(input.selectedThinker?.effort ? { thinkerEffort: input.selectedThinker.effort } : {}),
+    ...(input.thinkerEnabled === true
+      ? {
+          thinkerEnabled: true,
+          contextStructurer: input.snapshot.contextSnapshot?.structurer,
+          contextStructurerActivity: input.snapshot.contextStructurerActivity,
+          ...(input.selectedThinker?.model ? { thinkerModel: input.selectedThinker.model } : {}),
+          ...(input.selectedThinker?.effort ? { thinkerEffort: input.selectedThinker.effort } : {}),
+        }
+      : {}),
     contextWindowTokens: input.snapshot.session
       ? input.snapshot.contextSnapshot?.model?.contextWindow
       : (input.snapshot.contextSnapshot?.model?.contextWindow ?? input.selectedModel?.contextLimit),
