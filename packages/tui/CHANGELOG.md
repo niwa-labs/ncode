@@ -1,5 +1,17 @@
 # Ncode changelog
 
+## 0.4.0 · 2026-12-04
+
+- Finish syncing with MiniMax Code 0.8.0 (building on the 0.8.0 features already shipped in 0.3.0) and upgrade the bundled Pi runtime to 1.8.0. New since 0.3.0: attach audio files via `@` or the clipboard (and paste PDFs from the clipboard) for models that read them inline, fold older nested calls inside `run_code` blocks in compact transcripts, color-code `PR`/`MR` links in the status bar by review status, and keep Homebrew/Linuxbrew launchers working after Node.js upgrades.
+- Include Pi 1.8.0 provider and reliability fixes: Gemini 3+ thought-signature replay and Gemini 4 `xhigh` thinking support, automatic retries on malformed or reasoning-only stops, DeepSeek/Bedrock/Groq provider fixes, faster handling of large streaming responses, crash-safe session persistence, and stricter image validation before sending to models.
+- Turn off background context rewriting and stage tracking by default: new sessions run without extra background calls or a stage bar unless you opt in with `--context-mode` or `--stages`. When enabled, stage planning runs only for tasks that use tools and hides empty stage bars.
+- Fix Advisor mode (`/advisor` and `--advisor`) so it activates reliably during sessions, shows the active advisor in the status bar, and respects `--no-builtin-tools` and per-session tool restrictions.
+- Fix `--ptc` and `/ptc` when running with the background daemon so turning Programmatic Tool Calling (`run_code`) on or off works the same as `--no-daemon`.
+- Keep background daemon sessions intact when clients disconnect: closing a terminal or ACP client no longer aborts a running turn, and reconnecting keeps live updates flowing with active subagents still attached.
+- Fix `@` file autocomplete and plugin session hooks when using the background daemon, and close any attached browser tabs when a session is deleted.
+- Show accurate bundled Ncode, MCode, and Pi versions in `ncode --version` and the terminal interface.
+- Based on MCode 0.8.0 with Pi 1.8.0.
+
 ## 0.3.0 · 2026-12-03
 
 - Consolidate the Thinker companion, structured context rewrite (`--context-mode` / `--stages` across CLI, `ncoded` RPC, and ACP), PTC (`run_code`) parity, MCP progressive disclosure, and MiniMax Code 0.8.0 parity updates onto `main` for release.
