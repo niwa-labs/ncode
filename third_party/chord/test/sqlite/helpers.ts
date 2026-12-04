@@ -97,15 +97,35 @@ export async function runChanges(database: SqliteExecutor): Promise<Record<strin
 /** What `runChanges` reports on every driver. */
 export const RUN_CHANGES = { insert: 1, update: 1, none: 0, bulk: 10, upsert: 1, delete: 1, bulkDelete: 10 };
 
-/**
- * Whether node:sqlite can count compiles: `DatabaseSync.setAuthorizer` (Node 26 has it, Node 24.4 has not). Tests of
- * compiles are skipped without it, saying so in their names.
- */
-export const COUNTS_COMPILES = "setAuthorizer" in DatabaseSync.prototype;
-
 /** SQLite's authorizer action code of a `SELECT` and its answer allowing it (https://sqlite.org/c3ref/c_alter_table.html). */
 const SQLITE_SELECT = 21;
 const SQLITE_OK = 0;
+
+/**
+ * Whether node:sqlite can count statement compiles via `DatabaseSync.setAuthorizer` without SQLite's
+ * `ENABLE_STAT4` re-planning cached indexed `WHERE col = ? ... ORDER BY ... LIMIT` queries on every bind
+ * (even with a literal `LIMIT`). Tests of compiles are skipped without it, saying so in their names.
+ */
+export const COUNTS_COMPILES =
+	"setAuthorizer" in DatabaseSync.prototype &&
+	(() => {
+		const probe = new DatabaseSync(":memory:");
+		try {
+			probe.exec("CREATE TABLE p (id INTEGER PRIMARY KEY, k TEXT); CREATE INDEX ip ON p(k, id);");
+			let compiles = 0;
+			(probe as unknown as { setAuthorizer(authorize: (action: number) => number): void }).setAuthorizer((action) => {
+				if (action === SQLITE_SELECT) compiles++;
+				return SQLITE_OK;
+			});
+			const stmt = probe.prepare("SELECT id FROM p WHERE k = ? ORDER BY id LIMIT 5");
+			stmt.all("a");
+			const before = compiles;
+			stmt.all("a");
+			return compiles === before;
+		} finally {
+			probe.close();
+		}
+	})();
 
 /**
  * A Node SQLite facade on `:memory:` counting the `SELECT`s SQLite compiles: its authorizer is asked only while a
