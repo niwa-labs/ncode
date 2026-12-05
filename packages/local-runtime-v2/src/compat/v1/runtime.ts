@@ -368,6 +368,7 @@ export interface V1ServiceCompatibility extends V1ProcessLocalSupport {
     bindNotificationReceipts?(receipts: BackgroundTaskNotificationReceiptReader): void;
     recover(recoveredTurnIds: readonly string[]): Promise<boolean | void>;
     pollRecovery(): Promise<boolean>;
+    listTaskIdsForSession?(ownerSessionId: string): Promise<readonly string[]>;
     readonly userStop: UserStopCascade;
   };
   readonly conversation: {
@@ -603,6 +604,27 @@ export function createV1RuntimeCompatibility(
             return api.backgroundTaskService.hasPendingStartupRecovery();
           },
           pollRecovery: () => api.backgroundTaskService.pollStartupLostTasks(),
+          listTaskIdsForSession: async (ownerSessionId) => {
+            const taskIds: string[] = [];
+            const seenCursors = new Set<string>();
+            let cursor: string | undefined;
+            for (;;) {
+              const page = await api.backgroundTaskService.list({
+                ownerSessionId,
+                limit: 500,
+                ...(cursor ? { cursor } : {}),
+              });
+              for (const task of page.items) {
+                if (task.ownerSessionId === ownerSessionId) {
+                  taskIds.push(task.taskId);
+                }
+              }
+              if (!page.nextCursor || seenCursors.has(page.nextCursor)) break;
+              seenCursors.add(page.nextCursor);
+              cursor = page.nextCursor;
+            }
+            return taskIds;
+          },
           userStop: createUserStopCascade({
             host: api,
             pauseActiveGoal: (sessionId) => api.threadGoal.pauseActiveGoalForAbort(sessionId),

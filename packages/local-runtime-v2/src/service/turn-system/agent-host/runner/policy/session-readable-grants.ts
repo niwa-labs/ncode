@@ -15,6 +15,8 @@ import {
 /** Maximum parent/side-chat hops walked when collecting Session readable grants. */
 export const MAX_LINEAGE_DEPTH = 8;
 
+const BACKGROUND_TASK_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
 export interface SessionReadableGrantLineageNode {
   readonly workspaceDir?: string | null;
   readonly parentSessionId?: string | null;
@@ -182,6 +184,43 @@ export function createPluginReadableGrantSources(
       },
     }),
   ];
+}
+
+/**
+ * Exact `<dataDir>/background-tasks/<taskId>/output.log` files owned by
+ * Sessions in the active lineage (both managed foreground bash spills and
+ * explicit background tasks). Never grants the `background-tasks/` directory,
+ * sibling files, or tasks owned by unrelated Sessions.
+ */
+export function backgroundTaskOutputGrantSource(input: {
+  readonly dataDir: () => string;
+  readonly listTaskIds: (
+    ownerSessionId: string,
+  ) => Promise<readonly string[]> | readonly string[];
+  readonly platform?: NodeJS.Platform;
+}): SessionReadableGrantSource {
+  return {
+    kind: 'background-task-outputs',
+    resolve: async (lineage) => {
+      const rawDataDir = input.dataDir().trim();
+      if (!rawDataDir || lineage.length === 0) return [];
+      const pathApi = (input.platform ?? process.platform) === 'win32' ? path.win32 : path.posix;
+      if (!pathApi.isAbsolute(rawDataDir)) return [];
+      const resolvedDataDir = pathApi.resolve(rawDataDir);
+      const perSession = await Promise.all(
+        lineage.map((sessionId) => input.listTaskIds(sessionId)),
+      );
+      const paths: string[] = [];
+      for (const taskIds of perSession) {
+        for (const rawId of taskIds) {
+          const taskId = typeof rawId === 'string' ? rawId.trim() : '';
+          if (!taskId || !BACKGROUND_TASK_ID_PATTERN.test(taskId)) continue;
+          paths.push(pathApi.join(resolvedDataDir, 'background-tasks', taskId, 'output.log'));
+        }
+      }
+      return paths;
+    },
+  };
 }
 
 /** The Session's externalized oversized tool results (read back by the Agent). */

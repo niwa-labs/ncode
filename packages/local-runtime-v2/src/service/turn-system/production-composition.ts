@@ -85,6 +85,7 @@ import {
   createPluginReadableGrantSources,
   createSessionReadableGrantResolver,
   runtimeWorkspaceGrantSource,
+  backgroundTaskOutputGrantSource,
   toolOutputGrantSource,
 } from './agent-host/runner/policy/session-readable-grants.js';
 import { resolveExecutorCheckpointBarrier } from './agent-host/execution/turn-checkpoint-policy.js';
@@ -290,6 +291,8 @@ export interface CreateLocalAgentHostOptions<
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
+  /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
+  readonly listBackgroundTaskIds?: (ownerSessionId: string) => Promise<readonly string[]>;
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
@@ -468,6 +471,14 @@ function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
     runtimeWorkspaceGrantSource({
       dataDir: () => options.product.preparation.configBuilder.config().dataDir,
     }),
+    ...(options.listBackgroundTaskIds
+      ? [
+          backgroundTaskOutputGrantSource({
+            dataDir: () => options.product.preparation.configBuilder.config().dataDir,
+            listTaskIds: options.listBackgroundTaskIds,
+          }),
+        ]
+      : []),
     ...(assetListPaths
       ? [
           {

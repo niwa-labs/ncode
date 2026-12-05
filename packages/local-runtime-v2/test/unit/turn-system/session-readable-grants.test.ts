@@ -1,5 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  PermissionEngine,
+  createToolPermissionContext,
+  registerDefaultCheckers,
+} from '@mavis/permission';
 
 import type { SessionAgentDefinition } from '../../../src/service/session-system/index.js';
 import {
@@ -11,6 +18,7 @@ import {
 import { LocalTurnPermissionGate } from '../../../src/service/turn-system/agent-host/runner/policy/local-turn-permission-gate.js';
 import {
   MAX_LINEAGE_DEPTH,
+  backgroundTaskOutputGrantSource,
   compactionSnapshotGrantSource,
   createPluginReadableGrantSources,
   createSessionReadableGrantResolver,
@@ -465,6 +473,122 @@ describe('session readable grants', () => {
           ],
         });
         await expect(resolve('s1')).resolves.toEqual(testCase.expected);
+      }
+    });
+
+    it('grants exact background-tasks/<taskId>/output.log for lineage only and rejects invalid IDs (TLS-2)', async () => {
+      const tasksBySession = new Map<string, readonly string[]>([
+        ['parent', ['task_parent_1', '../auth', 'nested/id', '   ']],
+        ['child', ['task-child-2']],
+        ['other', ['task-other-9']],
+      ]);
+      const resolve = createSessionReadableGrantResolver({
+        loadSession: async (id) =>
+          id === 'child'
+            ? { parentSessionId: 'parent' }
+            : id === 'side'
+              ? { sideChatOrigin: { mainSessionId: 'parent' } }
+              : {},
+        sources: [
+          backgroundTaskOutputGrantSource({
+            dataDir: () => '/data',
+            listTaskIds: async (ownerSessionId) => tasksBySession.get(ownerSessionId) ?? [],
+            platform: 'darwin',
+          }),
+        ],
+      });
+
+      await expect(resolve('parent')).resolves.toEqual([
+        '/data/background-tasks/task_parent_1/output.log',
+      ]);
+      await expect(resolve('child')).resolves.toEqual([
+        '/data/background-tasks/task-child-2/output.log',
+        '/data/background-tasks/task_parent_1/output.log',
+      ]);
+      await expect(resolve('side')).resolves.toEqual([
+        '/data/background-tasks/task_parent_1/output.log',
+      ]);
+      await expect(resolve('other')).resolves.toEqual([
+        '/data/background-tasks/task-other-9/output.log',
+      ]);
+
+      // Relative or blank dataDir produces no grants.
+      const relativeSource = backgroundTaskOutputGrantSource({
+        dataDir: () => 'relative/data',
+        listTaskIds: () => ['task_1'],
+        platform: 'darwin',
+      });
+      await expect(relativeSource.resolve(['parent'])).resolves.toEqual([]);
+    });
+
+    it('allows read/grep on own exact output.log across modes while keeping other sessions, siblings, symlinks, and auth blocked (TLS-2)', async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tls2-grants-'));
+      try {
+        const dataDir = path.join(tmp, 'data');
+        const workspace = path.join(tmp, 'workspace');
+        const ownDir = path.join(dataDir, 'background-tasks', 'task_a');
+        const otherDir = path.join(dataDir, 'background-tasks', 'task_b');
+        const symDir = path.join(dataDir, 'background-tasks', 'task_sym');
+        const authDir = path.join(dataDir, 'auth');
+        fs.mkdirSync(workspace, { recursive: true });
+        fs.mkdirSync(ownDir, { recursive: true });
+        fs.mkdirSync(otherDir, { recursive: true });
+        fs.mkdirSync(symDir, { recursive: true });
+        fs.mkdirSync(authDir, { recursive: true });
+        const ownLog = path.join(ownDir, 'output.log');
+        const ownSummary = path.join(ownDir, 'summary.txt');
+        const otherLog = path.join(otherDir, 'output.log');
+        const authFile = path.join(authDir, 'auth.json');
+        const symLog = path.join(symDir, 'output.log');
+        fs.writeFileSync(ownLog, 'line1\nline2\n');
+        fs.writeFileSync(ownSummary, 'summary');
+        fs.writeFileSync(otherLog, 'secret-other');
+        fs.writeFileSync(authFile, '{}');
+        fs.symlinkSync(authFile, symLog);
+
+        const resolve = createSessionReadableGrantResolver({
+          loadSession: async (id) => (id === 'child-a' ? { parentSessionId: 'sess-a' } : {}),
+          sources: [
+            backgroundTaskOutputGrantSource({
+              dataDir: () => dataDir,
+              listTaskIds: (id) =>
+                id === 'sess-a' ? ['task_a', 'task_sym'] : id === 'sess-b' ? ['task_b'] : [],
+            }),
+          ],
+        });
+        const ownGrants = await resolve('sess-a');
+        const childGrants = await resolve('child-a');
+        const otherGrants = await resolve('sess-b');
+
+        const engine = new PermissionEngine();
+        registerDefaultCheckers(engine);
+        const makeCtx = (mode: 'default' | 'auto' | 'bypassPermissions', grants: readonly string[]) =>
+          createToolPermissionContext({
+            mode,
+            workingDirectory: workspace,
+            dataDir,
+            homeDir: tmp,
+            rules: [],
+            sessionOwnedReadablePaths: grants,
+          });
+
+        for (const mode of ['default', 'auto', 'bypassPermissions'] as const) {
+          expect(engine.checkPermission('read', { path: ownLog }, makeCtx(mode, ownGrants)).behavior).toBe('allow');
+          expect(engine.checkPermission('grep', { path: ownLog, pattern: 'line1' }, makeCtx(mode, ownGrants)).behavior).toBe('allow');
+          expect(engine.checkPermission('read', { path: ownLog }, makeCtx(mode, childGrants)).behavior).toBe('allow');
+
+          for (const blockedPath of [ownSummary, otherLog, authFile, symLog]) {
+            const decision = engine.checkPermission('read', { path: blockedPath }, makeCtx(mode, ownGrants));
+            expect(decision.behavior, `${mode}:${blockedPath}`).toBe('ask');
+            expect(decision.reason).toMatchObject({ category: 'privateRuntimeData' });
+          }
+
+          const crossSession = engine.checkPermission('read', { path: ownLog }, makeCtx(mode, otherGrants));
+          expect(crossSession.behavior).toBe('ask');
+          expect(crossSession.reason).toMatchObject({ category: 'privateRuntimeData' });
+        }
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
   });

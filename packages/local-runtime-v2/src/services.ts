@@ -1382,6 +1382,12 @@ async function initializeRuntimeTurnSystem(
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
         sessionPtcModes: input.sessionPtcModes,
+        ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession
+          ? {
+              listBackgroundTaskIds:
+                input.options.compatibility.backgroundTasks.listTaskIdsForSession,
+            }
+          : {}),
         outputTokenCap: goalVerifierOutputTokenCap,
         resolveLlmRetry: () => ({
           observer: llmRetryObserver,
