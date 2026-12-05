@@ -171,6 +171,46 @@ export interface DiscoveredProfile {
   readonly pendingAuthorization: boolean;
 }
 
+const SIGNED_OUT_AUTH_STATUSES = new Set<unknown>([
+  'anonymous',
+  'logging_out',
+  'logout_pending',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function readNamespaceAuthStatus(statePath: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return isPlainRecord(parsed) ? parsed.status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasStoredCredential(authPath: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!isPlainRecord(parsed) || parsed.schemaVersion !== 1 || !isPlainRecord(parsed.records)) {
+    return false;
+  }
+  return Object.values(parsed.records).some(
+    (record) =>
+      isPlainRecord(record) &&
+      (isNonEmptyString(record.accessToken) || isNonEmptyString(record.refreshToken)),
+  );
+}
+
 function readAuthState(
   dataDir: string,
 ): { authenticated: boolean; pendingAuthorization: boolean } {
@@ -190,21 +230,27 @@ function readAuthState(
     } catch {
       return;
     }
+    let authPath: string | null = null;
+    let statePath: string | null = null;
     for (const entry of entries) {
       const entryPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        walk(entryPath, depth + 1);
+        // Never treat the `refresh/auth.json` staging journal as active auth.
+        if (entry.name !== 'refresh') walk(entryPath, depth + 1);
         continue;
       }
-      if (entry.name === 'auth.json') authenticated = true;
-      if (entry.name !== 'auth-state.json') continue;
-      let status: unknown;
-      try {
-        status = (JSON.parse(fs.readFileSync(entryPath, 'utf8')) as { status?: unknown }).status;
-      } catch {
-        continue;
-      }
-      if (status === 'authorizing' || status === 'refreshing') pendingAuthorization = true;
+      if (entry.name === 'auth.json') authPath = entryPath;
+      else if (entry.name === 'auth-state.json') statePath = entryPath;
+    }
+    const status = statePath ? readNamespaceAuthStatus(statePath) : undefined;
+    if (status === 'authorizing' || status === 'refreshing') pendingAuthorization = true;
+    if (
+      !authenticated &&
+      authPath !== null &&
+      !SIGNED_OUT_AUTH_STATUSES.has(status) &&
+      hasStoredCredential(authPath)
+    ) {
+      authenticated = true;
     }
   };
 

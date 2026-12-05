@@ -241,15 +241,34 @@ describe("profile discovery", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  function writeAuth(profile: string | null, status: string, credential: boolean): string {
+  const VALID_AUTH_PAYLOAD = JSON.stringify({
+    schemaVersion: 1,
+    records: {
+      "mcode-oauth\0default": {
+        accessToken: "test-access-token",
+        refreshToken: "test-refresh-token",
+      },
+    },
+  });
+
+  function writeAuth(
+    profile: string | null,
+    status: string,
+    credential: boolean | string,
+    region = "cn",
+  ): string {
     const dataDir = resolveProfileDataDirPaths(profile, home).dataDir;
-    const namespace = join(dataDir, "auth", "prod", "cn", "mcode-public");
+    const namespace = join(dataDir, "auth", "prod", region, "mcode-public");
     fs.mkdirSync(namespace, { recursive: true });
     fs.writeFileSync(
       join(namespace, "auth-state.json"),
-      JSON.stringify({ status, buildEnv: "prod", region: "cn" }),
+      JSON.stringify({ status, buildEnv: "prod", region }),
     );
-    if (credential) fs.writeFileSync(join(namespace, "auth.json"), "{}");
+    if (credential === true) {
+      fs.writeFileSync(join(namespace, "auth.json"), VALID_AUTH_PAYLOAD);
+    } else if (typeof credential === "string") {
+      fs.writeFileSync(join(namespace, "auth.json"), credential);
+    }
     return dataDir;
   }
 
@@ -324,12 +343,66 @@ describe("profile discovery", () => {
     const legacy = join(home, ".mavis-old");
     const namespace = posix.join(legacy, "auth", "prod", "cn", "mcode-public");
     fs.mkdirSync(namespace, { recursive: true });
-    fs.writeFileSync(posix.join(namespace, "auth.json"), "{}");
+    fs.writeFileSync(posix.join(namespace, "auth.json"), VALID_AUTH_PAYLOAD);
     fs.writeFileSync(
       posix.join(namespace, "auth-state.json"),
       JSON.stringify({ status: "authenticated" }),
     );
     const discovered = listProfiles(home).find((profile) => profile.name === "old");
     expect(discovered).toMatchObject({ exists: true, authenticated: true });
+  });
+
+  it("reports empty records after logout as signed out", () => {
+    writeAuth("work", "authenticated", JSON.stringify({ schemaVersion: 1, records: {} }));
+    const work = listProfiles(home).find((profile) => profile.name === "work");
+    expect(work).toMatchObject({ exists: true, authenticated: false, pendingAuthorization: false });
+  });
+
+  it.each(["anonymous", "logging_out", "logout_pending"])(
+    "does not report authenticated when sibling auth-state.json has status %j",
+    (status) => {
+      writeAuth("work", status, true);
+      const work = listProfiles(home).find((profile) => profile.name === "work");
+      expect(work).toMatchObject({ exists: true, authenticated: false });
+    },
+  );
+
+  it.each([
+    ["corrupt JSON", "{broken json!!!"],
+    ["empty object stub", "{}"],
+    ["wrong schema version", JSON.stringify({ schemaVersion: 2, records: { a: { accessToken: "tok" } } })],
+    ["array records", JSON.stringify({ schemaVersion: 1, records: [{ accessToken: "tok" }] })],
+    ["blank tokens", JSON.stringify({ schemaVersion: 1, records: { a: { accessToken: "   ", refreshToken: "" } } })],
+    ["null record", JSON.stringify({ schemaVersion: 1, records: { a: null } })],
+  ])("treats %s in auth.json as signed out", (_label, payload) => {
+    writeAuth("work", "authenticated", payload);
+    const work = listProfiles(home).find((profile) => profile.name === "work");
+    expect(work).toMatchObject({ exists: true, authenticated: false });
+  });
+
+  it("ignores auth.json inside a refresh staging directory", () => {
+    const dataDir = resolveProfileDataDirPaths("work", home).dataDir;
+    const refreshDir = join(dataDir, "auth", "prod", "cn", "mcode-public", "refresh");
+    fs.mkdirSync(refreshDir, { recursive: true });
+    fs.writeFileSync(join(refreshDir, "auth.json"), VALID_AUTH_PAYLOAD);
+    const work = listProfiles(home).find((profile) => profile.name === "work");
+    expect(work).toMatchObject({ exists: true, authenticated: false, pendingAuthorization: false });
+  });
+
+  it("reports authenticated when a record holds only a non-empty refreshToken", () => {
+    writeAuth(
+      "work",
+      "refreshing",
+      JSON.stringify({ schemaVersion: 1, records: { a: { refreshToken: "rt-only" } } }),
+    );
+    const work = listProfiles(home).find((profile) => profile.name === "work");
+    expect(work).toMatchObject({ exists: true, authenticated: true, pendingAuthorization: true });
+  });
+
+  it("pairs auth-state.json per namespace so one signed-out namespace does not mask another", () => {
+    writeAuth("work", "logout_pending", true, "cn");
+    writeAuth("work", "authenticated", true, "en");
+    const work = listProfiles(home).find((profile) => profile.name === "work");
+    expect(work).toMatchObject({ exists: true, authenticated: true });
   });
 });
