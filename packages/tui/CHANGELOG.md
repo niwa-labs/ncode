@@ -1,5 +1,14 @@
 # Ncode changelog
 
+## 0.4.2 · 2026-12-05
+
+- Align ACP model discovery and switching with MiniMax Code 0.8.3: add `session/set_model`, include the rich `models` payload (`currentModelId` and `availableModels`) in session creation, load, resume, fork, and model-switch responses, emit canonical `<providerId>/<modelId>[#<variant>]` identifiers across both `models` and `configOptions`, collapse redundant single-variant suffixes, and accept `thinkingEffort` / `effort` / `thought_level` aliases while keeping backwards-compatible resolution for legacy `m:...` and unambiguous bare model IDs.
+- Upgrade the embedded `mcode-tools` package from `0.0.4` to `0.0.6` (from pinned `@minimax-ai/code@0.8.3`) and port verified MiniMax Code 0.8.3 built-in skills (`skill-management` and `windows-tool-bootstrap`) along with updates to `mcode-tools-master`, `skill-creator`, and `visual-page` adapted for Ncode tools and timeouts.
+- Restore the full official plugin catalog in background daemon mode (`ncoded`) by sending the product `appVersion` in cloud catalog requests (unlocking `browser-use` and the full official plugin set), and surface embedded `mcode-tools` startup errors in the lifecycle logger.
+- Honor per-invocation and per-session isolation in daemon mode: isolate `--ptc` and `/ptc on|off` per session (inherited by forks, `/btw`, child agents, and background tasks) instead of mutating global daemon state, bind headless `exec --permission smart|full|off` per session, and switch to `--no-daemon` automatically when system-prompt overrides or explicit `exec --config` are supplied.
+- Improve permission accuracy and hardening: grant read-only access to a session lineage's own externalized background-task output logs without bogus prompts (keeping other sessions blocked), classify extensionless SSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`) as bypass-immune credential files (while keeping `*.pub` readable), protect root and per-agent `permission.json` rule stores from writes even under `--permission off`, and validate stored auth state and credentials in `ncode profile list` so logged-out or corrupt profiles are no longer shown as signed in.
+- Based on MCode 0.8.0 (with selected 0.8.3 `mcode-tools`, skill, and ACP updates) and Pi 1.8.0.
+
 ## 0.4.1 · 2026-12-05
 
 - Resolve and cache the MiniMax account identity in the background daemon (`ncoded`) so installed official plugins (such as `image-generation`, `excel`, `pdf`, `word`, and `video-creater`), account-scoped connectors, and prompt configuration load automatically at startup, keep working across OAuth token refreshes within the same login, reset cleanly on account switches or logout, and retry automatically after transient network errors. Also preserve verified account identity across same-login token refreshes when running with `--no-daemon`.

@@ -1,5 +1,14 @@
 # Ncode 更新日志
 
+## 0.4.2 · 2026-12-05
+
+- 将 ACP 模型发现与切换能力对齐 MiniMax Code 0.8.3：新增 `session/set_model`，在会话创建、加载、恢复、分叉与切换模型响应中返回完整的 `models` 载荷（`currentModelId` 与 `availableModels`），在 `models` 与 `configOptions` 中统一输出规范化的 `<providerId>/<modelId>[#<variant>]` 标识，折叠冗余的单变体后缀，并支持 `thinkingEffort` / `effort` / `thought_level` 别名，同时在输入端保持对旧版 `m:...` 与无歧义简写模型 ID 的兼容解析。
+- 将内置 `mcode-tools` 从 `0.0.4` 升级至 `0.0.6`（提取自锁定的 `@minimax-ai/code@0.8.3` 包），并移植经验证可用的 MiniMax Code 0.8.3 内置技能（`skill-management` 与 `windows-tool-bootstrap`），同步更新 `mcode-tools-master`、`skill-creator` 与 `visual-page` 以适配 Ncode 工具与超时参数。
+- 修复后台守护进程（`ncoded`）云端目录请求缺少产品 `appVersion` 的问题，恢复完整官方插件目录（含 `browser-use` 等官方插件），并将内置 `mcode-tools` 的启动错误接入生命周期日志。
+- 完善守护进程模式下的按调用与按会话隔离：将 `--ptc` 与 `/ptc on|off` 限制在单个会话内生效（并由分叉、`/btw`、子代理与后台任务继承），不再修改全局守护进程状态；为无头 `exec --permission smart|full|off` 绑定会话级权限模式；并在传入系统提示词覆盖或显式 `exec --config` 时自动切换至 `--no-daemon`。
+- 增强权限准确性与安全防护：为会话谱系自身的外部化后台任务输出日志自动授予只读权限，消除多余提示（同时阻止跨会话读取）；将无扩展名的 SSH 私钥（`id_rsa`、`id_dsa`、`id_ecdsa`、`id_ed25519`）归类为不可绕过的凭据文件（保留 `*.pub` 可读）；即使在 `--permission off` 下也保护根目录与各代理的 `permission.json` 规则文件不被写入；并在 `ncode profile list` 中校验本地认证状态与凭据，避免已退出或损坏的配置仍显示为已登录。
+- 基于 MCode 0.8.0（含精选的 0.8.3 `mcode-tools`、技能与 ACP 更新），内置 Pi 1.8.0。
+
 ## 0.4.1 · 2026-12-05
 
 - 在后台守护进程（`ncoded`）中解析并缓存 MiniMax 账号身份，使已安装的官方插件（如 `image-generation`、`excel`、`pdf`、`word` 与 `video-creater`）、按账号隔离的连接器以及提示词配置在启动时自动加载，在同一登录会话的 OAuth 令牌刷新期间保持可用，在切换账号或退出登录时干净重置，并在临时网络故障后自动重试；同时在 `--no-daemon` 模式下于同一登录的令牌刷新时保留已验证身份。
