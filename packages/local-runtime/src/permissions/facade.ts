@@ -85,6 +85,7 @@ import type { MetricsClient } from '../common/metrics.js';
 import { logger } from '../common/logger.js';
 import { readLocalPermissionMode, type LocalPermissionMode } from '../api/host-helpers.js';
 import { isStricterPermissionMode } from './mode-strictness.js';
+import type { LocalSessionPermissionMode } from './session-permission-mode-port.js';
 import { applyAskGate } from './ask-gate.js';
 import { selectMatchingRule } from './rule-match.js';
 import {
@@ -112,7 +113,7 @@ function readPermissionPolicyOwner(value: unknown): 'engine' | 'core' {
  */
 function resolveSessionAnchoredPermissionMode(input: {
   pluginMode?: string;
-  sessionMode?: 'default' | 'auto' | 'bypassPermissions';
+  sessionMode?: LocalSessionPermissionMode;
   override?: PermissionMode;
   configMode: LocalPermissionMode;
   sessionId?: string;
@@ -497,7 +498,7 @@ export interface LocalPermissionCheckParams {
    * capabilities seam when the Session has a registry entry. When present it
    * anchors the decision: the plugin-hook mode applies only if stricter.
    */
-  sessionPermissionMode?: 'default' | 'auto' | 'bypassPermissions';
+  sessionPermissionMode?: LocalSessionPermissionMode;
 }
 
 interface WindowsHardSafetyResult {

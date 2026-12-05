@@ -6,6 +6,7 @@ export {
 } from "./cli-service.js";
 export type {
   AcpPermissionMode,
+  SessionPermissionMode,
   SessionPermissionModeEntry,
   SetModeResult,
 } from "../service/permission/session-permission-mode.js";

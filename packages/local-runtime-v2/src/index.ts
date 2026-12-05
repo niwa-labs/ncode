@@ -7,6 +7,7 @@ export {
 export {
   createSessionPermissionModeRegistry,
   type AcpPermissionMode,
+  type SessionPermissionMode,
   type SessionPermissionModeEntry,
   type SessionPermissionModeRegistry,
   type SetModeError,

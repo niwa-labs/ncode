@@ -69,6 +69,28 @@ describe('hosted permission seam per-session mode chain (§2.4 / S0-7)', () => {
       expect.objectContaining({ permissionModeOverride: 'default', sessionPermissionMode: 'bypassPermissions' }),
     );
   });
+
+  it('supports off as a session-bound mode and still lets stricter caller overrides tighten it', async () => {
+    const entries = new Map<string, LocalSessionPermissionModeEntry>([
+      ['s-off', { mode: 'off', locked: false, origin: 'new-explicit' }],
+    ]);
+    const { capabilities, checkPermission } = harness('default', entries);
+    await capabilities.decisions.check({ ...ask, sessionId: 's-off' });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ permissionModeOverride: 'off', sessionPermissionMode: 'off' }),
+    );
+    await capabilities.decisions.check({
+      ...ask,
+      sessionId: 's-off',
+      permissionMode: 'bypassPermissions',
+    });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        permissionModeOverride: 'bypassPermissions',
+        sessionPermissionMode: 'off',
+      }),
+    );
+  });
 });
 
 describe('hosted permission seam bypass-immune passthrough (§3 review gaps)', () => {

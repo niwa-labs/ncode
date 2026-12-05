@@ -11,9 +11,10 @@
  */
 
 export type AcpPermissionMode = 'default' | 'auto' | 'bypassPermissions';
+export type SessionPermissionMode = AcpPermissionMode | 'off';
 
 export interface SessionPermissionModeEntry {
-  mode: AcpPermissionMode;
+  mode: SessionPermissionMode;
   /** True after the first accepted Turn since new/load; `set` then refuses changes. */
   locked: boolean;
   origin:
@@ -26,8 +27,8 @@ export interface SessionPermissionModeEntry {
 }
 
 export type SetModeError =
-  | { code: 'locked'; currentValue: AcpPermissionMode }
-  | { code: 'turn_active'; currentValue: AcpPermissionMode };
+  | { code: 'locked'; currentValue: SessionPermissionMode }
+  | { code: 'turn_active'; currentValue: SessionPermissionMode };
 
 export type SetModeResult =
   | { ok: true }
@@ -38,11 +39,11 @@ export interface SessionPermissionModeRegistry {
   /** new/load: sets the mode and lifts the lock; `turn_active` when a Turn runs and the mode differs. */
   bind(
     sessionId: string,
-    mode: AcpPermissionMode,
+    mode: SessionPermissionMode,
     origin: SessionPermissionModeEntry['origin'],
   ): SetModeResult;
   /** set_config_option: same mode → no-op ok; another mode while locked → 'locked'. */
-  set(sessionId: string, mode: AcpPermissionMode): SetModeResult;
+  set(sessionId: string, mode: SessionPermissionMode): SetModeResult;
   inherit(childSessionId: string, parentSessionId: string): void;
   /** Idempotent; a missing entry is a no-op. */
   lock(sessionId: string): void;

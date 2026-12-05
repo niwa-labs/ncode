@@ -105,7 +105,7 @@ import type {
 } from "../application/session/process-local-application-contract.js";
 import type { SessionActivityApplication } from "../application/session/activity-application.js";
 import type {
-  AcpPermissionMode,
+  SessionPermissionMode,
   SessionPermissionModeEntry,
   SessionPermissionModeRegistry,
   SetModeResult,
@@ -835,7 +835,7 @@ export class CliService {
    */
   bindSessionPermissionMode(
     sessionId: string,
-    mode: AcpPermissionMode,
+    mode: SessionPermissionMode,
     origin: SessionPermissionModeEntry["origin"],
   ): Promise<SetModeResult> {
     return Promise.resolve(
@@ -849,7 +849,7 @@ export class CliService {
    */
   setSessionPermissionMode(
     sessionId: string,
-    mode: AcpPermissionMode,
+    mode: SessionPermissionMode,
   ): Promise<SetModeResult> {
     return Promise.resolve(
       this.requireSessionPermissionModes().set(sessionId, mode),
@@ -859,7 +859,7 @@ export class CliService {
   /** §2.2 ACP surface: the Session's bound mode, `undefined` without an entry. */
   getSessionPermissionMode(
     sessionId: string,
-  ): Promise<AcpPermissionMode | undefined> {
+  ): Promise<SessionPermissionMode | undefined> {
     return Promise.resolve(
       this.requireSessionPermissionModes().get(sessionId)?.mode,
     );

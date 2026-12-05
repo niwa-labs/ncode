@@ -7,7 +7,7 @@
  * the V2 registry assignable without a cross-package import.
  */
 
-export type LocalSessionPermissionMode = 'default' | 'auto' | 'bypassPermissions';
+export type LocalSessionPermissionMode = 'default' | 'auto' | 'bypassPermissions' | 'off';
 
 export interface LocalSessionPermissionModeEntry {
   mode: LocalSessionPermissionMode;

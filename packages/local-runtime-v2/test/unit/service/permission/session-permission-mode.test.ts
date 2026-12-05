@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createSessionPermissionModeRegistry,
   type AcpPermissionMode,
+  type SessionPermissionMode,
 } from '../../../../src/service/permission/session-permission-mode.js';
 
 function registryWithActiveSessions(active: readonly string[]) {
@@ -142,5 +143,29 @@ describe('session permission-mode registry (§2.1)', () => {
       locked: false,
       origin: 'set-config',
     });
+  });
+
+  it('supports off as a non-ACP SessionPermissionMode with lock and inheritance', () => {
+    const registry = createSessionPermissionModeRegistry();
+    const offMode: SessionPermissionMode = 'off';
+    expect(registry.bind('exec-s1', offMode, 'new-explicit')).toEqual({ ok: true });
+    expect(registry.get('exec-s1')).toEqual({
+      mode: 'off',
+      locked: false,
+      origin: 'new-explicit',
+    });
+    registry.lock('exec-s1');
+    expect(registry.set('exec-s1', 'auto')).toEqual({
+      ok: false,
+      error: { code: 'locked', currentValue: 'off' },
+    });
+    registry.inherit('exec-child', 'exec-s1');
+    expect(registry.get('exec-child')).toEqual({
+      mode: 'off',
+      locked: true,
+      origin: 'inherited',
+    });
+    expect(registry.set('exec-s2', 'off')).toEqual({ ok: true });
+    expect(registry.get('exec-s2')?.mode).toBe('off');
   });
 });
