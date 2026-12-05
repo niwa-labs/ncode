@@ -24,6 +24,7 @@ import {
 } from '../../../src/classifier/dangerous-patterns.js';
 import { PermissionEngine, type ToolPermissionChecker } from '../../../src/engine.js';
 import { createToolPermissionContext } from '../../../src/context.js';
+import { isCredentialFile, isPublicKeyFile } from '../../../src/tools/fs-permission.js';
 import { registerDefaultCheckers } from '../../../src/tools/index.js';
 
 type Mode = 'default' | 'auto' | 'bypassPermissions';
@@ -314,5 +315,69 @@ describe.each(['engine', 'core'] as const)('step 1g category net (policyOwner=%s
     });
     expect(plain.behavior).toBe('ask');
     expect(plain.bypassImmune).toBeUndefined();
+  });
+});
+
+describe('workspace extensionless SSH private keys stay bypass-immune (TLS-1)', () => {
+  it.each(['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'ID_RSA'])(
+    'isCredentialFile classifies %s as a credential file',
+    (name) => {
+      expect(isCredentialFile(`/workspace/${name}`)).toBe(true);
+    },
+  );
+
+  it.each([
+    '/workspace/id_rsa.pub',
+    '/workspace/id_ed25519.pub',
+    '/home/user/.ssh/id_rsa.pub',
+    '/workspace/id_rsa.txt',
+  ])('isCredentialFile ignores public keys and unrelated extensions (%s)', (filePath) => {
+    expect(isCredentialFile(filePath)).toBe(false);
+  });
+
+  it('keeps isPublicKeyFile matching .ssh/*.pub', () => {
+    expect(isPublicKeyFile('/home/user/.ssh/id_rsa.pub')).toBe(true);
+    expect(isPublicKeyFile('/home/user/.ssh/id_rsa')).toBe(false);
+  });
+
+  it.each(['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'])(
+    'read on /workspace/%s returns bypass-immune credentialFile ask in bypassPermissions',
+    (name) => {
+      const engine = realEngine();
+      for (const policyOwner of ['engine', 'core'] as const) {
+        const decision = engine.checkPermission(
+          'read',
+          { path: `/workspace/${name}` },
+          contextFor('bypassPermissions'),
+          { policyOwner },
+        );
+        expect(decision.behavior).toBe('ask');
+        expect(decision.bypassImmune).toBe(true);
+        expect(decision.reason).toMatchObject({
+          type: 'safetyCheck',
+          category: 'credentialFile',
+          classifierApprovable: true,
+        });
+      }
+    },
+  );
+
+  it('keeps workspace *.pub reads allowed and .ssh *.pub out of credentialFile', () => {
+    const engine = realEngine();
+    const workspacePub = engine.checkPermission(
+      'read',
+      { path: '/workspace/id_rsa.pub' },
+      contextFor('bypassPermissions'),
+      { policyOwner: 'engine' },
+    );
+    expect(workspacePub.behavior).toBe('allow');
+
+    const sshPub = engine.checkPermission(
+      'read',
+      { path: '/home/user/.ssh/id_rsa.pub' },
+      contextFor('bypassPermissions'),
+      { policyOwner: 'engine' },
+    );
+    expect(sshPub.reason).not.toMatchObject({ category: 'credentialFile' });
   });
 });

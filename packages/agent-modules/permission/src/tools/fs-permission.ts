@@ -360,6 +360,14 @@ export function isSensitiveGitFile(filePath: string): boolean {
 /** File extensions that always indicate private key / keystore files */
 const CREDENTIAL_EXTENSIONS: ReadonlySet<string> = new Set(['.p12', '.pfx', '.keystore', '.jks']);
 
+/** Extensionless SSH private key basenames (excludes `*.pub` public keys). */
+const SSH_PRIVATE_KEY_BASENAMES: ReadonlySet<string> = new Set([
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+]);
+
 /** Keywords in filename that distinguish private keys from public certs */
 const PRIVATE_KEY_INDICATORS: ReadonlyArray<string> = ['private', 'priv', 'key'];
 
@@ -383,6 +391,7 @@ const KEY_EXTENSION_PRIVATE_INDICATORS: ReadonlyArray<string> = [
 /**
  * Check if a file is a credential/private-key file based on extension and name.
  *
+ * - `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` → always flagged (excludes `*.pub`)
  * - `.p12`, `.pfx`, `.keystore`, `.jks` → always flagged
  * - `.key` → only flagged when the filename looks like key material
  *   (`server.key`, `private.key`, `ssh.key`, etc.)
@@ -393,6 +402,10 @@ export function isCredentialFile(filePath: string): boolean {
   if (isPublicKeyFile(filePath)) return false;
 
   const basename = path.basename(filePath).toLowerCase();
+  if (SSH_PRIVATE_KEY_BASENAMES.has(basename)) {
+    return true;
+  }
+
   const ext = path.extname(basename);
 
   if (CREDENTIAL_EXTENSIONS.has(ext)) {
