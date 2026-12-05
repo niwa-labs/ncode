@@ -232,8 +232,8 @@ describe('3.6 immune-headless-fail-closed', () => {
 // ---------------------------------------------------------------------------
 
 describe('3.7 private-runtime-data-immune', () => {
-  it.each(['default', 'bypassPermissions'] as const)(
-    'editing the global permission.json asks bypass-immune in %s',
+  it.each(['default', 'bypassPermissions', 'off'] as const)(
+    'editing the global permission.json is hard-denied in %s (TLS-3)',
     async (permissionMode) => {
       const { facade, dataDir } = freshFacade({ permissionMode });
       try {
@@ -241,33 +241,35 @@ describe('3.7 private-runtime-data-immune', () => {
           toolName: 'edit',
           input: { file_path: path.join(dataDir, 'permission.json') },
         });
-        expect(result.behavior).toBe('ask');
-        expect(result.bypassImmune).toBe(true);
-        expect(result.reason).toMatch(/private runtime data/i);
+        expect(result.behavior).toBe('deny');
+        expect(result.reason).toMatch(/local hard safety policy blocked/i);
       } finally {
         cleanup(dataDir);
       }
     },
   );
 
-  it('editing the agent-scoped permission.json asks bypass-immune in bypass', async () => {
-    const { facade, dataDir } = freshFacade({
-      permissionMode: 'bypassPermissions',
-    });
-    try {
-      const result = await facade.checkPermission({
-        toolName: 'edit',
-        agentName: 'fixture-agent',
-        input: {
-          file_path: path.join(dataDir, 'agents', 'fixture-agent', 'permission.json'),
-        },
+  it.each(['bypassPermissions', 'off'] as const)(
+    'editing the agent-scoped permission.json is hard-denied in %s (TLS-3)',
+    async (permissionMode) => {
+      const { facade, dataDir } = freshFacade({
+        permissionMode,
       });
-      expect(result.behavior).toBe('ask');
-      expect(result.bypassImmune).toBe(true);
-    } finally {
-      cleanup(dataDir);
-    }
-  });
+      try {
+        const result = await facade.checkPermission({
+          toolName: 'edit',
+          agentName: 'fixture-agent',
+          input: {
+            file_path: path.join(dataDir, 'agents', 'fixture-agent', 'permission.json'),
+          },
+        });
+        expect(result.behavior).toBe('deny');
+        expect(result.reason).toMatch(/local hard safety policy blocked/i);
+      } finally {
+        cleanup(dataDir);
+      }
+    },
+  );
 
   it('writing other runtime state (config.yaml) asks bypass-immune in bypass', async () => {
     const { facade, dataDir } = freshFacade({
@@ -286,7 +288,7 @@ describe('3.7 private-runtime-data-immune', () => {
   });
 
   it.each(['engine', 'core'] as const)(
-    'acceptEdits bare edit allow does not cover permission.json (%s owner)',
+    'acceptEdits bare edit allow does not cover config.yaml or permission.json (%s owner)',
     async (policyOwner) => {
       const { facade, dataDir } = freshFacade({ permissionMode: 'acceptEdits', policyOwner });
       const outside = mkdtempSync(path.join(tmpdir(), 'aa-bypass-immune-outside-'));
@@ -296,10 +298,16 @@ describe('3.7 private-runtime-data-immune', () => {
 
         const guarded = await facade.checkPermission({
           toolName: 'edit',
-          input: { file_path: path.join(dataDir, 'permission.json') },
+          input: { file_path: path.join(dataDir, 'config.yaml') },
         });
         expect(guarded.behavior).toBe('ask');
         expect(guarded.bypassImmune).toBe(true);
+
+        const denied = await facade.checkPermission({
+          toolName: 'edit',
+          input: { file_path: path.join(dataDir, 'permission.json') },
+        });
+        expect(denied.behavior).toBe('deny');
 
         // Controls: the bare allow still covers an ordinary out-of-workspace
         // edit, and the memory whitelist is untouched.
@@ -428,10 +436,15 @@ describe('3.8 immune-skips-classifier', () => {
     try {
       const result = await facade.checkPermission({
         toolName: 'edit',
-        input: { file_path: path.join(dataDir, 'permission.json') },
+        input: { file_path: path.join(dataDir, 'config.yaml') },
       });
       expect(result.behavior).toBe('ask');
       expect(result.bypassImmune).toBe(true);
+      const denied = await facade.checkPermission({
+        toolName: 'edit',
+        input: { file_path: path.join(dataDir, 'permission.json') },
+      });
+      expect(denied.behavior).toBe('deny');
       expect(classify).not.toHaveBeenCalled();
     } finally {
       resetPermissionHostForTesting();

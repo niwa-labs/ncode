@@ -40,6 +40,7 @@ const SERVICE_STATE_DIRECTORIES: ReadonlySet<string> = new Set([
 const SERVICE_STATE_FILES: ReadonlySet<string> = new Set([
   'local-runtime.auth.json',
   'codex-auth.json',
+  'permission.json',
 ]);
 
 /** First-level database files, besides any `*.sqlite` / `*.db` side file. */
@@ -325,13 +326,24 @@ function candidatePaths(
   return relativeBases.filter((base) => Boolean(base)).map((base) => path.resolve(base, expanded));
 }
 
+function matchesServiceFileName(segment: string, expected: string): boolean {
+  return /[*?[]/.test(segment)
+    ? globToRegExp(segment).test(expected)
+    : segment.toLowerCase() === expected;
+}
+
 function isProtectedServiceName(segments: readonly string[]): boolean {
   const [first] = segments;
   if (!first) return false;
 
   if (/[*?[]/.test(first)) {
     const pattern = globToRegExp(first);
-    return SERVICE_STATE_NAMES.some((name) => pattern.test(name));
+    if (SERVICE_STATE_NAMES.some((name) => pattern.test(name))) return true;
+    return (
+      segments.length === 3 &&
+      pattern.test('agents') &&
+      matchesServiceFileName(segments[2]!, 'permission.json')
+    );
   }
 
   const name = first.toLowerCase();
@@ -339,6 +351,9 @@ function isProtectedServiceName(segments: readonly string[]): boolean {
     return !V2_WRITABLE_PREFIXES.some((prefix) =>
       prefix.every((segment, index) => segments[index + 1]?.toLowerCase() === segment),
     );
+  }
+  if (name === 'agents' && segments.length === 3) {
+    return matchesServiceFileName(segments[2]!, 'permission.json');
   }
   return (
     SERVICE_STATE_DIRECTORIES.has(name) ||

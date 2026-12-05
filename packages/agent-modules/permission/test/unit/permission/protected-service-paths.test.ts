@@ -62,6 +62,11 @@ describe('isProtectedServicePath', () => {
     ['credentials', 'credentials/agent/platform.json'],
     ['the runtime auth context', 'local-runtime.auth.json'],
     ['the codex auth file', 'codex-auth.json'],
+    ['the rule store', 'permission.json'],
+    ['an agent rule store', 'agents/worker/permission.json'],
+    ['an agent rule store glob', 'agents/*/permission.json'],
+    ['an agent rule store filename glob', 'agents/worker/perm*.json'],
+    ['a globbed agents segment targeting permission.json', 'agent*/worker/permission.json'],
     ['a known database', 'runtime-state.sqlite'],
     ['its write-ahead log', 'runtime-state.sqlite-wal'],
     ['the legacy database', 'sqlite.db'],
@@ -75,7 +80,14 @@ describe('isProtectedServicePath', () => {
   });
 
   it('matches names without regard to case', () => {
-    for (const relativePath of ['V2/sessions/x', 'Auth/prod/x', 'SQLite.DB', 'STATE.Sqlite-WAL']) {
+    for (const relativePath of [
+      'V2/sessions/x',
+      'Auth/prod/x',
+      'SQLite.DB',
+      'STATE.Sqlite-WAL',
+      'PERMISSION.JSON',
+      'Agents/worker/Permission.JSON',
+    ]) {
       expect(isProtectedServicePath(dataDir, path.join(dataDir, relativePath))).toBe(true);
     }
   });
@@ -91,10 +103,11 @@ describe('isProtectedServicePath', () => {
     ['memory', 'memory/MEMORY.md'],
     ['plans', 'plans/plan.md'],
     ['an agent workspace', 'agents/worker/workspace/report.txt'],
+    ['an agent workspace permission.json copy', 'agents/worker/workspace/permission.json'],
     ['an agent skill', 'agents/worker/skills/x/SKILL.md'],
     ['a session default workspace', 'sessions/session-a/workspace/report.txt'],
     ['the config file', 'config.yaml'],
-    ['the rule store', 'permission.json'],
+    ['a nested permission.json outside agents/<name>', 'notes/permission.json'],
     ['a nested credential path', '.aws/credentials'],
     ['a database name below the first level', 'skills/worker/sqlite.db'],
     ['an auth file name below the first level', 'notes/local-runtime.auth.json'],
