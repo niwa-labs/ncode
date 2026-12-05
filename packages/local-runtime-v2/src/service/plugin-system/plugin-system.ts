@@ -119,6 +119,7 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
   private publicationCompletion: Promise<void> | undefined;
   private fullSyncTask: Promise<void> | undefined;
   private fullSyncScopeKey = '';
+  private fullSyncLoginEpoch = '';
   private fullSyncForcesPublication = false;
   private readonly officialRecovery: OfficialPluginRecovery;
   private readonly mcpDiscovery: PluginMcpDiscoveryScheduler;
@@ -133,6 +134,7 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
     | { readonly scopeKey: string; readonly operation: Promise<void> }
     | undefined;
   private desiredScopeKey = '';
+  private desiredLoginEpoch = '';
   private pendingMiniAppScopeRetirement: PluginSnapshot | undefined;
   private reservations: PluginCapabilityReservations = {
     skillNames: [],
@@ -341,6 +343,8 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
     if (scopeKey(scope) !== this.desiredScopeKey) {
       this.activateScopeBoundary(scope);
       this.scheduleCachedRestore(false);
+    } else if (scope) {
+      this.desiredLoginEpoch = this.readLoginEpoch();
     }
     const requestedScopeKey = scopeKey(this.readScope());
     this.officialRecovery.cancelDelay();
@@ -364,9 +368,16 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
 
   captureOfficialScope(): PluginRepositoryScope | undefined {
     const scope = this.readScope();
+    const loginEpoch = scope ? this.readLoginEpoch() : '';
     if (scopeKey(scope) !== this.desiredScopeKey) {
       this.activateScopeBoundary(scope);
       this.scheduleCachedRestore(true);
+    } else if (scope && loginEpoch && loginEpoch !== this.desiredLoginEpoch) {
+      this.desiredLoginEpoch = loginEpoch;
+      this.marketplacePreview.invalidate();
+      if (this.options.officialReconciler) {
+        settleInBackground(ignoreFailure(this.synchronizeOfficialState()));
+      }
     }
     return scope ? { ...scope } : undefined;
   }
@@ -638,7 +649,9 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
   private async initializeOnce(): Promise<void> {
     try {
       assertPluginSystemPublicationAttached(Boolean(this.publicationPort));
-      this.desiredScopeKey = scopeKey(this.readScope());
+      const initialScope = this.readScope();
+      this.desiredScopeKey = scopeKey(initialScope);
+      this.desiredLoginEpoch = initialScope ? this.readLoginEpoch() : '';
       await this.localDirectoryWatcher.start();
       this.scheduleCachedRestore(true);
       this.initialization.resolve();
@@ -750,10 +763,12 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
   ): Promise<void> {
     const scope = this.readScope();
     const requestedScopeKey = scopeKey(scope);
+    const requestedLoginEpoch = scope ? this.readLoginEpoch() : '';
     if (this.fullSyncTask) {
       if (
         trigger !== 'recovery' &&
         this.fullSyncScopeKey === requestedScopeKey &&
+        this.fullSyncLoginEpoch === requestedLoginEpoch &&
         (!forcePublication || this.fullSyncForcesPublication)
       ) {
         return this.fullSyncTask;
@@ -768,6 +783,7 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
     );
     const completion = this.completeFullSync(operation);
     this.fullSyncScopeKey = requestedScopeKey;
+    this.fullSyncLoginEpoch = requestedLoginEpoch;
     this.fullSyncForcesPublication = forcePublication;
     this.fullSyncTask = completion;
     return completion;
@@ -822,6 +838,7 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
     } finally {
       this.fullSyncTask = undefined;
       this.fullSyncScopeKey = '';
+      this.fullSyncLoginEpoch = '';
       this.fullSyncForcesPublication = false;
     }
   }
@@ -980,6 +997,7 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
     this.officialRecovery.scopeChanged();
     this.mcpDiscovery.scopeChanged();
     this.desiredScopeKey = scopeKey(scope);
+    this.desiredLoginEpoch = scope ? this.readLoginEpoch() : '';
     this.lastCachedRestoreScopeKey = '';
     this.snapshotPreparationRevision += 1;
     this.marketplacePreview.invalidate();
@@ -1201,6 +1219,10 @@ export class PluginSystem implements AgentHostTurnCapabilityProvider {
     const deployment = this.options.deploymentGetter().trim();
     if (!principalId || !deployment) return undefined;
     return { principalId, deployment };
+  }
+
+  private readLoginEpoch(): string {
+    return this.options.authContextGetter()?.loginEpoch?.trim() ?? '';
   }
 
   runExclusive<T>(operation: () => Promise<T>): Promise<T> {

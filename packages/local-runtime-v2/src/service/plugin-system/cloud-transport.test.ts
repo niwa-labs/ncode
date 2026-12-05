@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginSystemCloudTransport, PluginSystemCloudTransportError } from './cloud-transport.js';
 import { writeFileChunkFully } from './file-chunk-writer.js';
+import { initializePluginService } from './initialize.js';
+import { PluginSystem } from './plugin-system.js';
 
 // The transport is shared by the Plugin registry and Connector app clients.
 const roots: string[] = [];
@@ -365,5 +367,148 @@ describe('PluginSystemCloudTransport', () => {
           authContextGetter: () => undefined,
         }),
     ).toThrow(PluginSystemCloudTransportError);
+  });
+
+  it('forwards authContextInvalidator from initializePluginService on 401 and retries with refreshed token', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'plugin-init-refresh-'));
+    roots.push(root);
+    let currentAuth = {
+      accessToken: 'tok-old',
+      realUserID: 'uid-1',
+      loginEpoch: 'ep-1',
+    };
+    const seenAuthHeaders: Array<string | null> = [];
+    const seenUserIds: Array<string | null> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/minimax-cloud/api/v1/plugins/full-state')) {
+        const header = new Headers(init?.headers).get('authorization');
+        seenAuthHeaders.push(header);
+        seenUserIds.push(url.searchParams.get('user_id'));
+        if (header === 'Bearer tok-old') {
+          return new Response(JSON.stringify({ error: 'expired' }), { status: 401 });
+        }
+        return Response.json({ runtime_enabled: true, installations: [], effective_plugins: [] });
+      }
+      return Response.json({ plugins: [], has_more: false });
+    });
+    const authContextInvalidator = vi.fn(async (rejectedToken?: string, loginEpoch?: string) => {
+      expect(rejectedToken).toBe('tok-old');
+      expect(loginEpoch).toBe('ep-1');
+      currentAuth = { accessToken: 'tok-new', realUserID: 'uid-1', loginEpoch: 'ep-1' };
+    });
+    const emptyQuery = {
+      from: () => emptyQuery,
+      where: () => emptyQuery,
+      orderBy: () => emptyQuery,
+      all: () => [],
+      get: () => undefined,
+      values: () => emptyQuery,
+      onConflictDoUpdate: () => emptyQuery,
+      run: () => ({ changes: 0 }),
+    };
+    const service = initializePluginService(
+      {
+        dataDir: root,
+        database: {
+          select: () => emptyQuery,
+          insert: () => emptyQuery,
+          delete: () => emptyQuery,
+          transaction: <T>(fn: (tx: unknown) => T) => fn({
+            select: () => emptyQuery,
+            insert: () => emptyQuery,
+            delete: () => emptyQuery,
+          }),
+        } as never,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        authContextGetter: () => currentAuth,
+        authContextInvalidator,
+        fetchImpl,
+        appVersion: '0.4.2',
+        metrics: { counter: vi.fn(), histogram: vi.fn(), gauge: vi.fn() } as never,
+        mcp: {
+          getRuntimeNameRegistry: () => undefined,
+          onDidChangeServers: () => () => undefined,
+          listServers: async () => [],
+        } as never,
+        skill: {
+          listSkills: async () => ({ skills: [] }),
+          listRuntimeSkills: async () => ({ skills: [] }),
+        } as never,
+        listReservations: async () => ({ skillNames: [], mcpServerNames: [], toolNames: [] }),
+        standaloneSkillIdentities: async () => ({ names: new Set(), sourceUrls: new Set() }),
+      },
+      {
+        attach: () => ({
+          tryPublish: (work) => work(),
+        }),
+      },
+    );
+    try {
+      await service.ready();
+      await service.plugin.refresh();
+      expect(authContextInvalidator).toHaveBeenCalledTimes(1);
+      expect(seenAuthHeaders[0]).toBe('Bearer tok-old');
+      expect(seenAuthHeaders).toContain('Bearer tok-new');
+      expect(seenUserIds.every((uid) => uid === 'uid-1')).toBe(true);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it('re-syncs official plugins on same-principal loginEpoch rotation (A1 -> A2)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'plugin-system-relogin-'));
+    roots.push(root);
+    let currentAuth = {
+      accessToken: 'tok-a1',
+      realUserID: 'uid-alice',
+      loginEpoch: 'ep-a1',
+    };
+    const reconciledTokens: string[] = [];
+    const system = new PluginSystem({
+      dataDir: root,
+      officialCacheRoot: join(root, 'official'),
+      repository: {
+        listOfficialInstallations: () => [],
+        listEnabledOfficialInstallations: () => [],
+        readOfficialState: () => ({ runtimeEnabled: true, installations: [] }),
+        isLocalPluginEnabled: () => true,
+        setLocalPluginEnabled: () => undefined,
+      } as never,
+      authContextGetter: () => currentAuth,
+      deploymentGetter: () => 'cn-prod',
+      listReservations: async () => ({ skillNames: [], mcpServerNames: [], toolNames: [] }),
+      officialReconciler: {
+        reconcile: async () => {
+          reconciledTokens.push(currentAuth.accessToken);
+          return false;
+        },
+      },
+      localDirectoryWatcherFactory: () => ({
+        start: async () => undefined,
+        whenIdle: async () => undefined,
+        close: () => undefined,
+      }),
+    });
+    system.attachPublicationPort({
+      tryPublish: (work) => work(),
+    });
+    try {
+      await system.initialize();
+      await vi.waitFor(() => expect(reconciledTokens).toEqual(['tok-a1']));
+
+      // Same-epoch token rotation does not trigger a duplicate full-state sync.
+      currentAuth = { accessToken: 'tok-a1-refreshed', realUserID: 'uid-alice', loginEpoch: 'ep-a1' };
+      system.authContextChanged();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(reconciledTokens).toEqual(['tok-a1']);
+
+      // Fresh loginEpoch for the SAME principal triggers a new full-state sync.
+      currentAuth = { accessToken: 'tok-a2', realUserID: 'uid-alice', loginEpoch: 'ep-a2' };
+      system.authContextChanged();
+      await vi.waitFor(() => expect(reconciledTokens).toEqual(['tok-a1', 'tok-a2']));
+    } finally {
+      await system.dispose();
+    }
   });
 });

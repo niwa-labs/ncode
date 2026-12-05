@@ -75,6 +75,7 @@ export interface PluginServiceMetrics {
 interface PluginSystemAuthContext {
   readonly accessToken?: string;
   readonly realUserID?: string;
+  readonly loginEpoch?: string;
   readonly authState?: "pending" | "authenticated" | "logged_out";
 }
 
@@ -267,6 +268,10 @@ export interface PluginServiceCompatibility {
   readonly database: AppDb;
   readonly logger: PluginServiceLogger;
   readonly authContextGetter: () => PluginSystemAuthContext | undefined;
+  readonly authContextInvalidator?: (
+    rejectedAccessToken?: string,
+    loginEpoch?: string,
+  ) => void | Promise<void>;
   /** Config `plugins` policy: names that must not load, and official-only mode. */
   readonly pluginPolicy?: () => PluginPolicy | undefined;
   readonly fetchImpl: typeof fetch;

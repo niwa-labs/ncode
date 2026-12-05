@@ -82,6 +82,9 @@ export function initializePluginService(
     baseUrl: resolveCloudBaseUrl(),
     fetchImpl: compatibility.fetchImpl,
     authContextGetter: compatibility.authContextGetter,
+    ...(compatibility.authContextInvalidator
+      ? { authContextInvalidator: compatibility.authContextInvalidator }
+      : {}),
     appVersion: compatibility.appVersion,
     previewSecret: process.env.PREVIEW_SECRET,
     lane: process.env.MAVIS_PLUGIN_CLOUD_LANE,

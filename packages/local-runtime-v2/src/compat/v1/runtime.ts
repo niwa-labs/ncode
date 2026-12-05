@@ -663,6 +663,9 @@ export function createV1RuntimeCompatibility(
         plugin: {
           dataDir: host.dataDir,
           authContextGetter: options.authContextGetter ?? (() => undefined),
+          ...(options.authContextInvalidator
+            ? { authContextInvalidator: options.authContextInvalidator }
+            : {}),
           fetchImpl: options.fetchImpl ?? globalThis.fetch,
           ...(options.appVersion ? { appVersion: options.appVersion } : {}),
           metrics: host.metricsClient,
