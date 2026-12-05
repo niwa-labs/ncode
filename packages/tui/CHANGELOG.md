@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.4.4 · 2026-12-05
+
+- Publish all 0.4.3 fixes and the offline scenario test suite as 0.4.4 to keep existing release tags immutable; v0.4.3 was not published to npm after automated secret scanning flagged synthetic OAuth token placeholders in the offline tests.
+- Add narrow allowlist entries to the secret-scanner configuration for those four synthetic test placeholders, with no runtime changes from 0.4.3.
+- Based on MCode 0.8.0 (with selected 0.8.3 `mcode-tools`, skill, and ACP updates) and Pi 1.8.0.
+
 ## 0.4.3 · 2026-12-05
 
 - Protect hardware-backed and legacy SSH private keys (`id_ecdsa_sk`, `id_ed25519_sk`, `id_xmss`, `identity`) under bypass mode so reading them still requires confirmation, while keeping corresponding `.pub` public keys (including `identity.pub`) readable. Forking a session (including via ACP) now inherits the parent session's permission mode and post-turn lock state instead of falling back to the default auto mode.
