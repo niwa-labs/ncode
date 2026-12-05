@@ -72,6 +72,10 @@ interface ForkServiceDependencies {
   readonly sessionToolPolicy?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /** Forked and side Sessions inherit the source Session's PTC override. */
+  readonly sessionPtcModes?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+  };
   readonly worktree?: Pick<ForkWorktreePort, 'prepare' | 'probe' | 'cleanup'>;
   readonly sessionDataVersion: number;
 }
@@ -528,6 +532,7 @@ export class ForkService {
     // The registry's inherit is monotonic, so a child the client already
     // narrowed keeps the narrower set.
     this.deps.sessionToolPolicy?.inherit(result.child.sessionId, input.sourceSessionId);
+    this.deps.sessionPtcModes?.inherit(result.child.sessionId, input.sourceSessionId);
     return result;
   }
 

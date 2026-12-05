@@ -528,6 +528,7 @@ async function createLocalRuntimeHostV2Internal(
       // read the SAME instance the Turn system locks and the CliService
       // binds. V1-only hosts keep it unset (process mode everywhere).
       v1.apiHost.sessionPermissionModes = ownerRuntime.services.sessionPermissionModes;
+      v1.apiHost.sessionPtcModes = ownerRuntime.services.sessionPtcModes;
     }
     const cliService = ownerRuntime
       ? createCliService({

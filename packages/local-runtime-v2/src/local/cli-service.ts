@@ -119,6 +119,7 @@ import type {
   SessionContextStrategyEntry,
   SessionContextStrategyRegistry,
 } from "../service/turn-system/context-structurer/index.js";
+import type { SessionPtcModeRegistry } from "../service/turn-system/agent-host/codemode-gate.js";
 import type { StorageSmartCleanupPort } from "../background-runtime.js";
 import { validateProtectedSessionIds } from "../infra/storage-retention/index.js";
 
@@ -142,6 +143,8 @@ export interface CliServiceOptions {
   readonly sessionToolPolicy?: SessionToolPolicyRegistry;
   /** Per-session context-strategy registry (`contextMode` + `stages`). */
   readonly sessionContextStrategies?: SessionContextStrategyRegistry;
+  /** Per-session PTC override registry (`--ptc` / `/ptc`). */
+  readonly sessionPtcModes?: SessionPtcModeRegistry;
   /** Manual storage retention & smart cleanup surface (process-local, no HTTP). */
   readonly storageSmartCleanup?: StorageSmartCleanupPort;
 }
@@ -157,6 +160,7 @@ export type {
 export class CliService {
   private fallbackPtcOverride?: boolean;
   private fallbackPtcLaunchOverride = false;
+  private readonly fallbackSessionPtcModes = new Map<string, boolean>();
 
   constructor(private readonly options: CliServiceOptions) {}
 
@@ -1050,6 +1054,35 @@ export class CliService {
       this.fallbackPtcLaunchOverride = true;
     }
     return enabled;
+  }
+
+  /** Returns the explicit per-session PTC override, or `undefined` when unset. */
+  async getSessionPtcMode(sessionId: string): Promise<boolean | undefined> {
+    if (this.options.sessionPtcModes) {
+      return this.options.sessionPtcModes.get(sessionId);
+    }
+    return this.fallbackSessionPtcModes.get(sessionId);
+  }
+
+  /**
+   * Sets or clears a session-scoped PTC override without mutating daemon-wide
+   * `ptcMode` or `config.yaml`, returning the session's effective enabled state.
+   */
+  async setSessionPtcMode(
+    sessionId: string,
+    enabled: boolean | undefined,
+  ): Promise<boolean> {
+    // Positional `undefined` arrives as `null` over JSON-RPC.
+    const normalized = enabled == null ? undefined : enabled;
+    if (this.options.sessionPtcModes) {
+      this.options.sessionPtcModes.set(sessionId, normalized);
+    } else if (normalized === undefined) {
+      this.fallbackSessionPtcModes.delete(sessionId);
+    } else {
+      this.fallbackSessionPtcModes.set(sessionId, normalized);
+    }
+    if (normalized !== undefined) return normalized;
+    return (await this.getPtcMode()).enabled;
   }
 
   async getAdvisorEnabled(): Promise<boolean> {

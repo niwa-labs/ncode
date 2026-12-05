@@ -44,6 +44,7 @@ import {
   type GlobalInstructions,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
+  type SessionPtcModeRegistry,
   type SystemPromptOverrides,
 } from '../../service/turn-system/index.js';
 import type { AgentSessionPorts } from '../agent/agent-application.js';
@@ -106,6 +107,7 @@ export interface RuntimeSessionCompositionInput {
   readonly sessionToolPolicy?: {
     get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
   };
+  readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
 export function createProductionSessionComposition(
@@ -137,6 +139,7 @@ export function createProductionSessionComposition(
     ...(input.inspector ? { inspector: input.inspector } : {}),
     internalTurnPromptReads: input.internalTurnPromptReads,
     globalInstructions: input.globalInstructions,
+    ...(input.sessionPtcModes ? { sessionPtcModes: input.sessionPtcModes } : {}),
     ...(input.promptSnapshots ? { promptSnapshots: input.promptSnapshots } : {}),
   });
   const product = withAdvisorAgentProduct(rawProduct, {
@@ -174,7 +177,10 @@ export function createProductionSessionComposition(
     logger: input.logger,
   });
   const preparation = createProductionAgentPreparation({
-    configBuilder: product.preparation.configBuilder,
+    configBuilder: {
+      ...product.preparation.configBuilder,
+      ...(input.sessionPtcModes ? { sessionPtcModes: input.sessionPtcModes } : {}),
+    },
     modelResolver: modelSystem.resolver,
     logger: input.logger,
   });

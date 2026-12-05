@@ -9,9 +9,56 @@
  * distinguishable from an owner's explicit `false`.
  */
 export interface CodemodeBetaFlags {
+  readonly ptc?: boolean;
   readonly runCode?: boolean;
   readonly ptcScripts?: boolean;
   readonly ptcStore?: boolean;
+}
+
+/**
+ * In-memory per-session PTC override registry owned by the runtime process.
+ * Sessions without an entry inherit the process/config `beta` flags so `--ptc`
+ * and `/ptc` on one daemon client never leak `run_code` to sibling sessions.
+ */
+export interface SessionPtcModeRegistry {
+  get(sessionId: string): boolean | undefined;
+  set(sessionId: string, enabled: boolean | undefined): void;
+  inherit(childSessionId: string, parentSessionId: string): void;
+  release(sessionId: string): void;
+}
+
+export function createSessionPtcModeRegistry(): SessionPtcModeRegistry {
+  const entries = new Map<string, boolean>();
+  return {
+    get: (sessionId) => entries.get(sessionId),
+    set: (sessionId, enabled) => {
+      if (enabled === undefined) {
+        entries.delete(sessionId);
+        return;
+      }
+      entries.set(sessionId, enabled);
+    },
+    inherit: (childSessionId, parentSessionId) => {
+      const parent = entries.get(parentSessionId);
+      if (parent === undefined) return;
+      entries.set(childSessionId, parent);
+    },
+    release: (sessionId) => {
+      entries.delete(sessionId);
+    },
+  };
+}
+
+export function resolveSessionCodemodeBeta(
+  beta: CodemodeBetaFlags | undefined,
+  override: boolean | undefined,
+): CodemodeBetaFlags | undefined {
+  if (override === undefined) return beta;
+  return {
+    ...beta,
+    ptc: override,
+    runCode: override,
+  };
 }
 
 export function isRunCodeEnabled(beta: CodemodeBetaFlags | undefined): boolean {

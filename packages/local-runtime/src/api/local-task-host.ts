@@ -31,6 +31,10 @@ export interface LocalTaskRunnerHost extends SubagentTelemetryHost {
   readonly sessionPermissionModes?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /** Per-session PTC override registry: task child Sessions inherit the parent's override. */
+  readonly sessionPtcModes?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+  };
   readonly agentRoutes: {
     createSession(input: {
       agentName?: string;

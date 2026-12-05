@@ -12,9 +12,11 @@ import { isGitRepo } from '../../service/workspace/index.js';
 import {
   isRunCodeEnabled,
   resolveAgentPromptSurface,
+  resolveSessionCodemodeBeta,
   createLocalStaticPromptReader,
   type GlobalInstructions,
   type ProductionAgentProductCapabilities,
+  type SessionPtcModeRegistry,
   type SystemPromptOverrides,
 } from '../../service/turn-system/index.js';
 
@@ -40,6 +42,7 @@ export interface CreateRuntimeAgentProductOptions {
   readonly internalTurnPromptReads: InternalTurnPromptReadRegistry;
   readonly browserUse: BrowserUseService;
   readonly globalInstructions: Pick<GlobalInstructions, 'readForPrompt'>;
+  readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
 /** Decorates product-owned AgentHost capabilities with process-local runtime adapters. */
@@ -78,7 +81,12 @@ export function createRuntimeAgentProduct(
           sessionId: turnInput.session.sessionId,
           turnId: turnInput.turnId,
           surface: resolveAgentPromptSurface(turnInput.session, runtimeOwnerKind),
-          ptc: isRunCodeEnabled(modelConfig.read().beta),
+          ptc: isRunCodeEnabled(
+            resolveSessionCodemodeBeta(
+              modelConfig.read().beta,
+              options.sessionPtcModes?.get(turnInput.session.sessionId),
+            ),
+          ),
           workspaceRoot: turnInput.session.workspaceDir,
           baseTools: base.nativeTools,
           ...(turnInput.allowedExtensionSkillNames === undefined

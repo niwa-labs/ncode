@@ -29,6 +29,10 @@ export {
   type SessionContextStrategyRegistry,
   type SessionContextStrategyStore,
 } from './service/turn-system/context-structurer/index.js';
+export {
+  createSessionPtcModeRegistry,
+  type SessionPtcModeRegistry,
+} from './service/turn-system/agent-host/codemode-gate.js';
 export { switchRootlessV2Generation } from './infra/runtime-owner/rootless-v2-generation.js';
 export {
   disposeHeadlessSessionStorage,

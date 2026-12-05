@@ -83,7 +83,7 @@ export interface NativeLocalTurnToolCatalogOptions {
   }) => Promise<LocalTurnRawToolSources>;
   readonly config?: LocalMcpToolSearchConfig;
   /** Resolved `beta` of the owning conversation config, read per catalog build. */
-  readonly beta?: () => CodemodeBetaFlags | undefined;
+  readonly beta?: (sessionId?: string) => CodemodeBetaFlags | undefined;
   /** Optional PTC script root context resolver for `beta.ptcScripts`. */
   readonly resolvePtcScripts?: (
     input: LocalTurnToolCatalogBuildInput,
@@ -356,7 +356,7 @@ async function buildToolCatalog(
     llmModel: input.llmModel,
     effectivePluginSkills: input.effectivePluginSkills,
     userText: input.userText,
-    ...(options.beta ? { beta: options.beta() } : {}),
+    ...(options.beta ? { beta: options.beta(input.sessionId) } : {}),
     ...(ptcScripts ? { ptcScripts } : {}),
     ...(options.ptcSessionStore ? { ptcSessionStore: options.ptcSessionStore } : {}),
     ...(input.advisorBound && (!policy || policy.allow.has('advisor'))

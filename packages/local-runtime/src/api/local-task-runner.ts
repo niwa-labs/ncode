@@ -112,6 +112,10 @@ export async function runForegroundLocalTask(input: {
       childSession.sessionId,
       input.parentSession.sessionId,
     );
+    input.host.sessionPtcModes?.inherit(
+      childSession.sessionId,
+      input.parentSession.sessionId,
+    );
     await input.host.backgroundTaskService.patch(taskId, {
       status: 'running',
       startedAt: input.host.nowMs(),
@@ -292,6 +296,7 @@ export async function runReactiveForegroundLocalTask(input: {
       ...(taskModelSelection ? { taskModelSelection } : {}),
     });
     input.host.sessionPermissionModes?.inherit(childSession.sessionId, ownerSessionId);
+    input.host.sessionPtcModes?.inherit(childSession.sessionId, ownerSessionId);
     await input.host.backgroundTaskService.patch(taskId, {
       status: 'running',
       startedAt: input.host.nowMs(),

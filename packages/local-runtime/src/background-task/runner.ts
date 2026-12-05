@@ -100,6 +100,10 @@ async function startAdmittedBackgroundLocalTask(
       childSession.sessionId,
       input.parentSession.sessionId,
     );
+    input.host.sessionPtcModes?.inherit(
+      childSession.sessionId,
+      input.parentSession.sessionId,
+    );
     if (shutdownSignal.aborted) {
       return cancelAdmittedTaskSetup({
         input,

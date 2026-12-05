@@ -139,7 +139,12 @@ import type { MessagesFileApiPatcherLogger } from './agent-host/assembly/message
 import { isProductionRuntimeErrorRetryable } from './runtime-error-retry-policy.js';
 import { createTodoCadenceReminderHook } from './execution/reminder/todo-cadence-reminder.js';
 import { createPtcScriptCatalogReminderHook } from './execution/reminder/ptc-script-catalog-reminder.js';
-import { isPtcScriptsEnabled, isPtcStoreEnabled } from './agent-host/codemode-gate.js';
+import {
+  isPtcScriptsEnabled,
+  isPtcStoreEnabled,
+  resolveSessionCodemodeBeta,
+  type SessionPtcModeRegistry,
+} from './agent-host/codemode-gate.js';
 import { PtcSessionStore } from './agent-host/execution/ptc-session-store.js';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -283,6 +288,8 @@ export interface CreateLocalAgentHostOptions<
   readonly sessionToolPolicy?: Pick<SessionToolPolicyRegistry, 'get'>;
   /** Per-session context-strategy registry (`contextMode` + `stages`). */
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
+  /** Per-session PTC override registry overlaid onto `config().beta`. */
+  readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
@@ -642,6 +649,11 @@ export async function createLocalAgentHost<
       },
     },
   });
+  const readSessionBeta = (sessionId?: string) =>
+    resolveSessionCodemodeBeta(
+      options.product.preparation.configBuilder.config().beta,
+      sessionId === undefined ? undefined : options.sessionPtcModes?.get(sessionId),
+    );
   const dependencies = await createNativeAgentHostProductionDependencies({
     sessions: {
       get: (sessionId) => options.sessions.sessions.execution.getExecutionSnapshot(sessionId),
@@ -654,8 +666,8 @@ export async function createLocalAgentHost<
     toolCatalog: {
       ...optionalDesktopHostCapabilities(options.cliProductPolicy),
       // K2: the run_code gate reads the conversation beta per catalog build,
-      // the same fact the profile render turns into the prompt section.
-      beta: () => options.product.preparation.configBuilder.config().beta,
+      // overlaid with any per-session PTC override, matching profile render.
+      beta: (sessionId) => readSessionBeta(sessionId),
       ptcSessionStore,
       resolvePtcScripts: (input) => {
         const config = options.product.preparation.configBuilder.config();
@@ -770,9 +782,9 @@ export async function createLocalAgentHost<
         createSessionIdentityReminderHook(contextUsageAnchor),
         createTodoCadenceReminderHook(contextUsageAnchor),
         createPtcScriptCatalogReminderHook({
-          isEnabled: () =>
+          isEnabled: (sessionId) =>
             !noBuiltinToolsFromEnv(process.env) &&
-            isPtcScriptsEnabled(options.product.preparation.configBuilder.config().beta),
+            isPtcScriptsEnabled(readSessionBeta(sessionId)),
           resolveRootsInput: async (sessionId) => {
             const config = options.product.preparation.configBuilder.config();
             if (!config.dataDir) return undefined;
@@ -803,7 +815,7 @@ export async function createLocalAgentHost<
         // hook's cut reached the canonical history.
         createCompactionContinuationReminderHook({
           renderPtcStoredValues: (sessionId) =>
-            isPtcStoreEnabled(options.product.preparation.configBuilder.config().beta)
+            isPtcStoreEnabled(readSessionBeta(sessionId))
               ? ptcSessionStore.renderCompactionReminder(sessionId)
               : undefined,
         }),

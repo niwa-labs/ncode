@@ -321,6 +321,10 @@ export class LocalRuntimeApiHost {
    * the process permission mode exactly as before).
    */
   public sessionPermissionModes?: LocalSessionPermissionModeRegistry;
+  /** Per-session PTC override registry, late-bound by the V2 runtime for child inheritance. */
+  public sessionPtcModes?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+  };
   /** Read-only projection from the V2 Pin owner for legacy Session responses. */
   public readSessionPinned?: (sessionId: string) => Promise<boolean>;
   /**

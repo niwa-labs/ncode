@@ -204,6 +204,8 @@ import {
   createGoalTurnSubmissionPreparation,
   createLocalAgentHost,
   createSessionLLMRetryEventObserver,
+  createSessionPtcModeRegistry,
+  type SessionPtcModeRegistry,
   abortLocalPluginHookSessionTurn,
   deactivateLocalPluginHooks,
   disposeLocalPluginHookSessions,
@@ -293,6 +295,12 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
    * CliService createSession/sendMessage/set/get, and session deletion.
    */
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
+  /**
+   * Per-session PTC override registry (`--ptc` / `/ptc`):
+   * ONE in-memory instance per runtime process, shared across turn PTC gates,
+   * CliService get/set, child/fork inheritance, and session deletion.
+   */
+  readonly sessionPtcModes: SessionPtcModeRegistry;
   readonly canvas: CanvasService;
   /** Electron-only scheduled execution capability; absent on embedded CLI. */
   readonly cron?: CronService;
@@ -546,6 +554,7 @@ export async function createRuntimeServices(
   const sessionContextStrategies = createSessionContextStrategyRegistry({
     store: createSessionContextStrategyFileStore(options.dataDir),
   });
+  const sessionPtcModes = createSessionPtcModeRegistry();
   // W10: the durable orchestration composition (the ONE pi scheduler over the
   // gated SYSTEM storage + the goal/background/cron/roster bridges), with the
   // fail-closed session→conversation resolver minting one pi conversation per
@@ -623,6 +632,7 @@ export async function createRuntimeServices(
     promptSnapshots,
     globalInstructions,
     sessionToolPolicy,
+    sessionPtcModes,
     ...(durableHistory ? { durableHistory } : {}),
   });
   bindSessionSystem(productionSessionComposition.sessionSystem);
@@ -661,6 +671,7 @@ export async function createRuntimeServices(
     sessionPermissionModes,
     sessionToolPolicy,
     sessionContextStrategies,
+    sessionPtcModes,
     sessionPermissionTurnProbe,
     turnCapabilities,
     agentSessionPorts,
@@ -796,6 +807,7 @@ export async function createRuntimeServices(
     sessionPermissionModes,
     sessionToolPolicy,
     sessionContextStrategies,
+    sessionPtcModes,
     canvas,
     cron: owners.cron?.service,
     ...(cronDelivery ? { cronDelivery } : {}),
@@ -1125,6 +1137,12 @@ interface RuntimeServiceOwnerInitializationInput
    * CliService createSession/sendMessage/set/get, and session deletion.
    */
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
+  /**
+   * Per-session PTC override registry (`--ptc` / `/ptc`):
+   * ONE in-memory instance per runtime process, shared across turn PTC gates,
+   * CliService get/set, child/fork inheritance, and session deletion.
+   */
+  readonly sessionPtcModes: SessionPtcModeRegistry;
   /** Late-bound Turn probe feeding the registry's `turn_active` refusal. */
   readonly sessionPermissionTurnProbe: { read?: (sessionId: string) => boolean };
   readonly safety: ContentSafetyService;
@@ -1363,6 +1381,7 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
+        sessionPtcModes: input.sessionPtcModes,
         outputTokenCap: goalVerifierOutputTokenCap,
         resolveLlmRetry: () => ({
           observer: llmRetryObserver,
@@ -1483,6 +1502,7 @@ async function initializeRuntimeTurnSystem(
         input.sessionPermissionModes.release(sessionId);
         input.sessionToolPolicy.release(sessionId);
         input.sessionContextStrategies.release(sessionId);
+        input.sessionPtcModes.release(sessionId);
         sessionCacheWarming.disposeSession(sessionId);
         const browserAdapter = input.options.browserUse?.adapter as
           | { disposeSession?(sessionId: string): Promise<unknown> }
@@ -1715,6 +1735,7 @@ async function initializeSessionApplications(
         input.options.compatibility.questionnaires.createService(),
       sessionPermissionModes: input.sessionPermissionModes,
       sessionToolPolicy: input.sessionToolPolicy,
+      sessionPtcModes: input.sessionPtcModes,
       worktree: input.options.forkWorktree ?? unavailableForkWorktree,
       attachmentRegistration:
         input.options.compatibility.attachmentRegistration,

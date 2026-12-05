@@ -1616,6 +1616,16 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['setPtcMode']>>> {
 		return this.invoke('setPtcMode', ...params);
 	}
+	getSessionPtcMode(
+		...params: RemoteCallParams<'getSessionPtcMode'>
+	): Promise<Awaited<ReturnType<CliService['getSessionPtcMode']>>> {
+		return this.invoke('getSessionPtcMode', ...params);
+	}
+	setSessionPtcMode(
+		...params: RemoteCallParams<'setSessionPtcMode'>
+	): Promise<Awaited<ReturnType<CliService['setSessionPtcMode']>>> {
+		return this.invoke('setSessionPtcMode', ...params);
+	}
 	getAdvisorEnabled(
 		...params: RemoteCallParams<'getAdvisorEnabled'>
 	): Promise<Awaited<ReturnType<CliService['getAdvisorEnabled']>>> {

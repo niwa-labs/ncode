@@ -32,7 +32,12 @@ import {
   type LocalConversationRuntimeConfig,
 } from '../../../../model-system/index.js';
 import { INSTRUCTIONS_CONTEXT_PREAMBLE } from '../prompt-blocks.js';
-import { isPtcStoreEnabled, isRunCodeEnabled } from '../../codemode-gate.js';
+import {
+  isPtcStoreEnabled,
+  isRunCodeEnabled,
+  resolveSessionCodemodeBeta,
+  type SessionPtcModeRegistry,
+} from '../../codemode-gate.js';
 import {
   createLocalStaticPromptReader,
   type LocalStaticPromptReader,
@@ -150,6 +155,8 @@ export interface LocalAgentConfigBuilderOptions {
   readonly tuiProductPolicy?: boolean;
   /** Host-owned availability synchronized with the MiniApp RuntimeTool. */
   readonly miniappAvailable?: boolean;
+  /** Per-session PTC override registry overlaid onto `config().beta`. */
+  readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
 /** Builds one AgentConfig solely from validated Agent/Session facts and narrow capabilities. */
@@ -358,6 +365,10 @@ export class LocalAgentConfigBuilder {
     const source = this.options.profile;
     if (!source) return {};
     const binding = await this.readOrBackfillTaskBinding(input.session);
+    const effectiveBeta = resolveSessionCodemodeBeta(
+      this.options.config().beta,
+      this.options.sessionPtcModes?.get(input.session.sessionId),
+    );
     const profile = await source.render({
       ...input,
       ...(binding ? { agentBinding: binding } : {}),
@@ -365,10 +376,10 @@ export class LocalAgentConfigBuilder {
       // catalog appends the tool by, so they never disagree within a Turn.
       // External-tools-only mode suppresses the tool at the catalog, so the
       // section must not render here either.
-      ...(!noBuiltinToolsFromEnv(process.env) && isRunCodeEnabled(this.options.config().beta)
+      ...(!noBuiltinToolsFromEnv(process.env) && isRunCodeEnabled(effectiveBeta)
         ? {
             ptcRequested: true,
-            ...(isPtcStoreEnabled(this.options.config().beta) ? { ptcStoreRequested: true } : {}),
+            ...(isPtcStoreEnabled(effectiveBeta) ? { ptcStoreRequested: true } : {}),
           }
         : {}),
     });
