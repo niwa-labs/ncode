@@ -355,4 +355,37 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     );
     await runtime.host.apiHost.close();
   });
+
+  it('skips client-side mcode-tools broker startup when connecting to a remote daemon', async () => {
+    process.env['MCODE_SERVER_MODE'] = 'auto';
+    const prepareMcodeToolsIntegration = vi.fn(async () => ({
+      requested: true,
+      ready: true,
+      category: 'ready' as const,
+      buildEnv: 'prod' as const,
+      ensureCommandPath: () => undefined,
+      dispose: async () => undefined,
+    }));
+    const sharedAuthCore = {
+      getStatus: async () => ({ status: 'logged_out' as const, generation: 0 }),
+      getAccessToken: async () => {
+        throw new Error('logged out');
+      },
+      handleUnauthorized: async () => 'login' as const,
+      watch: () => () => undefined,
+    };
+
+    const runtime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test' },
+      {
+        ...stubDeps(),
+        sharedAuthCore,
+        prepareMcodeToolsIntegration,
+      } as never,
+    );
+
+    expect(createRemoteRuntimeHost).toHaveBeenCalledOnce();
+    expect(prepareMcodeToolsIntegration).not.toHaveBeenCalled();
+    await runtime.host.apiHost.close();
+  });
 });

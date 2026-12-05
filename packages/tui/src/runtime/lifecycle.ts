@@ -539,12 +539,24 @@ export async function createTuiRuntime(
       }
     }
   }
+  const managementManifest = options.managementSurface
+    ? readDaemonManifest(daemonTargets.controlRoot)
+    : undefined;
+  const serverMode = options.managementSurface
+    ? managementManifest && isPidAlive(managementManifest.pid)
+      ? 'required'
+      : 'off'
+    : cliServerMode;
   let mcodeToolsReadiness: McodeToolsReadiness = fallbackMcodeToolsReadiness(
     requestedMcodeTools,
     authScope.buildEnv,
   );
+  // In remote daemon mode (serverMode !== 'off'), ncoded owns the single
+  // mcode-tools auth-lease broker for the profile; thin clients must not
+  // spawn a redundant second broker. Embedded (--no-daemon) hosts still
+  // prepare mcode-tools in-process and emit readiness warnings as before.
   const mcodeToolsAuthSession =
-    useSharedOAuth && sharedAuthCore
+    serverMode === 'off' && useSharedOAuth && sharedAuthCore
       ? createMcodeToolsBrokerAuthSession(sharedAuthCore)
       : undefined;
   // Await initial lease projection in parallel with mcode-tools broker startup instead of
@@ -725,7 +737,8 @@ export async function createTuiRuntime(
     });
   }
   let browserProvider: TuiBrowserProvider | undefined;
-  // W4 (§4.4/§4.6): the server-mode branch. `off` (the product default) is
+  // W4 (§4.4/§4.6): the server-mode branch (`serverMode` resolved above
+  // before mcode-tools broker startup). `off` (the product default) is
   // byte-for-byte the embedded path below; `auto`/`required` connect the
   // window to the mcoded daemon as a thin client instead of hosting the
   // runtime in-process (single-writer invariant: never both).
@@ -735,19 +748,6 @@ export async function createTuiRuntime(
   // silently running in-process when the user asked for a daemon mode would
   // hide a misconfiguration behind a working-looking TUI. `--no-daemon` is
   // the one intentional override of that: it IS the user asking.
-  const managementManifest = options.managementSurface
-    ? readDaemonManifest(
-        resolveDaemonTargets({
-          dataDir: options.dataDir,
-          ...(options.profile ? { profile: options.profile } : {}),
-        }).controlRoot,
-      )
-    : undefined;
-  const serverMode = options.managementSurface
-    ? managementManifest && isPidAlive(managementManifest.pid)
-      ? 'required'
-      : 'off'
-    : cliServerMode;
   try {
     if (serverMode === 'off') {
       browserProvider = (dependencies.createBrowserProvider ?? createTuiBrowserProvider)(
