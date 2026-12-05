@@ -44,6 +44,12 @@ export function resolveFeatureAwareBuiltinSkillNames(
   if (gates.resumeCodexAvailable === true && isAgentBuiltinToolEnabled(capabilities, 'bash')) {
     selected.add('resume-codex');
   }
+  if (isAgentBuiltinToolEnabled(capabilities, 'bash')) {
+    selected.add('windows-tool-bootstrap');
+  }
+  if (hasTools(capabilities, ['read', 'write', 'edit'])) {
+    selected.add('skill-management');
+  }
   for (const skillName of gates.disabledSkillNames ?? []) selected.delete(skillName);
   return [...selected];
 }

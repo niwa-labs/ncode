@@ -67,7 +67,7 @@ Use the three-question test to decide where the skill lives:
 
 - Prefer the just-finished conversation or user-provided workflow doc.
 - Condense it into the minimum procedure another model needs.
-- If the idea is still vague, clarify it with the user, then return here.
+- If the trigger, inputs, outputs, or permissions are not stated, call `ask_user` for them before writing the skill; do not invent them. Do not ask about anything the conversation already states.
 
 4. Design the skill around progressive disclosure.
 
@@ -132,9 +132,10 @@ scratch directory (do NOT hardcode `/tmp/`):
 
 Both eval tasks write process and output files under the scratch directory, so each Desktop
 Task call must use `agent_name: worker`. A background launch returns a task id immediately,
-not the result — poll with `task_query` until both tasks reach a terminal state and collect
-each result with `task_output`. Only then read the two files and write the comparison verdict
-yourself, covering all 5 points:
+not the result. Each finished task resumes this conversation with a completion notice, so do
+not poll with `task_query` or repeated `task_output` waits; end the turn and wait. After both
+notices arrive, read each result once with `task_output`, then read the two files and write the
+comparison verdict yourself, covering all 5 points:
 
 1. **Is with-skill actually better?** — explicit verdict: yes / no / mixed.
 2. **If better, where?** — concrete to a procedure step or output-contract difference.

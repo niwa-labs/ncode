@@ -22,10 +22,15 @@ Create a self-contained local HTML page and deliver it to the user.
 1. Choose an output path:
    - If the user specified an output path, use it.
    - If the user provided an input file or directory and no output path, save the HTML next to the input when appropriate.
-   - Otherwise, create a descriptive `.html` file in the current workspace or a temp directory.
+   - Otherwise, create a descriptive `.html` file in the current workspace.
 2. Write one complete `index.html`-style document with all CSS and JavaScript inlined unless an external CDN library is genuinely useful (Tailwind, Chart.js, Mermaid, D3).
 3. Verify the page is valid enough to open directly in a browser: no missing local assets, no broken relative references, responsive layout.
-4. Send the file to the user: `<media type="file" src="/absolute/path/to/page.html" caption="Visual page" />`
+4. Send the file to the user with a complete `<deliver-assets>` block:
+   ```
+   <deliver-assets>
+     <media type="file" src="/absolute/path/to/page.html" caption="Visual page" />
+   </deliver-assets>
+   ```
 
 When the user asks to revise or update a page, edit the existing HTML file directly so any previous references stay valid. If the previous file is unavailable, create a new one and mention it.
 
@@ -185,7 +190,7 @@ For architecture diagrams (boxes + arrows) and multi-node flows, hand-write inli
 - [ ] Didn't import Chart.js/Mermaid for <5 data points
 - [ ] No filler, no round-number stats, no banned copy ("Elevate", "Seamless")
 - [ ] Mobile responsive, every interactive element has hover state
-- [ ] Delivered as a local `.html` file via `<media />`
+- [ ] Delivered as a local `.html` file via `<deliver-assets>` with a nested self-closing `<media />` tag
 
 ---
 
@@ -193,4 +198,6 @@ For architecture diagrams (boxes + arrows) and multi-node flows, hand-write inli
 
 > Here's a visual page — much clearer than text:
 >
-> `<media type="file" src="/absolute/path/to/page.html" caption="Visual page" />`
+> `<deliver-assets>`
+> `  <media type="file" src="/absolute/path/to/page.html" caption="Visual page" />`
+> `</deliver-assets>`

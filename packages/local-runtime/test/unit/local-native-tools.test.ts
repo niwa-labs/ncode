@@ -11,6 +11,7 @@ import {
   buildLocalNativeRuntimeTools,
   buildLocalTurnToolSources,
 } from '../../src/api/local-native-tools.js';
+import { resolveFeatureAwareBuiltinSkillNames } from '../../src/agent/feature-owned-skills.js';
 import { withoutLocalMavisCronGuidance } from '../../src/api/local-mavis-cron-guidance.js';
 import { filterLocalTurnCapabilityInventory } from '../../../local-runtime-v2/src/service/turn-system/agent-host/assembly/local-turn-tool-catalog.js';
 import { LocalEventSink } from '../../src/events/sink.js';
@@ -1345,6 +1346,29 @@ describe('local native turn tools', () => {
     expect(inventory({ capabilityCeiling: { ...profile.capabilityCeiling, tools: ['bash'] } })).toHaveLength(0);
     expect(buildLocalNativeRuntimeTools({ ...base, mavisHistoryOnly: false }).map((tool) => tool.def.name)).not.toContain('mavis');
     expect(buildLocalNativeRuntimeTools({ ...base, builtinCapabilities: resolveAgentCapabilities({ tools: ['bash'], features: { mavis: false } }) }).map((tool) => tool.def.name)).not.toContain('mavis');
+  });
+
+  it('gates windows-tool-bootstrap on bash and skill-management on read/write/edit', () => {
+    const withBashOnly = resolveFeatureAwareBuiltinSkillNames(
+      resolveAgentCapabilities({ tools: ['bash'], skills: [] }),
+      { cuModeActive: false },
+    );
+    expect(withBashOnly).toContain('windows-tool-bootstrap');
+    expect(withBashOnly).not.toContain('skill-management');
+
+    const withFileEdits = resolveFeatureAwareBuiltinSkillNames(
+      resolveAgentCapabilities({ tools: ['read', 'write', 'edit'], skills: [] }),
+      { cuModeActive: false },
+    );
+    expect(withFileEdits).toContain('skill-management');
+    expect(withFileEdits).not.toContain('windows-tool-bootstrap');
+
+    const readOnly = resolveFeatureAwareBuiltinSkillNames(
+      resolveAgentCapabilities({ tools: ['read', 'write'], skills: [] }),
+      { cuModeActive: false },
+    );
+    expect(readOnly).not.toContain('skill-management');
+    expect(readOnly).not.toContain('windows-tool-bootstrap');
   });
 
 });
