@@ -303,7 +303,12 @@ describe('mcode profile command', () => {
       path.join(namespace, 'auth-state.json'),
       JSON.stringify({ status: 'authenticated', buildEnv: 'prod', region: 'cn' }),
     );
-    if (credential) fs.writeFileSync(path.join(namespace, 'auth.json'), '{}');
+    if (credential) {
+      fs.writeFileSync(
+        path.join(namespace, 'auth.json'),
+        JSON.stringify({ schemaVersion: 1, records: { default: { accessToken: 'test-token' } } }),
+      );
+    }
     return dataDir;
   }
 
