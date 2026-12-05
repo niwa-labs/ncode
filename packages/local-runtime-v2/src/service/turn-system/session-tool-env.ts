@@ -39,3 +39,27 @@ export function clearSessionToolEnvProvider(): void {
 export function readSessionToolEnv(sessionId: string): SessionToolEnvSnapshot | undefined {
 	return provider?.(sessionId);
 }
+
+const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['MCODE_', 'MINIMAX_'] as const;
+
+/**
+ * Overlay a session's attach snapshot onto a bash spawn context BEFORE the env
+ * sanitizer runs. Mirrors `CoreBashTool`'s direct-foreground overlay so
+ * managed foreground and background bash runs honor `session.attach.toolEnv`.
+ */
+export function overlaySessionToolEnv<T extends { cwd: string; env: NodeJS.ProcessEnv }>(
+	ctx: T,
+	toolEnv: SessionToolEnvSnapshot | undefined,
+): T {
+	if (toolEnv === undefined) return ctx;
+	const env: NodeJS.ProcessEnv = { ...ctx.env };
+	for (const [name, value] of Object.entries(toolEnv.env ?? {})) {
+		if (SESSION_TOOL_ENV_RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
+		env[name] = value;
+	}
+	return {
+		...ctx,
+		...(toolEnv.cwd !== undefined ? { cwd: toolEnv.cwd } : {}),
+		env,
+	};
+}

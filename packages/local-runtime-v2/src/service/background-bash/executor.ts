@@ -11,6 +11,7 @@ import {
   type LocalSandboxBashOperationsFactory,
 } from '@mavis/agent-tools/desktop';
 
+import { overlaySessionToolEnv, readSessionToolEnv } from '../turn-system/session-tool-env.js';
 import type { LocalBackgroundBashExecutor } from './contracts.js';
 
 export function createLocalBackgroundBashExecutor(
@@ -68,6 +69,13 @@ export function createLocalBackgroundBashExecutor(
           }),
       };
       let envSanitized: string[] = [];
+      const toolEnv = input.identity.sessionId
+        ? readSessionToolEnv(input.identity.sessionId)
+        : undefined;
+      const sanitizeSpawn = createBashEnvSpawnHook(envPolicy, (removed) => {
+        envSanitized = removed;
+        if (removed.length > 0) input.onDetails?.({ envSanitized: removed });
+      });
       const tool = createBashTool(input.workspaceRoot, {
         output: {
           strategy: 'head_tail',
@@ -76,10 +84,7 @@ export function createLocalBackgroundBashExecutor(
           persistOutput: false,
         },
         operations,
-        spawnHook: createBashEnvSpawnHook(envPolicy, (removed) => {
-          envSanitized = removed;
-          if (removed.length > 0) input.onDetails?.({ envSanitized: removed });
-        }),
+        spawnHook: (spawnContext) => sanitizeSpawn(overlaySessionToolEnv(spawnContext, toolEnv)),
       });
       try {
         const result = localBashResultFromPi(
