@@ -37,11 +37,13 @@ import {
   type ProductDaemonHandle,
 } from '@mavis/mcoded';
 
+import { MINIMAX_CODE_VERSION } from '../../src/build-info.js';
 import { createTuiProgram } from '../../src/cli/program.js';
 import {
   DaemonDrainRefusalError,
   runMcodeDaemonCommand,
 } from '../../src/cli/run-daemon-command.js';
+import { createEmbeddedRuntimeHost } from '../../src/runtime/embedded-host.js';
 
 const tempHomes: string[] = [];
 const activeHandles: ProductDaemonHandle[] = [];
@@ -1267,5 +1269,37 @@ describe('program registration', () => {
 
     await parse(program, ['node', 'mcode', 'daemon', '--profile', 'work', 'recover']);
     expect(runDaemon).toHaveBeenLastCalledWith({ action: 'recover', profile: 'work' });
+  });
+});
+
+describe('embedded host appVersion default', () => {
+  it('defaults appVersion to MINIMAX_CODE_VERSION when host options omit it', async () => {
+    const home = tempHomes.at(-1) as string;
+    const seen: CreateLocalRuntimeHostOptions[] = [];
+    const stubFactory = makeStubHost();
+    await createEmbeddedRuntimeHost(
+      { dataDir: path.join(home, 'embedded-default-version') },
+      async (options) => {
+        seen.push(options);
+        return stubFactory(options);
+      },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.appVersion).toBe(MINIMAX_CODE_VERSION);
+  });
+
+  it('preserves an explicit appVersion when supplied', async () => {
+    const home = tempHomes.at(-1) as string;
+    const seen: CreateLocalRuntimeHostOptions[] = [];
+    const stubFactory = makeStubHost();
+    await createEmbeddedRuntimeHost(
+      { dataDir: path.join(home, 'embedded-explicit-version'), appVersion: '9.9.9-test' },
+      async (options) => {
+        seen.push(options);
+        return stubFactory(options);
+      },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.appVersion).toBe('9.9.9-test');
   });
 });

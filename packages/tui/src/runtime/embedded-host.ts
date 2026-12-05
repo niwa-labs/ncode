@@ -6,6 +6,7 @@ import type {
   CreatedLocalRuntimeHost,
 } from '@mavis/local-runtime-v2/process-local';
 import type { CliService } from '@mavis/local-runtime-v2/cli-service';
+import { MINIMAX_CODE_VERSION } from '../build-info.js';
 import { guardTuiRuntimeOwner } from './owner-guard.js';
 import { resolveTuiReviewPromptDir } from './review-assets.js';
 import type { ProductBuildIdentity } from '@mavis/shared/product-build-identity';
@@ -90,6 +91,7 @@ export async function createEmbeddedRuntimeHost(
   });
   const host = await factory({
     ...runtimeOptions,
+    appVersion: runtimeOptions.appVersion ?? MINIMAX_CODE_VERSION,
     subscriptionQuota: options.subscriptionQuota ?? (async ({ provider, signal }) => {
       if (provider !== 'minimax') return undefined;
       const status = await quotaClient.getTokenPlanAccountStatus(signal, { forceRefresh: true });

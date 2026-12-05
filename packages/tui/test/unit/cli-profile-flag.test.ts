@@ -298,3 +298,212 @@ describe('--no-daemon flag: contracts translate daemon=false into noDaemon=true'
     );
   });
 });
+
+describe('process-local overrides force in-process hosting', () => {
+  it('exec: --system-prompt forces noDaemon=true and ownsBackgroundWake=true under MCODE_SERVER_MODE=required', async () => {
+    const previous = process.env['MCODE_SERVER_MODE'];
+    process.env['MCODE_SERVER_MODE'] = 'required';
+    try {
+      const createRuntime = vi.fn(async () => ({
+        adapter: {},
+        host: { apiHost: { close: async () => undefined } },
+      }));
+      const runExec = vi.fn(async () => 0);
+      await runTuiExecCommand(
+        'hello',
+        { systemPrompt: 'custom identity' },
+        'test',
+        {
+          resolveDataDir: async () => '/tmp/sys-prompt-exec-data',
+          createRuntime: createRuntime as never,
+          shutdownRuntime: vi.fn(async () => undefined) as never,
+          runExec: runExec as never,
+        },
+      );
+      expect(createRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surface: 'headless',
+          noDaemon: true,
+          systemPromptOverrides: { customPrompt: 'custom identity' },
+        }),
+        {},
+      );
+      expect(runExec).toHaveBeenCalledWith(
+        expect.objectContaining({ ownsBackgroundWake: true }),
+        expect.anything(),
+      );
+    } finally {
+      if (previous === undefined) delete process.env['MCODE_SERVER_MODE'];
+      else process.env['MCODE_SERVER_MODE'] = previous;
+    }
+  });
+
+  it('exec: --append-system-prompt forces noDaemon=true and ownsBackgroundWake=true', async () => {
+    const previous = process.env['MCODE_SERVER_MODE'];
+    process.env['MCODE_SERVER_MODE'] = 'required';
+    try {
+      const createRuntime = vi.fn(async () => ({
+        adapter: {},
+        host: { apiHost: { close: async () => undefined } },
+      }));
+      const runExec = vi.fn(async () => 0);
+      await runTuiExecCommand(
+        'hello',
+        { appendSystemPrompt: 'extra rules' },
+        'test',
+        {
+          resolveDataDir: async () => '/tmp/append-prompt-exec-data',
+          createRuntime: createRuntime as never,
+          shutdownRuntime: vi.fn(async () => undefined) as never,
+          runExec: runExec as never,
+        },
+      );
+      expect(createRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surface: 'headless',
+          noDaemon: true,
+          systemPromptOverrides: { appendSystemPrompt: 'extra rules' },
+        }),
+        {},
+      );
+      expect(runExec).toHaveBeenCalledWith(
+        expect.objectContaining({ ownsBackgroundWake: true }),
+        expect.anything(),
+      );
+    } finally {
+      if (previous === undefined) delete process.env['MCODE_SERVER_MODE'];
+      else process.env['MCODE_SERVER_MODE'] = previous;
+    }
+  });
+
+  it('exec: --config forces noDaemon=true and ownsBackgroundWake=true under MCODE_SERVER_MODE=required', async () => {
+    const previous = process.env['MCODE_SERVER_MODE'];
+    process.env['MCODE_SERVER_MODE'] = 'required';
+    try {
+      const explicitConfig = { permissionMode: 'bypassPermissions' };
+      const createRuntime = vi.fn(async () => ({
+        adapter: {},
+        host: { apiHost: { close: async () => undefined } },
+      }));
+      const runExec = vi.fn(async () => 0);
+      await runTuiExecCommand(
+        'hello',
+        {},
+        'test',
+        {
+          resolveInvocation: (async () => ({
+            prompt: 'hello',
+            workspaceDir: process.cwd(),
+            attachments: [],
+            permission: 'smart',
+            format: 'text',
+            continueSession: false,
+            configPath: '/tmp/custom-exec-config.yaml',
+          })) as never,
+          loadConfig: (async () => explicitConfig) as never,
+          resolveDataDir: async () => '/tmp/explicit-config-exec-data',
+          createRuntime: createRuntime as never,
+          shutdownRuntime: vi.fn(async () => undefined) as never,
+          runExec: runExec as never,
+        },
+      );
+      expect(createRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surface: 'headless',
+          configPath: '/tmp/custom-exec-config.yaml',
+          noDaemon: true,
+        }),
+        expect.objectContaining({ configSource: 'explicit' }),
+      );
+      expect(runExec).toHaveBeenCalledWith(
+        expect.objectContaining({ ownsBackgroundWake: true }),
+        expect.anything(),
+      );
+    } finally {
+      if (previous === undefined) delete process.env['MCODE_SERVER_MODE'];
+      else process.env['MCODE_SERVER_MODE'] = previous;
+    }
+  });
+
+  it('exec: without overrides, omits noDaemon and keeps ownsBackgroundWake=false under MCODE_SERVER_MODE=required', async () => {
+    const previous = process.env['MCODE_SERVER_MODE'];
+    process.env['MCODE_SERVER_MODE'] = 'required';
+    try {
+      const createRuntime = vi.fn(async () => ({
+        adapter: {},
+        host: { apiHost: { close: async () => undefined } },
+      }));
+      const runExec = vi.fn(async () => 0);
+      await runTuiExecCommand(
+        'hello',
+        {},
+        'test',
+        {
+          resolveDataDir: async () => '/tmp/default-exec-data',
+          createRuntime: createRuntime as never,
+          shutdownRuntime: vi.fn(async () => undefined) as never,
+          runExec: runExec as never,
+        },
+      );
+      const options = createRuntime.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect('noDaemon' in options).toBe(false);
+      expect(runExec).toHaveBeenCalledWith(
+        expect.objectContaining({ ownsBackgroundWake: false }),
+        expect.anything(),
+      );
+    } finally {
+      if (previous === undefined) delete process.env['MCODE_SERVER_MODE'];
+      else process.env['MCODE_SERVER_MODE'] = previous;
+    }
+  });
+
+  it('acp: systemPromptOverrides forces noDaemon=true and omits it when absent', async () => {
+    const sink = () => new Writable({ write: (_c, _e, cb) => cb() });
+    const makeProcess = () => ({
+      once: () => undefined,
+      off: () => undefined,
+      stdin: new Readable({ read: () => undefined }),
+      stdout: sink(),
+      stderr: sink(),
+    });
+    const withOverride = vi.fn(async () => ({
+      adapter: {},
+      host: { apiHost: { close: async () => undefined } },
+    }));
+    await runTuiAcpCommand(
+      'test',
+      {
+        processRef: makeProcess() as never,
+        workspaceDir: () => '/workspace',
+        prepareDataDir: async () => '/tmp/sys-prompt-acp-data',
+        createRuntime: withOverride as never,
+        shutdownRuntime: vi.fn(async () => undefined) as never,
+        serve: async () => undefined,
+      },
+      undefined,
+      { customPrompt: 'acp identity' },
+    );
+    expect(withOverride).toHaveBeenCalledWith(
+      expect.objectContaining({
+        surface: 'acp',
+        noDaemon: true,
+        systemPromptOverrides: { customPrompt: 'acp identity' },
+      }),
+    );
+
+    const withoutOverride = vi.fn(async () => ({
+      adapter: {},
+      host: { apiHost: { close: async () => undefined } },
+    }));
+    await runTuiAcpCommand('test', {
+      processRef: makeProcess() as never,
+      workspaceDir: () => '/workspace',
+      prepareDataDir: async () => '/tmp/sys-prompt-acp-data',
+      createRuntime: withoutOverride as never,
+      shutdownRuntime: vi.fn(async () => undefined) as never,
+      serve: async () => undefined,
+    });
+    const options = withoutOverride.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('noDaemon' in options).toBe(false);
+  });
+});

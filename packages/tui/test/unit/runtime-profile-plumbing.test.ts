@@ -278,4 +278,47 @@ describe('launcher configuration notice', () => {
       issues: [{ kind: 'invalid_section', section: 'plugins', failClosed: true }],
     });
   });
+
+  it('forces noDaemon=true when systemPromptOverrides is set and omits it when absent', async () => {
+    const home = tempHomes.at(-1) as string;
+    const dataDir = join(home, 'sys-prompt-tui-data');
+    mkdirSync(dataDir, { recursive: true });
+
+    const seen: Record<string, unknown>[] = [];
+    const loadLifecycle = async () => ({
+      createTuiRuntime: (async (runtimeOptions: Record<string, unknown>) => {
+        seen.push(runtimeOptions);
+        return { adapter: {} };
+      }) as never,
+      shutdownTuiRuntime: async () => false,
+    });
+
+    await launchTui(
+      {
+        version: 'test',
+        dataDir,
+        workspaceDir: home,
+        terminal: new StubTerminal(),
+        systemPromptOverrides: { appendSystemPrompt: 'extra tui rules' },
+      },
+      { ...chainDependencies(), loadRuntimeLifecycle: loadLifecycle },
+    );
+    await launchTui(
+      {
+        version: 'test',
+        dataDir,
+        workspaceDir: home,
+        terminal: new StubTerminal(),
+      },
+      { ...chainDependencies(), loadRuntimeLifecycle: loadLifecycle },
+    );
+
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({
+      surface: 'tui',
+      noDaemon: true,
+      systemPromptOverrides: { appendSystemPrompt: 'extra tui rules' },
+    });
+    expect('noDaemon' in (seen[1] ?? {})).toBe(false);
+  });
 });

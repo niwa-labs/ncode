@@ -34,6 +34,7 @@ import {
   type DaemonTargets,
 } from '@mavis/mcoded';
 
+import { MINIMAX_CODE_VERSION } from '../build-info.js';
 import { createEmbeddedRuntimeHost } from '../runtime/embedded-host.js';
 
 export type McodeDaemonAction = 'run' | 'status' | 'stop' | 'restart' | 'recover';
@@ -185,6 +186,7 @@ async function runForeground(
     createHost: (hostOptions) =>
       createEmbeddedRuntimeHost({
         ...hostOptions,
+        appVersion: MINIMAX_CODE_VERSION,
         ...(mcodeToolsReady ? { productCapabilities: { mcodeTools: true } } : {}),
       }),
   });

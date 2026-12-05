@@ -20,6 +20,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTuiRuntime } from '../../src/runtime/lifecycle.js';
 
+const lifecycleLogger = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+vi.mock('@mavis/logging', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@mavis/logging')>(),
+  createLogger: () => lifecycleLogger,
+}));
+
 const daemonOwner = vi.hoisted(() => ({
   live: false,
   /** Extra manifest fields (region/buildEnv) for the env-guard tests. */
@@ -225,6 +236,50 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     await expect(runtime.getPtcMode?.()).resolves.toEqual({ enabled: true, launchOverride: true });
     await expect(runtime.setPtcMode?.(false)).resolves.toBe(false);
     expect(setPtcMode).toHaveBeenLastCalledWith(false);
+    await runtime.host.apiHost.close();
+  });
+
+  it('passes a lifecycle logger tagged with surface=mcode-tools to prepareMcodeToolsIntegration', async () => {
+    const prepareMcodeToolsIntegration = vi.fn(async (input: { logger?: { info(m: string): void; warn(m: string): void } }) => {
+      input.logger?.info('mcode-tools readiness category=ready');
+      input.logger?.warn('mcode-tools readiness category=broker_start_failed');
+      return {
+        requested: true,
+        ready: false,
+        category: 'broker_start_failed' as const,
+        buildEnv: 'prod' as const,
+        ensureCommandPath: () => undefined,
+        dispose: async () => undefined,
+      };
+    });
+    const sharedAuthCore = {
+      getStatus: async () => ({ status: 'logged_out' as const, generation: 0 }),
+      getAccessToken: async () => {
+        throw new Error('logged out');
+      },
+      handleUnauthorized: async () => 'login' as const,
+      watch: () => () => undefined,
+    };
+
+    const runtime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test' },
+      {
+        ...stubDeps(),
+        sharedAuthCore,
+        prepareMcodeToolsIntegration,
+      } as never,
+    );
+
+    expect(prepareMcodeToolsIntegration).toHaveBeenCalledOnce();
+    const callArg = prepareMcodeToolsIntegration.mock.calls[0]?.[0];
+    expect(callArg?.logger).toBeDefined();
+    expect(lifecycleLogger.info).toHaveBeenCalledWith('mcode-tools readiness category=ready', {
+      surface: 'mcode-tools',
+    });
+    expect(lifecycleLogger.warn).toHaveBeenCalledWith(
+      'mcode-tools readiness category=broker_start_failed',
+      { surface: 'mcode-tools' },
+    );
     await runtime.host.apiHost.close();
   });
 });

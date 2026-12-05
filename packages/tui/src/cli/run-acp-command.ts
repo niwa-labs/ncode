@@ -121,6 +121,8 @@ export async function runTuiAcpCommand(
       sessionMcpOnly === true ||
       noBuiltinToolsFromEnv(process.env) ||
       sessionMcpOnlyFromEnv(process.env);
+    const hostInProcess =
+      noDaemon === true || externalToolsOnly || systemPromptOverrides !== undefined;
     const runtimeOptions = {
       dataDir,
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
@@ -131,7 +133,7 @@ export async function runTuiAcpCommand(
       permissionModeScope: 'process' as const,
       ...(lane ? { lane } : {}),
       ...(profile ? { profile } : {}),
-      ...(noDaemon || externalToolsOnly ? { noDaemon: true } : {}),
+      ...(hostInProcess ? { noDaemon: true } : {}),
       ...(ptc ? { ptcLaunchOverride: true } : {}),
       ...(contextStrategy ? { contextStrategy } : {}),
       ...(stages ? { stages } : {}),

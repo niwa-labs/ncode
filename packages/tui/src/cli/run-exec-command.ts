@@ -117,6 +117,14 @@ export async function runTuiExecCommand(
       invocation.noBuiltinTools === true ||
       noBuiltinToolsFromEnv(process.env) ||
       sessionMcpOnlyFromEnv(process.env);
+    // Process-local overrides (explicit `--config` and `--system-prompt*`) only apply to
+    // the embedded host; a shared daemon would silently ignore them.
+    const hostInProcess =
+      invocation.noDaemon === true ||
+      externalToolsOnly ||
+      invocation.systemPromptOverrides !== undefined ||
+      explicitConfig !== undefined ||
+      Boolean(invocation.configPath);
     const runtime = await createRuntime(
       {
         dataDir,
@@ -135,7 +143,7 @@ export async function runTuiExecCommand(
         ...(invocation.ptc ? { ptcLaunchOverride: true } : {}),
         ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
         ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
-        ...(invocation.noDaemon || externalToolsOnly ? { noDaemon: true } : {}),
+        ...(hostInProcess ? { noDaemon: true } : {}),
       },
       explicitConfig
         ? {
@@ -144,8 +152,7 @@ export async function runTuiExecCommand(
           }
         : {},
     );
-    const effectiveServerMode =
-      invocation.noDaemon || externalToolsOnly ? 'off' : resolveTuiServerMode();
+    const effectiveServerMode = hostInProcess ? 'off' : resolveTuiServerMode();
     processRef.exitCode = await runExec(
       {
         prompt: invocation.prompt,

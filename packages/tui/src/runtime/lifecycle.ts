@@ -558,6 +558,10 @@ export async function createTuiRuntime(
         session: mcodeToolsAuthSession,
         entryUrl: import.meta.url,
         ...(bedrockLane ? { bedrockLane } : {}),
+        logger: {
+          info: (message) => log.info(message, { surface: 'mcode-tools' }),
+          warn: (message) => log.warn(message, { surface: 'mcode-tools' }),
+        },
       })
     : Promise.resolve(mcodeToolsReadiness);
   [, mcodeToolsReadiness] = await Promise.all([

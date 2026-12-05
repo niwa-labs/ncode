@@ -435,7 +435,7 @@ export async function launchTui(
           ...(options.ptc ? { ptcLaunchOverride: true } : {}),
           ...(bedrockLane ? { lane: bedrockLane } : {}),
           ...(options.profile ? { profile: options.profile } : {}),
-          ...(options.noDaemon ? { noDaemon: true } : {}),
+          ...(options.noDaemon || options.systemPromptOverrides ? { noDaemon: true } : {}),
           ...(options.systemPromptOverrides
             ? { systemPromptOverrides: options.systemPromptOverrides }
             : {}),
