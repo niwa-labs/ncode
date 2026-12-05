@@ -18,6 +18,7 @@ import type {
   TuiActiveRunControlPort,
   TuiInspectionPort,
   TuiInteractionPort,
+  TuiRuntimeEventPort,
   TuiSession,
   TuiSessionPort,
   TuiSessionTurnPort,
@@ -123,6 +124,8 @@ export type TuiHeadlessRuntime = Pick<
   TuiActiveRunControlPort &
   Pick<TuiInspectionPort, 'getSessionUsage'> &
   Pick<TuiInteractionPort, 'getPendingQuestionnaire' | 'listPendingPermissions'> &
+  Partial<Pick<TuiInteractionPort, 'replyPermission'>> &
+  Partial<Pick<TuiRuntimeEventPort, 'watchEvents'>> &
   Pick<
     TuiConfigurationPort,
     | 'getAccountStatus'
@@ -309,61 +312,72 @@ export async function runTuiExec(
           }
         : {}),
     });
-    const execution = await coordinator.execute(
-      {
-        turnId,
-        session: Promise.resolve(session),
-        content: input.prompt,
-        workspace: input.workspaceDir,
-        version: input.version,
-        ...(evidence ? { executionDiagnostics: true } : {}),
-        ...(input.attachments && input.attachments.length > 0
-          ? { attachments: input.attachments }
-          : {}),
-        ...(model ? { model } : {}),
-        ...(input.reviewRequest ? { reviewRequest: input.reviewRequest } : {}),
-        ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
-        ...(input.timeoutMs !== undefined || input.maxSteps !== undefined
-          ? {
-              policy: {
-                ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-                ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
-                requireAnswer: true,
-              },
+    // Headless exec cannot prompt a human for tool approvals. Embedded hosts
+    // disable `permissionPrompt` at creation time, whereas a shared daemon
+    // serves interactive surfaces with `permissionPrompt: true`. Watch this
+    // session's event stream while the Turn runs and immediately deny any
+    // permission ask targeting this session (or its delegated child sessions).
+    const stopPermissionAutoDeny = startHeadlessPermissionAutoDenier(dependencies.runtime, session);
+    let execution: Awaited<ReturnType<TuiRunCoordinator['execute']>>;
+    try {
+      execution = await coordinator.execute(
+        {
+          turnId,
+          session: Promise.resolve(session),
+          content: input.prompt,
+          workspace: input.workspaceDir,
+          version: input.version,
+          ...(evidence ? { executionDiagnostics: true } : {}),
+          ...(input.attachments && input.attachments.length > 0
+            ? { attachments: input.attachments }
+            : {}),
+          ...(model ? { model } : {}),
+          ...(input.reviewRequest ? { reviewRequest: input.reviewRequest } : {}),
+          ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+          ...(input.timeoutMs !== undefined || input.maxSteps !== undefined
+            ? {
+                policy: {
+                  ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+                  ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
+                  requireAnswer: true,
+                },
+              }
+            : { policy: { requireAnswer: true } }),
+        },
+        async (event) => {
+          let reviewOutcome: TuiReviewOutcome | undefined;
+          if (event.type === 'message') {
+            reviewOutcome = reviewOutcomeFromOrigin(event.message.origin);
+            if (reviewOutcome) {
+              reviewTerminal = {
+                outcome: reviewOutcome,
+                content: event.message.content ?? '',
+              };
             }
-          : { policy: { requireAnswer: true } }),
-      },
-      async (event) => {
-        let reviewOutcome: TuiReviewOutcome | undefined;
-        if (event.type === 'message') {
-          reviewOutcome = reviewOutcomeFromOrigin(event.message.origin);
-          if (reviewOutcome) {
-            reviewTerminal = {
-              outcome: reviewOutcome,
-              content: event.message.content ?? '',
-            };
           }
-        }
-        progress?.observe(event);
-        if (event.type === 'session-status') {
-          evidence?.record({ kind: 'session_status', status: event.status });
-        } else if (event.type === 'message' && event.message.role === 'assistant') {
-          evidence?.record({
-            kind: 'assistant_completed',
-            messageId: event.message.id,
-            finishReason: event.message.finishReason,
-            requestDurationMs: event.message.usage?.requestDurationMs,
-          });
-        }
-        try {
-          await encoder.event(projectHeadlessReviewStreamEvent(event, reviewOutcome));
-        } catch (error) {
-          streamOutputFailure ??= error;
-          void coordinator.abort();
-          throw error;
-        }
-      },
-    );
+          progress?.observe(event);
+          if (event.type === 'session-status') {
+            evidence?.record({ kind: 'session_status', status: event.status });
+          } else if (event.type === 'message' && event.message.role === 'assistant') {
+            evidence?.record({
+              kind: 'assistant_completed',
+              messageId: event.message.id,
+              finishReason: event.message.finishReason,
+              requestDurationMs: event.message.usage?.requestDurationMs,
+            });
+          }
+          try {
+            await encoder.event(projectHeadlessReviewStreamEvent(event, reviewOutcome));
+          } catch (error) {
+            streamOutputFailure ??= error;
+            void coordinator.abort();
+            throw error;
+          }
+        },
+      );
+    } finally {
+      await stopPermissionAutoDeny();
+    }
     observations = execution.observations;
     runStopped = isStoppedRunStatus(execution.outcome.status);
     if (streamOutputFailure) throw streamOutputFailure;
@@ -727,6 +741,53 @@ async function assertSessionHasNoPendingInteraction(
     'runtime',
     `Session ${session.sessionId} has ${interaction} and requires an interactive host. Continue it in the TUI or ACP.`,
   );
+}
+
+function startHeadlessPermissionAutoDenier(
+  runtime: TuiHeadlessRuntime,
+  session: TuiSession,
+): () => Promise<void> {
+  if (!runtime.watchEvents || !runtime.replyPermission) {
+    return async () => undefined;
+  }
+  const watchEvents = runtime.watchEvents.bind(runtime);
+  const replyPermission = runtime.replyPermission.bind(runtime);
+  const controller = new AbortController();
+  const ownedSessionIds = new Set<string>([session.sessionId]);
+  const deniedRequestIds = new Set<string>();
+  const defaultAgentName = session.agentName ?? MINIMAX_CODE_DEFAULT_AGENT_NAME;
+  const stream = watchEvents(controller.signal);
+  const loop = (async () => {
+    try {
+      for await (const event of stream) {
+        if (controller.signal.aborted) break;
+        if (
+          event.type === 'session.created' &&
+          event.sessionId &&
+          event.parentSessionId &&
+          ownedSessionIds.has(event.parentSessionId)
+        ) {
+          ownedSessionIds.add(event.sessionId);
+          continue;
+        }
+        if (event.type !== 'permission.ask') continue;
+        const runtimeSessionId = event.request.sessionId ?? event.sessionId;
+        const requestId = event.request.requestId;
+        if (!runtimeSessionId || !ownedSessionIds.has(runtimeSessionId)) continue;
+        if (!requestId || deniedRequestIds.has(requestId)) continue;
+        deniedRequestIds.add(requestId);
+        const agentName = event.request.agentName ?? defaultAgentName;
+        void replyPermission(agentName, requestId, 'deny').catch(() => undefined);
+      }
+    } catch {
+      // Aborting or closing the event stream ends the watcher quietly.
+    }
+  })();
+  return async () => {
+    controller.abort();
+    void stream.return?.(undefined).catch(() => undefined);
+    await loop;
+  };
 }
 
 /**

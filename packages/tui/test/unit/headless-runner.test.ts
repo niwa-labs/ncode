@@ -1893,4 +1893,96 @@ describe('runTuiExec per-session permissionMode binding', () => {
       "Cannot bind session permissionMode to 'bypassPermissions'",
     );
   });
+
+  it('auto-denies permission asks for the active session and its children while ignoring unrelated sessions', async () => {
+    const replyPermission = vi.fn(async () => true);
+    let releaseTurn: (() => void) | undefined;
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const runtime = {
+      ...runtimeWith(),
+      replyPermission,
+      async *watchEvents(signal: AbortSignal) {
+        yield {
+          type: 'permission.ask' as const,
+          timestampMs: Date.now(),
+          source: 'local-runtime',
+          sessionId: 'unrelated-session',
+          request: {
+            requestId: 'req-unrelated',
+            sessionId: 'unrelated-session',
+            agentName: 'mavis',
+            toolName: 'read',
+            ruleContents: ['.env'],
+            reason: 'sensitive',
+            allowAlwaysSupported: false,
+            createdAtMs: Date.now(),
+          },
+        };
+        yield {
+          type: 'session.created' as const,
+          timestampMs: Date.now(),
+          source: 'local-runtime',
+          sessionId: 'child-1',
+          parentSessionId: 'session-1',
+          agentName: 'mavis',
+          sessionType: 'branch' as const,
+        };
+        yield {
+          type: 'permission.ask' as const,
+          timestampMs: Date.now(),
+          source: 'local-runtime',
+          sessionId: 'session-1',
+          request: {
+            requestId: 'req-root',
+            sessionId: 'session-1',
+            agentName: 'mavis',
+            toolName: 'read',
+            ruleContents: ['.env'],
+            reason: 'sensitive',
+            allowAlwaysSupported: false,
+            createdAtMs: Date.now(),
+          },
+        };
+        yield {
+          type: 'permission.ask' as const,
+          timestampMs: Date.now(),
+          source: 'local-runtime',
+          sessionId: 'child-1',
+          request: {
+            requestId: 'req-child',
+            sessionId: 'child-1',
+            agentName: 'mavis',
+            toolName: 'read',
+            ruleContents: ['.env'],
+            reason: 'sensitive',
+            allowAlwaysSupported: false,
+            createdAtMs: Date.now(),
+          },
+        };
+        releaseTurn?.();
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+      },
+    };
+    runtime.sendMessage = vi.fn(async function* () {
+      await turnGate;
+      yield { type: 'message', message: { id: 'm1', role: 'assistant', content: 'done' } };
+      yield { type: 'session-status', status: 'finished' };
+      yield { type: 'done' };
+    });
+
+    const code = await runTuiExec(
+      { prompt: 'read env', workspaceDir: '/tmp/workspace', version: 'test' },
+      { runtime, stdout: vi.fn(), stderr: vi.fn(), shutdown: async () => undefined },
+    );
+
+    expect(code).toBe(0);
+    expect(replyPermission).toHaveBeenCalledTimes(2);
+    expect(replyPermission).toHaveBeenCalledWith('mavis', 'req-root', 'deny');
+    expect(replyPermission).toHaveBeenCalledWith('mavis', 'req-child', 'deny');
+  });
 });
