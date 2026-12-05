@@ -710,12 +710,19 @@ async function waitForReadiness(
         });
         if (finalProbe.ok) return { ok: true, socketPath: finalManifest.socketPath };
       }
-      const exitDetail = exit.error
-        ? `ncoded failed to start: ${exit.error.message}`
-        : exit.signal
-          ? `ncoded exited on ${exit.signal} before it became ready`
-          : `ncoded exited with code ${exit.code ?? 'unknown'} before it became ready`;
-      return { ok: false, exitedBeforeReady: true, error: exitDetail };
+      // A connected client's reconnect loop may have auto-spawned a fresh
+      // ncoded while `daemon restart` was spawning its own, causing our child
+      // to lose `ncoded.lock` and exit 1 while the winning daemon is still
+      // booting. Keep polling as long as a live lock-holding daemon is
+      // starting.
+      if (!daemonBooting(targets.controlRoot, finalManifest)) {
+        const exitDetail = exit.error
+          ? `ncoded failed to start: ${exit.error.message}`
+          : exit.signal
+            ? `ncoded exited on ${exit.signal} before it became ready`
+            : `ncoded exited with code ${exit.code ?? 'unknown'} before it became ready`;
+        return { ok: false, exitedBeforeReady: true, error: exitDetail };
+      }
     }
     const now = Date.now();
     if (
