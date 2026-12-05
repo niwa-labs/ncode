@@ -197,10 +197,10 @@ export interface CreatedTuiRuntime {
     onChange(listener: (state: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed') => void): () => void;
   };
   /** Process-local PTC mode inspection & toggle (embedded runtime only; never mutates config.yaml). */
-  getPtcMode?: () =>
+  getPtcMode?: (sessionId?: string) =>
     | { readonly enabled: boolean; readonly launchOverride: boolean }
     | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
-  setPtcMode?: (enabled: boolean) => boolean | Promise<boolean>;
+  setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;
   shutdownAuth(): Promise<void>;
   shutdownLogging(): Promise<void>;
@@ -793,11 +793,8 @@ export async function createTuiRuntime(
     // remote handshake before the surface is handed to the runtime.
     if (serverMode !== 'off') {
       await logging.runDuringStartup((): Promise<void> => host.ready);
-      if (options.ptcLaunchOverride === true) {
-        await host.cliService.setPtcMode?.(true, { launchOverride: true });
-      }
     }
-mcodeToolsReadiness.ensureCommandPath();
+    mcodeToolsReadiness.ensureCommandPath();
     if (ownsObservability) {
       observability.recordStartup({
         phase: 'runtime.initialize',
@@ -805,9 +802,7 @@ mcodeToolsReadiness.ensureCommandPath();
         durationMs: performance.now() - startupStartedAt,
       });
     }
-    return {
-      host,
-      adapter: new TuiRuntimeAdapter(host.cliService, {
+    const adapter = new TuiRuntimeAdapter(host.cliService, {
         ...(options.defaultAgentName !== undefined
           ? { defaultAgentName: options.defaultAgentName }
           : {}),
@@ -892,7 +887,10 @@ mcodeToolsReadiness.ensureCommandPath();
               },
             }),
         }),
-      }),
+      });
+    return {
+      host,
+      adapter,
       ...(browserProvider ? { browserProvider } : {}),
       ...(serverMode === 'off'
         ? {
@@ -900,14 +898,19 @@ mcodeToolsReadiness.ensureCommandPath();
               enabled: ptcProcessOverride ?? getConfig().beta?.runCode === true,
               launchOverride: options.ptcLaunchOverride === true,
             }),
-            setPtcMode: (enabled: boolean) => {
+            setPtcMode: (enabled: boolean, sessionId?: string) => {
               ptcProcessOverride = enabled;
+              adapter.setLocalPtcOverride(enabled);
+              if (sessionId !== undefined) {
+                void host.cliService.setSessionPtcMode?.(sessionId, enabled)?.catch(() => undefined);
+              }
               return enabled;
             },
           }
         : {
-            getPtcMode: () => host.cliService.getPtcMode(),
-            setPtcMode: (enabled: boolean) => host.cliService.setPtcMode(enabled),
+            getPtcMode: (sessionId?: string) => adapter.getPtcMode(sessionId),
+            setPtcMode: (enabled: boolean, sessionId?: string) =>
+              adapter.setPtcMode(enabled, sessionId),
           }),
       ...(serverMode !== 'off'
         ? {

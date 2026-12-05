@@ -96,8 +96,10 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
     overrides: Readonly<Record<string, TuiKeybindingOverride>>,
   ) => Promise<void> | void;
   reloadTui?: () => Promise<void>;
-  getPtcMode?: () => Promise<{ readonly enabled: boolean; readonly launchOverride: boolean } | undefined>;
-  setPtcMode?: (enabled: boolean) => Promise<boolean | undefined>;
+  getPtcMode?: (
+    sessionId?: string,
+  ) => Promise<{ readonly enabled: boolean; readonly launchOverride: boolean } | undefined>;
+  setPtcMode?: (enabled: boolean, sessionId?: string) => Promise<boolean | undefined>;
   requestRestart?: (region?: MavisRegion, initialPrompt?: string) => void;
   notifyAuthContextChanged?: (authState: 'authenticated' | 'logged_out') => void | Promise<void>;
   resumeDraftAfterLogin?: boolean;

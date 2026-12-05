@@ -592,10 +592,10 @@ export async function launchTui(
           tuiKeybindingOverrides = next.overrides;
           keybindings.manager.setUserBindings({ ...keybindings.hostOverrides, ...next.overrides });
         },
-        getPtcMode: async () => (await initializingRuntime).getPtcMode?.(),
-        setPtcMode: async (enabled: boolean) => {
+        getPtcMode: async (sessionId?: string) => (await initializingRuntime).getPtcMode?.(sessionId),
+        setPtcMode: async (enabled: boolean, sessionId?: string) => {
           const created = await initializingRuntime;
-          return created.setPtcMode?.(enabled);
+          return created.setPtcMode?.(enabled, sessionId);
         },
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),
         checkForUpdate: async () =>

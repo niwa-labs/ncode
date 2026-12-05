@@ -211,32 +211,105 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     expect(createEmbeddedRuntimeHost).not.toHaveBeenCalled();
   });
 
-  it('--ptc stays on daemon rails in auto mode and routes getPtcMode/setPtcMode over cliService', async () => {
+  it('--ptc stays on daemon rails and scopes PTC overrides per session without mutating global daemon PTC', async () => {
     process.env['MCODE_SERVER_MODE'] = 'auto';
-    const getPtcMode = vi.fn(async () => ({ enabled: true, launchOverride: true }));
+    const sessionOverrides = new Map<string, boolean>();
+    const getPtcMode = vi.fn(async () => ({ enabled: false, launchOverride: false }));
     const setPtcMode = vi.fn(async (enabled: boolean) => enabled);
-    createRemoteRuntimeHost.mockResolvedValueOnce({
-      apiHost: { close: async () => undefined },
-      cliService: { getPtcMode, setPtcMode },
-      ready: Promise.resolve(),
-      connectionState: () => 'ready' as const,
-      onConnectionStateChange: () => () => undefined,
-      notifyAuthContextChanged: async () => undefined,
-      clientInstanceId: 'test-window-ptc',
-      socketPath: '/tmp/test.sock',
-    } as never);
+    const getSessionPtcMode = vi.fn(async (sessionId: string) => sessionOverrides.get(sessionId));
+    const setSessionPtcMode = vi.fn(async (sessionId: string, enabled: boolean | undefined) => {
+      if (enabled === undefined) {
+        sessionOverrides.delete(sessionId);
+        return false;
+      }
+      sessionOverrides.set(sessionId, enabled);
+      return enabled;
+    });
+    const listModels = vi.fn(async () => []);
+    const createSession = vi.fn(async (req: { workspaceDir: string }) => ({
+      sessionId: 'sess-ptc-1',
+      agentName: 'minimax',
+      workspaceDir: req.workspaceDir,
+    }));
+    const sendMessage = vi.fn(async () => ({
+      ok: true as const,
+      source: (async function* () {})(),
+    }));
+    const sharedCliService = {
+      getPtcMode,
+      setPtcMode,
+      getSessionPtcMode,
+      setSessionPtcMode,
+      listModels,
+      createSession,
+      sendMessage,
+    };
+    const makeRemote = (id: string) =>
+      ({
+        apiHost: { close: async () => undefined },
+        cliService: sharedCliService,
+        ready: Promise.resolve(),
+        connectionState: () => 'ready' as const,
+        onConnectionStateChange: () => () => undefined,
+        notifyAuthContextChanged: async () => undefined,
+        clientInstanceId: id,
+        socketPath: '/tmp/test.sock',
+      }) as never;
 
+    createRemoteRuntimeHost.mockResolvedValueOnce(makeRemote('test-window-ptc'));
     const runtime = await createTuiRuntime(
       { dataDir, workspaceDir: dataDir, version: 'test', ptcLaunchOverride: true },
       stubDeps() as never,
     );
     expect(createRemoteRuntimeHost).toHaveBeenCalledTimes(1);
     expect(createEmbeddedRuntimeHost).not.toHaveBeenCalled();
-    expect(setPtcMode).toHaveBeenCalledWith(true, { launchOverride: true });
-    await expect(runtime.getPtcMode?.()).resolves.toEqual({ enabled: true, launchOverride: true });
-    await expect(runtime.setPtcMode?.(false)).resolves.toBe(false);
-    expect(setPtcMode).toHaveBeenLastCalledWith(false);
+    // Global daemon PTC must never be mutated on boot.
+    expect(setPtcMode).not.toHaveBeenCalled();
+
+    const created = await runtime.adapter.createSession({ workspaceDir: dataDir });
+    expect(created.sessionId).toBe('sess-ptc-1');
+    expect(setSessionPtcMode).toHaveBeenCalledWith('sess-ptc-1', true);
+
+    // Resumed session gets the override applied before sendMessage streams.
+    for await (const _ of runtime.adapter.sendMessage({ id: 'sess-resumed', content: 'hi' })) {
+      // drain
+    }
+    expect(setSessionPtcMode).toHaveBeenCalledWith('sess-resumed', true);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+
+    await expect(runtime.getPtcMode?.('sess-ptc-1')).resolves.toEqual({
+      enabled: true,
+      launchOverride: true,
+    });
+    await expect(runtime.setPtcMode?.(false, 'sess-ptc-1')).resolves.toBe(false);
+    expect(setSessionPtcMode).toHaveBeenLastCalledWith('sess-ptc-1', false);
+    await expect(runtime.getPtcMode?.('sess-ptc-1')).resolves.toEqual({
+      enabled: false,
+      launchOverride: true,
+    });
+    expect(setPtcMode).not.toHaveBeenCalled();
+
+    // Sibling client without --ptc stays off and can toggle its own session without touching global PTC.
+    createRemoteRuntimeHost.mockResolvedValueOnce(makeRemote('test-window-plain'));
+    const sibling = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test' },
+      stubDeps() as never,
+    );
+    await expect(sibling.getPtcMode?.('sess-plain-2')).resolves.toEqual({
+      enabled: false,
+      launchOverride: false,
+    });
+    const callsBeforeSibling = setSessionPtcMode.mock.calls.length;
+    for await (const _ of sibling.adapter.sendMessage({ id: 'sess-plain-2', content: 'hi' })) {
+      // drain
+    }
+    expect(setSessionPtcMode).toHaveBeenCalledTimes(callsBeforeSibling);
+    await expect(sibling.setPtcMode?.(true, 'sess-plain-2')).resolves.toBe(true);
+    expect(setSessionPtcMode).toHaveBeenLastCalledWith('sess-plain-2', true);
+    expect(setPtcMode).not.toHaveBeenCalled();
+
     await runtime.host.apiHost.close();
+    await sibling.host.apiHost.close();
   });
 
   it('passes a lifecycle logger tagged with surface=mcode-tools to prepareMcodeToolsIntegration', async () => {

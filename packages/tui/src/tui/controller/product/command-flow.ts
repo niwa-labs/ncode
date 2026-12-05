@@ -124,10 +124,10 @@ export interface TuiCommandFlowOptions {
     overrides: Readonly<Record<string, TuiKeybindingOverride>>,
   ) => Promise<void> | void;
   readonly reloadTui?: () => Promise<void>;
-  readonly getPtcMode?: () => Promise<
+  readonly getPtcMode?: (sessionId?: string) => Promise<
     { readonly enabled: boolean; readonly launchOverride: boolean } | undefined
   >;
-  readonly setPtcMode?: (enabled: boolean) => Promise<boolean | undefined>;
+  readonly setPtcMode?: (enabled: boolean, sessionId?: string) => Promise<boolean | undefined>;
   readonly notifyAuthContextChanged?: (
     authState: 'authenticated' | 'logged_out',
   ) => void | Promise<void>;
@@ -1601,8 +1601,9 @@ export class TuiCommandFlow {
       },
       ptc: async ({ args }) => {
         const normalized = args.trim().toLowerCase();
+        const sessionId = this.options.controller.snapshot().session?.sessionId;
         if (!normalized || normalized === 'status') {
-          const state = await this.options.getPtcMode?.();
+          const state = await this.options.getPtcMode?.(sessionId);
           if (!state) {
             this.options.append(
               'Process-local /ptc toggle requires an in-process runtime (--no-daemon or --ptc). Configure beta.runCode in config.yaml for daemon mode.',
@@ -1621,7 +1622,7 @@ export class TuiCommandFlow {
           return;
         }
         const next = normalized === 'on';
-        const applied = await this.options.setPtcMode?.(next);
+        const applied = await this.options.setPtcMode?.(next, sessionId);
         if (applied === undefined) {
           this.options.append(
             'Process-local /ptc toggle requires an in-process runtime (--no-daemon or --ptc). Configure beta.runCode in config.yaml for daemon mode.',

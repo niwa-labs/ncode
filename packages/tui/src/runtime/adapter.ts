@@ -198,6 +198,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly contextStrategy: import('@mavis/protocol/local').ContextStrategyPreset | undefined;
   private readonly stages: import('@mavis/protocol/local').StageTrackingMode | undefined;
   private readonly ptcLaunchOverride: boolean;
+  private ptcSessionOverride: boolean | undefined;
   private readonly readSavedPtc: (() => boolean) | undefined;
   private readonly writeProcessPermissionMode: TuiRuntimeAdapterOptions['writeProcessPermissionMode'];
 
@@ -215,6 +216,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.contextStrategy = options.contextStrategy;
     this.stages = options.stages;
     this.ptcLaunchOverride = options.ptcLaunchOverride === true;
+    this.ptcSessionOverride = options.ptcLaunchOverride === true ? true : undefined;
     this.readSavedPtc = options.readSavedPtc;
     this.writeProcessPermissionMode = options.writeProcessPermissionMode;
     this.conversationAccess = new TuiConversationAccess(cliService);
@@ -267,6 +269,14 @@ export class TuiRuntimeAdapter implements TuiRuntime {
               : {}),
           }
         : req;
+    if (this.ptcSessionOverride !== undefined) {
+      const ptcOverride = this.ptcSessionOverride;
+      const { cliService, conversationAccess } = this;
+      return (async function* (): AsyncGenerator<TuiStreamEvent> {
+        await cliService.setSessionPtcMode?.(effectiveReq.id, ptcOverride);
+        yield* conversationAccess.sendMessage(effectiveReq, signal, options);
+      })();
+    }
     return this.conversationAccess.sendMessage(effectiveReq, signal, options);
   }
 
@@ -314,21 +324,29 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       .listModels()
       .then((models) => models.find((model) => model.selected === true))
       .catch(() => undefined);
-    if (!defaultModel) return this.sessionAccess.createSession(sessionInput);
-    // Inherit Runtime's saved global selection before catalog defaults, using
-    // the same rule as the status line and without changing existing Sessions.
-    const effort = resolveTuiEffortChoice(defaultModel)?.trim();
-    return this.sessionAccess.createSession(sessionInput, {
-      providerId: defaultModel.providerId,
-      modelId: defaultModel.modelId,
-      ...(defaultModel.variant !== undefined
-        ? { variant: defaultModel.variant }
-        : {}),
-      ...(defaultModel.contextLimit !== undefined
-        ? { contextLimit: defaultModel.contextLimit }
-        : {}),
-      ...(effort ? { thinking: { effort } } : {}),
-    });
+    let session: TuiSession;
+    if (!defaultModel) {
+      session = await this.sessionAccess.createSession(sessionInput);
+    } else {
+      // Inherit Runtime's saved global selection before catalog defaults, using
+      // the same rule as the status line and without changing existing Sessions.
+      const effort = resolveTuiEffortChoice(defaultModel)?.trim();
+      session = await this.sessionAccess.createSession(sessionInput, {
+        providerId: defaultModel.providerId,
+        modelId: defaultModel.modelId,
+        ...(defaultModel.variant !== undefined
+          ? { variant: defaultModel.variant }
+          : {}),
+        ...(defaultModel.contextLimit !== undefined
+          ? { contextLimit: defaultModel.contextLimit }
+          : {}),
+        ...(effort ? { thinking: { effort } } : {}),
+      });
+    }
+    if (this.ptcSessionOverride !== undefined) {
+      await this.cliService.setSessionPtcMode?.(session.sessionId, this.ptcSessionOverride);
+    }
+    return session;
   }
   configureSessionMcpServers(
     sessionId: string,
@@ -672,6 +690,28 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   }
   setPromptSuggestionEnabled(enabled: boolean): Promise<boolean | undefined> {
     return this.productAccess.setPromptSuggestionEnabled(enabled);
+  }
+  setLocalPtcOverride(enabled: boolean): void {
+    this.ptcSessionOverride = enabled;
+  }
+  async getPtcMode(
+    sessionId?: string,
+  ): Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }> {
+    let enabled = this.ptcSessionOverride;
+    if (enabled === undefined && sessionId !== undefined) {
+      enabled = await this.cliService.getSessionPtcMode?.(sessionId);
+    }
+    if (enabled === undefined) {
+      enabled = (await this.cliService.getPtcMode?.())?.enabled === true;
+    }
+    return { enabled, launchOverride: this.ptcLaunchOverride };
+  }
+  async setPtcMode(enabled: boolean, sessionId?: string): Promise<boolean> {
+    this.ptcSessionOverride = enabled;
+    if (sessionId !== undefined && typeof this.cliService.setSessionPtcMode === 'function') {
+      return this.cliService.setSessionPtcMode(sessionId, enabled);
+    }
+    return enabled;
   }
   async getPtcSetting(): Promise<TuiPtcSetting | undefined> {
     return this.projectPtcSetting(await this.productAccess.getPtcEnabled());
