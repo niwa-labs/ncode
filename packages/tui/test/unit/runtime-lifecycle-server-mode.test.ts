@@ -412,4 +412,54 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     };
     expect(embeddedDefaultModelFallback(validCustom as never)).toBeUndefined();
   });
+
+  it('scopes per-session PTC overrides to the target session within the same client', async () => {
+    process.env['MCODE_SERVER_MODE'] = 'auto';
+    const sessionPtc = new Map<string, boolean>();
+    const setSessionPtcMode = vi.fn(async (sessionId: string, enabled: boolean) => {
+      sessionPtc.set(sessionId, enabled);
+      return enabled;
+    });
+    const getSessionPtcMode = vi.fn(async (sessionId: string) => sessionPtc.get(sessionId));
+    const getPtcMode = vi.fn(async () => ({ enabled: false, launchOverride: false }));
+
+    createRemoteRuntimeHost.mockImplementationOnce(async () => ({
+      apiHost: { close: async () => undefined },
+      cliService: {
+        getPtcMode,
+        setSessionPtcMode,
+        getSessionPtcMode,
+        createSession: vi.fn(async () => ({ sessionId: 'sess-new', agentName: 'mavis' })),
+        listModels: vi.fn(async () => []),
+      },
+      ready: Promise.resolve(),
+      connectionState: () => 'ready' as const,
+      onConnectionStateChange: () => () => undefined,
+      notifyAuthContextChanged: async () => undefined,
+      clientInstanceId: 'test-client-ptc-iso',
+      socketPath: '/tmp/test.sock',
+    }));
+
+    const runtime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test' },
+      stubDeps() as never,
+    );
+
+    await expect(runtime.setPtcMode?.(true, 'sess-1')).resolves.toBe(true);
+    await expect(runtime.getPtcMode?.('sess-1')).resolves.toEqual({
+      enabled: true,
+      launchOverride: false,
+    });
+    // Sibling session in the same client must NOT inherit sess-1's override.
+    await expect(runtime.getPtcMode?.('sess-2')).resolves.toEqual({
+      enabled: false,
+      launchOverride: false,
+    });
+    // A newly created session must NOT inherit sess-1's override either.
+    await runtime.adapter.createSession({ workspaceDir: dataDir });
+    expect(setSessionPtcMode).toHaveBeenCalledTimes(1);
+    expect(setSessionPtcMode).toHaveBeenCalledWith('sess-1', true);
+
+    await runtime.host.apiHost.close();
+  });
 });

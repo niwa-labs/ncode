@@ -198,7 +198,8 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly contextStrategy: import('@mavis/protocol/local').ContextStrategyPreset | undefined;
   private readonly stages: import('@mavis/protocol/local').StageTrackingMode | undefined;
   private readonly ptcLaunchOverride: boolean;
-  private ptcSessionOverride: boolean | undefined;
+  private ptcDefaultOverride: boolean | undefined;
+  private readonly ptcSessionOverrides = new Map<string, boolean>();
   private readonly readSavedPtc: (() => boolean) | undefined;
   private readonly writeProcessPermissionMode: TuiRuntimeAdapterOptions['writeProcessPermissionMode'];
 
@@ -216,7 +217,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.contextStrategy = options.contextStrategy;
     this.stages = options.stages;
     this.ptcLaunchOverride = options.ptcLaunchOverride === true;
-    this.ptcSessionOverride = options.ptcLaunchOverride === true ? true : undefined;
+    this.ptcDefaultOverride = options.ptcLaunchOverride === true ? true : undefined;
     this.readSavedPtc = options.readSavedPtc;
     this.writeProcessPermissionMode = options.writeProcessPermissionMode;
     this.conversationAccess = new TuiConversationAccess(cliService);
@@ -269,8 +270,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
               : {}),
           }
         : req;
-    if (this.ptcSessionOverride !== undefined) {
-      const ptcOverride = this.ptcSessionOverride;
+    const ptcOverride =
+      this.ptcSessionOverrides.get(effectiveReq.id) ?? this.ptcDefaultOverride;
+    if (ptcOverride !== undefined) {
       const { cliService, conversationAccess } = this;
       return (async function* (): AsyncGenerator<TuiStreamEvent> {
         await cliService.setSessionPtcMode?.(effectiveReq.id, ptcOverride);
@@ -343,8 +345,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         ...(effort ? { thinking: { effort } } : {}),
       });
     }
-    if (this.ptcSessionOverride !== undefined) {
-      await this.cliService.setSessionPtcMode?.(session.sessionId, this.ptcSessionOverride);
+    if (this.ptcDefaultOverride !== undefined) {
+      this.ptcSessionOverrides.set(session.sessionId, this.ptcDefaultOverride);
+      await this.cliService.setSessionPtcMode?.(session.sessionId, this.ptcDefaultOverride);
     }
     return session;
   }
@@ -691,15 +694,23 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   setPromptSuggestionEnabled(enabled: boolean): Promise<boolean | undefined> {
     return this.productAccess.setPromptSuggestionEnabled(enabled);
   }
-  setLocalPtcOverride(enabled: boolean): void {
-    this.ptcSessionOverride = enabled;
+  setLocalPtcOverride(enabled: boolean, sessionId?: string): void {
+    if (sessionId !== undefined) {
+      this.ptcSessionOverrides.set(sessionId, enabled);
+      return;
+    }
+    this.ptcDefaultOverride = enabled;
   }
   async getPtcMode(
     sessionId?: string,
   ): Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }> {
-    let enabled = this.ptcSessionOverride;
+    let enabled =
+      sessionId !== undefined ? this.ptcSessionOverrides.get(sessionId) : this.ptcDefaultOverride;
     if (enabled === undefined && sessionId !== undefined) {
       enabled = await this.cliService.getSessionPtcMode?.(sessionId);
+    }
+    if (enabled === undefined) {
+      enabled = this.ptcDefaultOverride;
     }
     if (enabled === undefined) {
       enabled = (await this.cliService.getPtcMode?.())?.enabled === true;
@@ -707,10 +718,14 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     return { enabled, launchOverride: this.ptcLaunchOverride };
   }
   async setPtcMode(enabled: boolean, sessionId?: string): Promise<boolean> {
-    this.ptcSessionOverride = enabled;
-    if (sessionId !== undefined && typeof this.cliService.setSessionPtcMode === 'function') {
-      return this.cliService.setSessionPtcMode(sessionId, enabled);
+    if (sessionId !== undefined) {
+      this.ptcSessionOverrides.set(sessionId, enabled);
+      if (typeof this.cliService.setSessionPtcMode === 'function') {
+        return this.cliService.setSessionPtcMode(sessionId, enabled);
+      }
+      return enabled;
     }
+    this.ptcDefaultOverride = enabled;
     return enabled;
   }
   async getPtcSetting(): Promise<TuiPtcSetting | undefined> {
