@@ -319,7 +319,19 @@ describe.each(['engine', 'core'] as const)('step 1g category net (policyOwner=%s
 });
 
 describe('workspace extensionless SSH private keys stay bypass-immune (TLS-1)', () => {
-  it.each(['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'ID_RSA'])(
+  it.each([
+    'id_rsa',
+    'id_dsa',
+    'id_ecdsa',
+    'id_ed25519',
+    'id_ecdsa_sk',
+    'id_ed25519_sk',
+    'id_xmss',
+    'identity',
+    'ID_RSA',
+    'ID_ED25519_SK',
+    'IDENTITY',
+  ])(
     'isCredentialFile classifies %s as a credential file',
     (name) => {
       expect(isCredentialFile(`/workspace/${name}`)).toBe(true);
@@ -329,7 +341,13 @@ describe('workspace extensionless SSH private keys stay bypass-immune (TLS-1)', 
   it.each([
     '/workspace/id_rsa.pub',
     '/workspace/id_ed25519.pub',
+    '/workspace/id_ecdsa_sk.pub',
+    '/workspace/id_ed25519_sk.pub',
+    '/workspace/id_xmss.pub',
+    '/workspace/identity.pub',
     '/home/user/.ssh/id_rsa.pub',
+    '/home/user/.ssh/id_ed25519_sk.pub',
+    '/home/user/.ssh/identity.pub',
     '/workspace/id_rsa.txt',
   ])('isCredentialFile ignores public keys and unrelated extensions (%s)', (filePath) => {
     expect(isCredentialFile(filePath)).toBe(false);
@@ -337,10 +355,22 @@ describe('workspace extensionless SSH private keys stay bypass-immune (TLS-1)', 
 
   it('keeps isPublicKeyFile matching .ssh/*.pub', () => {
     expect(isPublicKeyFile('/home/user/.ssh/id_rsa.pub')).toBe(true);
+    expect(isPublicKeyFile('/home/user/.ssh/id_ed25519_sk.pub')).toBe(true);
+    expect(isPublicKeyFile('/home/user/.ssh/identity.pub')).toBe(true);
     expect(isPublicKeyFile('/home/user/.ssh/id_rsa')).toBe(false);
+    expect(isPublicKeyFile('/home/user/.ssh/identity')).toBe(false);
   });
 
-  it.each(['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'])(
+  it.each([
+    'id_rsa',
+    'id_dsa',
+    'id_ecdsa',
+    'id_ed25519',
+    'id_ecdsa_sk',
+    'id_ed25519_sk',
+    'id_xmss',
+    'identity',
+  ])(
     'read on /workspace/%s returns bypass-immune credentialFile ask in bypassPermissions',
     (name) => {
       const engine = realEngine();
@@ -364,20 +394,32 @@ describe('workspace extensionless SSH private keys stay bypass-immune (TLS-1)', 
 
   it('keeps workspace *.pub reads allowed and .ssh *.pub out of credentialFile', () => {
     const engine = realEngine();
-    const workspacePub = engine.checkPermission(
-      'read',
-      { path: '/workspace/id_rsa.pub' },
-      contextFor('bypassPermissions'),
-      { policyOwner: 'engine' },
-    );
-    expect(workspacePub.behavior).toBe('allow');
+    for (const pubPath of [
+      '/workspace/id_rsa.pub',
+      '/workspace/id_ed25519_sk.pub',
+      '/workspace/identity.pub',
+    ]) {
+      const workspacePub = engine.checkPermission(
+        'read',
+        { path: pubPath },
+        contextFor('bypassPermissions'),
+        { policyOwner: 'engine' },
+      );
+      expect(workspacePub.behavior).toBe('allow');
+    }
 
-    const sshPub = engine.checkPermission(
-      'read',
-      { path: '/home/user/.ssh/id_rsa.pub' },
-      contextFor('bypassPermissions'),
-      { policyOwner: 'engine' },
-    );
-    expect(sshPub.reason).not.toMatchObject({ category: 'credentialFile' });
+    for (const sshPubPath of [
+      '/home/user/.ssh/id_rsa.pub',
+      '/home/user/.ssh/id_ed25519_sk.pub',
+      '/home/user/.ssh/identity.pub',
+    ]) {
+      const sshPub = engine.checkPermission(
+        'read',
+        { path: sshPubPath },
+        contextFor('bypassPermissions'),
+        { policyOwner: 'engine' },
+      );
+      expect(sshPub.reason).not.toMatchObject({ category: 'credentialFile' });
+    }
   });
 });

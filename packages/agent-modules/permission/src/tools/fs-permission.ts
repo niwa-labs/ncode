@@ -52,6 +52,10 @@ export const DANGEROUS_FILES: ReadonlySet<string> = new Set([
   'id_dsa',
   'id_ecdsa',
   'id_ed25519',
+  'id_ecdsa_sk',
+  'id_ed25519_sk',
+  'id_xmss',
+  'identity',
   // Cloud service credentials
   'credentials', // ~/.aws/credentials
   // Other credential files
@@ -366,6 +370,10 @@ const SSH_PRIVATE_KEY_BASENAMES: ReadonlySet<string> = new Set([
   'id_dsa',
   'id_ecdsa',
   'id_ed25519',
+  'id_ecdsa_sk',
+  'id_ed25519_sk',
+  'id_xmss',
+  'identity',
 ]);
 
 /** Keywords in filename that distinguish private keys from public certs */
@@ -386,12 +394,14 @@ const KEY_EXTENSION_PRIVATE_INDICATORS: ReadonlyArray<string> = [
   'id_dsa',
   'id_ecdsa',
   'id_ed25519',
+  'id_xmss',
 ];
 
 /**
  * Check if a file is a credential/private-key file based on extension and name.
  *
- * - `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` → always flagged (excludes `*.pub`)
+ * - `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `id_ecdsa_sk`, `id_ed25519_sk`,
+ *   `id_xmss`, `identity` → always flagged (excludes `*.pub`)
  * - `.p12`, `.pfx`, `.keystore`, `.jks` → always flagged
  * - `.key` → only flagged when the filename looks like key material
  *   (`server.key`, `private.key`, `ssh.key`, etc.)
@@ -433,7 +443,7 @@ export function isPublicKeyFile(filePath: string): boolean {
   const resolved = path.resolve(filePath);
   const segments = resolved.split(path.sep);
   const basename = path.basename(filePath).toLowerCase();
-  return segments.includes('.ssh') && /^id_[a-z0-9_-]+\.pub$/i.test(basename);
+  return segments.includes('.ssh') && /^(?:id_[a-z0-9_-]+|identity)\.pub$/i.test(basename);
 }
 
 // ---------------------------------------------------------------------------
