@@ -140,3 +140,18 @@ regexes = [
   '''^xiaomi\-token\-plan\-cn\.json":"e69f9704b450dbb34b6db61a7b224dab5e5a91a39af3e505ecca4db8bfdc04f0"$''',
   '''^xiaomi\-token\-plan\-sgp\.json":"fd28cc293208617127ff888873772b7b52160538caa07ca3af641f3208d3ad20"$''',
 ]
+
+[[rules.allowlists]]
+description = "Synthetic OAuth token placeholders in offline scenario tests, including historical commits"
+condition = "AND"
+paths = [
+  '''(^|/)test/scenarios/auth\-broker\-lifecycle\.test\.mjs$''',
+  '''(^|/)test/scenarios/cloud\-identity\-plugins\.test\.mjs$''',
+]
+regexTarget = "match"
+regexes = [
+  '''^accessToken: 'tok\-bug11\-valid'$''',
+  '''^refreshToken: 'ref\-bug11\-valid'$''',
+  '''^refreshToken: 'ref\-bug12\-long'$''',
+  '''^access_token: 'tok\-bug06\-new'$''',
+]
