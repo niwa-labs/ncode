@@ -204,6 +204,7 @@ import {
   createGoalTurnSubmissionPreparation,
   createLocalAgentHost,
   createSessionLLMRetryEventObserver,
+  createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   type SessionPtcModeRegistry,
   abortLocalPluginHookSessionTurn,
@@ -226,6 +227,7 @@ import {
 	type PromptSuggestionTurnPort,
 } from "./service/turn-system/index.js";
 import {
+  createSessionPermissionModeFileStore,
   createSessionPermissionModeRegistry,
   type SessionPermissionModeRegistry,
 } from "./service/permission/session-permission-mode.js";
@@ -537,6 +539,7 @@ export async function createRuntimeServices(
     read?: (sessionId: string) => boolean;
   } = {};
   const sessionPermissionModes = createSessionPermissionModeRegistry({
+    store: createSessionPermissionModeFileStore(options.dataDir),
     isTurnActive: (sessionId) => sessionPermissionTurnProbe.read?.(sessionId) === true,
   });
   // The ONE per-process built-in tool policy registry (ACP
@@ -554,7 +557,9 @@ export async function createRuntimeServices(
   const sessionContextStrategies = createSessionContextStrategyRegistry({
     store: createSessionContextStrategyFileStore(options.dataDir),
   });
-  const sessionPtcModes = createSessionPtcModeRegistry();
+  const sessionPtcModes = createSessionPtcModeRegistry({
+    store: createSessionPtcModeFileStore(options.dataDir),
+  });
   // W10: the durable orchestration composition (the ONE pi scheduler over the
   // gated SYSTEM storage + the goal/background/cron/roster bridges), with the
   // fail-closed session→conversation resolver minting one pi conversation per

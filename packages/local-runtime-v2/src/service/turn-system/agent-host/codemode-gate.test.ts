@@ -1,8 +1,12 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { Type } from '@sinclair/typebox';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 
 import {
+  createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   isPtcScriptsEnabled,
   isPtcStoreEnabled,
@@ -225,5 +229,52 @@ describe('sessionPtcModes registry and per-session beta overlay (DMN-5)', () => 
     );
     expect(render.mock.calls[1]?.[0]).not.toHaveProperty('ptcRequested');
     expect(render.mock.calls[1]?.[0]).not.toHaveProperty('ptcStoreRequested');
+  });
+
+  it('persists true/false overrides across restarts via file store and cleans up on clear/release', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'session-ptc-mode-'));
+    try {
+      const first = createSessionPtcModeRegistry({
+        store: createSessionPtcModeFileStore(dataDir),
+      });
+      first.set('s-on', true);
+      first.set('s-off', false);
+
+      const second = createSessionPtcModeRegistry({
+        store: createSessionPtcModeFileStore(dataDir),
+      });
+      expect(second.get('s-on')).toBe(true);
+      expect(second.get('s-off')).toBe(false);
+      expect(second.get('s-unset')).toBeUndefined();
+
+      second.inherit('s-on-child', 's-on');
+      second.inherit('s-off-child', 's-off');
+      const third = createSessionPtcModeRegistry({
+        store: createSessionPtcModeFileStore(dataDir),
+      });
+      expect(third.get('s-on-child')).toBe(true);
+      expect(third.get('s-off-child')).toBe(false);
+
+      third.set('s-on', undefined);
+      third.release('s-off');
+      const sidecar = (id: string) =>
+        join(dataDir, 'v2', 'session-ptc-mode', `${Buffer.from(id, 'utf8').toString('base64url')}.json`);
+      expect(existsSync(sidecar('s-on'))).toBe(false);
+      expect(existsSync(sidecar('s-off'))).toBe(false);
+
+      const fourth = createSessionPtcModeRegistry({
+        store: createSessionPtcModeFileStore(dataDir),
+      });
+      expect(fourth.get('s-on')).toBeUndefined();
+      expect(fourth.get('s-off')).toBeUndefined();
+
+      mkdirSync(join(dataDir, 'v2', 'session-ptc-mode'), { recursive: true });
+      writeFileSync(sidecar('s-bad'), '{corrupt', 'utf8');
+      expect(fourth.get('s-bad')).toBeUndefined();
+      writeFileSync(sidecar('s-bad'), JSON.stringify({ schemaVersion: 2, enabled: true }), 'utf8');
+      expect(fourth.get('s-bad')).toBeUndefined();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

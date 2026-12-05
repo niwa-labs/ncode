@@ -169,9 +169,11 @@ export { readSessionAgentExecutionSnapshot } from './agent-host/preparation/sess
 export { createFileApiRuntime } from './persistence/file-api-upload.repository.js';
 
 export {
+  createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   isRunCodeEnabled,
   resolveSessionCodemodeBeta,
   type SessionPtcModeRegistry,
+  type SessionPtcModeStore,
 } from './agent-host/codemode-gate.js';
 export { normalizeModelSelection, type UserModelSelection } from './agent-host/index.js';

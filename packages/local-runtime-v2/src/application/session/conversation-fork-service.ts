@@ -64,7 +64,7 @@ interface ForkServiceDependencies {
   readonly operations: ForkOperationPort;
   readonly assets?: ForkAssetPort;
   readonly state?: ForkSessionStatePort;
-  /** §2.5: side Sessions inherit the parent's permission mode (locked). */
+  /** §2.5: forked and side Sessions inherit the parent's permission mode (locked). */
   readonly sessionPermissionModes?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
@@ -518,19 +518,14 @@ export class ForkService {
         purpose: input.purpose,
       },
     });
-    this.deps.sessionPermissionModes?.inherit(
-      result.child.sessionId,
-      input.parentSessionId,
-    );
-    this.deps.sessionToolPolicy?.inherit(result.child.sessionId, input.parentSessionId);
     return result.child;
   }
 
   async fork(input: ForkRequest): Promise<ForkResult> {
     const result = await this.forkOnce(input);
-    // A fork child starts with no policy of its own: inherit the source's.
-    // The registry's inherit is monotonic, so a child the client already
-    // narrowed keeps the narrower set.
+    // Forked and side Sessions inherit the source's bound permission mode
+    // (locked), monotonic tool policy, and PTC override.
+    this.deps.sessionPermissionModes?.inherit(result.child.sessionId, input.sourceSessionId);
     this.deps.sessionToolPolicy?.inherit(result.child.sessionId, input.sourceSessionId);
     this.deps.sessionPtcModes?.inherit(result.child.sessionId, input.sourceSessionId);
     return result;

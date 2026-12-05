@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 
+import { ForkService } from '../../../../src/application/session/conversation-fork-service.js';
 import {
+  createSessionPermissionModeFileStore,
   createSessionPermissionModeRegistry,
   type AcpPermissionMode,
   type SessionPermissionMode,
@@ -167,5 +172,144 @@ describe('session permission-mode registry (§2.1)', () => {
     });
     expect(registry.set('exec-s2', 'off')).toEqual({ ok: true });
     expect(registry.get('exec-s2')?.mode).toBe('off');
+  });
+
+  it('persists mode, origin, and lock across restarts via file store and cleans up on release', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'session-perm-mode-'));
+    try {
+      const first = createSessionPermissionModeRegistry({
+        store: createSessionPermissionModeFileStore(dataDir),
+      });
+      expect(first.bind('s1', 'bypassPermissions', 'new-explicit')).toEqual({ ok: true });
+      first.lock('s1');
+
+      const second = createSessionPermissionModeRegistry({
+        store: createSessionPermissionModeFileStore(dataDir),
+      });
+      expect(second.get('s1')).toEqual({
+        mode: 'bypassPermissions',
+        locked: true,
+        origin: 'new-explicit',
+      });
+      expect(second.set('s1', 'default')).toEqual({
+        ok: false,
+        error: { code: 'locked', currentValue: 'bypassPermissions' },
+      });
+
+      // Child inherits from the persisted parent across restart without prior in-memory access.
+      const third = createSessionPermissionModeRegistry({
+        store: createSessionPermissionModeFileStore(dataDir),
+      });
+      third.inherit('s1-fork', 's1');
+      expect(
+        createSessionPermissionModeRegistry({
+          store: createSessionPermissionModeFileStore(dataDir),
+        }).get('s1-fork'),
+      ).toEqual({
+        mode: 'bypassPermissions',
+        locked: true,
+        origin: 'inherited',
+      });
+
+      // Spec §2.2 fail-safe: load-default still rebinds and lifts the lock when idle.
+      expect(third.bind('s1', 'default', 'load-default')).toEqual({ ok: true });
+      expect(
+        createSessionPermissionModeRegistry({
+          store: createSessionPermissionModeFileStore(dataDir),
+        }).get('s1'),
+      ).toEqual({
+        mode: 'default',
+        locked: false,
+        origin: 'load-default',
+      });
+
+      // Release removes the sidecar so a fresh registry sees no entry.
+      third.release('s1');
+      const sidecar = join(
+        dataDir,
+        'v2',
+        'session-permission-mode',
+        `${Buffer.from('s1', 'utf8').toString('base64url')}.json`,
+      );
+      expect(existsSync(sidecar)).toBe(false);
+      expect(
+        createSessionPermissionModeRegistry({
+          store: createSessionPermissionModeFileStore(dataDir),
+        }).get('s1'),
+      ).toBeUndefined();
+
+      // Corrupt or wrong-version sidecars degrade to absent.
+      mkdirSync(join(dataDir, 'v2', 'session-permission-mode'), { recursive: true });
+      writeFileSync(sidecar, '{not-json', 'utf8');
+      expect(
+        createSessionPermissionModeRegistry({
+          store: createSessionPermissionModeFileStore(dataDir),
+        }).get('s1'),
+      ).toBeUndefined();
+      writeFileSync(
+        sidecar,
+        JSON.stringify({ schemaVersion: 99, mode: 'auto', locked: true, origin: 'new-explicit' }),
+        'utf8',
+      );
+      expect(
+        createSessionPermissionModeRegistry({
+          store: createSessionPermissionModeFileStore(dataDir),
+        }).get('s1'),
+      ).toBeUndefined();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('ForkService.fork and forkSideSession inherit permission mode, tool policy, and PTC mode', async () => {
+    const sessionPermissionModes = createSessionPermissionModeRegistry();
+    sessionPermissionModes.bind('parent-1', 'bypassPermissions', 'new-explicit');
+    sessionPermissionModes.lock('parent-1');
+    const inheritToolPolicy = vi.fn();
+    const inheritPtc = vi.fn();
+
+    const makeService = (childId: string) =>
+      new ForkService({
+        boundary: {} as never,
+        sessions: {} as never,
+        display: {} as never,
+        history: {} as never,
+        operations: {
+          get: async () => ({
+            status: 'created',
+            child: { sessionId: childId } as never,
+          }),
+          put: async () => undefined,
+        },
+        sessionPermissionModes,
+        sessionToolPolicy: { inherit: inheritToolPolicy },
+        sessionPtcModes: { inherit: inheritPtc },
+        sessionDataVersion: 1,
+      });
+
+    await makeService('fork-child').fork({
+      operationId: 'op-fork',
+      sourceSessionId: 'parent-1',
+    });
+    expect(sessionPermissionModes.get('fork-child')).toEqual({
+      mode: 'bypassPermissions',
+      locked: true,
+      origin: 'inherited',
+    });
+    expect(inheritToolPolicy).toHaveBeenCalledWith('fork-child', 'parent-1');
+    expect(inheritPtc).toHaveBeenCalledWith('fork-child', 'parent-1');
+
+    await makeService('side-child').forkSideSession({
+      operationId: 'op-side',
+      parentSessionId: 'parent-1',
+      purpose: 'btw',
+    });
+    expect(sessionPermissionModes.get('side-child')).toEqual({
+      mode: 'bypassPermissions',
+      locked: true,
+      origin: 'inherited',
+    });
+    expect(inheritToolPolicy).toHaveBeenCalledWith('side-child', 'parent-1');
+    expect(inheritPtc).toHaveBeenCalledWith('side-child', 'parent-1');
   });
 });

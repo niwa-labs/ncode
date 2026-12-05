@@ -5,11 +5,14 @@ export {
   isHardLinkUnsupportedError,
 } from './infra/file/jsonl.js';
 export {
+  createSessionPermissionModeFileStore,
   createSessionPermissionModeRegistry,
   type AcpPermissionMode,
   type SessionPermissionMode,
   type SessionPermissionModeEntry,
+  type SessionPermissionModeOrigin,
   type SessionPermissionModeRegistry,
+  type SessionPermissionModeStore,
   type SetModeError,
   type SetModeResult,
 } from './service/permission/session-permission-mode.js';
@@ -30,8 +33,10 @@ export {
   type SessionContextStrategyStore,
 } from './service/turn-system/context-structurer/index.js';
 export {
+  createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   type SessionPtcModeRegistry,
+  type SessionPtcModeStore,
 } from './service/turn-system/agent-host/codemode-gate.js';
 export { switchRootlessV2Generation } from './infra/runtime-owner/rootless-v2-generation.js';
 export {
