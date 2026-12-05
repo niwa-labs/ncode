@@ -457,6 +457,94 @@ describe('createProfileAuthSession refresh chain', () => {
 			await adapter.close();
 		}
 	});
+
+	it('notifies host on same-principal re-login across logout or loginEpoch rotation without double-firing on same-epoch refresh', async () => {
+		homeDir = await mkdtemp(join(tmpdir(), 'mcoded-adapter-relogin-'));
+		const dataDir = getPrimaryDataDirPath(homeDir, null);
+		await seedSignedInCredentialAt(dataDir, {
+			accessToken: 'tok-a1',
+			generation: 1,
+			loginEpoch: 'ep-a1',
+		});
+		const notifications: Array<[string, string | undefined, string | undefined]> = [];
+		let authInvalidator: ((token?: string, epoch?: string) => Promise<void> | void) | undefined;
+		const adapter = new LocalRuntimeV2Adapter({
+			root: join(homeDir, 'control'),
+			dataDir,
+			auth: {
+				env: { ...OFFLINE_ENDPOINTS },
+				homeDir,
+				profile: null,
+				resolveIdentity: async ({ accessToken }) => {
+					if (accessToken === 'tok-b1') return { realUserID: 'uid-bob' };
+					return { realUserID: 'uid-alice' };
+				},
+			},
+			createHost: async (options) => {
+				authInvalidator = options.authContextInvalidator;
+				return {
+					dataDir: options.dataDir,
+					cliService: { isGoalEnabled: () => false, watchEvents: () => [] },
+					ready: Promise.resolve(),
+					apiHost: { ensureBuiltinAgents: async () => {}, close: async () => {} },
+					metricsClient: { close: async () => {} },
+					notifyAuthContextChanged: (state: string) => {
+						const ctx = options.authContextGetter?.();
+						notifications.push([state, ctx?.realUserID, ctx?.accessToken]);
+					},
+				} as unknown as CreatedLocalRuntimeHost;
+			},
+		});
+		try {
+			await adapter.start();
+			expect(notifications).toEqual([]);
+
+			// Direct same-principal re-login (A1 -> logout -> A2, new loginEpoch) recovered via 401.
+			await seedSignedInCredentialAt(dataDir, {
+				accessToken: 'tok-a2',
+				generation: 2,
+				loginEpoch: 'ep-a2',
+			});
+			await authInvalidator?.('tok-a1', 'ep-a1');
+			expect(notifications).toEqual([['authenticated', 'uid-alice', 'tok-a2']]);
+
+			// Same-epoch token refresh stays silent (no duplicate full-state sync).
+			await seedSignedInCredentialAt(dataDir, {
+				accessToken: 'tok-a2-rotated',
+				generation: 3,
+				loginEpoch: 'ep-a2',
+			});
+			await authInvalidator?.('tok-a2', 'ep-a2');
+			expect(notifications).toHaveLength(1);
+
+			// Logout observed by background lease clears cached key without firing logged_out,
+			// so re-login as same principal (even without a new epoch) still notifies.
+			const core = createProfileOAuthCore({ dataDir, env: { ...OFFLINE_ENDPOINTS } });
+			await core!.logout({ revoke: false });
+			await authInvalidator?.('tok-a2-rotated', 'ep-a2');
+			expect(notifications).toHaveLength(1);
+
+			await seedSignedInCredentialAt(dataDir, {
+				accessToken: 'tok-a3',
+				generation: 4,
+				loginEpoch: 'ep-a2',
+			});
+			vi.advanceTimersByTime(30_000);
+			await expect.poll(() => notifications.length, { timeout: 2_000 }).toBe(2);
+			expect(notifications[1]).toEqual(['authenticated', 'uid-alice', 'tok-a3']);
+
+			// Principal switch A -> B notifies with Bob's principal and token.
+			await seedSignedInCredentialAt(dataDir, {
+				accessToken: 'tok-b1',
+				generation: 5,
+				loginEpoch: 'ep-b1',
+			});
+			await authInvalidator?.('tok-a3', 'ep-a2');
+			expect(notifications[2]).toEqual(['authenticated', 'uid-bob', 'tok-b1']);
+		} finally {
+			await adapter.close();
+		}
+	});
 });
 
 // Keep real timers for the real socket and profile store. Inspect the lease at

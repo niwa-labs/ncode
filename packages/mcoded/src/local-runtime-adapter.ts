@@ -328,7 +328,7 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 	}
 	private authSession: LocalRuntimeAdapterAuthSession | undefined;
 	private unsubscribeAuthContext: (() => void) | undefined;
-	private lastNotifiedPrincipalId = '';
+	private lastNotifiedAuthKey = '';
 	private sessionId: string | undefined;
 	private starting: Promise<void> | undefined;
 	private closing: Promise<void> | undefined;
@@ -379,7 +379,7 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 			confirmSignedOut: true,
 			suppressChangeNotification: true,
 		});
-		this.lastNotifiedPrincipalId = context?.realUserID?.trim() ?? '';
+		this.lastNotifiedAuthKey = authBindingKey(context);
 		await host.notifyAuthContextChanged?.(context ? 'authenticated' : 'logged_out');
 	}
 
@@ -494,11 +494,17 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 			if (!bootedHost) return;
 			// Background reads never report `'logged_out'` (only explicit
 			// `synchronizeAuthContext` with `confirmSignedOut` may end
-			// active sessions). Notify when a verified principal appears
-			// or changes after boot so scoped plugins and prompt config sync.
-			const principalId = context?.realUserID?.trim() ?? '';
-			if (!principalId || principalId === this.lastNotifiedPrincipalId) return;
-			this.lastNotifiedPrincipalId = principalId;
+			// active sessions). Clear the cached key on signed-out transitions
+			// and notify whenever a verified principal or loginEpoch changes
+			// after boot (including same-principal re-login) so scoped plugins
+			// and prompt config re-sync.
+			const authKey = authBindingKey(context);
+			if (!authKey) {
+				this.lastNotifiedAuthKey = '';
+				return;
+			}
+			if (authKey === this.lastNotifiedAuthKey) return;
+			this.lastNotifiedAuthKey = authKey;
 			void Promise.resolve(bootedHost.notifyAuthContextChanged?.('authenticated')).catch(
 				(error) => {
 					log.warn('auth-context-notify-failed', { err: error });
@@ -506,7 +512,7 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 			);
 		});
 		if (this.authSession) await this.syncInitialAuthLease();
-		const bootPrincipalId = this.authSession?.authContextGetter()?.realUserID?.trim() ?? '';
+		const bootAuthKey = authBindingKey(this.authSession?.authContextGetter());
 		const host = await this.createHost({
 			dataDir: this.dataDir,
 			runtimeOwnerKind: 'cli',
@@ -546,9 +552,9 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		await host.apiHost.ensureBuiltinAgents();
 		this.host = host;
 		this.cli = host.cliService;
-		const currentPrincipalId = this.authSession?.authContextGetter()?.realUserID?.trim() ?? '';
-		this.lastNotifiedPrincipalId = currentPrincipalId;
-		if (currentPrincipalId && currentPrincipalId !== bootPrincipalId) {
+		const currentAuthKey = authBindingKey(this.authSession?.authContextGetter());
+		this.lastNotifiedAuthKey = currentAuthKey;
+		if (currentAuthKey && currentAuthKey !== bootAuthKey) {
 			await host.notifyAuthContextChanged?.('authenticated');
 		}
 		this.stream.push({ type: 'runtime_started', dataDir: host.dataDir });
@@ -1519,7 +1525,9 @@ export function createProfileAuthSession(
 		suppressChangeNotification: boolean,
 	): Promise<LocalRuntimeAuthContext | undefined> => {
 		try {
-			const previousPrincipalId = cachedIdentity?.realUserID?.trim() ?? '';
+			const previousAuthKey = authBindingKey(
+				cachedLease ? toAuthContext(cachedLease, cachedIdentity) : undefined,
+			);
 			const refreshed = await core.getAccessToken({
 				requiredScopes: [...MCODE_OAUTH_SCOPES],
 				minValidityMs: AUTH_LEASE_MIN_VALIDITY_MS,
@@ -1533,11 +1541,12 @@ export function createProfileAuthSession(
 				expiresAtMs: refreshed.expiresAtMs,
 				hasIdentity: Boolean(context.realUserID),
 			});
+			const nextAuthKey = authBindingKey(context);
 			if (
 				!disposed &&
 				!suppressChangeNotification &&
-				context.realUserID &&
-				context.realUserID !== previousPrincipalId
+				nextAuthKey &&
+				nextAuthKey !== previousAuthKey
 			) {
 				for (const listener of changeListeners) listener(context);
 			}
@@ -1549,8 +1558,12 @@ export function createProfileAuthSession(
 			// Only the signed-out family degrades to `undefined` auth — the
 			// pre-fix behavior: turns fail with the resolver's credential error.
 			if (requiresInteractiveLogin(error)) {
+				const hadAuth = Boolean(cachedLease || cachedIdentity);
 				cachedLease = undefined;
 				cachedIdentity = undefined;
+				if (!disposed && !suppressChangeNotification && hadAuth) {
+					for (const listener of changeListeners) listener(undefined);
+				}
 			}
 			// Either way the refresh chain keeps running: a retry with backoff
 			// picks up a recovered network or a later CLI login into the shared
@@ -1629,4 +1642,16 @@ export function createProfileAuthSession(
 			identityAbort = undefined;
 		},
 	};
+}
+
+/**
+ * Comparable identity key distinguishing both principal switches (`A -> B`) and
+ * fresh logins of the same principal (`A1 -> logout -> A2`, new `loginEpoch`),
+ * while staying stable across routine OAuth token refreshes within one login.
+ */
+function authBindingKey(context: LocalRuntimeAuthContext | undefined): string {
+	const principalId = context?.realUserID?.trim() ?? '';
+	if (!principalId) return '';
+	const loginEpoch = context?.loginEpoch?.trim() ?? '';
+	return `${principalId}\0${loginEpoch}`;
 }
