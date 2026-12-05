@@ -89,6 +89,10 @@ function daemonRuntimeDouble() {
 			calls.push({ method: 'createSession', args });
 			return { sessionId: 'sess-exec-1', workspaceDir: '/tmp/w5-exec' };
 		},
+		bindSessionPermissionMode: async (...args: unknown[]) => {
+			calls.push({ method: 'bindSessionPermissionMode', args });
+			return { ok: true as const };
+		},
 		getSession: async (req: { id?: string }) => ({
 			sessionId: req.id ?? 'sess-exec-1',
 			workspaceDir: '/tmp/w5-exec',

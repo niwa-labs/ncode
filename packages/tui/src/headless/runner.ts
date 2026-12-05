@@ -41,7 +41,7 @@ import {
   type TuiHeadlessOutputEncoder,
   type TuiOutputWrite,
 } from './output.js';
-import type { TuiPermissionPolicy } from './invocation.js';
+import { runtimePermissionMode, type TuiPermissionPolicy } from './invocation.js';
 import {
   ADVISOR_AUTO_ENABLE_NOTICE,
   parseAdvisorOverride,
@@ -131,6 +131,7 @@ export type TuiHeadlessRuntime = Pick<
     | 'getAdvisorEnabled'
     | 'setAdvisorEnabled'
   > &
+  Partial<Pick<TuiConfigurationPort, 'bindSessionPermissionMode'>> &
   // Lifetime projection (§5.4 №20): the drain reads owned background work
   // (all kinds, subagents included) before the process may exit.
   Partial<Pick<TuiBackgroundTaskCapability, 'listBackgroundTasks'>>;
@@ -234,6 +235,27 @@ export async function runTuiExec(
     assertNotCancelled();
     const session = await resolveSession(input, dependencies.runtime, assertNotCancelled);
     assertNotCancelled();
+    if (input.permission !== undefined && dependencies.runtime.bindSessionPermissionMode) {
+      const mode = runtimePermissionMode(input.permission);
+      const origin =
+        input.sessionId || input.continueSession ? 'load-explicit' : 'new-explicit';
+      const bound = await dependencies.runtime.bindSessionPermissionMode(
+        session.sessionId,
+        mode,
+        origin,
+      );
+      if (!bound.ok) {
+        const reason =
+          bound.error.code === 'turn_active'
+            ? `a Turn is already active under permissionMode '${bound.error.currentValue}'`
+            : `permissionMode is locked to '${bound.error.currentValue}'`;
+        throw new TuiExecError(
+          'runtime',
+          `Cannot bind session permissionMode to '${mode}': ${reason}.`,
+        );
+      }
+      assertNotCancelled();
+    }
     await assertSessionHasNoPendingInteraction(dependencies.runtime, session);
     assertNotCancelled();
     const model = await resolveHeadlessModelSelection({

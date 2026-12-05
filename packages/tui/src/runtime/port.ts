@@ -29,19 +29,19 @@ import type { McodePluginRuntimeAccess } from '../plugin/contract.js';
 import type { TuiDailyCheckinOutcome } from '../checkin/application.js';
 import type {
   AbortSessionReq,
-  AcpPermissionMode,
   CliSendMessageReq,
   CliSendMessageOptions,
   ConversationSteerInput,
   ConversationSteerResult,
   GetSessionActivityResp,
+  SessionPermissionMode,
   SessionPermissionModeEntry,
   SessionToolPolicyOrigin,
   SetModeResult,
 } from '@mavis/local-runtime-v2/cli-service';
 
 /** Wire-legal per-session permission modes (spec §2.2). */
-export type TuiSessionPermissionMode = AcpPermissionMode;
+export type TuiSessionPermissionMode = SessionPermissionMode;
 export type TuiSessionPermissionModeOrigin = SessionPermissionModeEntry['origin'];
 export type TuiSessionPermissionModeResult = SetModeResult;
 

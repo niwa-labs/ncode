@@ -31,6 +31,19 @@ import type {
 export type TuiInputFormat = 'text' | 'json';
 export type TuiPermissionPolicy = 'smart' | 'full' | 'off';
 
+export function runtimePermissionMode(
+  permission: TuiPermissionPolicy,
+): 'auto' | 'bypassPermissions' | 'off' {
+  switch (permission) {
+    case 'smart':
+      return 'auto';
+    case 'full':
+      return 'bypassPermissions';
+    case 'off':
+      return 'off';
+  }
+}
+
 export interface RawTuiExecOptions extends RawSystemPromptOptions {
   /** Internal command identity set by `mcode exec review`. */
   review?: true;

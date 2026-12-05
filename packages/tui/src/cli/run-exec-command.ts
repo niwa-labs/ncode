@@ -13,7 +13,11 @@ import {
 import { loadTuiRuntimeConfig } from '../headless/config.js';
 import { exitCodeForExecError, TuiExecError } from '../headless/exit-policy.js';
 import { formatTuiExecFailure } from '../headless/error-presentation.js';
-import { resolveTuiExecInvocation, type RawTuiExecOptions } from '../headless/invocation.js';
+import {
+  resolveTuiExecInvocation,
+  runtimePermissionMode,
+  type RawTuiExecOptions,
+} from '../headless/invocation.js';
 import { runTuiExec } from '../headless/runner.js';
 import { prepareTuiDataDir } from '../runtime/data-dir.js';
 import { createTuiRuntime, shutdownTuiRuntime } from '../runtime/lifecycle.js';
@@ -198,19 +202,6 @@ export async function runTuiExecCommand(
     processRef.off('SIGINT', cancelInvocation);
     processRef.off('SIGTERM', cancelInvocation);
     processRef.off('SIGHUP', cancelInvocation);
-  }
-}
-
-function runtimePermissionMode(
-  permission: 'smart' | 'full' | 'off',
-): 'auto' | 'bypassPermissions' | 'off' {
-  switch (permission) {
-    case 'smart':
-      return 'auto';
-    case 'full':
-      return 'bypassPermissions';
-    case 'off':
-      return 'off';
   }
 }
 

@@ -1794,3 +1794,103 @@ describe('runTuiExec', () => {
     });
   });
 });
+
+describe('runTuiExec per-session permissionMode binding', () => {
+  it.each([
+    ['smart', 'auto'],
+    ['full', 'bypassPermissions'],
+    ['off', 'off'],
+  ] as const)(
+    'binds --permission %s to %s with new-explicit for a new session',
+    async (permission, expectedMode) => {
+      const bindSessionPermissionMode = vi.fn(async () => ({ ok: true as const }));
+      const runtime = { ...runtimeWith(), bindSessionPermissionMode };
+      const code = await runTuiExec(
+        {
+          prompt: 'hi',
+          workspaceDir: '/tmp/workspace',
+          version: 'test',
+          permission,
+        },
+        { runtime, stdout: vi.fn(), stderr: vi.fn(), shutdown: async () => undefined },
+      );
+
+      expect(code).toBe(0);
+      expect(bindSessionPermissionMode).toHaveBeenCalledOnce();
+      expect(bindSessionPermissionMode).toHaveBeenCalledWith(
+        'session-1',
+        expectedMode,
+        'new-explicit',
+      );
+    },
+  );
+
+  it('uses load-explicit when resuming via --session or --continue', async () => {
+    const bindById = vi.fn(async () => ({ ok: true as const }));
+    const runtimeById = { ...runtimeWith(), bindSessionPermissionMode: bindById };
+    await expect(
+      runTuiExec(
+        {
+          prompt: 'resume',
+          workspaceDir: '/tmp/workspace',
+          version: 'test',
+          sessionId: 'session-resumed',
+          permission: 'full',
+        },
+        { runtime: runtimeById, stdout: vi.fn(), stderr: vi.fn(), shutdown: async () => undefined },
+      ),
+    ).resolves.toBe(0);
+    expect(bindById).toHaveBeenCalledWith('session-1', 'bypassPermissions', 'load-explicit');
+
+    const bindByContinue = vi.fn(async () => ({ ok: true as const }));
+    const runtimeByContinue = { ...runtimeWith(), bindSessionPermissionMode: bindByContinue };
+    runtimeByContinue.listSessionPage.mockResolvedValue({
+      sessions: [{ sessionId: 'session-latest', workspaceDir: '/tmp/workspace', archived: false }],
+      hasMore: false,
+    } as never);
+    await expect(
+      runTuiExec(
+        {
+          prompt: 'continue',
+          workspaceDir: '/tmp/workspace',
+          version: 'test',
+          continueSession: true,
+          permission: 'off',
+        },
+        {
+          runtime: runtimeByContinue,
+          stdout: vi.fn(),
+          stderr: vi.fn(),
+          shutdown: async () => undefined,
+        },
+      ),
+    ).resolves.toBe(0);
+    expect(bindByContinue).toHaveBeenCalledWith('session-latest', 'off', 'load-explicit');
+  });
+
+  it('fails with runtime exit code when bindSessionPermissionMode refuses due to turn_active', async () => {
+    const bindSessionPermissionMode = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'turn_active' as const, currentValue: 'default' as const },
+    }));
+    const runtime = { ...runtimeWith(), bindSessionPermissionMode };
+    const stderr = vi.fn();
+
+    const code = await runTuiExec(
+      {
+        prompt: 'hi',
+        workspaceDir: '/tmp/workspace',
+        version: 'test',
+        sessionId: 'session-1',
+        permission: 'full',
+      },
+      { runtime, stdout: vi.fn(), stderr, shutdown: async () => undefined },
+    );
+
+    expect(code).toBe(4);
+    expect(runtime.sendMessage).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain(
+      "Cannot bind session permissionMode to 'bypassPermissions'",
+    );
+  });
+});
