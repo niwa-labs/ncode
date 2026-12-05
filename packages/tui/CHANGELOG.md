@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.4.1 · 2026-12-05
+
+- Resolve and cache the MiniMax account identity in the background daemon (`ncoded`) so installed official plugins (such as `image-generation`, `excel`, `pdf`, `word`, and `video-creater`), account-scoped connectors, and prompt configuration load automatically at startup, keep working across OAuth token refreshes within the same login, reset cleanly on account switches or logout, and retry automatically after transient network errors. Also preserve verified account identity across same-login token refreshes when running with `--no-daemon`.
+- Restore automatic read-only session grants for externalized oversized tool outputs, compaction snapshots, and runtime-allocated default workspaces alongside loaded plugin skill directories, eliminating bogus permission prompts when reading runtime-owned files (including plugin skill references under `bypassPermissions`).
+- Remove remaining Thinker/Worker traces when Thinker mode is off (the default): restore the single-rail status line and classic `/context` view, hide `/thinker` and `/stages` as well as historical context-rewrite notices, stop idle post-turn refresh timers, and fix live context usage freezing on stale snapshots.
+- Based on MCode 0.8.0 with Pi 1.8.0.
+
 ## 0.4.0 · 2026-12-04
 
 - Finish syncing with MiniMax Code 0.8.0 (building on the 0.8.0 features already shipped in 0.3.0) and upgrade the bundled Pi runtime to 1.8.0. New since 0.3.0: attach audio files via `@` or the clipboard (and paste PDFs from the clipboard) for models that read them inline, fold older nested calls inside `run_code` blocks in compact transcripts, color-code `PR`/`MR` links in the status bar by review status, and keep Homebrew/Linuxbrew launchers working after Node.js upgrades.
