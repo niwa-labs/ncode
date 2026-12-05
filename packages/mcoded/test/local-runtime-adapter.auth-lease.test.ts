@@ -47,6 +47,7 @@ import {
 import {
 	createProfileAuthSession,
 	createProfileOAuthCore,
+	LocalRuntimeV2Adapter,
 	type LocalRuntimeAdapterAuthSession,
 } from '../src/local-runtime-adapter.js';
 import { startProductDaemon } from '../src/product-daemon.js';
@@ -66,6 +67,7 @@ const SEEDED_VALIDITY_MS = 10 * 60_000;
 interface SeededLease {
 	readonly accessToken: string;
 	readonly generation: number;
+	readonly loginEpoch?: string;
 }
 
 /** The namespace `createProfileAuthSession` resolves for a data directory. */
@@ -103,7 +105,7 @@ async function seedSignedInCredentialAt(dataDir: string, lease: SeededLease): Pr
 		audience: MCODE_OAUTH_AUDIENCE,
 		expiresAtMs: Date.now() + SEEDED_VALIDITY_MS,
 		generation: lease.generation,
-		loginEpoch: 'epoch-1',
+		loginEpoch: lease.loginEpoch ?? 'epoch-1',
 	};
 	await new FileStore({ authHome: namespace.namespaceHome, root: namespace.authHome }).put(
 		namespace.credentialKey,
@@ -271,6 +273,189 @@ describe('createProfileAuthSession refresh chain', () => {
 			accessToken: 'token-cedar',
 			loginEpoch: 'epoch-1',
 		});
+	});
+
+	it('resolves, caches, rotates, and isolates realUserID across login epochs', async () => {
+		homeDir = await mkdtemp(join(tmpdir(), 'mcoded-auth-identity-'));
+		await seedSignedInCredential(homeDir, {
+			accessToken: 'user-a-token-1',
+			generation: 1,
+			loginEpoch: 'epoch-a',
+		});
+		const resolveIdentity = vi.fn(async ({ accessToken }: { readonly accessToken: string }) => {
+			if (accessToken.startsWith('user-a-')) {
+				return { realUserID: 'uid-a', userName: 'Alice' };
+			}
+			return { realUserID: 'uid-b', userEmail: 'bob@example.com' };
+		});
+		session = createProfileAuthSession({
+			env: { ...OFFLINE_ENDPOINTS },
+			homeDir,
+			profile: null,
+			resolveIdentity,
+		});
+
+		// Cold start resolves via Matrix USER_INFO and caches account-identity.json.
+		await session!.lease();
+		expect(resolveIdentity).toHaveBeenCalledTimes(1);
+		expect(session!.authContextGetter()).toEqual({
+			accessToken: 'user-a-token-1',
+			loginEpoch: 'epoch-a',
+			realUserID: 'uid-a',
+			userName: 'Alice',
+		});
+
+		// Same loginEpoch token rotation carries realUserID with zero network calls
+		// and updates the verified disk cache for the rotated token.
+		await seedSignedInCredential(homeDir, {
+			accessToken: 'user-a-token-2',
+			generation: 2,
+			loginEpoch: 'epoch-a',
+		});
+		await session!.lease();
+		expect(resolveIdentity).toHaveBeenCalledTimes(1);
+		expect(session!.authContextGetter()).toEqual({
+			accessToken: 'user-a-token-2',
+			loginEpoch: 'epoch-a',
+			realUserID: 'uid-a',
+			userName: 'Alice',
+		});
+
+		// Fresh session after daemon restart reuses verified disk cache offline.
+		session!.dispose();
+		const offlineResolver = vi.fn(async () => {
+			throw new Error('should not hit network when verified cache matches');
+		});
+		session = createProfileAuthSession({
+			env: { ...OFFLINE_ENDPOINTS },
+			homeDir,
+			profile: null,
+			resolveIdentity: offlineResolver,
+		});
+		await session!.lease();
+		expect(offlineResolver).not.toHaveBeenCalled();
+		expect(session!.authContextGetter()).toEqual({
+			accessToken: 'user-a-token-2',
+			loginEpoch: 'epoch-a',
+			realUserID: 'uid-a',
+			userName: 'Alice',
+		});
+
+		// New loginEpoch never reuses the prior account's principal.
+		session!.dispose();
+		session = createProfileAuthSession({
+			env: { ...OFFLINE_ENDPOINTS },
+			homeDir,
+			profile: null,
+			resolveIdentity,
+		});
+		await session!.lease();
+		expect(resolveIdentity).toHaveBeenCalledTimes(1);
+
+		await seedSignedInCredential(homeDir, {
+			accessToken: 'user-b-token-1',
+			generation: 3,
+			loginEpoch: 'epoch-b',
+		});
+		await session!.lease();
+		expect(resolveIdentity).toHaveBeenCalledTimes(2);
+		expect(session!.authContextGetter()).toEqual({
+			accessToken: 'user-b-token-1',
+			loginEpoch: 'epoch-b',
+			realUserID: 'uid-b',
+			userEmail: 'bob@example.com',
+		});
+	});
+
+	it('retries transient identity lookup on the single timer and notifies when realUserID arrives', async () => {
+		homeDir = await mkdtemp(join(tmpdir(), 'mcoded-auth-identity-retry-'));
+		await seedSignedInCredential(homeDir, {
+			accessToken: 'token-retry',
+			generation: 1,
+			loginEpoch: 'epoch-retry',
+		});
+		let attempts = 0;
+		const resolveIdentity = vi.fn(async () => {
+			attempts += 1;
+			if (attempts === 1) throw new Error('temporary network outage');
+			return { realUserID: 'uid-recovered' };
+		});
+		const changed = vi.fn();
+		session = createProfileAuthSession({
+			env: { ...OFFLINE_ENDPOINTS },
+			homeDir,
+			profile: null,
+			resolveIdentity,
+			onAuthContextChanged: changed,
+		});
+
+		await session!.lease();
+		expect(session!.authContextGetter()).toEqual({
+			accessToken: 'token-retry',
+			loginEpoch: 'epoch-retry',
+		});
+		expect(changed).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(1);
+
+		vi.advanceTimersByTime(30_000);
+		await expect.poll(() => session!.authContextGetter(), { timeout: 2_000 }).toEqual({
+			accessToken: 'token-retry',
+			loginEpoch: 'epoch-retry',
+			realUserID: 'uid-recovered',
+		});
+		expect(changed).toHaveBeenCalledTimes(1);
+		expect(changed).toHaveBeenCalledWith({
+			accessToken: 'token-retry',
+			loginEpoch: 'epoch-retry',
+			realUserID: 'uid-recovered',
+		});
+	});
+
+	it('notifies host when realUserID resolves after LocalRuntimeV2Adapter startup', async () => {
+		homeDir = await mkdtemp(join(tmpdir(), 'mcoded-adapter-late-id-'));
+		const dataDir = getPrimaryDataDirPath(homeDir, null);
+		await seedSignedInCredentialAt(dataDir, {
+			accessToken: 'token-late',
+			generation: 1,
+			loginEpoch: 'epoch-late',
+		});
+		let allowIdentity = false;
+		const notifications: Array<[string, string | undefined]> = [];
+		const adapter = new LocalRuntimeV2Adapter({
+			root: join(homeDir, 'control'),
+			dataDir,
+			auth: {
+				env: { ...OFFLINE_ENDPOINTS },
+				homeDir,
+				profile: null,
+				resolveIdentity: async () => {
+					if (!allowIdentity) throw new Error('offline at boot');
+					return { realUserID: 'uid-late' };
+				},
+			},
+			createHost: async (options) =>
+				({
+					dataDir: options.dataDir,
+					cliService: { isGoalEnabled: () => false, watchEvents: () => [] },
+					ready: Promise.resolve(),
+					apiHost: { ensureBuiltinAgents: async () => {}, close: async () => {} },
+					metricsClient: { close: async () => {} },
+					notifyAuthContextChanged: (state: string) => {
+						notifications.push([state, options.authContextGetter?.()?.realUserID]);
+					},
+				}) as unknown as CreatedLocalRuntimeHost,
+		});
+		try {
+			await adapter.start();
+			expect(notifications).toEqual([]);
+
+			allowIdentity = true;
+			vi.advanceTimersByTime(30_000);
+			await expect.poll(() => notifications.length, { timeout: 2_000 }).toBe(1);
+			expect(notifications).toEqual([['authenticated', 'uid-late']]);
+		} finally {
+			await adapter.close();
+		}
 	});
 });
 

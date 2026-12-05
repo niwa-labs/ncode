@@ -16,15 +16,25 @@ import {
 export const MAX_LINEAGE_DEPTH = 8;
 
 export interface SessionReadableGrantLineageNode {
+  readonly workspaceDir?: string | null;
   readonly parentSessionId?: string | null;
   readonly sideChatOrigin?: {
     readonly mainSessionId?: string | null;
   } | null;
 }
 
+export interface SessionReadableGrantSubject {
+  readonly sessionId: string;
+  /** The Session's recorded working directory, when known. */
+  readonly workspaceDir?: string;
+}
+
 export interface SessionReadableGrantSource {
   readonly kind: string;
-  resolve(lineage: readonly string[]): Promise<readonly string[]> | readonly string[];
+  resolve(
+    lineage: readonly string[],
+    subject?: SessionReadableGrantSubject,
+  ): Promise<readonly string[]> | readonly string[];
 }
 
 export interface SessionReadableGrantResolverOptions {
@@ -46,11 +56,19 @@ export function createSessionReadableGrantResolver(
   return async (sessionId: string): Promise<readonly string[]> => {
     const startId = sessionId.trim();
     if (!startId || options.sources.length === 0) return [];
-    const lineage = await collectSessionLineage(startId, options.loadSession, options.logger);
+    const { lineage, workspaceDir } = await collectSessionLineage(
+      startId,
+      options.loadSession,
+      options.logger,
+    );
+    const subject: SessionReadableGrantSubject = {
+      sessionId: startId,
+      ...(workspaceDir ? { workspaceDir } : {}),
+    };
     const results = await Promise.all(
       options.sources.map(async (source) => {
         try {
-          return await source.resolve(lineage);
+          return await source.resolve(lineage, subject);
         } catch (error) {
           options.logger?.warn?.(
             {
@@ -166,12 +184,65 @@ export function createPluginReadableGrantSources(
   ];
 }
 
+/** The Session's externalized oversized tool results (read back by the Agent). */
+export function toolOutputGrantSource(input: {
+  readonly readableDirectory: (sessionId: string) => Promise<string | undefined>;
+}): SessionReadableGrantSource {
+  return {
+    kind: 'tool-outputs',
+    resolve: async (lineage) => {
+      const sessionId = lineage[0];
+      if (!sessionId) return [];
+      const directory = await input.readableDirectory(sessionId);
+      return directory ? [directory] : [];
+    },
+  };
+}
+
+/** Compaction tells the Agent to read the full history it replaced. */
+export function compactionSnapshotGrantSource(input: {
+  readonly inspectSnapshotsDirectory: (sessionId: string) => Promise<string | undefined>;
+}): SessionReadableGrantSource {
+  return {
+    kind: 'compaction-snapshots',
+    resolve: async (lineage) => {
+      const sessionId = lineage[0];
+      if (!sessionId) return [];
+      const directory = await input.inspectSnapshotsDirectory(sessionId);
+      return directory ? [directory] : [];
+    },
+  };
+}
+
+/**
+ * The Session's working directory when the runtime allocated it inside its
+ * own data directory: the per-Session default `sessions/<id>/workspace`, the
+ * runtime-wide `workspace` used by cron / IM Sessions, or an Agent's internal
+ * `agents/<name>/workspace`. Only these runtime-allocated shapes qualify.
+ */
+export function runtimeWorkspaceGrantSource(input: {
+  readonly dataDir: () => string;
+  readonly platform?: NodeJS.Platform;
+}): SessionReadableGrantSource {
+  return {
+    kind: 'session-workspace',
+    resolve: (_lineage, subject) => {
+      const workspaceDir = subject?.workspaceDir;
+      return workspaceDir &&
+        isRuntimeAllocatedWorkspace(workspaceDir, input.dataDir(), input.platform ?? process.platform)
+        ? [workspaceDir]
+        : [];
+    },
+  };
+}
+
 async function collectSessionLineage(
   startId: string,
   loadSession: SessionReadableGrantResolverOptions['loadSession'],
   logger?: PiTurnRunnerLogger,
-): Promise<readonly string[]> {
+): Promise<{ readonly lineage: readonly string[]; readonly workspaceDir?: string }> {
   const lineage: string[] = [];
+  let workspaceDir: string | undefined;
   const visited = new Set<string>([startId]);
   const queue: Array<{ readonly sessionId: string; readonly depth: number }> = [
     { sessionId: startId, depth: 0 },
@@ -194,6 +265,10 @@ async function collectSessionLineage(
       continue;
     }
     if (!session) continue;
+    if (current.depth === 0 && typeof session.workspaceDir === 'string') {
+      const trimmedWorkspace = session.workspaceDir.trim();
+      if (trimmedWorkspace) workspaceDir = trimmedWorkspace;
+    }
     for (const candidate of [session.parentSessionId, session.sideChatOrigin?.mainSessionId]) {
       const nextId = typeof candidate === 'string' ? candidate.trim() : '';
       if (!nextId || visited.has(nextId)) continue;
@@ -201,7 +276,39 @@ async function collectSessionLineage(
       queue.push({ sessionId: nextId, depth: current.depth + 1 });
     }
   }
-  return lineage;
+  return {
+    lineage,
+    ...(workspaceDir ? { workspaceDir } : {}),
+  };
+}
+
+function isRuntimeAllocatedWorkspace(
+  workspaceDir: string,
+  dataDir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const parts = relativeSegments(workspaceDir, dataDir, platform);
+  if (!parts) return false;
+  const shape = parts.map((part) => (platform === 'win32' ? part.toLowerCase() : part));
+  if (shape.length === 1) return shape[0] === 'workspace';
+  return (
+    shape.length === 3 &&
+    (shape[0] === 'sessions' || shape[0] === 'agents') &&
+    shape[2] === 'workspace'
+  );
+}
+
+/** Segments of `target` strictly below `root`, or `undefined` when it is not below it. */
+function relativeSegments(
+  target: string,
+  root: string,
+  platform: NodeJS.Platform,
+): string[] | undefined {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  if (!pathApi.isAbsolute(target) || !pathApi.isAbsolute(root)) return undefined;
+  const relative = pathApi.relative(pathApi.resolve(root), pathApi.resolve(target));
+  if (!relative || relative.startsWith('..') || pathApi.isAbsolute(relative)) return undefined;
+  return relative.split(pathApi.sep);
 }
 
 function describeGrantError(error: unknown): string {

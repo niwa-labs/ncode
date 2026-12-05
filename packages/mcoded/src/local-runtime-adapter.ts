@@ -42,10 +42,10 @@
  * @module
  */
 
+import { createHash, scryptSync } from 'node:crypto';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-
-import { mkdirSync } from 'node:fs';
 
 import { createLogger } from '@mavis/logging';
 import { readConfigNotice } from './config-notice.js';
@@ -55,9 +55,12 @@ import {
 	getRuntimeBuildEnv,
 	getRuntimePresetKey,
 	getRuntimeRegion,
+	normalizeLocalRuntimeAuthContext,
 	normalizeProfileSelector,
 	resolveModelAvailability,
 	resolveProfileDataDirPaths,
+	type MavisBuildEnv,
+	type MavisRegion,
 } from '@mavis/config';
 import {
 	createAuthNamespace,
@@ -77,7 +80,9 @@ import type {
 	LocalRuntimeAuthContext,
 	LocalRuntimeConfig,
 } from '@mavis/local-runtime-v2/process-local';
+import { retryWindowsFileSystemOperation } from '@mavis/shared';
 import type { GlobalEvent } from '@mavis/shared/global-events';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 import type { RuntimeInternalTurn } from './runtime-adapter.js';
 import {
 	CliService,
@@ -178,6 +183,22 @@ export type LocalRuntimeAdapterEvent =
  * managed-login turn fails with "managed OAuth bearer is not synced". The
  * profile is a derived LOG LABEL here, never a namespace input.
  */
+/** Verified MiniMax account identity attached to a synced OAuth bearer. */
+export interface ResolvedProfileAccountIdentity {
+	readonly realUserID: string;
+	readonly userEmail?: string;
+	readonly userName?: string;
+	readonly subUserName?: string;
+}
+
+/** Optional seam resolving the principal identity (`realUserID`) for an OAuth bearer. */
+export type ProfileAccountIdentityResolver = (input: {
+	readonly accessToken: string;
+	readonly region: MavisRegion;
+	readonly buildEnv: MavisBuildEnv;
+	readonly signal?: AbortSignal;
+}) => Promise<ResolvedProfileAccountIdentity | undefined>;
+
 export interface LocalRuntimeAdapterAuthOptions {
 	/** Explicit profile selector; log label only (`null` = default profile). */
 	readonly profile?: string | null;
@@ -192,6 +213,13 @@ export interface LocalRuntimeAdapterAuthOptions {
 	readonly env?: NodeJS.ProcessEnv;
 	/** Home directory for the fallback data-dir resolution. Default: env `HOME`. */
 	readonly homeDir?: string;
+	/** Override the Matrix `GET /v1/api/user/info` identity lookup (tests / embedders). */
+	readonly resolveIdentity?: ProfileAccountIdentityResolver;
+	/**
+	 * Invoked after a background/automatic lease updates the auth context (skipped
+	 * when `lease({ suppressChangeNotification: true })` is called by explicit sync).
+	 */
+	readonly onAuthContextChanged?: (context: LocalRuntimeAuthContext | undefined) => void;
 }
 
 /** Synced profile OAuth lease handed to the runtime host. */
@@ -204,7 +232,14 @@ export interface LocalRuntimeAdapterAuthSession {
 		loginEpoch?: string,
 	) => Promise<void>;
 	/** Background reads tolerate outages. Explicit synchronization must distinguish them from logout. */
-	lease(options?: { confirmSignedOut: boolean }): Promise<LocalRuntimeAuthContext | undefined>;
+	lease(options?: {
+		confirmSignedOut?: boolean;
+		suppressChangeNotification?: boolean;
+	}): Promise<LocalRuntimeAuthContext | undefined>;
+	/** Subscribe to background auth-context updates (e.g., late-resolved `realUserID`). */
+	subscribeAuthContextChanged?(
+		listener: (context: LocalRuntimeAuthContext | undefined) => void,
+	): () => void;
 	/** Drop the background refresh timer. */
 	dispose(): void;
 }
@@ -292,6 +327,8 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		return this.cli;
 	}
 	private authSession: LocalRuntimeAdapterAuthSession | undefined;
+	private unsubscribeAuthContext: (() => void) | undefined;
+	private lastNotifiedPrincipalId = '';
 	private sessionId: string | undefined;
 	private starting: Promise<void> | undefined;
 	private closing: Promise<void> | undefined;
@@ -338,7 +375,11 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 	async synchronizeAuthContext(): Promise<void> {
 		const host = this.host;
 		if (!host || !this.authSession) throw new Error('Daemon profile authorization is unavailable');
-		const context = await this.authSession.lease({ confirmSignedOut: true });
+		const context = await this.authSession.lease({
+			confirmSignedOut: true,
+			suppressChangeNotification: true,
+		});
+		this.lastNotifiedPrincipalId = context?.realUserID?.trim() ?? '';
 		await host.notifyAuthContextChanged?.(context ? 'authenticated' : 'logged_out');
 	}
 
@@ -448,7 +489,24 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		this.authSession = this.authOptions
 			? (this.createAuthSession({ ...this.authOptions, dataDir: this.dataDir }) ?? undefined)
 			: undefined;
+		this.unsubscribeAuthContext = this.authSession?.subscribeAuthContextChanged?.((context) => {
+			const bootedHost = this.host;
+			if (!bootedHost) return;
+			// Background reads never report `'logged_out'` (only explicit
+			// `synchronizeAuthContext` with `confirmSignedOut` may end
+			// active sessions). Notify when a verified principal appears
+			// or changes after boot so scoped plugins and prompt config sync.
+			const principalId = context?.realUserID?.trim() ?? '';
+			if (!principalId || principalId === this.lastNotifiedPrincipalId) return;
+			this.lastNotifiedPrincipalId = principalId;
+			void Promise.resolve(bootedHost.notifyAuthContextChanged?.('authenticated')).catch(
+				(error) => {
+					log.warn('auth-context-notify-failed', { err: error });
+				},
+			);
+		});
 		if (this.authSession) await this.syncInitialAuthLease();
+		const bootPrincipalId = this.authSession?.authContextGetter()?.realUserID?.trim() ?? '';
 		const host = await this.createHost({
 			dataDir: this.dataDir,
 			runtimeOwnerKind: 'cli',
@@ -488,6 +546,11 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		await host.apiHost.ensureBuiltinAgents();
 		this.host = host;
 		this.cli = host.cliService;
+		const currentPrincipalId = this.authSession?.authContextGetter()?.realUserID?.trim() ?? '';
+		this.lastNotifiedPrincipalId = currentPrincipalId;
+		if (currentPrincipalId && currentPrincipalId !== bootPrincipalId) {
+			await host.notifyAuthContextChanged?.('authenticated');
+		}
 		this.stream.push({ type: 'runtime_started', dataDir: host.dataDir });
 		log.info('runtime-started', { dataDir: host.dataDir, agent: this.agentName });
 	}
@@ -901,6 +964,8 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 			]);
 		}
 		this.stream.end();
+		this.unsubscribeAuthContext?.();
+		this.unsubscribeAuthContext = undefined;
 		this.authSession?.dispose();
 	}
 }
@@ -1068,10 +1133,249 @@ export function createProfileOAuthCore(
 	});
 }
 
+interface CachedProfileAccountIdentity extends ResolvedProfileAccountIdentity {
+	readonly accessToken: string;
+	readonly loginEpoch?: string;
+}
+
+interface VerifiedCliAccountIdentityRecord {
+	readonly version: 1;
+	readonly region: MavisRegion;
+	readonly buildEnv: MavisBuildEnv;
+	readonly status: 'verified' | 'rejected';
+	readonly tokenFingerprint: string;
+	readonly realUserID?: string;
+	readonly userEmail?: string;
+	readonly userName?: string;
+	readonly subUserName?: string;
+	readonly updatedAtMs: number;
+}
+
+const CLI_ACCOUNT_IDENTITY_FILE = 'account-identity.json';
+const ACCOUNT_IDENTITY_TIMEOUT_MS = 3_000;
+const USER_INFO_PATH = '/v1/api/user/info';
+
+const MATRIX_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>>> = {
+	cn: {
+		prod: 'https://agent.minimaxi.com',
+		staging: 'https://matrix-pre.example.invalid',
+		test: 'https://matrix-test.example.invalid',
+		dev: 'https://matrix-test.example.invalid',
+	},
+	en: {
+		prod: 'https://agent.minimax.io',
+		staging: 'https://matrix-overseas-pre.example.invalid',
+		test: 'https://matrix-overseas-test.example.invalid',
+		dev: 'https://matrix-overseas-test.example.invalid',
+	},
+};
+
+function fingerprintAccountAccessToken(accessToken: string): string {
+	return `scrypt:${scryptSync(accessToken.trim(), 'mcode-cli-account-identity-v1', 16, { N: 1024 }).toString('hex')}`;
+}
+
+function resolveAccountIdentityPath(
+	dataDir: string,
+	scope: { readonly region: MavisRegion; readonly buildEnv: MavisBuildEnv },
+): string {
+	return path.join(dataDir, 'cli-auth', scope.buildEnv, scope.region, CLI_ACCOUNT_IDENTITY_FILE);
+}
+
+function normalizeResolvedIdentity(
+	candidate: Partial<ResolvedProfileAccountIdentity> | undefined,
+): ResolvedProfileAccountIdentity | undefined {
+	if (!candidate) return undefined;
+	const normalized = normalizeLocalRuntimeAuthContext(candidate);
+	if (!normalized.realUserID) return undefined;
+	return {
+		realUserID: normalized.realUserID,
+		...(normalized.userEmail ? { userEmail: normalized.userEmail } : {}),
+		...(normalized.userName ? { userName: normalized.userName } : {}),
+		...(normalized.subUserName ? { subUserName: normalized.subUserName } : {}),
+	};
+}
+
+function readVerifiedProfileAccountIdentity(
+	dataDir: string,
+	scope: { readonly region: MavisRegion; readonly buildEnv: MavisBuildEnv },
+	accessToken: string,
+): ResolvedProfileAccountIdentity | undefined {
+	const normalizedToken = accessToken.trim();
+	if (!normalizedToken) return undefined;
+	try {
+		const parsed = JSON.parse(
+			readFileSync(resolveAccountIdentityPath(dataDir, scope), 'utf8'),
+		) as Partial<VerifiedCliAccountIdentityRecord>;
+		if (
+			parsed.version !== 1 ||
+			parsed.region !== scope.region ||
+			parsed.buildEnv !== scope.buildEnv ||
+			parsed.status !== 'verified' ||
+			typeof parsed.updatedAtMs !== 'number' ||
+			parsed.tokenFingerprint !== fingerprintAccountAccessToken(normalizedToken)
+		) {
+			return undefined;
+		}
+		return normalizeResolvedIdentity(parsed);
+	} catch {
+		return undefined;
+	}
+}
+
+function writeVerifiedProfileAccountIdentity(
+	dataDir: string,
+	scope: { readonly region: MavisRegion; readonly buildEnv: MavisBuildEnv },
+	accessToken: string,
+	identity: ResolvedProfileAccountIdentity,
+): void {
+	const normalizedToken = accessToken.trim();
+	const normalized = normalizeResolvedIdentity(identity);
+	if (!normalizedToken || !normalized) return;
+	try {
+		const filePath = resolveAccountIdentityPath(dataDir, scope);
+		mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+		const record: VerifiedCliAccountIdentityRecord = {
+			version: 1,
+			region: scope.region,
+			buildEnv: scope.buildEnv,
+			status: 'verified',
+			tokenFingerprint: fingerprintAccountAccessToken(normalizedToken),
+			...normalized,
+			updatedAtMs: Date.now(),
+		};
+		const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+		writeFileSync(temporaryPath, `${JSON.stringify(record, null, 2)}\n`, {
+			encoding: 'utf8',
+			mode: 0o600,
+		});
+		retryWindowsFileSystemOperation(() => renameSync(temporaryPath, filePath));
+		retryWindowsFileSystemOperation(() => chmodSync(filePath, 0o600));
+	} catch {
+		// Best-effort cache write; the resolved identity stays in memory.
+	}
+}
+
+function md5Hex(input: string): string {
+	return createHash('md5').update(input).digest('hex');
+}
+
+function asJsonRecord(value: unknown): Record<string, unknown> | undefined {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function readJsonString(
+	source: Record<string, unknown> | undefined,
+	...keys: readonly string[]
+): string | undefined {
+	if (!source) return undefined;
+	for (const key of keys) {
+		const value = source[key];
+		if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+	}
+	return undefined;
+}
+
+/**
+ * Resolve MiniMax principal identity (`realUserID` + optional display fields)
+ * via Matrix `GET /v1/api/user/info`, matching `TuiMatrixAccountClient`.
+ */
+async function fetchMatrixAccountIdentity(input: {
+	readonly accessToken: string;
+	readonly region: MavisRegion;
+	readonly buildEnv: MavisBuildEnv;
+	readonly signal?: AbortSignal;
+}): Promise<ResolvedProfileAccountIdentity | undefined> {
+	const requestTime = Date.now();
+	const url = new URL(USER_INFO_PATH, MATRIX_ORIGINS[input.region][input.buildEnv]);
+	const language = input.region === 'cn' ? 'zh' : 'en';
+	url.search = new URLSearchParams({
+		device_platform: 'mcode',
+		biz_id: '3',
+		app_id: '3001',
+		version_code: '22201',
+		unix: String(requestTime),
+		timezone_offset: String(-new Date(requestTime).getTimezoneOffset() * 60),
+		sys_language: language,
+		lang: language,
+		device_id: '0',
+		os_name: process.platform,
+		browser_name: 'mcode',
+		user_id: '0',
+		client: 'mcode',
+	}).toString();
+	const pathWithSearch = `${url.pathname}${url.search}`;
+	const second = Math.floor(requestTime / 1_000);
+	const controller = new AbortController();
+	const onAbort = () => controller.abort(input.signal?.reason);
+	if (input.signal) {
+		if (input.signal.aborted) {
+			controller.abort(input.signal.reason);
+		} else {
+			input.signal.addEventListener('abort', onAbort, { once: true });
+		}
+	}
+	const timer = setTimeout(() => controller.abort(), ACCOUNT_IDENTITY_TIMEOUT_MS);
+	timer.unref?.();
+	try {
+		const response = await fetch(url, {
+			method: 'GET',
+			headers: {
+				Accept: 'application/json',
+				'Content-Type': 'application/json',
+				'User-Agent': withNcodeUserAgent('MiniMaxCode'),
+				Authorization: `Bearer ${input.accessToken}`,
+				yy: md5Hex(`${encodeURIComponent(pathWithSearch)}_{}${md5Hex(String(requestTime))}ooui`),
+				'x-timestamp': String(second),
+				'x-signature': md5Hex(`${second}I*7Cf%WZ#S&%1RlZJ&C2`),
+			},
+			signal: controller.signal,
+		});
+		if (!response.ok) {
+			throw new Error(`NCode account identity request failed with HTTP ${response.status}`);
+		}
+		const body = asJsonRecord(await response.json());
+		if (!body) throw new Error('NCode account identity request returned an invalid response');
+		const statusInfo = asJsonRecord(body.statusInfo);
+		if (typeof statusInfo?.code === 'number' && statusInfo.code !== 0) {
+			throw new Error(`NCode account identity request failed with status ${statusInfo.code}`);
+		}
+		const baseResponse = asJsonRecord(body.base_resp);
+		if (typeof baseResponse?.status_code === 'number' && baseResponse.status_code !== 0) {
+			throw new Error(
+				`NCode account identity request failed with status ${baseResponse.status_code}`,
+			);
+		}
+		const data = asJsonRecord(body.data);
+		const userInfo =
+			asJsonRecord(data?.userInfo) ??
+			asJsonRecord(data?.user_info) ??
+			asJsonRecord(body.userInfo) ??
+			asJsonRecord(body.user_info);
+		const realUserID = readJsonString(userInfo, 'realUserID', 'real_user_id');
+		if (!realUserID) return undefined;
+		const userEmail = readJsonString(userInfo, 'email', 'userMail', 'user_email');
+		const userName = readJsonString(userInfo, 'name', 'userName', 'user_name');
+		const subUserName = readJsonString(userInfo, 'subUserName', 'sub_user_name');
+		return {
+			realUserID,
+			...(userEmail ? { userEmail } : {}),
+			...(userName ? { userName } : {}),
+			...(subUserName ? { subUserName } : {}),
+		};
+	} finally {
+		clearTimeout(timer);
+		input.signal?.removeEventListener('abort', onAbort);
+	}
+}
+
 /**
  * Product auth session: read the shared OAuth credential store of the SERVED
- * dataDir (packages/oauth-core, via {@link createProfileOAuthCore}) and keep a
- * renewed access token available for the runtime host's model resolver.
+ * dataDir (packages/oauth-core, via {@link createProfileOAuthCore}), enrich it
+ * with the account's verified `realUserID` (so principal-scoped subsystems such
+ * as official plugins, connectors, and prompt config resolve in daemon mode),
+ * and keep a renewed access token available for the runtime host.
  * Signed-out profiles degrade to `undefined` auth — the pre-fix behavior —
  * with a logged reason, never a daemon failure.
  */
@@ -1081,12 +1385,22 @@ export function createProfileAuthSession(
 	const core = createProfileOAuthCore(options);
 	if (!core) return undefined;
 	const env = options.env ?? process.env;
+	const homeDir = options.homeDir ?? env['HOME'] ?? os.homedir();
 	const profile = 'profile' in options ? normalizeProfileSelector(options.profile) : null;
+	const dataDir = options.dataDir ?? resolveProfileDataDirPaths(profile, homeDir).dataDir;
+	const authScope = { region: getRuntimeRegion(), buildEnv: getRuntimeBuildEnv() };
 	const logProfile = profile ?? 'default';
+	const resolveIdentity = options.resolveIdentity ?? fetchMatrixAccountIdentity;
 
 	let cachedLease: AccessTokenLease | undefined;
+	let cachedIdentity: CachedProfileAccountIdentity | undefined;
 	let refreshTimer: NodeJS.Timeout | undefined;
+	let identityAbort: AbortController | undefined;
+	let disposed = false;
 	let retryDelayMs = AUTH_LEASE_RETRY_BASE_MS;
+	let identityRetryDelayMs = AUTH_LEASE_RETRY_BASE_MS;
+	const changeListeners = new Set<(context: LocalRuntimeAuthContext | undefined) => void>();
+	if (options.onAuthContextChanged) changeListeners.add(options.onAuthContextChanged);
 
 	const clearRefresh = (): void => {
 		if (refreshTimer) {
@@ -1094,36 +1408,140 @@ export function createProfileAuthSession(
 			refreshTimer = undefined;
 		}
 	};
-	const scheduleRefresh = (expiresAtMs: number): void => {
+	const scheduleRefresh = (expiresAtMs: number, hasIdentity: boolean): void => {
 		clearRefresh();
+		if (disposed) return;
 		// A fresh lease resets the retry ramp alongside the normal schedule.
 		retryDelayMs = AUTH_LEASE_RETRY_BASE_MS;
-		const delayMs = Math.max(0, expiresAtMs - Date.now() - AUTH_LEASE_MIN_VALIDITY_MS);
+		const expiryDelayMs = Math.max(0, expiresAtMs - Date.now() - AUTH_LEASE_MIN_VALIDITY_MS);
+		let delayMs = expiryDelayMs;
+		if (hasIdentity) {
+			identityRetryDelayMs = AUTH_LEASE_RETRY_BASE_MS;
+		} else {
+			delayMs = Math.min(expiryDelayMs, identityRetryDelayMs);
+			identityRetryDelayMs = Math.min(identityRetryDelayMs * 2, AUTH_LEASE_RETRY_MAX_MS);
+		}
 		refreshTimer = setTimeout(() => void lease(), delayMs);
 		refreshTimer.unref?.();
 	};
 	/** Re-arm the refresh chain after a failed lease, with doubling backoff. */
 	const scheduleRetry = (): void => {
 		clearRefresh();
+		if (disposed) return;
 		const delayMs = retryDelayMs;
 		retryDelayMs = Math.min(retryDelayMs * 2, AUTH_LEASE_RETRY_MAX_MS);
 		refreshTimer = setTimeout(() => void lease(), delayMs);
 		refreshTimer.unref?.();
 	};
-	const toAuthContext = (lease: AccessTokenLease): LocalRuntimeAuthContext => ({
-		accessToken: lease.accessToken,
-		...(lease.loginEpoch ? { loginEpoch: lease.loginEpoch } : {}),
+	const toAuthContext = (
+		leaseValue: AccessTokenLease,
+		identity: CachedProfileAccountIdentity | undefined,
+	): LocalRuntimeAuthContext => ({
+		accessToken: leaseValue.accessToken,
+		...(leaseValue.loginEpoch ? { loginEpoch: leaseValue.loginEpoch } : {}),
+		...(identity && identity.accessToken === leaseValue.accessToken
+			? {
+					realUserID: identity.realUserID,
+					...(identity.userEmail ? { userEmail: identity.userEmail } : {}),
+					...(identity.userName ? { userName: identity.userName } : {}),
+					...(identity.subUserName ? { subUserName: identity.subUserName } : {}),
+				}
+			: {}),
 	});
-	const readLease = async (confirmSignedOut: boolean): Promise<LocalRuntimeAuthContext | undefined> => {
+	const ensureIdentityForLease = async (refreshed: AccessTokenLease): Promise<void> => {
+		if (cachedIdentity && cachedIdentity.accessToken === refreshed.accessToken) return;
+		if (
+			cachedIdentity &&
+			refreshed.loginEpoch &&
+			cachedIdentity.loginEpoch === refreshed.loginEpoch
+		) {
+			// An OAuth rotation within the same loginEpoch keeps the account binding.
+			const carried: CachedProfileAccountIdentity = {
+				...cachedIdentity,
+				accessToken: refreshed.accessToken,
+			};
+			cachedIdentity = carried;
+			writeVerifiedProfileAccountIdentity(dataDir, authScope, refreshed.accessToken, carried);
+			return;
+		}
+		// Never carry an earlier login's principal across a fresh loginEpoch.
+		cachedIdentity = undefined;
+		const diskIdentity = readVerifiedProfileAccountIdentity(
+			dataDir,
+			authScope,
+			refreshed.accessToken,
+		);
+		if (diskIdentity) {
+			cachedIdentity = {
+				...diskIdentity,
+				accessToken: refreshed.accessToken,
+				...(refreshed.loginEpoch ? { loginEpoch: refreshed.loginEpoch } : {}),
+			};
+			return;
+		}
+		if (disposed) return;
+		const abort = new AbortController();
+		identityAbort = abort;
 		try {
+			const resolved = normalizeResolvedIdentity(
+				await resolveIdentity({
+					accessToken: refreshed.accessToken,
+					region: authScope.region,
+					buildEnv: authScope.buildEnv,
+					signal: abort.signal,
+				}),
+			);
+			if (
+				resolved &&
+				!disposed &&
+				cachedLease?.accessToken === refreshed.accessToken &&
+				cachedLease.loginEpoch === refreshed.loginEpoch
+			) {
+				cachedIdentity = {
+					...resolved,
+					accessToken: refreshed.accessToken,
+					...(refreshed.loginEpoch ? { loginEpoch: refreshed.loginEpoch } : {}),
+				};
+				writeVerifiedProfileAccountIdentity(dataDir, authScope, refreshed.accessToken, resolved);
+			}
+		} catch (error) {
+			if (!disposed) {
+				// Account identity enrichment is fail-open: the managed bearer stays
+				// usable in memory and the next timer tick retries identity lookup.
+				log.warn('auth-identity-unavailable', { profile: logProfile, err: error });
+			}
+		} finally {
+			if (identityAbort === abort) identityAbort = undefined;
+		}
+	};
+	const readLease = async (
+		confirmSignedOut: boolean,
+		suppressChangeNotification: boolean,
+	): Promise<LocalRuntimeAuthContext | undefined> => {
+		try {
+			const previousPrincipalId = cachedIdentity?.realUserID?.trim() ?? '';
 			const refreshed = await core.getAccessToken({
 				requiredScopes: [...MCODE_OAUTH_SCOPES],
 				minValidityMs: AUTH_LEASE_MIN_VALIDITY_MS,
 			});
 			cachedLease = refreshed;
-			scheduleRefresh(refreshed.expiresAtMs);
-			log.info('auth-lease-synced', { profile: logProfile, expiresAtMs: refreshed.expiresAtMs });
-			return toAuthContext(refreshed);
+			await ensureIdentityForLease(refreshed);
+			const context = toAuthContext(refreshed, cachedIdentity);
+			scheduleRefresh(refreshed.expiresAtMs, Boolean(context.realUserID));
+			log.info('auth-lease-synced', {
+				profile: logProfile,
+				expiresAtMs: refreshed.expiresAtMs,
+				hasIdentity: Boolean(context.realUserID),
+			});
+			if (
+				!disposed &&
+				!suppressChangeNotification &&
+				context.realUserID &&
+				context.realUserID !== previousPrincipalId
+			) {
+				for (const listener of changeListeners) listener(context);
+			}
+			return context;
 		} catch (error) {
 			// Transient failure (unreachable identity provider, store hiccup):
 			// KEEP the last known lease — it may still be valid, and a managed
@@ -1132,6 +1550,7 @@ export function createProfileAuthSession(
 			// pre-fix behavior: turns fail with the resolver's credential error.
 			if (requiresInteractiveLogin(error)) {
 				cachedLease = undefined;
+				cachedIdentity = undefined;
 			}
 			// Either way the refresh chain keeps running: a retry with backoff
 			// picks up a recovered network or a later CLI login into the shared
@@ -1146,6 +1565,7 @@ export function createProfileAuthSession(
 					throw new Error('Unable to synchronize daemon profile authorization');
 				}
 				cachedLease = undefined;
+				cachedIdentity = undefined;
 			}
 			return undefined;
 		}
@@ -1154,14 +1574,19 @@ export function createProfileAuthSession(
 	// A timer or 401 recovery may already be reading the store when a window
 	// requests a sync. Start each read after its predecessor updates the cache.
 	let pendingRead = Promise.resolve();
-	const lease: LocalRuntimeAdapterAuthSession['lease'] = (options) => {
-		const result = pendingRead.then(() => readLease(options?.confirmSignedOut === true));
+	const lease: LocalRuntimeAdapterAuthSession['lease'] = (leaseOptions) => {
+		const result = pendingRead.then(() =>
+			readLease(
+				leaseOptions?.confirmSignedOut === true,
+				leaseOptions?.suppressChangeNotification === true,
+			),
+		);
 		pendingRead = result.then(() => undefined, () => undefined);
 		return result;
 	};
 
 	return {
-		authContextGetter: () => (cachedLease ? toAuthContext(cachedLease) : undefined),
+		authContextGetter: () => (cachedLease ? toAuthContext(cachedLease, cachedIdentity) : undefined),
 		authContextInvalidator: async (rejectedAccessToken?: string, loginEpoch?: string) => {
 			const current = cachedLease;
 			if (!current) return;
@@ -1189,6 +1614,19 @@ export function createProfileAuthSession(
 			await lease();
 		},
 		lease,
-		dispose: clearRefresh,
+		subscribeAuthContextChanged: (listener) => {
+			if (disposed) return () => undefined;
+			changeListeners.add(listener);
+			return () => {
+				changeListeners.delete(listener);
+			};
+		},
+		dispose: () => {
+			disposed = true;
+			clearRefresh();
+			changeListeners.clear();
+			identityAbort?.abort();
+			identityAbort = undefined;
+		},
 	};
 }

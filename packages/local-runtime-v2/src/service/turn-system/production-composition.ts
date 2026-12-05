@@ -81,8 +81,11 @@ import {
 import type { AgentExecutionSnapshot, AgentHost, AgentHostDependencies } from './agent-host/contracts.js';
 import type { SessionCacheWarming } from './agent-host/runner/index.js';
 import {
+  compactionSnapshotGrantSource,
   createPluginReadableGrantSources,
   createSessionReadableGrantResolver,
+  runtimeWorkspaceGrantSource,
+  toolOutputGrantSource,
 } from './agent-host/runner/policy/session-readable-grants.js';
 import { resolveExecutorCheckpointBarrier } from './agent-host/execution/turn-checkpoint-policy.js';
 import { createLlmContextOverflowRecovery } from './agent-host/execution/llm-overflow-recovery.js';
@@ -442,12 +445,21 @@ export function createProductionRootArchiveTitleModel<
 /** Desktop Peek adds mutation approval; BTW shares the ordinary runtime permission policy. */
 function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
+  toolOutputArtifacts: ToolOutputArtifactRepository,
 ) {
   const assetListPaths = options.product.inputPreparation.assets?.listSessionReadablePaths;
   const grantSources = [
     ...createPluginReadableGrantSources(options.turnCapabilities, {
       getSessionAgentDefinition: (id) =>
         options.sessions.repositories.sessions.getSessionAgentDefinition(id),
+    }),
+    toolOutputGrantSource(toolOutputArtifacts),
+    compactionSnapshotGrantSource({
+      inspectSnapshotsDirectory: (sessionId) =>
+        options.sessions.artifacts.inspectSnapshotsDirectory(sessionId),
+    }),
+    runtimeWorkspaceGrantSource({
+      dataDir: () => options.product.preparation.configBuilder.config().dataDir,
     }),
     ...(assetListPaths
       ? [
@@ -702,7 +714,7 @@ export async function createLocalAgentHost<
       ...(options.sessionToolPolicy ? { sessionToolPolicy: options.sessionToolPolicy } : {}),
     },
     inputPreparation: options.product.inputPreparation,
-    permission: createHostPermissionPolicy(options),
+    permission: createHostPermissionPolicy(options, toolOutputArtifacts),
     runner: {
       ...options.product.runner,
       reviewContent: options.safety.review,
@@ -1321,6 +1333,8 @@ function createToolOutputArtifactRepository<TAgent extends AgentExecutionSnapsho
   return new ToolOutputArtifactRepository({
     resolveSessionReportsDirectory: (sessionId) =>
       options.sessions.artifacts.ensureReportsDirectory(sessionId),
+    inspectSessionReportsDirectory: (sessionId) =>
+      options.sessions.artifacts.inspectReportsDirectory(sessionId),
   });
 }
 

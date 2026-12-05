@@ -391,24 +391,66 @@ export async function createTuiRuntime(
         sharedAuthGeneration === lease.generation
       )
         return;
-      const tokenOnlyAuth = { accessToken: lease.accessToken, loginEpoch: lease.loginEpoch };
-      sharedAuthContext = tokenOnlyAuth;
+      const inheritedIdentity =
+        sharedAuthContext?.realUserID?.trim() &&
+        lease.loginEpoch &&
+        sharedAuthContext.loginEpoch === lease.loginEpoch
+          ? {
+              realUserID: sharedAuthContext.realUserID,
+              ...(sharedAuthContext.userEmail ? { userEmail: sharedAuthContext.userEmail } : {}),
+              ...(sharedAuthContext.userName ? { userName: sharedAuthContext.userName } : {}),
+              ...(sharedAuthContext.subUserName
+                ? { subUserName: sharedAuthContext.subUserName }
+                : {}),
+            }
+          : undefined;
+      const baseAuth: LocalRuntimeAuthContext = {
+        accessToken: lease.accessToken,
+        loginEpoch: lease.loginEpoch,
+        ...inheritedIdentity,
+      };
+      sharedAuthContext = baseAuth;
       sharedAuthGeneration = lease.generation;
+      if (inheritedIdentity) {
+        try {
+          (dependencies.writeVerifiedIdentity ?? writeVerifiedCliAccountIdentity)(
+            options.dataDir,
+            authScope,
+            lease.accessToken,
+            inheritedIdentity,
+          );
+        } catch {
+          // Best-effort cache refresh for offline restarts after OAuth rotation.
+        }
+        return;
+      }
       try {
         const resolvedAuth =
           (await resolveCompleteAuthContext(
             accountClient,
-            tokenOnlyAuth,
+            baseAuth,
             authScope,
             dependencies,
             signal,
-          )) ?? tokenOnlyAuth;
+          )) ?? baseAuth;
         if (
           projectionRevision === sharedAuthProjectionRevision &&
           sharedAuthGeneration === lease.generation &&
           sharedAuthContext?.accessToken === lease.accessToken
         ) {
           sharedAuthContext = { ...resolvedAuth, loginEpoch: lease.loginEpoch };
+          if (resolvedAuth.realUserID?.trim()) {
+            try {
+              (dependencies.writeVerifiedIdentity ?? writeVerifiedCliAccountIdentity)(
+                options.dataDir,
+                authScope,
+                lease.accessToken,
+                resolvedAuth,
+              );
+            } catch {
+              // Best-effort cache write; the resolved identity remains usable in memory.
+            }
+          }
         }
       } catch {
         // Account profile enrichment is optional; the shared Bearer remains usable in memory.

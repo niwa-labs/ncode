@@ -11,10 +11,13 @@ import {
 import { LocalTurnPermissionGate } from '../../../src/service/turn-system/agent-host/runner/policy/local-turn-permission-gate.js';
 import {
   MAX_LINEAGE_DEPTH,
+  compactionSnapshotGrantSource,
   createPluginReadableGrantSources,
   createSessionReadableGrantResolver,
   pluginAgentPackageGrantSource,
   pluginSkillsGrantSource,
+  runtimeWorkspaceGrantSource,
+  toolOutputGrantSource,
   type SessionReadableGrantLineageNode,
 } from '../../../src/service/turn-system/agent-host/runner/policy/session-readable-grants.js';
 
@@ -413,6 +416,56 @@ describe('session readable grants', () => {
       );
       expect(check).toHaveBeenCalledTimes(1);
       expect(check.mock.calls[0]?.[0]).not.toHaveProperty('sessionOwnedReadablePaths');
+    });
+  });
+
+  describe('runtime artifact and workspace grant sources', () => {
+    it('grants tool-outputs and compaction-snapshots for the active Session only', async () => {
+      const readableDirectory = vi.fn(async (id: string) =>
+        id === 'child' ? '/data/sessions/child/reports/tool-outputs' : undefined,
+      );
+      const inspectSnapshotsDirectory = vi.fn(async (id: string) =>
+        id === 'child' ? '/data/sessions/child/snapshots' : undefined,
+      );
+      const resolve = createSessionReadableGrantResolver({
+        loadSession: async (id) => (id === 'child' ? { parentSessionId: 'parent' } : {}),
+        sources: [
+          toolOutputGrantSource({ readableDirectory }),
+          compactionSnapshotGrantSource({ inspectSnapshotsDirectory }),
+        ],
+      });
+
+      const granted = await resolve('child');
+      expect(readableDirectory).toHaveBeenCalledWith('child');
+      expect(readableDirectory).toHaveBeenCalledTimes(1);
+      expect(inspectSnapshotsDirectory).toHaveBeenCalledWith('child');
+      expect(inspectSnapshotsDirectory).toHaveBeenCalledTimes(1);
+      expect(granted).toEqual([
+        '/data/sessions/child/reports/tool-outputs',
+        '/data/sessions/child/snapshots',
+      ]);
+    });
+
+    it('grants only runtime-allocated workspace directories below dataDir', async () => {
+      const cases = [
+        { workspaceDir: '/data/workspace', expected: ['/data/workspace'] },
+        { workspaceDir: '/data/sessions/s1/workspace', expected: ['/data/sessions/s1/workspace'] },
+        { workspaceDir: '/data/agents/mavis/workspace', expected: ['/data/agents/mavis/workspace'] },
+        { workspaceDir: '/data', expected: [] },
+        { workspaceDir: '/data/v2', expected: [] },
+        { workspaceDir: '/data/auth', expected: [] },
+        { workspaceDir: '/data/sessions/s1/other', expected: [] },
+        { workspaceDir: '/Users/dev/project', expected: [] },
+      ];
+      for (const testCase of cases) {
+        const resolve = createSessionReadableGrantResolver({
+          loadSession: async () => ({ workspaceDir: testCase.workspaceDir }),
+          sources: [
+            runtimeWorkspaceGrantSource({ dataDir: () => '/data', platform: 'darwin' }),
+          ],
+        });
+        await expect(resolve('s1')).resolves.toEqual(testCase.expected);
+      }
     });
   });
 });
