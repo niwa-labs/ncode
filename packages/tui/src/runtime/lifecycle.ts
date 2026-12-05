@@ -12,12 +12,15 @@ import {
 } from '@mavis/mcoded';
 import {
   ConfigFileError,
+  DEFAULT_MODEL_PRESETS,
   currentBetaResolutionContext,
   getRuntimeBuildEnv,
+  getRuntimePresetKey,
   getRuntimeRegion,
   readExplicitBetaFeatureFromFile,
   readTelemetryConsent,
   resolveBetaFeature,
+  resolveModelAvailability,
 } from '@mavis/config';
 import {
   AuthSessionChangedError,
@@ -273,6 +276,8 @@ export async function createTuiRuntime(
     }
   }
   const getSourceConfig = dependencies.getConfig ?? getDefaultLocalRuntimeConfig;
+  const applyDefaultModelFallback =
+    dependencies.getConfig === undefined && dependencies.configSource !== 'explicit';
   const configPath = options.configPath ?? join(options.dataDir, 'config.yaml');
   const telemetryConsent =
     options.diagnosticUploadsEnabled !== undefined && options.metricsEnabled !== undefined
@@ -285,8 +290,21 @@ export async function createTuiRuntime(
     configPath,
     dependencies.readExplicitBetaFeature ?? readExplicitBetaFeatureFromFile,
   );
+  let warnedDefaultModelFallback = false;
   const getConfig = (): LocalRuntimeConfig => {
-    const config = getSourceConfig();
+    const rawConfig = getSourceConfig();
+    const fallback = applyDefaultModelFallback
+      ? embeddedDefaultModelFallback(rawConfig)
+      : undefined;
+    if (fallback && !warnedDefaultModelFallback) {
+      warnedDefaultModelFallback = true;
+      log.warn('default-model-unavailable', {
+        preset: getRuntimePresetKey(),
+        from: rawConfig.defaultModel ?? '',
+        to: fallback.defaultModel ?? '',
+      });
+    }
+    const config = fallback ?? rawConfig;
     return {
       ...config,
       beta: {
@@ -989,6 +1007,45 @@ export async function createTuiRuntime(
  * the default; an unreadable or invalid one keeps Browser off, and startup
  * rejects that config anyway.
  */
+function splitDefaultModelKey(
+  value: string | undefined,
+): { readonly provider: string; readonly modelId: string } | undefined {
+  const raw = value?.trim();
+  const slash = raw?.indexOf('/') ?? -1;
+  if (!raw || slash <= 0 || slash === raw.length - 1) return undefined;
+  return { provider: raw.slice(0, slash), modelId: raw.slice(slash + 1) };
+}
+
+/**
+ * Matches mcoded's default-model fallback: when the profile config's
+ * `defaultModel` is absent, malformed, or unavailable (for example when
+ * `config.yaml` is corrupt and fell back to empty defaults), fall back to the
+ * runtime preset's managed entry so `--no-daemon` and daemon routes behave
+ * identically (DMN-6).
+ */
+export function embeddedDefaultModelFallback(
+  config: LocalRuntimeConfig,
+): LocalRuntimeConfig | undefined {
+  const presetKey = getRuntimePresetKey();
+  const key = splitDefaultModelKey(config.defaultModel);
+  if (key) {
+    const availability = resolveModelAvailability({
+      config,
+      providerId: key.provider,
+      modelId: key.modelId,
+      preset: presetKey,
+      source: 'config_default',
+    });
+    if (availability.available) return undefined;
+  }
+  const preset = DEFAULT_MODEL_PRESETS[presetKey];
+  return {
+    ...config,
+    provider: { ...config.provider, minimax: preset.provider.minimax },
+    defaultModel: preset.defaultModel,
+  };
+}
+
 function readBrowserUseToolingEnabled(
   configPath: string,
   readFeature: typeof readExplicitBetaFeatureFromFile,

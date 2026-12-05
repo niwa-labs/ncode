@@ -18,7 +18,10 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createTuiRuntime } from '../../src/runtime/lifecycle.js';
+import {
+  createTuiRuntime,
+  embeddedDefaultModelFallback,
+} from '../../src/runtime/lifecycle.js';
 
 const lifecycleLogger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -387,5 +390,26 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     expect(createRemoteRuntimeHost).toHaveBeenCalledOnce();
     expect(prepareMcodeToolsIntegration).not.toHaveBeenCalled();
     await runtime.host.apiHost.close();
+  });
+
+  it('falls back to runtime preset defaultModel when profile config has no valid defaultModel (DMN-6)', () => {
+    const emptyFallback = embeddedDefaultModelFallback({ beta: {}, memory: {} } as never);
+    expect(emptyFallback?.defaultModel).toMatch(/^minimax\//);
+    expect(emptyFallback?.provider?.minimax).toBeDefined();
+
+    const validCustom = {
+      defaultModel: 'custom_provider:acme/model-1',
+      custom_provider: {
+        acme: {
+          name: 'Acme',
+          kind: 'custom',
+          enabled: true,
+          api: 'openai-completions',
+          options: { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'test-key', authMode: 'api-key' },
+          models: { 'model-1': { limit: { context: 32768, output: 4096 } } },
+        },
+      },
+    };
+    expect(embeddedDefaultModelFallback(validCustom as never)).toBeUndefined();
   });
 });
