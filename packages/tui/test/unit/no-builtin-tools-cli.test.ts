@@ -176,4 +176,61 @@ describe('no-builtin-tools CLI wiring', () => {
     expect(process.env[NO_BUILTIN_TOOLS_ENV]).toBe('1');
     expect(created[0]).toMatchObject({ surface: 'headless', noDaemon: true });
   });
+
+  it('exec hosts in this process when --prompt-mode differs from the shared tui daemon default', async () => {
+    const created: unknown[] = [];
+    await runTuiExecCommand('hello', {}, 'test-version', {
+      processRef: { once: vi.fn(), off: vi.fn() },
+      writeError: () => {},
+      resolveInvocation: (async () => ({
+        prompt: 'hello',
+        workspaceDir: process.cwd(),
+        attachments: [],
+        permission: 'smart',
+        format: 'text',
+        continueSession: false,
+        promptMode: 'coding',
+      })) as never,
+      resolveDataDir: () => '/tmp/mcode-exec-prompt-mode',
+      createRuntime: (async (options: unknown) => {
+        created.push(options);
+        return { adapter: {} };
+      }) as never,
+      shutdownRuntime: async () => {},
+      runExec: (async () => 0) as never,
+    });
+
+    expect(created[0]).toMatchObject({
+      surface: 'headless',
+      promptMode: 'coding',
+      noDaemon: true,
+    });
+  });
+
+  it('exec stays on the shared daemon when --prompt-mode is tui or omitted', async () => {
+    const created: unknown[] = [];
+    await runTuiExecCommand('hello', {}, 'test-version', {
+      processRef: { once: vi.fn(), off: vi.fn() },
+      writeError: () => {},
+      resolveInvocation: (async () => ({
+        prompt: 'hello',
+        workspaceDir: process.cwd(),
+        attachments: [],
+        permission: 'smart',
+        format: 'text',
+        continueSession: false,
+        promptMode: 'tui',
+      })) as never,
+      resolveDataDir: () => '/tmp/mcode-exec-prompt-mode',
+      createRuntime: (async (options: unknown) => {
+        created.push(options);
+        return { adapter: {} };
+      }) as never,
+      shutdownRuntime: async () => {},
+      runExec: (async () => 0) as never,
+    });
+
+    expect(created[0]).toMatchObject({ surface: 'headless', promptMode: 'tui' });
+    expect(created[0]).not.toHaveProperty('noDaemon');
+  });
 });
