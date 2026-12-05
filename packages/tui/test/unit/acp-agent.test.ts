@@ -1880,7 +1880,7 @@ describe('MiniMax Code ACP agent', () => {
   );
 
   it('advertises and executes native help and model commands without starting an Agent turn', async () => {
-    const { runtime, sendMessage, listModels, selectModel } = createRuntime([], {
+    const { runtime, sendMessage, listModels, selectModel, selectSessionModel } = createRuntime([], {
       models: [
         {
           providerId: 'minimax',
@@ -1987,10 +1987,11 @@ describe('MiniMax Code ACP agent', () => {
     expect(listModels).toHaveBeenNthCalledWith(1);
     expect(listModels).toHaveBeenNthCalledWith(2, 'session-1');
     expect(listModels).toHaveBeenNthCalledWith(3, 'session-1');
-    expect(selectModel).toHaveBeenCalledWith(
+    expect(selectSessionModel).toHaveBeenCalledWith(
       { providerId: 'custom', modelId: 'coder' },
       'session-1',
     );
+    expect(selectModel).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(updates).toEqual(
       expect.arrayContaining([
@@ -2414,7 +2415,7 @@ describe('MiniMax Code ACP agent', () => {
   });
 
   it('rejects an unknown model locally without starting an Agent turn', async () => {
-    const { runtime, sendMessage, selectModel } = createRuntime([], {
+    const { runtime, sendMessage, selectModel, selectSessionModel } = createRuntime([], {
       models: [{ providerId: 'minimax', modelId: 'm3' }],
     });
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
@@ -2439,11 +2440,12 @@ describe('MiniMax Code ACP agent', () => {
     });
 
     expect(selectModel).not.toHaveBeenCalled();
+    expect(selectSessionModel).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('rejects an unsupported model variant locally', async () => {
-    const { runtime, sendMessage, selectModel } = createRuntime([], {
+    const { runtime, sendMessage, selectModel, selectSessionModel } = createRuntime([], {
       models: [
         {
           providerId: 'minimax',
@@ -2474,6 +2476,7 @@ describe('MiniMax Code ACP agent', () => {
     });
 
     expect(selectModel).not.toHaveBeenCalled();
+    expect(selectSessionModel).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
   });
 

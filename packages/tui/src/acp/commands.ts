@@ -89,7 +89,7 @@ export async function executeTuiAcpCommand(options: {
     | 'listModels'
     | 'listSkills'
     | 'requestCompaction'
-    | 'selectModel'
+    | 'selectSessionModel'
   >;
   readonly sessionId: string;
   readonly agentName?: string;
@@ -238,7 +238,7 @@ export async function executeTuiAcpCommand(options: {
   }
 
   const selection = resolveModelSelection(models, command.input);
-  const selected = await options.runtime.selectModel(selection, options.sessionId);
+  const selected = await options.runtime.selectSessionModel(selection, options.sessionId);
   if (!selected) {
     throw acp.RequestError.invalidParams(
       undefined,
