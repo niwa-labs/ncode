@@ -3,20 +3,30 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractMcodeToolsArtifact, MCODE_TOOLS_ARTIFACT } from '../scripts/lib/mcode-tools-artifact.mjs';
+import { validateEmbeddedResourceFiles } from '../packages/mcode-tools-host/src/resource-manifest.mjs';
 
 test('public archive yields the exact embedded production tool artifact', async () => {
-  const archive = readFileSync(new URL('../.cache/artifacts/code-0.3.11.tgz', import.meta.url));
+  const archive = readFileSync(new URL(`../.cache/artifacts/${MCODE_TOOLS_ARTIFACT.cacheFile}`, import.meta.url));
   const extracted = await extractMcodeToolsArtifact(archive);
-  const built = readFileSync(new URL('../dist/embedded/mcode-tools/cli.mjs', import.meta.url));
-  assert.deepEqual(extracted.cli, built);
-  assert.equal(createHash('sha256').update(built).digest('hex'), MCODE_TOOLS_ARTIFACT.sha256);
-  assert.equal(JSON.parse(extracted.manifest).auth.mode, 'shared-broker');
+  const builtDir = fileURLToPath(new URL('../dist/embedded/mcode-tools', import.meta.url));
+  const manifest = JSON.parse(extracted.manifest.toString('utf8'));
+  validateEmbeddedResourceFiles(builtDir, manifest);
+  for (const [resourcePath, expectedSha] of Object.entries(MCODE_TOOLS_ARTIFACT.resources)) {
+    const built = readFileSync(path.join(builtDir, ...resourcePath.split('/')));
+    assert.deepEqual(extracted.resources[resourcePath], built, resourcePath);
+    assert.equal(createHash('sha256').update(built).digest('hex'), expectedSha, resourcePath);
+  }
+  assert.deepEqual(extracted.cli, readFileSync(path.join(builtDir, 'cli.mjs')));
+  assert.equal(manifest.schemaVersion, 4);
+  assert.equal(manifest.version, MCODE_TOOLS_ARTIFACT.version);
+  assert.equal(manifest.auth.mode, 'shared-broker');
 });
 
 test('modified public archives fail before any artifact is accepted', async () => {
-  const archive = readFileSync(new URL('../.cache/artifacts/code-0.3.11.tgz', import.meta.url));
+  const archive = readFileSync(new URL(`../.cache/artifacts/${MCODE_TOOLS_ARTIFACT.cacheFile}`, import.meta.url));
   archive[archive.length - 1] ^= 1;
   await assert.rejects(extractMcodeToolsArtifact(archive), /integrity mismatch/);
 });

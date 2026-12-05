@@ -199,7 +199,7 @@ test('artifact download never retries or caches an archive that fails integrity'
     return new Response('corrupt archive');
   }), /integrity mismatch/);
   assert.equal(calls, 1);
-  assert.equal(existsSync(path.join(root, '.cache', 'artifacts', 'code-0.3.11.tgz')), false);
+  assert.equal(existsSync(path.join(root, '.cache', 'artifacts', MCODE_TOOLS_ARTIFACT.cacheFile)), false);
   assert.equal(existsSync(path.join(root, 'dist')), false);
 });
 
