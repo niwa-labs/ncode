@@ -1213,7 +1213,7 @@ describe('MiniMax Code ACP agent', () => {
         await enqueue;
         await expect(switched).resolves.toMatchObject({
           configOptions: expect.arrayContaining([
-            expect.objectContaining({ id: 'model', currentValue: 'm:minimax:m3-pro:u' }),
+            expect.objectContaining({ id: 'model', currentValue: 'minimax/m3-pro' }),
           ]),
         });
       });
@@ -1246,7 +1246,7 @@ describe('MiniMax Code ACP agent', () => {
           mcpServers: [],
         });
         expect(session.configOptions).toContainEqual(
-          expect.objectContaining({ id: 'model', currentValue: 'm:minimax:m3:u' }),
+          expect.objectContaining({ id: 'model', currentValue: 'minimax/m3' }),
         );
         const changed = await connection.request(acp.methods.agent.session.setConfigOption, {
           sessionId: session.sessionId,
@@ -1254,7 +1254,7 @@ describe('MiniMax Code ACP agent', () => {
           value: 'm:minimax:m3-flash:u',
         });
         expect(changed.configOptions).toContainEqual(
-          expect.objectContaining({ id: 'model', currentValue: 'm:minimax:m3-flash:u' }),
+          expect.objectContaining({ id: 'model', currentValue: 'minimax/m3-flash' }),
         );
         const effort = await connection.request(acp.methods.agent.session.setConfigOption, {
           sessionId: session.sessionId,
@@ -8433,10 +8433,10 @@ describe('MiniMax Code ACP agent', () => {
         expect.arrayContaining([
           expect.objectContaining({
             id: 'model',
-            currentValue: 'm:minimax:m3:v:',
+            currentValue: 'minimax/m3#none-thinking',
             options: expect.arrayContaining([
-              expect.objectContaining({ value: 'm:minimax:m3:v:' }),
-              expect.objectContaining({ value: 'm:minimax:m3:v:thinking' }),
+              expect.objectContaining({ value: 'minimax/m3#none-thinking' }),
+              expect.objectContaining({ value: 'minimax/m3#thinking' }),
             ]),
           }),
         ]),
@@ -8520,7 +8520,7 @@ describe('MiniMax Code ACP agent', () => {
       });
       expect(session.configOptions).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: 'model', currentValue: 'm:minimax:m3:v:' }),
+          expect.objectContaining({ id: 'model', currentValue: 'minimax/m3' }),
           expect.objectContaining({ id: 'thinkingEffort', currentValue: 'low' }),
         ]),
       );
@@ -11357,5 +11357,271 @@ describe('ACP region auth methods and API key login', () => {
       if (previousKey === undefined) delete process.env.MCODE_PROVIDER_API_KEY;
       else process.env.MCODE_PROVIDER_API_KEY = previousKey;
     }
+  });
+
+  describe('ACP model-switching (models payload, session/set_model, variant collapse, effort aliases)', () => {
+    it('collapses forced_on and forced_off variants and returns rich models on new, load, and resume', async () => {
+      const models = [
+        {
+          providerId: 'minimax',
+          providerName: 'MiniMax',
+          modelId: 'MiniMax-M3.1-Flash',
+          displayName: 'MiniMax M3.1 Flash',
+          selected: true,
+          variant: 'thinking',
+          supportedVariants: ['', 'thinking'],
+          contextLimit: 512000,
+          effortOptions: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+          thinkingConfig: { mode: 'forced_on' },
+        },
+        {
+          providerId: 'minimax',
+          providerName: 'MiniMax',
+          modelId: 'MiniMax-Fast',
+          displayName: 'MiniMax Fast',
+          variant: '',
+          supportedVariants: ['none-thinking', 'thinking'],
+          effortOptions: ['low', 'high'],
+          thinkingConfig: { mode: 'forced_off' },
+        },
+      ];
+      const { runtime, getSession } = createRuntime([], { models });
+      getSession.mockResolvedValue({
+        sessionId: 'session-1',
+        workspaceDir: '/workspace',
+        archived: false,
+        model: { providerId: 'minimax', modelId: 'MiniMax-M3.1-Flash', variant: 'thinking' },
+      });
+      const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+      const client = acp.client({ name: 'test-client' });
+
+      await client.connectWith(agent, async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+        const created = (await connection.request(acp.methods.agent.session.new, {
+          cwd: '/workspace',
+          mcpServers: [],
+        })) as Record<string, unknown>;
+        const expectedModels = {
+          currentModelId: 'minimax/MiniMax-M3.1-Flash',
+          availableModels: [
+            {
+              modelId: 'minimax/MiniMax-M3.1-Flash',
+              name: 'MiniMax M3.1 Flash',
+              description: 'MiniMax · efforts: low/medium/high',
+              _meta: {
+                'minimax-code/model': {
+                  providerId: 'minimax',
+                  modelId: 'MiniMax-M3.1-Flash',
+                  providerName: 'MiniMax',
+                  variant: 'thinking',
+                  contextLimit: 512000,
+                  thinking: {
+                    mode: 'forced_on',
+                    defaultEffort: 'medium',
+                    effortOptions: ['low', 'medium', 'high'],
+                  },
+                },
+              },
+            },
+            {
+              modelId: 'minimax/MiniMax-Fast',
+              name: 'MiniMax Fast',
+              description: 'MiniMax',
+              _meta: {
+                'minimax-code/model': {
+                  providerId: 'minimax',
+                  modelId: 'MiniMax-Fast',
+                  providerName: 'MiniMax',
+                  variant: '',
+                  thinking: {
+                    mode: 'forced_off',
+                  },
+                },
+              },
+            },
+          ],
+        };
+        expect(created['models']).toEqual(expectedModels);
+        expect(created['configOptions']).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: 'model',
+              currentValue: 'minimax/MiniMax-M3.1-Flash',
+            }),
+            expect.objectContaining({ id: 'contextMode', currentValue: 'raw' }),
+            expect.objectContaining({ id: 'stages', currentValue: 'off' }),
+          ]),
+        );
+
+        const loaded = (await connection.request(acp.methods.agent.session.load, {
+          sessionId: 'session-1',
+          cwd: '/workspace',
+          mcpServers: [],
+        })) as Record<string, unknown>;
+        expect(loaded['models']).toEqual(expectedModels);
+
+        const resumed = (await connection.request(acp.methods.agent.session.resume, {
+          sessionId: 'session-1',
+          cwd: '/workspace',
+          mcpServers: [],
+        })) as Record<string, unknown>;
+        expect(resumed['models']).toEqual(expectedModels);
+      });
+    });
+
+    it('handles session/set_model across canonical, bare, ambiguous, legacy m:..., and snake_case inputs for pending and persisted sessions', async () => {
+      const models = [
+        {
+          providerId: 'minimax',
+          modelId: 'shared-model',
+          displayName: 'Shared MiniMax',
+          selected: true,
+          effortOptions: ['low', 'high'],
+          defaultEffort: 'low',
+        },
+        {
+          providerId: 'openrouter',
+          modelId: 'shared-model',
+          displayName: 'Shared OpenRouter',
+        },
+        {
+          providerId: 'minimax',
+          modelId: 'unique-switch',
+          displayName: 'Unique Switch',
+          variant: 'thinking',
+          supportedVariants: ['', 'thinking'],
+          effortOptions: ['low', 'high'],
+          defaultEffort: 'high',
+          thinkingConfig: { mode: 'switchable' },
+        },
+      ];
+      let currentModel:
+        | { providerId: string; modelId: string; variant?: string; thinking?: { effort?: string } }
+        | undefined = { providerId: 'minimax', modelId: 'shared-model' };
+      const { runtime, createSession, selectSessionModel, getSession } = createRuntime(
+        [{ type: 'session-status', status: 'finished' }],
+        { models },
+      );
+      selectSessionModel.mockImplementation(async (selection) => {
+        currentModel = { ...selection };
+        return true;
+      });
+      getSession.mockImplementation(async () => ({
+        sessionId: 'session-1',
+        workspaceDir: '/workspace',
+        archived: false,
+        model: currentModel,
+      }));
+      const agent = createTuiAcpAgent({ runtime, version: '1.2.3', createTurnId: () => 'turn-1' });
+      const client = acp.client({ name: 'test-client' });
+      const updates: unknown[] = [];
+      client.onNotification(acp.methods.client.session.update, ({ params }) => {
+        updates.push(params);
+      });
+
+      await client.connectWith(agent, async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+        const { sessionId } = await connection.request(acp.methods.agent.session.new, {
+          cwd: '/workspace',
+          mcpServers: [],
+        });
+
+        // Invalid payloads rejected before touching runtime.
+        await expect(
+          connection.request('session/set_model', { sessionId, modelId: '   ' }),
+        ).rejects.toThrow('session/set_model requires non-empty sessionId and modelId strings.');
+        await expect(
+          connection.request('session/set_model', 'not-an-object'),
+        ).rejects.toThrow('session/set_model requires an object payload.');
+
+        // Ambiguous bare modelId rejected with clear qualified options.
+        await expect(
+          connection.request('session/set_model', { sessionId, modelId: 'shared-model' }),
+        ).rejects.toThrow(/Ambiguous model selection 'shared-model'.*minimax\/shared-model.*openrouter\/shared-model/);
+
+        // Pending (lazy) session buffers bare modelId without creating Runtime session.
+        const pendingRes = (await connection.request('session/set_model', {
+          sessionId,
+          modelId: 'unique-switch#thinking',
+        })) as { models: { currentModelId: string }; configOptions: unknown[] };
+        expect(pendingRes.models.currentModelId).toBe('minimax/unique-switch#thinking');
+        expect(pendingRes.configOptions).toContainEqual(
+          expect.objectContaining({ id: 'model', currentValue: 'minimax/unique-switch#thinking' }),
+        );
+        expect(createSession).not.toHaveBeenCalled();
+        expect(selectSessionModel).not.toHaveBeenCalled();
+
+        // Effort option aliases (`effort` and `thought_level`) work on pending sessions.
+        const aliasEffort = await connection.request(acp.methods.agent.session.setConfigOption, {
+          sessionId,
+          configId: 'effort',
+          value: 'low',
+        });
+        expect(aliasEffort.configOptions).toContainEqual(
+          expect.objectContaining({ id: 'thinkingEffort', currentValue: 'low' }),
+        );
+        const aliasThought = await connection.request(acp.methods.agent.session.setConfigOption, {
+          sessionId,
+          configId: 'thought_level',
+          value: 'high',
+        });
+        expect(aliasThought.configOptions).toContainEqual(
+          expect.objectContaining({ id: 'thinkingEffort', currentValue: 'high' }),
+        );
+
+        // Materialize via first prompt.
+        await connection.request(acp.methods.agent.session.prompt, {
+          sessionId,
+          prompt: [{ type: 'text', text: '/help' }],
+        });
+        expect(createSession).toHaveBeenCalledOnce();
+        expect(selectSessionModel).toHaveBeenCalledWith(
+          {
+            providerId: 'minimax',
+            modelId: 'unique-switch',
+            variant: 'thinking',
+            thinking: { effort: 'high' },
+          },
+          'session-1',
+        );
+
+        // Persisted session: snake_case payload + canonical ID emits config_option_update.
+        updates.length = 0;
+        const snakeRes = (await connection.request('session/set_model', {
+          session_id: sessionId,
+          model_id: 'openrouter/shared-model',
+        })) as { models: { currentModelId: string }; configOptions: unknown[] };
+        expect(snakeRes.models.currentModelId).toBe('openrouter/shared-model');
+        expect(updates).toContainEqual({
+          sessionId,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: snakeRes.configOptions,
+          },
+        });
+
+        // Legacy m:... input still works on session/set_model.
+        const legacyRes = (await connection.request('session/set_model', {
+          sessionId,
+          modelId: 'm:minimax:unique-switch:v:',
+        })) as { models: { currentModelId: string }; configOptions: unknown[] };
+        expect(legacyRes.models.currentModelId).toBe('minimax/unique-switch#none-thinking');
+        expect(selectSessionModel).toHaveBeenLastCalledWith(
+          { providerId: 'minimax', modelId: 'unique-switch', variant: '' },
+          'session-1',
+        );
+        // Effort config option is suppressed for switchable none-thinking variant.
+        expect(legacyRes.configOptions).not.toContainEqual(
+          expect.objectContaining({ id: 'thinkingEffort' }),
+        );
+      });
+    });
   });
 });

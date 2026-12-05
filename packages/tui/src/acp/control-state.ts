@@ -6,14 +6,21 @@ import {
   type StageTrackingMode,
 } from '@mavis/protocol/local';
 
-import { resolveTuiDefaultEffort } from '../application/model-effort.js';
 import {
   formatTuiPermissionMode,
   MINIMAX_CODE_PERMISSION_MODES,
   type TuiPermissionMode,
 } from '../application/permission-mode.js';
 import type { TuiModel, TuiSession, TuiSessionUsage } from '../runtime/port.js';
-import { modelSupportsVariant } from './model-selection.js';
+import {
+  buildAcpModelCatalog,
+  formatAcpModelId,
+  parseLegacyModelConfigValue,
+  resolveEffectiveCatalogEntry,
+  resolveSelectedCatalogEntry,
+  type TuiAcpModelCatalogEntry,
+  type TuiAcpModelMeta,
+} from './model-selection.js';
 import type { TuiAcpRuntime } from './runtime.js';
 
 export const ACP_MODE_DEFAULT = 'default';
@@ -24,8 +31,21 @@ export const ACP_CONFIG_THINKING_EFFORT = 'thinkingEffort';
 export const ACP_CONFIG_CONTEXT_MODE = 'contextMode';
 export const ACP_CONFIG_STAGES = 'stages';
 
+export interface TuiAcpAvailableModel {
+  readonly modelId: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly _meta: TuiAcpModelMeta;
+}
+
+export interface TuiAcpSessionModelState {
+  readonly currentModelId: string;
+  readonly availableModels: TuiAcpAvailableModel[];
+}
+
 export interface TuiAcpSessionControlState {
   readonly modes: acp.SessionModeState;
+  readonly models?: TuiAcpSessionModelState;
   readonly configOptions: acp.SessionConfigOption[];
 }
 
@@ -67,9 +87,36 @@ export async function getTuiAcpSessionControlState(
           ...options.pendingStrategy,
         }
       : undefined;
+  const catalog = buildAcpModelCatalog(models);
+  const modelsState = sessionModelState(session, models, catalog);
   return {
     modes: modeState(session, planCapabilities.entryEnabled),
-    configOptions: configOptions(session, sessionMode ?? processMode, models, effectiveStrategy),
+    ...(modelsState ? { models: modelsState } : {}),
+    configOptions: configOptions(
+      session,
+      sessionMode ?? processMode,
+      models,
+      effectiveStrategy,
+      catalog,
+    ),
+  };
+}
+
+export function sessionModelState(
+  session: TuiSession,
+  models: readonly TuiModel[],
+  catalog: readonly TuiAcpModelCatalogEntry[] = buildAcpModelCatalog(models),
+): TuiAcpSessionModelState | undefined {
+  const resolved = resolveEffectiveCatalogEntry(session, models, catalog);
+  if (resolved.kind !== 'selected') return undefined;
+  return {
+    currentModelId: resolved.entry.id,
+    availableModels: catalog.map((entry) => ({
+      modelId: entry.id,
+      name: entry.name,
+      ...(entry.description ? { description: entry.description } : {}),
+      _meta: entry.meta,
+    })),
   };
 }
 
@@ -103,13 +150,14 @@ export function configOptions(
     readonly contextMode?: ContextStrategyPreset;
     readonly stages?: StageTrackingMode;
   },
+  catalog: readonly TuiAcpModelCatalogEntry[] = buildAcpModelCatalog(models),
 ): acp.SessionConfigOption[] {
   const options: acp.SessionConfigOption[] = [];
   const permissionOption = permissionModeOption(permissionMode);
   if (permissionOption) options.push(permissionOption);
-  const modelOption = sessionModelOption(session, models);
+  const modelOption = sessionModelOption(session, models, catalog);
   if (modelOption) options.push(modelOption);
-  const effortOption = thinkingEffortOption(session, models);
+  const effortOption = thinkingEffortOption(session, models, catalog);
   if (effortOption) options.push(effortOption);
   options.push(contextModeOption(strategy?.contextMode));
   options.push(stagesOption(strategy?.stages));
@@ -121,38 +169,20 @@ export function parseModelConfigValue(value: string): {
   modelId: string;
   variant?: string;
 } {
-  const [prefix, provider, model, variantKind, variant, ...extra] = value.split(':');
-  if (
-    prefix !== 'm' ||
-    !provider ||
-    !model ||
-    (variantKind !== 'u' && variantKind !== 'v') ||
-    (variantKind === 'u' && variant !== undefined) ||
-    (variantKind === 'v' && variant === undefined) ||
-    extra.length > 0
-  ) {
-    throw new Error(`Invalid model config value: ${value}`);
-  }
-  return {
-    providerId: decodeURIComponent(provider),
-    modelId: decodeURIComponent(model),
-    ...(variantKind === 'v' ? { variant: decodeURIComponent(variant ?? '') } : {}),
-  };
+  const parsed = parseLegacyModelConfigValue(value);
+  if (!parsed) throw new Error(`Invalid model config value: ${value}`);
+  return parsed;
 }
 
-export function modelConfigValue(selection: {
-  readonly providerId: string;
-  readonly modelId: string;
-  readonly variant?: string;
-}): string {
-  const prefix = [
-    'm',
-    encodeURIComponent(selection.providerId),
-    encodeURIComponent(selection.modelId),
-  ];
-  return selection.variant === undefined
-    ? [...prefix, 'u'].join(':')
-    : [...prefix, 'v', encodeURIComponent(selection.variant)].join(':');
+export function modelConfigValue(
+  selection: {
+    readonly providerId: string;
+    readonly modelId: string;
+    readonly variant?: string;
+  },
+  includeVariant = selection.variant !== undefined,
+): string {
+  return formatAcpModelId(selection, includeVariant);
 }
 
 export function usageUpdate(
@@ -237,31 +267,25 @@ function stagesOption(
 function sessionModelOption(
   session: TuiSession,
   models: readonly TuiModel[],
+  catalog: readonly TuiAcpModelCatalogEntry[],
 ): acp.SessionConfigOption | undefined {
-  const values = uniqueModelValues(models);
-  if (values.length === 0) return undefined;
-  const persistedSelection = selectedModel(session, models);
-  if (
-    persistedSelection &&
-    !values.some(
-      ({ selection }) => modelConfigValue(selection) === modelConfigValue(persistedSelection),
-    )
-  ) {
-    return undefined;
-  }
-  const selected = persistedSelection ?? values[0]?.selection;
-  if (!selected) return undefined;
+  const resolved = resolveEffectiveCatalogEntry(session, models, catalog);
+  if (resolved.kind !== 'selected') return undefined;
   return {
     type: 'select',
     id: ACP_CONFIG_MODEL,
     name: 'Model',
     description: 'Selects the model used by subsequent turns in this Session.',
     category: 'model',
-    currentValue: modelConfigValue(selected),
-    options: values.map(({ selection, name, model }) => ({
-      value: modelConfigValue(selection),
-      name,
-      _meta: { 'minimax-code/context': modelContextMeta(model) },
+    currentValue: resolved.entry.id,
+    options: catalog.map((entry) => ({
+      value: entry.id,
+      name: entry.name,
+      ...(entry.description ? { description: entry.description } : {}),
+      _meta: {
+        ...entry.meta,
+        'minimax-code/context': modelContextMeta(entry.model),
+      },
     })),
   };
 }
@@ -284,20 +308,23 @@ function modelContextMeta(model: TuiModel): {
 function thinkingEffortOption(
   session: TuiSession,
   models: readonly TuiModel[],
+  catalog: readonly TuiAcpModelCatalogEntry[],
 ): acp.SessionConfigOption | undefined {
-  const selected = selectedModel(session, models);
-  if (!selected) return undefined;
-  const model = models.find(
-    (candidate) =>
-      candidate.providerId === selected.providerId &&
-      candidate.modelId === selected.modelId &&
-      modelSupportsVariant(candidate, selected.variant),
-  );
-  const efforts = model?.effortOptions ?? [];
+  const resolved = resolveSelectedCatalogEntry(session, models, catalog);
+  if (resolved.kind !== 'selected') return undefined;
+  const { entry } = resolved;
+  const { efforts } = entry;
   if (efforts.length === 0) return undefined;
-  const persistedEffort = session.model?.thinking?.effort;
-  if (persistedEffort && !efforts.includes(persistedEffort)) return undefined;
-  const current = persistedEffort ?? resolveTuiDefaultEffort(model);
+  const persistedEffort = session.model?.thinking?.effort?.trim();
+  const modelSelectedEffort = entry.model.selected
+    ? entry.model.thinking?.effort?.trim()
+    : undefined;
+  const current =
+    (persistedEffort && efforts.includes(persistedEffort) ? persistedEffort : undefined) ??
+    (modelSelectedEffort && efforts.includes(modelSelectedEffort)
+      ? modelSelectedEffort
+      : undefined) ??
+    entry.defaultEffort;
   if (!current) return undefined;
   return {
     type: 'select',
@@ -308,64 +335,6 @@ function thinkingEffortOption(
     currentValue: current,
     options: efforts.map((effort) => ({ value: effort, name: labelEffort(effort) })),
   };
-}
-
-function uniqueModelValues(models: readonly TuiModel[]): Array<{
-  readonly selection: {
-    readonly providerId: string;
-    readonly modelId: string;
-    readonly variant?: string;
-  };
-  readonly name: string;
-  readonly model: TuiModel;
-}> {
-  const seen = new Set<string>();
-  const values = [];
-  for (const model of models) {
-    const variants = model.supportedVariants?.length
-      ? model.supportedVariants
-      : [model.variant].filter((variant): variant is string => variant !== undefined);
-    const selections: Array<{ providerId: string; modelId: string; variant?: string }> =
-      variants.length > 0
-        ? variants.map((variant) => ({
-            providerId: model.providerId,
-            modelId: model.modelId,
-            variant,
-          }))
-        : [{ providerId: model.providerId, modelId: model.modelId }];
-    for (const selection of selections) {
-      const value = modelConfigValue(selection);
-      if (seen.has(value)) continue;
-      seen.add(value);
-      values.push({
-        selection,
-        name: `${model.displayName ?? model.modelId}${selection.variant ? ` · ${selection.variant}` : ''}`,
-        model,
-      });
-    }
-  }
-  return values;
-}
-
-function selectedModel(
-  session: TuiSession,
-  models: readonly TuiModel[],
-): { providerId: string; modelId: string; variant?: string } | undefined {
-  if (session.model?.providerId && session.model.modelId) {
-    return {
-      providerId: session.model.providerId,
-      modelId: session.model.modelId,
-      ...(session.model.variant !== undefined ? { variant: session.model.variant } : {}),
-    };
-  }
-  const selected = models.find((model) => model.selected);
-  return selected
-    ? {
-        providerId: selected.providerId,
-        modelId: selected.modelId,
-        ...(selected.variant !== undefined ? { variant: selected.variant } : {}),
-      }
-    : undefined;
 }
 
 function labelEffort(value: string): string {

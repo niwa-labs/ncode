@@ -16,7 +16,6 @@ import {
   TuiSessionPermissionModeUnsupportedError,
   type TuiPlanClientIntent,
   type TuiRuntimeEvent,
-  type TuiModel,
   type TuiModelSelection,
   type TuiSession,
   type TuiSessionMcpServer,
@@ -57,8 +56,8 @@ import {
   ACP_MODE_DEFAULT,
   ACP_MODE_PLAN,
   getTuiAcpSessionControlState,
-  parseModelConfigValue,
   usageUpdate,
+  type TuiAcpSessionControlState,
 } from './control-state.js';
 import {
   createTuiAcpSessionAwaitingDecisionError,
@@ -74,7 +73,10 @@ import {
   LegacyHistoryUnsafeRootError,
   readLegacySessionHistoryFromDataDir,
 } from './legacy-history.js';
-import { modelSupportsVariant } from './model-selection.js';
+import {
+  resolveAcpModelSelection,
+  resolveSelectedCatalogEntry,
+} from './model-selection.js';
 import { TuiAcpPromptContinuation } from './prompt-continuation.js';
 import {
   parseTuiAcpPrompt,
@@ -1520,6 +1522,71 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     });
   });
 
+  const refreshAndNotifyControlState = async (
+    sessionId: string,
+    active: AcpSession,
+    client: acp.AgentContext,
+    signal: AbortSignal,
+    notify = true,
+  ): Promise<TuiAcpSessionControlState> => {
+    if (!active.pending) active.session = await runtime.getSession(active.session.sessionId);
+    assertLifecycleActive(signal);
+    const pendingStrategy = active.pending
+      ? {
+          ...(active.pending.contextMode !== undefined
+            ? { contextMode: active.pending.contextMode }
+            : {}),
+          ...(active.pending.stages !== undefined ? { stages: active.pending.stages } : {}),
+        }
+      : undefined;
+    const control = await getTuiAcpSessionControlState(runtime, active.session, {
+      persisted: !active.pending,
+      ...(pendingStrategy &&
+      (pendingStrategy.contextMode !== undefined || pendingStrategy.stages !== undefined)
+        ? { pendingStrategy }
+        : {}),
+    });
+    assertLifecycleActive(signal);
+    if (notify) {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: control.configOptions,
+        },
+      });
+    }
+    return control;
+  };
+
+  app.onRequest('session/set_model', parseSetModelRequest, async (context) => {
+    return runSessionLifecycle(context.params.sessionId, async (signal) => {
+      assertLifecycleActive(signal);
+      const active = requireAttachedSession(sessions, context.params.sessionId);
+      await runSessionConfigMutation(context.params.sessionId, async (mutationSignal) => {
+        await applySessionModelSelection({
+          runtime,
+          active,
+          rawModelValue: context.params.modelId,
+          assertActive: () => {
+            assertLifecycleActive(signal);
+            assertLifecycleActive(mutationSignal);
+          },
+        });
+      });
+      const control = await refreshAndNotifyControlState(
+        context.params.sessionId,
+        active,
+        context.client,
+        signal,
+      );
+      return {
+        ...(control.models ? { models: control.models } : {}),
+        configOptions: control.configOptions,
+      };
+    });
+  });
+
   app.onRequest(acp.methods.agent.session.setConfigOption, async (context) => {
     return runSessionLifecycle(context.params.sessionId, async (signal) => {
       assertLifecycleActive(signal);
@@ -1557,79 +1624,29 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         schedulePermissionBroadcast(context.client, [...sessions.entries()]);
         assertLifecycleActive(signal);
       } else if (params.configId === ACP_CONFIG_MODEL) {
-        let selection;
-        try {
-          selection = parseModelConfigValue(params.value);
-        } catch (error) {
-          throw acp.RequestError.invalidParams(
-            undefined,
-            error instanceof Error ? error.message : 'Invalid model selection.',
-          );
-        }
         await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
-          assertLifecycleActive(signal);
-          assertLifecycleActive(mutationSignal);
-          const models = await (active.pending
-            ? runtime.listModels()
-            : runtime.listModels(active.session.sessionId));
-          assertLifecycleActive(signal);
-          if (!isAdvertisedModelSelection(models, selection)) {
-            throw acp.RequestError.invalidParams(undefined, 'Model selection is not advertised.');
-          }
-          if (active.pending) {
-            bufferPendingModel(active, selection);
-            return;
-          }
-          if (!(await runtime.selectSessionModel(selection, active.session.sessionId))) {
-            throw acp.RequestError.invalidParams(
-              undefined,
-              'Runtime rejected the model selection.',
-            );
-          }
+          await applySessionModelSelection({
+            runtime,
+            active,
+            rawModelValue: params.value as string,
+            assertActive: () => {
+              assertLifecycleActive(signal);
+              assertLifecycleActive(mutationSignal);
+            },
+          });
         });
         assertLifecycleActive(signal);
-      } else if (params.configId === ACP_CONFIG_THINKING_EFFORT) {
+      } else if (isThinkingEffortConfigId(params.configId)) {
         await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
-          assertLifecycleActive(signal);
-          assertLifecycleActive(mutationSignal);
-          const pendingRoster = active.pending ? await runtime.listModels() : undefined;
-          const session = pendingRoster
-            ? withRosterModel(active.session, pendingRoster)
-            : await runtime.getSession(active.session.sessionId);
-          assertLifecycleActive(signal);
-          if (!session.model?.providerId || !session.model.modelId) {
-            throw acp.RequestError.invalidParams(
-              undefined,
-              'Select a Session model before changing thinking effort.',
-            );
-          }
-          const models = pendingRoster ?? (await runtime.listModels(session.sessionId));
-          assertLifecycleActive(signal);
-          const selectedModel = models.find(
-            (model) =>
-              model.providerId === session.model?.providerId &&
-              model.modelId === session.model.modelId &&
-              modelSupportsVariant(model, session.model.variant),
-          );
-          if (!selectedModel?.effortOptions?.includes(params.value)) {
-            throw acp.RequestError.invalidParams(
-              undefined,
-              `Thinking effort is not advertised for the selected model: ${params.value}`,
-            );
-          }
-          const effortSelection: TuiModelSelection = {
-            providerId: session.model.providerId,
-            modelId: session.model.modelId,
-            ...(session.model.variant !== undefined ? { variant: session.model.variant } : {}),
-            thinking: { effort: params.value },
-          };
-          if (active.pending) {
-            bufferPendingModel(active, effortSelection);
-            return;
-          }
-          if (!(await runtime.selectSessionModel(effortSelection, session.sessionId))) {
-            throw acp.RequestError.invalidParams(undefined, 'Runtime rejected thinking effort.');
-          }
+          await applySessionThinkingEffort({
+            runtime,
+            active,
+            effort: params.value as string,
+            assertActive: () => {
+              assertLifecycleActive(signal);
+              assertLifecycleActive(mutationSignal);
+            },
+          });
         });
         assertLifecycleActive(signal);
       } else if (params.configId === ACP_CONFIG_CONTEXT_MODE) {
@@ -1675,33 +1692,13 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         );
       }
 
-      if (!active.pending) active.session = await runtime.getSession(active.session.sessionId);
-      assertLifecycleActive(signal);
-      const pendingStrategy = active.pending
-        ? {
-            ...(active.pending.contextMode !== undefined
-              ? { contextMode: active.pending.contextMode }
-              : {}),
-            ...(active.pending.stages !== undefined ? { stages: active.pending.stages } : {}),
-          }
-        : undefined;
-      const control = await getTuiAcpSessionControlState(runtime, active.session, {
-        persisted: !active.pending,
-        ...(pendingStrategy &&
-        (pendingStrategy.contextMode !== undefined || pendingStrategy.stages !== undefined)
-          ? { pendingStrategy }
-          : {}),
-      });
-      assertLifecycleActive(signal);
-      if (params.configId !== ACP_CONFIG_PERMISSION_MODE) {
-        await context.client.notify(acp.methods.client.session.update, {
-          sessionId: params.sessionId,
-          update: {
-            sessionUpdate: 'config_option_update',
-            configOptions: control.configOptions,
-          },
-        });
-      }
+      const control = await refreshAndNotifyControlState(
+        params.sessionId,
+        active,
+        context.client,
+        signal,
+        params.configId !== ACP_CONFIG_PERMISSION_MODE,
+      );
       return { configOptions: control.configOptions };
     });
   });
@@ -2679,16 +2676,119 @@ async function callAcpSessionPermissionMode<T>(
   }
 }
 
-function isAdvertisedModelSelection(
-  models: readonly TuiModel[],
-  selection: { readonly providerId: string; readonly modelId: string; readonly variant?: string },
-): boolean {
-  return models.some(
-    (model) =>
-      model.providerId === selection.providerId &&
-      model.modelId === selection.modelId &&
-      modelSupportsVariant(model, selection.variant),
+function isThinkingEffortConfigId(configId: string): boolean {
+  return (
+    configId === ACP_CONFIG_THINKING_EFFORT ||
+    configId === 'effort' ||
+    configId === 'thought_level'
   );
+}
+
+function parseSetModelRequest(value: unknown): { sessionId: string; modelId: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'session/set_model requires an object payload.',
+    );
+  }
+  const record = value as Record<string, unknown>;
+  const sessionId =
+    typeof record['sessionId'] === 'string'
+      ? record['sessionId'].trim()
+      : typeof record['session_id'] === 'string'
+        ? record['session_id'].trim()
+        : '';
+  const modelId =
+    typeof record['modelId'] === 'string'
+      ? record['modelId'].trim()
+      : typeof record['model_id'] === 'string'
+        ? record['model_id'].trim()
+        : '';
+  if (!sessionId || !modelId) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'session/set_model requires non-empty sessionId and modelId strings.',
+    );
+  }
+  return { sessionId, modelId };
+}
+
+async function applySessionModelSelection(input: {
+  readonly runtime: TuiAcpRuntime;
+  readonly active: AcpSession;
+  readonly rawModelValue: string;
+  readonly assertActive: () => void;
+}): Promise<void> {
+  const { runtime, active, rawModelValue, assertActive } = input;
+  assertActive();
+  const models = await (active.pending
+    ? runtime.listModels()
+    : runtime.listModels(active.session.sessionId));
+  assertActive();
+  let matched;
+  try {
+    matched = resolveAcpModelSelection(models, rawModelValue);
+  } catch (error) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      error instanceof Error ? error.message : 'Invalid model selection.',
+    );
+  }
+  if (!matched) {
+    throw acp.RequestError.invalidParams(undefined, 'Model selection is not advertised.');
+  }
+  if (active.pending) {
+    bufferPendingModel(active, matched.selection, matched.efforts);
+    return;
+  }
+  if (!(await runtime.selectSessionModel(matched.selection, active.session.sessionId))) {
+    throw acp.RequestError.invalidParams(undefined, 'Runtime rejected the model selection.');
+  }
+}
+
+async function applySessionThinkingEffort(input: {
+  readonly runtime: TuiAcpRuntime;
+  readonly active: AcpSession;
+  readonly effort: string;
+  readonly assertActive: () => void;
+}): Promise<void> {
+  const { runtime, active, effort, assertActive } = input;
+  assertActive();
+  const pendingRoster = active.pending ? await runtime.listModels() : undefined;
+  const session = pendingRoster
+    ? withRosterModel(active.session, pendingRoster)
+    : await runtime.getSession(active.session.sessionId);
+  assertActive();
+  const models = pendingRoster ?? (await runtime.listModels(session.sessionId));
+  assertActive();
+  const resolved = resolveSelectedCatalogEntry(session, models);
+  if (resolved.kind !== 'selected') {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'Select a Session model before changing thinking effort.',
+    );
+  }
+  if (!resolved.entry.efforts.includes(effort)) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      `Thinking effort is not advertised for the selected model: ${effort}`,
+    );
+  }
+  const effortSelection: TuiModelSelection = {
+    providerId: resolved.entry.selection.providerId,
+    modelId: resolved.entry.selection.modelId,
+    ...(resolved.entry.selection.variant !== undefined
+      ? { variant: resolved.entry.selection.variant }
+      : {}),
+    thinking: { effort },
+  };
+  if (active.pending) {
+    bufferPendingModel(active, effortSelection, resolved.entry.efforts);
+    return;
+  }
+  if (!(await runtime.selectSessionModel(effortSelection, session.sessionId))) {
+    throw acp.RequestError.invalidParams(undefined, 'Runtime rejected thinking effort.');
+  }
 }
 
 function isSessionActivityEvent(event: TuiRuntimeEvent): boolean {

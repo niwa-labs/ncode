@@ -120,16 +120,36 @@ async function createReservedSession(
 export function bufferPendingModel(
   attachment: ReservedSessionAttachment,
   selection: TuiModelSelection,
+  allowedEfforts?: readonly string[],
 ): void {
   if (!attachment.pending) return;
-  attachment.pending.model = selection;
+  const previous = attachment.pending.model;
+  const sameModel =
+    previous?.providerId === selection.providerId && previous.modelId === selection.modelId;
+  const nonThinking = selection.variant === '' || selection.variant === 'none-thinking';
+  const previousEffort = previous?.thinking?.effort?.trim();
+  const thinking =
+    !nonThinking &&
+    selection.thinking === undefined &&
+    sameModel &&
+    Boolean(previousEffort) &&
+    (allowedEfforts === undefined || allowedEfforts.includes(previousEffort ?? ''))
+      ? previous?.thinking
+      : selection.thinking;
+  const next: TuiModelSelection = {
+    providerId: selection.providerId,
+    modelId: selection.modelId,
+    ...(selection.variant !== undefined ? { variant: selection.variant } : {}),
+    ...(thinking ? { thinking } : {}),
+  };
+  attachment.pending.model = next;
   attachment.session = {
     ...attachment.session,
     model: {
-      providerId: selection.providerId,
-      modelId: selection.modelId,
-      ...(selection.variant !== undefined ? { variant: selection.variant } : {}),
-      ...(selection.thinking ? { thinking: selection.thinking } : {}),
+      providerId: next.providerId,
+      modelId: next.modelId,
+      ...(next.variant !== undefined ? { variant: next.variant } : {}),
+      ...(next.thinking ? { thinking: next.thinking } : {}),
     },
   };
 }
