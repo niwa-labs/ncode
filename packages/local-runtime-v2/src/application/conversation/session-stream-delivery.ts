@@ -346,6 +346,12 @@ function toFlatSseAttachment(
     local?.dataUrl,
     local?.data_url,
   ]);
+  const sizeBytes = firstFiniteNonNegativeNumber([
+    attachment.size_bytes,
+    attachment.sizeBytes,
+    meta?.sizeBytes,
+    meta?.size_bytes,
+  ]);
   return {
     type:
       attachmentType === "image" || mimeType?.startsWith("image/")
@@ -354,12 +360,28 @@ function toFlatSseAttachment(
     file_path: filePath ?? "",
     file_name: fileName,
     mime_type: mimeType ?? "",
+    ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
     ...stringFields([
       ["asset_id", assetId],
       ["desktop_path", desktopPath],
       ["data_url", previewUrl],
     ]),
   };
+}
+
+function firstFiniteNonNegativeNumber(
+  values: readonly unknown[],
+): number | undefined {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+    if (typeof value === "string" && value.trim().length > 0) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+  }
+  return undefined;
 }
 
 function firstString(values: readonly unknown[]): string | undefined {

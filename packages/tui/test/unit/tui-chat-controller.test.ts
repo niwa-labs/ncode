@@ -1908,6 +1908,108 @@ describe('TuiChatController', () => {
     expect(rendered.match(/Inspect this image/gu)).toHaveLength(1);
   });
 
+  it('reconciles a macOS screenshot with NBSP/NNBSP and NFD filenames against a sanitized Runtime echo without duplicating the user cell', async () => {
+    const cases = [
+      {
+        label: 'Cyrillic screenshot with NBSP (U+00A0) and omitted sizeBytes',
+        localPath:
+          '/var/folders/demo/T/TemporaryItems/NSIRD_screencaptureui_demo/Снимок экрана\u00a0— 2026-12-10 в\u00a001.11.59.png',
+        localFileName: 'Снимок экрана\u00a0— 2026-12-10 в\u00a001.11.59.png',
+        echoFileName: 'Снимок экрана — 2026-12-10 в 01.11.59.png',
+        echoSizeBytes: undefined,
+        includeDesktopPath: false,
+      },
+      {
+        label: 'English macOS screenshot with NNBSP (U+202F) and full flat SSE metadata',
+        localPath: '/Users/demo/Desktop/Screenshot 2026-12-10 at 1.11.59\u202fAM.png',
+        localFileName: 'Screenshot 2026-12-10 at 1.11.59\u202fAM.png',
+        echoFileName: 'Screenshot 2026-12-10 at 1.11.59 AM.png',
+        echoSizeBytes: 38_306,
+        includeDesktopPath: true,
+      },
+      {
+        label: 'macOS NFD filename against NFC Runtime echo',
+        localPath: '/Users/demo/Desktop/\u0444\u0430\u0438\u0306\u043b.png',
+        localFileName: '\u0444\u0430\u0438\u0306\u043b.png',
+        echoFileName: '\u0444\u0430\u0439\u043b.png',
+        echoSizeBytes: 38_306,
+        includeDesktopPath: false,
+      },
+    ] as const;
+
+    for (const [index, testCase] of cases.entries()) {
+      const turnId = `turn-macos-shot-${index}`;
+      const runtime = {
+        createSession: vi.fn(async () => ({ sessionId: `session-macos-${index}` })),
+        sendMessage: vi.fn(async function* sendMessage(): AsyncGenerator<TuiStreamEvent> {
+          yield {
+            type: 'message',
+            message: {
+              id: `msg-macos-${index}`,
+              turnId,
+              role: 'user',
+              content: 'check this',
+              attachments: [
+                {
+                  type: 'image',
+                  fileName: testCase.echoFileName,
+                  mimeType: 'image/png',
+                  ...(testCase.echoSizeBytes !== undefined
+                    ? { sizeBytes: testCase.echoSizeBytes }
+                    : {}),
+                  filePath: `/runtime/assets/asset-${index}-${testCase.echoFileName}`,
+                  ...(testCase.includeDesktopPath ? { desktopPath: testCase.localPath } : {}),
+                  assetId: `asset-${index}`,
+                },
+              ],
+            },
+          };
+          yield { type: 'done', turnId };
+        }),
+        abortSession: vi.fn(async () => true),
+      };
+      const transcript = new TranscriptStore();
+      const controller = new TuiChatController({
+        runtime,
+        transcript,
+        workspaceDir: '/workspace',
+        createTurnId: () => turnId,
+        now: () => 100,
+      });
+
+      await controller.submit('check this', {
+        attachments: [
+          {
+            type: 'image',
+            filePath: testCase.localPath,
+            fileName: testCase.localFileName,
+            mimeType: 'image/png',
+            sizeBytes: 38_306,
+          },
+        ],
+      });
+
+      const userCells = transcript.snapshot().filter((cell) => cell.kind === 'user');
+      expect(userCells, testCase.label).toHaveLength(1);
+      expect(userCells[0], testCase.label).toMatchObject({
+        id: `user:${turnId}`,
+        sourceMessageId: `msg-macos-${index}`,
+        status: 'succeeded',
+        attachments: [
+          expect.objectContaining({
+            fileName: testCase.echoFileName,
+            mimeType: 'image/png',
+            sizeBytes: 38_306,
+            assetId: `asset-${index}`,
+          }),
+        ],
+      });
+      const rendered = new TranscriptView(() => transcript.snapshot()).render(100).join('\n');
+      expect(rendered.match(/image\/png · 37 KB/gu), testCase.label).toHaveLength(1);
+      expect(rendered.match(/check this/gu), testCase.label).toHaveLength(1);
+    }
+  });
+
   it('renders thinking, tools, and a useful runtime error without losing partial output', async () => {
     const runtime = {
       createSession: vi.fn(async () => ({ sessionId: 'session-2' })),

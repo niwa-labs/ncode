@@ -426,6 +426,57 @@ describe("Minimax Code stream event projection", () => {
     });
   });
 
+  it("normalizes flat live SSE attachments without dropping sizeBytes, assetId, or desktopPath", () => {
+    const projected = projectTuiSessionStreamFrame(
+      {
+        cursor: "cursor-att-1",
+        dataJson: JSON.stringify({
+          type: 2,
+          agent_message: {
+            msg_id: "msg-user-1",
+            turn_id: "turn-1",
+            role: "user",
+            msg_content: "check this",
+            attachments: [
+              {
+                type: "image",
+                file_path: "/runtime/assets/2026-12-10-asset-1-Screenshot 2026-12-10 at 1.11.59 AM.png",
+                file_name: "Screenshot 2026-12-10 at 1.11.59 AM.png",
+                mime_type: "image/png",
+                size_bytes: 38_306,
+                asset_id: "asset-1",
+                desktop_path: "/tmp/TemporaryItems/NSIRD_screencaptureui_demo/Screenshot 2026-12-10 at 1.11.59\u202fAM.png",
+              },
+            ],
+          },
+        }),
+      },
+      "turn-1",
+    );
+
+    expect(projected).toEqual({
+      type: "message",
+      cursor: "cursor-att-1",
+      message: {
+        id: "msg-user-1",
+        turnId: "turn-1",
+        role: "user",
+        content: "check this",
+        attachments: [
+          {
+            type: "image",
+            fileName: "Screenshot 2026-12-10 at 1.11.59 AM.png",
+            mimeType: "image/png",
+            sizeBytes: 38_306,
+            filePath: "/runtime/assets/2026-12-10-asset-1-Screenshot 2026-12-10 at 1.11.59 AM.png",
+            desktopPath: "/tmp/TemporaryItems/NSIRD_screencaptureui_demo/Screenshot 2026-12-10 at 1.11.59\u202fAM.png",
+            assetId: "asset-1",
+          },
+        ],
+      },
+    });
+  });
+
   it("preserves Runtime-owned compaction lifecycle messages", () => {
     expect(
       normalizeTuiMessage({

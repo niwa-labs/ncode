@@ -34,6 +34,28 @@ describe('terminal image paste', () => {
     ).toBe('/Users/bee/Screen shots/Screenshot 2026-09-17 at 18.03.36.png');
   });
 
+  it('decodes macOS shell-escaped NBSP/NNBSP and metacharacters in screenshot drops', () => {
+    expect(
+      getTuiTerminalImagePasteFallbackPath(
+        '/Users/bee/Desktop/Screenshot\\ 2026-12-10\\ at\\ 1.11.59\\\u202fAM\\ \\(1\\).png',
+        'darwin',
+      ),
+    ).toBe('/Users/bee/Desktop/Screenshot 2026-12-10 at 1.11.59\u202fAM (1).png');
+    expect(
+      getTuiTerminalImagePasteFallbackPath(
+        "/Users/bee/Desktop/user\\'s\\ photo\\ \\[2\\].png",
+        'darwin',
+      ),
+    ).toBe("/Users/bee/Desktop/user's photo [2].png");
+  });
+
+  it('recognizes file:// image URIs from drag-and-drop', () => {
+    const uri =
+      'file:///Users/bee/Desktop/Screenshot%202026-12-10%20at%201.11.59%E2%80%AFAM.png';
+    expect(isTuiTerminalImagePaste(uri)).toBe(true);
+    expect(resolveTuiTerminalPasteReferences(uri)).toEqual([uri]);
+  });
+
   it.each([
     ['win32', '/workspace/Screenshot\\ 2026.png'],
     ['darwin', 'C:\\Users\\bee\\ Screenshot.png'],
@@ -68,6 +90,25 @@ describe('multi-file Finder drops (space-separated path paste)', () => {
         '/Users/bee/Screen\\ shots/a\\ b.png /Users/bee/plain.png',
       ),
     ).toEqual(['/Users/bee/Screen shots/a b.png', '/Users/bee/plain.png']);
+  });
+
+  it('does not split macOS screenshot filenames on NBSP (U+00A0) or NNBSP (U+202F)', () => {
+    const drop =
+      '/Users/bee/Desktop/Снимок\\ экрана\u00a0—\\ 2026-12-10\\ в\u00a001.11.59.png ' +
+      '/Users/bee/Desktop/Screenshot\\ 2026-12-10\\ at\\ 1.11.59\u202fAM\\ \\(1\\).png';
+    expect(resolveTuiTerminalPasteReferences(drop)).toEqual([
+      '/Users/bee/Desktop/Снимок экрана\u00a0— 2026-12-10 в\u00a001.11.59.png',
+      '/Users/bee/Desktop/Screenshot 2026-12-10 at 1.11.59\u202fAM (1).png',
+    ]);
+  });
+
+  it('splits multi-file drops wrapped in per-file quotes', () => {
+    const drop =
+      "'/Users/bee/Desktop/Screenshot 1.png' '/Users/bee/Desktop/Screenshot 2.png'";
+    expect(resolveTuiTerminalPasteReferences(drop)).toEqual([
+      '/Users/bee/Desktop/Screenshot 1.png',
+      '/Users/bee/Desktop/Screenshot 2.png',
+    ]);
   });
 
   it('preserves backslashes that are path separators, not escapes (Windows)', () => {

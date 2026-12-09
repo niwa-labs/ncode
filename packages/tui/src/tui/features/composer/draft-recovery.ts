@@ -859,8 +859,11 @@ function isVolatileClipboardMedia(attachment: TuiAttachment): boolean {
   ) {
     return false;
   }
+  const segments = pathFromTemporaryDirectory.split(/[\\/]/u);
   return (
-    pathFromTemporaryDirectory.split(/[\\/]/u)[0]?.startsWith('minimax-code-clipboard-') === true
+    segments[0]?.startsWith('minimax-code-clipboard-') === true ||
+    (segments[0] === 'TemporaryItems' &&
+      segments[1]?.startsWith('NSIRD_screencaptureui_') === true)
   );
 }
 

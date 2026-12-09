@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   formatTuiAttachments,
@@ -103,6 +104,42 @@ describe('Minimax Code TUI attachments', () => {
       await expect(
         resolveTuiAttachment(escapedPath, { workspaceDir, source: 'terminal-paste' }),
       ).resolves.toMatchObject({ filePath, sizeBytes: 8 });
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('attaches macOS screenshot drops with NBSP/NNBSP, escaped parens, and file:// URIs', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'minimax-code-macos-shot-'));
+    const fileName = 'Screenshot 2026-12-10 at 1.11.59\u202fAM (1).png';
+    const filePath = join(workspaceDir, fileName);
+    const escapedPath = filePath
+      .replaceAll(' ', '\\ ')
+      .replaceAll('(', '\\(')
+      .replaceAll(')', '\\)');
+    try {
+      await writeFile(filePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      await expect(
+        resolveTuiAttachment(escapedPath, { workspaceDir, source: 'terminal-paste' }),
+      ).resolves.toEqual({
+        type: 'image',
+        filePath,
+        fileName,
+        mimeType: 'image/png',
+        sizeBytes: 4,
+      });
+      await expect(
+        resolveTuiAttachment(pathToFileURL(filePath).href, {
+          workspaceDir,
+          source: 'terminal-paste',
+        }),
+      ).resolves.toEqual({
+        type: 'image',
+        filePath,
+        fileName,
+        mimeType: 'image/png',
+        sizeBytes: 4,
+      });
     } finally {
       await rm(workspaceDir, { recursive: true, force: true });
     }

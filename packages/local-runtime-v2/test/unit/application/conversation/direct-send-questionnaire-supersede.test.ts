@@ -19,6 +19,7 @@ import {
   DirectSendDeliveryService,
   type DirectSendDeliveryServiceOptions,
 } from "../../../../src/application/conversation/index.js";
+import { openV2SessionStream } from "../../../../src/application/conversation/session-stream-delivery.js";
 import type {
   SteerSessionInput,
   SteerSessionResult,
@@ -541,5 +542,65 @@ describe("DirectSendDeliveryService questionnaire superseding", () => {
       expect(response.ok).toBe(true);
       expect(failures).toEqual([{ sessionId: "sess-1", error: boom }]);
     });
+  });
+
+  it("preserves attachment size_bytes, asset_id, and desktop_path on flat live SSE frames", async () => {
+    async function* frames() {
+      yield {
+        kind: "message-committed" as const,
+        turnId: "turn-img-1",
+        cursor: "cursor-1",
+        data: {
+          msg_id: "msg-user-1",
+          turn_id: "turn-img-1",
+          role: "user",
+          msg_content: "check this",
+          attachments: [
+            {
+              meta: {
+                attachmentType: "image",
+                fileName: "Screenshot 2026-12-10 at 1.11.59 AM.png",
+                mimeType: "image/png",
+                sizeBytes: 38_306,
+              },
+              local: {
+                assetId: "asset-1",
+                filePath: "/runtime/assets/asset-1-Screenshot 2026-12-10 at 1.11.59 AM.png",
+                desktopPath:
+                  "/var/folders/demo/T/TemporaryItems/NSIRD_screencaptureui_demo/Screenshot 2026-12-10 at 1.11.59\u202fAM.png",
+              },
+            },
+          ],
+        },
+      };
+    }
+
+    const opened = openV2SessionStream(frames());
+    expect(opened.ok).toBe(true);
+    const emitted = [];
+    if (opened.ok) {
+      for await (const frame of opened.source) {
+        emitted.push(frame);
+      }
+    }
+    const messageFrame = emitted.find((frame) => frame.dataJson.includes("msg-user-1"));
+    expect(messageFrame).toBeDefined();
+    const parsed = JSON.parse(messageFrame!.dataJson) as {
+      type: number;
+      agent_message: { attachments: Array<Record<string, unknown>> };
+    };
+    expect(parsed.type).toBe(2);
+    expect(parsed.agent_message.attachments).toEqual([
+      {
+        type: "image",
+        file_path: "/runtime/assets/asset-1-Screenshot 2026-12-10 at 1.11.59 AM.png",
+        file_name: "Screenshot 2026-12-10 at 1.11.59 AM.png",
+        mime_type: "image/png",
+        size_bytes: 38_306,
+        asset_id: "asset-1",
+        desktop_path:
+          "/var/folders/demo/T/TemporaryItems/NSIRD_screencaptureui_demo/Screenshot 2026-12-10 at 1.11.59\u202fAM.png",
+      },
+    ]);
   });
 });

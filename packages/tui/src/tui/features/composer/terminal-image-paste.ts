@@ -1,4 +1,5 @@
 import { posix, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { inferTuiAudioPdfMimeType } from '../../../application/audio-pdf-mime.js';
 
@@ -11,6 +12,34 @@ const TERMINAL_IMAGE_EXTENSIONS = new Set([
   '.png',
   '.webp',
 ]);
+
+const POSIX_SHELL_ESCAPABLE_CHARS = new Set([
+  '(',
+  ')',
+  '[',
+  ']',
+  '{',
+  '}',
+  "'",
+  '"',
+  '&',
+  ';',
+  '$',
+  '#',
+  '!',
+  '~',
+  '*',
+  '?',
+  '<',
+  '>',
+  '|',
+  '`',
+  '=',
+  ',',
+  '+',
+]);
+
+const POSIX_SHELL_ESCAPE_PATTERN = /\\([\\\s()[\]{}'"&;$#!~*?<>|`=,+])/gu;
 
 /**
  * Resolves a pasted value into attachment references.
@@ -41,45 +70,92 @@ export function isTuiTerminalImagePaste(value: string): boolean {
  * Splits a pasted value into individual file references.
  *
  * Dragging N files from Finder drops them as ONE line of space-separated
- * absolute paths (filenames with spaces arrive backslash-escaped by the
- * terminal), so the paste handler must never treat the whole line as a single
- * path — a 3-file drop used to stat the concatenation and fail with ENOENT.
- * A backslash-escaped space belongs to the token; bare whitespace separates.
- * Values with line breaks are not path pastes and split into nothing.
+ * absolute paths (filenames with spaces arrive backslash-escaped or quoted by
+ * the terminal), so the paste handler must never treat the whole line as a
+ * single path — a 3-file drop used to stat the concatenation and fail with
+ * ENOENT. A backslash-escaped space belongs to the token; bare ASCII space/tab
+ * separates (never Unicode non-breaking spaces like U+00A0 or U+202F that
+ * macOS embeds inside screenshot filenames). Values with line breaks are not
+ * path pastes and split into nothing.
  */
 export function splitTuiTerminalPastePaths(value: string): string[] {
-  const trimmed = stripMatchingQuotes(value.trim());
+  const trimmed = value.trim();
   if (!trimmed || /[\r\n]/u.test(trimmed)) return [];
   const tokens: string[] = [];
   let current = '';
+  let hasToken = false;
+  let quote: "'" | '"' | undefined;
+  let justClosedQuote = false;
   for (let index = 0; index < trimmed.length; index += 1) {
     const char = trimmed[index]!;
+    if (quote !== undefined) {
+      if (char === quote) {
+        quote = undefined;
+        justClosedQuote = true;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+    if (
+      (char === "'" || char === '"') &&
+      (current.length === 0 || justClosedQuote) &&
+      trimmed.indexOf(char, index + 1) !== -1
+    ) {
+      quote = char;
+      hasToken = true;
+      justClosedQuote = false;
+      continue;
+    }
+    justClosedQuote = false;
     const next = trimmed[index + 1];
-    // A backslash escapes only whitespace and itself (the terminal's escaping
-    // of spaces in dropped filenames); any other backslash is a path
-    // separator and must survive verbatim (Windows paths).
-    if (char === '\\' && (next === '\\' || (next !== undefined && /\s/u.test(next)))) {
+    // Backslash escapes whitespace and itself everywhere, plus POSIX shell
+    // metacharacters inside POSIX absolute path tokens; other backslashes
+    // survive verbatim (Windows path separators).
+    const isPosixPath = current.startsWith('/') && !current.startsWith('//');
+    if (
+      char === '\\' &&
+      next !== undefined &&
+      (next === '\\' ||
+        /\s/u.test(next) ||
+        (isPosixPath && POSIX_SHELL_ESCAPABLE_CHARS.has(next)))
+    ) {
       current += next;
+      hasToken = true;
       index += 1;
-    } else if (/\s/u.test(char)) {
-      if (current) tokens.push(current);
+    } else if (char === ' ' || char === '\t') {
+      if (hasToken && current) tokens.push(current);
       current = '';
+      hasToken = false;
     } else {
       current += char;
+      hasToken = true;
     }
   }
-  if (current) tokens.push(current);
+  if (hasToken && current) tokens.push(current);
   return tokens;
+}
+
+export function decodeTuiFileUrlPath(value: string): string | undefined {
+  if (!/^file:\/\//iu.test(value) || /[\r\n]/u.test(value)) return undefined;
+  try {
+    return fileURLToPath(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function isSingleImagePathPaste(value: string): boolean {
   const trimmed = stripMatchingQuotes(value.trim());
   if (!trimmed || /[\r\n]/u.test(trimmed)) return false;
-  const normalized = trimmed.replaceAll('\\', '/');
+  const fileUrlPath = decodeTuiFileUrlPath(trimmed);
+  const candidate = fileUrlPath ?? trimmed;
+  const normalized = candidate.replaceAll('\\', '/');
   if (
+    fileUrlPath === undefined &&
     !normalized.includes('/otty-paste/') &&
     !posix.isAbsolute(normalized) &&
-    !win32.isAbsolute(trimmed)
+    !win32.isAbsolute(candidate)
   ) {
     return false;
   }
@@ -102,7 +178,7 @@ export function getTuiTerminalImagePasteFallbackPath(
   ) {
     return undefined;
   }
-  const unescaped = trimmed.replace(/\\([\\ ])/gu, '$1');
+  const unescaped = trimmed.replace(POSIX_SHELL_ESCAPE_PATTERN, '$1');
   return unescaped === trimmed ? undefined : unescaped;
 }
 

@@ -54,6 +54,7 @@ export interface TranscriptAttachment {
   readonly mimeType: string;
   readonly sizeBytes?: number;
   readonly filePath?: string;
+  readonly desktopPath?: string;
   readonly assetId?: string;
   readonly previewUrl?: string;
 }

@@ -1,3 +1,4 @@
+import { sanitizeV2PathSegment } from '@mavis/shared/local-runtime-paths';
 import { parsePluginMentions } from '@mavis/shared/plugin-mention';
 import type { TuiMessage } from '../../../runtime/port.js';
 import {
@@ -168,15 +169,51 @@ function sameTranscriptAttachments(
   if ((left?.length ?? 0) !== right.length) return false;
   return right.every((attachment, index) => {
     const candidate = left?.[index];
-    return (
-      candidate?.type === attachment.type &&
-      candidate.fileName === attachment.fileName &&
-      candidate.mimeType === attachment.mimeType &&
-      (candidate.sizeBytes === undefined ||
-        attachment.sizeBytes === undefined ||
-        candidate.sizeBytes === attachment.sizeBytes)
-    );
+    return candidate !== undefined && sameTranscriptAttachment(candidate, attachment);
   });
+}
+
+function sameTranscriptAttachment(
+  candidate: TranscriptAttachment,
+  incoming: TranscriptAttachment,
+): boolean {
+  if (candidate.type !== incoming.type || candidate.mimeType !== incoming.mimeType) {
+    return false;
+  }
+  if (
+    candidate.sizeBytes !== undefined &&
+    incoming.sizeBytes !== undefined &&
+    candidate.sizeBytes !== incoming.sizeBytes
+  ) {
+    return false;
+  }
+  if (candidate.assetId !== undefined && incoming.assetId !== undefined) {
+    return candidate.assetId === incoming.assetId;
+  }
+  if (
+    sameNormalizedAttachmentPath(candidate.filePath, incoming.desktopPath) ||
+    sameNormalizedAttachmentPath(candidate.filePath, incoming.filePath) ||
+    sameNormalizedAttachmentPath(candidate.desktopPath, incoming.desktopPath)
+  ) {
+    return true;
+  }
+  return (
+    candidate.fileName === incoming.fileName ||
+    canonicalAttachmentFileName(candidate.fileName) ===
+      canonicalAttachmentFileName(incoming.fileName)
+  );
+}
+
+function sameNormalizedAttachmentPath(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  if (!left || !right) return false;
+  return left === right || left.normalize('NFC') === right.normalize('NFC');
+}
+
+function canonicalAttachmentFileName(fileName: string): string {
+  return sanitizeV2PathSegment(fileName.normalize('NFC'), 'attachment');
 }
 
 function mergeTranscriptAttachments(

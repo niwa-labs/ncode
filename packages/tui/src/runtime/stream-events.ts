@@ -174,6 +174,7 @@ export interface TuiMessageAttachment {
   mimeType: string;
   sizeBytes?: number;
   filePath?: string;
+  desktopPath?: string;
   assetId?: string;
   previewUrl?: string;
 }
@@ -738,11 +739,18 @@ function normalizeAttachments(raw: unknown[] | undefined): TuiMessageAttachment[
           readString(record, ['fileName', 'file_name']) ??
           'attachment',
         mimeType,
-        sizeBytes: readNumber(meta, ['sizeBytes', 'size_bytes']),
+        sizeBytes:
+          readNumber(meta, ['sizeBytes', 'size_bytes']) ??
+          readNumber(record, ['sizeBytes', 'size_bytes']),
         filePath:
           (local ? readString(local, ['filePath', 'file_path']) : undefined) ??
           readString(record, ['filePath', 'file_path']),
-        assetId: local ? readString(local, ['assetId', 'asset_id']) : undefined,
+        desktopPath:
+          (local ? readString(local, ['desktopPath', 'desktop_path']) : undefined) ??
+          readString(record, ['desktopPath', 'desktop_path']),
+        assetId:
+          (local ? readString(local, ['assetId', 'asset_id']) : undefined) ??
+          readString(record, ['assetId', 'asset_id']),
         previewUrl:
           readString(record, ['previewUrl', 'preview_url']) ??
           (cloud ? readString(cloud, ['url']) : undefined),

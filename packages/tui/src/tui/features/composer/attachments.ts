@@ -8,7 +8,10 @@ import { inferTuiNativeVideoMimeType } from '../../../application/video-mime.js'
 import { resolveWslPath } from '../../../host/wsl-path.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import type { TranscriptAttachment } from '../../transcript/model.js';
-import { getTuiTerminalImagePasteFallbackPath } from './terminal-image-paste.js';
+import {
+  decodeTuiFileUrlPath,
+  getTuiTerminalImagePasteFallbackPath,
+} from './terminal-image-paste.js';
 
 export type { TuiAttachment } from '../../../application/invocation.js';
 
@@ -71,13 +74,14 @@ export async function resolveTuiAttachment(
 ): Promise<TuiAttachment> {
   const normalizedReference = stripMatchingQuotes(reference.trim());
   if (!normalizedReference) throw new Error('Attachment path is required.');
+  const decodedReference = decodeTuiFileUrlPath(normalizedReference) ?? normalizedReference;
   const userHome = options.homeDir ?? homedir();
   const expanded = await resolveWslPath(
-    normalizedReference === '~'
+    decodedReference === '~'
       ? userHome
-      : normalizedReference.startsWith('~/') || normalizedReference.startsWith('~\\')
-        ? resolve(userHome, normalizedReference.slice(2))
-        : normalizedReference,
+      : decodedReference.startsWith('~/') || decodedReference.startsWith('~\\')
+        ? resolve(userHome, decodedReference.slice(2))
+        : decodedReference,
   );
   let filePath = isAbsolute(expanded) ? resolve(expanded) : resolve(options.workspaceDir, expanded);
   const info = await stat(filePath)
@@ -152,6 +156,7 @@ export function toTuiTranscriptAttachments(
     mimeType: string;
     sizeBytes?: number;
     filePath?: string;
+    desktopPath?: string;
     assetId?: string;
     previewUrl?: string;
   }[],
@@ -162,6 +167,7 @@ export function toTuiTranscriptAttachments(
     mimeType: attachment.mimeType,
     ...(attachment.sizeBytes !== undefined ? { sizeBytes: attachment.sizeBytes } : {}),
     ...(attachment.filePath ? { filePath: attachment.filePath } : {}),
+    ...(attachment.desktopPath ? { desktopPath: attachment.desktopPath } : {}),
     ...(attachment.assetId ? { assetId: attachment.assetId } : {}),
     ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),
   }));
