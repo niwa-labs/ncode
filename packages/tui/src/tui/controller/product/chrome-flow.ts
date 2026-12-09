@@ -84,6 +84,8 @@ export class TuiChromeFlow {
       readonly planMode?: () => TuiPlanModeSnapshot;
       /** W4 (§4.6): the daemon connection state getter (server mode only). */
       readonly daemonConnection?: () => TuiShellState['daemonConnection'];
+      /** Multi-window ownership getter for the active session (server mode only). */
+      readonly sessionOwnership?: (sessionId: string) => TuiShellState['sessionOwnership'];
       /** Paired BTW side conversation, when one exists. */
       readonly sideConversation?: () => TuiSideConversationSnapshot | undefined;
       /** Multi-Session state kernel, including the background parent Turn. */
@@ -227,6 +229,7 @@ export class TuiChromeFlow {
         displayMode: snapshot.session?.interactionMode === 'plan' ? 'plan' : 'default',
       },
       daemonConnection: this.options.daemonConnection?.(),
+      ...(sessionId ? { sessionOwnership: this.options.sessionOwnership?.(sessionId) } : {}),
       ...(() => {
         const sideConversation = this.resolveSideConversationPresentation(snapshot);
         return sideConversation ? { sideConversation } : {};

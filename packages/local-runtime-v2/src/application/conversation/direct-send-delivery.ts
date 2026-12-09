@@ -58,6 +58,16 @@ export interface DirectSendDeliveryServiceOptions {
   readonly activation: {
     prepareForUserActivation(sessionId: string): Promise<unknown>;
   };
+  /**
+   * Optional best-effort hook called when a direct user Turn is admitted and
+   * about to start (never on rejected sends, queued sends, or active-turn
+   * steers). Used to supersede stale pending ordinary questionnaires.
+   */
+  readonly supersedePendingQuestionnaires?: (sessionId: string) => Promise<unknown>;
+  readonly onSupersedePendingQuestionnairesFailure?: (input: {
+    readonly sessionId: string;
+    readonly error: unknown;
+  }) => void;
 }
 
 /** Adds send_msg SSE and Session activation callbacks around no-Queue submit. */
@@ -88,9 +98,7 @@ export class DirectSendDeliveryService implements DirectSendDelivery {
           ...directSendDisplayOptions(input),
           onAccepted: ({ turnId }) => reservation.bindTurn(turnId),
           beforeStart: async () => {
-            await retryOnce(() =>
-              this.options.activation.prepareForUserActivation(input.sessionId),
-            );
+            await this.prepareDirectTurnStart(input.sessionId);
           },
         },
       });
@@ -157,7 +165,7 @@ export class DirectSendDeliveryService implements DirectSendDelivery {
       delivery: {
         ...directSendDisplayOptions(input),
         beforeStart: async () => {
-          await retryOnce(() => this.options.activation.prepareForUserActivation(input.sessionId));
+          await this.prepareDirectTurnStart(input.sessionId);
         },
       },
       preDelivery: {
@@ -210,7 +218,7 @@ export class DirectSendDeliveryService implements DirectSendDelivery {
       delivery: {
         ...directSendDisplayOptions(input),
         beforeStart: async () => {
-          await retryOnce(() => this.options.activation.prepareForUserActivation(input.sessionId));
+          await this.prepareDirectTurnStart(input.sessionId);
         },
       },
       preDelivery: {
@@ -265,6 +273,25 @@ export class DirectSendDeliveryService implements DirectSendDelivery {
       turnId: result.turnId,
       frames: completeOnTurnTerminal(reservation),
     };
+  }
+
+  private async prepareDirectTurnStart(sessionId: string): Promise<void> {
+    await retryOnce(() => this.options.activation.prepareForUserActivation(sessionId));
+    await this.supersedePendingQuestionnairesBestEffort(sessionId);
+  }
+
+  private async supersedePendingQuestionnairesBestEffort(sessionId: string): Promise<void> {
+    const supersede = this.options.supersedePendingQuestionnaires;
+    if (!supersede) return;
+    try {
+      await supersede(sessionId);
+    } catch (error) {
+      try {
+        this.options.onSupersedePendingQuestionnairesFailure?.({ sessionId, error });
+      } catch {
+        // An accepted Turn must still start even if cleanup or failure reporting throws.
+      }
+    }
   }
 
   private async retryPendingQueuePauseCleanup(

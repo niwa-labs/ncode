@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GlobalEvent } from '@mavis/shared/global-events';
 
 import { McodedClient, RemoteCliService, SocketConnectError } from '../src/client.js';
+import { isSessionOwnershipNotice, type McodedNoticeFrame } from '../src/protocol.js';
 import { CrashLoopWatchdog, McodedCrashLoopError } from '../src/crash-loop-watchdog.js';
 import { CliBridge } from '../src/cli-bridge.js';
 import { McodedHub } from '../src/hub.js';
@@ -230,6 +231,44 @@ describe('McodedClient end-to-end', () => {
 		rig.sever(client);
 		await vi.waitFor(() => expect(reconnected).toHaveLength(1));
 		expect(reconnected[0]?.attempts).toBeGreaterThanOrEqual(1);
+		client.close();
+	});
+
+	it('dispatches daemon notice frames via onNotice, supports unsubscribe, and isolates throwing listeners', async () => {
+		const rig = makeServerRig();
+		const client = rig.connect();
+		const received: McodedNoticeFrame[] = [];
+		const secondary: McodedNoticeFrame[] = [];
+		const unsubThrowing = client.onNotice(() => {
+			throw new Error('listener boom');
+		});
+		const unsubFirst = client.onNotice((frame) => received.push(frame));
+		client.onNotice((frame) => secondary.push(frame));
+
+		await client.connect();
+		await client.sessionAttach('sess-notice');
+
+		await vi.waitFor(() => expect(received).toHaveLength(1));
+		expect(secondary).toHaveLength(1);
+		const first = received[0]!;
+		expect(isSessionOwnershipNotice(first)).toBe(true);
+		if (isSessionOwnershipNotice(first)) {
+			expect(first).toEqual({
+				type: 'notice',
+				kind: 'session-ownership',
+				sessionId: 'sess-notice',
+				isMaster: true,
+				otherWindows: 0,
+				pendingDecision: null,
+			});
+		}
+
+		// Connection stays healthy after the throwing listener and unsubscribe stops delivery.
+		unsubThrowing();
+		unsubFirst();
+		await client.sessionAttach('sess-notice-2');
+		await vi.waitFor(() => expect(secondary).toHaveLength(2));
+		expect(received).toHaveLength(1);
 		client.close();
 	});
 

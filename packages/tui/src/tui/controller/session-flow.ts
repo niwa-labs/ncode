@@ -17,6 +17,7 @@ import type { TuiQueueFlow } from './run/queue-flow.js';
 import type { TuiDelegationFlow } from './delegation-flow.js';
 import type { TuiActiveRunFlow } from './run/active-run-flow.js';
 import type { TuiGoalFlow } from './product/goal-flow.js';
+import type { TuiSessionOwnership } from '../daemon-connection-surface.js';
 import {
   isTuiBuiltinSubagentSession,
   isTuiInternalSubagentSession,
@@ -43,6 +44,7 @@ export interface TuiSessionFlowOptions {
   readonly stateStore: TuiStateStore;
   readonly composerDraft: TuiComposerDraft;
   readonly interactionFlow: TuiInteractionFlow;
+  readonly sessionOwnership?: (sessionId: string) => TuiSessionOwnership | undefined;
   readonly featureFlow: TuiFeatureFlow;
   readonly queueFlow: Pick<TuiQueueFlow, 'reset' | 'refresh'>;
   readonly delegationFlow: Pick<TuiDelegationFlow, 'reset' | 'refresh'>;
@@ -229,9 +231,10 @@ export class TuiSessionFlow {
     const queueHydration = this.options.queueFlow.refresh(targetSessionId);
     const modelHydration = this.options.featureFlow.refreshSelectedModel(targetSessionId);
     const delegationHydration = this.options.delegationFlow.refresh();
-    const decisionHydration = delegationHydration.then(() =>
-      this.options.interactionFlow.recover(targetSessionId),
-    );
+    const decisionHydration = delegationHydration.then(() => {
+      if (this.options.sessionOwnership?.(targetSessionId)?.isMaster === false) return;
+      return this.options.interactionFlow.recover(targetSessionId);
+    });
     const activeRunHydration = this.options.activeRunFlow.refresh(true);
     const goalHydration = this.options.goalFlow?.refresh(targetSessionId);
     await Promise.all([

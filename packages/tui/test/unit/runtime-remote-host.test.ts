@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { parseMcodedArgs, resolveDaemonTargets, McodedRemoteError } from '@mavis/mcoded';
-import type { StreamEnd } from '@mavis/mcoded';
+import type { McodedClientState, McodedNoticeFrame, StreamEnd } from '@mavis/mcoded';
 
 import { TuiConversationAccess } from '../../src/runtime/adapters/conversation-access.js';
 import { TuiWorkspaceAccess } from '../../src/runtime/adapters/workspace-access.js';
@@ -35,6 +35,7 @@ import {
   TuiRemoteCliService,
   TurnDeliveryRetired,
   TurnStreamDetached,
+  type RemoteSessionOwnership,
 } from '../../src/runtime/remote-host.js';
 import { TuiFailure } from '../../src/failure.js';
 
@@ -467,12 +468,28 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
 /** Minimal McodedClient double: only the members TuiRemoteCliService touches. */
 function fakeClient() {
   const reconnected: Array<(info: { attempts: number }) => void> = [];
+  const stateListeners: Array<(state: McodedClientState) => void> = [];
+  const notices: Array<(frame: McodedNoticeFrame) => void> = [];
   const streams: Array<{ abort: ReturnType<typeof vi.fn> }> = [];
   let nextStream: { abort: ReturnType<typeof vi.fn> } | undefined;
   const client = {
     onReconnected: (listener: (info: { attempts: number }) => void) => {
       reconnected.push(listener);
       return () => undefined;
+    },
+    onStateChange: (listener: (state: McodedClientState) => void) => {
+      stateListeners.push(listener);
+      return () => {
+        const index = stateListeners.indexOf(listener);
+        if (index >= 0) stateListeners.splice(index, 1);
+      };
+    },
+    onNotice: (listener: (frame: McodedNoticeFrame) => void) => {
+      notices.push(listener);
+      return () => {
+        const index = notices.indexOf(listener);
+        if (index >= 0) notices.splice(index, 1);
+      };
     },
     sessionAttach: vi.fn(async () => undefined),
     openStream: vi.fn(async () => {
@@ -499,6 +516,9 @@ function fakeClient() {
       return { events, gapped, stop: vi.fn() };
     }),
     emitReconnected: () => reconnected.forEach((listener) => listener({ attempts: 1 })),
+    emitStateChange: (state: McodedClientState) =>
+      stateListeners.forEach((listener) => listener(state)),
+    emitNotice: (frame: McodedNoticeFrame) => notices.forEach((listener) => listener(frame)),
     lastStream: () => nextStream,
   };
   return client;
@@ -745,17 +765,143 @@ describe('TuiRemoteCliService (the W3-pinned seams)', () => {
     );
   });
 
-  it('a replay gap re-attaches viewed sessions and refreshes the snapshot', async () => {
+  it('a replay gap re-attaches viewed sessions, clears stale ownership, and refreshes the snapshot', async () => {
     const client = fakeClient();
     const remote = fakeRemote();
     const tui = new TuiRemoteCliService(client as never, remote as never);
     await tui.getSession({ id: 'sess-gap' });
+    client.emitNotice({
+      type: 'notice',
+      kind: 'session-ownership',
+      sessionId: 'sess-gap',
+      isMaster: false,
+      otherWindows: 1,
+      pendingDecision: 'questionnaire',
+    });
+    expect(tui.sessionOwnership('sess-gap')?.isMaster).toBe(false);
     client.sessionAttach.mockClear();
+    const reconcile = vi.fn();
+    const unsubscribe = tui.onReconcileNeeded(reconcile);
     const watch = tui.watchEvents();
     await watch.events.next();
     // The fake subscription's gapped promise resolves immediately.
     await vi.waitFor(() => expect(client.sessionAttach).toHaveBeenCalledWith('sess-gap', 'owner', expect.anything()));
     await vi.waitFor(() => expect(remote.listPendingPermissions).toHaveBeenCalled());
+    await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+    expect(tui.sessionOwnership('sess-gap')).toBeUndefined();
+    unsubscribe();
+  });
+
+  it('tracks session-ownership notices, clears stale cache on reconnect, and fires onReconcileNeeded', () => {
+    const client = fakeClient();
+    const remote = fakeRemote();
+    const tui = new TuiRemoteCliService(client as never, remote as never);
+    const updates: RemoteSessionOwnership[] = [];
+    const unsubThrowing = tui.onSessionOwnershipChange(() => {
+      throw new Error('ownership listener boom');
+    });
+    const unsubUpdates = tui.onSessionOwnershipChange((ownership) => updates.push(ownership));
+    const reconcileCalls: number[] = [];
+    tui.onReconcileNeeded(() => {
+      throw new Error('reconcile listener boom');
+    });
+    const unsubReconcile = tui.onReconcileNeeded(() => reconcileCalls.push(1));
+
+    // Unrelated notices are ignored.
+    client.emitNotice({ type: 'notice', kind: 'restart-pending', activeTurns: 1 });
+    expect(updates).toEqual([]);
+    expect(tui.sessionOwnership('sess-1')).toBeUndefined();
+
+    // Valid session-ownership notice updates cache and notifies listeners.
+    client.emitNotice({
+      type: 'notice',
+      kind: 'session-ownership',
+      sessionId: 'sess-1',
+      isMaster: false,
+      otherWindows: 1,
+      pendingDecision: 'questionnaire',
+    });
+    expect(tui.sessionOwnership('sess-1')).toEqual({
+      sessionId: 'sess-1',
+      isMaster: false,
+      otherWindows: 1,
+      pendingDecision: 'questionnaire',
+    });
+    expect(updates).toHaveLength(1);
+
+    // Non-ready connection states clear stale cached ownership immediately.
+    client.emitStateChange('reconnecting');
+    expect(tui.sessionOwnership('sess-1')).toBeUndefined();
+    client.emitNotice({
+      type: 'notice',
+      kind: 'session-ownership',
+      sessionId: 'sess-1',
+      isMaster: false,
+      otherWindows: 1,
+      pendingDecision: 'permission',
+    });
+    expect(tui.sessionOwnership('sess-1')?.pendingDecision).toBe('permission');
+    client.emitStateChange('disconnected');
+    expect(tui.sessionOwnership('sess-1')).toBeUndefined();
+
+    // Reconnect clears stale cached ownership and triggers reconcile listeners.
+    client.emitNotice({
+      type: 'notice',
+      kind: 'session-ownership',
+      sessionId: 'sess-1',
+      isMaster: false,
+      otherWindows: 1,
+      pendingDecision: 'questionnaire',
+    });
+    client.emitReconnected();
+    expect(tui.sessionOwnership('sess-1')).toBeUndefined();
+    expect(reconcileCalls).toEqual([1]);
+
+    // Unsubscribe stops further delivery.
+    unsubThrowing();
+    unsubUpdates();
+    unsubReconcile();
+    client.emitNotice({
+      type: 'notice',
+      kind: 'session-ownership',
+      sessionId: 'sess-1',
+      isMaster: true,
+      otherWindows: 0,
+      pendingDecision: null,
+    });
+    expect(tui.sessionOwnership('sess-1')?.isMaster).toBe(true);
+    expect(updates).toHaveLength(3);
+    client.emitReconnected();
+    expect(reconcileCalls).toEqual([1]);
+  });
+
+  it('does not fire onReconcileNeeded when gapped resolves undefined or after stop()', async () => {
+    const client = fakeClient();
+    let resolveGap!: (value: { after: string; head: string | null } | undefined) => void;
+    client.subscribe.mockImplementationOnce(() => ({
+      events: (async function* () {})(),
+      gapped: Promise.resolve(undefined),
+      stop: vi.fn(),
+    }));
+    const tui = new TuiRemoteCliService(client as never, fakeRemote() as never);
+    const reconcile = vi.fn();
+    tui.onReconcileNeeded(reconcile);
+    tui.watchEvents();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reconcile).not.toHaveBeenCalled();
+
+    client.subscribe.mockImplementationOnce(() => ({
+      events: (async function* () {})(),
+      gapped: new Promise((resolve) => {
+        resolveGap = resolve;
+      }),
+      stop: vi.fn(),
+    }));
+    const watch = tui.watchEvents();
+    watch.stop();
+    resolveGap({ after: '1', head: '9' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reconcile).not.toHaveBeenCalled();
   });
 
   // --- Incident 2026-11-05: the refused open is a VALUE, not an exception ---

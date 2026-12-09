@@ -62,6 +62,8 @@ export interface ResolveTuiVisiblePresentationInput {
    * in-process path (`MCODE_SERVER_MODE=off`).
    */
   readonly daemonConnection?: TuiShellState['daemonConnection'];
+  /** Multi-window ownership for the active session in server mode. */
+  readonly sessionOwnership?: TuiShellState['sessionOwnership'];
   /** Present while a paired BTW side conversation exists; identifies the visible half. */
   readonly sideConversation?: TuiSideConversationPresentation;
   /** Earliest observed start of a Turn, kept across Session projection switches. */
@@ -390,6 +392,7 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     planMode: input.planMode?.displayMode,
     planModeTransition: input.planMode?.transition,
     ...(input.daemonConnection ? { daemonConnection: input.daemonConnection } : {}),
+    ...(input.sessionOwnership ? { sessionOwnership: input.sessionOwnership } : {}),
   };
 }
 

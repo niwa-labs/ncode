@@ -272,8 +272,59 @@ describe("TuiRuntimeAdapter product access", () => {
 
     await expect(adapter.getActiveRun("session-1")).resolves.toMatchObject({
       state: "decision-blocked",
+      pendingDecision: "permission",
       actions: { steer: false },
     });
+  });
+
+  it("populates pendingDecision for questionnaire and prioritizes permission when both are pending", async () => {
+    const cliService = cliServiceFixture();
+    vi.mocked(cliService.getPendingQuestionnaire).mockResolvedValueOnce({
+      request: {
+        id: "question-1",
+        title: "Choose approach",
+        steps: [],
+      } as never,
+    });
+    const adapter = new TuiRuntimeAdapter(cliService);
+
+    await expect(adapter.getActiveRun("session-1")).resolves.toMatchObject({
+      state: "decision-blocked",
+      pendingDecision: "questionnaire",
+      actions: { steer: false },
+    });
+
+    vi.mocked(cliService.listPendingPermissions).mockResolvedValueOnce({
+      requests: [
+        {
+          requestId: "permission-2",
+          sessionId: "session-1",
+          agentName: "mavis",
+          toolName: "bash",
+          ruleContents: ["rm -rf /tmp/x"],
+          reason: "needs approval",
+          allowAlwaysSupported: false,
+          createdAt: 20,
+        },
+      ],
+    });
+    vi.mocked(cliService.getPendingQuestionnaire).mockResolvedValueOnce({
+      request: {
+        id: "question-2",
+        title: "Choose approach",
+        steps: [],
+      } as never,
+    });
+
+    await expect(adapter.getActiveRun("session-1")).resolves.toMatchObject({
+      state: "decision-blocked",
+      pendingDecision: "permission",
+      actions: { steer: false },
+    });
+
+    const running = await adapter.getActiveRun("session-1");
+    expect(running.state).toBe("running");
+    expect(running.pendingDecision).toBeUndefined();
   });
 
   it("does not advertise steer for a Turn owned by another Runtime", async () => {

@@ -219,6 +219,9 @@ function createSessionAndTurnSystemMocks(
           setPlan: vitest.fn(async () => "updated" as const),
           ensureDefault: vitest.fn(async () => "updated" as const),
         },
+        activation: {
+          prepareForUserActivation: vitest.fn(async () => undefined),
+        },
       },
       messages: {
         query: {},
@@ -311,6 +314,13 @@ function createSessionAndTurnSystemMocks(
       },
       stream: {
         resume: vitest.fn(),
+        reserve: vitest.fn(() => ({
+          source: (async function* () {})(),
+          bindTurn: vitest.fn(),
+          complete: vitest.fn(),
+          close: vitest.fn(),
+          discardIfEmpty: vitest.fn(),
+        })),
         write: vitest.fn(),
         deleteSession: vitest.fn(),
       },
@@ -452,6 +462,10 @@ const mocked = vi.hoisted(() => {
       recoverOnStartup: vi.fn(async () => {
         events.push("questionnaire:recover");
         return { expired: 0, reinjected: 0, reemitted: 0 };
+      }),
+      supersedePendingOrdinaryForSession: vi.fn(async (sessionId: string) => {
+        events.push(`questionnaire:supersede:${sessionId}`);
+        return true;
       }),
     },
     v1Submission: { submit: vi.fn() },
@@ -3767,6 +3781,113 @@ describe("runtime Plan lifecycle recovery", () => {
     expect(
       mocked.events.indexOf("queue:dispatch:session-plan-review"),
     ).toBeGreaterThan(mocked.events.indexOf("turn:ready"));
+
+    await services.close();
+  });
+
+  it("wires DirectSendDeliveryService beforeStart to supersede pending ordinary questionnaires", async () => {
+    const logger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data",
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility: defaultCompatibility(),
+      agentService: localAgentService,
+      logger,
+    });
+
+    const directSend = mocked.conversationApplicationOptions?.["directSend"] as
+      | {
+          open(input: {
+            sessionId: string;
+            input: { text: string };
+            provenance: { source: "api"; routingFingerprint: string };
+          }): Promise<{ accepted: boolean }>;
+        }
+      | undefined;
+    expect(directSend).toBeDefined();
+
+    mocked.turnSystem.turns.submit.mockImplementationOnce(
+      async (input: {
+        delivery?: {
+          onAccepted?: (result: {
+            accepted: true;
+            turnId: string;
+            completion: Promise<unknown>;
+          }) => void;
+          beforeStart?: () => Promise<void>;
+        };
+      }) => {
+        input.delivery?.onAccepted?.({
+          accepted: true,
+          turnId: "turn-direct-wired",
+          completion: Promise.resolve({ status: "completed" }),
+        });
+        await input.delivery?.beforeStart?.();
+        return {
+          accepted: true,
+          mode: "started",
+          turnId: "turn-direct-wired",
+          completion: Promise.resolve({ status: "completed" }),
+        };
+      },
+    );
+
+    const openResult = await directSend!.open({
+      sessionId: "sess-direct-wired",
+      input: { text: "Fresh direct turn" },
+      provenance: { source: "api", routingFingerprint: "test" },
+    });
+    expect(openResult.accepted).toBe(true);
+    expect(
+      mocked.questionnaireService.supersedePendingOrdinaryForSession,
+    ).toHaveBeenCalledWith("sess-direct-wired");
+
+    // Transient failure in superseding must warn and still admit the Turn.
+    mocked.questionnaireService.supersedePendingOrdinaryForSession.mockRejectedValueOnce(
+      new Error("db locked"),
+    );
+    mocked.turnSystem.turns.submit.mockImplementationOnce(
+      async (input: {
+        delivery?: {
+          onAccepted?: (result: {
+            accepted: true;
+            turnId: string;
+            completion: Promise<unknown>;
+          }) => void;
+          beforeStart?: () => Promise<void>;
+        };
+      }) => {
+        input.delivery?.onAccepted?.({
+          accepted: true,
+          turnId: "turn-direct-wired-2",
+          completion: Promise.resolve({ status: "completed" }),
+        });
+        await input.delivery?.beforeStart?.();
+        return {
+          accepted: true,
+          mode: "started",
+          turnId: "turn-direct-wired-2",
+          completion: Promise.resolve({ status: "completed" }),
+        };
+      },
+    );
+
+    const openResult2 = await directSend!.open({
+      sessionId: "sess-direct-wired-2",
+      input: { text: "Fresh direct turn 2" },
+      provenance: { source: "api", routingFingerprint: "test" },
+    });
+    expect(openResult2.accepted).toBe(true);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { sessionId: "sess-direct-wired-2", error: "db locked" },
+      "Failed to supersede pending ordinary questionnaires before direct Turn start",
+    );
 
     await services.close();
   });

@@ -508,12 +508,17 @@ export class TuiProductAccess {
           }),
         ])
       : [undefined, { requests: [] }, {}];
+    const hasPendingPermission = (permissions.requests ?? []).some(
+      (request) => request.sessionId === sessionId,
+    );
+    const hasPendingQuestionnaire = questionnaire.request !== undefined;
     const decisionBlocked =
-      started &&
-      (questionnaire.request !== undefined ||
-        (permissions.requests ?? []).some(
-          (request) => request.sessionId === sessionId,
-        ));
+      started && (hasPendingPermission || hasPendingQuestionnaire);
+    const pendingDecision = decisionBlocked
+      ? hasPendingPermission
+        ? ("permission" as const)
+        : ("questionnaire" as const)
+      : undefined;
     const turnId = activeTurn?.turnId;
     const steerable =
       started &&
@@ -530,6 +535,7 @@ export class TuiProductAccess {
         : session.status?.statusType === 2 || session.status?.statusType === 3
           ? "terminal"
           : "idle",
+      ...(pendingDecision ? { pendingDecision } : {}),
       ...(turnId ? { turnId } : {}),
       ...(started && activeTurn?.ownedByOtherRuntime
         ? { runningElsewhere: true }

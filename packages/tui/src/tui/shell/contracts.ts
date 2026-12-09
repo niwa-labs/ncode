@@ -7,6 +7,9 @@ import type {
 } from '../../runtime/port.js';
 import type { TuiAgentStatus } from './status-protocol.js';
 import type { TuiStatusLineItem } from './status-line-items.js';
+import type { TuiSessionOwnership } from '../daemon-connection-surface.js';
+
+export type { TuiSessionOwnership };
 
 export type TuiRuntimeStatus = 'starting' | 'ready' | 'offline' | 'error';
 
@@ -28,6 +31,11 @@ export interface TuiShellState {
    * default in-process path (`MCODE_SERVER_MODE=off`).
    */
   daemonConnection?: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
+  /**
+   * Multi-window session ownership in server mode (`auto`/`required`).
+   * Absent in embedded mode (`MCODE_SERVER_MODE=off`) or before attachment.
+   */
+  sessionOwnership?: TuiSessionOwnership;
   agentStatus?: TuiAgentStatus;
   /** Base-36 sequence, incremented only when the machine-readable tuple changes. */
   agentSeq?: string;

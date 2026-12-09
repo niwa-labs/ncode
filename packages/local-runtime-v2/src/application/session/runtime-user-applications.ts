@@ -9,11 +9,19 @@ type SkillApplicationInput = Parameters<typeof createRuntimeSkillApplication>;
 interface RuntimeUserApplicationOptions {
   readonly compatibility: {
     readonly attachmentRegistration: ConversationApplicationInput['attachmentRegistration'];
+    readonly questionnaires?: {
+      createService(): {
+        supersedePendingOrdinaryForSession?(sessionId: string): Promise<boolean>;
+      };
+    };
     readonly sessionV2: {
       readonly goals: {
         readonly pauseActiveForAbort: ConversationApplicationInput['pauseActiveForAbort'];
       };
     };
+  };
+  readonly logger?: {
+    warn(fields: Record<string, unknown>, message: string): void;
   };
   readonly metrics?: ConversationApplicationInput['metrics'];
 }
@@ -33,6 +41,7 @@ export function createRuntimeUserApplications(input: {
   readonly nowMs: SkillApplicationInput[3];
   readonly createSkillApplication: typeof createRuntimeSkillApplication;
 }) {
+  const questionnaires = input.options.compatibility.questionnaires;
   return {
     conversation: createRuntimeConversationApplication({
       sessionSystem: input.sessionSystem,
@@ -40,6 +49,21 @@ export function createRuntimeUserApplications(input: {
       runtimeConversation: input.owners.runtimeConversation,
       attachmentRegistration: input.options.compatibility.attachmentRegistration,
       pauseActiveForAbort: input.options.compatibility.sessionV2.goals.pauseActiveForAbort,
+      ...(questionnaires
+        ? {
+            supersedePendingQuestionnaires: async (sessionId: string) =>
+              questionnaires.createService().supersedePendingOrdinaryForSession?.(sessionId),
+            onSupersedePendingQuestionnairesFailure: ({ sessionId, error }) => {
+              input.options.logger?.warn(
+                {
+                  sessionId,
+                  error: error instanceof Error ? error.message : String(error),
+                },
+                'Failed to supersede pending ordinary questionnaires before direct Turn start',
+              );
+            },
+          }
+        : {}),
       metrics: input.options.metrics,
       queryCollapseKeys: input.queryCollapseKeys,
     }),

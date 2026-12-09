@@ -77,11 +77,17 @@ export interface QuestionnaireRequestStore {
     answeredAt: number,
     replyPayload?: AskQuestionnaireReplyPayload,
   ): Promise<boolean>;
-  markSuperseded(requestId: string): Promise<boolean>;
+  markSuperseded(
+    requestId: string,
+    options?: { readonly requirePending?: boolean },
+  ): Promise<boolean>;
   supersedePendingBySession(sessionId: string, keepRequestId: string): Promise<string[]>;
   /** Expire stale non-Goal waits; Goal-owned waits keep their Goal lifecycle semantics. */
   expirePendingOlderThan(cutoff: number): Promise<number>;
+  /** Expire stale non-Goal waits and return the transitioned records for event cleanup. */
+  expirePendingOlderThanRecords?(cutoff: number): Promise<QuestionnaireRequestRecord[]>;
   findAllPendingForRecovery(): Promise<QuestionnaireRequestRecord[]>;
+  findPendingBySession?(sessionId: string): Promise<QuestionnaireRequestRecord[]>;
   findAnsweredPendingInject(): Promise<QuestionnaireRequestRecord[]>;
   findOwnedActionsPendingCompletion(): Promise<QuestionnaireRequestRecord[]>;
   findLatestPendingBySession(

@@ -27,7 +27,7 @@ import { renderCustomStatusLines } from './custom-status-text.js';
 export { type TuiRuntimeStatus, type TuiShellState } from './contracts.js';
 export { TuiWelcome } from './welcome/component.js';
 
-type ResolvedStatusLineItem = TuiStatusLineItem | 'lightweight-mode';
+type ResolvedStatusLineItem = TuiStatusLineItem | 'lightweight-mode' | 'non-master';
 
 export class TuiUpdateNotice implements Component {
   private availableVersion: string | undefined;
@@ -102,8 +102,12 @@ export class TuiStatusLine implements Component {
     const items = resolveStatusLineItems(this.state);
     // A deliberately blanked status line (`tui.statusLine: []`) renders nothing at all — not a
     // pair of empty strings. Returning zero lines lets the frame reclaim the row instead of
-    // reserving a blank one.
-    if (items.length === 0) return daemonLine === undefined ? [] : [daemonLine];
+    // reserving a blank one. Exception states (daemon connection, non-master window) still render
+    // compact lines so they can never be hidden.
+    if (items.length === 0) {
+      const nonMasterLine = renderNonMasterFallbackLine(this.state, safeWidth);
+      return [daemonLine, nonMasterLine].filter((entry): entry is string => entry !== undefined);
+    }
 
     const block = this.customStatusConfig?.display === 'block' && items.includes('custom-command');
     const hasThinkerTelemetry =
@@ -212,7 +216,12 @@ function resolveStatusLineItems(state: TuiShellState): readonly ResolvedStatusLi
             ? item !== 'context-remaining'
             : item !== 'context-window',
         );
-  return state.lightweightMode ? ['lightweight-mode', ...visibleItems] : visibleItems;
+  const resolved: ResolvedStatusLineItem[] = [...visibleItems];
+  if (state.lightweightMode) resolved.unshift('lightweight-mode');
+  if (resolved.length > 0 && state.sessionOwnership?.isMaster === false) {
+    resolved.unshift('non-master');
+  }
+  return resolved;
 }
 
 /**
@@ -228,6 +237,13 @@ function buildStatusSegment(
   customStatusConfig?: TuiCustomStatusLineConfig,
 ): StatusSegment | undefined {
   switch (item) {
+    case 'non-master':
+      return createStatusSegment(
+        nonMasterLabels(state.sessionOwnership).map((label) =>
+          chalk.bold.hex(colors.warning)(label),
+        ),
+        { shrinkPriority: 80, preserveWhenNarrow: true },
+      );
     case 'lightweight-mode':
       return createStatusSegment(
         lightweightModeLabels().map((label) => chalk.bold.hex(colors.signal)(label)),
@@ -460,6 +476,35 @@ function lightweightModeLabels(locale = Intl.DateTimeFormat().resolvedOptions().
   return getRuntimeLocaleLanguage(locale) === 'zh'
     ? ['轻量模式', '轻量', '轻']
     : ['Lightweight', 'Light', 'Lite'];
+}
+
+function nonMasterLabels(
+  ownership: TuiShellState['sessionOwnership'],
+  locale = Intl.DateTimeFormat().resolvedOptions().locale,
+): string[] {
+  const isZh = getRuntimeLocaleLanguage(locale) === 'zh';
+  switch (ownership?.pendingDecision) {
+    case 'questionnaire':
+      return isZh
+        ? ['非主窗口 · 其他窗口有待回答问题', '其他窗口待回答', '他窗待定']
+        : ['Not master · question in other window', 'Question in other window', 'Other window'];
+    case 'permission':
+      return isZh
+        ? ['非主窗口 · 其他窗口有待确认权限', '其他窗口待确认', '他窗待定']
+        : ['Not master · approval in other window', 'Approval in other window', 'Other window'];
+    default:
+      return isZh
+        ? ['非主窗口 · 其他窗口持有会话', '非主窗口', '从窗口']
+        : ['Not master · other window owns turns', 'Not master', 'Standby'];
+  }
+}
+
+function renderNonMasterFallbackLine(state: TuiShellState, width: number): string | undefined {
+  if (state.sessionOwnership?.isMaster !== false) return undefined;
+  return fitFirstStatusCandidate(
+    nonMasterLabels(state.sessionOwnership).map((label) => chalk.bold.hex(colors.warning)(label)),
+    width,
+  );
 }
 
 function renderSessionTitle(state: TuiShellState, maxWidth?: number): string {

@@ -85,6 +85,15 @@ export class PermissionRouter {
 		return this.initiators.get(sessionId);
 	}
 
+	/** All sessions whose recorded turn initiator matches `clientKey`. */
+	sessionsForInitiator(clientKey: string): string[] {
+		const sessions: string[] = [];
+		for (const [sessionId, key] of this.initiators) {
+			if (key === clientKey) sessions.push(sessionId);
+		}
+		return sessions;
+	}
+
 	/** Drop one client's claims (shutdown bookkeeping; bounded map regardless). */
 	dropClient(clientKey: string): void {
 		for (const [sessionId, key] of this.initiators) {

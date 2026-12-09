@@ -67,6 +67,7 @@ import type { TuiAttachment, TuiTransportAttachment } from '../../../types/invoc
 import { sessionMutationText } from '../../features/session-mutation/copy.js';
 import { parseTuiBashInput } from '../../commands/bash-input.js';
 import type { TuiBashFlow } from './bash-flow.js';
+import type { TuiSessionOwnership } from '../../daemon-connection-surface.js';
 
 export interface TuiCommandFlowOptions {
   readonly bashFlow?: TuiBashFlow;
@@ -95,6 +96,8 @@ export interface TuiCommandFlowOptions {
   readonly auth?: McodeAuthPort;
   readonly openExternalTarget?: TuiExternalTargetOpener;
   readonly interactionFlow: TuiInteractionFlow;
+  readonly recoverPendingInteractions?: (sessionId: string) => Promise<void>;
+  readonly sessionOwnership?: (sessionId: string) => TuiSessionOwnership | undefined;
   readonly sessionFlow: TuiSessionFlow;
   readonly queueFlow: TuiQueueFlow;
   readonly composerDraft: TuiComposerDraft;
@@ -1104,10 +1107,30 @@ export class TuiCommandFlow {
         attachments: submission.attachments,
       });
     }
+    if (submitStatus === 'blocked') {
+      const blockedSessionId =
+        submission.sessionId ?? this.options.controller.snapshot().session?.sessionId;
+      await this.recoverBlockedTurnInteractions(blockedSessionId);
+    }
     // Keeping the draft finishes this attempt after restoration, so recovery can drop its pending send.
     return !['failed', 'retracted', 'queue-required'].includes(submitStatus)
       ? 'consumed'
       : 'retained';
+  }
+
+  private async recoverBlockedTurnInteractions(sessionId: string | undefined): Promise<void> {
+    if (!sessionId || this.options.isStopped?.()) return;
+    const activeSessionId = this.options.controller.snapshot().session?.sessionId;
+    if (activeSessionId && activeSessionId !== sessionId) return;
+    if (this.options.interactionFlow.hasPending()) return;
+    const ownership = this.options.sessionOwnership?.(sessionId);
+    if (ownership?.isMaster === false) return;
+    const recover = this.options.recoverPendingInteractions;
+    if (recover) {
+      await recover(sessionId).catch(() => undefined);
+    } else if (typeof this.options.interactionFlow.recover === 'function') {
+      await this.options.interactionFlow.recover(sessionId).catch(() => undefined);
+    }
   }
 
   async restoreFailedSeed(input: string, seed: TuiSubmissionSeed): Promise<void> {
@@ -1768,6 +1791,7 @@ export class TuiCommandFlow {
         },
       });
       if (status === 'failed') this.setSessionRetryable(sessionId, true);
+      else if (status === 'blocked') await this.recoverBlockedTurnInteractions(sessionId);
     } catch (error) {
       this.setSessionRetryable(sessionId, true);
       this.appendProtectedActionError(error);

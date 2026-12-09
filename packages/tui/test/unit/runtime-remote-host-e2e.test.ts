@@ -19,7 +19,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CliBridge,
@@ -29,9 +29,14 @@ import {
   McodedDaemon,
   PushableIterable,
   RemoteCliService,
+  writeDaemonManifest,
 } from '@mavis/mcoded';
 
-import { TuiRemoteCliService } from '../../src/runtime/remote-host.js';
+import {
+  createRemoteRuntimeHost,
+  TuiRemoteCliService,
+  type RemoteSessionOwnership,
+} from '../../src/runtime/remote-host.js';
 
 /** CliService double: the daemon bridge only touches these members. */
 function fakeRuntimeCli(events: PushableIterable<unknown>) {
@@ -50,6 +55,7 @@ function fakeRuntimeCli(events: PushableIterable<unknown>) {
       return { success: true };
     },
     sendMessage: async () => ({ ok: true, source: (async function* () {})() }),
+    resumeSession: async () => ({ ok: true, source: (async function* () {})() }),
     isGoalEnabled: () => false,
     getSessionPublishStaleSessions: () => [] as readonly string[],
   };
@@ -123,6 +129,169 @@ describe('W4 reopen gate: a late window sees and answers the pending approval', 
       client.close();
     } finally {
       await daemon.shutdown();
+    }
+  });
+
+  it('surfaces sessionOwnership, onSessionOwnershipChange, and onReconcileNeeded end to end on RemoteRuntimeHost', { timeout: 30_000 }, async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'w4-ownership-e2e-')));
+    writeFileSync(join(root, MCODED_TOKEN_BASENAME), 'test-token');
+    const eventsV1 = new PushableIterable<unknown>();
+    const cli = fakeRuntimeCli(eventsV1) as never;
+    const daemonV1 = new McodedDaemon({
+      root,
+      adapter: new EchoRuntimeAdapter(),
+      durableLayout: false,
+      listenFd: null,
+      handshake: { token: 'test-token', dataDir: root },
+      hub: {
+        bridge: new CliBridge({ cliService: () => cli }),
+        globalEvents: eventsV1,
+      },
+    });
+    await daemonV1.start();
+    writeDaemonManifest(root, {
+      pid: process.pid,
+      buildId: 'test',
+      protocol: 2,
+      socketPath: daemonV1.socketPath,
+      dataDir: root,
+      profile: null,
+      region: 'global',
+      buildEnv: 'prod',
+      startedAt: new Date().toISOString(),
+      state: 'ready',
+    });
+
+    let daemonV2: McodedDaemon | undefined;
+    try {
+      const hostA = await createRemoteRuntimeHost(
+        {
+          dataDir: root,
+          daemonTargets: { controlRoot: root, dataDir: root, profile: null },
+          autoSpawn: false,
+          readyTimeoutMs: 10_000,
+        },
+        { clientInstanceId: 'win-host-a' },
+      );
+      const hostB = await createRemoteRuntimeHost(
+        {
+          dataDir: root,
+          daemonTargets: { controlRoot: root, dataDir: root, profile: null },
+          autoSpawn: false,
+          readyTimeoutMs: 10_000,
+        },
+        { clientInstanceId: 'win-host-b' },
+      );
+      await hostA.ready;
+      await hostB.ready;
+
+      const aUpdates: RemoteSessionOwnership[] = [];
+      const bUpdates: RemoteSessionOwnership[] = [];
+      const aReconciles: number[] = [];
+      hostA.onSessionOwnershipChange((ownership) => aUpdates.push(ownership));
+      hostB.onSessionOwnershipChange((ownership) => bUpdates.push(ownership));
+      hostA.onReconcileNeeded(() => aReconciles.push(1));
+
+      await hostA.cliService.getSession({ id: 's-host' } as never);
+      await hostB.cliService.getSession({ id: 's-host' } as never);
+      await hostA.cliService.sendMessage({ id: 's-host', content: 'hi' } as never);
+
+      await vi.waitFor(() => {
+        expect(hostA.sessionOwnership('s-host')).toEqual({
+          sessionId: 's-host',
+          isMaster: true,
+          otherWindows: 1,
+          pendingDecision: null,
+        });
+        expect(hostB.sessionOwnership('s-host')).toEqual({
+          sessionId: 's-host',
+          isMaster: false,
+          otherWindows: 1,
+          pendingDecision: null,
+        });
+      });
+
+      // Questionnaire ask & superseded update non-master pendingDecision.
+      eventsV1.push({
+        type: 'questionnaire.ask',
+        payload: { requestId: 'q-host', sessionId: 's-host', request: { id: 'q-host' } },
+      });
+      await vi.waitFor(() =>
+        expect(hostB.sessionOwnership('s-host')?.pendingDecision).toBe('questionnaire'),
+      );
+      eventsV1.push({
+        type: 'questionnaire.superseded',
+        payload: {
+          requestId: 'q-host',
+          sessionId: 's-host',
+          keepRequestId: 'q-next',
+          supersededAt: Date.now(),
+        },
+      });
+      await vi.waitFor(() => expect(hostB.sessionOwnership('s-host')?.pendingDecision).toBeNull());
+
+      // Master transfer via second window opening sendMessage, then resumeSession back, then disconnect fallback.
+      await hostB.cliService.sendMessage({ id: 's-host', content: 'takeover' } as never);
+      await vi.waitFor(() => {
+        expect(hostB.sessionOwnership('s-host')?.isMaster).toBe(true);
+        expect(hostA.sessionOwnership('s-host')?.isMaster).toBe(false);
+      });
+
+      await hostA.cliService.resumeSession({ id: 's-host' } as never);
+      await vi.waitFor(() => {
+        expect(hostA.sessionOwnership('s-host')?.isMaster).toBe(true);
+        expect(hostB.sessionOwnership('s-host')?.isMaster).toBe(false);
+      });
+
+      // Transfer to B and close B so A falls back to master.
+      await hostB.cliService.sendMessage({ id: 's-host', content: 'takeover-2' } as never);
+      await vi.waitFor(() => expect(hostA.sessionOwnership('s-host')?.isMaster).toBe(false));
+      await hostB.apiHost.close();
+      await vi.waitFor(() => {
+        expect(hostA.sessionOwnership('s-host')).toEqual({
+          sessionId: 's-host',
+          isMaster: true,
+          otherWindows: 0,
+          pendingDecision: null,
+        });
+      });
+      expect(aUpdates.length).toBeGreaterThan(0);
+      expect(bUpdates.length).toBeGreaterThan(0);
+
+      // Daemon crash + restart: hostA reconnects, fires onReconcileNeeded, and refreshes ownership.
+      await daemonV1.crash();
+      await vi.waitFor(() => expect(hostA.connectionState()).toBe('reconnecting'), {
+        timeout: 5_000,
+      });
+      const eventsV2 = new PushableIterable<unknown>();
+      daemonV2 = new McodedDaemon({
+        root,
+        adapter: new EchoRuntimeAdapter(),
+        durableLayout: false,
+        listenFd: null,
+        handshake: { token: 'test-token', dataDir: root },
+        hub: {
+          bridge: new CliBridge({ cliService: () => fakeRuntimeCli(eventsV2) as never }),
+          globalEvents: eventsV2,
+        },
+      });
+      await daemonV2.start();
+
+      await vi.waitFor(() => expect(hostA.connectionState()).toBe('ready'), { timeout: 10_000 });
+      await vi.waitFor(() => expect(aReconciles.length).toBeGreaterThanOrEqual(1));
+      await vi.waitFor(() =>
+        expect(hostA.sessionOwnership('s-host')).toEqual({
+          sessionId: 's-host',
+          isMaster: true,
+          otherWindows: 0,
+          pendingDecision: null,
+        }),
+      );
+
+      await hostA.apiHost.close();
+    } finally {
+      await daemonV2?.shutdown().catch(() => undefined);
+      await daemonV1.shutdown().catch(() => undefined);
     }
   });
 });

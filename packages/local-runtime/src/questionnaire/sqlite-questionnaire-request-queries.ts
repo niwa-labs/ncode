@@ -102,6 +102,24 @@ export class SqliteQuestionnaireRequestQueries {
     );
   }
 
+  async findPendingBySession(sessionId: string): Promise<QuestionnaireRequestRecord[]> {
+    return this.withDb((db) =>
+      (
+        db
+          .prepare(
+            `
+            SELECT ${QUESTIONNAIRE_ROW_SELECT}
+            FROM questionnaire_requests
+            WHERE session_id = ?
+              AND status = 'pending'
+            ORDER BY created_at ASC, rowid ASC
+          `,
+          )
+          .all(sessionId) as QuestionnaireRequestRow[]
+      ).map(toCompatibleQuestionnaireRequestRecord),
+    );
+  }
+
   async findLatestPendingBySession(
     sessionId: string,
     createdAtCutoff = Number.MIN_SAFE_INTEGER,

@@ -50,6 +50,7 @@ import {
 } from '../../../runtime/projections/context-snapshot.js';
 import type { TuiKeybindingRegistry } from '../../shell/keybindings.js';
 import { TuiBashAutocomplete } from '../../commands/bash-autocomplete.js';
+import type { TuiSessionOwnership } from '../../daemon-connection-surface.js';
 
 const MIN_HELP_ROWS = 4;
 const RESERVED_HELP_CHROME_ROWS = 6;
@@ -202,6 +203,8 @@ export class TuiActiveRunFlow {
        * queue-less runtimes) skips the drain.
        */
       drainQueueBeforeSteer?: () => Promise<number>;
+      recoverPendingInteractions?: (sessionId: string) => Promise<void>;
+      sessionOwnership?: (sessionId: string) => TuiSessionOwnership | undefined;
       commandCatalog?: TuiCommandCatalog;
       keybindings?: TuiKeybindingRegistry;
       queueEnabled: boolean;
@@ -602,12 +605,40 @@ export class TuiActiveRunFlow {
         !options.requestedTurnId &&
         (snapshot?.state === 'idle' || snapshot?.state === 'terminal');
       if (!settledWithoutActiveTurn) {
-        this.options.append(
-          snapshot?.state === 'decision-blocked'
-            ? 'Resolve the pending Runtime decision first.'
-            : 'Steer is not available for the current work.',
-          'warning',
-        );
+        if (snapshot?.state === 'decision-blocked') {
+          const ownership = this.options.sessionOwnership?.(session.sessionId);
+          const decisionKind = snapshot.pendingDecision ?? ownership?.pendingDecision ?? undefined;
+          if (ownership?.isMaster === false) {
+            this.options.append(
+              decisionKind === 'questionnaire'
+                ? 'A pending question is waiting in another window. Answer it there, or send a new message once this turn finishes.'
+                : decisionKind === 'permission'
+                  ? 'A pending permission request is waiting in another window. Resolve it there first.'
+                  : 'Another window holds a pending decision for this session. Resolve it there first.',
+              'warning',
+            );
+          } else {
+            await this.options.recoverPendingInteractions
+              ?.(session.sessionId)
+              .catch(() => undefined);
+            if (
+              this.isStopped() ||
+              this.options.controller.snapshot().session?.sessionId !== session.sessionId
+            ) {
+              return false;
+            }
+            this.options.append(
+              decisionKind === 'questionnaire'
+                ? 'Answer or dismiss the pending question first.'
+                : decisionKind === 'permission'
+                  ? 'Approve or deny the pending permission request first.'
+                  : 'Resolve the pending question or permission request first.',
+              'warning',
+            );
+          }
+        } else {
+          this.options.append('Steer is not available for the current work.', 'warning');
+        }
       }
       return false;
     }

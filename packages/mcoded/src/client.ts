@@ -72,6 +72,7 @@ import {
 	type HelloData,
 	type HelloEnvIdentity,
 	type McodedErrorCode,
+	type McodedNoticeFrame,
 	type ServerFrame,
 	type StreamCliMethod,
 	serializeFrame,
@@ -153,6 +154,8 @@ export interface McodedClientOptions {
 	 * re-attached/re-subscribed and before replayed events flow (§4.6.3).
 	 */
 	readonly onReconnected?: (info: { attempts: number }) => void;
+	/** Daemon notice frames (session ownership, restart-pending, etc.). */
+	readonly onNotice?: (frame: McodedNoticeFrame) => void;
 }
 
 /** Connection lifecycle of the client. */
@@ -304,6 +307,7 @@ export class McodedClient {
 	private readonly initialStreamCredit: number;
 	private readonly stateListeners: Array<(state: McodedClientState) => void> = [];
 	private readonly reconnectedListeners: Array<(info: { attempts: number }) => void> = [];
+	private readonly noticeListeners: Array<(frame: McodedNoticeFrame) => void> = [];
 
 	private transport: LineTransport | undefined;
 	private readerTask: Promise<void> | undefined;
@@ -345,6 +349,7 @@ export class McodedClient {
 		this.initialStreamCredit = options.initialStreamCredit ?? DEFAULT_STREAM_CREDIT;
 		if (options.onStateChange) this.stateListeners.push(options.onStateChange);
 		if (options.onReconnected) this.reconnectedListeners.push(options.onReconnected);
+		if (options.onNotice) this.noticeListeners.push(options.onNotice);
 	}
 
 	/** Subscribe to connection state changes (returns an unsubscribe fn). */
@@ -362,6 +367,15 @@ export class McodedClient {
 		return () => {
 			const index = this.reconnectedListeners.indexOf(listener);
 			if (index >= 0) this.reconnectedListeners.splice(index, 1);
+		};
+	}
+
+	/** Subscribe to daemon `notice` frames (returns an unsubscribe fn). */
+	onNotice(listener: (frame: McodedNoticeFrame) => void): () => void {
+		this.noticeListeners.push(listener);
+		return () => {
+			const index = this.noticeListeners.indexOf(listener);
+			if (index >= 0) this.noticeListeners.splice(index, 1);
 		};
 	}
 
@@ -868,9 +882,18 @@ export class McodedClient {
 				finishStream(handle, end);
 				return;
 			}
+			case 'notice': {
+				for (const listener of [...this.noticeListeners]) {
+					try {
+						listener(frame);
+					} catch (error) {
+						log.warn('client-notice-listener-failed', { kind: frame.kind, err: error });
+					}
+				}
+				return;
+			}
 			case 'pong':
 			case 'bye':
-			case 'notice':
 				return;
 		}
 	}

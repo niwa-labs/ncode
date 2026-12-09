@@ -46,6 +46,7 @@ export {
 	STREAM_CLI_METHODS,
 	ProtocolError,
 	compareCursors,
+	isSessionOwnershipNotice,
 	parseFrame,
 	serializeFrame,
 } from './protocol.js';
@@ -57,8 +58,10 @@ export type {
 	HelloData,
 	HelloEnvIdentity,
 	McodedErrorCode,
+	McodedNoticeFrame,
 	McodedPromptMode,
 	ServerFrame,
+	SessionOwnershipNotice,
 	StreamCliMethod,
 } from './protocol.js';
 /**

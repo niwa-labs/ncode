@@ -2152,7 +2152,174 @@ describe("guidance after a stale local run view", () => {
     state = "decision-blocked";
     await expect(flow.steer("hello", { requireActiveTurn: true })).resolves.toBe(false);
     expect(append).toHaveBeenLastCalledWith(
-      "Resolve the pending Runtime decision first.",
+      "Resolve the pending question or permission request first.",
+      "warning",
+    );
+  });
+
+  it("self-heals pending interactions on decision-blocked steer in master/single-window mode with specific copy", async () => {
+    const session = { sessionId: "session-1", workspaceDir: "/workspace" };
+    const append = vi.fn();
+    const recoverPendingInteractions = vi.fn(async () => undefined);
+    let pendingDecision: "questionnaire" | "permission" | undefined = "questionnaire";
+    let ownership:
+      | {
+          readonly sessionId: string;
+          readonly isMaster: boolean;
+          readonly otherWindows: number;
+          readonly pendingDecision?: "permission" | "questionnaire" | null;
+        }
+      | undefined = {
+      sessionId: session.sessionId,
+      isMaster: true,
+      otherWindows: 0,
+    };
+
+    const flow = new TuiActiveRunFlow({
+      runtime: {
+        getActiveRun: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          sessionId: session.sessionId,
+          turnId: "turn-blocked",
+          state: "decision-blocked" as const,
+          ...(pendingDecision ? { pendingDecision } : {}),
+          actions: { steer: false },
+        })),
+        steer: vi.fn(),
+      } as never,
+      controller: {
+        snapshot: () => ({ session, sessions: [], status: "running" }),
+        projectOptimisticUserMessage: vi.fn(),
+        removeOptimisticUserMessage: vi.fn(),
+        acceptOptimisticUserMessage: vi.fn(),
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+      } as never,
+      editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+      terminal: {} as never,
+      workspaceDir: "/workspace",
+      liveRunId: () => "turn-blocked",
+      skillCommands: () => [],
+      requireSession: () => session,
+      append,
+      stage: vi.fn(),
+      showInteraction: vi.fn(),
+      closeInteraction: vi.fn(() => true),
+      onChanged: vi.fn(),
+      recoverPendingInteractions,
+      sessionOwnership: () => ownership,
+      queueEnabled: true,
+    });
+
+    await expect(flow.steer("steer-1", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(1);
+    expect(recoverPendingInteractions).toHaveBeenCalledWith(session.sessionId);
+    expect(append).toHaveBeenLastCalledWith(
+      "Answer or dismiss the pending question first.",
+      "warning",
+    );
+
+    pendingDecision = "permission";
+    await expect(flow.steer("steer-2", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenLastCalledWith(
+      "Approve or deny the pending permission request first.",
+      "warning",
+    );
+
+    // Fallback to ownership.pendingDecision when activeRun snapshot omits pendingDecision.
+    pendingDecision = undefined;
+    ownership = {
+      sessionId: session.sessionId,
+      isMaster: true,
+      otherWindows: 1,
+      pendingDecision: "questionnaire",
+    };
+    await expect(flow.steer("steer-3", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(3);
+    expect(append).toHaveBeenLastCalledWith(
+      "Answer or dismiss the pending question first.",
+      "warning",
+    );
+
+    // Tolerates recovery errors and still warns with default copy when kind is unknown.
+    ownership = undefined;
+    recoverPendingInteractions.mockRejectedValueOnce(new Error("rpc failed"));
+    await expect(flow.steer("steer-4", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(4);
+    expect(append).toHaveBeenLastCalledWith(
+      "Resolve the pending question or permission request first.",
+      "warning",
+    );
+  });
+
+  it("skips recovery and explains other-window ownership when steering a non-master decision-blocked session", async () => {
+    const session = { sessionId: "session-1", workspaceDir: "/workspace" };
+    const append = vi.fn();
+    const recoverPendingInteractions = vi.fn(async () => undefined);
+    let snapshotDecision: "questionnaire" | "permission" | undefined = "questionnaire";
+    let ownershipDecision: "questionnaire" | "permission" | null | undefined = null;
+
+    const flow = new TuiActiveRunFlow({
+      runtime: {
+        getActiveRun: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          sessionId: session.sessionId,
+          turnId: "turn-blocked",
+          state: "decision-blocked" as const,
+          ...(snapshotDecision ? { pendingDecision: snapshotDecision } : {}),
+          actions: { steer: false },
+        })),
+        steer: vi.fn(),
+      } as never,
+      controller: {
+        snapshot: () => ({ session, sessions: [], status: "running" }),
+        projectOptimisticUserMessage: vi.fn(),
+        removeOptimisticUserMessage: vi.fn(),
+        acceptOptimisticUserMessage: vi.fn(),
+        requireLoginForAgentAction: vi.fn(async () => undefined),
+      } as never,
+      editor: { getText: () => "", setAutocompleteProvider: vi.fn() } as never,
+      terminal: {} as never,
+      workspaceDir: "/workspace",
+      liveRunId: () => "turn-blocked",
+      skillCommands: () => [],
+      requireSession: () => session,
+      append,
+      stage: vi.fn(),
+      showInteraction: vi.fn(),
+      closeInteraction: vi.fn(() => true),
+      onChanged: vi.fn(),
+      recoverPendingInteractions,
+      sessionOwnership: () => ({
+        sessionId: session.sessionId,
+        isMaster: false,
+        otherWindows: 1,
+        pendingDecision: ownershipDecision,
+      }),
+      queueEnabled: true,
+    });
+
+    await expect(flow.steer("steer-q", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).not.toHaveBeenCalled();
+    expect(append).toHaveBeenLastCalledWith(
+      "A pending question is waiting in another window. Answer it there, or send a new message once this turn finishes.",
+      "warning",
+    );
+
+    snapshotDecision = undefined;
+    ownershipDecision = "permission";
+    await expect(flow.steer("steer-p", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).not.toHaveBeenCalled();
+    expect(append).toHaveBeenLastCalledWith(
+      "A pending permission request is waiting in another window. Resolve it there first.",
+      "warning",
+    );
+
+    ownershipDecision = null;
+    await expect(flow.steer("steer-d", { requireActiveTurn: true })).resolves.toBe(false);
+    expect(recoverPendingInteractions).not.toHaveBeenCalled();
+    expect(append).toHaveBeenLastCalledWith(
+      "Another window holds a pending decision for this session. Resolve it there first.",
       "warning",
     );
   });
@@ -2506,5 +2673,97 @@ describe("guidance after a stale local run view", () => {
       expect.any(AbortSignal),
     );
     expect(append).not.toHaveBeenCalled();
+  });
+
+  it("triggers fallback interaction recovery when a submitted turn finishes blocked with no open panel", async () => {
+    const session = { sessionId: "session-blocked-1", workspaceDir: "/workspace" };
+    let hasPending = false;
+    let isMaster: boolean | undefined = true;
+    const recoverPendingInteractions = vi.fn(async () => undefined);
+    const submit = vi.fn(async (_content: string, opts?: { onSessionResolved?: (id: string) => void }) => {
+      opts?.onSessionResolved?.(session.sessionId);
+      return "blocked" as const;
+    });
+
+    const createFlow = () =>
+      new TuiCommandFlow({
+        workspaceDir: "/workspace",
+        controller: {
+          snapshot: vi.fn(() => ({ session, sessions: [], status: "idle" as const })),
+          submit,
+          refreshSessionMetadata: vi.fn(async () => undefined),
+        } as never,
+        activeRunFlow: {} as never,
+        featureFlow: createFeatureFlowMock() as never,
+        feedbackFlow: {} as never,
+        sessionMutationFlow: {} as never,
+        updateFlow: {} as never,
+        interactionFlow: {
+          handleCommand: vi.fn(async () => false),
+          hasPending: vi.fn(() => hasPending),
+          showPending: vi.fn(),
+        } as never,
+        recoverPendingInteractions,
+        sessionOwnership: () =>
+          isMaster === undefined
+            ? undefined
+            : { sessionId: session.sessionId, isMaster, otherWindows: isMaster ? 0 : 1 },
+        sessionFlow: {} as never,
+        queueFlow: {} as never,
+        composerDraft: {
+          hasContent: vi.fn(() => false),
+          capture: vi.fn(() => ({ attachments: [] })),
+          reserveSubmission: vi.fn(() => ({ attachments: [] })),
+          restoreSubmission: vi.fn(),
+          completeSubmission: vi.fn(async () => undefined),
+        } as never,
+        workspaceRoots: { additionalDirectories: () => [] } as never,
+        runProjection: { snapshot: () => ({ queuedCount: 0 }) } as never,
+        editor: {
+          getText: () => "",
+          setText: vi.fn(),
+          restoreSubmittedDraft: vi.fn(),
+        } as never,
+        surface: {} as never,
+        surfaceHost: { setChatFocus: vi.fn() } as never,
+        queueEnabled: true,
+        liveRunId: () => undefined,
+        runtimeStopping: () => false,
+        abortLiveTurn: vi.fn(async () => false),
+        leaveUi: vi.fn(async () => undefined),
+        whenReady: vi.fn(async () => undefined),
+        append: vi.fn(),
+        setHint: vi.fn(),
+        onChanged: vi.fn(),
+      });
+
+    const flow = createFlow();
+
+    // Master window + blocked turn + no open interaction → triggers fallback recovery.
+    await expect(flow.submit("ask me something")).resolves.toBe("consumed");
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(1);
+    expect(recoverPendingInteractions).toHaveBeenCalledWith(session.sessionId);
+
+    // Single-window/embedded (ownership undefined) + rejected recovery → still succeeds cleanly.
+    isMaster = undefined;
+    recoverPendingInteractions.mockRejectedValueOnce(new Error("transient"));
+    await expect(flow.submit("ask again")).resolves.toBe("consumed");
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(2);
+
+    // Non-master window → does NOT attempt recovery.
+    isMaster = false;
+    await expect(flow.submit("ask from standby")).resolves.toBe("consumed");
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(2);
+
+    // Interaction already open by the time turn returns blocked → skips redundant recovery.
+    isMaster = true;
+    hasPending = false;
+    submit.mockImplementationOnce(async (_content, opts) => {
+      opts?.onSessionResolved?.(session.sessionId);
+      hasPending = true;
+      return "blocked" as const;
+    });
+    await expect(flow.submit("push already arrived")).resolves.toBe("consumed");
+    expect(recoverPendingInteractions).toHaveBeenCalledTimes(2);
   });
 });

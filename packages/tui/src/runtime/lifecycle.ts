@@ -90,6 +90,7 @@ import {
   prepareTuiMcodeToolsIntegration,
   type McodeToolsReadiness,
 } from './mcode-tools-integration.js';
+import type { TuiSessionOwnership } from '../tui/daemon-connection-surface.js';
 
 // Runtime components own dependency-ordered bounded drains of up to 20 seconds.
 // This outer process ceiling must cover the whole close graph, not race one component budget.
@@ -198,6 +199,9 @@ export interface CreatedTuiRuntime {
   connection?: {
     state(): 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
     onChange(listener: (state: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed') => void): () => void;
+    sessionOwnership?(sessionId: string): TuiSessionOwnership | undefined;
+    onSessionOwnershipChange?(listener: (ownership: TuiSessionOwnership) => void): () => void;
+    onReconcileNeeded?(listener: () => void): () => void;
   };
   /** Process-local PTC mode inspection & toggle (embedded runtime only; never mutates config.yaml). */
   getPtcMode?: (sessionId?: string) =>
@@ -931,13 +935,29 @@ export async function createTuiRuntime(
               adapter.setPtcMode(enabled, sessionId),
           }),
       ...(serverMode !== 'off'
-        ? {
-            connection: {
-              state: () => (host as RemoteRuntimeHost).connectionState(),
-              onChange: (listener: (state: ReturnType<RemoteRuntimeHost['connectionState']>) => void) =>
-                (host as RemoteRuntimeHost).onConnectionStateChange(listener),
-            },
-          }
+        ? (() => {
+            const remoteHost = host as RemoteRuntimeHost;
+            return {
+              connection: {
+                state: () => remoteHost.connectionState(),
+                onChange: (
+                  listener: (state: ReturnType<RemoteRuntimeHost['connectionState']>) => void,
+                ) => remoteHost.onConnectionStateChange(listener),
+                sessionOwnership: (sessionId: string) =>
+                  typeof remoteHost.sessionOwnership === 'function'
+                    ? remoteHost.sessionOwnership(sessionId)
+                    : undefined,
+                onSessionOwnershipChange: (listener: (ownership: TuiSessionOwnership) => void) =>
+                  typeof remoteHost.onSessionOwnershipChange === 'function'
+                    ? remoteHost.onSessionOwnershipChange(listener)
+                    : () => undefined,
+                onReconcileNeeded: (listener: () => void) =>
+                  typeof remoteHost.onReconcileNeeded === 'function'
+                    ? remoteHost.onReconcileNeeded(listener)
+                    : () => undefined,
+              },
+            };
+          })()
         : {}),
       logDirectory: logging.logDirectory,
       observability,

@@ -160,8 +160,22 @@ export async function createWorld(t, opts = {}) {
   for (const key of SAFE_HOST_ENV_KEYS) {
     if (process.env[key] !== undefined) baseHostEnv[key] = process.env[key];
   }
+  // Prevent real-binary CLI commands (e.g. `logout` opening a sign-out URL) from
+  // launching the host desktop browser during offline scenario test runs.
+  const stubBinDir = path.join(root, 'stub-bin');
+  mkdirSync(stubBinDir, { recursive: true });
+  if (process.platform !== 'win32') {
+    for (const command of ['open', 'xdg-open']) {
+      const stubPath = path.join(stubBinDir, command);
+      writeFileSync(stubPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      chmodSync(stubPath, 0o755);
+    }
+  }
   const env = {
     ...withoutProxyEnvironment(baseHostEnv),
+    ...(process.platform !== 'win32'
+      ? { PATH: `${stubBinDir}${path.delimiter}${baseHostEnv.PATH ?? process.env.PATH ?? ''}` }
+      : {}),
     HOME: home,
     USERPROFILE: home,
     TMPDIR: tempDir,

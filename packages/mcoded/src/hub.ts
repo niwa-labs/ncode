@@ -45,6 +45,7 @@ import {
 	STREAM_SINK_MAX_BYTES,
 	STREAM_CLI_METHODS,
 	type ServerFrame,
+	type SessionOwnershipNotice,
 	type StreamCliMethod,
 	compareCursors,
 } from './protocol.js';
@@ -301,9 +302,13 @@ export class McodedHub implements RpcConnectionHost {
 	/**
 	 * W5 (§4.6.5): permission/questionnaire asks seen on the global bus that
 	 * have NOT been resolved/dismissed/superseded yet — the second idle
-	 * condition of `daemon.restart{when:'idle'}`.
+	 * condition of `daemon.restart{when:'idle'}` and the per-session
+	 * `pendingDecision` state carried in `session-ownership` notices.
 	 */
-	private readonly pendingAsks = new Map<string, string>();
+	private readonly pendingAsks = new Map<
+		string,
+		{ readonly sessionId: string; readonly kind: 'permission' | 'questionnaire' }
+	>();
 	/** W5: an idle restart has been scheduled (one at a time). */
 	private idleRestartTimer: NodeJS.Timeout | undefined;
 	private readonly idleRestartPollMs: number;
@@ -536,6 +541,17 @@ export class McodedHub implements RpcConnectionHost {
 				client.connectionAbort.abort();
 				client.mux?.close();
 				this.clients.delete(client);
+				const affectedSessions = new Set<string>(client.attachments.keys());
+				if (client.clientInstanceId !== null) {
+					for (const sessionId of this.permissionRouter.sessionsForInitiator(
+						client.clientInstanceId,
+					)) {
+						affectedSessions.add(sessionId);
+					}
+				}
+				for (const sessionId of affectedSessions) {
+					this.notifySessionOwnership(sessionId);
+				}
 				return;
 			}
 		}
@@ -715,6 +731,11 @@ export class McodedHub implements RpcConnectionHost {
 			features: [...MCODED_PROTOCOL_FEATURES],
 		};
 		connection.send({ type: 'response', command: 'hello', success: true, data });
+		if (client?.clientInstanceId !== null && client?.clientInstanceId !== undefined) {
+			for (const sessionId of this.permissionRouter.sessionsForInitiator(client.clientInstanceId)) {
+				this.notifySessionOwnership(sessionId);
+			}
+		}
 	}
 
 	/** Run the configured v2 handshake checks; the first failure wins. */
@@ -987,6 +1008,7 @@ export class McodedHub implements RpcConnectionHost {
 			}
 			const mux = this.requireMux(client);
 			const streamId = mux.open(frame.method as StreamCliMethod, opened.source, frame.credit, frame.params);
+			let ownershipSessionId: string | undefined;
 			// W5 (§4.6.5): a turn stream is LIVE from its open — the idle
 			// restart waits for it (running AND detached-draining both count).
 			if (frame.method !== 'watchSessionUsageCommits') {
@@ -1007,6 +1029,7 @@ export class McodedHub implements RpcConnectionHost {
 						sessionId,
 						client.clientInstanceId ?? `conn:${connection.connectionId}`,
 					);
+					ownershipSessionId = sessionId;
 				}
 			}
 			connection.send({
@@ -1016,6 +1039,9 @@ export class McodedHub implements RpcConnectionHost {
 				success: true,
 				data: { streamId, method: frame.method },
 			});
+			if (ownershipSessionId !== undefined) {
+				this.notifySessionOwnership(ownershipSessionId);
+			}
 		} catch (error) {
 			const wire = CliBridge.toWireError(error);
 			connection.send({
@@ -1066,6 +1092,7 @@ export class McodedHub implements RpcConnectionHost {
 		// session's tool spawns. In-memory, sanitized, never persisted/logged.
 		this.sessionToolEnv.applyAttach(frame.sessionId, frame.role, frame.toolEnv);
 		connection.send({ type: 'response', id: frame.id, command: 'session.attach', success: true });
+		this.notifySessionOwnership(frame.sessionId);
 	}
 
 	private handleSessionDetach(
@@ -1081,6 +1108,7 @@ export class McodedHub implements RpcConnectionHost {
 		}
 		client.attachments.delete(frame.sessionId);
 		connection.send({ type: 'response', id: frame.id, command: 'session.detach', success: true });
+		this.notifySessionOwnership(frame.sessionId);
 	}
 
 	/**
@@ -1200,7 +1228,13 @@ export class McodedHub implements RpcConnectionHost {
 			(type === 'permission.ask' || type === 'questionnaire.ask') &&
 			requestId !== undefined
 		) {
-			this.pendingAsks.set(requestId, sessionId ?? '');
+			const kind: 'permission' | 'questionnaire' =
+				type === 'permission.ask' ? 'permission' : 'questionnaire';
+			const targetSessionId = sessionId ?? '';
+			this.pendingAsks.set(requestId, { sessionId: targetSessionId, kind });
+			if (targetSessionId.length > 0) {
+				this.notifySessionOwnership(targetSessionId);
+			}
 			return;
 		}
 		if (
@@ -1209,7 +1243,17 @@ export class McodedHub implements RpcConnectionHost {
 				type === 'questionnaire.dismiss' ||
 				type === 'questionnaire.superseded')
 		) {
-			this.pendingAsks.delete(requestId);
+			const removed = this.pendingAsks.get(requestId);
+			if (this.pendingAsks.delete(requestId)) {
+				const affectedSessionId =
+					(removed !== undefined && removed.sessionId.length > 0
+						? removed.sessionId
+						: undefined) ??
+					(sessionId !== undefined && sessionId.length > 0 ? sessionId : undefined);
+				if (affectedSessionId !== undefined) {
+					this.notifySessionOwnership(affectedSessionId);
+				}
+			}
 			if (this.idleRestartTimer !== undefined && this.isIdleForRestart()) {
 				this.scheduleIdleRestartNow();
 			}
@@ -1306,10 +1350,7 @@ export class McodedHub implements RpcConnectionHost {
 		if (sessionId === undefined) return true;
 		const targets = this.permissionRouter.routeAsk(sessionId, this.connectedRoutableClients());
 		if (targets.length === 0) return false; // waits; the pump already notified
-		return targets.some(
-			(target) =>
-			target.clientInstanceId !== null && target.clientInstanceId === client.clientInstanceId,
-		);
+		return this.isAskTarget(client, targets);
 	}
 
 	/** The §4.5 ask-isolation half alone (the replay path applies the table separately). */
@@ -1319,10 +1360,88 @@ export class McodedHub implements RpcConnectionHost {
 		if (sessionId === undefined) return true;
 		const targets = this.permissionRouter.routeAsk(sessionId, this.connectedRoutableClients());
 		if (targets.length === 0) return false;
+		return this.isAskTarget(client, targets);
+	}
+
+	/**
+	 * Whether `client` is in the {@link PermissionRouter.routeAsk} target set.
+	 * Shared by ask delivery and `session-ownership` notices so both agree
+	 * identically on which window is master.
+	 */
+	private isAskTarget(
+		client: AttachedClient,
+		targets: ReadonlyArray<{ readonly clientInstanceId: string | null }>,
+	): boolean {
+		if (client.clientInstanceId === null) return false;
 		return targets.some(
 			(target) =>
-			target.clientInstanceId !== null && target.clientInstanceId === client.clientInstanceId,
+				target.clientInstanceId !== null &&
+				target.clientInstanceId === client.clientInstanceId,
 		);
+	}
+
+	/** Pending decision kind for one session (`'permission'` takes priority over `'questionnaire'`). */
+	private pendingDecisionForSession(sessionId: string): 'permission' | 'questionnaire' | null {
+		let hasQuestionnaire = false;
+		for (const entry of this.pendingAsks.values()) {
+			if (entry.sessionId !== sessionId) continue;
+			if (entry.kind === 'permission') return 'permission';
+			hasQuestionnaire = true;
+		}
+		return hasQuestionnaire ? 'questionnaire' : null;
+	}
+
+	/** Count distinct OTHER open windows currently attached to the session. */
+	private countOtherAttachedWindows(
+		client: AttachedClient,
+		attached: readonly AttachedClient[],
+	): number {
+		const selfKey = client.clientInstanceId ?? `conn:${client.connection.connectionId}`;
+		const others = new Set<string>();
+		for (const candidate of attached) {
+			if (candidate === client) continue;
+			const key = candidate.clientInstanceId ?? `conn:${candidate.connection.connectionId}`;
+			if (key === selfKey) continue;
+			others.add(key);
+		}
+		return others.size;
+	}
+
+	/**
+	 * Push a `session-ownership` notice to every open client currently attached
+	 * to `sessionId`, using the exact same ask-routing eligibility rule as
+	 * {@link PermissionRouter.routeAsk}.
+	 */
+	private notifySessionOwnership(sessionId: string): void {
+		if (this.stopping || sessionId.length === 0) return;
+		const attached: AttachedClient[] = [];
+		for (const client of this.clients) {
+			if (client.connection.isOpen && client.attachments.has(sessionId)) {
+				attached.push(client);
+			}
+		}
+		if (attached.length === 0) return;
+		const targets = this.permissionRouter.routeAsk(sessionId, this.connectedRoutableClients());
+		const pendingDecision = this.pendingDecisionForSession(sessionId);
+		for (const client of attached) {
+			const frame: SessionOwnershipNotice = {
+				type: 'notice',
+				kind: 'session-ownership',
+				sessionId,
+				isMaster: this.isAskTarget(client, targets),
+				otherWindows: this.countOtherAttachedWindows(client, attached),
+				pendingDecision,
+			};
+			try {
+				client.connection.send(frame);
+			} catch (error) {
+				log.warn('notice-deliver-failed', {
+					connectionId: client.connection.connectionId,
+					kind: frame.kind,
+					err: error,
+				});
+			}
+		}
 	}
 
 	/** `daemon.status` — health snapshot for `mcode daemon status` (§4.6.7). */

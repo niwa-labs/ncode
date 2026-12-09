@@ -19,6 +19,11 @@ export interface CreateRuntimeConversationApplicationOptions {
   readonly runtimeConversation: RuntimeConversation;
   readonly attachmentRegistration: LocalAttachmentRegistrationPort;
   readonly pauseActiveForAbort: (sessionId: string) => Promise<void>;
+  readonly supersedePendingQuestionnaires?: (sessionId: string) => Promise<unknown>;
+  readonly onSupersedePendingQuestionnairesFailure?: (input: {
+    readonly sessionId: string;
+    readonly error: unknown;
+  }) => void;
   readonly metrics: ApplicationMetricsClient | undefined;
   readonly queryCollapseKeys: QueryCollapseKeyResolver;
 }
@@ -31,6 +36,15 @@ export function createRuntimeConversationApplication(
     queue: options.sessionSystem.queue.committed,
     stream: options.sessionSystem.stream,
     activation: options.sessionSystem.sessions.activation,
+    ...(options.supersedePendingQuestionnaires
+      ? { supersedePendingQuestionnaires: options.supersedePendingQuestionnaires }
+      : {}),
+    ...(options.onSupersedePendingQuestionnairesFailure
+      ? {
+          onSupersedePendingQuestionnairesFailure:
+            options.onSupersedePendingQuestionnairesFailure,
+        }
+      : {}),
   });
   const queueSteer = new QueueSteerWorkflow({
     queue: options.sessionSystem.queue.committed,

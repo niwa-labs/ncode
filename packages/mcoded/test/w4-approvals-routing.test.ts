@@ -20,6 +20,10 @@ import { describe, expect, it } from 'vitest';
 import { CliBridge } from '../src/cli-bridge.js';
 import { McodedHub } from '../src/hub.js';
 import { PermissionRouter, type RoutableClient } from '../src/permission-router.js';
+import {
+	isSessionOwnershipNotice,
+	type SessionOwnershipNotice,
+} from '../src/protocol.js';
 import { sanitizeSessionToolEnv } from '../src/session-tool-env.js';
 import {
 	attachClient,
@@ -109,6 +113,16 @@ describe('PermissionRouter (§4.5 п.1-2)', () => {
 		router.recordTurnInitiator('s1', 'win-a');
 		const b = clientView('win-b', { s1: 'owner' });
 		expect(router.allowsDelivery(b, { type: 'session.start', payload: { sessionId: 's1' } }, [])).toBe(true);
+	});
+
+	it('sessionsForInitiator lists only sessions owned by that client key', () => {
+		const router = new PermissionRouter();
+		router.recordTurnInitiator('s1', 'win-a');
+		router.recordTurnInitiator('s2', 'win-b');
+		router.recordTurnInitiator('s3', 'win-a');
+		expect(router.sessionsForInitiator('win-a').sort()).toEqual(['s1', 's3']);
+		expect(router.sessionsForInitiator('win-b')).toEqual(['s2']);
+		expect(router.sessionsForInitiator('win-c')).toEqual([]);
 	});
 });
 
@@ -324,5 +338,251 @@ describe('session toolEnv snapshots (§4.4, W4)', () => {
 
 	it('sanitizeSessionToolEnv strips daemon-reserved prefixes', () => {
 		expect(sanitizeSessionToolEnv({ PATH: '/bin', MCODE_X: '1', MINIMAX_Y: '2' })).toEqual({ PATH: '/bin' });
+	});
+});
+
+function questionnaireAsk(sessionId: string, requestId: string): unknown {
+	return catalogEvent('questionnaire.ask', { requestId, sessionId, request: { id: requestId } });
+}
+
+function questionnaireDismiss(sessionId: string, requestId: string): unknown {
+	return catalogEvent('questionnaire.dismiss', { requestId, sessionId, status: 'answered' });
+}
+
+function questionnaireSuperseded(sessionId: string, requestId: string): unknown {
+	return catalogEvent('questionnaire.superseded', {
+		requestId,
+		sessionId,
+		keepRequestId: 'keep-1',
+		supersededAt: Date.now(),
+	});
+}
+
+async function waitForOwnership(
+	client: TestClient,
+	match: (notice: SessionOwnershipNotice) => boolean,
+): Promise<SessionOwnershipNotice> {
+	return await client.waitFor(
+		(frame): frame is SessionOwnershipNotice =>
+			frame.type === 'notice' && isSessionOwnershipNotice(frame) && match(frame),
+	);
+}
+
+describe('hub session-ownership notices', () => {
+	it('tracks two windows attached to one session and transfers master on sendMessage and resumeSession', async () => {
+		const { hub } = await setupV4();
+		const a = attachClient(hub, 'a');
+		const b = attachClient(hub, 'b');
+		await helloV2(a);
+		await helloV2(b);
+
+		// A attaches first: sole master.
+		a.send({ type: 'session.attach', id: 'att-a', sessionId: 's1', role: 'owner' });
+		await waitForSuccess(a, (frame) => frame.command === 'session.attach');
+		const aInitial = await waitForOwnership(a, (notice) => notice.sessionId === 's1');
+		expect(aInitial).toEqual({
+			type: 'notice',
+			kind: 'session-ownership',
+			sessionId: 's1',
+			isMaster: true,
+			otherWindows: 0,
+			pendingDecision: null,
+		});
+
+		// B attaches as owner before any turn: both owners are eligible with otherWindows = 1.
+		b.send({ type: 'session.attach', id: 'att-b', sessionId: 's1', role: 'owner' });
+		await waitForSuccess(b, (frame) => frame.command === 'session.attach');
+		expect(await waitForOwnership(a, (n) => n.otherWindows === 1)).toMatchObject({
+			sessionId: 's1',
+			isMaster: true,
+			otherWindows: 1,
+			pendingDecision: null,
+		});
+		expect(await waitForOwnership(b, (n) => n.otherWindows === 1)).toMatchObject({
+			sessionId: 's1',
+			isMaster: true,
+			otherWindows: 1,
+			pendingDecision: null,
+		});
+
+		// A initiates a turn via sendMessage: A is master, B immediately becomes non-master.
+		await openTurn(a, 's1');
+		expect(await waitForOwnership(a, (n) => n.sessionId === 's1' && n.isMaster)).toMatchObject({
+			isMaster: true,
+			otherWindows: 1,
+		});
+		expect(await waitForOwnership(b, (n) => n.sessionId === 's1' && !n.isMaster)).toMatchObject({
+			isMaster: false,
+			otherWindows: 1,
+		});
+
+		// B opens sendMessage: master transfers to B, A immediately learns it is no longer master.
+		await openTurn(b, 's1');
+		expect(await waitForOwnership(b, (n) => n.sessionId === 's1' && n.isMaster)).toMatchObject({
+			isMaster: true,
+			otherWindows: 1,
+		});
+		expect(await waitForOwnership(a, (n) => n.sessionId === 's1' && !n.isMaster)).toMatchObject({
+			isMaster: false,
+			otherWindows: 1,
+		});
+
+		// A opens resumeSession: master transfers back to A.
+		a.send({
+			type: 'stream.open',
+			id: 'resume-s1',
+			method: 'resumeSession',
+			params: [{ id: 's1' }],
+			credit: 8,
+		});
+		await waitForSuccess(a, (frame) => frame.command === 'stream.open');
+		expect(await waitForOwnership(a, (n) => n.sessionId === 's1' && n.isMaster)).toMatchObject({
+			isMaster: true,
+			otherWindows: 1,
+		});
+		expect(await waitForOwnership(b, (n) => n.sessionId === 's1' && !n.isMaster)).toMatchObject({
+			isMaster: false,
+			otherWindows: 1,
+		});
+
+		a.close();
+		b.close();
+	});
+
+	it('falls back to remaining window on disconnect, reclaims on hello+attach, and updates on detach', async () => {
+		const { hub } = await setupV4();
+		const a1 = attachClient(hub, 'a');
+		const b = attachClient(hub, 'b');
+		await helloV2(a1);
+		await helloV2(b);
+
+		a1.send({ type: 'session.attach', id: 'att-a1', sessionId: 's2', role: 'owner' });
+		await waitForSuccess(a1, (frame) => frame.command === 'session.attach');
+		b.send({ type: 'session.attach', id: 'att-b', sessionId: 's2', role: 'owner' });
+		await waitForSuccess(b, (frame) => frame.command === 'session.attach');
+		await openTurn(a1, 's2');
+		await waitForOwnership(b, (n) => n.sessionId === 's2' && !n.isMaster);
+
+		// Master A disconnects: B immediately falls back to master with otherWindows = 0.
+		a1.close();
+		expect(
+			await waitForOwnership(b, (n) => n.sessionId === 's2' && n.isMaster && n.otherWindows === 0),
+		).toMatchObject({
+			isMaster: true,
+			otherWindows: 0,
+			pendingDecision: null,
+		});
+
+		// A reconnects with the same clientInstanceId: hello immediately reclaims ownership,
+		// then session.attach updates otherWindows to 1 on both windows.
+		const a2 = attachClient(hub, 'a');
+		await helloV2(a2);
+		expect(await waitForOwnership(b, (n) => n.sessionId === 's2' && !n.isMaster)).toMatchObject({
+			isMaster: false,
+		});
+		a2.send({ type: 'session.attach', id: 'att-a2', sessionId: 's2', role: 'owner' });
+		await waitForSuccess(a2, (frame) => frame.command === 'session.attach');
+		expect(await waitForOwnership(a2, (n) => n.sessionId === 's2')).toMatchObject({
+			isMaster: true,
+			otherWindows: 1,
+		});
+		expect(
+			await waitForOwnership(b, (n) => n.sessionId === 's2' && !n.isMaster && n.otherWindows === 1),
+		).toMatchObject({
+			isMaster: false,
+			otherWindows: 1,
+		});
+
+		// B detaches: A learns otherWindows dropped back to 0.
+		b.send({ type: 'session.detach', id: 'det-b', sessionId: 's2' });
+		await waitForSuccess(b, (frame) => frame.command === 'session.detach');
+		expect(
+			await waitForOwnership(a2, (n) => n.sessionId === 's2' && n.otherWindows === 0),
+		).toMatchObject({
+			isMaster: true,
+			otherWindows: 0,
+		});
+
+		a2.close();
+		b.close();
+	});
+
+	it('tracks pendingDecision across permission/questionnaire asks and clears on resolved, dismiss, and superseded', async () => {
+		const { hub, events } = await setupV4();
+		const a = attachClient(hub, 'a');
+		const b = attachClient(hub, 'b');
+		await helloV2(a);
+		await helloV2(b);
+
+		a.send({ type: 'session.attach', id: 'att-a', sessionId: 's3', role: 'owner' });
+		await waitForSuccess(a, (frame) => frame.command === 'session.attach');
+		b.send({ type: 'session.attach', id: 'att-b', sessionId: 's3', role: 'owner' });
+		await waitForSuccess(b, (frame) => frame.command === 'session.attach');
+		await openTurn(a, 's3');
+		await waitForOwnership(b, (n) => n.sessionId === 's3' && !n.isMaster);
+
+		// Questionnaire ask: non-master B learns pendingDecision = 'questionnaire'.
+		events.push(questionnaireAsk('s3', 'q-1'));
+		expect(
+			await waitForOwnership(b, (n) => n.pendingDecision === 'questionnaire'),
+		).toMatchObject({
+			sessionId: 's3',
+			isMaster: false,
+			otherWindows: 1,
+			pendingDecision: 'questionnaire',
+		});
+
+		// Concurrent permission ask takes priority over questionnaire.
+		events.push(ask('s3', 'p-1'));
+		expect(
+			await waitForOwnership(b, (n) => n.pendingDecision === 'permission'),
+		).toMatchObject({
+			sessionId: 's3',
+			isMaster: false,
+			pendingDecision: 'permission',
+		});
+
+		// Resolving permission falls back to still-pending questionnaire.
+		events.push(resolved('s3', 'p-1'));
+		expect(
+			await waitForOwnership(b, (n) => n.pendingDecision === 'questionnaire'),
+		).toMatchObject({
+			sessionId: 's3',
+			pendingDecision: 'questionnaire',
+		});
+
+		// Dismissing questionnaire clears pendingDecision to null.
+		events.push(questionnaireDismiss('s3', 'q-1'));
+		expect(await waitForOwnership(b, (n) => n.pendingDecision === null)).toMatchObject({
+			sessionId: 's3',
+			pendingDecision: null,
+		});
+
+		// Questionnaire superseded also clears pendingDecision to null.
+		events.push(questionnaireAsk('s3', 'q-2'));
+		await waitForOwnership(b, (n) => n.pendingDecision === 'questionnaire');
+		events.push(questionnaireSuperseded('s3', 'q-2'));
+		expect(await waitForOwnership(b, (n) => n.pendingDecision === null)).toMatchObject({
+			sessionId: 's3',
+			pendingDecision: null,
+		});
+
+		// Late-attaching window immediately receives current pendingDecision.
+		events.push(ask('s3', 'p-2'));
+		await waitForOwnership(b, (n) => n.pendingDecision === 'permission');
+		const c = attachClient(hub, 'c');
+		await helloV2(c);
+		c.send({ type: 'session.attach', id: 'att-c', sessionId: 's3', role: 'observer' });
+		await waitForSuccess(c, (frame) => frame.command === 'session.attach');
+		expect(await waitForOwnership(c, (n) => n.sessionId === 's3')).toMatchObject({
+			sessionId: 's3',
+			isMaster: false,
+			otherWindows: 2,
+			pendingDecision: 'permission',
+		});
+
+		a.close();
+		b.close();
+		c.close();
 	});
 });

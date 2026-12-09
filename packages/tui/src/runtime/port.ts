@@ -996,6 +996,7 @@ export interface TuiActiveRunSnapshot {
   schemaVersion: 1;
   sessionId: string;
   state: 'running' | 'decision-blocked' | 'terminal' | 'idle';
+  pendingDecision?: 'permission' | 'questionnaire';
   turnId?: string;
   runningElsewhere?: boolean;
   actions: {

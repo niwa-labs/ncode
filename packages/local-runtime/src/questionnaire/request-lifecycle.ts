@@ -76,6 +76,46 @@ export class QuestionnaireRequestLifecycle {
     return record;
   }
 
+  /**
+   * Supersedes any stale pending ordinary questionnaires for `sessionId` when a
+   * fresh direct user turn starts. Owned actions (e.g. Plan Mode, plugin
+   * preparation) and Goal-owned questionnaires keep their own lifecycles and
+   * are never touched here.
+   */
+  async supersedePendingOrdinaryForSession(sessionId: string): Promise<boolean> {
+    const pendingRecords = this.deps.store.findPendingBySession
+      ? await this.deps.store.findPendingBySession(sessionId)
+      : (await this.deps.store.findUnresolvedForRewind(sessionId)).filter(
+          (record) => record.status === 'pending',
+        );
+    let supersededAny = false;
+    for (const record of pendingRecords) {
+      if (
+        record.status !== 'pending' ||
+        isOwnedQuestionnaireRequest(record.request) ||
+        record.request.purpose === 'goal'
+      ) {
+        continue;
+      }
+      const superseded = await this.deps.store.markSuperseded(record.requestId, {
+        requirePending: true,
+      });
+      if (!superseded) continue;
+      supersededAny = true;
+      this.deps.publishGlobalEvent?.({
+        type: 'questionnaire.superseded',
+        payload: {
+          requestId: record.requestId,
+          sessionId: record.sessionId,
+          ...(record.agentName ? { agentName: record.agentName } : {}),
+          keepRequestId: '',
+          supersededAt: this.deps.nowMs(),
+        },
+      });
+    }
+    return supersededAny;
+  }
+
   private async beginWithPolicy(
     input: BeginQuestionnaireInput,
     mode: NonNullable<AskQuestionnaireRequest['mode']>,
@@ -193,6 +233,22 @@ export class QuestionnaireRequestLifecycle {
     emitQuestionnaireAsk(this.deps, record);
     return { requestId: request.id, schemaVersion: 2, stepCount: request.steps.length, record };
   }
+}
+
+export function emitQuestionnaireDismissed(
+  deps: Pick<LocalQuestionnaireServiceDeps, 'publishGlobalEvent'>,
+  record: Pick<QuestionnaireRequestRecord, 'requestId' | 'sessionId' | 'agentName'>,
+  status: 'answered' | 'dismissed' = 'dismissed',
+): void {
+  deps.publishGlobalEvent?.({
+    type: 'questionnaire.dismiss',
+    payload: {
+      requestId: record.requestId,
+      sessionId: record.sessionId,
+      ...(record.agentName ? { agentName: record.agentName } : {}),
+      status,
+    },
+  });
 }
 
 export function isQuestionnaireAgentAllowed(

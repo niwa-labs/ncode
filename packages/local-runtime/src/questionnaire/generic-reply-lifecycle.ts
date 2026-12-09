@@ -15,7 +15,7 @@ import {
   isOwnedQuestionnaireRequest,
   QuestionnaireOwnedActionLifecycle,
 } from './owned-action-lifecycle.js';
-import { isQuestionnaireAgentAllowed } from './request-lifecycle.js';
+import { emitQuestionnaireDismissed, isQuestionnaireAgentAllowed } from './request-lifecycle.js';
 import type { QuestionnaireRequestRecord } from './store.js';
 
 export class QuestionnaireGenericReplyLifecycle {
@@ -31,7 +31,10 @@ export class QuestionnaireGenericReplyLifecycle {
     const record = await this.requireReplyRecord(input.requestId, input.agentName);
     const session = await this.deps.getSessionById(record.sessionId);
     if (!session) {
-      await this.deps.store.delete(record.requestId);
+      const deleted = await this.deps.store.delete(record.requestId);
+      if (deleted && record.status === 'pending') {
+        emitQuestionnaireDismissed(this.deps, record, 'dismissed');
+      }
       throw new LocalQuestionnaireError(404, 'SESSION_NOT_FOUND', record.sessionId);
     }
 

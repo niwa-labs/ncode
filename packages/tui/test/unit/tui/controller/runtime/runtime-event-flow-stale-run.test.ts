@@ -79,6 +79,15 @@ function createFixture(options?: {
   terminalReconciliationTimeoutMs?: number;
   refreshSessionMetadataImpl?: () => Promise<void>;
   resumeQueueAfterTurnTerminal?: () => Promise<boolean>;
+  onDaemonReconcileNeeded?: (listener: () => void) => () => void;
+  sessionOwnership?: (sessionId: string) =>
+    | {
+        readonly sessionId: string;
+        readonly isMaster: boolean;
+        readonly otherWindows: number;
+        readonly pendingDecision?: 'permission' | 'questionnaire' | null;
+      }
+    | undefined;
 }) {
   const stateStore = new TuiStateStore(createTuiState());
   stateStore.dispatch({ type: 'session/activate', sessionId: 'session-1' });
@@ -110,6 +119,7 @@ function createFixture(options?: {
     replaceFromActiveSession: vi.fn(),
     hasPending: vi.fn(() => false),
     continuesTurn: vi.fn(options?.interactionContinuesTurn ?? (() => false)),
+    recover: vi.fn(async () => undefined),
   };
   const runProjection = new TuiRunProjection();
   const runtime = {
@@ -191,6 +201,10 @@ function createFixture(options?: {
     ...(options?.observability ? { observability: options.observability } : {}),
     staleRunCheckIntervalMs: 0,
     notify: vi.fn(),
+    ...(options?.onDaemonReconcileNeeded
+      ? { onDaemonReconcileNeeded: options.onDaemonReconcileNeeded }
+      : {}),
+    ...(options?.sessionOwnership ? { sessionOwnership: options.sessionOwnership } : {}),
     ...(options?.terminalReconciliationTimeoutMs !== undefined
       ? { terminalReconciliationTimeoutMs: options.terminalReconciliationTimeoutMs }
       : {}),
@@ -203,6 +217,8 @@ function createFixture(options?: {
     runtime,
     runProjection,
     activeRunFlow,
+    interactionFlow,
+    refreshQueue,
     settleRuntimeTurnProjection,
     reconcileOwnerHistory,
   };
@@ -713,4 +729,82 @@ it('warns once while subscription quota is unavailable and clears the warning on
   await handle(fixture.flow, { ...event, status: 'recovered' });
   expect(fixture.append).toHaveBeenLastCalledWith('Subscription access restored. Resuming the current turn.');
   fixture.flow.stop();
+});
+
+describe('TuiRuntimeEventFlow daemon reconcile hook', () => {
+  it('reconciles the active session and recovers pending interactions on daemon reconnect/replay_gap', async () => {
+    const listeners: Array<() => void> = [];
+    const unsubscribe = vi.fn(() => {
+      listeners.length = 0;
+    });
+    const fixture = createFixture({
+      onDaemonReconcileNeeded: (listener) => {
+        listeners.push(listener);
+        return unsubscribe;
+      },
+      sessionOwnership: (sessionId) => ({
+        sessionId,
+        isMaster: true,
+        otherWindows: 0,
+      }),
+    });
+
+    fixture.flow.start();
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+
+    // Clear calls from the initial event-stream reconciliation.
+    fixture.activeRunFlow.refresh.mockClear();
+    fixture.controller.refreshSessionMetadata.mockClear();
+    fixture.refreshQueue.mockClear();
+    fixture.interactionFlow.recover.mockClear();
+
+    listeners[0]!();
+
+    await vi.waitFor(() => {
+      expect(fixture.activeRunFlow.refresh).toHaveBeenCalledWith(true);
+      expect(fixture.controller.refreshSessionMetadata).toHaveBeenCalledWith('session-1');
+      expect(fixture.refreshQueue).toHaveBeenCalledWith('session-1');
+      expect(fixture.interactionFlow.recover).toHaveBeenCalledWith('session-1');
+    });
+
+    fixture.flow.stop();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(listeners).toHaveLength(0);
+  });
+
+  it('reconciles session state but skips interaction recovery for non-master windows', async () => {
+    const listeners: Array<() => void> = [];
+    const fixture = createFixture({
+      onDaemonReconcileNeeded: (listener) => {
+        listeners.push(listener);
+        return () => {
+          listeners.length = 0;
+        };
+      },
+      sessionOwnership: (sessionId) => ({
+        sessionId,
+        isMaster: false,
+        otherWindows: 1,
+        pendingDecision: 'questionnaire',
+      }),
+    });
+
+    fixture.flow.start();
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+
+    fixture.activeRunFlow.refresh.mockClear();
+    fixture.controller.refreshSessionMetadata.mockClear();
+    fixture.interactionFlow.recover.mockClear();
+
+    listeners[0]!();
+
+    await vi.waitFor(() => {
+      expect(fixture.activeRunFlow.refresh).toHaveBeenCalledWith(true);
+      expect(fixture.controller.refreshSessionMetadata).toHaveBeenCalledWith('session-1');
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(fixture.interactionFlow.recover).not.toHaveBeenCalled();
+
+    fixture.flow.stop();
+  });
 });

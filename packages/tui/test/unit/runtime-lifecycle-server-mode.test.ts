@@ -462,4 +462,80 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
 
     await runtime.host.apiHost.close();
   });
+
+  it('forwards sessionOwnership, onSessionOwnershipChange, and onReconcileNeeded on remote connection', async () => {
+    process.env['MCODE_SERVER_MODE'] = 'auto';
+    const ownershipListeners: Array<(ownership: {
+      readonly sessionId: string;
+      readonly isMaster: boolean;
+      readonly otherWindows: number;
+      readonly pendingDecision?: 'permission' | 'questionnaire' | null;
+    }) => void> = [];
+    const reconcileListeners: Array<() => void> = [];
+    const initialOwnership = {
+      sessionId: 'sess-1',
+      isMaster: false,
+      otherWindows: 1,
+      pendingDecision: 'questionnaire' as const,
+    };
+
+    createRemoteRuntimeHost.mockImplementationOnce(async () => ({
+      apiHost: { close: async () => undefined },
+      cliService: {},
+      ready: Promise.resolve(),
+      connectionState: () => 'ready' as const,
+      onConnectionStateChange: () => () => undefined,
+      sessionOwnership: (sessionId: string) =>
+        sessionId === 'sess-1' ? initialOwnership : undefined,
+      onSessionOwnershipChange: (listener: (ownership: typeof initialOwnership) => void) => {
+        ownershipListeners.push(listener);
+        return () => {
+          const index = ownershipListeners.indexOf(listener);
+          if (index >= 0) ownershipListeners.splice(index, 1);
+        };
+      },
+      onReconcileNeeded: (listener: () => void) => {
+        reconcileListeners.push(listener);
+        return () => {
+          const index = reconcileListeners.indexOf(listener);
+          if (index >= 0) reconcileListeners.splice(index, 1);
+        };
+      },
+      notifyAuthContextChanged: async () => undefined,
+      clientInstanceId: 'test-client-ownership',
+      socketPath: '/tmp/test.sock',
+    }));
+
+    const runtime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test' },
+      stubDeps() as never,
+    );
+
+    expect(runtime.connection?.sessionOwnership?.('sess-1')).toEqual(initialOwnership);
+    expect(runtime.connection?.sessionOwnership?.('sess-other')).toBeUndefined();
+
+    const receivedOwnership: unknown[] = [];
+    const unsubOwnership = runtime.connection?.onSessionOwnershipChange?.((ownership) => {
+      receivedOwnership.push(ownership);
+    });
+    const nextOwnership = {
+      sessionId: 'sess-1',
+      isMaster: true,
+      otherWindows: 0,
+      pendingDecision: null,
+    };
+    ownershipListeners.forEach((listener) => listener(nextOwnership));
+    expect(receivedOwnership).toEqual([nextOwnership]);
+    unsubOwnership?.();
+    expect(ownershipListeners).toHaveLength(0);
+
+    const reconcile = vi.fn();
+    const unsubReconcile = runtime.connection?.onReconcileNeeded?.(reconcile);
+    reconcileListeners.forEach((listener) => listener());
+    expect(reconcile).toHaveBeenCalledOnce();
+    unsubReconcile?.();
+    expect(reconcileListeners).toHaveLength(0);
+
+    await runtime.host.apiHost.close();
+  });
 });

@@ -9,6 +9,9 @@ import {
 import {
   isOwnedActionRequestJson,
   parseQuestionnaireOriginChannelContext,
+  QUESTIONNAIRE_ROW_SELECT,
+  type QuestionnaireRequestRow,
+  toCompatibleQuestionnaireRequestRecord,
 } from './sqlite-row-codec.js';
 import { SqliteQuestionnaireRequestQueries } from './sqlite-questionnaire-request-queries.js';
 import type {
@@ -345,20 +348,16 @@ export class SqliteQuestionnaireRequestStore implements QuestionnaireRequestStor
     });
   }
 
-  async markSuperseded(requestId: string): Promise<boolean> {
+  async markSuperseded(
+    requestId: string,
+    options?: { readonly requirePending?: boolean },
+  ): Promise<boolean> {
     return this.withDb((db) => {
+      const predicate = options?.requirePending
+        ? "status = 'pending'"
+        : "(status = 'pending' OR (status = 'answered' AND injected_at IS NULL))";
       const result = db
-        .prepare(
-          `
-          UPDATE questionnaire_requests
-          SET status = 'superseded'
-          WHERE request_id = ?
-            AND (
-              status = 'pending'
-              OR (status = 'answered' AND injected_at IS NULL)
-            )
-        `,
-        )
+        .prepare(`UPDATE questionnaire_requests SET status = 'superseded' WHERE request_id = ? AND ${predicate}`)
         .run(requestId) as { changes?: number };
       return Number(result.changes ?? 0) > 0;
     });
@@ -393,29 +392,49 @@ export class SqliteQuestionnaireRequestStore implements QuestionnaireRequestStor
     );
   }
 
+  async expirePendingOlderThanRecords(cutoff: number): Promise<QuestionnaireRequestRecord[]> {
+    return this.withDb((db) =>
+      runInImmediateTransaction(db, () => {
+        const rows = db
+          .prepare(
+            `SELECT ${QUESTIONNAIRE_ROW_SELECT}
+             FROM questionnaire_requests
+             WHERE status = 'pending'
+               AND created_at < ?
+               AND CASE
+                 WHEN json_valid(request_json)
+                   THEN COALESCE(json_extract(request_json, '$.purpose'), '') != 'goal'
+                 ELSE 1
+               END
+             ORDER BY created_at ASC, rowid ASC`,
+          )
+          .all(cutoff) as QuestionnaireRequestRow[];
+        if (rows.length === 0) return [];
+        const expire = db.prepare(
+          `UPDATE questionnaire_requests SET status = 'expired'
+           WHERE request_id = ? AND status = 'pending' AND created_at < ?`,
+        );
+        return rows.flatMap((row) => {
+          if (!row.request_id) return [];
+          const result = expire.run(row.request_id, cutoff) as { changes?: number };
+          return Number(result.changes ?? 0) > 0
+            ? [toCompatibleQuestionnaireRequestRecord(row)]
+            : [];
+        });
+      }),
+    );
+  }
+
   async expirePendingOlderThan(cutoff: number): Promise<number> {
-    return this.withDb((db) => {
-      const result = db
-        .prepare(
-          `
-          UPDATE questionnaire_requests
-          SET status = 'expired'
-          WHERE status = 'pending'
-            AND created_at < ?
-            AND CASE
-              WHEN json_valid(request_json)
-                THEN COALESCE(json_extract(request_json, '$.purpose'), '') != 'goal'
-              ELSE 1
-            END
-        `,
-        )
-        .run(cutoff) as { changes?: number };
-      return Number(result.changes ?? 0);
-    });
+    return (await this.expirePendingOlderThanRecords(cutoff)).length;
   }
 
   async findAllPendingForRecovery(): Promise<QuestionnaireRequestRecord[]> {
     return this.queries.findAllPendingForRecovery();
+  }
+
+  async findPendingBySession(sessionId: string): Promise<QuestionnaireRequestRecord[]> {
+    return this.queries.findPendingBySession(sessionId);
   }
 
   async findAnsweredPendingInject(): Promise<QuestionnaireRequestRecord[]> {

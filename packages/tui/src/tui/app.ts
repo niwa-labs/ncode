@@ -415,6 +415,13 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     // Input wave 2 (FIFO): steers deliver the queued items that were typed
     // earlier before the new message joins the live Turn.
     drainQueueBeforeSteer: () => queueFlow.drainIntoActiveTurn(),
+    recoverPendingInteractions: (sessionId) => interactionFlow.recover(sessionId),
+    ...(options.daemonConnection
+      ? {
+          sessionOwnership: (sessionId: string) =>
+            options.daemonConnection?.getSessionOwnership(sessionId),
+        }
+      : {}),
     queueEnabled: productFeatures.queue,
     thinkerEnabled: productFeatures.thinker,
     keybindings: options.keybindings,
@@ -622,6 +629,12 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     stateStore,
     composerDraft,
     interactionFlow,
+    ...(options.daemonConnection
+      ? {
+          sessionOwnership: (sessionId: string) =>
+            options.daemonConnection?.getSessionOwnership(sessionId),
+        }
+      : {}),
     featureFlow,
     queueFlow,
     delegationFlow,
@@ -714,6 +727,13 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     ...(options.auth ? { auth: options.auth } : {}),
     openExternalTarget: options.openExternalTarget,
     interactionFlow,
+    recoverPendingInteractions: (sessionId) => interactionFlow.recover(sessionId),
+    ...(options.daemonConnection
+      ? {
+          sessionOwnership: (sessionId: string) =>
+            options.daemonConnection?.getSessionOwnership(sessionId),
+        }
+      : {}),
     sessionFlow,
     queueFlow,
     composerDraft,
@@ -817,6 +837,14 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
         }),
       );
     },
+    ...(options.daemonConnection
+      ? {
+          onDaemonReconcileNeeded: (listener: () => void) =>
+            options.daemonConnection?.onReconcileNeeded(listener) ?? (() => undefined),
+          sessionOwnership: (sessionId: string) =>
+            options.daemonConnection?.getSessionOwnership(sessionId),
+        }
+      : {}),
   });
   codexHandoffFlow = new TuiCodexHandoffFlow({
     app: options,
@@ -962,7 +990,11 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     // W4 (§4.6): the daemon state read at EVERY projection update; the
     // onChange subscription below triggers the update itself.
     ...(options.daemonConnection
-      ? { daemonConnection: () => options.daemonConnection?.getState() }
+      ? {
+          daemonConnection: () => options.daemonConnection?.getState(),
+          sessionOwnership: (sessionId: string) =>
+            options.daemonConnection?.getSessionOwnership(sessionId),
+        }
       : {}),
     sideConversation: () => sessionFlow.sideConversationSnapshot(),
     sessionState: () => stateStore.snapshot(),

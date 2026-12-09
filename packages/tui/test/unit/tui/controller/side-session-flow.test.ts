@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { TuiSessionFlow } from '../../../../src/tui/controller/session-flow.js';
 import type { TuiSession } from '../../../../src/runtime/port.js';
+import type { TuiSessionOwnership } from '../../../../src/tui/daemon-connection-surface.js';
 import {
   BTW_REJECT_NESTED,
   BTW_REJECT_NO_BOUNDARY,
@@ -21,6 +22,7 @@ function createFlow(options: {
   loadSessionProjection?: ReturnType<typeof vi.fn>;
   activeRunState?: 'running' | 'decision-blocked' | 'terminal' | 'idle';
   hasLiveRun?: boolean;
+  sessionOwnership?: (sessionId: string) => TuiSessionOwnership | undefined;
 }) {
   const records: Record<string, TuiSession> = {
     [PARENT_ID]: { sessionId: PARENT_ID } as TuiSession,
@@ -62,6 +64,7 @@ function createFlow(options: {
     ...(options.omitForkProbe ? {} : { getSessionForkOptions }),
   };
 
+  const recover = vi.fn(async () => undefined);
   const flow = new TuiSessionFlow({
     observability: { recordSideSessionFailure },
     runtime: runtime as never,
@@ -76,7 +79,8 @@ function createFlow(options: {
     } as never,
     stateStore: { dispatch: vi.fn() } as never,
     composerDraft: { discard: vi.fn(async () => undefined) } as never,
-    interactionFlow: { deactivate: vi.fn(), recover: vi.fn(async () => undefined) } as never,
+    interactionFlow: { deactivate: vi.fn(), recover } as never,
+    ...(options.sessionOwnership ? { sessionOwnership: options.sessionOwnership } : {}),
     featureFlow: {
       resetSessionState: vi.fn(),
       refreshSelectedModel: vi.fn(async () => undefined),
@@ -109,6 +113,7 @@ function createFlow(options: {
     onSideSessionOpened,
     onSideSessionClosed,
     onSideConversationChanged,
+    recover,
   };
 }
 
@@ -539,5 +544,44 @@ describe('side conversation failure diagnostics', () => {
       error,
     });
     expect(fixture.deleteSession).toHaveBeenCalledWith(SIDE_ID);
+  });
+});
+
+describe('session activation interaction recovery ownership guard', () => {
+  it('skips interactionFlow.recover when this window is non-master for the opened session', async () => {
+    const fixture = createFlow({
+      current: { sessionId: PARENT_ID },
+      sessionOwnership: (sessionId) => ({
+        sessionId,
+        isMaster: false,
+        otherWindows: 1,
+        pendingDecision: 'questionnaire',
+      }),
+    });
+
+    await fixture.flow.activateSessionById(PARENT_ID);
+    expect(fixture.recover).not.toHaveBeenCalled();
+  });
+
+  it('recovers pending interactions when this window is master or ownership is absent', async () => {
+    const masterFixture = createFlow({
+      current: { sessionId: PARENT_ID },
+      sessionOwnership: (sessionId) => ({
+        sessionId,
+        isMaster: true,
+        otherWindows: 1,
+        pendingDecision: null,
+      }),
+    });
+
+    await masterFixture.flow.activateSessionById(PARENT_ID);
+    expect(masterFixture.recover).toHaveBeenCalledWith(PARENT_ID);
+
+    const embeddedFixture = createFlow({
+      current: { sessionId: PARENT_ID },
+    });
+
+    await embeddedFixture.flow.activateSessionById(PARENT_ID);
+    expect(embeddedFixture.recover).toHaveBeenCalledWith(PARENT_ID);
   });
 });

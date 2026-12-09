@@ -36,7 +36,11 @@ import {
 } from './reply-fallback.js';
 import { serializeQuestionnaireResponseMessage } from './serializer.js';
 import { recoverQuestionnairesOnStartup } from './startup-recovery.js';
-import { isQuestionnaireAgentAllowed, QuestionnaireRequestLifecycle } from './request-lifecycle.js';
+import {
+  emitQuestionnaireDismissed,
+  isQuestionnaireAgentAllowed,
+  QuestionnaireRequestLifecycle,
+} from './request-lifecycle.js';
 import type { QuestionnaireRequestRecord } from './store.js';
 import { GoalQuestionnaireService } from './goal-questionnaire-service.js';
 
@@ -98,7 +102,11 @@ export class LocalQuestionnaireService extends GoalQuestionnaireService {
     const record = await this.requireMutableRecord(input.requestId, input.agentName, 'reply');
     const session = await this.deps.getSessionById(record.sessionId);
     if (!session) {
-      await this.deps.store.delete(record.requestId);
+      const deleted = await this.deps.store.delete(record.requestId);
+      if (deleted && record.status === 'pending') {
+        this.deps.autoReplyScheduler?.cancel(record.requestId);
+        emitQuestionnaireDismissed(this.deps, record, 'dismissed');
+      }
       throw new LocalQuestionnaireError(404, 'SESSION_NOT_FOUND', record.sessionId);
     }
     const currentGoal = await this.deps.resolveGoal?.(record.sessionId);
@@ -234,15 +242,7 @@ export class LocalQuestionnaireService extends GoalQuestionnaireService {
         this.deps.onOwnedActionFailure?.(record.requestId);
       }
     }
-    this.deps.publishGlobalEvent?.({
-      type: 'questionnaire.dismiss',
-      payload: {
-        requestId: record.requestId,
-        sessionId: record.sessionId,
-        agentName: record.agentName,
-        status: 'dismissed',
-      },
-    });
+    emitQuestionnaireDismissed(this.deps, record, 'dismissed');
     // Kick the turn-terminal fan-out so `dispatchApiQueuedTurns` /
     // cron BusyQueue / channel drain all get a chance to promote
     // whatever the user enqueued while the ask_user was pending. The
@@ -316,17 +316,11 @@ export class LocalQuestionnaireService extends GoalQuestionnaireService {
     readonly requestIds: readonly string[];
   }): Promise<void> {
     const deleted = await this.deps.store.deleteUnresolvedForRewind(input);
-    deleted.forEach((record) =>
-      this.deps.publishGlobalEvent?.({
-        type: 'questionnaire.dismiss',
-        payload: {
-          requestId: record.requestId,
-          sessionId: record.sessionId,
-          agentName: record.agentName,
-          status: 'dismissed',
-        },
-      }),
-    );
+    deleted.forEach((record) => emitQuestionnaireDismissed(this.deps, record, 'dismissed'));
+  }
+
+  async supersedePendingOrdinaryForSession(sessionId: string): Promise<boolean> {
+    return this.requestLifecycle.supersedePendingOrdinaryForSession(sessionId);
   }
 
   async get(input: {
@@ -469,10 +463,16 @@ export class LocalQuestionnaireService extends GoalQuestionnaireService {
       record.status === 'pending' &&
       record.createdAt < this.deps.nowMs() - QUESTIONNAIRE_TTL_MS
     ) {
-      await this.deps.store.expirePendingRequest(
+      const expired = await this.deps.store.expirePendingRequest(
         record.requestId,
         this.deps.nowMs() - QUESTIONNAIRE_TTL_MS,
       );
+      if (expired) {
+        if (record.request.purpose === 'goal') {
+          this.deps.autoReplyScheduler?.cancel(record.requestId);
+        }
+        emitQuestionnaireDismissed(this.deps, record, 'dismissed');
+      }
       throw new LocalQuestionnaireError(
         410,
         'QUESTIONNAIRE_NOT_PENDING',

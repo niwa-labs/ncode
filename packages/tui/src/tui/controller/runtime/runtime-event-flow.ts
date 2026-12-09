@@ -46,6 +46,7 @@ import {
   type TuiTerminalNotificationKind,
 } from '../../platform/terminal-notifications.js';
 import { formatTuiActionFailure, tuiErrorDiagnostic } from '../../../user-facing-failure.js';
+import type { TuiSessionOwnership } from '../../daemon-connection-surface.js';
 
 const EVENT_BUS_RECONNECT_BASE_DELAY_MS = 250;
 const EVENT_BUS_RECONNECT_MAX_DELAY_MS = 10_000;
@@ -118,6 +119,9 @@ export interface TuiRuntimeEventFlowOptions {
   /** Interval for the stale-run safety net; `0` disables the timer. */
   readonly staleRunCheckIntervalMs?: number;
   readonly notify?: (kind: TuiTerminalNotificationKind, key: string) => void;
+  /** Fires on daemon reconnect or replay_gap so session state and pending interactions reconcile. */
+  readonly onDaemonReconcileNeeded?: (listener: () => void) => () => void;
+  readonly sessionOwnership?: (sessionId: string) => TuiSessionOwnership | undefined;
 }
 
 export class TuiRuntimeEventFlow {
@@ -148,6 +152,9 @@ export class TuiRuntimeEventFlow {
     | { readonly sessionId: string; readonly turnId: string; readonly firstSeenAtMs: number }
     | undefined;
   private reportedStaleInProcessTurnId: string | undefined;
+  private unsubscribeDaemonReconcile: (() => void) | undefined;
+  private daemonReconcileInFlight: Promise<void> | undefined;
+  private daemonReconcileQueued = false;
 
   constructor(private readonly options: TuiRuntimeEventFlowOptions) {}
 
@@ -183,6 +190,11 @@ export class TuiRuntimeEventFlow {
   start(): void {
     if (this.task || this.options.isStopped()) return;
     this.startStaleRunWatchdog();
+    if (!this.unsubscribeDaemonReconcile && this.options.onDaemonReconcileNeeded) {
+      this.unsubscribeDaemonReconcile = this.options.onDaemonReconcileNeeded(() => {
+        this.scheduleDaemonReconcile();
+      });
+    }
     this.abortController = new AbortController();
     const busController = this.abortController;
     const task = this.consume(busController);
@@ -205,6 +217,9 @@ export class TuiRuntimeEventFlow {
 
   stop(): void {
     this.clearLlmRetry();
+    this.unsubscribeDaemonReconcile?.();
+    this.unsubscribeDaemonReconcile = undefined;
+    this.daemonReconcileQueued = false;
     if (this.staleRunTimer) clearInterval(this.staleRunTimer);
     this.staleRunTimer = undefined;
     this.staleRunGeneration += 1;
@@ -1340,6 +1355,37 @@ export class TuiRuntimeEventFlow {
     ).length;
     if (!shouldNotifyMcodeTurnComplete({ queuedCount, hasActiveRun })) return;
     this.options.notify('turn-complete', `turn-complete:${sessionId}:${event.turnId}`);
+  }
+
+  private scheduleDaemonReconcile(): void {
+    if (this.options.isStopped()) return;
+    if (this.daemonReconcileInFlight) {
+      this.daemonReconcileQueued = true;
+      return;
+    }
+    const run = this.reconcileAfterDaemonEvent()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.daemonReconcileInFlight === run) {
+          this.daemonReconcileInFlight = undefined;
+        }
+        if (this.daemonReconcileQueued && !this.options.isStopped()) {
+          this.daemonReconcileQueued = false;
+          this.scheduleDaemonReconcile();
+        }
+      });
+    this.daemonReconcileInFlight = run;
+  }
+
+  private async reconcileAfterDaemonEvent(): Promise<void> {
+    if (this.options.isStopped()) return;
+    await this.reconcileCurrentSessionFromRuntime().catch(() => false);
+    if (this.options.isStopped()) return;
+    const sessionId = this.options.controller.snapshot().session?.sessionId;
+    if (!sessionId) return;
+    const ownership = this.options.sessionOwnership?.(sessionId);
+    if (ownership?.isMaster === false) return;
+    await this.options.interactionFlow.recover(sessionId).catch(() => undefined);
   }
 
   private async reconcileCurrentSessionFromRuntime(): Promise<boolean> {

@@ -2,6 +2,7 @@ import { QUESTIONNAIRE_TTL_MS } from '@mavis/shared/questionnaire';
 
 import type { LocalQuestionnaireServiceDeps, QuestionnaireRecoveryStats } from './contracts.js';
 import { emitQuestionnaireAsk } from './ask-delivery.js';
+import { emitQuestionnaireDismissed } from './request-lifecycle.js';
 import type { QuestionnaireRequestRecord } from './store.js';
 
 interface StartupInjectReplyResult {
@@ -28,7 +29,17 @@ export async function recoverQuestionnairesOnStartup(input: {
 }): Promise<QuestionnaireRecoveryStats> {
   const { deps } = input;
   const ttlMs = input.ttlMs ?? QUESTIONNAIRE_TTL_MS;
-  const expired = await deps.store.expirePendingOlderThan(deps.nowMs() - ttlMs);
+  const cutoff = deps.nowMs() - ttlMs;
+  let expired = 0;
+  if (deps.store.expirePendingOlderThanRecords) {
+    const expiredRecords = await deps.store.expirePendingOlderThanRecords(cutoff);
+    expired = expiredRecords.length;
+    for (const record of expiredRecords) {
+      emitQuestionnaireDismissed(deps, record, 'dismissed');
+    }
+  } else {
+    expired = await deps.store.expirePendingOlderThan(cutoff);
+  }
   let reinjected = 0;
   for (const record of await deps.store.findAnsweredPendingInject()) {
     if (!record.replyPayload || record.request.purpose === 'goal') continue;

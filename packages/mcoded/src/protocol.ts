@@ -236,6 +236,19 @@ export interface HelloData {
 	features?: string[];
 }
 
+/**
+ * Notice frame pushed by the daemon to every attached window of a session
+ * whenever ownership, sibling window count, or pending decision state changes.
+ */
+export interface SessionOwnershipNotice {
+	readonly type: 'notice';
+	readonly kind: 'session-ownership';
+	readonly sessionId: string;
+	readonly isMaster: boolean;
+	readonly otherWindows: number;
+	readonly pendingDecision: 'permission' | 'questionnaire' | null;
+}
+
 /** Daemon → client frames (JSONL). */
 export type ServerFrame =
 	| { type: 'response'; id?: string; command: ClientCommandName; success: true; data?: unknown }
@@ -272,12 +285,34 @@ export type ServerFrame =
 			resumable?: boolean;
 			error?: string;
 	  }
+	/** Per-session master/non-master ownership and pending decision notice. */
+	| SessionOwnershipNotice
 	/** Non-intrusive status for the window's status line (arch §4.3.3). */
 	| { type: 'notice'; kind: string; sessionId?: string; [extra: string]: unknown }
 	/** Heartbeat answer. */
 	| { type: 'pong'; id?: string }
 	/** Sent immediately before the daemon closes the connection. */
 	| { type: 'bye'; reason?: string };
+
+/** Any `notice` frame pushed by the daemon. */
+export type McodedNoticeFrame = Extract<ServerFrame, { type: 'notice' }>;
+
+/** Runtime guard narrowing a {@link McodedNoticeFrame} to {@link SessionOwnershipNotice}. */
+export function isSessionOwnershipNotice(
+	frame: McodedNoticeFrame,
+): frame is SessionOwnershipNotice {
+	if (frame.kind !== 'session-ownership') return false;
+	const candidate = frame as Partial<SessionOwnershipNotice>;
+	return (
+		typeof candidate.sessionId === 'string' &&
+		candidate.sessionId.length > 0 &&
+		typeof candidate.isMaster === 'boolean' &&
+		typeof candidate.otherWindows === 'number' &&
+		(candidate.pendingDecision === 'permission' ||
+			candidate.pendingDecision === 'questionnaire' ||
+			candidate.pendingDecision === null)
+	);
+}
 
 /**
  * Stable machine-readable failure reasons of `response` frames with

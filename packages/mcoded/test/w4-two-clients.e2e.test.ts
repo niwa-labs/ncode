@@ -35,7 +35,9 @@ import {
 	MCODED_TOKEN_BASENAME,
 	McodedClient,
 	McodedDaemon,
+	isSessionOwnershipNotice,
 	type McodedClientState,
+	type SessionOwnershipNotice,
 } from '../src/index.js';
 import { CliBridge } from '../src/cli-bridge.js';
 import { EchoRuntimeAdapter } from '../src/runtime-adapter.js';
@@ -366,6 +368,63 @@ describe('W4 e2e: two windows on one daemon (§4.5)', () => {
 			stopB();
 			a.close();
 			b.close();
+		} finally {
+			await daemon.shutdown();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('delivers session-ownership notices via McodedClient.onNotice across master transfer, pending decisions, and disconnect fallback', { timeout: 30_000 }, async () => {
+		const cli = makeFakeCliService();
+		const events = makeGlobalEventSource();
+		const daemon = await startDaemon(root, cli, events);
+		try {
+			const a = windowClient(daemon.socketPath, 'win-a', root);
+			const b = windowClient(daemon.socketPath, 'win-b', root);
+			const aNotices: SessionOwnershipNotice[] = [];
+			const bNotices: SessionOwnershipNotice[] = [];
+			a.onNotice((frame) => {
+				if (isSessionOwnershipNotice(frame)) aNotices.push(frame);
+			});
+			b.onNotice((frame) => {
+				if (isSessionOwnershipNotice(frame)) bNotices.push(frame);
+			});
+			await a.connect();
+			await b.connect();
+			await a.sessionAttach('s-own');
+			await b.sessionAttach('s-own');
+
+			// A opens a turn stream → A is master, B is non-master.
+			await a.openStream('sendMessage', [{ id: 's-own', content: 'turn 1' }]);
+			await eventually(() => bNotices.at(-1)?.isMaster === false && bNotices.at(-1)?.otherWindows === 1);
+			expect(aNotices.at(-1)).toMatchObject({
+				sessionId: 's-own',
+				isMaster: true,
+				otherWindows: 1,
+				pendingDecision: null,
+			});
+
+			// Questionnaire ask arrives → B learns pendingDecision via notice even without receiving the ask push.
+			events.push({
+				type: 'questionnaire.ask',
+				payload: { requestId: 'q-e2e', sessionId: 's-own', request: { id: 'q-e2e' } },
+			});
+			await eventually(() => bNotices.at(-1)?.pendingDecision === 'questionnaire');
+			events.push({
+				type: 'questionnaire.dismiss',
+				payload: { requestId: 'q-e2e', sessionId: 's-own', status: 'answered' },
+			});
+			await eventually(() => bNotices.at(-1)?.pendingDecision === null);
+
+			// B opens a turn stream → master transfers from A to B.
+			await b.openStream('sendMessage', [{ id: 's-own', content: 'turn 2' }]);
+			await eventually(() => bNotices.at(-1)?.isMaster === true && aNotices.at(-1)?.isMaster === false);
+
+			// B disconnects → A falls back to master with otherWindows = 0.
+			b.close();
+			await eventually(() => aNotices.at(-1)?.isMaster === true && aNotices.at(-1)?.otherWindows === 0);
+
+			a.close();
 		} finally {
 			await daemon.shutdown();
 			rmSync(root, { recursive: true, force: true });

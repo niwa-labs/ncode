@@ -63,6 +63,7 @@ import {
   MCODED_LOG_DIR_BASENAME,
   acquireFileLock,
   helloDaemon,
+  isSessionOwnershipNotice,
   openDaemonLogFd,
   isPidAlive,
   MCODED_LOCK_BASENAME,
@@ -92,6 +93,14 @@ const log = createLogger('mcode:rpc');
 
 /** The connection state the window's status line renders. */
 export type { McodedClientState };
+
+/** Latest daemon-reported ownership state for one attached session. */
+export interface RemoteSessionOwnership {
+  readonly sessionId: string;
+  readonly isMaster: boolean;
+  readonly otherWindows: number;
+  readonly pendingDecision?: 'permission' | 'questionnaire' | null;
+}
 
 /** Seams of the auto-spawn hook (tests inject every side effect). */
 export interface DaemonSpawnSeams {
@@ -401,6 +410,10 @@ export class TuiRemoteCliService {
   private readonly askSessions = new Map<string, string>();
   /** Sessions this window VIEWED — the re-attach set after a replay gap. */
   private readonly attachedSessions = new Set<string>();
+  /** Latest daemon-reported ownership per attached session (`session-ownership` notices). */
+  private readonly ownershipBySession = new Map<string, RemoteSessionOwnership>();
+  private readonly ownershipListeners: Array<(ownership: RemoteSessionOwnership) => void> = [];
+  private readonly reconcileListeners: Array<() => void> = [];
   /** Bounded wait for the client's reconnect during a turn reattach. */
   private readonly reattachReadyMs: number;
   /** Backoff sleep between reattach attempts (tests inject a clock). */
@@ -418,13 +431,62 @@ export class TuiRemoteCliService {
     this.remote = remote;
     this.reattachReadyMs = options.reattachReadyMs ?? REATTACH_READY_MS;
     this.reattachSleep = options.reattachSleep ?? delayWithAbort;
+    this.client.onStateChange?.((state) => {
+      if (state === 'reconnecting' || state === 'disconnected' || state === 'closed') {
+        this.ownershipBySession.clear();
+      }
+    });
+    this.client.onNotice?.((frame) => {
+      if (!isSessionOwnershipNotice(frame)) return;
+      const ownership: RemoteSessionOwnership = {
+        sessionId: frame.sessionId,
+        isMaster: frame.isMaster,
+        otherWindows: frame.otherWindows,
+        pendingDecision: frame.pendingDecision,
+      };
+      this.ownershipBySession.set(ownership.sessionId, ownership);
+      this.emitSessionOwnershipChange(ownership);
+    });
     this.client.onReconnected(() => {
+      // Clear stale cached ownership before re-attached sessions elicit fresh
+      // `session-ownership` notices from the daemon.
+      this.ownershipBySession.clear();
       void this.refreshGoalEnabled();
       // Reconnect (§4.6.3): the client re-attaches its held attachments and
       // re-subscribes; the wrapper refreshes its derived state so the reply
       // map and the sync snapshot stay honest for the new daemon life.
       void this.refreshSnapshot();
+      this.emitReconcileNeeded();
     });
+  }
+
+  /** Latest daemon-reported ownership for `sessionId`, if known. */
+  sessionOwnership(sessionId: string): RemoteSessionOwnership | undefined {
+    return this.ownershipBySession.get(sessionId);
+  }
+
+  /** Subscribe to daemon `session-ownership` notice updates. */
+  onSessionOwnershipChange(
+    listener: (ownership: RemoteSessionOwnership) => void,
+  ): () => void {
+    this.ownershipListeners.push(listener);
+    return () => {
+      const index = this.ownershipListeners.indexOf(listener);
+      if (index >= 0) this.ownershipListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Subscribe to reconnect / replay-gap reconciliation triggers so the TUI can
+   * re-fetch active session state and pending interactions (permissions and
+   * questionnaires) after a missed window.
+   */
+  onReconcileNeeded(listener: () => void): () => void {
+    this.reconcileListeners.push(listener);
+    return () => {
+      const index = this.reconcileListeners.indexOf(listener);
+      if (index >= 0) this.reconcileListeners.splice(index, 1);
+    };
   }
 
   /** Cache the sync flag at connect and on every reconnect (honest snapshot). */
@@ -533,18 +595,26 @@ export class TuiRemoteCliService {
         if (signal?.aborted) subscription.stop();
       }
     })();
-    signal?.addEventListener('abort', () => subscription.stop(), { once: true });
+    let stopped = false;
+    const stop = (): void => {
+      stopped = true;
+      subscription.stop();
+    };
+    signal?.addEventListener('abort', stop, { once: true });
     // §4.6.3: a replay gap (event window evicted / previous daemon life)
-    // means this window may have MISSED asks — refresh the snapshot (and
-    // re-attach every viewed session) so nothing is silently invisible.
-    void subscription.gapped.then(() => {
+    // means this window may have MISSED asks — refresh the snapshot, re-attach
+    // every viewed session, and signal full TUI reconciliation.
+    void subscription.gapped.then((gap) => {
+      if (gap === undefined || stopped || signal?.aborted) return;
+      this.ownershipBySession.clear();
       void this.refreshSnapshot();
       for (const sessionId of this.attachedSessions) void this.attachBestEffort(sessionId);
+      this.emitReconcileNeeded();
     });
     return {
       events: iterator,
       gapped: subscription.gapped,
-      stop: () => subscription.stop(),
+      stop,
       [Symbol.asyncIterator]: () => iterator,
     };
   }
@@ -675,6 +745,29 @@ export class TuiRemoteCliService {
       await this.listPendingPermissions({});
     } catch {
       // Same honesty: a failed refresh is retried by the next trigger.
+    }
+  }
+
+  private emitSessionOwnershipChange(ownership: RemoteSessionOwnership): void {
+    for (const listener of [...this.ownershipListeners]) {
+      try {
+        listener(ownership);
+      } catch (error) {
+        log.warn('session-ownership-listener-failed', {
+          sessionId: ownership.sessionId,
+          err: error,
+        });
+      }
+    }
+  }
+
+  private emitReconcileNeeded(): void {
+    for (const listener of [...this.reconcileListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        log.warn('reconcile-needed-listener-failed', { err: error });
+      }
     }
   }
 
@@ -1155,6 +1248,12 @@ export interface RemoteRuntimeHost {
   /** Honest connection state for the status line (`reconnecting` ≠ spinner). */
   connectionState(): McodedClientState;
   onConnectionStateChange(listener: (state: McodedClientState) => void): () => void;
+  /** Latest daemon-reported ownership state for an attached session. */
+  sessionOwnership(sessionId: string): RemoteSessionOwnership | undefined;
+  /** Subscribe to daemon `session-ownership` notice updates. */
+  onSessionOwnershipChange(listener: (ownership: RemoteSessionOwnership) => void): () => void;
+  /** Subscribe to reconnect / replay-gap reconciliation triggers. */
+  onReconcileNeeded(listener: () => void): () => void;
   readonly clientInstanceId: string;
   readonly socketPath: string;
 }
@@ -1308,6 +1407,9 @@ export async function createRemoteRuntimeHost(
     },
     connectionState: () => client.connectionState,
     onConnectionStateChange: (listener) => client.onStateChange(listener),
+    sessionOwnership: (sessionId) => tuiCli.sessionOwnership(sessionId),
+    onSessionOwnershipChange: (listener) => tuiCli.onSessionOwnershipChange(listener),
+    onReconcileNeeded: (listener) => tuiCli.onReconcileNeeded(listener),
     clientInstanceId,
     socketPath: clientOptions.socketPath,
   };
