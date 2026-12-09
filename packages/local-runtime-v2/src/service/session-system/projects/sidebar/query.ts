@@ -1,6 +1,6 @@
 import { listInternalDefaultRootIds } from '../../shared/internal-default-roots.js';
 import { projectListActivityExpression } from '../repo/activity.js';
-import { and, asc, desc, eq, getTableColumns, gt, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists as sqlExists, getTableColumns, sql } from 'drizzle-orm';
 import type { AppDb } from '../../../../infra/db/client.js';
 import { projectListPositionExpression } from '../../shared/project-list-position.js';
 import { sessions as s } from '../../../../infra/db/schema/sessions.js';
@@ -60,6 +60,13 @@ export class SidebarQueryService {
     const last = readCursor(input.cursor, q, 'projects');
     return this.db.transaction((tx) => {
       const count = tx.$count(s, and(eq(s.projectId, p.projectId), sidebarPredicate(q)));
+      const hasMatchingSession = sqlExists(
+        tx
+          .select({ id: s.sessionId })
+          .from(s)
+          .where(and(eq(s.projectId, p.projectId), sidebarPredicate(q)))
+          .limit(1),
+      );
       // Preview/count still exclude pinned sessions through sidebarPredicate.
       const isListedProject = listedProjectPredicate(tx, {
         internalRootIds: q.internalRootIds,
@@ -76,7 +83,7 @@ export class SidebarQueryService {
         .where(
           and(
             sidebarProjectPredicate(q),
-            hasFilters ? gt(count, 0) : isListedProject,
+            hasFilters ? hasMatchingSession : isListedProject,
             tupleAfter(
               [
                 sql`${p.pinned}`,
@@ -146,7 +153,7 @@ export class SidebarQueryService {
             and(
               eq(p.projectKind, 'default'),
               sidebarProjectPredicate(q),
-              hasFilters ? gt(count, 0) : isListedProject,
+              hasFilters ? hasMatchingSession : isListedProject,
             ),
           )
           .get();
@@ -156,32 +163,23 @@ export class SidebarQueryService {
       );
       const ids = [...page, ...extraRows].map((r) => r.project.projectId);
       const previews = new Map<number, SidebarEntry[]>();
-      if (ids.length) {
-        const ranked = tx.$with('sidebar_ranked').as(
-          tx
-            .select({
-              id: s.sessionId,
-              rank: sql<number>`row_number() OVER (PARTITION BY ${s.projectId} ORDER BY ${s.updatedAtMs} DESC, ${s.createdAtMs} DESC, ${s.sessionId} ASC)`.as(
-                'preview_rank',
-              ),
-            })
-            .from(s)
-            .innerJoin(p, eq(s.projectId, p.projectId))
-            .where(and(inArray(s.projectId, ids), sidebarPredicate(q))),
-        );
+      // Query each visible project's top preview slice individually inside this read transaction so
+      // SQLite seeks `idx_ncode_sessions_project_root_recency_v1` directly with `LIMIT` instead of
+      // scanning all root sessions through a window CTE when `sqlite_stat1` is absent.
+      for (const projectId of ids) {
         const entries = tx
-          .with(ranked)
-          .select({ record: s, project: p, done: isDone, rank: ranked.rank })
-          .from(ranked)
-          .innerJoin(s, eq(s.sessionId, ranked.id))
+          .select({ record: s, project: p, done: isDone })
+          .from(s)
           .innerJoin(p, eq(p.projectId, s.projectId))
-          .where(lte(ranked.rank, sessionLimit + 1))
-          .orderBy(asc(ranked.rank))
+          .where(and(eq(s.projectId, projectId), sidebarPredicate(q)))
+          .orderBy(desc(s.updatedAtMs), desc(s.createdAtMs), asc(s.sessionId))
+          .limit(sessionLimit + 1)
           .all();
-        for (const row of entries) {
-          const list = previews.get(row.project.projectId) ?? [];
-          list.push(entry(row, q));
-          previews.set(row.project.projectId, list);
+        if (entries.length) {
+          previews.set(
+            projectId,
+            entries.map((row) => entry(row, q)),
+          );
         }
       }
       const groups: SidebarGroup[] = [...page, ...extraRows].map((row) => {

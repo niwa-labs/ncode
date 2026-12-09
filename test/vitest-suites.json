@@ -241,6 +241,7 @@
       "packages/local-runtime-v2/src/service/session-system/messages/history/history-event-log.test.ts",
       "packages/local-runtime-v2/src/service/session-system/messages/history/mutation/session-turn-history-mutation.test.ts",
       "packages/local-runtime-v2/src/service/session-system/messages/repo/readiness.test.ts",
+      "packages/local-runtime-v2/src/service/session-system/projects/sidebar/query.test.ts",
       "packages/harness/src/agent-host/assembly/payload/local-turn-payload-transform.test.ts",
       "packages/harness/src/agent-host/assembly/local-turn-plugin-capabilities.test.ts",
       "packages/harness/src/agent-host/assembly/skill-preload.test.ts",

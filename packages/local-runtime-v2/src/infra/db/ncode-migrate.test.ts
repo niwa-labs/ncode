@@ -43,6 +43,14 @@ function ncodeIds(database: DatabaseClient): string[] {
     .map((row) => (row as { id: string }).id);
 }
 
+function hasIndex(database: DatabaseClient, name: string): boolean {
+  return Boolean(
+    database.rawDb
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get(name),
+  );
+}
+
 function hasFailureReason(database: DatabaseClient): boolean {
   return Boolean(
     database.rawDb
@@ -109,11 +117,16 @@ describe('Ncode fork migrations', () => {
 
     const first = await initializeDatabase({ database, dataDir });
     expect(first.pendingVersions).toEqual(ALL_MIGRATIONS.map((migration) => migration.version));
-    expect(first.pendingNcodeMigrations).toEqual(['0001_add_turn_failure_reason']);
+    expect(first.pendingNcodeMigrations).toEqual([
+      '0001_add_turn_failure_reason',
+      '0002_add_sidebar_query_indexes',
+    ]);
     expect(Math.max(...upstreamVersions(database))).toBe(76);
     expect(upstreamVersions(database)).not.toContain(19);
     expect(ncodeIds(database)).toEqual(NCODE_MIGRATIONS.map((migration) => migration.id));
     expect(hasFailureReason(database)).toBe(true);
+    expect(hasIndex(database, 'idx_ncode_projects_sidebar_position_v1')).toBe(true);
+    expect(hasIndex(database, 'idx_ncode_sessions_project_root_recency_v1')).toBe(true);
 
     const second = await initializeDatabase({ database, dataDir });
     expect(second.pendingVersions).toEqual([]);
@@ -138,10 +151,15 @@ describe('Ncode fork migrations', () => {
     const result = await initializeDatabase({ database, dataDir });
 
     expect(result.pendingVersions).toEqual([]);
-    expect(result.pendingNcodeMigrations).toEqual(['0001_add_turn_failure_reason']);
+    expect(result.pendingNcodeMigrations).toEqual([
+      '0001_add_turn_failure_reason',
+      '0002_add_sidebar_query_indexes',
+    ]);
     expect(result.backup.created).toBe(true);
     expect(await backupCount(dataDir)).toBe(1);
     expect(hasFailureReason(database)).toBe(true);
+    expect(hasIndex(database, 'idx_ncode_projects_sidebar_position_v1')).toBe(true);
+    expect(hasIndex(database, 'idx_ncode_sessions_project_root_recency_v1')).toBe(true);
     expect(upstreamVersions(database).filter((version) => version > 76)).toHaveLength(17);
     expect(
       database.rawDb.prepare('SELECT body FROM local_runtime_v2_future_published_scopes').all(),
@@ -155,8 +173,56 @@ describe('Ncode fork migrations', () => {
 
     await initializeDatabase({ database, dataDir });
 
-    expect(ncodeIds(database)).toEqual(['0001_add_turn_failure_reason']);
+    expect(ncodeIds(database)).toEqual([
+      '0001_add_turn_failure_reason',
+      '0002_add_sidebar_query_indexes',
+    ]);
     expect(hasFailureReason(database)).toBe(true);
+  });
+
+  it('accepts sidebar indexes that already exist and supports legacy inserts without listed_at_ms', async () => {
+    const { database, dataDir } = await openDatabase();
+    runMigrations(database.rawDb, ALL_MIGRATIONS);
+    database.rawDb.exec(`
+      CREATE INDEX idx_ncode_projects_sidebar_position_v1
+      ON local_runtime_projects(
+        hidden,
+        pinned DESC,
+        order_index ASC,
+        COALESCE(listed_at_ms, created_at_ms) DESC,
+        project_id ASC
+      );
+      CREATE INDEX idx_ncode_sessions_project_root_recency_v1
+      ON local_runtime_sessions(
+        project_id,
+        archived,
+        updated_at_ms DESC,
+        created_at_ms DESC,
+        session_id ASC
+      )
+      WHERE columnar_version = 3 AND parent_session_id IS NULL;
+    `);
+
+    await initializeDatabase({ database, dataDir });
+
+    expect(ncodeIds(database)).toEqual(NCODE_MIGRATIONS.map((migration) => migration.id));
+    expect(hasIndex(database, 'idx_ncode_projects_sidebar_position_v1')).toBe(true);
+    expect(hasIndex(database, 'idx_ncode_sessions_project_root_recency_v1')).toBe(true);
+
+    // Simulate an older MCode build inserting a project row without setting `listed_at_ms`.
+    database.rawDb
+      .prepare(
+        `INSERT INTO local_runtime_projects (project_kind, workspace_dir, created_at_ms, updated_at_ms)
+         VALUES ('workspace', '/tmp/legacy-writer-workspace', 1000, 1000)`,
+      )
+      .run();
+    const row = database.rawDb
+      .prepare(
+        `SELECT COALESCE(listed_at_ms, created_at_ms) AS pos FROM local_runtime_projects
+         WHERE workspace_dir = '/tmp/legacy-writer-workspace'`,
+      )
+      .get() as { pos: number };
+    expect(row.pos).toBe(1000);
   });
 
   it('keeps fork columns when later upstream migrations run after them', async () => {
