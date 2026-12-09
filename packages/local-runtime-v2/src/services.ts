@@ -900,6 +900,7 @@ export async function createRuntimeServices(
     plugin: owners.plugin,
     turnSystem: owners.turnSystem,
   });
+  const peripheralBackgroundTasks = options.compatibility.peripherals?.backgroundTasks;
   const bunny = composeBunnyUnlessUnavailable(
     {
       options: {
@@ -908,7 +909,19 @@ export async function createRuntimeServices(
         bunnyDb,
         userInputTurns: lateBunny.userInputTurns,
         mayCoordinate: lateBunny.mayCoordinate,
-        backgroundTasks: undefined as any,
+        ...(peripheralBackgroundTasks
+          ? {
+              backgroundTasks: {
+                list: async (query: {
+                  ownerSessionId: string;
+                  statuses: 'running'[];
+                  limit: number;
+                }) => ({
+                  items: await peripheralBackgroundTasks.list(query),
+                }),
+              },
+            }
+          : {}),
         bindClosedTaskBackgroundRoute: () => {},
       } as any,
       sessionSystem,

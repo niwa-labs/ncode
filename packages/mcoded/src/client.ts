@@ -515,7 +515,7 @@ export class McodedClient {
 			type: 'call',
 			id: 'pending',
 			method,
-			params,
+			params: trimTrailingUndefined(params),
 		});
 		return response as Awaited<ReturnType<CliService[M]>>;
 	}
@@ -532,7 +532,12 @@ export class McodedClient {
 	): Promise<Awaited<ReturnType<CliService[M]>>> {
 		this.assertReady();
 		this.requireFeature('call');
-		const response = await this.request(id, { type: 'call', id, method, params });
+		const response = await this.request(id, {
+			type: 'call',
+			id,
+			method,
+			params: trimTrailingUndefined(params),
+		});
 		return response as Awaited<ReturnType<CliService[M]>>;
 	}
 
@@ -1999,4 +2004,15 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['listArtifacts']>>> {
 		return this.invoke('listArtifacts', ...params);
 	}
+}
+
+/**
+ * Strip trailing `undefined` entries from positional RPC params before JSON
+ * serialization so optional arguments remain omitted instead of becoming `null`
+ * on the wire (which bypasses JS default parameters on the daemon side).
+ */
+function trimTrailingUndefined(params: readonly unknown[]): unknown[] {
+	let end = params.length;
+	while (end > 0 && params[end - 1] === undefined) end -= 1;
+	return end === params.length ? [...params] : params.slice(0, end);
 }

@@ -426,6 +426,7 @@ interface SpaceContextToolOptions {
   readonly worklines: BunnyWorklineService;
   readonly assignments: AssignmentService;
   readonly requireCaller: (id: string) => Promise<void>;
+  readonly logger?: PluginServiceLogger;
 }
 
 /**
@@ -487,7 +488,15 @@ function spaceContextTools(
       });
       options.written(id, { summary: written.summary, revision: written.revision });
       if (!written.changed) return { revision: written.revision, changed: false };
-      const openTasks = await openSpaceTasks(options.assignments, id);
+      let openTasks: Awaited<ReturnType<typeof openSpaceTasks>> = [];
+      try {
+        openTasks = await openSpaceTasks(options.assignments, id);
+      } catch (error) {
+        options.logger?.warn?.(
+          { spaceId: id, error: error instanceof Error ? error.message : String(error) },
+          'Failed to list open tasks after writing space context',
+        );
+      }
       return openTasks.length
         ? { revision: written.revision, changed: true, openTasks, hint: SPACE_CONTEXT_NOTICE_HINT }
         : { revision: written.revision, changed: true, openTasks };
@@ -1058,7 +1067,8 @@ export function composeBunnyOwners(
       facts: createAssignmentFacts({
         sessions: sessionSystem,
         inspection: owners.turnSystem.inspection,
-        ...options.compatibility.peripherals,
+        permissions: options.compatibility.peripherals.permissions,
+        questionnaires: options.compatibility.peripherals.questionnaires,
         ...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
       }),
       events: options.eventBus,
@@ -1120,6 +1130,7 @@ export function composeBunnyOwners(
       worklines,
       assignments: assignments.service,
       requireCaller: requireBunnyCaller,
+      logger,
     }),
     ...assignmentTools(assignments.service, {
       dispatched: ({ callerSessionId }) => {

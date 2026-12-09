@@ -429,6 +429,7 @@ const mocked = vi.hoisted(() => {
     agentHostOptions: undefined as Record<string, unknown> | undefined,
     sessionTitleOptions: undefined as Record<string, unknown> | undefined,
     sessionOptions: undefined as Record<string, unknown> | undefined,
+    bunnyOptions: undefined as Record<string, unknown> | undefined,
     sessionApplicationOptions: undefined as Record<string, unknown> | undefined,
     conversationApplicationOptions: undefined as
       | Record<string, unknown>
@@ -668,22 +669,28 @@ const noopLogger = {
 
 vi.mock("./application/session/bunny-availability.js", () => ({
   composeBunnyUnlessUnavailable: (
-    input: { owners: { miniAppComposition: { ready: () => Promise<void> } } },
+    input: {
+      options?: Record<string, unknown>;
+      owners: { miniAppComposition: { ready: () => Promise<void> } };
+    },
     _files: unknown,
     close: () => Promise<void>,
-  ) => ({
-    services: {},
-    ready: () => input.owners.miniAppComposition.ready(),
-    recoverAssignments: async () => undefined,
-    recovery: (lifecycle: { close?: () => Promise<void> }, beginClose?: () => void) => ({
-      close: async () => {
-        beginClose?.();
-        await close();
-        await lifecycle.close?.();
-      },
-      startStartupRecovery: () => Promise.resolve(),
-    }),
-  }),
+  ) => {
+    mocked.bunnyOptions = input.options;
+    return {
+      services: {},
+      ready: () => input.owners.miniAppComposition.ready(),
+      recoverAssignments: async () => undefined,
+      recovery: (lifecycle: { close?: () => Promise<void> }, beginClose?: () => void) => ({
+        close: async () => {
+          beginClose?.();
+          await close();
+          await lifecycle.close?.();
+        },
+        startStartupRecovery: () => Promise.resolve(),
+      }),
+    };
+  },
 }));
 
 vi.mock("./service/session-system/index.js", async (importOriginal) => {
@@ -4625,5 +4632,146 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
     } finally {
       await services.close();
     }
+  });
+
+  it("adapts peripherals.backgroundTasks array responses into { items } for Bunny assignment facts", async () => {
+    const compatibility = defaultCompatibility();
+    const listTasks = vi.fn(async () => [
+      { kind: "bash", metadata: { executionMode: "managed_foreground" } },
+      { kind: "subagent", metadata: {} },
+    ]);
+    compatibility.peripherals = {
+      ...compatibility.peripherals,
+      backgroundTasks: { list: listTasks },
+    } as never;
+
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data/bunny-bg-adapter",
+      logger: noopLogger,
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility,
+      agentService: localAgentService,
+    });
+
+    try {
+      const bunnyBg = mocked.bunnyOptions?.["backgroundTasks"] as
+        | {
+            list(query: {
+              ownerSessionId: string;
+              statuses: "running"[];
+              limit: number;
+            }): Promise<{ items: readonly { kind?: string; metadata?: Record<string, unknown> }[] }>;
+          }
+        | undefined;
+      expect(bunnyBg).toBeDefined();
+      const result = await bunnyBg!.list({
+        ownerSessionId: "task-1",
+        statuses: ["running"],
+        limit: 20,
+      });
+      expect(listTasks).toHaveBeenCalledWith({
+        ownerSessionId: "task-1",
+        statuses: ["running"],
+        limit: 20,
+      });
+      expect(result).toEqual({
+        items: [
+          { kind: "bash", metadata: { executionMode: "managed_foreground" } },
+          { kind: "subagent", metadata: {} },
+        ],
+      });
+    } finally {
+      await services.close();
+    }
+  });
+
+  it("evaluates assignment background status safely for both { items } and bare array ports", async () => {
+    const { createAssignmentFacts } = await import(
+      "./service/assignment/orchestration/status.service.js"
+    );
+    const baseSession = {
+      sessionId: "task-1",
+      agentName: "mavis",
+      workspaceDir: "/repo",
+      runtime: "pi-agent" as const,
+      sessionType: "branch" as const,
+      sessionKind: "task" as const,
+      archived: false,
+      status: "idle" as const,
+      createdAtMs: 1,
+      updatedAtMs: 2,
+    };
+    const makeFacts = (list: () => Promise<unknown>) =>
+      createAssignmentFacts({
+        sessions: {
+          queue: { repository: { listPendingSessionIds: async () => [] } },
+          repositories: {
+            sessions: { get: async () => baseSession },
+            messages: { listTurn: async () => [], resolveTurnSource: async () => undefined },
+          },
+        } as never,
+        inspection: {
+          latestTurnActivity: async () => ({
+            turnId: "turn-1",
+            acceptedAtMs: 10,
+            completedAtMs: 20,
+          }),
+        } as never,
+        permissions: { listPending: async () => [] },
+        questionnaires: { getPending: async () => undefined },
+        backgroundTasks: { list: list as never },
+      });
+
+    const withBareArrayEmpty = makeFacts(async () => []);
+    await expect(withBareArrayEmpty.hasRunningBackgroundTask?.("task-1")).resolves.toBe(false);
+    await expect(withBareArrayEmpty.status(baseSession)).resolves.toMatchObject({
+      state: "completed",
+    });
+
+    const withBareArrayRunning = makeFacts(async () => [
+      { kind: "bash", metadata: { executionMode: "managed_foreground" } },
+      { kind: "subagent" },
+    ]);
+    await expect(withBareArrayRunning.hasRunningBackgroundTask?.("task-1")).resolves.toBe(true);
+    await expect(withBareArrayRunning.status(baseSession)).resolves.toMatchObject({
+      state: "running",
+    });
+
+    const withWrappedForegroundOnly = makeFacts(async () => ({
+      items: [{ kind: "bash", metadata: { executionMode: "managed_foreground" } }],
+    }));
+    await expect(withWrappedForegroundOnly.hasRunningBackgroundTask?.("task-1")).resolves.toBe(
+      false,
+    );
+  });
+
+  it("treats null limit from legacy RPC as default in CliService.listDispatchedTaskSessions", async () => {
+    const { CliService } = await import("./local/cli-service.js");
+    const { listDispatchedTasks } = await import("./service/assignment/dispatched-tasks.js");
+    const cli = new CliService({
+      application: {} as never,
+      assignments: {
+        list: async () => [],
+        assignerSessionOf: async () => undefined,
+        listDispatched: (assignerSessionIds, limit) =>
+          listDispatchedTasks(
+            {
+              tasks: { list: async () => [] },
+              sessions: { get: async () => undefined },
+            },
+            assignerSessionIds,
+            limit,
+          ),
+      },
+    });
+
+    await expect(
+      cli.listDispatchedTaskSessions(["bunny-root"], null as unknown as number),
+    ).resolves.toEqual([]);
+    await expect(cli.listDispatchedTaskSessions(["bunny-root"], -1)).rejects.toThrow(
+      "Invalid assignment limit",
+    );
   });
 });

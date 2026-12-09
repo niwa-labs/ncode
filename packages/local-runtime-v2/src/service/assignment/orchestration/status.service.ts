@@ -174,11 +174,12 @@ async function hasBackgroundWork(
   background: NonNullable<AssignmentStatusOptions['backgroundTasks']>,
   sessionId: string,
 ): Promise<boolean> {
-  const { items } = await background.list({
+  const result = await background.list({
     ownerSessionId: sessionId,
     statuses: ['running'],
     limit: BACKGROUND_SCAN_LIMIT,
   });
+  const items = Array.isArray(result) ? result : (result?.items ?? []);
   return items.some(
     (task) => !(task.kind === 'bash' && task.metadata?.executionMode === 'managed_foreground'),
   );

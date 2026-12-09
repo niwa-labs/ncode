@@ -107,6 +107,7 @@ export function makeFakeCliService(): FakeCliService {
 			return (async function* () {})();
 		}),
 		abortSession: vi.fn(asyncRecord('abortSession', { success: true })),
+		listDispatchedTaskSessions: vi.fn(asyncRecord('listDispatchedTaskSessions', [])),
 		// daemon.status seam
 		getSessionPublishStaleSessions: vi.fn(() => [] as readonly string[]),
 	};

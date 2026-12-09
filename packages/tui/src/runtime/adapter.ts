@@ -482,7 +482,10 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     return this.cliService.listBunnyOpenAssignments(BUNNY_TUI_AGENT_NAME, limit);
   }
   async listDispatchedTaskSessions(query: TuiDispatchedTaskQuery): Promise<readonly TuiDispatchedTaskSession[]> {
-    const tasks = await this.cliService.listDispatchedTaskSessions(query.assignerSessionIds, query.limit);
+    const tasks =
+      query.limit === undefined
+        ? await this.cliService.listDispatchedTaskSessions(query.assignerSessionIds)
+        : await this.cliService.listDispatchedTaskSessions(query.assignerSessionIds, query.limit);
     return tasks.map((task) => ({
       session: normalizeDispatchedTaskSession(task),
       assignerSessionId: task.assignerSessionId,

@@ -146,6 +146,13 @@ describe('McodedClient end-to-end', () => {
 		expect(createArgs?.[0]).toEqual({ name: 'default', workspaceDir: '/workspace' });
 		expect(createArgs?.[1]).toMatchObject({ signal: expect.anything() });
 		expect(createArgs?.[2]).toEqual({ sessionId: reservedId });
+
+		await remote.listDispatchedTaskSessions(['assigner-1'], undefined);
+		await remote.listDispatchedTaskSessions(['assigner-1'], 25);
+		const dispatchedCalls = rig.cli.calls
+			.filter((call) => call.method === 'listDispatchedTaskSessions')
+			.map((call) => call.args);
+		expect(dispatchedCalls).toEqual([[['assigner-1']], [['assigner-1'], 25]]);
 		client.close();
 	});
 

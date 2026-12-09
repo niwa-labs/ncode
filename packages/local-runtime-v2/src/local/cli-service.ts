@@ -1498,7 +1498,7 @@ export class CliService {
   ): Promise<CliDispatchedTaskSession[]> {
     const assignments = this.options.assignments;
     if (!assignments) throw new Error("Runtime does not expose Bunny assignments.");
-    return (await assignments.listDispatched(assignerSessionIds, limit)).map(
+    return (await assignments.listDispatched(assignerSessionIds, limit ?? undefined)).map(
       ({ sessionId, assignerSessionId, session, completionState }) => ({
         sessionId,
         assignerSessionId,

@@ -936,4 +936,16 @@ describe("TuiRuntimeAdapter process-local facades", () => {
       });
     },
   );
+
+  it("omits trailing undefined limit when calling listDispatchedTaskSessions", async () => {
+    const listDispatchedTaskSessions = vi.fn(async () => []);
+    const adapter = new TuiRuntimeAdapter({ listDispatchedTaskSessions } as never);
+
+    await adapter.listDispatchedTaskSessions({ assignerSessionIds: ["bunny-root"] });
+    await adapter.listDispatchedTaskSessions({ assignerSessionIds: ["bunny-root"], limit: 25 });
+
+    expect(listDispatchedTaskSessions).toHaveBeenNthCalledWith(1, ["bunny-root"]);
+    expect(listDispatchedTaskSessions.mock.calls[0]).toHaveLength(1);
+    expect(listDispatchedTaskSessions).toHaveBeenNthCalledWith(2, ["bunny-root"], 25);
+  });
 });
