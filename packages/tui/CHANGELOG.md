@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.4.5 · 2026-12-09
+
+- Surface explicit non-master window status in the TUI status bar (including when another window holds a pending question or permission) driven by daemon `session-ownership` notices, clear stale ownership state on disconnect or replay gaps, and skip duplicate interaction popups when opening a session in a non-master window.
+- Automatically supersede stale pending ordinary `ask_user` questionnaires when a fresh direct user turn starts (keeping owned/plan and goal questionnaires intact), and emit missing dismissal events on TTL expiry and missing-session cleanup.
+- Improve blocked-steer self-healing and actionable warnings (identifying pending question vs permission and whether another window holds the decision), recover fallback interactions on blocked turns and reconnect/replay gaps, and isolate offline scenario tests so `logout` scenarios no longer launch the host browser.
+- Based on MCode 0.8.0 (with selected 0.8.3 `mcode-tools`, skill, and ACP updates) and Pi 1.8.0.
+
 ## 0.4.4 · 2026-12-05
 
 - Publish all 0.4.3 fixes and the offline scenario test suite as 0.4.4 to keep existing release tags immutable; v0.4.3 was not published to npm after automated secret scanning flagged synthetic OAuth token placeholders in the offline tests.
