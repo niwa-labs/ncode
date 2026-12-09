@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runTuiCli } from '../../src/cli/main.js';
+import { formatTuiExitMessage, formatTuiSessionHint } from '../../src/tui/launcher.js';
 import {
   createEmbeddedRuntimeHost,
   projectEmbeddedRuntimeConfig,
@@ -100,5 +101,20 @@ describe('public --bunny CLI enablement without mutating config.yaml', () => {
     expect(capturedConfigGetter?.().bunny?.enabled).toBe(true);
     expect(baseConfig.bunny.enabled).toBe(false);
     await expect(readFile(configPath, 'utf8')).resolves.toBe(initialYaml);
+  });
+
+  it('includes --bunny in the exit resume hint for Bunny sessions while leaving standard sessions unchanged', () => {
+    expect(formatTuiSessionHint('mvs_abc123', 'astrum', true)).toBe(
+      '\nContinue this session with:\n  ncode --profile astrum --bunny --session mvs_abc123\n',
+    );
+    expect(formatTuiSessionHint('mvs_abc123', undefined, true)).toBe(
+      '\nContinue this session with:\n  ncode --bunny --session mvs_abc123\n',
+    );
+    expect(formatTuiSessionHint('mvs_abc123', 'astrum', false)).toBe(
+      '\nContinue this session with:\n  ncode --profile astrum --session mvs_abc123\n',
+    );
+    expect(formatTuiExitMessage('mvs_abc123', 'astrum', true)).toContain(
+      'ncode --profile astrum --bunny --session mvs_abc123',
+    );
   });
 });

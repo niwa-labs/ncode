@@ -407,6 +407,7 @@ export async function launchTui(
   let startupStatus: TuiStartupStatus | undefined;
   let firstFrameObservation: Promise<boolean> | undefined;
   let activeSessionId: string | undefined;
+  let activeSessionIsBunny = false;
   let resumeProfile = options.profile;
   let stoppedNormally = false;
   let runtimeInitialized = false;
@@ -735,6 +736,10 @@ export async function launchTui(
     if (stoppedNormally) {
       const snapshot = app.controller?.snapshot();
       activeSessionId = snapshot?.session?.sessionId;
+      const sessionAgentName = snapshot?.session?.agentName?.trim().toLowerCase();
+      activeSessionIsBunny =
+        sessionAgentName === BUNNY_TUI_AGENT_NAME ||
+        (sessionAgentName === undefined && defaultAgentName === BUNNY_TUI_AGENT_NAME);
       if (resumeProfile === undefined) {
         const profile = snapshot?.account?.profile;
         resumeProfile = profile === undefined ? process.env[PROFILE_ENV_VAR]?.trim() : profile ?? undefined;
@@ -848,7 +853,7 @@ export async function launchTui(
   if (stoppedNormally && runtimeInitialized && !runtimeShutdownFailed) {
     try {
       (dependencies.writeExitMessage ?? ((message) => process.stdout.write(message)))(
-        formatTuiExitMessage(activeSessionId, resumeProfile),
+        formatTuiExitMessage(activeSessionId, resumeProfile, activeSessionIsBunny),
       );
     } catch {
       // A closed output stream must not turn a completed TUI shutdown into a failure.
@@ -1223,17 +1228,26 @@ function isExistingFile(file: string): boolean {
   }
 }
 
-export function formatTuiExitMessage(sessionId?: string, profile?: string): string {
-  const sessionHint = sessionId ? formatTuiSessionHint(sessionId, profile) : undefined;
+export function formatTuiExitMessage(
+  sessionId?: string,
+  profile?: string,
+  bunny = false,
+): string {
+  const sessionHint = sessionId ? formatTuiSessionHint(sessionId, profile, bunny) : undefined;
   return `${sessionHint ?? '\n'}${sessionHint ? '\n' : ''}${MINIMAX_CODE_EXIT_SLOGAN}\n`;
 }
 
-export function formatTuiSessionHint(sessionId: string, profile?: string): string | undefined {
+export function formatTuiSessionHint(
+  sessionId: string,
+  profile?: string,
+  bunny = false,
+): string | undefined {
   const normalized = sessionId.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(normalized)) return undefined;
   if (profile && !isValidProfileName(profile)) return undefined;
   const profileFlag = profile ? ` --profile ${profile}` : '';
-  return `\nContinue this session with:\n  ncode${profileFlag} --session ${normalized}\n`;
+  const bunnyFlag = bunny ? ' --bunny' : '';
+  return `\nContinue this session with:\n  ncode${profileFlag}${bunnyFlag} --session ${normalized}\n`;
 }
 
 async function prepareInitialTuiState(
