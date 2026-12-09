@@ -24,6 +24,7 @@ import type {
 	AgentMessage,
 	AgentState,
 	AgentTool,
+	AgentToolCall,
 	BeforeToolCallContext,
 	BeforeToolCallResult,
 	FinishTurn,
@@ -141,6 +142,10 @@ export interface AgentOptions {
 	transport?: Transport;
 	maxRetryDelayMs?: number;
 	toolExecution?: ToolExecutionMode;
+	/** Optional host formatting for a tool omitted from the current catalog. */
+	missingToolMessage?: (toolName: string) => string | undefined;
+	/** Optional host lookup for a tool called outside the current catalog (e.g. PTC child / deferred tool). */
+	resolveMissingTool?: (toolCall: AgentToolCall) => AgentTool<any> | undefined;
 	/** MiniMax host seam: admitted-execution boundary, fired right before a validated tool executes. */
 	onToolExecutionStart?: (context: BeforeToolCallContext) => void;
 	/** MiniMax host seam: post-dequeue steering admission veto; true ends the run gracefully. */
@@ -259,6 +264,10 @@ export class Agent {
 	public ownerInputGeneration?: () => number | Promise<number>;
 	/** MiniMax host seam: finalize unexpected provider tool calls as terminal text. */
 	public unexpectedToolCallFallback?: string;
+	/** Optional host formatting for a tool omitted from the current catalog. */
+	public missingToolMessage?: (toolName: string) => string | undefined;
+	/** Optional host lookup for a tool called outside the current catalog. */
+	public resolveMissingTool?: (toolCall: AgentToolCall) => AgentTool<any> | undefined;
 	private activeRun?: ActiveRun;
 	/** Session identifier forwarded to providers for cache-aware backends. */
 	public sessionId?: string;
@@ -295,6 +304,8 @@ export class Agent {
 		this.shouldStopAfterSteering = runtimeOptions.shouldStopAfterSteering;
 		this.ownerInputGeneration = runtimeOptions.ownerInputGeneration;
 		this.unexpectedToolCallFallback = runtimeOptions.unexpectedToolCallFallback;
+		this.missingToolMessage = runtimeOptions.missingToolMessage;
+		this.resolveMissingTool = runtimeOptions.resolveMissingTool;
 		this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
 		this.followUpQueue = new PendingMessageQueue(runtimeOptions.followUpMode ?? "one-at-a-time");
 		this.sessionId = runtimeOptions.sessionId;
@@ -449,11 +460,11 @@ export class Agent {
 		}
 
 		const lastMessage = this._state.messages[this._state.messages.length - 1];
-		if (!lastMessage || this._state.messages.every((message) => message.role === "system")) {
+		if (!lastMessage || this._state.messages.every((message) => message?.role === "system")) {
 			throw new Error("No messages to continue from");
 		}
 
-		if (lastMessage.role === "assistant") {
+		if (lastMessage?.role === "assistant") {
 			const queuedSteering = this.steeringQueue.drain();
 			if (queuedSteering.length > 0) {
 				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
@@ -549,6 +560,8 @@ export class Agent {
 			shouldStopAfterSteering: this.shouldStopAfterSteering,
 			ownerInputGeneration: this.ownerInputGeneration,
 			unexpectedToolCallFallback: this.unexpectedToolCallFallback,
+			missingToolMessage: this.missingToolMessage,
+			resolveMissingTool: this.resolveMissingTool,
 			prepareNextTurn:
 				this.prepareNextTurnWithContext || this.prepareNextTurn
 					? async (context) => {

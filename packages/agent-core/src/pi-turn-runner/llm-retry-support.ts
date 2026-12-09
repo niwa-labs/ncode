@@ -112,6 +112,90 @@ function expectedToolsFrom(final: AssistantMessage): readonly LLMExpectedToolIde
   );
 }
 
+/** Platform business refusal: MiniMax managed account is temporarily on hold. Never retryable. */
+export const ACCOUNT_ON_HOLD_ERROR_CODE = 40321;
+
+const ACCOUNT_ON_HOLD_TEXT_RE =
+  /\baccount_on_hold\b|["']?(?:error_?code|errorCode|status_?code|code)["']?\s*[:=]\s*["']?40321["']?\b|\(40321\)/i;
+
+/**
+ * Detects MiniMax managed account-on-hold refusals (`40321` / `account_on_hold` / `AccountOnHoldError`)
+ * without matching generic HTTP 5xx or CDN/Akamai errors.
+ */
+export function isAccountOnHoldError(input: {
+  readonly normalized?: NormalizedLLMError;
+  readonly final?: AssistantMessage;
+  readonly thrown?: unknown;
+  readonly providerError?: unknown;
+}): boolean {
+  const facts = input.normalized?.facts;
+  if (
+    facts &&
+    (facts.existingProtocolCode === ACCOUNT_ON_HOLD_ERROR_CODE ||
+      facts.upstreamStatusCode === ACCOUNT_ON_HOLD_ERROR_CODE ||
+      facts.providerMessageCode === ACCOUNT_ON_HOLD_ERROR_CODE)
+  ) {
+    return true;
+  }
+  if (
+    matchesAccountOnHoldText(input.final?.errorMessage) ||
+    matchesAccountOnHoldText(input.normalized?.sanitizedMessage)
+  ) {
+    return true;
+  }
+  return (
+    matchesAccountOnHoldValue(input.thrown, new Set(), 0) ||
+    matchesAccountOnHoldValue(input.providerError, new Set(), 0)
+  );
+}
+
+function matchesAccountOnHoldText(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && ACCOUNT_ON_HOLD_TEXT_RE.test(value);
+}
+
+function isAccountOnHoldCodeField(value: unknown): boolean {
+  if (value === ACCOUNT_ON_HOLD_ERROR_CODE) return true;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed === '40321' || trimmed === 'account_on_hold';
+}
+
+function matchesAccountOnHoldValue(value: unknown, seen: Set<object>, depth: number): boolean {
+  if (depth > 4 || value === null || value === undefined) return false;
+  if (typeof value === 'string') return matchesAccountOnHoldText(value);
+  if (typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  if (record.name === 'AccountOnHoldError') return true;
+  if (
+    isAccountOnHoldCodeField(record.errorCode) ||
+    isAccountOnHoldCodeField(record.error_code) ||
+    isAccountOnHoldCodeField(record.code) ||
+    isAccountOnHoldCodeField(record.status_code) ||
+    isAccountOnHoldCodeField(record.statusCode) ||
+    isAccountOnHoldCodeField(record.type) ||
+    isAccountOnHoldCodeField(record.error)
+  ) {
+    return true;
+  }
+  if (matchesAccountOnHoldText(record.message) || matchesAccountOnHoldText(record.responseBody)) {
+    return true;
+  }
+  if (typeof record.responseBody === 'string') {
+    try {
+      if (matchesAccountOnHoldValue(JSON.parse(record.responseBody), seen, depth + 1)) return true;
+    } catch {
+      // Not valid JSON; text check above already ran.
+    }
+  }
+  return (
+    matchesAccountOnHoldValue(record.error, seen, depth + 1) ||
+    matchesAccountOnHoldValue(record.data, seen, depth + 1) ||
+    matchesAccountOnHoldValue(record.cause, seen, depth + 1)
+  );
+}
+
 export function classifyCallOutcome(
   final: AssistantMessage | undefined,
   thrown: unknown,
@@ -139,6 +223,14 @@ export function classifyCallOutcome(
   // the marker on the message names it. An abort stays an abort.
   if (errorKind !== 'abort' && readLLMStreamFailureKind({ final, thrown }) === 'llm_reply_loop') {
     return { outcome: 'error', errorKind: 'reply_loop', metricKind: 'reply_loop' };
+  }
+  if (
+    errorKind !== 'abort' &&
+    isAccountOnHoldError({ normalized, final, thrown, providerError })
+  ) {
+    const metricKind = toLLMMetricErrorKind(normalized.facts);
+    const kind = metricKind === 'auth' || metricKind === 'bad_request' ? metricKind : 'auth';
+    return { outcome: 'error', errorKind: kind, metricKind: kind };
   }
   return {
     outcome: errorKind === 'abort' ? 'abort' : 'error',
@@ -1142,6 +1234,16 @@ export function streamInterruptionFailure(
     ...(failureStatus !== undefined ? { statusCode: failureStatus } : {}),
     explicitAbort: final?.stopReason === 'aborted',
   });
+  if (
+    isAccountOnHoldError({
+      normalized,
+      final,
+      thrown: drained.kind === 'thrown' ? drained.error : undefined,
+      providerError: facts.providerError,
+    })
+  ) {
+    return undefined;
+  }
   const classified = toLLMRetryDecision(normalized);
   const recoverable = drained.spokeVisibleOutput
     ? isLLMRecoverableStreamInterruption(normalized)
@@ -1250,6 +1352,7 @@ export function endedAfterReset(
 export function decideAttemptRetry(input: {
   readonly normalized: NormalizedLLMError;
   readonly contentReviewed: boolean;
+  readonly accountOnHold?: boolean;
   readonly shouldRetryHeader: boolean | undefined;
   readonly retryAllErrors: boolean;
   readonly recoverStreamInterruptions: boolean;
@@ -1257,6 +1360,13 @@ export function decideAttemptRetry(input: {
   readonly isOverflow: boolean;
 }): { readonly retryable: boolean; readonly reason: LLMMetricErrorKind } {
   const { normalized } = input;
+  if (input.accountOnHold || isAccountOnHoldError({ normalized })) {
+    const metricKind = toLLMMetricErrorKind(normalized.facts);
+    return {
+      retryable: false,
+      reason: metricKind === 'auth' || metricKind === 'bad_request' ? metricKind : 'auth',
+    };
+  }
   if (input.contentReviewed) {
     return { retryable: false, reason: toLLMMetricErrorKind(normalized.facts) };
   }

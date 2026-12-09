@@ -57,9 +57,13 @@ vi.mock('@mavis/agent-core/pi-turn-runner', async (importOriginal) => {
     ...actual,
     PiTurnRunner: class {
       async runTurn(input: ScriptedTurnInput & {
-        toolConfig: { tools: readonly RuntimeTool[] };
+        toolConfig: { tools: readonly RuntimeTool[]; ptcTools?: readonly RuntimeTool[] };
       }): Promise<void> {
-        harness.capturedToolNames.push(input.toolConfig.tools.map(({ def }) => def.name));
+        const childTools = input.toolConfig.ptcTools ?? [];
+        harness.capturedToolNames.push([
+          ...input.toolConfig.tools.map(({ def }) => def.name),
+          ...childTools.map(({ def }) => def.name),
+        ]);
         harness.startedTurns.push({ sessionId: input.sessionId, turnId: input.turnId });
         await input.eventWriter.pushRuntime(
           terminalEvent(input, RuntimeEventStatus.COMPLETED, 'completed'),

@@ -62,6 +62,7 @@ import type {
 	PromptInput,
 	RunSummary,
 	ToolControl,
+	ToolRegistration,
 	UserInput,
 } from "./types.ts";
 import { recordUsage } from "./usage.ts";
@@ -861,10 +862,17 @@ async function classify(
 		}, context);
 		return;
 	}
-	await runtime.hooks.each("afterResponse", (hook) => hook(message, runtime, context));
+	const allowedUnoffered = new Map<string, ToolRegistration>();
+	await runtime.hooks.each("afterResponse", async (hook) => {
+		const resolved = await hook(message, runtime, context);
+		if (!resolved || !("resolvedTools" in resolved) || !resolved.resolvedTools) return;
+		for (const tool of resolved.resolvedTools) {
+			if (!allowedUnoffered.has(tool.name)) allowedUnoffered.set(tool.name, tool);
+		}
+	});
 	const calls = message.content.filter((content): content is ToolCall => content.type === "toolCall");
 	if (message.stopReason === "toolUse" && calls.length > 0) {
-		return startToolRound(runtime, request, message, calls, context);
+		return startToolRound(runtime, request, message, calls, context, allowedUnoffered);
 	}
 	if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
 		return answer(runtime, message, context);
@@ -1163,6 +1171,7 @@ async function startToolRound(
 	message: AssistantMessage,
 	calls: readonly ToolCall[],
 	context: Context,
+	allowedUnoffered: ReadonlyMap<string, ToolRegistration> = new Map(),
 ): Promise<void> {
 	const conversationId = runtime.conversationId;
 	const messages =
@@ -1170,12 +1179,11 @@ async function startToolRound(
 	const offered = new Set(getCurrentTools(messages).map((tool) => tool.name));
 	// Read as the round starts; a tool is resolved as its tool task resolves it.
 	const tools = (await runtime.agent(context)).tools;
+	const isOffered = (name: string) => offered.has(name) || allowedUnoffered.has(name);
+	const findTool = (name: string) => tools.find((tool) => tool.name === name) ?? allowedUnoffered.get(name);
 	const sequential =
 		runtime.settings.toolExecution === "sequential" ||
-		calls.some(
-			(call) =>
-				offered.has(call.name) && tools.find((tool) => tool.name === call.name)?.executionMode === "sequential",
-		);
+		calls.some((call) => isOffered(call.name) && findTool(call.name)?.executionMode === "sequential");
 	await runtime.commit(async (tx): Promise<Next> => {
 		const live = await tx.doc(LiveDoc, conversationId);
 		const entry = await appendAssistant(tx, conversationId, message);
@@ -1183,7 +1191,7 @@ async function startToolRound(
 		const tools: TaskId<ToolTaskResult>[] = [];
 		const pending: string[] = [];
 		for (const call of calls) {
-			const unoffered = offered.has(call.name) ? {} : ({ unoffered: true } as const);
+			const unoffered = isOffered(call.name) ? {} : ({ unoffered: true } as const);
 			if (sequential && tools.length > 0) {
 				pending.push(call.id);
 				slots.push({ callId: call.id, name: call.name, status: "pending", ...unoffered });

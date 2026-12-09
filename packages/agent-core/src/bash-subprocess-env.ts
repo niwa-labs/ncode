@@ -27,7 +27,11 @@
 
 import { isAbsolute } from 'node:path';
 
-import { stripRuntimeBoundaryKeysFrom } from '@mavis/shared/runtime-boundary-env';
+import {
+  SUBPROCESS_SECRET_SCRUB_KEYS,
+  stripRuntimeBoundaryKeysFrom,
+  stripSubprocessSecretKeysFrom,
+} from '@mavis/shared/runtime-boundary-env';
 
 export type BashEnvSanitizeMode = 'off' | 'scrub' | 'strict';
 
@@ -81,44 +85,13 @@ export interface BashEnvSanitizeResult {
  * bash subprocesses never legitimately do. Each entry also strips its
  * `INPUT_<NAME>` alias (GitHub Actions duplicates `with:` inputs that way).
  *
+ * Re-exported from `@mavis/shared/runtime-boundary-env` so bash subprocesses
+ * and stdio MCP servers share a single denylist.
+ *
  * Deliberately NOT listed (CC parity — legitimate subprocess uses):
  * GH_TOKEN, GITHUB_TOKEN (gh CLI), NPM_TOKEN (private registry installs).
  */
-export const BASH_SUBPROCESS_SCRUB: readonly string[] = [
-  // Provider / LLM auth — the runtime re-reads these per-request itself
-  'MCODE_PROVIDER_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'ANTHROPIC_FOUNDRY_API_KEY',
-  'ANTHROPIC_CUSTOM_HEADERS',
-  'OPENAI_API_KEY',
-
-  // OTLP exporter headers — documented to carry Authorization bearer tokens
-  'OTEL_EXPORTER_OTLP_HEADERS',
-  'OTEL_EXPORTER_OTLP_LOGS_HEADERS',
-  'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
-  'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
-
-  // Cloud provider creds — lazy SDK reads in the parent only
-  'AWS_SECRET_ACCESS_KEY',
-  'AWS_SESSION_TOKEN',
-  'AWS_BEARER_TOKEN_BEDROCK',
-  'GOOGLE_APPLICATION_CREDENTIALS',
-  'AZURE_CLIENT_SECRET',
-  'AZURE_CLIENT_CERTIFICATE_PATH',
-
-  // GitHub Actions OIDC + artifact/cache API — repo-takeover / supply-chain pivots
-  'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
-  'ACTIONS_ID_TOKEN_REQUEST_URL',
-  'ACTIONS_RUNTIME_TOKEN',
-  'ACTIONS_RUNTIME_URL',
-
-  // MCode-side additions — runtime-only integration tokens, no subprocess use
-  'FIGMA_API_TOKEN',
-  'FIGMA_TOKEN',
-  'E2E_AUTH_TOKEN',
-];
+export const BASH_SUBPROCESS_SCRUB: readonly string[] = SUBPROCESS_SECRET_SCRUB_KEYS;
 
 /**
  * Credential keyword core (regex source fragment, no anchors/flags) shared by
@@ -213,12 +186,7 @@ export function sanitizeBashSubprocessEnv(
 
   // Layer B — provider and integration secret scrub, gated by mode.
   if (policy.mode === 'scrub') {
-    for (const key of BASH_SUBPROCESS_SCRUB) {
-      for (const name of [key, `INPUT_${key}`]) {
-        if (out[name] !== undefined) removed.push(name);
-        delete out[name];
-      }
-    }
+    removed.push(...stripSubprocessSecretKeysFrom(out));
   } else if (policy.mode === 'strict') {
     const allow = new Set((policy.allowlist ?? []).map((name) => name.toUpperCase()));
     for (const name of Object.keys(out)) {

@@ -95,6 +95,16 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
   // ponytail: runtime-local cursors replay from byte 0 after restart; persist only if replay costs justify it.
   private readonly taskOutputCursors = new Map<string, number>();
   private readonly taskOutputReads = new KeyedOperationQueue();
+  private readonly activeTaskIds = new Set<string>();
+  private admissionClosed = false;
+
+  activeCount(): number {
+    return this.activeTaskIds.size;
+  }
+
+  closeAdmission(): void {
+    this.admissionClosed = true;
+  }
 
   constructor(options: LocalBackgroundTaskServiceOptions) {
     this.store = options.store;
@@ -110,6 +120,9 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
   }
 
   async create(task: BackgroundTask): Promise<BackgroundTask> {
+    if (this.admissionClosed) {
+      throw new Error('Background task admission is closed because the runtime is draining.');
+    }
     const created = await this.store.create(
       this.runtimeOwner
         ? {
@@ -118,6 +131,9 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
           }
         : task,
     );
+    if (!isTerminalTaskStatus(created.status)) {
+      this.activeTaskIds.add(created.taskId);
+    }
     await this.emit(created, 'created');
     return created;
   }
@@ -531,6 +547,9 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
       | 'completed',
     payload?: Record<string, unknown>,
   ): Promise<void> {
+    if (isTerminalTaskStatus(task.status) || type === 'completed') {
+      this.activeTaskIds.delete(task.taskId);
+    }
     try {
       try {
         await this.store.appendEvent({

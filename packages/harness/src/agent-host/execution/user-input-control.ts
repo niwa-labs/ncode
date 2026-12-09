@@ -201,8 +201,8 @@ export function createContinuationControl(
     shouldStopAfterSteering: () => stopAfterSteering,
     tryBeginClose: async (closeContext) => {
       const closeOptions = {
-        ...(closeContext.workClosed === true ? { workClosed: true } : {}),
-        ...(closeContext.final === true ? { final: true } : {}),
+        ...(closeContext?.workClosed === true ? { workClosed: true } : {}),
+        ...(closeContext?.final === true ? { final: true } : {}),
       };
       const result = await control.tryBeginClose(
         Object.keys(closeOptions).length > 0 ? closeOptions : undefined,
@@ -210,8 +210,13 @@ export function createContinuationControl(
       if (result.closed) {
         // A final close follows a refused request: a Stop hook asking to
         // continue could not be honored, so the Turn just ends.
-        if (input.pluginHooks?.length && closeContext.final !== true) {
-          return finishPluginStopAndTrack(input, hookFollowUps, closeContext, pluginStopState);
+        if (input.pluginHooks?.length && closeContext?.final !== true) {
+          return finishPluginStopAndTrack(
+            input,
+            hookFollowUps,
+            closeContext ?? {},
+            pluginStopState,
+          );
         }
         coordinator.completeTurn(input.lease.sessionId);
         return true;

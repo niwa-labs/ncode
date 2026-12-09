@@ -11,17 +11,22 @@
  *     (such as Playwright's `.playwright-mcp/`) don't ENOENT against `/`.
  *   * `stderr: 'pipe'` — pi buffers child stderr itself (`onStderr` /
  *     `.stderr`); the pool's line-buffered observers are fed from here.
- *   * `env` constructed as `{ ...process.env, ...config.env, ...injected.env }`
- *     (names compared case-insensitively on Windows, see `buildProcessEnv`)
- *     — injected env wins so host-provided identity or policy data can
- *     override any stale value baked into config or leaking from the parent
- *     process env. (pi `inheritEnv` stays at its default `true`; the merged
- *     map is passed explicitly so precedence is visible in one place.)
+ *   * `env` constructed via `buildProcessEnv(config.env, options?.env)`:
+ *     inherits `process.env`, strips runtime boundary keys and sensitive parent
+ *     secrets (explicit denylist + `INPUT_*` + secret-name pattern), then layers
+ *     `config.env` and `injected.env` on top (names compared case-insensitively
+ *     on Windows) so explicitly configured MCP server env vars are ALWAYS
+ *     preserved. `inheritEnv: false` is passed to pi's `StdioTransport` so the
+ *     scrubbed parent secrets are not re-merged from `process.env` at spawn.
  *   * pi transport adds process-group kill for wrapper children (npx/uvx) and
  *     an exit hook — strictly stronger cleanup than the old SDK transport.
  */
 import { homedir } from 'node:os';
 import { StdioTransport } from '@earendil-works/pi-mcp';
+import {
+  stripRuntimeBoundaryKeysFrom,
+  stripSubprocessSecretKeysFrom,
+} from '@mavis/shared/runtime-boundary-env';
 import type { StdioTransportConfig } from '../types.js';
 
 export interface McpStdioTransportOptions {
@@ -39,15 +44,18 @@ export function createStdioTransport(
     args: config.args,
     cwd: config.cwd ?? homedir(),
     env: buildProcessEnv(config.env, options?.env),
+    inheritEnv: false,
     stderr: 'pipe',
     ...(options?.onStderrChunk ? { onStderr: options.onStderrChunk } : {}),
   });
 }
 
 /**
- * Environment of a stdio MCP child: `base` (the Host process env), then the server's config env,
- * then the injected env; later layers win. Windows names are case-insensitive, so there a layer's
- * `PATH` replaces the Host's `Path` instead of sitting next to it.
+ * Environment of a stdio MCP child: starts from `base` (the Host process env),
+ * strips runtime boundary keys and sensitive inherited secrets, then overlays
+ * the server's explicit config env and injected env; later layers win and are
+ * never scrubbed. Windows names are case-insensitive, so a layer's `PATH`
+ * replaces the Host's `Path` instead of sitting next to it.
  */
 export function buildProcessEnv(
   configEnv?: Readonly<Record<string, string>>,
@@ -59,6 +67,8 @@ export function buildProcessEnv(
   for (const [key, value] of Object.entries(base)) {
     if (typeof value === 'string') env[key] = value;
   }
+  stripRuntimeBoundaryKeysFrom(env, 'agent-runtime');
+  stripSubprocessSecretKeysFrom(env, { includeSensitivePattern: true });
   for (const layer of [configEnv, injectedEnv]) {
     if (layer) env = overlayEnv(env, layer, platform);
   }

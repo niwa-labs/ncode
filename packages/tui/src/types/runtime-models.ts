@@ -258,6 +258,8 @@ export interface TuiSkill {
   descriptions?: Record<string, string>;
   sourceKind?: string;
   enabled?: boolean;
+  /** True when the skill is contributed by an installed plugin and managed via `/plugins`. */
+  pluginManaged?: boolean;
 }
 
 export interface TuiSkillList {

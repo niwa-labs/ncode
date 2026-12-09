@@ -411,7 +411,8 @@ function createLocalSkillService(deps: LocalSkillServiceDeps): LocalSkillService
       return deleted;
     },
     async setSkillEnabled(input, enabled) {
-      const result = await registryProvider.setSkillEnabled(input, enabled);
+      const resolved = await resolveRequestScope(input);
+      const result = await registryProvider.setSkillEnabled(resolved, enabled);
       if (result) notifyRuntimeSkillsChanged();
       return result;
     },

@@ -51,6 +51,7 @@ export interface TuiAdvisorCallFacts {
   providerId?: string;
   modelId?: string;
   inputTokens?: number;
+  cacheReadTokens?: number;
   outputTokens?: number;
   durationMs?: number;
   /** Older messages the advisor's transcript left out to fit its input limit; absent when none. */
@@ -824,6 +825,7 @@ function readAdvisorCallFacts(
     providerId: readString(details, ['providerId']),
     modelId: readString(details, ['modelId']),
     inputTokens: readCount(details, 'inputTokens'),
+    cacheReadTokens: readCount(details, 'cacheReadTokens'),
     outputTokens: readCount(details, 'outputTokens'),
     durationMs: readCount(details, 'durationMs'),
     omittedMessages: readCount(details, 'omittedMessages'),

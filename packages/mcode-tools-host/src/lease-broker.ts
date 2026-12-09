@@ -66,9 +66,16 @@ export async function startMcodeToolsAuthLeaseBroker(
   let minimumGeneration = 0;
   let pendingGeneration: number | undefined;
   let statusRevision = 0;
-  const waitTimeoutMs = options.leaseWaitTimeoutMs ?? 25_000;
-  if (!Number.isSafeInteger(waitTimeoutMs) || waitTimeoutMs <= 0 || waitTimeoutMs > 25_000)
+  const DEFAULT_LEASE_WAIT_TIMEOUT_MS = 35_000;
+  const MAX_LEASE_WAIT_TIMEOUT_MS = 40_000;
+  const waitTimeoutMs = options.leaseWaitTimeoutMs ?? DEFAULT_LEASE_WAIT_TIMEOUT_MS;
+  if (
+    !Number.isSafeInteger(waitTimeoutMs) ||
+    waitTimeoutMs <= 0 ||
+    waitTimeoutMs > MAX_LEASE_WAIT_TIMEOUT_MS
+  ) {
     throw new TypeError('Invalid auth lease wait timeout.');
+  }
   let admissionOpen = true;
   let disposed = false;
   let server: NodeAuthLeaseServer | undefined;
@@ -205,6 +212,7 @@ export async function startMcodeToolsAuthLeaseBroker(
     server = await startNodeAuthLeaseServer({
       endpoint: endpoint.endpoint,
       capability,
+      idleTimeoutMs: Math.max(30_000, waitTimeoutMs + 5_000),
       handler: async (request) => {
         try {
           return await handleRequest(request);

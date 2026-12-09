@@ -64,6 +64,7 @@ import {
   formatProtectedServiceBashRefusal,
 } from '@mavis/permission';
 import { resolveDaemonControlRoot } from '@mavis/config';
+import { WebFetchNetworkGuard } from '@mavis/shared/web-fetch-network-guard';
 import type { AgentMessageProtocol } from '@mavis/agent-core/protocol/agent-message';
 import type { RuntimePermissionMark } from '@mavis/agent-core/protocol/runtime-event';
 
@@ -540,6 +541,17 @@ export interface LocalPermissionFacadeDeps {
   shellFamily?: ShellFamily;
   /** Test-only trash health probe override; production invokes mavis-trash.cmd. */
   trashRuntimeProbe?: (scriptPath: string, launcherPath: string) => boolean;
+  /** Optional network guard for public web_fetch auto-allow classification. */
+  webFetchGuard?: WebFetchNetworkGuard;
+  /** Optional learned intranet host predicate for public web_fetch auto-allow. */
+  isLearnedIntranetHost?: (hostname: string) => boolean;
+}
+
+function isAutoPublicWebFetchMethod(method: unknown): boolean {
+  if (method === undefined) return true;
+  if (typeof method !== 'string') return false;
+  const normalized = method.trim().toUpperCase();
+  return normalized === 'GET' || normalized === 'HEAD';
 }
 
 // ---------------------------------------------------------------------------
@@ -551,12 +563,19 @@ export class LocalPermissionFacade {
   private readonly cloudGateway: CloudGatewayClient;
   private readonly engine: PermissionEngine;
   private readonly cloudGatewayTimeoutMs: number;
+  private readonly webFetchGuard: WebFetchNetworkGuard;
 
   constructor(deps: LocalPermissionFacadeDeps) {
     this.deps = deps;
     this.cloudGatewayTimeoutMs = deps.cloudGatewayTimeoutMs ?? 60_000;
     this.cloudGateway =
       deps.cloudGateway ?? new HttpCloudGatewayClient({ timeoutMs: this.cloudGatewayTimeoutMs });
+    this.webFetchGuard =
+      deps.webFetchGuard ??
+      new WebFetchNetworkGuard({
+        dnsCacheTtlMs: 0,
+        isLearnedIntranetHost: deps.isLearnedIntranetHost,
+      });
     this.engine = new PermissionEngine();
     registerDefaultCheckers(this.engine);
   }
@@ -1040,6 +1059,25 @@ export class LocalPermissionFacade {
       decision.reason.type !== 'rule' &&
       !hasMatchingLocalAllowRule(rules, params.toolName, params.input)
     ) {
+      const matchedRule = selectMatchingRule(rules, params.toolName, params.input);
+      if (
+        askPolicy === 'on-request-llm' &&
+        matchedRule === undefined &&
+        params.toolName === 'web_fetch' &&
+        isAutoPublicWebFetchMethod(params.input.method) &&
+        typeof params.input.url === 'string' &&
+        params.input.url.trim().length > 0 &&
+        (await this.webFetchGuard.classify(params.input.url.trim())) === 'forwardable'
+      ) {
+        return {
+          behavior: 'allow',
+          reason:
+            'Allowed: web_fetch reads a public HTTP(S) URL that resolves outside this device and its private network.',
+          decidedBy: 'rule',
+          ruleKind: 'builtin',
+          mode: rawMode,
+        };
+      }
       return {
         behavior: 'ask',
         reason: localHardCheck.reason,

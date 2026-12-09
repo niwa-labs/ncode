@@ -209,4 +209,8 @@ export interface BackgroundTaskManager extends BackgroundTaskController {
   start<TInput>(request: StartTaskRequest<TInput>): Promise<BackgroundTask>;
   complete(taskId: string, options?: CompleteTaskOptions): Promise<BackgroundTask>;
   fail(taskId: string, error: unknown): Promise<BackgroundTask>;
+  /** Number of currently active (non-terminal) background tasks owned by this manager. */
+  activeCount?(): number;
+  /** Closes admission of new background tasks during process drain. */
+  closeAdmission?(): void;
 }

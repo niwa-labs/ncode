@@ -38,12 +38,14 @@ export interface LocalPermissionRequestInput {
 export function findPendingLocalPermissionRequest(
   pendingPermissionRequests: Map<string, LocalPermissionRequest>,
   input: LocalPermissionRequestInput,
+  isClaimed?: (requestId: string) => boolean,
 ): LocalPermissionRequest | undefined {
   const fingerprint = localPermissionRuleContentsFingerprint(
     input.ruleContents,
     input.ruleMatchers,
   );
   for (const item of pendingPermissionRequests.values()) {
+    if (isClaimed?.(item.requestId)) continue;
     if (
       item.sessionId === input.sessionId &&
       item.requester === input.requester &&

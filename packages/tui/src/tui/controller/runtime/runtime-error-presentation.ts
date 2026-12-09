@@ -1,7 +1,14 @@
+import { getRuntimeBuildEnv, getRuntimeRegion } from '@mavis/config';
 import {
   classifyLLMRequestRejectionMessage,
   LLM_ERROR_CODES,
 } from '@mavis/shared/llm-error-classifier';
+import {
+  extractAccountHoldEndAt,
+  formatAccountHoldNotice,
+  isAccountOnHoldFailure,
+  resolveAccountAppealUrl,
+} from '../../../account/matrix-account-client.js';
 import { tuiErrorDiagnostic } from '../../../user-facing-failure.js';
 
 const AUTH_ERROR_CODES = new Set<number>([401, LLM_ERROR_CODES.LLM_AUTH_ERROR]);
@@ -38,6 +45,7 @@ export interface TuiRuntimeFailureMetadata {
   readonly errorSource?: string;
   readonly errorDetail?: string;
   readonly errorProviderId?: string;
+  readonly appealUrl?: string;
 }
 
 export function formatTuiRuntimeFailure(
@@ -61,6 +69,20 @@ export function resolveTuiRuntimeFailure(
   const retryable =
     (errorCode !== undefined && FORCE_RETRY_ERROR_CODES.has(errorCode)) ||
     metadata.retryable !== false;
+  if (
+    metadata.errorSource !== 'byok_upstream' &&
+    (isAccountOnHoldFailure(message, errorCode) ||
+      isAccountOnHoldFailure(metadata.errorDetail, errorCode))
+  ) {
+    const endAt =
+      extractAccountHoldEndAt(metadata.errorDetail) ?? extractAccountHoldEndAt(message);
+    const appealUrl =
+      metadata.appealUrl ?? resolveAccountAppealUrl(getRuntimeRegion(), getRuntimeBuildEnv());
+    return {
+      content: `${formatAccountHoldNotice({ ...(endAt ? { endAt } : {}), appealUrl })}${code}\nYour prompt is preserved.`,
+      retryable: false,
+    };
+  }
   if (errorCode === 403) {
     return {
       content: `Access denied.${diagnostics}${code}\nCheck account and model permissions before sending again. Your prompt is preserved.`,

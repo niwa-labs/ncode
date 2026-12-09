@@ -10,7 +10,6 @@ import {
   type LocalDefaultAdvisorConfig,
   type LocalRuntimeConfig,
 } from '../../service/model-system/index.js';
-import { isAdvisorContextWindow } from '@mavis/config';
 import type { SessionAdvisorView } from '@mavis/protocol/local';
 
 import type { AdvisorSelectionView, SelectAdvisorInput } from './model-provider-contracts.js';
@@ -48,28 +47,22 @@ export function nextAdvisorSelection(
  * means no effort, the same as an empty one.
  */
 function normalizedAdvisorInput(input: SelectAdvisorInput): SelectAdvisorInput {
-  if (input.contextLimit !== undefined && !isAdvisorContextWindow(input.contextLimit)) {
-    throw new LocalModelProviderError(
-      400,
-      'context_limit must be a positive integer no larger than 2147483647',
-      'VALIDATION_ERROR',
-    );
-  }
   const effort = input.thinking?.effort.trim();
   if (!input.thinking || effort === input.thinking.effort) return input;
   return { ...input, thinking: effort ? { effort } : null };
 }
 
-/** The thinking and window a write keeps: the request's, else the same model's stored ones. */
+/**
+ * The thinking a write keeps: the request's, else the same model's stored one.
+ * Context window is intentionally omitted: the advisor always uses the model's maximum window.
+ */
 function advisorParameters(
   kept: AdvisorModelSelectionInput | undefined,
   input: SelectAdvisorInput,
-): Pick<AdvisorModelSelectionInput, 'thinking' | 'contextWindow'> {
+): Pick<AdvisorModelSelectionInput, 'thinking'> {
   const thinking = input.thinking === undefined ? kept?.thinking : (input.thinking ?? undefined);
-  const contextWindow = input.contextLimit ?? kept?.contextWindow;
   return {
     ...(thinking?.effort ? { thinking: { effort: thinking.effort } } : {}),
-    ...(contextWindow === undefined ? {} : { contextWindow }),
   };
 }
 
@@ -84,7 +77,7 @@ export function advisorWriteNeedsValidation(
   return Boolean(selection.model) && selection.enabled;
 }
 
-/** Config stores only the effort of the thinking selection, like the main default. */
+/** Config stores only the effort of the thinking selection, like the main default; contextWindow is omitted. */
 export function toDefaultAdvisorConfig(
   selection: AdvisorModelSelectionInput,
 ): LocalDefaultAdvisorConfig {
@@ -93,7 +86,6 @@ export function toDefaultAdvisorConfig(
     enabled: selection.enabled,
     ...(selection.model === undefined ? {} : { model: selection.model }),
     ...(effort ? { thinking: { effort } } : {}),
-    ...(selection.contextWindow === undefined ? {} : { contextWindow: selection.contextWindow }),
   };
 }
 
@@ -154,7 +146,6 @@ export function advisorSelectionToView(
     providerId: model.providerId,
     modelId: model.modelId,
     ...(effort ? { thinking: { effort } } : {}),
-    ...(selection.contextWindow === undefined ? {} : { contextLimit: selection.contextWindow }),
   };
 }
 
@@ -172,7 +163,6 @@ export function advisorViewToInput(
     ...(view.thinking !== undefined
       ? { thinking: view.thinking?.effort ? { effort: view.thinking.effort } : null }
       : {}),
-    ...(view.contextLimit != null ? { contextLimit: Number(view.contextLimit) } : {}),
   };
 }
 
@@ -190,7 +180,7 @@ export function toAdvisorSelectionError(error: unknown): unknown {
 }
 
 function needsAdvisorModel(input: SelectAdvisorInput): boolean {
-  return input.enabled || input.thinking != null || input.contextLimit !== undefined;
+  return input.enabled || input.thinking != null;
 }
 
 function requestedAdvisorModel(input: SelectAdvisorInput): string | undefined {

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 
 import type { LocalRuntimeAuthContextSnapshot, MavisBuildEnv, MavisRegion } from '@mavis/config';
 
+import { TuiFailure } from '../failure.js';
 import type { TuiTokenPlanQuota, TuiTokenPlanSummary } from '../runtime/port.js';
 
 const MATRIX_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>>> = {
@@ -20,15 +21,33 @@ const MATRIX_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>
   },
 };
 
+const ACCOUNT_WEB_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>>> = {
+  cn: {
+    prod: 'https://agent.minimax.cn',
+    staging: 'https://matrix-pre.example.invalid',
+    test: 'https://matrix-test.example.invalid',
+    dev: 'https://matrix-test.example.invalid',
+  },
+  en: {
+    prod: 'https://agent.minimax.io',
+    staging: 'https://matrix-overseas-pre.example.invalid',
+    test: 'https://matrix-overseas-test.example.invalid',
+    dev: 'https://matrix-overseas-test.example.invalid',
+  },
+};
+
 const USER_EXTRA_INFO_PATH = '/matrix/api/v1/user/get_user_extra_info';
 const MEMBERSHIP_INFO_PATH = '/matrix/api/v1/commerce/get_membership_info';
 const USER_INFO_PATH = '/v1/api/user/info';
+const ACCOUNT_HOLD_PATH = '/minimax-cloud/api/v1/user/account-hold';
 const TOKEN_PLAN_REMAINS_PATH = '/v1/api/openplatform/coding_plan/remains';
 const TOKEN_RENEWAL_PATH = '/v1/api/user/renewal';
 const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_MEMBERSHIP_CACHE_TTL_MS = 30_000;
 const DEFAULT_QUOTA_CACHE_TTL_MS = 5_000;
+const DEFAULT_ACCOUNT_HOLD_CACHE_TTL_MS = 30_000;
 const NEED_LOGIN_ERROR_CODE = 1_000_048;
+export const ACCOUNT_HOLD_ERROR_CODE = 40_321;
 
 // Requests below carry `yy` / `x-timestamp` / `x-signature` client attribution
 // headers built from two inline literals.
@@ -72,6 +91,114 @@ export interface TuiTokenPlanAccountStatusOptions {
   readonly forceRefresh?: boolean;
 }
 
+export interface TuiAccountHoldStatus {
+  readonly onHold: boolean;
+  readonly endAt?: string;
+  readonly appealUrl: string;
+}
+
+export interface TuiAccountHoldCheckOptions {
+  readonly authMode?: string;
+  readonly forceRefresh?: boolean;
+}
+
+export function resolveAccountAppealUrl(region: MavisRegion, buildEnv: MavisBuildEnv): string {
+  return `${ACCOUNT_WEB_ORIGINS[region][buildEnv]}/account/appeal`;
+}
+
+export function formatAccountHoldNotice(
+  hold: Pick<TuiAccountHoldStatus, 'endAt' | 'appealUrl'>,
+): string {
+  const endAt = hold.endAt?.trim();
+  if (endAt) {
+    return `Your MiniMax account is temporarily on hold until ${endAt} and cannot run Ncode managed requests. Submit an appeal at ${hold.appealUrl}.`;
+  }
+  return `Your MiniMax account is temporarily on hold and cannot run Ncode managed requests. Submit an appeal at ${hold.appealUrl}.`;
+}
+
+export class AccountOnHoldError extends TuiFailure {
+  readonly statusCode = ACCOUNT_HOLD_ERROR_CODE;
+  readonly reason = 'account_on_hold' as const;
+  readonly endAt?: string;
+  readonly appealUrl: string;
+
+  constructor(endAt?: string, appealUrl = resolveAccountAppealUrl('en', 'prod')) {
+    const normalizedEndAt = endAt?.trim() || undefined;
+    super(
+      'runtime',
+      formatAccountHoldNotice({
+        ...(normalizedEndAt ? { endAt: normalizedEndAt } : {}),
+        appealUrl,
+      }),
+      {
+        code: 'account_on_hold',
+        retryable: false,
+        details: {
+          statusCode: ACCOUNT_HOLD_ERROR_CODE,
+          appealUrl,
+          ...(normalizedEndAt ? { endAt: normalizedEndAt } : {}),
+        },
+      },
+    );
+    this.name = 'AccountOnHoldError';
+    if (normalizedEndAt) this.endAt = normalizedEndAt;
+    this.appealUrl = appealUrl;
+  }
+}
+
+export function isAccountOnHoldFailure(error: unknown, errorCode?: number): boolean {
+  if (error instanceof AccountOnHoldError) return true;
+  if (errorCode === ACCOUNT_HOLD_ERROR_CODE) return true;
+  const record = asRecord(error);
+  if (record) {
+    const code = record.code ?? record.statusCode ?? record.errorCode ?? record.status_code;
+    if (
+      code === ACCOUNT_HOLD_ERROR_CODE ||
+      code === String(ACCOUNT_HOLD_ERROR_CODE) ||
+      code === 'account_on_hold'
+    ) {
+      return true;
+    }
+    if (record.reason === 'account_on_hold' || record.error === 'account_on_hold') return true;
+  }
+  const message =
+    typeof error === 'string'
+      ? error
+      : error instanceof Error
+        ? error.message
+        : readString(record, undefined, 'message');
+  if (!message) return false;
+  return (
+    /\baccount[_ ]on[_ ]hold\b/iu.test(message) ||
+    /\b(?:code|status(?:_code)?|error(?:_code)?)\s*[:=#]?\s*40321\b/iu.test(message) ||
+    /\b40321\b.*\b(?:hold|appeal|suspend)/iu.test(message) ||
+    /\b(?:hold|appeal|suspend).*\b40321\b/iu.test(message)
+  );
+}
+
+export function extractAccountHoldEndAt(input: unknown): string | undefined {
+  if (input instanceof AccountOnHoldError) return input.endAt;
+  const record = asRecord(input);
+  if (record) {
+    const nested = asRecord(record.details) ?? asRecord(record.data);
+    for (const candidate of [
+      'endAt',
+      'end_at',
+      'holdEndAt',
+      'hold_end_at',
+      'releaseAt',
+      'release_at',
+      'until',
+    ]) {
+      const value =
+        readAccountHoldTimestamp(record[candidate]) ??
+        readAccountHoldTimestamp(nested?.[candidate]);
+      if (value) return value;
+    }
+  }
+  return undefined;
+}
+
 export interface TuiMatrixAccountClientOptions {
   readonly authContextGetter: () => TuiAccountIdentity | undefined;
   readonly routingContextGetter?: () => { readonly bedrockLane?: string } | undefined;
@@ -81,6 +208,7 @@ export interface TuiMatrixAccountClientOptions {
   readonly timeoutMs?: number;
   readonly membershipCacheTtlMs?: number;
   readonly quotaCacheTtlMs?: number;
+  readonly accountHoldCacheTtlMs?: number;
   readonly now?: () => number;
   readonly timezoneOffsetSeconds?: () => number;
 }
@@ -108,6 +236,12 @@ interface QuotaCacheEntry {
   readonly value: TuiTokenPlanQuota | undefined;
 }
 
+interface AccountHoldCacheEntry {
+  readonly key: string;
+  readonly expiresAtMs: number;
+  readonly value: TuiAccountHoldStatus | undefined;
+}
+
 interface PendingRequest<T> {
   readonly key: string;
   readonly promise: Promise<T>;
@@ -120,11 +254,14 @@ export class TuiMatrixAccountClient {
   private readonly timezoneOffsetSeconds: () => number;
   private readonly membershipCacheTtlMs: number;
   private readonly quotaCacheTtlMs: number;
+  private readonly accountHoldCacheTtlMs: number;
   private resolvedIdentity: TuiAccountIdentity | undefined;
   private billingContextCache: BillingContextCacheEntry | undefined;
   private billingContextRequest: PendingRequest<ResolvedTokenPlanBillingContext> | undefined;
   private quotaCache: QuotaCacheEntry | undefined;
   private quotaRequest: PendingRequest<TuiTokenPlanQuota | undefined> | undefined;
+  private accountHoldCache: AccountHoldCacheEntry | undefined;
+  private accountHoldRequest: PendingRequest<TuiAccountHoldStatus | undefined> | undefined;
 
   constructor(private readonly options: TuiMatrixAccountClientOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -134,9 +271,92 @@ export class TuiMatrixAccountClient {
       DEFAULT_MEMBERSHIP_CACHE_TTL_MS,
     );
     this.quotaCacheTtlMs = normalizeCacheTtl(options.quotaCacheTtlMs, DEFAULT_QUOTA_CACHE_TTL_MS);
+    this.accountHoldCacheTtlMs = normalizeCacheTtl(
+      options.accountHoldCacheTtlMs,
+      DEFAULT_ACCOUNT_HOLD_CACHE_TTL_MS,
+    );
     this.now = options.now ?? Date.now;
     this.timezoneOffsetSeconds =
       options.timezoneOffsetSeconds ?? (() => new Date().getTimezoneOffset() * -60);
+  }
+
+  getAppealUrl(): string {
+    return resolveAccountAppealUrl(this.options.region, this.options.buildEnv);
+  }
+
+  reportAccountHold(endAt?: string): TuiAccountHoldStatus {
+    const normalizedEndAt = endAt?.trim() || undefined;
+    const status: TuiAccountHoldStatus = {
+      onHold: true,
+      ...(normalizedEndAt ? { endAt: normalizedEndAt } : {}),
+      appealUrl: this.getAppealUrl(),
+    };
+    const accessToken = this.options.authContextGetter()?.accessToken?.trim();
+    if (accessToken) {
+      this.accountHoldCache = {
+        key: accessToken,
+        expiresAtMs: this.now() + this.accountHoldCacheTtlMs,
+        value: status,
+      };
+      this.accountHoldRequest = undefined;
+    }
+    return status;
+  }
+
+  clearAccountHold(): void {
+    this.accountHoldCache = undefined;
+    this.accountHoldRequest = undefined;
+  }
+
+  async checkAccountHold(
+    signal?: AbortSignal,
+    options: TuiAccountHoldCheckOptions = {},
+  ): Promise<TuiAccountHoldStatus | undefined> {
+    if (options.authMode !== undefined && options.authMode !== 'managed-login') {
+      return undefined;
+    }
+    const auth = this.options.authContextGetter();
+    const accessToken = auth?.accessToken?.trim();
+    if (!accessToken) return undefined;
+    const cacheKey = accessToken;
+    if (!signal) {
+      const cached = this.accountHoldCache;
+      if (
+        !options.forceRefresh &&
+        cached?.key === cacheKey &&
+        cached.expiresAtMs > this.now()
+      ) {
+        return cached.value;
+      }
+      if (!options.forceRefresh && this.accountHoldRequest?.key === cacheKey) {
+        return this.accountHoldRequest.promise;
+      }
+    }
+
+    const request = this.fetchAccountHold(accessToken, auth?.realUserID, signal);
+    if (signal) return request;
+
+    this.accountHoldRequest = { key: cacheKey, promise: request };
+    void request
+      .then(
+        (value) => {
+          if (this.accountHoldRequest?.promise !== request) return;
+          if (value !== undefined) {
+            this.accountHoldCache = {
+              key: cacheKey,
+              expiresAtMs: this.now() + this.accountHoldCacheTtlMs,
+              value,
+            };
+          }
+        },
+        () => undefined,
+      )
+      .then(() => {
+        if (this.accountHoldRequest?.promise === request) {
+          this.accountHoldRequest = undefined;
+        }
+      });
+    return request;
   }
 
   async getTokenPlanMembership(signal?: AbortSignal): Promise<TuiTokenPlanMembership> {
@@ -566,6 +786,122 @@ export class TuiMatrixAccountClient {
       scopedSignal.dispose();
     }
   }
+
+  private async fetchAccountHold(
+    accessToken: string,
+    realUserId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<TuiAccountHoldStatus | undefined> {
+    const requestTime = this.now();
+    const url = this.buildUrl(ACCOUNT_HOLD_PATH, requestTime, realUserId);
+    const pathWithSearch = `${url.pathname}${url.search}`;
+    const second = Math.floor(requestTime / 1_000);
+    const scopedSignal = createScopedSignal(signal, this.timeoutMs);
+    const defaultAppealUrl = this.getAppealUrl();
+    try {
+      const response = await this.fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': withNcodeUserAgent('MiniMaxCode'),
+          Authorization: `Bearer ${accessToken}`,
+          ...this.routingHeaders(),
+          yy: md5(`${encodeURIComponent(pathWithSearch)}_{}${md5(String(requestTime))}ooui`),
+          'x-timestamp': String(second),
+          'x-signature': md5(`${second}I*7Cf%WZ#S&%1RlZJ&C2`),
+        },
+        signal: scopedSignal.signal,
+      });
+      const body = asRecord(await response.json().catch(() => undefined));
+      if (!response.ok) {
+        return parseAccountHoldResponse(body, defaultAppealUrl, true);
+      }
+      return parseAccountHoldResponse(body, defaultAppealUrl, false);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return undefined;
+    } finally {
+      scopedSignal.dispose();
+    }
+  }
+}
+
+function parseAccountHoldResponse(
+  body: Record<string, unknown> | undefined,
+  defaultAppealUrl: string,
+  fromErrorResponse: boolean,
+): TuiAccountHoldStatus | undefined {
+  if (!body) return undefined;
+  const statusInfo = asRecord(body.statusInfo);
+  const baseResponse = asRecord(body.base_resp);
+  const data = asRecord(body.data);
+  const statusCode =
+    finiteNumber(statusInfo?.code) ??
+    finiteNumber(baseResponse?.status_code) ??
+    finiteNumber(body.code);
+  const rawAppealUrl =
+    readString(data, body, 'appeal_url') ?? readString(data, body, 'appealUrl');
+  const appealUrl =
+    rawAppealUrl && /^https:\/\//iu.test(rawAppealUrl) ? rawAppealUrl : defaultAppealUrl;
+  const endAt = extractAccountHoldEndAt(data) ?? extractAccountHoldEndAt(body);
+
+  if (
+    statusCode === ACCOUNT_HOLD_ERROR_CODE ||
+    isAccountOnHoldFailure(body, statusCode) ||
+    isAccountOnHoldFailure(statusInfo, statusCode) ||
+    isAccountOnHoldFailure(baseResponse, statusCode)
+  ) {
+    return {
+      onHold: true,
+      ...(endAt ? { endAt } : {}),
+      appealUrl,
+    };
+  }
+  if (fromErrorResponse) return undefined;
+  if (statusCode !== undefined && statusCode !== 0) return undefined;
+
+  const explicitFlag =
+    readBoolean(data, body, 'on_hold') ??
+    readBoolean(data, body, 'onHold') ??
+    readBoolean(data, body, 'is_on_hold') ??
+    readBoolean(data, body, 'isOnHold') ??
+    readBoolean(data, body, 'account_on_hold') ??
+    readBoolean(data, body, 'accountOnHold') ??
+    readBoolean(data, body, 'held');
+  if (explicitFlag !== undefined) {
+    return {
+      onHold: explicitFlag,
+      ...(explicitFlag && endAt ? { endAt } : {}),
+      appealUrl,
+    };
+  }
+  const statusText = (
+    readString(data, body, 'status') ??
+    readString(data, body, 'hold_status') ??
+    readString(data, body, 'holdStatus')
+  )?.toLowerCase();
+  if (statusText === 'on_hold' || statusText === 'account_on_hold' || statusText === 'held') {
+    return {
+      onHold: true,
+      ...(endAt ? { endAt } : {}),
+      appealUrl,
+    };
+  }
+  if (statusText === 'normal' || statusText === 'active' || statusText === 'none') {
+    return { onHold: false, appealUrl };
+  }
+  return undefined;
+}
+
+function readAccountHoldTimestamp(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = value >= 1_000_000_000_000 ? value : value * 1_000;
+    const date = new Date(ms);
+    if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+  return undefined;
 }
 
 function normalizeCacheTtl(value: number | undefined, fallback: number): number {

@@ -614,6 +614,7 @@ export function consultationDetails(
       : {}),
     durationMs: facts.durationMs,
     inputTokens: usage ? count(usage.input) + count(usage.cacheRead) + count(usage.cacheWrite) : 0,
+    cacheReadTokens: usage ? count(usage.cacheRead) : 0,
     outputTokens: usage ? count(usage.output) : 0,
     outcome: settlement.outcome,
     ...(settlement.omittedMessages ? { omittedMessages: settlement.omittedMessages } : {}),

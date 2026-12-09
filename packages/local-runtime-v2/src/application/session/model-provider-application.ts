@@ -148,14 +148,13 @@ export class ModelProviderApplication {
     }
     const selection = nextAdvisorSelection(readStoredAdvisor(config, stored), input);
     if (advisorWriteNeedsValidation(selection)) {
-      this.assertAdvisorUsable(selection, input.contextLimit);
+      this.assertAdvisorUsable(selection);
     }
     return selection;
   }
 
   private assertAdvisorUsable(
     selection: AdvisorModelSelectionInput & { readonly model: string },
-    contextLimit: number | undefined,
   ): void {
     const parsed = parseSourceQualifiedModelKey(selection.model);
     if (!parsed) {
@@ -169,16 +168,6 @@ export class ModelProviderApplication {
     this.assertModelAvailable(providerId, modelId);
     this.deps.providers.assertModelSelectable(providerId, modelId);
     const config = this.deps.config();
-    if (contextLimit !== undefined) {
-      const catalogEntry = listLocalRuntimeModels(config, undefined, {
-        cache: this.deps.providers.loadCacheData(),
-      }).find((entry) => entry.providerId === providerId && entry.modelId === modelId);
-      validateContextLimit(
-        { contextLimit },
-        catalogEntry,
-        modelConfigForRef(config, providerId, modelId),
-      );
-    }
     try {
       validateAdvisorModel(config, selection);
     } catch (error) {

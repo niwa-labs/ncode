@@ -4,8 +4,7 @@ import {
   readBrowserUseBuiltinSkillAsset,
   readBrowserUseProgramSkillAsset,
   readBrowserUseShortSkillAsset,
-  withBrowserOnDemandNote,
-  withBrowserProgramSection,
+  withBrowserToolName,
 } from './assets/browser-skill-asset.js';
 
 describe('browser-skill-asset variants', () => {
@@ -34,23 +33,13 @@ describe('browser-skill-asset variants', () => {
     expect(programShort.content.length).toBeLessThan(program.content.length);
   });
 
-  it('appends Browser Programs section for renamed tools and deferred MCP host note', () => {
-    const base = [
-      '# Custom Browser Skill',
-      '',
-      '## Start With Inspect',
-      'Inspect first.',
-      '',
-      '- Arbitrary JavaScript execution is unavailable and must not be simulated through another tool.',
-      '',
-    ].join('\n');
+  it('rewrites browser tool-call references for renamed host tools while keeping browser.page() intact', () => {
+    const program = readBrowserUseProgramSkillAsset(false);
+    const renamed = withBrowserToolName(program.content, 'mcp_browser');
 
-    const withPrograms = withBrowserProgramSection(base, 'mcp_browser');
-    expect(withPrograms).toContain('## Browser Programs');
-    expect(withPrograms).toContain('tools.mcp_browser(');
-    expect(withPrograms).toContain("Page JavaScript runs only through a program's `page.evaluate` family");
-
-    const withHostNote = withBrowserOnDemandNote(withPrograms);
-    expect(withHostNote).toContain('Host note for this app: `mcp_browser` is loaded on demand');
+    expect(renamed).toContain('## Browser Programs');
+    expect(renamed).toContain('tools.mcp_browser(');
+    expect(renamed).toContain('browser.page()');
+    expect(renamed).toContain('`mcp_browser`');
   });
 });

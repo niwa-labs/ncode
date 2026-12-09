@@ -32,6 +32,7 @@ import {
 import { resolveCheckpointSharedPrefix } from './execution/checkpoint-shared-prefix.js';
 import { checkpointFactsFromCompactionInput } from './execution/checkpoint-model-facts.js';
 import type { MainRequestProjection } from './execution/request-projection/request-projection.js';
+import { projectRequestMedia } from './execution/request-projection/request-media-projection.js';
 import {
   createLocalContextFootprintMeasurer,
   PAIRED_FOOTPRINT_SOURCE,
@@ -103,6 +104,7 @@ export class AutomaticContextCompactor implements AutomaticContextCompactorPort 
       this.byteTrigger,
       this.disableContextTriggers,
       this.logger,
+      this.mainRequestMessages,
     );
     logFootprintSourceBestEffort(this.logger, input, preparation);
     return { shouldStart: preparation.shouldStart };
@@ -120,6 +122,7 @@ export class AutomaticContextCompactor implements AutomaticContextCompactorPort 
       this.byteTrigger,
       this.disableContextTriggers,
       this.logger,
+      this.mainRequestMessages,
     );
     logFootprintSourceBestEffort(this.logger, input, preparation);
     if (!preparation.shouldStart) {
@@ -220,9 +223,11 @@ function prepareAutomaticCompaction(
   byteTrigger: AutomaticByteTrigger | undefined,
   disableContextTriggers: boolean,
   logger: Pick<PiTurnRunnerLogger, 'error' | 'debug'> | undefined,
+  mainRequestMessages: MainRequestProjection['project'] | undefined,
 ): AutomaticCompactionPreparation {
+  const projectedMessages = projectAutomaticRequestMessages(input, mainRequestMessages);
   const measurer = createAutomaticFootprintMeasurer(input, usageAnchor);
-  const footprint = measurer.measureDetailed(input.messages);
+  const footprint = measurer.measureDetailed(projectedMessages);
   const { providerInputLimit, automaticTriggerAt } = resolveCompactionTokenBudget({
     contextWindow: input.model.contextWindow,
     configuredMaxOutputTokens: input.maxTokens ?? input.model.maxTokens,
@@ -467,6 +472,33 @@ function completedAutomaticCompaction(
   };
 }
 
+/**
+ * Projects messages through the same request-only media/filter pipeline the
+ * outbound provider request applies, so automatic compaction and reminder
+ * admission agree on payload size and never double-count historical images
+ * outside the active request media window.
+ */
+export function projectAutomaticRequestMessages(
+  input: Pick<
+    AutomaticContextCompactionInput,
+    'sessionId' | 'messages' | 'model' | 'maxSerializedInputBytes'
+  >,
+  mainRequestMessages?: MainRequestProjection['project'],
+): readonly AgentMessage[] {
+  const projectionInput = {
+    sessionId: input.sessionId,
+    messages: input.messages,
+    model: input.model,
+    ...(input.maxSerializedInputBytes === undefined
+      ? {}
+      : { maxSerializedInputBytes: input.maxSerializedInputBytes }),
+  };
+  if (mainRequestMessages) {
+    return mainRequestMessages(projectionInput);
+  }
+  return projectRequestMedia(projectionInput).messages;
+}
+
 export function createAutomaticFootprintMeasurer(
   input: AutomaticContextCompactionInput,
   usageAnchor: ContextUsageAnchorState | undefined,
@@ -475,7 +507,7 @@ export function createAutomaticFootprintMeasurer(
     model: input.model,
     ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
-    ...(usageAnchor
+    ...(usageAnchor && input.model
       ? {
           usageAnchor: usageAnchor.bind({
             scope: input.sessionId,

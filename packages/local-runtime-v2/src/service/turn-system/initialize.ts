@@ -761,7 +761,11 @@ function createTrustedEditSubmission(
 function createQueuedTurnControl(
   options: Pick<
     InitializeTurnSystemOptions,
-    'logger' | 'onActiveTurnCountChanged' | 'onBackgroundTaskWaitChanged' | 'steeringObserver'
+    | 'backgroundTasks'
+    | 'logger'
+    | 'onActiveTurnCountChanged'
+    | 'onBackgroundTaskWaitChanged'
+    | 'steeringObserver'
   >,
   repository: ReturnType<typeof createRuntimeTurnRepository>,
   steeringRequeue: ReturnType<typeof createRuntimeSteeringRequeue>,
@@ -769,6 +773,7 @@ function createQueuedTurnControl(
   const completions = createQueuedTurnCompletionRegistry();
   const controller = createTurnController({
     renew: repository.renew,
+    ...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
     onBackgroundTaskWaitChanged: options.onBackgroundTaskWaitChanged,
     ...(options.onActiveTurnCountChanged
       ? { onActiveTurnCountChanged: options.onActiveTurnCountChanged }

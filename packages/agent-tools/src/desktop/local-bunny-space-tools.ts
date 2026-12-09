@@ -90,7 +90,10 @@ export const BUNNY_SPACE_TOOL_SPECS: readonly BunnySpaceToolSpec[] = [
   {
     name: 'bunny_task_model_set',
     command: 'task model set',
-    fields: { model: 'Pass the model name the user selected or entered verbatim.' },
+    fields: {
+      model: 'Pass the model name the user selected or entered verbatim.',
+      effort: 'Optional reasoning effort override for tasks (for example: low, medium, high, max).',
+    },
   },
 ];
 
@@ -126,19 +129,26 @@ export function buildLocalBunnySpaceTools(
       impl: {
         execute: async (ctx, input, signal): Promise<ToolResult> => {
           const args = isRecord(input) ? input : {};
-          const output = await dispatchBunnyCommand(
-            {
-              agentAdapter,
-              sessionAdapter,
-              ...(ctx.agentName ? { currentAgentName: ctx.agentName } : {}),
-              ...(isCoordinatorAgent(ctx.coordination) ? { currentCoordinator: true } : {}),
-              ...(ctx.sessionId ? { currentSessionId: ctx.sessionId } : {}),
-              ...(ctx.turnId ? { currentTurnId: ctx.turnId } : {}),
-            },
-            spec.command,
-            args,
-            signal,
-          );
+          const output =
+            spec.command === 'task model set' &&
+            typeof args.effort === 'string' &&
+            args.effort.trim().length > 0 &&
+            typeof args.model === 'string' &&
+            args.model.trim().length > 0
+              ? await executeTaskModelSetWithEffort(ctx, sessionAdapter, args.model.trim(), args.effort.trim())
+              : await dispatchBunnyCommand(
+                  {
+                    agentAdapter,
+                    sessionAdapter,
+                    ...(ctx.agentName ? { currentAgentName: ctx.agentName } : {}),
+                    ...(isCoordinatorAgent(ctx.coordination) ? { currentCoordinator: true } : {}),
+                    ...(ctx.sessionId ? { currentSessionId: ctx.sessionId } : {}),
+                    ...(ctx.turnId ? { currentTurnId: ctx.turnId } : {}),
+                  },
+                  spec.command,
+                  args,
+                  signal,
+                );
           const text = JSON.stringify(output, null, 2);
           // The same cap the mavis executor applies, so a space listing with
           // thousands of open tasks cannot fill the model's context.
@@ -180,16 +190,86 @@ let cachedSchemas: ReadonlyMap<string, ToolDefinition['schema']> | undefined;
 /** The operation's zod schema as JSON Schema, with one line per argument. */
 function toolSchema(spec: BunnySpaceToolSpec): ToolDefinition['schema'] {
   cachedSchemas ??= new Map(
-    BUNNY_SPACE_TOOL_SPECS.map((entry) => [
-      entry.name,
-      describeProperties(
-        zodToJsonSchema(BUNNY_MAVIS_COMMAND_SCHEMAS[entry.command]),
+    BUNNY_SPACE_TOOL_SPECS.map((entry) => {
+      const baseSchema = zodToJsonSchema(BUNNY_MAVIS_COMMAND_SCHEMAS[entry.command]) as Record<
+        string,
+        unknown
+      >;
+      if (entry.name === 'bunny_task_model_set' && isRecord(baseSchema.properties)) {
+        baseSchema.properties = {
+          ...baseSchema.properties,
+          effort: { type: 'string' },
+        };
+      }
+      return [
         entry.name,
-        entry.fields,
-      ) as ToolDefinition['schema'],
-    ]),
+        describeProperties(baseSchema, entry.name, entry.fields) as ToolDefinition['schema'],
+      ];
+    }),
   );
   return cachedSchemas.get(spec.name)!;
+}
+
+async function executeTaskModelSetWithEffort(
+  ctx: {
+    readonly coordination?: unknown;
+    readonly sessionId?: string;
+  },
+  sessionAdapter: LocalMavisSessionAdapter,
+  model: string,
+  effort: string,
+): Promise<Awaited<ReturnType<typeof dispatchBunnyCommand>>> {
+  if (!isCoordinatorAgent(ctx.coordination as never) || !ctx.sessionId) {
+    return {
+      ok: false,
+      command: 'task model set',
+      error: {
+        kind: 'validation',
+        code: 'VALIDATION_ERROR',
+        message: 'Only bunny sessions can update the task model',
+      },
+    };
+  }
+  const handler = sessionAdapter.setTaskModel as
+    | ((req: { callerSessionId: string; model: string; effort?: string }) => Promise<unknown>)
+    | undefined;
+  if (!handler) {
+    return {
+      ok: false,
+      command: 'task model set',
+      error: {
+        kind: 'local_runtime',
+        code: 'UNAVAILABLE',
+        message: 'Task model update is unavailable',
+      },
+    };
+  }
+  try {
+    const response = await handler({
+      callerSessionId: ctx.sessionId,
+      model,
+      effort,
+    });
+    return {
+      ok: true,
+      command: 'task model set',
+      response,
+    };
+  } catch (error) {
+    const code =
+      error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : 'TASK_MODEL_SET_FAILED';
+    return {
+      ok: false,
+      command: 'task model set',
+      error: {
+        kind: 'local_runtime',
+        code,
+        message: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

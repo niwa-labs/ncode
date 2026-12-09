@@ -222,6 +222,16 @@ function createHarness(
     getPlanModeCapabilities: vi.fn(async () => ({ entryEnabled: true })),
     getPermissionMode: vi.fn(async () => 'default' as const),
     setPermissionMode: vi.fn(async (mode) => mode),
+    bindSessionPermissionMode: vi.fn(async (_sessionId: string, mode: string) => ({
+      ok: true as const,
+      mode,
+      locked: false,
+    })),
+    setSessionPermissionMode: vi.fn(async (_sessionId: string, mode: string) => ({
+      ok: true as const,
+      mode,
+    })),
+    getSessionPermissionMode: vi.fn(async () => 'default' as const),
     steer: vi.fn(),
     listQueuedMessages: vi.fn(async () => []),
     enqueueMessage: vi.fn(async () => ({ itemId: 'q-1', position: 1 })),
@@ -270,6 +280,7 @@ function createHarness(
         ]);
         if (signal?.aborted) {
           yield { type: 'session-status', status: 'aborted', turnId };
+          yield { type: 'done' } as const;
           return;
         }
       }
@@ -299,6 +310,7 @@ function createHarness(
         turnId,
       };
       yield { type: 'session-status', status: 'finished', turnId };
+      yield { type: 'done' } as const;
     }),
     abortSession: vi.fn(async (req: { id?: string } | string) => {
       const targetId = typeof req === 'string' ? req : String(req.id ?? '');
@@ -349,6 +361,7 @@ function createHarness(
     watchSessionTurn: vi.fn(() =>
       (async function* () {
         yield { type: 'session-status', status: 'finished' } as const;
+        yield { type: 'done' } as const;
       })(),
     ),
   };
@@ -579,6 +592,8 @@ describe('ACP improvements reproduction & regression suite', () => {
         'model',
         'thinkingEffort',
         'contextWindow',
+        'contextMode',
+        'stages',
       ]);
       const ctxOpt = created.configOptions.find((o) => o.id === 'contextWindow');
       expect(ctxOpt).toEqual({

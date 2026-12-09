@@ -140,7 +140,7 @@ describe('allowlist completeness vs packages/tui/src (arch §4.3.6)', () => {
 			'listQueueMessages', 'updateQueueItem', 'deleteQueueItem',
 			// InspectionPort
 			'getSessionUsage', 'watchSessionUsageCommits', 'requestCompaction',
-			'listSkills', 'collectSessionReport',
+			'listSkills', 'listRuntimeSkills', 'setSkillEnabled', 'collectSessionReport',
 			// ConfigurationPort
 			'getPermissionMode', 'setPermissionMode', 'listModels', 'selectModel',
 			'getRuntimeDiagnostics', 'getAccountStatus', 'getInstructionSources',

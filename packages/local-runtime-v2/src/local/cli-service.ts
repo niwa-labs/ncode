@@ -163,10 +163,48 @@ interface CliBunnyWorklinePort {
   list(): Promise<readonly { id: string; name: string }[]>;
 }
 
+export interface CliProcessDrain {
+  readonly activeTurnCount: number;
+  readonly pendingAdmissionCount: number;
+  readonly activeBackgroundTaskCount: number;
+  readonly idle: Promise<void>;
+}
+
+export type CliIdleDrainAttempt =
+  | { readonly acquired: true; readonly drain: CliProcessDrain }
+  | {
+      readonly acquired: false;
+      readonly activeTurnCount: number;
+      readonly pendingAdmissionCount: number;
+      readonly activeBackgroundTaskCount: number;
+    };
+
+interface CliProcessLifecycleDrainLike {
+  readonly activeTurnCount: number;
+  readonly pendingAdmissionCount: number;
+  readonly activeBackgroundTaskCount?: number;
+  readonly idle: Promise<void>;
+}
+
+type CliProcessLifecycleIdleAttemptLike =
+  | { readonly acquired: true; readonly drain: CliProcessLifecycleDrainLike }
+  | {
+      readonly acquired: false;
+      readonly activeTurnCount: number;
+      readonly pendingAdmissionCount: number;
+      readonly activeBackgroundTaskCount?: number;
+    };
+
+interface CliProcessLifecyclePort {
+  beginDrain(): CliProcessLifecycleDrainLike;
+  tryBeginDrainIfIdle(): CliProcessLifecycleIdleAttemptLike;
+}
+
 export interface CliServiceOptions {
   readonly applications: RuntimeApplications;
   readonly application: LocalRuntimeApplication;
   readonly conversation: ConversationApplication;
+  readonly turnSystem?: { readonly processLifecycle?: CliProcessLifecyclePort };
   readonly bunny?: CliBunnyPort;
   readonly worklines?: CliBunnyWorklinePort;
   readonly assignments?: CliBunnyAssignmentPort;
@@ -1366,6 +1404,19 @@ export class CliService {
     return this.options.application.skills.listRuntimeSkills(input);
   }
 
+  async setSkillEnabled(
+    input: Parameters<
+      NonNullable<LocalRuntimeApplication["skills"]["setSkillEnabled"]>
+    >[0],
+    enabled: boolean,
+  ): Promise<{ ok: true; name: string; enabled: boolean } | undefined> {
+    const setSkillEnabled = this.options.application.skills.setSkillEnabled;
+    if (!setSkillEnabled) {
+      throw new Error("Runtime does not expose Skill enable/disable mutations.");
+    }
+    return setSkillEnabled(input, enabled);
+  }
+
   getSessionActivity(
     req: GetSessionActivityReq,
     ctx: ProcessLocalContext = {},
@@ -1471,6 +1522,38 @@ export class CliService {
     const catalog = this.options.sessionSystem?.artifactCatalog;
     if (!catalog) throw new Error("Runtime does not expose the artifact catalog.");
     return catalog.list(query);
+  }
+
+  /** Begins draining the host runtime, projecting `activeBackgroundTaskCount` (default 0). */
+  beginProcessDrain(): CliProcessDrain {
+    const lifecycle = this.requireProcessLifecycle();
+    return projectProcessDrain(lifecycle.beginDrain());
+  }
+
+  /** Atomically begins process drain only when turns, admissions, and background tasks are idle. */
+  tryBeginProcessDrainIfIdle(): CliIdleDrainAttempt {
+    const lifecycle = this.requireProcessLifecycle();
+    const result = lifecycle.tryBeginDrainIfIdle();
+    if (result.acquired) {
+      return {
+        acquired: true,
+        drain: projectProcessDrain(result.drain),
+      };
+    }
+    return {
+      acquired: false,
+      activeTurnCount: result.activeTurnCount,
+      pendingAdmissionCount: result.pendingAdmissionCount,
+      activeBackgroundTaskCount: result.activeBackgroundTaskCount ?? 0,
+    };
+  }
+
+  private requireProcessLifecycle(): CliProcessLifecyclePort {
+    const lifecycle = this.options.turnSystem?.processLifecycle;
+    if (!lifecycle) {
+      throw new Error("Runtime does not expose process drain lifecycle.");
+    }
+    return lifecycle;
   }
 
   private requireBunny(): CliBunnyPort {
@@ -1645,4 +1728,13 @@ function normalizeToolPolicyNames(value: unknown, label: string): readonly strin
     throw new Error(`Invalid session tool-policy ${label}: expected an array of tool names`);
   }
   return value as readonly string[];
+}
+
+function projectProcessDrain(drain: CliProcessLifecycleDrainLike): CliProcessDrain {
+  return {
+    activeTurnCount: drain.activeTurnCount,
+    pendingAdmissionCount: drain.pendingAdmissionCount,
+    activeBackgroundTaskCount: drain.activeBackgroundTaskCount ?? 0,
+    idle: drain.idle,
+  };
 }

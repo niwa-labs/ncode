@@ -10,6 +10,10 @@ const DEFAULT_CONNECTED_TOOLS = () => ({
   provider_failures: [],
   partial: false,
 });
+const DEFAULT_ACCOUNT_HOLD = () => ({
+  statusInfo: { code: 0 },
+  data: { on_hold: false },
+});
 
 /**
  * Sentinel a custom `cloud.route` handler may return to fall through to
@@ -35,6 +39,7 @@ export async function startFakeWorldServer() {
   let marketplaceHandler;
   let fullStateHandler;
   let connectedToolsHandler = DEFAULT_CONNECTED_TOOLS;
+  let accountHoldHandler = DEFAULT_ACCOUNT_HOLD;
   let oauthHandlers = { deviceCode: undefined, token: undefined, revoke: undefined };
   let closed = false;
 
@@ -87,6 +92,10 @@ export async function startFakeWorldServer() {
       connectedToolsHandler = fnOrPayload;
       return cloud;
     },
+    setAccountHold(fnOrPayload) {
+      accountHoldHandler = fnOrPayload;
+      return cloud;
+    },
     route(method, pathPrefix, handler) {
       const entry = { method: String(method || '*').toUpperCase(), pathPrefix, handler, once: false };
       customRoutes.push(entry);
@@ -107,6 +116,7 @@ export async function startFakeWorldServer() {
       marketplaceHandler = undefined;
       fullStateHandler = undefined;
       connectedToolsHandler = DEFAULT_CONNECTED_TOOLS;
+      accountHoldHandler = DEFAULT_ACCOUNT_HOLD;
     },
   };
 
@@ -306,6 +316,15 @@ export async function startFakeWorldServer() {
         connectedToolsHandler !== undefined
       ) {
         const result = await invokeHandler(connectedToolsHandler, recorded, res);
+        if (!res.writableEnded) writeGenericResponse(res, recorded, result);
+        return;
+      }
+      if (
+        recorded.method === 'GET' &&
+        recorded.pathname === '/minimax-cloud/api/v1/user/account-hold' &&
+        accountHoldHandler !== undefined
+      ) {
+        const result = await invokeHandler(accountHoldHandler, recorded, res);
         if (!res.writableEnded) writeGenericResponse(res, recorded, result);
         return;
       }

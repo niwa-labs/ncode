@@ -56,7 +56,11 @@ import {
   createTuiExternalTargetOpener,
   type TuiExternalTargetOpener,
 } from '../../../host/open-external.js';
-import { TuiLoginRequiredError } from '../../../application/login-gate.js';
+import { formatAccountHoldNotice } from '../../../account/matrix-account-client.js';
+import {
+  AccountOnHoldError,
+  TuiLoginRequiredError,
+} from '../../../application/login-gate.js';
 import { TuiFailure } from '../../../failure.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 import {
@@ -2205,6 +2209,11 @@ export class TuiCommandFlow {
           : await this.options.auth.logout();
       this.options.append(result.message);
       if (operation === 'login') {
+        let reportedAccountHold = false;
+        if (result.accountHold?.onHold) {
+          this.options.append(formatAccountHoldNotice(result.accountHold), 'warning');
+          reportedAccountHold = true;
+        }
         if (result.restartRequired) {
           const initialPrompt =
             this.pendingLoginContinuation === 'checkin' ? '/checkin' : undefined;
@@ -2220,12 +2229,23 @@ export class TuiCommandFlow {
         try {
           await this.options.controller.requireLoginForAgentAction();
         } catch (error) {
-          if (!(error instanceof TuiLoginRequiredError)) throw error;
-          this.options.controller.refreshAccountStatusNow();
+          if (error instanceof AccountOnHoldError) {
+            if (!reportedAccountHold) {
+              this.options.append(error.message, 'warning');
+              reportedAccountHold = true;
+            }
+            this.options.controller.refreshAccountStatusNow();
+          } else if (error instanceof TuiLoginRequiredError) {
+            this.options.controller.refreshAccountStatusNow();
+          } else {
+            throw error;
+          }
         }
         if (this.pendingLoginContinuation === 'checkin') {
           this.pendingLoginContinuation = undefined;
-          await this.options.featureFlow.runDailyCheckin();
+          if (!reportedAccountHold) {
+            await this.options.featureFlow.runDailyCheckin();
+          }
         }
       } else {
         if (result.logoutUrl) void this.openLogoutPage(result.logoutUrl);
@@ -2320,15 +2340,17 @@ export class TuiCommandFlow {
   }
 
   private appendProtectedActionError(error: unknown, message?: string): void {
+    const isAccessNotice =
+      error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError;
     this.options.append(
-      error instanceof TuiLoginRequiredError
+      isAccessNotice
         ? error.message
         : (message ??
             formatTuiActionFailure(error, {
               summary: "Couldn't complete this action.",
               nextStep: 'Retry.',
             })),
-      error instanceof TuiLoginRequiredError ? 'warning' : 'error',
+      isAccessNotice ? 'warning' : 'error',
     );
   }
 }
@@ -2391,7 +2413,9 @@ function reconcileRecoveredTransportAttachments(
 }
 
 function prepareSubmissionFailureMessage(error: unknown): string {
-  if (error instanceof TuiLoginRequiredError) return error.message;
+  if (error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError) {
+    return error.message;
+  }
   return formatTuiActionFailure(error, {
     summary: "Couldn't prepare this message.",
     nextStep: 'Remove unavailable attachments, then retry.',
@@ -2400,7 +2424,9 @@ function prepareSubmissionFailureMessage(error: unknown): string {
 }
 
 function submitFailureMessage(error: unknown): string {
-  if (error instanceof TuiLoginRequiredError) return error.message;
+  if (error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError) {
+    return error.message;
+  }
   if (error instanceof TuiFailure && error.category === 'config') {
     return "Couldn't send this message with the current configuration. Run /doctor, then retry. Your draft is preserved.";
   }
@@ -2412,6 +2438,9 @@ function submitFailureMessage(error: unknown): string {
 }
 
 function queueSubmissionFailureMessage(error: unknown): string {
+  if (error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError) {
+    return error.message;
+  }
   return formatTuiActionFailure(error, {
     summary: "Couldn't add this message to the Queue.",
     nextStep: 'Retry after the current response finishes.',

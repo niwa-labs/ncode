@@ -7,6 +7,7 @@ import type {
   PtcScriptCatalogLoader,
   PtcScriptCatalogReminder,
 } from '../../execution/contracts.js';
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import { createBackgroundCadenceReminder } from './background-cadence-reminder.js';
 import { createMemorySummaryReminder } from './memory-summary-reminder.js';
@@ -31,6 +32,7 @@ export function createHostTurnReminders(
   memorySummaryContext: MemorySummaryContextLoader | undefined,
   ptcScriptCatalog?: PtcScriptCatalogLoader,
   onPtcScriptCatalogInjected?: PtcScriptCatalogInjection,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): {
   readonly backgroundCadenceReminder: BackgroundCadenceReminder;
   readonly memorySummaryReminder: MemorySummaryReminder;
@@ -38,12 +40,13 @@ export function createHostTurnReminders(
   readonly canAppendExecutionBudgetReminder: ExecutionBudgetReminderAdmission;
 } {
   return {
-    backgroundCadenceReminder: createBackgroundCadenceReminder(usageAnchor),
+    backgroundCadenceReminder: createBackgroundCadenceReminder(usageAnchor, mainRequestMessages),
     // Installed even when Memory V2 is not assembled: Sessions that carried a
     // summary before must stop sending it, as when it lived in the system prompt.
     memorySummaryReminder: createMemorySummaryReminder(
       memorySummaryContext ?? noMemorySummary,
       usageAnchor,
+      mainRequestMessages,
     ),
     // Installed unconditionally for the same reason: a Session that had the
     // catalog must stop sending it once its scripts are gone or PTC is off.
@@ -51,8 +54,9 @@ export function createHostTurnReminders(
       ptcScriptCatalog ?? noPtcScripts,
       usageAnchor,
       onPtcScriptCatalogInjected,
+      mainRequestMessages,
     ),
     canAppendExecutionBudgetReminder: (input, marker) =>
-      fitsReminderInFinalRequest(input, marker, usageAnchor),
+      fitsReminderInFinalRequest(input, marker, usageAnchor, mainRequestMessages),
   };
 }

@@ -139,11 +139,24 @@ describe('ExecutionCoordinator durable Queue pause terminal policy', () => {
     expect(harness.released.publish).toHaveBeenCalledWith('session-1');
   });
 
-  it('fails closed without releasing Turn ownership when atomic terminal settlement fails', async () => {
-    const harness = fixture();
+  it('releases in-process ownership without waking the Queue when terminal settlement cannot be persisted', async () => {
+    const order: string[] = [];
+    const logger = {
+      warn: vi.fn(),
+      error: vi.fn(() => {
+        order.push('log');
+      }),
+    };
+    const harness = fixture({ logger });
     const pauseError = new Error('queue pause unavailable');
     harness.host.run.mockResolvedValueOnce({ status: 'failed', error: new Error('model failed') });
     harness.repository.settle.mockRejectedValueOnce(pauseError).mockRejectedValueOnce(pauseError);
+    harness.controller.complete.mockImplementationOnce(() => {
+      order.push('controller.complete');
+    });
+    harness.turnSettlement.abandon.mockImplementationOnce(async () => {
+      order.push('product-abandon');
+    });
 
     const started = await harness.coordinator.startTurn({
       turn: agentTurn(),
@@ -156,7 +169,12 @@ describe('ExecutionCoordinator durable Queue pause terminal policy', () => {
 
     await expect(started.completion).resolves.toEqual({ status: 'failed', error: pauseError });
     expect(harness.repository.settle).toHaveBeenCalledTimes(2);
-    expect(harness.controller.complete).not.toHaveBeenCalled();
+    expect(order).toEqual(['controller.complete', 'log', 'product-abandon']);
+    expect(harness.turnSettlement.abandon).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+    });
+    expect(harness.turnSettlement.settle).not.toHaveBeenCalled();
     expect(harness.released.publish).not.toHaveBeenCalled();
   });
 

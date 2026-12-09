@@ -317,7 +317,7 @@ describe('TuiAdvisorFlow', () => {
     expect(harness.flow.selected()).toEqual({ enabled: false });
   });
 
-  it("starts the advisor's row from its own saved effort and window, not the main model's", async () => {
+  it("starts the advisor's row from its own saved effort and omits manual context-window selection", async () => {
     const harness = createHarness({
       advisor: {
         enabled: true,
@@ -335,8 +335,10 @@ describe('TuiAdvisorFlow', () => {
 
     await harness.flow.show('');
     const picker = harness.shown[0];
-    // An advisor stores effort and window only, so the main model's Thinking switch is gone.
-    expect(render(picker)).not.toContain('Thinking');
+    const rendered = render(picker);
+    // An advisor stores effort only (max context window is chosen automatically): no Thinking or tab context step.
+    expect(rendered).not.toContain('Thinking');
+    expect(rendered).not.toContain('tab context');
     picker?.handleInput(ENTER);
 
     await waitFor(() =>
@@ -346,19 +348,18 @@ describe('TuiAdvisorFlow', () => {
           providerId: 'minimax',
           modelId: 'MiniMax-M3',
           thinking: { effort: 'low' },
-          contextLimit: 512_000,
         },
         'session-a',
       ),
     );
     await waitFor(() =>
       expect(harness.append).toHaveBeenCalledWith(
-        'Advisor on: minimax/MiniMax-M3 · Effort low · Context 512K for this session and saved as the default. The full conversation, including tool results and images, is sent to this model.',
+        'Advisor on: minimax/MiniMax-M3 · Effort low for this session and saved as the default. The full conversation, including tool results and images, is sent to this model.',
       ),
     );
   });
 
-  it('copies a default that has a model into a new Session and never fails Session creation', async () => {
+  it('copies a default that has a model into a new Session without contextLimit and never fails Session creation', async () => {
     const saved = {
       enabled: false,
       providerId: 'custom_provider:acme',
@@ -369,7 +370,15 @@ describe('TuiAdvisorFlow', () => {
     const withModel = createHarness({ advisor: saved });
     await withModel.flow.copyDefaultToSession('session-new');
     expect(withModel.runtime.getAdvisor).toHaveBeenCalledWith();
-    expect(withModel.runtime.selectSessionAdvisor).toHaveBeenCalledWith(saved, 'session-new');
+    expect(withModel.runtime.selectSessionAdvisor).toHaveBeenCalledWith(
+      {
+        enabled: false,
+        providerId: 'custom_provider:acme',
+        modelId: 'critic',
+        thinking: { effort: 'high' },
+      },
+      'session-new',
+    );
     expect(withModel.runtime.selectAdvisor).not.toHaveBeenCalled();
 
     const noModel = createHarness({ advisor: { enabled: false } });
@@ -507,6 +516,8 @@ describe('projectAdvisorRoster', () => {
       thinkingConfig: { mode: 'forced_on' },
       effortOptions: ['low', 'high', 'max'],
     });
+    expect(on).not.toHaveProperty('contextWindowOptions');
+    expect(on).not.toHaveProperty('contextLimit');
     // The advisor request carries no variant, so the runtime runs this model without thinking and
     // drops any effort: the row offers none, even though one is stored.
     expect(off?.thinkingConfig?.mode).toBe('forced_off');
@@ -532,14 +543,14 @@ describe('TUI /advisor catalog gating, invalid usage, transcript labels & activi
     const cmd = catalog.commands.find((item) => item.name === 'advisor');
     expect(cmd).toBeDefined();
     expect(cmd?.category).toBe('Runtime');
-    expect(cmd?.argumentHint).toBe('[on | off]');
+    expect(cmd?.argumentHint).toBe('[model | on | off]');
     expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: true })).toBe(true);
     expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: false })).toBe(false);
     expect(cmd?.unavailableReason).toBe(
       'The advisor is turned off (beta.advisor: false in config.yaml).',
     );
     const completions = cmd?.getArgumentCompletions?.('') ?? [];
-    expect(completions.map((item) => item.value)).toEqual(['on', 'off']);
+    expect(completions.map((item) => item.value)).toEqual(['model', 'on', 'off']);
   });
 
   it('warns on invalid /advisor usage arguments', async () => {
@@ -547,7 +558,10 @@ describe('TUI /advisor catalog gating, invalid usage, transcript labels & activi
 
     await harness.flow.show('bogus');
 
-    expect(harness.append).toHaveBeenCalledWith('Usage: /advisor [on | off]', 'warning');
+    expect(harness.append).toHaveBeenCalledWith(
+      'Usage: /advisor [model [filter] | on | off]',
+      'warning',
+    );
   });
 
   it('renders advisor transcript labels and activity line with 35s max 5min note', () => {

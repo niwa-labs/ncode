@@ -2,6 +2,11 @@ import type { TuiSession } from '../../runtime/port.js';
 import type { TuiStreamEvent } from '../../runtime/stream-events.js';
 import { TuiRunCoordinator } from '../../application/run-coordinator.js';
 import { executeTuiInteractiveTurn } from '../../application/interactive-turn-delivery.js';
+import {
+  extractAccountHoldEndAt,
+  formatAccountHoldNotice,
+  isAccountOnHoldFailure,
+} from '../../account/matrix-account-client.js';
 import { requireTuiInteractiveAgentAccess } from '../../application/login-gate.js';
 import {
   formatTuiSubmission,
@@ -489,6 +494,9 @@ export class TuiChatController {
         onSessionEvent: (event) => {
           const failure = this.applyRuntimeTurnEvent(turnId, event);
           if (failure) {
+            if (isAccountOnHoldFailure(failure)) {
+              this.reportAccountHoldFromFailure(failure);
+            }
             this.failTurnState(failure, isTuiStreamFailureRetryable(event), turnId);
           }
         },
@@ -606,9 +614,16 @@ export class TuiChatController {
         return 'queue-required';
       }
       if (this.activeTurn === activeTurn) {
+        const numericCode = numericTuiRunErrorCode(result.outcome.error?.code);
+        if (
+          isAccountOnHoldFailure(result.error, numericCode) ||
+          isAccountOnHoldFailure(result.outcome.error, numericCode)
+        ) {
+          this.reportAccountHoldFromFailure(result.outcome.error ?? result.error);
+        }
         const failure = resolveTuiRuntimeFailure(
           result.error ?? 'Run failed.',
-          numericTuiRunErrorCode(result.outcome.error?.code),
+          numericCode,
           { retryable: result.outcome.error?.retryable },
         );
         this.failTurn(turnId, failure.content, failure.retryable);
@@ -1036,6 +1051,25 @@ export class TuiChatController {
     await requireTuiInteractiveAgentAccess(this.runtime, this.state.session?.sessionId, (account) =>
       this.updateState({ account }),
     );
+  }
+
+  private reportAccountHoldFromFailure(source: unknown): void {
+    const currentAccount = this.state.account;
+    if (currentAccount?.modelSource === 'byok') return;
+    if (currentAccount?.authMode && currentAccount.authMode !== 'managed-login') return;
+    const reported = this.runtime.reportAccountHold?.(extractAccountHoldEndAt(source));
+    if (!reported || !currentAccount) return;
+    const notice = formatAccountHoldNotice(reported);
+    this.updateState({
+      account: {
+        ...currentAccount,
+        status: currentAccount.status === 'ready' ? 'warning' : currentAccount.status,
+        accountHold: reported,
+        warnings: currentAccount.warnings.includes(notice)
+          ? currentAccount.warnings
+          : [...currentAccount.warnings, notice],
+      },
+    });
   }
 
   private assertNoActiveTurn(action: string): void {

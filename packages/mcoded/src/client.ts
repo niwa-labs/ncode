@@ -1528,6 +1528,11 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['listRuntimeSkills']>>> {
 		return this.invoke('listRuntimeSkills', ...params);
 	}
+	setSkillEnabled(
+		...params: RemoteCallParams<'setSkillEnabled'>
+	): Promise<Awaited<ReturnType<CliService['setSkillEnabled']>>> {
+		return this.invoke('setSkillEnabled', ...params);
+	}
 	collectSessionReport(
 		...params: RemoteCallParams<'collectSessionReport'>
 	): Promise<Awaited<ReturnType<CliService['collectSessionReport']>>> {

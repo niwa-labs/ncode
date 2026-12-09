@@ -179,6 +179,7 @@ describe('advisor tool execution', () => {
       modelId: 'advisor-large',
       durationMs: expect.any(Number),
       inputTokens: 1_000,
+      cacheReadTokens: 100,
       outputTokens: 120,
       outcome: 'advice',
     });
@@ -271,7 +272,7 @@ describe('advisor tool execution', () => {
     );
     expect(transcript).toContain('Refactor the parser');
     expect(transcript).toContain(
-      `[${omitted} earlier messages omitted to fit the advisor's context window]`,
+      "[Earlier messages omitted to fit the advisor's context window]",
     );
     expect(transcript).toContain('step 7 ');
     expect(transcript).not.toContain('step 0 ');
@@ -342,7 +343,8 @@ describe('advisor tool execution', () => {
       onPayload?: (params: unknown, model: unknown) => unknown;
     };
     expect(options.sessionId).toBe('session-main:advisor');
-    const content = provider.requests[0]?.context.messages[0]?.content as { text: string }[];
+    const content = provider.requests[0]?.context.messages.find((m) => m.role === 'user')
+      ?.content as { text: string }[];
     const payload = {
       messages: [
         {
@@ -484,7 +486,11 @@ describe('advisor tool review, accounting and call limit', () => {
 
     await tool.impl.execute(ctx, {});
 
-    const systemPrompt = provider.requests[0]?.context.systemPrompt ?? '';
+    const systemMessage = provider.requests[0]?.context.messages.find((m) => m.role === 'system');
+    const systemPrompt =
+      (typeof systemMessage?.content === 'string'
+        ? systemMessage.content
+        : provider.requests[0]?.context.systemPrompt) ?? '';
     const rules = systemPrompt.slice(systemPrompt.indexOf('Rules:'));
     expect(rules).toContain(
       'When the deliverable is something the user looks at, judge the requirements in step 1 against the images of it. When the transcript contains images of the result, study the most recent ones before you answer',
@@ -516,7 +522,11 @@ describe('advisor tool review, accounting and call limit', () => {
     await textMain.tool.impl.execute(textMain.ctx, {});
 
     for (const { provider } of [textAdvisor, textMain]) {
-      const systemPrompt = provider.requests[0]?.context.systemPrompt ?? '';
+      const systemMessage = provider.requests[0]?.context.messages.find((m) => m.role === 'system');
+      const systemPrompt =
+        (typeof systemMessage?.content === 'string'
+          ? systemMessage.content
+          : provider.requests[0]?.context.systemPrompt) ?? '';
       const rules = systemPrompt.slice(systemPrompt.indexOf('Rules:'));
       expect(rules).toContain(
         "Images do not reach you in this session; any you see mentioned were left out. Judge the result by the agent's files, outputs and test results, and do not ask it to capture or show images. When the deliverable is something the user looks at, say that you have not seen it.",

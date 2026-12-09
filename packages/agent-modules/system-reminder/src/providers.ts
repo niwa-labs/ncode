@@ -15,7 +15,9 @@ import type { ReminderPolicyEntry, ReminderProviderFn, SystemReminderInput } fro
 import { boundMap } from './evolution.js';
 import {
   buildAgentContextBlock,
+  buildDynamicAgentContextBlock,
   buildSlimAgentContextBlock,
+  buildStaticAgentContextBlock,
   buildPeersUpdateBlock,
   buildCliSunsetMemoryNoticeBlock,
   buildMemorySkillReminder,
@@ -193,8 +195,21 @@ export const agentContextProvider: ReminderProviderFn = (input) => {
   if (input.turnCount !== undefined && input.turnCount > 1) {
     return buildSlimAgentContextBlock(input.env);
   }
+  if (input.splitStatic === true) {
+    return buildDynamicAgentContextBlock(input.env);
+  }
   return buildAgentContextBlock(input.env, { teamModeOff: input.teamModeOff });
 };
+
+/**
+ * Static turn-1 companion for {@link agentContextProvider}, used when
+ * `splitStatic` emits a separate cache-stable leading `<system-reminder>` block.
+ */
+export function buildStaticAgentContextForSplit(input: SystemReminderInput): string | undefined {
+  if (!input.env) return undefined;
+  if (input.turnCount !== undefined && input.turnCount > 1) return undefined;
+  return buildStaticAgentContextBlock(input.env, { teamModeOff: input.teamModeOff });
+}
 
 /** Inject <peers_update> when peer list changes mid-session. */
 export const peersUpdateProvider: ReminderProviderFn = (input) => {
@@ -667,6 +682,9 @@ export const mediaOutputReminderProvider: ReminderProviderFn = (input) => {
 
   if (turn <= 1 || !state) {
     mediaOutputState.set(sessionId, { lastInjectedAt: turn, backoffLevel: 0 });
+    if (input.splitStatic === true && turn <= 1) {
+      return undefined;
+    }
     return buildMediaOutputReminderBlock({ scene: input.env?.scene });
   }
 
@@ -687,6 +705,22 @@ export const mediaOutputReminderProvider: ReminderProviderFn = (input) => {
 
   return undefined;
 };
+
+/**
+ * Static turn-1 companion for {@link mediaOutputReminderProvider} when
+ * `splitStatic` places the initial `<media-output-reminder>` into the
+ * cache-stable leading block.
+ */
+export function buildStaticMediaOutputReminderForSplit(
+  input: SystemReminderInput,
+): string | undefined {
+  const turn = input.turnCount ?? 0;
+  if (turn !== 1) return undefined;
+  if (input.env?.agentRole !== 'orchestrator' && input.creationSource !== 'manual') {
+    return undefined;
+  }
+  return buildMediaOutputReminderBlock({ scene: input.env?.scene });
+}
 
 // ─── Secret Env Reminder Provider ────────────────────────────────────────────
 //

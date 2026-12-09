@@ -46,6 +46,7 @@ export {
 } from './status.js';
 
 export {
+  BackgroundTaskAdmissionClosedError,
   BackgroundTaskError,
   InvalidTaskStatusTransitionError,
   TaskAlreadyExistsError,

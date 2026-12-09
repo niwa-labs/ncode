@@ -11,6 +11,11 @@ import {
 } from "../src/config.js";
 import { loadConfigFromFile } from "../src/file-loader.js";
 import { replaceLocalManagedMinimaxProvider } from "../src/local-model-provider-write.js";
+import {
+  isLegacyManagedMinimaxProvider,
+  resolveBuiltinProviderKind,
+  resolveCustomProviderKind,
+} from "../src/provider-auth-mode.js";
 
 const secret = "synthetic-preset-sync-secret";
 const oldBaseURL = "https://agent.minimax.io/mavis/api/v1/llm/v1";
@@ -210,4 +215,121 @@ it("rewrites a retired managed minimax-legacy default and clears stale parameter
   expect(persisted).not.toHaveProperty("defaultModelVariant");
   expect(persisted).not.toHaveProperty("defaultModelThinking");
   expect(persisted).not.toHaveProperty("defaultModelContextWindow");
+});
+
+describe("providerKind helpers and legacy managed MiniMax recognition", () => {
+  it("recognizes both prefixed and bare minimax-legacy provider ids unless pointed at a custom host", () => {
+    expect(isLegacyManagedMinimaxProvider("minimax-legacy")).toBe(true);
+    expect(isLegacyManagedMinimaxProvider("minimax-legacy-2")).toBe(true);
+    expect(isLegacyManagedMinimaxProvider("custom_provider:minimax-legacy")).toBe(true);
+    expect(isLegacyManagedMinimaxProvider("custom_provider:minimax-legacy-12")).toBe(true);
+    expect(
+      isLegacyManagedMinimaxProvider(
+        "minimax-legacy",
+        "https://agent.minimax.io/mavis/api/v1/llm/v1",
+      ),
+    ).toBe(true);
+    expect(
+      isLegacyManagedMinimaxProvider(
+        "custom_provider:minimax-legacy-2",
+        "https://agent.minimaxi.com/mavis/api/v1/llm/v1",
+      ),
+    ).toBe(true);
+
+    expect(
+      isLegacyManagedMinimaxProvider(
+        "minimax-legacy",
+        "https://proxy.example.invalid/v1",
+      ),
+    ).toBe(false);
+    expect(
+      isLegacyManagedMinimaxProvider(
+        "custom_provider:minimax-legacy",
+        "https://user:pass@agent.minimax.io/v1",
+      ),
+    ).toBe(false);
+    expect(isLegacyManagedMinimaxProvider("minimax")).toBe(false);
+    expect(isLegacyManagedMinimaxProvider("minimax-legacy-custom")).toBe(false);
+  });
+
+  it("resolves unified custom provider kinds consistently across bare and prefixed legacy keys", () => {
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "minimax-legacy",
+        baseURL: "https://agent.minimax.cn/mavis/api/v1/llm/v1",
+      }),
+    ).toBe("minimax-managed");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "minimax-legacy-2",
+      }),
+    ).toBe("minimax-managed");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "custom_provider:minimax-legacy",
+      }),
+    ).toBe("minimax-managed");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "minimax-legacy-2",
+        baseURL: "https://proxy.example.invalid/v1",
+      }),
+    ).toBe("custom");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "codex-oauth",
+        kind: "oauth",
+      }),
+    ).toBe("oauth");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "custom-oauth",
+        authMode: "oauth",
+      }),
+    ).toBe("oauth");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "managed-alias",
+        authMode: "managed-login",
+      }),
+    ).toBe("minimax-managed");
+    expect(
+      resolveCustomProviderKind({
+        providerKey: "example",
+        baseURL: "https://api.example.invalid/v1",
+      }),
+    ).toBe("custom");
+  });
+
+  it("resolves unified built-in provider kinds across managed-login, minimax_api_key, and oauth", () => {
+    expect(
+      resolveBuiltinProviderKind({
+        authMode: "managed-login",
+        usesMinimaxApiKeyRoute: false,
+      }),
+    ).toBe("minimax-managed");
+    expect(
+      resolveBuiltinProviderKind({
+        baseURL: "https://agent.minimax.io/mavis/api/v1/llm/v1",
+      }),
+    ).toBe("minimax-managed");
+    expect(
+      resolveBuiltinProviderKind({
+        authMode: "managed-login",
+        baseURL: "https://agent.minimax.io/mavis/api/v1/llm/v1",
+        usesMinimaxApiKeyRoute: true,
+      }),
+    ).toBe("minimax-api-key");
+    expect(
+      resolveBuiltinProviderKind({
+        authMode: "oauth",
+      }),
+    ).toBe("oauth");
+    expect(
+      resolveBuiltinProviderKind({
+        authMode: "api-key",
+        baseURL: "https://api.example.invalid/v1",
+      }),
+    ).toBe("minimax-api-key");
+  });
 });

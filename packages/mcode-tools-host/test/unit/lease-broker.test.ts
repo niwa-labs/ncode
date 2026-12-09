@@ -413,4 +413,69 @@ describe('mcode-tools auth lease broker', () => {
 
     await expect(client.getLease(30_000)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
   });
+
+  it('defaults leaseWaitTimeoutMs to 35_000, accepts up to 40_000, rejects > 40_000, and sets idleTimeoutMs >= waitTimeoutMs + 5_000', async () => {
+    const protocol = await import('@mavis/oauth-lease-protocol');
+    const serverSpy = vi.spyOn(protocol, 'startNodeAuthLeaseServer');
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'mcode-broker-timeouts-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const stubSession = {
+      getStatus: async () => ({ status: 'authenticated' as const, generation: 1 }),
+      getAccessToken: async () => lease(1),
+      handleUnauthorized: async () => 'retry' as const,
+      watch: () => () => undefined,
+    };
+
+    try {
+      // Default waitTimeoutMs (35_000) -> idleTimeoutMs = max(30_000, 35_000 + 5_000) = 40_000
+      const defaultBroker = await startMcodeToolsAuthLeaseBroker({
+        dataDir,
+        isolateInstance: true,
+        session: stubSession,
+      });
+      cleanups.push(() => defaultBroker.dispose());
+      expect(serverSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ idleTimeoutMs: 40_000 }),
+      );
+
+      // Max waitTimeoutMs (40_000) -> accepted, idleTimeoutMs = 45_000
+      const maxBroker = await startMcodeToolsAuthLeaseBroker({
+        dataDir,
+        isolateInstance: true,
+        session: stubSession,
+        leaseWaitTimeoutMs: 40_000,
+      });
+      cleanups.push(() => maxBroker.dispose());
+      expect(serverSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ idleTimeoutMs: 45_000 }),
+      );
+
+      // Small waitTimeoutMs (1_000) -> idleTimeoutMs floored at 30_000
+      const smallBroker = await startMcodeToolsAuthLeaseBroker({
+        dataDir,
+        isolateInstance: true,
+        session: stubSession,
+        leaseWaitTimeoutMs: 1_000,
+      });
+      cleanups.push(() => smallBroker.dispose());
+      expect(serverSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ idleTimeoutMs: 30_000 }),
+      );
+
+      // Invalid bounds rejected with TypeError
+      for (const invalid of [0, -1, 40_001, 60_000]) {
+        await expect(
+          startMcodeToolsAuthLeaseBroker({
+            dataDir,
+            isolateInstance: true,
+            session: stubSession,
+            leaseWaitTimeoutMs: invalid,
+          }),
+        ).rejects.toThrow(new TypeError('Invalid auth lease wait timeout.'));
+      }
+    } finally {
+      serverSpy.mockRestore();
+    }
+  });
 });

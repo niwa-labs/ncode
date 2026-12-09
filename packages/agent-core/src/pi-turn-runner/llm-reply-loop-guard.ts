@@ -36,9 +36,20 @@ const UNIT_KEPT = 256;
 const RUN_ON_UNITS = 3;
 /** Most different words a run-on loop has. */
 const RUN_ON_DISTINCT = 8;
+/** Chunk length scanned for repeating tool-call arguments. */
+const TOOL_CALL_CHUNK_SIZE = UNIT_MOST;
+/** Max repetition period checked in tool-call arguments. */
+const TOOL_CALL_MAX_PERIOD = 64;
+/** 16 × 4 KiB = 64 KiB consecutive periodic chunks for multi-character tool-call loops. */
+const TOOL_CALL_MULTI_CHAR_CHUNKS = 16;
+/** 64 × 4 KiB = 256 KiB consecutive periodic chunks for single-character repetition (padding/spaces/zeros). */
+const TOOL_CALL_SINGLE_CHAR_CHUNKS = 64;
+
+export type LLMReplyLoopChannel = 'reasoning' | 'text' | 'toolcall';
 
 export interface LLMReplyLoopTrip {
   readonly reasoning: boolean;
+  readonly channel?: LLMReplyLoopChannel;
   /** The different units, the most frequent first (at most 40 characters each). */
   readonly units: readonly string[];
   readonly window: number;
@@ -46,9 +57,15 @@ export interface LLMReplyLoopTrip {
   readonly runOn: boolean;
 }
 
+export function llmReplyLoopChannel(trip: LLMReplyLoopTrip): LLMReplyLoopChannel {
+  return trip.channel ?? (trip.reasoning ? 'reasoning' : 'text');
+}
+
 /** What the agent and the logs are told of a loop. Never carries more than a few short quotes. */
 export function llmReplyLoopMessage(trip: LLMReplyLoopTrip): string {
-  const what = trip.reasoning ? 'reasoning' : 'text';
+  const channel = llmReplyLoopChannel(trip);
+  const what =
+    channel === 'toolcall' ? 'tool call arguments' : channel === 'reasoning' ? 'reasoning' : 'text';
   const quoted = trip.units.slice(0, 6).map((unit) => JSON.stringify(unit));
   if (trip.units.length > 6) quoted.push('…');
   return trip.runOn
@@ -62,6 +79,7 @@ export function llmReplyLoopMessage(trip: LLMReplyLoopTrip): string {
 export class LLMReplyLoopGuard {
   private readonly think = new UnitRun();
   private readonly text = new UnitRun();
+  private readonly toolCalls = new Map<number, ToolCallLoopRun>();
   /** The reply has said something the agent acts on: text or a tool call. */
   spoke = false;
 
@@ -74,7 +92,24 @@ export class LLMReplyLoopGuard {
       if (event.delta.trim().length > 0) this.spoke = true;
       return this.text.add(event.delta);
     }
-    if (event.type === 'toolcall_start' || event.type === 'toolcall_delta') this.spoke = true;
+    if (event.type === 'toolcall_start') {
+      this.spoke = true;
+      this.toolCalls.set(event.contentIndex, new ToolCallLoopRun());
+      return undefined;
+    }
+    if (event.type === 'toolcall_delta') {
+      this.spoke = true;
+      let run = this.toolCalls.get(event.contentIndex);
+      if (!run) {
+        run = new ToolCallLoopRun();
+        this.toolCalls.set(event.contentIndex, run);
+      }
+      return run.add(event.delta);
+    }
+    if (event.type === 'toolcall_end') {
+      this.toolCalls.delete(event.contentIndex);
+      return undefined;
+    }
     return undefined;
   }
 }
@@ -190,6 +225,61 @@ class UnitRun {
       runOn: false,
     };
   }
+}
+
+class ToolCallLoopRun {
+  private cur = '';
+  private runOn = 0;
+  private maxPeriod = 0;
+
+  add(delta: string): LLMReplyLoopTrip | undefined {
+    if (delta.length === 0) return undefined;
+    this.cur += delta;
+    while (this.cur.length >= TOOL_CALL_CHUNK_SIZE) {
+      const chunk = this.cur.slice(0, TOOL_CALL_CHUNK_SIZE);
+      this.cur = this.cur.slice(TOOL_CALL_CHUNK_SIZE);
+      const match = detectPeriodicChunk(chunk);
+      if (match) {
+        this.runOn += 1;
+        this.maxPeriod = Math.max(this.maxPeriod, match.period);
+        const requiredChunks =
+          this.maxPeriod === 1 ? TOOL_CALL_SINGLE_CHAR_CHUNKS : TOOL_CALL_MULTI_CHAR_CHUNKS;
+        if (this.runOn >= requiredChunks) {
+          return {
+            reasoning: false,
+            channel: 'toolcall',
+            units: match.units,
+            window: this.runOn * TOOL_CALL_CHUNK_SIZE,
+            runOn: true,
+          };
+        }
+      } else {
+        this.runOn = 0;
+        this.maxPeriod = 0;
+      }
+    }
+    return undefined;
+  }
+}
+
+function detectPeriodicChunk(
+  chunk: string,
+): { readonly units: readonly string[]; readonly period: number } | undefined {
+  for (let p = 1; p <= TOOL_CALL_MAX_PERIOD && 4 * p <= chunk.length; p += 1) {
+    let i = p;
+    while (i < chunk.length && chunk[i] === chunk[i - p]) i += 1;
+    if (i === chunk.length) {
+      // For multi-character periods, preserve the non-trivial content filter for pure numeric/blank noise
+      // while allowing single-character repetition (bounded by the 256 KiB threshold) and worded/symbolic loops.
+      if (p > 1 && !hasWordOrEmoji(chunk) && (LETTER_OR_DIGIT.test(chunk) || !VISIBLE.test(chunk))) {
+        return undefined;
+      }
+      const sample = chunk.slice(0, Math.min(3 * p, chunk.length));
+      const trimmed = sample.trim();
+      return { units: [trimmed.length > 0 ? trimmed : sample], period: p };
+    }
+  }
+  return undefined;
 }
 
 /**

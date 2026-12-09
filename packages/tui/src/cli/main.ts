@@ -124,7 +124,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
     await createProgram({
       version: MINIMAX_CODE_VERSION,
       allowStartupEnvironmentSelection: dependencies.allowStartupEnvironmentSelection,
-      exposeBunny: dependencies.exposeBunny ?? dependencies.allowStartupEnvironmentSelection,
+      exposeBunny: dependencies.exposeBunny ?? true,
       exposeManagedBackendLane: shouldExposeTuiManagedBackendLane(),
       exposeAdvisor: isMcodeInternalFeatureReleased('advisor'),
       launchTui: async ({

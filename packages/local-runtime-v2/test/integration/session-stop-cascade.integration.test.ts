@@ -139,7 +139,11 @@ function terminalEvent(
 }
 
 function tool(input: ScriptedTurnInput, name: string) {
-  const found = input.toolConfig.tools?.find((candidate) => candidate.def.name === name);
+  const ptcTools = (
+    input.toolConfig as { readonly ptcTools?: ScriptedTurnInput['toolConfig']['tools'] }
+  ).ptcTools;
+  const allTools = [...(input.toolConfig.tools ?? []), ...(ptcTools ?? [])];
+  const found = allTools.find((candidate) => candidate.def.name === name);
   if (!found) throw new Error(`Production Turn omitted the ${name} tool`);
   return found;
 }

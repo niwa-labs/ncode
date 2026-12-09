@@ -1,4 +1,9 @@
-import { getRuntimePresetKey, listRouteModelIds, resolveProviderAuthMode } from '@mavis/config';
+import {
+  getRuntimePresetKey,
+  listRouteModelIds,
+  resolveBuiltinProviderKind,
+  resolveCustomProviderKind,
+} from '@mavis/config';
 
 import type {
   LocalCustomProviderConfig,
@@ -33,8 +38,16 @@ export {
 
 export type ModelProviderKind = 'minimax-managed' | 'minimax-api-key' | 'oauth' | 'custom';
 
-export function customProviderKind(provider: LocalCustomProviderConfig): ModelProviderKind {
-  return provider.kind === 'oauth' || provider.options?.authMode === 'oauth' ? 'oauth' : 'custom';
+export function customProviderKind(
+  provider: LocalCustomProviderConfig,
+  providerKey?: string,
+): ModelProviderKind {
+  return resolveCustomProviderKind({
+    providerKey,
+    baseURL: provider.options?.baseURL,
+    kind: provider.kind,
+    authMode: provider.options?.authMode,
+  });
 }
 
 export function builtinProviderKind(
@@ -42,15 +55,12 @@ export function builtinProviderKind(
   providerId: string,
   provider: LocalProviderConfig,
 ): ModelProviderKind {
-  const authMode = resolveProviderAuthMode({
+  return resolveBuiltinProviderKind({
     authMode: provider.options?.authMode,
     baseURL: provider.options?.baseURL,
-  }).authMode;
-  if (authMode === 'oauth') return 'oauth';
-  return authMode === 'managed-login' &&
-    !(providerId === 'minimax' && config.minimaxModelSource === 'minimax_api_key')
-    ? 'minimax-managed'
-    : 'minimax-api-key';
+    usesMinimaxApiKeyRoute:
+      providerId === 'minimax' && config.minimaxModelSource === 'minimax_api_key',
+  });
 }
 
 export function hasMinimaxApiKey(config: LocalRuntimeConfig): boolean {
@@ -331,7 +341,7 @@ export function listByokRuntimeModels(
 
   for (const [providerKey, provider] of enabledCustomProviders(config)) {
     const providerId = `${CUSTOM_PROVIDER_ID_PREFIX}${providerKey}`;
-    const providerKind = customProviderKind(provider);
+    const providerKind = customProviderKind(provider, providerKey);
     for (const [modelId, model] of Object.entries(provider.models ?? {})) {
       if (model.enabled === false) continue;
       entries.push(

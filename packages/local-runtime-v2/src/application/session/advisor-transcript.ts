@@ -59,6 +59,12 @@ const TRANSCRIPT_OPENING =
 const TRANSCRIPT_CLOSING = 'End of transcript. Give the agent your advice now.';
 /** How the last block of every transcript, written by `writeClosing`, starts. */
 const TRANSCRIPT_END = '</transcript>\n';
+const OMISSION_MARKER = "[Earlier messages omitted to fit the advisor's context window]";
+/**
+ * When over budget, advance `tailStart` in multiples of 20% of `maxTokens` so consecutive
+ * over-budget consultations keep the same trimmed transcript prefix for prompt-cache hits.
+ */
+const TRIM_STRIDE_RATIO = 0.2;
 const CAN_ASK_USER_NOTE = 'In this session the agent can ask the user a question.';
 const CANNOT_ASK_USER_NOTE =
   'In this session the agent cannot ask the user anything; it has to settle open questions itself.';
@@ -113,11 +119,11 @@ export function serializeAdvisorTranscript(
   // One marker: in the gap after the task, or at the start when only leading reminders went.
   const markerAt = kept.tailStart > kept.headEnd ? kept.headEnd : 0;
   const writer = new TranscriptWriter(options.supportsImages);
-  writeOpening(writer, input);
+  writeOpening(writer);
   input.messages.forEach((message, index) => {
     if (index === markerAt && omittedMessages > 0) {
       writer.line('');
-      writer.line(omissionMarker(omittedMessages));
+      writer.line(OMISSION_MARKER);
     }
     if (index < kept.headStart || (index >= kept.headEnd && index < kept.tailStart)) return;
     if (isAdvisorReview(message)) writer.endBlock();
@@ -126,24 +132,30 @@ export function serializeAdvisorTranscript(
     if (callsAdvisor(message)) writer.endBlock();
   });
   writer.endBlock();
-  writeClosing(writer, options.closingNote);
+  writeClosing(writer, input, options.closingNote);
   return { content: writer.finish(), omittedMessages };
 }
 
-function writeOpening(writer: TranscriptWriter, input: AdvisorTranscriptInput): void {
+function writeOpening(writer: TranscriptWriter): void {
   writer.line(TRANSCRIPT_OPENING);
-  if (input.canAskUser !== undefined) {
-    writer.line(input.canAskUser ? CAN_ASK_USER_NOTE : CANNOT_ASK_USER_NOTE);
-  }
   writer.line('');
   writer.line('<transcript>');
+}
+
+function writeClosing(
+  writer: TranscriptWriter,
+  input: Pick<AdvisorTranscriptInput, 'systemPrompt' | 'canAskUser'>,
+  note: string | undefined,
+): void {
+  writer.line('</transcript>');
+  writer.line('');
   writer.line('<system_prompt>');
   writer.line(escapeWrapperTags(input.systemPrompt));
   writer.line('</system_prompt>');
-}
-
-function writeClosing(writer: TranscriptWriter, note: string | undefined): void {
-  writer.line('</transcript>');
+  if (input.canAskUser !== undefined) {
+    writer.line('');
+    writer.line(input.canAskUser ? CAN_ASK_USER_NOTE : CANNOT_ASK_USER_NOTE);
+  }
   writer.line('');
   if (note) {
     writer.line(note);
@@ -212,10 +224,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function omissionMarker(count: number): string {
-  return `[${count} earlier message${count === 1 ? '' : 's'} omitted to fit the advisor's context window]`;
-}
-
 /** Estimates every part once; keeps everything when it fits. */
 function keepWithinBudget(
   input: AdvisorTranscriptInput,
@@ -225,17 +233,16 @@ function keepWithinBudget(
   const { counter } = budget;
   const { supportsImages } = options;
   const frame = new TranscriptWriter(supportsImages);
-  writeOpening(frame, input);
-  writeClosing(frame, options.closingNote);
+  writeOpening(frame);
+  writeClosing(frame, input, options.closingNote);
   const fixed = contentTokens(frame.finish(), counter);
   const costs = input.messages.map((message) => messageTokens(message, supportsImages, counter));
   const total = costs.reduce((sum, cost) => sum + cost, fixed);
   if (total <= budget.maxTokens) {
     return { headStart: 0, headEnd: costs.length, tailStart: costs.length };
   }
-  const available =
-    budget.maxTokens - fixed - counter.estimateTextTokens(omissionMarker(costs.length));
-  return pickKeptMessages(costs, available, taskHeadCount(input.messages));
+  const available = budget.maxTokens - fixed - counter.estimateTextTokens(OMISSION_MARKER);
+  return pickKeptMessages(costs, available, taskHeadCount(input.messages), budget.maxTokens);
 }
 
 const SYSTEM_REMINDER_BLOCK = /<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/giu;
@@ -261,21 +268,39 @@ function taskHeadCount(messages: readonly Message[]): number {
 
 /**
  * The latest message always stays, even alone over budget: the provider then reports the
- * overflow. Then the task head that fits; then the newest that fit.
+ * overflow. Then the task head that fits; then the newest that fit, snapped forward in
+ * 20%-of-budget stride increments so the trimmed prefix stays cache-stable across turns.
  */
 function pickKeptMessages(
   costs: readonly number[],
   available: number,
   taskHead: number,
+  maxTokens: number,
 ): KeptMessages {
   const cost = (index: number): number => costs[index] ?? 0;
   const last = costs.length - 1;
   const head = pickHead(costs, Math.max(0, Math.min(taskHead, last)), available - cost(last));
   let remaining = available - cost(last) - head.cost;
-  let tailStart = Math.max(last, head.headEnd);
-  while (tailStart > head.headEnd && cost(tailStart - 1) <= remaining) {
-    tailStart -= 1;
-    remaining -= cost(tailStart);
+  let minTailStart = Math.max(last, head.headEnd);
+  while (minTailStart > head.headEnd && cost(minTailStart - 1) <= remaining) {
+    minTailStart -= 1;
+    remaining -= cost(minTailStart);
+  }
+  let tailStart = minTailStart;
+  if (minTailStart > head.headEnd && minTailStart < last && maxTokens > 0) {
+    const strideTokens = Math.max(1, Math.floor(maxTokens * TRIM_STRIDE_RATIO));
+    let minDropped = 0;
+    for (let index = head.headEnd; index < minTailStart; index += 1) {
+      minDropped += cost(index);
+    }
+    const targetDropped = Math.ceil(minDropped / strideTokens) * strideTokens;
+    let dropped = 0;
+    let snapped = head.headEnd;
+    while (snapped < last && dropped < targetDropped) {
+      dropped += cost(snapped);
+      snapped += 1;
+    }
+    tailStart = Math.max(minTailStart, snapped);
   }
   return { headStart: head.headStart, headEnd: head.headEnd, tailStart };
 }

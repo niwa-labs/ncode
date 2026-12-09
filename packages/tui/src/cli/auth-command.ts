@@ -1,3 +1,7 @@
+import {
+  formatAccountHoldNotice,
+  type TuiAccountHoldStatus,
+} from '../account/matrix-account-client.js';
 import type { McodeAuthApplication } from '../auth/application.js';
 import { markTuiAuthorizationUrl } from '../auth/authorization-url.js';
 import { createDefaultMcodeAuthApplication } from '../auth/factory.js';
@@ -25,6 +29,8 @@ export interface RunTuiAuthCommandOptions {
   readonly openExternalTarget?: TuiExternalTargetOpener;
   /** Fetch implementation for the post-login identity projection; test seam. */
   readonly fetchImpl?: typeof fetch;
+  /** Optional post-login managed account-hold check override; test seam. */
+  readonly checkAccountHold?: (region?: MavisRegion) => Promise<TuiAccountHoldStatus | undefined>;
 }
 
 export async function runTuiLogin(options: RunTuiAuthCommandOptions = {}): Promise<string> {
@@ -51,6 +57,14 @@ export async function runTuiLogin(options: RunTuiAuthCommandOptions = {}): Promi
       writeError("Couldn't open the default browser. Open the authorization URL above manually.\n");
     });
   });
+  const accountHold = result.accountHold?.onHold
+    ? result.accountHold
+    : options.checkAccountHold
+      ? await options.checkAccountHold(options.region).catch(() => undefined)
+      : undefined;
+  if (accountHold?.onHold) {
+    writeError(`${formatAccountHoldNotice(accountHold)}\n`);
+  }
   return result.message;
 }
 

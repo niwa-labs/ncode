@@ -6,6 +6,7 @@ export interface ImageResizeOptions {
 	maxHeight?: number; // Default: 2000
 	maxBytes?: number; // Default: 4.5MB of base64 payload (below Anthropic's 5MB limit)
 	jpegQuality?: number; // Default: 80
+	workerTimeoutMs?: number; // Default: 60000 (worker timeout in ms; <= 0 disables)
 }
 
 export interface ResizedImage {
@@ -31,7 +32,7 @@ export type ResizeImageWorkerResponse =
 // 4.5MB of base64 payload. Provides headroom below Anthropic's 5MB limit.
 const DEFAULT_MAX_BYTES = 4.5 * 1024 * 1024;
 
-const DEFAULT_OPTIONS: Required<ImageResizeOptions> = {
+const DEFAULT_OPTIONS: Required<Omit<ImageResizeOptions, "workerTimeoutMs">> = {
 	maxWidth: 2000,
 	maxHeight: 2000,
 	maxBytes: DEFAULT_MAX_BYTES,

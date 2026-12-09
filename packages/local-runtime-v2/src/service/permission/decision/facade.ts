@@ -51,6 +51,7 @@ import {
   type LocalPluginHookPermissionCapability,
 } from '@mavis/permission';
 import type { AgentMessageProtocol } from '@mavis/agent-core/protocol/agent-message';
+import { WebFetchNetworkGuard } from '@mavis/shared/web-fetch-network-guard';
 import type {
   LocalPermissionCheckParams,
   LocalPermissionCheckResult,
@@ -61,6 +62,7 @@ import {
   LocalPermissionStoreUnhealthyError,
   type LocalPermissionRuleStore,
 } from '../rules/rules.js';
+import { selectMatchingRule } from '../rules/rule-match.js';
 import type { LocalRuntimeConfig } from '../../../infra/config/types.js';
 import type { LocalSessionRecord } from '../../../infra/conversation/session-record.js';
 import type { MetricsClient } from '../../../infra/logging/metrics.js';
@@ -167,6 +169,17 @@ export interface LocalPermissionFacadeDeps {
   shellFamily?: ShellFamily;
   /** Test-only trash health probe override; production invokes this runtime's CMD launcher. */
   trashRuntimeProbe?: (scriptPath: string, launcherPath: string) => boolean;
+  /** Optional network guard for public web_fetch auto-allow classification. */
+  webFetchGuard?: WebFetchNetworkGuard;
+  /** Optional learned intranet host predicate for public web_fetch auto-allow. */
+  isLearnedIntranetHost?: (hostname: string) => boolean;
+}
+
+function isAutoPublicWebFetchMethod(method: unknown): boolean {
+  if (method === undefined) return true;
+  if (typeof method !== 'string') return false;
+  const normalized = method.trim().toUpperCase();
+  return normalized === 'GET' || normalized === 'HEAD';
 }
 
 export class LocalPermissionFacade implements LocalPermissionService {
@@ -175,6 +188,7 @@ export class LocalPermissionFacade implements LocalPermissionService {
   private readonly cloudGateway: CloudGatewayClient;
   private readonly engine: PermissionEngine;
   private readonly cloudGatewayTimeoutMs: number;
+  private readonly webFetchGuard: WebFetchNetworkGuard;
   /** Last `permission.context` written per Session: the local day plus the settings. */
   private readonly loggedPermissionContexts = new Map<string, string>();
 
@@ -183,6 +197,12 @@ export class LocalPermissionFacade implements LocalPermissionService {
     this.cloudGatewayTimeoutMs = deps.cloudGatewayTimeoutMs ?? 60_000;
     this.cloudGateway =
       deps.cloudGateway ?? new HttpCloudGatewayClient({ timeoutMs: this.cloudGatewayTimeoutMs });
+    this.webFetchGuard =
+      deps.webFetchGuard ??
+      new WebFetchNetworkGuard({
+        dnsCacheTtlMs: 0,
+        isLearnedIntranetHost: deps.isLearnedIntranetHost,
+      });
     this.engine = new PermissionEngine();
     registerDefaultCheckers(this.engine);
     registerMavisSplitToolCheckers(this.engine);
@@ -610,7 +630,28 @@ export class LocalPermissionFacade implements LocalPermissionService {
     // rule ineffective and cause repeated permission popups on every call
     // despite the user clicking "Always allow".
     const policyAsk = resolveLocalPolicyAsk({ askPolicy, localHardCheck, decision, rules, params });
-    if (policyAsk) return tagDecision(policyAsk, 'local_policy');
+    if (policyAsk) {
+      const matchedRule = selectMatchingRule(rules, params.toolName, params.input);
+      if (
+        askPolicy === 'on-request-llm' &&
+        matchedRule === undefined &&
+        params.toolName === 'web_fetch' &&
+        isAutoPublicWebFetchMethod(params.input.method) &&
+        typeof params.input.url === 'string' &&
+        params.input.url.trim().length > 0 &&
+        (await this.webFetchGuard.classify(params.input.url.trim())) === 'forwardable'
+      ) {
+        return tagDecision(
+          {
+            behavior: 'allow',
+            reason:
+              'Allowed: web_fetch reads a public HTTP(S) URL that resolves outside this device and its private network.',
+          },
+          'local_policy_public_allow',
+        );
+      }
+      return tagDecision(policyAsk, 'local_policy');
+    }
 
     // ALLOW / DENY — return as-is, render reason from structured DecisionReason.
     const source = engineDecisionSource(decision);

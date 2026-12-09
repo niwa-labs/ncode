@@ -482,6 +482,11 @@ export interface LocalTurnExecutionInput<
   readonly onContextUsagePromptRangesResolved?: (
     ranges: readonly ContextUsagePromptRange[] | undefined,
   ) => void;
+  /**
+   * Optional host callback fired once the runner has received initial pre-turn
+   * history so preflight closures can drop multi-MB pre-turn message arrays for GC.
+   */
+  readonly onInitialHistoryConsumed?: () => void;
   readonly control: AgentHostScopedTurnControl;
 }
 

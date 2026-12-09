@@ -8,7 +8,12 @@ import {
 } from '../../service/bunny/index.js';
 import { initializeBunnySpaceReview } from '../../service/write-review/index.js';
 import { BUNNY_AGENT_NAME } from '@mavis/shared/agent-avatar';
-import { isLocalSourceProvenanceEnabled } from '@mavis/config';
+import {
+  isLegacyManagedMinimaxProvider,
+  isLocalSourceProvenanceEnabled,
+  resolveBuiltinProviderKind,
+  resolveCustomProviderKind,
+} from '@mavis/config';
 import type { InternalTurnPromptReadRegistry } from '@mavis/agent-runtime';
 import type { GlobalEventInput } from '@mavis/shared/global-events';
 
@@ -22,12 +27,14 @@ import type { ComposedInspector } from '../../service/llm-context-inspector/inde
 import {
   initializeModelSystem,
   freezeManagedQueueModel,
+  parseSourceQualifiedModelKey,
   resolveRequestedSessionModel,
   LocalModelProviderError,
   resolveBuiltinAgentModelGroup,
   previewAgentModelSelection,
   resolveEffectiveAgentModelSelection,
   AgentModelSelectionError,
+  type LocalRuntimeConfig,
   type ModelSystemConfigPort,
   type ModelSystemOwner,
 } from '../../service/model-system/index.js';
@@ -222,7 +229,9 @@ export function createProductionSessionComposition(
     }),
     artifactLibrary: new ArtifactLibraryService(input.db, bunnyDb, input.dataDir, {
       rootAgents: [BUNNY_AGENT_NAME],
-      ...initializeBunnySpaceReview({ review: input.safety }),
+      ...initializeBunnySpaceReview({
+        review: createConfigFieldSafetyReviewPort(input.modelConfig.read, input.safety),
+      }),
     }),
     ...(input.coordinatorRoster ? { coordinatorRoster: input.coordinatorRoster } : {}),
     sourceProjectionEnabled: isLocalSourceProvenanceEnabled(input.runtimeOwnerKind),
@@ -647,4 +656,59 @@ function bindAgentConfigModelPorts(ports: {
       }
     },
   );
+}
+
+/**
+ * Returns true when the active default model routes through an unmanaged
+ * provider (`minimax_api`, enabled third-party `custom_provider`, `minimax`
+ * with `minimaxModelSource === 'minimax_api_key'`, or non-managed builtin),
+ * matching session/root agent model resolution so BYOK / API-key routes skip
+ * MiniMax managed content-safety blocks consistently.
+ */
+export function isUnmanagedDefaultModel(config: LocalRuntimeConfig): boolean {
+  const parsed = parseSourceQualifiedModelKey(config.defaultModel);
+  if (!parsed) return false;
+  if (parsed.source === 'minimax_api') return true;
+  if (parsed.source === 'custom_provider') {
+    const provider = config.custom_provider?.[parsed.providerKey];
+    if (!provider || provider.enabled === false) return false;
+    return (
+      resolveCustomProviderKind({
+        providerKey: parsed.providerKey,
+        baseURL: provider.options?.baseURL,
+        kind: provider.kind,
+        authMode: provider.options?.authMode,
+      }) !== 'minimax-managed'
+    );
+  }
+  const builtinProvider = config.provider?.[parsed.providerId];
+  if (isLegacyManagedMinimaxProvider(parsed.providerId, builtinProvider?.options?.baseURL)) {
+    return false;
+  }
+  if (parsed.providerId === 'minimax' && config.minimaxModelSource === 'minimax_api_key') {
+    return true;
+  }
+  if (!builtinProvider) return false;
+  return (
+    resolveBuiltinProviderKind({
+      authMode: builtinProvider.options?.authMode,
+      baseURL: builtinProvider.options?.baseURL,
+      usesMinimaxApiKeyRoute:
+        parsed.providerId === 'minimax' && config.minimaxModelSource === 'minimax_api_key',
+    }) !== 'minimax-managed'
+  );
+}
+
+export function createConfigFieldSafetyReviewPort(
+  readConfig: () => LocalRuntimeConfig,
+  safety: Pick<ContentSafetyService, 'review'>,
+): Pick<ContentSafetyService, 'review'> {
+  return {
+    review: async (content, scene) => {
+      if (isUnmanagedDefaultModel(readConfig())) {
+        return { pass: true };
+      }
+      return safety.review(content, scene);
+    },
+  };
 }

@@ -1927,7 +1927,7 @@ describe('LocalPermissionFacade', () => {
       }
     });
 
-    it.each([true, false])('protects nested runtime data from recursive search (explicit path: %s)', async (explicitPath) => {
+    it.each([true, false])('allows recursive grep on parent of dataDir because LocalGrepTool excludes private runtime roots (explicit path: %s)', async (explicitPath) => {
       const workspaceDir = mkdtempSync(path.join(tmpdir(), 'runtime-parent-workspace-'));
       const { facade, dataDir } = freshFacade({
         workspaceDir,
@@ -1939,7 +1939,13 @@ describe('LocalPermissionFacade', () => {
           agentName: 'fixture-agent',
           input: { ...(explicitPath ? { path: workspaceDir } : {}), pattern: 'secret' },
         });
-        expect(result.behavior).toBe('ask');
+        expect(result.behavior).toBe('allow');
+        const direct = await facade.checkPermission({
+          toolName: 'grep',
+          agentName: 'fixture-agent',
+          input: { path: dataDir, pattern: 'secret' },
+        });
+        expect(direct.behavior).toBe('ask');
       } finally {
         cleanup(dataDir);
         cleanup(workspaceDir);

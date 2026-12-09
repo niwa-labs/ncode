@@ -5,6 +5,7 @@ import {
   normalizeUnexpectedToolCall,
   type AgentContext,
   type AgentMessage,
+  type AgentTool,
   type AgentToolResult,
   type runAgentLoop,
 } from '@earendil-works/pi-agent-core';
@@ -95,6 +96,9 @@ export class NativeForeground {
       const toolResults = new Map<string, AgentToolResult>();
       const toolControls = new Map<string, { terminate?: boolean }>();
       const executedTools = new Map<string, AgentToolResult>();
+      const resolvedTools = new Map<string, ToolRegistration<any>>();
+      const missingMessages = new Map<string, string>();
+      let batchContext: AgentContext = current;
       let sequentialGeneration: number | undefined;
       let toolStop = false;
       let pendingInput: AgentMessage[] = [];
@@ -151,8 +155,8 @@ export class NativeForeground {
         });
       }
 
-      const tools: ToolRegistration<any>[] = (initial.tools ?? []).map(
-        (tool) => ({
+      function toToolRegistration(tool: AgentTool<any>): ToolRegistration<any> {
+        return {
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
@@ -182,7 +186,7 @@ export class NativeForeground {
               assistantMessage: assistant,
               toolCall: call,
               args,
-              context: current,
+              context: batchContext,
             });
             const result = await tool.execute(
               api.callId,
@@ -231,7 +235,11 @@ export class NativeForeground {
                 : undefined,
             );
           },
-        }),
+        };
+      }
+
+      const tools: ToolRegistration<any>[] = (initial.tools ?? []).map(
+        toToolRegistration,
       );
 
       const extension = {
@@ -298,12 +306,33 @@ export class NativeForeground {
                   message.stopReason = 'stop';
                 if (calls.length && message.stopReason === 'stop')
                   message.stopReason = 'toolUse';
-                sequentialGeneration = calls.some((call) =>
-                  tools.some(
-                    (tool) =>
-                      tool.name === call.name &&
-                      tool.executionMode === 'sequential',
-                  ),
+                const extraTools: ToolRegistration<any>[] = [];
+                const extraAgentTools: AgentTool<any>[] = [];
+                for (const call of calls) {
+                  if (tools.some((tool) => tool.name === call.name)) continue;
+                  const resolved = config.resolveMissingTool?.(call);
+                  if (resolved?.name === call.name) {
+                    const registration = toToolRegistration(resolved);
+                    resolvedTools.set(call.id, registration);
+                    extraTools.push(registration);
+                    if (!extraAgentTools.some((tool) => tool.name === resolved.name)) {
+                      extraAgentTools.push(resolved);
+                    }
+                    continue;
+                  }
+                  const missing = config.missingToolMessage?.(call.name);
+                  if (missing) missingMessages.set(call.id, missing);
+                }
+                batchContext =
+                  extraAgentTools.length === 0
+                    ? current
+                    : { ...current, tools: [...(current.tools ?? []), ...extraAgentTools] };
+                sequentialGeneration = calls.some(
+                  (call) =>
+                    (
+                      tools.find((tool) => tool.name === call.name) ??
+                      resolvedTools.get(call.id)
+                    )?.executionMode === 'sequential',
                 )
                   ? await config.ownerInputGeneration?.()
                   : undefined;
@@ -312,6 +341,7 @@ export class NativeForeground {
                   message.stopReason === 'aborted'
                 )
                   await completeRound([]);
+                if (extraTools.length > 0) return { resolvedTools: extraTools };
               } catch (error) {
                 failure ??= error;
                 message.stopReason = 'error';
@@ -399,7 +429,10 @@ export class NativeForeground {
                   toolResults.delete(toolCallId);
                   toolControls.delete(toolCallId);
                   executedTools.delete(toolCallId);
+                  resolvedTools.delete(toolCallId);
+                  missingMessages.delete(toolCallId);
                 }
+                batchContext = current;
                 const decision = await completeRound(messages);
                 if (toolStop || decision?.action === 'end')
                   return { terminate: true };
@@ -413,6 +446,13 @@ export class NativeForeground {
             },
           }),
           hook(ToolTask, {
+            resolveMissingTool(call) {
+              const resolved = resolvedTools.get(call.id);
+              if (resolved) return resolved;
+              const missingMessage = missingMessages.get(call.id);
+              if (missingMessage) return { missingMessage };
+              return undefined;
+            },
             async beforeTool(call, _api, toolContext) {
               if (failure || !assistant)
                 return { block: 'Foreground response was not admitted' };
@@ -436,7 +476,7 @@ export class NativeForeground {
                   assistantMessage: assistant,
                   toolCall: call,
                   args: call.arguments,
-                  context: current,
+                  context: batchContext,
                 },
                 toolContext.abortSignal,
               );
@@ -467,7 +507,7 @@ export class NativeForeground {
                     args: toolArgs.get(call.id) ?? call.arguments,
                     result: original,
                     isError: result.isError ?? false,
-                    context: current,
+                    context: batchContext,
                   },
                   toolContext.abortSignal,
                 );
@@ -510,8 +550,9 @@ export class NativeForeground {
               // The harness checks the structuredOutput contract AFTER the
               // afterTool chain, so this return value must obey it too. Product
               // events already keep the value via `toolResults` above.
-              const toolSchema = tools.find(
-                (candidate) => candidate.name === call.name,
+              const toolSchema = (
+                resolvedTools.get(call.id) ??
+                tools.find((candidate) => candidate.name === call.name)
               )?.structuredOutputSchema;
               return nativeResult(
                 {

@@ -2,6 +2,7 @@
 export {
   AutomaticContextCompactor,
   createAutomaticFootprintMeasurer,
+  projectAutomaticRequestMessages,
   type AutomaticByteTrigger,
 } from './automatic-context-compactor.js';
 export { LocalContextCompactor } from './local-context-compactor.js';
@@ -106,6 +107,12 @@ export {
   type CheckpointSharedPrefix,
 } from './execution/checkpoint-shared-prefix.js';
 export { createLocalContextFootprintMeasurer } from './execution/local-context-footprint.js';
+export {
+  measureJsonValueBytes,
+  measureMessagesSerializedBytes,
+  measureObjectSerializedBytes,
+  measureRequestSerializedBytes,
+} from './execution/serialized-bytes.js';
 export {
   createCompactionTriggerAtGetter,
   createContextCompactors,

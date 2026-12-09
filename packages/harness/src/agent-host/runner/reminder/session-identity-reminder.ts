@@ -4,6 +4,7 @@ import {
   SESSION_IDENTITY_REMINDER_CUSTOM_TYPE,
   messagesCarrySessionId,
 } from '../../compaction/session-identity.js';
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
@@ -13,6 +14,7 @@ import { fitsReminderInFinalRequest } from './reminder-admission.js';
  */
 export function createSessionIdentityReminderHook(
   usageAnchor: ContextUsageAnchorState,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): PiBeforeLlmCallHook {
   return async (input) => {
     if (!input.sessionId || messagesCarrySessionId(input.messages, input.sessionId)) {
@@ -25,7 +27,9 @@ export function createSessionIdentityReminderHook(
       display: false as const,
       timestamp: Date.now(),
     };
-    if (!fitsReminderInFinalRequest(input, marker, usageAnchor)) return undefined;
+    if (!fitsReminderInFinalRequest(input, marker, usageAnchor, mainRequestMessages)) {
+      return undefined;
+    }
     return {
       type: 'appendMessage',
       reason: SESSION_IDENTITY_REMINDER_CUSTOM_TYPE,

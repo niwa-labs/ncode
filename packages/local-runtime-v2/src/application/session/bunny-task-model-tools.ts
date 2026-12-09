@@ -6,7 +6,7 @@ import type { PluginServiceLogger } from '../../service/plugin-system/index.js';
 /** The catalog fields the task model commands read. */
 export type TaskModelCatalogEntry = Pick<
   ModelProviderModelEntry,
-  'providerId' | 'modelId' | 'displayName' | 'enabled'
+  'providerId' | 'modelId' | 'displayName' | 'enabled' | 'effortOptions'
 >;
 
 interface TaskModelToolOptions {
@@ -62,7 +62,9 @@ export function taskModelTools(
         })),
       };
     },
-    setTaskModel: async ({ callerSessionId, model }) => {
+    setTaskModel: async (input: { callerSessionId: string; model: string; effort?: string }) => {
+      const { callerSessionId, model } = input;
+      const requestedEffort = input.effort?.trim() || undefined;
       await requireCaller(callerSessionId);
       const wanted = model.trim();
       const models = await catalog();
@@ -86,18 +88,45 @@ export function taskModelTools(
           'BUNNY_TASK_MODEL_AMBIGUOUS',
           `“${wanted}”对应多个模型，任务模型没有改。请用户选一个：${matches.map(describeModel).join('、')}`,
         );
+      if (
+        requestedEffort &&
+        match.effortOptions &&
+        match.effortOptions.length > 0 &&
+        !match.effortOptions.includes(requestedEffort)
+      ) {
+        throw taskModelError(
+          'BUNNY_TASK_MODEL_EFFORT_UNSUPPORTED',
+          `模型“${match.displayName}”不支持思考档位“${requestedEffort}”。可选档位：${match.effortOptions.join('、')}`,
+        );
+      }
       const { providerId, modelId } = match;
       const saved = await bunny.taskModel();
-      // Choosing the saved model again keeps the effort the user set for it.
-      if (saved?.providerId !== providerId || saved.modelId !== modelId)
-        await bunny.setTaskModel({ providerId, modelId });
+      const nextModel: BunnyTaskModel = {
+        providerId,
+        modelId,
+        ...(requestedEffort ? { effort: requestedEffort } : {}),
+      };
+      // Choosing the saved model again without an explicit effort keeps the effort the user set for it.
+      const needsWrite =
+        saved?.providerId !== providerId ||
+        saved.modelId !== modelId ||
+        (requestedEffort !== undefined && saved.effort !== requestedEffort);
+      if (needsWrite) await bunny.setTaskModel(nextModel);
       const readBack = await bunny.taskModel();
       if (readBack?.providerId !== providerId || readBack.modelId !== modelId)
         throw taskModelError(
           'BUNNY_TASK_MODEL_READBACK_FAILED',
           `任务模型保存后回读对不上：想存 ${modelRef(match)}，读到 ${readBack ? modelRef(readBack) : '空'}。`,
         );
-      return { model: { name: match.displayName, providerId, modelId }, confirmed: true };
+      return {
+        model: {
+          name: match.displayName,
+          providerId,
+          modelId,
+          ...(readBack.effort ? { effort: readBack.effort } : {}),
+        },
+        confirmed: true,
+      };
     },
   };
 }

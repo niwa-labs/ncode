@@ -124,7 +124,15 @@ describe("createProcessLocalApplication account and usage", () => {
 
 describe("createProcessLocalApplication capabilities", () => {
   it("projects the V2 model owner with the other process-local capabilities", async () => {
-    const skills = { listSkills: vi.fn(), listRuntimeSkills: vi.fn() };
+    const skills = {
+      listSkills: vi.fn(),
+      listRuntimeSkills: vi.fn(),
+      setSkillEnabled: vi.fn(async (input: { skillName: string }, enabled: boolean) => ({
+        ok: true as const,
+        name: input.skillName,
+        enabled,
+      })),
+    };
     const workspace = { git: { getMetadata: vi.fn() } };
     const plugins = {
       refresh: vi.fn(),
@@ -223,6 +231,16 @@ describe("createProcessLocalApplication capabilities", () => {
     expect(skills.listRuntimeSkills).toHaveBeenCalledWith({
       workspaceDir: "/repo",
     });
+    await expect(
+      application.skills.setSkillEnabled?.(
+        { skillName: "repo-helper", workspaceDir: "/repo" },
+        false,
+      ),
+    ).resolves.toEqual({ ok: true, name: "repo-helper", enabled: false });
+    expect(skills.setSkillEnabled).toHaveBeenCalledWith(
+      { skillName: "repo-helper", workspaceDir: "/repo" },
+      false,
+    );
     expect(application.plugins).toBe(plugins);
     expect(application.workspace).toBe(workspace);
     expect(application.goals).toBe(peripherals.goals);

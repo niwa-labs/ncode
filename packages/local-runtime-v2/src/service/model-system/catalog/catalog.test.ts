@@ -135,6 +135,60 @@ describe('listLocalRuntimeModels', () => {
       expect(listLocalRuntimeModels(config({ defaultModel }))).toEqual([]);
     },
   );
+
+  it('assigns unified providerKind for managed, minimax_api_key, legacy minimax, oauth, and custom providers', () => {
+    const entries = listLocalRuntimeModels(
+      config({
+        provider: {
+          minimax: {
+            options: {
+              authMode: 'managed-login',
+              baseURL: 'https://agent.minimax.io/mavis/api/v1/llm/v1',
+            },
+            models: { 'MiniMax-M3': {} },
+          },
+        },
+        custom_provider: {
+          'minimax-legacy': {
+            options: { baseURL: 'https://agent.minimax.cn/mavis/api/v1/llm/v1' },
+            models: { 'MiniMax-M2.7': {} },
+          },
+          'minimax-legacy-2': {
+            options: { baseURL: 'https://proxy.example.invalid/v1' },
+            models: { 'Custom-Proxy-Model': {} },
+          },
+          codex: {
+            kind: 'oauth',
+            models: { 'gpt-5': {} },
+          },
+          byok: {
+            options: { baseURL: 'https://api.example.invalid/v1' },
+            models: { 'claude-sonnet': {} },
+          },
+        },
+      }),
+    );
+
+    const kindById = new Map(entries.map((entry) => [entry.modelConfigId, entry.providerKind]));
+    expect(kindById.get('minimax/MiniMax-M3')).toBe('minimax-managed');
+    expect(kindById.get('custom_provider:minimax-legacy/MiniMax-M2.7')).toBe('minimax-managed');
+    expect(kindById.get('custom_provider:minimax-legacy-2/Custom-Proxy-Model')).toBe('custom');
+    expect(kindById.get('custom_provider:codex/gpt-5')).toBe('oauth');
+    expect(kindById.get('custom_provider:byok/claude-sonnet')).toBe('custom');
+
+    const apiKeyEntries = listLocalRuntimeModels(
+      config({
+        minimaxModelSource: 'minimax_api_key',
+        provider: {
+          minimax: {
+            options: { authMode: 'managed-login' },
+            models: { 'MiniMax-M3': {} },
+          },
+        },
+      }),
+    );
+    expect(apiKeyEntries[0]?.providerKind).toBe('minimax-api-key');
+  });
 });
 
 describe('resolveLocalRuntimeModelKey', () => {

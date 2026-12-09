@@ -1,5 +1,3 @@
-import { Buffer } from 'node:buffer';
-
 import type { AgentMessage, StreamFn, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import {
   isContextOverflow,
@@ -54,6 +52,7 @@ import {
   sharedPrefixToolCallFallback,
   type CheckpointSharedPrefix,
 } from './checkpoint-shared-prefix.js';
+import { measureObjectSerializedBytes } from './serialized-bytes.js';
 
 const EXPLICIT_INPUT_TOO_LARGE_CODES = new Set([
   'context_length_exceeded',
@@ -569,7 +568,12 @@ function fitsCheckpointRequest(
     return false;
   }
   if (options.maxSerializedInputBytes === undefined) return true;
-  return Buffer.byteLength(strictStringify(context), 'utf8') <= options.maxSerializedInputBytes;
+  return (
+    measureObjectSerializedBytes(
+      context as unknown as Record<string, unknown>,
+      'Checkpoint request must be JSON serializable.',
+    ) <= options.maxSerializedInputBytes
+  );
 }
 
 /**
@@ -585,7 +589,10 @@ function measureCheckpointRequest(
 } {
   return {
     inputTokens: estimateCheckpointInputTokens(context, model),
-    serializedBytes: Buffer.byteLength(strictStringify(context), 'utf8'),
+    serializedBytes: measureObjectSerializedBytes(
+      context as unknown as Record<string, unknown>,
+      'Checkpoint request must be JSON serializable.',
+    ),
   };
 }
 

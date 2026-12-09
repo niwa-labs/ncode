@@ -440,6 +440,7 @@ function resolveAdvisorShellState(advisor: TuiAdvisor | undefined): Partial<TuiS
 function resolveWelcomeAccountStatus(account: TuiAccountStatus | undefined): string {
   if (!account) return 'Checking account';
   if (tuiAccountNeedsLoginPrompt(account)) return 'Sign in with /login';
+  if (account.accountHold?.onHold) return 'Account on hold';
   if (account.status === 'ready') return 'Account ready';
   if (account.status === 'warning') return 'Connected with warnings';
   return 'Account unavailable';

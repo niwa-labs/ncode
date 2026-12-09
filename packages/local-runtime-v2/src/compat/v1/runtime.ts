@@ -369,6 +369,8 @@ export interface V1ServiceCompatibility extends V1ProcessLocalSupport {
     recover(recoveredTurnIds: readonly string[]): Promise<boolean | void>;
     pollRecovery(): Promise<boolean>;
     listTaskIdsForSession?(ownerSessionId: string): Promise<readonly string[]>;
+    activeCount?(): number;
+    closeAdmission?(): void;
     readonly userStop: UserStopCascade;
   };
   readonly conversation: {
@@ -606,6 +608,8 @@ export function createV1RuntimeCompatibility(
             return api.backgroundTaskService.hasPendingStartupRecovery();
           },
           pollRecovery: () => api.backgroundTaskService.pollStartupLostTasks(),
+          activeCount: () => api.backgroundTaskService.activeCount(),
+          closeAdmission: () => api.backgroundTaskService.closeAdmission(),
           listTaskIdsForSession: async (ownerSessionId) => {
             const taskIds: string[] = [];
             const seenCursors = new Set<string>();

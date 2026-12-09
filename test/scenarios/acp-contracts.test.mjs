@@ -267,7 +267,7 @@ test('LATENT-5: daemon restart preserves SessionPermissionModeRegistry & Session
   const world = await createWorld(t, { serverMode: 'auto' });
   world.server.llm.onPrompt(/.*/, () => ({ text: 'RESTART_PERSIST_OK' }));
 
-  const acp1 = await spawnAcp(world, ['--ptc']);
+  const acp1 = await spawnAcp(world, ['--no-ptc']);
   await acp1.initialize();
   const s0 = await acp1.sessionNew({
     cwd: world.workspace,
@@ -276,7 +276,7 @@ test('LATENT-5: daemon restart preserves SessionPermissionModeRegistry & Session
   });
   await acp1.prompt(s0.sessionId, 'turn before restart');
   const beforeRestartReq = chatRequests(world.server).at(-1);
-  assertToolPresence(beforeRestartReq, { include: ['run_code'] });
+  assertToolPresence(beforeRestartReq, { exclude: ['run_code'] });
   await acp1.close();
 
   const restart = await runCli(world, ['daemon', 'restart', '--force']);
@@ -309,11 +309,11 @@ test('LATENT-5: daemon restart preserves SessionPermissionModeRegistry & Session
     `LATENT-5 (§2.2 fail-safe): session/resume with omitted _meta must reset permissionMode to default (got ${permOnResumeNoMeta})`,
   );
 
-  // (3) Persisted SessionPtcModeRegistry survives restart even when acp2 starts without --ptc.
+  // (3) Persisted SessionPtcModeRegistry survives restart even when acp2 starts without --no-ptc.
   const beforeTurn2 = chatRequests(world.server).length;
   await acp2.prompt(s0.sessionId, 'turn after restart');
   const afterRestartReq = chatRequests(world.server).slice(beforeTurn2).at(-1);
-  assertToolPresence(afterRestartReq, { include: ['run_code'] });
+  assertToolPresence(afterRestartReq, { exclude: ['run_code'] });
 
   await acp2.close();
 });

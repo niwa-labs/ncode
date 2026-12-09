@@ -117,6 +117,10 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
   let pendingAdmissionCount = 0;
   let idleDrain: ReturnType<typeof deferred> | undefined;
 
+  const readActiveBackgroundTaskCount = (): number => {
+    const count = options.backgroundTasks?.activeCount?.() ?? 0;
+    return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  };
   const resolveIdleDrain = () => {
     if (entries.size === 0 && pendingAdmissionCount === 0) idleDrain?.resolve();
   };
@@ -124,11 +128,13 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
     release({ options, entries, publishWait, resolveIdleDrain }, entry);
   const beginDrain: TurnController['beginDrain'] = () => {
     draining = true;
+    options.backgroundTasks?.closeAdmission?.();
     idleDrain ??= deferred();
     resolveIdleDrain();
     return {
       activeTurnCount: entries.size,
       pendingAdmissionCount,
+      activeBackgroundTaskCount: readActiveBackgroundTaskCount(),
       idle: idleDrain.promise,
     };
   };
@@ -236,8 +242,14 @@ export function createTurnController(options: TurnControllerOptions): TurnContro
     },
     beginDrain,
     tryBeginDrainIfIdle: () => {
-      if (entries.size > 0 || pendingAdmissionCount > 0) {
-        return { acquired: false, activeTurnCount: entries.size, pendingAdmissionCount };
+      const activeBackgroundTaskCount = readActiveBackgroundTaskCount();
+      if (entries.size > 0 || pendingAdmissionCount > 0 || activeBackgroundTaskCount > 0) {
+        return {
+          acquired: false,
+          activeTurnCount: entries.size,
+          pendingAdmissionCount,
+          activeBackgroundTaskCount,
+        };
       }
       return { acquired: true, drain: beginDrain() };
     },

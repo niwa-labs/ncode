@@ -1,9 +1,12 @@
+import { homedir } from "node:os";
+import path from "node:path";
 import type { PiEventWriter } from "@mavis/agent-core/pi-turn-runner";
 import type { RuntimeTool } from "@mavis/agent-core/tools";
 import {
   buildLocalToolRegistry,
   restrictMavisToSessionHistory,
   createCasToolOutputSpill,
+  withPrivateRuntimeRoots,
   LocalTodoWriteToolDef,
   type CasToolOutputSpill,
   type LocalAskUserAdapter,
@@ -47,7 +50,7 @@ import { buildLocalHostTrashRuntime } from "../permissions/host-trash-runtime.js
 import { resolveAgentBashEnvPolicy } from "../infra/ensure-rm-shim.js";
 import { getSkillService } from "../skills/skill-service.js";
 import { emitLocalTodoUpdatedEvent } from "../turns/todo-event.js";
-import { LocalWebFetchClient } from "../web-fetch/index.js";
+import { LocalWebFetchClient, type WebFetchNetworkGuard } from "../web-fetch/index.js";
 import { createManagedLocalWebSearchClient } from "../web-search/index.js";
 import { LocalWebsiteDeployClient } from "../website-deploy/index.js";
 import { buildLocalAskUserAdapter } from "./local-ask-user-adapter.js";
@@ -129,6 +132,8 @@ export function buildLocalNativeRuntimeTools(input: {
   routingContextGetter?: () => LocalRuntimeRoutingContext | undefined;
   fetchImpl?: typeof fetch;
   webFetchAdapter?: LocalWebFetchAdapter;
+  webFetchGuard?: WebFetchNetworkGuard;
+  isLearnedIntranetHost?: (hostname: string) => boolean;
   /** Local product gate for native web_search. */
   webSearchEnabled?: boolean;
   webSearchAdapter?: LocalWebSearchAdapter;
@@ -174,7 +179,17 @@ export function buildLocalNativeRuntimeTools(input: {
   const capabilities = input.builtinCapabilities ?? resolveAgentCapabilities();
   const webFetchAdapter =
     input.webFetchAdapter ??
-    new LocalWebFetchClient({ fetchImpl: input.fetchImpl });
+    new LocalWebFetchClient({
+      fetchImpl: input.fetchImpl,
+      ...(input.webFetchGuard ? { guard: input.webFetchGuard } : {}),
+      ...(input.isLearnedIntranetHost
+        ? { isLearnedIntranetHost: input.isLearnedIntranetHost }
+        : {}),
+    });
+  const privateRuntimeRoots = [
+    ...(input.dataDir ? [input.dataDir] : []),
+    path.join(homedir(), ".minimax"),
+  ];
   const webSearchAdapter =
     input.webSearchEnabled === true
       ? (input.webSearchAdapter ?? createManagedLocalWebSearchClient(input))
@@ -270,7 +285,11 @@ export function buildLocalNativeRuntimeTools(input: {
       // backs the `cas://` references the bash tool and skill tool surface.
       toolOutputSpill: durableCasToolOutputSpill(),
     }).values(),
-  ];
+  ].map((tool) =>
+    tool.def.name === "grep" || tool.def.name === "glob"
+      ? withPrivateRuntimeRoots(tool, privateRuntimeRoots)
+      : tool,
+  );
   const modelVisibleNativeTools = input.mavisCronAdapter
     ? nativeTools
     : nativeTools.map(withoutLocalMavisCronGuidance);

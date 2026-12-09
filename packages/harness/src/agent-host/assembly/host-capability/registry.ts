@@ -12,6 +12,10 @@ import type {
 
 const HOST_CAPABILITY_TARGET = Symbol('mavis.host-capability.target');
 
+export type OnDemandHostToolDefinition = RuntimeTool['def'] & {
+  readonly discoverySkills?: readonly string[];
+};
+
 /**
  * The admitted Binding target behind a public tool the Host exposed in place of
  * it. A target exposed unchanged is a shared native tool and carries nothing.
@@ -24,13 +28,31 @@ export function getHostCapabilityTarget(
   )[HOST_CAPABILITY_TARGET];
 }
 
+/** Skill runtime names that unlock and disclose this on-demand host tool, if any. */
+export function getHostToolDiscoverySkills(tool: RuntimeTool): readonly string[] | undefined {
+  const skills = (tool.def as OnDemandHostToolDefinition).discoverySkills;
+  return Array.isArray(skills) && skills.length > 0 ? skills : undefined;
+}
+
 /** Preserve turn-local admission across the existing tool attribution wrappers. */
 function withHostCapabilityTarget(
   exposed: RuntimeTool,
   reference: HostCapabilityReferenceTarget,
 ): RuntimeTool {
   if (exposed === reference.tool) return exposed;
-  return { ...exposed, [HOST_CAPABILITY_TARGET]: reference } as RuntimeTool;
+  const withDiscovery =
+    exposed.def.loading === 'on_demand' &&
+    reference.requiredSkillRuntimeNames.length > 0 &&
+    !getHostToolDiscoverySkills(exposed)
+      ? ({
+          ...exposed,
+          def: {
+            ...exposed.def,
+            discoverySkills: [...reference.requiredSkillRuntimeNames],
+          } as OnDemandHostToolDefinition,
+        } as RuntimeTool)
+      : exposed;
+  return { ...withDiscovery, [HOST_CAPABILITY_TARGET]: reference } as RuntimeTool;
 }
 
 /** Host-owned registry. Plugin packages can request these ids but cannot register adapters. */
@@ -160,7 +182,7 @@ function admitTarget(
   }
   if (!ptc) return { reference: true };
   return {
-    exposed: withHostCapabilityTarget(onDemandHostTool(target), reference),
+    exposed: withHostCapabilityTarget(onDemandHostTool(target, reference), reference),
     disclosed: true,
   };
 }
@@ -171,8 +193,18 @@ function admitTarget(
  * the Tool Search index the model reaches it through — the same shape the
  * exposed Browser already has on such a Turn.
  */
-function onDemandHostTool(target: RuntimeTool): RuntimeTool {
-  return { ...target, def: { ...target.def, loading: 'on_demand' } };
+function onDemandHostTool(
+  target: RuntimeTool,
+  reference: HostCapabilityReferenceTarget,
+): RuntimeTool {
+  const def: OnDemandHostToolDefinition = {
+    ...target.def,
+    loading: 'on_demand',
+    ...(reference.requiredSkillRuntimeNames.length > 0
+      ? { discoverySkills: [...reference.requiredSkillRuntimeNames] }
+      : {}),
+  };
+  return { ...target, def };
 }
 
 function resolveBindingSurface(

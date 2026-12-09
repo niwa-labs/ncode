@@ -2677,8 +2677,8 @@ export function wrapSessionHistoryMutationForDurable(
   mutation: SessionHistoryMutationCapability,
   durable: DurableSessionSystemCanonicalHistoryProvider,
 ): SessionHistoryMutationCapability {
-  const readSnapshotRecords = mutation.readSnapshotRecords.bind(mutation);
-  const readFrozen = mutation.readFrozen.bind(mutation);
+  const readSnapshotRecords = mutation.readSnapshotRecords?.bind(mutation);
+  const readFrozen = mutation.readFrozen?.bind(mutation);
   const settleTurnTail = mutation.settleTurnTail?.bind(mutation);
   const closeReleasedToolRound = mutation.closeReleasedToolRound?.bind(mutation);
   const retractTurn = mutation.retractTurn?.bind(mutation);
@@ -2719,10 +2719,16 @@ export function wrapSessionHistoryMutationForDurable(
       return mutation.read(sessionId);
     },
     readSnapshotRecords: async (sessionId, snapshot) => {
+      if (!readSnapshotRecords) {
+        throw new Error('Wrapped SessionHistoryMutationCapability does not implement readSnapshotRecords.');
+      }
       await publishBefore(sessionId);
       return readSnapshotRecords(sessionId, snapshot);
     },
     readFrozen: async (sessionId, fn, signal) => {
+      if (!readFrozen) {
+        throw new Error('Wrapped SessionHistoryMutationCapability does not implement readFrozen.');
+      }
       await publishBefore(sessionId);
       return readFrozen(sessionId, fn, signal);
     },

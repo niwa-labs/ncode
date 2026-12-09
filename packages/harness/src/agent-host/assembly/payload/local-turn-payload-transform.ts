@@ -1,5 +1,3 @@
-import { Buffer } from 'node:buffer';
-
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import type { LLMModelConfig } from '@mavis/agent-core/pi-turn-runner';
@@ -22,6 +20,7 @@ import {
   type FileApiUploadStoreSource,
   type MessagesFileApiPatcherLogger,
 } from './messages-file-api-patcher.js';
+import { measureObjectSerializedBytes } from '../../../compaction/execution/serialized-bytes.js';
 
 const OPENPLATFORM_THINKING_VARIANTS_CAPABILITY = 'openplatform_thinking_variants';
 const DEFAULT_FILE_API_REF_SCHEME = 'mm_file://';
@@ -438,10 +437,14 @@ async function patchMessagesPayload(
 /** The estimate used to trigger compaction is not the final request body. */
 function assertRequestBodyFits(payload: Record<string, unknown>, limit: number | undefined): void {
   if (limit === undefined) return;
-  const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  const bytes = measureObjectSerializedBytes(payload);
   if (bytes <= limit) return;
+  // `request_too_large` lets Pi's isContextOverflow recognise the local gate
+  // like the provider rejection it pre-empts.
   throw Object.assign(
-    new Error(`Request body too large: ${bytes} bytes exceeds client limit ${limit} bytes.`),
+    new Error(
+      `Request body too large (request_too_large): ${bytes} bytes exceeds client limit ${limit} bytes.`,
+    ),
     {
       code: 'REQUEST_BODY_TOO_LARGE',
       retryable: false,

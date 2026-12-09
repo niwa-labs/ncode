@@ -4,6 +4,7 @@ import type {
   PtcScriptCatalogLoader,
   PtcScriptCatalogReminder,
 } from '../../execution/contracts.js';
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import {
   carriesInWindow,
@@ -39,6 +40,7 @@ export function createPtcScriptCatalogReminder(
   loadCatalog: PtcScriptCatalogLoader,
   usageAnchor: ContextUsageAnchorState,
   onInjected?: PtcScriptCatalogInjection,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): PtcScriptCatalogReminder {
   return {
     async prepare({ hookInput }) {
@@ -69,6 +71,7 @@ export function createPtcScriptCatalogReminder(
         loadContentWhenRestoring: load,
         hookInput,
         usageAnchor,
+        ...(mainRequestMessages ? { mainRequestMessages } : {}),
         // Reported only when a copy is placed: a Turn whose window already
         // carries one, or whose catalog is empty, reports nothing.
         ...(onInjected

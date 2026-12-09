@@ -425,4 +425,29 @@ describe('runtime-handed paths under the private data directory', () => {
       'allow:internalWhitelist',
     );
   });
+
+  it('does not block grep on $HOME with privateRuntimeData while still blocking direct grep on private roots', () => {
+    const paths = layout();
+    const ncodeDataDir = path.join(root, '.ncode');
+    writeFixture(path.join(ncodeDataDir, 'auth', 'token.json'));
+    const context = contextFor(paths, {
+      workingDirectory: root,
+      dataDir: ncodeDataDir,
+      homeDir: root,
+    });
+
+    // Ancestor search at $HOME is no longer blocked with privateRuntimeData
+    // because LocalGrepTool / LocalGlobTool exclude private roots at ripgrep level.
+    expect(decideIn(root, 'grep', context)).toMatch(/^allow:/);
+
+    // Direct targeting of either active dataDir (~/.ncode) or ~/.minimax remains blocked.
+    expect(decideIn(ncodeDataDir, 'grep', context)).toBe('deny:safetyCheck:privateRuntimeData');
+    expect(decideIn(path.join(ncodeDataDir, 'auth'), 'grep', context)).toBe(
+      'deny:safetyCheck:privateRuntimeData',
+    );
+    expect(decideIn(paths.data, 'grep', context)).toBe('deny:safetyCheck:privateRuntimeData');
+    expect(decideIn(path.join(paths.data, 'auth', 'token.json'), 'read', context)).toBe(
+      'deny:safetyCheck:privateRuntimeData',
+    );
+  });
 });

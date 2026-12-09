@@ -119,6 +119,7 @@ export interface LocalRuntimeConfig {
   smartCleanup?: Config['smartCleanup'];
 
   advisor?: Config['advisor'];
+  bunny?: Config['bunny'];
   pluginRecommendation?: Config['pluginRecommendation'];
   toolResultCompaction?: Config['toolResultCompaction'];
   /** Retention periods for post-ready storage cleanup; invalid values skip their policy. */

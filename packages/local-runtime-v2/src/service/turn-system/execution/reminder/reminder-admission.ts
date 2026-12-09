@@ -4,18 +4,29 @@ import { resolveCompactionTokenBudget } from '@mavis/context-manager';
 
 import {
   createAutomaticFootprintMeasurer,
+  projectAutomaticRequestMessages,
   type ContextUsageAnchorState,
+  type MainRequestProjection,
 } from '@mavis/harness/compaction';
 
 export function fitsReminderInFinalRequest(
   input: PiBeforeLlmCallHookInput,
   marker: AgentMessage,
   usageAnchor: ContextUsageAnchorState,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): boolean {
-  const footprint = createAutomaticFootprintMeasurer(input, usageAnchor).measure([
-    ...input.messages,
-    marker,
-  ]);
+  const projectedMessages = projectAutomaticRequestMessages(
+    {
+      sessionId: input.sessionId,
+      messages: [...input.messages, marker],
+      model: input.model,
+      ...(input.maxSerializedInputBytes === undefined
+        ? {}
+        : { maxSerializedInputBytes: input.maxSerializedInputBytes }),
+    },
+    mainRequestMessages,
+  );
+  const footprint = createAutomaticFootprintMeasurer(input, usageAnchor).measure(projectedMessages);
   const { providerInputLimit } = resolveCompactionTokenBudget({
     contextWindow: input.model.contextWindow,
     configuredMaxOutputTokens: input.maxTokens ?? input.model.maxTokens,

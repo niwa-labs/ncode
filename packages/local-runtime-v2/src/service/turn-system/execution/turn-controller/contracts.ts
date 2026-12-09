@@ -1,5 +1,6 @@
 import type { SessionBackgroundTaskWait } from '@mavis/shared/global-events';
 import type { AgentHostSteeringMessage } from '@mavis/harness';
+import type { BackgroundTaskDrainPort } from '../../contracts.js';
 
 /** Why a Turn hands its unconsumed steering over (Decision v5 discriminator). */
 export type SteeringDiscardCause = 'abort' | 'abnormal-seal' | 'exit-close';
@@ -16,6 +17,8 @@ export interface TurnControllerOptions {
   ) => void;
   /** Observes the number of in-process Turns; must not change Turn behavior. */
   readonly onActiveTurnCountChanged?: (count: number) => void;
+  /** Optional process-drain hook to check active background tasks and close admission on drain. */
+  readonly backgroundTasks?: BackgroundTaskDrainPort;
   readonly renew: (input: {
     readonly sessionId: string;
     readonly leaseId: string;

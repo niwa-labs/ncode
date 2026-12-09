@@ -124,3 +124,9 @@ For future changes, add one entry per MiniMax patch with reason, affected packag
 ## Product foreground execution
 
 The MCode foreground adapter runs the built-in GenerationTask and ToolTask in the existing Harness. The afterTools hook may terminate the generation after all tool outcomes settle, so product stop decisions apply at the same boundary. Product compaction and physical request retry policies are configured by the host.
+
+### Direct unoffered tool resolution seam (`afterResponse.resolvedTools` + `ToolHooks.resolveMissingTool`)
+
+- Affected: `third_party/pi-durable/src/harness/{types,generation,tool}.ts` (MiniMax-specific foreground host seam, opt-in and zero-effect when hooks omit it).
+- Reason: supports upstream MiniMax Code 0.8.5 direct calls to hidden PTC (`run_code`) child tools, Tool Search deferred tools, and custom missing-tool refusal messages through the `NativeForeground` adapter without exposing those tools in the model-visible catalog.
+- Validation: `node scripts/run-port-conformance.mjs pi-durable` (108/108 files, 2124 passed, 4 skipped).

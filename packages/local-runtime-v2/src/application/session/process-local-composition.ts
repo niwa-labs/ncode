@@ -37,6 +37,12 @@ export function composeProcessLocalApplication(input: {
     skills: {
       listSkills: (request) => input.compatibility.skills.listSkills(request),
       listRuntimeSkills: (request) => input.listRuntimeSkills(request),
+      ...(input.compatibility.skills.setSkillEnabled
+        ? {
+            setSkillEnabled: (request, enabled) =>
+              input.compatibility.skills.setSkillEnabled!(request, enabled),
+          }
+        : {}),
     },
     plugins: input.plugins,
     miniApps: createProcessLocalMiniAppApplication(input.pluginControl, input.miniApp),

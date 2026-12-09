@@ -388,6 +388,8 @@ export interface LocalTurnExecutionPreparation<TContext extends ToolExecutionCon
   /** What woke the Turn, for the turn-level first-output metrics. */
   readonly wake?: RunTurnWake;
   readonly reminderBlocks: readonly string[];
+  /** Separate stable turn-1 `<system-reminder>` block when `useStaticFirstMessage` is enabled. */
+  readonly staticReminderBlock?: string;
   /** Rounds the resumed-task block announced this Turn; confirmed only after commit. */
   readonly resumedTaskReminderIds?: readonly string[];
   readonly loadBackgroundReminder: () => Promise<BackgroundReminderFacts>;
@@ -650,6 +652,8 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly disableTools?: boolean;
   /** Durability barrier composed around a durable storage worker. */
   readonly checkpointBarrier?: CheckpointBarrier;
+  /** Opt-in KV prompt-cache split: emits turn-1 static reminder in its own leading user message. */
+  readonly useStaticFirstMessage?: boolean;
   /** Durable mode: pre-validated Pi-compatible canonical history snapshots. */
   readonly piCompatibleHistorySnapshots?: boolean;
   /** Memoized context-wire payload-assembly bridge over canonical history. */

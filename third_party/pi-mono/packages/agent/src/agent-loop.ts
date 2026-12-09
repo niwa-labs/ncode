@@ -576,13 +576,35 @@ async function executeToolCalls(
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
+	const batchContext = withResolvedMissingTools(currentContext, toolCalls, config);
 	const hasSequentialToolCall = toolCalls.some(
-		(tc) => currentContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",
+		(tc) => batchContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",
 	);
 	if (config.toolExecution === "sequential" || hasSequentialToolCall) {
-		return executeToolCallsSequential(currentContext, assistantMessage, toolCalls, config, signal, emit);
+		return executeToolCallsSequential(batchContext, assistantMessage, toolCalls, config, signal, emit);
 	}
-	return executeToolCallsParallel(currentContext, assistantMessage, toolCalls, config, signal, emit);
+	return executeToolCallsParallel(batchContext, assistantMessage, toolCalls, config, signal, emit);
+}
+
+/**
+ * Adds the tools the host resolved for this batch's uncataloged calls to the context the batch
+ * executes with. The context used for model requests keeps its own tools.
+ */
+function withResolvedMissingTools(
+	context: AgentContext,
+	toolCalls: readonly AgentToolCall[],
+	config: AgentLoopConfig,
+): AgentContext {
+	if (!config.resolveMissingTool) return context;
+	const catalogNames = new Set((context.tools ?? []).map((tool) => tool.name));
+	const resolved: AgentTool<any>[] = [];
+	for (const toolCall of toolCalls) {
+		if (catalogNames.has(toolCall.name)) continue;
+		const tool = config.resolveMissingTool(toolCall);
+		if (tool?.name !== toolCall.name) continue;
+		if (!resolved.some((candidate) => candidate.name === tool.name)) resolved.push(tool);
+	}
+	return resolved.length === 0 ? context : { ...context, tools: [...(context.tools ?? []), ...resolved] };
 }
 
 type ExecutedToolCallBatch = {
@@ -829,8 +851,8 @@ type ExecutedToolCallOutcome = {
 
 type FinalizedToolCallOutcome = AgentToolCallOutcome;
 
-/** The `beforeToolCall` and `afterToolCall` hooks of {@link AgentLoopConfig}. */
-export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall">;
+/** The `beforeToolCall`, `afterToolCall`, and `missingToolMessage` hooks of {@link AgentLoopConfig}. */
+export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall" | "missingToolMessage">;
 
 type ToolUpdateSink = (partialResult: AgentToolResult<any>) => Promise<void> | void;
 
@@ -953,7 +975,7 @@ async function prepareToolCall(
 	if (!tool) {
 		return {
 			kind: "immediate",
-			result: createErrorToolResult(`Tool ${toolCall.name} not found`),
+			result: createErrorToolResult(config.missingToolMessage?.(toolCall.name) ?? `Tool ${toolCall.name} not found`),
 			isError: true,
 		};
 	}

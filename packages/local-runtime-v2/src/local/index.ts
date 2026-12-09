@@ -6,6 +6,8 @@ export {
   type CliBunnySpace,
   type CliBunnyViewState,
   type CliDispatchedTaskSession,
+  type CliIdleDrainAttempt,
+  type CliProcessDrain,
   type CliSendMessageReq,
   type CliSendMessageOptions,
   type CliServiceOptions,

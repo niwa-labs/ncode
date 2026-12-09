@@ -195,13 +195,6 @@ export function evaluatePtcDirectToolPolicy(
         }
       : undefined;
   }
-  if (PTC_DIRECT_ONLY_TOOL_NAMES.has(resolved.name)) return undefined;
-  if (ptcChildTools.some((tool) => tool.def.name === resolved.name)) {
-    return {
-      block: true,
-      reason: `${resolved.name} is only callable inside run_code in a PTC turn: await tools.${resolved.name}(args).`,
-    };
-  }
   return undefined;
 }
 

@@ -96,6 +96,7 @@ export const REMOTE_CLI_METHODS = [
 	'requestCompaction',
 	'listSkills',
 	'listRuntimeSkills',
+	'setSkillEnabled',
 	'collectSessionReport',
 	// ConfigurationPort
 	'getPermissionMode',
@@ -276,6 +277,7 @@ export const REMOTE_CALL_PLANS = {
 	requestCompaction: { kind: 'req-ctx' },
 	listSkills: { kind: 'raw' },
 	listRuntimeSkills: { kind: 'raw' },
+	setSkillEnabled: { kind: 'raw' },
 	collectSessionReport: { kind: 'raw' },
 	// ConfigurationPort
 	getPermissionMode: { kind: 'raw' },

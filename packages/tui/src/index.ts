@@ -43,7 +43,7 @@ async function main(): Promise<void> {
     const { runTuiCli } = await import('./cli/main.js');
     await runTuiCli({
       allowStartupEnvironmentSelection: internalPackage,
-      exposeBunny: internalPackage,
+      exposeBunny: true,
     });
   } finally {
     prefixProcess.remove();

@@ -336,6 +336,19 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	shouldStopAfterSteering?: () => boolean | Promise<boolean>;
 
+	/** Optional host formatting for a tool omitted from the current catalog. */
+	missingToolMessage?: (toolName: string) => string | undefined;
+
+	/**
+	 * Optional host lookup for a tool the model called although the current catalog omits it.
+	 *
+	 * Called once for each such tool call, before its batch starts. A returned tool with the
+	 * same name runs that call like a catalog tool (argument preparation and validation, hooks,
+	 * execution mode); `undefined` keeps the missing-tool result. The tools sent to the model
+	 * are unchanged.
+	 */
+	resolveMissingTool?: (toolCall: AgentToolCall) => AgentTool<any> | undefined;
+
 	/**
 	 * MiniMax host seam: converts an unexpected provider tool call into a terminal text response.
 	 * When a SUCCESSFUL response carries a structural tool call the host did not declare, the

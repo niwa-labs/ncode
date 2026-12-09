@@ -555,15 +555,75 @@ export class TuiProductAccess {
       ...(workspaceDir ? { workspaceDir } : {}),
       includePluginSkills: true,
     });
-    const normalizedKeyword = keyword?.trim().toLocaleLowerCase();
-    const skills = normalizedKeyword
-      ? (result.skills ?? []).filter((skill) =>
-          `${skill.name} ${skill.displayName ?? ""} ${skill.description ?? ""}`
-            .toLocaleLowerCase()
-            .includes(normalizedKeyword),
-        )
-      : (result.skills ?? []);
+    const skills = filterTuiSkills(result.skills ?? [], keyword);
     return { skills, hasMore: false };
+  }
+
+  async listManageableSkills(
+    agentName = this.defaultAgentName,
+    keyword?: string,
+    workspaceDir = this.workspaceDir,
+  ): Promise<TuiSkillList> {
+    const service = this.context.service("skill.list");
+    const [standaloneResult, runtimeResult] = await Promise.allSettled([
+      paginateManageableStandaloneSkills(service, agentName, workspaceDir),
+      service.listRuntimeSkills({
+        agentName,
+        ...(workspaceDir ? { workspaceDir } : {}),
+        includePluginSkills: true,
+      }),
+    ]);
+    if (standaloneResult.status === "rejected" && runtimeResult.status === "rejected") {
+      throw standaloneResult.reason;
+    }
+    const standalone =
+      standaloneResult.status === "fulfilled"
+        ? standaloneResult.value
+        : { skills: [] as NonNullable<TuiSkillList["skills"]>, hasMore: false };
+    const runtimeSkills =
+      runtimeResult.status === "fulfilled" ? (runtimeResult.value.skills ?? []) : [];
+    const seen = new Set(
+      standalone.skills.map((skill) => skill.name.trim().toLocaleLowerCase()),
+    );
+    const pluginSkills = runtimeSkills
+      .filter((skill) => skill.sourceKind === "plugin")
+      .filter((skill) => {
+        const key = skill.name.trim().toLocaleLowerCase();
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((skill) => ({
+        ...skill,
+        sourceKind: "plugin",
+        pluginManaged: true as const,
+      }));
+    const merged = [...standalone.skills, ...pluginSkills];
+    return {
+      skills: filterTuiSkills(merged, keyword),
+      hasMore: standalone.hasMore,
+    };
+  }
+
+  setSkillEnabled(
+    input: {
+      readonly skillName: string;
+      readonly locationUri?: string;
+      readonly agentName?: string;
+      readonly workspaceDir?: string;
+    },
+    enabled: boolean,
+  ): Promise<{ readonly ok: true; readonly name: string; readonly enabled: boolean } | undefined> {
+    const workspaceDir = input.workspaceDir ?? this.workspaceDir;
+    return this.context.service("skill.setEnabled").setSkillEnabled(
+      {
+        skillName: input.skillName,
+        ...(input.locationUri ? { locationUri: input.locationUri } : {}),
+        ...(input.agentName ? { agentName: input.agentName } : {}),
+        ...(workspaceDir ? { workspaceDir } : {}),
+      },
+      enabled,
+    );
   }
 
   inspectProjectMcp(
@@ -672,4 +732,50 @@ function projectTuiModelCatalogEntry(input: unknown): TuiModel {
           : {}),
     },
   };
+}
+
+const MAX_MANAGEABLE_SKILL_PAGES = 10;
+const MANAGEABLE_SKILL_PAGE_SIZE = 200;
+
+type TuiSkillItem = NonNullable<TuiSkillList["skills"]>[number];
+
+async function paginateManageableStandaloneSkills(
+  service: Pick<ReturnType<TuiRuntimeAccessContext["service"]>, "listSkills">,
+  agentName: string | undefined,
+  workspaceDir: string | undefined,
+): Promise<{ readonly skills: TuiSkillItem[]; readonly hasMore: boolean }> {
+  const skills: TuiSkillItem[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let hasMore = false;
+  for (let pageIndex = 0; pageIndex < MAX_MANAGEABLE_SKILL_PAGES; pageIndex += 1) {
+    const page = await service.listSkills({
+      ...(agentName ? { agentName } : {}),
+      ...(workspaceDir ? { workspaceDir } : {}),
+      limit: MANAGEABLE_SKILL_PAGE_SIZE,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (Array.isArray(page.skills)) {
+      skills.push(...(page.skills as TuiSkillItem[]));
+    }
+    hasMore = page.hasMore === true;
+    const nextCursor = page.nextCursor?.trim();
+    if (!hasMore || !nextCursor || seenCursors.has(nextCursor)) {
+      if (!nextCursor) hasMore = false;
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return { skills, hasMore };
+}
+
+function filterTuiSkills(skills: readonly TuiSkillItem[], keyword?: string): TuiSkillItem[] {
+  const normalizedKeyword = keyword?.trim().toLocaleLowerCase();
+  if (!normalizedKeyword) return [...skills];
+  return skills.filter((skill) =>
+    [skill.name, skill.displayName, skill.description, skill.displayDescription]
+      .filter((value): value is string => typeof value === "string" && value.length > 0)
+      .some((value) => value.toLocaleLowerCase().includes(normalizedKeyword)),
+  );
 }

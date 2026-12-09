@@ -826,6 +826,9 @@
       "@mavis/shared/turn-message-kind": [
         "./packages/shared/src/turn-message-kind.ts"
       ],
+      "@mavis/shared/web-fetch-network-guard": [
+        "./packages/shared/src/web-fetch-network-guard.ts"
+      ],
       "@mavis/skills": [
         "./packages/agent-modules/skills/src/index.ts"
       ],

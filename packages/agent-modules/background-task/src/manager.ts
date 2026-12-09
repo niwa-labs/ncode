@@ -1,4 +1,5 @@
 import {
+  BackgroundTaskAdmissionClosedError,
   TaskNotFoundError,
   TaskRunnerAlreadyRegisteredError,
   TaskRunnerNotFoundError,
@@ -40,6 +41,8 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
   private readonly now: () => number;
   private readonly taskIdGenerator: IdGenerator;
   private readonly eventIdGenerator: IdGenerator;
+  private readonly activeTaskIds = new Set<string>();
+  private admissionClosed = false;
   private sequence = 0;
 
   constructor(options: DefaultBackgroundTaskManagerOptions) {
@@ -61,11 +64,23 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
     this.runners.set(runner.kind, runner as TaskRunner);
   }
 
+  activeCount(): number {
+    return this.activeTaskIds.size;
+  }
+
+  closeAdmission(): void {
+    this.admissionClosed = true;
+  }
+
   async start<TInput>(request: StartTaskRequest<TInput>): Promise<BackgroundTask> {
+    if (this.admissionClosed) {
+      throw new BackgroundTaskAdmissionClosedError();
+    }
     const runner = this.getRunner(request.kind);
     const now = this.now();
+    const taskId = this.taskIdGenerator();
     const task: BackgroundTask = {
-      taskId: this.taskIdGenerator(),
+      taskId,
       kind: request.kind,
       status: 'queued',
       ownerSessionId: request.ownerSessionId,
@@ -78,8 +93,17 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
       metadata: request.metadata ? { ...request.metadata } : undefined,
     };
 
-    const created = await this.store.create(task);
-    await this.emit(created, 'created', { inputKind: request.kind });
+    // Reserve active occupancy before the first await so a concurrent idle-drain
+    // check cannot close admission while this task is being admitted.
+    this.activeTaskIds.add(taskId);
+    let created: BackgroundTask;
+    try {
+      created = await this.store.create(task);
+      await this.emit(created, 'created', { inputKind: request.kind });
+    } catch (error) {
+      this.activeTaskIds.delete(taskId);
+      throw error;
+    }
 
     try {
       const handle = await runner.start(created, request.input);
@@ -95,6 +119,7 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
       });
       return started;
     } catch (error) {
+      this.activeTaskIds.delete(created.taskId);
       const failed = await this.store.patch(created.taskId, {
         status: 'failed',
         endedAt: this.now(),
@@ -119,7 +144,10 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
 
   async stop(taskId: string, reason?: string): Promise<BackgroundTask> {
     const task = await this.requireTask(taskId);
-    if (isTerminalTaskStatus(task.status)) return task;
+    if (isTerminalTaskStatus(task.status)) {
+      this.activeTaskIds.delete(taskId);
+      return task;
+    }
     if (task.status === 'stopping') return task;
 
     const stopping = await this.store.patch(taskId, { status: 'stopping' });
@@ -134,6 +162,7 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
       if (reason) canceledPatch.lastError = { message: reason, code: 'TASK_CANCELED' };
 
       const canceled = await this.store.patch(taskId, canceledPatch);
+      this.activeTaskIds.delete(taskId);
       await this.emit(canceled, 'completed', { status: 'canceled' });
       return canceled;
     } catch (error) {
@@ -142,6 +171,7 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
         endedAt: this.now(),
         lastError: normalizeTaskError(error, 'TASK_STOP_FAILED'),
       });
+      this.activeTaskIds.delete(taskId);
       await this.emit(canceled, 'completed', { status: 'canceled', stopFailed: true });
       return canceled;
     }
@@ -149,7 +179,10 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
 
   async complete(taskId: string, options: CompleteTaskOptions = {}): Promise<BackgroundTask> {
     const task = await this.requireTask(taskId);
-    if (isTerminalTaskStatus(task.status)) return task;
+    if (isTerminalTaskStatus(task.status)) {
+      this.activeTaskIds.delete(taskId);
+      return task;
+    }
 
     if (options.summary !== undefined) {
       await this.outputStore.finalize(taskId, options.summary);
@@ -164,19 +197,24 @@ export class DefaultBackgroundTaskManager implements BackgroundTaskManager {
     if (options.metadata) completedPatch.metadata = options.metadata;
 
     const completed = await this.store.patch(taskId, completedPatch);
+    this.activeTaskIds.delete(taskId);
     await this.emit(completed, 'completed', { status: completed.status });
     return completed;
   }
 
   async fail(taskId: string, error: unknown): Promise<BackgroundTask> {
     const task = await this.requireTask(taskId);
-    if (isTerminalTaskStatus(task.status)) return task;
+    if (isTerminalTaskStatus(task.status)) {
+      this.activeTaskIds.delete(taskId);
+      return task;
+    }
 
     const failed = await this.store.patch(taskId, {
       status: 'failed',
       endedAt: this.now(),
       lastError: normalizeTaskError(error),
     });
+    this.activeTaskIds.delete(taskId);
     await this.emit(failed, 'completed', { status: 'failed' });
     return failed;
   }

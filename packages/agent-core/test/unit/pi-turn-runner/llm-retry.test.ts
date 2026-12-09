@@ -550,6 +550,69 @@ describe('withLLMRetry', () => {
     expect(settled).toMatchObject([{ retryTriggered: false, requestAttempts: 1 }]);
   });
 
+  it.each([
+    ['403 {"error":"account_on_hold","errorCode":40321}', 'minimax'],
+    ['500 {"error":"Account temporarily on hold","errorCode":40321}', 'minimax'],
+    ['400 {"error":{"code":"account_on_hold","message":"Account on hold"}}', 'custom_provider:byok'],
+    ['503 upstream failure (40321)', 'custom_provider:byok'],
+  ] as const)(
+    'never retries platform account-on-hold failure (%s on %s)',
+    async (errorMessage, provider) => {
+      let attempts = 0;
+      const observed: LLMRetryEvent[] = [];
+      const settled: LLMCallSettledEvent[] = [];
+      const inner = (async () => {
+        attempts += 1;
+        return errorStream(errorMessage);
+      }) as StreamFn;
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          observer: (event: LLMRetryEvent) => observed.push(event),
+          onCallSettled: (event: LLMCallSettledEvent) => settled.push(event),
+        }),
+      );
+
+      const result = await wrapped(fakeModel(provider), CONTEXT, {});
+      const events = await collectEvents(result);
+
+      expect(attempts).toBe(1);
+      expect(events.at(-1)?.type).toBe('error');
+      expect(observed).toEqual([]);
+      await result.result();
+      expect(settled).toMatchObject([{ retryTriggered: false, requestAttempts: 1 }]);
+    },
+  );
+
+  it('never retries a thrown AccountOnHoldError while preserving HTTP 5xx Akamai retries', async () => {
+    let holdAttempts = 0;
+    const holdInner = (async () => {
+      holdAttempts += 1;
+      const err = new Error('Account temporarily on hold');
+      err.name = 'AccountOnHoldError';
+      throw err;
+    }) as StreamFn;
+    const holdWrapped = withLLMRetry(holdInner, retryOptions());
+    await expect(holdWrapped(fakeModel('minimax'), CONTEXT, {})).rejects.toThrow(
+      'Account temporarily on hold',
+    );
+    expect(holdAttempts).toBe(1);
+
+    let akamaiAttempts = 0;
+    const akamaiInner = (async () => {
+      akamaiAttempts += 1;
+      if (akamaiAttempts === 1) {
+        return errorStream('503 Service Unavailable — AkamaiGHost Reference #18.40321abcd.1700000000');
+      }
+      return successStream('recovered');
+    }) as StreamFn;
+    const akamaiWrapped = withLLMRetry(akamaiInner, retryOptions());
+    const recovered = await akamaiWrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(recovered);
+    expect(akamaiAttempts).toBe(2);
+    expect((await recovered.result()).stopReason).toBe('stop');
+  });
+
   it('does not report recovered when a retry ends in a non-retryable quota error', async () => {
     let attempts = 0;
     const observed: LLMRetryEvent[] = [];
@@ -3166,6 +3229,62 @@ describe("LLMCallLifecycle integration", () => {
       const resultStream = await wrapped(fakeModel(), CONTEXT, {});
       const final = await resultStream.result();
       expect(final.stopReason).toBe("stop");
+    });
+
+    it("cuts a repeating tool-call arguments loop post-commit with tool call arguments subject and aborts provider", async () => {
+      let providerAborted = false;
+      const settled: LLMCallSettledEvent[] = [];
+      const repeatedChunk = '{"path":"loop.txt","line":"repeat"},'.repeat(120).slice(0, 4096);
+      const inner = (async (_model, _context, options) => {
+        options?.signal?.addEventListener("abort", () => {
+          providerAborted = true;
+        });
+        const partial = assistant("toolUse", [
+          { type: "toolCall", id: "call-1", name: "write", arguments: {} },
+        ]);
+        const frames: AssistantMessageEvent[] = [
+          { type: "start", partial },
+          { type: "toolcall_start", contentIndex: 0, partial },
+          ...Array.from({ length: 20 }, () => ({
+            type: "toolcall_delta" as const,
+            contentIndex: 0,
+            delta: repeatedChunk,
+            partial,
+          })),
+          { type: "done", reason: "toolUse", message: partial },
+        ];
+        return {
+          async *[Symbol.asyncIterator]() {
+            for (const frame of frames) yield frame;
+          },
+          async result() {
+            return partial;
+          },
+        } as unknown as AssistantMessageEventStream;
+      }) as StreamFn;
+
+      const wrapped = withLLMRetry(
+        inner,
+        retryOptions({
+          onCallSettled: (event) => settled.push(event),
+        }),
+      );
+
+      const stream = await wrapped(fakeModel(), CONTEXT, {});
+      const events = await collectEvents(stream);
+      const final = await stream.result();
+
+      expect(providerAborted).toBe(true);
+      expect(events.at(-1)?.type).toBe("error");
+      expect(final.stopReason).toBe("error");
+      expect(final.errorMessage).toContain("model's tool call arguments was stuck in a loop");
+      expect(readLLMStreamFailureKind({ final })).toBe("llm_reply_loop");
+      expect(final.diagnostics?.at(-1)?.details).toMatchObject({
+        channel: "toolcall",
+        window: 16 * 4096,
+        runOn: true,
+      });
+      expect(settled[0]?.final).toEqual({ outcome: "error", errorKind: "reply_loop" });
     });
   });
 });

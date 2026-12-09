@@ -43,6 +43,7 @@ export {
   parseAdvisorConfigFields,
   resolveAdvisorDefaultEnabled,
   resolveAdvisorEnabled,
+  resolveAdvisorMaxContextWindow,
   type AdvisorConfigFields,
   type AdvisorSwitchConfigView,
 } from './advisor-config.js';
@@ -246,6 +247,8 @@ export type { DaemonControlRootOptions, DataDirProfileInference, ServerMode } fr
 export {
   isLegacyManagedMinimaxProvider,
   isManagedProviderBaseUrl,
+  resolveBuiltinProviderKind,
+  resolveCustomProviderKind,
   resolveProviderAuthMode,
 } from './provider-auth-mode.js';
 export {
@@ -457,8 +460,11 @@ export type {
 export type {
   ProviderAuthMode,
   ProviderAuthModeSource,
+  ResolveBuiltinProviderKindInput,
+  ResolveCustomProviderKindInput,
   ResolveProviderAuthModeInput,
   ResolvedProviderAuthMode,
+  UnifiedModelProviderKind,
 } from './provider-auth-mode.js';
 
 export {

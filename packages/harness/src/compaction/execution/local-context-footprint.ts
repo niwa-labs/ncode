@@ -11,6 +11,7 @@ import type {
   PairedContextFootprint,
 } from '../algorithm/context-footprint.js';
 import type { ContextUsageAnchorKey, ContextUsageAnchorState } from './usage-anchor.js';
+import { measureMessagesSerializedBytes } from './serialized-bytes.js';
 
 interface LocalContextFootprintOptions {
   readonly model: Model<Api>;
@@ -104,7 +105,7 @@ export function createLocalContextFootprintMeasurer(
     countProjectedReplayMessages(projected, options.model);
 
   const serializedBytesOf = (projected: ProjectedMessages): number =>
-    envelopeBytes + Buffer.byteLength(strictStringify(projected), 'utf8');
+    envelopeBytes + measureMessagesSerializedBytes(projected);
 
   const estimateLocally = (
     projected: ProjectedMessages,

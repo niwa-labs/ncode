@@ -732,7 +732,13 @@ export class LocalRuntimeV2Adapter implements RuntimeAdapter {
 		const dataDir = this.dataDir;
 		let warnedFallback = false;
 		return () => {
-			const config = { ...getDefaultLocalRuntimeConfig(), dataDir };
+			const baseConfig = { ...getDefaultLocalRuntimeConfig(), dataDir };
+			// Keep Bunny available in-memory for thin `ncode --bunny` clients unless config.yaml
+			// explicitly turned it off (`bunny.enabled: false`), never mutating config.yaml on disk.
+			const config =
+				baseConfig.bunny?.enabled !== false
+					? { ...baseConfig, bunny: { ...baseConfig.bunny, enabled: true } }
+					: baseConfig;
 			const fallback = daemonDefaultModelFallback(config);
 			if (!fallback) return config;
 			// One warn per adapter life: the route/preset/model triple is what

@@ -140,8 +140,15 @@ export interface LocalTurnReminderFacts {
      * omit it. False on the first turn and after a compaction dropped it.
      */
     readonly sessionIdInContext?: boolean;
+    /**
+     * Opt-in prompt-cache split: true on turn 1 when `useStaticFirstMessage` is
+     * enabled, asking the reminder owner to return session-static turn-1 blocks
+     * in `staticContent` separately from dynamic per-turn reminders in `content`.
+     */
+    readonly splitStatic?: boolean;
   }) => Promise<{
     readonly content: string;
+    readonly staticContent?: string;
     readonly diagnostic?: unknown;
     readonly finalizeTelemetry?: (input: {
       readonly content: string;
@@ -198,6 +205,13 @@ export interface LocalTurnInputPreparerOptions {
   readonly resolveAgentKind?: (
     session: SessionContext,
   ) => RunTurnAgentKind | undefined | Promise<RunTurnAgentKind | undefined>;
+  /**
+   * Opt-in KV prompt-cache split: when true on turn 1 (empty history, non-continuation),
+   * requests `splitStatic: true` from `reminders.buildSystem` and emits any
+   * returned `staticContent` as `staticReminderBlock` ahead of the dynamic turn-1
+   * user message. Defaults to false so existing context-projection modes stay unchanged.
+   */
+  readonly useStaticFirstMessage?: boolean;
 }
 
 export interface LocalTurnInputPreparationRequest {
@@ -235,6 +249,8 @@ export interface PreparedLocalTurnInput {
   /** The `agentKind` label of the Turn's `pi_*` metrics; absent for an ordinary Turn. */
   readonly agentKind?: RunTurnAgentKind;
   readonly reminderBlocks: readonly string[];
+  /** Separate stable turn-1 `<system-reminder>` block when `useStaticFirstMessage` splits static context. */
+  readonly staticReminderBlock?: string;
   /** Rounds the resumed-task block announced this Turn; confirmed only after commit. */
   readonly resumedTaskReminderIds?: readonly string[];
   readonly loadBackgroundReminder: () => Promise<BackgroundReminderFacts>;
@@ -290,10 +306,19 @@ export class LocalTurnInputPreparer {
       this.options.getImageEncoding?.(),
       this.options.inlineMediaFs ?? this.options.fs,
     );
+    const splitStatic =
+      this.options.useStaticFirstMessage === true &&
+      input.executionMode !== 'continuation' &&
+      (input.history?.length ?? 0) === 0;
     const system = validateSystemReminder(
-      await this.options.reminders.buildSystem(systemReminderInput(input, promptText)),
+      await this.options.reminders.buildSystem(
+        systemReminderInput(input, promptText, splitStatic),
+      ),
     );
     const systemBlock = optionalReminderBlock('system', system.content);
+    const staticReminderBlock = system.staticContent
+      ? optionalReminderBlock('system-static', system.staticContent)
+      : '';
     system.finalizeTelemetry?.({
       content: systemBlock,
       ...(system.diagnostic !== undefined ? { diagnostic: system.diagnostic } : {}),
@@ -350,6 +375,7 @@ export class LocalTurnInputPreparer {
       reminderBlocks: [systemBlock, attachmentBlock, skillBlock, resumed.block].filter(
         (block): block is string => Boolean(block),
       ),
+      ...(staticReminderBlock ? { staticReminderBlock } : {}),
       ...(resumed.taskIds.length > 0 ? { resumedTaskReminderIds: resumed.taskIds } : {}),
       loadBackgroundReminder: async () =>
         validateBackgroundReminder(
@@ -772,6 +798,7 @@ function backgroundTaskOrigin(
 function systemReminderInput(
   input: LocalTurnInputPreparationRequest,
   promptText: string,
+  splitStatic: boolean,
 ): Parameters<LocalTurnReminderFacts['buildSystem']>[0] {
   return {
     session: input.session,
@@ -783,6 +810,7 @@ function systemReminderInput(
     ...(input.history && messagesCarrySessionId(input.history, input.session.sessionId)
       ? { sessionIdInContext: true }
       : {}),
+    ...(splitStatic ? { splitStatic: true } : {}),
   };
 }
 

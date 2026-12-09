@@ -88,6 +88,38 @@ function isDefaultLocalAgentDisplayName(env: AgentEnv): boolean {
 }
 
 export function buildAgentContextBlock(env: AgentEnv, opts?: { teamModeOff?: boolean }): string {
+  return renderAgentContextBlock(env, { teamModeOff: opts?.teamModeOff, mode: 'full' });
+}
+
+/**
+ * Turn-1 session-static `<agent-context>` block for prompt-cache splitting:
+ * includes stable session/agent/workspace metadata and omits volatile per-turn
+ * fields (`date`, `browserBridge`).
+ */
+export function buildStaticAgentContextBlock(
+  env: AgentEnv,
+  opts?: { teamModeOff?: boolean },
+): string {
+  return renderAgentContextBlock(env, { teamModeOff: opts?.teamModeOff, mode: 'static' });
+}
+
+/**
+ * Dynamic per-turn `<agent-context>` companion block emitted alongside
+ * {@link buildStaticAgentContextBlock} when `splitStatic` is enabled: contains
+ * only volatile per-turn fields (`date`, `browserBridge`).
+ */
+export function buildDynamicAgentContextBlock(env: AgentEnv): string {
+  const lines = ['<agent-context>', `  date: ${env.date}`];
+  addBrowserBridgeContextLines(lines, env.browserBridge);
+  lines.push('</agent-context>');
+  return lines.join('\n');
+}
+
+function renderAgentContextBlock(
+  env: AgentEnv,
+  opts: { teamModeOff?: boolean | undefined; mode: 'full' | 'static' },
+): string {
+  const includeDynamic = opts.mode === 'full';
   // sessionRole is derived from parentSessionId: a session is `branch` iff it
   // was spawned by another session (it has a parent). Otherwise it is `root`.
   // This is the agent's role in the *session tree*, not the same as `agentRole`
@@ -147,7 +179,9 @@ export function buildAgentContextBlock(env: AgentEnv, opts?: { teamModeOff?: boo
   if (!env.environmentInSystemPrompt) {
     lines.push(`  platform: ${env.platform}`);
   }
-  lines.push(`  date: ${env.date}`);
+  if (includeDynamic) {
+    lines.push(`  date: ${env.date}`);
+  }
   if (!env.environmentInSystemPrompt) {
     lines.push(`  systemLocale: ${env.systemLocale ?? 'en'}`);
     if (env.region) {
@@ -163,7 +197,9 @@ export function buildAgentContextBlock(env: AgentEnv, opts?: { teamModeOff?: boo
   if (!env.environmentInSystemPrompt && env.dataDir) {
     lines.push(`  dataDir: ${env.dataDir}`);
   }
-  addBrowserBridgeContextLines(lines, env.browserBridge);
+  if (includeDynamic) {
+    addBrowserBridgeContextLines(lines, env.browserBridge);
+  }
   if (env.isMonorepoDev) {
     lines.push(
       `  runtimeMode: monorepo-dev`,
@@ -177,7 +213,7 @@ export function buildAgentContextBlock(env: AgentEnv, opts?: { teamModeOff?: boo
     lines.push(`  projectInstructions: ${env.projectInstructions}`);
   }
 
-  const teamOff = opts?.teamModeOff === true;
+  const teamOff = opts.teamModeOff === true;
 
   // Peer sessions and agent rosters are no longer inlined here — both grew unbounded
   // (every finished session, every imported agent) and wasted tokens on every

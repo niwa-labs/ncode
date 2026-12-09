@@ -1,4 +1,10 @@
-import { getRuntimeRegion, getRuntimeBuildEnv } from '@mavis/config';
+import { join } from 'node:path';
+import {
+  ConfigFileError,
+  getRuntimeRegion,
+  getRuntimeBuildEnv,
+  readExplicitBetaFeatureFromFile,
+} from '@mavis/config';
 import { TuiMatrixAccountClient, subscriptionQuotaResetAtMs } from '../account/matrix-account-client.js';
 import { createLocalRuntimeHostV2, getDefaultLocalRuntimeConfig } from '@mavis/local-runtime-v2';
 import type {
@@ -14,6 +20,7 @@ import {
   isMcodeAdvisorAvailable,
   resolveMcodeBuildIdentity,
 } from '../auth/environment.js';
+import { BUNNY_TUI_AGENT_NAME } from '../product-context.js';
 
 export { getTuiRuntimeOwnerConflict, type TuiRuntimeOwnerConflict } from './owner-guard.js';
 
@@ -29,7 +36,38 @@ export type EmbeddedRuntimeHostOptions = Omit<
   productCapabilities?: {
     mcodeTools: boolean;
   };
+  /** Launch-only default agent (e.g. `bunny`); enables Bunny in memory without mutating config.yaml. */
+  defaultAgentName?: string;
+  /** Process-only Bunny override; merges `bunny.enabled = true` in memory without writing config.yaml. */
+  enableBunny?: boolean;
+  /** Default PTC (`beta.ptc`, `ptcScripts`, `ptcStore`) on when unset in config.yaml (matches TUI/exec/ACP). */
+  ptcDefaultOn?: boolean;
 };
+
+/**
+ * `beta.ptcScripts` and `beta.ptcStore` for a surface that defaults PTC on: on unless config.yaml
+ * sets them. A missing config.yaml means unset; an unreadable or invalid one keeps the build
+ * default, and startup rejects that config anyway.
+ */
+export function readPtcSubfeatureDefaults(
+  configPath: string,
+  readFeature: typeof readExplicitBetaFeatureFromFile = readExplicitBetaFeatureFromFile,
+): { ptcScripts?: true; ptcStore?: true } {
+  const defaults: { ptcScripts?: true; ptcStore?: true } = {};
+  for (const feature of ['ptcScripts', 'ptcStore'] as const) {
+    try {
+      if (readFeature(configPath, feature) === undefined) defaults[feature] = true;
+    } catch (error) {
+      if (
+        error instanceof ConfigFileError &&
+        (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+      ) {
+        defaults[feature] = true;
+      }
+    }
+  }
+  return defaults;
+}
 
 export type EmbeddedRuntimeHostFactory = (
   options: CreateLocalRuntimeHostOptions,
@@ -45,9 +83,14 @@ export function projectEmbeddedRuntimeConfig(
   config: EmbeddedRuntimeConfig,
   buildIdentity: Pick<ProductBuildIdentity, 'isInternalBuild'> = resolveMcodeBuildIdentity(),
   mcodeToolsEnabled = false,
+  enableBunny = false,
+  ptcDefaultOn = false,
+  ptcSubfeatureDefaults?: { ptcScripts?: true; ptcStore?: true },
 ): EmbeddedRuntimeConfig {
   return {
     ...config,
+    ...(ptcDefaultOn ? { ptcSurfaceDefault: true } : {}),
+    ...(enableBunny ? { bunny: { ...config.bunny, enabled: true } } : {}),
     review: {
       ...config.review,
       mode:
@@ -57,6 +100,8 @@ export function projectEmbeddedRuntimeConfig(
     },
     beta: {
       ...config.beta,
+      ...(ptcDefaultOn && config.explicitPtc === undefined ? { ptc: true } : {}),
+      ...ptcSubfeatureDefaults,
       codexOAuth: buildIdentity.isInternalBuild,
       mcodeTools: mcodeToolsEnabled && config.beta?.mcodeTools === true,
       advisor: isMcodeAdvisorAvailable(config.beta?.advisor, buildIdentity),
@@ -82,7 +127,12 @@ export async function createEmbeddedRuntimeHost(
   // yet and the scan only sees leases belonging to other processes. It reports a live foreign
   // owner only with explicit `MCODE_TUI_RUNTIME_OWNER_GUARD=warn|strict`; default startup skips it.
   await guardTuiRuntimeOwner({ dataDir: options.dataDir });
-  const { productCapabilities, ...runtimeOptions } = options;
+  const { productCapabilities, defaultAgentName, enableBunny, ptcDefaultOn, ...runtimeOptions } =
+    options;
+  const forceBunnyInMemory = enableBunny === true || defaultAgentName === BUNNY_TUI_AGENT_NAME;
+  const ptcSubfeatureDefaults = ptcDefaultOn
+    ? readPtcSubfeatureDefaults(join(options.dataDir, 'config.yaml'))
+    : undefined;
   const configGetter = runtimeOptions.configGetter ?? getDefaultLocalRuntimeConfig;
   const quotaClient = new TuiMatrixAccountClient({
     authContextGetter: options.authContextGetter ?? (() => undefined),
@@ -108,6 +158,9 @@ export async function createEmbeddedRuntimeHost(
         configGetter(),
         resolveMcodeBuildIdentity(),
         productCapabilities?.mcodeTools === true,
+        forceBunnyInMemory,
+        ptcDefaultOn === true,
+        ptcSubfeatureDefaults,
       ),
     runtimeOwnerKind: 'tui',
     runtimeMode: 'clean',

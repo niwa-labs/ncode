@@ -346,6 +346,10 @@
     "./goal-verifier-purpose": {
       "types": "./src/goal-verifier-purpose.ts",
       "import": "./dist/goal-verifier-purpose.js"
+    },
+    "./web-fetch-network-guard": {
+      "types": "./src/web-fetch-network-guard.ts",
+      "import": "./dist/web-fetch-network-guard.js"
     }
   },
   "types": "./src/index.ts",

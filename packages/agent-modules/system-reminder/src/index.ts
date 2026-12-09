@@ -38,6 +38,8 @@ export {
   effectiveInterval,
   effectiveMs,
   effectiveMsOr,
+  buildStaticAgentContextForSplit,
+  buildStaticMediaOutputReminderForSplit,
   // Individual providers (re-exported for test harnesses)
   agentContextProvider,
   peersUpdateProvider,
@@ -116,6 +118,8 @@ export {
 export {
   formatPeersAggregated,
   buildAgentContextBlock,
+  buildStaticAgentContextBlock,
+  buildDynamicAgentContextBlock,
   buildSlimAgentContextBlock,
   buildPeersUpdateBlock,
   buildActivePlanReminderBlock,

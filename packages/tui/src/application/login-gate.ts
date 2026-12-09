@@ -1,9 +1,12 @@
+import { AccountOnHoldError } from '../account/matrix-account-client.js';
 import { TuiFailure } from '../failure.js';
 import type {
   TuiAccountStatus,
   TuiAccountStatusOptions,
   TuiConfigurationPort,
 } from '../runtime/port.js';
+
+export { AccountOnHoldError } from '../account/matrix-account-client.js';
 
 export const MINIMAX_CODE_TUI_LOGIN_REQUIRED_MESSAGE =
   'Sign in to MiniMax to use Agent features. Run /login, then retry.';
@@ -43,6 +46,11 @@ export function tuiAccountNeedsLoginPrompt(account: TuiAccountStatus): boolean {
   return tuiAgentAccessNeedsLogin(account);
 }
 
+export function tuiAccountIsOnHold(account: TuiAccountStatus): boolean {
+  if (account.authMode !== undefined && account.authMode !== 'managed-login') return false;
+  return tuiAgentRequiresLogin(account) && account.accountHold?.onHold === true;
+}
+
 async function readTuiAccount(
   runtime: TuiLoginStatusPort,
   sessionId?: string,
@@ -70,6 +78,9 @@ export async function requireTuiAgentAccess(
   const account = await readTuiAccount(runtime, sessionId, onAccount, options);
   if (tuiAgentAccessNeedsLogin(account)) {
     throw new TuiLoginRequiredError(account, message);
+  }
+  if (tuiAccountIsOnHold(account) && account.accountHold) {
+    throw new AccountOnHoldError(account.accountHold.endAt, account.accountHold.appealUrl);
   }
   return account;
 }

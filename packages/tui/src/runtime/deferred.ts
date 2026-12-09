@@ -57,6 +57,15 @@ export function createDeferredTuiRuntime<TRuntime extends object = TuiRuntime>(
           return typeof fn === 'function' ? fn.call(resolvedRuntime, sessionId) : undefined;
         };
       }
+      if (property === 'reportAccountHold') {
+        return (endAt?: string) => {
+          if (!resolvedRuntime) return undefined;
+          const fn = Reflect.get(resolvedRuntime, 'reportAccountHold') as
+            | ((value?: string) => unknown)
+            | undefined;
+          return typeof fn === 'function' ? fn.call(resolvedRuntime, endAt) : undefined;
+        };
+      }
       if (typeof property !== 'string') return undefined;
       if (ASYNC_GENERATOR_METHODS.has(property)) {
         return (...args: unknown[]) => forwardAsyncGenerator(runtimePromise, property, args);

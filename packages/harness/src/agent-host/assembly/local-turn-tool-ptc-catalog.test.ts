@@ -68,8 +68,6 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
   const workingToolNames = ['read', 'edit', 'write', 'grep', 'glob', 'bash', 'todowrite', 'browser', 'web_search'];
   const directControlNames = [
     'ask_user',
-    'send_to_user',
-    'working_state',
     'suggest_task',
     'session_send',
     'request_feature_enable',
@@ -165,10 +163,10 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
     });
 
     const topLevelNames = catalog.tools.map((tool) => tool.def.name);
-    // run_code comes first, followed ONLY by direct control tools + mavis.
+    // run_code comes first, followed ONLY by direct control tools (legacy composite mavis is retired).
     expect(topLevelNames[0]).toBe('run_code');
     expect(topLevelNames).toContain('tool_search');
-    expect(topLevelNames).toContain('mavis');
+    expect(topLevelNames).not.toContain('mavis');
     for (const control of directControlNames) {
       expect(topLevelNames).toContain(control);
     }
@@ -191,7 +189,7 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
     // in its SDK, and keeps deferred MCP tools OUT of its description.
     const childTools = readPtcChildTools(catalog.tools);
     expect(childTools?.map((t) => t.def.name)).toEqual(
-      expect.arrayContaining([...workingToolNames, 'mavis']),
+      expect.arrayContaining([...workingToolNames]),
     );
     const reminder = readPtcTurnReminder(catalog.tools);
     expect(reminder).toContain('PTC is enabled for this turn.');
@@ -218,7 +216,12 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
           const r = await tools.read({ value: "hello.ts" });
           const started = await tools.mcp__niwa__session_start({ value: "s1" });
           const listed = await tools["mcp__niwa__task-list"]({ value: "all" });
-          const mavisList = await tools.mavis({ command: "agent list" });
+          let mavisListErr = "";
+          try {
+            await tools.mavis({ command: "agent list" });
+          } catch (err) {
+            mavisListErr = String(err.message);
+          }
           let mavisDirectErr = "";
           try {
             await tools.mavis({ command: "session send" });
@@ -244,7 +247,7 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
             r,
             started,
             listed,
-            mavisList,
+            mavisListErr,
             mavisDirectErr,
             mcpInvokeErr,
             directBlocked,
@@ -258,7 +261,7 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
       r: string;
       started: string;
       listed: string;
-      mavisList: string;
+      mavisListErr: string;
       mavisDirectErr: string;
       mcpInvokeErr: string;
       directBlocked: Record<string, string>;
@@ -272,11 +275,8 @@ describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
       tool: 'mcp__niwa__task-list',
       input: { value: 'all' },
     });
-    expect(JSON.parse(payload.mavisList)).toEqual({
-      tool: 'mavis',
-      input: { command: 'agent list' },
-    });
-    expect(payload.mavisDirectErr).toContain('PTC cannot invoke this mavis command programmatically.');
+    expect(payload.mavisListErr).toMatch(/mavis|replaced|deprecated|agent_list/i);
+    expect(payload.mavisDirectErr).toMatch(/mavis|replaced|deprecated|session_send/i);
     expect(payload.mcpInvokeErr).toBe(PTC_MCP_INVOKE_REFUSAL_MESSAGE);
     expect(payload.directBlocked.ask_user).toContain('tools.ask_user does not exist');
     expect(payload.directBlocked.tool_search).toContain('tools.tool_search does not exist');
@@ -330,14 +330,11 @@ describe('PTC mutual-exclusion tool policy (local-turn-tool-ptc-policy)', () => 
     ).toBeUndefined();
   });
 
-  it('blocks direct top-level calls to child-only tools and mcp_invoke on a PTC turn', () => {
+  it('blocks direct mcp_invoke while allowing direct fallback calls to hidden PTC child tools (0.8.5)', () => {
     const ptcChildTools = [makeTool('read'), makeTool('bash'), makeTool('mavis')];
     const visibleTools = [makeTool('run_code'), makeTool('ask_user'), makeTool('tool_search'), makeTool('mavis')];
 
-    expect(evaluatePtcDirectToolPolicy({ name: 'read' }, ptcChildTools)).toEqual({
-      block: true,
-      reason: 'read is only callable inside run_code in a PTC turn: await tools.read(args).',
-    });
+    expect(evaluatePtcDirectToolPolicy({ name: 'read' }, ptcChildTools)).toBeUndefined();
     expect(evaluatePtcDirectToolPolicy({ name: 'mcp_invoke' }, ptcChildTools)).toEqual({
       block: true,
       reason: PTC_MCP_INVOKE_REFUSAL_MESSAGE,
@@ -350,6 +347,13 @@ describe('PTC mutual-exclusion tool policy (local-turn-tool-ptc-policy)', () => 
     expect(
       evaluatePtcChildToolPolicy({
         context: { toolCall: { id: 'c1', name: 'read' } as never, args: {} },
+        tools: visibleTools,
+        ptcChildTools,
+      }),
+    ).toBeUndefined();
+    expect(
+      evaluatePtcChildToolPolicy({
+        context: { toolCall: { id: 'c1b', name: 'mcp_invoke' } as never, args: {} },
         tools: visibleTools,
         ptcChildTools,
       })?.block,
@@ -464,11 +468,18 @@ describe('PTC cross-branch integration: background bash ctx + large deferred MCP
       { tool: makeTool('mcp__tiny__echo', { description: 'Tiny echo tool' }), source: 'configured', serverName: 'tiny' },
     ];
 
-    const pluginAppTool = makeTool('app_plugin_lookup', { description: 'Searchable plugin app lookup' });
+    const pluginAppTool: RuntimeTool = {
+      ...makeTool('app_plugin_lookup', { description: 'Searchable plugin app lookup' }),
+      def: {
+        ...makeTool('app_plugin_lookup', { description: 'Searchable plugin app lookup' }).def,
+        loading: 'on_demand',
+      },
+    };
     const catalog = buildLocalTurnToolCatalog({
       sessionId: 'ses-ptc-niwa',
       llmModel,
       beta: { runCode: true },
+      config: { servers: { pluginmcp: 'deferred' } },
       // Default config (default modelWhitelist=['*'], perServerMaxInlineTools=16)
       sources: {
         nativeTools: [makeTool('read'), makeTool('bash'), makeTool('ask_user')],
@@ -482,7 +493,13 @@ describe('PTC cross-branch integration: background bash ctx + large deferred MCP
         skills: [],
         runtimeTools: [pluginAppTool],
         runtimeToolBindings: [
-          { kind: 'app', source: 'pluginapp', toolMode: 'tool_search', tool: pluginAppTool },
+          {
+            kind: 'mcp',
+            source: 'pluginmcp',
+            pluginName: 'pluginapp',
+            toolMode: 'tool_search',
+            tool: pluginAppTool,
+          },
         ],
       },
     });

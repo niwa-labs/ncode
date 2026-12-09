@@ -957,8 +957,8 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
     const [calledModel, context, options] = vi.mocked(streamFn).mock.calls[0] ?? [];
     expect(calledModel).toBe(model);
     expect(context).toEqual({
-      systemPrompt: managedCheckpointPrompt,
       messages: [
+        { role: 'system', content: managedCheckpointPrompt, timestamp: 0 },
         messages[0],
         messages[1],
         messages[2],
@@ -1072,9 +1072,12 @@ describe('AutomaticContextCompactor shared-prefix checkpoint', () => {
     expect(result).toMatchObject({ status: 'completed', method: 'llm_checkpoint' });
     expect(streamFn).toHaveBeenCalledOnce();
     const [, context, options] = vi.mocked(streamFn).mock.calls[0] ?? [];
-    expect(context?.systemPrompt).toBe(systemPrompt);
-    expect(context?.tools).toEqual(tools);
-    expect(context?.messages.slice(0, messages.length)).toEqual(messages);
+    expect(context?.messages[0]).toMatchObject({
+      role: 'system',
+      content: systemPrompt,
+      toolsAdded: tools,
+    });
+    expect(context?.messages.slice(1, 1 + messages.length)).toEqual(messages);
     expect(context?.messages.at(-1)).toEqual({
       role: 'user',
       content: [
@@ -1403,7 +1406,11 @@ async function expectBuiltinCheckpointPrompt(
       thinkingLevel: 'off',
     }),
   ).resolves.toMatchObject({ status: 'completed', method: 'llm_checkpoint' });
-  expect(vi.mocked(streamFn).mock.calls[0]?.[1]?.systemPrompt).toBe(CHECKPOINT_SYSTEM_PROMPT);
+  const builtinCtx = vi.mocked(streamFn).mock.calls[0]?.[1];
+  const builtinSystem = builtinCtx?.messages.find((m) => m.role === 'system');
+  expect(
+    typeof builtinSystem?.content === 'string' ? builtinSystem.content : builtinCtx?.systemPrompt,
+  ).toBe(CHECKPOINT_SYSTEM_PROMPT);
 }
 
 describe('AutomaticContextCompactor byte failure protection', () => {

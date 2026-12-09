@@ -192,3 +192,89 @@ export function findLegacyRuntimeEnvKeys(env: NodeJS.ProcessEnv = process.env): 
       key === 'MAVIS_MANAGED_RUNTIME',
   );
 }
+
+/**
+ * Shared subprocess secret scrub denylist used by both bash subprocess
+ * sanitization (`scrub` mode) and stdio MCP child process env construction.
+ *
+ * Each entry strips both `<NAME>` and `INPUT_<NAME>` (GitHub Actions duplicates
+ * `with:` inputs under `INPUT_`). Deliberately excludes `GH_TOKEN`,
+ * `GITHUB_TOKEN`, and `NPM_TOKEN`, which subprocesses legitimately consume.
+ */
+export const SUBPROCESS_SECRET_SCRUB_KEYS = [
+  // Provider / LLM auth — the runtime re-reads these per-request itself
+  'MCODE_PROVIDER_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'ANTHROPIC_FOUNDRY_API_KEY',
+  'ANTHROPIC_BEDROCK_API_KEY',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'OPENAI_API_KEY',
+
+  // OTLP exporter headers — documented to carry Authorization bearer tokens
+  'OTEL_EXPORTER_OTLP_HEADERS',
+  'OTEL_EXPORTER_OTLP_LOGS_HEADERS',
+  'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+  'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+
+  // Cloud provider creds — lazy SDK reads in the parent only
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+  'AWS_BEARER_TOKEN_BEDROCK',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'AZURE_CLIENT_SECRET',
+  'AZURE_CLIENT_CERTIFICATE_PATH',
+
+  // GitHub Actions OIDC + artifact/cache API — repo-takeover / supply-chain pivots
+  'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+  'ACTIONS_ID_TOKEN_REQUEST_URL',
+  'ACTIONS_RUNTIME_TOKEN',
+  'ACTIONS_RUNTIME_URL',
+
+  // MCode-side additions — runtime-only integration tokens, no subprocess use
+  'FIGMA_API_TOKEN',
+  'FIGMA_TOKEN',
+  'E2E_AUTH_TOKEN',
+] as const;
+
+export const SUBPROCESS_SECRET_SCRUB_KEY_NAMES: ReadonlySet<string> = new Set(
+  SUBPROCESS_SECRET_SCRUB_KEYS.flatMap((key) => [key, `INPUT_${key}`]),
+);
+
+/**
+ * Pattern for scrubbing sensitive inherited parent environment variables before
+ * spawning stdio MCP servers. Intentionally preserves `GH_TOKEN`,
+ * `GITHUB_TOKEN`, and `NPM_TOKEN` while catching provider/cloud/auth secrets.
+ */
+export const SENSITIVE_MCP_ENV_PATTERN =
+  /(?:^|_)(?:API_?KEY|API_?TOKEN|AUTH_TOKEN|OAUTH_TOKEN|ACCESS_TOKEN|ACCESS_KEY(?:_ID)?|SECRET_ACCESS_KEY|SESSION_TOKEN|CLIENT_SECRET|PRIVATE_?KEY|CUSTOM_HEADERS)S?(?:_|$)/i;
+
+export interface StripSubprocessSecretKeysOptions {
+  /** Also scrub keys matching {@link SENSITIVE_MCP_ENV_PATTERN} (used for stdio MCP servers). */
+  includeSensitivePattern?: boolean;
+}
+
+/**
+ * Strip parent-only secret env vars from `env` in place and return the names
+ * of keys that were present with a defined value.
+ *
+ * Matches both exact keys and `INPUT_<KEY>` variants case-insensitively (for
+ * Windows env parity).
+ */
+export function stripSubprocessSecretKeysFrom(
+  env: NodeJS.ProcessEnv,
+  options: StripSubprocessSecretKeysOptions = {},
+): string[] {
+  const removed: string[] = [];
+  for (const key of Object.keys(env)) {
+    const normalized = key.toUpperCase();
+    const matched =
+      SUBPROCESS_SECRET_SCRUB_KEY_NAMES.has(normalized) ||
+      (options.includeSensitivePattern === true && SENSITIVE_MCP_ENV_PATTERN.test(key));
+    if (!matched) continue;
+    if (env[key] !== undefined) removed.push(key);
+    delete env[key];
+  }
+  return removed;
+}

@@ -2,6 +2,7 @@ import type {
   MemorySummaryContextLoader,
   MemorySummaryReminder,
 } from '../../execution/contracts.js';
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import {
   carriesInWindow,
@@ -31,6 +32,7 @@ export const MEMORY_SUMMARY_REMINDER_CUSTOM_TYPE = 'memory_v2_summary';
 export function createMemorySummaryReminder(
   loadSummaryContext: MemorySummaryContextLoader,
   usageAnchor: ContextUsageAnchorState,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): MemorySummaryReminder {
   return {
     async prepare({ hookInput }) {
@@ -40,6 +42,7 @@ export function createMemorySummaryReminder(
         content: memorySummaryContent(summary),
         hookInput,
         usageAnchor,
+        ...(mainRequestMessages ? { mainRequestMessages } : {}),
       });
     },
   };

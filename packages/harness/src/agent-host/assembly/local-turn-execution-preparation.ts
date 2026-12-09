@@ -160,6 +160,9 @@ export class NativeLocalTurnExecutionPreparationSource<
       reminderBlocks: askUserReminder
         ? [...prepared.reminderBlocks, askUserReminder]
         : prepared.reminderBlocks,
+      ...(prepared.staticReminderBlock
+        ? { staticReminderBlock: prepared.staticReminderBlock }
+        : {}),
       loadBackgroundReminder: prepared.loadBackgroundReminder,
       ...(prepared.resumedTaskReminderIds
         ? { resumedTaskReminderIds: prepared.resumedTaskReminderIds }

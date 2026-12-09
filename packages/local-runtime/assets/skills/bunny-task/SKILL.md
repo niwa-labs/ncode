@@ -38,7 +38,14 @@ first, and they are never called through `mcp_invoke` or from inside
 | `bunny_task_space_context_read` | Read the space's `context.md` brief and its current revision. |
 | `bunny_task_space_context_write` | Write the brief: a whole new `<summary>`, or only the sections given. |
 | `bunny_task_model_list` | List the task models a task can run on. |
-| `bunny_task_model_set` | Set the task model, from the name the user chose. |
+| `bunny_task_model_set` | Set the task model (and optional reasoning `effort`) from the user's choice. |
+
+## Task model and effort overrides / 任务模型与思考档位
+
+- Call `bunny_task_model_list` before switching models so you pass an exact model name, ID, or `provider/model` from the active catalog.
+- `bunny_task_model_set` accepts `model` (required) and optional `effort` (for example `low`, `medium`, `high`, `max`). Omit `effort` to preserve the model's existing/default effort level.
+- Dispatched tasks may also specify an optional per-task `model` / `effort` override when supported by the active catalog; unavailable models fall back to the saved or default task model.
+- 切换任务模型前先调用 `bunny_task_model_list` 核对当前可用模型；`bunny_task_model_set` 支持必填 `model` 与可选 `effort`（思考档位）。未指定 `effort` 时保持模型默认或已保存档位。
 
 ## Writing the brief
 

@@ -849,16 +849,19 @@ export function resolveExistingPath(
 /**
  * Runtime state is private; only designated agent assets get implicit read access.
  * Mini App agent workspaces live in the active agent's `agents/<agentName>/miniapps`.
+ *
+ * Ancestor directory searches (e.g. `grep` on `$HOME`) are NOT blocked here:
+ * `LocalGrepTool` / `LocalGlobTool` exclude private runtime roots directly via
+ * ripgrep `--glob`/`--iglob` rules, avoiding repeated `$HOME` prompts while
+ * preserving direct-target and inside-root protection.
  */
 function isProtectedRuntimeRead(
   filePath: string,
   context: PathCheckContext,
-  recursive: boolean,
   scope: RuntimeReadScope,
 ): boolean {
   const canonicalPath = resolveExistingPath(filePath);
   for (const { resolvedRoot, canonicalRoot } of scope.roots()) {
-    if (recursive && isPathWithin(canonicalRoot, canonicalPath)) return true;
     if (!isPathWithin(filePath, resolvedRoot) && !isPathWithin(canonicalPath, canonicalRoot))
       continue;
     // Do not resolve the asset subdirectory itself: a skills/ symlink pointing
@@ -1362,7 +1365,7 @@ export function isPathAllowed(
   if (
     READ_ONLY_TOOLS.has(toolName) &&
     identities.some((identity) =>
-      isProtectedRuntimeRead(identity, context, toolName === 'grep', runtimeReadScope),
+      isProtectedRuntimeRead(identity, context, runtimeReadScope),
     )
   ) {
     return {

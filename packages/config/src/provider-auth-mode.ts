@@ -25,12 +25,60 @@ const MANAGED_PROVIDER_HOSTS = [
 
 const MANAGED_PROVIDER_ORIGINS = new Set(MANAGED_PROVIDER_HOSTS.map((host) => `https://${host}`));
 
-/** Recognizes generated MiniMax aliases, including dangling refs, while preserving custom endpoints. */
+export type UnifiedModelProviderKind = 'minimax-managed' | 'minimax-api-key' | 'oauth' | 'custom';
+
+export interface ResolveCustomProviderKindInput {
+  providerKey?: string;
+  baseURL?: unknown;
+  kind?: unknown;
+  authMode?: unknown;
+}
+
+export interface ResolveBuiltinProviderKindInput {
+  authMode?: unknown;
+  baseURL?: unknown;
+  usesMinimaxApiKeyRoute?: boolean;
+}
+
+/** Recognizes generated MiniMax aliases (both prefixed and bare keys), including dangling refs, while preserving custom endpoints. */
 export function isLegacyManagedMinimaxProvider(providerId: string, baseURL?: string): boolean {
   return (
-    /^custom_provider:minimax-legacy(?:-\d+)?$/u.test(providerId) &&
+    /^(?:custom_provider:)?minimax-legacy(?:-\d+)?$/u.test(providerId) &&
     (!baseURL || isManagedProviderBaseUrl(baseURL))
   );
+}
+
+/**
+ * Unified custom-provider kind resolution shared by model catalogs and
+ * content-safety routing so `list-models.ts` and `catalog.ts` never disagree.
+ */
+export function resolveCustomProviderKind(
+  input: ResolveCustomProviderKindInput,
+): UnifiedModelProviderKind {
+  if (input.kind === 'oauth' || input.authMode === 'oauth') return 'oauth';
+  const baseURL = typeof input.baseURL === 'string' ? input.baseURL.trim() : undefined;
+  if (input.providerKey && isLegacyManagedMinimaxProvider(input.providerKey, baseURL)) {
+    return 'minimax-managed';
+  }
+  if (input.authMode === 'managed-login') return 'minimax-managed';
+  return 'custom';
+}
+
+/**
+ * Unified built-in provider kind resolution shared by model catalogs and
+ * content-safety routing.
+ */
+export function resolveBuiltinProviderKind(
+  input: ResolveBuiltinProviderKindInput,
+): UnifiedModelProviderKind {
+  const authMode = resolveProviderAuthMode({
+    authMode: input.authMode,
+    baseURL: input.baseURL,
+  }).authMode;
+  if (authMode === 'oauth') return 'oauth';
+  return authMode === 'managed-login' && !input.usesMinimaxApiKeyRoute
+    ? 'minimax-managed'
+    : 'minimax-api-key';
 }
 
 export function isManagedProviderBaseUrl(baseURL: string): boolean {

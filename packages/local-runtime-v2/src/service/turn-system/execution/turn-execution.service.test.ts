@@ -318,6 +318,9 @@ function harness() {
   };
   const controller = {
     register: vi.fn(() => lease),
+    tryEnterAdmission: vi.fn<TurnController['tryEnterAdmission']>(() => ({
+      release: () => undefined,
+    })),
     abort: vi.fn<TurnController['abort']>(async () => ({ status: 'not-running' })),
     steerActiveTurn: vi.fn<TurnController['steerActiveTurn']>(async () => ({
       status: 'not-running',

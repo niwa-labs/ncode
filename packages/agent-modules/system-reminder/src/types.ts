@@ -335,6 +335,13 @@ export interface SystemReminderInput {
     | undefined;
   /** Current conversation turn count (user messages) for this session. */
   turnCount?: number | undefined;
+  /**
+   * When true on turn 1, static first-message context (`<agent-context>` static
+   * fields, initial `<media-output-reminder>`, etc.) is emitted in a separate
+   * leading block for KV prompt-cache stability, so dynamic per-turn providers
+   * omit those static sections instead of duplicating them.
+   */
+  splitStatic?: boolean | undefined;
   /** True when peer list has changed since last injection (not first call). Triggers <peers_update>. */
   peersChanged?: boolean | undefined;
   /** Active team plans owned by this session — drives <active-plan-reminder> for orchestrators. */

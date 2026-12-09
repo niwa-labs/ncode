@@ -10,8 +10,15 @@ export {
 } from './agent-host/assembly/host-capability/contracts.js';
 export {
   getHostCapabilityTarget,
+  getHostToolDiscoverySkills,
   HostCapabilityRegistry,
+  type OnDemandHostToolDefinition,
 } from './agent-host/assembly/host-capability/registry.js';
+export {
+  createHostSkillContractsDedupHook,
+  HOST_SKILL_CONTRACTS_SYMBOL,
+  withHostSkillContracts,
+} from './agent-host/assembly/host-capability/skill-disclosure.js';
 export {
   prepareSteeringTeardownCanonicalInput,
   type BackgroundReminderFacts,

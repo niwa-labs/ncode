@@ -1,10 +1,11 @@
+import { resolveBuiltinProviderKind, resolveCustomProviderKind } from '@mavis/config';
 import {
-  builtinProviderKind,
   buildModelEntry,
   listByokRuntimeModels,
   routeModelEntries,
   type ModelProviderModelEntry,
 } from './list-models.js';
+import { CUSTOM_PROVIDER_ID_PREFIX } from '../resolution/model-key.js';
 import { modelCacheStatusFor, type ModelCacheData } from './model-cache.js';
 import type { LocalRuntimeConfig } from '../contracts.js';
 import { MANAGED_MINIMAX_PROVIDER_ID } from '../identity.js';
@@ -43,7 +44,13 @@ export function listLocalRuntimeModels(
         selectionVariant,
         hasSelectionVariant,
         providerSource: 'provider',
-        providerKind: builtinProviderKind(config, providerId, provider),
+        providerKind: resolveBuiltinProviderKind({
+          authMode: provider.options?.authMode,
+          baseURL: provider.options?.baseURL,
+          usesMinimaxApiKeyRoute:
+            providerId === MANAGED_MINIMAX_PROVIDER_ID &&
+            config.minimaxModelSource === 'minimax_api_key',
+        }),
         providerName: provider.name ?? providerId,
         ...resolveApiFormat(config, providerId, provider),
         status: options?.cache
@@ -64,7 +71,21 @@ export function listLocalRuntimeModels(
     options?.implicitCustomProviderThinking === true
       ? { implicitCustomProviderThinking: true }
       : {},
-  );
+  ).map((entry) => {
+    if (entry.providerSource !== 'custom_provider') return entry;
+    const providerKey = entry.providerId.startsWith(CUSTOM_PROVIDER_ID_PREFIX)
+      ? entry.providerId.slice(CUSTOM_PROVIDER_ID_PREFIX.length)
+      : entry.providerId;
+    const provider = config.custom_provider?.[providerKey];
+    if (!provider) return entry;
+    const providerKind = resolveCustomProviderKind({
+      providerKey,
+      baseURL: provider.options?.baseURL,
+      kind: provider.kind,
+      authMode: provider.options?.authMode,
+    });
+    return providerKind === entry.providerKind ? entry : { ...entry, providerKind };
+  });
   return [...builtin, ...byok];
 }
 

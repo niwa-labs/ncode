@@ -40,6 +40,7 @@ import {
 import { createLogger } from '@mavis/logging';
 import { type RuntimeTool, type ToolExecutionContext } from '@mavis/agent-core/tools';
 import { readTrustedAgentCoordination } from '../assembly/local-turn-tool-catalog-source.js';
+import { createHostSkillContractsDedupHook } from '../assembly/host-capability/skill-disclosure.js';
 import { restoreSkillPreloadReceiptsFromHistory } from '../assembly/skill-preload-receipts.js';
 import { buildCompletedTerminalStatusEvent } from '@mavis/agent-core/event-bridge';
 import type { SavedPtcScriptSink } from './ptc/saved-script-record.js';
@@ -498,8 +499,10 @@ export class LocalRuntimeTurnExecutor<
     const preemption = startUserSteeringPreemption(input, this.options.logger, sideEventRouter);
     let runnerResult: LocalRuntimeTurnRunnerResult | void;
     const evalSessionFields = this.projectEvalSessionFields(input.session, input.lease.sessionId);
+    const initialHistory = prepared.history;
+    const controlledRunOptions = await this.resolveControlledRunOptions(input);
     try {
-      runnerResult = await this.options.runtime.runTurn({
+      const runPromise = this.options.runtime.runTurn({
         sessionId: input.lease.sessionId,
         turnId: input.lease.turnId,
         workspaceDir: input.session.workspaceDir,
@@ -540,7 +543,7 @@ export class LocalRuntimeTurnExecutor<
         eventIdGenerator: input.pluginHookEventReporter?.nextEventId,
         runtimeSeqGenerator: input.pluginHookEventReporter?.nextRuntimeSeq,
         sideEventRouter,
-        history: prepared.history,
+        history: initialHistory,
         ...(prepared.contextWire ? { contextWire: prepared.contextWire } : {}),
         signal: input.lease.signal,
         tools: prepared.tools,
@@ -618,7 +621,7 @@ export class LocalRuntimeTurnExecutor<
               }),
             }
           : {}),
-        ...(await this.resolveControlledRunOptions(input)),
+        ...controlledRunOptions,
         ...preparedTurnTiming(input.turnTiming, this.options.nowMs),
         // Desktop and TUI both consume provider-measured output throughput.
         ...(this.options.cliProductPolicy !== true || this.options.tuiProductPolicy === true
@@ -649,6 +652,8 @@ export class LocalRuntimeTurnExecutor<
         ...(this.options.captureToolTiming?.(input) ? { captureToolTiming: true } : {}),
         ...preemptionRunOption(preemption),
       });
+      releaseConsumedInitialHistory(input, prepared);
+      runnerResult = await runPromise;
     } finally {
       preemption?.close();
       await childBash?.close();
@@ -785,13 +790,25 @@ export class LocalRuntimeTurnExecutor<
     );
     // SE-SW-002: every tool effect of the turn runs under the checkpoint
     // policy — abort signal gate always, plus checkpoint barrier when composed.
-    const standardTools = withCheckpointPolicy(preparedStandardTools, {
+    const checkpointPolicyOptions = {
       ...(this.options.checkpointBarrier ? { barrier: this.options.checkpointBarrier } : {}),
       signal: input.lease.signal,
       ...(this.options.checkpointAllowAfterUnknownOutcome
         ? { allowAfterUnknownOutcome: true }
         : {}),
-    });
+    };
+    const standardTools = withCheckpointPolicy(preparedStandardTools, checkpointPolicyOptions);
+    const preparedPtcTools = ptc.ptcTools
+      ? withCheckpointPolicy(
+          this.prepareBashTools(
+            ptc.ptcTools,
+            canConsumeNativeTaskOutput,
+            this.options.nativeDelete?.() === true,
+            input.preparation.agentShell,
+          ),
+          checkpointPolicyOptions,
+        )
+      : undefined;
     const toolContext = {
       ...toolResolution.context,
       ...pluginToolContext(input, this.pluginHooks.coordinator),
@@ -835,7 +852,24 @@ export class LocalRuntimeTurnExecutor<
       { logger: this.options.logger, metricsClient: this.options.metricsClient },
     );
     input.onContextUsagePromptRangesResolved?.(contextUsagePromptRanges);
-    const userPromptPrefix = turnUserPromptPrefix(input, preparedExecution.reminderBlocks);
+    const history = piCompatibleTurnHistory(
+      providerHistory(input),
+      this.options.piCompatibleHistorySnapshots === true,
+    );
+    const emitStaticFirstMessage =
+      Boolean(preparedExecution.staticReminderBlock) &&
+      this.options.useStaticFirstMessage !== false &&
+      history.length === 0 &&
+      input.request.executionMode !== 'continuation';
+    const staticFirstMessages =
+      emitStaticFirstMessage && preparedExecution.staticReminderBlock
+        ? [toPiUserMessage({ text: preparedExecution.staticReminderBlock })]
+        : [];
+    const effectiveReminderBlocks =
+      !emitStaticFirstMessage && preparedExecution.staticReminderBlock
+        ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
+        : preparedExecution.reminderBlocks;
+    const userPromptPrefix = turnUserPromptPrefix(input, effectiveReminderBlocks);
     // A round may only be marked announced once its block really reached this
     // Turn's user message, so an unplaced block yields no confirmation candidates.
     const resumedTaskReminderIds = userPromptPrefix.includes(RESUMED_TASKS_REMINDER_TAG)
@@ -852,10 +886,6 @@ export class LocalRuntimeTurnExecutor<
         ),
       },
       genuineUserQueryText,
-    );
-    const history = piCompatibleTurnHistory(
-      providerHistory(input),
-      this.options.piCompatibleHistorySnapshots === true,
     );
     if (this.options.skillReceipts) {
       restoreSkillPreloadReceiptsFromHistory(this.options.skillReceipts, {
@@ -885,7 +915,12 @@ export class LocalRuntimeTurnExecutor<
     );
     const beforeBatchMessages = batchMessages.slice(0, -1).map(toPiUserMessage);
     userMessage = batchMessages.at(-1)!;
-    const canonicalMessages = [...history, ...beforeBatchMessages, toPiUserMessage(userMessage)];
+    const canonicalMessages = [
+      ...history,
+      ...staticFirstMessages,
+      ...beforeBatchMessages,
+      toPiUserMessage(userMessage),
+    ];
     const initialHookInput = createInitialHookInput({
       sessionId: input.lease.sessionId,
       turnId: input.lease.turnId,
@@ -949,13 +984,14 @@ export class LocalRuntimeTurnExecutor<
       history,
       ...(contextWireProjection ? { contextWire: contextWireProjection } : {}),
       beforeUserMessages: [
+        ...staticFirstMessages,
         ...reminders.beforeUserMessages,
         // Right before the Turn's first user or event message (spec 9.1).
         ...deltaBlocks,
         ...beforeBatchMessages,
       ],
       tools,
-      ...(ptc.ptcTools ? { ptcTools: ptc.ptcTools } : {}),
+      ...(preparedPtcTools ? { ptcTools: preparedPtcTools } : {}),
       toolResolution,
       toolContext,
       beforeLlmCallHooks,
@@ -1263,8 +1299,10 @@ function mergeHooks<TAgent extends AgentExecutionSnapshot, TContext extends Tool
     ...(ptcFactCollector ? { ptcFactCollector } : {}),
     toolContentReview: options.toolContentReview,
   });
+  const hostSkillContractsHook = createHostSkillContractsDedupHook(input.assembly.tools);
   const onLlmCallPreparedHooks = [
     ...(llmObservation ? [llmObservation.onLlmCallPrepared] : []),
+    ...(hostSkillContractsHook ? [hostSkillContractsHook] : []),
     ...(input.assembly.hooks.onLlmCallPreparedHook ?? []),
     ...(input.mainRequestObserver ? [input.mainRequestObserver] : []),
   ];
@@ -1310,6 +1348,30 @@ function mergeHooks<TAgent extends AgentExecutionSnapshot, TContext extends Tool
         }
       : {}),
   };
+}
+
+/**
+ * Releases pre-turn history references from executor-owned copies once the
+ * runner has received its initial history array, and notifies the host so
+ * preflight closures can drop large pre-turn arrays for GC mid-turn.
+ * Never mutates the original caller's input object or the array passed to runTurn.
+ */
+function releaseConsumedInitialHistory<
+  TAgent extends AgentExecutionSnapshot,
+  TContext extends ToolExecutionContext,
+>(input: LocalTurnExecutionInput<TAgent>, prepared: PreparedRunnerInput<TContext>): void {
+  (prepared as { history: PiAgentMessage[] }).history = [];
+  (input as { history: LocalTurnExecutionInput<TAgent>['history'] }).history = {
+    revision: input.history.revision,
+    messages: [],
+  };
+  delete (input as { runnerHistory?: LocalTurnExecutionInput<TAgent>['runnerHistory'] })
+    .runnerHistory;
+  try {
+    input.onInitialHistoryConsumed?.();
+  } catch {
+    // Best-effort GC release cannot fail an active Turn.
+  }
 }
 
 function isTurnUserMessage(message: PiAgentMessage, userMessage: UserMessageInput): boolean {

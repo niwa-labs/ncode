@@ -259,7 +259,10 @@ export function createLocalSkillRegistryProvider(
     input: LocalSkillRequestInput,
   ): Promise<RegistryHandle | undefined> {
     if (input.locationUri && !input.excludeAgentResources && !input.expectedAgentInstanceId) {
-      return getHandleForLocationUri(input.locationUri);
+      const locationHandle = await getHandleForLocationUri(input.locationUri);
+      if (locationHandle || !input.workspaceDir?.trim()) {
+        return locationHandle;
+      }
     }
     const handle = await getHandleForAgent(
       input.agentName,

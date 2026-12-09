@@ -56,6 +56,7 @@ import {
   assertAgentHostDependenciesReady,
 } from './empty-dependencies.js';
 import { buildHostFailedEvent } from './events/host-failed-event.js';
+import type { CanonicalHistorySnapshot } from './history/contracts.js';
 import { AgentHostCommittedHistoryWriter } from './history/committed-history-writer.js';
 import { createBackgroundTaskReadSettlement } from './history/background/task-read-settlement.js';
 import { AgentHistoryOperationIdentityError } from './history/history-operation-replay.js';
@@ -649,7 +650,7 @@ export class LocalAgentHost<
       }),
     });
     const yieldStop = this.yieldStopFields(input, preflight);
-    return {
+    const executionInput: LocalTurnExecutionInput<TAgent> = {
       lease: kernel.lease,
       request: input.request,
       session: input.session,
@@ -689,8 +690,21 @@ export class LocalAgentHost<
       ...segmentMainRequestObserver(this.dependencies, scope.segmentTurn),
       ...preemptionObserverOption(this.dependencies.turnTiming),
       ...segmentTurnFailureHook(scope.segmentTurn),
+      onInitialHistoryConsumed: () => {
+        // Release pre-turn history arrays from preflight/input closures so
+        // multi-MB image histories can be garbage-collected mid-turn.
+        const emptyHistory: CanonicalHistorySnapshot = {
+          revision: preflight.history.revision,
+          messages: [],
+        };
+        (preflight as { history: CanonicalHistorySnapshot }).history = emptyHistory;
+        delete (preflight as { runnerHistory?: CanonicalHistorySnapshot }).runnerHistory;
+        (executionInput as { history: CanonicalHistorySnapshot }).history = emptyHistory;
+        delete (executionInput as { runnerHistory?: CanonicalHistorySnapshot }).runnerHistory;
+      },
       control,
     };
+    return executionInput;
   }
 
   /**

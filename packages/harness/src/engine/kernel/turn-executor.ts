@@ -173,6 +173,7 @@ function reminderHooks<TAgent extends AgentExecutionSnapshot>(
   state: HarnessInstanceState<TAgent>,
 ) {
   const anchor = state.usageAnchor;
+  const mainRequest = createRunMainRequestProjection(scope);
   return {
     // Both loaders are left out when `beta.ptcScripts` is off, which installs
     // the withdrawing reminder, as when Memory V2 is off.
@@ -181,19 +182,20 @@ function reminderHooks<TAgent extends AgentExecutionSnapshot>(
       scope.host.memorySummary,
       dependencies.ptc?.scriptCatalog,
       dependencies.ptc?.scriptCatalogInjected,
+      mainRequest.project,
     ),
     // The continuation reminder reads the request after the main projection,
     // so it sees what the model is about to be sent.
     afterCompactionBeforeLlmCallHooks: [
-      ...createRunMainRequestProjection(scope).hooks,
+      ...mainRequest.hooks,
       state.outputLimitRecovery.afterCompactionHook,
     ],
     ...(scope.host.productRequestHooks
       ? { productRequestHooks: scope.host.productRequestHooks }
       : {}),
     genericExecutionReminderHooks: [
-      createSessionIdentityReminderHook(anchor),
-      createTodoCadenceReminderHook(anchor, hasPtcTurnChildTodoWrite),
+      createSessionIdentityReminderHook(anchor, mainRequest.project),
+      createTodoCadenceReminderHook(anchor, hasPtcTurnChildTodoWrite, mainRequest.project),
     ],
   };
 }

@@ -104,7 +104,12 @@ import type { TuiSandboxFilesystemMode } from "../application/sandbox-mode.js";
 import { TuiSessionPermissionModeUnsupportedError, TuiSessionToolPolicyUnsupportedError } from "./port.js";
 import { resolveTuiEffortChoice } from "../application/model-effort.js";
 import type { TuiObservability } from "../observability/index.js";
-import type { TuiTokenPlanAccountStatus } from "../account/matrix-account-client.js";
+import {
+  formatAccountHoldNotice,
+  type TuiAccountHoldCheckOptions,
+  type TuiAccountHoldStatus,
+  type TuiTokenPlanAccountStatus,
+} from "../account/matrix-account-client.js";
 import type { TuiDailyCheckinOutcome } from "../checkin/application.js";
 import {
   LIGHTWEIGHT_SESSION_PURPOSE,
@@ -164,6 +169,10 @@ export interface TuiRuntimeAdapterOptions {
   tokenPlanAccountStatusGetter?: (options?: {
     readonly forceRefresh?: boolean;
   }) => Promise<TuiTokenPlanAccountStatus>;
+  accountHoldGetter?: (
+    options?: TuiAccountHoldCheckOptions,
+  ) => Promise<TuiAccountHoldStatus | undefined>;
+  accountHoldReporter?: (endAt?: string) => TuiAccountHoldStatus | undefined;
   feedback?: {
     prepare(input: {
       readonly description: string;
@@ -197,6 +206,12 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         readonly forceRefresh?: boolean;
       }) => Promise<TuiTokenPlanAccountStatus>)
     | undefined;
+  private readonly accountHoldGetter:
+    | ((options?: TuiAccountHoldCheckOptions) => Promise<TuiAccountHoldStatus | undefined>)
+    | undefined;
+  private readonly accountHoldReporter:
+    | ((endAt?: string) => TuiAccountHoldStatus | undefined)
+    | undefined;
   private readonly synchronizeAuth: TuiRuntimeAdapterOptions["synchronizeAuth"];
   private readonly accountIdentityGetter: TuiRuntimeAdapterOptions["accountIdentityGetter"];
   private readonly accountIdentityRefresher: TuiRuntimeAdapterOptions["accountIdentityRefresher"];
@@ -218,6 +233,8 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     const defaultAgentName = options.defaultAgentName ?? MINIMAX_CODE_DEFAULT_AGENT_NAME;
     this.defaultAgentName = defaultAgentName;
     this.tokenPlanAccountStatusGetter = options.tokenPlanAccountStatusGetter;
+    this.accountHoldGetter = options.accountHoldGetter;
+    this.accountHoldReporter = options.accountHoldReporter;
     this.synchronizeAuth = options.synchronizeAuth;
     this.accountIdentityGetter = options.accountIdentityGetter;
     this.accountIdentityRefresher = options.accountIdentityRefresher;
@@ -605,6 +622,27 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         ...account,
         identity: { email: identity.email, name: identity.name },
       };
+    const isManagedLoginRoute =
+      account.authMode === "managed-login" &&
+      account.modelSource !== "byok" &&
+      account.managedTokenPresent === true;
+    if (isManagedLoginRoute && this.accountHoldGetter) {
+      const accountHold = await this.accountHoldGetter({
+        authMode: account.authMode,
+        ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+      }).catch(() => undefined);
+      if (accountHold?.onHold) {
+        const notice = formatAccountHoldNotice(accountHold);
+        account = {
+          ...account,
+          status: account.status === "ready" ? "warning" : account.status,
+          accountHold,
+          warnings: account.warnings.includes(notice)
+            ? account.warnings
+            : [...account.warnings, notice],
+        };
+      }
+    }
     const membershipRequested = options?.includeMembership !== false;
     const explicitUsageInspection = options?.includeMembership === true;
     if (
@@ -641,6 +679,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       if (refreshed) return refreshed;
     }
     return this.accountIdentityGetter?.();
+  }
+  reportAccountHold(endAt?: string): TuiAccountHoldStatus | undefined {
+    return this.accountHoldReporter?.(endAt);
   }
   getRuntimeDiagnostics(): Promise<TuiRuntimeDiagnostics> {
     return this.productAccess.getRuntimeDiagnostics();
@@ -945,6 +986,21 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     workspaceDir?: string,
   ): Promise<TuiSkillList> {
     return this.productAccess.listSkills(agentName, keyword, workspaceDir);
+  }
+
+  listManageableSkills(
+    agentName?: string,
+    keyword?: string,
+    workspaceDir?: string,
+  ): Promise<TuiSkillList> {
+    return this.productAccess.listManageableSkills(agentName, keyword, workspaceDir);
+  }
+
+  setSkillEnabled(
+    input: Parameters<TuiProductAccess['setSkillEnabled']>[0],
+    enabled: boolean,
+  ): ReturnType<TuiProductAccess['setSkillEnabled']> {
+    return this.productAccess.setSkillEnabled(input, enabled);
   }
   inspectProjectMcp(
     sessionId: string,

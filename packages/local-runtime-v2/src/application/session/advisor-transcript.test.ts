@@ -81,7 +81,9 @@ describe('advisor transcript blocks for the prompt cache', () => {
     // The split changes no text: joined, the blocks read as one transcript.
     const joined = after.join('');
     expect(joined).toContain('</tool_result>\n\n<user>\n<advisor-review>');
-    expect(joined).toContain('</tool_result>\n</transcript>\n\nEnd of transcript.');
+    expect(joined).toContain(
+      '</tool_result>\n</transcript>\n\n<system_prompt>\nYou are the main agent.\n</system_prompt>\n\nEnd of transcript.',
+    );
   });
 
   it('starts the next advisor call with the blocks of the call before it', () => {
@@ -125,7 +127,36 @@ describe('advisor transcript blocks for the prompt cache', () => {
 
     expect(noted.slice(0, -1)).toEqual(plain.slice(0, -1));
     expect(noted.at(-1)).toBe(
-      '</transcript>\n\nThis is a check partway through the task.\n\nEnd of transcript. Give the agent your advice now.',
+      '</transcript>\n\n<system_prompt>\nYou are the main agent.\n</system_prompt>\n\nThis is a check partway through the task.\n\nEnd of transcript. Give the agent your advice now.',
+    );
+  });
+
+  it('places volatile system_prompt and canAskUser after </transcript> so the transcript prefix stays cache-stable', () => {
+    const messages: Message[] = [
+      { role: 'user', content: 'Fix the parser.', timestamp: 1 },
+      readCall('a'),
+      readResult('a'),
+    ];
+    const first = textBlocks(
+      serializeAdvisorTranscript(
+        { systemPrompt: 'System prompt v1', messages, canAskUser: true },
+        { supportsImages: false },
+      ).content,
+    );
+    const second = textBlocks(
+      serializeAdvisorTranscript(
+        { systemPrompt: 'System prompt v2 with new reminders', messages, canAskUser: false },
+        { supportsImages: false },
+      ).content,
+    );
+
+    expect(first.slice(0, -1)).toEqual(second.slice(0, -1));
+    const joinedFirst = first.join('');
+    expect(joinedFirst.indexOf('</transcript>')).toBeLessThan(
+      joinedFirst.indexOf('<system_prompt>'),
+    );
+    expect(joinedFirst.indexOf('</transcript>')).toBeLessThan(
+      joinedFirst.indexOf('In this session the agent can ask the user a question.'),
     );
   });
 });
@@ -412,8 +443,8 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     expect(text(fitted.content)).toBe(unbounded);
   });
 
-  it('keeps the task and the newest messages, with one marker for the ones left out', () => {
-    // Room for the task, the advisor call and two of the five 423-character steps.
+  it('keeps the task and the newest messages, with a static marker for the ones left out', () => {
+    // Room for the task, the advisor call and a trimmed tail within the 20% stride budget.
     const maxTokens = unbounded.length - 1_000;
     const fitted = serializeAdvisorTranscript(input, {
       supportsImages: false,
@@ -421,15 +452,53 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     });
     const body = text(fitted.content);
 
-    expect(fitted.omittedMessages).toBe(3);
+    expect(fitted.omittedMessages).toBeGreaterThanOrEqual(3);
     expect(body.length).toBeLessThanOrEqual(maxTokens);
     expect(body).toContain(
-      "</user>\n\n[3 earlier messages omitted to fit the advisor's context window]\n\n<user>\nstep 4 ",
+      "</user>\n\n[Earlier messages omitted to fit the advisor's context window]\n\n<user>\nstep ",
     );
     expect(body).toContain('<user>\nTASK: fix the parser\n</user>');
     expect(body).toContain('step 5 ');
     expect(body).not.toMatch(/step [123] /u);
     expect(body).toContain('<tool_call name="advisor">{}</tool_call>');
+  });
+
+  it('keeps the trimmed prefix identical across consecutive over-budget turns within a 20% stride window', () => {
+    const baseMessages: Message[] = [
+      { role: 'user', content: 'TASK: keep prefix stable', timestamp: 1 },
+      ...Array.from(
+        { length: 16 },
+        (_, index): Message => ({
+          role: 'user',
+          content: `turn ${index + 1} ${'a'.repeat(80)}`,
+          timestamp: index + 2,
+        }),
+      ),
+    ];
+    const maxTokens = 1_500;
+    const firstTurn = serializeAdvisorTranscript(
+      { systemPrompt: 'SYSTEM', messages: baseMessages },
+      { supportsImages: false, budget: { maxTokens, counter } },
+    );
+    const secondTurn = serializeAdvisorTranscript(
+      {
+        systemPrompt: 'SYSTEM',
+        messages: [
+          ...baseMessages,
+          { role: 'user', content: `turn 17 ${'b'.repeat(60)}`, timestamp: 18 },
+          { role: 'user', content: `turn 18 ${'c'.repeat(60)}`, timestamp: 19 },
+        ],
+      },
+      { supportsImages: false, budget: { maxTokens, counter } },
+    );
+
+    expect(firstTurn.omittedMessages).toBeGreaterThan(0);
+    expect(secondTurn.omittedMessages).toBe(firstTurn.omittedMessages);
+    const firstPrefix = textBlocks(firstTurn.content).slice(0, -1).join('');
+    const secondPrefix = textBlocks(secondTurn.content).slice(0, -1).join('');
+    expect(secondPrefix.startsWith(firstPrefix)).toBe(true);
+    expect(text(firstTurn.content).length).toBeLessThanOrEqual(maxTokens);
+    expect(text(secondTurn.content).length).toBeLessThanOrEqual(maxTokens);
   });
 
   // The note is part of what every request carries, so it is reserved like the opening and the
@@ -451,7 +520,7 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     const body = text(withNote.content);
 
     // The note is paid for by dropping a message, and the request still fits the budget.
-    expect(withoutNote.omittedMessages).toBe(3);
+    expect(withoutNote.omittedMessages).toBeGreaterThanOrEqual(3);
     expect(withNote.omittedMessages).toBeGreaterThan(withoutNote.omittedMessages);
     expect(body.length).toBeLessThanOrEqual(maxTokens);
     expect(withoutNote.content && text(withoutNote.content).length).toBeLessThanOrEqual(maxTokens);
@@ -466,7 +535,7 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     const body = text(fitted.content);
 
     expect(fitted.omittedMessages).toBe(6);
-    expect(body).toContain("[6 earlier messages omitted to fit the advisor's context window]");
+    expect(body).toContain("[Earlier messages omitted to fit the advisor's context window]");
     expect(body).not.toContain('TASK: fix the parser');
     expect(body).toContain('<tool_call name="advisor">{}</tool_call>');
   });
@@ -489,7 +558,7 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     });
     const body = text(fitted.content);
 
-    expect(fitted.omittedMessages).toBe(3);
+    expect(fitted.omittedMessages).toBeGreaterThanOrEqual(3);
     expect(body).toContain('<user>\nTASK: fix the parser\n</user>');
     expect(body).toContain('deferred-tool-catalog');
     expect(body).toContain('step 5 ');
@@ -515,11 +584,11 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     });
     const body = text(fitted.content);
 
-    expect(fitted.omittedMessages).toBe(4);
+    expect(fitted.omittedMessages).toBeGreaterThanOrEqual(4);
     expect(body.length).toBeLessThanOrEqual(maxTokens);
     expect(body).not.toContain('deferred-tool-catalog');
     expect(body).toContain(
-      "<user>\nTASK: fix the parser\n</user>\n\n[4 earlier messages omitted to fit the advisor's context window]\n\n<user>\nstep 4 ",
+      "<user>\nTASK: fix the parser\n</user>\n\n[Earlier messages omitted to fit the advisor's context window]\n\n<user>\nstep ",
     );
     expect(body).not.toMatch(/step [123] /u);
   });

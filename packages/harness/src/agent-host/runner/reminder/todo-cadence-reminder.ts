@@ -12,6 +12,7 @@ import {
   TODO_REMINDER_STALE_USER_MESSAGES,
   type CompactionTodoCadence,
 } from '../../../compaction/compat.js';
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
@@ -28,6 +29,7 @@ import { fitsReminderInFinalRequest } from './reminder-admission.js';
 export function createTodoCadenceReminderHook(
   usageAnchor: ContextUsageAnchorState,
   hasPtcChildTodoWrite: (sessionId: string) => boolean = () => false,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): PiBeforeLlmCallHook {
   return async (input) => {
     const todoWriteCallable =
@@ -54,7 +56,7 @@ export function createTodoCadenceReminderHook(
       details,
       timestamp: Date.now(),
     };
-    if (!fitsReminderInFinalRequest(input, marker, usageAnchor)) {
+    if (!fitsReminderInFinalRequest(input, marker, usageAnchor, mainRequestMessages)) {
       return undefined;
     }
 

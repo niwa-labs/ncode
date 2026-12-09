@@ -443,6 +443,7 @@
       "runner": "vitest",
       "files": [
         "third_party/pi-mono/packages/coding-agent/test/edit-tool-diff-before-write.test.ts",
+        "third_party/pi-mono/packages/coding-agent/test/exif-orientation.test.ts",
         "third_party/pi-mono/packages/coding-agent/test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts",
         "third_party/pi-mono/packages/coding-agent/test/read-truncation-options.test.ts",
         "third_party/pi-mono/packages/coding-agent/test/windows-encoding.test.ts"
@@ -1170,6 +1171,7 @@
       "third_party/pi-mono/packages/coding-agent/test/exec-runtime-limit.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/exec-utf8-chunks.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/exec.test.ts",
+      "third_party/pi-mono/packages/coding-agent/test/exif-orientation.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/experimental.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/export-html-ansi-links.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/export-html-cjk.test.ts",

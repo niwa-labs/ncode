@@ -388,7 +388,7 @@ test("an unsafe profile name is refused without leaving $HOME", (t) => {
       { env, encoding: "utf8", timeout: 15000 },
     );
     assert.notEqual(result.status, 0, `"${name}" unexpectedly succeeded`);
-    assert.match(result.stderr, /Invalid profile name/);
+    assert.match(result.stderr, /Invalid (?:--)?profile name/);
   }
   assert.equal(existsSync(outside), false);
   assert.deepEqual(

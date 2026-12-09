@@ -117,11 +117,12 @@ export interface LocalRuntimeApplication {
   readonly usage?: {
     watchCommits(signal?: AbortSignal): AsyncGenerator<string>;
   };
-  readonly skills: Pick<LocalSkillService, "listSkills"> & {
-    listRuntimeSkills(
-      req: ListRuntimeSkillsReq,
-    ): Promise<ListRuntimeSkillsResp>;
-  };
+  readonly skills: Pick<LocalSkillService, "listSkills"> &
+    Partial<Pick<LocalSkillService, "setSkillEnabled">> & {
+      listRuntimeSkills(
+        req: ListRuntimeSkillsReq,
+      ): Promise<ListRuntimeSkillsResp>;
+    };
   readonly plugins: {
     refresh(): Promise<void>;
     listMarketplacePlugins(

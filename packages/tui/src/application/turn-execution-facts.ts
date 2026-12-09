@@ -182,7 +182,7 @@ function mainModelUsageRows(
   rows: readonly TuiSessionUsageRow[] | undefined,
   turnId: string,
 ): TuiSessionUsageRow[] {
-  return (rows ?? []).filter((row) => row.turnId === turnId);
+  return (rows ?? []).filter((row) => row.turnId === turnId && row.frameworkType !== 'advisor');
 }
 
 export async function loadTurnHistory(

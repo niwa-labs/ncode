@@ -24,8 +24,22 @@ import type {
 import { getEvolutionReminder, boundMap } from './evolution.js';
 import type { EvolutionState } from './evolution.js';
 import { touchTodoStateTurn } from './todo-state.js';
-import { stripProviderSuffix } from './providers.js';
+import {
+  buildStaticAgentContextForSplit,
+  buildStaticMediaOutputReminderForSplit,
+  stripProviderSuffix,
+} from './providers.js';
 import { wrapSystemReminderBlocks } from './envelope.js';
+
+/**
+ * Turn-1-only static providers whose output moves into `staticText` when
+ * `buildReminder(..., { splitStatic: true })` is requested.
+ */
+const STATIC_FIRST_TURN_PROVIDERS = new Set<string>([
+  'memoryTopics',
+  'cliSunsetMemoryNotice',
+  'skillEvolutionChannels',
+]);
 
 export class SystemReminderService implements EvolutionState {
   private readonly turnCounts = new Map<string, number>();
@@ -88,8 +102,12 @@ export class SystemReminderService implements EvolutionState {
   async buildReminder(
     session: SessionInfo,
     msg: MessageRequest,
-    options?: { withDiagnostic?: boolean },
-  ): Promise<{ text: string | undefined; diagnostic?: SystemReminderDiagnostic }> {
+    options?: { withDiagnostic?: boolean; splitStatic?: boolean },
+  ): Promise<{
+    text: string | undefined;
+    staticText?: string | undefined;
+    diagnostic?: SystemReminderDiagnostic;
+  }> {
     const diagEnabled = options?.withDiagnostic === true;
     const totalStart = diagEnabled ? performance.now() : 0;
     let criticalOnly = false;
@@ -175,24 +193,50 @@ export class SystemReminderService implements EvolutionState {
         return !sessionAllowlist || sessionAllowlist.has(name);
       });
 
+      const shouldSplitStatic = options?.splitStatic === true && turnCount === 1;
+      if (shouldSplitStatic) {
+        data.splitStatic = true;
+      }
+
+      const staticBlocks: string[] = [];
       const blocks: string[] = [];
       const providerDiagnostics: ProviderDiagnostic[] = [];
 
       for (const np of namedProviders) {
+        const strippedName = stripProviderSuffix(np.name);
         const pStart = diagEnabled ? performance.now() : 0;
+        let staticContribution: string | undefined;
+        if (shouldSplitStatic) {
+          if (strippedName === 'agentContext') {
+            staticContribution = buildStaticAgentContextForSplit(data)?.trim() || undefined;
+          } else if (strippedName === 'mediaOutputReminder') {
+            staticContribution = buildStaticMediaOutputReminderForSplit(data)?.trim() || undefined;
+          }
+        }
         const result = await np.fn(data);
         const pDuration = diagEnabled ? performance.now() - pStart : 0;
         const trimmed = result?.trim() || undefined;
 
+        if (staticContribution) {
+          staticBlocks.push(staticContribution);
+        }
         if (trimmed) {
-          blocks.push(trimmed);
+          if (shouldSplitStatic && STATIC_FIRST_TURN_PROVIDERS.has(strippedName)) {
+            staticBlocks.push(trimmed);
+          } else {
+            blocks.push(trimmed);
+          }
         }
 
         if (diagEnabled) {
+          const diagOutput =
+            staticContribution && trimmed
+              ? `${staticContribution}\n\n${trimmed}`
+              : (trimmed ?? staticContribution);
           providerDiagnostics.push({
             name: np.name,
-            fired: !!trimmed,
-            output: trimmed,
+            fired: !!diagOutput,
+            output: diagOutput,
             durationMs: Math.round(pDuration * 100) / 100,
             critical: np.critical,
           });
@@ -206,11 +250,13 @@ export class SystemReminderService implements EvolutionState {
         );
       }
 
+      const staticText = staticBlocks.length === 0 ? undefined : wrapSystemReminderBlocks(staticBlocks);
       const fullText = blocks.length === 0 ? null : wrapSystemReminderBlocks(blocks);
 
       const diagnostic: SystemReminderDiagnostic | undefined = diagEnabled
         ? {
             fullText,
+            ...(options?.splitStatic === true ? { staticText: staticText ?? null } : {}),
             criticalOnly,
             providers: providerDiagnostics,
             collectDurationMs: Math.round(collectDurationMs * 100) / 100,
@@ -218,7 +264,11 @@ export class SystemReminderService implements EvolutionState {
           }
         : undefined;
 
-      return { text: fullText ?? undefined, diagnostic };
+      return {
+        text: fullText ?? undefined,
+        ...(staticText !== undefined ? { staticText } : {}),
+        diagnostic,
+      };
     } catch (err) {
       this.logger.error(
         this.logCtx(),

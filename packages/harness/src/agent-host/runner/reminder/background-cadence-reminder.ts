@@ -11,6 +11,7 @@ import {
   backgroundTaskKey,
   projectBackgroundHistory,
 } from '../../../compaction/algorithm/background-cadence.js';
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import { readBackgroundTaskOriginMetadata } from '../../history/background/host-metadata.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
@@ -24,6 +25,7 @@ import { fitsReminderInFinalRequest } from './reminder-admission.js';
  */
 export function createBackgroundCadenceReminder(
   usageAnchor: ContextUsageAnchorState,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): BackgroundCadenceReminder {
   return {
     async prepare(input) {
@@ -33,7 +35,8 @@ export function createBackgroundCadenceReminder(
       const facts = freezeFacts(await input.loadFacts());
       const candidate = createBackgroundCadenceMarker(input.hookInput, facts);
       const marker =
-        candidate && fitsReminderInFinalRequest(input.hookInput, candidate, usageAnchor)
+        candidate &&
+        fitsReminderInFinalRequest(input.hookInput, candidate, usageAnchor, mainRequestMessages)
           ? candidate
           : undefined;
       return {
@@ -42,6 +45,7 @@ export function createBackgroundCadenceReminder(
           facts,
           initialCandidate: candidate,
           usageAnchor,
+          mainRequestMessages,
           hasSuccessfulTaskOutputRead: input.hasSuccessfulTaskOutputRead,
           readTaskIds: input.readTaskIds,
           loadFacts: input.loadFacts,
@@ -55,6 +59,7 @@ function createPreparedBackgroundCadenceReminderHook(options: {
   readonly facts: BackgroundReminderFacts;
   readonly initialCandidate: BackgroundCadenceMarker | undefined;
   readonly usageAnchor: ContextUsageAnchorState;
+  readonly mainRequestMessages?: MainRequestProjection['project'];
   readonly hasSuccessfulTaskOutputRead?: () => boolean;
   readonly readTaskIds?: () => ReadonlySet<string>;
   readonly loadFacts: () => Promise<BackgroundReminderFacts>;
@@ -62,6 +67,7 @@ function createPreparedBackgroundCadenceReminderHook(options: {
   const {
     initialCandidate,
     usageAnchor,
+    mainRequestMessages,
     hasSuccessfulTaskOutputRead = () => false,
   } = options;
   return async (input) => {
@@ -79,7 +85,7 @@ function createPreparedBackgroundCadenceReminderHook(options: {
     if (
       !marker ||
       (input.phase === 'initial' && hasPreparedMarker(input.canonicalMessages, marker)) ||
-      !fitsReminderInFinalRequest(input, marker, usageAnchor)
+      !fitsReminderInFinalRequest(input, marker, usageAnchor, mainRequestMessages)
     ) {
       return undefined;
     }

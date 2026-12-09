@@ -33,6 +33,7 @@ import {
 import { assertNestedRuntimeAllowed } from '@mavis/shared/nested-runtime-guard';
 import {
   createEmbeddedRuntimeHost,
+  readPtcSubfeatureDefaults,
   type EmbeddedRuntimeHost,
   type EmbeddedRuntimeHostOptions,
   type EmbeddedRuntimeHostFactory,
@@ -90,6 +91,7 @@ import {
   type McodeToolsReadiness,
 } from './mcode-tools-integration.js';
 import type { TuiSessionOwnership } from '../tui/daemon-connection-surface.js';
+import { BUNNY_TUI_AGENT_NAME } from '../product-context.js';
 
 // Runtime components own dependency-ordered bounded drains of up to 20 seconds.
 // This outer process ceiling must cover the whole close graph, not race one component budget.
@@ -425,6 +427,7 @@ export async function createTuiRuntime(
       if (!lease) {
         sharedAuthContext = undefined;
         sharedAuthExpiresAtMs = undefined;
+        accountClient.clearAccountHold();
         return;
       }
       sharedAuthExpiresAtMs = lease.expiresAtMs;
@@ -545,6 +548,7 @@ export async function createTuiRuntime(
         sharedAuthContext = undefined;
         sharedAuthExpiresAtMs = undefined;
         sharedAuthGeneration = status.generation;
+        accountClient.clearAccountHold();
         return;
       }
       // Refresh progress/failure does not trigger another refresh. A new lease
@@ -582,14 +586,25 @@ export async function createTuiRuntime(
       }
     }
   }
+  const bunnyRequested = options.defaultAgentName === BUNNY_TUI_AGENT_NAME;
+  const bunnyExplicitlyDisabledInConfig = bunnyRequested && getConfig().bunny?.enabled === false;
   const managementManifest = options.managementSurface
     ? readDaemonManifest(daemonTargets.controlRoot)
     : undefined;
-  const serverMode = options.managementSurface
+  let serverMode = options.managementSurface
     ? managementManifest && isPidAlive(managementManifest.pid)
       ? 'required'
       : 'off'
     : cliServerMode;
+  if (bunnyExplicitlyDisabledInConfig && serverMode === 'auto') {
+    // config.yaml explicitly set bunny.enabled: false, so a shared daemon won't boot Bunny;
+    // run this --bunny invocation embedded with an in-memory override without mutating config.yaml.
+    log.info('bunny-auto-embedded-override', {
+      dataDir: options.dataDir,
+      reason: 'config_bunny_disabled',
+    });
+    serverMode = 'off';
+  }
   let mcodeToolsReadiness: McodeToolsReadiness = fallbackMcodeToolsReadiness(
     requestedMcodeTools,
     authScope.buildEnv,
@@ -661,6 +676,7 @@ export async function createTuiRuntime(
     dataDir: options.dataDir,
     defaultWorkspaceDir: options.workspaceDir,
     appVersion: options.version,
+    ...(options.defaultAgentName ? { defaultAgentName: options.defaultAgentName } : {}),
     ...(diagnosticUploadsEnabled !== undefined ? { diagnosticUploadsEnabled } : {}),
     ...(metricsEnabled !== undefined ? { metricsEnabled } : {}),
     ...(options.promptMode ? { promptMode: options.promptMode } : {}),
@@ -884,6 +900,9 @@ export async function createTuiRuntime(
         authLoginEpochGetter: () => authContextGetter()?.loginEpoch,
         tokenPlanAccountStatusGetter: (accountOptions) =>
           accountClient.getTokenPlanAccountStatus(undefined, accountOptions),
+        accountHoldGetter: (holdOptions) =>
+          accountClient.checkAccountHold(undefined, holdOptions),
+        accountHoldReporter: (endAt) => accountClient.reportAccountHold(endAt),
         accountIdentityGetter: () => {
           const identity = authContextGetter();
           return identity?.accessToken ? projectAccountDisplayIdentity(identity) : undefined;
@@ -986,8 +1005,10 @@ export async function createTuiRuntime(
           sharedAuthProjectionRevision += 1;
           sharedAuthContext = undefined;
           sharedAuthExpiresAtMs = undefined;
+          accountClient.clearAccountHold();
           return;
         }
+        accountClient.clearAccountHold();
         // A file-watch update may supersede this read. Login must wait for the
         // latest projection too, instead of returning with the old Bearer.
         await waitForLatestSharedLease?.();
@@ -1097,31 +1118,6 @@ function readBrowserUseToolingEnabled(
       (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
     );
   }
-}
-
-/**
- * `beta.ptcScripts` and `beta.ptcStore` for a surface that defaults PTC on: on unless config.yaml
- * sets them. A missing config.yaml means unset; an unreadable or invalid one keeps the build
- * default, and startup rejects that config anyway.
- */
-function readPtcSubfeatureDefaults(
-  configPath: string,
-  readFeature: typeof readExplicitBetaFeatureFromFile,
-): { ptcScripts?: true; ptcStore?: true } {
-  const defaults: { ptcScripts?: true; ptcStore?: true } = {};
-  for (const feature of ['ptcScripts', 'ptcStore'] as const) {
-    try {
-      if (readFeature(configPath, feature) === undefined) defaults[feature] = true;
-    } catch (error) {
-      if (
-        error instanceof ConfigFileError &&
-        (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
-      ) {
-        defaults[feature] = true;
-      }
-    }
-  }
-  return defaults;
 }
 
 function usesLegacyAuthTestHarness(dependencies: CreateTuiRuntimeDependencies): boolean {

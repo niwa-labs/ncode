@@ -4,10 +4,18 @@ import type {
   LocalWebFetchRetrievalOutcome,
   LocalWebFetchToolInput,
 } from '@mavis/agent-tools/desktop';
+import {
+  WebFetchNetworkGuard,
+  isPrivateClassification,
+  type WebFetchNetworkClassification,
+} from './network-guard.js';
 
 const WEB_FETCH_USER_AGENT = withNcodeUserAgent('MiniMaxAgent');
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 20;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const GUARD_LOOKUP_TIMEOUT_MS = 2_000;
 const TEXT_CONTENT_TYPE_PATTERNS = [
   /^text\//iu,
   /^application\/(?:json|xml|javascript|x-javascript|x-www-form-urlencoded)\b/iu,
@@ -15,21 +23,38 @@ const TEXT_CONTENT_TYPE_PATTERNS = [
   /\+xml\b/iu,
 ];
 
+export class WebFetchRedirectError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WebFetchRedirectError';
+  }
+}
+
 export interface LocalWebFetchClientOptions {
   timeoutMs?: number;
   maxBytes?: number;
   fetchImpl?: typeof fetch;
+  guard?: WebFetchNetworkGuard;
+  isLearnedIntranetHost?: (hostname: string) => boolean;
 }
 
 export class LocalWebFetchClient implements LocalWebFetchAdapter {
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly guard: WebFetchNetworkGuard;
 
   constructor(options: LocalWebFetchClientOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.guard =
+      options.guard ??
+      new WebFetchNetworkGuard({
+        lookupTimeoutMs: GUARD_LOOKUP_TIMEOUT_MS,
+        dnsCacheTtlMs: 0,
+        isLearnedIntranetHost: options.isLearnedIntranetHost,
+      });
   }
 
   async fetch(
@@ -66,21 +91,21 @@ export class LocalWebFetchClient implements LocalWebFetchAdapter {
     const method = input.method ?? 'GET';
     const scoped = createScopedAbortSignal(signal, this.timeoutMs);
     try {
-      const res = await this.fetchImpl(url.href, {
+      const { response: res, url: finalUrl, method: finalMethod } = await this.followRedirects(
+        url,
         method,
-        headers: { 'User-Agent': WEB_FETCH_USER_AGENT },
-        redirect: 'follow',
-        signal: scoped.signal,
-      });
+        scoped.signal,
+      );
       const contentType = res.headers.get('content-type') ?? undefined;
       const retryAfter = res.headers.get('retry-after') ?? undefined;
-      if (method === 'HEAD') {
-        const outcome = classifyRetrievalOutcome(res.status, contentType, '', method);
+      const effectiveMethod: 'GET' | 'HEAD' = finalMethod === 'HEAD' ? 'HEAD' : 'GET';
+      if (effectiveMethod === 'HEAD') {
+        const outcome = classifyRetrievalOutcome(res.status, contentType, '', 'HEAD');
         return {
           content: `HTTP ${res.status} ${res.statusText}`,
           status: res.status,
           statusText: res.statusText,
-          finalUrl: res.url || url.href,
+          finalUrl: res.url || finalUrl.href,
           ...(contentType ? { contentType } : {}),
           ...(retryAfter ? { retryAfter } : {}),
           bytes: 0,
@@ -96,16 +121,17 @@ export class LocalWebFetchClient implements LocalWebFetchAdapter {
           contentType,
           'non_text',
           retryAfter,
+          finalUrl.href,
         );
       }
       const body = await readLimitedResponseText(res, this.maxBytes);
-      const outcome = classifyRetrievalOutcome(res.status, contentType, body.text, method);
+      const outcome = classifyRetrievalOutcome(res.status, contentType, body.text, 'GET');
       if (!res.ok) {
         return {
           content: body.text,
           status: res.status,
           statusText: res.statusText,
-          finalUrl: res.url || url.href,
+          finalUrl: res.url || finalUrl.href,
           ...(contentType ? { contentType } : {}),
           ...(retryAfter ? { retryAfter } : {}),
           bytes: body.bytes,
@@ -118,7 +144,7 @@ export class LocalWebFetchClient implements LocalWebFetchAdapter {
         content: body.text,
         status: res.status,
         statusText: res.statusText,
-        finalUrl: res.url || url.href,
+        finalUrl: res.url || finalUrl.href,
         ...(contentType ? { contentType } : {}),
         ...(retryAfter ? { retryAfter } : {}),
         bytes: body.bytes,
@@ -127,6 +153,9 @@ export class LocalWebFetchClient implements LocalWebFetchAdapter {
         base_resp: { status_code: 0 },
       };
     } catch (error) {
+      if (error instanceof WebFetchRedirectError) {
+        return failure(error.message, undefined, undefined, 'invalid_request');
+      }
       if (signal?.aborted) throw error;
       const timedOut = scoped.signal.aborted;
       return failure(
@@ -139,6 +168,89 @@ export class LocalWebFetchClient implements LocalWebFetchAdapter {
       scoped.dispose();
     }
   }
+
+  private async followRedirects(
+    initialUrl: URL,
+    initialMethod: string,
+    signal: AbortSignal,
+  ): Promise<{ response: Response; url: URL; method: string }> {
+    let currentUrl = initialUrl;
+    let currentMethod = initialMethod;
+    let initialIsPrivate: boolean | undefined;
+
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const res = await this.fetchImpl(currentUrl.href, {
+        method: currentMethod,
+        headers: { 'User-Agent': WEB_FETCH_USER_AGENT },
+        redirect: 'manual',
+        signal,
+      });
+
+      const location = REDIRECT_STATUSES.has(res.status)
+        ? res.headers.get('location')?.trim()
+        : undefined;
+      if (!location) {
+        return { response: res, url: currentUrl, method: currentMethod };
+      }
+
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Ignore body cancellation errors on redirect responses.
+      }
+
+      if (hop >= MAX_REDIRECTS) {
+        throw new WebFetchRedirectError(`web_fetch stopped after ${MAX_REDIRECTS} redirects.`);
+      }
+
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new WebFetchRedirectError(
+          'web_fetch received a redirect to an unparseable location.',
+        );
+      }
+
+      if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+        throw new WebFetchRedirectError(
+          `web_fetch blocked a redirect to a non-HTTP location (${nextUrl.protocol}).`,
+        );
+      }
+
+      if (initialIsPrivate === undefined) {
+        initialIsPrivate = isPrivateClassification(
+          await classifyWithoutCredentials(this.guard, initialUrl),
+        );
+      }
+
+      if (!initialIsPrivate && isPrivateClassification(await this.guard.classify(nextUrl.href))) {
+        throw new WebFetchRedirectError(
+          `web_fetch blocked a redirect from a public URL to an address on this device or its private network (${nextUrl.host}).`,
+        );
+      }
+
+      currentUrl = nextUrl;
+      if (res.status === 303 && currentMethod !== 'HEAD') {
+        currentMethod = 'GET';
+      }
+    }
+
+    throw new WebFetchRedirectError(`web_fetch stopped after ${MAX_REDIRECTS} redirects.`);
+  }
+}
+
+async function classifyWithoutCredentials(
+  guard: WebFetchNetworkGuard,
+  url: URL,
+): Promise<WebFetchNetworkClassification> {
+  if (!url.username && !url.password) {
+    return guard.classify(url.href);
+  }
+  const stripped = new URL(url.href);
+  stripped.username = '';
+  stripped.password = '';
+  return guard.classify(stripped.href);
 }
 
 function classifyRetrievalOutcome(
@@ -508,6 +620,7 @@ function failure(
   contentType?: string,
   retrievalOutcome: LocalWebFetchRetrievalOutcome = 'network_error',
   retryAfter?: string,
+  fallbackFinalUrl?: string,
 ): {
   content?: string;
   status?: number;
@@ -524,7 +637,7 @@ function failure(
       ? {
           status: res.status,
           statusText: res.statusText,
-          finalUrl: res.url,
+          finalUrl: res.url || fallbackFinalUrl,
         }
       : {}),
     ...(contentType ? { contentType } : {}),

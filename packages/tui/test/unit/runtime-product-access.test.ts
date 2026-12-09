@@ -775,6 +775,93 @@ describe("TuiRuntimeAdapter product access", () => {
     );
     expect(result.hasMore).toBe(false);
   });
+
+  it("paginates standalone skills, appends plugin-managed skills, filters by displayDescription, and forwards setSkillEnabled", async () => {
+    const cliService = cliServiceFixture();
+    vi.mocked(cliService.listSkills)
+      .mockResolvedValueOnce({
+        skills: [
+          {
+            name: "alpha",
+            displayName: "Alpha",
+            description: "plain",
+            displayDescription: "Deploy scripts quickly",
+            sourceKind: "user",
+            locationUri: "file:///ws/.minimax/skills/alpha/SKILL.md",
+            enabled: false,
+          },
+        ],
+        hasMore: true,
+        nextCursor: "cursor-2",
+      })
+      .mockResolvedValueOnce({
+        skills: [
+          {
+            name: "beta",
+            displayName: "Beta",
+            description: "Format code",
+            sourceKind: "builtin",
+            locationUri: "file:///builtin/beta/SKILL.md",
+            enabled: true,
+          },
+        ],
+        hasMore: false,
+      });
+    vi.mocked(cliService.listRuntimeSkills).mockResolvedValueOnce({
+      skills: [
+        { name: "beta", sourceKind: "builtin", enabled: true },
+        {
+          name: "traceink:draw",
+          displayName: "Draw",
+          displayDescription: "Deploy diagrams",
+          sourceKind: "plugin",
+          enabled: true,
+        },
+      ],
+      refreshedAt: 456,
+    });
+    const adapter = new TuiRuntimeAdapter(cliService, { workspaceDir: "/ws" });
+
+    const filtered = await adapter.listManageableSkills("mavis", "deploy");
+    expect(cliService.listSkills).toHaveBeenNthCalledWith(1, {
+      agentName: "mavis",
+      workspaceDir: "/ws",
+      limit: 200,
+    });
+    expect(cliService.listSkills).toHaveBeenNthCalledWith(2, {
+      agentName: "mavis",
+      workspaceDir: "/ws",
+      limit: 200,
+      cursor: "cursor-2",
+    });
+    expect(filtered).toEqual({
+      skills: [
+        expect.objectContaining({ name: "alpha", enabled: false }),
+        expect.objectContaining({ name: "traceink:draw", sourceKind: "plugin", pluginManaged: true }),
+      ],
+      hasMore: false,
+    });
+
+    await expect(
+      adapter.setSkillEnabled(
+        {
+          skillName: "alpha",
+          locationUri: "file:///ws/.minimax/skills/alpha/SKILL.md",
+          agentName: "mavis",
+        },
+        true,
+      ),
+    ).resolves.toEqual({ ok: true, name: "alpha", enabled: true });
+    expect(cliService.setSkillEnabled).toHaveBeenCalledWith(
+      {
+        skillName: "alpha",
+        locationUri: "file:///ws/.minimax/skills/alpha/SKILL.md",
+        agentName: "mavis",
+        workspaceDir: "/ws",
+      },
+      true,
+    );
+  });
 });
 
 function cliServiceFixture(): CliService {
@@ -858,9 +945,18 @@ function cliServiceFixture(): CliService {
     getPermissionMode: vi.fn(async () => "default"),
     setPermissionMode: vi.fn(async ({ mode }) => mode),
     selectModel: vi.fn(async () => true),
+    listSkills: vi.fn(async () => ({
+      skills: [],
+      hasMore: false,
+    })),
     listRuntimeSkills: vi.fn(async () => ({
       skills: [{ name: "review", enabled: true }],
       refreshedAt: 123,
+    })),
+    setSkillEnabled: vi.fn(async (input: { skillName: string }, enabled: boolean) => ({
+      ok: true as const,
+      name: input.skillName,
+      enabled,
     })),
     listMcpServers: vi.fn(async () => ({
       servers: [{ name: "browser", enabled: true, transport: "stdio" }],

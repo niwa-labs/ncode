@@ -1,13 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { watchFile, unwatchFile } from 'node:fs';
-import { lstat, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, statfs, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import {
   MCODE_OAUTH_AUDIENCE,
   MCODE_OAUTH_CLIENT_ID,
   MCODE_OAUTH_SCOPES,
   type AccessTokenLease,
+  type AuthRefreshGuard,
   type UnauthorizedContext,
 } from './contracts.js';
 import { CrossProcessAuthLock } from './cross-process-lock.js';
@@ -42,10 +43,67 @@ import {
 
 const DEFAULT_AUTHORIZATION_LEASE_MS = 10 * 60 * 1_000;
 const DEFAULT_STATE_POLL_INTERVAL_MS = 250;
+const DEFAULT_MIN_REFRESH_FREE_DISK_BYTES = 1024 * 1024;
+const DEFAULT_REFRESH_BACKOFF_BASE_MS = 2_000;
+const DEFAULT_REFRESH_BACKOFF_MAX_MS = 30_000;
+const DEFAULT_IN_FLIGHT_WAIT_TIMEOUT_MS = 24_800;
+const MAX_REVOKED_REFRESH_TOKEN_DIGESTS = 64;
+
+function defaultConcurrentRotationDelayMs(): number {
+  return 3_500 + Math.floor(Math.random() * 1_000);
+}
 
 interface RefreshInvalidation {
   state: AuthState;
   refreshResponseSucceeded: false | null;
+}
+
+interface RefreshExpectation {
+  generation: number;
+  loginEpoch?: string;
+  refreshToken: string;
+  subject?: string;
+  accountId?: string;
+}
+
+type RefreshStepOutcome =
+  | { readonly kind: 'lease'; readonly lease: AccessTokenLease }
+  | {
+      readonly kind: 'concurrent_rotation';
+      readonly expected: RefreshExpectation;
+      readonly error: unknown;
+    };
+
+export class AuthInsufficientDiskSpaceError extends Error {
+  readonly code = 'AUTH_INSUFFICIENT_DISK_SPACE';
+
+  constructor(
+    readonly availableBytes: number,
+    readonly requiredBytes: number,
+  ) {
+    super(
+      `Insufficient free disk space to persist refreshed OAuth credentials (${availableBytes} bytes available, ${requiredBytes} bytes required).`,
+    );
+    this.name = 'AuthInsufficientDiskSpaceError';
+  }
+}
+
+export class AuthRefreshBackoffError extends Error {
+  readonly code = 'AUTH_REFRESH_BACKOFF';
+
+  constructor(readonly retryAfterMs: number) {
+    super(`OAuth token refresh is backing off for ${retryAfterMs}ms after repeated failures.`);
+    this.name = 'AuthRefreshBackoffError';
+  }
+}
+
+export class AuthRefreshWaitTimeoutError extends Error {
+  readonly code = 'AUTH_REFRESH_WAIT_TIMEOUT';
+
+  constructor(readonly timeoutMs: number) {
+    super(`Timed out after ${timeoutMs}ms waiting for an in-flight OAuth token refresh.`);
+    this.name = 'AuthRefreshWaitTimeoutError';
+  }
 }
 
 /** Storage/recovery failure, never evidence that Account rejected the login. */
@@ -141,9 +199,17 @@ export interface MCodeOAuthCoreOptions {
   oauthClient: OAuthClient;
   initialize?: () => Promise<void>;
   now?: () => number;
+  backoffNow?: () => number;
   sleep?: (durationMs: number) => Promise<void>;
   authorizationLeaseMs?: number;
   statePollIntervalMs?: number;
+  minRefreshFreeDiskBytes?: number;
+  checkFreeDiskBytes?: (dirPath: string) => Promise<number>;
+  concurrentRotationDelayMs?: () => number;
+  refreshBackoffBaseMs?: number;
+  refreshBackoffMaxMs?: number;
+  inFlightWaitTimeoutMs?: number;
+  refreshGuard?: AuthRefreshGuard;
   createLeaseId?: () => string;
   onDiagnostic?: AuthDiagnosticObserver;
 }
@@ -188,9 +254,16 @@ export class MCodeOAuthCore {
   private readonly stateStore: AuthStateStore;
   private readonly lock: CrossProcessAuthLock;
   private readonly now: () => number;
+  private readonly backoffNow: () => number;
   private readonly sleep: (durationMs: number) => Promise<void>;
   private readonly authorizationLeaseMs: number;
   private readonly statePollIntervalMs: number;
+  private readonly minRefreshFreeDiskBytes: number;
+  private readonly checkFreeDiskBytes: ((dirPath: string) => Promise<number>) | undefined;
+  private readonly concurrentRotationDelayMs: () => number;
+  private readonly refreshBackoffBaseMs: number;
+  private readonly refreshBackoffMaxMs: number;
+  private readonly inFlightWaitTimeoutMs: number;
   private readonly createLeaseId: () => string;
   private activeLogin:
     | {
@@ -208,6 +281,12 @@ export class MCodeOAuthCore {
   private pendingRefresh: { id: string; credential: StoredCredential } | undefined;
   private pendingRefreshRollback: { id: string; state: AuthState } | undefined;
   private pendingRefreshInvalidation: RefreshInvalidation | undefined;
+  private inFlightRefresh: { promise: Promise<AccessTokenLease> } | undefined;
+  private consecutiveRefreshFailures = 0;
+  private refreshBackoffUntilMs = 0;
+  private readonly pendingRejections = new Set<string>();
+  private unsavedRejection: { generation: number; loginEpoch?: string } | undefined;
+  private readonly revokedRefreshTokenDigests = new Set<string>();
 
   constructor(private readonly options: MCodeOAuthCoreOptions) {
     this.stateStore = new AuthStateStore(options.namespace.statePath, options.namespace.authHome);
@@ -220,11 +299,30 @@ export class MCodeOAuthCore {
       root: options.namespace.authHome,
     });
     this.now = options.now ?? Date.now;
+    this.backoffNow = options.backoffNow ?? (() => performance.now());
     this.sleep =
       options.sleep ?? ((durationMs) => new Promise((resolve) => setTimeout(resolve, durationMs)));
     this.authorizationLeaseMs = options.authorizationLeaseMs ?? DEFAULT_AUTHORIZATION_LEASE_MS;
     this.statePollIntervalMs = options.statePollIntervalMs ?? DEFAULT_STATE_POLL_INTERVAL_MS;
+    this.minRefreshFreeDiskBytes =
+      options.minRefreshFreeDiskBytes ?? DEFAULT_MIN_REFRESH_FREE_DISK_BYTES;
+    this.checkFreeDiskBytes = options.checkFreeDiskBytes;
+    this.concurrentRotationDelayMs =
+      options.concurrentRotationDelayMs ?? defaultConcurrentRotationDelayMs;
+    this.refreshBackoffBaseMs = options.refreshBackoffBaseMs ?? DEFAULT_REFRESH_BACKOFF_BASE_MS;
+    this.refreshBackoffMaxMs = options.refreshBackoffMaxMs ?? DEFAULT_REFRESH_BACKOFF_MAX_MS;
+    this.inFlightWaitTimeoutMs =
+      options.inFlightWaitTimeoutMs ?? DEFAULT_IN_FLIGHT_WAIT_TIMEOUT_MS;
     this.createLeaseId = options.createLeaseId ?? randomUUID;
+    options.refreshGuard?.onNetworkRecovered?.(() => {
+      this.resetRefreshBackoff();
+    });
+  }
+
+  /** Reset exponential refresh failure backoff (e.g. when network connectivity recovers). */
+  resetRefreshBackoff(): void {
+    this.consecutiveRefreshFailures = 0;
+    this.refreshBackoffUntilMs = 0;
   }
 
   async getStatus(): Promise<AuthStatusSnapshot> {
@@ -351,27 +449,134 @@ export class MCodeOAuthCore {
   async getAccessToken(options: AccessTokenOptions): Promise<AccessTokenLease> {
     await this.initialize();
     validateRequestedScopes(options.requiredScopes);
-    try {
-      const initial = await this.readUsableCredential(options.requiredScopes);
-      if (this.satisfiesMinValidity(initial, options.minValidityMs)) {
-        return toAccessTokenLease(initial.credential);
+    if (!this.inFlightRefresh) {
+      try {
+        const initial = await this.readUsableCredential(options.requiredScopes);
+        if (
+          this.satisfiesMinValidity(initial, options.minValidityMs) &&
+          !this.isCredentialRejected(initial.credential)
+        ) {
+          return toAccessTokenLease(initial.credential);
+        }
+      } catch (error) {
+        if (
+          !(error instanceof AuthRequiredError) &&
+          !(error instanceof AuthRefreshCommitPendingError)
+        )
+          throw error;
+        // A concurrent writer may have committed credentials before their state.
+        // Recheck under the domain lock before reporting authentication as missing.
       }
-    } catch (error) {
-      if (
-        !(error instanceof AuthRequiredError) &&
-        !(error instanceof AuthRefreshCommitPendingError)
-      )
-        throw error;
-      // A concurrent writer may have committed credentials before their state.
-      // Recheck under the domain lock before reporting authentication as missing.
     }
 
-    return this.lock.withLock(async () => {
-      const current = await this.readUsableCredential(options.requiredScopes, true);
-      if (this.satisfiesMinValidity(current, options.minValidityMs)) {
-        return toAccessTokenLease(current.credential);
+    const existing = this.inFlightRefresh;
+    if (existing) {
+      const lease = await this.waitForInFlightRefresh(existing.promise);
+      if (
+        !this.isLeaseRejected(lease) &&
+        lease.expiresAtMs - this.now() >= options.minValidityMs &&
+        options.requiredScopes.every((scope) => (lease.scopes as readonly string[]).includes(scope))
+      ) {
+        return lease;
       }
-      return this.refreshCredential(current);
+    }
+
+    return this.runSingleFlightRefresh(() => this.acquireOrRefreshToken(options));
+  }
+
+  private runSingleFlightRefresh(
+    operation: () => Promise<AccessTokenLease>,
+  ): Promise<AccessTokenLease> {
+    const promise = operation();
+    const entry = { promise };
+    this.inFlightRefresh = entry;
+    void promise
+      .finally(() => {
+        if (this.inFlightRefresh === entry) {
+          this.inFlightRefresh = undefined;
+        }
+      })
+      .catch(() => undefined);
+    return this.waitForInFlightRefresh(promise);
+  }
+
+  private async waitForInFlightRefresh(
+    promise: Promise<AccessTokenLease>,
+  ): Promise<AccessTokenLease> {
+    const timeoutMs = this.inFlightWaitTimeoutMs;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      return promise;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new AuthRefreshWaitTimeoutError(timeoutMs));
+          }, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private async acquireOrRefreshToken(options: AccessTokenOptions): Promise<AccessTokenLease> {
+    const step = await this.lock.withLock(async () => {
+      const current = await this.readUsableCredential(options.requiredScopes, true);
+      if (
+        this.satisfiesMinValidity(current, options.minValidityMs) &&
+        !this.isCredentialRejected(current.credential)
+      ) {
+        return { kind: 'lease' as const, lease: toAccessTokenLease(current.credential) };
+      }
+      return this.refreshCredentialStep(current, {
+        rejected: this.isCredentialRejected(current.credential),
+      });
+    });
+    if (step.kind === 'lease') return step.lease;
+    return this.recoverAfterConcurrentRotation(options.requiredScopes, step.expected, step.error);
+  }
+
+  private async recoverAfterConcurrentRotation(
+    requiredScopes: string[],
+    expected: RefreshExpectation,
+    originalError: unknown,
+  ): Promise<AccessTokenLease> {
+    // Lock is released before delaying so a winning peer process on the same
+    // host can finish committing the rotated refresh token.
+    await this.sleep(this.concurrentRotationDelayMs());
+    return this.lock.withLock(async () => {
+      const reloaded = await this.readUsableCredential(requiredScopes, true);
+      if (expected.loginEpoch !== undefined) {
+        assertSameLoginEpoch(expected.loginEpoch, reloaded.credential.loginEpoch);
+      }
+      if (
+        (expected.accountId &&
+          reloaded.credential.accountId &&
+          expected.accountId !== reloaded.credential.accountId) ||
+        (expected.subject &&
+          reloaded.credential.subject &&
+          expected.subject !== reloaded.credential.subject)
+      ) {
+        throw new AuthSessionChangedError();
+      }
+      const rotated =
+        reloaded.credential.generation > expected.generation ||
+        reloaded.credential.refreshToken !== expected.refreshToken;
+      if (
+        rotated &&
+        reloaded.state.status === 'authenticated' &&
+        !this.isCredentialRejected(reloaded.credential)
+      ) {
+        this.resetRefreshBackoff();
+        this.clearRejectionUpTo(reloaded.credential.generation, reloaded.credential.loginEpoch);
+        return toAccessTokenLease(reloaded.credential);
+      }
+      this.recordRefreshFailure();
+      throw originalError;
     });
   }
 
@@ -390,20 +595,38 @@ export class MCodeOAuthCore {
 
   async handleUnauthorized(context: UnauthorizedContext): Promise<'retry' | 'logout'> {
     await this.initialize();
+    this.recordPendingRejection(context.generation, context.loginEpoch);
     try {
-      return await this.lock.withLock(async () => {
-        const current = await this.readUsableCredential([...MCODE_OAUTH_SCOPES], true);
-        if (context.loginEpoch !== undefined) {
-          assertSameLoginEpoch(context.loginEpoch, current.credential.loginEpoch);
-        } else if (current.credential.generation > context.generation) {
-          // Older callers cannot prove that a newer generation belongs to their login.
-          throw new AuthSessionChangedError();
-        }
-        if (current.credential.generation > context.generation) return 'retry';
-        if (current.credential.generation < context.generation) return 'logout';
-        await this.refreshCredential(current, { rejected: true });
-        return 'retry';
+      if (this.inFlightRefresh) {
+        await this.waitForInFlightRefresh(this.inFlightRefresh.promise).catch(() => undefined);
+      }
+      const outcome = await this.runSingleFlightRefresh(async () => {
+        const step = await this.lock.withLock(async () => {
+          const current = await this.readUsableCredential([...MCODE_OAUTH_SCOPES], true);
+          if (context.loginEpoch !== undefined) {
+            assertSameLoginEpoch(context.loginEpoch, current.credential.loginEpoch);
+          } else if (current.credential.generation > context.generation) {
+            // Older callers cannot prove that a newer generation belongs to their login.
+            throw new AuthSessionChangedError();
+          }
+          if (current.credential.generation > context.generation) {
+            this.clearRejectionUpTo(current.credential.generation, current.credential.loginEpoch);
+            return { kind: 'lease' as const, lease: toAccessTokenLease(current.credential) };
+          }
+          if (current.credential.generation < context.generation) {
+            throw new AuthRequiredError();
+          }
+          return this.refreshCredentialStep(current, { rejected: true });
+        });
+        if (step.kind === 'lease') return step.lease;
+        return this.recoverAfterConcurrentRotation(
+          [...MCODE_OAUTH_SCOPES],
+          step.expected,
+          step.error,
+        );
       });
+      this.clearRejectionUpTo(outcome.generation, outcome.loginEpoch);
+      return 'retry';
     } catch (error) {
       if (requiresInteractiveLogin(error)) return 'logout';
       throw error;
@@ -564,6 +787,8 @@ export class MCodeOAuthCore {
       ),
     );
     await this.clearPendingRefresh();
+    this.resetRefreshBackoff();
+    this.clearAllRejections();
     return { status: 'anonymous', generation };
   }
 
@@ -696,14 +921,9 @@ export class MCodeOAuthCore {
       }
       if (decision.kind === 'refresh') {
         try {
-          await this.lock.withLock(async () => {
-            const current = await this.readUsableCredential([...MCODE_OAUTH_SCOPES], true);
-            if (
-              current.credential.generation > decision.generation &&
-              this.satisfiesMinValidity(current, 1)
-            )
-              return;
-            await this.refreshCredential(current);
+          await this.acquireOrRefreshToken({
+            requiredScopes: [...MCODE_OAUTH_SCOPES],
+            minValidityMs: 1,
           });
         } catch (error) {
           // The credential changed or vanished concurrently; re-evaluate.
@@ -712,6 +932,7 @@ export class MCodeOAuthCore {
         }
         const state = await this.stateStore.read();
         if (state?.status === 'authenticated') {
+          this.resetRefreshBackoff();
           return { status: 'authenticated', generation: state.generation };
         }
         continue;
@@ -780,6 +1001,8 @@ export class MCodeOAuthCore {
         }
         throw error;
       }
+      this.resetRefreshBackoff();
+      this.clearAllRejections();
       return { status: 'authenticated', generation };
     });
   }
@@ -876,13 +1099,14 @@ export class MCodeOAuthCore {
 
   private async recoverInterruptedCredentialCommit(observedState: AuthState): Promise<AuthState> {
     if (this.matchesPendingInvalidation(observedState)) {
-      return this.lock.withLock(async () => {
+      const attempt = await this.lock.tryWithLock(async () => {
         const state = await this.stateStore.read();
         const pending = this.pendingRefreshInvalidation;
         if (!state || !pending || !this.matchesPendingInvalidation(state))
           return state ?? observedState;
         return this.observeRefreshInvalidation(pending);
       });
+      return attempt.acquired ? attempt.value : observedState;
     }
     if (observedState.status === 'refreshing' && observedState.refresh) {
       const credential = await this.options.credentialStore.get(
@@ -898,7 +1122,7 @@ export class MCodeOAuthCore {
       ) {
         return observedState;
       }
-      return this.lock.withLock(async () => {
+      const attempt = await this.lock.tryWithLock(async () => {
         const state = await this.stateStore.read();
         if (state?.status !== 'refreshing' || !state.refresh) return state ?? observedState;
         try {
@@ -910,6 +1134,7 @@ export class MCodeOAuthCore {
           throw error;
         }
       });
+      return attempt.acquired ? attempt.value : observedState;
     }
     const observedCredential = await this.options.credentialStore.get(
       this.options.namespace.credentialKey,
@@ -919,7 +1144,7 @@ export class MCodeOAuthCore {
         observedState.status === 'authorizing' &&
         !hasLiveAuthorizationLease(observedState, this.now())
       ) {
-        return this.lock.withLock(async () => {
+        const attempt = await this.lock.tryWithLock(async () => {
           const state = await this.stateStore.read();
           if (!state || state.status !== 'authorizing') return state ?? observedState;
           const credential = await this.options.credentialStore.get(
@@ -947,11 +1172,12 @@ export class MCodeOAuthCore {
           await this.stateStore.write(anonymous);
           return anonymous;
         });
+        return attempt.acquired ? attempt.value : observedState;
       }
       return observedState;
     }
     assertCredentialContract(observedCredential, [...MCODE_OAUTH_SCOPES]);
-    return this.lock.withLock(async () => {
+    const attempt = await this.lock.tryWithLock(async () => {
       const state = await this.stateStore.read();
       const credential = await this.options.credentialStore.get(
         this.options.namespace.credentialKey,
@@ -973,6 +1199,7 @@ export class MCodeOAuthCore {
       await this.stateStore.write(recovered);
       return recovered;
     });
+    return attempt.acquired ? attempt.value : observedState;
   }
 
   private async readUsableCredential(
@@ -1008,10 +1235,19 @@ export class MCodeOAuthCore {
     return { state, credential };
   }
 
-  private async refreshCredential(
+  private async refreshCredentialStep(
     current: { state: AuthState; credential: StoredCredential },
     options: { rejected?: boolean } = {},
-  ): Promise<AccessTokenLease> {
+  ): Promise<RefreshStepOutcome> {
+    // Circuit breaker: never hammer the server with a refresh token already
+    // known to be permanently revoked.
+    if (this.isRefreshTokenRevoked(current.credential.refreshToken)) {
+      throw new AuthRequiredError();
+    }
+
+    this.assertNotInRefreshBackoff();
+    await this.assertSufficientDiskSpaceForRefresh();
+
     const transactionId = randomUUID();
     const refreshing: AuthState = {
       ...current.state,
@@ -1052,30 +1288,62 @@ export class MCodeOAuthCore {
         error,
       );
       if (isInvalidRefreshGrant(error)) {
-        // Account already rejected this login. Storage failure must not turn it
-        // back into an apparently recoverable refresh or lose the cleanup task.
+        // Account already rejected this login. Record in the circuit breaker
+        // first so repeated retries cannot hammer a permanently revoked RT even
+        // if local cleanup fails transiently.
+        this.markRefreshTokenRevoked(current.credential.refreshToken);
         this.pendingRefreshInvalidation = { state: refreshing, refreshResponseSucceeded: false };
         await this.finishRefreshInvalidation(this.pendingRefreshInvalidation);
         throw new AuthRequiredError({ cause: error });
-      } else {
-        const preserveSession =
-          !options.rejected &&
-          current.state.status === 'authenticated' &&
-          current.credential.expiresAtMs > this.now();
-        // Keep the unsaved rollback in the original owner. A failed state write
-        // must not strand this known failed request behind the refresh fence.
-        // This is never set for a successful grant or invalid_grant.
-        this.pendingRefreshRollback = {
-          id: transactionId,
-          state: {
-            ...current.state,
-            status: preserveSession ? 'authenticated' : 'expired',
-          },
-        };
-        await this.resumeRefreshCommit(refreshing);
       }
+      const preserveSession =
+        !options.rejected &&
+        current.state.status === 'authenticated' &&
+        current.credential.expiresAtMs > this.now();
+      // Keep the unsaved rollback in the original owner. A failed state write
+      // must not strand this known failed request behind the refresh fence.
+      // This is never set for a successful grant or invalid_grant.
+      this.pendingRefreshRollback = {
+        id: transactionId,
+        state: {
+          ...current.state,
+          status: preserveSession ? 'authenticated' : 'expired',
+        },
+      };
+      await this.resumeRefreshCommit(refreshing);
+      if (isConcurrentRotationError(error)) {
+        return {
+          kind: 'concurrent_rotation',
+          expected: {
+            generation: current.credential.generation,
+            loginEpoch: current.credential.loginEpoch,
+            refreshToken: current.credential.refreshToken,
+            subject: current.credential.subject,
+            accountId: current.credential.accountId,
+          },
+          error,
+        };
+      }
+      this.recordRefreshFailure();
       throw error;
     }
+
+    if (
+      (grant.accountId &&
+        current.credential.accountId &&
+        grant.accountId !== current.credential.accountId) ||
+      (grant.subject &&
+        current.credential.subject &&
+        grant.subject !== current.credential.subject)
+    ) {
+      this.pendingRefreshRollback = {
+        id: transactionId,
+        state: current.state,
+      };
+      await this.resumeRefreshCommit(refreshing);
+      throw new AuthSessionChangedError();
+    }
+
     const stored = credentialFromGrant(
       grant,
       refreshing.generation,
@@ -1084,7 +1352,132 @@ export class MCodeOAuthCore {
     );
     this.pendingRefresh = { id: transactionId, credential: stored };
     await this.resumeRefreshCommit(refreshing);
-    return toAccessTokenLease(stored);
+    this.resetRefreshBackoff();
+    this.clearRejectionUpTo(stored.generation, stored.loginEpoch);
+    return { kind: 'lease', lease: toAccessTokenLease(stored) };
+  }
+
+  private assertNotInRefreshBackoff(): void {
+    const remainingMs = this.refreshBackoffUntilMs - this.backoffNow();
+    if (remainingMs > 0) {
+      throw new AuthRefreshBackoffError(Math.ceil(remainingMs));
+    }
+  }
+
+  private recordRefreshFailure(): void {
+    this.consecutiveRefreshFailures += 1;
+    const delayMs = Math.min(
+      this.refreshBackoffMaxMs,
+      this.refreshBackoffBaseMs * 2 ** Math.min(10, this.consecutiveRefreshFailures - 1),
+    );
+    this.refreshBackoffUntilMs = this.backoffNow() + delayMs;
+  }
+
+  private async assertSufficientDiskSpaceForRefresh(): Promise<void> {
+    if (this.minRefreshFreeDiskBytes <= 0) return;
+    const authHome = this.options.namespace.authHome;
+    if (this.checkFreeDiskBytes) {
+      const available = await this.checkFreeDiskBytes(authHome);
+      if (available < this.minRefreshFreeDiskBytes) {
+        throw new AuthInsufficientDiskSpaceError(available, this.minRefreshFreeDiskBytes);
+      }
+      return;
+    }
+    let targetDir = authHome;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const stats = await statfs(targetDir);
+        const availableBytes = Number(BigInt(stats.bavail) * BigInt(stats.bsize));
+        if (availableBytes < this.minRefreshFreeDiskBytes) {
+          throw new AuthInsufficientDiskSpaceError(availableBytes, this.minRefreshFreeDiskBytes);
+        }
+        return;
+      } catch (error) {
+        if (error instanceof AuthInsufficientDiskSpaceError) throw error;
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code === 'ENOENT' && attempt === 0) {
+          await prepareAuthDirectory(authHome, { root: authHome, create: true }).catch(() => {
+            targetDir = dirname(authHome);
+          });
+          continue;
+        }
+        // Filesystem does not support statfs (or transient non-space probe error).
+        return;
+      }
+    }
+  }
+
+  private recordPendingRejection(generation: number, loginEpoch?: string): void {
+    this.pendingRejections.add(rejectionKey(generation, loginEpoch));
+    if (
+      !this.unsavedRejection ||
+      this.unsavedRejection.loginEpoch !== loginEpoch ||
+      generation >= this.unsavedRejection.generation
+    ) {
+      this.unsavedRejection = { generation, loginEpoch };
+    }
+  }
+
+  private isCredentialRejected(credential: Pick<StoredCredential, 'generation' | 'loginEpoch'>): boolean {
+    if (
+      this.pendingRejections.has(rejectionKey(credential.generation, credential.loginEpoch)) ||
+      this.pendingRejections.has(rejectionKey(credential.generation, undefined))
+    ) {
+      return true;
+    }
+    if (!this.unsavedRejection) return false;
+    if (
+      this.unsavedRejection.loginEpoch !== undefined &&
+      credential.loginEpoch !== undefined &&
+      this.unsavedRejection.loginEpoch !== credential.loginEpoch
+    ) {
+      return false;
+    }
+    return credential.generation <= this.unsavedRejection.generation;
+  }
+
+  private isLeaseRejected(lease: AccessTokenLease): boolean {
+    return this.isCredentialRejected(lease);
+  }
+
+  private clearRejectionUpTo(generation: number, loginEpoch?: string): void {
+    for (const key of [...this.pendingRejections]) {
+      const [keyEpoch, rawGen] = key.split('#');
+      const keyGen = Number(rawGen);
+      const epochMatches = !keyEpoch || !loginEpoch || keyEpoch === loginEpoch;
+      if (epochMatches && Number.isFinite(keyGen) && keyGen < generation) {
+        this.pendingRejections.delete(key);
+      }
+    }
+    if (
+      this.unsavedRejection &&
+      (!this.unsavedRejection.loginEpoch ||
+        !loginEpoch ||
+        this.unsavedRejection.loginEpoch === loginEpoch) &&
+      this.unsavedRejection.generation < generation
+    ) {
+      this.unsavedRejection = undefined;
+    }
+  }
+
+  private clearAllRejections(): void {
+    this.pendingRejections.clear();
+    this.unsavedRejection = undefined;
+  }
+
+  private markRefreshTokenRevoked(refreshToken: string): void {
+    const digest = digestRefreshToken(refreshToken);
+    this.revokedRefreshTokenDigests.delete(digest);
+    this.revokedRefreshTokenDigests.add(digest);
+    while (this.revokedRefreshTokenDigests.size > MAX_REVOKED_REFRESH_TOKEN_DIGESTS) {
+      const oldest = this.revokedRefreshTokenDigests.values().next().value;
+      if (oldest === undefined) break;
+      this.revokedRefreshTokenDigests.delete(oldest);
+    }
+  }
+
+  private isRefreshTokenRevoked(refreshToken: string): boolean {
+    return this.revokedRefreshTokenDigests.has(digestRefreshToken(refreshToken));
   }
 
   private async readPendingRefresh(state: AuthState): Promise<StoredCredential | null> {
@@ -1318,6 +1711,23 @@ function isInvalidRefreshGrant(error: unknown): boolean {
     error.httpStatus === 400
   );
 }
+
+function isConcurrentRotationError(error: unknown): boolean {
+  return (
+    error instanceof OAuthProtocolError &&
+    (error.httpStatus === 409 || error.code === 'concurrent_rotation')
+  );
+}
+
+function digestRefreshToken(refreshToken: string): string {
+  return createHash('sha256').update(refreshToken, 'utf8').digest('hex');
+}
+
+function rejectionKey(generation: number, loginEpoch?: string): string {
+  return `${loginEpoch ?? ''}#${generation}`;
+}
+
+export { MCodeOAuthCore as SharedAuthCore };
 
 async function sleepWithSignal(
   sleep: (durationMs: number) => Promise<void>,

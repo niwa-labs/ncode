@@ -600,6 +600,7 @@ const PERMISSION_DECISION_SOURCES = [
   'rule_ask',
   'rule_deny',
   'local_policy',
+  'local_policy_public_allow',
   'engine_allow',
   'engine_ask',
   'engine_deny',

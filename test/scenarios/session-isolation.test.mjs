@@ -121,23 +121,23 @@ async function attachObserverRaw(world, sessionId, observerDir, markerValue) {
   });
 }
 
-test('BUG-05: sibling Client A --ptc vs Client B default on 1 shared ncoded PID (incl. --continue)', async (t) => {
+test('BUG-05: sibling Client A --no-ptc vs Client B default-on PTC vs Client C --ptc on 1 shared ncoded PID (incl. --continue)', async (t) => {
   const world = await createWorld(t, { serverMode: 'auto' });
   world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_PTC' }));
 
   const beforeA = chatRequests(world.server).length;
   const resA = await runCli(world, [
     'exec',
-    '--ptc',
+    '--no-ptc',
     '--output-format',
     'json',
-    'client A with ptc',
+    'client A without ptc',
     '--max-steps',
     '1',
   ]);
   assert.equal(resA.code, 0, resA.stderr);
   const reqA = chatRequests(world.server).slice(beforeA).at(-1);
-  assertToolPresence(reqA, { include: ['run_code'] });
+  assertToolPresence(reqA, { exclude: ['run_code'] });
   const sessionIdA = JSON.parse(resA.stdout).sessionId;
   assert.ok(sessionIdA);
 
@@ -155,12 +155,12 @@ test('BUG-05: sibling Client A --ptc vs Client B default on 1 shared ncoded PID 
   ]);
   assert.equal(resB.code, 0, resB.stderr);
   const reqB = chatRequests(world.server).slice(beforeB).at(-1);
-  assertToolPresence(reqB, { exclude: ['run_code'] });
+  assertToolPresence(reqB, { include: ['run_code'] });
   const sessionIdB = JSON.parse(resB.stdout).sessionId;
   assert.ok(sessionIdB);
   assert.notEqual(sessionIdA, sessionIdB);
 
-  // Follow-up on B via --session and --continue must still exclude run_code; A must still include it.
+  // Follow-up on B via --session and --continue must still include run_code; A must still exclude it.
   const beforeB2 = chatRequests(world.server).length;
   const resB2 = await runCli(world, [
     'exec',
@@ -173,7 +173,7 @@ test('BUG-05: sibling Client A --ptc vs Client B default on 1 shared ncoded PID 
     '1',
   ]);
   assert.equal(resB2.code, 0, resB2.stderr);
-  assertToolPresence(chatRequests(world.server).slice(beforeB2).at(-1), { exclude: ['run_code'] });
+  assertToolPresence(chatRequests(world.server).slice(beforeB2).at(-1), { include: ['run_code'] });
 
   const beforeBCont = chatRequests(world.server).length;
   const resBCont = await runCli(world, [
@@ -186,7 +186,7 @@ test('BUG-05: sibling Client A --ptc vs Client B default on 1 shared ncoded PID 
     '1',
   ]);
   assert.equal(resBCont.code, 0, resBCont.stderr);
-  assertToolPresence(chatRequests(world.server).slice(beforeBCont).at(-1), { exclude: ['run_code'] });
+  assertToolPresence(chatRequests(world.server).slice(beforeBCont).at(-1), { include: ['run_code'] });
 
   const beforeA2 = chatRequests(world.server).length;
   const resA2 = await runCli(world, [
@@ -200,7 +200,21 @@ test('BUG-05: sibling Client A --ptc vs Client B default on 1 shared ncoded PID 
     '1',
   ]);
   assert.equal(resA2.code, 0, resA2.stderr);
-  assertToolPresence(chatRequests(world.server).slice(beforeA2).at(-1), { include: ['run_code'] });
+  assertToolPresence(chatRequests(world.server).slice(beforeA2).at(-1), { exclude: ['run_code'] });
+
+  // Explicit --ptc on a sibling client keeps run_code enabled without mutating A.
+  const beforeC = chatRequests(world.server).length;
+  const resC = await runCli(world, [
+    'exec',
+    '--ptc',
+    '--output-format',
+    'json',
+    'client C with explicit ptc',
+    '--max-steps',
+    '1',
+  ]);
+  assert.equal(resC.code, 0, resC.stderr);
+  assertToolPresence(chatRequests(world.server).slice(beforeC).at(-1), { include: ['run_code'] });
 
   assert.equal((await world.daemonStatus()).manifest?.pid, pid, 'Must share 1 ncoded PID');
 });
@@ -318,24 +332,24 @@ test('LATENT-2: exec --advisor intentionally sets advisor.enabled=true but sibli
 test('LATENT-4: ACP session-level PTC isolation across sessions in same client and sibling ACP client', async (t) => {
   // Note: TuiRuntimeAdapter.ptcSessionOverride is set by TUI /ptc (setLocalPtcOverride/setPtcMode),
   // while ACP exposes --ptc at process launch (ptcLaunchOverride) without an ACP /ptc slash command.
-  // Verify here that an ACP client launched with --ptc does not bleed run_code into a sibling ACP client
-  // on the same daemon, and check whether session/new without --ptc stays isolated.
+  // Verify here that an ACP client launched with --no-ptc does not disable run_code on a sibling
+  // default-on ACP client on the same daemon, and session/new stays isolated.
   const world = await createWorld(t, { serverMode: 'auto' });
   world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_ACP_PTC' }));
 
-  const acpA = await spawnAcp(world, ['--ptc']);
+  const acpA = await spawnAcp(world, ['--no-ptc']);
   await acpA.initialize();
   const sA = await acpA.sessionNew({ cwd: world.workspace, mcpServers: [] });
   const beforeA = chatRequests(world.server).length;
   await acpA.prompt(sA.sessionId, 'prompt acp A');
-  assertToolPresence(chatRequests(world.server).slice(beforeA).at(-1), { include: ['run_code'] });
+  assertToolPresence(chatRequests(world.server).slice(beforeA).at(-1), { exclude: ['run_code'] });
 
   const acpB = await spawnAcp(world);
   await acpB.initialize();
   const sB = await acpB.sessionNew({ cwd: world.workspace, mcpServers: [] });
   const beforeB = chatRequests(world.server).length;
   await acpB.prompt(sB.sessionId, 'prompt acp B');
-  assertToolPresence(chatRequests(world.server).slice(beforeB).at(-1), { exclude: ['run_code'] });
+  assertToolPresence(chatRequests(world.server).slice(beforeB).at(-1), { include: ['run_code'] });
 
   await acpA.close();
   await acpB.close();

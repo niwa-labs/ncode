@@ -1322,37 +1322,6 @@ describe('local native turn tools', () => {
     }
   });
 
-  it('retains only current-session history when the CLI host disables Mavis management', async () => {
-    const listMessages = vi.fn(async () => ({ messages: [{ msg_id: 'm1', role: 'user', msg_content: 'Decision' }], hasMore: false }));
-    const base = {
-      workspaceRoot: '/workspace', agentName: 'mavis', mavisHistoryOnly: true,
-      builtinCapabilities: resolveAgentCapabilities({ features: { mavis: false } }),
-      mavisAgentAdapter: {} as never,
-      mavisSessionAdapter: { listMessages } as never,
-    };
-    const tools = buildLocalNativeRuntimeTools(base);
-    const history = tools.find((tool) => tool.def.name === 'mavis');
-    expect(history).toBeDefined();
-    const result = await history!.impl.execute({ sessionId: 'own-session', turnId: 'turn' }, { command: 'session messages' });
-    expect(result.isError).not.toBe(true);
-    expect(listMessages).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: 'own-session', limit: 20 }),
-      undefined,
-    );
-    const sources = { nativeTools: [history!], mcpEntries: [], threadGoalTools: [], cuRuntimeAvailable: false };
-    const profile = { surface: 'cli', trustedBuiltin: true, canonicalRole: 'mavis',
-      capabilityCeiling: { tools: ['read'], features: { mavis: false, delegation: false, webSearch: false } },
-      configSelection: { tools: ['read'] },
-    } as const;
-    const inventory = (overrides = {}) => filterLocalTurnCapabilityInventory({ sources, agentProfile: { ...profile, ...overrides } as never }).nativeTools;
-    expect(inventory()).toHaveLength(1);
-    expect(inventory({ configSelection: { disallowedTools: ['mavis'] } })).toHaveLength(0);
-    expect(inventory({ configSelection: { tools: ['bash'] } })).toHaveLength(0);
-    expect(inventory({ capabilityCeiling: { ...profile.capabilityCeiling, tools: ['bash'] } })).toHaveLength(0);
-    expect(buildLocalNativeRuntimeTools({ ...base, mavisHistoryOnly: false }).map((tool) => tool.def.name)).not.toContain('mavis');
-    expect(buildLocalNativeRuntimeTools({ ...base, builtinCapabilities: resolveAgentCapabilities({ tools: ['bash'], features: { mavis: false } }) }).map((tool) => tool.def.name)).not.toContain('mavis');
-  });
-
   it('gates windows-tool-bootstrap on bash and skill-management on read/write/edit', () => {
     const withBashOnly = resolveFeatureAwareBuiltinSkillNames(
       resolveAgentCapabilities({ tools: ['bash'], skills: [] }),

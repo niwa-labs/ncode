@@ -191,8 +191,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       sessionLifecycle.onSessionLifecycle(sessionId);
     },
     // Runtime never copies the default advisor into a Session it creates.
-    prepareCreatedSession: (session): Promise<void> =>
-      featureFlow.applyDefaultAdvisor(session.sessionId),
+    prepareCreatedSession: async (session): Promise<void> => {
+      await featureFlow.applyDefaultAdvisor(session.sessionId);
+      void featureFlow.syncSkillCommandsScope();
+    },
     onChange: (snapshot) => {
       if (stopped) return;
       const sessionId = snapshot.session?.sessionId;
@@ -201,6 +203,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
         stateStore.dispatch({ type: 'session/activate', sessionId });
         sessionMutationFlow?.reconcileSession();
         void goalFlow?.refresh(sessionId);
+        void featureFlow.syncSkillCommandsScope();
       }
       updateChrome(snapshot);
       activeRunFlow?.schedule(snapshot);

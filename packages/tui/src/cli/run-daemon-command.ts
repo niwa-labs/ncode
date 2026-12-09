@@ -187,6 +187,7 @@ async function runForeground(
       createEmbeddedRuntimeHost({
         ...hostOptions,
         appVersion: MINIMAX_CODE_VERSION,
+        ptcDefaultOn: true,
         ...(mcodeToolsReady ? { productCapabilities: { mcodeTools: true } } : {}),
       }),
   });
@@ -397,13 +398,20 @@ async function stop(targets: DaemonTargets, options: RunMcodeDaemonCommandOption
   // The management hello presents the DAEMON's manifest identity (see
   // daemonEnvIdentity): a caller in another region must still reach the
   // graceful stop of its own daemon. Token + dataDir stay exact.
+  const lockPath = path.join(targets.controlRoot, MCODED_LOCK_BASENAME);
+  const lockWasHeldByDaemon = readLockHolderPid(lockPath) === manifest.pid;
   const outcome = await requestDaemonShutdown(manifest.socketPath, {
     token: readDaemonToken(targets.controlRoot),
     dataDir: targets.dataDir,
     env: daemonEnvIdentity(manifest),
     timeoutMs: 10_000,
   });
-  if (outcome.ok) return `ncoded stopped (pid ${manifest.pid})`;
+  if (outcome.ok) {
+    if (lockWasHeldByDaemon) {
+      await waitForLockReleased(lockPath, manifest.pid, options);
+    }
+    return `ncoded stopped (pid ${manifest.pid})`;
+  }
   if (outcome.errno === 'ENOENT' || outcome.errno === 'ECONNREFUSED') {
     return `ncoded is not running (socket ${manifest.socketPath} does not answer)`;
   }
@@ -635,6 +643,21 @@ interface SpawnChildExit {
   readonly code?: number | null;
   readonly signal?: NodeJS.Signals | null;
   readonly error?: Error;
+}
+
+/** Poll until the stopping daemon has finished runtime teardown and released `ncoded.lock` (bounded). */
+async function waitForLockReleased(
+  lockPath: string,
+  expectedPid: number,
+  options: RunMcodeDaemonCommandOptions,
+): Promise<void> {
+  const sleep = options.sleep ?? defaultSleep;
+  const deadline = Date.now() + STOP_DRAIN_TIMEOUT_MS;
+  for (;;) {
+    if (readLockHolderPid(lockPath) !== expectedPid) return;
+    if (Date.now() > deadline) return;
+    await sleep(STOP_DRAIN_POLL_INTERVAL_MS);
+  }
 }
 
 /** Poll until the old socket file stops answering (bounded). */

@@ -1112,8 +1112,12 @@ export interface GenerationHooks {
 		api: HookApi,
 		context: Context,
 	): HookResult<{ readonly payload: unknown }>;
-	/** Every terminal provider message, before classification. */
-	afterResponse(message: AssistantMessage, api: HookApi, context: Context): void | Promise<void>;
+	/** Every terminal provider message, before classification. Optionally admits dynamically resolved unoffered tools for this round. */
+	afterResponse(
+		message: AssistantMessage,
+		api: HookApi,
+		context: Context,
+	): void | HookResult<{ readonly resolvedTools?: readonly ToolRegistration[] } | void>;
 	/**
 	 * A final answer; the first result wins. Kind `continue` appends a user message and continues the run. `tasks` decide
 	 * whether the answer stands (spec suspendable §6): the answer is appended, the run's inputs stay open
@@ -1218,6 +1222,16 @@ export interface ToolHooks {
 		api: HookApi,
 		context: Context,
 	): HookResult<ToolExecutionResult>;
+	/**
+	 * MiniMax host seam: resolves a model-issued tool call omitted from the offered catalog
+	 * (such as a direct PTC child call or deferred tool), or returns a custom missing-tool
+	 * message when the call remains unavailable.
+	 */
+	resolveMissingTool?(
+		call: ToolHookCall,
+		api: HookApi,
+		context: Context,
+	): HookResult<ToolRegistration | { readonly missingMessage: string }>;
 }
 
 /** Hooks of the built-in compaction task. */

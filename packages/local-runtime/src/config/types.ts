@@ -96,6 +96,7 @@ export interface LocalRuntimeConfig {
    */
   builtinSkillsDir?: string;
   beta?: LocalBetaConfig;
+  bunny?: Config['bunny'];
   agents?: Config['agents'];
   skills?: Config['skills'];
   asr?: Partial<AsrConfig>;

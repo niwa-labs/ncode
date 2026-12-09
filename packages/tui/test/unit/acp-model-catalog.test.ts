@@ -79,12 +79,23 @@ function createCatalogRuntime(initialModels: readonly TuiModel[]) {
     getPlanModeCapabilities: vi.fn(async () => ({ entryEnabled: true })),
     getPermissionMode: vi.fn(async () => 'auto' as const),
     setPermissionMode: vi.fn(async (mode) => mode),
+    bindSessionPermissionMode: vi.fn(async (_sessionId: string, mode: string) => ({
+      ok: true as const,
+      mode,
+      locked: false,
+    })),
+    setSessionPermissionMode: vi.fn(async (_sessionId: string, mode: string) => ({
+      ok: true as const,
+      mode,
+    })),
+    getSessionPermissionMode: vi.fn(async () => 'auto' as const),
     listModels,
     selectModel: vi.fn(async () => true),
     selectSessionModel,
     upsertMiniMaxApiKey: vi.fn(async () => undefined),
     sendMessage: vi.fn(async function* sendMessageStream() {
       yield { type: 'session-status', status: 'finished' } as const;
+      yield { type: 'done' } as const;
     }),
     abortSession: vi.fn(async () => true),
     watchSessionTurn: vi.fn(() => ({

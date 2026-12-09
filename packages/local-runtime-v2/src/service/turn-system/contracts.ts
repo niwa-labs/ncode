@@ -852,6 +852,8 @@ export interface InitializeTurnSystemOptions {
   ) => void;
   /** Observes the number of in-process Turns; must not change Turn behavior. */
   readonly onActiveTurnCountChanged?: (count: number) => void;
+  /** Optional process-drain hook to check active background tasks and close admission on drain. */
+  readonly backgroundTasks?: BackgroundTaskDrainPort;
   readonly db: AppDb;
   readonly steeringObserver?: TurnSteeringObserver;
   /**
@@ -1210,9 +1212,16 @@ export interface TurnSystemOwner {
   close(): Promise<void>;
 }
 
+/** Narrow process-drain hook for tracking active background tasks and closing admission. */
+export interface BackgroundTaskDrainPort {
+  activeCount(): number;
+  closeAdmission(): void;
+}
+
 export interface RuntimeProcessDrain {
   readonly activeTurnCount: number;
   readonly pendingAdmissionCount: number;
+  readonly activeBackgroundTaskCount?: number;
   readonly idle: Promise<void>;
 }
 
@@ -1222,4 +1231,5 @@ export type RuntimeIdleDrainAttempt =
       readonly acquired: false;
       readonly activeTurnCount: number;
       readonly pendingAdmissionCount: number;
+      readonly activeBackgroundTaskCount?: number;
     };

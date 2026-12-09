@@ -30,7 +30,12 @@ interface RuntimeSkillApplicationOptions {
       refreshedAt: number;
     }>;
     setSkillEnabled(
-      input: { skillName: string; locationUri?: string; agentName?: string },
+      input: {
+        skillName: string;
+        locationUri?: string;
+        agentName?: string;
+        workspaceDir?: string;
+      },
       enabled: boolean,
     ): Promise<{ ok: true; name: string; enabled: boolean } | undefined>;
   };
@@ -60,7 +65,12 @@ export class RuntimeSkillApplication {
   }
 
   setSkillEnabled(
-    input: { skillName: string; locationUri?: string; agentName?: string },
+    input: {
+      skillName: string;
+      locationUri?: string;
+      agentName?: string;
+      workspaceDir?: string;
+    },
     enabled: boolean,
   ): Promise<{ ok: true; name: string; enabled: boolean } | undefined> {
     return this.options.standalone.setSkillEnabled(input, enabled);

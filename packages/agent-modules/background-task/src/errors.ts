@@ -54,6 +54,16 @@ export class InvalidTaskStatusTransitionError extends BackgroundTaskError {
   }
 }
 
+export class BackgroundTaskAdmissionClosedError extends BackgroundTaskError {
+  constructor() {
+    super(
+      'Background task admission is closed while the runtime is draining.',
+      'TASK_ADMISSION_CLOSED',
+    );
+    this.name = 'BackgroundTaskAdmissionClosedError';
+  }
+}
+
 export function normalizeTaskError(error: unknown, fallbackCode = 'TASK_ERROR'): TaskError {
   if (error instanceof BackgroundTaskError) {
     return {

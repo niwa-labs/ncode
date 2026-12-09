@@ -19,7 +19,7 @@ import type {
 import type { TuiMcpAuthEvent } from '../../../types/runtime-events.js';
 import type { TuiMessage } from '../../../runtime/stream-events.js';
 import type { TuiCommand } from '../../commands/catalog.js';
-import { createTuiSkillsInspectionPanel } from '../../features/inspection/capabilities.js';
+import { TuiSkillsManagerPanel } from '../../features/inspection/skills-manager-panel.js';
 import {
   TuiMcpManager,
   type TuiMcpAuthBrowserMode,
@@ -181,7 +181,10 @@ export class TuiFeatureFlow {
   private readonly pluginApplication: McodePluginApplication;
   private readonly sessionForkFlow: TuiSessionForkFlow;
   private skillCommandsValue: TuiCommand[] = [];
+  private skillCommandsScope: SkillCommandsScope | undefined;
+  private pendingSkillCommandsScope: SkillCommandsScope | undefined;
   private inspectionPanel: Component | undefined;
+  private skillsManager: TuiSkillsManagerPanel | undefined;
   private modelPicker: Component | undefined;
   private thinkerSelection: { readonly model?: string; readonly effort?: string } | undefined;
   private providerManager: Component | undefined;
@@ -335,8 +338,36 @@ export class TuiFeatureFlow {
     return this.skillCommandsValue;
   }
 
+  clearStaleSkillCommands(): void {
+    const scope = this.currentSkillCommandsScope();
+    if (!this.skillCommandsScope || sameSkillCommandsScope(this.skillCommandsScope, scope)) {
+      return;
+    }
+    this.skillRefreshSequence += 1;
+    this.skillCommandsScope = undefined;
+    this.pendingSkillCommandsScope = undefined;
+    if (this.skillCommandsValue.length > 0) {
+      this.skillCommandsValue = [];
+      this.options.refreshAutocomplete();
+    }
+  }
+
+  async syncSkillCommandsScope(): Promise<void> {
+    if (this.isStopped()) return;
+    this.clearStaleSkillCommands();
+    const scope = this.currentSkillCommandsScope();
+    if (
+      sameSkillCommandsScope(this.skillCommandsScope, scope) ||
+      sameSkillCommandsScope(this.pendingSkillCommandsScope, scope)
+    ) {
+      return;
+    }
+    await this.refreshSkillCommands().catch(() => undefined);
+  }
+
   resetSessionState(): void {
     this.invalidateFeatureLoads();
+    this.clearStaleSkillCommands();
     this.setCompacting(false);
     this.activeCompaction = undefined;
     this.modelState.reset();
@@ -556,22 +587,28 @@ export class TuiFeatureFlow {
   }
 
   async refreshSkillCommands(current?: TuiSkillList): Promise<TuiSkillList> {
-    const agentName =
-      this.options.controller.snapshot().session?.agentName ?? this.options.defaultAgentName;
+    const scope = this.currentSkillCommandsScope();
     const refreshSequence = ++this.skillRefreshSequence;
-    const result = current ?? (await this.options.runtime.listSkills(agentName));
-    const currentAgentName =
-      this.options.controller.snapshot().session?.agentName ?? this.options.defaultAgentName;
-    if (
-      this.isStopped() ||
-      refreshSequence !== this.skillRefreshSequence ||
-      currentAgentName !== agentName
-    ) {
+    this.pendingSkillCommandsScope = scope;
+    try {
+      const result = current ?? (await this.listSkillsForScope(scope));
+      const currentScope = this.currentSkillCommandsScope();
+      if (
+        this.isStopped() ||
+        refreshSequence !== this.skillRefreshSequence ||
+        !sameSkillCommandsScope(currentScope, scope)
+      ) {
+        return result;
+      }
+      this.skillCommandsScope = scope;
+      this.skillCommandsValue = buildTuiSkillCommands(result);
+      this.options.refreshAutocomplete();
       return result;
+    } finally {
+      if (refreshSequence === this.skillRefreshSequence) {
+        this.pendingSkillCommandsScope = undefined;
+      }
     }
-    this.skillCommandsValue = buildTuiSkillCommands(result);
-    this.options.refreshAutocomplete();
-    return result;
   }
 
   async showSessionManager(
@@ -1549,27 +1586,58 @@ export class TuiFeatureFlow {
     if (this.isStopped()) return;
     const sessionId = this.options.controller.snapshot().session?.sessionId;
     const sessionGeneration = this.sessionGeneration;
-    const agentName =
-      this.options.controller.snapshot().session?.agentName ?? this.options.defaultAgentName;
+    const scope = this.currentSkillCommandsScope();
+    const trimmedFilter = filter.trim();
+    const loadManageable = () => this.listManageableSkillsForScope(scope, trimmedFilter || undefined);
     try {
-      const result = await this.options.runtime.listSkills(agentName, filter || undefined);
+      const result = await loadManageable();
       if (
         !this.isCurrentSession(sessionId, sessionGeneration) ||
-        (this.options.controller.snapshot().session?.agentName ?? this.options.defaultAgentName) !==
-          agentName
+        !sameSkillCommandsScope(this.currentSkillCommandsScope(), scope)
       ) {
         return;
       }
-      if (!filter) await this.refreshSkillCommands(result);
+      if (!trimmedFilter) {
+        await (this.options.runtime.listManageableSkills
+          ? this.refreshSkillCommands()
+          : this.refreshSkillCommands(result));
+      }
       if (!this.isCurrentSession(sessionId, sessionGeneration)) return;
-      this.showInspectionPanel(
-        createTuiSkillsInspectionPanel(
-          result,
-          filter,
-          () => this.closeInspectionPanel(),
-          () => this.inspectionMaxRows(),
-        ),
-      );
+      const setSkillEnabled = this.options.runtime.setSkillEnabled;
+      const panel = new TuiSkillsManagerPanel({
+        result,
+        filter,
+        ...(setSkillEnabled
+          ? {
+              onSetEnabled: async (skill, enabled) => {
+                const updated = await setSkillEnabled.call(
+                  this.options.runtime,
+                  {
+                    skillName: skill.name,
+                    ...(skill.locationUri ? { locationUri: skill.locationUri } : {}),
+                    agentName: scope.agentName,
+                    ...(scope.workspaceDir ? { workspaceDir: scope.workspaceDir } : {}),
+                  },
+                  enabled,
+                );
+                if (!updated) {
+                  throw new Error(`Skill "${skill.name}" could not be found in the current scope.`);
+                }
+                await this.refreshSkillCommands();
+              },
+            }
+          : {}),
+        onReload: async () => {
+          const reloaded = await loadManageable();
+          await this.refreshSkillCommands().catch(() => undefined);
+          return reloaded;
+        },
+        onCancel: () => this.closeInspectionPanel(panel),
+        requestRender: () => this.options.onChanged(),
+        maxRows: () => this.inspectionMaxRows(),
+      });
+      this.showInspectionPanel(panel);
+      this.skillsManager = panel;
     } catch (error) {
       if (this.isCurrentSession(sessionId, sessionGeneration)) {
         this.options.append(
@@ -1841,6 +1909,10 @@ export class TuiFeatureFlow {
         this.mcpManager.dispose();
         this.mcpManager = undefined;
       }
+      if (this.skillsManager && panel === this.skillsManager) {
+        this.skillsManager.dispose();
+        this.skillsManager = undefined;
+      }
       this.inspectionPanel = undefined;
     }
     if (panel === this.modelPicker) this.modelPicker = undefined;
@@ -1866,7 +1938,51 @@ export class TuiFeatureFlow {
       this.mcpManager.dispose();
       this.mcpManager = undefined;
     }
+    if (current && current === this.skillsManager) {
+      this.skillsManager.dispose();
+      this.skillsManager = undefined;
+    }
     if (current) this.options.surface.close(current);
+  }
+
+  private currentSkillCommandsScope(): SkillCommandsScope {
+    const session = this.options.controller.snapshot().session;
+    const agentName = session?.agentName ?? this.options.defaultAgentName;
+    const workspaceDir =
+      session?.workspaceDir?.trim() || this.options.workspaceDir?.trim() || undefined;
+    return {
+      agentName,
+      ...(workspaceDir ? { workspaceDir } : {}),
+    };
+  }
+
+  private listSkillsForScope(scope: SkillCommandsScope, filter?: string): Promise<TuiSkillList> {
+    const defaultWorkspaceDir = this.options.workspaceDir?.trim() || undefined;
+    const explicitWorkspaceDir =
+      scope.workspaceDir && scope.workspaceDir !== defaultWorkspaceDir
+        ? scope.workspaceDir
+        : undefined;
+    if (explicitWorkspaceDir) {
+      return this.options.runtime.listSkills(scope.agentName, filter, explicitWorkspaceDir);
+    }
+    if (filter !== undefined) {
+      return this.options.runtime.listSkills(scope.agentName, filter);
+    }
+    return this.options.runtime.listSkills(scope.agentName);
+  }
+
+  private listManageableSkillsForScope(
+    scope: SkillCommandsScope,
+    filter?: string,
+  ): Promise<TuiSkillList> {
+    if (this.options.runtime.listManageableSkills) {
+      return this.options.runtime.listManageableSkills(
+        scope.agentName,
+        filter,
+        scope.workspaceDir,
+      );
+    }
+    return this.listSkillsForScope(scope, filter);
   }
 
   private closeModelPicker(): void {
@@ -1975,4 +2091,16 @@ function parseExportPath(rawPath: string): string | undefined {
     throw new Error('Usage: /export [path.md]');
   }
   return path;
+}
+
+interface SkillCommandsScope {
+  readonly agentName: string;
+  readonly workspaceDir?: string;
+}
+
+function sameSkillCommandsScope(
+  left: SkillCommandsScope | undefined,
+  right: SkillCommandsScope | undefined,
+): boolean {
+  return left?.agentName === right?.agentName && left?.workspaceDir === right?.workspaceDir;
 }

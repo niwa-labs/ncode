@@ -27,6 +27,7 @@ import type { TuiMessage, TuiStreamEvent } from './stream-events.js';
 import type { McodeProviderRuntimePort } from '../provider/contract.js';
 import type { McodePluginRuntimeAccess } from '../plugin/contract.js';
 import type { TuiDailyCheckinOutcome } from '../checkin/application.js';
+import type { TuiAccountHoldStatus } from '../account/matrix-account-client.js';
 import type {
   AbortSessionReq,
   CliSendMessageReq,
@@ -92,9 +93,23 @@ export class TuiSessionPermissionModeUnsupportedError extends Error {
 
 export type { TuiMessage, TuiMessagePart, TuiStreamEvent, TuiToolCall } from './stream-events.js';
 export type { TuiRuntimeEvent } from '../types/runtime-events.js';
+export type { TuiAccountHoldStatus } from '../account/matrix-account-client.js';
 
 /** TUI presentation choice for the two rewind modes exposed by DesktopService. */
 export type TuiRewindScope = 'conversation' | 'conversation_and_files';
+
+export interface TuiSetSkillEnabledInput {
+  readonly skillName: string;
+  readonly locationUri?: string;
+  readonly agentName?: string;
+  readonly workspaceDir?: string;
+}
+
+export interface TuiSetSkillEnabledResult {
+  readonly ok: true;
+  readonly name: string;
+  readonly enabled: boolean;
+}
 
 export interface TuiSessionInputSummary {
   userMessageId: string;
@@ -373,6 +388,8 @@ export interface TuiConfigurationPort extends McodeProviderRuntimePort {
     sessionId?: string,
     options?: TuiAccountStatusOptions,
   ): Promise<TuiAccountStatus>;
+  /** Records a managed-login 40321 / account_on_hold signal so subsequent turns fail immediately. */
+  reportAccountHold?(endAt?: string): TuiAccountHoldStatus | undefined;
   getPermissionMode(): Promise<TuiPermissionMode | undefined>;
   setPermissionMode(mode: TuiPermissionMode): Promise<TuiPermissionMode>;
   /** Effective next-message suggestion switch; undefined when the Runtime has none. */
@@ -548,6 +565,15 @@ export interface TuiInspectionPort {
     reason?: string,
   ): Promise<TuiCompactionResult>;
   listSkills(agentName?: string, keyword?: string, workspaceDir?: string): Promise<TuiSkillList>;
+  listManageableSkills?(
+    agentName?: string,
+    keyword?: string,
+    workspaceDir?: string,
+  ): Promise<TuiSkillList>;
+  setSkillEnabled?(
+    input: TuiSetSkillEnabledInput,
+    enabled: boolean,
+  ): Promise<TuiSetSkillEnabledResult | undefined>;
   listMcpServers(keyword?: string, sessionId?: string): Promise<TuiMcpServer[]>;
   inspectProjectMcp(sessionId: string): Promise<TuiProjectMcpPreview | undefined>;
   getContextSnapshot(sessionId: string): Promise<TuiContextSnapshotResponse>;
@@ -1214,6 +1240,7 @@ export interface TuiAccountStatus {
   tokenPlanQuotaState?: 'available' | 'not-subscribed' | 'unavailable';
   tokenPlanSummary?: TuiTokenPlanSummary;
   tokenPlanQuota?: TuiTokenPlanQuota;
+  accountHold?: TuiAccountHoldStatus;
   /**
    * Profile label the SERVING daemon pins its data plane with (`null` = the
    * default profile; opus 2026-11-01, правка 5). Absent when the daemon

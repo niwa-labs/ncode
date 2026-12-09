@@ -4,9 +4,11 @@ import {
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   parseAdvisorConfigFields,
   parseAdvisorRemotePolicy,
+  parseDefaultAdvisorConfig,
   resolveAdvisorDefaultEnabled,
   resolveAdvisorEnabled,
   resolveAdvisorJoin,
+  resolveAdvisorMaxContextWindow,
   resolveAdvisorReviewEverySteps,
   type AdvisorSwitchConfigView,
 } from '../src/advisor-config.js';
@@ -225,5 +227,43 @@ describe('withEffectiveAdvisor', () => {
     const once = withEffectiveAdvisor(base, { defaultMode: 'proactive', defaultReviewEverySteps: 5 });
     expect(withEffectiveAdvisor(once).advisor).toEqual(once.advisor);
     expect(resolveAdvisorReviewEverySteps(once)).toBe(5);
+  });
+});
+
+describe('advisor automatic max context window', () => {
+  it('strips persisted contextWindow when parsing defaultAdvisor', () => {
+    expect(
+      parseDefaultAdvisorConfig({
+        enabled: true,
+        model: 'minimax/MiniMax-M3',
+        thinking: { effort: 'high' },
+        contextWindow: 512_000,
+      }),
+    ).toEqual({
+      enabled: true,
+      model: 'minimax/MiniMax-M3',
+      thinking: { effort: 'high' },
+    });
+  });
+
+  it('picks Math.max(...contextWindowOptions) and falls back to fixed limit.context', () => {
+    expect(
+      resolveAdvisorMaxContextWindow({
+        contextWindowOptions: [200_000, 1_000_000, 512_000],
+        limit: { context: 200_000 },
+      }),
+    ).toBe(1_000_000);
+    expect(
+      resolveAdvisorMaxContextWindow({
+        contextWindowOptions: [],
+        limit: { context: 256_000 },
+      }),
+    ).toBe(256_000);
+    expect(
+      resolveAdvisorMaxContextWindow({
+        contextLimit: 128_000,
+      }),
+    ).toBe(128_000);
+    expect(resolveAdvisorMaxContextWindow({})).toBeUndefined();
   });
 });

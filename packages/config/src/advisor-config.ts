@@ -229,6 +229,10 @@ export interface DefaultAdvisorConfig {
   /** `providerId/modelId`. */
   readonly model?: string;
   readonly thinking?: { readonly effort: string };
+  /**
+   * Deprecated: advisor context window is automatically resolved to the model's
+   * maximum supported window; persisted values are stripped on read and omitted on write.
+   */
   readonly contextWindow?: number;
 }
 
@@ -242,13 +246,31 @@ export function parseDefaultAdvisorConfig(raw: unknown): DefaultAdvisorConfig | 
     obj.thinking !== null && typeof obj.thinking === 'object'
       ? Reflect.get(obj.thinking, 'effort')
       : undefined;
-  const contextWindow = obj.contextWindow;
+  // Strip any stale persisted contextWindow: the advisor automatically picks the model's max window.
   return {
     enabled: obj.enabled,
     ...(model ? { model } : {}),
     ...(typeof effort === 'string' && effort.trim() ? { thinking: { effort } } : {}),
-    ...(isAdvisorContextWindow(contextWindow) ? { contextWindow } : {}),
   };
+}
+
+/**
+ * Resolves the advisor's automatic context window for a model: the maximum positive entry in
+ * `contextWindowOptions` when present, falling back to the model's fixed context limit.
+ */
+export function resolveAdvisorMaxContextWindow(model: {
+  readonly contextWindowOptions?: readonly number[];
+  readonly limit?: { readonly context?: number };
+  readonly contextLimit?: number;
+}): number | undefined {
+  const validOptions = (model.contextWindowOptions ?? []).filter((value): value is number =>
+    isAdvisorContextWindow(value),
+  );
+  if (validOptions.length > 0) {
+    return Math.max(...validOptions);
+  }
+  const fallback = model.limit?.context ?? model.contextLimit;
+  return isAdvisorContextWindow(fallback) ? fallback : undefined;
 }
 
 /** `providerId/modelId`; the model id may itself contain `/`. */

@@ -123,6 +123,17 @@ export function createTuiAccountStatusInspection(
               },
             ]
           : []),
+        ...(account?.accountHold?.onHold
+          ? [
+              {
+                label: 'Account hold',
+                value: account.accountHold.endAt
+                  ? `On hold until ${safeInline(account.accountHold.endAt)} · Appeal: ${safeInline(account.accountHold.appealUrl)}`
+                  : `On hold · Appeal: ${safeInline(account.accountHold.appealUrl)}`,
+                tone: 'warning' as const,
+              },
+            ]
+          : []),
       ],
     },
   ];
@@ -916,6 +927,7 @@ function formatSkillSource(value: number | undefined): string | undefined {
 
 export function classifyTuiSkillSource(skill: TuiSkill): 'builtin' | 'user' | 'other' {
   if (skill.sourceKind?.startsWith('builtin') || skill.sourceType === 1) return 'builtin';
+  if (skill.pluginManaged === true || skill.sourceKind === 'plugin') return 'other';
   if (skill.sourceKind || skill.sourceType === 2) return 'user';
   return 'other';
 }

@@ -18,7 +18,7 @@ export type TuiChatRuntimeLike = Pick<TuiSessionPort, 'createSession'> &
       'listSessions' | 'getSession' | 'getMessages' | 'renameSession' | 'archiveSession'
     >
   > &
-  Partial<Pick<TuiConfigurationPort, 'getAccountStatus'>> &
+  Partial<Pick<TuiConfigurationPort, 'getAccountStatus' | 'reportAccountHold'>> &
   Partial<Pick<TuiInspectionPort, 'getContextSnapshot' | 'getSessionUsageSummary'>> &
   Partial<TuiSessionTurnPort> &
   Partial<Pick<TuiInteractionPort, 'getPendingQuestionnaire'>>;
@@ -76,6 +76,7 @@ export function cloneAccountStatus(
           video: account.tokenPlanQuota.video ? { ...account.tokenPlanQuota.video } : undefined,
         }
       : undefined,
+    ...(account.accountHold ? { accountHold: { ...account.accountHold } } : {}),
     warnings: [...account.warnings],
   };
 }

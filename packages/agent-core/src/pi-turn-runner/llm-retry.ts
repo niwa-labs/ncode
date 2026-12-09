@@ -27,6 +27,7 @@ import {
 } from './llm-call-lifecycle.js';
 import {
   LLMReplyLoopGuard,
+  llmReplyLoopChannel,
   llmReplyLoopMessage,
   type LLMReplyLoopTrip,
 } from './llm-reply-loop-guard.js';
@@ -50,6 +51,7 @@ import {
   defaultCallId,
   EMPTY_REPLY_MESSAGE,
   endedAfterReset,
+  isAccountOnHoldError,
   isByokProvider,
   isEmptyReply,
   isFailureMessage,
@@ -1461,7 +1463,7 @@ async function preflightAttempt(
       detachedPartial(lastPartial, model),
       'llm_reply_loop',
       llmReplyLoopMessage(trip),
-      { channel: trip.reasoning ? 'reasoning' : 'text', window: trip.window, runOn: trip.runOn },
+      { channel: llmReplyLoopChannel(trip), window: trip.window, runOn: trip.runOn },
     );
   const commit = (pending?: Promise<IteratorResult<AssistantMessageEvent>>): PreflightResult => {
     budget?.stop();
@@ -2490,9 +2492,16 @@ function failureResult(
     input.providerError,
     input.thrown,
   ]);
+  const accountOnHold = isAccountOnHoldError({
+    normalized,
+    final: input.final,
+    thrown: input.thrown,
+    providerError: input.providerError,
+  });
   const decision = decideAttemptRetry({
     normalized,
     contentReviewed: contentReviewed || structuralProviderStop,
+    accountOnHold,
     shouldRetryHeader,
     retryAllErrors: input.retryAllErrors === true,
     recoverStreamInterruptions: input.recoverStreamInterruptions === true,

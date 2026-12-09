@@ -134,6 +134,7 @@ describe('runTuiAcpCommand region switching and API key handling', () => {
       },
       'canary',
       undefined,
+      undefined,
       'work',
       true,
     );

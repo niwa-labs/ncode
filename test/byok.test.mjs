@@ -1155,7 +1155,7 @@ test("The default daemon resumes a saved BYOK session after restart", { timeout:
     } finally {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 

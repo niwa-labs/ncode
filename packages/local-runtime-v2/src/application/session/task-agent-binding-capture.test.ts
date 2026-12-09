@@ -143,7 +143,41 @@ describe('task agent binding capture model group', () => {
     const release = vi.fn();
     bindTaskAgentBindingCapture(
       {
-        agentService: { renderProfile: lookupOwner },
+        agentService: {
+          renderProfile: lookupOwner,
+          renderFrozenProfile: vi.fn(
+            async (
+              request: { exactOwnerName: string; requestRef: string; surface: 'task-child' },
+              frozen: { systemPrompt: string; capabilities: Record<string, unknown> },
+            ) => ({
+              requestRef: request.requestRef,
+              resourceReadRef: request.requestRef,
+              exactOwnerName: request.exactOwnerName,
+              canonicalViewName: 'worker',
+              resolvedAgentName: 'worker',
+              agentRole: 'worker',
+              creationSource: 'custom',
+              surface: request.surface,
+              memoryReadAgentNames: [],
+              excludeAgentResources: true,
+              skipAgentResolution: true,
+              agentSystemPrompt: frozen.systemPrompt,
+              corePrompt: frozen.systemPrompt,
+              surfacePrompt: '',
+              capabilityCeiling: {
+                personaEnabled: false,
+                features: { mavis: false, delegation: false, webSearch: false },
+              },
+              configSelection: {
+                ...frozen.capabilities,
+                ...(Array.isArray(frozen.capabilities.preloadSkills)
+                  ? { skills: frozen.capabilities.preloadSkills as string[] }
+                  : {}),
+              },
+              provenance: { source: 'custom', assetAgentName: 'worker', locale: 'en-US' },
+            }),
+          ),
+        },
         product: {
           capabilities: { resolve: lookupOwner },
           toolSources: { resolve: resolveSources },
@@ -160,7 +194,7 @@ describe('task agent binding capture model group', () => {
           capabilities: {
             revision: 'fixture', plugins: [], runtimeTools: [], runtimeToolBindings: [],
             skills: ['probe-skill', 'blocked-skill'].map((name) => ({
-              pluginName: 'fixture', name: `fixture:${name}`, description: name,
+              pluginName: 'fixture', name, description: name,
               content: 'skill body', sourceKind: 'desktop-plugin',
             })),
           },
@@ -290,11 +324,10 @@ describe('task agent binding capture model group', () => {
   });
 
   it('resets effort and context when the override names a different model', async () => {
-    const captured = await capture({ model: 'minimax/MiniMax-M3' });
+    const captured = await capture({ model: 'minimax/MiniMax-M3', effort: 'off' });
     expect(captured.effectiveModel).toBe('minimax/MiniMax-M3');
     expect(captured.effectiveModelVariant).toBe('');
-    // Switchable M3 defaults to thinking off: no thinking selection, catalog
-    // context — none of the parent's max/1M group survives the model change.
+    // Explicit off effort on switchable M3 resets the parent's max/1M group cleanly.
     expect(captured.effectiveModelThinking).toBeUndefined();
     expect(captured.effectiveModelContextWindow).toBe(512_000);
   });

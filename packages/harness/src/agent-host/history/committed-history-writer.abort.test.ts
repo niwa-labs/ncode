@@ -4,8 +4,8 @@ import { AgentHostCommittedHistoryWriter } from './committed-history-writer.js';
 
 class WriteLockWaitAbortedError extends Error {
   override readonly name = 'WriteLockWaitAbortedError';
-  constructor(message = 'Aborted while waiting for write lock') {
-    super(message);
+  constructor(readonly signal?: AbortSignal) {
+    super('SQLite write lock wait was cancelled', { cause: signal?.reason });
   }
 }
 import type {

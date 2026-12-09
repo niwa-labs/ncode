@@ -4,6 +4,7 @@ import type {
   RunTurnInput,
 } from '@mavis/agent-core/pi-turn-runner';
 
+import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
@@ -53,10 +54,11 @@ export async function prepareWindowFrozenReminder(input: {
   readonly loadContentWhenRestoring?: () => Promise<WindowReminderContent>;
   readonly hookInput: Parameters<PiBeforeLlmCallHook>[0];
   readonly usageAnchor: ContextUsageAnchorState;
+  readonly mainRequestMessages?: MainRequestProjection['project'];
   /** Called when a copy is really placed, not when one is merely available. */
   readonly onInjected?: () => void;
 }): Promise<PreparedWindowReminder> {
-  const { customType, hookInput, usageAnchor } = input;
+  const { customType, hookInput, usageAnchor, mainRequestMessages } = input;
   const keepOne = createKeepWindowCopyHook(customType);
   const carried = carriesInWindow(customType, hookInput.canonicalMessages);
   // Without access no copy may reach the model, whatever the window already
@@ -76,6 +78,7 @@ export async function prepareWindowFrozenReminder(input: {
           customType,
           input.loadContentWhenRestoring,
           usageAnchor,
+          mainRequestMessages,
           input.onInjected,
         ),
       ],
@@ -94,6 +97,7 @@ export async function prepareWindowFrozenReminder(input: {
         customType,
         loadContentWhenRestoring: input.loadContentWhenRestoring,
         usageAnchor,
+        mainRequestMessages,
         onInjected: input.onInjected,
         canonicalMessages: hookInput.canonicalMessages,
       }),
@@ -109,12 +113,13 @@ export async function prepareWindowFrozenReminder(input: {
     customType,
     input.loadContentWhenRestoring ?? replayPlaced,
     usageAnchor,
+    mainRequestMessages,
     input.onInjected,
   );
   // A window that already carries a copy keeps it frozen; nothing is placed.
   if (carried) return { beforeUserMessages: [], hooks: [keepOne, restore] };
   const marker = createMarker(customType, ready);
-  const fits = fitsReminderInFinalRequest(hookInput, marker, usageAnchor);
+  const fits = fitsReminderInFinalRequest(hookInput, marker, usageAnchor, mainRequestMessages);
   if (fits) input.onInjected?.();
   return { beforeUserMessages: fits ? [marker] : [], hooks: [keepOne, restore] };
 }
@@ -170,14 +175,17 @@ function restoreDecision(input: {
   readonly customType: string;
   readonly resolved: WindowReminderContent;
   readonly usageAnchor: ContextUsageAnchorState;
+  readonly mainRequestMessages?: MainRequestProjection['project'];
   readonly onInjected: (() => void) | undefined;
 }): PiBeforeLlmCallHookDecision | undefined {
-  const { hookInput, customType, resolved, usageAnchor, onInjected } = input;
+  const { hookInput, customType, resolved, usageAnchor, mainRequestMessages, onInjected } = input;
   // Access can be lost between placing a copy and restoring it.
   if (resolved.status === 'withdrawn') return withdrawAllDecision(customType, hookInput.messages);
   if (resolved.status !== 'ready') return undefined;
   const marker = createMarker(customType, resolved.content);
-  if (!fitsReminderInFinalRequest(hookInput, marker, usageAnchor)) return undefined;
+  if (!fitsReminderInFinalRequest(hookInput, marker, usageAnchor, mainRequestMessages)) {
+    return undefined;
+  }
   onInjected?.();
   return {
     type: 'appendMessage',
@@ -193,13 +201,21 @@ function createRestoreHook(
   customType: string,
   resolveContent: () => WindowReminderContent | Promise<WindowReminderContent>,
   usageAnchor: ContextUsageAnchorState,
+  mainRequestMessages: MainRequestProjection['project'] | undefined,
   onInjected: (() => void) | undefined,
 ): PiBeforeLlmCallHook {
   return async (input) => {
     // The window still carries a copy: nothing to restore.
     if (carriesInWindow(customType, input.canonicalMessages)) return undefined;
     const resolved = await resolveContent();
-    return restoreDecision({ hookInput: input, customType, resolved, usageAnchor, onInjected });
+    return restoreDecision({
+      hookInput: input,
+      customType,
+      resolved,
+      usageAnchor,
+      mainRequestMessages,
+      onInjected,
+    });
   };
 }
 
@@ -229,6 +245,7 @@ function nothingPlacedHooks(input: {
   readonly customType: string;
   readonly loadContentWhenRestoring: (() => Promise<WindowReminderContent>) | undefined;
   readonly usageAnchor: ContextUsageAnchorState;
+  readonly mainRequestMessages?: MainRequestProjection['project'];
   readonly onInjected: (() => void) | undefined;
   readonly canonicalMessages: readonly unknown[];
 }): readonly PiBeforeLlmCallHook[] {
@@ -242,6 +259,7 @@ function nothingPlacedHooks(input: {
       customType: input.customType,
       loadContentWhenRestoring: input.loadContentWhenRestoring,
       usageAnchor: input.usageAnchor,
+      mainRequestMessages: input.mainRequestMessages,
       onInjected: input.onInjected,
       preparedBoundary: latestCompactionBoundary(input.canonicalMessages),
     }),
@@ -252,10 +270,18 @@ function createCompactionRestoreHook(input: {
   readonly customType: string;
   readonly loadContentWhenRestoring: () => Promise<WindowReminderContent>;
   readonly usageAnchor: ContextUsageAnchorState;
+  readonly mainRequestMessages?: MainRequestProjection['project'];
   readonly onInjected: (() => void) | undefined;
   readonly preparedBoundary: string | undefined;
 }): PiBeforeLlmCallHook {
-  const { customType, loadContentWhenRestoring, usageAnchor, onInjected, preparedBoundary } = input;
+  const {
+    customType,
+    loadContentWhenRestoring,
+    usageAnchor,
+    mainRequestMessages,
+    onInjected,
+    preparedBoundary,
+  } = input;
   const handled = new Set<string | undefined>();
   return async (hookInput) => {
     const boundary = latestCompactionBoundary(hookInput.canonicalMessages);
@@ -264,7 +290,14 @@ function createCompactionRestoreHook(input: {
     // back ready, none or withdrawn.
     handled.add(boundary);
     const resolved = await loadContentWhenRestoring();
-    return restoreDecision({ hookInput, customType, resolved, usageAnchor, onInjected });
+    return restoreDecision({
+      hookInput,
+      customType,
+      resolved,
+      usageAnchor,
+      mainRequestMessages,
+      onInjected,
+    });
   };
 }
 

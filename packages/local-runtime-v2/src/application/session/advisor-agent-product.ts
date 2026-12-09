@@ -2,6 +2,7 @@ import { noBuiltinToolsFromEnv } from '@mavis/config';
 import {
   formatModelKey,
   formatRuntimeModelIdentity,
+  modelConfigForRef,
   type ResolvedAdvisorModel,
   type LocalResolvedModelConfig,
 } from '../../service/model-system/index.js';
@@ -155,6 +156,11 @@ async function resolveAdvisorRequestModel(
     if (!agent) return unavailable('agent_missing', "the Session's Agent cannot be read");
     const preparation = dependencies.preparation();
     const { binding } = input;
+    const runtimeConfig = product.preparation?.configBuilder?.config?.();
+    const modelConfig = runtimeConfig
+      ? modelConfigForRef(runtimeConfig, binding.providerId, binding.modelId)
+      : undefined;
+    const contextLimit = resolveAutoMaxAdvisorContextWindow(modelConfig, binding.contextWindow);
     const agentConfig = await preparation.buildAgentConfig({
       session,
       agent,
@@ -162,7 +168,7 @@ async function resolveAdvisorRequestModel(
         provider_id: binding.providerId,
         model_id: binding.modelId,
         ...(binding.effort === undefined ? {} : { thinking: { effort: binding.effort } }),
-        contextLimit: binding.contextWindow,
+        contextLimit,
         frozen: true,
       },
       isSessionFirstTurn: false,
@@ -189,4 +195,27 @@ function isSelectedModel(model: unknown, binding: ResolvedAdvisorModel): boolean
 /** The advisor request's own identity for model resolution. */
 function advisorTurnId(turnId: string): string {
   return `${turnId}:advisor`;
+}
+
+/** Picks the largest supported context window option for the advisor model automatically. */
+function resolveAutoMaxAdvisorContextWindow(
+  modelConfig:
+    | {
+        readonly contextWindowOptions?: readonly number[];
+        readonly limit?: { readonly context?: number };
+      }
+    | undefined,
+  fallbackContextWindow: number,
+): number {
+  const validOptions = (modelConfig?.contextWindowOptions ?? []).filter(
+    (value): value is number => Number.isSafeInteger(value) && value > 0,
+  );
+  if (validOptions.length > 0) {
+    return Math.max(...validOptions);
+  }
+  const fixedLimit = modelConfig?.limit?.context;
+  if (typeof fixedLimit === 'number' && Number.isSafeInteger(fixedLimit) && fixedLimit > 0) {
+    return Math.max(fixedLimit, fallbackContextWindow);
+  }
+  return fallbackContextWindow;
 }

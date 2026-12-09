@@ -140,6 +140,7 @@ async function hostConfig(
       workspaceDir: process.cwd(),
       version: '9.9.9-test',
       surface: 'tui',
+      noDaemon: true,
       ...options,
     },
     {

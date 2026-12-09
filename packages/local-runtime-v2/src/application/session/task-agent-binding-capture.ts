@@ -919,7 +919,16 @@ function freezeSelectorCapabilities(
     }
     return false;
   };
-  const tools = policy === undefined ? rawTools : rawTools.filter(policyAllowsTool);
+  const policyServerTools =
+    policy === undefined
+      ? []
+      : filtered.mcpEntries
+          .map(({ tool }) => tool.def.name)
+          .filter((name) => isAgentSelectorMcpToolName(name) && policyAllowsTool(name));
+  const tools =
+    policy === undefined
+      ? rawTools
+      : uniqueNames([...rawTools.filter(policyAllowsTool), ...policyServerTools]);
   // Agent `skills` preloads Skills and no longer limits them. Older releases
   // still read `skills` / `extensionSkills` as an upper bound, so both keep
   // every Skill ready at capture; this release never reads them back.

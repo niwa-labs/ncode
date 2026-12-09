@@ -149,7 +149,10 @@ export class TuiSessionFlow {
     this.options.goalFlow?.reset();
     this.options.followBottom?.();
     this.options.requestWelcomeRebuild();
-    await this.options.featureFlow.refreshSelectedModel(undefined);
+    await Promise.all([
+      this.options.featureFlow.refreshSelectedModel(undefined),
+      this.options.featureFlow.syncSkillCommandsScope?.(),
+    ]);
   }
 
   async activateSessionById(
@@ -230,6 +233,7 @@ export class TuiSessionFlow {
 
     const queueHydration = this.options.queueFlow.refresh(targetSessionId);
     const modelHydration = this.options.featureFlow.refreshSelectedModel(targetSessionId);
+    const skillHydration = this.options.featureFlow.syncSkillCommandsScope?.();
     const delegationHydration = this.options.delegationFlow.refresh();
     const decisionHydration = delegationHydration.then(() => {
       if (this.options.sessionOwnership?.(targetSessionId)?.isMaster === false) return;
@@ -240,6 +244,7 @@ export class TuiSessionFlow {
     await Promise.all([
       queueHydration,
       modelHydration,
+      skillHydration,
       decisionHydration,
       delegationHydration,
       activeRunHydration,
@@ -597,6 +602,7 @@ export class TuiSessionFlow {
     }
     if (this.stopped) return;
     this.options.featureFlow.resetSessionState();
+    void this.options.featureFlow.syncSkillCommandsScope?.();
     this.options.queueFlow.reset();
     this.options.delegationFlow.reset();
     this.options.goalFlow?.reset();

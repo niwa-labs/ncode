@@ -52,6 +52,13 @@ type PermissionRequestLifecycle = 'pending' | 'settling';
 export class LocalPermissionApprovalService {
   private readonly pendingPermissionRequests = new Map<string, LocalPermissionRequest>();
   private readonly requestStates = new Map<string, PermissionRequestLifecycle>();
+  /**
+   * Tracks the active `reply()` batch owner (`Symbol`) per request id so
+   * concurrent batch replies with overlapping request ids claim each id
+   * atomically before awaiting rule persistence and never double-claim or
+   * tear a batch mid-flight.
+   */
+  private readonly pendingReplyOwners = new Map<string, symbol>();
   private readonly origins = new Map<string, LocalPermissionRequestInput['origin']>();
   /**
    * Metrics-only Session kind and asking layer per pending request, supplied
@@ -64,7 +71,12 @@ export class LocalPermissionApprovalService {
   constructor(private readonly deps: LocalPermissionApprovalServiceDeps) {}
 
   begin(input: LocalPermissionRequestInput, signal?: AbortSignal): LocalPermissionApprovalHandle {
-    const existing = findPendingLocalPermissionRequest(this.pendingPermissionRequests, input);
+    const existing = findPendingLocalPermissionRequest(
+      this.pendingPermissionRequests,
+      input,
+      (requestId) =>
+        this.requestStates.get(requestId) !== 'pending' || this.pendingReplyOwners.has(requestId),
+    );
     if (existing) {
       logger.info(
         {
@@ -124,9 +136,13 @@ export class LocalPermissionApprovalService {
   }
 
   listPending(): ReturnType<typeof serializePermissionRequest>[] {
-    return [...this.pendingPermissionRequests.values()].map((record) =>
-      serializePermissionRequest(record),
-    );
+    return [...this.pendingPermissionRequests.values()]
+      .filter(
+        (record) =>
+          this.requestStates.get(record.requestId) === 'pending' &&
+          !this.pendingReplyOwners.has(record.requestId),
+      )
+      .map((record) => serializePermissionRequest(record));
   }
 
   async reply(
@@ -135,9 +151,15 @@ export class LocalPermissionApprovalService {
   ): Promise<{ processed: string[]; skipped: string[] }> {
     const processed: string[] = [];
     const skipped: string[] = [];
+    const claimed: LocalPermissionRequest[] = [];
+    const owner = Symbol('permission-reply');
+
+    // Claim every pending request in the batch synchronously before any await
+    // so concurrent batch replies with overlapping request ids never interleave
+    // or double-claim individual ids.
     for (const requestId of requestIds) {
       const record = this.pendingPermissionRequests.get(requestId);
-      if (!record || !this.claim(record)) {
+      if (!record || this.pendingReplyOwners.has(requestId) || !this.claim(record, owner)) {
         skipped.push(requestId);
         logger.info(
           {
@@ -150,34 +172,52 @@ export class LocalPermissionApprovalService {
         );
         continue;
       }
-      try {
-        await this.persistReplyRules(record, decision);
-        emitAskReplyMetric(this.deps.metricsClient, decision, this.labelsOf(requestId));
-        if (record.announced) this.emitWait(record, 'replied');
-        this.settle(record, decision);
-        processed.push(requestId);
-        logger.info(
-          {
-            request_id: requestId,
-            session_id: record.sessionId,
-            tool_name: record.toolName,
-            decision,
-            decision_source: 'user_reply',
-            result: 'processed',
-          },
-          'permission.processed',
-        );
-      } catch (error) {
-        logger.error(
-          {
-            request_id: requestId,
-            session_id: record.sessionId,
-            lifecycle: 'persistence_failed',
-            error: error instanceof Error ? error.message : String(error),
-          },
-          'permission.lifecycle',
-        );
-        this.settle(record, 'deny');
+      claimed.push(record);
+    }
+
+    try {
+      for (const record of claimed) {
+        const { requestId } = record;
+        try {
+          await this.persistReplyRules(record, decision);
+          emitAskReplyMetric(this.deps.metricsClient, decision, this.labelsOf(requestId));
+          if (record.announced) this.emitWait(record, 'replied');
+          this.settle(record, decision, owner);
+          processed.push(requestId);
+          logger.info(
+            {
+              request_id: requestId,
+              session_id: record.sessionId,
+              tool_name: record.toolName,
+              decision,
+              decision_source: 'user_reply',
+              result: 'processed',
+            },
+            'permission.processed',
+          );
+        } catch (error) {
+          logger.error(
+            {
+              request_id: requestId,
+              session_id: record.sessionId,
+              lifecycle: 'persistence_failed',
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'permission.lifecycle',
+          );
+          this.settle(record, 'deny', owner);
+        }
+      }
+    } finally {
+      for (const record of claimed) {
+        if (this.pendingReplyOwners.get(record.requestId) !== owner) continue;
+        this.pendingReplyOwners.delete(record.requestId);
+        if (
+          this.requestStates.get(record.requestId) === 'settling' &&
+          this.pendingPermissionRequests.has(record.requestId)
+        ) {
+          this.requestStates.set(record.requestId, 'pending');
+        }
       }
     }
     return { processed, skipped };
@@ -309,7 +349,9 @@ export class LocalPermissionApprovalService {
   ): Promise<void> {
     try {
       await outbound.onPermissionAsk({
-        isPending: () => this.pendingPermissionRequests.has(record.requestId),
+        isPending: () =>
+          this.pendingPermissionRequests.has(record.requestId) &&
+          !this.pendingReplyOwners.has(record.requestId),
         requestId: record.requestId,
         sessionId: record.sessionId,
         agentName: record.agentName,
@@ -340,14 +382,26 @@ export class LocalPermissionApprovalService {
     }
   }
 
-  private claim(record: LocalPermissionRequest): boolean {
+  private claim(record: LocalPermissionRequest, owner?: symbol): boolean {
+    const currentOwner = this.pendingReplyOwners.get(record.requestId);
+    if (currentOwner !== undefined && currentOwner !== owner) return false;
     if (this.requestStates.get(record.requestId) !== 'pending') return false;
     this.requestStates.set(record.requestId, 'settling');
+    if (owner !== undefined) {
+      this.pendingReplyOwners.set(record.requestId, owner);
+    }
     return true;
   }
 
-  private settle(record: LocalPermissionRequest, decision: LocalPermissionDecision): void {
+  private settle(
+    record: LocalPermissionRequest,
+    decision: LocalPermissionDecision,
+    owner?: symbol,
+  ): void {
     if (this.requestStates.get(record.requestId) !== 'settling') return;
+    const currentOwner = this.pendingReplyOwners.get(record.requestId);
+    if (currentOwner !== undefined && currentOwner !== owner) return;
+    this.pendingReplyOwners.delete(record.requestId);
     this.requestStates.delete(record.requestId);
     this.pendingPermissionRequests.delete(record.requestId);
     this.origins.delete(record.requestId);

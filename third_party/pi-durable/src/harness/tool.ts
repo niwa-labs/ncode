@@ -170,9 +170,19 @@ export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskRe
 		call: async (task, runtime, context) => {
 			const call = await readCall(runtime, task.input, context);
 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, call, context);
-			const tool = isUnoffered(task.input) ? undefined : await resolveTool(runtime, task.input, call.name, context);
+			let tool = isUnoffered(task.input) ? undefined : await resolveTool(runtime, task.input, call.name, context);
+			let customMissingMessage: string | undefined;
 			if (tool === undefined) {
-				const error = harnessError("tool_unavailable", `Tool ${call.name} is not available`);
+				await runtime.hooks.each("resolveMissingTool", async (hook) => {
+					if (tool !== undefined || customMissingMessage !== undefined) return;
+					const resolved = await hook(call, runtime, context);
+					if (resolved === undefined) return;
+					if ("missingMessage" in resolved) customMissingMessage = resolved.missingMessage;
+					else if (!isUnoffered(task.input) && resolved.name === call.name) tool = resolved;
+				});
+			}
+			if (tool === undefined) {
+				const error = harnessError("tool_unavailable", customMissingMessage ?? `Tool ${call.name} is not available`);
 				return reject(runtime, task.input, call, undefined, error, context);
 			}
 			const prepared = prepare(tool, call.arguments as JsonObject);

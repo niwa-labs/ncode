@@ -1498,6 +1498,15 @@ async function initializeRuntimeTurnSystem(
       discarded: (batch) => input.bunnyTurnTiming?.steeringDiscarded?.(batch),
     },
     userStop: input.options.compatibility.backgroundTasks.userStop,
+    ...(input.options.compatibility.backgroundTasks.activeCount &&
+    input.options.compatibility.backgroundTasks.closeAdmission
+      ? {
+          backgroundTasks: {
+            activeCount: () => input.options.compatibility.backgroundTasks.activeCount!(),
+            closeAdmission: () => input.options.compatibility.backgroundTasks.closeAdmission!(),
+          },
+        }
+      : {}),
     sessionPermissionModes: input.sessionPermissionModes,
     contextReset: contextResetSessions(input.sessionSystem),
     harnessHistory: {
