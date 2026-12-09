@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.4.8 · 2026-12-10
+
+- Fix multi-second SQLite sidebar stalls on large workspaces: add composite indexes for sidebar project list ordering and root-session project lookups, short-circuit filtered project predicates with `EXISTS`, and replace the unindexed preview window CTE with per-project indexed seeks (cutting real 3,961-project / 11,271-session sidebar queries from ~22–31 s down to ~10–15 ms, >1,400× faster).
+- Fix Bunny coordinator tools and daemon RPC reliability: reconcile the `backgroundTasks.list()` shape mismatch that crashed task-conclusion recording, open-assignment listing, and post-write space-context refreshes (`Cannot read properties of undefined (reading 'some')`), guard space-context writes so auxiliary lookup errors cannot hide committed revisions, strip trailing `undefined` RPC parameters that triggered recurring `Invalid assignment limit` errors in `ncoded`, and preserve `--bunny` in the TUI exit resume command hint.
+- Fix macOS screenshot drag-and-drop in the TUI: normalize Unicode non-breaking spaces and NFD filenames when reconciling optimistic user messages so dropped screenshots no longer render twice, preserve attachment `sizeBytes`/`assetId`/`desktopPath` on live SSE frames, handle `file://` URIs, quoted multi-file drops, and floating screenshot temp paths.
+- Stabilize offline BYOK package-install verification under `MCODE_DISABLE_TELEMETRY=1`, and publish the cumulative 0.4.5–0.4.7 capabilities as 0.4.8 (v0.4.6 and v0.4.7 did not reach npm).
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.8.0.
+
 ## 0.4.7 · 2026-12-10
 
 - Publish all 0.4.6 capabilities and fixes (including the unpublished 0.4.5 changes) as 0.4.7 to keep existing release tags immutable; v0.4.6 did not reach npm after an asynchronous background title-review request raced the offline ACP scenario test on Linux CI.
