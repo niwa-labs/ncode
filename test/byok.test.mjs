@@ -276,8 +276,13 @@ test(
       "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     ];
+    const privacyOptOutNames = [
+      "MCODE_DISABLE_TELEMETRY", "DO_NOT_TRACK", "MCODE_OFFLINE",
+    ];
     const cleanEnvironment = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => !proxyNames.includes(name)),
+      Object.entries(process.env).filter(
+        ([name]) => !proxyNames.includes(name) && !privacyOptOutNames.includes(name),
+      ),
     );
     const proxyValue = (name) => name.toLowerCase() === "no_proxy"
       ? "*"
@@ -294,7 +299,7 @@ test(
       const environment = Object.freeze({ ...cleanEnvironment, ...proxies });
       const beforeRequests = requests.length;
       const managedAudit = `${networkAudit}.managed`;
-      const beforeManaged = readFileSync(managedAudit, "utf8").length;
+      const beforeManaged = existsSync(managedAudit) ? readFileSync(managedAudit, "utf8").length : 0;
       await run([
         "provider", "test", selected.providerId, "--model", "fixture-model",
       ], environment);
