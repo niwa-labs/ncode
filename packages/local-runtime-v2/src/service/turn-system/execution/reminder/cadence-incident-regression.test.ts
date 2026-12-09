@@ -3,7 +3,7 @@ import type { Api, Model } from '@earendil-works/pi-ai';
 import type { PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner';
 import { describe, expect, it } from 'vitest';
 
-import { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+import { ContextUsageAnchorState } from '@mavis/harness/compaction';
 import { createBackgroundCadenceReminder } from './background-cadence-reminder.js';
 import { createTodoCadenceReminderHook } from './todo-cadence-reminder.js';
 

@@ -30,6 +30,11 @@ the program does not have, so the section then reads as it did before store/load
 - Keep large intermediate data with `store` and return only what the next step needs. Re-read a file after changing it instead of using a stored copy.
 {{/if}}
 - Gather context in as few `run_code` calls as possible: put every independent read and search you already know you need into one `Promise.all`; reads and searches run at the same time.{{#if tools.bash}} Shell commands run one at a time, so reads and searches through `tools.bash` do not run in parallel.{{/if}}
+{{!-- Name the owner of timeout_ms: in smoke runs the model set only a tools.bash timeout and the
+program still stopped at 120 seconds. run_code and tools.bash each take a timeout_ms (both milliseconds);
+the tools.bash one extends the program (Agent Core batch clock) within the same maximum. Numbers mirror
+PTC_DEFAULT_WALL_CLOCK_MS / PTC_MAX_WALL_CLOCK_MS (the run_code description derives them). --}}
+- A `run_code` program stops after 120 seconds by default. For a longer program, pass `timeout_ms` to `run_code` itself, next to `code` and `description`, e.g. `{ code, description, timeout_ms: 600000 }` for 10 minutes (at most 3,600,000).{{#if tools.bash}} `tools.bash` has its own `timeout_ms` for one command. A `tools.bash` `timeout_ms` longer than the time left extends the program to fit it, within the same 3,600,000 ms limit. Or use `run_in_background: true`.{{/if}}
 - Only the value your script returns reaches the model. A failed tool call throws; wrap calls whose failure is expected in `try`/`catch` so one miss does not discard the rest of the program.
 - If the script itself throws, everything it produced before the throw is kept as partial output under "Script failed" — structure long programs so each gathered piece is returned or logged before the next.
 - The combined output is capped (about 10k tokens); a truncated result says so. Do not print whole files inside `run_code` — return the lines that answer the question.

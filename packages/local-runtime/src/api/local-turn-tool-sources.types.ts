@@ -23,6 +23,7 @@ import type { LocalMemoryFacade } from '../memory/local-memory-facade.js';
 import type { LocalQuestionnaireServiceDeps } from '../questionnaire/service.js';
 import type { LocalThreadGoalIntegration } from '../thread-goal/host-integration.js';
 import type { LocalRuntimeApiHostOptions } from './host-helpers.js';
+import type { LocalRuntimeConfig } from '../config/types.js';
 
 export interface LocalTurnToolSourcesInput {
   toolsDisabled: boolean;
@@ -36,6 +37,8 @@ export interface LocalTurnToolSourcesInput {
    */
   noBuiltinTools?: boolean;
   dataDir: string;
+  /** Read current policy when a new Bash child or Bunny tool surface is initialized. */
+  configGetter?: () => LocalRuntimeConfig;
   workspaceRoot: string;
   agentName: string;
   excludeAgentResources?: boolean;

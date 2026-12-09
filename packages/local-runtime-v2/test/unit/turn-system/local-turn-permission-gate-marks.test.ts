@@ -22,7 +22,7 @@ import {
   createLocalTurnPermissionMarkSink,
   type LocalTurnPermissionDecision,
   type LocalTurnPermissionMarkSink,
-} from '../../../src/service/turn-system/agent-host/runner/policy/local-turn-permission-gate.js';
+} from '../../../../harness/src/agent-host/runner/policy/local-turn-permission-gate.js';
 import {
   localPermissionVerdictKey,
   recordLocalPermissionVerdict,

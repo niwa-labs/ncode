@@ -13,20 +13,21 @@
   "files": [
     {
       "path": "autocomplete.ts",
-      "currentSha256": "e18a02778ea3d6cfb3b5465132eca96c9c19a50e181cb4d19dc86217616a48ca",
+      "currentSha256": "03044e5d0fa90bffd1963b3f200dd013a00be0de677d61539ec563f5abadff34",
       "changeIds": [
         "L016",
         "L018",
         "L030",
-        "L032"
+        "L032",
+        "L053"
       ],
       "upstreamCommit": "b37ebb7f22ec1a8fbf882366dc20ae6d6010a6e2",
-      "reason": "Contain fd child stdout and stderr stream failures at the autocomplete owner and order nested matches after shallower same-score matches. 提供方通过上下文回调控制自动触发，并通过 applyOnEnter 控制 Enter 是否填入候选。 命令参数候选标记阶段，接受命令后续查参数，并隔离参数回调失败。",
-      "behaviorImpact": "A failed background file-autocomplete scan returns no suggestions while the active MCode session remains usable, and direct paths remain visible when recursive results are abundant. Shell 补全只由 Tab 打开，菜单内输入继续过滤；Enter 执行当前输入，Tab 填入选中项。其他提供方沿用默认行为。 带参数候选的命令支持连续补全，参数 Enter 仅填入，Esc 保留草稿；无参数命令保持原行为。"
+      "reason": "Contain fd child stdout and stderr stream failures at the autocomplete owner and order nested matches after shallower same-score matches. 提供方通过上下文回调控制自动触发，并通过 applyOnEnter 控制 Enter 是否填入候选。 命令参数候选标记阶段与显式 submitOnEnter 属性，接受命令后续查参数，并隔离参数回调失败。",
+      "behaviorImpact": "A failed background file-autocomplete scan returns no suggestions while the active MCode session remains usable, and direct paths remain visible when recursive results are abundant. Shell 补全只由 Tab 打开，菜单内输入继续过滤；Enter 执行当前输入，Tab 填入选中项。其他提供方沿用默认行为。 带参数候选的命令支持连续补全，显式声明 submitOnEnter 的命令在命令阶段 Enter 直接提交，其余命令 Enter 续查参数，参数阶段 Enter 仅填入，Esc 保留草稿；无参数命令保持原行为。"
     },
     {
       "path": "components/editor.ts",
-      "currentSha256": "65aa7feb83e3d2c07d3fc04fc3c06ea69904b40aa665886377b91023214667fb",
+      "currentSha256": "5f27e28726d4de41d2d64424c866f0661ed3fa56147d29df4a698a3c4575ae00",
       "changeIds": [
         "L005",
         "L009",
@@ -34,10 +35,11 @@
         "L030",
         "L032",
         "L042",
-        "L049"
+        "L049",
+        "L053"
       ],
-      "reason": "Preserve product history metadata through a generic text transform and draft extension state. Keep strict TypeScript fixes and add the smallest generic snapshot, paste, telemetry, programmatic submission, undo-extension and empty-placeholder hooks needed by the MCode product wrapper. 提供方通过上下文回调控制自动触发，并通过 applyOnEnter 控制 Enter 是否填入候选。 强制补全上下文失效时立即取消请求并清空菜单。 支持单帧 placeholder 覆盖，由 Editor 统一保留 padding、可见光标和 IME 定位标记。 命令参数候选标记阶段，接受命令后续查参数，并隔离参数回调失败。 Backport Pi #12312 and #12370 while preserving typed command menus and transport history.",
-      "behaviorImpact": "MCode Draft, attachment, product-level submission-intent and empty-input guidance semantics use the canonical Pi Editor cursor, width, padding, history, undo, paste-marker and autocomplete behavior. Shell 补全只由 Tab 打开，菜单内输入继续过滤；Enter 执行当前输入，Tab 填入选中项。其他提供方沿用默认行为。 删除 Shell 标记或命令名前缀后立即关闭候选；已取消请求的延迟结果无法恢复旧菜单。 带参数候选的命令支持连续补全，参数 Enter 仅填入，Esc 保留草稿；无参数命令保持原行为。 Absolute path completion keeps the prompt in the editor, and repeated prompt entries move to the front."
+      "reason": "Preserve product history metadata through a generic text transform and draft extension state. Keep strict TypeScript fixes and add the smallest generic snapshot, paste, telemetry, programmatic submission, undo-extension and empty-placeholder hooks needed by the MCode product wrapper. 提供方通过上下文回调控制自动触发，并通过 applyOnEnter 控制 Enter 是否填入候选。 强制补全上下文失效时立即取消请求并清空菜单。 支持单帧 placeholder 覆盖，由 Editor 统一保留 padding、可见光标和 IME 定位标记。 命令参数候选标记阶段，Tab 续查参数，Enter 仅对显式声明 submitOnEnter 的命令直接提交，并隔离参数回调失败。 Backport Pi #12312 and #12370 while preserving typed command menus and transport history.",
+      "behaviorImpact": "MCode Draft, attachment, product-level submission-intent and empty-input guidance semantics use the canonical Pi Editor cursor, width, padding, history, undo, paste-marker and autocomplete behavior. Shell 补全只由 Tab 打开，菜单内输入继续过滤；Enter 执行当前输入，Tab 填入选中项。其他提供方沿用默认行为。 删除 Shell 标记或命令名前缀后立即关闭候选；已取消请求的延迟结果无法恢复旧菜单。 带参数候选的命令支持连续补全，显式声明 submitOnEnter 的命令在命令阶段 Enter 直接提交，其余命令 Enter 续查参数，参数阶段 Enter 仅填入，Esc 保留草稿；无参数命令保持原行为。 Absolute path completion keeps the prompt in the editor, and repeated prompt entries move to the front."
     },
     {
       "path": "components/input.ts",

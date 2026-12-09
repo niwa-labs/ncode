@@ -56,6 +56,7 @@ export interface ProcessRestartRecoveryEntry {
 interface TurnInputMetadata {
   readonly attachmentCount: number;
   readonly hasContent: boolean;
+  readonly source?: string;
 }
 
 export interface AdmitTurnInput extends TurnAdmissionCandidate {
@@ -151,7 +152,11 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
    * Fails applicable accepted work and removes every lock owned by an older
    * process. Session deletion is process-local and is never resumed here.
    */
-  recoverProcessRestart(input: { readonly processStartedAtMs: number }): Promise<{
+  recoverProcessRestart(input: {
+    readonly processStartedAtMs: number;
+    /** Limits exact liveness recovery to durable Session-owner candidates. */
+    readonly sessionIds?: readonly string[];
+  }): Promise<{
     readonly recovered: readonly ProcessRestartRecoveryEntry[];
     readonly liveSessionIds?: readonly string[];
     readonly pendingDeletionSessionIds?: readonly string[];
@@ -167,6 +172,8 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
       }
     | undefined
   >;
+  /** Start of the immediately preceding admitted Turn, ordered by the durable sequence. */
+  findPreviousTurnStartedAt(sessionId: string, turnId: string): Promise<number | undefined>;
   /** Latest durable Turn clock used to reject stale process-local idle decisions. */
   findLatestTurnActivity(sessionId: string, turnId?: string): Promise<
     | {
@@ -176,6 +183,15 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
         readonly outcome?: 'completed' | 'failed' | 'aborted';
         readonly failureReason?: string;
         readonly activityAtMs: number;
+      }
+    | undefined
+  >;
+  /** Latest durable execution Turn (`busyReason = 'turn'`), excluding standalone compactions. */
+  findLatestExecutionTurn(sessionId: string): Promise<
+    | {
+        readonly turnId: string;
+        readonly acceptedAtMs: number;
+        readonly completedAtMs?: number;
       }
     | undefined
   >;
@@ -211,12 +227,12 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
     readonly ownershipClaimId: string;
     readonly sessionEndClaimId: string;
   }): Promise<boolean>;
-  /** Durable producer receipt for opt-in active-turn steering. */
+  /** Durable producer receipt shared by steering and activation. */
   findSteeringReceipt(input: {
     readonly sessionId: string;
     readonly clientRequestId: string;
   }): Promise<TurnIngressReceipt | undefined>;
-  /** Binds an opt-in producer receipt to the exact still-accepted active Turn. */
+  /** Binds a producer receipt to the exact still-accepted active Turn. */
   reserveSteeringReceipt(input: {
     readonly sessionId: string;
     readonly clientRequestId: string;
@@ -234,6 +250,7 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
   findClientRequestBindings(input: {
     readonly sessionId: string;
     readonly clientRequestIds: readonly string[];
+    readonly clientRequestIdPrefix?: string;
   }): Promise<readonly TurnClientRequestBinding[]>;
   /** Revokes a pre-controller activation whose admission hook rejected synchronously. */
   revokeAdmission(input: {
@@ -247,11 +264,8 @@ export interface TurnRepository extends QueueClaimAcceptanceLookup, SessionMaint
   ): Promise<Exclude<SessionDeletionState, { status: 'not-started' }>>;
   readSessionDeletion(sessionId: string): Promise<SessionDeletionState>;
   /**
-   * Gives back the lock a Session deletion took over before its cleanup ran: a
-   * Turn, compaction or maintenance lock that entered deletion gets its kind
-   * back. Returns the state after that, so `not-started` means the Session is
-   * no longer deleting; a plain deletion fence is not a taken-over lock and
-   * stays.
+   * Hands a fence that is still waiting for its Turn, compaction or maintenance owner back to that
+   * owner. A quiescent fence stays because Session cleanup may already have started under it.
    */
   abandonSessionDeletion(sessionId: string): Promise<SessionDeletionState>;
   isSessionDeleting(sessionId: string): Promise<boolean>;

@@ -13,13 +13,12 @@ import {
 import {
   ConfigFileError,
   DEFAULT_MODEL_PRESETS,
-  currentBetaResolutionContext,
   getRuntimeBuildEnv,
   getRuntimePresetKey,
   getRuntimeRegion,
   readExplicitBetaFeatureFromFile,
   readTelemetryConsent,
-  resolveBetaFeature,
+  resolveEffectivePtc,
   resolveModelAvailability,
 } from '@mavis/config';
 import {
@@ -113,6 +112,18 @@ export interface CreateTuiRuntimeOptions {
    * locally with persisted job execution quarantined, without spawning a daemon.
    */
   managementSurface?: boolean;
+  /**
+   * `--ptc` (true) or `--no-ptc` (false): new Sessions in this process take this tool call
+   * mode regardless of `beta.ptc`. Held in memory only; config.yaml is never rewritten by it.
+   */
+  ptcLaunchOverride?: boolean;
+  /**
+   * The interactive TUI and `mcode exec`: PTC (`beta.ptc`) and its saved scripts and session
+   * store (`beta.ptcScripts`, `beta.ptcStore`) default to on in every build, the public
+   * production build included. A value written in config.yaml still wins, so `false` turns
+   * each one off. Other surfaces (ACP, app-server) keep the build default.
+   */
+  ptcDefaultOn?: boolean;
   observability?: TuiObservability;
   permissionMode?: NonNullable<LocalRuntimeConfig['permissionMode']>;
   /**
@@ -125,8 +136,6 @@ export interface CreateTuiRuntimeOptions {
   contextMode?: McodeContextMode;
   contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
   stages?: import('@mavis/protocol/local').StageTrackingMode;
-  /** Process-level `--ptc` override: enables `beta.runCode` without mutating `config.yaml`. */
-  ptcLaunchOverride?: boolean;
   lane?: string;
   /**
    * Explicit `--profile <name>` (opus 2026-11-01, правка 4): reaches
@@ -153,7 +162,9 @@ export interface CreateTuiRuntimeDependencies {
   readAuthContext?: (dataDir: string, scope: CliAuthScope) => LocalRuntimeAuthContext | undefined;
   importSharedAuthContext?: typeof importSharedCliAuthContext;
   createLogging?: (dataDir: string) => TuiRuntimeLogging;
-  createBrowserProvider?: typeof createTuiBrowserProvider;
+  createBrowserProvider?: (
+    ...args: Parameters<typeof createTuiBrowserProvider>
+  ) => TuiBrowserProvider | undefined | Promise<TuiBrowserProvider | undefined>;
   readExplicitBetaFeature?: typeof readExplicitBetaFeatureFromFile;
   createObservability?: typeof createTuiObservability;
   renewAccessToken?: (client: TuiMatrixAccountClient) => Promise<string | undefined>;
@@ -242,8 +253,7 @@ export async function createTuiRuntime(
   // the more specific statement of intent for this invocation. An INVALID
   // env value still throws (the config package's fail-closed contract).
   const cliServerMode = options.noDaemon === true ? 'off' : resolveTuiServerMode();
-  let ptcProcessOverride: boolean | undefined =
-    options.ptcLaunchOverride === true ? true : undefined;
+  let ptcProcessOverride: boolean | undefined = options.ptcLaunchOverride;
   if (options.noDaemon === true) {
     const raw = process.env['MCODE_SERVER_MODE']?.trim();
     if (raw !== undefined && raw !== '' && raw !== 'off') {
@@ -295,6 +305,12 @@ export async function createTuiRuntime(
     dependencies.readExplicitBetaFeature ?? readExplicitBetaFeatureFromFile,
   );
   let warnedDefaultModelFallback = false;
+  const ptcSubfeatureDefaults = options.ptcDefaultOn
+    ? readPtcSubfeatureDefaults(
+        configPath,
+        dependencies.readExplicitBetaFeature ?? readExplicitBetaFeatureFromFile,
+      )
+    : undefined;
   const getConfig = (): LocalRuntimeConfig => {
     const rawConfig = getSourceConfig();
     const fallback = applyDefaultModelFallback
@@ -311,9 +327,14 @@ export async function createTuiRuntime(
     const config = fallback ?? rawConfig;
     return {
       ...config,
+      ...(options.ptcDefaultOn ? { ptcSurfaceDefault: true } : {}),
       beta: {
         ...config.beta,
         browserUseTooling: browserUseToolingEnabled,
+        // `beta.ptc` is re-read on every call so the /settings switch applies to the next Session;
+        // the two subfeatures are read once, like the Runtime itself reads them at startup.
+        ...(options.ptcDefaultOn && config.explicitPtc === undefined ? { ptc: true } : {}),
+        ...ptcSubfeatureDefaults,
       },
     };
   };
@@ -772,7 +793,7 @@ export async function createTuiRuntime(
   // the one intentional override of that: it IS the user asking.
   try {
     if (serverMode === 'off') {
-      browserProvider = (dependencies.createBrowserProvider ?? createTuiBrowserProvider)(
+      browserProvider = await (dependencies.createBrowserProvider ?? createTuiBrowserProvider)(
         options.dataDir,
         getConfig(),
       );
@@ -830,16 +851,12 @@ export async function createTuiRuntime(
           : {}),
         workspaceDir: options.workspaceDir,
         observability,
-        ...(options.ptcLaunchOverride
+        ...(options.ptcLaunchOverride !== undefined
           ? {
-              ptcLaunchOverride: true,
-              // The source config, re-read after each write, never carries the override.
-              readSavedPtc: () =>
-                resolveBetaFeature(
-                  'ptc',
-                  getSourceConfig().beta?.ptc,
-                  currentBetaResolutionContext(),
-                ),
+              ptcLaunchOverride: options.ptcLaunchOverride,
+              // Re-read after each write and never carries the override; an unset value
+              // follows this surface's default.
+              readSavedPtc: () => resolveEffectivePtc(getConfig()).mode === 'ptc',
             }
           : {}),
         ...(options.contextMode ? { contextMode: options.contextMode } : {}),
@@ -917,8 +934,10 @@ export async function createTuiRuntime(
       ...(serverMode === 'off'
         ? {
             getPtcMode: () => ({
-              enabled: ptcProcessOverride ?? getConfig().beta?.runCode === true,
-              launchOverride: options.ptcLaunchOverride === true,
+              enabled:
+                ptcProcessOverride ??
+                (getConfig().beta?.runCode === true || getConfig().beta?.ptc === true),
+              launchOverride: options.ptcLaunchOverride !== undefined,
             }),
             setPtcMode: (enabled: boolean, sessionId?: string) => {
               ptcProcessOverride = enabled;
@@ -1078,6 +1097,31 @@ function readBrowserUseToolingEnabled(
       (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
     );
   }
+}
+
+/**
+ * `beta.ptcScripts` and `beta.ptcStore` for a surface that defaults PTC on: on unless config.yaml
+ * sets them. A missing config.yaml means unset; an unreadable or invalid one keeps the build
+ * default, and startup rejects that config anyway.
+ */
+function readPtcSubfeatureDefaults(
+  configPath: string,
+  readFeature: typeof readExplicitBetaFeatureFromFile,
+): { ptcScripts?: true; ptcStore?: true } {
+  const defaults: { ptcScripts?: true; ptcStore?: true } = {};
+  for (const feature of ['ptcScripts', 'ptcStore'] as const) {
+    try {
+      if (readFeature(configPath, feature) === undefined) defaults[feature] = true;
+    } catch (error) {
+      if (
+        error instanceof ConfigFileError &&
+        (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+      ) {
+        defaults[feature] = true;
+      }
+    }
+  }
+  return defaults;
 }
 
 function usesLegacyAuthTestHarness(dependencies: CreateTuiRuntimeDependencies): boolean {

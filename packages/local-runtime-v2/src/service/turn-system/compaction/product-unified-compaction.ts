@@ -1,6 +1,6 @@
 import type { ContextOperationStore } from './context-operation-store.js';
 import { withRequestReceipts } from './request-receipts.js';
-import { captureContextDomainState } from './algorithm/checkpoint-format.js';
+import { captureContextDomainState } from '../../../../../harness/src/compaction/algorithm/checkpoint-format.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '@mavis/logging';
@@ -27,13 +27,13 @@ import type { SchedulerAppendAttempt, SchedulerAttemptSnapshot } from '@mavis/co
 import { createUnifiedCompactionComposition } from './unified-compaction-composition.js';
 import type { UnifiedCompactionComposition } from './unified-compaction-composition.js';
 import type { WireCompactionCheckpoint } from './context-wire.js';
-import type { CanonicalHistoryMessage } from '../agent-host/history/contracts.js';
+import type { CanonicalHistoryMessage } from '@mavis/harness/compaction';
 import type {
   AgentExecutionSnapshot,
   AgentExecutionSource,
 } from '../agent-host/preparation/contracts.js';
 import type { ProductionAgentPreparation } from '../production-composition.js';
-import { readSessionAgentExecutionSnapshot } from '../agent-host/preparation/session-agent-execution-snapshot.js';
+import { readSessionAgentExecutionSnapshot } from '@mavis/harness';
 import type { SessionRecord } from '../../session-system/index.js';
 
 /**

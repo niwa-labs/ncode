@@ -46,6 +46,7 @@ describe('no-builtin-tools CLI wiring', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
       false,
       true,
     );
@@ -112,6 +113,7 @@ describe('no-builtin-tools CLI wiring', () => {
         shutdownRuntime: async () => {},
         serve: (async () => {}) as never,
       },
+      undefined,
       undefined,
       undefined,
       undefined,

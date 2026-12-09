@@ -25,27 +25,31 @@ import {
   type TurnContextWire,
   type WireCompactionBarrier,
 } from '../../src/service/turn-system/compaction/context-wire.js';
-import { AutomaticContextCompactor } from '../../src/service/turn-system/compaction/automatic-context-compactor.js';
-import { ContextUsageAnchorState } from '../../src/service/turn-system/compaction/execution/usage-anchor.js';
+import {
+  AutomaticContextCompactor,
+  ContextUsageAnchorState,
+  type CanonicalHistoryMessage,
+} from '@mavis/harness/compaction';
+import {
+  createLlmContextOverflowRecovery,
+  type AgentEventContext,
+  type ContextCompactionObservation,
+} from '@mavis/harness';
 import {
   createAutomaticContextCompactionHook,
   ContextCompactionAttemptFactory,
   type AgentHostCompactionHookDependencies,
-} from '../../src/service/turn-system/agent-host/compaction/context-compaction.js';
+} from '../../../harness/src/agent-host/compaction/context-compaction.js';
 import {
   AgentHostCompactionExecutor,
   type AgentHostCompactionExecutorDependencies,
-} from '../../src/service/turn-system/agent-host/compaction/agent-host-compaction-executor.js';
-import type { ContextCompactionObservation } from '../../src/service/turn-system/agent-host/compaction/contracts.js';
+} from '../../../harness/src/agent-host/compaction/agent-host-compaction-executor.js';
 import { createTurnController } from '../../src/service/turn-system/execution/turn-controller/turn.controller.js';
 import {
   contextWireMessages,
   type PiBeforeLlmCallHookDecision,
 } from '@mavis/agent-core/pi-turn-runner';
-import { createLlmContextOverflowRecovery } from '../../src/service/turn-system/agent-host/execution/llm-overflow-recovery.js';
-import type { AgentEventContext } from '../../src/service/turn-system/agent-host/events/contracts.js';
 import type { AgentExecutionSource } from '../../src/service/turn-system/agent-host/preparation/contracts.js';
-import type { CanonicalHistoryMessage } from '../../src/service/turn-system/agent-host/history/contracts.js';
 import type { ProductionAgentPreparation } from '../../src/service/turn-system/production-composition.js';
 import type { SessionRecord } from '../../src/service/session-system/index.js';
 

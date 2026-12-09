@@ -14,20 +14,20 @@ import {
   pluginAgentKey,
   type AgentHostTurnCapabilityView,
   type AgentHostTurnPluginAgent,
-} from '../../../src/service/turn-system/agent-host/assembly/turn-capability-lifecycle.js';
-import { LocalTurnPermissionGate } from '../../../src/service/turn-system/agent-host/runner/policy/local-turn-permission-gate.js';
+} from '@mavis/harness';
+import { LocalTurnPermissionGate } from '../../../../harness/src/agent-host/runner/policy/local-turn-permission-gate.js';
+import { pluginReadGrantSources } from '../../../src/service/turn-system/runtime/plugin-grant-sources.js';
 import {
   MAX_LINEAGE_DEPTH,
   backgroundTaskOutputGrantSource,
   compactionSnapshotGrantSource,
-  createPluginReadableGrantSources,
   createSessionReadableGrantResolver,
   pluginAgentPackageGrantSource,
-  pluginSkillsGrantSource,
+  pluginSkillGrantSource,
   runtimeWorkspaceGrantSource,
   toolOutputGrantSource,
-  type SessionReadableGrantLineageNode,
-} from '../../../src/service/turn-system/agent-host/runner/policy/session-readable-grants.js';
+  type SessionReadableGrantSessionView,
+} from '../../../src/service/turn-system/runtime/session-readable-grants.js';
 
 function capabilityView(
   overrides: Partial<AgentHostTurnCapabilityView> = {},
@@ -63,7 +63,7 @@ describe('session readable grants', () => {
   describe('lineage BFS', () => {
     it('walks parentSessionId up to MAX_LINEAGE_DEPTH (8) and stops before depth 9', async () => {
       // Build chain s0 -> s1 -> ... -> s10 (s8 is depth 8, s9 is depth 9).
-      const nodes = new Map<string, SessionReadableGrantLineageNode>();
+      const nodes = new Map<string, SessionReadableGrantSessionView>();
       for (let i = 0; i < 10; i++) {
         nodes.set(`s${i}`, { parentSessionId: `s${i + 1}` });
       }
@@ -73,8 +73,8 @@ describe('session readable grants', () => {
         loadSession,
         sources: [
           {
-            kind: 'capture',
-            resolve: (lineage) => {
+            kind: 'tool-outputs',
+            resolve: ({ lineage }) => {
               seenLineage = lineage;
               return lineage.map((id) => `/grants/${id}`);
             },
@@ -91,7 +91,7 @@ describe('session readable grants', () => {
     });
 
     it('guards against self-cycles, mutual cycles, and diamond graphs', async () => {
-      const nodes = new Map<string, SessionReadableGrantLineageNode>([
+      const nodes = new Map<string, SessionReadableGrantSessionView>([
         ['child', { parentSessionId: 'mid-a', sideChatOrigin: { mainSessionId: 'mid-b' } }],
         ['mid-a', { parentSessionId: 'root', sideChatOrigin: { mainSessionId: 'child' } }],
         ['mid-b', { parentSessionId: 'root', sideChatOrigin: { mainSessionId: 'mid-b' } }],
@@ -103,8 +103,8 @@ describe('session readable grants', () => {
         loadSession,
         sources: [
           {
-            kind: 'capture',
-            resolve: (lineage) => {
+            kind: 'tool-outputs',
+            resolve: ({ lineage }) => {
               seenLineage = lineage;
               return [];
             },
@@ -118,14 +118,14 @@ describe('session readable grants', () => {
     });
 
     it('follows sideChatOrigin.mainSessionId as part of the session lineage', async () => {
-      const nodes = new Map<string, SessionReadableGrantLineageNode>([
+      const nodes = new Map<string, SessionReadableGrantSessionView>([
         ['side-1', { sideChatOrigin: { mainSessionId: 'main-1' } }],
         ['main-1', { parentSessionId: 'root-1' }],
       ]);
       const resolve = createSessionReadableGrantResolver({
         loadSession: async (id) => nodes.get(id),
         sources: [
-          pluginSkillsGrantSource({
+          pluginSkillGrantSource({
             capturedSkills: (id) =>
               id === 'main-1'
                 ? [{ location: '/data/v2/plugins/docs/skills/guide/SKILL.md' }]
@@ -144,13 +144,13 @@ describe('session readable grants', () => {
         logger: { warn },
         sources: [
           {
-            kind: 'broken-source',
+            kind: 'session-attachments',
             resolve: async () => {
               throw new Error('storage timeout');
             },
           },
           {
-            kind: 'healthy-source',
+            kind: 'tool-outputs',
             resolve: () => ['/data/v2/plugins/ok', '   ', '/data/v2/plugins/ok'],
           },
         ],
@@ -161,7 +161,7 @@ describe('session readable grants', () => {
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({
           session_id: 'sess-1',
-          source: 'broken-source',
+          grant_kind: 'session-attachments',
           error: 'storage timeout',
         }),
         'permission.session_readable_grant_source_failed',
@@ -169,10 +169,10 @@ describe('session readable grants', () => {
     });
   });
 
-  describe('pluginSkillsGrantSource', () => {
+  describe('pluginSkillGrantSource', () => {
     it('maps each captured skill location to dirname(location) and skips blank locations', async () => {
       const skillFile = path.join('/data', 'v2', 'plugins', 'alpha', 'skills', 'lint', 'SKILL.md');
-      const source = pluginSkillsGrantSource({
+      const source = pluginSkillGrantSource({
         capturedSkills: (sessionId) =>
           sessionId === 'sess-1'
             ? [{ location: skillFile }, { location: '   ' }]
@@ -180,7 +180,9 @@ describe('session readable grants', () => {
       });
 
       expect(source.kind).toBe('plugin-skills');
-      expect(await source.resolve(['sess-1', 'parent-1'])).toEqual([path.dirname(skillFile)]);
+      expect(
+        await source.resolve({ sessionId: 'sess-1', lineage: ['sess-1', 'parent-1'] }),
+      ).toEqual([path.dirname(skillFile)]);
     });
   });
 
@@ -209,7 +211,9 @@ describe('session readable grants', () => {
 
       expect(source.kind).toBe('plugin-agent-package');
       expect(pluginAgentKey(' \uFF21CME:reviewer ')).toBe('acme:reviewer');
-      await expect(source.resolve(['child'])).resolves.toEqual(['/data/v2/plugins/acme-v1']);
+      await expect(source.resolve({ sessionId: 'child', lineage: ['child'] })).resolves.toEqual([
+        '/data/v2/plugins/acme-v1',
+      ]);
     });
 
     it('grants nothing when packageDigest differs, scopedName differs, or plugin is unloaded', async () => {
@@ -221,9 +225,11 @@ describe('session readable grants', () => {
             pluginRoot: '/data/v2/plugins/acme-new',
           }),
         ],
-        pluginAgentOf: () => ({ scopedName: 'acme:reviewer', packageDigest: 'sha256-old' }),
+        pluginAgentOf: async () => ({ scopedName: 'acme:reviewer', packageDigest: 'sha256-old' }),
       });
-      await expect(digestMismatch.resolve(['child'])).resolves.toEqual([]);
+      await expect(
+        digestMismatch.resolve({ sessionId: 'child', lineage: ['child'] }),
+      ).resolves.toEqual([]);
 
       const nameMismatch = pluginAgentPackageGrantSource({
         capturedAgents: () => [
@@ -233,22 +239,26 @@ describe('session readable grants', () => {
             pluginRoot: '/data/v2/plugins/acme',
           }),
         ],
-        pluginAgentOf: () => ({ scopedName: 'acme:reviewer', packageDigest: 'sha256-same' }),
+        pluginAgentOf: async () => ({ scopedName: 'acme:reviewer', packageDigest: 'sha256-same' }),
       });
-      await expect(nameMismatch.resolve(['child'])).resolves.toEqual([]);
+      await expect(
+        nameMismatch.resolve({ sessionId: 'child', lineage: ['child'] }),
+      ).resolves.toEqual([]);
 
       const unloaded = pluginAgentPackageGrantSource({
         capturedAgents: () => [],
-        pluginAgentOf: () => ({ scopedName: 'acme:reviewer', packageDigest: 'sha256-same' }),
+        pluginAgentOf: async () => ({ scopedName: 'acme:reviewer', packageDigest: 'sha256-same' }),
       });
-      await expect(unloaded.resolve(['child'])).resolves.toEqual([]);
+      await expect(unloaded.resolve({ sessionId: 'child', lineage: ['child'] })).resolves.toEqual(
+        [],
+      );
     });
   });
 
-  describe('AgentHostTurnCapabilityLifecycle.capturedCapabilities & createPluginReadableGrantSources', () => {
-    it('returns [] from createPluginReadableGrantSources when turnCapabilities is absent', () => {
+  describe('AgentHostTurnCapabilityLifecycle.capturedCapabilities & pluginReadGrantSources', () => {
+    it('returns [] from pluginReadGrantSources when turnCapabilities is absent', () => {
       expect(
-        createPluginReadableGrantSources(undefined, {
+        pluginReadGrantSources(undefined, {
           getSessionAgentDefinition: async () => undefined,
         }),
       ).toEqual([]);
@@ -312,7 +322,7 @@ describe('session readable grants', () => {
           project: { workspaceDir: '/workspace', isDefaultWorkspace: false },
         },
       };
-      const sources = createPluginReadableGrantSources(lifecycle, {
+      const sources = pluginReadGrantSources(lifecycle, {
         getSessionAgentDefinition: async (id) => (id === 'child-1' ? definition : undefined),
       });
       const resolve = createSessionReadableGrantResolver({
@@ -518,7 +528,9 @@ describe('session readable grants', () => {
         listTaskIds: () => ['task_1'],
         platform: 'darwin',
       });
-      await expect(relativeSource.resolve(['parent'])).resolves.toEqual([]);
+      await expect(
+        relativeSource.resolve({ sessionId: 'parent', lineage: ['parent'] }),
+      ).resolves.toEqual([]);
     });
 
     it('allows read/grep on own exact output.log across modes while keeping other sessions, siblings, symlinks, and auth blocked (TLS-2)', async () => {

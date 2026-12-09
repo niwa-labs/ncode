@@ -599,9 +599,7 @@ describe('withLLMRetry', () => {
       expectedMessage: 'LLM provider authentication failed',
     },
     {
-      // 502/503/504 are retryable availability statuses, so the terminal-final
-      // fixture uses 500 — a mid-processing fault that stays fail-closed.
-      finalError: '[Error] 500 upstream exploded',
+      finalError: '500 upstream error (invalid_argument): There is an issue with this request',
       expectedReason: 'server_error',
       expectedCode: LLM_ERROR_CODES.LLM_UPSTREAM_ERROR,
       expectedMessage: 'LLM provider request failed',
@@ -1153,7 +1151,7 @@ describe('withLLMRetry', () => {
     expect(attempts).toBe(1);
     expect(sleep).not.toHaveBeenCalled();
     expect(observed).toMatchObject([
-      { status: 'exhausted', retryAttempt: 0, requestAttempt: 1 },
+      { status: 'exhausted', retryAttempt: 0, requestAttempt: 1, exhaustedReason: 'window_expired' },
     ]);
   });
 
@@ -1454,7 +1452,7 @@ describe('withLLMRetry', () => {
     expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual([7_000]);
   });
 
-  it('honors a bounded Retry-After response header', async () => {
+  it('honors a bounded Retry-After response header up to the server Retry-After cap', async () => {
     let attempts = 0;
     const sleep = vi.fn(async () => {});
     const inner = (async (model, _context, options) => {
@@ -1473,7 +1471,7 @@ describe('withLLMRetry', () => {
     const result = await wrapped(fakeModel(), CONTEXT, {});
     await collectEvents(result);
 
-    expect(sleep).toHaveBeenCalledWith(30_000, undefined);
+    expect(sleep).toHaveBeenCalledWith(120_000, undefined);
   });
 
   it('waits out a refusal cool-down the 429 names before each retry', async () => {
@@ -2712,9 +2710,17 @@ describe("backoff hints from the provider error", () => {
     expect(delays).toEqual([20_000]);
   });
 
-  it("ignores text that only resembles a cooldown", async () => {
+  it("honors a generic retry-after hint in the provider error body", async () => {
     const delays = await retryDelays(async () =>
       errorStream("[Error] 429 cooling down, retry after 12s"),
+    );
+
+    expect(delays).toEqual([12_000]);
+  });
+
+  it("ignores text that only resembles a cooldown", async () => {
+    const delays = await retryDelays(async () =>
+      errorStream("[Error] 429 cooling down, wait 12s"),
     );
 
     expect(delays).toEqual([2_500]);
@@ -3675,7 +3681,7 @@ describe('unified backoff', () => {
     ['fake-provider', '[Error] 429 Too Many Requests', 'rate_limited'],
     ['fake-provider', '[Error] 529 overloaded', 'overloaded'],
     ['fake-provider', 'net::ERR_SSL_BAD_RECORD_MAC_ALERT', 'network'],
-    ['custom_provider:work', '502 Bad Gateway', 'network'],
+    ['custom_provider:work', '502 Bad Gateway', 'server_error'],
     ['custom_provider:work', '500 Internal Server Error', 'server_error'],
     ['custom_provider:work', '[Error] 400 Bad Request', 'bad_request'],
   ] as const)('backs off %s "%s" on the one schedule and keeps its reason', async (provider, message, reason) => {
@@ -3697,7 +3703,12 @@ describe('unified backoff', () => {
     expect(attempts).toBe(RETRIES + 1);
     expect(sleep.mock.calls.map(([delayMs]) => delayMs)).toEqual(ZERO_JITTER_DELAYS);
     expect(observed.find((event) => event.status === 'waiting')?.error?.reason).toBe(reason);
-    expect(observed.at(-1)).toMatchObject({ status: 'exhausted', retryAttempt: RETRIES, maxRetries: RETRIES });
+    expect(observed.at(-1)).toMatchObject({
+      status: 'exhausted',
+      retryAttempt: RETRIES,
+      maxRetries: RETRIES,
+      exhaustedReason: 'max_retries',
+    });
   });
 
   it('fits every wait inside the elapsed window at full jitter', async () => {

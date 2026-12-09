@@ -259,6 +259,14 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 - Pi #12109 with placement geometry needed by the overlay compositor. When a text panel intersects Kitty or iTerm2 image cells, omit that image from the composited frame. The underlying renderer can draw it when the overlay closes.
 - Evidence is in `tui-engine-local-deltas.test.ts` and the upstream overlay suite. Remove the adaptation when the engine baseline includes the fix.
 
+## L053: Explicit submitOnEnter command completion
+
+- Origin: upstream MCode `L044` (renumbered to `L053` in Ncode because `L044` is already assigned to terminal backpressure deferral).
+- Product contract: commands declaring `submitOnEnter` submit the bare command on Enter in the command menu while offering argument completion on Tab or space.
+- Minimal delta: `autocomplete.ts` carries `submitOnEnter` alongside `continueCompletion`; `components/editor.ts` submits bare commands when `submitOnEnter` is set.
+- Validation: `test/unit/tui-command-argument-autocomplete.test.ts` and upstream Editor/autocomplete suites.
+- Removal condition: migrate back when the pinned baseline supports equivalent candidate phases.
+
 ## Unnumbered local additions
 
 Entries without an `L0xx` id. The numbered registry tracks deltas against upstream files; these

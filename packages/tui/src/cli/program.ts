@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { formatComponentVersions } from '../application/build-marker.js';
-import { Command, InvalidArgumentError } from 'commander';
+import { Command, InvalidArgumentError, type Option } from 'commander';
 import type { MavisRegion } from '@mavis/config';
 import { parsePluginSelector } from '@mavis/shared';
 import { TuiContributionRegistry } from '../contributions/index.js';
@@ -11,10 +11,13 @@ import {
   applyExecReviewCliContract,
   applyInteractiveCliContract,
   applyProfileCliOption,
+  applyPtcCliOptions,
   CONTEXT_MODE_OPTION_DESCRIPTION,
+  inheritProfileOption,
+  inheritPtcOption,
   parseContextStrategyCliOption,
   parseStagesCliOption,
-  PTC_OPTION_DESCRIPTION,
+  rejectUnsupportedProfileOption,
   resolveInteractiveLaunchRequest,
   STAGES_OPTION_DESCRIPTION,
   type ContextStrategyCliValue,
@@ -33,6 +36,7 @@ import {
 } from '../provider/contract.js';
 import type { McodePluginCliRequest, McodePluginMarketplace } from '../plugin/contract.js';
 import { resolveTuiManagedBackendLane } from './environment.js';
+import { setSelectedTuiCliProfile } from '../runtime/data-dir.js';
 import {
   applySystemPromptCliOptions,
   inheritSystemPromptOptions,
@@ -64,11 +68,11 @@ export interface CreateTuiProgramOptions {
   runAcp?: (
     lane?: string,
     systemPromptOverrides?: SystemPromptOverrides,
+    ptc?: boolean,
     profile?: string,
     noDaemon?: boolean,
     noBuiltinTools?: boolean,
     sessionMcpOnly?: boolean,
-    ptc?: boolean,
     contextStrategy?: ContextStrategyCliValue,
     stages?: StageTrackingCliValue,
   ) => Promise<void>;
@@ -89,6 +93,7 @@ export interface CreateTuiProgramOptions {
   exposeManagedBackendLane?: boolean;
   /** False in a package without the advisor (`beta.advisor`): `--advisor` is not registered. */
   exposeAdvisor?: boolean;
+  exposeBunny?: boolean;
   resolveLane?: typeof resolveTuiManagedBackendLane;
   allowStartupEnvironmentSelection?: boolean;
   commandContributions?: readonly TuiCliCommandContribution[];
@@ -96,6 +101,7 @@ export interface CreateTuiProgramOptions {
 
 export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   let activeLane: string | undefined;
+  let activeProfile: string | undefined;
   const withLane = <T extends object>(request: T): T & { lane?: string } => ({
     ...request,
     ...(activeLane ? { lane: activeLane } : {}),
@@ -130,6 +136,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       allowStartupEnvironmentSelection: options.allowStartupEnvironmentSelection,
       exposeManagedBackendLane: options.exposeManagedBackendLane,
       exposeAdvisor: options.exposeAdvisor,
+      exposeBunny: options.exposeBunny,
     },
   ).action((prompt: string | undefined, commandOptions: RawTuiInteractiveOptions) =>
     options.launchTui(withLane(resolveInteractiveLaunchRequest(prompt, commandOptions))),
@@ -143,7 +150,13 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     });
 
   program.hook('preAction', (_program, actionCommand) => {
+    if (actionCommand !== program && program.opts<RawTuiInteractiveOptions>().bunny) {
+      throw new Error('--bunny is only supported by the interactive TUI, not subcommands.');
+    }
     rejectUnsupportedSystemPromptOptions(actionCommand);
+    rejectUnsupportedProfileOption(actionCommand);
+    activeProfile = inheritProfileOption(actionCommand);
+    setSelectedTuiCliProfile(activeProfile);
     const rootOpts = program.opts<{ lane?: string; contextMode?: string; stages?: string }>();
     const actionOpts = actionCommand.opts<{ contextMode?: string; stages?: string }>();
     applyContextStrategyEnv({
@@ -152,13 +165,26 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     });
     activeLane = (options.resolveLane ?? resolveTuiManagedBackendLane)(rootOpts.lane);
   });
+  program.hook('postAction', () => {
+    setSelectedTuiCliProfile(undefined);
+  });
 
-  program
-    .command('init')
-    .description('Analyze the codebase and generate AGENTS.md with the Runtime init Skill')
+  applyProfileCliOption(
+    program
+      .command('init')
+      .description('Analyze the codebase and generate AGENTS.md with the Runtime init Skill'),
+  )
     .argument('[directory]', 'project directory', '.')
+    // Session Project resolution only accepts absolute workspace paths, so the
+    // default '.' and any relative directory must be resolved at the CLI boundary.
     .action((directory: string) =>
-      options.launchTui(withLane({ initialPrompt: '/init', workspaceDir: directory })),
+      options.launchTui(
+        withLane({
+          initialPrompt: '/init',
+          workspaceDir: resolve(directory),
+          ...(activeProfile !== undefined ? { profile: activeProfile } : {}),
+        }),
+      ),
     );
 
 
@@ -169,8 +195,13 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         contextMode?: ContextStrategyCliValue;
         stages?: StageTrackingCliValue;
       }>();
+      const ptc = inheritPtcOption(exec, commandOptions);
       const resolved = inheritSystemPromptOptions(exec, {
         ...commandOptions,
+        ...(ptc !== undefined ? { ptc } : {}),
+        ...(commandOptions.profile === undefined && activeProfile !== undefined
+          ? { profile: activeProfile }
+          : {}),
         ...(commandOptions.contextMode === undefined && rootOpts.contextMode !== undefined
           ? { contextMode: rootOpts.contextMode }
           : {}),
@@ -195,25 +226,32 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       : options.runExec(undefined, reviewOptions);
   });
 
-  const acp = applySystemPromptCliOptions(
-    program
-      .command('acp')
-      .description('Run NCode as an Agent Client Protocol server over stdio')
-      .option(
-        '--no-daemon',
-        'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
-      )
-      .option(
-        '--no-builtin-tools',
-        'disable every built-in tool; configured MCP servers remain (implies --no-daemon)',
-      )
-      .option(
-        '--session-mcp-only',
-        'connect only the MCP servers the client passes to the session (implies --no-daemon)',
-      )
-      .option('--context-mode <strategy>', CONTEXT_MODE_OPTION_DESCRIPTION, parseContextStrategyCliOption)
-      .option('--stages <mode>', STAGES_OPTION_DESCRIPTION, parseStagesCliOption)
-      .option('--ptc', PTC_OPTION_DESCRIPTION),
+  const acp = applyProfileCliOption(
+    applyPtcCliOptions(
+      applySystemPromptCliOptions(
+        program
+          .command('acp')
+          .description('Run NCode as an Agent Client Protocol server over stdio')
+          .option(
+            '--no-daemon',
+            'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
+          )
+          .option(
+            '--no-builtin-tools',
+            'disable every built-in tool; configured MCP servers remain (implies --no-daemon)',
+          )
+          .option(
+            '--session-mcp-only',
+            'connect only the MCP servers the client passes to the session (implies --no-daemon)',
+          )
+          .option(
+            '--context-mode <strategy>',
+            CONTEXT_MODE_OPTION_DESCRIPTION,
+            parseContextStrategyCliOption,
+          )
+          .option('--stages <mode>', STAGES_OPTION_DESCRIPTION, parseStagesCliOption),
+      ),
+    ),
   )
     .allowExcessArguments(false)
     .action(
@@ -237,30 +275,42 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         const systemPromptOverrides = resolveSystemPromptOverrides(
           inheritSystemPromptOptions(command, commandOptions),
         );
-        const profile = commandOptions.profile;
+        const ptc = inheritPtcOption(command, commandOptions);
+        const profile = activeProfile ?? commandOptions.profile;
         const noDaemon = commandOptions.daemon === false;
         const noBuiltinTools = commandOptions.builtinTools === false;
         const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
-        const ptc = commandOptions.ptc === true;
         const contextStrategy = commandOptions.contextMode ?? rootOpts.contextMode;
         const stages = commandOptions.stages ?? rootOpts.stages;
-        return runAcp(
-          activeLane,
-          systemPromptOverrides,
-          profile,
-          noDaemon,
-          noBuiltinTools,
-          sessionMcpOnly,
-          ptc,
-          contextStrategy,
-          stages,
-        );
+        if (
+          noDaemon ||
+          noBuiltinTools ||
+          sessionMcpOnly ||
+          contextStrategy !== undefined ||
+          stages !== undefined
+        ) {
+          return runAcp(
+            activeLane,
+            systemPromptOverrides,
+            ptc,
+            profile,
+            noDaemon,
+            noBuiltinTools,
+            sessionMcpOnly,
+            contextStrategy,
+            stages,
+          );
+        }
+        if (profile !== undefined) {
+          return runAcp(activeLane, systemPromptOverrides, ptc, profile);
+        }
+        if (ptc !== undefined) return runAcp(activeLane, systemPromptOverrides, ptc);
+        if (systemPromptOverrides) return runAcp(activeLane, systemPromptOverrides);
+        return activeLane ? runAcp(activeLane) : runAcp();
       },
     );
 
-  acp
-    .command('login')
-    .description('Sign in to use NCode Agent features')
+  applyProfileCliOption(acp.command('login').description('Sign in to use NCode Agent features'))
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .option('--no-browser', 'print the authorization URL without opening a browser')
     .allowExcessArguments(false)
@@ -270,19 +320,17 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             commandOptions.region,
             commandOptions.browser !== false,
             activeLane,
-            commandOptions.profile,
+            activeProfile ?? commandOptions.profile,
           )
         : options.runLogin(
             commandOptions.region,
             commandOptions.browser !== false,
             undefined,
-            commandOptions.profile,
+            activeProfile ?? commandOptions.profile,
           ),
     );
 
-  program
-    .command('login')
-    .description('Sign in to use NCode Agent features')
+  applyProfileCliOption(program.command('login').description('Sign in to use NCode Agent features'))
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .option('--no-browser', 'print the authorization URL without opening a browser')
     .allowExcessArguments(false)
@@ -292,23 +340,23 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             commandOptions.region,
             commandOptions.browser !== false,
             activeLane,
-            commandOptions.profile,
+            activeProfile ?? commandOptions.profile,
           )
         : options.runLogin(
             commandOptions.region,
             commandOptions.browser !== false,
             undefined,
-            commandOptions.profile,
+            activeProfile ?? commandOptions.profile,
           ),
     );
 
-  program
-    .command('logout')
-    .description('Sign out of the MiniMax account used by this CLI')
+  applyProfileCliOption(
+    program.command('logout').description('Sign out of the MiniMax account used by this CLI'),
+  )
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .allowExcessArguments(false)
     .action((commandOptions: { region?: MavisRegion; profile?: string }) =>
-      options.runLogout(commandOptions.region, commandOptions.profile),
+      options.runLogout(commandOptions.region, activeProfile ?? commandOptions.profile),
     );
 
   program
@@ -687,9 +735,10 @@ function resolveExecReviewOptions(exec: Command, review: Command): RawTuiExecOpt
     const name = option.attributeName();
     if (exec.getOptionValueSource(name) !== 'cli') continue;
     if (!supportedOptions.has(name)) {
-      review.error(`error: option '${option.long}' is not supported by 'exec review'`, {
-        code: 'commander.unknownOption',
-      });
+      review.error(
+        `error: option '${passedFlag(exec, option)}' is not supported by 'exec review'`,
+        { code: 'commander.unknownOption' },
+      );
     }
     // Prompt flags are resolved per slot by inheritSystemPromptOptions.
     if (SYSTEM_PROMPT_OPTION_NAMES.has(name)) continue;
@@ -816,4 +865,14 @@ function parsePositiveSafeInteger(value: string): number {
     throw new InvalidArgumentError('expected a positive safe integer');
   }
   return number;
+}
+
+function passedFlag(command: Command, option: Option): string | undefined {
+  const value = command.getOptionValue(option.attributeName());
+  const passed = command.options.find(
+    (candidate) =>
+      candidate.attributeName() === option.attributeName() &&
+      candidate.negate === (value === false),
+  );
+  return (passed ?? option).long;
 }

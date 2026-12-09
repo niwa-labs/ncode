@@ -57,8 +57,7 @@ export function isNiwaLabsSourceBuild(): boolean {
 export type McodePackageManagerInstallSource =
   'npm-global' | 'npm-prefix' | 'pnpm-global' | 'yarn-global' | 'bun-global';
 
-export type McodeInstallSource =
-  'managed-installer' | McodePackageManagerInstallSource | 'unsupported';
+export type McodeInstallSource = McodePackageManagerInstallSource | 'unsupported';
 
 export interface McodePackageManagerCommand {
   readonly executable: string;
@@ -95,40 +94,25 @@ export interface ResolveLatestMcodeRegistryVersionDependencies {
 }
 
 export interface DetectMcodeInstallSourceDependencies {
-  readonly installRoot: string;
   readonly platform: NodeJS.Platform;
   readonly packageRoot: () => string | undefined;
   readonly npmGlobalPrefix: () => Promise<string>;
-  readonly managedInstall: (installRoot: string) => boolean;
   readonly prefixInstall: () => McodeNpmPrefixInstall | undefined;
 }
 
-export function isManagedMcodeInstallRoot(installRoot: string): boolean {
-  const metadataFile = path.join(installRoot, 'install.json');
-  try {
-    const metadata = JSON.parse(readFileSync(metadataFile, 'utf8')) as Record<string, unknown>;
-    return metadata.product === 'minimax-code' && metadata.updateOwner === 'mcode-installer';
-  } catch {
-    return false;
-  }
-}
-
 export async function detectMcodeInstallSource(
-  dependencies: Partial<DetectMcodeInstallSourceDependencies> & { installRoot: string },
+  dependencies: Partial<DetectMcodeInstallSourceDependencies> = {},
 ): Promise<McodeInstallSource> {
   const platform = dependencies.platform ?? process.platform;
   const resolved: DetectMcodeInstallSourceDependencies = {
-    installRoot: dependencies.installRoot,
     platform,
     packageRoot: dependencies.packageRoot ?? resolveMcodePackageRoot,
     npmGlobalPrefix:
       dependencies.npmGlobalPrefix ??
       (() => runText(platform === 'win32' ? 'npm.cmd' : 'npm', ['prefix', '--global'])),
-    managedInstall: dependencies.managedInstall ?? isManagedMcodeInstallRoot,
     prefixInstall: dependencies.prefixInstall ?? resolveMcodeNpmPrefixInstall,
   };
 
-  if (resolved.managedInstall(resolved.installRoot)) return 'managed-installer';
   if (resolved.prefixInstall()) return 'npm-prefix';
 
   const packageRoot = resolved.packageRoot();
@@ -161,7 +145,7 @@ export function classifyMcodeInstallPath(
     return 'bun-global';
   }
   if (
-    /\/lib\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized) ||
+    /\/lib(?:64)?\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized) ||
     /\/npm\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized)
   ) {
     return 'npm-global';
@@ -217,6 +201,7 @@ export function classifyNpmGlobalInstall(
       ? [platformPath.join(globalPrefix, 'node_modules', packageName)]
       : [
           platformPath.join(globalPrefix, 'lib', 'node_modules', packageName),
+          platformPath.join(globalPrefix, 'lib64', 'node_modules', packageName),
           platformPath.join(globalPrefix, 'node_modules', packageName),
         ];
   return candidates.some(
@@ -365,6 +350,7 @@ export function bindMcodeNpmCommandToRuntime(
     ...(path.basename(npmExecutable) === 'npm-cli.js' ? [npmExecutable] : []),
     path.join(npmDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
     path.join(npmDirectory, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(npmDirectory, '..', 'lib64', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
   ];
   const npmCli =
     candidates.find((file) => existsSync(file) && statSync(file).isFile()) ??
@@ -402,6 +388,7 @@ function resolveRuntimeNpmForNativeShim(
   return [
     path.join(runtimeDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
     path.join(runtimeDirectory, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(runtimeDirectory, '..', 'lib64', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
   ].find((file) => {
     try {
       return existsSync(file) && statSync(file).isFile();
@@ -544,8 +531,9 @@ export function resolveMcodeNpmPrefixInstall(
   const nodeModules = platformPath.dirname(platformPath.dirname(identity.packageRoot));
   if (platformPath.basename(nodeModules).toLocaleLowerCase() !== 'node_modules') return undefined;
   const nodeModulesParent = platformPath.dirname(nodeModules);
+  const parentName = platformPath.basename(nodeModulesParent);
   const packagePrefix =
-    platform !== 'win32' && platformPath.basename(nodeModulesParent) === 'lib'
+    platform !== 'win32' && (parentName === 'lib' || parentName === 'lib64')
       ? platformPath.dirname(nodeModulesParent)
       : nodeModulesParent;
   const receipt = findNpmPrefixReceipt(packagePrefix, identity.packageRoot, platform, platformPath);

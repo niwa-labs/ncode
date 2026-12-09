@@ -168,7 +168,9 @@ export interface turnState<TCtx extends ToolExecutionContext = ToolExecutionCont
    * `lastRequestPrepared` is false while a call fails before its request is
    * prepared. A turn-failure hook's recoveries are counted in
    * `turnFailureRecoveries`; `replacedFailure` is the failure the latest of
-   * them replaced, and `restoredFailure` the one a hook restored.
+   * them replaced, and `restoredFailure` the one a hook restored. `replaying`
+   * is true while the call being prepared resends a failed request as it was
+   * sent.
    */
   recovery: {
     used: boolean;
@@ -176,6 +178,7 @@ export interface turnState<TCtx extends ToolExecutionContext = ToolExecutionCont
     active?: PiLlmCallRecovery;
     lastRequest?: readonly AgentMessage[];
     lastRequestPrepared?: boolean;
+    replaying?: boolean;
     turnFailureRecoveries: number;
     replacedFailure?: ReplacedTurnFailure;
     restoredFailure?: ReplacedTurnFailure;
@@ -317,7 +320,8 @@ export function newTurn<TCtx extends ToolExecutionContext>(
   const nextRuntimeSeq = input.runtimeSeqGenerator ?? (() => ++runtimeSeq);
   const modelContextWindow = resolved.model.contextWindow;
   const provenanceResolvers = new Map(
-    (input.toolConfig.tools ?? []).flatMap((tool) =>
+    // Child calls are reported by their own name. Top-level tools win on a name clash.
+    [...(input.toolConfig.ptcTools ?? []), ...(input.toolConfig.tools ?? [])].flatMap((tool) =>
       tool.toolCallProvenanceResolver
         ? ([[tool.def.name, tool.toolCallProvenanceResolver]] as const)
         : [],
@@ -379,6 +383,12 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       disableBuiltinFallback: input.toolConfig.disableBuiltinToolFallback === true,
       readAssistantMessageId: () => bridge.getActiveAssistantMessageId(),
       nestedToolEvents,
+      ...(deps.metrics
+        ? {
+            onToolRejected: (toolCallId, reason) =>
+              deps.metrics?.markToolCallRejected(toolCallId, reason),
+          }
+        : {}),
     },
   );
   const hooks: turnHooks = {
@@ -393,6 +403,7 @@ export function newTurn<TCtx extends ToolExecutionContext>(
     // Preserve legacy per-step handlers after preferred-name handlers.
     onStepEnd: [...(input.hooks?.onStepEndHook ?? []), ...(input.hooks?.onTurnEndHook ?? [])],
   };
+  const recovery: turnState['recovery'] = { used: false, turnFailureRecoveries: 0 };
 
   const state: turnState<TCtx> = {
     input,
@@ -408,7 +419,11 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       // 请求改写在 llm-retry 外层：同一次调用的物理重试复用同一份改写。
       withLlmCallPreparedObservers(
         withContentReviewRequests(
-          withTurnRequestPhase(preemptibleStreamFn, mainPhase, resolved.turnPhaseHeader),
+          withTurnRequestPhase(
+            withLogicalCallHeaders(preemptibleStreamFn, resolved.requestHeaders),
+            mainPhase,
+            resolved.turnPhaseHeader,
+          ),
           contentReview,
         ),
         {
@@ -418,6 +433,7 @@ export function newTurn<TCtx extends ToolExecutionContext>(
           thinkingLevel: resolved.thinkingLevel ?? 'off',
           hooks: hooks.onLLMPrepared,
           logger: deps.logger,
+          recovery,
         },
       ),
       syntheticResponse,
@@ -436,13 +452,37 @@ export function newTurn<TCtx extends ToolExecutionContext>(
     rejectedAssistantMessages: new Set(),
     preemption,
     requestStoppedBeforeSend: false,
-    recovery: { used: false, turnFailureRecoveries: 0 },
+    recovery,
     contentReview,
     nextEventId,
     nextRuntimeSeq,
   };
   turnStateRef = state;
   return state;
+}
+
+/**
+ * Adds the host's per-call headers (`LLMModelConfig.requestHeaders`) to one
+ * logical main-agent call. Wrapped outside retry, so every physical attempt of
+ * the call carries what was read for it. A preemption resend is not an attempt
+ * of the same call: it re-enters the outer stream function with the updated
+ * context, so the prepared hooks run again and the headers are read anew.
+ */
+function withLogicalCallHeaders(
+  inner: StreamFn,
+  headersOf: LLMModelConfig['requestHeaders'],
+): StreamFn {
+  if (!headersOf) return inner;
+  return ((model, context, options) => {
+    const headers = headersOf();
+    return inner(
+      model,
+      context,
+      headers && Object.keys(headers).length > 0
+        ? { ...options, headers: { ...options?.headers, ...headers } }
+        : options,
+    );
+  }) as StreamFn;
 }
 
 function withLlmCallPreparedObservers(
@@ -454,6 +494,7 @@ function withLlmCallPreparedObservers(
     readonly thinkingLevel: ThinkingLevel;
     readonly hooks: readonly PiOnLlmCallPreparedHook[];
     readonly logger: Required<PiTurnRunnerLogger>;
+    readonly recovery: turnState['recovery'];
   },
 ): StreamFn {
   if (options.hooks.length === 0) return inner;
@@ -488,6 +529,7 @@ function withLlmCallPreparedObservers(
           })),
           thinkingLevel: options.thinkingLevel,
           ...(streamOptions?.signal ? { signal: streamOptions.signal } : {}),
+          ...(options.recovery.replaying ? { replay: true as const } : {}),
         });
         if (observation?.onPayload) payloadObservers.push(observation.onPayload);
       } catch (error) {

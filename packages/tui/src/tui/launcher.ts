@@ -71,7 +71,10 @@ import {
   resolveTuiManagedBackendLane,
   resolveTuiStartupEnvironmentOption,
 } from '../cli/environment.js';
-import { resolveMcodeStartupUpdateNotice } from '../update/startup-notice.js';
+import {
+  resolveMcodeStartupUpdateNotice,
+  shouldCheckMcodeUpdateOnStartup,
+} from '../update/startup-notice.js';
 import type { McodeUpdateApplication } from '../update/application.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
@@ -92,6 +95,7 @@ import {
   writeTuiThemeSetting,
 } from '../host/tui-settings.js';
 import { schedulePendingMcodePrefixUpdate } from '../update/prefix-update.js';
+import { validateBunnyStartup } from '../cli/contract.js';
 import {
   systemPromptRestartArguments,
   type SystemPromptOverrides,
@@ -100,6 +104,7 @@ import { MCODE_TUI_RESULT_PATH_ENV } from './automation/result-writer.js';
 import {
   MINIMAX_CODE_DEFAULT_AGENT_NAME,
   createTuiProductContext,
+  BUNNY_TUI_AGENT_NAME,
 } from '../product-context.js';
 import { startTuiStartupStatus, type TuiStartupStatus } from './startup-status.js';
 import type { McodeContextMode } from '@mavis/protocol/local';
@@ -109,6 +114,7 @@ const PROFILE_OPTION = '--profile';
 export interface LaunchTuiOptions {
   version: string;
   initialPrompt?: string;
+  bunny?: boolean;
   model?: string;
   /**
    * `--advisor`: provider/model or off for the startup Session only; the default is unchanged. A
@@ -160,6 +166,7 @@ interface RuntimeLifecycleModule {
       version: string;
       surface: 'tui';
       defaultAgentName: string;
+      ptcDefaultOn: true;
       ptcLaunchOverride?: boolean;
       observability: TuiObservability;
       contextMode?: McodeContextMode;
@@ -227,7 +234,11 @@ export async function launchTui(
   options: LaunchTuiOptions,
   dependencies: LaunchTuiDependencies = {},
 ): Promise<void> {
-  const { defaultAgentName } = createTuiProductContext('tui');
+  const { defaultAgentName } = createTuiProductContext(
+    'tui',
+    options.bunny ? { defaultAgentName: BUNNY_TUI_AGENT_NAME } : {},
+  );
+  validateBunnyStartup(options);
   if (options.model !== undefined) parseHeadlessModelOverride(options.model.trim());
   if (options.model !== undefined && options.showSessionPicker) {
     throw new Error(
@@ -428,11 +439,12 @@ export async function launchTui(
           version: options.version,
           surface: 'tui',
           defaultAgentName,
+          ptcDefaultOn: true,
+          ...(options.ptc !== undefined ? { ptcLaunchOverride: options.ptc } : {}),
           observability,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
           ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
           ...(options.stages ? { stages: options.stages } : {}),
-          ...(options.ptc ? { ptcLaunchOverride: true } : {}),
           ...(bedrockLane ? { lane: bedrockLane } : {}),
           ...(options.profile ? { profile: options.profile } : {}),
           ...(options.noDaemon || options.systemPromptOverrides ? { noDaemon: true } : {}),
@@ -599,7 +611,9 @@ export async function launchTui(
         },
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),
         checkForUpdate: async () =>
-          resolveMcodeStartupUpdateNotice(await (await updateApplication()).inspect()),
+          shouldCheckMcodeUpdateOnStartup()
+            ? resolveMcodeStartupUpdateNotice(await (await updateApplication()).inspect())
+            : undefined,
         inspectUpdate: async () => (await updateApplication()).inspect(),
         applyUpdate: async (plan, progress) => (await updateApplication()).apply(plan, progress),
       });
@@ -1029,6 +1043,40 @@ export function resolveRestartEnvironment(
   return region ? markLoginRestartHandoff({ ...environment, MAVIS_REGION: region }) : environment;
 }
 
+const RESTART_OPTIONS_WITH_REQUIRED_VALUES = new Set([
+  '--env',
+  '--lane',
+  '--profile',
+  '--resume',
+  '--tui-mode',
+  '--mode',
+  '--context-mode',
+  '--stages',
+  '-m',
+  '--model',
+  '--advisor',
+  '--system-prompt',
+  '--system-prompt-file',
+  '--append-system-prompt',
+  '--append-system-prompt-file',
+]);
+
+function bunnyRestartArguments(argv: readonly string[]): string[] {
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === undefined || argument === '--') break;
+    if (argument === '--bunny') return ['--bunny'];
+    if (RESTART_OPTIONS_WITH_REQUIRED_VALUES.has(argument)) {
+      index += 1;
+      continue;
+    }
+    if (argument === '--session' && argv[index + 1] && !argv[index + 1]?.startsWith('-')) {
+      index += 1;
+    }
+  }
+  return [];
+}
+
 export function resolveRestartArguments(
   executable: string,
   argv: readonly string[],
@@ -1040,6 +1088,7 @@ export function resolveRestartArguments(
   const startupEnvironment = resolveTuiStartupEnvironmentOption(userArgs, true);
   const environmentArgs = startupEnvironment ? ['--env', startupEnvironment] : [];
   const profileArgs = resolveExplicitProfileArgs(userArgs);
+  const bunnyArgs = bunnyRestartArguments(userArgs);
   const ptcArgs = resolveExplicitPtcArgs(userArgs);
   const resumeArgs = sessionId ? ['--session', sessionId] : [];
   const systemPromptArgs = systemPromptRestartArguments(userArgs);
@@ -1048,6 +1097,7 @@ export function resolveRestartArguments(
     return [
       ...profileArgs,
       ...environmentArgs,
+      ...bunnyArgs,
       ...ptcArgs,
       ...systemPromptArgs,
       ...resumeArgs,
@@ -1062,6 +1112,7 @@ export function resolveRestartArguments(
     entryFile,
     ...profileArgs,
     ...environmentArgs,
+    ...bunnyArgs,
     ...ptcArgs,
     ...systemPromptArgs,
     ...resumeArgs,
@@ -1118,6 +1169,8 @@ const VALUE_TAKING_ROOT_FLAGS = new Set([
   '--resume',
   '--tui-mode',
   '--mode',
+  '--context-mode',
+  '--stages',
   '--profile',
   '--lane',
   '--env',
@@ -1137,7 +1190,7 @@ function resolveExplicitPtcArgs(argv: readonly string[]): string[] {
       continue;
     }
     if (argument === '--') break;
-    if (argument === '--ptc') return ['--ptc'];
+    if (argument === '--ptc' || argument === '--no-ptc') return [argument];
     if (VALUE_TAKING_ROOT_FLAGS.has(argument)) {
       // `--session` can omit its value when followed by another flag; only skip
       // the next token if it is not itself a flag.

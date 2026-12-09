@@ -243,3 +243,12 @@ export type {
   LocalPluginHookPermissionMutationInput,
   LocalPluginHookPermissionCapability,
 } from './plugin-hook-permission-port.js';
+export {
+  canonicalMavisTrashProgramName,
+  isMavisTrashProgramName,
+  isRuntimeMavisTrashProgramName,
+  windowsTrashLauncherPath,
+  windowsTrashRuntimeFileNames,
+  windowsTrashRuntimeId,
+  type WindowsTrashRuntimeFileNames,
+} from './windows-trash-launcher.js';

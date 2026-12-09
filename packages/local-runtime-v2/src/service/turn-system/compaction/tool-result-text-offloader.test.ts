@@ -14,11 +14,11 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
+import { ToolResultArchiver } from '@mavis/harness/compaction';
 import {
   createAutomaticContextCompactionHook,
   ContextCompactionAttemptFactory,
-} from '../agent-host/compaction/context-compaction.js';
-import { ToolResultArchiver } from './algorithm/tool-result-archiver.js';
+} from '../../../../../harness/src/agent-host/compaction/context-compaction.js';
 import { createToolResultTextOffloader } from './tool-result-text-offloader.js';
 
 const archiverConfig = {

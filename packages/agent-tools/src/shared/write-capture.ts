@@ -137,7 +137,10 @@ interface OldFileProbe {
   captureSkipped?: 'too_large' | 'binary';
 }
 
-type WriteCaptureFs = Pick<CoreToolFs, 'mkdir' | 'open' | 'readFile' | 'realpath' | 'stat' | 'writeFile'>;
+type WriteCaptureFs = Pick<
+  CoreToolFs,
+  'mkdir' | 'open' | 'readFile' | 'realpath' | 'stat' | 'writeFile' | 'writesCreateParents'
+>;
 
 async function probeOldFile(absolutePath: string, fs: WriteCaptureFs): Promise<OldFileProbe> {
   const fresh: OldFileProbe = { existed: false, encoding: 'utf-8', srcBom: false };
@@ -240,7 +243,9 @@ export function createCapturingWriteOperations(options: WriteCaptureOptions = {}
   const captures = new Map<string, WriteCapture>();
 
   const operations: WriteOperations = {
-    mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => {}),
+    mkdir: fs.writesCreateParents
+      ? async () => {}
+      : (dir) => fs.mkdir(dir, { recursive: true }).then(() => {}),
     async writeFile(absolutePath, content) {
       let probe: OldFileProbe | undefined;
       try {

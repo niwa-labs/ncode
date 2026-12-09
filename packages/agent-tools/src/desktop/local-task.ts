@@ -1,4 +1,9 @@
-import { bindTool, type ToolImpl, type ToolResult } from '@mavis/agent-core/tools';
+import {
+  bindTool,
+  markToolRejection,
+  type ToolImpl,
+  type ToolResult,
+} from '@mavis/agent-core/tools';
 import type { AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
 
 import { LocalTaskToolDef, type LocalTaskToolInput } from './builtin-defs.js';
@@ -51,7 +56,7 @@ export class LocalTaskTool implements ToolImpl<
       if (started.status !== 'started' || !started.taskId) {
         const errorMessage = started.errorMessage ?? 'Local background task failed to start';
         const text = `<task_error${taskIdAttribute(started.taskId)}${sessionIdAttribute(started.subSessionId)}${errorCodeAttribute(started.errorCode)}>${errorMessage}</task_error>`;
-        return {
+        const failedStart: ToolResult = {
           tool_name: LocalTaskToolDef.name,
           text,
           content: [{ type: 'text', text }],
@@ -66,6 +71,9 @@ export class LocalTaskTool implements ToolImpl<
           },
           isError: true,
         };
+        return started.errorCode === 'SUBAGENT_CONCURRENCY_LIMIT'
+          ? markToolRejection(failedStart, 'business')
+          : failedStart;
       }
 
       const text = formatExplicitBackgroundNote({
@@ -165,7 +173,7 @@ export class LocalTaskTool implements ToolImpl<
           errorMessage,
         },
       )}\n</task_error>`;
-      return {
+      const failedRun: ToolResult = {
         tool_name: LocalTaskToolDef.name,
         text,
         content: [{ type: 'text', text }],
@@ -187,6 +195,9 @@ export class LocalTaskTool implements ToolImpl<
         },
         isError: true,
       };
+      return run.errorCode === 'SUBAGENT_CONCURRENCY_LIMIT'
+        ? markToolRejection(failedRun, 'business')
+        : failedRun;
     }
 
     const text = `<task_result${taskIdAttribute(run.taskId)}${sessionIdAttribute(run.subSessionId)}>\n${formatLocalTaskParentReport(run)}\n</task_result>`;

@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ThinkingLevel, type IModelRef } from '@mavis/protocol';
+
 import {
+  freezeManagedQueueModel,
   readSelectedThinkingEffort,
   resolveLegacyMinimaxModel,
+  resolveOfficialTitleModelRef,
   resolveRequestedSessionModel,
   savedSessionModel,
 } from './model-selection.js';
@@ -11,7 +15,7 @@ import {
   readLocalModelThinkingSelection,
   readPersistedLocalModelThinkingSelection,
 } from '../../../infra/conversation/model-selection.js';
-import type { LocalRuntimeConfig } from '../contracts.js';
+import type { LocalConversationRuntimeConfig, LocalRuntimeConfig } from '../contracts.js';
 
 it('uses historical model values only for missing columns and preserves explicit clears', () => {
   const historical = {
@@ -224,5 +228,353 @@ describe('ordinary session inherits the selected global effort', () => {
         modelId: 'MiniMax-M3.1',
       }).thinking,
     ).toEqual({ effort: 'high' });
+  });
+});
+
+describe('resolveOfficialTitleModelRef', () => {
+  const flagshipModelConfig = {
+    limit: { context: 400_000, output: 128_000 },
+    thinking_config: { mode: 'forced_on' as const },
+    thinking: { effortOptions: ['default', 'low', 'medium', 'high', 'max'], defaultEffort: 'high' },
+  };
+  const flashModelConfig = {
+    limit: { context: 512_000, output: 128_000 },
+    thinking_config: { mode: 'forced_on' as const },
+    thinking: {
+      effortOptions: ['default', 'low', 'medium', 'high', 'max'],
+      defaultEffort: 'default',
+    },
+  };
+
+  function managedConfig(
+    models: NonNullable<LocalRuntimeConfig['provider']>['minimax']['models'],
+    extra: Partial<LocalConversationRuntimeConfig> = {},
+    providerExtra: Partial<NonNullable<LocalRuntimeConfig['provider']>['minimax']> = {},
+  ): LocalConversationRuntimeConfig {
+    return {
+      dataDir: '/tmp/title-model-selection',
+      provider: {
+        minimax: {
+          options: {
+            authMode: 'managed-login',
+            baseURL: 'https://agent.minimax.cn/mavis/api/v1/llm/v1',
+          },
+          models,
+          ...providerExtra,
+        },
+      },
+      ...extra,
+    };
+  }
+
+  function modelRef(provider = 'minimax', model_id = 'MiniMax-M4'): IModelRef {
+    return {
+      provider,
+      model_id,
+      context_window: 400_000,
+      max_tokens: 128_000,
+      thinking_level: ThinkingLevel.HIGH,
+      thinking_effort: 'high',
+    };
+  }
+
+  it('uses cloud-delivered defaultFlashModel + low effort for any managed official model, and stays off when cloud omits it', () => {
+    const withoutCloudFlash = managedConfig({
+      'MiniMax-M4': flagshipModelConfig,
+      'MiniMax-M3.1-Flash': flashModelConfig,
+    });
+    expect(
+      resolveOfficialTitleModelRef(withoutCloudFlash, modelRef('minimax', 'MiniMax-M4')),
+    ).toBeUndefined();
+
+    const withCloudFlash = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-M3': flagshipModelConfig,
+        'MiniMax-M3.1-Flash': flashModelConfig,
+      },
+      {},
+      { defaultFlashModel: 'MiniMax-M3.1-Flash' },
+    );
+    for (const activeModel of ['MiniMax-M4', 'MiniMax-M3']) {
+      const resolved = resolveOfficialTitleModelRef(
+        withCloudFlash,
+        modelRef('minimax', activeModel),
+      );
+      expect(resolved).toMatchObject({
+        provider: 'minimax',
+        model_id: 'MiniMax-M3.1-Flash',
+        context_window: 512_000,
+        max_tokens: 128_000,
+        thinking_effort: 'low',
+      });
+      expect(readSelectedThinkingEffort({ ...resolved?.capabilities })).toBe('low');
+    }
+  });
+
+  it('matches sessionTitle.effort case-insensitively', () => {
+    const config = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-M3.1-Flash': flashModelConfig,
+      },
+      { sessionTitle: { enabled: true, effort: 'Medium' } },
+      { defaultFlashModel: 'MiniMax-M3.1-Flash' },
+    );
+    const resolved = resolveOfficialTitleModelRef(config, modelRef());
+    expect(resolved).toMatchObject({
+      model_id: 'MiniMax-M3.1-Flash',
+      thinking_effort: 'medium',
+    });
+  });
+
+  it('prefers sessionTitle.model and sessionTitle.effort over provider.minimax.defaultFlashModel', () => {
+    const config = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-M3.1-Flash': flashModelConfig,
+        'MiniMax-Flash-Next': flashModelConfig,
+        'MiniMax-Custom-Title': flashModelConfig,
+      },
+      {
+        sessionTitle: {
+          enabled: true,
+          model: 'minimax/MiniMax-Custom-Title',
+          effort: 'medium',
+        },
+      },
+      { defaultFlashModel: 'MiniMax-Flash-Next' },
+    );
+    const resolved = resolveOfficialTitleModelRef(config, modelRef());
+    expect(resolved).toMatchObject({
+      provider: 'minimax',
+      model_id: 'MiniMax-Custom-Title',
+      thinking_effort: 'medium',
+    });
+    expect(readSelectedThinkingEffort({ ...resolved?.capabilities })).toBe('medium');
+  });
+
+  it('reuses defaultLightModel on the official route before falling back to provider.minimax.defaultFlashModel', () => {
+    const config = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-Light-User': flashModelConfig,
+        'MiniMax-Flash-Next': flashModelConfig,
+      },
+      { defaultLightModel: 'minimax/MiniMax-Light-User' },
+      { defaultFlashModel: 'MiniMax-Flash-Next' },
+    );
+    const resolved = resolveOfficialTitleModelRef(config, modelRef());
+    expect(resolved).toMatchObject({
+      provider: 'minimax',
+      model_id: 'MiniMax-Light-User',
+      thinking_effort: 'low',
+    });
+  });
+
+  it('uses provider.minimax.defaultFlashModel from the official catalog when sessionTitle.model is unset', () => {
+    const config = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-Flash-Next': flashModelConfig,
+      },
+      {},
+      { defaultFlashModel: 'MiniMax-Flash-Next' },
+    );
+    const resolved = resolveOfficialTitleModelRef(config, modelRef());
+    expect(resolved).toMatchObject({
+      provider: 'minimax',
+      model_id: 'MiniMax-Flash-Next',
+      thinking_effort: 'low',
+    });
+  });
+
+  it('disables the official title override when sessionTitle.model is null even if cloud delivers defaultFlashModel', () => {
+    const config = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-M3.1-Flash': flashModelConfig,
+      },
+      { sessionTitle: { enabled: true, model: null } },
+      { defaultFlashModel: 'MiniMax-M3.1-Flash' },
+    );
+    expect(resolveOfficialTitleModelRef(config, modelRef())).toBeUndefined();
+  });
+
+  it('returns undefined when the cloud-delivered Flash model is absent or disabled in the official catalog', () => {
+    const config = managedConfig(
+      {
+        'MiniMax-M4': flagshipModelConfig,
+        'MiniMax-M3.1-Flash': { ...flashModelConfig, enabled: false },
+        'MiniMax-M3': flagshipModelConfig,
+      },
+      {},
+      { defaultFlashModel: 'MiniMax-M3.1-Flash' },
+    );
+    expect(resolveOfficialTitleModelRef(config, modelRef())).toBeUndefined();
+  });
+
+  it('returns undefined for BYOK and non-official routes', () => {
+    const models = {
+      'MiniMax-M4': flagshipModelConfig,
+      'MiniMax-M3.1-Flash': flashModelConfig,
+    };
+    const minimaxApiKeyConfig = managedConfig(models, { minimaxModelSource: 'minimax_api_key' });
+    expect(resolveOfficialTitleModelRef(minimaxApiKeyConfig, modelRef('minimax'))).toBeUndefined();
+    expect(
+      resolveOfficialTitleModelRef(managedConfig(models), modelRef('minimax_api')),
+    ).toBeUndefined();
+
+    const customConfig = managedConfig(models, {
+      custom_provider: { work: { enabled: true, models } },
+    });
+    expect(
+      resolveOfficialTitleModelRef(customConfig, modelRef('custom_provider:work')),
+    ).toBeUndefined();
+
+    const configuredNonManaged: LocalConversationRuntimeConfig = {
+      dataDir: '/tmp/title-model-non-managed',
+      provider: {
+        minimax: {
+          options: { authMode: 'api-key', baseURL: 'https://proxy.example.invalid/v1' },
+          models,
+        },
+      },
+    };
+    expect(resolveOfficialTitleModelRef(configuredNonManaged, modelRef('minimax'))).toBeUndefined();
+  });
+});
+
+describe('runtime default read-boundary parameter normalization', () => {
+  const m4Model = {
+    limit: { context: 400_000, output: 128_000 },
+    contextWindowOptions: [400_000, 1_000_000],
+    thinking_config: { mode: 'forced_on' as const },
+    thinking: { effortOptions: ['default', 'low', 'high'], defaultEffort: 'default' },
+  };
+
+  it('replaces a retired minimax-legacy defaultModel and drops its 512k window on createSession and queue admission', () => {
+    const config: LocalRuntimeConfig = {
+      dataDir: '/tmp/legacy-retired-create',
+      defaultModel: 'custom_provider:minimax-legacy/retired-model',
+      defaultModelContextWindow: 512_000,
+      defaultModelThinking: { effort: 'removed' },
+      provider: {
+        minimax: {
+          options: { authMode: 'managed-login' },
+          models: { 'MiniMax-M4': m4Model },
+          model_order: ['MiniMax-M4'],
+        },
+      },
+      custom_provider: {
+        'minimax-legacy': {
+          options: { baseURL: 'https://agent.minimax.cn/mavis/api/v1/llm/v1' },
+          models: { 'MiniMax-M3.1-Flash': {} },
+        },
+      },
+    };
+    expect(resolveRequestedSessionModel(config, {})).toEqual({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      variant: 'thinking',
+      contextLimit: 400_000,
+      thinking: { effort: 'default' },
+    });
+    expect(freezeManagedQueueModel(config, {})).toMatchObject({
+      provider_id: 'minimax',
+      model_id: 'MiniMax-M4',
+      context_limit: 400_000,
+      thinking: { effort: 'default' },
+    });
+  });
+
+  it('drops unsupported defaultModelContextWindow and defaultModelThinking on a listed defaultModel', () => {
+    const config: LocalRuntimeConfig = {
+      dataDir: '/tmp/stale-default-window',
+      defaultModel: 'minimax/MiniMax-M4',
+      defaultModelContextWindow: 512_000,
+      defaultModelThinking: { effort: 'removed-gear' },
+      provider: {
+        minimax: {
+          options: { authMode: 'managed-login' },
+          models: { 'MiniMax-M4': m4Model },
+        },
+      },
+    };
+    expect(resolveRequestedSessionModel(config, {})).toEqual({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      variant: 'thinking',
+      contextLimit: 400_000,
+      thinking: { effort: 'default' },
+    });
+    expect(freezeManagedQueueModel(config, {})).toMatchObject({
+      provider_id: 'minimax',
+      model_id: 'MiniMax-M4',
+      context_limit: 400_000,
+      thinking: { effort: 'default' },
+    });
+  });
+
+  it('does not conflict with an explicit reasoning switch when creating a session from the runtime default', () => {
+    const switchableM3 = {
+      limit: { context: 512_000, output: 128_000 },
+      contextWindowOptions: [512_000, 1_000_000],
+      thinking_config: { mode: 'switchable' as const, default_value: 'true' as const },
+      variants: {
+        'none-thinking': { thinking: { type: 'disabled' as const } },
+        thinking: { thinking: { type: 'adaptive' as const } },
+      },
+    };
+    const thinkingDefault: LocalRuntimeConfig = {
+      dataDir: '/tmp/m3-switch-conflict',
+      defaultModel: 'minimax/MiniMax-M3',
+      defaultModelVariant: 'thinking',
+      provider: {
+        minimax: { options: { authMode: 'managed-login' }, models: { 'MiniMax-M3': switchableM3 } },
+      },
+    };
+    expect(resolveRequestedSessionModel(thinkingDefault, { reasoning: false })).toMatchObject({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M3',
+      variant: '',
+    });
+    expect(
+      resolveRequestedSessionModel({ ...thinkingDefault, defaultModelVariant: '' }, { reasoning: true }),
+    ).toMatchObject({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M3',
+      variant: 'thinking',
+    });
+  });
+
+  it('preserves a BYOK smaller custom context window and disabled thinking effort unless explicitly enabled', () => {
+    const byokConfig: LocalRuntimeConfig = {
+      dataDir: '/tmp/byok-smaller-window-and-off',
+      defaultModel: 'custom_provider:work/custom-thinker',
+      defaultModelContextWindow: 450_000,
+      defaultModelThinking: { effort: 'off' },
+      provider: {},
+      custom_provider: {
+        work: {
+          models: {
+            'custom-thinker': {
+              limit: { context: 512_000, output: 16_000 },
+              contextWindowOptions: [512_000],
+              thinking: { effortOptions: ['low', 'medium', 'high'] },
+            },
+          },
+        },
+      },
+    };
+    expect(resolveRequestedSessionModel(byokConfig, {})).toEqual({
+      providerId: 'custom_provider:work',
+      modelId: 'custom-thinker',
+      variant: undefined,
+      contextLimit: 450_000,
+      thinking: { effort: 'off' },
+    });
+    expect(resolveRequestedSessionModel(byokConfig, { reasoning: true }).thinking).toBeUndefined();
+    expect(resolveRequestedSessionModel(byokConfig, { variant: 'thinking' }).thinking).toBeUndefined();
   });
 });

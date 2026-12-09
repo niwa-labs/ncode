@@ -1,24 +1,24 @@
 import type {
   SessionHistoryMutationRead,
-  SessionHistorySnapshot,
+  SessionHistorySnapshotFile,
 } from '../messages/history/mutation/session-history-mutation-adapter.js';
 import {
   inspectCanonicalHistorySequence,
   type CanonicalHistoryEnvelope,
 } from '../sessions/representation/canonical-history-contract.js';
 
-/** Select and revalidate one complete, inclusive history prefix without waiting for live tools. */
+/**
+ * Select and revalidate one complete, inclusive history prefix without waiting for live tools.
+ * Snapshot records are loaded only for the generation that holds the boundary.
+ */
 export async function resolveSideHistoryBoundary(
   history: SessionHistoryMutationRead,
   throughMessageId?: string,
   readSnapshotRecords?: (
-    snapshot: SessionHistorySnapshot,
+    snapshot: SessionHistorySnapshotFile,
   ) => Promise<readonly CanonicalHistoryEnvelope[]>,
 ): Promise<string | undefined> {
-  const artifacts: (
-    | { readonly records: readonly CanonicalHistoryEnvelope[] }
-    | { readonly snapshot: SessionHistorySnapshot }
-  )[] = [
+  const artifacts = [
     { records: history.active },
     ...[...history.snapshots]
       .sort((left, right) => right.generation - left.generation)
@@ -40,14 +40,15 @@ export async function resolveSideHistoryBoundary(
         : artifact.records;
     const boundary =
       throughMessageId === undefined
-        ? resolveLatestSettledBoundary(records)
-        : resolvePinnedBoundary(records, throughMessageId);
+        ? latestSettledBoundary(records)
+        : pinnedBoundary(records, throughMessageId);
     if (boundary !== 'absent') return boundary;
   }
   return undefined;
 }
 
-function resolvePinnedBoundary(
+/** A pinned boundary is kept only when its own inclusive prefix is settled. */
+function pinnedBoundary(
   records: readonly CanonicalHistoryEnvelope[],
   throughMessageId: string,
 ): string | undefined | 'absent' {
@@ -58,11 +59,8 @@ function resolvePinnedBoundary(
     : undefined;
 }
 
-function resolveLatestSettledBoundary(
-  records: readonly CanonicalHistoryEnvelope[],
-): string | 'absent' {
+function latestSettledBoundary(records: readonly CanonicalHistoryEnvelope[]): string | 'absent' {
   const inspection = inspectCanonicalHistorySequence(records);
-  const length =
-    inspection.status === 'settled' ? records.length : inspection.settledPrefixLength;
+  const length = inspection.status === 'settled' ? records.length : inspection.settledPrefixLength;
   return records[length - 1]?.message_id ?? 'absent';
 }

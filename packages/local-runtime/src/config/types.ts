@@ -86,6 +86,9 @@ export interface LocalRuntimeConfig {
   smartCleanup?: Config['smartCleanup'];
   /** Permission policy rollout; omitted local views inherit the config default. */
   permission?: Partial<Config['permission']>;
+  skipWindowsHardSafetyChecks?: Config['skipWindowsHardSafetyChecks'];
+  explicitPtc?: boolean;
+  ptcSurfaceDefault?: boolean;
   dataDir: string;
   /**
    * Directory that startup seeds bundled builtin skills into. Defaults to

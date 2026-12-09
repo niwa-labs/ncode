@@ -129,6 +129,63 @@ describe('resolveAgentModelSelection', () => {
       capture({ model: 'minimax/MiniMax-M3.1', contextWindow: 2_147_483_648 }),
     ).toThrow();
   });
+  it('drops an Agent definition context window the current managed catalog no longer offers', () => {
+    const runtimeConfig: LocalConversationRuntimeConfig = {
+      ...config,
+      defaultModel: 'minimax/MiniMax-M4',
+      provider: {
+        minimax: {
+          models: {
+            'MiniMax-M4': {
+              limit: { context: 200_000, output: 128_000 },
+              contextWindowOptions: [200_000],
+              thinking_config: { mode: 'forced_on' },
+              thinking: { effortOptions: ['high'], defaultEffort: 'high' },
+            },
+          },
+        },
+      },
+    };
+    // An Agent saved with 1M still starts after the official catalog withdrew it.
+    expect(
+      resolveAgentModelSelection({
+        config: runtimeConfig,
+        sources: [
+          {
+            source: 'session-target-agent',
+            selection: { model: 'minimax/MiniMax-M4', contextWindow: 1_000_000 },
+            requireCatalog: true,
+            dropUnavailableContextWindow: true,
+          },
+        ],
+      }),
+    ).toMatchObject({
+      contextWindow: 200_000,
+      diagnostics: [
+        {
+          code: 'context_window_clamped',
+          source: 'session-target-agent',
+          requested: 1_000_000,
+          effective: 200_000,
+          physicalLimit: 200_000,
+        },
+      ],
+    });
+    // A request-supplied window stays strict.
+    expect(() =>
+      resolveAgentModelSelection({
+        config: runtimeConfig,
+        sources: [
+          {
+            source: 'session-requested-model',
+            selection: { model: 'minimax/MiniMax-M4', contextWindow: 1_000_000 },
+            requireCatalog: true,
+          },
+        ],
+      }),
+    ).toThrow('Invalid model context_limit');
+  });
+
   it('captures an official model from a dangling legacy default without changing config', () => {
     const legacyConfig = {
       ...config,
@@ -169,6 +226,81 @@ describe('resolveAgentModelSelection', () => {
   registerBuiltinAgentGroupTests();
   registerResolverBoundaryCoverageTest();
   registerTaskVariantSelectionTests();
+});
+
+describe('runtime default parameter sanitization', () => {
+  it('drops unsupported defaultModelContextWindow and effort, replaces retired defaults, and preserves BYOK off', () => {
+    const staleM4Default: LocalConversationRuntimeConfig = {
+      ...config,
+      defaultModel: 'minimax/MiniMax-M4',
+      defaultModelContextWindow: 512_000,
+      defaultModelThinking: { effort: 'removed-gear' },
+      provider: {
+        ...config.provider,
+        minimax: {
+          options: { authMode: 'managed-login' },
+          models: {
+            'MiniMax-M4': {
+              limit: { context: 400_000, output: 128_000 },
+              contextWindowOptions: [400_000, 1_000_000],
+              thinking_config: { mode: 'forced_on' },
+              thinking: { effortOptions: ['default', 'low', 'high'], defaultEffort: 'default' },
+            },
+          },
+          model_order: ['MiniMax-M4'],
+        },
+      },
+    };
+    expect(
+      resolveEffectiveAgentModelSelection({ config: staleM4Default, sources: [] }),
+    ).toMatchObject({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 400_000,
+      effort: 'default',
+    });
+    expect(
+      resolveEffectiveAgentModelSelection({
+        config: {
+          ...staleM4Default,
+          defaultModel: 'minimax/MiniMax-M2.7',
+          defaultModelContextWindow: 200_000,
+        },
+        sources: [],
+        replaceRetired: true,
+      }),
+    ).toMatchObject({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 400_000,
+    });
+
+    const byokOffDefault: LocalConversationRuntimeConfig = {
+      ...config,
+      defaultModel: 'custom_provider:work/thinker',
+      defaultModelContextWindow: 450_000,
+      defaultModelThinking: { effort: 'off' },
+      custom_provider: {
+        work: {
+          models: {
+            thinker: {
+              limit: { context: 512_000, output: 16_000 },
+              contextWindowOptions: [512_000],
+              thinking: { effortOptions: ['low', 'medium', 'high'] },
+            },
+          },
+        },
+      },
+    };
+    expect(
+      resolveEffectiveAgentModelSelection({ config: byokOffDefault, sources: [] }),
+    ).toMatchObject({
+      providerId: 'custom_provider:work',
+      modelId: 'thinker',
+      contextWindow: 450_000,
+      effort: 'off',
+    });
+  });
 });
 
 // 要求显式强度的一级（换了模型的 task）：模型有可选强度却没给就报错，不替它选默认值。
@@ -281,6 +413,11 @@ function thrownBy(run: () => unknown): unknown {
 }
 
 function registerContextTierSelectionTests(): void {
+  registerContextTierCeilingTests();
+  registerContextTierInheritanceTests();
+}
+
+function registerContextTierCeilingTests(): void {
   it.each(['minimax', 'minimax_api'])(
     'separates official M3 tier from its maximum for %s',
     (providerId) => {
@@ -395,7 +532,9 @@ function registerContextTierSelectionTests(): void {
       });
     },
   );
+}
 
+function registerContextTierInheritanceTests(): void {
   it('resets inherited effort and limits when a higher-priority source changes model', () => {
     expect(
       resolveAgentModelSelection({
@@ -452,6 +591,112 @@ function registerContextTierSelectionTests(): void {
       contextWindow: 16_000,
       maxOutputTokens: 1_000,
       diagnostics: [],
+    });
+  });
+
+  it('inherits same-model parent parameters when inheritSameModelSource is set and resets when models differ', () => {
+    const m4Config: LocalConversationRuntimeConfig = {
+      ...config,
+      defaultModel: 'minimax/MiniMax-M4',
+      defaultModelContextWindow: 1_000_000,
+      defaultModelThinking: { effort: 'high' },
+      provider: {
+        minimax: {
+          models: {
+            'MiniMax-M4': {
+              limit: { context: 400_000, output: 128_000 },
+              contextWindowOptions: [400_000, 1_000_000],
+              thinking_config: { mode: 'forced_on' },
+              thinking: {
+                effortOptions: ['low', 'medium', 'high', 'xhigh', 'max'],
+                defaultEffort: 'max',
+              },
+            },
+            'MiniMax-M3.1-Flash': {
+              limit: { context: 512_000, output: 128_000 },
+              contextWindowOptions: [512_000, 1_000_000],
+              thinking_config: { mode: 'forced_on' },
+              thinking: { effortOptions: ['low', 'high'], defaultEffort: 'low' },
+            },
+          },
+        },
+      },
+    };
+    const parentSource = {
+      source: 'task-parent-session',
+      selection: {
+        model: 'minimax/MiniMax-M4',
+        variant: 'thinking',
+        effort: 'high',
+        contextWindow: 1_000_000,
+      },
+      parameterSnapshot: { context: 'selection' as const, effort: 'selection' as const },
+    };
+
+    expect(
+      resolveAgentModelSelection({
+        config: m4Config,
+        sources: [
+          {
+            source: 'task-target-agent',
+            selection: { model: 'minimax/MiniMax-M4' },
+            inheritSameModelSource: true,
+          },
+          parentSource,
+        ],
+      }),
+    ).toMatchObject({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      source: 'task-target-agent',
+      inheritedSource: 'task-parent-session',
+      effort: 'high',
+      contextWindow: 1_000_000,
+    });
+
+    expect(
+      resolveAgentModelSelection({
+        config: m4Config,
+        sources: [
+          { source: 'task-model-override', selection: { effort: 'low' } },
+          {
+            source: 'task-target-agent',
+            selection: { model: 'minimax/MiniMax-M4', effort: 'medium', contextWindow: 400_000 },
+            inheritSameModelSource: true,
+          },
+          parentSource,
+        ],
+      }),
+    ).toMatchObject({
+      effort: 'low',
+      contextWindow: 400_000,
+    });
+
+    // Does not skip over a different parent model to inherit from runtime-default.
+    expect(
+      resolveAgentModelSelection({
+        config: m4Config,
+        sources: [
+          {
+            source: 'task-target-agent',
+            selection: { model: 'minimax/MiniMax-M4' },
+            inheritSameModelSource: true,
+          },
+          {
+            source: 'task-parent-session',
+            selection: {
+              model: 'minimax/MiniMax-M3.1-Flash',
+              effort: 'low',
+              contextWindow: 1_000_000,
+            },
+          },
+        ],
+      }),
+    ).toMatchObject({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      effort: 'max',
+      contextWindow: 400_000,
     });
   });
 }

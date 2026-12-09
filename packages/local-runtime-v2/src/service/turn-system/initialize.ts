@@ -7,8 +7,13 @@ import type {
   TurnService,
   TurnSystemOwner,
 } from './contracts.js';
-import { createExecutionCoordinator } from './execution/execution.coordinator.js';
+import {
+  createExecutionCoordinator,
+  type ExecutionCoordinatorOptions,
+} from './execution/execution.coordinator.js';
+import { hasUserQueueInputSince } from './execution/message-query-authorship.js';
 import { createSteerSessionService } from './execution/steering/steer-session.service.js';
+import { createSideMessageDelivery } from './execution/steering/side-message/delivery.js';
 import { createTurnController } from './execution/turn-controller/turn.controller.js';
 import { createTurnExecutionService } from './execution/turn-execution.service.js';
 import { createSessionOperationGate } from './lifecycle/session-operation-gate.js';
@@ -23,26 +28,71 @@ import { createQueueDispatcher, type QueueDispatcher } from './queue.dispatcher.
 import { createQueuedTurnCompletionRegistry } from './queued-turn-completion.js';
 import {
   createSteeringRequeue,
-  type DiscardedSteeringBatch,
   type SteeringRequeue,
 } from './execution/steering/steering-requeue.js';
 import { createSteeringTeardownCommit } from './execution/steering/steering-teardown-commit.js';
 import { createTurnSubmissionService } from './turn-submission.service.js';
 import { createHistoryMutationCapability } from './lifecycle/history-mutation-capability.js';
-import type { SessionMaintenanceGuard, SessionMaintenanceLease } from '../session-system/index.js';
+import { createCoordinatorExtensionSlot } from './lifecycle/coordinator-extension.js';
+import type {
+  QueueCommittedFact,
+  QueueDispatchCapability,
+  SessionMaintenanceGuard,
+  SessionMaintenanceLease,
+} from '../session-system/index.js';
 import { createUserMessageId, SessionMaintenanceService } from '../session-system/index.js';
-import type { TurnRepository } from './persistence/contracts.js';
+import type { TurnRecoveryTerminalFact, TurnRepository } from './persistence/contracts.js';
 import type { SessionOperationGate } from './lifecycle/session-operation-gate.js';
 import { createTurnContinuationService } from './execution/turn-continuation.service.js';
+
+function createTurnInspection(
+  repository: TurnRepository,
+  execution: Pick<ReturnType<typeof createTurnExecutionService>, 'activeTurnId'>,
+  controller: Pick<
+    ReturnType<typeof createTurnController>,
+    'hasPendingUserSteering' | 'backgroundTaskWait' | 'activeTurnProvenance'
+  >,
+  sessions: InitializeTurnSystemOptions['sessions'],
+): NonNullable<TurnSystemOwner['inspection']> {
+  return {
+    backgroundTaskWait: (sessionId) => controller.backgroundTaskWait(sessionId),
+    activeTurnId: (sessionId) => execution.activeTurnId(sessionId),
+    activeTurnProvenance: (sessionId) => controller.activeTurnProvenance(sessionId),
+    hasPendingUserSteering: (sessionId) => controller.hasPendingUserSteering(sessionId),
+    hasQueuedUserInputSince: async (sessionId, sinceMs) =>
+      hasUserQueueInputSince(await sessions.queue.submission.list(sessionId), sinceMs),
+    activeTurn: async (sessionId) => {
+      const active = await repository.findActiveTurn(sessionId);
+      return active
+        ? { ...active, locallyOwned: execution.activeTurnId(sessionId) === active.turnId }
+        : undefined;
+    },
+    latestTurnActivity: (sessionId, turnId) => repository.findLatestTurnActivity(sessionId, turnId),
+    latestExecutionTurn: (sessionId) => repository.findLatestExecutionTurn(sessionId),
+    previousTurnStartedAt: (sessionId, turnId) =>
+      repository.findPreviousTurnStartedAt(sessionId, turnId),
+  };
+}
+
+function hostPluginHookSessionOwnership(
+  repository: TurnRepository,
+): import('./contracts.js').TurnSystemHostCapabilities['pluginHookSessionOwnership'] {
+  return {
+    prepare: (input) => repository.preparePluginHookSessionOwnership(input),
+    activate: (input) => repository.activatePluginHookSessionOwnership(input),
+  };
+}
 
 /** Initializes one production Turn graph over the SessionSystem persistence owner. */
 export async function initializeTurnSystem(
   options: InitializeTurnSystemOptions,
 ): Promise<TurnSystemOwner> {
+  const coordinatorExtension = createCoordinatorExtensionSlot();
   const repository = createRuntimeTurnRepository(options);
   const released = createTurnReleasedSignal();
   const steeringRequeue = createRuntimeSteeringRequeue(options, released);
   const { controller, completions } = createQueuedTurnControl(options, repository, steeringRequeue);
+  const prepareQueuedExecution = createQueuedExecutionPreparation(options, completions);
   const operations = createSessionOperationGate();
   // A Session lifecycle fence owns the in-process admission gate, but its archive commit still
   // needs the persistent maintenance lease. Async context makes that re-entry owner-scoped while
@@ -56,21 +106,25 @@ export async function initializeTurnSystem(
   );
   const sessionEndMaintenance = new SessionMaintenanceService(maintenance);
   const host = await options.createHost({
+    coordinatorExtension: coordinatorExtension.read,
     turnControl: controller,
     turnFacts: createTurnFactProjector(repository),
-    pluginHookSessionOwnership: {
-      prepare: (input) => repository.preparePluginHookSessionOwnership(input),
-      activate: (input) => repository.activatePluginHookSessionOwnership(input),
-    },
+    pluginHookSessionOwnership: hostPluginHookSessionOwnership(repository),
   });
   const queue = options.sessions.queue.createDispatch(repository);
+  const subagentSiblingWake = createSubagentSiblingWake(options.subagentConcurrency);
   const coordinator = createExecutionCoordinator({
     host,
     repository,
     controller,
+    preparation: options.sessions.agentProjection.preparation,
     failures: options.sessions.agentProjection.failures,
-    onBeginSettlement: completions.beginSettlement,
+    onBeginSettlement: beginTurnSettlement(completions, options.onTurnSettling),
     released,
+    ...(subagentSiblingWake.afterSettlement
+      ? { afterSettlement: subagentSiblingWake.afterSettlement }
+      : {}),
+    ...(options.beforeStart ? { beforeStart: options.beforeStart } : {}),
     // Decision v5: fallen steering commits before the Turn releases Session
     // ownership, so a stop-then-send Turn reads the rows (TS-75).
     steeringTeardown: steeringRequeue,
@@ -80,11 +134,15 @@ export async function initializeTurnSystem(
       ? { publishBeforeRelease: options.publishBeforeRelease }
       : {}),
     ...(options.turnSettlement ? { turnSettlement: options.turnSettlement } : {}),
+    wakesQueueWhileWaitingForUser: options.wakesQueueWhileWaitingForUser,
+    ...(options.logger ? { logger: options.logger } : {}),
   });
   const execution = createTurnExecutionService({
     repository,
     controller,
     coordinator,
+    preparation: options.sessions.agentProjection.preparation,
+    failures: options.sessions.agentProjection.failures,
     operations,
     ...(options.sessionPermissionModes
       ? { sessionPermissionModes: options.sessionPermissionModes }
@@ -102,20 +160,30 @@ export async function initializeTurnSystem(
   const trustedMessageDelivery = options.createMessageDelivery({
     execution: { execute: (input) => execution.submitTrusted(input) },
   });
-  const recovery = createRuntimeRecoveryCoordinator(options, repository);
+  const recovery = createRuntimeRecoveryCoordinator(options, repository, subagentSiblingWake);
   const dispatcher: QueueDispatcher = createQueueDispatcher({
     queue,
     executor: messageDelivery.queue,
-    onPreparing: completions.prepareExecution,
-    onExecution: (claim, result) => completions.observe(claim, result),
+    onPreparing: prepareQueuedExecution,
+    onExecution: completions.observe,
     isCancellationRequested: (item) =>
       item.requestedTurnId !== undefined &&
       completions.cancellationReason(item.sessionId, item.requestedTurnId) !== undefined,
     ...queueSelectionOverrides(options),
+    ...(options.classifyQueuedItem ? { classifyQueuedItem: options.classifyQueuedItem } : {}),
     recoverState: recovery.recoverState,
   });
+  subagentSiblingWake.bind(
+    queue,
+    dispatcher,
+    recovery.requestSubagentRetry,
+    recovery.recoverSubagentTaskOwners,
+  );
   recovery.bind(dispatcher);
   const unsubscribeQueueFacts = options.sessions.queue.facts.subscribe(completions.handleFacts);
+  const unsubscribeSubagentQueueFacts = options.subagentConcurrency
+    ? options.sessions.queue.facts.subscribe(subagentSiblingWake.handleFacts)
+    : () => undefined;
   const unsubscribeReleased = released.subscribe((sessionId) => dispatcher.dispatch(sessionId));
   // Wave-0 item 0.6 (owner decision: /compact при непустой очереди — FIFO):
   // every session release also re-runs a queue-deferred manual compaction —
@@ -141,27 +209,24 @@ export async function initializeTurnSystem(
     activation: messageDelivery.activation,
     receipts: repository,
     ...(options.delegationSteering ? { delegationSteering: options.delegationSteering } : {}),
+    ...(options.sessionClio ? { sessionClio: options.sessionClio } : {}),
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
-  const submission = createTurnSubmissionService({
-    activation: messageDelivery.activation,
-    queue: options.sessions.queue.submission,
-    dispatcher,
-    completions,
-    activeTurnId: (sessionId) => execution.activeTurnId(sessionId),
-    ...(options.makeTurnId ? { makeTurnId: options.makeTurnId } : {}),
-    ...(options.onQueueWakeFailure ? { onQueueWakeFailure: options.onQueueWakeFailure } : {}),
-  });
-  const trustedSubmission = createTurnSubmissionService({
-    activation: trustedMessageDelivery.activation,
-    queue: options.sessions.queue.submission,
-    dispatcher,
-    completions,
-    activeTurnId: (sessionId) => execution.activeTurnId(sessionId),
-    ...(options.makeTurnId ? { makeTurnId: options.makeTurnId } : {}),
-    ...(options.onQueueWakeFailure ? { onQueueWakeFailure: options.onQueueWakeFailure } : {}),
-  });
+  const submissionOptions = turnSubmissionOptions(options);
+  const createSubmission = (activation: typeof messageDelivery.activation) =>
+    createTurnSubmissionService({
+      activation,
+      queue: options.sessions.queue.submission,
+      dispatcher,
+      completions,
+      activeTurnId: (sessionId) => execution.activeTurnId(sessionId),
+      ...submissionOptions,
+    });
+  const submission = createSubmission(messageDelivery.activation);
+  const trustedSubmission = createSubmission(trustedMessageDelivery.activation);
   const historyMutation = createHistoryMutationCapability({
     sessions: options.sessions.sessions.historyMutation,
+    harnessHistory: options.harnessHistory,
     forkProjections: options.forkProjections,
     rewindProjections: options.rewindProjections,
     activeTurnId: (sessionId) => execution.activeTurnId(sessionId),
@@ -178,15 +243,17 @@ export async function initializeTurnSystem(
     steer,
     continuation,
     deletion,
-    onQueueWakeFailure: options.onQueueWakeFailure,
+    receipts: repository,
+    options,
   });
-  const trustedEditSubmission = createTrustedEditSubmission(trustedSubmission);
   let readyPromise: Promise<void> | undefined;
   let closed = false;
   let closePromise: Promise<void> | undefined;
 
   return {
+    bindCoordinatorExtension: coordinatorExtension.bind,
     turns,
+    ...subagentCapabilities(options.subagentConcurrency, recovery),
     sessionLifecycle: {
       runExclusive: async <T>(sessionId: string, operation: () => Promise<T>): Promise<T> => {
         const lease = operations.tryAcquireExclusive(sessionId);
@@ -201,46 +268,12 @@ export async function initializeTurnSystem(
         sessionEndMaintenance.tryRunExclusive(sessionId, operation),
     },
     pluginHookSessionOwnership: pluginHookSessionOwnership(repository),
-    queueSteer: {
-      prepareDelivery: (claim, turnId) => {
-        completions.prepareExecution(claim, turnId);
-        return queue.prepareDelivery({
-          sessionId: claim.sessionId,
-          claimId: claim.claimId,
-          turnId,
-        });
-      },
-      observe: (claim, result) => completions.observe(claim, result),
-      claim: ({ sessionId, itemId }) => queue.claimNext({ sessionId, itemId }),
-      consume: async (claim, outcome) => {
-        await queue.consume({
-          sessionId: claim.sessionId,
-          claimId: claim.claimId,
-          reason: outcome.mode === 'activated' ? 'accepted' : 'injected',
-        });
-      },
-      release: (claim) => queue.release({ sessionId: claim.sessionId, claimId: claim.claimId }),
-    },
-    inspection: {
-      activeTurnId: (sessionId) => execution.activeTurnId(sessionId),
-      hasPendingUserSteering: (sessionId) => controller.hasPendingUserSteering(sessionId),
-      activeTurn: async (sessionId) => {
-        const active = await repository.findActiveTurn(sessionId);
-        return active
-          ? {
-              ...active,
-              locallyOwned: execution.activeTurnId(sessionId) === active.turnId,
-            }
-          : undefined;
-      },
-      latestTurnActivity: (sessionId, turnId) => repository.findLatestTurnActivity(sessionId, turnId),
-    },
+    queueSteer: createRuntimeQueueSteer(queue, completions, prepareQueuedExecution),
+    inspection: createTurnInspection(repository, execution, controller, options.sessions),
+    processLifecycle: createProcessLifecycle(controller),
     maintenance,
-    receipts: {
-      findReceipt: (turnId) => repository.findReceipt(turnId),
-      findClientRequestBindings: (input) => repository.findClientRequestBindings(input),
-    },
-    trustedEditSubmission,
+    receipts: receiptReader(repository),
+    trustedEditSubmission: createTrustedEditSubmission(trustedSubmission),
     ready: () => {
       readyPromise ??= closed ? Promise.resolve() : recovery.recoverPending();
       return readyPromise;
@@ -251,6 +284,7 @@ export async function initializeTurnSystem(
       unsubscribeReleased();
       unsubscribeDeferredCompactions();
       unsubscribeQueueFacts();
+      unsubscribeSubagentQueueFacts();
       completions.close();
       // drain() must persist the aborted Turns' steering requeues before DB close.
       closePromise = settleShutdown([
@@ -261,6 +295,150 @@ export async function initializeTurnSystem(
         ...(readyPromise ? [readyPromise] : []),
       ]);
       return closePromise;
+    },
+  };
+}
+
+/** User side messages: steer, else the Queue fallback of the same message. */
+function createRuntimeSideMessageDelivery(
+  options: Pick<InitializeTurnSystemOptions, 'sessions' | 'sideMessages'>,
+  steer: ReturnType<typeof createSteerSessionService>,
+  submission: ReturnType<typeof createTurnSubmissionService>,
+  receipts: Pick<TurnRepository, 'findSteeringReceipt'>,
+) {
+  return createSideMessageDelivery({
+    steer,
+    submission,
+    queue: options.sessions.queue.submission,
+    receipts,
+    ...(options.sideMessages?.faults ? { faults: options.sideMessages.faults } : {}),
+    ...(options.sideMessages?.observe ? { observe: options.sideMessages.observe } : {}),
+    ...(options.sideMessages?.undelivered ? { undelivered: options.sideMessages.undelivered } : {}),
+    ...(options.sideMessages?.nowMs ? { nowMs: options.sideMessages.nowMs } : {}),
+  });
+}
+
+type QueuedExecutionPreparation = ReturnType<
+  typeof createQueuedTurnCompletionRegistry
+>['prepareExecution'];
+
+/**
+ * Prepares a claimed queue item to run as `turnId` and tells the
+ * `onQueuedTurnIdentity` owner when that id differs from the ids the item was
+ * asked for or tried under before (a redelivery mints a fresh one).
+ */
+function createQueuedExecutionPreparation(
+  options: Pick<InitializeTurnSystemOptions, 'onQueuedTurnIdentity'>,
+  completions: Pick<ReturnType<typeof createQueuedTurnCompletionRegistry>, 'prepareExecution'>,
+): QueuedExecutionPreparation {
+  return (claim, turnId) => {
+    completions.prepareExecution(claim, turnId);
+    const previousTurnIds = [
+      ...(claim.item.requestedTurnId ? [claim.item.requestedTurnId] : []),
+      ...(claim.item.deliveryAttempts ?? []).map((attempt) => attempt.turnId),
+    ].filter((previous) => previous !== turnId);
+    if (previousTurnIds.length === 0) return;
+    options.onQueuedTurnIdentity?.({ sessionId: claim.sessionId, turnId, previousTurnIds });
+  };
+}
+
+function createRuntimeQueueSteer(
+  queue: Pick<QueueDispatchCapability, 'prepareDelivery' | 'claimNext' | 'consume' | 'release'>,
+  completions: Pick<ReturnType<typeof createQueuedTurnCompletionRegistry>, 'observe'>,
+  prepareExecution: QueuedExecutionPreparation,
+): TurnSystemOwner['queueSteer'] {
+  return {
+    prepareDelivery: (claim, turnId) => {
+      prepareExecution(claim, turnId);
+      return queue.prepareDelivery({
+        sessionId: claim.sessionId,
+        claimId: claim.claimId,
+        turnId,
+      });
+    },
+    observe: (claim, result) => completions.observe(claim, result),
+    claim: ({ sessionId, itemId }) => queue.claimNext({ sessionId, itemId }),
+    consume: async (claim, outcome) => {
+      await queue.consume({
+        sessionId: claim.sessionId,
+        claimId: claim.claimId,
+        reason: outcome.mode === 'activated' ? 'accepted' : 'injected',
+      });
+    },
+    release: (claim) => queue.release({ sessionId: claim.sessionId, claimId: claim.claimId }),
+  };
+}
+
+interface SubagentQueueWake {
+  readonly afterSettlement?: ExecutionCoordinatorOptions['afterSettlement'];
+  bind(
+    queue: Pick<QueueDispatchCapability, 'listPendingSessionIds'>,
+    dispatcher: Pick<QueueDispatcher, 'dispatch'>,
+    requestRecovery: () => void,
+    recoverTaskOwners: (sessionIds: readonly string[]) => Promise<void>,
+  ): void;
+  recoverQueuedTaskChildren(signal?: AbortSignal): Promise<boolean>;
+  handleFacts(facts: readonly QueueCommittedFact[]): void;
+}
+
+function subagentCapabilities(
+  subagentConcurrency: InitializeTurnSystemOptions['subagentConcurrency'],
+  recovery: Pick<RuntimeRecoveryCoordinator, 'recoverQueuedSubagents'>,
+): Pick<TurnSystemOwner, 'subagentOccupancy' | 'recoverQueuedSubagents'> {
+  return {
+    recoverQueuedSubagents: recovery.recoverQueuedSubagents,
+    ...(subagentConcurrency
+      ? {
+          subagentOccupancy: (parentSessionId: string) =>
+            subagentConcurrency.occupancy(parentSessionId),
+        }
+      : {}),
+  };
+}
+
+function createSubagentSiblingWake(
+  subagentConcurrency: InitializeTurnSystemOptions['subagentConcurrency'],
+): SubagentQueueWake {
+  let wakeQueuedSiblings: ((releasedSessionId: string) => Promise<void>) | undefined;
+  let recoverQueuedTaskChildren: ((signal?: AbortSignal) => Promise<boolean>) | undefined;
+  let requestRecovery: (() => void) | undefined;
+  const afterSettlement: ExecutionCoordinatorOptions['afterSettlement'] | undefined =
+    subagentConcurrency
+      ? async ({ sessionId }) => {
+          await wakeQueuedSiblings?.(sessionId);
+        }
+      : undefined;
+  return {
+    ...(afterSettlement ? { afterSettlement } : {}),
+    bind: (queue, dispatcher, nextRequestRecovery, nextRecoverTaskOwners) => {
+      if (!subagentConcurrency) return;
+      requestRecovery = nextRequestRecovery;
+      wakeQueuedSiblings = (releasedSessionId) =>
+        subagentConcurrency.wakeQueuedSiblings({
+          releasedSessionId,
+          queue,
+          dispatch: (sessionId) => dispatcher.dispatch(sessionId),
+        });
+      recoverQueuedTaskChildren = (signal) =>
+        subagentConcurrency.recoverQueuedTaskChildren({
+          ...(signal ? { signal } : {}),
+          queue,
+          dispatch: (sessionId) => dispatcher.dispatch(sessionId),
+          recoverTaskOwners: nextRecoverTaskOwners,
+        });
+    },
+    recoverQueuedTaskChildren: async (signal) =>
+      (await recoverQueuedTaskChildren?.(signal)) ?? false,
+    handleFacts: (facts) => {
+      if (
+        facts.some(
+          (fact) =>
+            fact.kind === 'requeued' &&
+            fact.admissionReason === 'policy:subagent:concurrency-limit',
+        )
+      ) {
+        requestRecovery?.();
+      }
     },
   };
 }
@@ -293,6 +471,7 @@ function turnExecutionOverrides(options: InitializeTurnSystemOptions) {
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
     ...(options.makeTurnId ? { makeTurnId: options.makeTurnId } : {}),
     ...(options.userStop ? { userStop: options.userStop } : {}),
+    ...(options.contextReset ? { contextReset: options.contextReset } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
   };
 }
@@ -310,8 +489,14 @@ function createRuntimeSteeringRequeue(
           teardown: createSteeringTeardownCommit({
             projectDisplay,
             canonicalHistory: options.sessions.canonicalHistory,
+            ...(options.receiverIsCoordinator
+              ? { receiverIsCoordinator: options.receiverIsCoordinator }
+              : {}),
             ...(options.nowMs ? { nowMs: options.nowMs } : {}),
             ...(options.logger ? { logger: options.logger } : {}),
+            ...(options.onSteeringTeardownCommitted
+              ? { onMessageDurable: options.onSteeringTeardownCommitted }
+              : {}),
           }),
         }
       : {}),
@@ -326,9 +511,28 @@ function createRuntimeTurnContinuation(
   return createTurnContinuationService({
     history: options.sessions.canonicalHistory,
     execution,
+    harness: options.harnessHistory,
+    previousTurn: {
+      readTerminal: (sessionId) =>
+        options.sessions.sessions.repository.readAgentTurnTerminal(sessionId),
+    },
+    ...(options.logger ? { logger: options.logger } : {}),
   });
 }
 
+function turnSubmissionOptions(options: InitializeTurnSystemOptions) {
+  return {
+    ...(options.makeTurnId ? { makeTurnId: options.makeTurnId } : {}),
+    ...(options.onQueueWakeFailure ? { onQueueWakeFailure: options.onQueueWakeFailure } : {}),
+    ...(options.resolveChannelInputModel
+      ? { resolveChannelInputModel: options.resolveChannelInputModel }
+      : {}),
+    ...(options.queueSubmissionRejections
+      ? { queueSubmissionRejections: options.queueSubmissionRejections }
+      : {}),
+    ...(options.sessionClio ? { sessionClio: options.sessionClio } : {}),
+  };
+}
 function createRuntimeTurnRepository(options: InitializeTurnSystemOptions): TurnRepository {
   return createTurnRepository({
     db: options.db,
@@ -345,14 +549,20 @@ function createRuntimeTurnRepository(options: InitializeTurnSystemOptions): Turn
 
 interface RuntimeRecoveryCoordinator {
   readonly recoverState: () => Promise<void>;
+  /** Queued Task children are scanned only once released (see `subagentQueueReleased`). */
   recoverPending(): Promise<void>;
+  /** Not awaited by `close()`: startup recovery bounds its own wait and aborts `signal`. */
+  recoverQueuedSubagents(signal?: AbortSignal): Promise<void>;
   bind(dispatcher: Pick<QueueDispatcher, 'recoverPending'>): void;
+  requestSubagentRetry(): void;
+  recoverSubagentTaskOwners(sessionIds: readonly string[]): Promise<void>;
   close(): Promise<void>;
 }
 
 function createRuntimeRecoveryCoordinator(
   options: InitializeTurnSystemOptions,
   repository: Pick<TurnRepository, 'recoverProcessRestart'>,
+  subagentQueueWake: Pick<SubagentQueueWake, 'recoverQueuedTaskChildren'>,
 ): RuntimeRecoveryCoordinator {
   const pendingDeletionSessionIds = new Set<string>();
   let recoverDispatcher: (() => Promise<void>) | undefined;
@@ -360,6 +570,12 @@ function createRuntimeRecoveryCoordinator(
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let liveSessionsRemain = false;
   let pendingTaskOwners = false;
+  let retryDesktopSubagentQueue = false;
+  // Queued Task children are dispatched only once startup recovery reached
+  // them, or a wake of this process asked for a retry: a reconciliation retry
+  // (a failed deletion, live Sessions) must not start them earlier, nor at all
+  // under the quarantined startup policy.
+  let subagentQueueReleased = false;
   let lastTaskRecoveryState: string | undefined;
   const pendingRecoveredTurnIds = new Set<string>();
   let closed = false;
@@ -384,6 +600,12 @@ function createRuntimeRecoveryCoordinator(
     }
   };
 
+  const reconcileRecoveredTaskTurns = async (force: boolean): Promise<void> => {
+    if (!force && pendingRecoveredTurnIds.size === 0) return;
+    pendingTaskOwners = (await options.onRuntimeRecovery?.([...pendingRecoveredTurnIds])) === true;
+    pendingRecoveredTurnIds.clear();
+  };
+
   const recoverState = async (): Promise<void> => {
     const restarted = await repository.recoverProcessRestart({
       processStartedAtMs: options.processStartedAtMs,
@@ -396,12 +618,11 @@ function createRuntimeRecoveryCoordinator(
     await options.sessions.sessions.recovery.recoverPreviousProcess({
       processStartedAtMs: options.processStartedAtMs,
       ...(protectedSessionIds.length > 0 ? { protectedSessionIds } : {}),
+      ...sessionRecoveryEvidence(restarted.terminalFacts),
     });
     const taskRecoveryState = JSON.stringify([...protectedSessionIds].sort());
     if (taskRecoveryState !== lastTaskRecoveryState || pendingRecoveredTurnIds.size > 0) {
-      pendingTaskOwners =
-        (await options.onRuntimeRecovery?.([...pendingRecoveredTurnIds])) === true;
-      pendingRecoveredTurnIds.clear();
+      await reconcileRecoveredTaskTurns(true);
       lastTaskRecoveryState = taskRecoveryState;
     } else if (pendingTaskOwners) {
       pendingTaskOwners = (await options.pollRuntimeRecovery?.()) === true;
@@ -413,8 +634,19 @@ function createRuntimeRecoveryCoordinator(
     if (!recoverDispatcher) throw new Error('Runtime recovery dispatcher is not bound');
     await recoverDispatcher();
     if (closed) return;
+    if (subagentQueueReleased) {
+      retryDesktopSubagentQueue = false;
+      retryDesktopSubagentQueue ||= await subagentQueueWake.recoverQueuedTaskChildren();
+    }
     await resumePendingDeletions();
-    if (liveSessionsRemain || pendingTaskOwners || pendingDeletionSessionIds.size > 0) schedule();
+    if (
+      liveSessionsRemain ||
+      pendingTaskOwners ||
+      pendingDeletionSessionIds.size > 0 ||
+      (retryDesktopSubagentQueue && subagentQueueReleased)
+    ) {
+      schedule();
+    }
   };
 
   const recoverPending = async (): Promise<void> => {
@@ -438,13 +670,39 @@ function createRuntimeRecoveryCoordinator(
     }
   };
 
+  const recoverQueuedSubagents = async (signal?: AbortSignal): Promise<void> => {
+    if (closed || signal?.aborted) return;
+    subagentQueueReleased = true;
+    const retry = await subagentQueueWake.recoverQueuedTaskChildren(signal);
+    if (closed || signal?.aborted) return;
+    retryDesktopSubagentQueue = retry;
+    if (retryDesktopSubagentQueue) schedule();
+  };
+
+  const recoverSubagentTaskOwners = async (sessionIds: readonly string[]): Promise<void> => {
+    if (sessionIds.length === 0) return;
+    const restarted = await repository.recoverProcessRestart({
+      processStartedAtMs: currentRecoveryObservationMs(options),
+      sessionIds,
+    });
+    for (const fact of restarted.terminalFacts) pendingRecoveredTurnIds.add(fact.turnId);
+    await reconcileRecoveredTaskTurns(false);
+  };
+
   return {
     recoverState,
     recoverPending,
+    recoverQueuedSubagents,
     bind: (dispatcher) => {
       recoverDispatcher = () =>
         dispatcher.recoverPending({ processStartedAtMs: options.processStartedAtMs });
     },
+    requestSubagentRetry: () => {
+      retryDesktopSubagentQueue = true;
+      subagentQueueReleased = true;
+      schedule();
+    },
+    recoverSubagentTaskOwners,
     close: async () => {
       closed = true;
       if (recoveryTimer) clearTimeout(recoveryTimer);
@@ -452,6 +710,20 @@ function createRuntimeRecoveryCoordinator(
       if (inFlightRecovery) await inFlightRecovery;
     },
   };
+}
+
+function sessionRecoveryEvidence(terminalFacts: readonly TurnRecoveryTerminalFact[]): {
+  readonly terminalFacts?: readonly TurnRecoveryTerminalFact[];
+} {
+  return terminalFacts.length > 0 ? { terminalFacts } : {};
+}
+
+function currentRecoveryObservationMs(options: InitializeTurnSystemOptions): number {
+  const observedAtMs = options.nowMs?.() ?? Date.now();
+  if (!Number.isFinite(observedAtMs)) {
+    throw new TypeError('runtime recovery observation time must be finite');
+  }
+  return Math.max(options.processStartedAtMs, observedAtMs);
 }
 
 function createTrustedEditSubmission(
@@ -487,15 +759,30 @@ function createTrustedEditSubmission(
 
 /** Keep pending Queue cancellation and future in-process ownership in one graph. */
 function createQueuedTurnControl(
-  options: Pick<InitializeTurnSystemOptions, 'logger'>,
+  options: Pick<
+    InitializeTurnSystemOptions,
+    'logger' | 'onActiveTurnCountChanged' | 'onBackgroundTaskWaitChanged' | 'steeringObserver'
+  >,
   repository: ReturnType<typeof createRuntimeTurnRepository>,
   steeringRequeue: ReturnType<typeof createRuntimeSteeringRequeue>,
 ) {
   const completions = createQueuedTurnCompletionRegistry();
   const controller = createTurnController({
     renew: repository.renew,
+    onBackgroundTaskWaitChanged: options.onBackgroundTaskWaitChanged,
+    ...(options.onActiveTurnCountChanged
+      ? { onActiveTurnCountChanged: options.onActiveTurnCountChanged }
+      : {}),
     onRegister: completions.beginExecution,
-    onSteeringDiscarded: (batch: DiscardedSteeringBatch) => steeringRequeue.discard(batch),
+    onSteeringAdmitted: options.steeringObserver?.admitted,
+    onSteeringDiscarded: (batch) => {
+      try {
+        options.steeringObserver?.discarded?.(batch);
+      } catch {
+        // Observation never changes where unconsumed steering goes.
+      }
+      steeringRequeue.discard(batch);
+    },
     ...(options.logger ? { logger: options.logger } : {}),
   });
   return { controller, completions };
@@ -510,9 +797,20 @@ function createTurnFacade(input: {
   readonly continuation: ReturnType<typeof createTurnContinuationService>;
   readonly deletion: ReturnType<typeof createSessionTurnDeletionService>;
   readonly historyMutation: ReturnType<typeof createHistoryMutationCapability>;
-  readonly onQueueWakeFailure: InitializeTurnSystemOptions['onQueueWakeFailure'];
+  readonly receipts: Pick<TurnRepository, 'findSteeringReceipt'>;
+  readonly options: Pick<
+    InitializeTurnSystemOptions,
+    'onQueueWakeFailure' | 'sessions' | 'sideMessages'
+  >;
 }): TurnService {
+  const sideMessages = createRuntimeSideMessageDelivery(
+    input.options,
+    input.steer,
+    input.submission,
+    input.receipts,
+  );
   return {
+    prepareSideChat: (request) => input.historyMutation.prepareSideChat(request),
     fork: (request) => input.historyMutation.fork(request),
     inspectForkBoundary: (request) => input.historyMutation.inspectForkBoundary(request),
     rewind: (request) => input.historyMutation.rewind(request),
@@ -526,7 +824,9 @@ function createTurnFacade(input: {
         ? input.completions.requestCancellation(request.sessionId, request.turnId, request.reason)
         : false;
       if (pending)
-        queueMicrotask(() => void wakeCancelledQueue(input.dispatcher, input, request.sessionId));
+        queueMicrotask(
+          () => void wakeCancelledQueue(input.dispatcher, input.options, request.sessionId),
+        );
       const result = await abortQueuedExecution(input, request);
       if (
         pending &&
@@ -540,6 +840,7 @@ function createTurnFacade(input: {
       return result;
     },
     steer: (request) => input.steer.steer(request),
+    deliverSideMessage: (request, callOptions) => sideMessages.deliver(request, callOptions),
     dispatchSessionQueue: (sessionId) => input.dispatcher.continuePaused(sessionId),
     dispatchQueue: (sessionId) => input.dispatcher.dispatch(sessionId),
     sessionDeletion: (sessionId, cleanup) => input.deletion.run(sessionId, cleanup),
@@ -562,7 +863,7 @@ async function abortQueuedExecution(
 
 async function wakeCancelledQueue(
   dispatcher: Pick<QueueDispatcher, 'dispatch'>,
-  options: { readonly onQueueWakeFailure: InitializeTurnSystemOptions['onQueueWakeFailure'] },
+  options: Pick<InitializeTurnSystemOptions, 'onQueueWakeFailure'>,
   sessionId: string,
 ): Promise<void> {
   // A cancellation can race the final await of claim release. Request another
@@ -632,4 +933,30 @@ async function settleShutdown(operations: readonly Promise<void>[]): Promise<voi
     (result): result is PromiseRejectedResult => result.status === 'rejected',
   );
   if (failure) throw failure.reason;
+}
+function createProcessLifecycle(
+  controller: ReturnType<typeof createTurnController>,
+): TurnSystemOwner['processLifecycle'] {
+  return {
+    beginDrain: () => controller.beginDrain(),
+    tryBeginDrainIfIdle: () => controller.tryBeginDrainIfIdle(),
+  };
+}
+
+function receiptReader(repository: TurnRepository): TurnSystemOwner['receipts'] {
+  return {
+    findReceipt: (turnId) => repository.findReceipt(turnId),
+    findClientRequestBindings: (input) => repository.findClientRequestBindings(input),
+  };
+}
+
+/** Settlement first closes admission cancellation, then tells the owner (Mini App turn holds). */
+function beginTurnSettlement(
+  completions: { beginSettlement(sessionId: string, turnId: string): void },
+  onTurnSettling: InitializeTurnSystemOptions['onTurnSettling'],
+): (sessionId: string, turnId: string) => void {
+  return (sessionId, turnId) => {
+    completions.beginSettlement(sessionId, turnId);
+    onTurnSettling?.({ sessionId, turnId });
+  };
 }

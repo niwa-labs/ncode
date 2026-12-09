@@ -1,174 +1,250 @@
 import { randomUUID as compactionProgressId } from 'node:crypto';
-import { join as joinContextPath } from 'node:path';
-import { ContextOperationStore } from './compaction/context-operation-store.js';
-import { createProductionRunawayGuardExtension } from './runaway-guard/extension.js';
+import path, { dirname } from 'node:path';
+
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { RuntimeTool } from '@mavis/agent-core/tools';
 // pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry; streamFns
 // take the normalized TranscriptContext (system prompt folded into the leading
 // system message).
+import { normalizeContext, streamSimple, type Api, type Model } from '@earendil-works/pi-ai/compat';
+
+import { createSavePtcScriptTool } from '@mavis/agent-tools/desktop';
+import { createCasToolOutputSpill } from '@mavis/agent-tools/truncation/cas-spill';
+import { openCas, parseCasSpillRef, type CasStore } from '@mavis/cas';
+import { createLogger } from '@mavis/logging';
+import type { GlobalEventInput } from '@mavis/shared/global-events';
+import type { StorageWorker } from '@mavis/storage-worker';
+
+import { mutableTitleContext } from './agent-host/preparation/text-completion.js';
+import { createHostCompactionModelWiring } from './agent-host/preparation/compaction-model/host-compaction-model-wiring.js';
+import { resolveSegmentContextBudget } from '@mavis/shared/segment-context-budget';
 import {
-  normalizeContext,
-  streamSimple,
-  type Api,
-  type Context,
-  type Model,
-  type Tool,
-} from '@earendil-works/pi-ai/compat';
+  overridesGenericReminders,
+  readTrustedAgentProfileCoordination,
+  type AgentCoordinationConfig,
+} from '@mavis/shared/agent-coordination';
+import { createProductionRunawayGuardExtension } from './runaway-guard/extension.js';
 import type {
   AgentExtension,
   InternalTurnPromptReadRegistry,
   PromptSnapshotSource,
+  TurnAssemblyCtx,
 } from '@mavis/agent-runtime';
 import {
   sessionReportExtension,
   terminalResponseRecoveryExtension,
-  toolOutputBudgetExtension,
+  webSearchContentBudgetExtension,
   type ToolOutputArtifact,
   type ToolOutputArtifactInput,
 } from '@mavis/agent-extension';
-import { withLLMRetry, type LLMRetryOptions } from '@mavis/agent-core/pi-turn-runner';
-import { describeLocalBrowserToolInput } from '@mavis/agent-tools/desktop';
+import { withLLMRetry } from '@mavis/agent-core/pi-turn-runner';
 import type { IAgentConfig } from '@mavis/protocol';
-import type { GlobalEventInput } from '@mavis/shared/global-events';
+import { adaptCanonicalHistory } from './lifecycle/canonical-history.adapter.js';
+import { createHostPtcWiring } from './lifecycle/ptc-session-store-composition.js';
+import type { HostPtcOptions } from './lifecycle/ptc-session-store-composition.js';
 import {
-  TOOL_RESULT_COMPACTION_DEFAULTS,
   noBuiltinToolsFromEnv,
+  parseRequestMediaConfig,
   parseToolResultCompactionConfig,
+  readDefaultThinkerFromDisk,
+  readProfileEnv,
+  resolveDurableRoot,
+  type RequestImageSettings,
+  type RequestMediaSettings,
   type ResolvedAgentCapabilities,
   type RunawayGuardOverride,
 } from '@mavis/config';
-import { isValidCompactionTriggerSetting } from '@mavis/context-manager';
-import { createLogger } from '@mavis/logging';
-import { openCas, parseCasSpillRef, type CasStore } from '@mavis/cas';
-import { createCasToolOutputSpill } from '@mavis/agent-tools/truncation/cas-spill';
-import { readDefaultThinkerFromDisk, readProfileEnv, resolveDurableRoot } from '@mavis/config';
 import type { AppDb } from '../../infra/db/client.js';
 
+import type { ManagedSkillReceiptStore } from '@mavis/shared/local-runtime-managed-skills';
 import type { ContentSafetyService } from '../content-safety/index.js';
-import type { SessionToolPolicyRegistry } from '../permission/session-tool-policy.js';
 import {
-  ArchiveTitleModelAdapter,
-  SessionTitleModelAdapter,
-  type RootArchiveTitleModel,
-  type SessionRecord,
-  type SessionTitleModel,
-  type SessionSystemOwner,
-  resolveSessionHistoryPaths,
-} from '../session-system/index.js';
-import { isPeekSession } from '../session-system/sessions/repo/normalization.js';
-import {
-  createNativeAgentHostProductionDependencies,
-  createNativeLocalAgentPreparation,
-  LocalAgentHost,
-  type AgentEventBestEffortObserver,
-  type AgentExecutionSource,
-  type AgentHostRuntimeLifecycle,
-  type AgentHostAssemblyObserver,
-  type AgentHostTurnCapabilityLifecycle,
-  type AgentHostTurnCapabilityView,
-  type CanonicalHistoryChange,
-  type LocalAgentTurnRunnerOptions,
-  type LocalRuntimeTurnExecutorOptions,
-  type LocalRuntimeTurnToolContext,
-  type LocalTurnOutputTokenCapResolver,
-  type LocalTurnToolPolicyGuard,
-  type LocalTurnRawToolSources,
-  type LocalTurnInputPreparerOptions,
-  type LocalTurnPermissionGateOptions,
-  type LocalAgentPreparationService,
-  type NativeAgentPreparationOptions,
-  type NativeLocalAgentPreparationOptions,
-} from './agent-host/index.js';
-import type { AgentExecutionSnapshot, AgentHost, AgentHostDependencies } from './agent-host/contracts.js';
-import type { SessionCacheWarming } from './agent-host/runner/index.js';
-import {
-  compactionSnapshotGrantSource,
-  createPluginReadableGrantSources,
-  createSessionReadableGrantResolver,
-  runtimeWorkspaceGrantSource,
-  backgroundTaskOutputGrantSource,
-  toolOutputGrantSource,
-} from './agent-host/runner/policy/session-readable-grants.js';
-import { resolveExecutorCheckpointBarrier } from './agent-host/execution/turn-checkpoint-policy.js';
-import { createLlmContextOverflowRecovery } from './agent-host/execution/llm-overflow-recovery.js';
-import type { StorageWorker } from '@mavis/storage-worker';
-import type { CanonicalHistoryCompactionChange } from './agent-host/history/contracts.js';
-import type { DurableCanonicalHistoryProvider } from './agent-host/history/durable-canonical-history-store.js';
-import { captureSemanticSnapshot } from './agent-host/history/semantic-identity.js';
-import { validateCanonicalHistoryMessages } from './agent-host/history/canonical-history-validation.js';
-import type { TurnSystemHostCapabilities } from './contracts.js';
-import type {
-  RequiredAgentEventProjector,
-  RequiredAgentRuntimeProjector,
-} from './agent-host/events/required-agent-event-delivery.js';
-import { readCompactionCommitMetadata } from './agent-host/compaction/compaction-commit-metadata.js';
+  sessionToolPolicyAllowsTool,
+  type SessionToolPolicyRegistry,
+} from '../permission/session-tool-policy.js';
 import { modelConfigForRef, modelThinkingAcceptance } from '../model-system/index.js';
-import {
-  createTurnContextWire,
-  resolveContextWireEnabled,
-  DEFAULT_MAX_PAYLOAD_BYTES,
-  type TurnContextWire,
-} from './compaction/context-wire.js';
-// Wave-0 item 0.5: the current-turn image residency overlay (wire mode).
-import { TurnImageResidency } from './compaction/turn-image-residency.js';
-import { LocalContextCompactor } from './compaction/local-context-compactor.js';
-import {
-  AutomaticContextCompactor,
-  createAutomaticContextRequestFilterHook,
-  type AutomaticByteTrigger,
-} from './compaction/automatic-context-compactor.js';
-import {
-  createProductUnifiedCompaction,
-  type ProductUnifiedCompaction,
-} from './compaction/product-unified-compaction.js';
-import type {
-  ToolResultCompactionConfig,
-  SubagentCheckpointStateSource,
-} from './compaction/contracts.js';
-import { ContextUsageAnchorState } from './compaction/execution/usage-anchor.js';
-import { ToolResultArchiver } from './compaction/algorithm/tool-result-archiver.js';
-// Wave 2 (canon 05 §2.2/§2.5): the tool-result TEXT offload axis (the legacy
-// tool_archive compaction demoted to an offload pass) and the image artifact
-// store handle the residency resolves offloaded bytes from.
-import { createToolResultTextOffloader } from './compaction/tool-result-text-offloader.js';
 import {
   ImageArtifactStore,
   resolveArtifactsDir,
 } from '../session-system/messages/history/image-artifact-store.js';
-import { createFileApiUploadStoreSource } from './persistence/file-api-upload.repository.js';
-import { ToolOutputArtifactRepository } from './persistence/tool-output-artifact.repository.js';
-import type { MessagesFileApiPatcherLogger } from './agent-host/assembly/messages-file-api-patcher.js';
-import { isProductionRuntimeErrorRetryable } from './runtime-error-retry-policy.js';
-import { createTodoCadenceReminderHook } from './execution/reminder/todo-cadence-reminder.js';
-import { createPtcScriptCatalogReminderHook } from './execution/reminder/ptc-script-catalog-reminder.js';
 import {
-  isPtcScriptsEnabled,
-  isPtcStoreEnabled,
+  createSideChatModeMessage,
+  isSideChatModeMessage,
+  ArchiveTitleModelAdapter,
+  type RootArchiveTitleModel,
+  type SessionRecord,
+  type SessionSystemOwner,
+  resolveSessionHistoryPaths,
+} from '../session-system/index.js';
+import { isPeekSession } from '../session-system/index.js';
+import {
+  createDesktopSafetyCheck,
+  createLocalHarness,
+  createLocalMachineCompute,
+  createLocalRunScopes,
+  withForceReleaseProbe,
+  createNativeLocalAgentPreparation,
+  createNativePtcResultProjection,
+  type LocalAgentHostComposition,
+  type LocalAgentPreparationService,
+  type NativeAgentPreparationOptions,
+  type NativeLocalAgentPreparationOptions,
+} from './agent-host/index.js';
+import {
+  type AgentEventBestEffortObserver,
+  type AgentExecutionSource,
+  type AgentHostAssemblyObserver,
+  type AgentHostTurnCapabilityLifecycle,
+  type AgentHostTurnCapabilityView,
+  type LocalAgentTurnRunnerOptions,
+  type LocalRuntimeTurnExecutorOptions,
+  type LocalRuntimeTurnToolContext,
+  type LocalToolResultHistoryFinalizer,
+  type LocalTurnAskUserPolicySource,
+  type LocalTurnOutputTokenCapResolver,
+  type LocalTurnToolPolicyGuard,
+  type LocalTurnRawToolSources,
+  type TurnRequestControlResolver,
+  type TurnUsageRecorderResolver,
+  type LocalTurnPermissionGateOptions,
+  type AgentExecutionSnapshot,
+  type AgentHostDependencies,
+  type RequiredAgentEventProjector,
+  type RequiredAgentRuntimeProjector,
+  type HarnessActiveRuns,
+  type HarnessCompactionScope,
+  type HarnessDependencies,
+  type HarnessObservability,
+  type HarnessProductPolicy,
+  type HostBinding,
+  type HostCompactionBinding,
+  type HostEventPorts,
+  type HostInputPreparation,
+  type HostToolSourceRequest,
+  type PluginHookSource,
+  type MessagesFileApiPatcherLogger,
+  type MemorySummaryContextLoader,
+  combineAgentEventObservers,
+  createAssetsUploadSyncRecorder,
+  createLlmContextOverflowRecovery,
+  hasComputerUseHistory,
+  isComputerUseInvocation,
+  projectTurnRequestContext,
+  readSessionAgentExecutionSnapshot,
+  resolveExecutorCheckpointBarrier,
+  scopeSegmentCompaction,
+  UNBOUNDED_HARNESS_LIMITS,
+} from '@mavis/harness';
+import {
+  AutomaticContextCompactor,
+  ToolResultArchiver,
+  createMainRequestProjection,
+  type EarlierFilesResolver,
+  type MainRequestProjection,
+  type RequestMessageFilter,
+  type ToolResultCompactionConfig,
+  type SubagentCheckpointStateSource,
+} from '@mavis/harness/compaction';
+import type { TurnSystemHostCapabilities } from './contracts.js';
+import type { SessionCacheWarming } from './agent-host/cache-warming/session-cache-warming.js';
+import {
   resolveSessionCodemodeBeta,
   type SessionPtcModeRegistry,
 } from './agent-host/codemode-gate.js';
-import { PtcSessionStore } from './agent-host/execution/ptc-session-store.js';
-import { homedir } from 'node:os';
-import path from 'node:path';
-import { createPtcStoreTempFiles } from '../sandbox/index.js';
-import { createBackgroundCadenceReminder } from './execution/reminder/background-cadence-reminder.js';
-import { createSessionIdentityReminderHook } from './execution/reminder/session-identity-reminder.js';
-import { createCompactionContinuationReminderHook } from './execution/reminder/compaction-continuation-reminder.js';
-import { fitsReminderInFinalRequest } from './execution/reminder/reminder-admission.js';
-import { readSessionAgentExecutionSnapshot } from './agent-host/preparation/session-agent-execution-snapshot.js';
+import { readSessionToolEnv } from './session-tool-env.js';
+import { ContextOperationStore } from './compaction/context-operation-store.js';
+import {
+  createTurnContextWire,
+  resolveContextWireEnabled,
+  type TurnContextWire,
+} from './compaction/context-wire.js';
+import {
+  createProductUnifiedCompaction,
+  type ProductUnifiedCompaction,
+} from './compaction/product-unified-compaction.js';
+import { TurnImageResidency } from './compaction/turn-image-residency.js';
+import { createToolResultTextOffloader } from './compaction/tool-result-text-offloader.js';
 import {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
   createContextStructurerExtension,
   type SessionContextStrategyRegistry,
 } from './context-structurer/index.js';
-import { McpToolResultHistoryExternalizer } from './agent-host/execution/mcp-tool-result-history-externalizer.js';
-import { createBrowserHostCapabilityAdapter } from './agent-host/assembly/host-capability/browser.js';
-import { HostCapabilityRegistry } from './agent-host/assembly/host-capability/registry.js';
+import { createHostCapabilityRegistry } from './product-tools/host-capability-adapters.js';
+import { desktopPromptBlocks } from './product-tools/desktop-catalog-rules.js';
+import { prepareDesktopBashTools } from './product-tools/desktop-bash-tools.js';
+import { createFileApiRuntime } from './persistence/file-api-upload.repository.js';
+import { createSegmentCompactionCoordinator } from './compaction/segment/composition.js';
+import type {
+  CoordinatorConfigRepairPort,
+  SegmentContextConfig,
+  SegmentMediaDescriptionStore,
+} from './compaction/segment/ports.js';
+import {
+  ToolOutputArtifactRepository,
+  type ToolOutputArtifactWriteInput,
+} from './persistence/tool-output-artifact.repository.js';
+import { isProductionRuntimeErrorRetryable } from './runtime-error-retry-policy.js';
+import { packagedPtcWorkerUrl } from './runtime/ptc-worker-url.js';
+import {
+  productionEmergencyFilesGrant,
+  productionEmergencyPorts,
+  segmentProfileSessions,
+} from './runtime/emergency/production.js';
+import { productionContextResetPort } from './runtime/emergency/context-reset.js';
+import {
+  agentHomeGrantSource,
+  assignmentSpaceGrantSource,
+  backgroundTaskOutputGrantSource,
+  compactionSnapshotGrantSource,
+  createSessionReadableGrantResolver,
+  runtimeWorkspaceGrantSource,
+  sessionAttachmentGrantSource,
+  toolOutputGrantSource,
+} from './runtime/session-readable-grants.js';
+import { pluginReadGrantSources } from './runtime/plugin-grant-sources.js';
+import type { ComputerUseCaptureResolver } from './computer-use-capture/contracts.js';
+import { createComputerUseCaptureStarter } from './computer-use-capture/session.js';
+
+import type { MemoryContextCompactorFactory } from '../memory-system/index.js';
+
+export { createGlobalMemoryModelCompletion } from '../memory-system/index.js';
+export {
+  createSessionLLMRetryEventObserver,
+  createContentReviewSlowEventObserver,
+} from './lifecycle/production-event-observers.js';
+
+/** Per-turn facts a product uses to resolve its raw tool sources. */
+interface LocalTurnToolSourcesInput {
+  readonly session: SessionRecord;
+  readonly turnId: string;
+  readonly resourceAgentName: string;
+  readonly builtinCapabilities?: ResolvedAgentCapabilities;
+  readonly toolsDisabled: boolean;
+  /** External-tools-only mode: native sources off, configured MCP only. */
+  readonly noBuiltinTools?: boolean;
+  readonly computerUseActive: boolean;
+  readonly excludeAgentResources?: boolean;
+  readonly skipAgentResolution?: boolean;
+  readonly expectedAgentInstanceId?: string;
+  readonly agentMemoryEnabled?: boolean;
+  readonly agentMemoryReadNames?: readonly string[];
+  readonly allowedSkillNames?: readonly string[];
+  readonly allowedExtensionSkillNames?: readonly string[];
+  readonly miniappAvailable?: boolean;
+  readonly pptPreviewAvailable?: boolean;
+  readonly pluginRecommendationAvailable?: boolean;
+  readonly desktopCapabilities?: AgentHostTurnCapabilityView;
+  /** Trusted built-in coordinator capabilities; absent for every ordinary Agent. */
+  readonly coordination?: AgentCoordinationConfig;
+}
 
 export interface ProductionAgentProductCapabilities<
   TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
 > {
   readonly agents: AgentExecutionSource<TAgent>;
+  /** Rewrites a coordinator's corrupt built-in configuration (emergency rebuild spec 8). */
+  readonly coordinatorConfigRepair?: CoordinatorConfigRepairPort;
   /** Optional encrypted template reader shared with AgentHost's per-turn assembly. */
   readonly promptSnapshots?: PromptSnapshotSource;
   readonly internalTurnPromptReads?: Pick<InternalTurnPromptReadRegistry, 'take'>;
@@ -176,34 +252,12 @@ export interface ProductionAgentProductCapabilities<
     resolve(agentName: string): Promise<ResolvedAgentCapabilities>;
   };
   readonly preparation: NativeAgentPreparationOptions;
-  readonly turnRuntimeFacts: {
-    snapshot(): {
-      readonly cuModeActive: boolean;
-    };
-  };
+  readonly turnRuntimeFacts: import('@mavis/harness').TurnRuntimeFactSource;
   readonly checkpointState: SubagentCheckpointStateSource;
   readonly toolSources: {
-    resolve(input: {
-      readonly session: SessionRecord;
-      readonly turnId: string;
-      readonly resourceAgentName: string;
-      readonly builtinCapabilities?: ResolvedAgentCapabilities;
-      readonly toolsDisabled: boolean;
-      /** External-tools-only mode: native sources off, configured MCP only. */
-      readonly noBuiltinTools?: boolean;
-      readonly cuModeActive: boolean;
-      readonly excludeAgentResources?: boolean;
-      readonly skipAgentResolution?: boolean;
-      readonly expectedAgentInstanceId?: string;
-      readonly agentMemoryEnabled?: boolean;
-      readonly agentMemoryReadNames?: readonly string[];
-      readonly allowedSkillNames?: readonly string[];
-      readonly allowedExtensionSkillNames?: readonly string[];
-      readonly miniappAvailable?: boolean;
-      readonly desktopCapabilities?: AgentHostTurnCapabilityView;
-    }): Promise<LocalTurnRawToolSources>;
+    resolve(input: LocalTurnToolSourcesInput): Promise<LocalTurnRawToolSources>;
   };
-  readonly inputPreparation: LocalTurnInputPreparerOptions;
+  readonly inputPreparation: HostInputPreparation;
   readonly terminalMemory: {
     record(input: {
       readonly sessionId: string;
@@ -214,20 +268,28 @@ export interface ProductionAgentProductCapabilities<
     }): Promise<unknown>;
   };
   readonly permission: LocalTurnPermissionGateOptions;
-  readonly runner: Omit<LocalAgentTurnRunnerOptions, 'reviewContent'>;
-  readonly executor: Omit<
+  /**
+   * Asset files (attachments, generated media) the given Sessions registered.
+   * They become part of the Session read grant; see `session-readable-grants.ts`.
+   */
+  readonly sessionAssets?: {
+    listSessionReadablePaths(sessionIds: readonly string[]): Promise<readonly string[]>;
+  };
+  /** An Agent's homes in its private data directory, read-granted to its Sessions. */
+  readonly agentHomeDirectories?: (agentName: string) => readonly string[];
+  /** Runner sinks plus the live context-usage projection. */
+  readonly runner: Omit<HarnessObservability, 'beginComputerUseCapture'> &
+    Pick<LocalAgentTurnRunnerOptions, 'contextUsage'>;
+  readonly executor: Pick<
     LocalRuntimeTurnExecutorOptions<TAgent, LocalRuntimeTurnToolContext>,
-    | 'runtime'
-    | 'executionPreparation'
-    | 'attemptRecall'
-    | 'onSteeringConsumed'
-    | 'fileApi'
-    | 'cliProductPolicy'
-    | 'tuiProductPolicy'
-    | 'contentReviewEnabled'
-    | 'backgroundCadenceReminder'
-    | 'canAppendExecutionBudgetReminder'
-    | 'afterCompactionBeforeLlmCallHooks'
+    | 'fileChanges'
+    | 'reportFailure'
+    | 'projectRuntimeEvent'
+    | 'createChildBashLifecycle'
+    | 'createTurnToolSafetyGuard'
+    | 'ptcSurface'
+    | 'onReplyCommitted'
+    | 'productRequestHooks'
   >;
   readonly fileApi?: {
     readonly fetchImpl?: typeof fetch;
@@ -240,6 +302,10 @@ export interface ProductionAgentProductCapabilities<
   readonly normalExtensions?: readonly AgentExtension[];
   /** SE-SW-002: the durable storage worker for the fail-closed checkpoint barrier. */
   readonly checkpointStorageWorker?: StorageWorker;
+  /** Request barrier and step stop for Turns the product accounts in logical requests. */
+  readonly turnRequestControl?: TurnRequestControlResolver;
+  /** Counting-only usage observation for Turns whose requests the product charges. */
+  readonly turnUsageRecorder?: TurnUsageRecorderResolver;
 }
 
 interface RequiredAgentTurnSettlement {
@@ -256,10 +322,18 @@ export type ProductionAgentPreparation = Pick<
   LocalAgentPreparationService,
   | 'prepare'
   | 'prepareCompaction'
+  | 'credential'
   | 'buildAgentConfig'
+  | 'previewSystemPrompt'
   | 'resolveModel'
   | 'bindSessionModelRepair'
   | 'bindTaskSessionBindings'
+  | 'bindCoordinatorScope'
+  | 'bindPromptOverride'
+  | 'bindAdditionalWorkspaceRoots'
+  | 'bindAgentShellResolver'
+  | 'bindCoordinatorMemoryProvider'
+  | 'ptcStoreRequested'
 >;
 
 export interface ProductionSessionTitleProductCapabilities<
@@ -271,12 +345,29 @@ export interface ProductionSessionTitleProductCapabilities<
 
 export interface CreateLocalAgentHostOptions<
   TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
-> {
+> extends HostPtcOptions {
   readonly product: ProductionAgentProductCapabilities<TAgent>;
   readonly db: AppDb;
   readonly preparation: ProductionAgentPreparation;
+  /** Plugin Hook config of the one desktop harness; omitted, Hooks run without Host wiring. */
+  readonly pluginHooks?: HarnessDependencies['pluginHooks'];
   readonly sessions: SessionSystemOwner;
+  /**
+   * 本轮输入、输出与思考的本地送审端口，也接到工具阶段的 `check`（桌面策略不开工具阶段）。
+   * 某一轮是否改由模型网关审核看 `gatewayReviewEnabled`。
+   */
   readonly safety: Pick<ContentSafetyService, 'review'>;
+  /**
+   * 服务端审核开关，每轮开始时读一次：返回 `true` 时本轮交给模型网关审核；不给、返回 `false`
+   * 或抛错时在本地送审。桌面端的取值规则见 content-safety 的 `transport/review-mode.ts`。
+   */
+  readonly gatewayReviewEnabled?: LocalAgentTurnRunnerOptions['gatewayReviewEnabled'];
+  /** 送审超过 15 秒时通知一次（发布成 `content.review.slow`）；离线时的送审等待由网络视图提供。 */
+  readonly onSlowReview?: LocalAgentTurnRunnerOptions['onSlowReview'];
+  readonly reviewOfflineWait?: LocalAgentTurnRunnerOptions['reviewOfflineWait'];
+  /** The Runtime's one managed-Skill receipt store, shared with the rewind clear. */
+  readonly skillReceipts: ManagedSkillReceiptStore;
+  readonly coordinatorExtension?: TurnSystemHostCapabilities['coordinatorExtension'];
   readonly turnControl: TurnSystemHostCapabilities['turnControl'];
   readonly turnFacts: RequiredAgentEventProjector;
   readonly publishCompactionProgress?: (event: GlobalEventInput<'session.compaction.progress'>) => void;
@@ -293,12 +384,20 @@ export interface CreateLocalAgentHostOptions<
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
   /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
   readonly listBackgroundTaskIds?: (ownerSessionId: string) => Promise<readonly string[]>;
+  /** Config + Goal facts for the Turn-start AskUser policy reminder. */
+  readonly askUserPolicy?: LocalTurnAskUserPolicySource;
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
+  /** Memory-owned summary text; the Turn system places it in history. Omitted when Memory V2 is off. */
+  readonly memorySummaryContext?: MemorySummaryContextLoader;
   readonly eventObserver?: AgentEventBestEffortObserver;
   readonly contextUsageProjection?: RequiredAgentRuntimeProjector;
   readonly assemblyObserver?: AgentHostAssemblyObserver;
+  /** Optional next-message suggestion port; composition forwards it verbatim. */
+  readonly promptSuggestion?: AgentHostDependencies['promptSuggestion'];
+  /** Best-effort latency checkpoints of each accepted Turn (the coordinator's TTFT segments). */
+  readonly turnTiming?: AgentHostDependencies['turnTiming'];
   readonly onSteeringConsumed: NonNullable<
     LocalRuntimeTurnExecutorOptions<TAgent, LocalRuntimeTurnToolContext>['onSteeringConsumed']
   >;
@@ -323,13 +422,11 @@ export interface CreateLocalAgentHostOptions<
     TAgent,
     LocalRuntimeTurnToolContext
   >['resolveOwnerInputGeneration'];
+  readonly compactionLlmRetry?: HostCompactionBinding['llmRetry'];
   readonly nowMs?: () => number;
   readonly turnCapabilities?: AgentHostTurnCapabilityLifecycle;
-  /** Optional next-message suggestion port; composition forwards it verbatim. */
-  readonly promptSuggestion?: AgentHostDependencies['promptSuggestion'];
   readonly cliProductPolicy?: boolean;
   readonly tuiProductPolicy?: boolean;
-  readonly contentReviewEnabled?: boolean;
   readonly getRunawayGuardConfig?: () => RunawayGuardOverride | undefined;
   readonly getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
   /** SE-SW-002: the durable storage worker for the fail-closed checkpoint barrier. */
@@ -339,11 +436,18 @@ export interface CreateLocalAgentHostOptions<
    * runner's MAIN stream path. Absent — no wrapper, legacy composition.
    */
   readonly cacheWarming?: SessionCacheWarming;
-}
-
-export interface LocalAgentHostComposition {
-  readonly host: AgentHost;
-  readonly lifecycle: AgentHostRuntimeLifecycle;
+  /** Remote switch `agent_config.bunny_context`; each switch absent or not a boolean means on. */
+  readonly getSegmentContextConfig?: () => SegmentContextConfig | undefined;
+  /** Where segment compaction stores the media descriptions it commits; absent stores none. */
+  readonly segmentMediaDescriptions?: SegmentMediaDescriptionStore;
+  readonly resolveComputerUseCapture?: ComputerUseCaptureResolver;
+  /** Mini App Agent gateway; decides whether a Mini App session's ask is denied or waits. */
+  readonly miniAppApprovals?: LocalTurnPermissionGateOptions['miniAppApprovals'];
+  /** Verification-only pause before a Turn's first history write. */
+  readonly turnFaults?: LocalRuntimeTurnExecutorOptions<
+    TAgent,
+    LocalRuntimeTurnToolContext
+  >['turnFaults'];
 }
 
 /** Creates the one process-local AgentConfig/model preparation shared by title and AgentHost. */
@@ -353,53 +457,8 @@ export function createProductionAgentPreparation(
   return createNativeLocalAgentPreparation(options);
 }
 
-/** Uses the same product Agent/config/model resolution as normal native AgentHost turns. */
-export function createProductionSessionTitleModel<
-  TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
->(
-  product: ProductionSessionTitleProductCapabilities<TAgent>,
-  nowMs?: () => number,
-): SessionTitleModel {
-  const { preparation } = product;
-  return new SessionTitleModelAdapter<IAgentConfig, Model<Api>>({
-    buildAgentConfig: async (session) => {
-      const agent = await readSessionAgentExecutionSnapshot(product.agents, session);
-      if (!agent) throw new Error(`Session title Agent not found: ${session.agentName}`);
-      return preparation.buildAgentConfig({
-        session,
-        agent,
-        isSessionFirstTurn: true,
-      });
-    },
-    resolveModel: async (input) => {
-      const resolved = await preparation.resolveModel(input);
-      const baseStream = resolved.streamFn ?? streamSimple;
-      const resolvedStream = resolved.callLifecycle
-        ? withLLMRetry(baseStream, {
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            scope: 'title',
-            lifecycle: resolved.callLifecycle,
-          })
-        : resolved.streamFn;
-      return {
-        model: resolved.model,
-        ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
-        ...(resolved.headers ? { headers: resolved.headers } : {}),
-        ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
-        ...(resolvedStream
-          ? {
-              stream: (model, context, options) =>
-                resolvedStream(model, normalizeContext(mutableTitleContext(context)), options),
-            }
-          : {}),
-      };
-    },
-    stream: (model, context, options) =>
-      streamSimple(model, mutableTitleContext(context), options),
-    ...(nowMs ? { nowMs } : {}),
-  });
-}
+/** Memory V2 model call kinds (§5.4). */
+export type { MemoryModelKind } from '../memory-system/index.js';
 
 /** Reuses the native Agent/model preparation and product safety checker for archived Root titles. */
 export function createProductionRootArchiveTitleModel<
@@ -419,16 +478,16 @@ export function createProductionRootArchiveTitleModel<
         session,
         agent,
         isSessionFirstTurn: false,
+        useOfficialTitleModel: true,
       });
     },
     resolveModel: async (input) => {
       const resolved = await preparation.resolveModel(input);
-      const baseStream = resolved.streamFn ?? streamSimple;
       const resolvedStream = resolved.callLifecycle
-        ? withLLMRetry(baseStream, {
+        ? withLLMRetry(resolved.streamFn ?? streamSimple, {
             sessionId: input.sessionId,
             turnId: input.turnId,
-            scope: 'title',
+            scope: 'archive-title',
             lifecycle: resolved.callLifecycle,
           })
         : resolved.streamFn;
@@ -436,6 +495,7 @@ export function createProductionRootArchiveTitleModel<
         model: resolved.model,
         ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
         ...(resolved.headers ? { headers: resolved.headers } : {}),
+        ...(resolved.fetch ? { fetch: resolved.fetch } : {}),
         ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
         ...(resolvedStream
           ? {
@@ -443,6 +503,8 @@ export function createProductionRootArchiveTitleModel<
                 resolvedStream(model, normalizeContext(mutableTitleContext(context)), options),
             }
           : {}),
+        // 和本轮正文同一判断：BYOK 模型生成的归档标题不送 MiniMax 审核。
+        contentReviewRequired: resolved.managedProvider === true,
       };
     },
     review: product.safety.review,
@@ -452,93 +514,197 @@ export function createProductionRootArchiveTitleModel<
   });
 }
 
-/** Desktop Peek adds mutation approval; BTW shares the ordinary runtime permission policy. */
+/**
+ * Desktop Peek adds mutation approval; BTW shares the ordinary runtime permission policy.
+ * A Mini App Agent session's ask waits only while its run has a listener to answer it.
+ */
 function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
   toolOutputArtifacts: ToolOutputArtifactRepository,
 ) {
-  const assetListPaths = options.product.inputPreparation.assets?.listSessionReadablePaths;
-  const grantSources = [
-    ...createPluginReadableGrantSources(options.turnCapabilities, {
-      getSessionAgentDefinition: (id) =>
-        options.sessions.repositories.sessions.getSessionAgentDefinition(id),
-    }),
-    toolOutputGrantSource(toolOutputArtifacts),
-    compactionSnapshotGrantSource({
-      inspectSnapshotsDirectory: (sessionId) =>
-        options.sessions.artifacts.inspectSnapshotsDirectory(sessionId),
-    }),
-    runtimeWorkspaceGrantSource({
-      dataDir: () => options.product.preparation.configBuilder.config().dataDir,
-    }),
-    ...(options.listBackgroundTaskIds
-      ? [
-          backgroundTaskOutputGrantSource({
-            dataDir: () => options.product.preparation.configBuilder.config().dataDir,
-            listTaskIds: options.listBackgroundTaskIds,
-          }),
-        ]
-      : []),
-    ...(assetListPaths
-      ? [
-          {
-            kind: 'session-assets',
-            resolve: (lineage: readonly string[]) => assetListPaths(lineage),
-          },
-        ]
-      : []),
-  ];
-  const resolvePluginGrants =
-    grantSources.length > 0
-      ? createSessionReadableGrantResolver({
-          loadSession: (id) => options.sessions.sessions.execution.getExecutionSnapshot(id),
-          sources: grantSources,
-          logger: options.product.permission.logger ?? options.product.runner.logger,
-        })
-      : undefined;
+  const pluginGrants = pluginReadGrantSources(options.turnCapabilities, {
+    // Read on use: a host without the repositories still composes.
+    getSessionAgentDefinition: (sessionId) =>
+      options.sessions.repositories.sessions.getSessionAgentDefinition(sessionId),
+  });
+  const runtimeGrantResolver = createSessionReadableGrantResolver({
+    loadSession: (sessionId) => options.sessions.sessions.execution.getExecutionSnapshot(sessionId),
+    sources: [
+      toolOutputGrantSource(toolOutputArtifacts),
+      compactionSnapshotGrantSource({
+        inspectSnapshotsDirectory: (sessionId) =>
+          options.sessions.artifacts.inspectSnapshotsDirectory(sessionId),
+      }),
+      runtimeWorkspaceGrantSource({
+        dataDir: () => options.product.preparation.configBuilder.config().dataDir,
+      }),
+      ...(options.listBackgroundTaskIds
+        ? [
+            backgroundTaskOutputGrantSource({
+              dataDir: () => options.product.preparation.configBuilder.config().dataDir,
+              listTaskIds: options.listBackgroundTaskIds,
+            }),
+          ]
+        : []),
+      assignmentSpaceGrantSource({
+        spaceDirectory: async (sessionId) => {
+          // Only a coordinator's task Session works in a space: zero reads for every other one.
+          if (!options.sessions.coordinatorOwnership.isAssignedTask(sessionId)) return undefined;
+          const session = await options.sessions.sessions.repository.get(sessionId);
+          if (!session || session.archived) return undefined;
+          const library = options.sessions.artifactCatalog.library;
+          const spaceId = library.sessionSpace(sessionId);
+          return spaceId === undefined ? undefined : library.directory(spaceId);
+        },
+        spacesRoot: () => options.sessions.artifactCatalog.library.spacesRoot(),
+      }),
+      productionEmergencyFilesGrant(options.sessions),
+      ...(options.product.sessionAssets
+        ? [sessionAttachmentGrantSource(options.product.sessionAssets)]
+        : []),
+      ...(options.product.agentHomeDirectories
+        ? [agentHomeGrantSource({ homeDirectories: options.product.agentHomeDirectories })]
+        : []),
+      ...pluginGrants,
+    ],
+    ...(options.product.permission.logger ? { logger: options.product.permission.logger } : {}),
+  });
   const baseResolve = options.product.permission.resolveSessionOwnedReadablePaths;
-  const resolveSessionOwnedReadablePaths =
-    baseResolve && resolvePluginGrants
-      ? async (sessionId: string) => [
-          ...new Set([
-            ...(await baseResolve(sessionId)),
-            ...(await resolvePluginGrants(sessionId)),
-          ]),
-        ]
-      : (resolvePluginGrants ?? baseResolve);
+  const resolveSessionOwnedReadablePaths = baseResolve
+    ? async (sessionId: string) => [
+        ...new Set([
+          ...(await baseResolve(sessionId)),
+          ...(await runtimeGrantResolver(sessionId)),
+        ]),
+      ]
+    : runtimeGrantResolver;
   return {
     ...options.product.permission,
-    ...(resolveSessionOwnedReadablePaths ? { resolveSessionOwnedReadablePaths } : {}),
     sideSessions: {
       isSideSession: async (sessionId: string) => {
         const session = await options.sessions.sessions.execution.getExecutionSnapshot(sessionId);
         return session ? session.purpose !== 'peek_btw_session' && isPeekSession(session) : false;
       },
     },
+    // Paths the runtime hands the Agent inside its private data directory are
+    // granted by the runtime, never derived by the permission engine. Every
+    // such feature registers one source here (see session-readable-grants.ts).
+    resolveSessionOwnedReadablePaths,
+    ...(options.miniAppApprovals ? { miniAppApprovals: options.miniAppApprovals } : {}),
   };
 }
 
-/** Connects the native v2 AgentHost only to injected product, owner and observer ports. */
+/** Turn-frozen capability views forwarded to tool sources only when present. */
+function optionalTurnCapabilitySources(input: {
+  readonly desktopCapabilities?: AgentHostTurnCapabilityView;
+  readonly coordination?: AgentCoordinationConfig;
+}): { desktopCapabilities?: AgentHostTurnCapabilityView; coordination?: AgentCoordinationConfig } {
+  return {
+    ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
+    ...(input.coordination ? { coordination: input.coordination } : {}),
+  };
+}
+
+/** The segment compaction profile (spec 11) over the production ports. */
+function createProductionSegmentCompaction<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  isSideChat: (sessionId: string) => boolean,
+  mainRequest: MainRequestProjection,
+) {
+  const { logger, evalReporterFactory, metricsClient } = options.product.runner;
+  const coordinator = createSegmentCompactionCoordinator({
+    history: options.sessions.canonicalHistory,
+    foregroundBudget: resolveSegmentContextBudget,
+    mainRequestMessages: mainRequest.project,
+    ...(options.segmentMediaDescriptions
+      ? { mediaDescriptions: options.segmentMediaDescriptions }
+      : {}),
+    ...(options.getSegmentContextConfig ? { getConfig: options.getSegmentContextConfig } : {}),
+    ...productionEmergencyPorts({
+      sessions: options.sessions,
+      getImageEncoding: () => requestImageEncoding(createRequestMediaConfigGetter(options)().image),
+      configRepair: options.product.coordinatorConfigRepair,
+      metrics: metricsClient,
+    }),
+    contextReset: productionContextResetPort(
+      options.sessions,
+      () => options.coordinatorExtension?.()?.segmentReset,
+    ),
+    // The coordinator's trace records it for Developer Tools and projects it to Session Clio (spec 17.1).
+    reportRuntimeEvent: (sessionId, event) => {
+      const trace = options.coordinatorExtension?.()?.segmentTrace;
+      return trace
+        ? trace.reportRuntimeEvent?.(sessionId, event)
+        : evalReporterFactory?.reportRuntimeEvent?.(sessionId, event);
+    },
+    ...(logger ? { logger } : {}),
+    // Each feature left unbound runs with an empty stand-in.
+    features: () => options.coordinatorExtension?.()?.segmentFeatures,
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+  });
+  const segments = scopeSegmentCompaction(
+    coordinator,
+    segmentProfileSessions(options.sessions, isSideChat),
+  );
+  const prefixLength = (id: string) =>
+    segments.onProfile(id) ? coordinator.segmentPrefixLength(id) : undefined;
+  return { segments, segmentPrefixLength: prefixLength };
+}
+
+type ProductionSegmentCompaction = ReturnType<typeof createProductionSegmentCompaction>;
+
+/**
+ * The memory block that closes the system prompt of an Agent with a coordination memory pipeline,
+ * read per Turn from the coordinator extension. A Host composed without that capability keeps the
+ * preparation's own provider.
+ */
+function bindCoordinatorMemoryPrompt(
+  options: Pick<CreateLocalAgentHostOptions, 'coordinatorExtension' | 'preparation'>,
+): void {
+  const extension = options.coordinatorExtension;
+  if (!extension) return;
+  options.preparation.bindCoordinatorMemoryProvider(
+    (context) => extension()?.memoryPrompt?.(context) ?? Promise.resolve(''),
+  );
+}
+
+/**
+ * Connects the native v2 Harness only to injected product, owner and observer
+ * ports. The kernel is assembled inside the Harness; this root supplies policy
+ * and the Session-side ports.
+ */
 export async function createLocalAgentHost<
   TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
 >(options: CreateLocalAgentHostOptions<TAgent>): Promise<LocalAgentHostComposition> {
-  const eventObserver = combineAgentEventObservers(
-    options.product.eventObserver,
-    options.eventObserver,
-  );
-  const contextUsageAnchor = new ContextUsageAnchorState();
-  const toolOutputArtifacts = createToolOutputArtifactRepository(options);
-  const getToolResultCompactionConfig = createToolResultCompactionConfigGetter(options);
-  const toolResultArchiver = new ToolResultArchiver({
-    writeArtifact: (input) => toolOutputArtifacts.write(input),
-    logger: options.product.runner.logger,
-    getConfig: getToolResultCompactionConfig,
+  const isSideChat = (sessionId: string) =>
+    options.sessions.sideChats.relation(sessionId) !== undefined;
+  const requestMessages = createRequestMessageFilter(isSideChat);
+  // PTC store/load values, their temp tree, and the saved-script pieces.
+  const ptc = createHostPtcWiring(options);
+  // The segment coordinator repeats the main request's request-only steps, with the Turn's
+  // Tool Search context, for its shared-prefix checkpoint request (the PTC post-compaction
+  // reminder is already persisted in canonical history).
+  const mainRequest = createMainRequestProjection(requestMessages, projectTurnRequestContext);
+  const toolOutputArtifacts = new ToolOutputArtifactRepository({
+    resolveSessionReportsDirectory: (id) => options.sessions.artifacts.ensureReportsDirectory(id),
+    inspectSessionReportsDirectory: (id) => options.sessions.artifacts.inspectReportsDirectory(id),
   });
-  const mcpToolResultHistoryExternalizer = createMcpToolResultHistoryExternalizer(
-    options,
-    toolOutputArtifacts,
-    getToolResultCompactionConfig,
-  );
+  const writeToolOutputArtifact =
+    resolveToolSpillMode() === 'cas'
+      ? createCasToolOutputArtifactSpill(toolOutputArtifacts)
+      : (input: ToolOutputArtifactWriteInput) => toolOutputArtifacts.write(input);
+  const getToolResultCompactionConfig = createToolResultCompactionConfigGetter(options);
+  const getRequestMediaConfig = createRequestMediaConfigGetter(options);
+  const getImageEncoding = () => requestImageEncoding(getRequestMediaConfig().image);
+  const { contextUsage, ...runnerSinks } = options.product.runner;
+  const segmentCompaction = createProductionSegmentCompaction(options, isSideChat, mainRequest);
+  const compactionModelWiring = createHostCompactionModelWiring({
+    resolveModel: (request) => options.preparation.resolveModel(request),
+    readConfig: () => options.product.preparation.configBuilder.config(),
+    readToolResultCompactionOverride: () =>
+      readToolResultCompactionOverride(options.getToolResultCompactionConfig),
+    ...(runnerSinks.metricsClient ? { metricsClient: runnerSinks.metricsClient } : {}),
+  });
   const contextStructurerManager = new ContextStructurerSessionManager({
     stateDir: path.join(
       options.product.preparation.configBuilder.config().dataDir,
@@ -550,7 +716,9 @@ export async function createLocalAgentHost<
           parentSessionId,
           includeHidden: true,
         });
-        const existing = existingChildren.find((child) => child.purpose === STRUCTURER_SESSION_PURPOSE);
+        const existing = existingChildren.find(
+          (child) => child.purpose === STRUCTURER_SESSION_PURPOSE,
+        );
         if (existing) return existing.sessionId;
         const parent = await options.sessions.repositories.sessions.get(parentSessionId);
         if (!parent) return `structurer-${parentSessionId.slice(0, 12)}`;
@@ -570,63 +738,41 @@ export async function createLocalAgentHost<
       },
     },
   });
-  const normalExtensions =
-    createHostNormalExtensions(
-      options,
-      toolOutputArtifacts,
-      getToolResultCompactionConfig,
-      contextStructurerManager,
-    ) ?? [];
-  // SE-SW-002: the fail-closed durability barrier of the turn path — composed
-  // around the storage worker this composition runs against; an explicitly
-  // composed barrier on the executor options wins. Without either, the turn
-  // path behaves exactly as before (the policy stays dormant).
-  const checkpointBarrier = resolveExecutorCheckpointBarrier(
-    options.product.executor.checkpointBarrier,
-    options.checkpointStorageWorker,
-  );
-  // Ш4/W10: the memoized context-wire payload assembly (ContextWirePipeline
-  // over the wave-2 context packages), fed from the canonical history commits
-  // and read at the runner's `convertToLlm` seam. The gate follows the
-  // canonical-history mode (resolveContextWireEnabled): DURABLE (the W10
-  // default) composes it ON — the wire pipeline is the default projection
-  // path; the explicit jsonl compatibility mode keeps it OFF and the turn
-  // path stays on the legacy per-request conversion exactly.
+  bindCoordinatorMemoryPrompt(options);
+  const checkpointStorageWorker =
+    options.checkpointStorageWorker ?? options.product.checkpointStorageWorker;
+  const checkpointBarrier = resolveExecutorCheckpointBarrier(undefined, checkpointStorageWorker);
   const contextWireEnabled = resolveContextWireEnabled();
-  // W10 unified compaction (review w10-review-p1 item 2; W05 «Product
-  // switch = W10»): composed only in wire mode — the W05 APIs
-  // (resolveCompactionSettings/resolveCompactionBudgets/createModelSummarizer)
-  // reach the product seam through `compactionFor`, with per-session budgets
-  // from the turn's resolved model and checkpoints committed back through
-  // the canonical `compact` seam. jsonl composes none of it.
   const unifiedCompaction = contextWireEnabled
     ? createProductUnifiedCompaction({
         requestFork: true,
-        onProgress: (sessionId, stage) => options.publishCompactionProgress?.({
-          type: 'session.compaction.progress', payload: { sessionId, stage, progressId: compactionProgressId() },
-        }),
-        operations: new ContextOperationStore(joinContextPath(options.product.preparation.configBuilder.config().dataDir, 'context-operations')),
+        onProgress: (sessionId, stage) =>
+          options.publishCompactionProgress?.({
+            type: 'session.compaction.progress',
+            payload: { sessionId, stage, progressId: compactionProgressId() },
+          }),
+        operations: new ContextOperationStore(
+          path.join(
+            options.product.preparation.configBuilder.config().dataDir,
+            'context-operations',
+          ),
+        ),
         sessions: {
           get: (sessionId) => options.sessions.sessions.repository.get(sessionId),
         },
         agents: options.product.agents,
         preparation: options.preparation,
         canonicalHistory: options.sessions.canonicalHistory,
-        // The seed model's thinking, read from the live model catalog: a model
-        // that thinks on every request cannot be summarized with thinking off.
         modelThinking: (model) =>
           modelThinkingAcceptance(
-            modelConfigForRef(options.product.preparation.configBuilder.config(), model.provider, model.modelId),
+            modelConfigForRef(
+              options.product.preparation.configBuilder.config(),
+              model.provider,
+              model.modelId,
+            ),
           ),
       })
     : undefined;
-  // Fixed one-turn image residency (owner decision 2026-11-08): batch
-  // eviction on the turn boundary, the token budget, and the artifact store
-  // resolving an OFFLOADED image's bytes back out of
-  // `<dataDir>/artifacts/<sha256>.<ext>` (the durable log stores references;
-  // the store instance here is a second handle on the same content-addressed
-  // directory the canonical-history provider offloads into — file names are
-  // content addresses, so the handles agree by construction).
   const turnImageResidency = contextWireEnabled
     ? new TurnImageResidency(undefined, {
         artifacts: new ImageArtifactStore({
@@ -645,380 +791,546 @@ export async function createLocalAgentHost<
         unifiedCompaction,
       )
     : undefined;
-  // The adapted canonical-history seam, hoisted so the compaction deps'
-  // TEXT-offload axis (wave 2, item 2.4) reads and offloads through the SAME
-  // validated provider view the turn path commits through.
-  const adaptedCanonicalHistory = adaptCanonicalHistory(
-    options.sessions.canonicalHistory,
-    options.sessions.sessions.historyMutation,
-  );
-  const ptcSessionStore = new PtcSessionStore({
-    files: createPtcStoreTempFiles(),
-    logger: {
-      warn: (message, context) => {
-        options.product.runner.logger?.warn?.(context ?? {}, message);
+  const dependencies: HarnessDependencies<TAgent> = {
+    policy: createHostProductPolicy(options, getImageEncoding, {
+      checkpointBarrier,
+      piCompatibleHistorySnapshots: Boolean(checkpointStorageWorker),
+      contextWire,
+      unifiedCompaction,
+    }),
+    extensions: (runs) =>
+      createHostNormalExtensions(options, runs, toolOutputArtifacts, contextStructurerManager),
+    compaction: {
+      compactionTriggerAt: () =>
+        options.product.preparation.configBuilder.config().contextManagement?.compactionTriggerAt,
+      toolResults: getToolResultCompactionConfig,
+      checkpointRequestMessages: (messages) =>
+        messages.filter((message) => !isSideChatModeMessage(message)),
+      checkpointSharedPrefixEnabled: compactionModelWiring.checkpointSharedPrefixEnabled,
+      compactionModel: compactionModelWiring.compactionModel,
+    },
+    pools: {
+      disposeSession: async (sessionId) => {
+        await options.product.permission.mutations?.clearSession(sessionId);
       },
     },
-  });
-  const readSessionBeta = (sessionId?: string) =>
-    resolveSessionCodemodeBeta(
-      options.product.preparation.configBuilder.config().beta,
-      sessionId === undefined ? undefined : options.sessionPtcModes?.get(sessionId),
-    );
-  const dependencies = await createNativeAgentHostProductionDependencies({
-    sessions: {
-      get: (sessionId) => options.sessions.sessions.execution.getExecutionSnapshot(sessionId),
+    limits: UNBOUNDED_HARNESS_LIMITS,
+    observability: {
+      ...runnerSinks,
+      beginComputerUseCapture: createComputerUseCaptureStarter(
+        options.resolveComputerUseCapture,
+        runnerSinks.logger,
+      ),
     },
-    planDocuments: options.sessions.planDocuments,
-    agents: options.product.agents,
-    ...optionalPromptReadDependencies(options.product),
-    turnRuntimeFacts: options.product.turnRuntimeFacts,
-    preparation: options.preparation,
-    toolCatalog: {
-      ...optionalDesktopHostCapabilities(options.cliProductPolicy),
-      // K2: the run_code gate reads the conversation beta per catalog build,
-      // overlaid with any per-session PTC override, matching profile render.
-      beta: (sessionId) => readSessionBeta(sessionId),
-      ptcSessionStore,
-      resolvePtcScripts: (input) => {
-        const config = options.product.preparation.configBuilder.config();
-        const dataDir = config.dataDir;
-        if (!dataDir) return undefined;
-        return {
-          workspaceDir: input.workspaceDir,
-          dataDir,
-          homeDir: homedir(),
-          skillRoots: [
-            { rootPath: path.join(dataDir, 'skills') },
-            ...(input.workspaceDir
-              ? [
-                  {
-                    rootPath: path.join(input.workspaceDir, '.minimax', 'skills'),
-                    workspaceBoundary: input.workspaceDir,
-                  },
-                ]
-              : []),
-          ],
-        };
-      },
-      resolveSources: async (input) => {
-        const session = await requireExecutionSession(options.sessions, input);
-        const toolsDisabled = process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1';
-        return options.product.toolSources.resolve({
-          session,
-          turnId: input.turnId,
-          resourceAgentName: input.resourceAgentName,
-          ...(input.excludeAgentResources ? { excludeAgentResources: true } : {}),
-          ...(input.skipAgentResolution ? { skipAgentResolution: true } : {}),
-          ...(input.expectedAgentInstanceId
-            ? { expectedAgentInstanceId: input.expectedAgentInstanceId }
-            : {}),
-          ...(input.builtinCapabilities ? { builtinCapabilities: input.builtinCapabilities } : {}),
-          toolsDisabled,
-          noBuiltinTools: noBuiltinToolsFromEnv(process.env),
-          cuModeActive: input.cuModeActive,
-          ...(input.agentMemoryEnabled === undefined
-            ? {}
-            : { agentMemoryEnabled: input.agentMemoryEnabled }),
-          ...(input.agentMemoryReadNames === undefined
-            ? {}
-            : { agentMemoryReadNames: input.agentMemoryReadNames }),
-          ...(input.allowedSkillNames === undefined
-            ? {}
-            : { allowedSkillNames: input.allowedSkillNames }),
-          ...(input.allowedExtensionSkillNames === undefined
-            ? {}
-            : { allowedExtensionSkillNames: input.allowedExtensionSkillNames }),
-          ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
-        });
-      },
-      config: options.product.preparation.configBuilder.config().mcpToolSearch,
-      env: process.env,
-      ...(options.sessionToolPolicy ? { sessionToolPolicy: options.sessionToolPolicy } : {}),
-    },
-    inputPreparation: options.product.inputPreparation,
-    permission: createHostPermissionPolicy(options, toolOutputArtifacts),
-    runner: {
-      ...options.product.runner,
-      reviewContent: options.safety.review,
-      ...(options.cacheWarming ? { cacheWarming: options.cacheWarming } : {}),
-    },
-    ...optionalToolPolicyGuard(options.toolPolicyGuard),
-    executor: {
-      ...options.product.executor,
-      // SE-SW-002: durability is confirmed BEFORE every provider request
-      // (`beforeLlmRequest`, first-position hook) and BEFORE every tool
-      // effect (`runToolEffect`); interrupted calls resolve to
-      // TOOL_OUTCOME_UNKNOWN and are never re-run implicitly.
-      ...(checkpointBarrier ? { checkpointBarrier } : {}),
-      // Ш3: the storage worker is injected exactly in durable mode, where the
-      // canonical history provider serves ownership-transferred snapshots —
-      // the turn path may then skip its per-turn Pi-compatibility copy.
-      ...(options.checkpointStorageWorker ? { piCompatibleHistorySnapshots: true } : {}),
-      // Ш4: the context-wire bridge — present only when the env gate
-      // composed it; the executor then seeds and feeds it from the canonical
-      // history commits of each turn.
-      ...(contextWire ? { contextWire } : {}),
-      logger: options.product.runner.logger,
-      backgroundCadenceReminder: createBackgroundCadenceReminder(contextUsageAnchor),
-      canAppendExecutionBudgetReminder: (input, marker) =>
-        fitsReminderInFinalRequest(input, marker, contextUsageAnchor),
-      fileApi: {
-        uploadStores: createFileApiUploadStoreSource({
-          db: options.db,
-          ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-        }),
-        ...(options.product.fileApi?.fetchImpl
-          ? { fetchImpl: options.product.fileApi.fetchImpl }
-          : {}),
-        ...(options.product.fileApi?.logger ? { logger: options.product.fileApi.logger } : {}),
-      },
-      attemptRecall: options.sessions.agentProjection.attemptRecall,
-      ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-      cliProductPolicy: options.cliProductPolicy,
-      tuiProductPolicy: options.tuiProductPolicy,
-      contentReviewEnabled: options.contentReviewEnabled,
-      finalizeToolResultForHistory: mcpToolResultHistoryExternalizer.finalize,
-      resolvePluginHookRuntimeContext: (session) => {
-        const config = options.product.preparation.configBuilder.config();
-        return {
-          transcriptPath: resolveSessionHistoryPaths(config.dataDir, session).messages,
-          permissionMode: config.permissionMode,
-        };
-      },
-      preparePluginHookSessionOwnership: options.pluginHookSessionOwnership.prepare,
-      activatePluginHookSessionOwnership: options.pluginHookSessionOwnership.activate,
-      afterCompactionBeforeLlmCallHooks: [
-        createAutomaticContextRequestFilterHook(),
-        createSessionIdentityReminderHook(contextUsageAnchor),
-        createTodoCadenceReminderHook(contextUsageAnchor),
-        createPtcScriptCatalogReminderHook({
-          isEnabled: (sessionId) =>
-            !noBuiltinToolsFromEnv(process.env) &&
-            isPtcScriptsEnabled(readSessionBeta(sessionId)),
-          resolveRootsInput: async (sessionId) => {
-            const config = options.product.preparation.configBuilder.config();
-            if (!config.dataDir) return undefined;
-            const session =
-              await options.sessions.sessions.execution.getExecutionSnapshot(sessionId);
-            const workspaceDir = session?.workspaceDir ?? '';
-            return {
-              workspaceDir,
-              dataDir: config.dataDir,
-              homeDir: homedir(),
-              skillRoots: [
-                { rootPath: path.join(config.dataDir, 'skills') },
-                ...(workspaceDir
-                  ? [
-                      {
-                        rootPath: path.join(workspaceDir, '.minimax', 'skills'),
-                        workspaceBoundary: workspaceDir,
-                      },
-                    ]
-                  : []),
-              ],
-            };
-          },
-          usageAnchor: contextUsageAnchor,
-        }),
-        // Wave 3 (item 3.5, canon 05 §2.4): the continuation reminder —
-        // exactly one per compaction.id, delivered after the compaction
-        // hook's cut reached the canonical history.
-        createCompactionContinuationReminderHook({
-          renderPtcStoredValues: (sessionId) =>
-            isPtcStoreEnabled(readSessionBeta(sessionId))
-              ? ptcSessionStore.renderCompactionReminder(sessionId)
-              : undefined,
-        }),
-      ],
-      onSteeringConsumed: options.onSteeringConsumed,
-      onInputReviewResolved: options.onInputReviewResolved,
-      ...(options.onTurnCommitted ? { onTurnCommitted: options.onTurnCommitted } : {}),
-      resolveLlmRetry: options.resolveLlmRetry,
-      // Reactive subagents §1.7 (wave 3): the yield-to-owner-input probe of
-      // the sequential executor, resolved per turn from the native wait
-      // binding. jsonl/embeddings compositions omit it.
-      ...(options.resolveOwnerInputGeneration
-        ? { resolveOwnerInputGeneration: options.resolveOwnerInputGeneration }
-        : {}),
-      // В1 (opus-decisions-20261101): the overflow half of the llm-retry
-      // seam — runWithOverflowRecovery composed over the unified scheduler
-      // (compact → replaceMessages) + the wire reseed (fact 1: the
-      // scheduler's own commit never folds into THIS turn's pipeline), so
-      // the ONE retried request compiles the cut window, and the failed
-      // attempt's omission rides the unified log on the second failure.
-      // jsonl composes none of it: the legacy turn path stays exact.
-      ...(unifiedCompaction && contextWire
+    toolResultHistoryFinalizer: (base) => withAssetsUploadSyncRecorder(options, base),
+    isRuntimeErrorRetryable: isProductionRuntimeErrorRetryable,
+    promptSuggestion: options.promptSuggestion,
+    onReplyCommitted: options.product.executor.onReplyCommitted,
+    pluginHooks: options.pluginHooks,
+    ptc: {
+      workerUrl: packagedPtcWorkerUrl(),
+      unavailableMessage: 'run_code is available only during an active Desktop turn.',
+      // `ptc.catalog` is empty when both beta switches are off, and each field
+      // is dropped on its own, so the harness sees no store and no script host
+      // unless this Host really wired one. `ptc.executor` is not passed: the
+      // harness derives the executor's store and `ptcScriptsEnabled` from these
+      // two, so the two views of the same wiring can never disagree.
+      ...(ptc.catalog.ptcSessionStore ? { sessionStore: ptc.catalog.ptcSessionStore } : {}),
+      ...(ptc.catalog.ptcScripts
         ? {
-            contextOverflowRecoveryFor: ({
-              sessionId,
-              signal,
-            }: {
-              sessionId: string;
-              signal?: AbortSignal;
-            }) =>
-              createLlmContextOverflowRecovery({
-                sessionId,
-                ...(signal ? { signal } : {}),
-                barrier: () => contextWire.compactionBarrier(sessionId),
-                reseed: (messages) => contextWire.reseed(sessionId, messages),
-                resolveFailedAttemptEntryIds: (id) =>
-                  unifiedCompaction.resolveFailedAttemptEntryIds(id),
-                appendOmissionDraft: (id, draft) =>
-                  unifiedCompaction.appendOmissionDraft(id, draft),
-              }),
+            scripts: {
+              ...ptc.catalog.ptcScripts,
+              // The save tool writes files and the save boundary is path
+              // arithmetic; both belong to this Host, so the harness reaches
+              // them through its script port instead of agent-tools' desktop
+              // entry, which carries that Node IO.
+              createSaveTool: createSavePtcScriptTool,
+              containingDirectory: (directory: string) => dirname(directory),
+            },
           }
         : {}),
-      ...(options.outputTokenCap ? { outputTokenCap: options.outputTokenCap } : {}),
-    },
-    ...optionalNormalExtensions(normalExtensions),
-    turnControl: options.turnControl,
-    ...(options.turnCapabilities ? { turnCapabilities: options.turnCapabilities } : {}),
-    ...(options.assemblyObserver ? { assemblyObserver: options.assemblyObserver } : {}),
-    ...(options.promptSuggestion ? { promptSuggestion: options.promptSuggestion } : {}),
-    canonicalHistory: adaptedCanonicalHistory,
-    compaction: {
-      // Wave 2 (canon 05 §2.2: "Legacy-компактор в wire-режиме удаляется
-      // полностью"): wire mode composes NO legacy compactor — no
-      // AutomaticContextCompactor probe (the unified scheduler owns the
-      // context triggers), no LocalContextCompactor manual path (the manual
-      // /compact routes through the unified barrier), and the tool axis is
-      // the TEXT offload pass below — offload events, never the whole-history
-      // rewrite. The jsonl compatibility composition keeps the exact legacy
-      // semantics (both compactors, no barrier, no offload).
-      ...(contextWire
-        ? {}
-        : createContextCompactors({
-            contextUsageAnchor,
-            checkpointState: options.product.checkpointState,
-            logger: options.product.runner.logger,
-            toolResultArchiver,
-            promptSnapshots: options.product.promptSnapshots,
-            getCompactionTriggerAt: createCompactionTriggerAtGetter(options),
-          })),
-      control: options.turnControl,
-      lifecycle: options.sessions.agentProjection.compactionLifecycle,
-      observer: options.sessions.agentProjection.compactionObserver,
-      ...(options.product.runner.metricsClient
-        ? { metricsClient: options.product.runner.metricsClient }
+      ...(options.ptcScriptCatalog ? { scriptCatalog: options.ptcScriptCatalog } : {}),
+      ...(options.ptcScriptCatalogInjected
+        ? { scriptCatalogInjected: options.ptcScriptCatalogInjected }
         : {}),
-      usageAnchor: contextUsageAnchor,
-      // В1: the wire-mode admission point — the before-LLM compaction hook
-      // awaits the unified scheduler's blocking compaction through it and
-      // feeds the committed checkpoint back as its `replaceMessages`
-      // decision (which reseeds the wire pipeline with the CUT window).
-      // jsonl composes none of it.
-      ...(contextWire
-        ? {
-            wireCompactionBarrier: (sessionId: string) => contextWire.compactionBarrier(sessionId),
-            prepareManualWireCompaction: async (sessionId: string, turnId: string) => {
-              const existing = contextWire.compactionBarrier(sessionId);
-              if (existing) return existing;
-              const session = await options.sessions.sessions.repository.get(sessionId);
-              if (!session) throw new Error(`Compaction session not found: ${sessionId}`);
-              const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
-              if (!agent) throw new Error(`Compaction Agent not found: ${session.agentName}`);
-              const history = await adaptedCanonicalHistory.readActive(sessionId);
-              const prepared = await options.preparation.prepareCompaction({
-                session, agent, history, turnId,
-              });
-              const model = prepared.llm.model;
-              contextWire.seed({
-                sessionId,
-                messages: history.messages,
-                ...(Number.isFinite(model.contextWindow) && model.contextWindow > 0
-                  ? { model: {
+    },
+    // TurnController.close has already aborted and drained (bounded) every run and compaction.
+    closeDrainTimeoutMs: 0,
+  };
+  const scope: HarnessCompactionScope<TAgent> = {
+    agent: {
+      source: options.product.agents,
+      preparation: options.preparation,
+      promptSnapshots: options.product.promptSnapshots,
+      internalTurnPromptReads: options.product.internalTurnPromptReads,
+      turnRuntimeFacts: options.product.turnRuntimeFacts,
+    },
+    host: createHostBinding(
+      options,
+      toolOutputArtifacts,
+      contextUsage,
+      createHostCompactionBinding(
+        options,
+        isSideChat,
+        requestMessages,
+        segmentCompaction,
+        contextWire,
+        toolOutputArtifacts,
+        getToolResultCompactionConfig,
+      ),
+    ),
+    model: { credential: (model) => options.preparation.credential(model) },
+    artifacts: {
+      write: (input) => writeToolOutputArtifact(input),
+      writeImage: (input) => toolOutputArtifacts.writeImage(input),
+      resolveEarlierFiles: createEarlierFilesResolver(options, toolOutputArtifacts),
+    },
+    turnDiff: options.product.executor.fileChanges,
+    compute: createLocalMachineCompute({
+      dataDir: () => options.product.preparation.configBuilder.config().dataDir,
+    }),
+    telemetry: {
+      usage: {
+        projector: options.sessions.usage.projector,
+        onFailure: ({ sessionId, error }) => {
+          options.product.executor.reportFailure?.(
+            sessionId,
+            `agent_usage_projection_failed:${describeError(error)}`,
+          );
+        },
+      },
+      assemblyObserver: options.assemblyObserver,
+      turnTiming: options.turnTiming,
+    },
+  };
+  const composition = createLocalHarness(
+    dependencies,
+    withForceReleaseProbe(createLocalRunScopes(scope, options.turnControl), options.turnControl),
+  );
+  return {
+    ...composition,
+    // Bound by the Runtime composition so a committed context reset reaches it.
+    ...(ptc.store.store ? { ptcSessionStore: ptc.store.store } : {}),
+    lifecycle: ptc.store.bindLifecycle(composition.lifecycle),
+  };
+}
+
+function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  getImageEncoding: HarnessProductPolicy['getImageEncoding'],
+  durablePolicy: {
+    readonly checkpointBarrier?: HarnessProductPolicy<TAgent>['checkpointBarrier'];
+    readonly piCompatibleHistorySnapshots?: boolean;
+    readonly contextWire?: TurnContextWire;
+    readonly unifiedCompaction?: ProductUnifiedCompaction;
+  } = {},
+): HarnessProductPolicy<TAgent> {
+  const config = () => options.product.preparation.configBuilder.config();
+  const { checkpointBarrier, piCompatibleHistorySnapshots, contextWire, unifiedCompaction } =
+    durablePolicy;
+  return {
+    cliProductPolicy: options.cliProductPolicy,
+    tuiProductPolicy: options.tuiProductPolicy,
+    ptcSurface: options.product.executor.ptcSurface,
+    // Desktop bounds a run_code child's display copy the same way Cloud does.
+    // Without it a single child keeps its whole result in the display copy,
+    // history and the UI, which is what the preview exists to prevent.
+    ptcChildDisplayPreview: true,
+    // Default SafetyPolicy: the desktop reviews input, output and thinking only.
+    safety: { host: 'desktop' },
+    nativeDelete: () => config().permission?.nativeDelete === true,
+    createTurnToolSafetyGuard: options.product.executor.createTurnToolSafetyGuard,
+    toolPolicyGuard: options.toolPolicyGuard,
+    nowMs: options.nowMs,
+    getImageEncoding,
+    askUserPolicy: options.askUserPolicy,
+    suppressExecutionReminders: (_session, agentConfig) =>
+      overridesGenericReminders(readTrustedAgentProfileCoordination(agentConfig.agent_profile)),
+    ...(checkpointBarrier ? { checkpointBarrier } : {}),
+    ...(piCompatibleHistorySnapshots ? { piCompatibleHistorySnapshots: true } : {}),
+    ...(contextWire ? { contextWire } : {}),
+    ...(unifiedCompaction && contextWire
+      ? {
+          contextOverflowRecoveryFor: ({
+            sessionId,
+            signal,
+          }: {
+            readonly sessionId: string;
+            readonly signal?: AbortSignal;
+          }) =>
+            createLlmContextOverflowRecovery({
+              sessionId,
+              ...(signal ? { signal } : {}),
+              barrier: () => contextWire.compactionBarrier(sessionId),
+              reseed: (messages) => contextWire.reseed(sessionId, messages),
+              resolveFailedAttemptEntryIds: (id) =>
+                unifiedCompaction.resolveFailedAttemptEntryIds(id),
+              appendOmissionDraft: (id, draft) => unifiedCompaction.appendOmissionDraft(id, draft),
+            }),
+        }
+      : {}),
+    ...(options.resolveOwnerInputGeneration
+      ? { resolveOwnerInputGeneration: options.resolveOwnerInputGeneration }
+      : {}),
+    ...(options.onTurnCommitted ? { onTurnCommitted: options.onTurnCommitted } : {}),
+    toolCatalog: {
+      config: config().mcpToolSearch,
+      env: process.env,
+      // The Runtime's one receipt store: the catalog gate, the first-Turn
+      // preload and the committed-compaction clear all read this instance, and
+      // the Application layer's rewind / session-deleted clears share it.
+      skillReceipts: options.skillReceipts,
+      resolveSessionPolicy: (sessionId: string) => {
+        const policyReader = options.sessionToolPolicy;
+        const policy = policyReader?.get(sessionId);
+        const beta = resolveSessionCodemodeBeta(
+          config().beta,
+          options.sessionPtcModes?.get(sessionId),
+        );
+        return {
+          ...(beta ? { beta } : {}),
+          ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
+          ...(policy ? { builtinToolServers: policy.servers } : {}),
+          ...(policyReader
+            ? {
+                liveSessionToolPolicy: (tool: RuntimeTool) => {
+                  const live = policyReader.get(sessionId);
+                  return live === undefined || sessionToolPolicyAllowsTool(live, tool);
+                },
+              }
+            : {}),
+        };
+      },
+    },
+  };
+}
+
+/** Session-side ports shared by every run; Turn control is added per accepted lease. */
+function createHostBinding<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  toolOutputArtifacts: ToolOutputArtifactRepository,
+  contextUsage: LocalAgentTurnRunnerOptions['contextUsage'],
+  compaction: HostCompactionBinding,
+): Omit<HostBinding<TAgent>, 'control'> {
+  return {
+    events: createHostEventPorts(options),
+    history: adaptCanonicalHistory(
+      options.sessions.canonicalHistory,
+      options.sessions.sessions.historyMutation,
+    ),
+    session: {
+      get: (sessionId) => options.sessions.sessions.execution.getExecutionSnapshot(sessionId),
+      planDocuments: options.sessions.planDocuments,
+    },
+    compaction,
+    permissions: createHostPermissionPolicy(options, toolOutputArtifacts),
+    input: options.product.inputPreparation,
+    tools: {
+      contribute: async (input) => ({
+        tools: await resolveHostToolSources(options, input),
+        promptBlocks: desktopPromptBlocks,
+      }),
+      capabilities: createHostCapabilityRegistry(options.cliProductPolicy),
+      createChildBashLifecycle: options.product.executor.createChildBashLifecycle,
+      prepareBashTools: prepareDesktopBashTools,
+      createPtcResultProjection: createNativePtcResultProjection,
+      // Read per Turn: the coordination owners bind their extension after the Host exists.
+      coordinatorMemoryTools: (input) =>
+        options.coordinatorExtension?.()?.memoryTools?.(input) ?? [],
+      resolveSessionToolEnv: readSessionToolEnv,
+    },
+    // 本地送审端口一直给；服务端审核开关开着的轮次，runner 转去网关模式，由模型网关审核。
+    safety: {
+      reviewContent: options.safety.review,
+      check: createDesktopSafetyCheck(options.safety.review),
+      onSlowReview: options.onSlowReview,
+      ...(options.reviewOfflineWait ? { reviewOfflineWait: options.reviewOfflineWait } : {}),
+      ...(options.gatewayReviewEnabled
+        ? { gatewayReviewEnabled: options.gatewayReviewEnabled }
+        : {}),
+      onInputReviewResolved: options.onInputReviewResolved,
+    },
+    projection: {
+      attemptRecall: options.sessions.agentProjection.attemptRecall,
+      onSteeringConsumed: options.onSteeringConsumed,
+      reportFailure: options.product.executor.reportFailure,
+      projectRuntimeEvent: options.product.executor.projectRuntimeEvent,
+      contextUsage,
+    },
+    accounting: {
+      outputTokenCap: options.outputTokenCap,
+      resolveLlmRetry: options.resolveLlmRetry,
+      resolveTurnRequestControl: options.product.turnRequestControl,
+      resolveTurnUsageRecorder: options.product.turnUsageRecorder,
+    },
+    fileApi: createFileApiRuntime({
+      db: options.db,
+      nowMs: options.nowMs,
+      product: options.product.fileApi,
+    }),
+    hooks: createHostPluginHooks(options),
+    backgroundTasks: {
+      confirm: async (input) =>
+        await options.product.inputPreparation.reminders.confirmBackgroundTaskReads(input),
+    },
+    // Reading the resumed facts marks nothing, so an unconfirmed round repeats.
+    ...(options.product.inputPreparation.reminders.confirmResumedTaskReminders
+      ? {
+          resumedTaskReminders: {
+            confirm: async (input: {
+              readonly sessionId: string;
+              readonly taskIds: readonly string[];
+            }) =>
+              (await options.product.inputPreparation.reminders.confirmResumedTaskReminders?.(
+                input,
+              )) ?? [],
+          },
+        }
+      : {}),
+    ...(options.memorySummaryContext ? { memorySummary: options.memorySummaryContext } : {}),
+    turnState: () => options.coordinatorExtension?.()?.turnState,
+    ...(options.product.executor.productRequestHooks
+      ? { productRequestHooks: options.product.executor.productRequestHooks }
+      : {}),
+    ...(options.turnFaults ? { turnFaults: options.turnFaults } : {}),
+  };
+}
+
+/**
+ * Records every `space_upload` ToolResult beside the harness History finalizer, so the Working
+ * folder can show its cloud sync state. The recorder only reads the ToolResult and never changes
+ * it; the harness finalizer still decides what reaches History.
+ */
+function withAssetsUploadSyncRecorder<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  base: LocalToolResultHistoryFinalizer,
+): LocalToolResultHistoryFinalizer {
+  const record = createAssetsUploadSyncRecorder({
+    record: (input) => options.sessions.files.recordSessionFileSync(input),
+    logger: options.product.runner.logger,
+  });
+  return async (input, signal) => {
+    await record(input, signal);
+    return base(input, signal);
+  };
+}
+
+function createHostEventPorts<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+): HostEventPorts {
+  const eventObserver = combineAgentEventObservers(
+    options.product.eventObserver,
+    options.eventObserver,
+  );
+  return {
+    projectors: {
+      session: options.sessions.agentProjection.session,
+      messages: withContextUsageProjection(
+        options.sessions.agentProjection.messages,
+        options.contextUsageProjection,
+      ),
+      stream: options.sessions.agentProjection.stream,
+      turnFacts: options.turnFacts,
+    },
+    historyFailures: options.sessions.agentProjection.historyFailures,
+    ...(eventObserver ? { observer: eventObserver } : {}),
+    onObservationFailure: ({ sessionId, error }) => {
+      options.product.executor.reportFailure?.(
+        sessionId,
+        `agent_event_observation_failed:${describeError(error)}`,
+      );
+    },
+  };
+}
+
+/** A side chat keeps its mode messages; every other Session drops them from Provider requests. */
+const createRequestMessageFilter =
+  (isSideChat: (id: string) => boolean): RequestMessageFilter =>
+  (id, msgs) =>
+    isSideChat(id) ? msgs : msgs.filter((m) => !isSideChatModeMessage(m));
+
+function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  isSideChat: (sessionId: string) => boolean,
+  requestMessages: RequestMessageFilter,
+  segmentCompaction: ProductionSegmentCompaction,
+  contextWire: TurnContextWire | undefined,
+  toolOutputArtifacts: ToolOutputArtifactRepository,
+  getToolResultCompactionConfig: () => ToolResultCompactionConfig,
+): HostCompactionBinding {
+  const adaptedHistory = contextWire
+    ? adaptCanonicalHistory(
+        options.sessions.canonicalHistory,
+        options.sessions.sessions.historyMutation,
+      )
+    : undefined;
+  const toolResultArchiver = contextWire
+    ? new ToolResultArchiver({
+        writeArtifact: (input) => toolOutputArtifacts.write(input),
+        logger: options.product.runner.logger,
+        getConfig: getToolResultCompactionConfig,
+      })
+    : undefined;
+  return {
+    control: options.turnControl,
+    lifecycle: options.sessions.agentProjection.compactionLifecycle,
+    barrier: options.sessions.sessions.historyMutation.compactionBarrier,
+    observer: options.sessions.agentProjection.compactionObserver,
+    checkpointState: options.product.checkpointState,
+    checkpointReminder: (sessionId, timestamp) =>
+      isSideChat(sessionId) ? createSideChatModeMessage(timestamp) : undefined,
+    requestMessages,
+    segments: segmentCompaction.segments,
+    segmentPrefixLength: segmentCompaction.segmentPrefixLength,
+    ...(options.compactionLlmRetry ? { llmRetry: options.compactionLlmRetry } : {}),
+    ...(contextWire ? { disableContextTriggers: true } : {}),
+    ...(contextWire && adaptedHistory
+      ? {
+          wireCompactionBarrier: (sessionId: string) => contextWire.compactionBarrier(sessionId),
+          prepareManualWireCompaction: async (sessionId: string, turnId: string) => {
+            const existing = contextWire.compactionBarrier(sessionId);
+            if (existing) return existing;
+            const session = await options.sessions.sessions.repository.get(sessionId);
+            if (!session) throw new Error(`Compaction session not found: ${sessionId}`);
+            const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
+            if (!agent) throw new Error(`Compaction Agent not found: ${session.agentName}`);
+            const history = await adaptedHistory.readActive(sessionId);
+            const prepared = await options.preparation.prepareCompaction({
+              session,
+              agent,
+              history,
+              turnId,
+            });
+            const model = prepared.llm.model;
+            contextWire.seed({
+              sessionId,
+              messages: history.messages,
+              ...(Number.isFinite(model.contextWindow) && model.contextWindow > 0
+                ? {
+                    model: {
                       provider: model.provider,
                       modelId: model.id,
                       contextWindowTokens: model.contextWindow,
                       ...(model.maxTokens > 0 ? { maxOutputTokens: model.maxTokens } : {}),
                       ...(prepared.llm.thinkingLevel && prepared.llm.thinkingLevel !== 'off'
-                        ? { thinkingLevel: prepared.llm.thinkingLevel } : {}),
-                    } }
-                  : {}),
-              });
-              return contextWire.compactionBarrier(sessionId);
-            },
-          }
-        : {}),
-      // Wave 2 (item 2.4): the tool-result TEXT offload axis — planned over
-      // the canonical history by the SAME archiver, applied as `offload`
-      // events through the durable provider's seam. Best-effort; the hook
-      // catches and logs.
-      ...(contextWire
-        ? {
-            toolResultOffload: (sessionId: string): Promise<void> =>
-              createToolResultTextOffloader({
-                archiver: toolResultArchiver,
-                readActiveMessages: async (id) => {
-                  const snapshot = await adaptedCanonicalHistory.readActive(id);
-                  return snapshot.messages;
-                },
-                offloadToolText: adaptedCanonicalHistory.offloadToolText,
-              })(sessionId).then(() => undefined),
-          }
-        : {}),
-    },
-    usage: {
-      projector: options.sessions.usage.projector,
-      onFailure: ({ sessionId, error }) => {
-        options.product.executor.reportFailure?.(
-          sessionId,
-          `agent_usage_projection_failed:${describeError(error)}`,
-        );
-      },
-    },
-    events: {
-      projectors: {
-        session: options.sessions.agentProjection.session,
-        messages: withContextUsageProjection(
-          options.sessions.agentProjection.messages,
-          options.contextUsageProjection,
-        ),
-        stream: options.sessions.agentProjection.stream,
-        turnFacts: options.turnFacts,
-      },
-      historyFailures: options.sessions.agentProjection.historyFailures,
-      ...(eventObserver ? { observer: eventObserver } : {}),
-      onObservationFailure: ({ sessionId, error }) => {
-        options.product.executor.reportFailure?.(
-          sessionId,
-          `agent_event_observation_failed:${describeError(error)}`,
-        );
-      },
-    },
-    isRuntimeErrorRetryable: isProductionRuntimeErrorRetryable,
-  });
-  const lifecycle = {
-    async disposeSession(sessionId: string): Promise<void> {
-      await Promise.all([
-        dependencies.lifecycle.disposeSession(sessionId),
-        ptcSessionStore.deleteSession(sessionId),
-      ]);
-    },
+                        ? { thinkingLevel: prepared.llm.thinkingLevel }
+                        : {}),
+                    },
+                  }
+                : {}),
+            });
+            return contextWire.compactionBarrier(sessionId);
+          },
+        }
+      : {}),
+    ...(contextWire && adaptedHistory && toolResultArchiver
+      ? {
+          toolResultOffload: (sessionId: string): Promise<void> =>
+            createToolResultTextOffloader({
+              archiver: toolResultArchiver,
+              readActiveMessages: async (id) => {
+                const snapshot = await adaptedHistory.readActive(id);
+                return snapshot.messages;
+              },
+              offloadToolText: adaptedHistory.offloadToolText,
+            })(sessionId).then(() => undefined),
+        }
+      : {}),
   };
-  return { host: new LocalAgentHost(dependencies), lifecycle };
 }
 
+function feedUnifiedCompactionLog(
+  contextWire: TurnContextWire,
+  unifiedCompaction: ProductUnifiedCompaction | undefined,
+): TurnContextWire {
+  if (!unifiedCompaction) return contextWire;
+  return {
+    ...contextWire,
+    projection: (sessionId) => {
+      const projection = contextWire.projection(sessionId);
+      return projection ? unifiedCompaction.bindRequestFork(sessionId, projection) : undefined;
+    },
+    seed: (input) => {
+      unifiedCompaction.observeSeed(input);
+      contextWire.seed(input);
+    },
+    observeCommit: (change) => {
+      unifiedCompaction.observeCommit(change);
+      contextWire.observeCommit(change);
+    },
+    reseed: (sessionId, messages) => {
+      unifiedCompaction.observeReseed(sessionId, messages);
+      contextWire.reseed(sessionId, messages);
+    },
+  };
+}
+
+function createHostPluginHooks<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+): PluginHookSource<TAgent> {
+  return {
+    capabilities: options.turnCapabilities,
+    resolveRuntimeContext: (session) => {
+      const config = options.product.preparation.configBuilder.config();
+      return {
+        transcriptPath: resolveSessionHistoryPaths(config.dataDir, session).messages,
+        permissionMode: config.permissionMode,
+      };
+    },
+    prepareSessionOwnership: options.pluginHookSessionOwnership.prepare,
+    activateSessionOwnership: options.pluginHookSessionOwnership.activate,
+  };
+}
+
+async function resolveHostToolSources<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  input: HostToolSourceRequest,
+): Promise<LocalTurnRawToolSources> {
+  const session = await requireExecutionSession(options.sessions, input);
+  return options.product.toolSources.resolve({
+    session,
+    turnId: input.turnId,
+    resourceAgentName: input.resourceAgentName,
+    ...(input.excludeAgentResources ? { excludeAgentResources: true } : {}),
+    ...(input.skipAgentResolution ? { skipAgentResolution: true } : {}),
+    ...(input.expectedAgentInstanceId
+      ? { expectedAgentInstanceId: input.expectedAgentInstanceId }
+      : {}),
+    ...(input.builtinCapabilities ? { builtinCapabilities: input.builtinCapabilities } : {}),
+    toolsDisabled: process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1',
+    noBuiltinTools: noBuiltinToolsFromEnv(process.env),
+    computerUseActive: input.computerUseActive,
+    ...(input.agentMemoryEnabled === undefined
+      ? {}
+      : { agentMemoryEnabled: input.agentMemoryEnabled }),
+    ...(input.agentMemoryReadNames === undefined
+      ? {}
+      : { agentMemoryReadNames: input.agentMemoryReadNames }),
+    ...optionalTurnCapabilitySources(input),
+  });
+}
+
+/**
+ * Host builtins; Turn progress comes from the scope of the run owning the Turn. The harness
+ * appends output-limit recovery, request media and the tool-output budget after these.
+ */
 function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
+  runs: HarnessActiveRuns<TAgent>,
   toolOutputArtifacts: ToolOutputArtifactRepository,
-  getToolResultCompactionConfig: () => ToolResultCompactionConfig,
   contextStructurerManager: ContextStructurerSessionManager,
-): readonly AgentExtension[] | undefined {
+): readonly AgentExtension[] {
   return mergeNormalExtensions(
     [
       sessionReportExtension({
         reports: options.sessions.llmCalls,
         reportFailure: options.product.executor.reportFailure,
       }),
-      createHostRunawayGuardExtension(options),
+      createHostRunawayGuardExtension(options, runs),
       createHostContextStructurerExtension(options, contextStructurerManager),
-      // Revision 11 F1: the exported safety-net was never composed — an empty
-      // assistant response after a successful tool batch now gets one bounded
-      // retry; a second empty response fails the turn with `terminal_empty`
-      // instead of reporting a blank success. Observation goes to the runner
-      // log only; observability must not change recovery semantics.
+      // Revision 11 F1: an empty assistant response after a successful tool
+      // batch gets one bounded retry; a second empty response fails the turn
+      // with `terminal_empty` instead of reporting a blank success.
       terminalResponseRecoveryExtension({
         onRecovered: (observation) =>
           options.product.runner.logger?.info?.({
@@ -1033,24 +1345,20 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
             ...observation,
           }),
       }),
-      toolOutputBudgetExtension({
-        maxInlineBytes: TOOL_RESULT_COMPACTION_DEFAULTS.maxInlineKiB * 1_024,
-        getMaxInlineBytes: () => getToolResultCompactionConfig().maxInlineBytes,
-        fallbackPreviewBytes: 2 * 1_024,
-        writeArtifact: createToolOutputArtifactWriter(
-          options,
-          toolOutputArtifacts,
-          getToolResultCompactionConfig,
-        ),
+      // Before the output budget: each page is bounded first, so the whole result rarely needs a receipt.
+      webSearchContentBudgetExtension({
+        writeArtifact: (input) => toolOutputArtifacts.write(input),
+        // The extension swallows observer errors, so a throwing logger cannot change the result.
         onArtifactError: (error, input) =>
-          logToolOutputBudgetDecisionBestEffort(options.product.runner.logger, {
-            input,
-            maxInlineBytes:
-              getToolResultCompactionConfig().maxInlineBytes ??
-              TOOL_RESULT_COMPACTION_DEFAULTS.maxInlineKiB * 1_024,
-            outcome: 'fallback',
-            reason: safeErrorReason(error),
-          }),
+          options.product.runner.logger?.error?.(
+            {
+              event: 'web_search_content_budget_failed',
+              session_id: input.sessionId,
+              turn_id: input.turnId,
+              reason: safeErrorReason(error),
+            },
+            '[local-runtime-v2] web_search content kept whole: artifact write failed',
+          ),
       }),
     ],
     options.product.normalExtensions,
@@ -1212,16 +1520,50 @@ async function resolveStructurerHelperModel<TAgent extends AgentExecutionSnapsho
 
 function createHostRunawayGuardExtension<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
+  runs: HarnessActiveRuns<TAgent>,
 ): AgentExtension {
-  return createProductionRunawayGuardExtension({
+  const computerUseTurns = new Set<string>();
+  const guard = createProductionRunawayGuardExtension({
     readLocalConfig: () => options.product.preparation.configBuilder.config().runawayGuard,
     readRemoteConfig: options.getRunawayGuardConfig,
-    readVerifiedProgress: (input) =>
-      options.product.executor.fileChanges.takeToolProgress?.(input) ?? [],
+    readVerifiedProgress: (input) => runs.scope(input)?.turnDiff.takeToolProgress?.(input) ?? [],
     logger: options.product.runner.logger,
-    reportEvent: (sessionId, event) =>
-      options.product.runner.evalReporterFactory?.reportRuntimeEvent?.(sessionId, event),
+    reportEvent: (sessionId, event) => {
+      if (computerUseTurns.has(JSON.stringify([sessionId, event.payload.turn_id]))) return;
+      options.product.runner.evalReporterFactory?.reportRuntimeEvent?.(sessionId, event);
+    },
   });
+  return {
+    ...guard,
+    async init(api) {
+      api.on('turn_start', (_event, ctx) => {
+        if (hasComputerUseHistory(ctx.history)) computerUseTurns.add(computerUseTurnKey(ctx));
+      });
+      api.on('before_llm_call', (event, ctx) => {
+        if (
+          event.tools?.some((tool) => tool.name.startsWith('computer_')) ||
+          hasComputerUseHistory(event.messages) ||
+          hasComputerUseHistory(ctx.history)
+        ) {
+          computerUseTurns.add(computerUseTurnKey(ctx));
+        }
+      });
+      api.on('before_tool_call', (event, _signal, ctx) => {
+        const rawArgs =
+          (event as { readonly args?: unknown }).args ??
+          (event.toolCall as { readonly arguments?: unknown }).arguments;
+        if (isComputerUseInvocation(event.toolCall.name, rawArgs)) {
+          computerUseTurns.add(computerUseTurnKey(ctx));
+        }
+        return undefined;
+      });
+      await guard.init(api);
+      // Registered after the guard: its turn_end summary must remain isolated too.
+      api.on('turn_end', (_event, ctx) => {
+        computerUseTurns.delete(computerUseTurnKey(ctx));
+      });
+    },
+  };
 }
 
 /** Env flag selecting the tool-output spill backend; default (legacy) is `file`. */
@@ -1244,58 +1586,14 @@ function resolveToolSpillMode(
 }
 
 /**
- * The `toolOutputBudgetExtension.writeArtifact` seam (integration plan Ш6
- * CAS). `MCODE_TOOL_SPILL=file` (the default) keeps the legacy Session
- * reports-directory repository — byte-identical to the previous inline
- * implementation, including the decision log. `MCODE_TOOL_SPILL=cas` spills
- * the oversized tool output into the content-addressed store at the durable
- * root (`<root>/cas/<aa>/…`, profile-aware through `readProfileEnv`) and the
- * history receives the canonical `cas://sha256/<digest>#<size>` reference
- * instead of a file path.
- *
- * CAS failure policy (never silent): a fatal store error (ENOSPC/EACCES/…)
- * throws `CasSpillFatalError`, which the extension's own error path converts
- * into the bounded preview fallback and the `fallback` decision log; a
- * non-fatal store failure degrades to `undefined` (reported to the issue
- * listener) and this writer recovers through the legacy file repository, so
- * the receipt always carries a working reference. Both modes emit the same
- * `tool_output_budget_decision` log; the CAS artifact's `read_format`
- * (`cas_v1`) travels in its metadata.
- */
-function createToolOutputArtifactWriter<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-  toolOutputArtifacts: ToolOutputArtifactRepository,
-  getToolResultCompactionConfig: () => ToolResultCompactionConfig,
-): (input: ToolOutputArtifactInput) => Promise<ToolOutputArtifact> {
-  const write: (input: ToolOutputArtifactInput) => Promise<ToolOutputArtifact> =
-    resolveToolSpillMode() === 'cas'
-      ? createCasToolOutputArtifactSpill(toolOutputArtifacts)
-      : (input) => toolOutputArtifacts.write(input);
-  return async (input) => {
-    const maxInlineBytes =
-      getToolResultCompactionConfig().maxInlineBytes ??
-      TOOL_RESULT_COMPACTION_DEFAULTS.maxInlineKiB * 1_024;
-    const artifact = await write(input);
-    logToolOutputBudgetDecisionBestEffort(options.product.runner.logger, {
-      input,
-      maxInlineBytes,
-      outcome: 'externalized',
-      artifactReadFormat: artifact.metadata?.read_format,
-    });
-    return artifact;
-  };
-}
-
-/**
- * The CAS-backed artifact writer. The store is opened lazily on the first
- * spill and shared for the host's lifetime; `openCas` takes the durable ROOT
- * and appends the `cas` layout itself (the same convention as the v2
- * importer's default root). A non-fatal store failure degrades the spill to
- * `undefined` and recovers through the legacy file repository.
+ * The CAS-backed artifact writer (`MCODE_TOOL_SPILL=cas`). The store is opened
+ * lazily on the first spill and shared for the host's lifetime; a non-fatal
+ * store failure degrades to `undefined` and recovers through the legacy file
+ * repository.
  */
 function createCasToolOutputArtifactSpill(
   toolOutputArtifacts: ToolOutputArtifactRepository,
-): (input: ToolOutputArtifactInput) => Promise<ToolOutputArtifact> {
+): (input: ToolOutputArtifactWriteInput) => Promise<ToolOutputArtifact> {
   let storePromise: Promise<CasStore> | undefined;
   const store = (): Promise<CasStore> => {
     storePromise ??= openCas(resolveDurableRoot(readProfileEnv()));
@@ -1308,8 +1606,6 @@ function createCasToolOutputArtifactSpill(
       putBase64: async (base64) => await (await store()).putBase64(base64),
     },
     (issue) => {
-      // The issue listener fires outside any per-call artifact input, so only
-      // the code and reason are known here (no session correlation).
       spillLog.warn('tool output CAS spill degraded', {
         code: issue.code,
         reason: issue.message,
@@ -1319,8 +1615,6 @@ function createCasToolOutputArtifactSpill(
   return async (input) => {
     const reference = await spill.spill(input.text);
     if (reference === undefined) {
-      // Non-fatal degradation (already reported): the legacy file repository
-      // keeps the receipt recoverable.
       return await toolOutputArtifacts.write(input);
     }
     const digest = parseCasSpillRef(reference);
@@ -1337,77 +1631,12 @@ function createCasToolOutputArtifactSpill(
   };
 }
 
-function createMcpToolResultHistoryExternalizer<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-  artifacts: ToolOutputArtifactRepository,
-  getConfig: () => ToolResultCompactionConfig,
-): McpToolResultHistoryExternalizer {
-  return new McpToolResultHistoryExternalizer({
-    maxInlineBytes: TOOL_RESULT_COMPACTION_DEFAULTS.mcpDetailsMaxInlineKiB * 1_024,
-    getMaxInlineBytes: () => getConfig().mcpDetailsMaxInlineBytes,
-    writeArtifact: (input) => artifacts.write(input),
-    logger: options.product.runner.logger,
-  });
-}
-
-function createToolOutputArtifactRepository<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-): ToolOutputArtifactRepository {
-  return new ToolOutputArtifactRepository({
-    resolveSessionReportsDirectory: (sessionId) =>
-      options.sessions.artifacts.ensureReportsDirectory(sessionId),
-    inspectSessionReportsDirectory: (sessionId) =>
-      options.sessions.artifacts.inspectReportsDirectory(sessionId),
-  });
-}
-
-function createContextCompactors(input: {
-  readonly contextUsageAnchor: ContextUsageAnchorState;
-  readonly checkpointState: ConstructorParameters<typeof AutomaticContextCompactor>[1];
-  readonly logger: ConstructorParameters<typeof AutomaticContextCompactor>[2];
-  readonly toolResultArchiver: ToolResultArchiver;
-  readonly promptSnapshots: ConstructorParameters<typeof LocalContextCompactor>[2];
-  readonly getCompactionTriggerAt: () => number | undefined;
-  /** Ш5: the projection-window byte axis; composed only in context-wire mode. */
-  readonly byteTrigger?: AutomaticByteTrigger;
-  /** W10: the unified scheduler owns the context triggers (wire mode). */
-  readonly disableContextTriggers?: boolean;
-}) {
-  return {
-    automatic: new AutomaticContextCompactor(
-      input.contextUsageAnchor,
-      input.checkpointState,
-      input.logger,
-      {
-        toolResultArchiver: input.toolResultArchiver,
-        promptSnapshots: input.promptSnapshots,
-        getCompactionTriggerAt: input.getCompactionTriggerAt,
-        ...(input.disableContextTriggers ? { disableContextTriggers: true } : {}),
-        // Wave-0 item 0.4 (canon 05 §2.2, owner decision): in wire mode the
-        // tool_archive axis is NOT an auto-trigger while there is no offload
-        // event — the axis rewrites the whole history as a no-summary
-        // `full reason=compact` and re-serializes inline media on every
-        // firing (incident 2026-11-07, batch 17268). The explicit
-        // MCODE_TOOL_ARCHIVE_TRIGGER=1 knob turns the axis back on.
-        ...(input.disableContextTriggers
-          ? { disableToolArchiveTrigger: !resolveToolArchiveTriggerEnabled() }
-          : {}),
-        ...(input.byteTrigger ? { byteTrigger: input.byteTrigger } : {}),
-      },
-    ),
-    manual: new LocalContextCompactor(input.checkpointState, input.logger, input.promptSnapshots),
-  };
-}
-
 /** Env knob re-enabling the legacy tool_archive AUTO axis in wire mode. */
 const TOOL_ARCHIVE_TRIGGER_ENV = 'MCODE_TOOL_ARCHIVE_TRIGGER';
 
 /**
  * Resolves the tool_archive auto-trigger knob (wave-0 item 0.4). Unset or
- * falsy keeps the wire-mode default (the axis never starts a compaction on
- * its own); `1/true/on` re-enables the axis for a session that wants the
- * text-only tool-result squeeze back. Unknown values fail closed with a
- * clear error — the same convention as `resolveContextWireEnabled`.
+ * falsy keeps the wire-mode default; `1/true/on` re-enables the axis.
  */
 export function resolveToolArchiveTriggerEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -1420,129 +1649,62 @@ export function resolveToolArchiveTriggerEnabled(
   );
 }
 
-/**
- * W10: feeds the unified compaction's live canonical-log projection from the
- * SAME commits the context-wire bridge observes (and the turn seed's model
- * context), so the seam's `entries()` stays live without a second storage
- * read. Without a unified composition the bridge passes through untouched.
- */
-function feedUnifiedCompactionLog(
-  contextWire: TurnContextWire,
-  unifiedCompaction: ProductUnifiedCompaction | undefined,
-): TurnContextWire {
-  if (!unifiedCompaction) return contextWire;
-  return {
-    ...contextWire,
-    projection: (sessionId) => {
-      const projection = contextWire.projection(sessionId);
-      return projection ? unifiedCompaction.bindRequestFork(sessionId, projection) : undefined;
-    },
-    seed: (input) => {
-      unifiedCompaction.observeSeed(input);
-      contextWire.seed(input);
-    },
-    observeCommit: (change) => {
-      unifiedCompaction.observeCommit(change);
-      contextWire.observeCommit(change);
-    },
-    reseed: (sessionId, messages) => {
-      unifiedCompaction.observeReseed(sessionId, messages);
-      contextWire.reseed(sessionId, messages);
-    },
+function computerUseTurnKey(ctx: Pick<TurnAssemblyCtx, 'sessionId' | 'turnId'>): string {
+  return JSON.stringify([ctx.sessionId, ctx.turnId]);
+}
+
+function createEarlierFilesResolver<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  toolOutputArtifacts: ToolOutputArtifactRepository,
+): EarlierFilesResolver {
+  return async (sessionId) => {
+    const [snapshots, toolOutputs] = await Promise.all([
+      options.sessions.artifacts.resolveSnapshotsDirectory(sessionId),
+      toolOutputArtifacts.directory(sessionId),
+    ]);
+    return { snapshots, toolOutputs };
   };
 }
 
-/**
- * Reads `contextManagement.compactionTriggerAt` per call. An invalid value is
- * reported once when the host is composed and then ignored by the budget.
- */
-function createCompactionTriggerAtGetter<TAgent extends AgentExecutionSnapshot>(
+function createRequestMediaConfigGetter<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
-): () => number | undefined {
-  const read = () =>
-    options.product.preparation.configBuilder.config().contextManagement?.compactionTriggerAt;
-  try {
-    const initial = read();
-    if (initial !== undefined && !isValidCompactionTriggerSetting(initial)) {
-      options.product.runner.logger?.warn?.(
-        { event: 'context_compaction_trigger_config_ignored', value: initial },
-        '[local-runtime-v2] contextManagement.compactionTriggerAt must be a ratio in (0, 1] or an integer token count above 1; using the built-in trigger',
-      );
+): () => RequestMediaSettings {
+  return () => {
+    let raw: unknown;
+    try {
+      raw = options.product.preparation.configBuilder.config().requestMedia;
+    } catch {
+      raw = undefined;
     }
-  } catch {
-    // The compactor treats an unreadable config as unset.
-  }
-  return read;
+    return parseRequestMediaConfig(raw);
+  };
 }
 
+function requestImageEncoding(image: RequestImageSettings) {
+  return {
+    maxWidth: image.max_width,
+    maxHeight: image.max_height,
+    maxBase64Bytes: image.max_base64_bytes,
+  };
+}
 function createToolResultCompactionConfigGetter<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
 ): () => ToolResultCompactionConfig {
   const fileConfig = parseToolResultCompactionConfig(readToolResultCompactionFileConfig(options));
-  const base = {
+  const base: Required<
+    Pick<ToolResultCompactionConfig, 'maxInlineBytes' | 'mcpDetailsMaxInlineBytes'>
+  > = {
     maxInlineBytes: fileConfig.maxInlineKiB * 1_024,
     mcpDetailsMaxInlineBytes: fileConfig.mcpDetailsMaxInlineKiB * 1_024,
   };
   return () => {
     const override = readToolResultCompactionOverride(options.getToolResultCompactionConfig);
     return {
-      enabled: false,
       maxInlineBytes: positiveSafeInteger(override?.maxInlineBytes) ?? base.maxInlineBytes,
       mcpDetailsMaxInlineBytes:
         positiveSafeInteger(override?.mcpDetailsMaxInlineBytes) ?? base.mcpDetailsMaxInlineBytes,
-      watermarkBytes: Number.MAX_SAFE_INTEGER,
-      minSavingsBytes: Number.MAX_SAFE_INTEGER,
-      minCandidateBytes: Number.MAX_SAFE_INTEGER,
-      keepRecentRounds: 0,
     };
   };
-}
-
-interface ToolOutputBudgetLogDecision {
-  readonly input: ToolOutputArtifactInput;
-  readonly maxInlineBytes: number;
-  readonly outcome: 'externalized' | 'fallback';
-  readonly artifactReadFormat?: unknown;
-  readonly reason?: string;
-}
-
-function logToolOutputBudgetDecisionBestEffort(
-  logger: LocalAgentTurnRunnerOptions['logger'],
-  decision: ToolOutputBudgetLogDecision,
-): void {
-  try {
-    const { input, maxInlineBytes, outcome, artifactReadFormat, reason } = decision;
-    const fields = {
-      event: 'tool_output_budget_decision',
-      session_id: input.sessionId,
-      turn_id: input.turnId,
-      tool_name: input.toolName,
-      outcome,
-      original_bytes: input.originalBytes,
-      max_inline_bytes: maxInlineBytes,
-      ...(typeof artifactReadFormat === 'string' && artifactReadFormat.trim()
-        ? { artifact_read_format: artifactReadFormat.trim() }
-        : {}),
-      ...(reason ? { reason } : {}),
-    };
-    logger?.[outcome === 'fallback' ? 'error' : 'info']?.(
-      fields,
-      '[local-runtime-v2] Tool output budget',
-    );
-  } catch {
-    // Diagnostics must not change the ToolResult returned to History.
-  }
-}
-
-function safeErrorReason(error: unknown): string {
-  if (isRecord(error) && typeof error.code === 'string' && error.code.trim()) {
-    return error.code.trim();
-  }
-  return error instanceof Error && error.name.trim() ? error.name.trim() : 'unknown_error';
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function readToolResultCompactionFileConfig<TAgent extends AgentExecutionSnapshot>(
@@ -1569,17 +1731,6 @@ function positiveSafeInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-function optionalPromptReadDependencies<TAgent extends AgentExecutionSnapshot>(
-  product: ProductionAgentProductCapabilities<TAgent>,
-) {
-  return {
-    ...(product.promptSnapshots ? { promptSnapshots: product.promptSnapshots } : {}),
-    ...(product.internalTurnPromptReads
-      ? { internalTurnPromptReads: product.internalTurnPromptReads }
-      : {}),
-  };
-}
-
 function withContextUsageProjection(
   messages: RequiredAgentEventProjector,
   contextUsage: RequiredAgentRuntimeProjector | undefined,
@@ -1599,7 +1750,7 @@ function mergeNormalExtensions(
   builtins: readonly AgentExtension[],
   product: readonly AgentExtension[] | undefined,
   additional: readonly AgentExtension[] | undefined,
-): readonly AgentExtension[] | undefined {
+): readonly AgentExtension[] {
   const configured = [...(product ?? []), ...(additional ?? [])];
   const builtinIds = new Set(builtins.map((extension) => extension.id));
   const merged = [
@@ -1608,70 +1759,7 @@ function mergeNormalExtensions(
     // after_tool_call rewrite and cannot be replaced by a configured extension with the same id.
     ...builtins,
   ];
-  return merged.length > 0 ? merged : undefined;
-}
-
-function optionalToolPolicyGuard(toolPolicyGuard: LocalTurnToolPolicyGuard | undefined) {
-  return toolPolicyGuard ? { toolPolicyGuard } : {};
-}
-
-function optionalDesktopHostCapabilities(cliProductPolicy: boolean | undefined) {
-  return cliProductPolicy
-    ? {}
-    : {
-        hostCapabilityRegistry: new HostCapabilityRegistry([
-          createBrowserHostCapabilityAdapter(describeLocalBrowserToolInput),
-        ]),
-      };
-}
-
-function optionalNormalExtensions(normalExtensions: readonly AgentExtension[] | undefined) {
-  return normalExtensions ? { normalExtensions } : {};
-}
-
-export function combineAgentEventObservers(
-  ...observers: readonly (AgentEventBestEffortObserver | undefined)[]
-): AgentEventBestEffortObserver | undefined {
-  const active = observers.filter(
-    (observer): observer is AgentEventBestEffortObserver => observer !== undefined,
-  );
-  if (active.length === 0) return undefined;
-  if (active.length === 1) return active[0];
-  return {
-    observeRuntimeEvent: (input) =>
-      observeAll(active, (observer) => observer.observeRuntimeEvent?.(input)),
-    observeHistoryCommitted: (input) =>
-      observeAll(active, (observer) => observer.observeHistoryCommitted?.(input)),
-    observeHistoryFailure: (input) =>
-      observeAll(active, (observer) => observer.observeHistoryFailure?.(input)),
-  };
-}
-
-type SessionLLMRetryEventPublisher = (event: GlobalEventInput<'session.llm_retry'>) => void;
-
-/** Projects transient provider retry state from Turn execution onto the product event stream. */
-export function createSessionLLMRetryEventObserver(
-  publish: SessionLLMRetryEventPublisher,
-): NonNullable<LLMRetryOptions['observer']> {
-  return (event) => {
-    if (event.scope !== 'agent' && event.scope !== 'compaction') return;
-    publish({
-      type: 'session.llm_retry',
-      payload: { schemaVersion: 1, ...event, scope: event.scope },
-    });
-  };
-}
-
-async function observeAll(
-  observers: readonly AgentEventBestEffortObserver[],
-  observe: (observer: AgentEventBestEffortObserver) => void | Promise<void> | undefined,
-): Promise<void> {
-  const results = await Promise.allSettled(observers.map((observer) => observe(observer)));
-  const failures = results.flatMap((result) =>
-    result.status === 'rejected' ? [result.reason] : [],
-  );
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, 'Agent event observers failed');
+  return merged;
 }
 
 async function requireExecutionSession(
@@ -1693,193 +1781,36 @@ async function requireExecutionSession(
   return session;
 }
 
-function adaptCanonicalHistory(
-  provider: SessionSystemOwner['canonicalHistory'],
-  mutation: SessionSystemOwner['sessions']['historyMutation'],
-): DurableCanonicalHistoryProvider {
-  // The default Session provider owns deeply immutable decoded rows. Transfer
-  // each message once; legacy and injected providers keep their original path.
-  if (provider.withSnapshotTransform) {
-    const messages = new WeakMap<object, unknown>();
-    provider = provider.withSnapshotTransform((snapshot) => {
-      const owned = snapshot.messages.map((message) => {
-        if (typeof message !== 'object' || message === null) return message;
-        const previous = messages.get(message);
-        if (previous !== undefined) return previous;
-        const value = captureSemanticSnapshot(message).value;
-        messages.set(message, value);
-        return value;
-      });
-      return captureSemanticSnapshot({
-        revision: snapshot.revision,
-        messages: captureSemanticSnapshot(owned).value,
-        identityVector: captureSemanticSnapshot(snapshot.identityVector).value,
-      }).value;
-    });
-  }
-  return {
-    read: async (sessionId) => {
-      const snapshot = await provider.read(sessionId);
-      validateCanonicalHistoryMessages(snapshot.messages);
-      return {
-        revision: snapshot.revision,
-        messages: snapshot.messages,
-        identityVector: snapshot.identityVector,
-      };
-    },
-    readActive: async (sessionId) => {
-      const snapshot = await provider.readActive(sessionId);
-      validateCanonicalHistoryMessages(snapshot.messages);
-      return {
-        revision: snapshot.revision,
-        messages: snapshot.messages,
-        identityVector: snapshot.identityVector,
-      };
-    },
-    append: async (change) => {
-      const committed = await provider.append(requireHistoryOperation(change));
-      validateCanonicalHistoryMessages(committed.messages);
-      return { ...committed, messages: committed.messages };
-    },
-    // Wave 2 (canon 05 §2.2, item 2.4): the durable TEXT offload seam,
-    // forwarded when the underlying provider implements it (durable mode).
-    ...(provider.offloadToolText
-      ? {
-          offloadToolText: (
-            sessionId: string,
-            items: readonly {
-              readonly envelopeIndex: number;
-              readonly replacement: string;
-              readonly reference: string;
-            }[],
-          ) => provider.offloadToolText!(sessionId, items),
-        }
-      : {}),
-    replace: async (change) => {
-      const required = requireHistoryOperation(change);
-      const hasContextRewrite =
-        required.replacementEntries === undefined &&
-        required.metadata !== undefined &&
-        typeof required.metadata === 'object' &&
-        required.metadata !== null &&
-        Reflect.get(required.metadata, 'contextRewrite') !== undefined;
-      const withEntries = hasContextRewrite
-        ? {
-            ...required,
-            replacementEntries: required.messages.map((message, index) => ({
-              message,
-              identity: {
-                kind: 'new' as const,
-                seed: `context-rewrite:${String(Reflect.get(required.metadata as object, 'replacementId') ?? required.operation.id)}:${String(index)}`,
-              },
-            })),
-          }
-        : required;
-      const committed = await provider.replace(withEntries);
-      validateCanonicalHistoryMessages(committed.messages);
-      return { ...committed, messages: committed.messages };
-    },
-    compact: async (change: CanonicalHistoryCompactionChange) => {
-      const operation = requireHistoryOperation(change);
-      if (operation.reason !== 'replaceMessages' || operation.operation.kind !== 'compaction') {
-        throw new TypeError('Typed canonical compaction requires a compaction operation.');
-      }
-      const metadata = readCompactionCommitMetadata(operation.metadata);
-      if (!metadata) throw new TypeError('Canonical compaction metadata is invalid.');
-      const baseChange = {
-        ...operation,
-        reason: 'replaceMessages',
-        operation: { id: operation.operation.id, kind: 'compaction' },
-        compactionId: metadata.compactionId,
-        summary: metadata.summary,
-        ...(metadata.currentUserSourceIndex === undefined
-          ? {}
-          : { currentUserSourceIndex: metadata.currentUserSourceIndex }),
-        ...(metadata.placedMarkerCount === undefined
-          ? {}
-          : { placedMarkerCount: metadata.placedMarkerCount }),
-      } as const;
-      if (metadata.method !== 'llm_checkpoint') {
-        const committed = await provider.compact({
-          ...baseChange,
-          method: metadata.method,
-          replacementSourceIndexes: metadata.replacementSourceIndexes,
-        });
-        validateCanonicalHistoryMessages(committed.messages);
-        return { ...committed, messages: committed.messages };
-      }
-      const committed = await provider.compact({
-        ...baseChange,
-        method: metadata.method,
-      });
-      validateCanonicalHistoryMessages(committed.messages);
-      return { ...committed, messages: committed.messages };
-    },
-    settleTurnTail: async (input) => {
-      if (!mutation.settleTurnTail) {
-        throw new TypeError('SessionSystem settleTurnTail capability is unavailable.');
-      }
-      const committed = await mutation.settleTurnTail({
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        operationId: input.operation.id,
-        mode: input.mode,
-        approvedContent: input.approvedContent,
-      });
-      validateCanonicalHistoryMessages(committed.messages);
-      return {
-        revision: committed.revision,
-        messages: committed.messages,
-        identityVector: committed.identityVector,
-        status: committed.status,
-        deletedMessageIds: committed.deletedMessageIds,
-      };
-    },
-    retractTurn: async (input) => {
-      if (!mutation.retractTurn) {
-        throw new TypeError('SessionSystem retractTurn capability is unavailable.');
-      }
-      const committed = await mutation.retractTurn({
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        operationId: input.operation.id,
-        reason: input.reason,
-      });
-      validateCanonicalHistoryMessages(committed.messages);
-      return {
-        revision: committed.revision,
-        messages: committed.messages,
-        identityVector: committed.identityVector,
-        status: committed.status,
-        deletedMessageIds: committed.deletedMessageIds,
-      };
-    },
-  };
-}
-
-function requireHistoryOperation(change: CanonicalHistoryChange): CanonicalHistoryChange & {
-  readonly operation: NonNullable<CanonicalHistoryChange['operation']>;
-} {
-  if (!change.operation) throw new TypeError('Canonical history operation is required.');
-  return { ...change, operation: change.operation };
-}
-
-function mutableTitleContext(context: {
-  readonly systemPrompt: string;
-  readonly messages: ReadonlyArray<{
-    readonly role: 'user';
-    readonly content: string;
-    readonly timestamp: number;
-  }>;
-  readonly tools?: readonly Tool[];
-}): Context {
-  return {
-    systemPrompt: context.systemPrompt,
-    messages: context.messages.map((message) => ({ ...message })),
-    ...(context.tools ? { tools: [...context.tools] } : {}),
-  };
-}
-
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+function safeErrorReason(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { readonly code?: unknown }).code;
+    if (typeof code === 'string' && code.trim()) return code.trim();
+  }
+  return error instanceof Error && error.name.trim() ? error.name.trim() : 'unknown_error';
+}
+
+/**
+ * 记忆整理 Agent 的上下文压缩：与普通会话共用同一套压缩算法，reminder 是压缩后补回的接续消息。
+ * 整理不属于任何 Session，sessionId 只是固定标识。
+ */
+export const createMemoryContextCompactor: MemoryContextCompactorFactory = (reminder) => {
+  const compactor = new AutomaticContextCompactor(undefined, undefined, undefined, {
+    checkpointReminder: reminder,
+  });
+  return async (input: any) => {
+    const result = await compactor.compactBeforeLlm({
+      ...input,
+      tools: [...input.tools],
+      messages: [...input.messages],
+      sessionId: 'memory-v2:consolidation',
+      phase: 'iteration',
+    });
+    return result.status === 'unchanged'
+      ? undefined
+      : (result.replacementMessages as readonly AgentMessage[]);
+  };
+};

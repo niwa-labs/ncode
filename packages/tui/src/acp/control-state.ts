@@ -6,6 +6,7 @@ import {
   type StageTrackingMode,
 } from '@mavis/protocol/local';
 
+import { formatContextWindow } from '../application/context-window.js';
 import {
   formatTuiPermissionMode,
   MINIMAX_CODE_PERMISSION_MODES,
@@ -13,13 +14,13 @@ import {
 } from '../application/permission-mode.js';
 import type { TuiModel, TuiSession, TuiSessionUsage } from '../runtime/port.js';
 import {
-  buildAcpModelCatalog,
+  buildAcpModelCatalogEntries,
   formatAcpModelId,
   parseLegacyModelConfigValue,
-  resolveEffectiveCatalogEntry,
+  resolveExplicitlySelectedCatalogEntry,
   resolveSelectedCatalogEntry,
-  type TuiAcpModelCatalogEntry,
-  type TuiAcpModelMeta,
+  type AcpModelCatalogEntry,
+  type AcpModelCatalogMeta,
 } from './model-selection.js';
 import type { TuiAcpRuntime } from './runtime.js';
 
@@ -28,19 +29,20 @@ export const ACP_MODE_PLAN = 'plan';
 export const ACP_CONFIG_PERMISSION_MODE = 'permissionMode';
 export const ACP_CONFIG_MODEL = 'model';
 export const ACP_CONFIG_THINKING_EFFORT = 'thinkingEffort';
+export const ACP_CONFIG_CONTEXT_WINDOW = 'contextWindow';
 export const ACP_CONFIG_CONTEXT_MODE = 'contextMode';
 export const ACP_CONFIG_STAGES = 'stages';
 
-export interface TuiAcpAvailableModel {
+export interface TuiAcpModelInfo {
   readonly modelId: string;
   readonly name: string;
   readonly description?: string;
-  readonly _meta: TuiAcpModelMeta;
+  readonly _meta?: { readonly 'minimax-code/model': AcpModelCatalogMeta };
 }
 
 export interface TuiAcpSessionModelState {
   readonly currentModelId: string;
-  readonly availableModels: TuiAcpAvailableModel[];
+  readonly availableModels: TuiAcpModelInfo[];
 }
 
 export interface TuiAcpSessionControlState {
@@ -87,36 +89,18 @@ export async function getTuiAcpSessionControlState(
           ...options.pendingStrategy,
         }
       : undefined;
-  const catalog = buildAcpModelCatalog(models);
-  const modelsState = sessionModelState(session, models, catalog);
+  const entries = buildAcpModelCatalogEntries(models);
+  const modelsCatalog = sessionModelsState(session, models, entries);
   return {
     modes: modeState(session, planCapabilities.entryEnabled),
-    ...(modelsState ? { models: modelsState } : {}),
+    ...(modelsCatalog ? { models: modelsCatalog } : {}),
     configOptions: configOptions(
       session,
       sessionMode ?? processMode,
       models,
       effectiveStrategy,
-      catalog,
+      entries,
     ),
-  };
-}
-
-export function sessionModelState(
-  session: TuiSession,
-  models: readonly TuiModel[],
-  catalog: readonly TuiAcpModelCatalogEntry[] = buildAcpModelCatalog(models),
-): TuiAcpSessionModelState | undefined {
-  const resolved = resolveEffectiveCatalogEntry(session, models, catalog);
-  if (resolved.kind !== 'selected') return undefined;
-  return {
-    currentModelId: resolved.entry.id,
-    availableModels: catalog.map((entry) => ({
-      modelId: entry.id,
-      name: entry.name,
-      ...(entry.description ? { description: entry.description } : {}),
-      _meta: entry.meta,
-    })),
   };
 }
 
@@ -142,6 +126,24 @@ export function modeState(session: TuiSession, planEntryEnabled = true): acp.Ses
   };
 }
 
+export function sessionModelsState(
+  session: TuiSession,
+  models: readonly TuiModel[],
+  entries: readonly AcpModelCatalogEntry[] = buildAcpModelCatalogEntries(models),
+): TuiAcpSessionModelState | undefined {
+  const resolved = resolveSelectedCatalogEntry(session, models, entries);
+  if (resolved.kind !== 'selected') return undefined;
+  return {
+    currentModelId: resolved.entry.id,
+    availableModels: entries.map((entry) => ({
+      modelId: entry.id,
+      name: entry.name,
+      ...(entry.description ? { description: entry.description } : {}),
+      _meta: entry.meta,
+    })),
+  };
+}
+
 export function configOptions(
   session: TuiSession,
   permissionMode: TuiPermissionMode | undefined,
@@ -150,15 +152,17 @@ export function configOptions(
     readonly contextMode?: ContextStrategyPreset;
     readonly stages?: StageTrackingMode;
   },
-  catalog: readonly TuiAcpModelCatalogEntry[] = buildAcpModelCatalog(models),
+  entries: readonly AcpModelCatalogEntry[] = buildAcpModelCatalogEntries(models),
 ): acp.SessionConfigOption[] {
   const options: acp.SessionConfigOption[] = [];
   const permissionOption = permissionModeOption(permissionMode);
   if (permissionOption) options.push(permissionOption);
-  const modelOption = sessionModelOption(session, models, catalog);
+  const modelOption = sessionModelOption(session, models, entries);
   if (modelOption) options.push(modelOption);
-  const effortOption = thinkingEffortOption(session, models, catalog);
+  const effortOption = thinkingEffortOption(session, models, entries);
   if (effortOption) options.push(effortOption);
+  const windowOption = contextWindowOption(session, models, entries);
+  if (windowOption) options.push(windowOption);
   options.push(contextModeOption(strategy?.contextMode));
   options.push(stagesOption(strategy?.stages));
   return options;
@@ -184,7 +188,6 @@ export function modelConfigValue(
 ): string {
   return formatAcpModelId(selection, includeVariant);
 }
-
 export function usageUpdate(
   snapshot: Awaited<ReturnType<TuiAcpRuntime['getContextSnapshot']>>,
   usage: TuiSessionUsage,
@@ -267,9 +270,9 @@ function stagesOption(
 function sessionModelOption(
   session: TuiSession,
   models: readonly TuiModel[],
-  catalog: readonly TuiAcpModelCatalogEntry[],
+  entries: readonly AcpModelCatalogEntry[],
 ): acp.SessionConfigOption | undefined {
-  const resolved = resolveEffectiveCatalogEntry(session, models, catalog);
+  const resolved = resolveSelectedCatalogEntry(session, models, entries);
   if (resolved.kind !== 'selected') return undefined;
   return {
     type: 'select',
@@ -278,7 +281,7 @@ function sessionModelOption(
     description: 'Selects the model used by subsequent turns in this Session.',
     category: 'model',
     currentValue: resolved.entry.id,
-    options: catalog.map((entry) => ({
+    options: entries.map((entry) => ({
       value: entry.id,
       name: entry.name,
       ...(entry.description ? { description: entry.description } : {}),
@@ -308,22 +311,18 @@ function modelContextMeta(model: TuiModel): {
 function thinkingEffortOption(
   session: TuiSession,
   models: readonly TuiModel[],
-  catalog: readonly TuiAcpModelCatalogEntry[],
+  entries: readonly AcpModelCatalogEntry[],
 ): acp.SessionConfigOption | undefined {
-  const resolved = resolveSelectedCatalogEntry(session, models, catalog);
+  const resolved = resolveExplicitlySelectedCatalogEntry(session, models, entries);
   if (resolved.kind !== 'selected') return undefined;
   const { entry } = resolved;
-  const { efforts } = entry;
+  const efforts = entry.efforts;
   if (efforts.length === 0) return undefined;
   const persistedEffort = session.model?.thinking?.effort?.trim();
-  const modelSelectedEffort = entry.model.selected
-    ? entry.model.thinking?.effort?.trim()
-    : undefined;
+  const rosterEffort = entry.model.selected ? entry.model.thinking?.effort?.trim() : undefined;
   const current =
     (persistedEffort && efforts.includes(persistedEffort) ? persistedEffort : undefined) ??
-    (modelSelectedEffort && efforts.includes(modelSelectedEffort)
-      ? modelSelectedEffort
-      : undefined) ??
+    (rosterEffort && efforts.includes(rosterEffort) ? rosterEffort : undefined) ??
     entry.defaultEffort;
   if (!current) return undefined;
   return {
@@ -337,6 +336,37 @@ function thinkingEffortOption(
   };
 }
 
+function contextWindowOption(
+  session: TuiSession,
+  models: readonly TuiModel[],
+  entries: readonly AcpModelCatalogEntry[],
+): acp.SessionConfigOption | undefined {
+  const resolved = resolveExplicitlySelectedCatalogEntry(session, models, entries);
+  if (resolved.kind !== 'selected') return undefined;
+  const { entry } = resolved;
+  const windows = entry.contextWindows;
+  if (windows.length <= 1) return undefined;
+  const persistedLimit = session.model?.contextLimit;
+  const rosterLimit = entry.model.selected ? entry.model.contextLimit : undefined;
+  const current = persistedLimit ?? rosterLimit ?? entry.model.contextLimit;
+  if (current === undefined || !windows.includes(current)) return undefined;
+  const hints = entry.model.contextWindowOptionHints;
+  return {
+    type: 'select',
+    id: ACP_CONFIG_CONTEXT_WINDOW,
+    name: 'Context window',
+    description: 'Sets the context window for the selected model in this Session.',
+    category: 'model_config',
+    currentValue: String(current),
+    options: windows.map((tokens) => ({
+      value: String(tokens),
+      name: formatContextWindow(tokens),
+      ...(hints?.[String(tokens)] === 'higher_usage'
+        ? { description: 'Higher usage with this context window.' }
+        : {}),
+    })),
+  };
+}
 function labelEffort(value: string): string {
   return value.length > 0 ? `${value.slice(0, 1).toUpperCase()}${value.slice(1)}` : value;
 }

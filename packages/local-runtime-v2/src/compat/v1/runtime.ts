@@ -537,6 +537,8 @@ export function createV1RuntimeCompatibility(
       const processLocal = createV1ProcessLocalSupport(host, notifications);
       return {
         ...processLocal,
+        bindAssignmentTools: (tools: Record<string, unknown>) => (api as any).bindAssignmentTools?.(tools),
+        sessionHandoff: { cloud: undefined },
         sandbox: {
           eval: host.evalReporterFactory,
           writeConfig: async (candidate) => {
@@ -642,8 +644,7 @@ export function createV1RuntimeCompatibility(
         ...(options.miniAppSurface
           ? { miniAppSurface: options.miniAppSurface }
           : {}),
-        safety: {
-          review: api.contentSafetyChecker,
+        safety: { review: (api.contentSafetyChecker) as any,
         },
         greeting: {
           canSend: () =>

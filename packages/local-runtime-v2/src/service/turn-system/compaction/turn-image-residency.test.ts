@@ -22,7 +22,7 @@ import {
   contextWireRequestMessages,
   type ContextWireRecord,
 } from '../../../../../agent-core/src/pi-turn-runner/context-wire.js';
-import type { CanonicalHistoryMessage } from '../agent-host/history/contracts.js';
+import type { CanonicalHistoryMessage } from '@mavis/harness/compaction';
 import {
   ImageArtifactStore,
   resolveArtifactsDir,

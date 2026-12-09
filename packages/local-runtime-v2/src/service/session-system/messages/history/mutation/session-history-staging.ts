@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
+import { writeFileAtomically } from '../../../../../infra/file/atomic-write.js';
 import {
   canonicalActiveHistoryRevision,
   type CanonicalHistoryEnvelope,
@@ -9,9 +10,6 @@ import {
 import { safeHistoryPathSegment, type SessionHistoryPaths } from '../session-history-paths.js';
 
 export const HISTORY_MUTATION_STAGING_PREFIX = '.history-mutation-';
-const PUBLISHED_MARKER_FILE = 'published.json';
-const OWNERSHIP_MARKER_FILE = 'ownership.json';
-const CURRENT_REWIND_MARKER_FILE = '.history-current-rewind.json';
 
 export interface HistoryMutationStagingManifest {
   readonly schemaVersion: 1;
@@ -42,16 +40,252 @@ interface RewindStagingInput {
   readonly active: readonly CanonicalHistoryEnvelope[];
   readonly snapshots: readonly HistoryMutationStagingSnapshot[];
   readonly operationData?: unknown;
+  readonly previousRewindHash?: string | null;
+}
+
+const STAGING_DIRECTORY_PREFIX = HISTORY_MUTATION_STAGING_PREFIX;
+const HISTORY_MUTATION_PUBLISHED_FILE = 'published.json';
+
+/** Cleanup evidence is best effort and can never make a completed rewind fail. */
+export async function markHistoryMutationPublished(
+  stagingDir: string,
+  targetRevision: string,
+): Promise<void> {
+  try {
+    await writeFile(
+      join(stagingDir, HISTORY_MUTATION_PUBLISHED_FILE),
+      JSON.stringify({ targetRevision }),
+      { flag: 'wx' },
+    );
+  } catch {
+    // Missing evidence keeps the receipt; the active history is already committed.
+  }
+}
+
+const CURRENT_REWIND_FILE = '.history-current-rewind.json';
+const REWIND_OWNERSHIP_FILE = 'ownership.json';
+
+interface RewindOwnership {
+  readonly schemaVersion: 1;
+  readonly operationIdHash: string;
+  readonly previousRewindHash: string | null;
+}
+
+function rewindHash(operationId: string): string {
+  return createHash('sha256').update(operationId).digest('hex');
+}
+
+/** Bounded metadata only; old development markers stored the raw operation id. */
+export async function readCurrentHistoryRewind(sessionDir: string): Promise<string | undefined> {
+  const file = join(sessionDir, CURRENT_REWIND_FILE);
+  try {
+    await lstat(file);
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const value = await readReceiptObject(file, 1024);
+  if (isRecord(value) && value.schemaVersion === 1) {
+    if (isRewindHash(value.operationIdHash)) return value.operationIdHash;
+    if (typeof value.operationId === 'string') return rewindHash(value.operationId);
+  }
+  throw new Error('Invalid history rewind ownership marker');
+}
+
+/** Both the full manifest and this small proof retain the predecessor for interrupted commits. */
+export async function commitHistoryRewindOwnership(
+  sessionDir: string,
+  stagingDir: string,
+  manifest: HistoryMutationStagingManifest,
+): Promise<void> {
+  if (manifest.previousRewindHash === undefined) throw new Error('Missing rewind predecessor');
+  const operationIdHash = rewindHash(manifest.operationId);
+  const ownership: RewindOwnership = {
+    schemaVersion: 1,
+    operationIdHash,
+    previousRewindHash: manifest.previousRewindHash,
+  };
+  await writeFileAtomically(join(stagingDir, REWIND_OWNERSHIP_FILE), JSON.stringify(ownership), {
+    mode: 0o600,
+  });
+  await writeFileAtomically(
+    join(sessionDir, CURRENT_REWIND_FILE),
+    JSON.stringify({ schemaVersion: 1, operationIdHash }),
+    { mode: 0o600 },
+  );
+}
+
+/** The staged successor can finish claiming ownership after a crash between the two writes. */
+export async function resumeHistoryRewindOwnership(
+  sessionDir: string,
+  stagingDir: string,
+  manifest: HistoryMutationStagingManifest,
+): Promise<void> {
+  const current = await readCurrentHistoryRewind(sessionDir);
+  const own = rewindHash(manifest.operationId);
+  const predecessor = manifest.previousRewindHash;
+  if (!canResumeHistoryRewind(current, own, predecessor)) throw supersededRewind();
+  if (predecessor !== undefined)
+    await commitHistoryRewindOwnership(sessionDir, stagingDir, manifest);
+}
+
+/** Recovery and reclamation must agree on which operation can still resume. */
+function canResumeHistoryRewind(
+  current: string | undefined,
+  own: string,
+  predecessor: string | null | undefined,
+): boolean {
+  return (
+    current === own ||
+    (current === undefined
+      ? predecessor === undefined || predecessor === null
+      : current === predecessor)
+  );
+}
+
+export async function assertCurrentHistoryRewind(
+  sessionDir: string,
+  operationId: string,
+): Promise<void> {
+  const current = await readCurrentHistoryRewind(sessionDir);
+  if (current !== undefined && current !== rewindHash(operationId)) throw supersededRewind();
+}
+
+function supersededRewind(): Error {
+  return new Error('Canonical history rewind was superseded by a newer operation');
+}
+
+/** Pending/unknown receipts use only small proofs; the payload is decoded only before reclamation. */
+export async function readHistoryMutationReceiptState(
+  stagingDir: string,
+  sessionId: string,
+): Promise<
+  { manifest: HistoryMutationStagingManifest; published: boolean; superseded: boolean } | undefined
+> {
+  try {
+    const proof = await readReclaimProof(stagingDir);
+    if (!proof) return undefined;
+    const manifest = await readStagingManifest(stagingDir, sessionId);
+    if (!manifest) return undefined;
+    const published = proof.publishedRevision === manifest.targetRevision;
+    const superseded = matchesSupersededProof(proof.ownership, manifest);
+    return published || superseded ? { manifest, published, superseded } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readReclaimProof(
+  stagingDir: string,
+): Promise<{ publishedRevision?: string; ownership?: RewindOwnership } | undefined> {
+  const published = await readReceiptObject(
+    join(stagingDir, HISTORY_MUTATION_PUBLISHED_FILE),
+    64 * 1024,
+  );
+  if (isRecord(published) && typeof published.targetRevision === 'string')
+    return { publishedRevision: published.targetRevision };
+  const value = await readReceiptObject(join(stagingDir, REWIND_OWNERSHIP_FILE), 1024);
+  if (!isRewindOwnership(value)) return undefined;
+  const current = await readCurrentHistoryRewind(dirname(stagingDir));
+  // A missing current marker is insufficient proof for deletion, even if recovery rejects it.
+  if (
+    current === undefined ||
+    canResumeHistoryRewind(current, value.operationIdHash, value.previousRewindHash)
+  )
+    return undefined;
+  return { ownership: value };
+}
+
+function matchesSupersededProof(
+  ownership: RewindOwnership | undefined,
+  manifest: HistoryMutationStagingManifest,
+): boolean {
+  return Boolean(
+    ownership &&
+    !isTurnRetraction(manifest.operationData) &&
+    ownership.operationIdHash === rewindHash(manifest.operationId) &&
+    ownership.previousRewindHash === manifest.previousRewindHash,
+  );
+}
+
+async function readStagingManifest(
+  stagingDir: string,
+  sessionId: string,
+): Promise<HistoryMutationStagingManifest | undefined> {
+  const raw = await readReceiptFile(join(stagingDir, 'manifest.json'));
+  if (raw === undefined) return undefined;
+  const value: unknown = JSON.parse(raw);
+  if (
+    !isRecord(value) ||
+    typeof value.operationId !== 'string' ||
+    historyMutationStagingDirectoryName(value.operationId) !== basename(stagingDir)
+  )
+    return undefined;
+  return decodeHistoryMutationManifestValue(value, { sessionId, operationId: value.operationId });
+}
+
+export function isTurnRetraction(data: unknown): boolean {
+  return isRecord(data) && data.semanticMutation === 'retract-turn';
+}
+
+function isRewindHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function isOptionalRewindHash(value: unknown): boolean {
+  return value === undefined || value === null || isRewindHash(value);
+}
+
+function isRewindOwnership(value: unknown): value is RewindOwnership {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === 1 &&
+    isRewindHash(value.operationIdHash) &&
+    value.previousRewindHash !== undefined &&
+    isOptionalRewindHash(value.previousRewindHash)
+  );
+}
+
+async function readReceiptObject(path: string, maxBytes: number): Promise<unknown> {
+  try {
+    const raw = await readReceiptFile(path, maxBytes);
+    return raw === undefined ? undefined : JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+async function readReceiptFile(
+  path: string,
+  maxBytes = Number.POSITIVE_INFINITY,
+): Promise<string | undefined> {
+  try {
+    const info = await lstat(path);
+    return info.isFile() && !info.isSymbolicLink() && info.size <= maxBytes
+      ? readFile(path, 'utf8')
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Name of one operation's staging directory inside its Session directory. */
+export function historyMutationStagingDirectoryName(operationId: string): string {
+  return `${STAGING_DIRECTORY_PREFIX}${safeHistoryPathSegment(operationId)}`;
+}
+
+/** True only for names that {@link historyMutationStagingDirectoryName} can produce. */
+export function isHistoryMutationStagingDirectoryName(name: string): boolean {
+  if (!name.startsWith(STAGING_DIRECTORY_PREFIX)) return false;
+  const segment = name.slice(STAGING_DIRECTORY_PREFIX.length);
+  return segment.length > 0 && safeHistoryPathSegment(segment) === segment;
 }
 
 export function historyMutationStagingPaths(
   paths: SessionHistoryPaths,
   operationId: string,
 ): SessionHistoryPaths {
-  const sessionDir = join(
-    paths.sessionDir,
-    `.history-mutation-${safeHistoryPathSegment(operationId)}`,
-  );
+  const sessionDir = join(paths.sessionDir, historyMutationStagingDirectoryName(operationId));
   return {
     ...paths,
     sessionDir,
@@ -80,6 +314,9 @@ export function toHistoryMutationStagingManifest(
       revision,
     })),
     ...(input.operationData === undefined ? {} : { operationData: input.operationData }),
+    ...(input.previousRewindHash === undefined
+      ? {}
+      : { previousRewindHash: input.previousRewindHash }),
   };
 }
 
@@ -87,7 +324,13 @@ export function decodeHistoryMutationStagingManifest(
   raw: string,
   expected: { readonly sessionId: string; readonly operationId: string },
 ): HistoryMutationStagingManifest {
-  const value = JSON.parse(raw) as unknown;
+  return decodeHistoryMutationManifestValue(JSON.parse(raw), expected);
+}
+
+function decodeHistoryMutationManifestValue(
+  value: unknown,
+  expected: { readonly sessionId: string; readonly operationId: string },
+): HistoryMutationStagingManifest {
   if (!isManifest(value, expected)) {
     throw new Error('Invalid history mutation staging manifest');
   }
@@ -145,7 +388,7 @@ function hasManifestPayload(value: Record<string, unknown>): value is EncodedMan
     typeof value.sourceRevision === 'string' &&
     typeof value.targetRevision === 'string' &&
     Array.isArray(value.snapshots) &&
-    isNullableSha256Hex(value.previousRewindHash)
+    isOptionalRewindHash(value.previousRewindHash)
   );
 }
 
@@ -164,15 +407,8 @@ function isSnapshot(value: unknown): value is HistoryMutationStagingSnapshot {
   );
 }
 
-export function isHistoryMutationStagingDirName(name: string): boolean {
-  if (!name.startsWith(HISTORY_MUTATION_STAGING_PREFIX)) return false;
-  const suffix = name.slice(HISTORY_MUTATION_STAGING_PREFIX.length);
-  return suffix.length > 0 && safeHistoryPathSegment(suffix) === suffix;
-}
-
-export function historyMutationStagingDirName(operationId: string): string {
-  return `${HISTORY_MUTATION_STAGING_PREFIX}${safeHistoryPathSegment(operationId)}`;
-}
+export const isHistoryMutationStagingDirName = isHistoryMutationStagingDirectoryName;
+export const historyMutationStagingDirName = historyMutationStagingDirectoryName;
 
 export interface InspectedHistoryMutationReceipt {
   readonly manifest: HistoryMutationStagingManifest;
@@ -180,147 +416,10 @@ export interface InspectedHistoryMutationReceipt {
   readonly superseded: boolean;
 }
 
-export async function inspectHistoryMutationReceipt(
+export const inspectHistoryMutationReceipt: (
   stagingDir: string,
   sessionId: string,
-): Promise<InspectedHistoryMutationReceipt | undefined> {
-  try {
-    const status = await readReceiptStatus(stagingDir);
-    if (!status) return undefined;
-    const manifest = await readStagingManifest(stagingDir, sessionId);
-    if (!manifest) return undefined;
-    const published = status.publishedRevision === manifest.targetRevision;
-    const superseded = isSupersededOwnership(status.ownership, manifest);
-    return published || superseded ? { manifest, published, superseded } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-interface OwnershipMarker {
-  readonly schemaVersion: 1;
-  readonly operationIdHash: string;
-  readonly previousRewindHash: string | null;
-}
-
-async function readReceiptStatus(
-  stagingDir: string,
-): Promise<{ readonly publishedRevision?: string; readonly ownership?: OwnershipMarker } | undefined> {
-  const published = await readJsonFile(join(stagingDir, PUBLISHED_MARKER_FILE), 64 * 1024);
-  if (isRecord(published) && typeof published.targetRevision === 'string') {
-    return { publishedRevision: published.targetRevision };
-  }
-  const ownership = await readJsonFile(join(stagingDir, OWNERSHIP_MARKER_FILE), 1024);
-  if (!isOwnershipMarker(ownership)) return undefined;
-  const currentRewindHash = await readCurrentRewindHash(dirname(stagingDir));
-  if (
-    currentRewindHash === undefined ||
-    isCurrentOrPredecessor(currentRewindHash, ownership.operationIdHash, ownership.previousRewindHash)
-  ) {
-    return undefined;
-  }
-  return { ownership };
-}
-
-async function readStagingManifest(
-  stagingDir: string,
-  sessionId: string,
-): Promise<HistoryMutationStagingManifest | undefined> {
-  const raw = await readUtf8File(join(stagingDir, 'manifest.json'));
-  if (raw === undefined) return undefined;
-  const parsed = JSON.parse(raw) as unknown;
-  if (
-    !isRecord(parsed) ||
-    typeof parsed.operationId !== 'string' ||
-    historyMutationStagingDirName(parsed.operationId) !== basename(stagingDir)
-  ) {
-    return undefined;
-  }
-  return decodeHistoryMutationStagingManifest(raw, {
-    sessionId,
-    operationId: parsed.operationId,
-  });
-}
-
-function isSupersededOwnership(
-  ownership: OwnershipMarker | undefined,
-  manifest: HistoryMutationStagingManifest,
-): boolean {
-  if (!ownership) return false;
-  if (isRecord(manifest.operationData) && manifest.operationData.semanticMutation === 'retract-turn') {
-    return false;
-  }
-  return (
-    ownership.operationIdHash === sha256Hex(manifest.operationId) &&
-    ownership.previousRewindHash === manifest.previousRewindHash
-  );
-}
-
-async function readCurrentRewindHash(sessionDir: string): Promise<string | undefined> {
-  const markerPath = join(sessionDir, CURRENT_REWIND_MARKER_FILE);
-  const parsed = await readJsonFile(markerPath, 1024);
-  if (parsed === undefined) return undefined;
-  if (isRecord(parsed) && parsed.schemaVersion === 1) {
-    if (isSha256Hex(parsed.operationIdHash)) return parsed.operationIdHash;
-    if (typeof parsed.operationId === 'string') return sha256Hex(parsed.operationId);
-  }
-  return undefined;
-}
-
-function isCurrentOrPredecessor(
-  currentHash: string | undefined,
-  operationHash: string,
-  previousHash: string | null | undefined,
-): boolean {
-  return (
-    currentHash === operationHash ||
-    (currentHash === undefined ? previousHash == null : currentHash === previousHash)
-  );
-}
-
-function isOwnershipMarker(value: unknown): value is OwnershipMarker {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === 1 &&
-    isSha256Hex(value.operationIdHash) &&
-    value.previousRewindHash !== undefined &&
-    isNullableSha256Hex(value.previousRewindHash)
-  );
-}
-
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function isSha256Hex(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
-}
-
-function isNullableSha256Hex(value: unknown): value is string | null {
-  return value == null || isSha256Hex(value);
-}
-
-async function readJsonFile(path: string, maxBytes: number): Promise<unknown> {
-  try {
-    const raw = await readUtf8File(path, maxBytes);
-    return raw === undefined ? undefined : (JSON.parse(raw) as unknown);
-  } catch {
-    return undefined;
-  }
-}
-
-async function readUtf8File(
-  path: string,
-  maxBytes = Number.POSITIVE_INFINITY,
-): Promise<string | undefined> {
-  try {
-    const info = await lstat(path);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > maxBytes) return undefined;
-    return await readFile(path, 'utf8');
-  } catch {
-    return undefined;
-  }
-}
+) => Promise<InspectedHistoryMutationReceipt | undefined> = readHistoryMutationReceiptState;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

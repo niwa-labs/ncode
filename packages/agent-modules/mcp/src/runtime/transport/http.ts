@@ -16,11 +16,17 @@
 import type { AuthProvider, McpFetch, McpTransport, StreamableHttpTransportOptions } from '@earendil-works/pi-mcp';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
 import type { HttpTransportConfig, SseTransportConfig } from '../types.js';
+import {
+  createStandaloneSseLimitedFetch,
+  type StandaloneSseOriginLimiter,
+} from './standalone-sse-limiter.js';
 
 export interface McpHttpTransportOptions {
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
   authProvider?: AuthProvider;
+  /** Streamable HTTP only; bounds concurrent idle standalone GET SSE streams per origin. */
+  standaloneSseLimiter?: StandaloneSseOriginLimiter;
 }
 
 export function createHttpTransport(
@@ -29,9 +35,14 @@ export function createHttpTransport(
 ): McpTransport {
   const url = parseTransportUrl(config.url);
   const headers = mergeHeaders(config.headers, options?.headers);
+  // Legacy SSE requires its GET stream for endpoint discovery and JSON-RPC responses; never cap it.
+  const effectiveFetch =
+    config.type === 'http' && options?.standaloneSseLimiter
+      ? createStandaloneSseLimitedFetch(options.fetchImpl ?? fetch, options.standaloneSseLimiter)
+      : options?.fetchImpl;
   const fetchImpl = config.protectHeadersOnRedirect
-    ? protectConfiguredHeadersOnRedirect(options?.fetchImpl ?? fetch, config.headers)
-    : options?.fetchImpl;
+    ? protectConfiguredHeadersOnRedirect(effectiveFetch ?? fetch, config.headers)
+    : effectiveFetch;
   const transportOptions: StreamableHttpTransportOptions = {
     url,
     ...(headers ? { headers } : {}),

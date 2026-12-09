@@ -299,11 +299,17 @@ function createTokenPlanQuotaRows(
       : [];
   }
   return [
-    {
-      label: '5-hour',
-      value: formatQuotaWindowDetail(quota.fiveHour),
-      ...(quota.fiveHour.unlimited ? {} : remainingPercentRatio(quota.fiveHour.remainingPercent)),
-    },
+    // Plans without a 5-hour limit (coding_plan/remains status 3) have no 5-hour row,
+    // matching Desktop's isHiddenFiveHourQuota on every usage surface.
+    ...(quota.fiveHour.unlimited
+      ? []
+      : [
+          {
+            label: '5-hour',
+            value: formatQuotaWindowDetail(quota.fiveHour),
+            ...remainingPercentRatio(quota.fiveHour.remainingPercent),
+          },
+        ]),
     {
       label: 'Weekly',
       value: formatQuotaWindowDetail(quota.weekly),

@@ -212,7 +212,7 @@ describe('llm-error-classifier availability statuses (the live "ретраи с�
           ? '<HTML><HEAD><TITLE>Error</TITLE></HEAD><BODY>An error occurred while processing your request.</BODY></HTML>'
           : 'service unavailable',
     });
-    expect(toLLMRetryDecision(normalized)).toMatchObject({ retryable: true, reason: 'network' });
+    expect(toLLMRetryDecision(normalized)).toMatchObject({ retryable: true, reason: 'server_error' });
   });
 
   it('retries a relayed 50113 whose message says temporarily unavailable (no HTTP status)', () => {
@@ -224,8 +224,31 @@ describe('llm-error-classifier availability statuses (the live "ретраи с�
     expect(toLLMRetryDecision(normalized)).toMatchObject({ retryable: true, reason: 'network' });
   });
 
-  it('keeps 500 and unknown statuses fail-closed', () => {
-    expect(toLLMRetryDecision(normalize({ statusCode: 500, errorMessage: 'boom' })).retryable).toBe(false);
+  it('retries generic 500 (including Akamai CDN HTML) as server_error while keeping deterministic 500 and unknown 4xx fail-closed', () => {
+    expect(toLLMRetryDecision(normalize({ statusCode: 500, errorMessage: 'boom' }))).toMatchObject({
+      retryable: true,
+      reason: 'server_error',
+    });
+    expect(
+      toLLMRetryDecision(
+        normalize({
+          statusCode: 500,
+          errorMessage:
+            '<HTML><HEAD><TITLE>Internal Server Error</TITLE></HEAD><BODY><H1>Internal Server Error - Read</H1>The server encountered an internal error or misconfiguration.</BODY></HTML>',
+        }),
+      ),
+    ).toMatchObject({
+      retryable: true,
+      reason: 'server_error',
+    });
+    expect(
+      toLLMRetryDecision(
+        normalize({
+          statusCode: 500,
+          errorMessage: '500 upstream error (invalid_argument): There is an issue with this request',
+        }),
+      ).retryable,
+    ).toBe(false);
     expect(toLLMRetryDecision(normalize({ statusCode: 418, errorMessage: 'teapot' })).retryable).toBe(false);
   });
 

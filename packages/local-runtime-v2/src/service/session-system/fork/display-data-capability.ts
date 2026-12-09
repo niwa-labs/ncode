@@ -26,7 +26,7 @@ export function createSessionForkDisplayCapability(
         if (!boundary.assistant || boundary.assistantIndex < 0) return undefined;
         if (sideHistory) {
           const history = await historyMutation.read(sessionId);
-          const messageId = await resolveSideHistoryBoundaryBestEffort(
+          const messageId = await resolveReadableSideHistoryBoundary(
             historyMutation,
             sessionId,
             history,
@@ -82,6 +82,29 @@ export function createSessionForkDisplayCapability(
   };
 }
 
+/**
+ * The snapshot list and the snapshot's records are read separately, so a concurrent Rewind can
+ * remove the generation in between. Preflight then reports the boundary as unreachable.
+ */
+async function resolveReadableSideHistoryBoundary(
+  historyMutation: SessionHistoryMutationCapability,
+  sessionId: string,
+  history: Awaited<ReturnType<SessionHistoryMutationCapability['read']>>,
+  throughMessageId: string | undefined,
+): Promise<string | undefined> {
+  try {
+    return await resolveSideHistoryBoundary(history, throughMessageId, (snapshot) =>
+      historyMutation.readSnapshotRecords(sessionId, snapshot),
+    );
+  } catch (error) {
+    logger.warn(
+      { sessionId, error: error instanceof Error ? error.message : String(error) },
+      'Side history boundary snapshot could not be read',
+    );
+    return undefined;
+  }
+}
+
 function resolveCanonicalBoundary(
   history: Awaited<ReturnType<SessionHistoryMutationCapability['read']>> | undefined,
   boundary: ReturnType<typeof resolveForkDisplayBoundary>,
@@ -115,31 +138,6 @@ interface ResolvedCanonicalBoundary {
   readonly beforeUserMessageId: ReturnType<
     typeof resolveForkDisplayBoundary
   >['beforeUserMessageId'];
-}
-
-async function resolveSideHistoryBoundaryBestEffort(
-  historyMutation: SessionHistoryMutationCapability,
-  sessionId: string,
-  history: Awaited<ReturnType<SessionHistoryMutationCapability['read']>>,
-  throughMessageId?: string,
-): Promise<string | undefined> {
-  try {
-    return await resolveSideHistoryBoundary(history, throughMessageId, (snapshot) => {
-      if (!historyMutation.readSnapshotRecords) {
-        throw new Error('Session history adapter does not support lazy snapshot reading');
-      }
-      return historyMutation.readSnapshotRecords(sessionId, snapshot);
-    });
-  } catch (error) {
-    logger.warn(
-      {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      },
-      'Side history boundary snapshot could not be read',
-    );
-    return undefined;
-  }
 }
 
 function hasCanonicalBoundary(

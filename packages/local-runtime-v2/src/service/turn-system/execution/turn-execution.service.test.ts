@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AgentHostTurnOutcome } from '../agent-host/contracts.js';
+import type { AgentHostTurnOutcome } from '@mavis/harness';
 import type { TurnSubmissionPreparation } from '../contracts.js';
 import { createSessionOperationGate } from '../lifecycle/session-operation-gate.js';
 import { digestTurnInput } from './turn-input-identity.js';

@@ -31,6 +31,9 @@ export const GLOBAL_EVENT_ROUTES = {
 	// catalog: broadcast to every subscribed window
 	'agent.created': 'catalog',
 	'agent.updated': 'catalog',
+	'bunny.greeting.updated': 'catalog',
+	'assignment.updated': 'catalog',
+	'workline.updated': 'catalog',
 	'session.created': 'catalog',
 	'session.visibility_updated': 'catalog',
 	'session.deleted': 'catalog',
@@ -68,6 +71,7 @@ export const GLOBAL_EVENT_ROUTES = {
 	'thread_goal.objective_updated_steering': 'session',
 	'workspace.git.changed': 'session',
 	'subagent.execution': 'session',
+	'background_task.updated': 'session',
 	'turn.prompt_suggestion.status': 'session',
 	'turn.prompt_suggestion.generated': 'session',
 	'mcp.auth_required': 'catalog',

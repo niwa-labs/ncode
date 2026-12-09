@@ -7,7 +7,7 @@ import {
   type PtcScriptDirectoryInput,
 } from '@mavis/agent-tools/desktop';
 
-import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+import type { ContextUsageAnchorState } from '@mavis/harness/compaction';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
 export const PTC_SCRIPT_CATALOG_CUSTOM_TYPE = 'ptc_script_catalog';

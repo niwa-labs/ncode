@@ -45,7 +45,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closeLocalRuntimeDb } from '../../../local-runtime/src/persistence/db.js';
 import { loadSqlite3Constructor } from '../../src/infra/db/client.js';
 import type { CliService } from '../../src/local/cli-service.js';
-import { formatTodoCadenceReminderContent } from '../../src/service/turn-system/agent-host/history/canonical-history-validation.js';
+import { formatTodoCadenceReminderContent } from '@mavis/harness';
 import { createLocalRuntimeHostV2ForTest } from '../../src/runtime.js';
 
 interface ScriptedTurnInput {

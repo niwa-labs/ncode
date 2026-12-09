@@ -61,6 +61,14 @@ import { showTuiStatusLineSetup } from './controller/product/status-line-setup.j
 import { showTuiThemeSetup } from './controller/product/theme-setup.js';
 import { TuiCodexHandoffFlow } from './controller/product/codex-handoff-flow.js';
 import { tuiTerminalSessionLabel } from './platform/terminal-title.js';
+import { BUNNY_TUI_AGENT_NAME } from '../product-context.js';
+import {
+  TuiBunnySpaceFlow,
+  createTuiBunnySpaceCommand,
+  resolveTuiBunnyPort,
+} from './features/bunny/space.js';
+import { TuiBunnyLibraryFlow, createTuiBunnyLibraryCommand } from './features/bunny/library.js';
+import { resolveTuiBunnyContextResetPort } from './features/bunny/context-reset.js';
 
 export type { CreateTuiAppOptions, TuiApp, TuiStopOptions };
 export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
@@ -140,7 +148,15 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       // A broken notice must not stop the TUI from starting.
     }
   };
-  const commandContributions = [...(options.commandContributions ?? [])];
+  const bunnyPort =
+    defaultAgentName === BUNNY_TUI_AGENT_NAME ? resolveTuiBunnyPort(options.runtime) : undefined;
+  const bunnySpaceFlow = bunnyPort
+    ? new TuiBunnySpaceFlow({ runtime: bunnyPort, append: appendLocalCell })
+    : undefined;
+  const commandContributions = [
+    ...(options.commandContributions ?? []),
+    ...(bunnySpaceFlow ? [createTuiBunnySpaceCommand(bunnySpaceFlow)] : []),
+  ];
   const bashFlow = new TuiBashFlow({
     transcript,
     onChanged: () => {
@@ -166,6 +182,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     onAutomationResultPublished: (result) => delegationFlow.handleAutomationResultPublished(result),
     onTodoChange: (items) => tasks.setItems(items),
     onUserSubmissionProjected: () => {
+      bunnySpaceFlow?.reportSelectedSpace();
       codexHandoffFlow?.dismiss();
       if (started && !stopped) tui.renderNow();
     },
@@ -187,6 +204,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       }
       updateChrome(snapshot);
       activeRunFlow?.schedule(snapshot);
+      bunnySpaceFlow?.onTurnSettled(
+        snapshot.lastSettledTurn,
+        snapshot.session?.agentName === BUNNY_TUI_AGENT_NAME,
+      );
       if (started) tui.requestRender();
     },
   });
@@ -219,6 +240,20 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     });
   followChatBottom = () => layout.followBottom();
   renderer.setFullscreenLayoutRoot(fullscreenLayout);
+  let openBunnyLibrarySession: ((sessionId: string) => Promise<void>) | undefined;
+  const bunnyLibraryFlow = bunnyPort
+    ? new TuiBunnyLibraryFlow({
+        runtime: bunnyPort,
+        append: appendLocalCell,
+        surfaceHost,
+        openSession: async (sessionId) => {
+          await openBunnyLibrarySession?.(sessionId);
+        },
+        currentSessionId: () => controller.snapshot().session?.sessionId,
+        onChanged: updateChromeAndRequestRender,
+      })
+    : undefined;
+  if (bunnyLibraryFlow) commandContributions.push(createTuiBunnyLibraryCommand(bunnyLibraryFlow));
   let resolveStopped: (() => void) | undefined;
   const stoppedPromise = new Promise<void>((resolve) => {
     resolveStopped = resolve;
@@ -236,6 +271,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     setEditTranscriptBoundary: transcriptVisibility.hideFromSourceMessage,
     onAgentTeamChanged: (snapshot) => tasks.setAgentTeam(snapshot),
     onBackgroundTasksChanged: (backgroundTasks) => tasks.setBackgroundTasks(backgroundTasks),
+    machineStatus: agentStatusEnabled,
+    bunny: defaultAgentName === BUNNY_TUI_AGENT_NAME,
     onChanged: updateChromeAndRequestRender,
     hasLiveRun,
   });
@@ -424,6 +461,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       : {}),
     queueEnabled: productFeatures.queue,
     thinkerEnabled: productFeatures.thinker,
+    refreshQueue: (sessionId) => queueFlow.refresh(sessionId),
     keybindings: options.keybindings,
     isStopped: () => stopped,
   });
@@ -709,10 +747,34 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       tui.requestRender();
     },
   });
+  const readAdvisorEnabled = options.runtime.getAdvisorEnabled?.bind(options.runtime);
+  const writeAdvisorEnabled = options.runtime.setAdvisorEnabled?.bind(options.runtime);
+  const advisorSetting =
+    productFeatures.advisor && readAdvisorEnabled && writeAdvisorEnabled
+      ? {
+          read: () => readAdvisorEnabled(),
+          write: async (enabled: boolean) => {
+            const effective = await writeAdvisorEnabled(enabled);
+            if (effective !== undefined) await featureFlow.refreshAdvisor();
+            return effective;
+          },
+        }
+      : undefined;
+  const readPtcSetting = options.runtime.getPtcSetting?.bind(options.runtime);
+  const writePtcSetting = options.runtime.setPtcEnabled?.bind(options.runtime);
+  const ptcSetting =
+    readPtcSetting && writePtcSetting
+      ? { read: () => readPtcSetting(), write: (enabled: boolean) => writePtcSetting(enabled) }
+      : undefined;
   commandFlow = new TuiCommandFlow({
     bashFlow,
     workspaceDir: options.workspaceDir,
     ...(commandContributions.length > 0 ? { contributions: commandContributions } : {}),
+    ...(bunnyPort
+      ? {
+          bunnyContextReset: resolveTuiBunnyContextResetPort(options.runtime, defaultAgentName),
+        }
+      : {}),
     controller,
     activeRunFlow,
     featureFlow,
@@ -724,6 +786,21 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     planModeFlow,
     permissionModeFlow,
     sandboxPolicyFlow,
+    ...(options.runtime.getPromptSuggestionEnabled && options.runtime.setPromptSuggestionEnabled
+      ? {
+          promptSuggestionSetting: {
+            read: () => options.runtime.getPromptSuggestionEnabled!(),
+            write: async (enabled: boolean) => {
+              const effective = await options.runtime.setPromptSuggestionEnabled!(enabled);
+              // Generation already stops in the Runtime; hide what is on screen too.
+              if (effective === false) promptSuggestions.clear();
+              return effective;
+            },
+          },
+        }
+      : {}),
+    ...(advisorSetting ? { advisorSetting } : {}),
+    ...(ptcSetting ? { ptcSetting } : {}),
     ...(options.auth ? { auth: options.auth } : {}),
     openExternalTarget: options.openExternalTarget,
     interactionFlow,
@@ -819,6 +896,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     onRetryAvailabilityChanged: (sessionId, retryable) =>
       commandFlow.setSessionRetryable(sessionId, retryable),
     goalFlow,
+    keepAutomationOutcomeOnHistoryDegrade: defaultAgentName === BUNNY_TUI_AGENT_NAME,
     mcpAuth: featureFlow,
     updateFollowUpPanel: () => queueFlow.updatePanel(),
     onChanged: updateChromeAndRequestRender,
@@ -1003,6 +1081,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     status,
     activity,
     composer,
+    automationDelegatedHold: defaultAgentName === BUNNY_TUI_AGENT_NAME,
   });
   // W4 (§4.6): a daemon state change (connecting/ready/reconnecting/offline)
   // re-projects the chrome immediately — the status line never waits for the
@@ -1033,6 +1112,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     workspaceDir: options.workspaceDir,
     append: appendLocalCell,
   });
+  openBunnyLibrarySession = openSession;
   async function stop(stopOptions: TuiStopOptions = {}): Promise<void> {
     if (stopped) return stoppedPromise;
     // Owner bug 2026-11-06 (input lost): leaving the UI used to discard a

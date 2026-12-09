@@ -1,18 +1,18 @@
 import type { PiBeforeLlmCallHook } from '@mavis/agent-core/pi-turn-runner';
 
-import type { BackgroundReminderFacts } from '../../agent-host/assembly/local-turn-input-preparation.js';
-import type { BackgroundCadenceReminder } from '../../agent-host/execution/contracts.js';
-import {
-  formatBackgroundCadenceReminderContent,
-  type BackgroundCadenceReminderDetails,
-} from '../../agent-host/history/canonical-history-validation.js';
 import {
   BACKGROUND_CADENCE_REMINDER_CUSTOM_TYPE,
+  formatBackgroundCadenceReminderContent,
+  readBackgroundTaskOriginMetadata,
+  type BackgroundCadenceReminder,
+  type BackgroundCadenceReminderDetails,
+  type BackgroundReminderFacts,
+} from '@mavis/harness';
+import {
   projectBackgroundHistory,
-  backgroundTaskKey,
-} from '../../compaction/algorithm/background-cadence.js';
-import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
-import { readBackgroundTaskOriginMetadata } from '../../agent-host/history/background/host-metadata.js';
+  type ContextUsageAnchorState,
+} from '@mavis/harness/compaction';
+import { backgroundTaskKey } from '../../../../../../harness/src/compaction/algorithm/background-cadence.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
 /**

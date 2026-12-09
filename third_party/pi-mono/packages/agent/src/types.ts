@@ -128,6 +128,10 @@ export interface BeforeToolCallContext {
 	args: unknown;
 	/** Current agent context at the time the tool call is prepared. */
 	context: AgentContext;
+	/** MiniMax host seam: parent tool call id for nested calls (e.g. run_code / PTC). */
+	parentToolCallId?: string;
+	/** MiniMax host seam: parent tool description for nested calls. */
+	parentDescription?: string;
 }
 
 /** Context passed to `afterToolCall`. */
@@ -144,6 +148,10 @@ export interface AfterToolCallContext {
 	isError: boolean;
 	/** Current agent context at the time the tool call is finalized. */
 	context: AgentContext;
+	/** MiniMax host seam: parent tool call id for nested calls (e.g. run_code / PTC). */
+	parentToolCallId?: string;
+	/** MiniMax host seam: parent tool description for nested calls. */
+	parentDescription?: string;
 }
 
 /** Context passed to completed-turn callbacks. */

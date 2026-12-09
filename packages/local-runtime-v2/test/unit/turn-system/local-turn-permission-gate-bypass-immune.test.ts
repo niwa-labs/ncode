@@ -14,7 +14,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { LocalTurnPermissionGate } from '../../../src/service/turn-system/agent-host/runner/policy/local-turn-permission-gate.js';
+import { LocalTurnPermissionGate } from '../../../../harness/src/agent-host/runner/policy/local-turn-permission-gate.js';
 
 type GateOptions = ConstructorParameters<typeof LocalTurnPermissionGate>[0];
 type ApprovalOwnerInput = Parameters<NonNullable<GateOptions['approval']>['request']>[0];

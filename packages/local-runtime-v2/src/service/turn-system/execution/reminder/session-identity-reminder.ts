@@ -3,8 +3,8 @@ import type { PiBeforeLlmCallHook } from '@mavis/agent-core/pi-turn-runner';
 import {
   SESSION_IDENTITY_REMINDER_CUSTOM_TYPE,
   messagesCarrySessionId,
-} from '../../agent-host/compaction/session-identity.js';
-import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+} from '@mavis/harness';
+import type { ContextUsageAnchorState } from '@mavis/harness/compaction';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
 /**

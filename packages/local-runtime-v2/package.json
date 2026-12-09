@@ -106,6 +106,7 @@
     "@mavis/durable-orchestration": "workspace:*",
     "@mavis/durable-seam": "workspace:^",
     "@mavis/goal": "workspace:^",
+    "@mavis/harness": "workspace:*",
     "@mavis/input-delivery": "workspace:^",
     "@mavis/local-runtime": "workspace:*",
     "@mavis/mcp": "workspace:^",

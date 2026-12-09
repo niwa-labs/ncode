@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 
 import {
   sessionLocks,
+  isDeletionOwnerKind,
   turnIngress,
   turnIngressClientRequests,
   turnIngressSequences,
@@ -16,6 +17,8 @@ import {
   recoverDeadLegacyOwnerInTransaction,
   recoverExpiredInTransaction,
   recoverProcessRestartInTransaction,
+  shouldRecoverStalledLegacyTurnLease,
+  type LegacyTurnLeaseObservation,
   SESSION_DELETION_OWNER_KIND,
   TURN_DELETING_OWNER_KIND,
   type TurnProcessRestartRecoveryInput,
@@ -23,6 +26,7 @@ import {
 import type {
   AdmitTurnInput,
   AdmitTurnResult,
+  SessionDeletionState,
   TurnRecoveryTerminalFact,
   TurnRepository,
   TurnRepositoryOptions,
@@ -39,30 +43,14 @@ import {
 import { createPluginHookSessionPersistence } from './plugin-hook-session.repository.js';
 import {
   findClientRequestBindings,
+  findLatestExecutionTurn,
+  findLatestTurnActivity,
   insertReceiptAliases,
   persistedTurnConsumesQueuePause,
   publishQueueFacts,
 } from './turn-ingress-persistence.js';
 
 const DEFAULT_LEASE_MS = 30 * 60 * 1_000;
-const LEGACY_TURN_LEASE_STALL_MS = 30_000;
-const LEGACY_TURN_LEASE_OWNER_ID =
-  /^turn-lease:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-interface LegacyTurnLeaseObservation {
-  readonly expiresAtMs: number;
-  readonly unchangedSinceMs: number;
-}
-
-interface LegacyTurnLeaseCandidate {
-  readonly sessionId: string;
-  readonly ownerId: string;
-  readonly ownerKind: string;
-  readonly acquiredAtMs: number;
-  readonly expiresAtMs: number;
-  readonly observedAtMs: number;
-}
-
 export function createTurnRepository(options: TurnRepositoryOptions): TurnRepository {
   const nowMs = options.nowMs ?? Date.now;
   const makeLeaseId = options.makeLeaseId ?? (() => `turn-lease:${randomUUID()}`);
@@ -182,11 +170,11 @@ export function createTurnRepository(options: TurnRepositoryOptions): TurnReposi
       options.db.transaction((tx) => recoverExpiredInTransaction(tx, sessionId, nowMs()), {
         behavior: 'immediate',
       }),
-    recoverProcessRestart: ({ processStartedAtMs }) =>
+    recoverProcessRestart: (input) =>
       recoverRepositoryProcessRestart(
         options,
         {
-          processStartedAtMs,
+          ...input,
           completedAtMs: nowMs(),
           isLeaseOwnerAlive,
           makeDeletionOwnerId,
@@ -229,7 +217,11 @@ export function createTurnRepository(options: TurnRepositoryOptions): TurnReposi
       findActiveTurn(options.db, sessionId, nowMs(), (ownerId) =>
         isOwnedByOtherLiveRuntime(ownerId, { isLeaseOwnerAlive, isLeaseOwnerCurrent }),
       ),
-    findLatestTurnActivity: async (sessionId, turnId) => findLatestTurnActivity(options.db, sessionId, turnId),
+    findLatestTurnActivity: async (sessionId, turnId) =>
+      findLatestTurnActivity(options.db, sessionId, turnId),
+    findLatestExecutionTurn: async (sessionId) => findLatestExecutionTurn(options.db, sessionId),
+    findPreviousTurnStartedAt: async (sessionId, turnId) =>
+      findPreviousTurnStartedAt(options.db, sessionId, turnId),
     ...pluginHookSessionPersistence,
     findSteeringReceipt: (input) => findSteeringReceipt(options, input),
     reserveSteeringReceipt: (input) => reserveSteeringReceipt(options, input),
@@ -298,37 +290,26 @@ async function admitRepositoryTurn(
   return committed.result;
 }
 
-function findLatestTurnActivity(
+function findPreviousTurnStartedAt(
   db: TurnRepositoryOptions['db'],
   sessionId: string,
-  turnId?: string,
-): Awaited<ReturnType<TurnRepository['findLatestTurnActivity']>> {
-  const latest = db
-    .select({
-      turnId: turnIngress.turnId,
-      acceptedAtMs: turnIngress.acceptedAtMs,
-      completedAtMs: turnIngress.completedAtMs,
-      outcome: turnIngress.status,
-      failureReason: turnIngress.failureReason,
-    })
+  turnId: string,
+): number | undefined {
+  const current = db
+    .select({ sequence: turnIngress.acceptedSequence })
     .from(turnIngress)
-    .where(and(eq(turnIngress.sessionId, sessionId), turnId === undefined ? undefined : eq(turnIngress.turnId, turnId)))
+    .where(and(eq(turnIngress.sessionId, sessionId), eq(turnIngress.turnId, turnId)))
+    .get();
+  if (!current || current.sequence === null) return undefined;
+  return db
+    .select({ startedAt: turnIngress.acceptedAtMs })
+    .from(turnIngress)
+    .where(
+      and(eq(turnIngress.sessionId, sessionId), lt(turnIngress.acceptedSequence, current.sequence)),
+    )
     .orderBy(desc(turnIngress.acceptedSequence))
     .limit(1)
-    .get();
-  if (!latest) return undefined;
-  const completedAtMs = latest.completedAtMs ?? undefined;
-  const { outcome } = latest;
-  return {
-    turnId: latest.turnId,
-    ...(completedAtMs !== undefined && (outcome === 'completed' || outcome === 'failed' || outcome === 'aborted') ? { outcome } : {}),
-    ...(turnId !== undefined && outcome === 'failed' && latest.failureReason
-      ? { failureReason: latest.failureReason }
-      : {}),
-    acceptedAtMs: latest.acceptedAtMs,
-    ...(completedAtMs !== undefined ? { completedAtMs } : {}),
-    activityAtMs: Math.max(latest.acceptedAtMs, completedAtMs ?? latest.acceptedAtMs),
-  };
+    .get()?.startedAt;
 }
 
 async function recoverRepositoryProcessRestart(
@@ -345,7 +326,7 @@ async function recoverRepositoryProcessRestart(
       const recovery = recoverProcessRestartInTransaction(tx, {
         ...input,
         shouldRecoverLegacyTurnLease: (candidate) =>
-          shouldRecoverLegacyTurnLease(
+          shouldRecoverStalledLegacyTurnLease(
             legacyTurnLeaseObservations,
             observedLegacyTurnLeases,
             candidate,
@@ -380,38 +361,6 @@ async function recoverRepositoryProcessRestart(
   }
   publishQueueFacts(options, committed.queueFacts);
   return committed.result;
-}
-
-function shouldRecoverLegacyTurnLease(
-  observations: Map<string, LegacyTurnLeaseObservation>,
-  observedLeases: Set<string>,
-  candidate: LegacyTurnLeaseCandidate,
-): boolean {
-  if (!LEGACY_TURN_LEASE_OWNER_ID.test(candidate.ownerId)) return false;
-  const key = [
-    candidate.sessionId,
-    candidate.ownerId,
-    candidate.ownerKind,
-    String(candidate.acquiredAtMs),
-  ].join('\u0000');
-  observedLeases.add(key);
-  const previous = observations.get(key);
-  if (
-    !previous ||
-    previous.expiresAtMs !== candidate.expiresAtMs ||
-    candidate.observedAtMs < previous.unchangedSinceMs
-  ) {
-    observations.set(key, {
-      expiresAtMs: candidate.expiresAtMs,
-      unchangedSinceMs: candidate.observedAtMs,
-    });
-    return false;
-  }
-  if (candidate.observedAtMs - previous.unchangedSinceMs < LEGACY_TURN_LEASE_STALL_MS) {
-    return false;
-  }
-  observations.delete(key);
-  return true;
 }
 
 async function releaseSessionMaintenanceLease(
@@ -529,16 +478,20 @@ function prepareReceiptQuery(db: TurnRepositoryOptions['db']) {
     .prepare();
 }
 
+function readTurnReceipt(db: TurnRepositoryOptions['db'], turnId: string) {
+  let query = receiptQueries.get(db);
+  if (!query) {
+    query = prepareReceiptQuery(db);
+    receiptQueries.set(db, query);
+  }
+  return query.get({ turnId });
+}
+
 async function findTurnReceipt(
   options: TurnRepositoryOptions,
   turnId: string,
 ): ReturnType<TurnRepository['findReceipt']> {
-  let query = receiptQueries.get(options.db);
-  if (!query) {
-    query = prepareReceiptQuery(options.db);
-    receiptQueries.set(options.db, query);
-  }
-  const receipt = query.get({ turnId });
+  const receipt = readTurnReceipt(options.db, turnId);
   if (!receipt) return undefined;
   if (
     !storedBusyReason(receipt.busyReason) ||
@@ -985,6 +938,21 @@ function recoverExpiredDeletionTurnInTransaction(
   }
 }
 
+function abandonSessionDeletionInTransaction(
+  tx: Transaction,
+  sessionId: string,
+): SessionDeletionState {
+  const lock = findSessionLock(tx, sessionId);
+  const ownerKind = lock ? fencedOwnerKind(lock.ownerKind) : undefined;
+  if (lock && ownerKind) {
+    tx.update(sessionLocks)
+      .set({ ownerKind })
+      .where(and(eq(sessionLocks.sessionId, sessionId), eq(sessionLocks.ownerId, lock.ownerId)))
+      .run();
+  }
+  return readSessionDeletionState(tx, sessionId);
+}
+
 function readSessionDeletionState(
   db: RepositoryDb,
   sessionId: string,
@@ -994,33 +962,6 @@ function readSessionDeletionState(
   if (lock.ownerKind === SESSION_DELETION_OWNER_KIND) return { status: 'quiescent' };
   if (lock.ownerKind === MAINTENANCE_DELETING_OWNER_KIND) return { status: 'maintenance' };
   return { status: 'active', turnId: requireAcceptedTurnId(db, sessionId) };
-}
-
-/**
- * Hands a Session back the lock its deletion took over: a Turn, compaction or
- * maintenance lock that entered deletion gets its kind back, under the same
- * owner. A plain deletion fence took nothing over and is left as it is.
- */
-function abandonSessionDeletionInTransaction(
-  tx: Transaction,
-  sessionId: string,
-): Awaited<ReturnType<TurnRepository['readSessionDeletion']>> {
-  const lock = findSessionLock(tx, sessionId);
-  const previousOwnerKind = lock ? ownerKindBeforeDeletion(lock.ownerKind) : undefined;
-  if (lock && previousOwnerKind) {
-    tx.update(sessionLocks)
-      .set({ ownerKind: previousOwnerKind })
-      .where(and(eq(sessionLocks.sessionId, sessionId), eq(sessionLocks.ownerId, lock.ownerId)))
-      .run();
-  }
-  return readSessionDeletionState(tx, sessionId);
-}
-
-function ownerKindBeforeDeletion(ownerKind: string): string | undefined {
-  if (ownerKind === TURN_DELETING_OWNER_KIND) return 'turn';
-  if (ownerKind === COMPACTION_DELETING_OWNER_KIND) return 'compaction';
-  if (ownerKind === MAINTENANCE_DELETING_OWNER_KIND) return MAINTENANCE_OWNER_KIND;
-  return undefined;
 }
 
 function findSessionLock(db: RepositoryDb, sessionId: string) {
@@ -1051,13 +992,11 @@ function deletionPendingOwnerKind(ownerKind: string): string | undefined {
   return undefined;
 }
 
-function isDeletionOwnerKind(ownerKind: string | undefined): boolean {
-  return (
-    ownerKind === SESSION_DELETION_OWNER_KIND ||
-    ownerKind === TURN_DELETING_OWNER_KIND ||
-    ownerKind === COMPACTION_DELETING_OWNER_KIND ||
-    ownerKind === MAINTENANCE_DELETING_OWNER_KIND
-  );
+function fencedOwnerKind(ownerKind: string): string | undefined {
+  if (ownerKind === TURN_DELETING_OWNER_KIND) return 'turn';
+  if (ownerKind === COMPACTION_DELETING_OWNER_KIND) return 'compaction';
+  if (ownerKind === MAINTENANCE_DELETING_OWNER_KIND) return MAINTENANCE_OWNER_KIND;
+  return undefined;
 }
 
 function findAcceptedQueueTurn(db: QueueLookupDb, query: QueueAcceptanceQuery) {

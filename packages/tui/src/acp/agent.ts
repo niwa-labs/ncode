@@ -12,21 +12,17 @@ import { TuiLoginRequiredError, requireTuiAgentAccess } from '../application/log
 import { TuiRunCoordinator } from '../application/run-coordinator.js';
 import type { TuiRunResult } from '../application/run-coordinator.js';
 import { isTuiInternalSubagentSession } from '../runtime/delegation.js';
+import { effectiveTuiProfileLabel, parseTuiProfileName } from '../runtime/profile.js';
 import {
   TuiSessionPermissionModeUnsupportedError,
   type TuiPlanClientIntent,
   type TuiRuntimeEvent,
-  type TuiModelSelection,
   type TuiSession,
   type TuiSessionMcpServer,
   type TuiSessionPermissionMode,
   type TuiSessionPermissionModeOrigin,
 } from '../runtime/port.js';
-import {
-  bufferPendingModel,
-  withRosterModel,
-  type PendingRuntimeSession,
-} from './reserved-session.js';
+import type { PendingRuntimeSession } from './reserved-session.js';
 import type { TuiMessage, TuiStreamEvent, TuiToolCall } from '../runtime/stream-events.js';
 import type { TuiAcpRuntime } from './runtime.js';
 import {
@@ -52,7 +48,6 @@ import {
   ACP_CONFIG_MODEL,
   ACP_CONFIG_PERMISSION_MODE,
   ACP_CONFIG_STAGES,
-  ACP_CONFIG_THINKING_EFFORT,
   ACP_MODE_DEFAULT,
   ACP_MODE_PLAN,
   getTuiAcpSessionControlState,
@@ -73,13 +68,24 @@ import {
   LegacyHistoryUnsafeRootError,
   readLegacySessionHistoryFromDataDir,
 } from './legacy-history.js';
+import { createSessionPromptQueue } from './prompt-queue.js';
 import {
-  resolveAcpModelSelection,
-  resolveSelectedCatalogEntry,
-} from './model-selection.js';
+  isContextWindowConfigId,
+  isThinkingEffortConfigId,
+  mutateAcpSessionContextWindow,
+  mutateAcpSessionModel,
+  mutateAcpSessionThinkingEffort,
+  parseSetSessionModelParams,
+} from './session-model-mutation.js';
+import {
+  assertLifecycleActive,
+  createKeyedSerialExecutor,
+  raceRequestWithCancellation,
+} from './serial-executor.js';
+import { executeTuiAcpSideQuestion, handleEphemeralSideSessionEvent } from './side-question.js';
 import { TuiAcpPromptContinuation } from './prompt-continuation.js';
 import {
-  parseTuiAcpPrompt,
+  prepareTuiAcpPrompt,
   writeTuiAcpPromptAttachments,
   type TuiAcpPromptAttachments,
 } from './prompt-content.js';
@@ -157,10 +163,6 @@ const ACP_HISTORY_MAX_PAGE_SIZE = 500;
 const ACP_SESSION_HISTORY_SNAPSHOT_LIMIT = 4;
 const ACP_SESSION_HISTORY_METHOD = 'session/history';
 const ACP_SESSION_HISTORY_NOT_FOUND_CODE = -32002;
-const MAX_DETACHED_LIFECYCLES_PER_SESSION = 2;
-const MAX_DETACHED_LIFECYCLES_TOTAL = 32;
-const MAX_ADMITTED_LIFECYCLES_PER_SESSION = 64;
-const MAX_ADMITTED_LIFECYCLES_TOTAL = 256;
 const MAX_ACTIVE_NEW_OPERATIONS = 8;
 const MAX_ACTIVE_FORK_OPERATIONS = 8;
 /**
@@ -300,6 +302,7 @@ interface TuiAcpSessionHistoryParams {
 export interface CreateTuiAcpAgentOptions {
   readonly runtime: TuiAcpRuntime;
   readonly version: string;
+  readonly profile?: string | null;
   readonly createTurnId?: () => string;
   readonly runtimeEventProjectionTimeoutMs?: number;
   /** Timing of the wait for work the admitted Turn leaves behind; defaults in production. */
@@ -352,6 +355,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     { readonly token: symbol; readonly settled: Promise<void> }
   >();
   const runtimeParentSessionIds = new Map<string, string>();
+  const ephemeralSideSessions = new Map<string, string>();
+  const promptQueue = createSessionPromptQueue();
+  const explicitAuthProfile = options.profile ? parseTuiProfileName(options.profile) : null;
+  const profileLabel = effectiveTuiProfileLabel(options.profile);
   const activePlans = new Map<
     string,
     { readonly delivered: Promise<boolean>; readonly attachment: AcpSession }
@@ -539,6 +546,29 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   // Writes the Runtime Session an attachment reserved at session/new (see reserved-session.ts).
   const materializeSession = createAcpRuntimeSessionMaterializer(runtime);
 
+  const runSideQuestion = (acpSessionId: string, question: string, signal: AbortSignal) => {
+    const active = sessions.get(acpSessionId);
+    if (!active) throw acp.RequestError.resourceNotFound(acpSessionId);
+    return executeTuiAcpSideQuestion({
+      runtime,
+      parentSession: active.session,
+      isParentPending: active.pending !== undefined,
+      mcpServers: active.mcpServers,
+      question,
+      version: options.version,
+      createTurnId,
+      registerEphemeralSideSession: (sideSessionId, agentName) => {
+        ephemeralSideSessions.set(sideSessionId, agentName);
+        runtimeParentSessionIds.delete(sideSessionId);
+      },
+      unregisterEphemeralSideSession: (sideSessionId) => {
+        ephemeralSideSessions.delete(sideSessionId);
+        runtimeParentSessionIds.delete(sideSessionId);
+      },
+      signal: AbortSignal.any([signal, active.attachmentController.signal]),
+    });
+  };
+
   registerTuiAcpExtensions({
     app,
     runtime,
@@ -569,6 +599,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     },
     isLastPromptTurn: (sessionId, turnId) =>
       sessions.get(sessionId)?.lastPromptTurnIds?.has(turnId) === true,
+    askSideQuestion: runSideQuestion,
   });
 
   const attachPersistedSession = async (
@@ -685,6 +716,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       connection,
       signal: controller.signal,
       resolveSession: (runtimeSessionId) => {
+        if (ephemeralSideSessions.has(runtimeSessionId)) return undefined;
         const resolved = resolveOwnedRuntimeSession(
           sessions,
           runtimeParentSessionIds,
@@ -702,6 +734,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       },
       clientCapabilities: () => clientCapabilities,
       onRuntimeEvent: (event) => {
+        if (handleEphemeralSideSessionEvent(eventRuntime, ephemeralSideSessions, event)) return;
         if (event.type === 'session.created' && event.sessionId && event.parentSessionId) {
           runtimeParentSessionIds.set(event.sessionId, event.parentSessionId);
         } else if (event.type === 'session.deleted' && event.sessionId) {
@@ -711,16 +744,18 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         for (const session of sessions.values()) session.activePrompt?.continuation.observe(event);
       },
       createRuntimeEventProjections: (event) =>
-        createRuntimeControlProjections({
-          runtime: eventRuntime,
-          client: connection.client,
-          clientCapabilities,
-          sessions,
-          activePlans,
-          planAttachments,
-          runtimeParentSessionIds,
-          event,
-        }),
+        event.sessionId && ephemeralSideSessions.has(event.sessionId)
+          ? []
+          : createRuntimeControlProjections({
+              runtime: eventRuntime,
+              client: connection.client,
+              clientCapabilities,
+              sessions,
+              activePlans,
+              planAttachments,
+              runtimeParentSessionIds,
+              event,
+            }),
       projectionTimeoutMs: options.runtimeEventProjectionTimeoutMs,
       onQuestionnaireSettled: ({ sessionId, requestId, continued }) => {
         sessions
@@ -798,13 +833,16 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           close: {},
         },
       },
-      ...(supportsTerminalAuth ? { authMethods: [...AUTH_METHODS] } : {}),
+      ...(supportsTerminalAuth ? { authMethods: buildAuthMethods(explicitAuthProfile) } : {}),
       agentInfo: {
         name: 'minimax-code',
         title: 'Ncode by Niwa Labs · MiniMax Code fork',
         version: options.version,
       },
       _meta: {
+        'minimax-code/profile': profileLabel,
+        promptQueueing: { supported: true },
+        sideQuestion: { supported: true },
         'minimax-code/extensions': {
           version: TUI_ACP_EXTENSION_VERSION,
           methods: [...extensionCapabilities.methods],
@@ -1468,8 +1506,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     }
     promptCancelEpochs.delete(params.sessionId);
     promptCancelLatches.delete(params.sessionId);
-    promptAdmissionWaits.get(params.sessionId)?.abort(new Error('ACP session closed.'));
+    promptAdmissionWaits.get(params.sessionId)?.abort(reason);
     promptAdmissionWaits.delete(params.sessionId);
+    promptQueue.detach(params.sessionId);
     if (active) {
       active.attachmentController.abort(new Error('ACP Session attachment closed.'));
       active.activePrompt?.controller.abort(new Error('ACP session closed.'));
@@ -1522,12 +1561,25 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     });
   });
 
-  const refreshAndNotifyControlState = async (
+  const runModelConfigMutation = (
+    sessionId: string,
+    signal: AbortSignal,
+    task: (assertActive: () => void) => Promise<void>,
+  ): Promise<void> =>
+    runSessionConfigMutation(sessionId, async (mutationSignal) => {
+      const assertActive = () => {
+        assertLifecycleActive(signal);
+        assertLifecycleActive(mutationSignal);
+      };
+      await task(assertActive);
+    });
+
+  const refreshAndNotifySessionControl = async (
     sessionId: string,
     active: AcpSession,
     client: acp.AgentContext,
     signal: AbortSignal,
-    notify = true,
+    notifyUpdate = true,
   ): Promise<TuiAcpSessionControlState> => {
     if (!active.pending) active.session = await runtime.getSession(active.session.sessionId);
     assertLifecycleActive(signal);
@@ -1547,7 +1599,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         : {}),
     });
     assertLifecycleActive(signal);
-    if (notify) {
+    if (notifyUpdate) {
       await client.notify(acp.methods.client.session.update, {
         sessionId,
         update: {
@@ -1559,22 +1611,19 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     return control;
   };
 
-  app.onRequest('session/set_model', parseSetModelRequest, async (context) => {
+  app.onRequest('session/set_model', parseSetSessionModelParams, async (context) => {
     return runSessionLifecycle(context.params.sessionId, async (signal) => {
       assertLifecycleActive(signal);
       const active = requireAttachedSession(sessions, context.params.sessionId);
-      await runSessionConfigMutation(context.params.sessionId, async (mutationSignal) => {
-        await applySessionModelSelection({
+      await runModelConfigMutation(context.params.sessionId, signal, (assertActive) =>
+        mutateAcpSessionModel({
           runtime,
           active,
           rawModelValue: context.params.modelId,
-          assertActive: () => {
-            assertLifecycleActive(signal);
-            assertLifecycleActive(mutationSignal);
-          },
-        });
-      });
-      const control = await refreshAndNotifyControlState(
+          assertActive,
+        }),
+      );
+      const control = await refreshAndNotifySessionControl(
         context.params.sessionId,
         active,
         context.client,
@@ -1624,30 +1673,19 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         schedulePermissionBroadcast(context.client, [...sessions.entries()]);
         assertLifecycleActive(signal);
       } else if (params.configId === ACP_CONFIG_MODEL) {
-        await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
-          await applySessionModelSelection({
-            runtime,
-            active,
-            rawModelValue: params.value as string,
-            assertActive: () => {
-              assertLifecycleActive(signal);
-              assertLifecycleActive(mutationSignal);
-            },
-          });
-        });
+        await runModelConfigMutation(params.sessionId, signal, (assertActive) =>
+          mutateAcpSessionModel({ runtime, active, rawModelValue: params.value as string, assertActive }),
+        );
         assertLifecycleActive(signal);
       } else if (isThinkingEffortConfigId(params.configId)) {
-        await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
-          await applySessionThinkingEffort({
-            runtime,
-            active,
-            effort: params.value as string,
-            assertActive: () => {
-              assertLifecycleActive(signal);
-              assertLifecycleActive(mutationSignal);
-            },
-          });
-        });
+        await runModelConfigMutation(params.sessionId, signal, (assertActive) =>
+          mutateAcpSessionThinkingEffort({ runtime, active, effort: params.value as string, assertActive }),
+        );
+        assertLifecycleActive(signal);
+      } else if (isContextWindowConfigId(params.configId)) {
+        await runModelConfigMutation(params.sessionId, signal, (assertActive) =>
+          mutateAcpSessionContextWindow({ runtime, active, rawValue: params.value as string, assertActive }),
+        );
         assertLifecycleActive(signal);
       } else if (params.configId === ACP_CONFIG_CONTEXT_MODE) {
         const contextMode = parseAcpContextModeValue(params.value);
@@ -1692,7 +1730,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         );
       }
 
-      const control = await refreshAndNotifyControlState(
+      const control = await refreshAndNotifySessionControl(
         params.sessionId,
         active,
         context.client,
@@ -1705,409 +1743,447 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
 
   app.onRequest(acp.methods.agent.session.prompt, async (context) => {
     const contextStrategyRequest = parseAcpContextStrategyMeta(context.params._meta);
-    if (promptCancelLatches.delete(context.params.sessionId)) {
+    if (
+      !promptQueue.isActive(context.params.sessionId) &&
+      promptCancelLatches.delete(context.params.sessionId)
+    ) {
       return { stopReason: 'cancelled' };
     }
-    const prompt = parseTuiAcpPrompt(context.params.prompt);
-    const admissionCancelEpoch = promptCancelEpochs.get(context.params.sessionId) ?? 0;
-    const admission = await runSessionLifecycle(context.params.sessionId, async (signal) => {
-      const isCancelled = () =>
-        signal.aborted ||
-        context.signal.aborted ||
-        (promptCancelEpochs.get(context.params.sessionId) ?? 0) !== admissionCancelEpoch;
-      if (isCancelled()) return { cancelled: true as const };
-      const active = sessions.get(context.params.sessionId);
-      if (!active) {
+    const preparedPrompt = prepareTuiAcpPrompt(context.params.prompt);
+    const slot = await promptQueue.acquire(
+      context.params.sessionId,
+      context.signal,
+      () => sessions.get(context.params.sessionId)?.attachmentController.signal,
+      preparedPrompt.estimatedImageBytes,
+    );
+    if (!slot.acquired) {
+      if (slot.reason === 'detached') {
         throw acp.RequestError.resourceNotFound(context.params.sessionId);
       }
-      if (active.activePrompt) {
-        throw acp.RequestError.invalidParams(
-          undefined,
-          'A prompt is already active for this session.',
-        );
-      }
-      if (active.pending) {
-        if (contextStrategyRequest.contextMode !== undefined) {
-          active.pending.contextMode = contextStrategyRequest.contextMode;
-        }
-        if (contextStrategyRequest.stages !== undefined) {
-          active.pending.stages = contextStrategyRequest.stages;
-        }
-        await materializeSession(active);
+      return { stopReason: 'cancelled' };
+    }
+    try {
+      const prompt = preparedPrompt.decode();
+      const admissionCancelEpoch = promptCancelEpochs.get(context.params.sessionId) ?? 0;
+      const admission = await runSessionLifecycle(context.params.sessionId, async (signal) => {
+        const isCancelled = () =>
+          signal.aborted ||
+          context.signal.aborted ||
+          (promptCancelEpochs.get(context.params.sessionId) ?? 0) !== admissionCancelEpoch;
         if (isCancelled()) return { cancelled: true as const };
-      } else if (
-        contextStrategyRequest.contextMode !== undefined ||
-        contextStrategyRequest.stages !== undefined
-      ) {
-        await runtime.setSessionContextStrategy?.(
-          active.session.sessionId,
-          contextStrategyRequest,
-        );
-      }
-      if (active.lastPromptTurnIds) {
-        // The fence waits for whatever Turn the Runtime reports active on this Session: the
-        // Runtime does not say which entry started a Turn, so a late continuation of the last
-        // prompt and another entry's Turn on the same Runtime look alike. Only a Turn another
-        // MCode process runs is known not to be ours, and a Turn waiting for a decision cannot
-        // settle on its own; both fail fast instead of waiting.
-        const admissionWait = new AbortController();
-        promptAdmissionWaits.set(context.params.sessionId, admissionWait);
-        let wait: RuntimeTurnWait = 'unknown';
-        try {
-          wait = await waitForRuntimeTurnToSettle(
-            runtime,
-            active.session.sessionId,
-            AbortSignal.any([signal, context.signal, admissionWait.signal]),
-            promptAdmissionWait,
+        const active = sessions.get(context.params.sessionId);
+        if (!active) {
+          throw acp.RequestError.resourceNotFound(context.params.sessionId);
+        }
+        if (active.activePrompt) {
+          throw acp.RequestError.invalidParams(
+            undefined,
+            'A prompt is already active for this session.',
           );
-        } catch {
-          // A failed activity read is fail-open here; the direct send path below
-          // still has a bounded local_session_busy retry.
+        }
+        if (active.pending) {
+          if (contextStrategyRequest.contextMode !== undefined) {
+            active.pending.contextMode = contextStrategyRequest.contextMode;
+          }
+          if (contextStrategyRequest.stages !== undefined) {
+            active.pending.stages = contextStrategyRequest.stages;
+          }
+          await materializeSession(active);
+          if (isCancelled()) return { cancelled: true as const };
+        } else if (
+          contextStrategyRequest.contextMode !== undefined ||
+          contextStrategyRequest.stages !== undefined
+        ) {
+          await runtime.setSessionContextStrategy?.(
+            active.session.sessionId,
+            contextStrategyRequest,
+          );
+        }
+        if (active.lastPromptTurnIds) {
+          // The fence waits for whatever Turn the Runtime reports active on this Session: the
+          // Runtime does not say which entry started a Turn, so a late continuation of the last
+          // prompt and another entry's Turn on the same Runtime look alike. Only a Turn another
+          // MCode process runs is known not to be ours, and a Turn waiting for a decision cannot
+          // settle on its own; both fail fast instead of waiting.
+          const admissionWait = new AbortController();
+          promptAdmissionWaits.set(context.params.sessionId, admissionWait);
+          let wait: RuntimeTurnWait = 'unknown';
+          try {
+            wait = await waitForRuntimeTurnToSettle(
+              runtime,
+              active.session.sessionId,
+              AbortSignal.any([signal, context.signal, admissionWait.signal]),
+              promptAdmissionWait,
+            );
+          } catch {
+            // A failed activity read is fail-open here; the direct send path below
+            // still has a bounded local_session_busy retry.
+          } finally {
+            if (promptAdmissionWaits.get(context.params.sessionId) === admissionWait) {
+              promptAdmissionWaits.delete(context.params.sessionId);
+            }
+          }
+          if (isCancelled()) return { cancelled: true as const };
+          const admissionError = admissionWaitError(wait, promptAdmissionWait.maxWaitMs);
+          if (admissionError) throw admissionError;
+        }
+
+        // A slash command may run a manual compaction or a side question, which takes seconds.
+        // The Prompt's cancellation must reach it while it runs: the listener for the Turn is
+        // attached only after admission, so the command phase has its own.
+        const commandAbort = new AbortController();
+        active.commandAbort = commandAbort;
+        promptAdmissionWaits.set(context.params.sessionId, commandAbort);
+        const cancelCommand = () => commandAbort.abort(context.signal.reason);
+        context.signal.addEventListener('abort', cancelCommand, { once: true });
+        if (context.signal.aborted) cancelCommand();
+        let command: Awaited<ReturnType<typeof executeTuiAcpCommand>>;
+        try {
+          const commandSignal = AbortSignal.any([signal, context.signal, commandAbort.signal]);
+          command = await executeTuiAcpCommand({
+            runtime,
+            sessionId: active.session.sessionId,
+            agentName: active.session.agentName,
+            workspaceDir: active.session.workspaceDir,
+            prompt: context.params.prompt,
+            signal: commandSignal,
+            askSideQuestion: async (question) =>
+              (await runSideQuestion(context.params.sessionId, question, commandSignal)).answer,
+          });
+        } catch (error) {
+          if (isCancelled()) return { cancelled: true as const };
+          throw error;
         } finally {
-          if (promptAdmissionWaits.get(context.params.sessionId) === admissionWait) {
+          context.signal.removeEventListener('abort', cancelCommand);
+          if (active.commandAbort === commandAbort) active.commandAbort = undefined;
+          if (promptAdmissionWaits.get(context.params.sessionId) === commandAbort) {
             promptAdmissionWaits.delete(context.params.sessionId);
           }
         }
         if (isCancelled()) return { cancelled: true as const };
-        const admissionError = admissionWaitError(wait, promptAdmissionWait.maxWaitMs);
-        if (admissionError) throw admissionError;
-      }
-
-      // A slash command may run a manual compaction, which takes seconds. The
-      // Prompt's cancellation must reach it while it runs: the listener for
-      // the Turn is attached only after admission, so the command phase has
-      // its own.
-      const commandAbort = new AbortController();
-      active.commandAbort = commandAbort;
-      const cancelCommand = () => commandAbort.abort(context.signal.reason);
-      context.signal.addEventListener('abort', cancelCommand, { once: true });
-      if (context.signal.aborted) cancelCommand();
-      let command: Awaited<ReturnType<typeof executeTuiAcpCommand>>;
-      try {
-        command = await executeTuiAcpCommand({
-          runtime,
-          sessionId: active.session.sessionId,
-          agentName: active.session.agentName,
-          workspaceDir: active.session.workspaceDir,
-          prompt: context.params.prompt,
-          signal: commandAbort.signal,
-        });
-      } finally {
-        context.signal.removeEventListener('abort', cancelCommand);
-        if (active.commandAbort === commandAbort) active.commandAbort = undefined;
-      }
-      if (isCancelled()) return { cancelled: true as const };
-      if (command.handled) {
-        await context.client.notify(acp.methods.client.session.update, {
-          sessionId: context.params.sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: command.output },
-          },
-        });
-        return { handled: true as const };
-      }
-
-      const submittedModeIntent = active.pendingModeIntent;
-      const previousMode =
-        active.session.interactionMode === 'plan' ? ACP_MODE_PLAN : ACP_MODE_DEFAULT;
-      const requestedTurnId = context.params._meta?.['minimax-code/turnId'];
-      if (
-        requestedTurnId !== undefined &&
-        (typeof requestedTurnId !== 'string' ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedTurnId))
-      ) {
-        throw acp.RequestError.invalidParams(undefined, 'Invalid native Turn ID.');
-      }
-      const turnId = requestedTurnId ?? createTurnId();
-      const promptController = new AbortController();
-      const activePrompt: NonNullable<AcpSession['activePrompt']> = {
-        controller: promptController,
-        continuation: new TuiAcpPromptContinuation(active.session.sessionId, turnId),
-        targetModeId:
-          submittedModeIntent === 'plan-entry'
-            ? ACP_MODE_PLAN
-            : submittedModeIntent === 'plan-exit'
-              ? ACP_MODE_DEFAULT
-              : previousMode,
-      };
-      active.activePrompt = activePrompt;
-      // This Prompt's Turn commits history without per-commit events; mark the
-      // Session live so history reads stay per-request fresh until it settles.
-      markSessionHistoryTurnStarted(
-        sessionHistorySnapshots,
-        sessionHistoryActiveTurns,
-        context.params.sessionId,
-      );
-      return {
-        handled: false as const,
-        active,
-        activePrompt,
-        previousMode,
-        promptController,
-        submittedModeIntent,
-        turnId,
-      };
-    });
-    if ('cancelled' in admission) {
-      return { stopReason: 'cancelled' };
-    }
-    if (admission.handled) {
-      return { stopReason: 'end_turn' };
-    }
-
-    const { active, activePrompt, previousMode, promptController, submittedModeIntent, turnId } =
-      admission;
-    let modeIntentAccepted = false;
-    const cancel = () => {
-      promptController.abort(context.signal.reason);
-      activePrompt.cancellation ??= active.coordinator.abort();
-    };
-    context.signal.addEventListener('abort', cancel, { once: true });
-    if (context.signal.aborted) cancel();
-    const pendingUpdates: Promise<void>[] = [];
-    const projector = new TuiAcpUpdateProjector();
-    const onSessionEvent = (event: TuiStreamEvent) => {
-      for (const update of projector.project(event)) {
-        pendingUpdates.push(
-          context.client.notify(acp.methods.client.session.update, {
-            sessionId: context.params.sessionId,
-            update,
-          }),
-        );
-      }
-    };
-
-    let promptAttachments: TuiAcpPromptAttachments | undefined;
-    const continuationTurnIds: string[] = [];
-    const recordContinuationTurn = (continuationTurnId: string | undefined): void => {
-      if (continuationTurnId && !continuationTurnIds.includes(continuationTurnId)) {
-        continuationTurnIds.push(continuationTurnId);
-      }
-      if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
-        activePrompt.steerableTurnId = continuationTurnId;
-      }
-    };
-    try {
-      if (promptController.signal.aborted) return { stopReason: 'cancelled' };
-      promptAttachments = await writeTuiAcpPromptAttachments(prompt);
-      if (promptController.signal.aborted) return { stopReason: 'cancelled' };
-      const runStartedAt = Date.now();
-      const settle = async (stopReason: acp.StopReason): Promise<acp.StopReason> => {
-        if (stopReason !== 'end_turn') return stopReason;
-        return settleTuiAcpSession({
-          runtime,
-          sessionId: active.session.sessionId,
-          followedTurnIds: [turnId, ...continuationTurnIds],
-          continuation: activePrompt.continuation,
-          signal: promptController.signal,
-          settle: options.settle ?? {},
-          onSessionEvent,
-          onFollowTurn: recordContinuationTurn,
-        });
-      };
-      const respond = async (
-        stopReason: acp.StopReason,
-        outcome: TuiRunResult['outcome'],
-      ): Promise<acp.PromptResponse> => {
-        try {
-          return await createTuiAcpPromptResponse({
-            runtime,
-            sessionId: active.session.sessionId,
-            stopReason,
-            outcome,
-            continuationTurnIds,
-            durationMs: Date.now() - runStartedAt,
-          });
-        } catch {
-          // Usage is an extra. A failure to read it must never fail the prompt.
-          return { stopReason };
-        }
-      };
-      const onRunAccepted = () => {
-        modeIntentAccepted = true;
-        if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
-          activePrompt.steerableTurnId = turnId;
-        }
-      };
-      let result: TuiRunResult;
-      let retryWait: RuntimeTurnWait | undefined;
-      for (let attempt = 0; ; attempt += 1) {
-        result = await executeTuiInteractiveTurn({
-          request: {
-            turnId,
-            session: Promise.resolve(active.session),
-            content: prompt.content,
-            ...(promptAttachments.attachments.length > 0
-              ? { attachments: promptAttachments.attachments }
-              : {}),
-            workspace: active.session.workspaceDir ?? process.cwd(),
-            version: options.version,
-            ...(submittedModeIntent ? { clientIntent: submittedModeIntent } : {}),
-          },
-          coordinator: active.coordinator,
-          isActive: () =>
-            !promptController.signal.aborted &&
-            sessions.get(context.params.sessionId) === active &&
-            active.activePrompt === activePrompt,
-          onSessionEvent,
-          onRunAccepted,
-        });
-        if (!isLocalSessionBusyResult(result) || attempt >= 1) break;
-        retryWait = await waitForRuntimeTurnToSettle(
-          runtime,
-          active.session.sessionId,
-          promptController.signal,
-          promptAdmissionWait,
-        );
-        if (promptController.signal.aborted || !retriesAfterBusyWait(retryWait)) break;
-      }
-      activePrompt.steerableTurnId = undefined;
-      // session/cancel during the busy retry wait finds no coordinator run to stop, so the busy
-      // result of the rejected attempt is still here. The user cancelled: answer `cancelled`
-      // (nothing ran) instead of a retryable busy error that would make the Client resend it.
-      if (promptController.signal.aborted && isLocalSessionBusyResult(result)) {
-        await Promise.all(pendingUpdates);
-        return await respond('cancelled', result.outcome);
-      }
-      // The lock holder waits for a decision this Client cannot answer: say so instead of the
-      // retryable `runtime-busy` error, which would invite a resend into the same block.
-      if (retryWait === 'decision-blocked' && isLocalSessionBusyResult(result)) {
-        await Promise.all(pendingUpdates);
-        throw createTuiAcpSessionAwaitingDecisionError();
-      }
-      if (isQuestionnaireContinuation(result)) {
-        const stopReason = await followQuestionnaireContinuations({
-          runtime,
-          sessionId: active.session.sessionId,
-          initialTurnId: turnId,
-          signal: promptController.signal,
-          continuation: activePrompt.continuation,
-          onSessionEvent,
-          onSteerableTurnChange: recordContinuationTurn,
-        });
-        const settledStopReason = await settle(stopReason);
-        await Promise.all(pendingUpdates);
-        return await respond(settledStopReason, result.outcome);
-      }
-      if (result.status === 'succeeded') {
-        const stopReason = await settle('end_turn');
-        await Promise.all(pendingUpdates);
-        return await respond(stopReason, result.outcome);
-      }
-      await Promise.all(pendingUpdates);
-      if (result.status === 'cancelled') return await respond('cancelled', result.outcome);
-      if (result.status === 'limit_exceeded') {
-        return await respond('max_turn_requests', result.outcome);
-      }
-      const failure = result.outcome.error;
-      // Wave 2 (incident 2026-11-05, verdict §2.2в): the turn window closed
-      // before the turn ended and the reattach failed. The turn may STILL be
-      // running — this is NEVER `end_turn` and never a plain runtime failure:
-      // a structured `turn_detached` error lets the client decide (wait, read
-      // history, retry).
-      if (failure?.code === 'TURN_DETACHED') {
-        throw acp.RequestError.internalError(
-          {
-            code: 'turn_detached',
-            sessionId: context.params.sessionId,
-            turnId,
-            resumable: true,
-          },
-          `NCode lost the turn window (turn may still be running): ${
-            result.error ?? failure.message
-          }`,
-        );
-      }
-      const status = await runtime
-        .getTurnStatus?.(context.params.sessionId, turnId)
-        .catch(() => undefined);
-      const activity = status?.latestActivity;
-      if (activity?.turnId === turnId && activity.outcome === 'failed') {
-        const reason = activity.failureReason ?? null;
-        throw acp.RequestError.internalError(
-          { code: 'turn_failed', turnId, reason },
-          reason ?? 'NCode Runtime failed.',
-        );
-      }
-      const failureData = runFailureData(result);
-      if (failureData) {
-        throw acp.RequestError.internalError(
-          failureData,
-          failure?.code !== undefined
-            ? `NCode refused the prompt (${failure.code}): ${result.error ?? failure.message}`
-            : result.error
-              ? `NCode Runtime failed: ${result.error}`
-              : 'NCode Runtime failed.',
-        );
-      }
-      // Structured reason (incident 2026-11-05): an admission-class refusal
-      // (e.g. a busy session, `code: 'local_session_busy'`) is NOT a runtime
-      // failure — surface its code in `data` and say "refused", keeping the
-      // old prefix only for codeless runtime failures.
-      if (failure?.code !== undefined) {
-        throw acp.RequestError.internalError(
-          { code: failure.code, retryable: failure.retryable === true },
-          `NCode refused the prompt (${failure.code}): ${result.error ?? failure.message}`,
-        );
-      }
-      throw acp.RequestError.internalError(
-        undefined,
-        result.error ? `NCode Runtime failed: ${result.error}` : 'NCode Runtime failed.',
-      );
-    } finally {
-      // The local reader can close before the daemon has released its Turn.
-      // A cancelled response must not invite the next prompt into that gap.
-      await activePrompt.cancellation;
-      context.signal.removeEventListener('abort', cancel);
-      active.lastPromptTurnIds = new Set([turnId, ...continuationTurnIds]);
-      markSessionHistoryTurnSettled(
-        sessionHistorySnapshots,
-        sessionHistoryActiveTurns,
-        context.params.sessionId,
-      );
-      if (active.activePrompt === activePrompt) active.activePrompt = undefined;
-      if (modeIntentAccepted && active.pendingModeIntent === submittedModeIntent) {
-        active.pendingModeIntent = undefined;
-      }
-      await promptAttachments?.dispose().catch(() => undefined);
-      try {
-        const refreshed = await runtime.getSession(active.session.sessionId);
-        const isCurrent = () => sessions.get(context.params.sessionId) === active;
-        if (isCurrent()) active.session = refreshed;
-        const currentMode = refreshed.interactionMode === 'plan' ? ACP_MODE_PLAN : ACP_MODE_DEFAULT;
-        if (isCurrent() && currentMode !== previousMode) {
+        if (command.handled) {
           await context.client.notify(acp.methods.client.session.update, {
             sessionId: context.params.sessionId,
-            update: { sessionUpdate: 'current_mode_update', currentModeId: currentMode },
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: command.output },
+            },
           });
+          return { handled: true as const };
         }
-        await notifyUsageUpdate(
-          runtime,
-          context.client,
+
+        const submittedModeIntent = active.pendingModeIntent;
+        const previousMode =
+          active.session.interactionMode === 'plan' ? ACP_MODE_PLAN : ACP_MODE_DEFAULT;
+        const requestedTurnId = context.params._meta?.['minimax-code/turnId'];
+        if (
+          requestedTurnId !== undefined &&
+          (typeof requestedTurnId !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              requestedTurnId,
+            ))
+        ) {
+          throw acp.RequestError.invalidParams(undefined, 'Invalid native Turn ID.');
+        }
+        const turnId = requestedTurnId ?? createTurnId();
+        const promptController = new AbortController();
+        const activePrompt: NonNullable<AcpSession['activePrompt']> = {
+          controller: promptController,
+          continuation: new TuiAcpPromptContinuation(active.session.sessionId, turnId),
+          targetModeId:
+            submittedModeIntent === 'plan-entry'
+              ? ACP_MODE_PLAN
+              : submittedModeIntent === 'plan-exit'
+                ? ACP_MODE_DEFAULT
+                : previousMode,
+        };
+        active.activePrompt = activePrompt;
+        // This Prompt's Turn commits history without per-commit events; mark the
+        // Session live so history reads stay per-request fresh until it settles.
+        markSessionHistoryTurnStarted(
+          sessionHistorySnapshots,
+          sessionHistoryActiveTurns,
           context.params.sessionId,
-          active.session.sessionId,
-          isCurrent,
         );
-      } catch {
-        // Control-plane refresh is fail-open after the Prompt has already settled.
+        return {
+          handled: false as const,
+          active,
+          activePrompt,
+          previousMode,
+          promptController,
+          submittedModeIntent,
+          turnId,
+        };
+      });
+      if ('cancelled' in admission) {
+        promptCancelLatches.delete(context.params.sessionId);
+        return { stopReason: 'cancelled' };
       }
+      if (admission.handled) {
+        return { stopReason: 'end_turn' };
+      }
+
+      const { active, activePrompt, previousMode, promptController, submittedModeIntent, turnId } =
+        admission;
+      let modeIntentAccepted = false;
+      const cancel = () => {
+        promptController.abort(context.signal.reason);
+        activePrompt.cancellation ??= active.coordinator.abort();
+      };
+      context.signal.addEventListener('abort', cancel, { once: true });
+      if (context.signal.aborted) cancel();
+      const pendingUpdates: Promise<void>[] = [];
+      const projector = new TuiAcpUpdateProjector();
+      const onSessionEvent = (event: TuiStreamEvent) => {
+        for (const update of projector.project(event)) {
+          pendingUpdates.push(
+            context.client.notify(acp.methods.client.session.update, {
+              sessionId: context.params.sessionId,
+              update,
+            }),
+          );
+        }
+      };
+
+      let promptAttachments: TuiAcpPromptAttachments | undefined;
+      const continuationTurnIds: string[] = [];
+      const recordContinuationTurn = (continuationTurnId: string | undefined): void => {
+        if (continuationTurnId && !continuationTurnIds.includes(continuationTurnId)) {
+          continuationTurnIds.push(continuationTurnId);
+        }
+        if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
+          activePrompt.steerableTurnId = continuationTurnId;
+        }
+      };
+      try {
+        if (promptController.signal.aborted) return { stopReason: 'cancelled' };
+        promptAttachments = await writeTuiAcpPromptAttachments(prompt);
+        if (promptController.signal.aborted) return { stopReason: 'cancelled' };
+        const runStartedAt = Date.now();
+        const settle = async (stopReason: acp.StopReason): Promise<acp.StopReason> => {
+          if (stopReason !== 'end_turn') return stopReason;
+          return settleTuiAcpSession({
+            runtime,
+            sessionId: active.session.sessionId,
+            followedTurnIds: [turnId, ...continuationTurnIds],
+            continuation: activePrompt.continuation,
+            signal: promptController.signal,
+            settle: options.settle ?? {},
+            isIgnoredSessionId: (id) => ephemeralSideSessions.has(id),
+            onSessionEvent,
+            onFollowTurn: recordContinuationTurn,
+          });
+        };
+        const respond = async (
+          stopReason: acp.StopReason,
+          outcome: TuiRunResult['outcome'],
+        ): Promise<acp.PromptResponse> => {
+          try {
+            return await createTuiAcpPromptResponse({
+              runtime,
+              sessionId: active.session.sessionId,
+              stopReason,
+              outcome,
+              continuationTurnIds,
+              durationMs: Date.now() - runStartedAt,
+            });
+          } catch {
+            // Usage is an extra. A failure to read it must never fail the prompt.
+            return { stopReason };
+          }
+        };
+        const onRunAccepted = () => {
+          modeIntentAccepted = true;
+          if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
+            activePrompt.steerableTurnId = turnId;
+          }
+        };
+        let result: TuiRunResult;
+        let retryWait: RuntimeTurnWait | undefined;
+        for (let attempt = 0; ; attempt += 1) {
+          result = await executeTuiInteractiveTurn({
+            request: {
+              turnId,
+              session: Promise.resolve(active.session),
+              content: prompt.content,
+              ...(promptAttachments.attachments.length > 0
+                ? { attachments: promptAttachments.attachments }
+                : {}),
+              workspace: active.session.workspaceDir ?? process.cwd(),
+              version: options.version,
+              ...(submittedModeIntent ? { clientIntent: submittedModeIntent } : {}),
+            },
+            coordinator: active.coordinator,
+            isActive: () =>
+              !promptController.signal.aborted &&
+              sessions.get(context.params.sessionId) === active &&
+              active.activePrompt === activePrompt,
+            onSessionEvent,
+            onRunAccepted,
+          });
+          if (!isLocalSessionBusyResult(result) || attempt >= 1) break;
+          retryWait = await waitForRuntimeTurnToSettle(
+            runtime,
+            active.session.sessionId,
+            promptController.signal,
+            promptAdmissionWait,
+          );
+          if (promptController.signal.aborted || !retriesAfterBusyWait(retryWait)) break;
+        }
+        activePrompt.steerableTurnId = undefined;
+        // session/cancel during the busy retry wait finds no coordinator run to stop, so the busy
+        // result of the rejected attempt is still here. The user cancelled: answer `cancelled`
+        // (nothing ran) instead of a retryable busy error that would make the Client resend it.
+        if (promptController.signal.aborted && isLocalSessionBusyResult(result)) {
+          await Promise.all(pendingUpdates);
+          return await respond('cancelled', result.outcome);
+        }
+        // The lock holder waits for a decision this Client cannot answer: say so instead of the
+        // retryable `runtime-busy` error, which would invite a resend into the same block.
+        if (retryWait === 'decision-blocked' && isLocalSessionBusyResult(result)) {
+          await Promise.all(pendingUpdates);
+          throw createTuiAcpSessionAwaitingDecisionError();
+        }
+        if (isQuestionnaireContinuation(result)) {
+          const stopReason = await followQuestionnaireContinuations({
+            runtime,
+            sessionId: active.session.sessionId,
+            initialTurnId: turnId,
+            signal: promptController.signal,
+            continuation: activePrompt.continuation,
+            onSessionEvent,
+            onSteerableTurnChange: recordContinuationTurn,
+          });
+          const settledStopReason = await settle(stopReason);
+          await Promise.all(pendingUpdates);
+          return await respond(settledStopReason, result.outcome);
+        }
+        if (result.status === 'succeeded') {
+          const stopReason = await settle('end_turn');
+          await Promise.all(pendingUpdates);
+          return await respond(stopReason, result.outcome);
+        }
+        await Promise.all(pendingUpdates);
+        if (result.status === 'cancelled') return await respond('cancelled', result.outcome);
+        if (result.status === 'limit_exceeded') {
+          return await respond('max_turn_requests', result.outcome);
+        }
+        const failure = result.outcome.error;
+        // Wave 2 (incident 2026-11-05, verdict §2.2в): the turn window closed
+        // before the turn ended and the reattach failed. The turn may STILL be
+        // running — this is NEVER `end_turn` and never a plain runtime failure:
+        // a structured `turn_detached` error lets the client decide (wait, read
+        // history, retry).
+        if (failure?.code === 'TURN_DETACHED') {
+          throw acp.RequestError.internalError(
+            {
+              code: 'turn_detached',
+              sessionId: context.params.sessionId,
+              turnId,
+              resumable: true,
+            },
+            `NCode lost the turn window (turn may still be running): ${
+              result.error ?? failure.message
+            }`,
+          );
+        }
+        const status = await runtime
+          .getTurnStatus?.(context.params.sessionId, turnId)
+          .catch(() => undefined);
+        const activity = status?.latestActivity;
+        if (activity?.turnId === turnId && activity.outcome === 'failed') {
+          const reason = activity.failureReason ?? null;
+          throw acp.RequestError.internalError(
+            { code: 'turn_failed', turnId, reason },
+            reason ?? 'NCode Runtime failed.',
+          );
+        }
+        const failureData = runFailureData(result);
+        if (failureData) {
+          throw acp.RequestError.internalError(
+            failureData,
+            failure?.code !== undefined
+              ? `NCode refused the prompt (${failure.code}): ${result.error ?? failure.message}`
+              : result.error
+                ? `NCode Runtime failed: ${result.error}`
+                : 'NCode Runtime failed.',
+          );
+        }
+        // Structured reason (incident 2026-11-05): an admission-class refusal
+        // (e.g. a busy session, `code: 'local_session_busy'`) is NOT a runtime
+        // failure — surface its code in `data` and say "refused", keeping the
+        // old prefix only for codeless runtime failures.
+        if (failure?.code !== undefined) {
+          throw acp.RequestError.internalError(
+            { code: failure.code, retryable: failure.retryable === true },
+            `NCode refused the prompt (${failure.code}): ${result.error ?? failure.message}`,
+          );
+        }
+        throw acp.RequestError.internalError(
+          undefined,
+          result.error ? `NCode Runtime failed: ${result.error}` : 'NCode Runtime failed.',
+        );
+      } finally {
+        // The local reader can close before the daemon has released its Turn.
+        // A cancelled response must not invite the next prompt into that gap.
+        await activePrompt.cancellation;
+        context.signal.removeEventListener('abort', cancel);
+        active.lastPromptTurnIds = new Set([turnId, ...continuationTurnIds]);
+        markSessionHistoryTurnSettled(
+          sessionHistorySnapshots,
+          sessionHistoryActiveTurns,
+          context.params.sessionId,
+        );
+        if (active.activePrompt === activePrompt) active.activePrompt = undefined;
+        if (modeIntentAccepted && active.pendingModeIntent === submittedModeIntent) {
+          active.pendingModeIntent = undefined;
+        }
+        await promptAttachments?.dispose().catch(() => undefined);
+        try {
+          const refreshed = await runtime.getSession(active.session.sessionId);
+          const isCurrent = () => sessions.get(context.params.sessionId) === active;
+          if (isCurrent()) active.session = refreshed;
+          const currentMode =
+            refreshed.interactionMode === 'plan' ? ACP_MODE_PLAN : ACP_MODE_DEFAULT;
+          if (isCurrent() && currentMode !== previousMode) {
+            await context.client.notify(acp.methods.client.session.update, {
+              sessionId: context.params.sessionId,
+              update: { sessionUpdate: 'current_mode_update', currentModeId: currentMode },
+            });
+          }
+          await notifyUsageUpdate(
+            runtime,
+            context.client,
+            context.params.sessionId,
+            active.session.sessionId,
+            isCurrent,
+          );
+        } catch {
+          // Control-plane refresh is fail-open after the Prompt has already settled.
+        }
+      }
+    } finally {
+      slot.release();
     }
   });
 
   app.onNotification(acp.methods.agent.session.cancel, async ({ params }) => {
     const active = sessions.get(params.sessionId);
-    if (!active && !runSessionLifecycle.has(params.sessionId)) return;
+    const hasActiveSlot = promptQueue.isActive(params.sessionId);
+    if (!active && !runSessionLifecycle.has(params.sessionId) && !hasActiveSlot) return;
+    promptQueue.cancelWaiting(params.sessionId);
     promptCancelEpochs.set(params.sessionId, (promptCancelEpochs.get(params.sessionId) ?? 0) + 1);
-    // A Prompt still waiting for a Runtime Turn to settle has started nothing; end its wait.
+    // A Prompt still in admission or running a pre-turn slash command ends its wait now.
     promptAdmissionWaits.get(params.sessionId)?.abort(new Error('ACP session cancelled.'));
     if (!active?.activePrompt) {
       // No Turn is admitted yet: a slash command may still be running, and a
       // `/compact` among them is a compaction the cancel must stop now.
       active?.commandAbort?.abort(new Error('ACP session cancelled.'));
-      promptCancelLatches.add(params.sessionId);
-      const clear = setImmediate(() => promptCancelLatches.delete(params.sessionId));
-      clear.unref();
+      if (!hasActiveSlot) {
+        promptCancelLatches.add(params.sessionId);
+        const clear = setImmediate(() => promptCancelLatches.delete(params.sessionId));
+        clear.unref();
+      }
       return;
     }
     const prompt = active.activePrompt;
@@ -2675,122 +2751,6 @@ async function callAcpSessionPermissionMode<T>(
     throw error;
   }
 }
-
-function isThinkingEffortConfigId(configId: string): boolean {
-  return (
-    configId === ACP_CONFIG_THINKING_EFFORT ||
-    configId === 'effort' ||
-    configId === 'thought_level'
-  );
-}
-
-function parseSetModelRequest(value: unknown): { sessionId: string; modelId: string } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw acp.RequestError.invalidParams(
-      undefined,
-      'session/set_model requires an object payload.',
-    );
-  }
-  const record = value as Record<string, unknown>;
-  const sessionId =
-    typeof record['sessionId'] === 'string'
-      ? record['sessionId'].trim()
-      : typeof record['session_id'] === 'string'
-        ? record['session_id'].trim()
-        : '';
-  const modelId =
-    typeof record['modelId'] === 'string'
-      ? record['modelId'].trim()
-      : typeof record['model_id'] === 'string'
-        ? record['model_id'].trim()
-        : '';
-  if (!sessionId || !modelId) {
-    throw acp.RequestError.invalidParams(
-      undefined,
-      'session/set_model requires non-empty sessionId and modelId strings.',
-    );
-  }
-  return { sessionId, modelId };
-}
-
-async function applySessionModelSelection(input: {
-  readonly runtime: TuiAcpRuntime;
-  readonly active: AcpSession;
-  readonly rawModelValue: string;
-  readonly assertActive: () => void;
-}): Promise<void> {
-  const { runtime, active, rawModelValue, assertActive } = input;
-  assertActive();
-  const models = await (active.pending
-    ? runtime.listModels()
-    : runtime.listModels(active.session.sessionId));
-  assertActive();
-  let matched;
-  try {
-    matched = resolveAcpModelSelection(models, rawModelValue);
-  } catch (error) {
-    throw acp.RequestError.invalidParams(
-      undefined,
-      error instanceof Error ? error.message : 'Invalid model selection.',
-    );
-  }
-  if (!matched) {
-    throw acp.RequestError.invalidParams(undefined, 'Model selection is not advertised.');
-  }
-  if (active.pending) {
-    bufferPendingModel(active, matched.selection, matched.efforts);
-    return;
-  }
-  if (!(await runtime.selectSessionModel(matched.selection, active.session.sessionId))) {
-    throw acp.RequestError.invalidParams(undefined, 'Runtime rejected the model selection.');
-  }
-}
-
-async function applySessionThinkingEffort(input: {
-  readonly runtime: TuiAcpRuntime;
-  readonly active: AcpSession;
-  readonly effort: string;
-  readonly assertActive: () => void;
-}): Promise<void> {
-  const { runtime, active, effort, assertActive } = input;
-  assertActive();
-  const pendingRoster = active.pending ? await runtime.listModels() : undefined;
-  const session = pendingRoster
-    ? withRosterModel(active.session, pendingRoster)
-    : await runtime.getSession(active.session.sessionId);
-  assertActive();
-  const models = pendingRoster ?? (await runtime.listModels(session.sessionId));
-  assertActive();
-  const resolved = resolveSelectedCatalogEntry(session, models);
-  if (resolved.kind !== 'selected') {
-    throw acp.RequestError.invalidParams(
-      undefined,
-      'Select a Session model before changing thinking effort.',
-    );
-  }
-  if (!resolved.entry.efforts.includes(effort)) {
-    throw acp.RequestError.invalidParams(
-      undefined,
-      `Thinking effort is not advertised for the selected model: ${effort}`,
-    );
-  }
-  const effortSelection: TuiModelSelection = {
-    providerId: resolved.entry.selection.providerId,
-    modelId: resolved.entry.selection.modelId,
-    ...(resolved.entry.selection.variant !== undefined
-      ? { variant: resolved.entry.selection.variant }
-      : {}),
-    thinking: { effort },
-  };
-  if (active.pending) {
-    bufferPendingModel(active, effortSelection, resolved.entry.efforts);
-    return;
-  }
-  if (!(await runtime.selectSessionModel(effortSelection, session.sessionId))) {
-    throw acp.RequestError.invalidParams(undefined, 'Runtime rejected thinking effort.');
-  }
-}
-
 function isSessionActivityEvent(event: TuiRuntimeEvent): boolean {
   return (
     event.type === 'session.start' ||
@@ -3409,167 +3369,6 @@ function mapClientMcpServers(servers: readonly acp.McpServer[]): readonly TuiSes
   });
 }
 
-interface KeyedSerialExecutor {
-  <T>(key: string, task: (signal: AbortSignal) => Promise<T>): Promise<T>;
-  reserved<T>(key: string, task: (signal: AbortSignal) => Promise<T>): Promise<T>;
-  race<T>(key: string, task: () => Promise<T>, signal: AbortSignal): Promise<T>;
-  abort(key: string, reason: Error): boolean;
-  reset(key: string, reason: Error): boolean;
-  has(key: string): boolean;
-}
-
-function createKeyedSerialExecutor(): KeyedSerialExecutor {
-  const tails = new Map<string, Promise<void>>();
-  const controllers = new Map<string, Set<AbortController>>();
-  const detachedGenerations = new Map<string, number>();
-  let detachedGenerationCount = 0;
-  const admittedByKey = new Map<string, number>();
-  let admittedCount = 0;
-  const canDetach = (key: string) =>
-    (detachedGenerations.get(key) ?? 0) < MAX_DETACHED_LIFECYCLES_PER_SESSION &&
-    detachedGenerationCount < MAX_DETACHED_LIFECYCLES_TOTAL;
-  const releaseDetached = (key: string) => {
-    const remaining = (detachedGenerations.get(key) ?? 1) - 1;
-    if (remaining > 0) detachedGenerations.set(key, remaining);
-    else detachedGenerations.delete(key);
-    detachedGenerationCount -= 1;
-  };
-  const trackDetached = (key: string, operation: Promise<unknown>) => {
-    detachedGenerations.set(key, (detachedGenerations.get(key) ?? 0) + 1);
-    detachedGenerationCount += 1;
-    void operation.then(
-      () => releaseDetached(key),
-      () => releaseDetached(key),
-    );
-  };
-  const execute = async <T>(
-    key: string,
-    task: (signal: AbortSignal) => Promise<T>,
-    reserved: boolean,
-  ): Promise<T> => {
-    if (!reserved) {
-      if (
-        (detachedGenerations.get(key) ?? 0) >= MAX_DETACHED_LIFECYCLES_PER_SESSION ||
-        detachedGenerationCount >= MAX_DETACHED_LIFECYCLES_TOTAL
-      ) {
-        throw acp.RequestError.requestCancelled(
-          undefined,
-          'Too many cancelled ACP Session operations are still waiting for Runtime I/O.',
-        );
-      }
-      if (
-        (admittedByKey.get(key) ?? 0) >= MAX_ADMITTED_LIFECYCLES_PER_SESSION ||
-        admittedCount >= MAX_ADMITTED_LIFECYCLES_TOTAL
-      ) {
-        throw acp.RequestError.requestCancelled(
-          undefined,
-          'Too many ACP Session operations are already waiting for admission.',
-        );
-      }
-    }
-    admittedByKey.set(key, (admittedByKey.get(key) ?? 0) + 1);
-    admittedCount += 1;
-    const previous = tails.get(key);
-    const controller = new AbortController();
-    const keyedControllers = controllers.get(key) ?? new Set<AbortController>();
-    keyedControllers.add(controller);
-    controllers.set(key, keyedControllers);
-    let release!: () => void;
-    const current = new Promise<void>((complete) => {
-      release = complete;
-    });
-    tails.set(key, current);
-    try {
-      await previous;
-      return await task(controller.signal);
-    } finally {
-      release();
-      keyedControllers.delete(controller);
-      if (keyedControllers.size === 0 && controllers.get(key) === keyedControllers) {
-        controllers.delete(key);
-      }
-      if (tails.get(key) === current) tails.delete(key);
-      const remainingAdmitted = (admittedByKey.get(key) ?? 1) - 1;
-      if (remainingAdmitted > 0) admittedByKey.set(key, remainingAdmitted);
-      else admittedByKey.delete(key);
-      admittedCount -= 1;
-    }
-  };
-  const run = (<T>(key: string, task: (signal: AbortSignal) => Promise<T>) =>
-    execute(key, task, false)) as KeyedSerialExecutor;
-  run.reserved = <T>(key: string, task: (signal: AbortSignal) => Promise<T>) =>
-    execute(key, task, true);
-  run.abort = (key: string, reason: Error) => {
-    const keyedControllers = controllers.get(key);
-    if (!keyedControllers) return false;
-    for (const controller of keyedControllers) controller.abort(reason);
-    return true;
-  };
-  run.race = async <T>(key: string, task: () => Promise<T>, signal: AbortSignal) => {
-    assertLifecycleActive(signal);
-    const operation = Promise.resolve().then(task);
-    const settled = operation.then(
-      (value) => ({ status: 'fulfilled' as const, value }),
-      (error: unknown) => ({ status: 'rejected' as const, error }),
-    );
-    let onAbort!: () => void;
-    const aborted = new Promise<{ status: 'aborted' }>((resolveAbort) => {
-      onAbort = () => resolveAbort({ status: 'aborted' });
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) onAbort();
-    });
-    try {
-      const outcome = await Promise.race([settled, aborted]);
-      if (outcome.status === 'fulfilled') return outcome.value;
-      if (outcome.status === 'rejected') throw outcome.error;
-      if (canDetach(key)) trackDetached(key, operation);
-      else await settled;
-      throw acp.RequestError.requestCancelled(
-        undefined,
-        'ACP Session operation was cancelled while waiting for Runtime I/O.',
-      );
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
-  };
-  run.reset = (key: string, reason: Error) => {
-    const detachedTail = tails.get(key);
-    const hadWork = detachedTail !== undefined || controllers.has(key);
-    run.abort(key, reason);
-    tails.delete(key);
-    controllers.delete(key);
-    if (detachedTail) trackDetached(key, detachedTail);
-    return hadWork;
-  };
-  run.has = (key: string) => tails.has(key) || controllers.has(key);
-  return run;
-}
-
-function assertLifecycleActive(signal: AbortSignal): void {
-  if (signal.aborted) {
-    throw acp.RequestError.requestCancelled(undefined, 'ACP Session operation was cancelled.');
-  }
-}
-
-async function raceRequestWithCancellation<T>(
-  operation: Promise<T>,
-  signal: AbortSignal,
-  message: string,
-): Promise<T> {
-  assertLifecycleActive(signal);
-  let onAbort!: () => void;
-  const cancelled = new Promise<never>((_, reject) => {
-    onAbort = () => reject(acp.RequestError.requestCancelled(undefined, message));
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
-  try {
-    return await Promise.race([operation, cancelled]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
 function deleteActivePlansForSession(
   activePlans: Map<
     string,
@@ -3785,4 +3584,13 @@ async function assertAuthenticated(runtime: TuiAcpRuntime): Promise<void> {
     }
     throw error;
   }
+}
+
+function buildAuthMethods(profile: string | null): acp.AuthMethod[] {
+  if (!profile) return [...AUTH_METHODS];
+  return AUTH_METHODS.map((method) =>
+    method.type === 'terminal'
+      ? { ...method, args: [...method.args, '--profile', profile] }
+      : method,
+  );
 }

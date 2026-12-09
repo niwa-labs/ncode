@@ -174,6 +174,15 @@ export interface ConversationTaskPluginAgent {
   readonly sourceKind: 'local';
 }
 
+/** Provenance proving a Task Session was created by the Task tool itself. */
+export interface ConversationTaskToolEntry {
+  /** Tool call that dispatched the Task, when the host exposes one. */
+  readonly toolCallId?: string;
+  /** Parent Turn that ran the Task tool call. */
+  readonly parentTurnId?: string;
+  readonly runInBackground: boolean;
+}
+
 export interface ConversationSessionCreateInput {
   readonly agentName: string;
   /** Set only when `agentName` is the builtin `worker` backing a plugin agent. */
@@ -195,6 +204,12 @@ export interface ConversationSessionCreateInput {
   readonly effectiveModelThinking?: ConversationModelThinkingSelection | null;
   /** Explicit sparse Task model request resolved atomically with the frozen Task Agent binding. */
   readonly taskModelSelection?: ConversationTaskModelSelection;
+  /**
+   * Set only by the Task tool execution chain. Other creators of a
+   * `sessionKind: 'task'` Session (review hosted capability, `task_append`,
+   * user @Agent, `session_create`) leave it unset.
+   */
+  readonly taskToolEntry?: ConversationTaskToolEntry;
   readonly isDefaultWorkspace?: boolean;
   readonly origin?: 'user' | 'root-repair';
   /**

@@ -1,10 +1,10 @@
 # Ncode · Niwa Labs
 
-Ncode is a terminal coding agent from Niwa Labs, built as an independent fork of MiniMax Code (MCode) on Pi. Use MiniMax models or connect your own provider.
+Ncode is a terminal coding agent from Niwa Labs, built as an independent fork of MiniMax Code (MCode 0.8.5) on Pi. Use MiniMax models or connect your own provider.
 
 **English** · [简体中文](README_ZH.md)
 
-[Get started](#quick-start) · [Documentation](docs/README.md) · [Examples](docs/examples.md) · [Changelog](packages/tui/CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Get started](#quick-start) · [Documentation](docs/README.md) · [Technical Report](docs/MiniMax_Code_Technical_Report.pdf) · [Examples](docs/examples.md) · [Changelog](packages/tui/CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ![Source preview](docs/assets/source-preview.svg) ![Compatibility: Node.js 22.19+, 24.2+, 25, and 26](docs/assets/node.svg) [![First-party default license: MIT](docs/assets/license.svg)](LICENSE-STATUS.md)
 
@@ -27,7 +27,7 @@ Ncode is a terminal coding agent from Niwa Labs, built as an independent fork of
 
 ## Niwa and Ncode
 
-Niwa coordinates workflows across coding agents. Choose Ncode as its ACP backend when a workflow must control exactly which tools a session can call. Ncode extends the MCode 0.7.2 adapter with client-only tool lists, per-session built-in tool policy, paged history that a client reads without taking over the session, and a way to check the active turn and queue depth after reconnecting.
+Niwa coordinates workflows across coding agents. Choose Ncode as its ACP backend when a workflow must control exactly which tools a session can call. Ncode extends the MCode adapter with client-only tool lists, per-session built-in tool policy, paged history that a client reads without taking over the session, and a way to check the active turn and queue depth after reconnecting.
 
 - **Choose tools per session.** In Niwa's niwa-only mode, a workflow can grant the task list tool so the agent can inspect its assigned work. Built-in tools and MCP servers from the user profile or workspace stay out of the model's tool list. To keep a few built-in tools instead, the workflow sends an allow list when it opens the session. A separate ACP method reports what the session keeps.
 - **Pick up where you left off.** After a restart, Niwa restores the same session and resends its tool list. It can read past messages, tool calls and results from Ncode's local history, pair earlier calls with their results, and see whether work is still running.
@@ -62,11 +62,11 @@ Names are 1 to 64 characters: letters, numbers, dots, underscores and hyphens, b
 
 Bring-your-own-key needs no MiniMax login. Put the key in an environment variable, then add the provider with the provider add command: give it a name, the base URL, the API format, the model and the variable that holds the key. The use option tests the first listed model and, if the test passes, saves the provider and selects it. A failed test saves nothing. Leave the option out to save without testing.
 
-Three API formats are supported: OpenAI completions, OpenAI responses and Anthropic messages. For custom or local models, set the context and output limits to your server's real values; each must be a positive integer and applies to every model you list. Without them, Ncode keeps its default limits.
+Four API formats are supported: OpenAI completions (`openai-completions`), OpenAI responses (`openai-responses`), Anthropic messages (`anthropic-messages`), and native Google Gemini (`google-generative-ai`). For custom or local models, set the context and output limits to your server's real values; each must be a positive integer and applies to every model you list. Without them, Ncode keeps its default limits.
 
-Providers added this way are stored in the active profile's settings file under the custom provider section. This is the supported path for third-party and self-hosted endpoints. The minimax API section is reserved for the official MiniMax API. Relays that need a bearer authorization header on an Anthropic-compatible endpoint can set custom headers in the same file. The [model examples](docs/examples.md#2-choose-your-own-model) show the commands, connection checks and one-run model overrides, and [Third-party relays and custom auth headers](docs/examples.md#third-party-relays-and-custom-auth-headers) covers the headers.
+Providers added this way are stored in the active profile's settings file under `custom_provider` (including optional multi-key rotation via `options.apiKeys`). This is the supported path for third-party and self-hosted endpoints. The `minimax_api` section is reserved for the official MiniMax API. Relays that need a bearer authorization header on an Anthropic-compatible endpoint can set custom headers in the same file. The [model examples](docs/examples.md#2-choose-your-own-model) show the commands, connection checks and one-run model overrides, and [Third-party relays and custom auth headers](docs/examples.md#third-party-relays-and-custom-auth-headers) covers the headers.
 
-### 3. Build the pocket pet
+### 3. Work in your project
 
 Give a blinking pocket pet a focus timer. Then ask for a long press to pause and a celebration when the timer ends. You watch a request turn into something you can use.
 
@@ -76,15 +76,13 @@ Give a blinking pocket pet a focus timer. Then ask for a long press to pause and
 
 No hardware is required. The example runs in your browser with no frontend dependencies, and the finished version needs no model account. Asking Ncode to edit the code needs a MiniMax account with available credits or your own compatible model API, and model calls may incur charges. The [walkthrough](examples/pocket-pet) has the setup and serve steps, the two prompts to paste and the finished demo mode. See also the [small code-repair example](examples/clamp) and [models, search and tools](docs/examples.md).
 
-### Work in your own project
-
 Open a terminal in your project and start Ncode. Describe the task in the terminal, or pass it as the first argument when you launch. The init command writes project guidance to AGENTS.md; say what result you expect, what may change and how to verify it.
 
 | Entry point | Use it for |
 | --- | --- |
-| Interactive terminal | Explore code, continue a conversation, review changes and permissions. |
-| Headless exec command | Shell scripts, CI, batch work and evaluations. |
-| ACP adapter | Editors and clients that support Agent Client Protocol. |
+| Interactive terminal | Explore code, continue a conversation, review changes and permissions, or ask concurrent `/btw` side questions. |
+| Headless exec command | Shell scripts, CI, batch work, automated diff review (`exec review`), and evaluations. |
+| ACP adapter | Editors and clients that support Agent Client Protocol (including `mcode/session/btw`, `--profile`, and `contextWindow`). |
 | [TypeScript SDK](packages/code-sdk/README.md) | Start, stream and resume headless conversations from Node.js code. Build it from a checkout. |
 
 ### Lightweight conversations
@@ -95,15 +93,16 @@ The mode is fixed when a root session is created, so lightweight mode cannot be 
 
 ### Continue your work
 
-The continue option resumes the latest session in the current workspace. The session option opens the session picker. Inside the terminal, /sessions finds earlier sessions and /help lists commands and shortcuts. See the [daemon commands](docs/installation.md#local-daemon) for inspecting and stopping the daemon.
+The continue option resumes the latest session in the current workspace. The session option opens the session picker. Inside the terminal, `/sessions` finds earlier sessions and `/help` lists commands and shortcuts. See the [daemon commands](docs/installation.md#local-daemon) for inspecting and stopping the daemon.
 
-| Action | Shortcut |
+| Action | Shortcut / Command |
 | --- | --- |
 | Send a message or steer the running task | Enter |
 | Queue a follow-up while a task is running | Alt+Enter |
+| Ask a concurrent side question without interrupting | `/btw <question>` |
 | Insert a newline | Shift+Enter |
 | Reference a workspace file or directory | @ |
-| Toggle Plan Mode | Shift+Tab |
+| Toggle Plan Mode / review full plan | Shift+Tab (Ctrl+O in Plan Review) |
 | Switch permission modes | Alt+M |
 | Close a panel or interrupt a running task; interrupting before the model replies returns the message to the composer | Esc |
 
@@ -115,24 +114,30 @@ Remove the npm package with npm's global uninstall. Your conversation history st
 
 | Task | Capabilities |
 | --- | --- |
-| **Edit and verify code** | Read files, inspect diffs, run shell commands and tests, and control tool execution with permissions and sandboxing. |
-| **Choose your model** | Use a MiniMax account or Token Plan, or custom providers with OpenAI- or Anthropic-compatible API formats. |
-| **Search and work with media** | Use built-in search, the mcode-tools media tools, MCP and managed connectors, subject to account access and service credits. |
-| **Keep work moving** | Resume sessions, plan tasks, use subagents, and extend the agent with official, local or GitHub plugins and built-in skills. |
+| **Edit and verify code** | Read files, inspect diffs, run shell commands and tests (with background `timeout_ms` up to 24 hours), batch tool calls via QuickJS PTC (`run_code` / `--no-ptc`), and control execution with permissions and sandboxing. |
+| **Choose your model** | Use a MiniMax account or Token Plan, or custom providers with OpenAI, Anthropic, or Google Gemini API formats, multi-key rotation, optional `/advisor` checks, and dedicated `compaction.model`. |
+| **Search and work with media** | Use built-in search, multimodal media budgeting (`requestMedia`), `mcode-tools` media tools, remote MCP OAuth + progressive `tool_search`, and managed connectors, subject to account access and service credits. |
+| **Keep work moving** | Resume sessions, plan tasks, use subagents and the Bunny coordinator preview (`/space`, `/library`, `/new-bunny`), and extend the agent with official, local or GitHub plugins, hooks, and built-in skills. |
 | **Connect your workflow** | Run scripted tasks with the headless CLI, drive it from Node.js with the SDK, or connect editors and clients through ACP. |
 
 Account features, updates, feedback and diagnostics are also included. Managed tools need network access and the relevant authorization. [Capabilities and service boundaries](docs/tui-capabilities.md) has the details.
+
+## Upstream Technical Report
+
+Upstream MiniMax Code publishes the [MiniMax Code Technical Report (PDF)](docs/MiniMax_Code_Technical_Report.pdf) (*MiniMax Code: Harness Engineering for Agent Efficiency*), covering Token, Attention, and Leverage efficiency layers across the harness architecture.
+
+![Whole-system efficiency in MiniMax Code: three-layer agent efficiency and eight-harness Pareto frontier on 230 tasks](docs/assets/technical-report-overview.png)
 
 ## Build from source
 
 To develop Ncode or run this checkout, you need Git, Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, and pnpm 9.12.0. On Windows, run the source-location check before pnpm creates workspace links. The first build needs an internet connection: dependencies and the integrity-checked mcode-tools bundle come from public npm. The [installation guide](docs/installation.md) covers pnpm setup, system dependencies, running the built CLI from another directory and updates.
 
-This checkout builds the **Niwa Labs Ncode 0.1.4** source fork. The [source status](docs/open-source-status.md#version-and-evidence-baseline) lists its upstream base and embedded tools.
+This checkout builds the **Niwa Labs Ncode** source fork. The [source status](docs/open-source-status.md#version-and-evidence-baseline) lists its upstream MCode base and embedded tools.
 
 ## Documentation and contributing
 
 - [Installation and account profiles](docs/installation.md)
-- [Architecture](docs/architecture.md)
+- [Architecture](docs/architecture.md) · [Technical Report (PDF)](docs/MiniMax_Code_Technical_Report.pdf)
 - [Contributing](CONTRIBUTING.md), [security reporting](SECURITY.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
 
 Use the Niwa Labs fork's issues for fork behavior. For MiniMax accounts, official installers or the desktop app, see [upstream MiniMax Code](https://github.com/MiniMax-AI/minimax-code).

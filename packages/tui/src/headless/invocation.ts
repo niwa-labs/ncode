@@ -89,10 +89,14 @@ export interface ResolvedTuiExecInvocation {
   contextMode?: McodeContextMode;
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
+  /**
+   * `--ptc` (true) or `--no-ptc` (false): the tool call mode of a Session this Run creates;
+   * config.yaml is unchanged.
+   */
+  ptc?: boolean;
   promptMode?: 'tui' | 'coding' | 'work';
   sessionId?: string;
   continueSession: boolean;
-  ptc?: boolean;
   configPath?: string;
   permission: TuiPermissionPolicy;
   timeoutMs?: number;
@@ -249,9 +253,9 @@ export async function resolveTuiExecInvocation(
     ...(contextMode === 'lightweight' ? { contextMode } : {}),
     ...(options.contextMode ? { contextStrategy: options.contextMode } : {}),
     ...(options.stages ? { stages: options.stages } : {}),
+    ...(typeof options.ptc === 'boolean' ? { ptc: options.ptc } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
     continueSession: options.continue === true,
-    ...(options.ptc ? { ptc: true } : {}),
     ...(configPath ? { configPath } : {}),
     permission,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),

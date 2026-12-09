@@ -43,7 +43,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       undefined,
       undefined,
       undefined,
-      false,
+      undefined,
       false,
       false,
       false,

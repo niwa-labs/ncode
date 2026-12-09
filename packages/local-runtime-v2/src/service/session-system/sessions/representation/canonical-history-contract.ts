@@ -12,8 +12,13 @@ export {
   publishCanonicalSnapshotFile,
   readVerifiedCanonicalSnapshot,
   selectCanonicalHistorySource,
-  streamCanonicalHistoryFile,
 } from '../../../../infra/file/canonical-history.js';
+// Runtime-internal streaming primitives; the package subpath above stays unchanged.
+export {
+  copyCanonicalHistorySnapshotFile,
+  streamCanonicalHistoryFile,
+  verifyCanonicalHistorySnapshotFile,
+} from '../../../../infra/file/canonical-history-stream.js';
 
 export interface CanonicalHistoryFileAdapter {
   /** Existence-only migration probe; callers still validate records before using them. */
@@ -21,11 +26,6 @@ export interface CanonicalHistoryFileAdapter {
   readTarget(path: string): Promise<readonly CanonicalHistoryEnvelope[] | undefined>;
   readTargetStrict(path: string): Promise<readonly CanonicalHistoryEnvelope[] | undefined>;
   readActive(path: string): Promise<readonly CanonicalHistoryEnvelope[]>;
-  /** Internal index read: fresh source bytes and their strictly decoded, immutable records. */
-  readActiveWithBytes?(path: string): Promise<{
-    readonly records: readonly CanonicalHistoryEnvelope[];
-    readonly bytes: Buffer;
-  }>;
   readActiveStrict(path: string): Promise<readonly CanonicalHistoryEnvelope[]>;
   readEnvelopesStrict(path: string): Promise<readonly CanonicalHistoryEnvelope[]>;
   readStrict(path: string): Promise<readonly CanonicalHistoryEnvelope[]>;
@@ -45,4 +45,6 @@ export interface CanonicalHistoryFileAdapter {
     snapshotPath: string,
     records: readonly CanonicalHistoryEnvelope[],
   ): Promise<'published' | 'already-exists'>;
+  /** Drops the decoded records kept for a file; the next read decodes the whole file again. */
+  forget?(path: string): void;
 }

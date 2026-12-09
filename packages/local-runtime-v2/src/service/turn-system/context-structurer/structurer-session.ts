@@ -22,7 +22,7 @@ import type {
   ContextRewriteTopology,
 } from '@mavis/context-projection';
 import { createLogger } from '@mavis/logging';
-import { CHECKPOINT_SYSTEM_PROMPT } from '../compaction/algorithm/checkpoint-protocol.js';
+import { CHECKPOINT_SYSTEM_PROMPT } from '@mavis/harness/compaction';
 
 import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
 import type { ContextStructurerConfig, StructurerEffort } from './config.js';

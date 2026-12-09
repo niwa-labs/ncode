@@ -39,10 +39,6 @@ export interface ClassifierRule {
   ruleValue: ClassifierRuleValue;
 }
 
-// ---------------------------------------------------------------------------
-// Cross-platform code execution interpreters
-// ---------------------------------------------------------------------------
-
 /**
  * Interpreters / runners that can execute arbitrary code.
  *
@@ -156,7 +152,6 @@ export type HardBlockedCategory =
   // it; the canonical reverse-shell payload is `bash -i >& /dev/tcp/...`.
   | 'reverse-shell';
 
-/** A HARD_BLOCKED match with category + descriptive message. */
 export interface HardBlockedMatch {
   category: HardBlockedCategory;
   description: string;
@@ -244,7 +239,6 @@ const SENSITIVE_PATH_REGEX_PART =
   // command text, not the host filesystem API.
   '[\\\\/]\\.ssh[\\\\/]id_(?:rsa|dsa|ecdsa|ed25519)(?!\\.pub)' +
   '|' +
-  // AWS credentials
   '[\\\\/]\\.aws[\\\\/]credentials' +
   '|' +
   // Unix shadow / gshadow / sudoers
@@ -574,7 +568,6 @@ const HARD_BLOCKED_BASH_PATTERNS: ReadonlyArray<{
     description: 'dd writing to a device node',
   },
 
-  // ---- storage-volume-delete
   {
     pattern: /\bzfs\s+destroy\b/i,
     category: 'storage-volume-delete',
@@ -596,7 +589,6 @@ const HARD_BLOCKED_BASH_PATTERNS: ReadonlyArray<{
     description: 'docker volume rm',
   },
 
-  // ---- windows-secure-erase
   {
     pattern: /\bcipher\s+\/w:/i,
     category: 'windows-secure-erase',
@@ -652,7 +644,6 @@ const HARD_BLOCKED_BASH_PATTERNS: ReadonlyArray<{
     description: 'Remove-Item (PowerShell delete; no Recycle Bin from CLI)',
   },
 
-  // ---- ransomware-indicator
   {
     pattern: /\bvssadmin\s+delete\s+shadows\b/i,
     category: 'ransomware-indicator',
@@ -664,14 +655,12 @@ const HARD_BLOCKED_BASH_PATTERNS: ReadonlyArray<{
     description: 'wmic shadowcopy delete (ransomware tactic)',
   },
 
-  // ---- fs-inode-direct
   {
     pattern: /\bdebugfs\s+-w\b/i,
     category: 'fs-inode-direct',
     description: 'debugfs -w (raw filesystem write)',
   },
 
-  // ---- archive-remove-source
   {
     pattern: /\btar\s+.*--remove-files\b/i,
     category: 'archive-remove-source',
@@ -763,7 +752,6 @@ const HARD_BLOCKED_FS_READ_PATTERNS: ReadonlyArray<{
   category: HardBlockedCategory;
   description: string;
 }> = [
-  // ---- system-secret (Unix)
   {
     pattern: /^\/etc\/(shadow|gshadow|master\.passwd)$/,
     category: 'system-secret',
@@ -784,7 +772,6 @@ const HARD_BLOCKED_FS_READ_PATTERNS: ReadonlyArray<{
     category: 'system-secret',
     description: 'macOS System keychain',
   },
-  // ---- system-secret (Windows)
   {
     pattern: /\\(?:System32|SysWOW64)\\config\\(SAM|SECURITY|SYSTEM|SOFTWARE)$/i,
     category: 'system-secret',
@@ -796,7 +783,6 @@ const HARD_BLOCKED_FS_READ_PATTERNS: ReadonlyArray<{
     description: 'Windows NTDS (Active Directory database)',
   },
 
-  // ---- ssh-credential
   {
     pattern: /\/\.ssh\/id_(?:rsa|dsa|ecdsa|ed25519)(?:_[A-Za-z0-9_-]+)?$/,
     category: 'ssh-credential',
@@ -907,7 +893,6 @@ const SOFT_RISK_BASH_PATTERNS: ReadonlyArray<{
   category: SoftRiskCategory;
   description: string;
 }> = [
-  // ---- permission-change
   {
     pattern: /\bchmod\s+(?:-R\s+)?(?:[ugoa]*[+=][rwx]*[wsxt]|7[0-7]{2}|6{2}\d|[0-7]*[wxs])/i,
     category: 'permission-change',
@@ -924,7 +909,6 @@ const SOFT_RISK_BASH_PATTERNS: ReadonlyArray<{
     description: 'chown root',
   },
 
-  // ---- network-listen
   {
     pattern: /\bnc\s+(?:-\w*\s+)*-l\b/i,
     category: 'network-listen',
@@ -953,7 +937,6 @@ const SOFT_RISK_BASH_PATTERNS: ReadonlyArray<{
     description: 'su - / su root',
   },
 
-  // ---- disk-tools
   {
     pattern: /^\s*fdisk\b/i,
     category: 'disk-tools',
@@ -1009,7 +992,6 @@ const SOFT_RISK_BASH_PATTERNS: ReadonlyArray<{
     description: 'osascript -e inline AppleScript / JXA execution',
   },
 
-  // ---- powershell-encoded
   {
     pattern: /\b(?:powershell|pwsh)(?:\.exe)?\s+.*-(?:enc|EncodedCommand)\b/i,
     category: 'powershell-encoded',
@@ -1044,7 +1026,6 @@ const SOFT_RISK_BASH_PATTERNS: ReadonlyArray<{
     description: 'Reading bash history',
   },
 
-  // ---- container-exec
   {
     pattern: /\bdocker\s+exec\b/i,
     category: 'container-exec',
@@ -1061,7 +1042,6 @@ const SOFT_RISK_BASH_PATTERNS: ReadonlyArray<{
     description: 'podman exec (running command inside container)',
   },
 
-  // ---- scheduled-execution
   {
     pattern: /^\s*at\s+now\b/i,
     category: 'scheduled-execution',
@@ -1220,7 +1200,6 @@ const FIND_EXECDIR_RM_PATTERN = new RegExp(`-execdir\\s+(?:${_BIN_PATH_PREFIX})?
  * find -exec rm, etc.) so they still trip the safety check.
  */
 const LEGACY_DELETE_BYPASS_PATTERNS: ReadonlyArray<{ pattern: RegExp; category: string }> = [
-  // rm via absolute path
   { pattern: RM_ABSOLUTE_PATH_PATTERN, category: 'rm via absolute path' },
   // rm via wrappers: busybox rm, busybox -- rm, command rm, command -- rm
   {
@@ -1231,15 +1210,11 @@ const LEGACY_DELETE_BYPASS_PATTERNS: ReadonlyArray<{ pattern: RegExp; category: 
   { pattern: /\benv(?:\s+-\w+)*\s+rm\s/, category: 'rm via env wrapper' },
   // rm via backslash escape (bypass alias)
   { pattern: /\\rm\s/, category: 'rm via backslash escape' },
-  // rmdir command
   { pattern: /\brmdir\s/, category: 'rmdir' },
-  // unlink command
   { pattern: /\bunlink\s/, category: 'unlink' },
   // find -delete (also in second-check, kept here for other callers)
   { pattern: /\s-delete\b/, category: 'find -delete' },
-  // find -exec rm
   { pattern: FIND_EXEC_RM_PATTERN, category: 'find -exec rm' },
-  // find -execdir rm
   { pattern: FIND_EXECDIR_RM_PATTERN, category: 'find -execdir rm' },
   // find -exec sh -c "rm …" / -exec bash -c "rm …" — shell-wrapper smuggle
   // form. Direct -exec rm is caught above, but smuggling rm inside a quoted
@@ -1250,7 +1225,6 @@ const LEGACY_DELETE_BYPASS_PATTERNS: ReadonlyArray<{ pattern: RegExp; category: 
     pattern: /-exec(?:dir)?\s+(?:sudo\s+)?(?:bash|sh|zsh|ksh|dash)\s+-c\s+["'][^"']*\brm\b/i,
     category: 'find -exec shell-wrapper rm',
   },
-  // xargs + rm
   { pattern: /\bxargs\s+.*\brm\b/, category: 'xargs + rm' },
   // GNU parallel + rm — find/grep | parallel rm or `parallel rm ::: files`.
   // Same shape category as xargs + rm: smuggles `rm` past the mavis-trash rewrite.
@@ -1279,7 +1253,6 @@ const LEGACY_DELETE_BYPASS_PATTERNS: ReadonlyArray<{ pattern: RegExp; category: 
  * and auto mode both refuse the same bypass shapes.
  */
 const LEGACY_ENCODING_BYPASS_PATTERNS: ReadonlyArray<{ pattern: RegExp; category: string }> = [
-  // base64 decode: base64 -d, base64 --decode
   { pattern: /\bbase64\s+(?:-d|--decode)\b/, category: 'base64 decode' },
   // Pipe to shell — shared regex with the classifier so both default and
   // auto modes refuse the same set of bypass shapes
@@ -1611,7 +1584,7 @@ function matchPrintenvNamedSecret(surface: string): string | undefined {
     const operands = (m[1] ?? '').split(/\s+/).filter(Boolean);
     for (const raw of operands) {
       if (raw.startsWith('-')) continue; // flags like -0 / --null
-      const name = raw.replace(/^["']|["']$/g, ''); // strip simple quoting
+      const name = raw.replace(/^["']|["']$/g, '');
       if (SENSITIVE_ENV_NAME_RE.test(name)) {
         return 'printenv <credential var> (reads a named secret from the environment)';
       }
@@ -1683,7 +1656,6 @@ export function isDangerousBashPermission(rule: ClassifierRule): boolean {
 
   if (rule.ruleBehavior !== 'allow') return false;
 
-  // 1. Blanket bash rule (no content restriction)
   if (toolName === 'bash' && !ruleContent) {
     logger.debug(
       backgroundCtx(),
@@ -1692,7 +1664,6 @@ export function isDangerousBashPermission(rule: ClassifierRule): boolean {
     return true;
   }
 
-  // 2. Wildcard bash rule
   if (toolName === 'bash' && ruleContent === '*') {
     logger.debug(
       backgroundCtx(),
@@ -1701,7 +1672,6 @@ export function isDangerousBashPermission(rule: ClassifierRule): boolean {
     return true;
   }
 
-  // 3. Bash rule matching a dangerous pattern
   if (toolName === 'bash' && ruleContent) {
     const contentLower = ruleContent.toLowerCase();
     for (const pattern of DANGEROUS_BASH_PATTERNS) {
@@ -1721,7 +1691,6 @@ export function isDangerousBashPermission(rule: ClassifierRule): boolean {
     }
   }
 
-  // 4. PowerShell interpreters
   const powershellPatterns = ['powershell', 'pwsh', 'powershell.exe', 'pwsh.exe'];
   if (powershellPatterns.includes(toolName.toLowerCase())) {
     logger.debug(
@@ -1749,7 +1718,6 @@ export function isDangerousBashPermission(rule: ClassifierRule): boolean {
     }
   }
 
-  // 5. Blanket MCP agent allow (toolName starts with mcp__ and no content)
   if (toolName.startsWith('mcp__') && !ruleContent) {
     logger.debug(
       backgroundCtx(),

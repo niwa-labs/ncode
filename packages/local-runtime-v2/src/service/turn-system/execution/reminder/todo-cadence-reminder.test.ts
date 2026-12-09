@@ -12,17 +12,19 @@ import { describe, expect, it } from 'vitest';
 import {
   formatTodoCadenceReminderContent,
   validateCanonicalHistoryMessages,
-} from '../../agent-host/history/canonical-history-validation.js';
-import { buildCheckpointMessage } from '../../compaction/algorithm/checkpoint-format.js';
-import { projectTodoHistory } from '../../compaction/algorithm/todo-cadence.js';
+} from '@mavis/harness';
 import {
-  appendCompactionState,
-  readCompactionCompatibility,
+  ContextUsageAnchorState,
   TODO_CADENCE_INTERVAL,
+  appendCompactionState,
+  buildCheckpointMessage,
+  projectTodoHistory,
+  readCompactionCompatibility,
+} from '@mavis/harness/compaction';
+import {
   TODO_REMINDER_CADENCE_INTERVAL,
   TODO_REMINDER_MAX_USER_MESSAGES,
-} from '../../compaction/compat.js';
-import { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+} from '../../../../../../harness/src/compaction/compat.js';
 import { createTodoCadenceReminderHook } from './todo-cadence-reminder.js';
 
 const MODEL = {

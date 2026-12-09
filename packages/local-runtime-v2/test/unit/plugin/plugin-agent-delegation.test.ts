@@ -3,10 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { PluginAgentRuntimeDefinition, PluginAgentsRegistry } from '@mavis/agent-tools/desktop';
 import { resolveLocalTaskAgentTarget } from '../../../../local-runtime/src/api/local-task-subagents.js';
 import { substitutePluginTokens } from '../../../src/application/session/task-agent-binding-capture.js';
-import {
-  createPluginAgentRoster,
-  type AgentHostTurnPluginAgent,
-} from '../../../src/service/turn-system/agent-host/assembly/turn-capability-lifecycle.js';
+import { createPluginAgentRoster, type AgentHostTurnPluginAgent } from '@mavis/harness';
 
 function rosterAgent(overrides: Partial<AgentHostTurnPluginAgent> = {}): AgentHostTurnPluginAgent {
   const scopedName = overrides.scopedName ?? 'team-tools:reviewer';

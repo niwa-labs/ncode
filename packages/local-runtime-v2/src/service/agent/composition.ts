@@ -10,14 +10,15 @@ import { createAgentRuntimeOwner, type AgentRuntimeOwner } from './initialize.js
 import { BuiltinAgentCatalog } from './builtin/catalog.js';
 import type { LegacyCustomAgentMaterializationEvent } from './application/agent.service.js';
 import type { LegacyIdentityDetachEvent } from './application/_migration-legacy-identity-detach.js';
+import type { BuiltinAgentConfigRepairEvent } from './application/config/builtin-canonical-files.js';
 import {
   importLegacyAgents,
   isLegacyAgentTargetBootstrapEligible,
   type LegacyAgentTimestampRecovery,
-} from './storage/_migration-legacy-agents.js';
+} from './storage/legacy-migration/_migration-legacy-agents.js';
 import { AgentFiles } from './storage/agent-files.js';
 import type { AgentConfigError } from './storage/canonical-agent-config.js';
-import { LegacyAgentBootstrapImportReceipt } from './storage/legacy-agent-bootstrap-receipt.js';
+import { LegacyAgentBootstrapImportReceipt } from './storage/legacy-migration/legacy-agent-bootstrap-receipt.js';
 
 export type { AgentRuntimeOwner } from './initialize.js';
 
@@ -160,7 +161,11 @@ export interface RuntimeAgentCompositionOptions {
   readonly dataDir: string;
   readonly nowMs?: () => number;
   readonly facts: AgentSystemFactCallbacks;
-  /** Cross-process cutover lock shared with the legacy migration. */
+  /**
+   * Runs the cutover under the cross-process lock over the dataDir's Agent
+   * storage. The runtime calls the composition while it holds the startup
+   * migration lock, so its implementation only hands out the storage scope.
+   */
   readonly withAgentStorageLock: <T>(
     operation: (scope: AgentStorageLockScope) => T | PromiseLike<T>,
   ) => Promise<T>;
@@ -296,6 +301,7 @@ export async function createRuntimeAgentComposition(
         ...(options.reportLegacyCustomMaterialization
           ? { reportLegacyCustomMaterialization: options.reportLegacyCustomMaterialization }
           : {}),
+        reportBuiltinConfigRepair: reportBuiltinAgentConfigRepair,
       });
       emit(progress.phase, 'completed');
       progress.phase = 'builtin_seed';
@@ -550,6 +556,77 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Builtin source repair runs in both startup passes and is the only trace of a
+ * user's archived edits; a startup reload is the only trace that non-model
+ * edits were replaced by the bundled content. A use-time reseed is the only trace that another
+ * process deleted a Builtin file while this runtime was running. A skipped repair
+ * records that a file judged corrupted was fixed or deleted before it was archived.
+ * Bunny's use-time repair of its corrupted file logs the same archive, skip and
+ * failure events with `trigger: 'use_time'`; startup events carry no trigger.
+ * Fields stay bounded: the archive is named by file name only, and no dataDir path or
+ * prompt content reaches runtime logs.
+ */
+function reportBuiltinAgentConfigRepair(event: BuiltinAgentConfigRepairEvent): void {
+  if (event.kind === 'reloaded') {
+    logger.info(
+      {
+        event: 'builtin_agent_config_reloaded',
+        agent_name: event.agentName,
+        model_kept: event.modelKept,
+      },
+      'V2 Builtin Agent config reloaded to the bundled content',
+    );
+    return;
+  }
+  if (event.kind === 'reseeded') {
+    logger.warn(
+      {
+        event: 'builtin_agent_config_reseeded',
+        agent_name: event.agentName,
+        trigger: event.trigger,
+      },
+      'V2 Builtin Agent config reseeded after it went missing',
+    );
+    return;
+  }
+  if (event.kind === 'archived') {
+    logger.warn(
+      {
+        event: 'builtin_agent_config_archived',
+        agent_name: event.agentName,
+        error_code: event.errorCode,
+        archive_file: event.archiveFile,
+        ...(event.trigger ? { trigger: event.trigger } : {}),
+      },
+      'V2 Builtin Agent config archived before repair',
+    );
+    return;
+  }
+  if (event.kind === 'repair_skipped') {
+    logger.info(
+      {
+        event: 'builtin_agent_config_repair_skipped',
+        agent_name: event.agentName,
+        error_code: event.errorCode,
+        reason: event.reason,
+        ...(event.trigger ? { trigger: event.trigger } : {}),
+      },
+      'V2 Builtin Agent config repair skipped; the file was fixed or deleted before it ran',
+    );
+    return;
+  }
+  logger.error(
+    {
+      event: 'builtin_agent_config_repair_failed',
+      agent_name: event.agentName,
+      error_code: event.errorCode,
+      stage: event.stage,
+      ...(event.trigger ? { trigger: event.trigger } : {}),
+    },
+    'V2 Builtin Agent config repair failed',
+  );
+}
 function reportBuiltinNameConflictConfigDiagnostic(
   report: ((event: LegacyCustomAgentMaterializationEvent) => void) | undefined,
   agentName: string,

@@ -68,7 +68,7 @@ import {
   type ContextWireProjection,
   type ContextWireRecord,
 } from '@mavis/agent-core/pi-turn-runner';
-import type { CanonicalHistoryMessage } from '../agent-host/history/contracts.js';
+import type { CanonicalHistoryMessage } from '@mavis/harness/compaction';
 import { resolveHistoryProviderMode } from '../../session-system/messages/history/durable-canonical-history-provider.js';
 
 import {

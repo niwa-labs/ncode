@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner';
 
-import { createAutomaticContextCompactionHook } from '../../../src/service/turn-system/agent-host/compaction/context-compaction.js';
+import { createAutomaticContextCompactionHook } from '../../../../harness/src/agent-host/compaction/context-compaction.js';
 import type { WireCompactionBarrier, WireCompactionCheckpoint } from '../../../src/service/turn-system/compaction/context-wire.js';
 
 /**

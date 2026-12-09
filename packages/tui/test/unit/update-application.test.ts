@@ -8,6 +8,10 @@ import {
   type McodeUpdateApplicationDependencies,
 } from '../../src/update/application.js';
 import {
+  resolveMcodeStartupUpdateNotice,
+  shouldCheckMcodeUpdateOnStartup,
+} from '../../src/update/startup-notice.js';
+import {
   bindMcodeNpmCommandToRuntime,
   buildMcodePackageManagerCommand,
   classifyMcodeInstallPath,
@@ -265,55 +269,31 @@ describe('installer-owned npm runtime binding', () => {
 });
 
 describe('McodeUpdateApplication', () => {
-  it('keeps signed managed-installer check and apply behind one product intent', async () => {
-    const check = vi.fn(async () => ({
-      status: 'available' as const,
-      channel: 'stable' as const,
-      currentVersion: '1.2.3',
-      latestVersion: '1.2.4',
-      manifest: {} as never,
-    }));
-    const apply = vi.fn(async () => ({
-      ...(await check()),
-      applied: true,
-      installRoot: '/managed',
-    }));
-    const application = createApplication({
-      detectInstallSource: async () => 'managed-installer',
-      createManagedService: () => ({ check, apply }),
-    });
-
-    const plan = await application.inspect();
-
-    expect(plan).toMatchObject({
-      kind: 'available',
-      source: 'managed-installer',
-      currentVersion: '1.2.3',
-      latestVersion: '1.2.4',
-      channel: 'stable',
-    });
-    const signal = new AbortController().signal;
-    const onPhase = vi.fn();
-    await expect(application.apply(plan, { signal, onPhase })).resolves.toMatchObject({
-      applied: true,
-      message: 'NCode 1.2.4 is installed. Restart running NCode sessions to use it.',
-    });
-    expect(apply).toHaveBeenCalledWith({
-      channel: 'stable',
-      version: '1.2.4',
-      signal,
-      onPhase,
-    });
+  it.each([
+    ['DO_NOT_TRACK', '1'],
+    ['MCODE_DISABLE_TELEMETRY', 'true'],
+    ['MCODE_OFFLINE', 'yes'],
+  ] as const)('skips automatic startup update checks when %s=%s', (key, value) => {
+    expect(shouldCheckMcodeUpdateOnStartup({})).toBe(true);
+    expect(shouldCheckMcodeUpdateOnStartup({ [key]: value })).toBe(false);
+    expect(
+      resolveMcodeStartupUpdateNotice({
+        kind: 'package-manager',
+        source: 'npm-global',
+        currentVersion: '1.2.3',
+        latestVersion: '1.2.4',
+        packageTag: 'latest',
+        command: { executable: 'npm', args: ['install'], display: 'npm install' },
+      }),
+    ).toEqual({ latestVersion: '1.2.4' });
   });
 
   it('delegates global package installations to their owning package manager', async () => {
     const runPackageManager = vi.fn(async () => undefined);
-    const createManagedService = vi.fn();
     const resolveLatestPackageVersion = vi.fn(async () => '1.2.4');
     const application = createApplication(
       {
         detectInstallSource: async () => 'pnpm-global',
-        createManagedService,
         runPackageManager,
         resolveLatestPackageVersion,
       },
@@ -348,7 +328,6 @@ describe('McodeUpdateApplication', () => {
       applied: true,
       message: 'NCode 1.2.4 was installed through pnpm. Restart NCode to use the installed version.',
     });
-    expect(createManagedService).not.toHaveBeenCalled();
     expect(resolveLatestPackageVersion).toHaveBeenCalledWith('test');
     expect(runPackageManager).toHaveBeenCalledWith(plan.command, { onOutput, onPhase, signal });
     expect(onPhase).toHaveBeenNthCalledWith(1, { phase: 'installing', cancellable: false });
@@ -455,11 +434,9 @@ describe('McodeUpdateApplication', () => {
 
   it('fails closed when the installation owner cannot be identified', async () => {
     const runPackageManager = vi.fn(async () => undefined);
-    const createManagedService = vi.fn();
     const resolveLatestPackageVersion = vi.fn(async () => '9.9.9');
     const application = createApplication({
       detectInstallSource: async () => 'unsupported',
-      createManagedService,
       runPackageManager,
       resolveLatestPackageVersion,
     });
@@ -475,7 +452,6 @@ describe('McodeUpdateApplication', () => {
         '--registry https://registry.npmjs.org/',
     });
     await expect(application.apply(plan)).rejects.toThrow(/cannot be applied automatically/i);
-    expect(createManagedService).not.toHaveBeenCalled();
     expect(resolveLatestPackageVersion).not.toHaveBeenCalled();
     expect(runPackageManager).not.toHaveBeenCalled();
   });
@@ -488,18 +464,14 @@ describe('McodeUpdateApplication', () => {
   ])(
     'treats a local checkout containing a global-install marker as unsupported: %s',
     async (packageRoot) => {
-      const createManagedService = vi.fn();
       const resolveLatestPackageVersion = vi.fn(async () => '9.9.9');
       const application = createApplication({
         detectInstallSource: () =>
           detectMcodeInstallSource({
-            installRoot: '/source',
             platform: 'darwin',
             packageRoot: () => packageRoot,
             npmGlobalPrefix: async () => '/usr/local',
-            managedInstall: () => false,
           }),
-        createManagedService,
         resolveLatestPackageVersion,
       });
 
@@ -507,7 +479,6 @@ describe('McodeUpdateApplication', () => {
         kind: 'manual',
         source: 'unsupported',
       });
-      expect(createManagedService).not.toHaveBeenCalled();
       expect(resolveLatestPackageVersion).not.toHaveBeenCalled();
     },
   );
@@ -821,7 +792,6 @@ describe('MCode update install-source commands', () => {
           currentVersion: '1.2.3',
           entryFile,
           environment: {},
-          installRoot: prefix,
           prefixInstall: {
             executable: path.join(prefix, process.platform === 'win32' ? 'runtime/node/npm.cmd' : 'runtime/node/bin/npm'),
             packageName: '@minimax-ai/code',
@@ -881,7 +851,6 @@ describe('MCode update install-source commands', () => {
           currentVersion: '1.2.3',
           entryFile,
           environment: {},
-          installRoot: prefix,
           prefixInstall: {
             executable: path.join(prefix, process.platform === 'win32' ? 'runtime/node/npm.cmd' : 'runtime/node/bin/npm'),
             packageName: '@minimax-ai/code',
@@ -955,7 +924,6 @@ describe('MCode update install-source commands', () => {
           currentVersion: '1.2.3',
           entryFile,
           environment: {},
-          installRoot: prefix,
           platform: process.platform,
           prefixInstall: {
             executable: path.join(prefix, process.platform === 'win32' ? 'runtime/node/npm.cmd' : 'runtime/node/bin/npm'),
@@ -1019,7 +987,6 @@ describe('MCode update install-source commands', () => {
           currentVersion: '1.2.3',
           entryFile,
           environment: {},
-          installRoot: prefix,
           platform: process.platform,
           prefixInstall: {
             executable: path.join(prefix, process.platform === 'win32' ? 'runtime/node/npm.cmd' : 'runtime/node/bin/npm'),
@@ -1083,7 +1050,6 @@ describe('MCode update install-source commands', () => {
           currentVersion: '1.2.4',
           entryFile,
           environment: {},
-          installRoot: prefix,
           platform: process.platform,
           prefixInstall: {
             executable: path.join(prefix, process.platform === 'win32' ? 'runtime/node/npm.cmd' : 'runtime/node/bin/npm'),
@@ -1165,11 +1131,9 @@ describe('MCode update install-source commands', () => {
       expect(resolveInstalledMcodePackageVersion(entryFile)).toBe('1.2.3');
       await expect(
         detectMcodeInstallSource({
-          installRoot: temporaryRoot,
           platform: process.platform,
           packageRoot: () => packageRoot,
           prefixInstall: () => prefixInstall,
-          managedInstall: () => false,
         }),
       ).resolves.toBe('npm-prefix');
     } finally {
@@ -1442,7 +1406,7 @@ function createApplication(
   } = {},
 ): McodeUpdateApplication {
   return new McodeUpdateApplication(
-    { currentVersion: '1.2.3', installRoot: '/managed', ...options },
+    { currentVersion: '1.2.3', ...options },
     { readInstalledPackageVersion: () => '1.2.4', ...dependencies },
   );
 }

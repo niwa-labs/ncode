@@ -72,6 +72,7 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
   let checkpointCallCount = 0;
   agent.transformContext = async (messages, signal) => {
     turn.recovery.lastRequestPrepared = false;
+    turn.recovery.replaying = false;
     const request = await prepareRequest(messages, signal);
     turn.recovery.lastRequest = [...request];
     turn.recovery.lastRequestPrepared = true;
@@ -99,6 +100,7 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
     // may change it, and none runs.
     if (recovery?.replay) {
       checkpointCallCount += 1;
+      turn.recovery.replaying = true;
       return [...recovery.requestMessages];
     }
     if (turn.hooks.beforeLLM.length === 0) return messages;

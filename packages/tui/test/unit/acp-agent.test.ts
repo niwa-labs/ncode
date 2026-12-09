@@ -1251,7 +1251,7 @@ describe('MiniMax Code ACP agent', () => {
         const changed = await connection.request(acp.methods.agent.session.setConfigOption, {
           sessionId: session.sessionId,
           configId: 'model',
-          value: 'm:minimax:m3-flash:u',
+          value: 'minimax/m3-flash',
         });
         expect(changed.configOptions).toContainEqual(
           expect.objectContaining({ id: 'model', currentValue: 'minimax/m3-flash' }),
@@ -1957,6 +1957,11 @@ describe('MiniMax Code ACP agent', () => {
                 description: 'Shorten the active conversation',
                 input: { hint: '[instructions]' },
               },
+              {
+                name: 'btw',
+                description: 'Ask a side question without adding to the conversation',
+                input: { hint: '<question>' },
+              },
             ],
           },
         }),
@@ -2013,6 +2018,7 @@ describe('MiniMax Code ACP agent', () => {
                 '- /mcp [filter] — Inspect MCP capabilities and project configuration',
                 '- /usage — Show session usage',
                 '- /compact [instructions] — Shorten the active conversation',
+                '- /btw <question> — Ask a side question without adding to the conversation',
               ].join('\n'),
             },
           },
@@ -2679,6 +2685,9 @@ describe('MiniMax Code ACP agent', () => {
         authMethods: ACP_AUTH_METHODS,
         agentInfo: { name: 'minimax-code', title: 'Ncode by Niwa Labs · MiniMax Code fork', version: '1.2.3' },
         _meta: {
+          'minimax-code/profile': 'default',
+          promptQueueing: { supported: true },
+          sideQuestion: { supported: true },
           'minimax-code/extensions': {
             version: 1,
             methods: expect.arrayContaining([
@@ -7460,7 +7469,7 @@ describe('MiniMax Code ACP agent', () => {
     ]);
   });
 
-  it('falls back to the first ACP permission choice for a multi-step questionnaire', async () => {
+  it('falls back to sequential ACP permission choices for a multi-step questionnaire', async () => {
     const { runtime, emitRuntimeEvent, replyQuestionnaire, dismissQuestionnaire } = createRuntime();
     const permissionRequests: acp.RequestPermissionRequest[] = [];
     const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
@@ -7468,10 +7477,11 @@ describe('MiniMax Code ACP agent', () => {
       .client({ name: 'test-client' })
       .onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
         permissionRequests.push(params);
+        const chosen = params.options[1] ?? params.options[0]!;
         return {
           outcome: {
             outcome: 'selected',
-            optionId: 'questionnaire:questionnaire-2:fast',
+            optionId: chosen.optionId,
           },
         };
       });
@@ -7536,29 +7546,59 @@ describe('MiniMax Code ACP agent', () => {
       {
         sessionId: 'session-1',
         toolCall: {
-          toolCallId: 'questionnaire-2',
+          toolCallId: 'questionnaire-2:approach',
           title: 'Which approach?',
           kind: 'other',
           status: 'pending',
         },
         options: [
           {
-            optionId: 'questionnaire:questionnaire-2:safe',
+            optionId: 'questionnaire:questionnaire-2:approach:safe',
             name: 'Safe',
             kind: 'allow_once',
           },
           {
-            optionId: 'questionnaire:questionnaire-2:fast',
+            optionId: 'questionnaire:questionnaire-2:approach:fast',
             name: 'Fast',
             kind: 'allow_once',
           },
-          { optionId: 'questionnaire:questionnaire-2:cancel', name: 'Cancel', kind: 'reject_once' },
+          {
+            optionId: 'questionnaire:questionnaire-2:approach:cancel',
+            name: 'Cancel',
+            kind: 'reject_once',
+          },
+        ],
+      },
+      {
+        sessionId: 'session-1',
+        toolCall: {
+          toolCallId: 'questionnaire-2:depth',
+          title: 'How deep should the review go?',
+          kind: 'other',
+          status: 'pending',
+        },
+        options: [
+          {
+            optionId: 'questionnaire:questionnaire-2:depth:overview',
+            name: 'Overview',
+            kind: 'allow_once',
+          },
+          {
+            optionId: 'questionnaire:questionnaire-2:depth:deep',
+            name: 'Deep',
+            kind: 'allow_once',
+          },
+          {
+            optionId: 'questionnaire:questionnaire-2:depth:cancel',
+            name: 'Cancel',
+            kind: 'reject_once',
+          },
         ],
       },
     ]);
     expect(replyQuestionnaire).toHaveBeenCalledWith('mcode', 'questionnaire-2', [
       { stepId: 'approach', selectedOptionIds: ['fast'] },
-      { stepId: 'depth', skipped: true },
+      { stepId: 'depth', selectedOptionIds: ['deep'] },
     ]);
     expect(dismissQuestionnaire).not.toHaveBeenCalled();
   });
@@ -8449,7 +8489,7 @@ describe('MiniMax Code ACP agent', () => {
         connection.request(acp.methods.agent.session.setConfigOption, {
           sessionId: session.sessionId,
           configId: 'model',
-          value: 'm:minimax:m3:v:',
+          value: 'minimax/m3#none-thinking',
         }),
       ).resolves.toEqual(expect.objectContaining({ configOptions: expect.any(Array) }));
       await connection.request(acp.methods.agent.session.prompt, {

@@ -149,7 +149,7 @@ describe('acp contract: --profile reaches the runtime creation options', () => {
     const error = await parse(program, ['node', 'mcode', 'acp', '--profile', 'cedar']);
     expect(error).toBeUndefined();
     expect(runAcp).toHaveBeenCalledOnce();
-    expect(runAcp).toHaveBeenCalledWith(undefined, undefined, 'cedar', false, false, false, false, undefined, undefined);
+    expect(runAcp).toHaveBeenCalledWith(undefined, undefined, undefined, 'cedar');
   });
 
   it('runTuiAcpCommand forwards the profile into createTuiRuntime options', async () => {
@@ -177,6 +177,7 @@ describe('acp contract: --profile reaches the runtime creation options', () => {
         shutdownRuntime: shutdownRuntime as never,
         serve: async () => undefined,
       },
+      undefined,
       undefined,
       undefined,
       'cedar',
@@ -262,7 +263,7 @@ describe('--no-daemon flag: contracts translate daemon=false into noDaemon=true'
     const program = buildProgram({ launchTui: vi.fn(async () => undefined), runAcp });
     const error = await parse(program, ['node', 'mcode', 'acp', '--no-daemon']);
     expect(error).toBeUndefined();
-    expect(runAcp).toHaveBeenCalledWith(undefined, undefined, undefined, true, false, false, false, undefined, undefined);
+    expect(runAcp).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, true, false, false, undefined, undefined);
   });
 
   it('acp: runTuiAcpCommand forwards noDaemon into createTuiRuntime options', async () => {
@@ -288,6 +289,7 @@ describe('--no-daemon flag: contracts translate daemon=false into noDaemon=true'
         shutdownRuntime: vi.fn(async () => undefined) as never,
         serve: async () => undefined,
       },
+      undefined,
       undefined,
       undefined,
       undefined,

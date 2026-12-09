@@ -2,6 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import {
+  activeHistoryGeneration,
+  canonicalHistoryMessage,
+  canonicalRecord,
+  semanticHistoryRevision,
+  type HistoryGenerationMarker,
+} from '@mavis/harness';
 import { entryDraftSizeBytes } from '@mavis/storage-worker';
 import { createLogger } from '@mavis/logging';
 // R5: the chunked full-state seed protocol (history.v2.seed.begin/chunk/commit)
@@ -101,17 +108,32 @@ import {
   appendEnvelopes,
   assertChange,
   buildCanonicalEnvelope,
+  hasTrailingPendingRunCode,
+  markHistoryArtifact,
   normalizeHistoryMessage,
   replacementEnvelopes,
+  resetEnvelope,
   withCheckpointSystemBaseline,
+  withoutHistoryArtifact,
   safeCompactionId,
   type HistorySnapshotTransform,
   type SessionCanonicalHistoryChange,
   type SessionCanonicalHistoryCommit,
   type SessionCanonicalHistoryCompactionChange,
+  type SessionCanonicalHistoryRepair,
+  type SessionCanonicalHistoryRepairOptions,
+  type SessionCanonicalHistoryReset,
   type SessionCanonicalHistorySnapshot,
+  type SessionCanonicalSegmentSnapshot,
   type SessionSystemCanonicalHistoryProvider,
 } from './canonical-history-provider.js';
+import { repairCorruptedCanonicalHistory } from './mutation/canonical-history-repair.js';
+import {
+  resetCanonicalHistory,
+  restoreCanonicalHistoryResetBackup,
+} from './mutation/canonical-history-reset.js';
+import { readSegmentId } from './segment/segment-prefix.js';
+import { segmentReplacementEnvelopes } from './segment/segment-replacement.js';
 import { isUserMessageId } from '../../shared/user-message-id.js';
 import {
   createSessionHistoryIoLane,
@@ -500,6 +522,7 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
   >();
   /** Last enqueued entry id per session — the `parentId` of the next entry. */
   const lastEntryIds = new Map<string, string>();
+  let beforeSettledRead: ((sessionId: string) => Promise<void>) | undefined;
 
   // W1 (architecture §3.2): the durable side of the continuous jsonl
   // publisher. Every method runs with the session history I/O lane already
@@ -598,9 +621,24 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
   ): DurableSessionSystemCanonicalHistoryProvider {
     return {
       withSnapshotTransform: (next) => view(next),
-      read: (sessionId) => ioLane.run(sessionId, () => readSettled(sessionId, transform)),
+      bindBeforeSettledRead: (hook) => {
+        beforeSettledRead = hook;
+      },
+      read: async (sessionId) => {
+        if (
+          beforeSettledRead &&
+          (await ioLane.run(sessionId, async () => {
+            const state = await ensureState(sessionId, 'resolve');
+            return hasTrailingPendingRunCode(state.envelopes);
+          }))
+        ) {
+          await beforeSettledRead(sessionId);
+        }
+        return ioLane.run(sessionId, () => readSettled(sessionId, transform));
+      },
       readActive: (sessionId) => ioLane.run(sessionId, () => readActive(sessionId, transform)),
       inspectActive: (sessionId) => ioLane.run(sessionId, () => inspectActive(sessionId, transform)),
+      readSegment: (sessionId) => ioLane.run(sessionId, () => readSegment(sessionId)),
       initialize: (sessionId) =>
         ioLane.run(sessionId, async () => {
           await ensureState(sessionId, 'allocate');
@@ -611,12 +649,119 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
       append: (change) => ioLane.run(change.sessionId, () => append(change, transform)),
       replace: (change) => ioLane.run(change.sessionId, () => replace(change, transform)),
       compact: (change) => ioLane.run(change.sessionId, () => compact(change, transform)),
+      repairCorrupted: (sessionId, repairOptions) =>
+        ioLane.run(sessionId, () => repairCorrupted(sessionId, repairOptions)),
+      resetActive: (sessionId, input) => ioLane.run(sessionId, () => resetActive(sessionId, input)),
+      restoreResetBackup: (sessionId, backupFile) =>
+        ioLane.run(sessionId, () => restoreResetBackup(sessionId, backupFile)),
       adoptFromFiles: (sessionId, adoptOptions) =>
         ioLane.run(sessionId, () => adoptFromFiles(sessionId, adoptOptions)),
       publishDurableStateToFiles: (sessionId) =>
         ioLane.run(sessionId, () => publishDurableStateToFiles(sessionId)),
       ...(publisher ? { publisher } : {}),
     };
+  }
+
+  async function readSegment(sessionId: string): Promise<SessionCanonicalSegmentSnapshot> {
+    const state = await ensureState(sessionId, 'resolve');
+    return {
+      segmentId: readSegmentId(state.envelopes),
+      generation: activeHistoryGeneration(state.envelopes),
+      records: state.envelopes.map(({ message_id, turn_id, message }) => ({
+        message_id,
+        turn_id,
+        message,
+      })),
+    };
+  }
+
+  async function ensureSessionPaths(sessionId: string) {
+    const session = await options.sessions.get(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    return locations.ensure(session);
+  }
+
+  async function repairCorrupted(
+    sessionId: string,
+    repairOptions?: SessionCanonicalHistoryRepairOptions,
+  ): Promise<SessionCanonicalHistoryRepair | undefined> {
+    const repaired = await repairCorruptedCanonicalHistory(
+      {
+        files,
+        paths: () => ensureSessionPaths(sessionId),
+        read: () => readSettled(sessionId),
+        notify: () => options.activity?.notify(sessionId),
+      },
+      repairOptions,
+    );
+    if (!repaired) return undefined;
+    states.delete(sessionId);
+    const paths = await ensureSessionPaths(sessionId);
+    const records = await files.readStrict(paths.messages);
+    const state = createState(createEmptyFold());
+    states.set(sessionId, state);
+    await enqueueFullState(state, sessionId, records, 'repair');
+    await flushDurability();
+    options.activity?.notify(sessionId);
+    publisher?.notify(sessionId);
+    return repaired;
+  }
+
+  async function resetActive(
+    sessionId: string,
+    input: { readonly resetId: string; readonly turnId: string; readonly header: unknown },
+  ): Promise<SessionCanonicalHistoryReset> {
+    const paths = await ensureSessionPaths(sessionId);
+    let loadedState: SessionState | undefined;
+    try {
+      loadedState = await ensureState(sessionId, 'resolve');
+      await files.replaceActive(paths.messages, loadedState.envelopes);
+    } catch {
+      // A corrupted history resets from its raw bytes without parsing (context reset spec 5.1, 5.3).
+    }
+    const result = await resetCanonicalHistory(
+      {
+        files,
+        paths: async () => paths,
+        notify: () => options.activity?.notify(sessionId),
+      },
+      resetEnvelope(input),
+    );
+    const committed = await files.readActiveStrict(paths.messages);
+    const state = loadedState ?? createState(createEmptyFold());
+    states.set(sessionId, state);
+    const payload: ReplaceAllEvent = {
+      kind: EVENT_REPLACE_ALL,
+      sessionId,
+      envelopes: committed,
+      generation: Math.max(state.fold.generation + 1, result.generation),
+    };
+    await writeSessionEntry(state, sessionId, {
+      id: replaceAllEntryId(sessionId, payload.generation, committed),
+      kind: EVENT_REPLACE_ALL,
+      payload,
+    });
+    await flushDurability();
+    options.activity?.notify(sessionId);
+    publisher?.notify(sessionId);
+    return result;
+  }
+
+  async function restoreResetBackup(sessionId: string, backupFile: string): Promise<void> {
+    await restoreCanonicalHistoryResetBackup(
+      {
+        files,
+        paths: () => ensureSessionPaths(sessionId),
+        notify: () => options.activity?.notify(sessionId),
+      },
+      backupFile,
+    );
+    states.delete(sessionId);
+    try {
+      await adoptFromFiles(sessionId, { freshBaseline: true });
+    } catch {
+      // If the restored backup was itself corrupted, leave the file bytes intact for recovery.
+    }
   }
 
   // -- reads -----------------------------------------------------------------
@@ -922,6 +1067,57 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
     // 2026-11-07, mvs_70b7f22 — an already-compacted window resolves an
     // inverted seq range) all refuse BEFORE the start event, never as a
     // poisoned replace already sitting in the log.
+    if (change.method === 'llm_segment_checkpoint') {
+      const baseGeneration = Math.max(
+        state.fold.generation,
+        activeHistoryGeneration(state.envelopes),
+      );
+      const compactionId = safeCompactionId(change.compactionId);
+      const revision = semanticHistoryRevision(state.envelopes);
+      const replacement = segmentReplacementEnvelopes(change, state.envelopes, {
+        create: (message, index) =>
+          canonicalRecord({
+            change,
+            message,
+            turnId: `${change.turnId}:compaction`,
+            index,
+          }) as CanonicalHistoryEnvelope,
+        keep: (source) => withoutHistoryArtifact(source),
+        roleOf: (message) => canonicalHistoryMessage(message).role,
+      });
+      const marker: HistoryGenerationMarker = {
+        schemaVersion: 1,
+        generation: baseGeneration + 1,
+        producedBy: 'llm_checkpoint',
+        parentSnapshot: { generation: baseGeneration, compactionId, revision },
+      };
+      const marked = markHistoryArtifact(replacement, marker);
+      const paths = await ensureSessionPaths(change.sessionId);
+      await files.publishSnapshot(
+        join(
+          paths.snapshots,
+          `g${String(baseGeneration).padStart(12, '0')}--${compactionId}.jsonl`,
+        ),
+        state.envelopes,
+      );
+      const payload: ReplaceAllEvent = {
+        kind: EVENT_REPLACE_ALL,
+        sessionId: change.sessionId,
+        envelopes: marked,
+        generation: baseGeneration + 1,
+      };
+      await writeSessionEntry(state, change.sessionId, {
+        id: replaceAllEntryId(change.sessionId, payload.generation, marked),
+        kind: EVENT_REPLACE_ALL,
+        payload,
+      });
+      await flushDurability();
+      const backend = await options.storage.backendForRead(change.sessionId);
+      if (backend) await writeFoldCheckpoint(change.sessionId, state.fold, backend);
+      options.activity?.notify(change.sessionId);
+      publisher?.notify(change.sessionId);
+      return { ...snapshotActive(state, transform), generation: state.fold.generation };
+    }
     const plan = planCompactionEvents(change, state);
     const baseGeneration = state.fold.generation;
     const compactionId = plan.compactionId;
@@ -1700,7 +1896,7 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
    * caught up between the plan and the commit) is impossible by construction.
    */
   function planCompactionEvents(
-    change: SessionCanonicalHistoryCompactionChange,
+    change: Exclude<SessionCanonicalHistoryCompactionChange, { readonly method: 'llm_segment_checkpoint' }>,
     state: SessionState,
   ): {
     readonly compactionId: string;
@@ -2481,8 +2677,8 @@ export function wrapSessionHistoryMutationForDurable(
   mutation: SessionHistoryMutationCapability,
   durable: DurableSessionSystemCanonicalHistoryProvider,
 ): SessionHistoryMutationCapability {
-  const readSnapshotRecords = mutation.readSnapshotRecords?.bind(mutation);
-  const readFrozen = mutation.readFrozen?.bind(mutation);
+  const readSnapshotRecords = mutation.readSnapshotRecords.bind(mutation);
+  const readFrozen = mutation.readFrozen.bind(mutation);
   const settleTurnTail = mutation.settleTurnTail?.bind(mutation);
   const closeReleasedToolRound = mutation.closeReleasedToolRound?.bind(mutation);
   const retractTurn = mutation.retractTurn?.bind(mutation);
@@ -2515,28 +2711,25 @@ export function wrapSessionHistoryMutationForDurable(
     });
   };
   return {
+    compactionBarrier: mutation.compactionBarrier,
     // Fork/rewind boundary probes are mutation planning too. With continuous
     // publication disabled, a plain file read would see an empty/stale view.
     read: async (sessionId) => {
       await publishBefore(sessionId);
       return mutation.read(sessionId);
     },
-    ...(readSnapshotRecords
-      ? {
-          readSnapshotRecords: async (sessionId, snapshot) => {
-            await publishBefore(sessionId);
-            return readSnapshotRecords(sessionId, snapshot);
-          },
-        }
-      : {}),
-    ...(readFrozen
-      ? {
-          readFrozen: async (sessionId, fn, signal) => {
-            await publishBefore(sessionId);
-            return readFrozen(sessionId, fn, signal);
-          },
-        }
-      : {}),
+    readSnapshotRecords: async (sessionId, snapshot) => {
+      await publishBefore(sessionId);
+      return readSnapshotRecords(sessionId, snapshot);
+    },
+    readFrozen: async (sessionId, fn, signal) => {
+      await publishBefore(sessionId);
+      return readFrozen(sessionId, fn, signal);
+    },
+    stageUnpersisted: async (input) => {
+      if (input.snapshots.length > 0) await publishBefore(input.source.sessionId);
+      return mutation.stageUnpersisted(input);
+    },
     ...(settleTurnTail
       ? {
           settleTurnTail: async (input) => {

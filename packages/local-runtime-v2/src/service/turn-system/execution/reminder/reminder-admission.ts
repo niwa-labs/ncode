@@ -2,8 +2,10 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner';
 import { resolveCompactionTokenBudget } from '@mavis/context-manager';
 
-import { createAutomaticFootprintMeasurer } from '../../compaction/automatic-context-compactor.js';
-import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+import {
+  createAutomaticFootprintMeasurer,
+  type ContextUsageAnchorState,
+} from '@mavis/harness/compaction';
 
 export function fitsReminderInFinalRequest(
   input: PiBeforeLlmCallHookInput,

@@ -6,7 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { LocalTurnPermissionGate } from '../../../src/service/turn-system/agent-host/runner/policy/local-turn-permission-gate.js';
+import { LocalTurnPermissionGate } from '../../../../harness/src/agent-host/runner/policy/local-turn-permission-gate.js';
 
 type Reply = 'allowOnce' | 'allowAlways' | 'deny' | 'denyAlways';
 

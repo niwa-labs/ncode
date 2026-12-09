@@ -3,24 +3,39 @@ import { createHash } from 'node:crypto';
 import { TOOL_OUTCOME_UNKNOWN } from '@mavis/storage-worker';
 
 import {
+  planSettleTurnTail as planSharedSettleTurnTail,
+  type SettleTurnTailPlan,
+  type TurnTailRules,
+} from '@mavis/harness';
+
+import {
   canonicalActiveHistoryRevision,
   inspectCanonicalHistorySequence,
   type CanonicalHistoryEnvelope,
 } from '../../../sessions/representation/canonical-history-contract.js';
-import type { CanonicalHistorySnapshotEntry } from './canonical-history-scanner.js';
+import { sanitizePtcSafetyHistoryMessage } from '../../ptc/safety-reconcile.js';
+import {
+  canonicalHistoryRecordEntry,
+  type CanonicalHistoryRecordEntry,
+} from './canonical-history-scanner.js';
 
-export interface SessionHistorySnapshot {
+/** An immutable compaction snapshot file, named by its generation and verified by revision. */
+export interface SessionHistorySnapshotFile {
   readonly generation: number;
   readonly fileName: string;
   readonly revision: string;
-  readonly entries: readonly CanonicalHistorySnapshotEntry[];
+}
+
+/** A snapshot file plus the identity of each record it holds, in file order. */
+export interface SessionHistorySnapshot extends SessionHistorySnapshotFile {
+  readonly entries: readonly CanonicalHistoryRecordEntry[];
 }
 
 export interface SettleTurnTailInput {
   readonly sessionId: string;
   readonly turnId: string;
   readonly operationId: string;
-  readonly mode: 'abort' | 'network' | 'safety';
+  readonly mode: 'abort' | 'network' | 'safety' | 'reply';
   readonly approvedContent: string;
   /**
    * Commit timestamp of synthesized abort records (incident 03: the
@@ -53,17 +68,11 @@ export interface SessionTurnHistoryMutationCommit {
   readonly deletedMessageIds: readonly string[];
 }
 
-interface SettleTurnTailPlan {
-  readonly status: 'committed' | 'unchanged';
-  readonly active: readonly CanonicalHistoryEnvelope[];
-  readonly deletedMessageIds: readonly string[];
-}
-
 interface RetractTurnPlan {
   readonly status: 'committed' | 'already-retracted';
   readonly generation: number;
   readonly active: readonly CanonicalHistoryEnvelope[];
-  readonly snapshots: readonly SessionHistorySnapshot[];
+  readonly snapshots: readonly SessionHistorySnapshotFile[];
   readonly deletedMessageIds: readonly string[];
 }
 
@@ -73,55 +82,31 @@ interface RetractTurnHistory {
   readonly snapshots: readonly SessionHistorySnapshot[];
 }
 
-/** Plans the existing abort/network tail fold against the latest envelopes. */
+/** Settlement follows the canonical sequence inspection; safety folds use the PTC sanitizer. */
+const TURN_TAIL_RULES: TurnTailRules = {
+  isSettled: (records) =>
+    inspectCanonicalHistorySequence(records as readonly CanonicalHistoryEnvelope[]).status ===
+    'settled',
+  sanitizeSafetyMessage: (message) =>
+    sanitizePtcSafetyHistoryMessage(message as CanonicalHistoryEnvelope['message']),
+};
+
+/** Plans the abort/network/safety/reply tail fold against the latest envelopes. */
 export function planSettleTurnTail(
   active: readonly CanonicalHistoryEnvelope[],
   input: SettleTurnTailInput,
-): SettleTurnTailPlan {
+): SettleTurnTailPlan<CanonicalHistoryEnvelope> {
   assertMutationIdentity(input);
   // Incident 03 (2026-11-05) abort fix: an abort reconcile now CLOSES the
-  // turn's unclosed trailing tool round instead of abandoning it. The old
-  // cop-out (`unchanged` whenever the tail assistant carried tool calls, and
-  // nothing at all when the round's results already followed it) left the
-  // accepted-but-never-started calls hanging: the next non-toolResult delta
-  // over the open round failed the strict sequence walk, and — before the
-  // durable append went fail-closed — poisoned the log permanently. The
+  // turn's unclosed trailing tool round instead of abandoning it. The
   // synthesized results cover ALL accepted calls of the round, not only the
-  // ones whose effects started (only the started ones ever got a result from
-  // the checkpoint barrier): a call the dying turn accepted but never ran is
-  // exactly as unconfirmable as an interrupted in-flight one.
-  // 'safety' (upstream 0.7.2's content-safety rewind) settles the tail exactly
-  // like an abort in our tree: the incident-03 close of the trailing tool round
-  // is the honest outcome; their PTC-specific reconcile stays deferred.
-  if (input.mode === 'abort' || input.mode === 'safety') {
+  // ones whose effects started. Safety/reply/network modes delegate to the
+  // shared harness planner with TURN_TAIL_RULES (including PTC safety).
+  if (input.mode === 'abort') {
     const round = openToolRoundTail(active, input.turnId);
     if (round) return closeAbortedToolRound(active, input, round);
   }
-  const last = active.at(-1);
-  if (!last || last.turn_id !== input.turnId || last.message.role !== 'assistant') {
-    return unchangedSettle(active);
-  }
-  if (input.mode === 'abort' && containsToolCall(last.message.content)) {
-    return unchangedSettle(active);
-  }
-  const next = [...active];
-  const approvedContent = input.approvedContent;
-  const deletedMessageIds: string[] = [];
-  if (!approvedContent.trim()) {
-    next.pop();
-    deletedMessageIds.push(last.message_id);
-  } else {
-    next[next.length - 1] = {
-      ...last,
-      message: {
-        ...last.message,
-        content: [{ type: 'text', text: approvedContent }],
-      },
-    };
-  }
-  if (sameJson(active, next)) return unchangedSettle(active);
-  assertSettled(next, 'Turn tail settlement');
-  return { status: 'committed', active: next, deletedMessageIds };
+  return planSharedSettleTurnTail(active, input, TURN_TAIL_RULES);
 }
 
 /**
@@ -177,7 +162,7 @@ function closeAbortedToolRound(
   active: readonly CanonicalHistoryEnvelope[],
   input: SettleTurnTailInput,
   round: OpenToolRoundTail,
-): SettleTurnTailPlan {
+): SettleTurnTailPlan<CanonicalHistoryEnvelope> {
   const next = [
     ...active,
     ...synthesizedUnknownOutcomeEnvelopes({
@@ -354,34 +339,30 @@ export function findRetractTurnSnapshotIndex(
   );
 }
 
-/** Plans a target-Turn suffix removal across the reachable compaction lineage. */
+/**
+ * The artifact holding the target Turn's first record: a snapshot index, `snapshots.length`
+ * for the active history, or -1 when the Turn is absent.
+ */
+export function retractTurnArtifactIndex(history: RetractTurnHistory, turnId: string): number {
+  return retractArtifacts(history).findIndex(({ entries }) =>
+    entries.some((entry) => entry.turnId === turnId),
+  );
+}
+
+/**
+ * Plans a target-Turn suffix removal across the reachable compaction lineage. When the Turn
+ * starts in a snapshot, `targetSnapshotRecords` must hold that snapshot's records.
+ */
 export function planRetractTurn(
   history: RetractTurnHistory,
   input: RetractTurnInput,
   targetSnapshotRecords?: readonly CanonicalHistoryEnvelope[],
 ): RetractTurnPlan {
   validateRetractTurnInput(input);
-  const artifactEntries: readonly {
-    readonly generation: number;
-    readonly entries: readonly { readonly messageId: string; readonly turnId: string }[];
-  }[] = [
-    ...history.snapshots.map((snapshot) => ({
-      generation: snapshot.generation,
-      entries: snapshot.entries,
-    })),
-    {
-      generation: history.activeGeneration,
-      entries: history.active.map((envelope) => ({
-        messageId: envelope.message_id,
-        turnId: envelope.turn_id,
-      })),
-    },
-  ];
-  const artifactIndex = artifactEntries.findIndex(({ entries }) =>
-    entries.some(({ turnId }) => turnId === input.turnId),
-  );
+  const artifacts = retractArtifacts(history);
+  const artifactIndex = retractTurnArtifactIndex(history, input.turnId);
   if (artifactIndex < 0) {
-    if (containsCompactionMarker(artifactEntries, input.turnId)) {
+    if (containsCompactionMarker(artifacts, input.turnId)) {
       throw new Error('Retracted Turn source boundary is missing from canonical history');
     }
     return {
@@ -392,42 +373,55 @@ export function planRetractTurn(
       deletedMessageIds: [],
     };
   }
-  assertTargetIsCurrentTail(history.active, input.turnId);
-  const targetArtifact = artifactEntries[artifactIndex];
-  if (!targetArtifact) {
-    throw new Error('Retracted Turn source boundary is missing from canonical history');
-  }
-  const targetRecords =
-    artifactIndex < history.snapshots.length ? targetSnapshotRecords : history.active;
-  if (!targetRecords) {
-    throw new Error('Retracted Turn source boundary is missing from canonical history');
-  }
-  const firstTargetIndex = targetRecords.findIndex(({ turn_id }) => turn_id === input.turnId);
+  const target = artifacts[artifactIndex];
+  if (!target) throw new Error('Retracted Turn source boundary is missing from canonical history');
+  const records =
+    artifactIndex === history.snapshots.length ? history.active : targetSnapshotRecords;
+  if (!records) throw new Error('Retracted Turn snapshot records were not loaded');
+  const firstTargetIndex = records.findIndex(({ turn_id }) => turn_id === input.turnId);
   if (firstTargetIndex < 0) {
     throw new Error('Retracted Turn source boundary is missing from canonical history');
   }
-  const targetSuffix = targetRecords.slice(firstTargetIndex);
+  const targetSuffix = records.slice(firstTargetIndex);
   if (targetSuffix.some(({ turn_id }) => turn_id !== input.turnId)) {
     throw new Error('Retracted Turn is not the canonical history tail');
   }
-  const active = targetRecords.slice(0, firstTargetIndex);
+  const active = records.slice(0, firstTargetIndex);
+  assertTargetIsCurrentTail(history.active, input.turnId, active);
   assertSettled(active, 'Turn retraction prefix');
-  if (targetArtifact.generation > 0 && active.length === 0) {
+  if (target.generation > 0 && active.length === 0) {
     throw new Error('Turn retraction cannot preserve a non-zero generation without its marker');
   }
   return {
     status: 'committed',
-    generation: targetArtifact.generation,
+    generation: target.generation,
     active,
     snapshots: history.snapshots.slice(0, Math.min(artifactIndex, history.snapshots.length)),
     deletedMessageIds: deletedTurnMessageIds(
-      artifactEntries.slice(artifactIndex).flatMap(({ entries }) => entries),
+      artifacts.slice(artifactIndex).flatMap(({ entries }) => entries),
       input.turnId,
+      active,
     ),
   };
 }
 
-export function validateRetractTurnInput(input: RetractTurnInput): void {
+function retractArtifacts(history: RetractTurnHistory) {
+  return [
+    ...history.snapshots.map(({ generation, entries }) => ({ generation, entries })),
+    {
+      generation: history.activeGeneration,
+      entries: history.active.map(canonicalHistoryRecordEntry),
+    },
+  ];
+}
+
+/**
+ * Local copy of the harness validator, used only by {@link planRetractTurn} below. The shared
+ * one is `@mavis/harness`'s `validateRetractTurnInput`, which `session-history-mutation-adapter`
+ * calls; this file keeps THEIRS' own retract planner, so it needs its own `RetractTurnInput`
+ * shape. Not exported: nothing outside this file reads it.
+ */
+function validateRetractTurnInput(input: RetractTurnInput): void {
   assertMutationIdentity(input);
   assertRetractReason(input.reason);
 }
@@ -442,7 +436,7 @@ export function toTurnHistoryMutationCommit(input: {
     status: input.status,
     revision: canonicalActiveHistoryRevision(input.active),
     generation: input.generation,
-    messages: input.active.map(({ message }) => structuredClone(message)),
+    messages: Object.freeze(input.active.map(({ message }) => message)),
     identityVector: input.active.map(({ message_id }) => message_id),
     deletedMessageIds: [...input.deletedMessageIds],
   };
@@ -467,57 +461,60 @@ function assertRetractReason(reason: RetractTurnReason): void {
   }
 }
 
-function unchangedSettle(active: readonly CanonicalHistoryEnvelope[]): SettleTurnTailPlan {
-  return { status: 'unchanged', active, deletedMessageIds: [] };
-}
-
-function containsToolCall(content: unknown): boolean {
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (block) =>
-        typeof block === 'object' &&
-        block !== null &&
-        !Array.isArray(block) &&
-        Reflect.get(block, 'type') === 'toolCall',
-    )
-  );
-}
-
 function containsCompactionMarker(
-  artifacts: readonly { readonly entries: readonly { readonly turnId: string }[] }[],
+  artifacts: readonly { readonly entries: readonly CanonicalHistoryRecordEntry[] }[],
   turnId: string,
 ): boolean {
   const markerTurnId = `${turnId}:compaction`;
-  return artifacts.some(({ entries }) => entries.some(({ turnId: id }) => id === markerTurnId));
+  return artifacts.some(({ entries }) => entries.some((entry) => entry.turnId === markerTurnId));
 }
 
+/**
+ * No later Turn follows the target in the active history. A compaction in the
+ * target Turn, including a segment commit at its start, writes its records
+ * under `<turnId>:compaction` and carries earlier records over verbatim; those
+ * carried records stay after the retraction and do not end the Turn's tail.
+ */
 function assertTargetIsCurrentTail(
   active: readonly CanonicalHistoryEnvelope[],
   turnId: string,
+  retained: readonly CanonicalHistoryEnvelope[],
 ): void {
   const markerTurnId = `${turnId}:compaction`;
+  const retainedIds = new Set(retained.map(({ message_id }) => message_id));
   const boundary = active.findIndex(
     ({ turn_id }) => turn_id === turnId || turn_id === markerTurnId,
   );
   if (
     boundary < 0 ||
-    active.slice(boundary).some(({ turn_id }) => turn_id !== turnId && turn_id !== markerTurnId)
+    active
+      .slice(boundary)
+      .some(
+        ({ turn_id, message_id }) =>
+          turn_id !== turnId && turn_id !== markerTurnId && !retainedIds.has(message_id),
+      )
   ) {
     throw new Error('Retracted Turn is not the canonical history tail');
   }
 }
 
+/** The Turn's own records; a compaction record the retraction keeps is not deleted. */
 function deletedTurnMessageIds(
-  entries: readonly { readonly messageId: string; readonly turnId: string }[],
+  entries: readonly CanonicalHistoryRecordEntry[],
   turnId: string,
+  retained: readonly CanonicalHistoryEnvelope[],
 ): readonly string[] {
   const markerTurnId = `${turnId}:compaction`;
+  const retainedIds = new Set(retained.map(({ message_id }) => message_id));
   return [
     ...new Set(
       entries
-        .filter(({ turnId: id }) => id === turnId || id === markerTurnId)
-        .map(({ messageId }) => messageId),
+        .filter(
+          (entry) =>
+            (entry.turnId === turnId || entry.turnId === markerTurnId) &&
+            !retainedIds.has(entry.messageId),
+        )
+        .map((entry) => entry.messageId),
     ),
   ];
 }
@@ -526,8 +523,4 @@ function assertSettled(records: readonly CanonicalHistoryEnvelope[], operation: 
   if (inspectCanonicalHistorySequence(records).status !== 'settled') {
     throw new Error(`${operation} must produce settled canonical history`);
   }
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
 }

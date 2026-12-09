@@ -26,10 +26,7 @@ import {
   withProductTurnDriver,
   type DriverBackedAgentHost,
 } from '../../src/service/turn-system/agent-host/driver/index.js';
-import type {
-  AgentHost,
-  AgentHostRunInput,
-} from '../../src/service/turn-system/agent-host/contracts.js';
+import type { AgentHost, AgentHostRunInput } from '@mavis/harness';
 import type { SessionRecord } from '../../src/service/session-system/index.js';
 
 /**

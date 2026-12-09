@@ -1,50 +1,33 @@
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  historyArtifactCodec,
+  HistoryLineageError,
+  pointerNames,
+  resolveHistoryLineage,
+  semanticHistoryRevision,
+  storedHistoryGeneration,
+  type HistoryArchive,
+  type HistoryArchiveEntry,
+  type HistoryLineage,
+  type HistoryLineageCodec,
+  type HistoryLineageErrorCode,
+  type HistoryParentPointer,
+} from '@mavis/harness';
+
+import {
   canonicalActiveHistoryRevision,
-  canonicalHistoryRevision,
-  readVerifiedCanonicalSnapshot,
+  streamCanonicalHistoryFile,
+  verifyCanonicalHistorySnapshotFile,
   type CanonicalHistoryEnvelope,
 } from '../../../sessions/representation/canonical-history-contract.js';
 import { createCanonicalHistoryFileAdapter } from '../../../sessions/representation/canonical-history.js';
 
 const SNAPSHOT_NAME = /^g(\d{12})--([A-Za-z0-9][A-Za-z0-9._-]*)\.jsonl$/u;
-const EXTERNAL_USER_ID = /^msg-user-v1-.+$/u;
 
 type HistoryArtifactKind = 'snapshot' | 'active';
-
-export interface CanonicalHistorySnapshotEntry {
-  readonly messageId: string;
-  readonly turnId: string;
-  readonly role: string;
-  readonly toolCallId?: string;
-  readonly toolCallIds?: readonly string[];
-}
-
-export function toCanonicalHistorySnapshotEntry(
-  envelope: CanonicalHistoryEnvelope,
-): CanonicalHistorySnapshotEntry {
-  const message = envelope.message;
-  const base: CanonicalHistorySnapshotEntry = {
-    messageId: envelope.message_id,
-    turnId: envelope.turn_id,
-    role: message.role,
-  };
-  if (message.role === 'toolResult' && typeof message['toolCallId'] === 'string') {
-    return { ...base, toolCallId: message['toolCallId'] };
-  }
-  if (message.role !== 'assistant' || !Array.isArray(message['content'])) {
-    return base;
-  }
-  const toolCallIds = message['content'].flatMap((block) =>
-    isRecord(block) && block['type'] === 'toolCall' && typeof block['id'] === 'string'
-      ? [block['id']]
-      : [],
-  );
-  return toolCallIds.length > 0 ? { ...base, toolCallIds } : base;
-}
 
 export interface HistoryCatalogArtifactV1 {
   readonly generation: number;
@@ -82,12 +65,80 @@ export interface CanonicalHistoryScannerResult {
   readonly catalog: HistoryCatalogV1;
   readonly locators: readonly UserMessageLocatorV1[];
   readonly orphans: readonly string[];
-  readonly snapshotEntries?: ReadonlyMap<string, readonly CanonicalHistorySnapshotEntry[]>;
+  /** Record entries of each reachable snapshot by file name, when requested. */
+  readonly snapshotEntries?: ReadonlyMap<string, readonly CanonicalHistoryRecordEntry[]>;
 }
 
 export interface ScanCanonicalHistoryOptions {
-  readonly locate?: LocateLines;
   readonly collectEntries?: boolean;
+}
+
+/**
+ * The identity of one canonical record. A scan keeps these instead of the records, so a
+ * mutation can locate a message in any generation without holding that generation.
+ */
+export interface CanonicalHistoryRecordEntry {
+  readonly messageId: string;
+  readonly turnId: string;
+  readonly role: string;
+  /** Tool call ids of an assistant record, in content order. */
+  readonly toolCallIds?: readonly string[];
+  /** The call a tool result answers. */
+  readonly toolCallId?: string;
+}
+
+export type CanonicalHistorySnapshotEntry = CanonicalHistoryRecordEntry;
+
+export function canonicalHistoryRecordEntry(
+  envelope: CanonicalHistoryEnvelope,
+): CanonicalHistoryRecordEntry {
+  const message = envelope.message;
+  const base = { messageId: envelope.message_id, turnId: envelope.turn_id, role: message.role };
+  if (message.role === 'toolResult' && typeof message.toolCallId === 'string') {
+    return { ...base, toolCallId: message.toolCallId };
+  }
+  if (message.role !== 'assistant' || !Array.isArray(message.content)) return base;
+  const toolCallIds = message.content.flatMap((block: unknown) =>
+    isRecord(block) && block.type === 'toolCall' && typeof block.id === 'string' ? [block.id] : [],
+  );
+  return toolCallIds.length > 0 ? { ...base, toolCallIds } : base;
+}
+
+export const toCanonicalHistorySnapshotEntry = canonicalHistoryRecordEntry;
+
+/** One `g<12-digit generation>--<compactionId>.jsonl` snapshot file. */
+export interface CanonicalSnapshotEntry extends HistoryArchiveEntry {
+  readonly generation: number;
+  readonly compactionId: string;
+  readonly fileName: string;
+  readonly path: string;
+  readonly regular: boolean;
+}
+
+export function canonicalSnapshotEntry(
+  snapshotsPath: string,
+  archive: Pick<HistoryArchive, 'generation' | 'compactionId'>,
+): CanonicalSnapshotEntry {
+  const fileName = `g${String(archive.generation).padStart(12, '0')}--${archive.compactionId}.jsonl`;
+  return {
+    generation: archive.generation,
+    compactionId: archive.compactionId,
+    fileName,
+    path: join(snapshotsPath, fileName),
+    regular: true,
+  };
+}
+
+/** The `history_artifact` marker codec over the snapshot files of one Session. */
+export function canonicalSnapshotCodec(
+  snapshotsPath: string,
+): HistoryLineageCodec<CanonicalSnapshotEntry> {
+  return {
+    storedGeneration: storedHistoryGeneration,
+    parentOf: (records, generation, archives) =>
+      historyArtifactCodec.parentOf(records, generation, archives),
+    archiveEntry: (archive) => canonicalSnapshotEntry(snapshotsPath, archive),
+  };
 }
 
 export class HistoryScannerError extends Error {
@@ -100,126 +151,121 @@ export class HistoryScannerError extends Error {
   }
 }
 
-export type HistoryScannerErrorCode =
-  | 'external-user-lineage-conflict'
-  | 'artifact-revision-mismatch'
-  | 'parent-mismatch'
-  | 'parent-snapshot-missing'
-  | 'invalid-generation-marker'
-  | 'malformed-jsonl'
-  | 'sequence-corruption'
-  | 'unsafe-artifact';
+export type HistoryScannerErrorCode = HistoryLineageErrorCode;
 
-/** Session provider reuse is bounded to the last active file, never a freshness check. */
-export function createCanonicalHistoryScanner() {
-  let cached:
-    | {
-        path: string;
-        bytes: Buffer;
-        locations: readonly LineLocation[];
-        nextLine: number;
-        nextOffset: number;
-      }
-    | undefined;
-  const locate: LocateLines = (path, bytes) => {
-    const previous = cached?.path === path ? cached : undefined;
-    if (previous && bytes.equals(previous.bytes)) return previous.locations;
-    const reuse =
-      previous &&
-      previous.bytes.at(-1) === 10 &&
-      bytes.length >= previous.bytes.length &&
-      bytes.subarray(0, previous.bytes.length).equals(previous.bytes);
-    const locations: LineLocation[] = reuse ? [...previous.locations] : [];
-    const prefix = reuse ? previous.bytes.length : 0;
-    // Match the original decoded UTF-8 offset convention, including replacement characters.
-    let byteOffset = reuse ? previous.nextOffset : 0;
-    let lineNumber = reuse ? previous.nextLine : 0;
-    const lines = bytes.toString('utf8', prefix).split('\n');
-    if (lines.at(-1) === '') lines.pop();
-    for (const line of lines) {
-      lineNumber++;
-      const nextByteOffset = byteOffset + Buffer.byteLength(line, 'utf8') + 1;
-      if (line.length > 0) locations.push({ lineNumber, byteOffset });
-      byteOffset = nextByteOffset;
-    }
-    // Keep only one bounded active file. Large files retain no additional byte buffer.
-    cached =
-      bytes.length <= 4 * 1024 * 1024
-        ? {
-            path,
-            bytes,
-            locations,
-            nextLine: lineNumber,
-            nextOffset: byteOffset,
-          }
-        : undefined;
-    return locations;
-  };
-  return (
-    paths: CanonicalHistoryScannerPaths,
-    files: ReturnType<typeof createCanonicalHistoryFileAdapter>,
-  ) => scanCanonicalHistoryArtifacts(paths, files, locate);
-}
-
-interface LineLocation {
-  readonly lineNumber: number;
-  readonly byteOffset: number;
-}
-type LocateLines = (path: string, bytes: Buffer) => readonly LineLocation[];
-
+/**
+ * Lists `g<generation>--<compactionId>.jsonl` snapshots and resolves the chain the active
+ * marker reaches with the shared History lineage rules. Each reachable snapshot is read in
+ * one streaming pass that verifies its revision and collects its record entries, so a
+ * mutation can locate a message in any generation without a second read.
+ */
 export async function scanCanonicalHistoryArtifacts(
   paths: CanonicalHistoryScannerPaths,
   files = createCanonicalHistoryFileAdapter(),
-  locateOrOptions?: LocateLines | ScanCanonicalHistoryOptions,
+  options: ScanCanonicalHistoryOptions = {},
 ): Promise<CanonicalHistoryScannerResult> {
-  const locate = typeof locateOrOptions === 'function' ? locateOrOptions : locateOrOptions?.locate;
-  const collectEntries =
-    typeof locateOrOptions === 'object' && locateOrOptions?.collectEntries === true;
-  let activeBytes: Buffer | undefined;
-  const activeRead =
-    locate && files.readActiveWithBytes
-      ? files.readActiveWithBytes(paths.activePath).then(({ records, bytes }) => {
-          activeBytes = bytes;
-          return records;
-        })
-      : files.readActiveStrict(paths.activePath);
-  const activeBase = await readActiveArtifact(activeRead, paths.activePath);
-  const activeGeneration = inferActiveGeneration(activeBase.records);
-  const active = { ...activeBase, generation: activeGeneration };
-  const activeMarker = readV2Marker(active.records[0], activeGeneration);
+  const activeBase = await readArtifact(files.readActiveStrict(paths.activePath), paths.activePath);
   const names = await listSnapshotNames(paths.snapshotsPath);
-  const chain = await scanReachableSnapshots(
-    active.generation,
-    activeMarker,
-    names,
-    collectEntries,
+  const collectEntries = options.collectEntries === true;
+  const snapshotEntries = collectEntries
+    ? new Map<string, readonly CanonicalHistoryRecordEntry[]>()
+    : undefined;
+  const read = new Map<CanonicalSnapshotEntry, ReadArtifact>();
+  // Revisions the streaming pass already checked against the parent pointer, so the lineage
+  // rules do not hash the same records a second time.
+  const verified = new Map<CanonicalSnapshotEntry, string>();
+  const pointers = createParentPointerIndex(paths.snapshotsPath);
+  const lineage = await resolveSnapshotLineage(activeBase.records, names, pointers.codec, {
+    read: async (entry) => {
+      const revision = pointers.revisionOf(entry);
+      const scanned = await streamSnapshotArtifact({
+        path: entry.path,
+        revision,
+        collectEntries,
+      });
+      read.set(entry, { records: scanned.records, byteLength: scanned.byteLength });
+      if (revision !== undefined) verified.set(entry, revision);
+      if (snapshotEntries && scanned.entries) snapshotEntries.set(entry.fileName, scanned.entries);
+      return scanned.records;
+    },
+    verifiedRevision: (entry) => verified.get(entry),
+  });
+  const reachable: ScannedArtifact[] = lineage.chain.map(({ entry, revision }) => {
+    const artifact = read.get(entry);
+    if (!artifact) throw new HistoryScannerError('parent-snapshot-missing');
+    return scannedArtifact(artifact, {
+      generation: entry.generation,
+      kind: 'snapshot',
+      fileName: entry.fileName,
+      revision,
+    });
+  });
+  const activeRevision = canonicalActiveHistoryRevision(activeBase.records);
+  reachable.push(
+    scannedArtifact(activeBase, {
+      generation: lineage.activeGeneration,
+      kind: 'active',
+      fileName: 'messages.jsonl',
+      revision: activeRevision,
+    }),
   );
-  const reachable: ScannedArtifact[] = [...chain.artifacts];
-  const activeScanned: ScannedActiveArtifact = {
-    ...active,
-    generation: active.generation,
-    fileName: 'messages.jsonl',
-  };
-  reachable.push(activeScanned);
-  const locators = await collectUserMessageLocators(reachable, locate, activeBytes);
   return {
     catalog: {
       schemaVersion: 1,
       sessionId: paths.sessionId,
-      activeGeneration: active.generation,
-      activeRevision: active.revision,
-      artifacts: reachable.map(toCatalogArtifact),
+      activeGeneration: lineage.activeGeneration,
+      activeRevision,
+      artifacts: reachable,
     },
-    locators,
-    orphans: names
-      .filter((entry) => !chain.reachedNames.has(entry.fileName))
-      .map((entry) => entry.fileName),
-    ...(chain.snapshotEntries ? { snapshotEntries: chain.snapshotEntries } : {}),
+    locators: [],
+    orphans: lineage.orphans.map((entry) => entry.fileName),
+    ...(snapshotEntries ? { snapshotEntries } : {}),
   };
 }
 
-/** Verifies that staged active records link cleanly to the declared contiguous snapshot chain. */
-export function assertStagedGenerationReachable(
+/**
+ * Compaction only builds on the active generation, so it verifies the one snapshot the
+ * active marker points to. Walking the whole lineage here would hold every generation
+ * ever compacted in memory, which grows without bound in long sessions.
+ */
+export async function verifyCompactionParent(
+  input: {
+    readonly activeRecords: readonly CanonicalHistoryEnvelope[];
+    readonly snapshotsPath: string;
+  },
+  files = createCanonicalHistoryFileAdapter(),
+): Promise<void> {
+  const codec = canonicalSnapshotCodec(input.snapshotsPath);
+  try {
+    const names = await listSnapshotNames(input.snapshotsPath);
+    const pointer = codec.parentOf(
+      input.activeRecords,
+      codec.storedGeneration?.(input.activeRecords),
+      names,
+    );
+    if (!pointer) return;
+    const entry = names.find((candidate) => pointerNames(pointer, candidate));
+    if (!entry) throw new HistoryLineageError('parent-snapshot-missing');
+    if (!entry.regular) throw new HistoryLineageError('unsafe-artifact');
+    const parent = await readArtifact(files.readStrict(entry.path), entry.path);
+    if (
+      pointer.revision !== undefined &&
+      semanticHistoryRevision(parent.records) !== pointer.revision
+    ) {
+      throw new HistoryLineageError('artifact-revision-mismatch');
+    }
+  } catch (error) {
+    if (error instanceof HistoryLineageError) throw new HistoryScannerError(error.code, error);
+    throw error;
+  }
+}
+
+/**
+ * A planned active history must name the newest kept snapshot as its parent, and the kept
+ * snapshots must be generations 0..generation-1. The kept snapshots' own links were verified by
+ * the scan that produced the plan; publication scans the whole lineage again.
+ */
+export function assertPlannedLineage(
   generation: number,
   active: readonly CanonicalHistoryEnvelope[],
   snapshots: readonly {
@@ -228,370 +274,157 @@ export function assertStagedGenerationReachable(
     readonly revision: string;
   }[],
 ): void {
-  let marker: Marker | undefined;
+  let pointer: HistoryParentPointer | undefined;
   try {
-    if (inferActiveGeneration(active) !== generation) {
-      throw stagedGenerationUnreachableError();
-    }
-    marker = readV2Marker(active[0], generation);
+    if (storedHistoryGeneration(active) !== generation) throw unreachablePlan();
+    // The marker codec decodes the parent from the records, so no archive listing is needed.
+    pointer = historyArtifactCodec.parentOf(active, generation, []);
   } catch (error) {
-    throw stagedGenerationUnreachableError(error);
+    throw unreachablePlan(error);
   }
   const generations = snapshots.map((snapshot) => snapshot.generation).sort((a, b) => a - b);
   if (generations.length !== generation || generations.some((value, index) => value !== index)) {
-    throw stagedGenerationUnreachableError();
+    throw unreachablePlan();
   }
   if (generation === 0) return;
   const parent = snapshots.find((snapshot) => snapshot.generation === generation - 1);
   if (
     !parent ||
-    marker?.parentSnapshot.generation !== parent.generation ||
-    marker.parentSnapshot.compactionId !== SNAPSHOT_NAME.exec(parent.fileName)?.[2] ||
-    marker.parentSnapshot.revision !== parent.revision
+    pointer?.generation !== parent.generation ||
+    pointer.compactionId !== SNAPSHOT_NAME.exec(parent.fileName)?.[2] ||
+    pointer.revision !== parent.revision
   ) {
-    throw stagedGenerationUnreachableError();
+    throw unreachablePlan();
   }
 }
 
-function stagedGenerationUnreachableError(cause?: unknown): Error {
+export const assertStagedGenerationReachable = assertPlannedLineage;
+
+function unreachablePlan(cause?: unknown): Error {
   return new Error(
     'Staged canonical history generation is not reachable',
     cause === undefined ? undefined : { cause },
   );
 }
 
-type SnapshotName = Awaited<ReturnType<typeof listSnapshotNames>>[number];
-
-async function scanReachableSnapshots(
-  activeGeneration: number,
-  activeMarker: Marker | undefined,
-  names: readonly SnapshotName[],
-  collectEntries: boolean,
-): Promise<{
-  readonly artifacts: readonly ScannedSnapshotArtifact[];
-  readonly reachedNames: Set<string>;
-  readonly snapshotEntries?: ReadonlyMap<string, readonly CanonicalHistorySnapshotEntry[]>;
-}> {
-  const byGeneration = groupSnapshotsByGeneration(names);
-  const artifacts: ScannedSnapshotArtifact[] = [];
-  const reachedNames = new Set<string>();
-  const snapshotEntries = collectEntries
-    ? new Map<string, readonly CanonicalHistorySnapshotEntry[]>()
-    : undefined;
-  let generation = activeGeneration;
-  let marker = activeMarker;
-  while (generation > 0) {
-    const parent = await readReachableParent({
-      generation,
-      marker,
-      byGeneration,
-      reachedNames,
-      collectEntries,
-    });
-    artifacts.unshift(parent.artifact);
-    if (snapshotEntries && parent.entries) {
-      snapshotEntries.set(parent.artifact.fileName, parent.entries);
-    }
-    generation = parent.artifact.generation;
-    marker = parent.marker;
-  }
+/**
+ * `resolveHistoryLineage` hands `readArchive` only the listing entry, while a snapshot reader
+ * must check the file against the revision its parent pointer stores. The codec records every
+ * pointer it decodes against the entry that pointer names, so the reader can look it up.
+ */
+function createParentPointerIndex(snapshotsPath: string): {
+  readonly codec: HistoryLineageCodec<CanonicalSnapshotEntry>;
+  readonly revisionOf: (entry: CanonicalSnapshotEntry) => string | undefined;
+} {
+  const pointers = new Map<CanonicalSnapshotEntry, HistoryParentPointer>();
+  const base = canonicalSnapshotCodec(snapshotsPath);
   return {
-    artifacts,
-    reachedNames,
-    ...(snapshotEntries ? { snapshotEntries } : {}),
+    codec: {
+      ...base,
+      parentOf: (records, generation, archives) => {
+        const pointer = base.parentOf(records, generation, archives);
+        if (!pointer) return undefined;
+        const entry = archives.find((candidate) => pointerNames(pointer, candidate));
+        if (entry) pointers.set(entry, pointer);
+        return pointer;
+      },
+    },
+    revisionOf: (entry) => pointers.get(entry)?.revision,
   };
 }
 
-function groupSnapshotsByGeneration(
-  names: readonly SnapshotName[],
-): ReadonlyMap<number, readonly SnapshotName[]> {
-  const grouped = new Map<number, SnapshotName[]>();
-  for (const entry of names) {
-    const entries = grouped.get(entry.generation) ?? [];
-    entries.push(entry);
-    grouped.set(entry.generation, entries);
+async function resolveSnapshotLineage(
+  active: readonly CanonicalHistoryEnvelope[],
+  names: readonly CanonicalSnapshotEntry[],
+  codec: HistoryLineageCodec<CanonicalSnapshotEntry>,
+  archives: {
+    readonly read: (entry: CanonicalSnapshotEntry) => Promise<readonly CanonicalHistoryEnvelope[]>;
+    readonly verifiedRevision: (entry: CanonicalSnapshotEntry) => string | undefined;
+  },
+): Promise<HistoryLineage<CanonicalSnapshotEntry>> {
+  try {
+    return await resolveHistoryLineage({
+      active,
+      codec,
+      listArchives: () => Promise.resolve(names),
+      readArchive: archives.read,
+      verifiedRevision: archives.verifiedRevision,
+    });
+  } catch (error) {
+    if (error instanceof HistoryLineageError) throw new HistoryScannerError(error.code, error);
+    throw error;
   }
-  return grouped;
 }
 
-async function readReachableParent(input: {
-  readonly generation: number;
-  readonly marker: Marker | undefined;
-  readonly byGeneration: ReadonlyMap<number, readonly SnapshotName[]>;
-  readonly reachedNames: Set<string>;
+/** One streaming pass over a snapshot file: its records and, if asked, their entries. */
+async function streamSnapshotArtifact(input: {
+  readonly path: string;
+  readonly revision: string | undefined;
   readonly collectEntries: boolean;
 }): Promise<{
-  readonly artifact: ScannedSnapshotArtifact;
-  readonly marker: Marker | undefined;
-  readonly entries?: readonly CanonicalHistorySnapshotEntry[];
-}> {
-  const { generation, marker, byGeneration, reachedNames, collectEntries } = input;
-  if (!marker) throw new HistoryScannerError('invalid-generation-marker');
-  const parent = marker.parentSnapshot;
-  if (parent.generation !== generation - 1) throw new HistoryScannerError('parent-mismatch');
-  const snapshot = byGeneration
-    .get(parent.generation)
-    ?.find((entry) => entry.compactionId === parent.compactionId);
-  if (!snapshot) throw new HistoryScannerError('parent-snapshot-missing');
-  if (!snapshot.regular) throw new HistoryScannerError('unsafe-artifact');
-  if (reachedNames.has(snapshot.fileName)) {
-    throw new HistoryScannerError('invalid-generation-marker');
-  }
-  reachedNames.add(snapshot.fileName);
-  const scanned = await readSnapshotArtifact(snapshot.path, parent.revision, collectEntries);
-  return {
-    artifact: {
-      ...scanned.artifact,
-      generation: snapshot.generation,
-      fileName: snapshot.fileName,
-    },
-    marker: readV2Marker(scanned.firstEnvelope, snapshot.generation),
-    ...(scanned.entries ? { entries: scanned.entries } : {}),
-  };
-}
-
-async function collectUserMessageLocators(
-  artifacts: readonly ScannedArtifact[],
-  locate?: LocateLines,
-  activeBytes?: Buffer,
-): Promise<readonly UserMessageLocatorV1[]> {
-  const lineage = new Map<
-    string,
-    { readonly fingerprint: string; readonly lastGeneration: number }
-  >();
-  const locators: UserMessageLocatorV1[] = [];
-  for (const artifact of artifacts) {
-    if (artifact.kind === 'snapshot') {
-      for (const externalUser of artifact.externalUsers) {
-        recordExternalUserLocator(artifact, externalUser, lineage, locators);
-      }
-      continue;
-    }
-    if (locate) {
-      const bytes = activeBytes ?? (await readFile(artifact.path));
-      const locations = locate(artifact.path, bytes);
-      for (const [index, location] of locations.entries()) {
-        collectRecordLocator(artifact, artifact.records[index], location, lineage, locators);
-      }
-    } else {
-      const raw = await readFile(artifact.path, 'utf8');
-      collectArtifactLocators(artifact, raw, lineage, locators);
-    }
-  }
-  return locators;
-}
-
-function collectArtifactLocators(
-  artifact: ScannedActiveArtifact,
-  raw: string,
-  lineage: Map<string, { readonly fingerprint: string; readonly lastGeneration: number }>,
-  locators: UserMessageLocatorV1[],
-): void {
-  let offset = 0;
-  let recordIndex = 0;
-  raw.split('\n').forEach((line, index) => {
-    if (line.length > 0) {
-      const parsed = artifact.records[recordIndex];
-      recordIndex += 1;
-      collectRecordLocator(
-        artifact,
-        parsed,
-        { lineNumber: index + 1, byteOffset: offset },
-        lineage,
-        locators,
-      );
-    }
-    offset += Buffer.byteLength(line, 'utf8') + 1;
-  });
-}
-
-interface ScannedExternalUserRecord {
-  readonly messageId: `msg-user-v1-${string}`;
-  readonly role: string;
-  readonly fingerprint: string;
-  readonly lineNumber: number;
-  readonly byteOffset: number;
-}
-
-function collectRecordLocator(
-  artifact: ScannedArtifact,
-  parsed: CanonicalHistoryEnvelope | undefined,
-  location: { readonly lineNumber: number; readonly byteOffset: number },
-  lineage: Map<string, { readonly fingerprint: string; readonly lastGeneration: number }>,
-  locators: UserMessageLocatorV1[],
-): void {
-  if (parsed && isExternalUserId(parsed.message_id)) {
-    recordExternalUserLocator(
-      artifact,
-      {
-        messageId: parsed.message_id,
-        role: parsed.message.role,
-        fingerprint: externalUserFingerprint(parsed),
-        lineNumber: location.lineNumber,
-        byteOffset: location.byteOffset,
-      },
-      lineage,
-      locators,
-    );
-  }
-}
-
-function recordExternalUserLocator(
-  artifact: ScannedArtifact,
-  record: ScannedExternalUserRecord,
-  lineage: Map<string, { readonly fingerprint: string; readonly lastGeneration: number }>,
-  locators: UserMessageLocatorV1[],
-): void {
-  if (record.role !== 'user') {
-    throw new HistoryScannerError('external-user-lineage-conflict');
-  }
-  const previous = lineage.get(record.messageId);
-  if (
-    previous &&
-    (previous.fingerprint !== record.fingerprint || previous.lastGeneration + 1 !== artifact.generation)
-  ) {
-    throw new HistoryScannerError('external-user-lineage-conflict');
-  }
-  lineage.set(record.messageId, {
-    fingerprint: record.fingerprint,
-    lastGeneration: artifact.generation,
-  });
-  if (!previous) {
-    locators.push({
-      schemaVersion: 1,
-      messageId: record.messageId,
-      generation: artifact.generation,
-      lineNumber: record.lineNumber,
-      byteOffset: record.byteOffset,
-      artifactRevision: artifact.revision,
-    });
-  }
-}
-
-function externalUserFingerprint(envelope: CanonicalHistoryEnvelope): string {
-  const semanticEnvelope: CanonicalHistoryEnvelope = {
-    message_id: envelope.message_id,
-    turn_id: envelope.turn_id,
-    message: envelope.message,
-    ...(envelope.turn_config ? { turn_config: envelope.turn_config } : {}),
-  };
-  return canonicalHistoryRevision([semanticEnvelope]);
-}
-
-interface ScannedArtifactBase {
-  readonly path: string;
-  readonly revision: string;
-  readonly generation: number;
-  readonly fileName: string;
-  readonly byteLength: number;
-  readonly messageCount: number;
-}
-
-interface ScannedActiveArtifact extends ScannedArtifactBase {
-  readonly kind: 'active';
   readonly records: readonly CanonicalHistoryEnvelope[];
+  readonly entries?: readonly CanonicalHistoryRecordEntry[];
+  readonly byteLength: number;
+}> {
+  const info = await lstat(input.path);
+  if (!info.isFile() || info.isSymbolicLink()) throw new HistoryScannerError('unsafe-artifact');
+  const records: CanonicalHistoryEnvelope[] = [];
+  const entries: CanonicalHistoryRecordEntry[] | undefined = input.collectEntries ? [] : undefined;
+  const visit = (envelope: CanonicalHistoryEnvelope): void => {
+    records.push(envelope);
+    entries?.push(canonicalHistoryRecordEntry(envelope));
+  };
+  try {
+    if (input.revision === undefined) {
+      await streamCanonicalHistoryFile(input.path, { sequence: 'settled', visit });
+    } else {
+      await verifyCanonicalHistorySnapshotFile(input.path, input.revision, visit);
+    }
+  } catch (error) {
+    throw isRecord(error) && error.code === 'artifact-revision-mismatch'
+      ? new HistoryScannerError('artifact-revision-mismatch', error)
+      : classifyReadError(error);
+  }
+  return { records, byteLength: info.size, ...(entries ? { entries } : {}) };
 }
 
-interface ScannedSnapshotArtifact extends ScannedArtifactBase {
-  readonly kind: 'snapshot';
-  readonly externalUsers: readonly ScannedExternalUserRecord[];
+type ScannedArtifact = HistoryCatalogArtifactV1;
+
+interface ReadArtifact {
+  readonly records: readonly CanonicalHistoryEnvelope[];
+  readonly byteLength: number;
 }
 
-type ScannedArtifact = ScannedActiveArtifact | ScannedSnapshotArtifact;
-
-function toCatalogArtifact(artifact: ScannedArtifact): HistoryCatalogArtifactV1 {
+function scannedArtifact(
+  artifact: ReadArtifact,
+  identity: Pick<ScannedArtifact, 'generation' | 'kind' | 'fileName' | 'revision'>,
+): ScannedArtifact {
   return {
-    generation: artifact.generation,
-    kind: artifact.kind,
-    fileName: artifact.fileName,
-    revision: artifact.revision,
+    generation: identity.generation,
+    kind: identity.kind,
+    fileName: identity.fileName,
+    revision: identity.revision,
     byteLength: artifact.byteLength,
-    messageCount: artifact.messageCount,
+    messageCount: artifact.records.length,
   };
 }
 
-async function readActiveArtifact(
+async function readArtifact(
   promise: Promise<readonly CanonicalHistoryEnvelope[]>,
   path: string,
-): Promise<ScannedActiveArtifact> {
+): Promise<ReadArtifact> {
   let records: readonly CanonicalHistoryEnvelope[];
   try {
     records = await promise;
   } catch (error) {
-    throw classifyScanReadError(error);
+    throw classifyReadError(error);
   }
   const info = await lstat(path);
   if (!info.isFile() || info.isSymbolicLink()) throw new HistoryScannerError('unsafe-artifact');
-  const byteLength = info.size;
-  return {
-    path,
-    records,
-    revision: canonicalActiveHistoryRevision(records),
-    generation: 0,
-    kind: 'active',
-    fileName: '',
-    byteLength,
-    messageCount: records.length,
-  };
+  return { records, byteLength: info.size };
 }
 
-async function readSnapshotArtifact(
-  path: string,
-  expectedRevision: string,
-  collectEntries: boolean,
-): Promise<{
-  readonly artifact: ScannedSnapshotArtifact;
-  readonly firstEnvelope: CanonicalHistoryEnvelope | undefined;
-  readonly entries?: readonly CanonicalHistorySnapshotEntry[];
-}> {
-  const info = await lstat(path);
-  if (!info.isFile() || info.isSymbolicLink()) throw new HistoryScannerError('unsafe-artifact');
-  let firstEnvelope: CanonicalHistoryEnvelope | undefined;
-  const entries = collectEntries ? ([] as CanonicalHistorySnapshotEntry[]) : undefined;
-  const externalUsers: ScannedExternalUserRecord[] = [];
-  let messageCount = 0;
-  try {
-    const streamed = await readVerifiedCanonicalSnapshot(
-      path,
-      expectedRevision,
-      (envelope, index, location) => {
-        if (index === 0) firstEnvelope = envelope;
-        entries?.push(toCanonicalHistorySnapshotEntry(envelope));
-        if (isExternalUserId(envelope.message_id)) {
-          externalUsers.push({
-            messageId: envelope.message_id,
-            role: envelope.message.role,
-            fingerprint: externalUserFingerprint(envelope),
-            lineNumber: location.lineNumber,
-            byteOffset: location.byteOffset,
-          });
-        }
-      },
-    );
-    messageCount = streamed.messageCount;
-  } catch (error) {
-    if (isRecord(error) && error['code'] === 'artifact-revision-mismatch') {
-      throw new HistoryScannerError('artifact-revision-mismatch', error);
-    }
-    throw classifyScanReadError(error);
-  }
-  return {
-    artifact: {
-      path,
-      revision: expectedRevision,
-      generation: 0,
-      kind: 'snapshot',
-      fileName: '',
-      byteLength: info.size,
-      messageCount,
-      externalUsers,
-    },
-    firstEnvelope,
-    ...(entries ? { entries } : {}),
-  };
-}
-
-function classifyScanReadError(error: unknown): HistoryScannerError {
+function classifyReadError(error: unknown): HistoryScannerError {
   return new HistoryScannerError(
     error instanceof Error && /sequence|tool|history ends/iu.test(error.message)
       ? 'sequence-corruption'
@@ -600,15 +433,8 @@ function classifyScanReadError(error: unknown): HistoryScannerError {
   );
 }
 
-async function listSnapshotNames(path: string): Promise<
-  Array<{
-    generation: number;
-    compactionId: string;
-    fileName: string;
-    path: string;
-    regular: boolean;
-  }>
-> {
+/** Snapshot files named `g<generation>--<compactionId>.jsonl`, in file name order. */
+export async function listSnapshotNames(path: string): Promise<CanonicalSnapshotEntry[]> {
   let entries: Dirent[];
   try {
     entries = await readdir(path, { withFileTypes: true, encoding: 'utf8' });
@@ -616,13 +442,7 @@ async function listSnapshotNames(path: string): Promise<
     if (isMissing(error)) return [];
     throw error;
   }
-  const result: Array<{
-    generation: number;
-    compactionId: string;
-    fileName: string;
-    path: string;
-    regular: boolean;
-  }> = [];
+  const result: CanonicalSnapshotEntry[] = [];
   for (const entry of entries) {
     const fileName = entry.name;
     const match = SNAPSHOT_NAME.exec(fileName);
@@ -641,85 +461,6 @@ async function listSnapshotNames(path: string): Promise<
   return result.sort((left, right) => left.fileName.localeCompare(right.fileName));
 }
 
-function readV2Marker(
-  firstEnvelope: CanonicalHistoryEnvelope | undefined,
-  generation: number,
-): Marker | undefined {
-  const artifact = firstEnvelope?.history_artifact;
-  if (artifact !== undefined) {
-    if (artifact.generation !== generation) {
-      throw new HistoryScannerError('invalid-generation-marker');
-    }
-    return artifact;
-  }
-  const value = firstEnvelope?.message.archonCompaction;
-  if (value === undefined) {
-    if (generation > 0) throw new HistoryScannerError('invalid-generation-marker');
-    return undefined;
-  }
-  if (isLegacyCompactionMarker(value)) {
-    if (generation > 0 || firstEnvelope?.message.role !== 'user') {
-      throw new HistoryScannerError('invalid-generation-marker');
-    }
-    return undefined;
-  }
-  if (!isMarker(value, generation) || firstEnvelope?.message.role !== 'user') {
-    throw new HistoryScannerError('invalid-generation-marker');
-  }
-  return value;
-}
-
-function isMarker(value: unknown, generation: number): value is Marker {
-  if (!isRecord(value) || value.schemaVersion !== 2 || value.generation !== generation) {
-    return false;
-  }
-  const parent = value.parentSnapshot;
-  return (
-    isRecord(parent) &&
-    isNonNegativeInteger(parent.generation) &&
-    typeof parent.compactionId === 'string' &&
-    parent.compactionId.length > 0 &&
-    typeof parent.revision === 'string' &&
-    /^sha256:[a-f0-9]{64}$/u.test(parent.revision)
-  );
-}
-
-function isNonNegativeInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function inferActiveGeneration(records: readonly CanonicalHistoryEnvelope[]): number {
-  const artifact = records[0]?.history_artifact;
-  if (artifact !== undefined) return artifact.generation;
-  const value = records[0]?.message.archonCompaction;
-  if (value === undefined) return 0;
-  if (isLegacyCompactionMarker(value)) return 0;
-  if (
-    !isRecord(value) ||
-    value.schemaVersion !== 2 ||
-    typeof value.generation !== 'number' ||
-    !Number.isInteger(value.generation) ||
-    value.generation < 1
-  )
-    throw new HistoryScannerError('invalid-generation-marker');
-  return value.generation;
-}
-
-function isLegacyCompactionMarker(value: unknown): boolean {
-  return isRecord(value) && value.schemaVersion === 1 && typeof value.summary === 'string';
-}
-
-type Marker = {
-  readonly generation: number;
-  readonly parentSnapshot: {
-    readonly generation: number;
-    readonly compactionId: string;
-    readonly revision: string;
-  };
-};
-function isExternalUserId(value: string): value is `msg-user-v1-${string}` {
-  return EXTERNAL_USER_ID.test(value);
-}
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

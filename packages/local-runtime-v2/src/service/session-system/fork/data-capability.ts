@@ -52,6 +52,7 @@ export function createSessionForkDataCapability(input: {
           agentName: session.agentName,
           workspaceDir: session.workspaceDir,
           title: session.title,
+          titleSource: session.titleSource,
           sessionType: 'branch',
           sessionKind: session.sessionKind ?? 'conversation',
           parentSessionId: session.parentSessionId ?? null,
@@ -133,6 +134,7 @@ type ForkSessionInput = {
   readonly workspaceDir: string;
   readonly isDefaultWorkspace?: SessionRecord['isDefaultWorkspace'];
   readonly title: string;
+  readonly titleSource?: SessionRecord['titleSource'];
   readonly appMode?: SessionRecord['appMode'];
   readonly runLocation?: Parameters<
     SessionRecordService['createInternalSession']

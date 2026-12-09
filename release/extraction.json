@@ -32,6 +32,7 @@
     "packages/durable-core",
     "packages/durable-orchestration",
     "packages/durable-seam",
+    "packages/harness",
     "packages/input-delivery",
     "packages/local-runtime",
     "packages/local-runtime-v2",
@@ -63,6 +64,6 @@
     "third_party/pi-mono/packages/schema"
   ],
   "productBaseline": "0.4.12",
-  "mcodeBaseVersion": "0.8.0",
+  "mcodeBaseVersion": "0.8.5",
   "distribution": "standalone-source"
 }

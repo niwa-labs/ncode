@@ -1,95 +1,94 @@
-import {
-  normalizeTuiEffortOptions,
-  resolveTuiDefaultEffort,
-} from '../application/model-effort.js';
+import { normalizeContextWindowOptions } from '../application/context-window.js';
+import { normalizeTuiEffortOptions, resolveTuiDefaultEffort } from '../application/model-effort.js';
 import type { TuiModel, TuiSession } from '../runtime/port.js';
 
-export interface TuiAcpModelSelection {
+export interface AcpModelSelection {
   readonly providerId: string;
   readonly modelId: string;
   readonly variant?: string;
 }
 
-export interface TuiAcpModelThinkingMeta {
-  readonly mode?: string;
+export interface AcpModelThinkingCapability {
+  readonly mode?: NonNullable<TuiModel['thinkingConfig']>['mode'];
   readonly defaultEffort?: string;
   readonly effortOptions?: readonly string[];
 }
 
-export interface TuiAcpModelMeta {
-  readonly 'minimax-code/model': {
-    readonly providerId: string;
-    readonly modelId: string;
-    readonly providerName?: string;
-    readonly variant?: string;
-    readonly contextLimit?: number;
-    readonly thinking?: TuiAcpModelThinkingMeta;
-  };
+export interface AcpModelCatalogMeta {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly providerName?: string;
+  readonly variant?: string;
+  readonly contextLimit?: number;
+  readonly contextWindowOptions?: readonly number[];
+  readonly contextWindowOptionHints?: Readonly<Record<string, 'higher_usage'>>;
+  readonly thinking?: AcpModelThinkingCapability;
 }
 
-export interface TuiAcpModelCatalogEntry {
+export interface AcpModelCatalogEntry {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
   readonly model: TuiModel;
-  readonly selection: TuiAcpModelSelection;
+  readonly selection: AcpModelSelection;
   readonly efforts: readonly string[];
   readonly defaultEffort?: string;
-  readonly meta: TuiAcpModelMeta;
+  readonly contextWindows: readonly number[];
+  readonly meta: { readonly 'minimax-code/model': AcpModelCatalogMeta };
 }
 
-export type TuiAcpSelectedCatalogResult =
-  | { readonly kind: 'selected'; readonly entry: TuiAcpModelCatalogEntry }
+export type AcpResolvedCatalogSelection =
+  | { readonly kind: 'empty' }
   | { readonly kind: 'unadvertised' }
-  | { readonly kind: 'empty' };
+  | { readonly kind: 'selected'; readonly entry: AcpModelCatalogEntry };
 
-export function normalizeModelVariant(variant: string | undefined): string | undefined {
-  return variant === 'none-thinking' ? '' : variant;
+export function normalizeAcpVariantToken(variant: string | undefined): string | undefined {
+  if (variant === 'none-thinking') return '';
+  return variant;
 }
 
-export function advertisedModelVariants(model: TuiModel): Array<string | undefined> {
+export function selectableModelVariants(model: TuiModel): readonly (string | undefined)[] {
   const raw = model.supportedVariants?.length
     ? model.supportedVariants
     : model.variant !== undefined
       ? [model.variant]
       : [];
-  const unique = Array.from(new Set(raw.map((variant) => normalizeModelVariant(variant))));
+  const normalized = Array.from(new Set(raw.map((variant) => normalizeAcpVariantToken(variant))));
   const mode = model.thinkingConfig?.mode;
   if (mode === 'forced_on') {
-    const filtered = unique.filter((variant) => variant !== '');
-    return filtered.length > 0 ? filtered : ['thinking'];
+    const allowed = normalized.filter((variant) => variant !== '');
+    return allowed.length > 0 ? allowed : ['thinking'];
   }
   if (mode === 'forced_off') {
-    const filtered = unique.filter((variant) => variant !== 'thinking');
-    return filtered.length > 0 ? filtered : [''];
+    const allowed = normalized.filter((variant) => variant !== 'thinking');
+    return allowed.length > 0 ? allowed : [''];
   }
   if (mode === 'hidden') {
-    const filtered = unique.filter((variant) => variant !== '' && variant !== 'thinking');
-    return filtered.length > 0 ? filtered : [normalizeModelVariant(model.variant)];
+    const nonBinary = normalized.filter((variant) => variant !== '' && variant !== 'thinking');
+    if (nonBinary.length > 0) return nonBinary;
+    return [normalizeAcpVariantToken(model.variant)];
   }
-  return unique.length > 0 ? unique : [undefined];
+  return normalized.length > 0 ? normalized : [undefined];
 }
 
 export function modelSupportsVariant(model: TuiModel, variant: string | undefined): boolean {
-  const normalized = normalizeModelVariant(variant);
-  const variants = advertisedModelVariants(model);
-  return normalized === undefined
-    ? variants.length === 1 || variants.includes(undefined)
-    : variants.includes(normalized);
+  const normalized = normalizeAcpVariantToken(variant);
+  const selectable = selectableModelVariants(model);
+  if (normalized === undefined) {
+    return selectable.length === 1 || selectable.includes(undefined);
+  }
+  return selectable.includes(normalized);
 }
 
-export function formatAcpModelId(
-  selection: TuiAcpModelSelection,
-  includeVariant: boolean,
-): string {
+export function formatAcpModelId(selection: AcpModelSelection, multiVariant: boolean): string {
   const base = `${selection.providerId}/${selection.modelId}`;
-  if (!includeVariant || selection.variant === undefined) return base;
-  const normalized = normalizeModelVariant(selection.variant);
+  if (!multiVariant || selection.variant === undefined) return base;
+  const normalized = normalizeAcpVariantToken(selection.variant);
   const suffix = normalized === '' ? 'none-thinking' : normalized;
   return `${base}#${suffix}`;
 }
 
-export function parseLegacyModelConfigValue(value: string): TuiAcpModelSelection | undefined {
+export function parseLegacyModelConfigValue(value: string): AcpModelSelection | undefined {
   if (!value.startsWith('m:')) return undefined;
   const [prefix, provider, model, variantKind, variant, ...extra] = value.split(':');
   if (
@@ -114,29 +113,30 @@ export function parseLegacyModelConfigValue(value: string): TuiAcpModelSelection
   }
 }
 
-export function buildAcpModelCatalog(models: readonly TuiModel[]): TuiAcpModelCatalogEntry[] {
+export function buildAcpModelCatalogEntries(
+  models: readonly TuiModel[],
+): readonly AcpModelCatalogEntry[] {
   const seen = new Set<string>();
-  const catalog: TuiAcpModelCatalogEntry[] = [];
+  const entries: AcpModelCatalogEntry[] = [];
   for (const model of models) {
-    const variants = advertisedModelVariants(model);
-    const hasMultipleVariants = variants.length > 1;
+    const variants = selectableModelVariants(model);
+    const multiVariant = variants.length > 1;
     for (const variant of variants) {
-      const selection: TuiAcpModelSelection = {
+      const selection: AcpModelSelection = {
         providerId: model.providerId,
         modelId: model.modelId,
         ...(variant !== undefined ? { variant } : {}),
       };
-      const id = formatAcpModelId(selection, hasMultipleVariants);
+      const id = formatAcpModelId(selection, multiVariant);
       if (seen.has(id)) continue;
       seen.add(id);
-
-      const suppressEffort =
+      const thinkingDisabled =
         model.thinkingConfig?.mode === 'forced_off' ||
         (model.thinkingConfig?.mode === 'switchable' && variant === '') ||
-        (hasMultipleVariants && variant === '');
-      const efforts = suppressEffort ? [] : normalizeTuiEffortOptions(model.effortOptions);
+        (multiVariant && variant === '');
+      const efforts = thinkingDisabled ? [] : normalizeTuiEffortOptions(model.effortOptions);
       const defaultEffort = efforts.length > 0 ? resolveTuiDefaultEffort(model) : undefined;
-      const thinking: TuiAcpModelThinkingMeta | undefined =
+      const thinkingMeta: AcpModelThinkingCapability | undefined =
         model.thinkingConfig?.mode || efforts.length > 0
           ? {
               ...(model.thinkingConfig?.mode ? { mode: model.thinkingConfig.mode } : {}),
@@ -144,11 +144,11 @@ export function buildAcpModelCatalog(models: readonly TuiModel[]): TuiAcpModelCa
               ...(efforts.length > 0 ? { effortOptions: efforts } : {}),
             }
           : undefined;
-      const displayName = model.displayName ?? model.modelId;
-      const name = hasMultipleVariants && variant ? `${displayName} · ${variant}` : displayName;
-      const description = formatModelDescription(model, efforts);
-
-      catalog.push({
+      const contextWindows = normalizeContextWindowOptions(model.contextWindowOptions);
+      const baseName = model.displayName ?? model.modelId;
+      const name = multiVariant && variant ? `${baseName} · ${variant}` : baseName;
+      const description = formatAcpModelDescription(model, efforts);
+      entries.push({
         id,
         name,
         ...(description ? { description } : {}),
@@ -156,6 +156,7 @@ export function buildAcpModelCatalog(models: readonly TuiModel[]): TuiAcpModelCa
         selection,
         efforts,
         ...(defaultEffort ? { defaultEffort } : {}),
+        contextWindows,
         meta: {
           'minimax-code/model': {
             providerId: model.providerId,
@@ -163,24 +164,33 @@ export function buildAcpModelCatalog(models: readonly TuiModel[]): TuiAcpModelCa
             ...(model.providerName ? { providerName: model.providerName } : {}),
             ...(variant !== undefined ? { variant } : {}),
             ...(model.contextLimit !== undefined ? { contextLimit: model.contextLimit } : {}),
-            ...(thinking ? { thinking } : {}),
+            ...(contextWindows.length > 0 ? { contextWindowOptions: contextWindows } : {}),
+            ...(model.contextWindowOptionHints
+              ? { contextWindowOptionHints: model.contextWindowOptionHints }
+              : {}),
+            ...(thinkingMeta ? { thinking: thinkingMeta } : {}),
           },
         },
       });
     }
   }
-  return catalog;
+  return entries;
 }
 
-export function resolveSelectedCatalogEntry(
+/**
+ * Resolves only a known Session or Runtime-selected model (or a single-entry catalog), without
+ * guessing `entries[0]` when multiple unselected models exist. Used for `thinkingEffort` so
+ * changing effort never silently pins an unselected catalog entry over Runtime's default model.
+ */
+export function resolveExplicitlySelectedCatalogEntry(
   session: TuiSession,
   models: readonly TuiModel[],
-  catalog: readonly TuiAcpModelCatalogEntry[] = buildAcpModelCatalog(models),
-): TuiAcpSelectedCatalogResult {
-  if (catalog.length === 0) return { kind: 'empty' };
+  entries: readonly AcpModelCatalogEntry[] = buildAcpModelCatalogEntries(models),
+): AcpResolvedCatalogSelection {
+  if (entries.length === 0) return { kind: 'empty' };
   if (session.model?.providerId && session.model.modelId) {
-    const matched = matchCatalogEntry(
-      catalog,
+    const matched = findEntryForModel(
+      entries,
       session.model.providerId,
       session.model.modelId,
       session.model.variant,
@@ -188,45 +198,61 @@ export function resolveSelectedCatalogEntry(
     );
     return matched ? { kind: 'selected', entry: matched } : { kind: 'unadvertised' };
   }
-  const selected = models.find((model) => model.selected);
-  if (selected) {
-    const matched = matchCatalogEntry(
-      catalog,
-      selected.providerId,
-      selected.modelId,
-      selected.variant,
+  const rosterSelected = models.find((candidate) => candidate.selected);
+  if (rosterSelected) {
+    const matched = findEntryForModel(
+      entries,
+      rosterSelected.providerId,
+      rosterSelected.modelId,
+      rosterSelected.variant,
       false,
     );
     if (matched) return { kind: 'selected', entry: matched };
   }
-  return catalog.length === 1 && catalog[0]
-    ? { kind: 'selected', entry: catalog[0] }
-    : { kind: 'empty' };
+  if (entries.length === 1 && entries[0]) {
+    return { kind: 'selected', entry: entries[0] };
+  }
+  return { kind: 'empty' };
 }
 
-export function resolveEffectiveCatalogEntry(
+export function resolveSelectedCatalogEntry(
   session: TuiSession,
   models: readonly TuiModel[],
-  catalog: readonly TuiAcpModelCatalogEntry[] = buildAcpModelCatalog(models),
-): TuiAcpSelectedCatalogResult {
-  const resolved = resolveSelectedCatalogEntry(session, models, catalog);
-  if (resolved.kind !== 'empty' || catalog.length === 0) return resolved;
-  const fallback = catalog[0];
+  entries: readonly AcpModelCatalogEntry[] = buildAcpModelCatalogEntries(models),
+): AcpResolvedCatalogSelection {
+  const explicit = resolveExplicitlySelectedCatalogEntry(session, models, entries);
+  if (explicit.kind !== 'empty' || entries.length === 0) return explicit;
+  const fallback = entries[0];
   return fallback ? { kind: 'selected', entry: fallback } : { kind: 'empty' };
 }
 
-export function resolveAcpModelSelection(
+export function resolveEffectiveModelSelection(
+  session: TuiSession,
+  models: readonly TuiModel[],
+): AcpModelSelection | undefined {
+  if (session.model?.providerId && session.model.modelId) {
+    return {
+      providerId: session.model.providerId,
+      modelId: session.model.modelId,
+      ...(session.model.variant !== undefined ? { variant: session.model.variant } : {}),
+    };
+  }
+  const resolved = resolveExplicitlySelectedCatalogEntry(session, models);
+  return resolved.kind === 'selected' ? resolved.entry.selection : undefined;
+}
+
+export function resolveRequestedModelSelection(
   models: readonly TuiModel[],
   rawValue: string,
-): TuiAcpModelCatalogEntry | undefined {
-  const trimmed = rawValue.trim();
-  if (!trimmed) throw new Error('Model selection cannot be empty.');
-  const catalog = buildAcpModelCatalog(models);
+): AcpModelCatalogEntry | undefined {
+  const value = rawValue.trim();
+  if (!value) throw new Error('Model selection cannot be empty.');
+  const entries = buildAcpModelCatalogEntries(models);
 
-  const legacy = parseLegacyModelConfigValue(trimmed);
+  const legacy = parseLegacyModelConfigValue(value);
   if (legacy) {
-    return matchCatalogEntry(
-      catalog,
+    return findEntryForModel(
+      entries,
       legacy.providerId,
       legacy.modelId,
       legacy.variant,
@@ -234,28 +260,27 @@ export function resolveAcpModelSelection(
     );
   }
 
-  const exact = catalog.find((entry) => entry.id === trimmed);
-  if (exact) return exact;
+  const direct = entries.find((entry) => entry.id === value);
+  if (direct) return direct;
 
-  const slashIndex = trimmed.indexOf('/');
-  if (slashIndex === 0 || slashIndex === trimmed.length - 1) {
+  const slash = value.indexOf('/');
+  if (slash > 0 && slash < value.length - 1) {
+    const providerId = value.slice(0, slash);
+    const modelAndVariant = value.slice(slash + 1);
+    const { modelId, variant, hasVariant } = splitModelAndVariant(modelAndVariant, rawValue);
+    if (!providerId || !modelId) throw new Error(`Invalid model config value: ${rawValue}`);
+    return findEntryForModel(entries, providerId, modelId, variant, hasVariant);
+  }
+  if (slash === 0 || slash === value.length - 1) {
     throw new Error(`Invalid model config value: ${rawValue}`);
   }
-  if (slashIndex > 0) {
-    const providerId = trimmed.slice(0, slashIndex);
-    const remainder = trimmed.slice(slashIndex + 1);
-    const { modelId, variant, hasVariant } = splitModelVariant(remainder, rawValue);
-    if (!providerId || !modelId) {
-      throw new Error(`Invalid model config value: ${rawValue}`);
-    }
-    return matchCatalogEntry(catalog, providerId, modelId, variant, hasVariant);
-  }
 
-  const { modelId, variant, hasVariant } = splitModelVariant(trimmed, rawValue);
+  // Allow unambiguous bare modelId[#variant] (for example `MiniMax-M4` in `session/set_model`).
+  const { modelId, variant, hasVariant } = splitModelAndVariant(value, rawValue);
   if (!modelId) throw new Error(`Invalid model config value: ${rawValue}`);
   const matchingProviders = Array.from(
     new Set(
-      catalog
+      entries
         .filter((entry) => entry.selection.modelId === modelId)
         .map((entry) => entry.selection.providerId),
     ),
@@ -264,23 +289,25 @@ export function resolveAcpModelSelection(
     const qualified = matchingProviders.map((provider) => `${provider}/${modelId}`).join(', ');
     throw new Error(`Ambiguous model selection '${modelId}'; specify a provider (${qualified}).`);
   }
-  const [providerId] = matchingProviders;
-  if (!providerId) return undefined;
-  return matchCatalogEntry(catalog, providerId, modelId, variant, hasVariant);
+  const [soleProvider] = matchingProviders;
+  if (!soleProvider) return undefined;
+  return findEntryForModel(entries, soleProvider, modelId, variant, hasVariant);
 }
 
-function splitModelVariant(
+function splitModelAndVariant(
   value: string,
   original: string,
-): { readonly modelId: string; readonly variant?: string; readonly hasVariant: boolean } {
-  const hashIndex = value.lastIndexOf('#');
-  if (hashIndex === -1) return { modelId: value, hasVariant: false };
-  const modelId = value.slice(0, hashIndex);
-  const rawVariant = value.slice(hashIndex + 1);
-  if (!modelId || !rawVariant) {
-    throw new Error(`Invalid model config value: ${original}`);
-  }
-  const normalized = normalizeModelVariant(rawVariant);
+): {
+  readonly modelId: string;
+  readonly variant?: string;
+  readonly hasVariant: boolean;
+} {
+  const hash = value.lastIndexOf('#');
+  if (hash === -1) return { modelId: value, hasVariant: false };
+  const modelId = value.slice(0, hash);
+  const rawVariant = value.slice(hash + 1);
+  if (!modelId || !rawVariant) throw new Error(`Invalid model config value: ${original}`);
+  const normalized = normalizeAcpVariantToken(rawVariant);
   return {
     modelId,
     ...(normalized !== undefined ? { variant: normalized } : {}),
@@ -288,37 +315,39 @@ function splitModelVariant(
   };
 }
 
-function matchCatalogEntry(
-  catalog: readonly TuiAcpModelCatalogEntry[],
+function findEntryForModel(
+  entries: readonly AcpModelCatalogEntry[],
   providerId: string,
   modelId: string,
-  variant: string | undefined,
-  explicitVariant: boolean,
-): TuiAcpModelCatalogEntry | undefined {
-  const candidates = catalog.filter(
+  requestedVariant: string | undefined,
+  strictVariant: boolean,
+): AcpModelCatalogEntry | undefined {
+  const candidates = entries.filter(
     (entry) => entry.selection.providerId === providerId && entry.selection.modelId === modelId,
   );
   if (candidates.length === 0) return undefined;
-  const normalized = normalizeModelVariant(variant);
-  if (explicitVariant) {
-    return candidates.find((entry) => entry.selection.variant === normalized);
+  const normalizedVariant = normalizeAcpVariantToken(requestedVariant);
+  if (strictVariant) {
+    return candidates.find((entry) => entry.selection.variant === normalizedVariant);
   }
-  if (normalized !== undefined) {
-    const matched = candidates.find((entry) => entry.selection.variant === normalized);
-    if (matched) return matched;
+  if (normalizedVariant !== undefined) {
+    const exact = candidates.find((entry) => entry.selection.variant === normalizedVariant);
+    if (exact) return exact;
   }
-  const modelDefault = normalizeModelVariant(candidates[0]?.model.variant);
-  if (modelDefault !== undefined) {
-    const matched = candidates.find((entry) => entry.selection.variant === modelDefault);
-    if (matched) return matched;
+  const preferredModelVariant = normalizeAcpVariantToken(candidates[0]?.model.variant);
+  if (preferredModelVariant !== undefined) {
+    const preferred = candidates.find((entry) => entry.selection.variant === preferredModelVariant);
+    if (preferred) return preferred;
   }
   return candidates[0];
 }
 
-function formatModelDescription(model: TuiModel, efforts: readonly string[]): string | undefined {
+function formatAcpModelDescription(
+  model: TuiModel,
+  efforts: readonly string[],
+): string | undefined {
   const parts: string[] = [];
-  const providerName = model.providerName?.trim();
-  if (providerName) parts.push(providerName);
+  if (model.providerName?.trim()) parts.push(model.providerName.trim());
   if (efforts.length > 0) parts.push(`efforts: ${efforts.join('/')}`);
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }

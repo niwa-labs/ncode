@@ -1,8 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { LocalTurnInputPreparer } from '../assembly/local-turn-input-preparation.js';
-import { prepareLocalInlineMedia } from './inline-media.js';
+import { LocalTurnInputPreparer, prepareLocalInlineMedia } from '@mavis/harness';
 
 function pngHeaderBase64(width: number, height: number): string {
   const buf = Buffer.alloc(24);

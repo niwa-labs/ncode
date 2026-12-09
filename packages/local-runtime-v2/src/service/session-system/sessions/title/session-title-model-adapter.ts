@@ -6,6 +6,7 @@ import { validateToolArguments, type Tool, type ToolCall } from '@earendil-works
 import {
   completeTitleModelResponse,
   type TitleModelStream,
+  type TitleModelResponse,
   type TitleResolvedModel,
 } from './title-model-completion.js';
 import {
@@ -23,9 +24,8 @@ const SESSION_TITLE_TOOL: Tool = {
   parameters: Type.Object({ title: Type.String() }, { additionalProperties: false }),
 };
 
-const REVIEW_SESSION_TITLE = 'review_session_title';
 export const REVIEW_SESSION_TITLE_TOOL: Tool = {
-  name: REVIEW_SESSION_TITLE,
+  name: 'review_session_title',
   description:
     'Keep the title, or replace it for a clear improvement or when the conversation has no name yet.',
   parameters: Type.Object(
@@ -38,11 +38,12 @@ export const REVIEW_SESSION_TITLE_TOOL: Tool = {
 };
 
 export interface SessionTitleModelAdapterOptions<TAgentConfig, TModel> {
-  readonly buildAgentConfig: (session: SessionRecord) => Promise<TAgentConfig>;
+  readonly buildAgentConfig: (session: SessionRecord, purpose?: 'review') => Promise<TAgentConfig>;
   readonly resolveModel: (input: {
     readonly sessionId: string;
     readonly turnId: string;
     readonly agentConfig: TAgentConfig;
+    readonly purpose?: 'review';
   }) => Promise<TitleResolvedModel<TModel>>;
   readonly stream: TitleModelStream<TModel>;
   readonly nowMs?: () => number;
@@ -55,6 +56,21 @@ export class SessionTitleModelAdapter<TAgentConfig, TModel> implements SessionTi
 
   constructor(private readonly options: SessionTitleModelAdapterOptions<TAgentConfig, TModel>) {
     this.makeTurnId = options.makeTurnId ?? (() => `turn_title_${randomUUID()}`);
+  }
+
+  async review(input: SessionTitleModelInput): Promise<SessionTitleReviewDecision | null> {
+    const response = await completeTitleModelResponse(
+      {
+        ...this.options,
+        nowMs: this.options.nowMs ?? Date.now,
+        buildAgentConfig: (session) => this.options.buildAgentConfig(session, 'review'),
+        resolveModel: (scope) => this.options.resolveModel({ ...scope, purpose: 'review' }),
+      },
+      { ...input, turnId: this.makeTurnId(), tools: [REVIEW_SESSION_TITLE_TOOL] },
+    );
+    const call = singleToolCall(response, REVIEW_SESSION_TITLE_TOOL.name);
+    if (!call) return null;
+    return parseReviewDecision(call);
   }
 
   async summarize(input: SessionTitleModelInput): Promise<string | null> {
@@ -71,7 +87,7 @@ export class SessionTitleModelAdapter<TAgentConfig, TModel> implements SessionTi
         tools: [SESSION_TITLE_TOOL],
       },
     );
-    const call = extractSingleToolCall(response.content, SUBMIT_SESSION_TITLE);
+    const call = singleToolCall(response, SUBMIT_SESSION_TITLE);
     if (!call) return null;
     try {
       const validated = validateToolArguments(SESSION_TITLE_TOOL, call) as { title: string };
@@ -80,57 +96,13 @@ export class SessionTitleModelAdapter<TAgentConfig, TModel> implements SessionTi
       return null;
     }
   }
-
-  async review(input: SessionTitleModelInput): Promise<SessionTitleReviewDecision | null> {
-    const response = await completeTitleModelResponse(
-      {
-        buildAgentConfig: this.options.buildAgentConfig,
-        resolveModel: this.options.resolveModel,
-        stream: this.options.stream,
-        nowMs: this.options.nowMs ?? Date.now,
-      },
-      {
-        ...input,
-        turnId: this.makeTurnId(),
-        tools: [REVIEW_SESSION_TITLE_TOOL],
-      },
-    );
-    const call = extractSingleToolCall(response.content, REVIEW_SESSION_TITLE);
-    if (!call) return null;
-    try {
-      const validated = validateToolArguments(REVIEW_SESSION_TITLE_TOOL, call) as {
-        action: 'keep' | 'replace';
-        title?: string;
-      };
-      if (validated.action !== 'replace') {
-        return { action: 'keep' };
-      }
-      if (typeof validated.title !== 'string') return null;
-      const normalized = normalizeSessionTitleCandidate(validated.title);
-      return normalized ? { action: 'replace', title: normalized } : null;
-    } catch {
-      return null;
-    }
-  }
 }
 
-function extractSingleToolCall(
-  content: ReadonlyArray<{
-    readonly type: string;
-    readonly text?: string;
-    readonly id?: string;
-    readonly name?: string;
-    readonly arguments?: Readonly<Record<string, unknown>>;
-  }>,
-  toolName: string,
-): ToolCall | null {
-  if (content.some((part) => part.type === 'text' && part.text?.trim())) return null;
-  const toolParts = content.filter((part) => part.type === 'toolCall');
-  const call = toolParts[0];
-  if (toolParts.length !== 1 || !call || !isToolCall(call) || call.name !== toolName) {
-    return null;
-  }
-  return call;
+function singleToolCall(response: TitleModelResponse, name: string): ToolCall | null {
+  if (response.content.some((part) => part.type === 'text' && part.text?.trim())) return null;
+  const calls = response.content.filter((part) => part.type === 'toolCall');
+  const call = calls[0];
+  return calls.length === 1 && call && isToolCall(call) && call.name === name ? call : null;
 }
 
 function isToolCall(input: {
@@ -145,4 +117,19 @@ function isToolCall(input: {
     typeof input.name === 'string' &&
     input.arguments !== undefined
   );
+}
+
+function parseReviewDecision(call: ToolCall): SessionTitleReviewDecision | null {
+  try {
+    const decision = validateToolArguments(
+      REVIEW_SESSION_TITLE_TOOL,
+      call,
+    ) as SessionTitleReviewDecision;
+    if (decision.action !== 'replace') return { action: decision.action };
+    if (typeof decision.title !== 'string') return null;
+    const title = normalizeSessionTitleCandidate(decision.title);
+    return title ? { action: 'replace', title } : null;
+  } catch {
+    return null;
+  }
 }

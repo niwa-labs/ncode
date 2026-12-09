@@ -55,6 +55,9 @@ export interface PermissionConfig {
    * so it must stay opt-in: an absent or malformed value keeps the guard on.
    */
   dangerousCommandGateEnabled: boolean;
+
+  /** Use the selected shell's native deletion instead of enforcing recoverable deletion. */
+  nativeDelete: boolean;
 }
 
 export const PERMISSION_CONFIG_DEFAULTS: PermissionConfig = {
@@ -63,6 +66,7 @@ export const PERMISSION_CONFIG_DEFAULTS: PermissionConfig = {
   classifierTimeoutMs: 60_000,
   userConfirmationEnabled: true,
   dangerousCommandGateEnabled: true,
+  nativeDelete: false,
 };
 
 /**
@@ -102,11 +106,14 @@ export function parsePermissionConfig(
     typeof obj.dangerousCommandGateEnabled === 'boolean'
       ? obj.dangerousCommandGateEnabled
       : defaults.dangerousCommandGateEnabled;
+  const nativeDelete =
+    typeof obj.nativeDelete === 'boolean' ? obj.nativeDelete : defaults.nativeDelete;
   return {
     policyOwner,
     storageWriteVersion,
     classifierTimeoutMs,
     userConfirmationEnabled,
     dangerousCommandGateEnabled,
+    nativeDelete,
   };
 }

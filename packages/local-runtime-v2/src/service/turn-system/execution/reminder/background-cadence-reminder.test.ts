@@ -3,14 +3,14 @@ import type { Api, Model } from '@earendil-works/pi-ai';
 import type { PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner';
 import { describe, expect, it } from 'vitest';
 
-import type { BackgroundReminderFacts } from '../../agent-host/assembly/local-turn-input-preparation.js';
 import {
+  BACKGROUND_CADENCE_REMINDER_CUSTOM_TYPE,
   formatBackgroundCadenceReminderContent,
   validateCanonicalHistoryMessages,
   type BackgroundCadenceReminderDetails,
-} from '../../agent-host/history/canonical-history-validation.js';
-import { BACKGROUND_CADENCE_REMINDER_CUSTOM_TYPE } from '../../compaction/algorithm/background-cadence.js';
-import { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+  type BackgroundReminderFacts,
+} from '@mavis/harness';
+import { ContextUsageAnchorState } from '@mavis/harness/compaction';
 import { createBackgroundCadenceReminder } from './background-cadence-reminder.js';
 
 const SESSION_ID = 'ses_background_1';

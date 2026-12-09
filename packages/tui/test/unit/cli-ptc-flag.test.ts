@@ -38,7 +38,7 @@ describe('CLI --ptc flag parsing & help', () => {
       runExec: async (prompt, commandOptions) => {
         execRequest = { prompt, options: commandOptions };
       },
-      runAcp: async (_lane, _overrides, _profile, _noDaemon, _noBuiltinTools, _sessionMcpOnly, ptc) => {
+      runAcp: async (_lane, _overrides, ptc) => {
         acpPtc = ptc;
       },
       runLogin: async () => undefined,
@@ -90,7 +90,11 @@ describe('CLI --ptc flag parsing & help', () => {
 
     const acp = makeProgram();
     await acp.program.parseAsync(['node', 'ncode', 'acp'], { from: 'node' });
-    expect(acp.getAcpPtc()).toBe(false);
+    expect(acp.getAcpPtc()).toBeUndefined();
+
+    const acpNoPtc = makeProgram();
+    await acpNoPtc.program.parseAsync(['node', 'ncode', 'acp', '--no-ptc'], { from: 'node' });
+    expect(acpNoPtc.getAcpPtc()).toBe(false);
   });
 
   it('exposes upstream --ptc help text on root, exec, and acp', () => {

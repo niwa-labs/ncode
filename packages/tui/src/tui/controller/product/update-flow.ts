@@ -105,18 +105,12 @@ export class TuiUpdateFlow {
     if (this.stopped || requestSequence !== this.requestSequence) return;
 
     if (plan.kind === 'current') {
-      this.options.append(
-        plan.source === 'managed-installer'
-          ? `NCode ${plan.currentVersion} is current on ${plan.channel}.`
-          : `NCode ${plan.currentVersion} is current on @${plan.packageTag}.`,
-      );
+      this.options.append(`NCode ${plan.currentVersion} is current on @${plan.packageTag}.`);
       return;
     }
     if (plan.kind === 'ahead') {
       this.options.append(
-        `NCode ${plan.currentVersion} is newer than ${
-          plan.source === 'managed-installer' ? plan.channel : `@${plan.packageTag}`
-        } ${plan.latestVersion}.`,
+        `NCode ${plan.currentVersion} is newer than @${plan.packageTag} ${plan.latestVersion}.`,
       );
       return;
     }
@@ -156,7 +150,7 @@ export class TuiUpdateFlow {
   }
 
   private startBackgroundUpdate(
-    plan: Extract<McodeUpdatePlan, { kind: 'available' | 'package-manager' }>,
+    plan: Extract<McodeUpdatePlan, { kind: 'package-manager' }>,
     panel: Component,
   ): void {
     if (this.updateTask) {

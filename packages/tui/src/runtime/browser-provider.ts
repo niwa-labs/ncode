@@ -3,11 +3,7 @@ import { resolveBrowserReadV2, type BrowserConfig, type Config } from '@mavis/co
 // The headless Chrome provider is runtime infrastructure (any process hosting
 // the runtime composes it — the mcoded daemon included), so it lives in
 // @mavis/local-runtime-v2 next to the Browser Use service that consumes it.
-import {
-  disposeHeadlessSessionStorage,
-  HeadlessChromeBrowserProvider,
-  type HeadlessChromeBrowserProviderOptions,
-} from '@mavis/local-runtime-v2';
+import type { HeadlessChromeBrowserProviderOptions } from '@mavis/local-runtime-v2';
 
 export type TuiBrowserProvider = LocalBrowserAdapter & {
   close(): Promise<void>;
@@ -56,17 +52,24 @@ export function resolveTuiBrowserProviderOptions(
   };
 }
 
-export function createTuiBrowserProvider(
+export async function createTuiBrowserProvider(
   dataDir: string,
   config: TuiBrowserProviderConfig,
   env: NodeJS.ProcessEnv = process.env,
-  factory: TuiBrowserProviderFactory = (options) => new HeadlessChromeBrowserProvider(options),
-): TuiBrowserProvider | undefined {
+  factory?: TuiBrowserProviderFactory,
+): Promise<TuiBrowserProvider | undefined> {
   const options = resolveTuiBrowserProviderOptions(dataDir, config, env);
-  return options ? factory(options) : undefined;
+  if (!options) return undefined;
+  if (factory) return factory(options);
+  const { HeadlessChromeBrowserProvider } = await import('@mavis/local-runtime-v2');
+  return new HeadlessChromeBrowserProvider(options);
 }
 
 /** Cleanup remains available after a restart where the Browser backend is not enabled. */
-export function disposeTuiBrowserSessionStorage(dataDir: string, sessionId: string): Promise<void> {
+export async function disposeTuiBrowserSessionStorage(
+  dataDir: string,
+  sessionId: string,
+): Promise<void> {
+  const { disposeHeadlessSessionStorage } = await import('@mavis/local-runtime-v2');
   return disposeHeadlessSessionStorage({ dataDir }, sessionId);
 }

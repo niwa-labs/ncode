@@ -66,14 +66,35 @@ export function createMcodePrefixUpdateStagingPrefix(
   );
 }
 
+const POSIX_PREFIX_MODULES_CANDIDATES = [
+  ['lib', 'node_modules'],
+  ['lib64', 'node_modules'],
+  ['node_modules'],
+] as const;
+
 export function resolveMcodePrefixModulesRoot(
   prefix: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
   const platformPath = platformPathFor(platform);
-  return platform === 'win32'
-    ? platformPath.join(prefix, 'node_modules')
-    : platformPath.join(prefix, 'lib', 'node_modules');
+  if (platform === 'win32') return platformPath.join(prefix, 'node_modules');
+  const candidates = POSIX_PREFIX_MODULES_CANDIDATES.map((segments) =>
+    platformPath.join(prefix, ...segments),
+  );
+  for (const candidate of candidates) {
+    if (
+      existsSync(platformPath.join(candidate, '@minimax-ai', 'code')) ||
+      existsSync(platformPath.join(candidate, '@minimax', 'code'))
+    ) {
+      return candidate;
+    }
+  }
+  for (const candidate of candidates) {
+    if (existsSync(candidate) || existsSync(`${candidate}.mcode-update-backup`)) {
+      return candidate;
+    }
+  }
+  return platformPath.join(prefix, 'lib', 'node_modules');
 }
 
 export function resolveMcodePrefixPackageRoot(
@@ -111,8 +132,12 @@ export function prepareMcodePrefixUpdateStaging(
   stagingPrefix: string,
   platform: NodeJS.Platform = process.platform,
 ): void {
+  const platformPath = platformPathFor(platform);
   const activeModulesRoot = resolveMcodePrefixModulesRoot(activePrefix, platform);
-  const stagedModulesRoot = resolveMcodePrefixModulesRoot(stagingPrefix, platform);
+  const stagedModulesRoot = platformPath.join(
+    stagingPrefix,
+    platformPath.relative(activePrefix, activeModulesRoot),
+  );
   if (!existsSync(activeModulesRoot)) {
     throw new Error(`Active NCode modules directory is missing: ${activeModulesRoot}`);
   }
@@ -178,8 +203,9 @@ export async function validateMcodePrefixPackage(
       '--input-type=module',
       '--eval',
       `
+      import { realpathSync } from 'node:fs';
       import { createRequire } from 'node:module';
-      const require = createRequire(process.argv[1]);
+      const require = createRequire(realpathSync(process.argv[1]));
       const Database = require('better-sqlite3');
       const database = new Database(':memory:');
       try {
@@ -655,10 +681,6 @@ function readPendingUpdateFile(file: string): {
     pending.activePrefix,
     process.platform,
   );
-  const expectedStagedModulesRoot = resolveMcodePrefixModulesRoot(
-    pending.stagingPrefix,
-    process.platform,
-  );
   const expectedLaunchers = resolveMcodePrefixLauncherPairs(
     pending.activePrefix,
     pending.stagingPrefix,
@@ -667,7 +689,7 @@ function readPendingUpdateFile(file: string): {
   if (
     path.resolve(pending.activePrefix) === path.resolve(pending.stagingPrefix) ||
     !sameResolvedPath(pending.activeModulesRoot, expectedActiveModulesRoot) ||
-    !sameResolvedPath(pending.stagedModulesRoot, expectedStagedModulesRoot) ||
+    !isValidPendingStagedModulesRoot(pending, expectedActiveModulesRoot) ||
     !sameResolvedPath(
       pending.backupModulesRoot,
       `${expectedActiveModulesRoot}.mcode-update-backup`,
@@ -700,6 +722,24 @@ function readPendingUpdateFile(file: string): {
 function isPathInside(root: string, candidate: string): boolean {
   const relative = path.relative(path.resolve(root), path.resolve(candidate));
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function isValidPendingStagedModulesRoot(
+  pending: McodePrefixUpdateActivation,
+  expectedActiveModulesRoot: string,
+): boolean {
+  const platformPath = platformPathFor(process.platform);
+  const mirrored = platformPath.join(
+    pending.stagingPrefix,
+    platformPath.relative(pending.activePrefix, expectedActiveModulesRoot),
+  );
+  return (
+    sameResolvedPath(pending.stagedModulesRoot, mirrored) ||
+    sameResolvedPath(
+      pending.stagedModulesRoot,
+      resolveMcodePrefixModulesRoot(pending.stagingPrefix, process.platform),
+    )
+  );
 }
 
 function sameResolvedPath(left: string, right: string): boolean {

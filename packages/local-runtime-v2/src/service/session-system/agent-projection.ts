@@ -1,25 +1,49 @@
 import {
-  CONTEXT_USAGE_COMPONENT_KINDS,
   RuntimeEventStatus,
   RuntimeStopReasonType,
   RuntimeEventType,
-  type ContextUsageComponent,
-  type ContextUsageComponentKind,
-  type ContextUsageSnapshot,
   type RuntimeEvent,
 } from '@mavis/agent-core/protocol';
 import { RespDataType, Role, type AgentMessage } from '@mavis/agent-core/protocol/agent-message';
 import type { CompactionTokenUsage } from '@mavis/shared/global-events';
 
-import type { MessageRepository } from './messages/repo/contract.js';
+import {
+  CanonicalAssistantBoundaryLinker,
+  type CanonicalAssistantBoundaryChange,
+} from './messages/query/canonical-assistant-boundaries.js';
+import {
+  readPostCompactionContextUsage,
+  type SessionPostCompactionContextUsage,
+} from './messages/compaction-context-usage.js';
+import type { DisplayMessageRecord, MessageRepository } from './messages/repo/contract.js';
+import { streamMessageOrigin, type MessageOriginProjectionOptions } from './messages/source.js';
+import { mergePtcDisplayToolCalls } from './messages/ptc/display-tool-calls.js';
+import { projectPtcSafetyDisplay } from './messages/ptc/safety-reconcile.js';
+import { describeRetractedInput, type RetractedGoalKickoff } from './messages/retracted-input.js';
 import type { QueryCollapseProjector } from './query-collapse-projector.js';
 import type {
   ConversationActionProjectionService,
   ConversationMessageActionDelta,
 } from './messages/query/conversation-action-projection.js';
-import type { SessionStateWriter } from './sessions/recovery/capabilities.js';
+import {
+  abortInitiatorOf,
+  stopSourceOf,
+  type AgentSessionEventIdentity,
+  type SessionStateWriter,
+} from './sessions/recovery/capabilities.js';
 import type { SessionRepository } from './sessions/repo/contract.js';
+import type {
+  SubagentExecutionEvents,
+  SubagentExecutionStatus,
+} from './session-send/subagent-execution-events.js';
+import {
+  isCommittedCompactionMethod,
+  refreshToolCallModeAfterCompaction,
+  type CommittedCompactionMethod,
+  type SessionToolCallModeRefresh,
+} from './sessions/support/tool-call-mode.js';
 import type { SessionStreamWriter } from './stream/session-frame.js';
+import { logger } from '../../infra/logging/logger.js';
 
 export interface SessionAgentEventContext {
   readonly sessionId: string;
@@ -40,10 +64,11 @@ export interface SessionAgentProjectionInput {
   readonly signal?: AbortSignal;
 }
 
-export interface SessionSystemAgentProjectionOptions {
+export interface SessionSystemAgentProjectionOptions extends MessageOriginProjectionOptions {
+  readonly subagentExecutions?: SubagentExecutionEvents;
   readonly state: Pick<SessionStateWriter, 'markStarted' | 'markIdle' | 'markTerminal'>;
   readonly sessions: Pick<SessionRepository, 'update'>;
-  readonly messages: Pick<MessageRepository, 'upsert' | 'listTurn' | 'rewind'>;
+  readonly messages: Pick<MessageRepository, 'get' | 'upsert' | 'listTurn' | 'rewind'>;
   readonly stream: Pick<SessionStreamWriter, 'write'>;
   readonly conversationActions?: Pick<ConversationActionProjectionService, 'projectTerminalTurn'>;
   readonly conversationFacts: SessionConversationFactSink;
@@ -58,16 +83,35 @@ export interface SessionSystemAgentProjectionOptions {
     counter(name: string, delta?: number, labels?: Record<string, string>): void;
     histogram(name: string, value: number, labels?: Record<string, string>): void;
   };
+  readonly toolCallMode?: SessionToolCallModeRefresh;
   readonly nowMs?: () => number;
 }
 
 export function createSessionSystemAgentProjection(options: SessionSystemAgentProjectionOptions) {
   const compactionLane = createCompactionProjectionLane();
+  const assistantBoundaries = new CanonicalAssistantBoundaryLinker(options);
   const startedCompactions = new Map<
     string,
     { readonly startedAtMs: number; readonly trigger: 'auto' | 'manual'; displayCommitted?: boolean }
   >();
+  // Attempts without display records (started quietly, or committed/failed as a hidden
+  // rebuild), until their terminal observation publishes the fact.
+  const hiddenCompactions = new Set<string>();
+  const shown = (input: { readonly attemptId: string; readonly metadata?: unknown }) =>
+    !hiddenCompactions.has(input.attemptId) && !isHiddenCompaction(input.metadata);
   return {
+    preparation: {
+      // The origin only feeds the display-only Subagent execution facts.
+      projectStarted: async (
+        input: AgentSessionEventIdentity & { readonly provenance?: { readonly source: string } },
+      ) => {
+        // No AgentHost runtime sequence yet: reuse the fenced writer, invent no Runtime event.
+        const { provenance, ...stateInput } = input;
+        const result = await options.state.markStarted(stateInput);
+        assertStateWrite(result.status);
+        await projectSubagentStarted(options, { ...stateInput, provenance }, result.status);
+      },
+    },
     session: {
       projectRuntimeEvent: (input: SessionAgentProjectionInput) =>
         projectSessionRuntime(options, input),
@@ -77,30 +121,43 @@ export function createSessionSystemAgentProjection(options: SessionSystemAgentPr
         const message = displayMessage(input.event);
         if (message && !isTerminalAssistantDisplayError(message)) {
           const queryKey = await queryKeyForTurn(options, input.context);
+          const merged = await mergePtcDisplayToolCalls(
+            options.messages,
+            input.context.sessionId,
+            message,
+          );
+          const { settled, ...kept } = await assistantBoundaries.identityForWrite(
+            input.context,
+            merged,
+          );
           await options.messages.upsert(
             {
               sessionId: input.context.sessionId,
               turnId: input.context.turnId,
               message: {
-                ...message,
+                ...merged,
                 turn_id: input.context.turnId,
                 ...(queryKey ? { query_key: queryKey } : {}),
+                ...kept,
               },
               source: input.context.provenance?.source ?? 'agent',
               ...(input.context.provenance?.sourceContext
                 ? { sourceContext: input.context.provenance.sourceContext }
                 : {}),
             },
-            // Complete tool messages describe work already executed, including
-            // abort cleanup. Persist these facts within the write-lock budget
-            // even when the lease is cancelled; text-only waits may stop early.
-            message.tool_calls?.length ? undefined : { signal: input.signal },
+            // Tool results and approved abort partials are cleanup facts. Persist
+            // them within the write-lock budget even when the lease is cancelled.
+            merged.tool_calls?.length || merged.finish_reason === 'aborted'
+              ? undefined
+              : { signal: input.signal },
           );
+          if (merged.role === Role.Assistant && !settled)
+            await assistantBoundaries.displayWritten(input.context);
         }
         await projectQueryCollapse(() => options.queryCollapse?.projectRuntimeEvent(input));
       },
       projectHistoryCommitted: async (input: SessionAgentHistoryProjectionInput) => {
-        await projectCanonicalAssistantBoundaries(options, input);
+        await assistantBoundaries.committed(input);
         await projectCommittedConversation(options, input);
         await projectQueryCollapse(() =>
           options.queryCollapse?.projectHistoryCommitted({
@@ -111,8 +168,10 @@ export function createSessionSystemAgentProjection(options: SessionSystemAgentPr
       },
     },
     attemptRecall: {
-      recallAssistantAttempt: (input: SessionAssistantAttemptRecallInput) =>
-        recallAssistantAttempt(options, input),
+      recallAssistantAttempt: (input: SessionAssistantAttemptRecallInput) => {
+        assistantBoundaries.recalled(input);
+        return recallAssistantAttempt(options, input);
+      },
     },
     stream: {
       projectRuntimeEvent: async (input: SessionAgentProjectionInput) => {
@@ -156,16 +215,24 @@ export function createSessionSystemAgentProjection(options: SessionSystemAgentPr
         readonly eventId: string;
         readonly error: unknown;
         readonly status?: 'aborted';
+        readonly abortInitiator?: string;
+        readonly provenance?: { readonly source: string };
       }) => {
         const status = input.status ?? 'failed';
-        const errorMessage = describeError(input.error);
+        const publicFailure = readPublicPreparationFailure(input.error);
+        const errorMessage = describePublicError(input.error, publicFailure);
+        if (status === 'failed' && publicFailure)
+          await persistPreparationFailure(options, input, publicFailure);
+        await projectSubagentExecution(options, input, status);
         const result = await options.state.markTerminal({
           sessionId: input.sessionId,
           turnId: input.turnId,
           turnSequence: input.turnSequence,
           eventId: input.eventId,
           outcome: status,
-          ...(status === 'failed' ? { errorMessage, errorSource: 'turn-system' } : {}),
+          ...(status === 'failed'
+            ? { errorMessage, errorSource: publicFailure?.code ?? 'turn-system' }
+            : stopSourceOf(input.error, input.abortInitiator)),
         });
         assertStateWrite(result.status);
         await projectQueryCollapse(() => options.queryCollapse?.projectFailure(input));
@@ -178,7 +245,11 @@ export function createSessionSystemAgentProjection(options: SessionSystemAgentPr
           sessionId: input.sessionId,
           turnId: input.turnId,
           kind: 'turn-terminal',
-          data: { status, ...(status === 'failed' ? { error: errorMessage } : {}) },
+          data: {
+            status,
+            ...(status === 'failed' ? { error: errorMessage } : {}),
+            ...(publicFailure ? { errorSource: publicFailure.code } : {}),
+          },
           ...(messageActionDeltas.length > 0 ? { messageActionDeltas } : {}),
         });
       },
@@ -186,20 +257,51 @@ export function createSessionSystemAgentProjection(options: SessionSystemAgentPr
     compactionLifecycle: {
       completeCommittedHistory: (input: SessionCompactionLifecycleInput) =>
         compactionLane.run(input.attemptId, async () => {
-          await writeCompactionFact(options, input, 'compaction');
-          const started = startedCompactions.get(input.attemptId);
-          if (started) started.displayCommitted = true;
+          if (isHiddenCompaction(input.metadata)) hiddenCompactions.add(input.attemptId);
+          // A background segment rebuild commits silently: no "context compacted" card.
+          if (!isBackgroundCompaction(input.metadata) && shown(input)) {
+            await writeCompactionFact(options, input, 'compaction');
+            const started = startedCompactions.get(input.attemptId);
+            if (started) started.displayCommitted = true;
+          }
           recordCompletedCompactionMetrics(options, input, startedCompactions.get(input.attemptId));
+          // Reached only after AgentHost durably committed the replacement history (automatic
+          // and manual alike); failed, skipped or deferred compactions never get here. The mode
+          // follows the switch only when the method is a summary (`llm_checkpoint`).
+          await refreshToolCallModeAfterCompaction(
+            options.toolCallMode,
+            input.context.sessionId,
+            readCompactionMethod(input.metadata),
+          );
         }),
       failCommittedHistory: (input: SessionCompactionFailureInput) =>
-        compactionLane.run(input.attemptId, () =>
-          writeCompactionFact(options, input, 'compaction_failed'),
-        ),
+        compactionLane.run(input.attemptId, async () => {
+          // A quiet attempt can fail before it started, so it is marked here too.
+          if (isHiddenCompaction(input.metadata) || input.display === false) {
+            hiddenCompactions.add(input.attemptId);
+          }
+          if (!shown(input)) return;
+          await writeCompactionFact(options, input, 'compaction_failed');
+        }),
     },
     compactionObserver: {
       observe: (input: SessionCompactionObservation) =>
         compactionLane.run(input.attemptId, async () => {
-          await projectCompactionObservation(options, startedCompactions, input);
+          // Manual compaction never settles Session state; mark it idle before its start is shown.
+          if (input.status === 'started' && input.reason === 'manual') {
+            const { sessionId, turnId, turnSequence } = input.context;
+            const eventId = `compaction:${input.attemptId}:started`;
+            try {
+              await options.state.markIdle({ sessionId, turnId, turnSequence, eventId });
+            } catch {
+              // Best-effort like this observation path (no logger here); never block the display.
+            }
+          }
+          await projectCompactionObservation(
+            options,
+            { started: startedCompactions, hidden: hiddenCompactions },
+            input,
+          );
         }),
     },
   };
@@ -229,24 +331,43 @@ export type SessionConversationFact =
       readonly turnId: string;
       readonly variant: 'content' | 'network' | 'auth';
       readonly lastUserMsgId?: string;
+      /**
+       * 这条用户消息的展示文字，在 rewind 删掉它之前读出。只给本机输入和目标第一轮带
+       * （见 `describeRetractedInput`）。
+       */
+      readonly lastUserContent?: string;
+      /** 仅随 `variant: 'network'` 出现：导致失败的那次送审等了 15 秒以上。 */
+      readonly slowNetworkRead?: true;
+      /** 被撤回的用户输入是哪份普通问卷的回答。 */
+      readonly questionnaireRequestId?: string;
+      /** 被撤回的用户输入是哪个目标的第一轮。 */
+      readonly goalKickoff?: RetractedGoalKickoff;
     }
   | {
       readonly kind: 'network-stopped';
       readonly sessionId: string;
       readonly turnId: string;
+      /** 让输出停下的那次送审等了 15 秒以上。 */
+      readonly slowNetworkRead?: true;
     }
   | {
       readonly kind: 'attempt-recalled';
       readonly sessionId: string;
       readonly turnId: string;
       readonly attempt: number;
+    }
+  | {
+      /** 输出被拦，只删了被拦的那一条回复；用户消息和本轮之前的步骤都保留。 */
+      readonly kind: 'reply-withdrawn';
+      readonly sessionId: string;
+      readonly turnId: string;
     };
 
 export interface SessionConversationFactSink {
   handle(fact: SessionConversationFact): void | Promise<void>;
 }
 
-export type SessionCompactionFact =
+export type SessionCompactionFact = (
   | {
       readonly kind: 'started';
       readonly sessionId: string;
@@ -270,16 +391,14 @@ export type SessionCompactionFact =
       readonly tokensAfter: number;
       readonly contextUsage?: SessionPostCompactionContextUsage;
       readonly tokenUsage?: CompactionTokenUsage;
-    };
-
-/**
- * Immediate post-compaction Context Usage estimate. Carried alongside the
- * compaction fact so Context Usage surfaces can drop right away instead of
- * waiting for the next provider-anchored turn.
- */
-export interface SessionPostCompactionContextUsage extends ContextUsageSnapshot {
-  readonly totalCountSource: 'LOCAL_ESTIMATE';
-}
+    }
+) & {
+  /**
+   * The attempt writes no display record (a Bunny emergency rebuild and the recovery it
+   * hands over quietly), so a client has nothing to reload for it.
+   */
+  readonly display?: false;
+};
 
 export interface SessionCompactionFactSink {
   handle(fact: SessionCompactionFact): void | Promise<void>;
@@ -292,6 +411,8 @@ export type SessionCompactionObservation = {
   | {
       readonly status: 'started';
       readonly reason?: string;
+      /** The attempt shows no display record: no start, card or failure. */
+      readonly display?: false;
     }
   | {
       readonly status: 'completed';
@@ -328,90 +449,21 @@ export interface SessionCompactionFailureInput {
   readonly attemptId: string;
   readonly error: unknown;
   readonly metadata?: unknown;
+  /** The attempt shows no display record. */
+  readonly display?: false;
+  /** Present only when a model caused the failure; drives the card's one-line reason. */
+  readonly failure?: SessionCompactionFailureDisplay;
 }
 
 export interface SessionAgentHistoryProjectionInput {
   readonly context: SessionAgentEventContext;
-  readonly change: {
-    readonly reason?: string;
-    readonly messages?: readonly { readonly role?: string }[];
-    readonly committedIdentityVector?: readonly string[];
+  readonly change: CanonicalAssistantBoundaryChange & {
     readonly operation: {
       readonly kind: string;
       readonly variant?: 'content' | 'network' | 'auth';
+      readonly slowNetworkRead?: true;
     };
   };
-}
-
-async function projectCanonicalAssistantBoundaries(
-  options: SessionSystemAgentProjectionOptions,
-  input: SessionAgentHistoryProjectionInput,
-): Promise<void> {
-  const canonicalMessageIds = canonicalAssistantMessageIds(input.change);
-  if (canonicalMessageIds.length === 0) return;
-  try {
-    const displayMessages = await options.messages.listTurn(
-      input.context.sessionId,
-      input.context.turnId,
-    );
-    const assistants = displayMessages.filter(isCanonicalAssistantDisplayMessage);
-    if (assistants.length < canonicalMessageIds.length) return;
-    const targets = assistants.slice(-canonicalMessageIds.length);
-    await Promise.all(
-      targets.flatMap((message, index) => {
-        const canonicalMessageId = canonicalMessageIds[index];
-        return canonicalMessageId
-          ? [
-              options.messages.upsert({
-                sessionId: input.context.sessionId,
-                turnId: input.context.turnId,
-                message: {
-                  ...message,
-                  canonical_message_id: canonicalMessageId,
-                },
-              }),
-            ]
-          : [];
-      }),
-    );
-  } catch {
-    // The canonical commit is authoritative. This Display-side Fork anchor is
-    // best-effort and old rows retain the next-User compatibility boundary.
-  }
-}
-
-function canonicalAssistantMessageIds(
-  change: SessionAgentHistoryProjectionInput['change'],
-): readonly string[] {
-  const messages = change.messages;
-  const identities = change.committedIdentityVector;
-  if (
-    change.reason !== 'messageDelta' ||
-    !messages ||
-    !identities ||
-    identities.length < messages.length
-  ) {
-    return [];
-  }
-  const offset = identities.length - messages.length;
-  return messages.flatMap((message, index) => {
-    const identity = identities[offset + index];
-    return message.role === Role.Assistant && typeof identity === 'string' && identity.length > 0
-      ? [identity]
-      : [];
-  });
-}
-
-function isCanonicalAssistantDisplayMessage(message: {
-  readonly role?: string;
-  readonly kind?: string;
-  readonly displayKind?: unknown;
-}): boolean {
-  return (
-    message.role === Role.Assistant &&
-    !(typeof message.kind === 'string' && message.kind.length > 0) &&
-    !(typeof message.displayKind === 'string' && message.displayKind.length > 0)
-  );
 }
 
 export interface SessionAssistantAttemptRecallInput {
@@ -421,6 +473,11 @@ export interface SessionAssistantAttemptRecallInput {
   readonly messageIds: readonly string[];
   /** A retry follows, so the rewind frame is marked messages-only. */
   readonly replacedByRetry?: boolean;
+  /**
+   * true：只撤回 `messageIds` 里的 assistant 消息（网关打回单条回复，本轮前面已完成的消息保留）；
+   * 缺省时连同本轮所有已落库的 assistant 行一起撤回。
+   */
+  readonly messagesOnly?: boolean;
 }
 
 async function recallAssistantAttempt(
@@ -435,13 +492,15 @@ async function recallAssistantAttempt(
         : [],
     ),
   );
-  const durableAssistantIds = displayMessages.flatMap((message) =>
-    message.role === Role.Assistant &&
-    typeof message.msg_id === 'string' &&
-    message.msg_id.length > 0
-      ? [message.msg_id]
-      : [],
-  );
+  const durableAssistantIds = input.messagesOnly
+    ? []
+    : displayMessages.flatMap((message) =>
+        message.role === Role.Assistant &&
+        typeof message.msg_id === 'string' &&
+        message.msg_id.length > 0
+          ? [message.msg_id]
+          : [],
+      );
   const messageIds = [
     ...new Set([
       ...durableAssistantIds,
@@ -456,10 +515,11 @@ async function recallAssistantAttempt(
     sessionId: input.sessionId,
     turnId: input.turnId,
     kind: 'messages-rewound',
-    // Only an attempt that a retry replaces is marked messages-only, so that
-    // consumers do not report the turn as withheld. The rewind itself covers
-    // the same messages on every path.
-    data: { messageIds, ...(input.replacedByRetry ? { messagesOnly: true } : {}) },
+    // Only single-reply recalls or attempts replaced by a retry are marked messagesOnly.
+    data: {
+      messageIds,
+      ...(input.messagesOnly || input.replacedByRetry ? { messagesOnly: true } : {}),
+    },
   });
   await options.conversationFacts.handle({
     kind: 'attempt-recalled',
@@ -473,11 +533,28 @@ async function projectCommittedConversation(
   options: SessionSystemAgentProjectionOptions,
   input: SessionAgentHistoryProjectionInput,
 ): Promise<void> {
+  if (input.change.operation.kind === 'safety-reconcile') {
+    await projectPtcSafetyDisplay(options.messages, options.stream, input.context);
+    return;
+  }
+  if (input.change.operation.kind === 'reply-reconcile') {
+    // 被拦那条已经在运行中单条撤回，其余展示行不动，只通知界面提示。
+    await options.conversationFacts.handle({
+      kind: 'reply-withdrawn',
+      sessionId: input.context.sessionId,
+      turnId: input.context.turnId,
+    });
+    return;
+  }
+  const slowNetworkRead = input.change.operation.slowNetworkRead
+    ? { slowNetworkRead: true as const }
+    : {};
   if (input.change.operation.kind === 'network-reconcile') {
     await options.conversationFacts.handle({
       kind: 'network-stopped',
       sessionId: input.context.sessionId,
       turnId: input.context.turnId,
+      ...slowNetworkRead,
     });
     return;
   }
@@ -489,13 +566,16 @@ async function projectCommittedConversation(
   const messageIds = displayMessages.flatMap((message) =>
     typeof message.msg_id === 'string' && message.msg_id.length > 0 ? [message.msg_id] : [],
   );
-  const lastUserMsgId = displayMessages.reduce<string | undefined>(
+  const lastUser = displayMessages.reduce<DisplayMessageRecord | undefined>(
     (latest, message) =>
       message.role === Role.User && typeof message.msg_id === 'string' && message.msg_id.length > 0
-        ? message.msg_id
+        ? message
         : latest,
     undefined,
   );
+  const lastUserMsgId = lastUser?.msg_id;
+  const retractedInput = describeRetractedInput(lastUser);
+  const variant = input.change.operation.variant ?? 'content';
   await options.messages.rewind({
     sessionId: input.context.sessionId,
     messageIds,
@@ -507,45 +587,44 @@ async function projectCommittedConversation(
     kind: 'messages-rewound',
     // Which review outcome withdrew the turn: the reply was blocked (content),
     // the review service did not answer (network) or the login expired (auth).
-    data: { messageIds, variant: input.change.operation.variant ?? 'content' },
+    data: { messageIds, variant },
   });
   await options.conversationFacts.handle({
     kind: 'turn-retracted',
     sessionId: input.context.sessionId,
     turnId: input.context.turnId,
-    variant: input.change.operation.variant ?? 'content',
+    variant,
     ...(lastUserMsgId ? { lastUserMsgId } : {}),
+    // 界面收到撤回时这些消息行已经删了；还没加载这一轮的界面（比如从首页发起的目标）
+    // 只能用 `lastUserContent` 回填输入框。
+    ...retractedInput,
+    ...slowNetworkRead,
   });
 }
 
 async function projectCompactionObservation(
   options: SessionSystemAgentProjectionOptions,
-  startedCompactions: Map<
-    string,
-    { readonly startedAtMs: number; readonly trigger: 'auto' | 'manual'; displayCommitted?: boolean }
-  >,
+  attempts: {
+    readonly started: Map<
+      string,
+      { readonly startedAtMs: number; readonly trigger: 'auto' | 'manual'; displayCommitted?: boolean }
+    >;
+    readonly hidden: Set<string>;
+  },
   input: SessionCompactionObservation,
 ): Promise<void> {
-  const nowMs = options.nowMs ?? Date.now;
+  const startedCompactions = attempts.started;
   if (input.status === 'started') {
-    if (startedCompactions.has(input.attemptId)) return;
-    startedCompactions.set(input.attemptId, {
-      startedAtMs: nowMs(),
-      trigger: input.reason === 'automatic' ? 'auto' : 'manual',
-    });
-    await writeCompactionFact(options, input, 'compaction_start');
-    await options.compactionFacts?.handle({
-      kind: 'started',
-      sessionId: input.context.sessionId,
-      attemptId: input.attemptId,
-    });
+    await projectCompactionStart(options, attempts, input);
     return;
   }
+  const hidden = attempts.hidden.delete(input.attemptId);
+  const display = hidden ? { display: false as const } : {};
   if (input.status === 'completed') {
     // Unified checkpoints commit canonical context directly, without the
     // legacy committed-history callback. Settle their saved running row
     // before publishing completion so reconnect/history reads see it too.
-    if (!startedCompactions.get(input.attemptId)?.displayCommitted) {
+    if (!hidden && !startedCompactions.get(input.attemptId)?.displayCommitted) {
       await writeCompactionFact(options, {
         context: input.context,
         attemptId: input.attemptId,
@@ -565,6 +644,7 @@ async function projectCompactionObservation(
       kind: 'completed',
       sessionId: input.context.sessionId,
       attemptId: input.attemptId,
+      ...display,
       snapshotId: input.compactionId,
       messagesBefore: input.messagesBefore,
       messagesAfter: input.messagesAfter,
@@ -577,9 +657,9 @@ async function projectCompactionObservation(
   }
   const started = startedCompactions.get(input.attemptId);
   startedCompactions.delete(input.attemptId);
-  recordTerminalCompactionMetrics(options, input, started, nowMs());
+  recordTerminalCompactionMetrics(options, input, started, (options.nowMs ?? Date.now)());
   if (input.status === 'unchanged') {
-    if (!started) return;
+    if (!started || hidden) return;
     await writeCompactionFact(
       options,
       {
@@ -594,7 +674,28 @@ async function projectCompactionObservation(
     kind: 'failed',
     sessionId: input.context.sessionId,
     attemptId: input.attemptId,
+    ...display,
     ...terminalCompactionTokenUsageMetadata(input),
+  });
+}
+
+async function projectCompactionStart(
+  options: SessionSystemAgentProjectionOptions,
+  attempts: Parameters<typeof projectCompactionObservation>[1],
+  input: Extract<SessionCompactionObservation, { readonly status: 'started' }>,
+): Promise<void> {
+  if (attempts.started.has(input.attemptId)) return;
+  attempts.started.set(input.attemptId, {
+    startedAtMs: (options.nowMs ?? Date.now)(),
+    trigger: input.reason === 'manual' ? 'manual' : 'auto',
+  });
+  if (input.display === false) attempts.hidden.add(input.attemptId);
+  else await writeCompactionFact(options, input, 'compaction_start');
+  await options.compactionFacts?.handle({
+    kind: 'started',
+    sessionId: input.context.sessionId,
+    attemptId: input.attemptId,
+    ...(input.display === false ? { display: false as const } : {}),
   });
 }
 
@@ -626,9 +727,7 @@ function recordCompletedCompactionMetrics(
       metrics.histogram(
         'compact_duration_ms',
         (options.nowMs ?? Date.now)() - started.startedAtMs,
-        {
-          trigger,
-        },
+        { trigger },
       );
     }
     const ratioLabels = { trigger, method };
@@ -658,8 +757,13 @@ function recordTerminalCompactionMetrics(
 ): void {
   const metrics = options.compactionMetrics;
   if (!metrics) return;
-  const trigger = started?.trigger ?? fallbackCompactionTrigger(input);
-  const outcome = terminalCompactionOutcome(input);
+  const trigger = started?.trigger ?? (input.status === 'unchanged' ? 'auto' : 'unknown');
+  const outcome =
+    input.status !== 'unchanged'
+      ? input.status
+      : input.reason === 'internal-context-filter'
+        ? 'filter_only'
+        : 'below_trigger';
   try {
     metrics.counter('compact_outcome_total', 1, { trigger, outcome, method: 'none' });
     if (started) {
@@ -671,17 +775,31 @@ function recordTerminalCompactionMetrics(
   }
 }
 
-function fallbackCompactionTrigger(
-  input: Exclude<SessionCompactionObservation, { readonly status: 'started' | 'completed' }>,
-): 'auto' | 'unknown' {
-  return input.status === 'unchanged' ? 'auto' : 'unknown';
-}
-
-function terminalCompactionOutcome(
-  input: Exclude<SessionCompactionObservation, { readonly status: 'started' | 'completed' }>,
-): 'below_trigger' | 'filter_only' | 'failed' | 'aborted' {
-  if (input.status !== 'unchanged') return input.status;
-  return input.reason === 'internal-context-filter' ? 'filter_only' : 'below_trigger';
+function recordCompactionTokenUsage(
+  metrics: SessionSystemAgentProjectionOptions['compactionMetrics'],
+  tokenUsage: CompactionTokenUsage | undefined,
+  labels: { readonly trigger: string; readonly outcome: string },
+): void {
+  if (!metrics || !tokenUsage) return;
+  for (const [kind, value] of [
+    ['input', tokenUsage.inputTokens],
+    ['output', tokenUsage.outputTokens],
+    ['cache_read', tokenUsage.cacheReadTokens],
+    ['cache_write', tokenUsage.cacheWriteTokens],
+  ] as const) {
+    try {
+      metrics.counter('compact_provider_tokens_total', value, { ...labels, kind });
+    } catch {
+      // Metrics must never change projection or Host outcomes.
+    }
+  }
+  if (tokenUsage.incomplete) {
+    try {
+      metrics.counter('compact_provider_token_usage_incomplete_total', 1, labels);
+    } catch {
+      // Metrics must never change projection or Host outcomes.
+    }
+  }
 }
 
 function readCompactionMetricMetadata(value: unknown):
@@ -715,53 +833,6 @@ function readCompactionMetricMetadata(value: unknown):
           method === 'llm_checkpoint' && Reflect.get(value, 'hmidOverflowRecovered') === true,
       }
     : undefined;
-}
-
-function compactionTokenUsageMetadata(tokenUsage: CompactionTokenUsage | undefined): {
-  readonly tokenUsage?: CompactionTokenUsage;
-} {
-  if (tokenUsage === undefined) return {};
-  return { tokenUsage };
-}
-
-function terminalCompactionTokenUsage(
-  input: Exclude<SessionCompactionObservation, { readonly status: 'started' | 'completed' }>,
-): CompactionTokenUsage | undefined {
-  if (input.status === 'unchanged') return undefined;
-  return input.tokenUsage;
-}
-
-function terminalCompactionTokenUsageMetadata(
-  input: Exclude<SessionCompactionObservation, { readonly status: 'started' | 'completed' }>,
-): { readonly tokenUsage?: CompactionTokenUsage } {
-  return compactionTokenUsageMetadata(terminalCompactionTokenUsage(input));
-}
-
-function recordCompactionTokenUsage(
-  metrics: SessionSystemAgentProjectionOptions['compactionMetrics'],
-  tokenUsage: CompactionTokenUsage | undefined,
-  labels: { readonly trigger: string; readonly outcome: string },
-): void {
-  if (!metrics || !tokenUsage) return;
-  for (const [kind, value] of [
-    ['input', tokenUsage.inputTokens],
-    ['output', tokenUsage.outputTokens],
-    ['cache_read', tokenUsage.cacheReadTokens],
-    ['cache_write', tokenUsage.cacheWriteTokens],
-  ] as const) {
-    try {
-      metrics.counter('compact_provider_tokens_total', value, { ...labels, kind });
-    } catch {
-      // Metrics must never change projection or Host outcomes.
-    }
-  }
-  if (tokenUsage.incomplete) {
-    try {
-      metrics.counter('compact_provider_token_usage_incomplete_total', 1, labels);
-    } catch {
-      // Metrics must never change projection or Host outcomes.
-    }
-  }
 }
 
 function readCompactionTokenUsage(value: unknown): CompactionTokenUsage | undefined {
@@ -811,6 +882,35 @@ function readCompactionMetricCounts(value: Readonly<Record<string, unknown>>):
   return { tokensBefore, tokensAfter, bytesBefore, bytesAfter };
 }
 
+function readNonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function readCompactionMethod(value: unknown): CommittedCompactionMethod | undefined {
+  if (!isRecord(value)) return undefined;
+  return isCommittedCompactionMethod(value.method) ? value.method : undefined;
+}
+
+function compactionTokenUsageMetadata(tokenUsage: CompactionTokenUsage | undefined): {
+  readonly tokenUsage?: CompactionTokenUsage;
+} {
+  if (tokenUsage === undefined) return {};
+  return { tokenUsage };
+}
+
+function terminalCompactionTokenUsage(
+  input: Exclude<SessionCompactionObservation, { readonly status: 'started' | 'completed' }>,
+): CompactionTokenUsage | undefined {
+  if (input.status === 'unchanged') return undefined;
+  return input.tokenUsage;
+}
+
+function terminalCompactionTokenUsageMetadata(
+  input: Exclude<SessionCompactionObservation, { readonly status: 'started' | 'completed' }>,
+): { readonly tokenUsage?: CompactionTokenUsage } {
+  return compactionTokenUsageMetadata(terminalCompactionTokenUsage(input));
+}
+
 async function projectSessionRuntime(
   options: SessionSystemAgentProjectionOptions,
   input: SessionAgentProjectionInput,
@@ -821,6 +921,7 @@ async function projectSessionRuntime(
   const identity = eventIdentity(input);
   const terminal = terminalOutcome(input.event);
   if (terminal) {
+    await projectSubagentExecution(options, input.context, terminal);
     const error = terminalError(input.event);
     const result = await options.state.markTerminal({
       ...identity,
@@ -829,6 +930,9 @@ async function projectSessionRuntime(
       ...(error?.code !== undefined ? { errorCode: error.code } : {}),
       ...(error?.errorSource ? { errorSource: error.errorSource } : {}),
       ...(error?.details ? { errorDetail: error.details } : {}),
+      ...(terminal === 'aborted' && !error
+        ? stopSourceOf(input.signal?.reason, abortInitiatorOf(input.signal))
+        : {}),
     });
     assertStateWrite(result.status);
     return { terminal: true, outcome: terminal };
@@ -836,6 +940,11 @@ async function projectSessionRuntime(
   if (isSessionStatus(input.event, RuntimeEventStatus.RUNNING)) {
     const result = await options.state.markStarted(identity);
     assertStateWrite(result.status);
+    await projectSubagentStarted(
+      options,
+      { ...identity, provenance: input.context.provenance },
+      result.status,
+    );
   } else if (isSessionStatus(input.event, RuntimeEventStatus.IDLE)) {
     const result = await options.state.markIdle(identity);
     assertStateWrite(result.status);
@@ -910,6 +1019,52 @@ function isSessionStatus(event: RuntimeEvent, status: RuntimeEventStatus): boole
   );
 }
 
+interface SubagentExecutionIdentity {
+  readonly sessionId: string;
+  readonly turnId: string;
+  /** The child Turn's origin; absent where the caller cannot see it (pre-host failures). */
+  readonly provenance?: { readonly source: string } | undefined;
+}
+
+/**
+ * A child Turn fact follows its own Session state projection. Like the query-collapse
+ * sidecar it is display-only: a failed write is logged and never blocks Session/Turn state.
+ */
+async function projectSubagentExecution(
+  options: Pick<SessionSystemAgentProjectionOptions, 'subagentExecutions'>,
+  identity: SubagentExecutionIdentity,
+  status: SubagentExecutionStatus,
+): Promise<void> {
+  try {
+    await options.subagentExecutions?.project({
+      sessionId: identity.sessionId,
+      turnId: identity.turnId,
+      status,
+      ...(identity.provenance ? { origin: { source: identity.provenance.source } } : {}),
+    });
+  } catch (error) {
+    logger.warn(
+      {
+        error: error instanceof Error ? error.message : String(error),
+        sessionId: identity.sessionId,
+        turnId: identity.turnId,
+        status,
+      },
+      'Subagent execution projection failed; Session state continues',
+    );
+  }
+}
+
+/** Only an applied or replayed start write projects a started child Turn. */
+async function projectSubagentStarted(
+  options: Pick<SessionSystemAgentProjectionOptions, 'subagentExecutions'>,
+  identity: SubagentExecutionIdentity,
+  writeStatus: string,
+): Promise<void> {
+  if (writeStatus !== 'applied' && writeStatus !== 'duplicate') return;
+  await projectSubagentExecution(options, identity, 'started');
+}
+
 function assertStateWrite(status: string): void {
   if (status !== 'applied' && status !== 'duplicate') {
     throw new Error(`Session Agent state projection rejected: ${status}`);
@@ -923,7 +1078,7 @@ function streamResponseData(event: RuntimeEvent): string | undefined {
 }
 
 function streamProjectionData(
-  options: Pick<SessionSystemAgentProjectionOptions, 'steeringProjection'>,
+  options: Pick<SessionSystemAgentProjectionOptions, 'steeringProjection' | 'originProjection'>,
   input: SessionAgentProjectionInput,
   queryKey: string | undefined,
 ): string | undefined {
@@ -941,7 +1096,7 @@ function streamProjectionData(
   return JSON.stringify({
     ...response,
     [messageField]: {
-      ...response[messageField],
+      ...streamMessageOrigin(response[messageField], input.context.provenance, options),
       turn_id: input.context.turnId,
       ...(queryKey ? { query_key: queryKey } : {}),
       ...(queryKey ? (options.steeringProjection?.(queryKey) ?? {}) : {}),
@@ -1009,6 +1164,15 @@ function finishReason(message: AgentMessage): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+function isBackgroundCompaction(metadata: unknown): boolean {
+  return isRecord(metadata) && metadata.background === true;
+}
+
+/** An attempt that shows no display record at all, committed or failed (an emergency rebuild). */
+function isHiddenCompaction(metadata: unknown): boolean {
+  return isRecord(metadata) && metadata.hidden === true;
+}
+
 async function writeCompactionFact(
   options: SessionSystemAgentProjectionOptions,
   input: SessionCompactionDisplayInput,
@@ -1022,9 +1186,7 @@ async function writeCompactionFact(
     timestamp: (options.nowMs ?? Date.now)(),
     ...(input.metadata ? { metadata: input.metadata } : {}),
     ...(contextUsage ? { context_usage: contextUsage } : {}),
-    ...(kind === 'compaction_failed' && input.error !== undefined
-      ? { error: describeError(input.error) }
-      : {}),
+    ...compactionFailureFields(input, kind),
     ...(input.committedRevision !== undefined && input.operationId !== undefined
       ? {
           operationId: input.operationId,
@@ -1047,58 +1209,36 @@ async function writeCompactionFact(
   });
 }
 
+/**
+ * The two display-only fields a failed compaction record carries, and nothing for a running or
+ * committed one. `compaction_failure` names the model that caused the failure; the upstream
+ * error text stays in the log, and a record without it renders exactly as it did before.
+ */
+function compactionFailureFields(
+  input: SessionCompactionDisplayInput,
+  kind: 'compaction_start' | 'compaction' | 'compaction_failed',
+): {
+  readonly error?: string;
+  readonly compaction_failure?: { readonly reason: string; readonly model: string };
+} {
+  if (kind !== 'compaction_failed') return {};
+  return {
+    ...(input.error === undefined ? {} : { error: describeError(input.error) }),
+    ...(input.failure === undefined
+      ? {}
+      : {
+          compaction_failure: { reason: input.failure.reason, model: input.failure.model },
+        }),
+  };
+}
+
 function readCommittedContextUsage(
   input: SessionCompactionDisplayInput,
   kind: 'compaction_start' | 'compaction' | 'compaction_failed',
 ): SessionPostCompactionContextUsage | undefined {
   return kind === 'compaction' && isRecord(input.metadata)
-    ? readContextUsage(input.metadata.contextUsage)
+    ? readPostCompactionContextUsage(input.metadata.contextUsage)
     : undefined;
-}
-
-function readContextUsage(value: unknown): SessionPostCompactionContextUsage | undefined {
-  if (!isRecord(value)) return undefined;
-  const contextWindowTokens = readNonNegativeNumber(value.contextWindowTokens);
-  const usedTokens = readNonNegativeNumber(value.usedTokens);
-  if (
-    contextWindowTokens === undefined ||
-    usedTokens === undefined ||
-    value.totalCountSource !== 'LOCAL_ESTIMATE'
-  ) {
-    return undefined;
-  }
-  const components = readContextUsageComponents(value.components);
-  if (!components) return undefined;
-  return {
-    contextWindowTokens,
-    usedTokens,
-    totalCountSource: 'LOCAL_ESTIMATE',
-    components,
-  };
-}
-
-function readContextUsageComponents(value: unknown): readonly ContextUsageComponent[] | undefined {
-  if (!Array.isArray(value) || value.length !== CONTEXT_USAGE_COMPONENT_KINDS.length) {
-    return undefined;
-  }
-  const components = value.flatMap((component): ContextUsageComponent[] => {
-    if (!isRecord(component) || !isContextUsageComponentKind(component.kind)) return [];
-    const tokens = readNonNegativeNumber(component.tokens);
-    return tokens === undefined ? [] : [{ kind: component.kind, tokens }];
-  });
-  return components.length === CONTEXT_USAGE_COMPONENT_KINDS.length &&
-    new Set(components.map((component) => component.kind)).size ===
-      CONTEXT_USAGE_COMPONENT_KINDS.length
-    ? components
-    : undefined;
-}
-
-function readNonNegativeNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
-function isContextUsageComponentKind(value: unknown): value is ContextUsageComponentKind {
-  return CONTEXT_USAGE_COMPONENT_KINDS.some((kind) => kind === value);
 }
 
 interface SessionCompactionDisplayInput {
@@ -1108,6 +1248,14 @@ interface SessionCompactionDisplayInput {
   readonly committedRevision?: string;
   readonly metadata?: unknown;
   readonly error?: unknown;
+  /** Present only when a model caused the failure; drives the card's one-line reason. */
+  readonly failure?: SessionCompactionFailureDisplay;
+}
+
+/** Which model a failed compaction used or wanted, and why it failed. Display only. */
+export interface SessionCompactionFailureDisplay {
+  readonly reason: 'model_unavailable' | 'model_error';
+  readonly model: string;
 }
 
 function createCompactionProjectionLane() {
@@ -1139,6 +1287,56 @@ function safeJson(value: unknown): string {
   }
 }
 
+function readPublicPreparationFailure(
+  error: unknown,
+): { code: string; message: string } | undefined {
+  const source = error instanceof AggregateError ? error.cause : error;
+  if (!isRecord(source)) return undefined;
+  const value = source.publicFailure;
+  if (!isRecord(value)) return undefined;
+  return typeof value.code === 'string' && typeof value.message === 'string'
+    ? { code: value.code, message: value.message }
+    : undefined;
+}
+
+async function persistPreparationFailure(
+  options: SessionSystemAgentProjectionOptions,
+  input: { readonly sessionId: string; readonly turnId: string },
+  publicFailure: { readonly code: string; readonly message: string },
+): Promise<void> {
+  const queryKey = await queryKeyForTurn(options, input);
+  const previous = (await options.messages.listTurn(input.sessionId, input.turnId)).find(
+    (message) => message.msg_id === `${input.turnId}-preparation-error`,
+  );
+  const message = {
+    msg_id: `${input.turnId}-preparation-error`,
+    role: 'assistant',
+    turn_id: input.turnId,
+    finish_reason: 'error',
+    msg_content: '',
+    timestamp: previous?.timestamp ?? (options.nowMs ?? Date.now)(),
+    preparation_error: publicFailure,
+    ...(queryKey ? { query_key: queryKey } : {}),
+  };
+  await options.messages.upsert({
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    source: 'turn-preparation',
+    message,
+  });
+  options.stream.write({
+    identity: `preparation-error:${input.turnId}`,
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    kind: 'message-committed',
+    data: { messages: [message] },
+  });
+}
+
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function describePublicError(error: unknown, failure: { message: string } | undefined): string {
+  return failure?.message ?? describeError(error);
 }

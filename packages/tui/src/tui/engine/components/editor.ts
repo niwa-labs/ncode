@@ -845,7 +845,7 @@ export class Editor implements Component, Focusable {
           this.state.cursorLine = result.cursorLine;
           this.setCursorCol(result.cursorCol);
 
-          if (isCommand && !selected.continueCompletion) {
+          if (isCommand && (!selected.continueCompletion || selected.submitOnEnter)) {
             this.cancelAutocomplete();
             // Fall through to submit
           } else {

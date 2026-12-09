@@ -124,6 +124,7 @@ export {
   type LLMCallUsage,
   type LLMExpectedToolIdentity,
   type LLMReplyGuardPolicy,
+  type LLMConnectivityVerdict,
   type LLMRequestAdmission,
   type LLMRequestLifecycle,
   type LLMUsageRecorder,
@@ -133,11 +134,12 @@ export {
   type LLMRequestSettledObserver,
   type LLMRetryError,
   type LLMRetryEvent,
+  type LLMRetryExhaustedReason,
   type LLMRetryOptions,
   type LLMRetryPolicy,
   type LLMRetryStatus,
 } from './llm-retry.js';
-export { refusalCooldownMs } from './llm-retry-support.js';
+export { createNetworkWaitWindow, refusalCooldownMs } from './llm-retry-support.js';
 export {
   createLLMCallPreemption,
   LLM_CALL_PREEMPTED_CUSTOM_TYPE,

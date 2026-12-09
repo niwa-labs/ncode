@@ -138,6 +138,9 @@ export async function runTuiExecCommand(
         version,
         ...(invocation.configPath ? { configPath: invocation.configPath } : {}),
         surface: 'headless',
+        // `mcode exec review` keeps the build default; only ordinary exec Runs default PTC on.
+        ...(invocation.reviewRequest ? {} : { ptcDefaultOn: true }),
+        ...(invocation.ptc !== undefined ? { ptcLaunchOverride: invocation.ptc } : {}),
         promptMode: invocation.promptMode ?? 'tui',
         ...(invocation.systemPromptOverrides
           ? { systemPromptOverrides: invocation.systemPromptOverrides }
@@ -146,7 +149,6 @@ export async function runTuiExecCommand(
         ...(invocation.contextMode ? { contextMode: invocation.contextMode } : {}),
         ...(invocation.contextStrategy ? { contextStrategy: invocation.contextStrategy } : {}),
         ...(invocation.stages ? { stages: invocation.stages } : {}),
-        ...(invocation.ptc ? { ptcLaunchOverride: true } : {}),
         ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
         ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
         ...(hostInProcess ? { noDaemon: true } : {}),

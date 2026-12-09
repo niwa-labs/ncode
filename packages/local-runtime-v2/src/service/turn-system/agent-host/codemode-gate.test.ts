@@ -13,8 +13,8 @@ import {
   isRunCodeEnabled,
   resolveSessionCodemodeBeta,
 } from './codemode-gate.js';
-import { buildLocalTurnToolCatalog } from './assembly/local-turn-tool-catalog.js';
-import { LocalAgentConfigBuilder } from './preparation/config/local-agent-config-builder.js';
+import { buildLocalTurnToolCatalog } from '../../../../../harness/src/agent-host/assembly/local-turn-tool-catalog.js';
+import { LocalAgentConfigBuilder } from './preparation/local-agent-config-builder.js';
 import { createRuntimeAgentProduct } from '../../../application/agent/runtime-agent-product.js';
 import { CliService } from '../../../local/cli-service.js';
 
@@ -199,7 +199,7 @@ describe('sessionPtcModes registry and per-session beta overlay (DMN-5)', () => 
       config: () => ({ beta: baseBeta, dataDir: '' }) as never,
       skills: {
         listRuntimeSkills: async () => ({ skills: [] }),
-        renderCatalog: async () => '',
+        listCatalogEntries: async () => [],
       },
       profile: { render } as never,
       sessionPtcModes,

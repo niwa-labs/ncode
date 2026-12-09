@@ -4,7 +4,27 @@ import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import {
+  activeHistoryGeneration,
+  assertAppendIdentityBoundary,
+  assertCanonicalRecordChange,
+  assertCompactionCommitted,
+  canonicalHistoryMessage,
+  canonicalRecord,
+  historyArchive,
+  messageIdFromSeed,
+  placeCompaction,
+  safeCompactionId,
+  semanticHistoryRevision,
+  storedHistoryGeneration,
+  type CanonicalCompactionPlan,
+  type CanonicalHistoryRecord,
+  type HistoryArchive,
+  type HistoryGenerationMarker,
+} from '@mavis/harness';
+
 import type { SessionRepository } from '../../sessions/repo/contract.js';
+import { isUserMessageId } from '../../shared/user-message-id.js';
 import {
   canonicalActiveHistoryRevision,
   canonicalHistoryRevision,
@@ -24,21 +44,32 @@ import {
   type CanonicalHistoryLegacyMigration,
 } from './canonical-history-materializer.js';
 import {
-  CanonicalHistoryIndexWriteError,
-  createCanonicalHistoryIndexAdapter,
-  type CanonicalHistoryIndexAdapter,
-} from './mutation/canonical-history-index.js';
-import {
+  canonicalSnapshotCodec,
+  canonicalSnapshotEntry,
   HistoryScannerError,
-  createCanonicalHistoryScanner,
-  scanCanonicalHistoryArtifacts,
+  verifyCompactionParent,
 } from './mutation/canonical-history-scanner.js';
-import { isUserMessageId } from '../../shared/user-message-id.js';
+import { readSegmentId } from './segment/segment-prefix.js';
+import type {
+  SegmentCheckpointPlan,
+  SessionCanonicalSegmentSnapshot,
+} from './segment/segment-checkpoint.js';
+import { segmentReplacementEnvelopes } from './segment/segment-replacement.js';
 import {
   createSessionHistoryIoLane,
   type SessionHistoryActivity,
   type SessionHistoryIoLane,
 } from './mutation/session-history-coordination.js';
+import {
+  repairCorruptedCanonicalHistory,
+  type SessionCanonicalHistoryRepair,
+  type SessionCanonicalHistoryRepairOptions,
+} from './mutation/canonical-history-repair.js';
+import {
+  resetCanonicalHistory,
+  restoreCanonicalHistoryResetBackup,
+  type SessionCanonicalHistoryReset,
+} from './mutation/canonical-history-reset.js';
 
 const MAX_CANONICAL_WRITE_ATTEMPTS = 3;
 const CANONICAL_RETRY_DELAYS_MS = [25, 50] as const;
@@ -48,6 +79,12 @@ export interface SessionCanonicalHistorySnapshot {
   readonly messages: readonly unknown[];
   /** Canonical envelope message_id values in the same order as messages. */
   readonly identityVector: readonly string[];
+  /**
+   * Canonical envelope turn_id values in the same order as messages. Optional so
+   * narrow readers can omit it; Turn-ownership checks must treat it as absent
+   * when it is.
+   */
+  readonly turnIdVector?: readonly string[];
 }
 
 export type EnvelopeReplacementEntry =
@@ -137,7 +174,15 @@ export type SessionCanonicalHistoryCompactionChange = SessionCanonicalHistoryCom
         readonly method: 'deterministic_fallback';
         readonly replacementSourceIndexes: readonly number[];
       }
+    | ({ readonly method: 'llm_segment_checkpoint' } & SegmentCheckpointPlan)
   );
+
+export {
+  SegmentCheckpointConflictError,
+  type SegmentCheckpointConflict,
+  type SegmentCheckpointPlan,
+  type SessionCanonicalSegmentSnapshot,
+} from './segment/segment-checkpoint.js';
 
 export interface SessionCanonicalHistoryCommit {
   readonly revision: string;
@@ -146,6 +191,14 @@ export interface SessionCanonicalHistoryCommit {
   /** Canonical envelope message_id values in the same order as messages. */
   readonly identityVector: readonly string[];
 }
+
+export {
+  CanonicalHistoryRepairError,
+  type CanonicalHistoryRecalledUserMessage,
+  type SessionCanonicalHistoryRepair,
+  type SessionCanonicalHistoryRepairOptions,
+} from './mutation/canonical-history-repair.js';
+export type { SessionCanonicalHistoryReset } from './mutation/canonical-history-reset.js';
 
 /** Ownership-transfer seam shared by the JSONL and durable providers. */
 export type HistorySnapshotTransform = (
@@ -164,6 +217,8 @@ export interface SessionSystemCanonicalHistoryProvider {
   append(change: SessionCanonicalHistoryChange): Promise<SessionCanonicalHistorySnapshot>;
   replace(change: SessionCanonicalHistoryChange): Promise<SessionCanonicalHistorySnapshot>;
   compact(change: SessionCanonicalHistoryCompactionChange): Promise<SessionCanonicalHistoryCommit>;
+  /** Strict active records with their envelope identities, for segment rebuilds. */
+  readSegment(sessionId: string): Promise<SessionCanonicalSegmentSnapshot>;
   initialize(sessionId: string): Promise<void>;
   delete(sessionId: string): Promise<void>;
   /**
@@ -180,6 +235,30 @@ export interface SessionSystemCanonicalHistoryProvider {
       readonly reference: string;
     }[],
   ): Promise<void>;
+  /**
+   * Repairs an active history the strict read rejects as malformed or out of
+   * sequence: backs its bytes up, then keeps its longest valid prefix, or rolls
+   * back to the newest snapshot when that prefix holds no user message, and
+   * appends the recalled user messages, in one atomic write. Undefined when the
+   * history reads; other read errors are rethrown unchanged. A repair that was
+   * due but did not complete throws `CanonicalHistoryRepairError`.
+   */
+  repairCorrupted(
+    sessionId: string,
+    options?: SessionCanonicalHistoryRepairOptions,
+  ): Promise<SessionCanonicalHistoryRepair | undefined>;
+  /**
+   * The user's context reset of a Bunny main conversation (context reset
+   * spec 4.1, 5): backs the file's raw bytes up without parsing them, then
+   * replaces the active history with `header` alone as the next generation.
+   */
+  resetActive(
+    sessionId: string,
+    input: { readonly resetId: string; readonly turnId: string; readonly header: unknown },
+  ): Promise<SessionCanonicalHistoryReset>;
+  /** Puts a context reset's raw-bytes backup back after a later step of the reset failed (5.4). */
+  restoreResetBackup(sessionId: string, backupFile: string): Promise<void>;
+  /** Binds a pre-read closure hook that runs before settled reads strip pending tool rounds. */
   bindBeforeSettledRead?(hook: (sessionId: string) => Promise<void>): void;
 }
 
@@ -216,12 +295,15 @@ function historySnapshot(
   useActiveRevision: boolean,
   transform?: HistorySnapshotTransform,
 ): SessionCanonicalHistorySnapshot {
-  const snapshot = {
+  const snapshot: SessionCanonicalHistorySnapshot = {
     revision: useActiveRevision
       ? canonicalActiveHistoryRevision(records)
       : canonicalHistoryRevision(records),
-    messages: records.map(({ message }) => transform ? message : detached(message)),
+    messages: transform
+      ? Object.freeze(records.map(({ message }) => message))
+      : records.map(({ message }) => structuredClone(message)),
     identityVector: records.map(({ message_id }) => message_id),
+    turnIdVector: records.map(({ turn_id }) => turn_id),
   };
   return transform ? transform(snapshot) : snapshot;
 }
@@ -230,16 +312,12 @@ function isMissingParentScannerError(error: unknown): error is HistoryScannerErr
   return error instanceof HistoryScannerError && error.code === 'parent-snapshot-missing';
 }
 
-async function scanCompactionLineageAllowingMissingParent(
+async function verifyCompactionParentAllowingMissing(
   paths: SessionHistoryPaths,
-  sessionId: string,
+  activeRecords: readonly CanonicalHistoryEnvelope[],
 ): Promise<void> {
   try {
-    await scanCanonicalHistoryArtifacts({
-      activePath: paths.messages,
-      snapshotsPath: paths.snapshots,
-      sessionId,
-    });
+    await verifyCompactionParent({ activeRecords, snapshotsPath: paths.snapshots });
   } catch (error) {
     if (!isMissingParentScannerError(error)) throw error;
   }
@@ -260,8 +338,6 @@ export function createSessionSystemCanonicalHistoryProvider(
   const locations =
     options.locations ??
     createSessionHistoryLocationResolver({ dataDir: options.dataDir, sessions: options.sessions });
-  const indexes = new Map<string, CanonicalHistoryIndexAdapter>();
-  const scanHistory = createCanonicalHistoryScanner();
   const verifiedRecovery = new WeakMap<readonly CanonicalHistoryEnvelope[], number>();
   let beforeSettledRead: ((sessionId: string) => Promise<void>) | undefined;
 
@@ -269,42 +345,51 @@ export function createSessionSystemCanonicalHistoryProvider(
 
   function view(transform?: HistorySnapshotTransform): SessionSystemCanonicalHistoryProvider {
     return {
-      // Only the private default reader proves that messages are deeply immutable.
-      // Injected adapters retain the original detach-and-validate boundary.
       ...(options.files === undefined ? { withSnapshotTransform: view } : {}),
       bindBeforeSettledRead: (hook) => {
         beforeSettledRead = hook;
       },
-      read: async (sessionId) => {
-        if (
-          beforeSettledRead &&
-          (await inLane(sessionId, async () => {
-            const paths = await ensureInitialized(sessionId);
-            return hasTrailingPendingRunCode(await files.readEnvelopesStrict(paths.messages));
-          }))
-        ) {
-          await beforeSettledRead(sessionId);
-        }
-        return inLane(sessionId, () => readSnapshot(sessionId, false, transform));
-      },
+      read: (sessionId) =>
+        readSettledSnapshot({
+          sessionId,
+          beforeSettledRead,
+          inLane,
+          detectPendingRunCode: () => hasPendingRunCodeInSession(sessionId),
+          readSettled: () => readSnapshot(sessionId, false, transform),
+        }),
       readActive: (sessionId) => inLane(sessionId, () => readSnapshot(sessionId, true, transform)),
       inspectActive: (sessionId) => inLane(sessionId, () => inspectActiveSnapshot(sessionId)),
+      readSegment: (sessionId) =>
+        inLane(sessionId, async () => {
+          const paths = await ensureInitialized(sessionId);
+          const active = await files.readActiveStrict(paths.messages);
+          return {
+            segmentId: readSegmentId(active),
+            generation: activeHistoryGeneration(active),
+            // The reader's records are deeply frozen and owned by it; share them instead of copying.
+            records: active.map(({ message_id, turn_id, message }) => ({
+              message_id,
+              turn_id,
+              message,
+            })),
+          };
+        }),
       initialize: (sessionId) =>
         inLane(sessionId, async () => {
-          const paths = await ensureInitialized(sessionId, 'allocate');
-          await syncIndex(sessionId, paths);
+          await ensureInitialized(sessionId, 'allocate');
         }),
       delete: (sessionId) =>
         inLane(sessionId, async () => {
           const located = await locations.resolveSession(sessionId);
           if (!located) return;
           deleteSessionHistory(options.dataDir, located.session, located.paths);
+          files.forget?.(located.paths.messages);
           options.activity?.notify(sessionId);
         }),
       append: (change) =>
         inLane(change.sessionId, async () => {
           await persistCanonical(async () => {
-            assertChange(change, 'messageDelta');
+            assertCanonicalRecordChange(change, 'messageDelta');
             const paths = await ensureInitialized(change.sessionId);
             const existing = await files.readActiveStrict(paths.messages);
             const appended = appendEnvelopes(change);
@@ -323,12 +408,12 @@ export function createSessionSystemCanonicalHistoryProvider(
       replace: (change) =>
         inLane(change.sessionId, async () => {
           await persistCanonical(async () => {
-            assertChange(change, 'replaceMessages');
+            assertCanonicalRecordChange(change, 'replaceMessages');
             const paths = await ensureInitialized(change.sessionId);
             const existing = await files.readStrict(paths.messages);
             const snapshotId = replacementSnapshotId(change.metadata);
             if (snapshotId) {
-              const generation = activeGeneration(existing);
+              const generation = activeHistoryGeneration(existing);
               await files.publishSnapshot(
                 join(
                   paths.snapshots,
@@ -343,40 +428,48 @@ export function createSessionSystemCanonicalHistoryProvider(
           options.activity?.notify(change.sessionId);
           return committed;
         }),
+      repairCorrupted: (sessionId, repairOptions) =>
+        inLane(sessionId, () =>
+          repairCorruptedCanonicalHistory(
+            {
+              files,
+              paths: () => ensureInitialized(sessionId),
+              read: () => readSnapshot(sessionId, false),
+              notify: () => options.activity?.notify(sessionId),
+            },
+            repairOptions,
+          ),
+        ),
+      resetActive: (sessionId, input) =>
+        inLane(sessionId, () =>
+          resetCanonicalHistory(resetDependencies(sessionId), resetEnvelope(input)),
+        ),
+      restoreResetBackup: (sessionId, backupFile) =>
+        inLane(sessionId, () =>
+          restoreCanonicalHistoryResetBackup(resetDependencies(sessionId), backupFile),
+        ),
       compact: (change) =>
         inLane(change.sessionId, async () => {
           const paths = await ensureInitialized(change.sessionId);
+          // The snapshot and the replacement rewrite the whole file, so start from a full disk read.
+          files.forget?.(paths.messages);
           const active = await files.readActiveStrict(paths.messages);
-          await scanCompactionLineageAllowingMissingParent(paths, change.sessionId);
-          const generation = activeGeneration(active);
-          const compactionId = safeCompactionId(change.compactionId);
-          const snapshotPath = join(
-            paths.snapshots,
-            `g${String(generation).padStart(12, '0')}--${compactionId}.jsonl`,
+          await verifyCompactionParentAllowingMissing(paths, active);
+          const plan = planCanonicalCompaction(active, change);
+          // The record marker names the pre-image itself, so placement reads no other archive.
+          const placement = placeCompaction(
+            canonicalSnapshotCodec(paths.snapshots),
+            { entries: [] },
+            plan,
           );
-          const preRevision = canonicalActiveHistoryRevision(active);
-          const replacement = compactionReplacementEnvelopes(change, active);
-          const marker: NonNullable<CanonicalHistoryEnvelope['history_artifact']> = {
-            schemaVersion: 1,
-            generation: generation + 1,
-            producedBy: change.method,
-            parentSnapshot: {
-              generation,
-              compactionId,
-              revision: preRevision,
-            },
-          };
-          const markedReplacement = markHistoryArtifact(replacement, marker);
-          await files.publishSnapshot(snapshotPath, active);
-          await files.replaceActive(paths.messages, markedReplacement);
+          for (const archive of placement.archives) await publishArchive(files, paths, archive);
+          await files.replaceActive(paths.messages, canonicalEnvelopes(plan.active));
           const committed = await files.readActiveStrict(paths.messages);
-          const committedGeneration = activeGeneration(committed);
-          if (committedGeneration !== generation + 1) {
-            throw new Error(
-              `Canonical compaction generation verification failed: ${change.sessionId}`,
-            );
-          }
-          await syncIndex(change.sessionId, paths, true, committed);
+          const committedGeneration = assertCompactionCommitted(
+            storedHistoryGeneration(committed),
+            placement,
+            change.sessionId,
+          );
           const result = {
             ...historySnapshot(committed, true, transform),
             generation: committedGeneration,
@@ -387,6 +480,11 @@ export function createSessionSystemCanonicalHistoryProvider(
     };
   }
 
+  async function hasPendingRunCodeInSession(sessionId: string): Promise<boolean> {
+    const paths = await ensureInitialized(sessionId);
+    return hasTrailingPendingRunCode(await files.readEnvelopesStrict(paths.messages));
+  }
+
   async function readSnapshot(
     sessionId: string,
     allowPendingToolCallTail: boolean,
@@ -394,31 +492,12 @@ export function createSessionSystemCanonicalHistoryProvider(
   ): Promise<SessionCanonicalHistorySnapshot> {
     const paths = await ensureInitialized(sessionId);
     const decoded = await files.readEnvelopesStrict(paths.messages);
-    const recoveryMode = allowPendingToolCallTail ? 2 : 1;
-    const reusable = options.files === undefined;
-    const verifiedModes = reusable ? (verifiedRecovery.get(decoded) ?? 0) : 0;
-    let records = decoded;
-    if ((verifiedModes & recoveryMode) === 0) {
-      const recovery = repairCanonicalHistory(decoded, { allowPendingToolCallTail });
-      if (recovery.issues.length > 0) {
-        records = recovery.records;
-        if (allowPendingToolCallTail) {
-          await files.replaceActive(paths.messages, records);
-          records = await files.readActiveStrict(paths.messages);
-        } else {
-          await files.replace(paths.messages, records);
-          records = await files.readStrict(paths.messages);
-        }
-        options.activity?.notify(sessionId);
-      } else if (reusable) {
-        // Only the private reader produces immutable arrays. The two recovery
-        // modes remain independent, so a pending tail is never treated as settled.
-        verifiedRecovery.set(decoded, verifiedModes | recoveryMode);
-      } else {
-        records = recovery.records;
-      }
-    }
-    await syncIndex(sessionId, paths, true, records);
+    const records = await recoverReadHistory(files, paths.messages, decoded, {
+      allowPendingToolCallTail,
+      reusable: options.files === undefined,
+      verifiedRecovery,
+      notify: () => options.activity?.notify(sessionId),
+    });
     return historySnapshot(records, allowPendingToolCallTail, transform);
   }
 
@@ -451,41 +530,33 @@ export function createSessionSystemCanonicalHistoryProvider(
     return paths;
   }
 
-  async function syncIndex(
-    sessionId: string,
-    paths: SessionHistoryPaths,
-    allowMissingParent = false,
-    verifiedRecords?: readonly CanonicalHistoryEnvelope[],
-  ): Promise<void> {
-    const active = verifiedRecords ?? (await files.readActiveStrict(paths.messages));
-    const adapter = indexes.get(sessionId) ?? createCanonicalHistoryIndexAdapter(paths.sessionDir);
-    indexes.set(sessionId, adapter);
-    try {
-      await adapter.loadOrRebuild(
-        {
-          sessionId,
-          activeGeneration: activeGeneration(active),
-          activeRevision: canonicalActiveHistoryRevision(active),
-        },
-        // Only the default reader owns reusable immutable records. Preserve the
-        // independent on-disk scanner for externally supplied adapters.
-        (scannerPaths) => options.files
-          ? scanCanonicalHistoryArtifacts(scannerPaths)
-          : scanHistory(scannerPaths, files),
-        { activePath: paths.messages, snapshotsPath: paths.snapshots, sessionId },
-      );
-    } catch (error) {
-      if (error instanceof CanonicalHistoryIndexWriteError) return;
-      if (allowMissingParent && isMissingParentScannerError(error)) return;
-      throw error;
-    }
-  }
   async function inLane<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
     return ioLane.run(sessionId, operation);
   }
+
+  function resetDependencies(sessionId: string) {
+    const notify = () => options.activity?.notify(sessionId);
+    return { files, paths: () => ensureInitialized(sessionId), notify };
+  }
 }
 
-function hasTrailingPendingRunCode(records: readonly CanonicalHistoryEnvelope[]): boolean {
+async function readSettledSnapshot(input: {
+  readonly sessionId: string;
+  readonly beforeSettledRead: ((sessionId: string) => Promise<void>) | undefined;
+  readonly inLane: <T>(sessionId: string, operation: () => Promise<T>) => Promise<T>;
+  readonly detectPendingRunCode: () => Promise<boolean>;
+  readonly readSettled: () => Promise<SessionCanonicalHistorySnapshot>;
+}): Promise<SessionCanonicalHistorySnapshot> {
+  if (
+    input.beforeSettledRead &&
+    (await input.inLane(input.sessionId, input.detectPendingRunCode))
+  ) {
+    await input.beforeSettledRead(input.sessionId);
+  }
+  return input.inLane(input.sessionId, input.readSettled);
+}
+
+export function hasTrailingPendingRunCode(records: readonly CanonicalHistoryEnvelope[]): boolean {
   const completedToolCalls = new Set<string>();
   for (let index = records.length - 1; index >= 0; index -= 1) {
     const message = records[index]?.message;
@@ -517,6 +588,24 @@ function hasUnansweredRunCodeCall(
   );
 }
 
+/** The handoff header a context reset leaves as the whole active history (context reset spec 4.1). */
+export function resetEnvelope(input: {
+  readonly resetId: string;
+  readonly turnId: string;
+  readonly header: unknown;
+}) {
+  const resetId = safeCompactionId(input.resetId);
+  const header = canonicalHistoryMessage(input.header);
+  return {
+    resetId,
+    header: canonicalEnvelope({
+      message_id: messageIdFromSeed(`${resetId}:0:${JSON.stringify(header)}`),
+      turn_id: `${input.turnId}:compaction`,
+      message: header,
+    }),
+  };
+}
+
 async function persistCanonical(
   operation: () => Promise<void>,
   retryDelay: (delayMs: number) => Promise<void>,
@@ -542,18 +631,33 @@ async function appendWithInterruptedToolRoundRecovery(input: {
   readonly existing: readonly CanonicalHistoryEnvelope[];
   readonly appended: readonly CanonicalHistoryEnvelope[];
 }): Promise<void> {
-  const combined = [...input.existing, ...input.appended];
-  const recovery = repairCanonicalHistory(combined, { allowPendingToolCallTail: true });
+  if (!repairedCommittedTail(input.existing, input.appended)) {
+    await input.files.append(input.path, input.appended, input.existing);
+    return;
+  }
+  // The repair rewrites the whole file, so decide it again from a full disk read.
+  input.files.forget?.(input.path);
+  const existing = await input.files.readActiveStrict(input.path);
+  assertAppendIdentityBoundary(existing, input.appended);
+  const repaired = repairedCommittedTail(existing, input.appended);
+  if (repaired) await input.files.replaceActive(input.path, repaired);
+  else await input.files.append(input.path, input.appended, existing);
+}
+
+/** The repaired records when the only issue is an interrupted tool round already on disk. */
+function repairedCommittedTail(
+  existing: readonly CanonicalHistoryEnvelope[],
+  appended: readonly CanonicalHistoryEnvelope[],
+): readonly CanonicalHistoryEnvelope[] | undefined {
+  const recovery = repairCanonicalHistory([...existing, ...appended], {
+    allowPendingToolCallTail: true,
+  });
   const [issue] = recovery.issues;
   const repairsCommittedTail =
     recovery.issues.length === 1 &&
     issue?.kind === 'interrupted-tool-round' &&
-    issue.recordIndex < input.existing.length;
-  if (repairsCommittedTail) {
-    await input.files.replaceActive(input.path, recovery.records);
-    return;
-  }
-  await input.files.append(input.path, input.appended, input.existing);
+    issue.recordIndex < existing.length;
+  return repairsCommittedTail ? recovery.records : undefined;
 }
 
 /**
@@ -620,19 +724,6 @@ function assertAppendIdentityHint(
   }
   if (hint.source === 'internal-new' && isUserMessageId(hint.messageId)) {
     throw new TypeError('Canonical internal identity cannot use an external user id.');
-  }
-}
-
-function assertAppendIdentityBoundary(
-  existing: readonly CanonicalHistoryEnvelope[],
-  appended: readonly CanonicalHistoryEnvelope[],
-): void {
-  const identities = new Set(existing.map(({ message_id }) => message_id));
-  for (const { message_id } of appended) {
-    if (identities.has(message_id)) {
-      throw new TypeError(`Canonical history append identity is duplicated: ${message_id}`);
-    }
-    identities.add(message_id);
   }
 }
 
@@ -789,10 +880,6 @@ function envelope(input: {
   };
 }
 
-function messageIdFromSeed(seed: string): string {
-  return `msg-${createHash('sha256').update(seed).digest('base64url')}`;
-}
-
 /**
  * Shared with the durable provider's wave-1 event writer: the canonical
  * normalization of one message (the compaction summary envelope is built
@@ -860,7 +947,7 @@ export function assertChange(
 
 /** Pure typed-compaction replacement plan; shared with the durable provider. */
 export function compactionReplacementEnvelopes(
-  change: SessionCanonicalHistoryCompactionChange,
+  change: Exclude<SessionCanonicalHistoryCompactionChange, { readonly method: 'llm_segment_checkpoint' }>,
   active: readonly CanonicalHistoryEnvelope[],
 ): CanonicalHistoryEnvelope[] {
   const currentUserTail = readCurrentUserTail(change, active);
@@ -968,7 +1055,6 @@ function assertCheckpointPlanCoversTrailingActive(
   }
 }
 
-/** Source-lineage validation of the checkpoint kept tail (strictly increasing, in range, tail-exclusive). */
 /** Persist Pi's replay baseline in the checkpoint transaction, before delivery. */
 export function withCheckpointSystemBaseline(
   change: SessionCanonicalHistoryCompactionChange,
@@ -1196,7 +1282,7 @@ export function markHistoryArtifact(
   });
 }
 
-function withoutHistoryArtifact(record: CanonicalHistoryEnvelope): CanonicalHistoryEnvelope {
+export function withoutHistoryArtifact(record: CanonicalHistoryEnvelope): CanonicalHistoryEnvelope {
   return {
     message_id: record.message_id,
     turn_id: record.turn_id,
@@ -1207,24 +1293,61 @@ function withoutHistoryArtifact(record: CanonicalHistoryEnvelope): CanonicalHist
 
 /** Reads the compaction generation carried by the active lineage marker; shared with the durable provider. */
 export function activeGeneration(records: readonly CanonicalHistoryEnvelope[]): number {
-  const artifactGeneration = records[0]?.history_artifact?.generation;
-  if (artifactGeneration !== undefined) return artifactGeneration;
-  const first = records[0]?.message;
-  if (!first || first.role !== 'user') return 0;
-  const marker = Reflect.get(first, 'archonCompaction');
-  if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return 0;
-  const generation = Reflect.get(marker, 'generation');
-  return typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0
-    ? generation
-    : 0;
+  return activeHistoryGeneration(records);
 }
 
-/** Snapshot-safe compaction id; shared with the durable provider for marker parity. */
-export function safeCompactionId(value: string): string {
-  const sanitized = value.trim().replaceAll(/[^A-Za-z0-9._-]/gu, '-');
-  if (!sanitized) throw new TypeError('Compaction id is required.');
-  const normalized = /^[A-Za-z0-9]/u.test(sanitized) ? sanitized : `c${sanitized}`;
-  return normalized.slice(0, 120);
+export { safeCompactionId };
+
+async function publishArchive(
+  files: CanonicalHistoryFileAdapter,
+  paths: SessionHistoryPaths,
+  archive: HistoryArchive,
+): Promise<void> {
+  const { path } = canonicalSnapshotEntry(paths.snapshots, archive);
+  await files.publishSnapshot(path, canonicalEnvelopes(archive.records));
+}
+
+/**
+ * Plans a compaction replacement and its parent archive. Segment checkpoints keep planned
+ * source records verbatim and write `producedBy: 'llm_checkpoint'` so releases predating
+ * segments can still read them; standard checkpoints and tool compactions use the unified
+ * `compactionReplacementEnvelopes` planner (preserving system baselines and kept-tail lineage).
+ */
+function planCanonicalCompaction(
+  active: readonly CanonicalHistoryEnvelope[],
+  change: SessionCanonicalHistoryCompactionChange,
+): Pick<CanonicalCompactionPlan, 'archive' | 'active'> {
+  const generation = activeHistoryGeneration(active);
+  const compactionId = safeCompactionId(change.compactionId);
+  const revision = semanticHistoryRevision(active);
+  const replacement =
+    change.method === 'llm_segment_checkpoint'
+      ? segmentReplacementEnvelopes(change, active, {
+          create: (message, index) =>
+            canonicalEnvelope(
+              canonicalRecord({ change, message, turnId: `${change.turnId}:compaction`, index }),
+            ),
+          keep: (source) => withoutHistoryArtifact(source),
+          roleOf: (message) => canonicalHistoryMessage(message).role,
+        })
+      : compactionReplacementEnvelopes(change, active);
+  const marker: HistoryGenerationMarker = {
+    schemaVersion: 1,
+    generation: generation + 1,
+    producedBy: change.method === 'llm_segment_checkpoint' ? 'llm_checkpoint' : change.method,
+    parentSnapshot: { generation, compactionId, revision },
+  };
+  const next = markHistoryArtifact(replacement, marker);
+  return {
+    archive: historyArchive({
+      generation,
+      compactionId,
+      records: active,
+      successor: next,
+      revision,
+    }),
+    active: next,
+  };
 }
 
 function replacementSnapshotId(metadata: unknown): string | undefined {
@@ -1235,4 +1358,64 @@ function replacementSnapshotId(metadata: unknown): string | undefined {
 
 function detached<T>(value: T): T {
   return structuredClone(value);
+}
+
+/** The shared rules validate every message they emit, so their records are canonical envelopes. */
+function canonicalEnvelopes(
+  records: readonly CanonicalHistoryRecord[],
+): readonly CanonicalHistoryEnvelope[] {
+  return records as readonly CanonicalHistoryEnvelope[];
+}
+
+function canonicalEnvelope(record: CanonicalHistoryRecord): CanonicalHistoryEnvelope {
+  return record as CanonicalHistoryEnvelope;
+}
+
+/** The repair rewrites the whole file, so it is computed again from a full disk read. */
+async function replaceRecoveredHistory(
+  files: CanonicalHistoryFileAdapter,
+  path: string,
+  allowPendingToolCallTail: boolean,
+): Promise<readonly CanonicalHistoryEnvelope[]> {
+  files.forget?.(path);
+  const { records } = repairCanonicalHistory(await files.readEnvelopesStrict(path), {
+    allowPendingToolCallTail,
+  });
+  if (allowPendingToolCallTail) {
+    await files.replaceActive(path, records);
+    return files.readActiveStrict(path);
+  }
+  await files.replace(path, records);
+  return files.readStrict(path);
+}
+
+async function recoverReadHistory(
+  files: CanonicalHistoryFileAdapter,
+  path: string,
+  decoded: readonly CanonicalHistoryEnvelope[],
+  options: {
+    allowPendingToolCallTail: boolean;
+    reusable: boolean;
+    verifiedRecovery: WeakMap<readonly CanonicalHistoryEnvelope[], number>;
+    notify: () => void;
+  },
+): Promise<readonly CanonicalHistoryEnvelope[]> {
+  const { allowPendingToolCallTail, reusable, verifiedRecovery } = options;
+  const recoveryMode = allowPendingToolCallTail ? 2 : 1;
+  const verifiedModes = reusable ? (verifiedRecovery.get(decoded) ?? 0) : 0;
+  let records = decoded;
+  if ((verifiedModes & recoveryMode) === 0) {
+    const recovery = repairCanonicalHistory(decoded, { allowPendingToolCallTail });
+    if (recovery.issues.length > 0) {
+      records = await replaceRecoveredHistory(files, path, allowPendingToolCallTail);
+      options.notify();
+    } else if (reusable) {
+      // Only the private reader produces immutable arrays. The two recovery
+      // modes remain independent, so a pending tail is never treated as settled.
+      verifiedRecovery.set(decoded, verifiedModes | recoveryMode);
+    } else {
+      records = recovery.records;
+    }
+  }
+  return records;
 }

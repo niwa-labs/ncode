@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AgentHost } from '../agent-host/contracts.js';
+import type { AgentHost } from '@mavis/harness';
 import type { TurnFailureProjection, TurnPreparationProjection } from '../contracts.js';
 import type { AcceptedAgentTurn, AcceptedCompactionTurn, TurnController } from './contracts.js';
 import type { TurnRepository } from '../persistence/contracts.js';

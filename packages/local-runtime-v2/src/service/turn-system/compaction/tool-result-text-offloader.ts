@@ -23,7 +23,7 @@
 
 import { createLogger } from '@mavis/logging';
 
-import type { ToolResultArchiver } from './algorithm/tool-result-archiver.js';
+import type { ToolResultArchiver } from '@mavis/harness/compaction';
 
 const log = createLogger('mcode:compaction');
 

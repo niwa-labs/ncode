@@ -38,18 +38,12 @@ export async function runMcodeUpdate(
   const plan = await application.inspect();
 
   if (plan.kind === 'current') {
-    write(
-      plan.source === 'managed-installer'
-        ? `NCode ${plan.currentVersion} is current on ${plan.channel}.\n`
-        : `NCode ${plan.currentVersion} is current on @${plan.packageTag}.\n`,
-    );
+    write(`NCode ${plan.currentVersion} is current on @${plan.packageTag}.\n`);
     return;
   }
   if (plan.kind === 'ahead') {
     write(
-      `NCode ${plan.currentVersion} is newer than ${
-        plan.source === 'managed-installer' ? plan.channel : `@${plan.packageTag}`
-      } ${plan.latestVersion}; no update was applied.\n`,
+      `NCode ${plan.currentVersion} is newer than @${plan.packageTag} ${plan.latestVersion}; no update was applied.\n`,
     );
     return;
   }
@@ -190,9 +184,8 @@ function phaseLabel(phase: McodeUpdatePhase): string {
 }
 
 function updateProcessLabel(
-  plan: Extract<McodeUpdatePlan, { kind: 'available' | 'package-manager' }>,
+  plan: Extract<McodeUpdatePlan, { kind: 'package-manager' }>,
 ): string {
-  if (plan.kind === 'available') return 'installer';
   if (plan.source === 'npm-prefix') return 'npm';
   return plan.source.replace('-global', '');
 }
@@ -203,14 +196,8 @@ function truncateOutput(value: string): string {
 }
 
 function renderAvailableUpdate(
-  plan: Extract<McodeUpdatePlan, { kind: 'available' | 'package-manager' }>,
+  plan: Extract<McodeUpdatePlan, { kind: 'package-manager' }>,
 ): string {
-  if (plan.kind === 'available') {
-    return (
-      `NCode ${plan.latestVersion} is available on ${plan.channel} ` +
-      `(current ${plan.currentVersion}).\n`
-    );
-  }
   return (
     `NCode ${plan.latestVersion} is available on @${plan.packageTag} ` +
     `(current ${plan.currentVersion}, installed through ${plan.source.replace('-global', '')}).\n` +
@@ -219,11 +206,9 @@ function renderAvailableUpdate(
 }
 
 function renderNonInteractiveInstruction(
-  plan: Extract<McodeUpdatePlan, { kind: 'available' | 'package-manager' }>,
+  plan: Extract<McodeUpdatePlan, { kind: 'package-manager' }>,
 ): string {
-  return plan.kind === 'package-manager'
-    ? `No interactive confirmation is available. Run: ${plan.command.display}`
-    : 'No interactive confirmation is available. Run `ncode update` from a terminal to install it.';
+  return `No interactive confirmation is available. Run: ${plan.command.display}`;
 }
 
 async function confirmInTerminal(message: string): Promise<boolean> {

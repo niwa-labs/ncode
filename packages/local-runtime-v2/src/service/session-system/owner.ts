@@ -1,4 +1,6 @@
 import type { AppDb } from '../../infra/db/client.js';
+import type { AgentSurfacePolicy } from './contracts.js';
+import type { StorageRetentionPolicy } from '../../infra/storage-retention/index.js';
 import path, { join } from 'node:path';
 import { deleteLegacyDaemonSessionMessages } from '../../infra/legacy-db/cleanup.js';
 import { createLegacyOpencodeReadonlySource } from '../../infra/legacy-db/readonly-source.js';
@@ -7,9 +9,13 @@ import {
   type SessionCompactionFactSink,
   type SessionConversationFactSink,
 } from './agent-projection.js';
-import { SessionFilesService } from './files/service.js';
+import { SessionFilesService, type SessionFilesServiceOptions } from './files/service.js';
+import { SessionArtifactsService } from './files/artifacts-service.js';
+import type { ArtifactLibraryService } from './files/library/service.js';
+import { createSideChatDataCapability } from './sessions/sidechat-data-capability.js';
 import { createSessionForkDataCapability } from './fork/index.js';
 import { createSessionAssetRepository } from './files/repo/assets.js';
+import { createSessionFileSyncRepository } from './files/repo/file-syncs.js';
 import {
   createHistoryPersistenceRepository,
   createLegacyHistorySourceReader,
@@ -33,7 +39,9 @@ import {
   UserMessageCommitService,
   type CanonicalHistoryMessage,
   type CanonicalHistoryPort,
+  type MessageOriginProjection,
   type SessionInputNavigationDiffReader,
+  type SessionHistoryIoLane,
   type SessionHistoryLocationResolver,
   type SessionSystemCanonicalHistoryProvider,
 } from './messages/index.js';
@@ -59,7 +67,12 @@ import {
   type SessionPublishConflictInput,
 } from './messages/history/durable-jsonl-publisher.js';
 import { createLogger } from '@mavis/logging';
+import { createHistoryMutationReceiptRetentionPolicy } from './retention/history-mutation-receipt-retention.js';
 import { createMessageRepository } from './messages/repo/drizzle.js';
+import {
+  MessageWriteObservers,
+  type MessageWriteObserver,
+} from './messages/repo/write-observers.js';
 import { createSessionSourceProjectionRepository } from './messages/repo/source-query.js';
 import { createQueryCollapseProjector } from './query-collapse-projector.js';
 import { createQueryCollapseState } from './query-collapse-state.js';
@@ -71,22 +84,33 @@ import type { QueueCommittedFactSink } from './queue/committed-service.js';
 import { QueueCommittedFactHub } from './queue/committed-fact-hub.js';
 import { createQueueDispatchCapability } from './queue/dispatch-capability.js';
 import { createQueueRepository } from './queue/repo/drizzle.js';
+import {
+  EMPTY_COORDINATOR_ROSTER,
+  createCoordinatorOwnership,
+  type AssignmentCleanupPort,
+  type AssignmentTaskIndex,
+  type AssignmentTaskRepository,
+  type CoordinatorRoster,
+} from './assignment-tasks/index.js';
 import { QueueService, type QueueServiceOptions } from './queue/service.js';
 import { createQueueTurnAdmissionPriorityFence } from './queue/turn-priority-fence.js';
 import type { QueueClaimAcceptanceLookup, QueueRepositoryOptions } from './queue/repo/contract.js';
 import { initializeSessionDomain } from './sessions/initialize.js';
 import { createSessionInteractionModeCapability } from './sessions/interaction-mode-capability.js';
+import { createTaskExecutionAdmissionCapability } from './sessions/task-execution-admission.js';
 import {
   createSessionExecutionSource,
   createSessionStateWriter,
 } from './sessions/recovery/capabilities.js';
-import { createSessionRepository } from './sessions/repo/drizzle.js';
+import { createSessionRepository, readSessionAgentName } from './sessions/repo/drizzle.js';
 import { SessionActivationService } from './sessions/lifecycle/activation-service.js';
 import {
   createNativeSessionRecordService,
   type NativeSessionAgentDirectory,
 } from './sessions/support/native-record-factory.js';
 import type { SessionBackfillDiagnostics } from './sessions/lifecycle/record-service.js';
+import type { SessionToolCallModePolicy } from './sessions/support/tool-call-mode.js';
+import type { WorktreeCreationProgressSink } from './sessions/support/worktree-creation-progress.js';
 import { SessionArtifactService } from './sessions/support/artifact-service.js';
 import { createPlanDocumentOwner } from './sessions/support/plan-document.js';
 import { SessionDeletionGate } from './sessions/lifecycle/deletion-gate.js';
@@ -94,7 +118,14 @@ import {
   createConversationMutationState,
   createSessionOperationIntentRepository,
 } from './mutation/index.js';
-import { SessionRecoveryService } from './sessions/recovery/recovery-service.js';
+import {
+  SessionRecoveryService,
+  type SessionRecoveryServiceOptions,
+} from './sessions/recovery/recovery-service.js';
+import {
+  createSubagentExecutionEvents,
+  type SubagentExecutionCommittedFact,
+} from './session-send/subagent-execution-events.js';
 import {
   RootSessionInvariantService,
   type RootAgentPort,
@@ -104,7 +135,7 @@ import {
   SessionTitleService,
   type SessionFactSink,
   type SessionRecordServiceDeps,
-  type SessionTitleReviewServiceOptions,
+  type SessionTitleReviewOptions,
   type SessionTitleServiceOptions,
 } from './sessions/index.js';
 import { SessionStreamService } from './stream/session-stream-service.js';
@@ -114,12 +145,11 @@ import { SessionUsageService } from './usage/service.js';
 import { createSessionUsageCommitSignal } from './usage/commit-signal.js';
 import { SessionLlmCallReportStore, SessionReportService } from '@mavis/session-report';
 import {
-  createHistoryMutationReceiptsRetentionPolicy,
-  createLegacyHistoryRetentionPolicy,
   createSessionStorageRetention,
   createTurnDiffsRetentionPolicy,
 } from './storage-retention.js';
-import type { StorageRetentionPolicy } from '../../infra/storage-retention/index.js';
+import { createLegacyHistoryRetentionPolicy } from './retention/legacy-history-retention.js';
+import { formatRuntimeModelIdentity } from '../model-system/index.js';
 import {
   repairRootProjectHistory,
   type RootProjectHistoryRepairDiagnostics,
@@ -128,14 +158,33 @@ import {
   repairLegacyDefaultProjectHistory,
   type LegacyDefaultProjectHistoryRepairDiagnostics,
 } from './projects/legacy-default-project-history-repair.js';
+import {
+  applyArchivedProjectSidebarBaseline,
+  type ArchivedProjectSidebarBaselineDiagnostics,
+} from './projects/archived-project-sidebar-baseline.js';
 
 export interface InitializeSessionSystemOptions {
+  /** Best-effort product notification of a committed parent timeline lifecycle message. */
+  readonly onSubagentExecutionCommitted?: (fact: SubagentExecutionCommittedFact) => void;
   readonly db: AppDb;
+  /**
+   * Assignment task rows. They live in the Bunny store (`bunny/data/bunny.sqlite`), which the
+   * application assembly opens; the Session System takes the repository, never the connection.
+   */
+  readonly assignmentTasks: AssignmentTaskRepository & AssignmentTaskIndex;
+  /** Spaces, their Session links and imported files: the same store, handed over the same way. */
+  readonly artifactLibrary: ArtifactLibraryService;
+  /** Built-in coordinator Agents; absent means none, so every Session is ordinary. */
+  readonly coordinatorRoster?: CoordinatorRoster;
   /** Disable citation history projection without changing ordinary message persistence. */
   readonly sourceProjectionEnabled?: boolean;
+  /** Kept in step with message rows in each write's transaction, by every message writer. */
+  readonly messageWriteObservers?: readonly MessageWriteObserver[];
   readonly dataDir: string;
   readonly agents: NativeSessionAgentDirectory;
   readonly rootAgents: RootAgentPort;
+  /** Agents with their own surface: hidden Root Sessions, private home directories. */
+  readonly agentSurfaces?: AgentSurfacePolicy;
   readonly defaultWorkspaceDir: () => string;
   readonly titlePolicy: SessionRecordServiceDeps['titlePolicy'];
   readonly resolveRequestedModel?: SessionRecordServiceDeps['resolveRequestedModel'];
@@ -145,12 +194,13 @@ export interface InitializeSessionSystemOptions {
   readonly compactionMetrics?: Parameters<
     typeof createSessionSystemAgentProjection
   >[0]['compactionMetrics'];
+  readonly toolCallMode?: SessionToolCallModePolicy;
   readonly title: Pick<
     SessionTitleServiceOptions,
     'model' | 'promptSnapshots' | 'locale' | 'onOutcome' | 'onFailure'
   > & {
-    readonly reviewPromptSnapshots?: SessionTitleReviewServiceOptions['promptSnapshots'];
-    readonly onReviewOutcome?: SessionTitleReviewServiceOptions['onOutcome'];
+    readonly onReviewOutcome?: SessionTitleReviewOptions['onOutcome'];
+    readonly reviewPromptSnapshots?: SessionTitleReviewOptions['promptSnapshots'];
   };
   readonly queueFacts: QueueCommittedFactSink;
   readonly resolveQueueModel?: QueueServiceOptions['resolveModel'];
@@ -162,9 +212,19 @@ export interface InitializeSessionSystemOptions {
   readonly inputNavigationDiffs: SessionInputNavigationDiffReader;
   /** Injected steered-provenance derivation for stream projection query keys. */
   readonly steeringProjection?: (queryKey: string) => Readonly<Record<string, unknown>>;
+  /** Injected origin-marker projection for streamed message frames. */
+  readonly originProjection?: MessageOriginProjection;
   readonly onPinnedSessionImported?: (sessionId: string) => Promise<void>;
+  /**
+   * Pinned project ids from the Pin owner. The archived-project sidebar
+   * baseline runs only when this is provided, so it never hides a project
+   * pinned through the pinned order.
+   */
+  readonly pinnedProjectIds?: () => Promise<readonly number[]>;
   readonly makeSessionId?: () => string;
   readonly nowMs?: () => number;
+  /** Advisory progress of `new-worktree` creation while a create request runs. */
+  readonly worktreeProgress?: WorktreeCreationProgressSink;
   /**
    * Best-effort diagnostics for the startup full-Session-definition backfill.
    * Production passes a logger-backed sink; tests may inject a spy or omit.
@@ -174,6 +234,8 @@ export interface InitializeSessionSystemOptions {
   readonly rootProjectHistoryRepairDiagnostics?: RootProjectHistoryRepairDiagnostics;
   /** Best-effort repair for historical default roots left on a workspace Project. */
   readonly legacyDefaultProjectHistoryRepairDiagnostics?: LegacyDefaultProjectHistoryRepairDiagnostics;
+  /** One-time baseline that keeps already-vanished archived projects out of the sidebar. */
+  readonly archivedProjectSidebarBaselineDiagnostics?: ArchivedProjectSidebarBaselineDiagnostics;
   /** Existing Agent config read used to prove Custom root incarnations during startup repair. */
   readonly getAgentOwnerIdentity?: Parameters<
     typeof repairLegacyDefaultProjectHistory
@@ -212,28 +274,71 @@ export interface InitializeSessionSystemOptions {
 /** Lifecycle + provider-selection seam of the session-system history composition. */
 const runtimeHistoryLog = createLogger('mcode:turn');
 
+/** The artifact catalog lists session deliveries from the shared database and the library's spaces and imports. */
+function createArtifactCatalog(
+  options: InitializeSessionSystemOptions,
+  files: SessionFilesService,
+): SessionArtifactsService {
+  return new SessionArtifactsService(options.db, files, options.artifactLibrary);
+}
+
+/** Every writer of the message rows shares one set of write observers. */
+function createSessionMessages(
+  options: InitializeSessionSystemOptions,
+  nowMs: () => number,
+  deletionGate: SessionDeletionGate,
+  sessions: Parameters<typeof createSessionRewindCapability>[0]['sessions'],
+) {
+  const writeObservers = new MessageWriteObservers(options.messageWriteObservers);
+  const messages = createMessageRepository({
+    db: options.db,
+    writeObservers,
+    sourceProjectionEnabled: options.sourceProjectionEnabled,
+    nowMs,
+    userMessageAdmission: deletionGate.turnAdmission,
+  });
+  const rewind = createSessionRewindCapability({
+    db: options.db,
+    messages,
+    sessions,
+    nowMs,
+    writeObservers,
+  });
+  return { messages, rewind };
+}
+
+function createSidebarQueryService(options: InitializeSessionSystemOptions, nowMs: () => number) {
+  return new SidebarQueryService(
+    options.db,
+    nowMs,
+    (agentName) => path.join(options.dataDir, 'agents', agentName, 'workspace'),
+    () => options.assignmentTasks.bunnyCreatedSessionIds(),
+  );
+}
+
 /** One production graph over the shared AppDb; repositories never own the connection. */
 export function initializeSessionSystem(options: InitializeSessionSystemOptions) {
   const nowMs = options.nowMs ?? Date.now;
   const { sessions, historyLocations, interactionMode, planDocuments } =
     createSessionMetadataCapabilities(options, nowMs);
+  const taskExecutionAdmission = createTaskExecutionAdmissionCapability({ db: options.db });
   const deletionGate = new SessionDeletionGate({ db: options.db });
-  const messages = createMessageRepository({
-    db: options.db,
-    sourceProjectionEnabled: options.sourceProjectionEnabled,
-    nowMs,
-    userMessageAdmission: deletionGate.turnAdmission,
-  });
+  const { messages, rewind } = createSessionMessages(options, nowMs, deletionGate, sessions);
   const usage = createSessionUsageRepository({ db: options.db });
   const usageCommits = createSessionUsageCommitSignal();
-  const projects = createProjectRepository({ db: options.db });
+  const projects = createSessionProjectRepository(options);
   const assets = createSessionAssets(options, sessions);
   const operationIntents = createSessionOperationIntentRepository({ nowMs });
   const conversationMutationState = createConversationMutationState(options.db, operationIntents);
-  const rewind = createSessionRewindCapability({ db: options.db, messages, sessions, nowMs });
   const turnAdmission = createTurnAdmission(deletionGate, operationIntents);
   const queueAdmission = createQueueAdmission(deletionGate, operationIntents);
   const legacyMigrations = createLegacyMigrations(options.db, nowMs);
+  const assignmentStores = {
+    assignmentTasks: options.assignmentTasks,
+    // Session deletion and the startup sweep clean task rows up through the same repository.
+    assignmentCleanup: options.assignmentTasks satisfies AssignmentCleanupPort,
+  };
+  const coordinatorOwnership = createOwnership(options, sessions);
   const queueRepository = createQueueRepository({
     db: options.db,
     nowMs,
@@ -241,7 +346,13 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     ...queueRuntimeOwnerOptions(options.runtimeOwnerIdentity),
   });
   const queueFacts = new QueueCommittedFactHub(options.queueFacts);
-  const stream = new SessionStreamService({ messages, nowMs });
+  const sideChats = createSideChatDataCapability({
+    db: options.db,
+    queue: queueRepository,
+    messages,
+    deletion: deletionGate.turnAdmission,
+    resolveModel: options.resolveQueueModel,
+  });
   const queryCollapseState = createQueryCollapseState({ db: options.db, nowMs });
   const {
     canonicalHistory,
@@ -260,23 +371,13 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     canonicalHistory,
     nowMs,
   });
+  const query = new MessageQueryService({ messages, sessions, sideChats, readiness: legacy });
+  const stream = new SessionStreamService({ messages: query, nowMs });
   const storageRetention = createSessionStorageRetention({
     ...options.storageRetention,
     nowMs,
   });
-  const storageRetentionPolicies: readonly StorageRetentionPolicy[] = [
-    ...(options.storageRetention?.pruneTurnDiffs
-      ? [createTurnDiffsRetentionPolicy({ pruneTurnDiffs: options.storageRetention.pruneTurnDiffs })]
-      : []),
-    createHistoryMutationReceiptsRetentionPolicy({
-      dataDir: options.dataDir,
-      ioLane,
-    }),
-    createLegacyHistoryRetentionPolicy({
-      db: options.db,
-      dataDir: options.dataDir,
-    }),
-  ];
+  const storageRetentionPolicies = createStorageRetentionPolicies(options, ioLane);
   const records = createSessionRecordService({
     options,
     sessions,
@@ -294,6 +395,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
   const roots = new RootSessionInvariantService({
     sessions,
     agents: options.rootAgents,
+    ...(options.agentSurfaces ? { agentSurfaces: options.agentSurfaces } : {}),
     creation: records,
     legacyRoot: legacy,
   });
@@ -303,29 +405,8 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     },
     facts: options.facts,
   });
-  const titles = new SessionTitleService({
-    sessions,
-    commitTitle: createTitleCommitter(records, options.facts),
-    model: options.title.model,
-    ...(options.title.promptSnapshots ? { promptSnapshots: options.title.promptSnapshots } : {}),
-    ...(options.title.locale ? { locale: options.title.locale } : {}),
-    ...(options.title.onOutcome ? { onOutcome: options.title.onOutcome } : {}),
-    ...(options.title.onFailure ? { onFailure: options.title.onFailure } : {}),
-  });
-  const titleReviews = new SessionTitleReviewService({
-    sessions,
-    model: options.title.model,
-    waitForGeneration: (sessionId) => titles.waitForPending(sessionId),
-    commitTitle: createTitleReviewCommitter(records, options.facts),
-    ...(options.title.reviewPromptSnapshots ?? options.title.promptSnapshots
-      ? { promptSnapshots: options.title.reviewPromptSnapshots ?? options.title.promptSnapshots }
-      : {}),
-    ...(options.title.locale ? { locale: options.title.locale } : {}),
-    ...(options.title.onReviewOutcome ? { onOutcome: options.title.onReviewOutcome } : {}),
-    ...(options.title.onFailure ? { onFailure: options.title.onFailure } : {}),
-  });
+  const { titles, titleReviews } = createSessionTitles(sessions, records, options);
   const sessionDomain = initializeSessionDomain({ repository: sessions, discovery: legacy });
-  const recovery = new SessionRecoveryService({ sessions });
   const projectDomain = initializeProjectDomain({ repository: projects, sessions, nowMs });
   const queue = new CommittedQueueService({
     queue: new QueueService({
@@ -336,7 +417,8 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     }),
     facts: queueFacts,
   });
-  const files = new SessionFilesService({ sessions, messages, assets, nowMs });
+  const files = createSessionFilesService(options.db, { sessions, messages, assets, nowMs });
+  const artifactCatalog = createArtifactCatalog(options, files);
   const inputSummaries = createInputSummaries(options, sessions, legacy, files);
   const artifacts = new SessionArtifactService({
     queue,
@@ -362,8 +444,6 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     nowMs,
   });
   const usageProjector = createUsageProjector({ sessions, usage, usageCommits, nowMs });
-  const ready = createSessionSystemReadyHandler(options, queryCollapseState);
-  let closePromise: Promise<void> | undefined;
   return {
     repositories: {
       sessions,
@@ -374,6 +454,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
       assets,
       legacyMigrations,
       operationIntents,
+      ...assignmentStores,
     },
     sessions: {
       ...sessionDomain,
@@ -382,15 +463,16 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
       records,
       root: roots,
       activation,
-      recovery,
+      recovery: createRecoveryService({ sessions, messages, canonicalHistory, stream }, options),
       state: createSessionStateWriter(sessions),
       execution: createSessionExecutionSource(sessions, legacy),
       interactionMode,
+      taskExecutionAdmission,
       deletion: createSessionDeletionCapability(deletionGate, turnAdmission),
     },
     messages: {
       repository: messages,
-      query: new MessageQueryService({ messages, sessions, readiness: legacy }),
+      query,
       sources: createSessionSourceHistory(options, messages, sessions, legacy),
       conversationActions,
       userMessages: new UserMessageCommitService({ messages, nowMs }),
@@ -398,9 +480,14 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
       rewind,
     },
     fork,
-    projects: { ...projectDomain, sidebar: new SidebarQueryService(options.db, nowMs, (agentName) =>
-      path.join(options.dataDir, 'agents', agentName, 'workspace')) },
+    sideChats,
+    projects: {
+      ...projectDomain,
+      sidebar: createSidebarQueryService(options, nowMs),
+    },
     files,
+    artifactCatalog,
+    coordinatorOwnership,
     queue: {
       repository: queueRepository,
       committed: queue,
@@ -414,12 +501,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
           facts: queueFacts,
         }),
     },
-    usage: {
-      repository: usage,
-      service: new SessionUsageService(usage),
-      projector: usageProjector,
-      commits: usageCommits,
-    },
+    usage: createSessionUsageCapability(usage, usageProjector, usageCommits),
     titles,
     titleReviews,
     stream,
@@ -433,21 +515,36 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     llmCalls,
     agentProjection,
     queryCollapse: { state: queryCollapseState },
-    ready,
+    ready: createSessionSystemReadyHandler(options, queryCollapseState),
     runStorageMaintenance: () => storageRetention.run(),
     storageRetentionPolicies,
     /** W1: the continuous durable→jsonl publisher; undefined in jsonl mode. */
     durableJsonlPublisher,
-    close: () => {
-      closePromise ??= closeSessionSystem(
-        [titles, titleReviews],
-        stream,
-        options.durableHistory,
-        durableJsonlPublisher,
-      );
-      return closePromise;
-    },
+    close: createSessionSystemCloser(
+      [titles, titleReviews],
+      stream,
+      artifactCatalog,
+      coordinatorOwnership.roster,
+      options.durableHistory,
+      durableJsonlPublisher,
+    ),
   };
+}
+
+function createSessionUsageCapability(
+  repository: ReturnType<typeof createSessionUsageRepository>,
+  projector: ReturnType<typeof createUsageProjector>,
+  commits: ReturnType<typeof createSessionUsageCommitSignal>,
+) {
+  return { repository, service: new SessionUsageService(repository), projector, commits };
+}
+
+function createSessionProjectRepository(options: InitializeSessionSystemOptions) {
+  const surfaces = options.agentSurfaces;
+  return createProjectRepository({
+    db: options.db,
+    ...(surfaces ? { privateWorkspaceRoots: () => surfaces.privateWorkspaceRoots() } : {}),
+  });
 }
 
 function createSessionSystemReadyHandler(
@@ -456,6 +553,7 @@ function createSessionSystemReadyHandler(
 ): () => Promise<void> {
   let rootProjectHistoryRepair: Promise<unknown> | undefined;
   let legacyDefaultProjectHistoryRepair: Promise<unknown> | undefined;
+  let archivedProjectSidebarBaselineChecked = false;
   return async () => {
     rootProjectHistoryRepair ??= repairRootProjectHistory({
       db: options.db,
@@ -476,6 +574,19 @@ function createSessionSystemReadyHandler(
       diagnostics: options.legacyDefaultProjectHistoryRepairDiagnostics,
     });
     await legacyDefaultProjectHistoryRepair;
+    // After both repairs: they move historical sessions between projects, and
+    // the baseline must judge each project by its final session set.
+    if (!archivedProjectSidebarBaselineChecked && options.pinnedProjectIds) {
+      archivedProjectSidebarBaselineChecked = true;
+      await applyArchivedProjectSidebarBaseline({
+        db: options.db,
+        nowMs: options.nowMs ?? Date.now,
+        agentInternalWorkspaceDir: (agentName) =>
+          path.join(options.dataDir, 'agents', agentName, 'workspace'),
+        pinnedProjectIds: options.pinnedProjectIds,
+        diagnostics: options.archivedProjectSidebarBaselineDiagnostics,
+      });
+    }
     await queryCollapseState.recoverUnfinished();
   };
 }
@@ -505,6 +616,9 @@ function createSessionRecordService(input: {
       path.join(options.dataDir, 'sessions', sessionId, 'workspace'),
     ...(options.makeSessionId ? { makeSessionId: options.makeSessionId } : {}),
     ...(options.backfillDiagnostics ? { backfillDiagnostics: options.backfillDiagnostics } : {}),
+    ...(options.toolCallMode ? { toolCallMode: options.toolCallMode } : {}),
+    ...(options.agentSurfaces ? { agentSurfaces: options.agentSurfaces } : {}),
+    ...(options.worktreeProgress ? { worktreeProgress: options.worktreeProgress } : {}),
     nowMs,
   });
 }
@@ -531,7 +645,8 @@ function createSessionMetadataCapabilities(
   const sessions = createSessionRepository({
     db: options.db,
     nowMs,
-    agentInternalWorkspaceDir: (agentName) => path.join(options.dataDir, 'agents', agentName, 'workspace'),
+    agentInternalWorkspaceDir: (agentName) =>
+      path.join(options.dataDir, 'agents', agentName, 'workspace'),
   });
   const historyLocations = createSessionHistoryLocationResolver({
     dataDir: options.dataDir,
@@ -655,7 +770,7 @@ function createSessionHistoryCapabilities(
   const legacyHistory = {
     sources: createLegacyHistorySourceReader({
       db: options.db,
-      readLedgerSnapshot: (sessionId) => releasedHistory.readLedgerSnapshot(sessionId),
+      readLedgerSnapshot: (sessionId: string) => releasedHistory.readLedgerSnapshot(sessionId),
     }),
     checkpoints: historyPersistence,
   };
@@ -738,6 +853,7 @@ function createSessionHistoryCapabilities(
     dataDir: options.dataDir,
     sessions,
     locations,
+    legacyHistory,
     ioLane,
     activity,
     onRewindCommitted: (input) => llmCalls.pruneAfterRewind({ sessionId: input.sessionId }),
@@ -760,6 +876,20 @@ function createSessionHistoryCapabilities(
     reporting,
     durableJsonlPublisher: durable?.publisher,
   };
+}
+
+/** Session-owned storage retention; the Runtime runner applies config, limits and metrics. */
+function createStorageRetentionPolicies(
+  options: Pick<InitializeSessionSystemOptions, 'db' | 'dataDir' | 'storageRetention'>,
+  ioLane: SessionHistoryIoLane,
+): readonly StorageRetentionPolicy[] {
+  return [
+    ...(options.storageRetention?.pruneTurnDiffs
+      ? [createTurnDiffsRetentionPolicy({ pruneTurnDiffs: options.storageRetention.pruneTurnDiffs })]
+      : []),
+    createHistoryMutationReceiptRetentionPolicy({ dataDir: options.dataDir, ioLane }),
+    createLegacyHistoryRetentionPolicy({ db: options.db, dataDir: options.dataDir }),
+  ];
 }
 
 function queueRuntimeOwnerOptions(
@@ -791,6 +921,7 @@ function createSessionDeletionCapability(
   return {
     begin: (sessionId: string) => deletionGate.begin(sessionId),
     complete: (sessionId: string) => deletionGate.complete(sessionId),
+    isDeleting: (sessionId: string) => deletionGate.isDeleting(sessionId),
     turnAdmission,
   };
 }
@@ -824,6 +955,24 @@ function createQueueAdmission(
   };
 }
 
+/** Recovery closes durable child-turn markers before clearing stale Session state. */
+function createRecoveryService(
+  deps: Omit<SessionRecoveryServiceOptions, 'subagentExecutions'> &
+    Omit<Parameters<typeof createSubagentExecutionEvents>[0], 'onCommitted'>,
+  options: Pick<InitializeSessionSystemOptions, 'onSubagentExecutionCommitted'>,
+): SessionRecoveryService {
+  const { stream, ...recovery } = deps;
+  return new SessionRecoveryService({
+    ...recovery,
+    subagentExecutions: createSubagentExecutionEvents({
+      sessions: deps.sessions,
+      messages: deps.messages,
+      stream,
+      onCommitted: options.onSubagentExecutionCommitted,
+    }),
+  });
+}
+
 function createAgentCapabilities(input: {
   readonly options: InitializeSessionSystemOptions;
   readonly sessions: ReturnType<typeof createSessionRepository>;
@@ -842,6 +991,12 @@ function createAgentCapabilities(input: {
     availability: input.conversationMutationState,
   });
   const agentProjection = createSessionSystemAgentProjection({
+    subagentExecutions: createSubagentExecutionEvents({
+      sessions: input.sessions,
+      messages: input.messages,
+      stream: input.stream,
+      onCommitted: input.options.onSubagentExecutionCommitted,
+    }),
     state: createSessionStateWriter(input.sessions),
     sessions: input.sessions,
     messages: input.messages,
@@ -856,9 +1011,13 @@ function createAgentCapabilities(input: {
     ...(input.options.steeringProjection
       ? { steeringProjection: input.options.steeringProjection }
       : {}),
+    ...(input.options.originProjection ? { originProjection: input.options.originProjection } : {}),
     compactionFacts: composeCompactionFactSink(input.llmCalls, input.options.compactionFacts),
     ...(input.options.compactionMetrics
       ? { compactionMetrics: input.options.compactionMetrics }
+      : {}),
+    ...(input.options.toolCallMode
+      ? { toolCallMode: { policy: input.options.toolCallMode, sessions: input.sessions } }
       : {}),
     nowMs: input.nowMs,
   });
@@ -906,7 +1065,7 @@ function createUsageProjector(input: {
         store: input.usage,
         session,
         turnId: record.turnId,
-        model: modelIdentity(record.model),
+        model: formatRuntimeModelIdentity(record.model) ?? null,
         ...(record.frameworkType ? { frameworkType: record.frameworkType } : {}),
         nowMs: input.nowMs,
         messages: record.messages,
@@ -914,6 +1073,13 @@ function createUsageProjector(input: {
       if (recorded > 0) input.usageCommits.publish(record.sessionId);
     },
   };
+}
+
+function createSessionFilesService(
+  db: InitializeSessionSystemOptions['db'],
+  ports: Omit<SessionFilesServiceOptions, 'fileSyncs'>,
+): SessionFilesService {
+  return new SessionFilesService({ ...ports, fileSyncs: createSessionFileSyncRepository({ db }) });
 }
 
 function createInputSummaries(
@@ -989,24 +1155,48 @@ function isCanonicalHistoryMessage(value: unknown): value is CanonicalHistoryMes
 
 export type SessionSystemOwner = ReturnType<typeof initializeSessionSystem>;
 
-async function closeSessionSystem(
-  closables: ReadonlyArray<{ close(): Promise<void> }>,
+function createOwnership(
+  options: Pick<InitializeSessionSystemOptions, 'assignmentTasks' | 'coordinatorRoster' | 'db'>,
+  sessions: Parameters<typeof createCoordinatorOwnership>[0]['sessions'],
+) {
+  return createCoordinatorOwnership({
+    roster: options.coordinatorRoster ?? EMPTY_COORDINATOR_ROSTER,
+    tasks: options.assignmentTasks,
+    sessions,
+    agentOf: (sessionId) => readSessionAgentName(options.db, sessionId),
+  });
+}
+
+function createSessionSystemCloser(
+  titles: readonly Pick<SessionTitleService, 'close'>[],
   stream: Pick<SessionStreamService, 'dispose'>,
+  artifactCatalog: Pick<SessionArtifactsService, 'close'>,
+  roster: Pick<CoordinatorRoster, 'close'>,
   durableHistory?: DurableHistoryStorage,
   durableJsonlPublisher?: DurableJsonlPublisher,
-): Promise<void> {
-  const results = await Promise.allSettled(closables.map((entry) => entry.close()));
-  stream.dispose();
-  // W1: drain the jsonl publisher (flush dirty sessions) while the worker is
-  // still open, then dispose the ONE durable storage it rode.
-  await durableJsonlPublisher?.dispose();
-  // Ш1: the runtime's single durable storage rides the session-system close
-  // (turn-system owners close before the session system in the lifecycle).
-  await durableHistory?.dispose();
-  const failure = results.find(
-    (result): result is PromiseRejectedResult => result.status === 'rejected',
-  );
-  if (failure) throw failure.reason;
+): () => Promise<void> {
+  let closePromise: Promise<void> | undefined;
+  async function close(): Promise<void> {
+    roster.close?.();
+    const results = await Promise.allSettled([
+      ...titles.map((service) => service.close()),
+      artifactCatalog.close(),
+    ]);
+    stream.dispose();
+    // W1: drain the jsonl publisher (flush dirty sessions) while the worker is
+    // still open, then dispose the ONE durable storage it rode.
+    await durableJsonlPublisher?.dispose();
+    // Ш1: the runtime's single durable storage rides the session-system close
+    // (turn-system owners close before the session system in the lifecycle).
+    await durableHistory?.dispose();
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
+  return () => {
+    closePromise ??= close();
+    return closePromise;
+  };
 }
 
 function createTitleCommitter(
@@ -1014,6 +1204,10 @@ function createTitleCommitter(
   facts: SessionFactSink,
 ): SessionTitleServiceOptions['commitTitle'] {
   return async (sessionId, title, expectedTitle, outcome) => {
+    // A fallback title is truncated user input, not a model summary. Keeping the Session on
+    // `default` hands naming to the reply review, which reads the user inputs and the final reply
+    // together; claiming `auto` would strand it on a title no model ever wrote. `titleSource` must
+    // stay explicit because a title mutation without one is normalized to `manual`.
     const updated = await records.mutateSession(
       sessionId,
       outcome === 'success' || outcome === undefined
@@ -1026,25 +1220,37 @@ function createTitleCommitter(
   };
 }
 
-function createTitleReviewCommitter(
-  records: Pick<ReturnType<typeof createNativeSessionRecordService>, 'mutateSession'>,
-  facts: SessionFactSink,
-): SessionTitleReviewServiceOptions['commitTitle'] {
-  return async (sessionId, title, expected) => {
-    const updated = await records.mutateSession(
-      sessionId,
-      { title, titleSource: 'auto', titleReviewState: 'completed' },
-      undefined,
-      expected,
-    );
-    facts.handle({ kind: 'title-updated', session: updated, title });
-  };
-}
-
-function modelIdentity(model: unknown): string | null {
-  if (!model || typeof model !== 'object') return null;
-  const provider = Reflect.get(model, 'provider');
-  const id = Reflect.get(model, 'id');
-  if (typeof provider === 'string' && typeof id === 'string') return `${provider}/${id}`;
-  return typeof id === 'string' ? id : null;
+function createSessionTitles(
+  sessions: SessionTitleReviewOptions['sessions'],
+  records: Parameters<typeof createTitleCommitter>[0],
+  options: Pick<InitializeSessionSystemOptions, 'title' | 'facts'>,
+) {
+  const titles = new SessionTitleService({
+    sessions,
+    commitTitle: createTitleCommitter(records, options.facts),
+    ...options.title,
+  });
+  const reviewPromptSnapshots =
+    options.title.reviewPromptSnapshots ?? options.title.promptSnapshots;
+  const titleReviews = new SessionTitleReviewService({
+    sessions,
+    model: options.title.model,
+    ...(reviewPromptSnapshots ? { promptSnapshots: reviewPromptSnapshots } : {}),
+    ...(options.title.locale ? { locale: options.title.locale } : {}),
+    waitForGeneration: (sessionId) => titles.waitForGeneration(sessionId),
+    commitTitle: async (sessionId, title, expected) => {
+      // A reviewed title closes the pass: a Session that was still on a fallback must not be
+      // reviewed again as an automatic title on the next reply.
+      const updated = await records.mutateSession(
+        sessionId,
+        { title, titleSource: 'auto', titleReviewState: 'completed' },
+        undefined,
+        expected,
+      );
+      options.facts.handle({ kind: 'title-updated', session: updated, title });
+    },
+    onOutcome: options.title.onReviewOutcome,
+    onFailure: options.title.onFailure,
+  });
+  return { titles, titleReviews };
 }

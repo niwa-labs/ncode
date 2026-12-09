@@ -96,6 +96,7 @@ export interface RunTuiCliDependencies {
   ) => Promise<string> | string;
   readonly configureNetworkProxy?: typeof configureTuiNetworkProxy;
   readonly allowStartupEnvironmentSelection?: boolean;
+  readonly exposeBunny?: boolean;
   readonly outputDrainTimeoutMs?: number;
 }
 
@@ -123,10 +124,12 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
     await createProgram({
       version: MINIMAX_CODE_VERSION,
       allowStartupEnvironmentSelection: dependencies.allowStartupEnvironmentSelection,
+      exposeBunny: dependencies.exposeBunny ?? dependencies.allowStartupEnvironmentSelection,
       exposeManagedBackendLane: shouldExposeTuiManagedBackendLane(),
       exposeAdvisor: isMcodeInternalFeatureReleased('advisor'),
       launchTui: async ({
         initialPrompt,
+        bunny,
         model,
         advisor,
         sessionId,
@@ -147,6 +150,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
         await launchTui({
           version: MINIMAX_CODE_VERSION,
           ...(initialPrompt ? { initialPrompt } : {}),
+          ...(bunny ? { bunny: true } : {}),
           ...(model ? { model } : {}),
           ...(advisor ? { advisor } : {}),
           ...(sessionId ? { sessionId } : {}),
@@ -157,7 +161,7 @@ export async function runTuiCli(dependencies: RunTuiCliDependencies = {}): Promi
           ...(contextMode ? { contextMode } : {}),
           ...(contextStrategy ? { contextStrategy } : {}),
           ...(stages ? { stages } : {}),
-          ...(ptc ? { ptc: true } : {}),
+          ...(ptc !== undefined ? { ptc } : {}),
           ...(lane ? { lane } : {}),
           ...(profile ? { profile } : {}),
           ...(noDaemon ? { noDaemon: true } : {}),

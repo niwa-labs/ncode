@@ -90,6 +90,10 @@ export async function createEmbeddedRuntimeHost(
     ...(options.routingContextGetter ? { routingContextGetter: options.routingContextGetter } : {}),
   });
   const host = await factory({
+    bunnyBuildVariant: {
+      internalBuild: resolveMcodeBuildIdentity().isInternalBuild,
+      insideBuild: false,
+    },
     ...runtimeOptions,
     appVersion: runtimeOptions.appVersion ?? MINIMAX_CODE_VERSION,
     subscriptionQuota: options.subscriptionQuota ?? (async ({ provider, signal }) => {

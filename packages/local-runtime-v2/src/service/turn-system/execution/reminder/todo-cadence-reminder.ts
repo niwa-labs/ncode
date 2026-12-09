@@ -3,16 +3,16 @@ import type { PiBeforeLlmCallHook } from '@mavis/agent-core/pi-turn-runner';
 import { clearTodoWriteNoopLatch, seedLocalSessionTodos } from '@mavis/agent-tools/desktop';
 import { summarizeTodoStatuses } from '@mavis/system-reminder';
 
-import { formatTodoCadenceReminderContent } from '../../agent-host/history/canonical-history-validation.js';
+import { formatTodoCadenceReminderContent } from '@mavis/harness';
 import {
   TODO_REMINDER_CUSTOM_TYPE,
   projectTodoHistory,
-} from '../../compaction/algorithm/todo-cadence.js';
+  type ContextUsageAnchorState,
+} from '@mavis/harness/compaction';
 import {
   TODO_REMINDER_CADENCE_INTERVAL,
   TODO_REMINDER_MAX_USER_MESSAGES,
-} from '../../compaction/compat.js';
-import type { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
+} from '../../../../../../harness/src/compaction/compat.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
 
 /**

@@ -10,6 +10,7 @@ import type {
 } from './permission-core.js';
 import { resolvePermissionPath } from './path-resolver.js';
 import { readWindowsTrashExecution } from './windows-trash-execution.js';
+import { isMavisTrashProgramName } from './windows-trash-launcher.js';
 import { isRmCommand, parseRmTargets, resolveRmCommandPaths } from './tools/bash-permission.js';
 import { splitCommand } from './tools/bash-split.js';
 import { shellTokenize, shellTokenizeWithMetadata } from './tools/shell-tokenize.js';
@@ -39,6 +40,8 @@ export type CreatePermissionExecutionPlanInput = Pick<
    * say so rather than smuggling the exception past the check.
    */
   requireRecoverableDelete?: boolean;
+  /** Snapshot of Permission.nativeDelete at decision time. */
+  nativeDelete?: boolean;
 };
 
 /** Build the complete immutable plan consumed by production permission gates. */
@@ -53,9 +56,15 @@ export function createPermissionExecutionPlan(
   const transforms: ExecutionPlan['transforms'] =
     input.rewrittenInput && targets.length > 0 ? [{ type: 'recoverable-delete', targets }] : [];
   return validatePermissionExecutionPlan(
-    { originalInput, effectiveInput, intents, transforms },
+    {
+      originalInput,
+      effectiveInput,
+      intents,
+      transforms,
+      ...(input.nativeDelete === undefined ? {} : { nativeDelete: input.nativeDelete === true }),
+    },
     originalInput,
-    { requireRecoverableDelete: input.requireRecoverableDelete ?? true },
+    { requireRecoverableDelete: input.requireRecoverableDelete ?? input.nativeDelete !== true },
   );
 }
 
@@ -140,12 +149,13 @@ export function validatePermissionExecutionPlan(
     throw new TypeError('Permission execution plan effective input must be complete.');
   }
 
+  const nativeDelete = readDataProperty(plan, 'nativeDelete');
   validateTransformConsistency(
     originalSnapshot,
     effectiveSnapshot,
     intents,
     transforms,
-    options.requireRecoverableDelete ?? true,
+    options.requireRecoverableDelete ?? nativeDelete !== true,
   );
   const metadata = snapshotPermissionInput({ intents, transforms });
   return Object.freeze({
@@ -153,6 +163,7 @@ export function validatePermissionExecutionPlan(
     effectiveInput: effectiveSnapshot as Record<string, unknown>,
     intents: metadata.intents as CommandIntent[],
     transforms: metadata.transforms as ExecutionTransform[],
+    ...(nativeDelete === undefined ? {} : { nativeDelete: nativeDelete === true }),
   });
 }
 
@@ -348,7 +359,7 @@ function readRecoverableDeleteTargets(
   const targets = splitCommand(command).flatMap((segment) => {
     const tokens = shellTokenize(segment);
     const executable = readExecutableBasename(segment, tokens[0]);
-    if (executable !== 'mavis-trash' && executable !== 'mavis-trash.cmd') return [];
+    if (!isMavisTrashProgramName(executable.replace(/\.cmd$/, ''))) return [];
     const executableToken = shellTokenizeWithMetadata(segment)[0];
     return executableToken
       ? parseRmTargets(`rm ${segment.slice(executableToken.end)}`, undefined, shell)

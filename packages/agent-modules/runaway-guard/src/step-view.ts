@@ -1,5 +1,6 @@
 import type { PiStepEndHookInput } from '@mavis/agent-core/pi-turn-runner';
 import type {
+  RunawayGuardChildStep,
   RunawayGuardProgressProjection,
   RunawayGuardToolPolicy,
   RunawayGuardToolPolicyKind,
@@ -30,6 +31,7 @@ interface ProgressObservationView {
   readonly verifiedProgress: boolean;
   readonly continuousPolling: boolean;
   readonly reminderEligible: boolean;
+  readonly cursor?: number;
 }
 
 interface ProgressResetView {
@@ -72,6 +74,7 @@ export function projectStep(
   const resultsByCallId = new Map(toolResults.map((result) => [result.toolCallId, result]));
   const actionKeysByCallId = new Map<string, string>();
   const expectedResultCallIds = new Set<string>();
+  const pollingContainerCallIds = new Set<string>();
 
   if (message.role === 'assistant') {
     for (const block of message.content) {
@@ -103,6 +106,15 @@ export function projectStep(
         ...(trustedToolProvenance ? { trustedToolProvenance } : {}),
       };
       const progressProjection = projectProgressBestEffort(configuredPolicy, toolStep);
+      const childSummary = toolStep.result
+        ? projectChildSteps(configuredPolicy, toolStep, policies, state, maxBytes, progress, {
+            detectActionKeys,
+            pollingActionKeys,
+            detectResultKeys,
+            errorFamilyKeys,
+            remindableErrorFamilyKeys,
+          })
+        : undefined;
       const pollingControl = policy === 'polling' ? progressProjection?.polling : undefined;
       appendPollingControl(
         progress,
@@ -112,12 +124,19 @@ export function projectStep(
         state,
         maxBytes,
       );
-      if (!pollingControl) progress.push({ type: 'interrupt' });
+      if (!pollingControl && !childSummary?.hasStructuredPollingChild) {
+        progress.push({ type: 'interrupt' });
+      }
       // Permission rejection stays excluded from the old detectors, but its
       // trusted task identity must still reset the new polling continuity.
       if (excluded || policy === 'exempt') continue;
       if (result?.isError && isExpectedResultBestEffort(configuredPolicy, toolStep)) {
         expectedResultCallIds.add(block.id);
+      }
+      const pollingOnlyContainer =
+        childSummary?.hasStructuredPollingChild === true && !childSummary.hasDetectChild;
+      if (pollingOnlyContainer) {
+        pollingContainerCallIds.add(block.id);
       }
       let observedChange = false;
       if (progressProjection && pollingControl?.mode !== 'reset') {
@@ -144,6 +163,7 @@ export function projectStep(
             continuousPolling: pollingControl?.mode === 'continuous',
             reminderEligible:
               pollingControl?.mode === 'continuous' && pollingControl.reminderEligible === true,
+            ...(pollingControl?.cursor === undefined ? {} : { cursor: pollingControl.cursor }),
           });
         } else {
           state.fingerprintSkippedCount += Number(!loopKey) + Number(!progressKey);
@@ -161,12 +181,12 @@ export function projectStep(
         continue;
       }
       actionKeysByCallId.set(block.id, actionKey);
-      if (observedChange) {
+      if (observedChange || childSummary?.hasObservedChildChange) {
         // A real change invalidates a mechanical no-change hypothesis for this call only.
         expectedResultCallIds.add(block.id);
       } else if (policy === 'polling') {
         if (!progressProjection) pollingActionKeys.push(actionKey);
-      } else {
+      } else if (!pollingOnlyContainer) {
         detectActionKeys.push(actionKey);
       }
     }
@@ -181,7 +201,7 @@ export function projectStep(
       isError: result.isError,
       ...(result.details === undefined ? {} : { details: result.details }),
     };
-    if (policy === 'detect') {
+    if (policy === 'detect' && !pollingContainerCallIds.has(result.toolCallId)) {
       const resultKey = fingerprintWithinBudget(state.secret, projected, maxBytes);
       if (resultKey) detectResultKeys.push(resultKey);
       else state.fingerprintSkippedCount += 1;
@@ -225,6 +245,223 @@ export function projectStep(
   };
 }
 
+interface StepKeySinks {
+  readonly detectActionKeys: string[];
+  readonly pollingActionKeys: string[];
+  readonly detectResultKeys: string[];
+  readonly errorFamilyKeys: string[];
+  readonly remindableErrorFamilyKeys: Set<string>;
+}
+
+interface ProjectedChildrenSummary {
+  readonly hasStructuredPollingChild: boolean;
+  readonly hasDetectChild: boolean;
+  readonly hasObservedChildChange: boolean;
+}
+
+/**
+ * A program's child calls are invisible as top-level calls, and a failed child
+ * does not fail run_code, so they are projected as calls of the same step
+ * under their own policies. Identical keys from one program count once: an
+ * ordinary loop inside a program (one read per file, waiting on a task) is not
+ * a repeat, while the same call in consecutive programs accumulates exactly
+ * like consecutive steps.
+ */
+function projectChildSteps(
+  policy: RunawayGuardToolPolicy | undefined,
+  step: RunawayGuardToolStep,
+  policies: ReadonlyMap<string, RunawayGuardToolPolicy>,
+  state: ShadowState,
+  maxBytes: number,
+  progress: ProgressView[],
+  sinks: StepKeySinks,
+): ProjectedChildrenSummary {
+  const children = childStepsBestEffort(policy, step);
+  state.childStepsProjected += children.length;
+  const detectActions = new Set<string>();
+  const pollingActions = new Set<string>();
+  const detectResults = new Set<string>();
+  const errorFamilies = new Set<string>();
+  let hasStructuredPollingChild = false;
+  let hasDetectChild = false;
+  let hasObservedChildChange = false;
+  for (const child of children) {
+    const childPolicy = policies.get(child.toolName);
+    const kind = childPolicy?.kind ?? 'detect';
+    if (kind === 'exempt') continue;
+    const childProgress =
+      child.progress && validProgressProjection(child.progress) ? child.progress : undefined;
+    const childPollingControl = kind === 'polling' ? childProgress?.polling : undefined;
+    let childObservedChange = false;
+    if (kind === 'polling' && childPollingControl) {
+      hasStructuredPollingChild = true;
+      appendPollingControl(
+        progress,
+        childPollingControl,
+        childProgress,
+        child.toolName,
+        state,
+        maxBytes,
+      );
+      if (childPollingControl.mode === 'continuous' && childProgress) {
+        const loopKey = fingerprintWithinBudget(
+          state.secret,
+          { toolName: child.toolName, loopKey: childProgress.loopKey },
+          maxBytes,
+        );
+        const progressKey = fingerprintWithinBudget(
+          state.secret,
+          { toolName: child.toolName, progressKey: childProgress.progressKey },
+          maxBytes,
+        );
+        if (loopKey && progressKey) {
+          childObservedChange = hasPositiveProgress(childProgress);
+          if (childObservedChange) hasObservedChildChange = true;
+          progress.push({
+            type: 'observation',
+            kind: 'polling',
+            loopKey,
+            progressKey,
+            verifiedProgress: childObservedChange,
+            continuousPolling: true,
+            reminderEligible: childPollingControl.reminderEligible === true,
+            ...(childPollingControl.cursor === undefined
+              ? {}
+              : { cursor: childPollingControl.cursor }),
+          });
+        } else {
+          state.fingerprintSkippedCount += Number(!loopKey) + Number(!progressKey);
+          progress.push({ type: 'interrupt' });
+        }
+      }
+    } else if (kind === 'detect') {
+      hasDetectChild = true;
+      progress.push({ type: 'interrupt' });
+    }
+    const keys = childActionKeys(child, childPolicy, kind, state, maxBytes);
+    if (keys) {
+      if (kind === 'polling') {
+        if (!childProgress) pollingActions.add(keys.actionKey);
+      } else if (!childObservedChange) {
+        detectActions.add(keys.actionKey);
+        if (keys.resultKey) detectResults.add(keys.resultKey);
+      }
+    }
+    const familyKey = childErrorFamilyKey(child, childPolicy, keys?.actionKey, state, maxBytes);
+    if (!familyKey) continue;
+    errorFamilies.add(familyKey);
+    if (kind === 'detect') sinks.remindableErrorFamilyKeys.add(familyKey);
+  }
+  sinks.detectActionKeys.push(...detectActions);
+  sinks.pollingActionKeys.push(...pollingActions);
+  sinks.detectResultKeys.push(...detectResults);
+  sinks.errorFamilyKeys.push(...errorFamilies);
+  return { hasStructuredPollingChild, hasDetectChild, hasObservedChildChange };
+}
+
+/**
+ * The parent keeps arguments for only a few tools; a child without them is
+ * indistinguishable from any other call of the same tool, so it gets no action
+ * or result identity rather than a false "same arguments" repeat.
+ */
+function childActionKeys(
+  child: RunawayGuardChildStep,
+  policy: RunawayGuardToolPolicy | undefined,
+  kind: Exclude<RunawayGuardToolPolicyKind, 'exempt'>,
+  state: ShadowState,
+  maxBytes: number,
+): { readonly actionKey: string; readonly resultKey?: string } | undefined {
+  if (child.arguments === undefined) return undefined;
+  const actionValue = projectActionKeyBestEffort(policy, child.arguments);
+  const actionKey = fingerprintWithinBudget(
+    state.secret,
+    { toolName: child.toolName, actionKey: actionValue },
+    maxBytes,
+  );
+  if (!actionKey) {
+    state.fingerprintSkippedCount += 1;
+    return undefined;
+  }
+  if (kind !== 'detect') return { actionKey };
+  // A child record has no result content, so the result identity is the
+  // action plus its outcome; otherwise every successful child would match.
+  const resultKey = fingerprintWithinBudget(
+    state.secret,
+    {
+      toolName: child.toolName,
+      childResult: {
+        actionKey: actionValue,
+        isError: child.isError,
+        errorCode: child.toolErrorCode ?? child.errorCode ?? null,
+      },
+    },
+    maxBytes,
+  );
+  if (!resultKey) state.fingerprintSkippedCount += 1;
+  return resultKey ? { actionKey, resultKey } : { actionKey };
+}
+
+/**
+ * A child with kept arguments uses the native key (tool, code, action), so a
+ * model probing different paths one by one is not flagged while the same
+ * failing call still is. Without arguments only a code the tool itself
+ * reported can tell "different tools hitting the same error" (several
+ * computer_* tools stopped the same way), so it groups failures across tools;
+ * the parent's generic code only groups failures of one tool. A tool with an
+ * expected-failure rule (search no-match) never starts an error streak from a
+ * child: that rule needs the result text, which a child record lacks.
+ */
+function childErrorFamilyKey(
+  child: RunawayGuardChildStep,
+  policy: RunawayGuardToolPolicy | undefined,
+  actionKey: string | undefined,
+  state: ShadowState,
+  maxBytes: number,
+): string | undefined {
+  if (!child.isError || policy?.isExpectedResult) return undefined;
+  const toolErrorCode = boundedErrorCode(child.toolErrorCode);
+  const errorCode = boundedErrorCode(child.errorCode);
+  let family: Readonly<Record<string, string>> | undefined;
+  if (child.arguments !== undefined) {
+    const code = toolErrorCode ?? errorCode;
+    // An unfingerprintable action was already counted as skipped.
+    if (!code || !actionKey) return undefined;
+    family = { family: `${child.toolName}\u0000code:${code}`, actionKey };
+  } else if (toolErrorCode) family = { childToolErrorCode: toolErrorCode };
+  else if (errorCode) family = { childToolName: child.toolName, childErrorCode: errorCode };
+  if (!family) return undefined;
+  const key = fingerprintWithinBudget(state.secret, family, maxBytes);
+  if (!key) state.fingerprintSkippedCount += 1;
+  return key;
+}
+
+function boundedErrorCode(value: string | undefined): string | undefined {
+  return value !== undefined && value.length > 0 && value.length <= 128 ? value : undefined;
+}
+
+function childStepsBestEffort(
+  policy: RunawayGuardToolPolicy | undefined,
+  step: RunawayGuardToolStep,
+): readonly RunawayGuardChildStep[] {
+  if (!policy?.projectChildSteps) return [];
+  try {
+    const children = policy.projectChildSteps(step);
+    return Array.isArray(children) ? children.filter(validChildStep) : [];
+  } catch {
+    return [];
+  }
+}
+
+function validChildStep(value: unknown): value is RunawayGuardChildStep {
+  return (
+    isRecord(value) &&
+    typeof value.toolName === 'string' &&
+    value.toolName.length > 0 &&
+    typeof value.isError === 'boolean' &&
+    (value.errorCode === undefined || typeof value.errorCode === 'string') &&
+    (value.toolErrorCode === undefined || typeof value.toolErrorCode === 'string')
+  );
+}
 function appendPollingControl(
   progress: ProgressView[],
   control: RunawayGuardProgressProjection['polling'] | undefined,
@@ -381,7 +618,11 @@ function validPollingControl(value: unknown): boolean {
     value === undefined ||
     (isRecord(value) &&
       (value.mode === 'continuous' || value.mode === 'reset') &&
-      (value.reminderEligible === undefined || typeof value.reminderEligible === 'boolean'))
+      (value.reminderEligible === undefined || typeof value.reminderEligible === 'boolean') &&
+      (value.cursor === undefined ||
+        (typeof value.cursor === 'number' &&
+          Number.isSafeInteger(value.cursor) &&
+          value.cursor >= 0)))
   );
 }
 

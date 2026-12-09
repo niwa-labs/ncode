@@ -167,6 +167,7 @@ export interface TuiModel {
   variant?: string;
   supportedVariants?: string[];
   contextLimit?: number;
+  defaultContextLimit?: number;
   contextWindowOptions?: number[];
   contextWindowOptionHints?: Record<string, 'higher_usage'>;
   maxOutputTokens?: number;
@@ -302,7 +303,6 @@ export type TuiMcpAuthTarget =
       pluginSource: string;
     };
 
-/** How one authorization attempt ended. */
 export type TuiMcpAuthAttemptOutcome = 'authorized' | 'failed' | 'cancelled' | 'expired';
 
 export interface TuiMcpAuthStateView {

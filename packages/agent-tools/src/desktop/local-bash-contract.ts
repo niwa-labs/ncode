@@ -41,8 +41,8 @@ function renderBashUsage(capabilities: LocalBashTurnCapabilities): string {
         ]
       : ['- This Turn supports foreground execution only.']),
     "- Large output preserves the beginning and end. Follow the result's instructions to read omitted output.",
-    ...deletionRules(capabilities.nativeDelete === true),
     ...shellRules(capabilities.shell),
+    ...deletionRules(capabilities.nativeDelete === true),
   ].join('\n');
 }
 

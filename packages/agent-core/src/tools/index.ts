@@ -63,6 +63,7 @@ export {
   type PtcChildExecutionDetails,
   type PtcExecutionDetails,
   type PtcRetainedFact,
+  type PtcTaskOutputReadRecord,
   type PtcToolCallRecord,
   type PtcToolExecutionBatch,
   type PtcToolExecutionError,
@@ -107,7 +108,13 @@ export {
   isTurnStoppingToolResultDetails,
   isTurnTerminatingToolResultDetails,
 } from './turn-termination.js';
-export { toolResultIsError } from './result-error.js';
+export {
+  TOOL_REJECTION_REASONS,
+  markToolRejection,
+  readToolRejectionReason,
+  toolResultIsError,
+  type ToolRejectionReason,
+} from './result-error.js';
 export {
   ReadToolDef,
   WriteToolDef,

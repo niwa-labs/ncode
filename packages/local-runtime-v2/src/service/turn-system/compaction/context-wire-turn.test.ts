@@ -5,7 +5,7 @@ import {
   resolveContextWireEnabled,
   type ContextWireCommitInput,
 } from './context-wire.js';
-import type { CanonicalHistoryMessage } from '../agent-host/history/contracts.js';
+import type { CanonicalHistoryMessage } from '@mavis/harness/compaction';
 
 /** Pi-shaped canonical messages, exactly what the executor's history hook sees. */
 function userMessage(text: string, timestamp: number): CanonicalHistoryMessage {

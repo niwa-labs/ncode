@@ -19,8 +19,17 @@ interface FrozenAgentExecutionDefinitionBase {
      * meaning (`[]` = no MCP). See README "Desktop Local Agent 定义".
      */
     readonly mcpServers: readonly string[];
+    /**
+     * Skills ready at capture. Always present (older releases require it and
+     * read it as an upper bound); current releases never read it back.
+     */
     readonly skills: readonly string[];
+    /** Same as `skills`, for older releases only. */
     readonly extensionSkills: readonly string[];
+    /**
+     * The Agent's `skills` preload list. Older releases ignore it; a snapshot
+     * without it preloads none. See README "Desktop Local Agent 定义".
+     */
     readonly preloadSkills?: readonly string[];
     /** `2` on snapshots captured with the current selector rules; absent on older ones. */
     readonly selectorVersion?: FrozenSelectorVersion;
@@ -55,6 +64,12 @@ export interface FrozenAgentExecutionDefinition extends FrozenAgentExecutionDefi
     };
     readonly providerId: string;
     readonly modelId: string;
+    /**
+     * Why this model was chosen, when a rule chose it. Frozen with the
+     * definition so reopening the child Session never recomputes it.
+     */
+    readonly modelSource?: 'subagent_model_rule';
+    readonly modelRuleId?: string;
     readonly variant?: string;
     readonly thinking?: ConversationModelThinkingSelection;
     readonly contextWindow?: number;
@@ -272,6 +287,13 @@ function freezeDefinition(
       ...(definition.model.parameterSnapshot
         ? { parameterSnapshot: Object.freeze({ ...definition.model.parameterSnapshot }) }
         : {}),
+      ...(definition.model.modelSource === undefined
+        ? {}
+        : { modelSource: definition.model.modelSource }),
+      ...(definition.model.modelRuleId === undefined
+        ? {}
+        : { modelRuleId: definition.model.modelRuleId }),
+
       ...(definition.model.variant === undefined ? {} : { variant: definition.model.variant }),
       ...(definition.model.thinking ? { thinking: freezeThinking(definition.model.thinking) } : {}),
       ...(definition.model.contextWindow === undefined
@@ -332,6 +354,8 @@ function decodeModel(value: unknown): FrozenAgentExecutionDefinition['model'] {
   const providerId = requiredNonEmptyString(value.providerId, 'providerId');
   const modelId = requiredNonEmptyString(value.modelId, 'modelId');
   const variant = optionalString(value.variant, 'variant');
+  const modelSource = decodeModelSource(value.modelSource);
+  const modelRuleId = optionalNonEmptyString(value.modelRuleId, 'modelRuleId');
   const thinking = decodeThinking(value.thinking);
   const contextWindow = optionalPositiveInteger(value.contextWindow, 'contextWindow');
   const maxOutputTokens = optionalPositiveInteger(value.maxOutputTokens, 'maxOutputTokens');
@@ -340,6 +364,8 @@ function decodeModel(value: unknown): FrozenAgentExecutionDefinition['model'] {
     providerId,
     modelId,
     ...(parameterSnapshot ? { parameterSnapshot } : {}),
+    ...(modelSource === undefined ? {} : { modelSource }),
+    ...(modelRuleId === undefined ? {} : { modelRuleId }),
     ...(variant === undefined ? {} : { variant }),
     ...(thinking ? { thinking } : {}),
     ...(contextWindow === undefined ? {} : { contextWindow }),
@@ -363,6 +389,14 @@ function decodeParameterSnapshot(
   };
 }
 
+function decodeModelSource(value: unknown): 'subagent_model_rule' | undefined {
+  if (value === undefined) return undefined;
+  if (value !== 'subagent_model_rule') {
+    throw new Error('Frozen model source is invalid.');
+  }
+  return value;
+}
+
 function decodeProject(value: unknown): FrozenAgentExecutionDefinition['project'] {
   if (!isRecord(value)) throw new Error('Frozen Session Agent project is invalid.');
   const workspaceDir = requiredNonEmptyString(value.workspaceDir, 'workspaceDir');
@@ -376,6 +410,8 @@ function validateModel(model: FrozenAgentExecutionDefinition['model']): void {
   decodeParameterSnapshot(model.parameterSnapshot);
   requiredNonEmptyString(model.providerId, 'providerId');
   requiredNonEmptyString(model.modelId, 'modelId');
+  if (model.modelSource !== undefined) decodeModelSource(model.modelSource);
+  if (model.modelRuleId !== undefined) optionalNonEmptyString(model.modelRuleId, 'modelRuleId');
   if (model.variant !== undefined && typeof model.variant !== 'string') {
     throw new Error('Frozen Session Agent variant is invalid.');
   }

@@ -87,7 +87,7 @@ export interface PiBeforeLlmCallReplaceMetadata {
   /** The host already installed this checkpoint; delivery must preserve its canonical IDs. */
   committedReplacementId?: string;
   /** Typed history operation for a host compaction decision. */
-  compactionMethod?: 'tool_archive' | 'tool_trim' | 'llm_checkpoint';
+  compactionMethod?: 'tool_archive' | 'tool_trim' | 'llm_checkpoint' | 'llm_segment_checkpoint';
   strategyVersion: string;
   summary: string;
   compactedMessages: AgentMessage[];
@@ -197,6 +197,12 @@ export interface PiLlmCallPreparedHookInput {
   readonly tools: readonly Tool[];
   readonly thinkingLevel: ThinkingLevel;
   readonly signal?: AbortSignal;
+  /**
+   * The call resends a failed request as it was sent (a turn-failure recovery
+   * with `replay`; see `PiLlmCallRecovery.replay`). It is the same logical call
+   * as the one it repeats, so observers that number calls keep that number.
+   */
+  readonly replay?: true;
 }
 
 /**
@@ -254,6 +260,8 @@ export type PiAfterLlmCallHookDecision =
    * model once more with `prompt` as a user message, so the Turn continues
    * instead of ending. Ignored for a response with tool calls or an error
    * response. The hook decides how often it asks; the runner never repeats it.
+   * When several hooks ask on the same response, one user message carries
+   * each prompt as its own text block, in hook order: none is dropped.
    */
   | { type: 'followUp'; reason: string; prompt: string }
   /**

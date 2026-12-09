@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 
 import { createLogger } from '@mavis/logging';
 
-import type { AgentHost, AgentHostRunInput } from '../contracts.js';
-import type { AgentHostTurnOutcome } from '../runner/contracts.js';
+import {
+  readSessionAgentExecutionSnapshot,
+  type AgentHost,
+  type AgentHostRunInput,
+  type AgentHostTurnOutcome,
+} from '@mavis/harness';
 import type { AgentExecutionSnapshot, AgentExecutionSource } from '../preparation/contracts.js';
-import { readSessionAgentExecutionSnapshot } from '../preparation/session-agent-execution-snapshot.js';
 import type { SessionRecord } from '../../../session-system/index.js';
 import type { PiDurableCompositionRoot } from '../../../session-system/messages/history/pi-durable-root.js';
 import type {

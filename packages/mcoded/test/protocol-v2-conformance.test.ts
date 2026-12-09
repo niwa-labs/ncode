@@ -239,6 +239,8 @@ describe('event routing table completeness (arch §4.3.4)', () => {
 			[
 				'agent.created',
 				'agent.updated',
+				'assignment.updated',
+				'bunny.greeting.updated',
 				'config.browser_use_tooling.changed',
 				'config.permission_mode.changed',
 				'mcp.auth_required',
@@ -252,9 +254,11 @@ describe('event routing table completeness (arch §4.3.4)', () => {
 				'session.pinned_updated',
 				'session.title_updated',
 				'session.visibility_updated',
+				'workline.updated',
 			].sort(),
 		);
 		// W1 §3.4 decision: session-scoped banner rides the attach route.
 		expect(GLOBAL_EVENT_ROUTES['session.publish_conflict']).toBe('session');
+		expect(GLOBAL_EVENT_ROUTES['background_task.updated']).toBe('session');
 	});
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CanonicalHistoryEnvelope } from '../sessions/representation/canonical-history-contract.js';
-import { toCanonicalHistorySnapshotEntry } from '../messages/history/mutation/canonical-history-scanner.js';
+import { canonicalHistoryRecordEntry } from '../messages/history/mutation/canonical-history-scanner.js';
 import { resolveSideHistoryBoundary } from './side-history-boundary.js';
 
 const user: CanonicalHistoryEnvelope = {
@@ -32,32 +32,42 @@ const result: CanonicalHistoryEnvelope = {
 function history(active: readonly CanonicalHistoryEnvelope[]) {
   return { active, activeGeneration: 0, snapshots: [], revision: 'r', activeSettled: false };
 }
+const noSnapshotRead = async (): Promise<never> => {
+  throw new Error('no snapshot should be read');
+};
 
 describe('side conversation history boundary', () => {
   it('exposes no boundary for an empty source', async () => {
-    expect(await resolveSideHistoryBoundary(history([]))).toBeUndefined();
+    await expect(
+      resolveSideHistoryBoundary(history([]), undefined, noSnapshotRead),
+    ).resolves.toBeUndefined();
   });
   it('keeps a pinned prefix when later tool results arrive', async () => {
-    expect(await resolveSideHistoryBoundary(history([user, call]))).toBe(user.message_id);
-    expect(await resolveSideHistoryBoundary(history([user, call, result]), user.message_id)).toBe(
-      user.message_id,
-    );
-    expect(await resolveSideHistoryBoundary(history([user, call, result]))).toBe(result.message_id);
+    await expect(
+      resolveSideHistoryBoundary(history([user, call]), undefined, noSnapshotRead),
+    ).resolves.toBe(user.message_id);
+    await expect(
+      resolveSideHistoryBoundary(history([user, call, result]), user.message_id, noSnapshotRead),
+    ).resolves.toBe(user.message_id);
+    await expect(
+      resolveSideHistoryBoundary(history([user, call, result]), undefined, noSnapshotRead),
+    ).resolves.toBe(result.message_id);
   });
   it('rejects a pinned incomplete or missing boundary instead of choosing another', async () => {
-    expect(
-      await resolveSideHistoryBoundary(history([user, call, result]), call.message_id),
-    ).toBeUndefined();
-    expect(
-      await resolveSideHistoryBoundary(history([user, call, result]), 'missing'),
-    ).toBeUndefined();
+    await expect(
+      resolveSideHistoryBoundary(history([user, call, result]), call.message_id, noSnapshotRead),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveSideHistoryBoundary(history([user, call, result]), 'missing', noSnapshotRead),
+    ).resolves.toBeUndefined();
   });
-  it('finds the pinned prefix after compaction moves it to an archive without reading unrelated snapshots', async () => {
+  it('reads only the archived generation that holds a pinned prefix after compaction', async () => {
     const otherUser: CanonicalHistoryEnvelope = {
       message_id: 'msg-older',
       turn_id: 'turn-0',
       message: { role: 'user', content: 'older', timestamp: 0 },
     };
+    const records = [user, call, result];
     const archived = {
       ...history([]),
       activeGeneration: 2,
@@ -66,26 +76,26 @@ describe('side conversation history boundary', () => {
           generation: 0,
           fileName: 'g000000000000--older.jsonl',
           revision: 'r0',
-          entries: [toCanonicalHistorySnapshotEntry(otherUser)],
+          entries: [canonicalHistoryRecordEntry(otherUser)],
         },
         {
           generation: 1,
           fileName: 'g000000000001--before.jsonl',
           revision: 'r1',
-          entries: [user, call, result].map(toCanonicalHistorySnapshotEntry),
+          entries: records.map(canonicalHistoryRecordEntry),
         },
       ],
     };
-    const reader = vi.fn(async (snapshot: { fileName: string }) => {
-      if (snapshot.fileName === 'g000000000001--before.jsonl') return [user, call, result];
-      throw new Error(`unexpected read of ${snapshot.fileName}`);
-    });
-    expect(await resolveSideHistoryBoundary(archived, result.message_id, reader)).toBe(
+    const read = vi.fn(async () => records);
+    await expect(resolveSideHistoryBoundary(archived, result.message_id, read)).resolves.toBe(
       result.message_id,
     );
-    expect(reader).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledWith(archived.snapshots[1]);
   });
   it('does not hide corrupt history by falling back to an older prefix', async () => {
-    await expect(resolveSideHistoryBoundary(history([user, result]))).rejects.toThrow();
+    await expect(
+      resolveSideHistoryBoundary(history([user, result]), undefined, noSnapshotRead),
+    ).rejects.toThrow();
   });
 });

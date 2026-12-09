@@ -9,21 +9,15 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import {
-  isLLMDeterministicRequestRejection,
-  isLLMDeterministicStreamRefusal,
   isLLMProviderRefusalStopReason,
   isLLMProviderSafetyStopReason,
-  isLLMRecoverableStreamInterruption,
   normalizeLLMError,
-  toLLMMetricErrorKind,
-  toLLMRetryDecision,
   type LLMFailureErrorKind,
   type LLMMetricErrorKind,
   type NormalizedLLMError,
 } from '@mavis/shared/llm-error-classifier';
+import { LLM_AWAIT_PARTIAL_STREAM_RESET } from '../protocol/stream-reset.js';
 import { parseContentReviewError } from './content-review.js';
-
-import { LLM_PARTIAL_STREAM_RESET, type AbandonedStreamAttempt } from '../protocol/stream-reset.js';
 
 import {
   runWithLLMCallLifecycle,
@@ -39,22 +33,35 @@ import {
 import { withLLMStreamFailure, type LLMStreamFailureKind } from './llm-stream-failure.js';
 import type { LLMNetworkRecovery } from './network-recovery.js';
 import {
+  type AttemptFacts,
+  type DrainedAttempt,
   type RetryBudget,
   abortError,
   abortableSleep,
   asError,
-  callSettledEvent,
   captureProviderError,
   classifyCallOutcome,
   commitsOutput,
+  createNetworkWaitWindow,
   createRetryBudget,
+  checkDeviceConnectivity,
   createSystemWakeLatch,
+  decideAttemptRetry,
   defaultCallId,
-  isDeviceOffline,
+  EMPTY_REPLY_MESSAGE,
+  endedAfterReset,
+  isByokProvider,
   isEmptyReply,
   isFailureMessage,
   failureRetryAfterMs,
+  notify,
+  notifyCallSettled,
+  observe,
+  observeCallSettlement,
   offlinePollPolicy,
+  parseShouldRetryHeader,
+  partialStreamResetEvent,
+  waitResetOrAbort,
   PUBLIC_ERROR_MESSAGES,
   publicRetryError,
   readProviderUsage,
@@ -62,25 +69,22 @@ import {
   replayStream,
   retryDelayMs,
   retryTimeout,
+  settleResult,
   signalAborted,
   sleepUntilResume,
+  streamInterruptionFailure,
   throwingReplayStream,
   refusalWaitFields,
 } from './llm-retry-support.js';
 
 export { isEmptyReply as isEmptyResponse } from './llm-retry-support.js';
 export { LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE } from './llm-stream-failure.js';
-export type { LLMNetworkRecovery } from './network-recovery.js';
+export type { LLMConnectivityVerdict, LLMNetworkRecovery } from './network-recovery.js';
 export type {
   LLMCallFailure as LLMCallLifecycleFailureInput,
   LLMCallLease,
   LLMCallLifecycle,
 } from './llm-call-lifecycle.js';
-
-function isByokProvider(provider: string): boolean {
-  return provider === 'minimax_api' || provider.startsWith('custom_provider:');
-}
-
 /** `advisor`: the advisor tool's own request on behalf of an agent Turn, outside its step budget. */
 export type LLMCallScope =
   | 'agent'
@@ -95,8 +99,9 @@ export type LLMCallScope =
   | 'probe'
   | 'advisor'
   /** A plugin extension's own text completion (`ctx.model.complete`). */
-  | 'extension';
+  | 'extension' | 'ppt';
 export type LLMRetryStatus = 'waiting' | 'recovered' | 'exhausted' | 'cancelled';
+export type LLMRetryExhaustedReason = 'window_expired' | 'max_retries' | 'non_retryable';
 export type LLMCallOutcome = 'success' | 'error' | 'abort';
 export type LLMCallErrorKind = LLMFailureErrorKind | 'none';
 
@@ -177,9 +182,9 @@ export interface LLMReplyGuardPolicy {
   /**
    * Hold reasoning back until the first text or tool-call output, so a failure
    * (or an empty or looping reply) that comes while the model only reasons can
-   * still be retried or moved to another account. Off by default: the user sees
-   * reasoning only once the hold ends, and the reasoning duration is measured
-   * from its release.
+   * still be retried or moved to another account. Off by default for the `agent`
+   * scope so live reasoning streams immediately; enabled by default for
+   * non-`agent` auxiliary scopes.
    */
   holdReasoning: boolean;
   /** Longest reasoning is held, from its first held event. */
@@ -233,6 +238,8 @@ export interface LLMRetryEvent {
   nextRetryAtMs?: number;
   /** Set on `waiting` while the device is offline; such waits never consume `maxRetries`. */
   waitingFor?: 'network';
+  /** Why an `exhausted` retry stopped; set only when `status` is `'exhausted'`. */
+  exhaustedReason?: LLMRetryExhaustedReason;
   error?: LLMRetryError;
 }
 
@@ -513,16 +520,6 @@ export interface CallSettlementContext {
   signal: AbortSignal | undefined;
 }
 
-/**
- * What one physical attempt reported about itself, captured while it runs —
- * also after the commit boundary, so a post-commit failure is classified from
- * the provider's own typed error, not only its flattened message.
- */
-interface AttemptFacts {
-  response?: ProviderResponse;
-  providerError?: unknown;
-}
-
 /** How a failed attempt is judged beyond the default classification. */
 interface FailurePolicy {
   /**
@@ -631,6 +628,7 @@ function createRetryLoop(
     input.emptyResponseRetries !== undefined
       ? { emptyRetries: input.emptyResponseRetries, ...(input.replyGuard ?? {}) }
       : input.replyGuard,
+    input.scope,
   );
   const nowMs = input.nowMs ?? Date.now;
   const random = input.random ?? Math.random;
@@ -663,21 +661,29 @@ function createRetryLoop(
     // Offline waits are not charged. They are bounded by `maxOfflineWaitMs` from
     // the first offline verdict; only a system wake opens a fresh offline window,
     // so a probe that flips between verdicts still ends the call.
-    let offlineSinceMs: number | undefined;
+    const networkWaitWindow = createNetworkWaitWindow();
     let offlinePolls = 0;
     // With a host lease: retries and recovery share the retry budget from the first failure.
     let retryDeadlineAt: number | undefined;
     let currentAdmissionDeadlineAt = admissionDeadlineAt;
+    const freshAdmissionDeadlineAt = (): number | undefined =>
+      admissionDeadlineAt === undefined
+        ? undefined
+        : Math.min(hardDeadlineAt ?? Infinity, nowMs() + policy.maxRetryElapsedMs);
     const deadlineAt = (): number | undefined => retryDeadlineAt ?? hardDeadlineAt;
-    // A host lease bounds the whole call itself, so offline waits stay off,
-    // while system resume still refreshes the retry window after machine sleep.
-    const offlineRecovery = lease === undefined ? input.networkRecovery : undefined;
+    // Short calls with an explicit caller timeout keep their hard bound; unbounded calls
+    // wait out device network outages and system sleep even under a host credential lease.
+    const offlineRecovery = hardDeadlineAt === undefined ? input.networkRecovery : undefined;
     let requestAttempt = 1;
     // Asks spent on empty and looping replies; each is also a retry of the policy's budget.
     let emptyRetries = 0;
     let loopRetries = 0;
     const wake = createSystemWakeLatch(input.networkRecovery);
-    const event = (status: LLMRetryStatus, error?: LLMRetryError): LLMRetryEvent => ({
+    const event = (
+      status: LLMRetryStatus,
+      error?: LLMRetryError,
+      exhaustedReason?: LLMRetryExhaustedReason,
+    ): LLMRetryEvent => ({
       sessionId: input.sessionId,
       turnId: input.turnId,
       callId,
@@ -686,6 +692,7 @@ function createRetryLoop(
       retryAttempt: retriesUsed,
       maxRetries: policy.maxRetries,
       requestAttempt,
+      ...(exhaustedReason ? { exhaustedReason } : {}),
       ...(error ? { error } : {}),
     });
     try {
@@ -760,16 +767,15 @@ function createRetryLoop(
                   callId,
                   callIdentity,
                   state,
+                  ...(lease ? { lease } : {}),
                   lifecycle,
                   request,
-                  // A host lease bounds the whole call by its deadline, so it keeps
-                  // the bounded budget only, as before the commit.
                   networkRecovery: offlineRecovery,
-                  ...(attemptDeadlineAt !== undefined ? { deadlineAt: attemptDeadlineAt } : {}),
+                  ...(hardDeadlineAt !== undefined ? { deadlineAt: hardDeadlineAt } : {}),
                   requestAttempt,
                   retriesUsed,
-                  // A wake since the window opened hands the resend a fresh window.
-                  ...(retryStartedAtMs !== undefined && !wake.take() ? { retryStartedAtMs } : {}),
+                  emptyRetries,
+                  loopRetries,
                   nowMs,
                   random,
                   sleep,
@@ -875,7 +881,7 @@ function createRetryLoop(
               throw error;
             }
             retryStartedAtMs = undefined;
-            offlineSinceMs = undefined;
+            networkWaitWindow.reset();
             offlinePolls = 0;
             requestAttempt += 1;
             continue;
@@ -885,22 +891,22 @@ function createRetryLoop(
         // A host lease bounds the whole call by its deadline, so it keeps the
         // bounded budget only.
         const recovery = offlineRecovery;
-        if (
+        const connectivity =
           recovery &&
           preflight.kind === 'failure' &&
           decision.kind === 'retry' &&
           !owned &&
-          !isAbortFailure(failure) &&
-          (await isDeviceOffline(
-            recovery,
-            model.baseUrl,
-            preflight.failure.retryReason,
-            options?.signal,
-          ))
-        ) {
-          offlineSinceMs ??= failureAtMs;
-          if (failureAtMs - offlineSinceMs > recovery.maxOfflineWaitMs) {
-            await notify(input.observer, event('exhausted', failure.error));
+          !isAbortFailure(failure)
+            ? await checkDeviceConnectivity(
+                recovery,
+                model.baseUrl,
+                preflight.failure.retryReason,
+                options?.signal,
+              )
+            : 'online';
+        if (recovery && connectivity !== 'online') {
+          if (networkWaitWindow.recordAndIsExpired(connectivity, failureAtMs, recovery)) {
+            await notify(input.observer, event('exhausted', failure.error, 'window_expired'));
             return request.settleWith(
               await request.guardThrow(options?.signal, () =>
                 observeTerminalFailure(failure, settlement),
@@ -908,7 +914,9 @@ function createRetryLoop(
               options?.signal,
             );
           }
-          // Time spent offline does not count against the charged window.
+          // Time spent offline does not count against the charged window or lease retry timer.
+          budget?.stop();
+          retryDeadlineAt = undefined;
           retryStartedAtMs = undefined;
           offlinePolls += 1;
           await discardAttempt(failure);
@@ -943,18 +951,20 @@ function createRetryLoop(
           }
           if (resumed) {
             // A wake gives the network a fresh window; time asleep is not waiting.
-            offlineSinceMs = undefined;
+            networkWaitWindow.reset();
             offlinePolls = 0;
           }
+          currentAdmissionDeadlineAt = freshAdmissionDeadlineAt();
           requestAttempt += 1;
           continue;
         }
-        offlineSinceMs = undefined;
+        networkWaitWindow.reset();
         offlinePolls = 0;
         // A wake since the window opened restarts it: time asleep is not time retrying.
         if (wake.take()) {
           retryStartedAtMs = undefined;
           retryDeadlineAt = undefined;
+          currentAdmissionDeadlineAt = freshAdmissionDeadlineAt();
         }
         retryStartedAtMs ??= failureAtMs;
         wake.arm();
@@ -992,9 +1002,17 @@ function createRetryLoop(
           if (handedOver) {
             if (requestAttempt > 1) await notify(input.observer, event('recovered'));
           } else if (preflight.kind === 'failure' || requestAttempt > 1) {
+            const cancelled = isAbortFailure(failure);
+            const exhaustedReason: LLMRetryExhaustedReason | undefined = cancelled
+              ? undefined
+              : decision.kind === 'terminal' || cannotRecover
+                ? 'non_retryable'
+                : retriesUsed >= policy.maxRetries
+                  ? 'max_retries'
+                  : 'window_expired';
             await notify(
               input.observer,
-              event(isAbortFailure(failure) ? 'cancelled' : 'exhausted', failure.error),
+              event(cancelled ? 'cancelled' : 'exhausted', failure.error, exhaustedReason),
             );
           }
           return request.settleWith(
@@ -1609,9 +1627,6 @@ async function preflightAttempt(
   }
 }
 
-const EMPTY_REPLY_MESSAGE =
-  'LLM provider returned an empty response: the reply ended without text or a tool call';
-
 /** A failure decided by this layer on a reply the provider sent (empty or looping). */
 function ownedFailure(input: {
   kind: Extract<LLMStreamFailureKind, 'llm_empty_response' | 'llm_reply_loop'>;
@@ -1763,31 +1778,21 @@ interface PartialStreamRecoveryContext {
   readonly callId: string;
   readonly callIdentity: object;
   readonly state: RetryCallState;
+  readonly lease?: LLMCallLease;
   readonly lifecycle: LLMRequestLifecycle | undefined;
   readonly request: AdmittedRequest;
-  /** Offline handling for this call; absent under a host lease. */
   readonly networkRecovery: LLMNetworkRecovery | undefined;
-  /** A host lease's deadline (absolute Unix ms), which bounds every resend too. */
+  /** Caller's explicit timeout (absolute Unix ms), which bounds every resend too. */
   readonly deadlineAt?: number;
   /** Where the pre-commit loop left the shared budget. */
   readonly requestAttempt: number;
   readonly retriesUsed: number;
-  readonly retryStartedAtMs?: number;
+  readonly emptyRetries: number;
+  readonly loopRetries: number;
   readonly nowMs: () => number;
   readonly random: () => number;
   readonly sleep: NonNullable<LLMRetryOptions['sleep']>;
 }
-
-type DrainedAttempt =
-  | { kind: 'done'; event: AssistantMessageEvent; message: AssistantMessage }
-  | { kind: 'ended' }
-  | {
-      kind: 'error';
-      event: AssistantMessageEvent;
-      message: AssistantMessage;
-      partial?: AssistantMessage;
-    }
-  | { kind: 'thrown'; error: unknown; partial?: AssistantMessage };
 
 /**
  * Forward one committed attempt in real time, pushing every frame to `push` as
@@ -1805,6 +1810,7 @@ async function forwardCommittedAttempt(
   push: (event: AssistantMessageEvent) => void,
 ): Promise<DrainedAttempt> {
   let partial: AssistantMessage | undefined;
+  let spokeVisibleOutput = false;
   try {
     for await (const event of stream) {
       if (event.type === 'start') {
@@ -1814,126 +1820,25 @@ async function forwardCommittedAttempt(
         partial = event.partial;
       }
       if (event.type === 'error') {
-        return { kind: 'error', event, message: event.error, ...(partial ? { partial } : {}) };
+        return {
+          kind: 'error',
+          event,
+          message: event.error,
+          spokeVisibleOutput,
+          ...(partial ? { partial } : {}),
+        };
       }
       if (event.type === 'done') {
-        return { kind: 'done', event, message: event.message };
+        return { kind: 'done', event, message: event.message, spokeVisibleOutput };
       }
+      if (commitsOutput(event, true)) spokeVisibleOutput = true;
       push(event);
     }
   } catch (error) {
-    return { kind: 'thrown', error, ...(partial ? { partial } : {}) };
+    return { kind: 'thrown', error, spokeVisibleOutput, ...(partial ? { partial } : {}) };
   }
   // No terminal frame: the attempt's own result decides, exactly as before.
   return { kind: 'ended' };
-}
-
-/**
- * Classify a post-commit failure. Only a recognised transient stream
- * interruption may be resent: the request already produced output, so anything
- * deterministic, cancelled or unknown fails closed.
- */
-function streamInterruptionFailure(
-  drained: DrainedAttempt,
-  facts: AttemptFacts,
-  nowMs: number,
-): { error: LLMRetryError; retryAfterMs?: number } | undefined {
-  if (drained.kind !== 'error' && drained.kind !== 'thrown') return undefined;
-  const final = drained.kind === 'error' ? drained.message : undefined;
-  const responseStatus = facts.response?.status;
-  const failureStatus =
-    responseStatus !== undefined && (responseStatus < 200 || responseStatus >= 300)
-      ? responseStatus
-      : undefined;
-  const normalized = normalizeLLMError({
-    ...(drained.kind === 'thrown'
-      ? { raw: drained.error }
-      : facts.providerError !== undefined
-        ? { raw: { message: final?.errorMessage, cause: facts.providerError } }
-        : {}),
-    ...(final?.stopReason ? { finishReason: final.stopReason } : {}),
-    ...(final?.errorMessage ? { errorMessage: final.errorMessage } : {}),
-    ...(failureStatus !== undefined ? { statusCode: failureStatus } : {}),
-    explicitAbort: final?.stopReason === 'aborted',
-  });
-  if (!isLLMRecoverableStreamInterruption(normalized)) return undefined;
-  return {
-    // Fixed public wording and a numeric code only: no parameter, prompt or
-    // credential from the failed attempt reaches the observer.
-    error: publicRetryError(normalized, toLLMMetricErrorKind(normalized.facts)),
-    retryAfterMs: failureRetryAfterMs(
-      facts.response?.headers,
-      [facts.providerError, drained.kind === 'thrown' ? drained.error : undefined],
-      nowMs,
-    ),
-  };
-}
-
-/**
- * Report the abandoned attempt so the bridge can close what the consumer already
- * rendered and start the resent attempt as a new message.
- *
- * The frame carries an empty partial for pi's agent loop, which keeps the
- * abandoned attempt out of the model context, and the abandoned message itself
- * on the marker beside it, so the bridge still has the content to close.
- */
-function partialStreamResetEvent(
-  partial: AssistantMessage | undefined,
-  model: Parameters<StreamFn>[0],
-): AssistantMessageEvent {
-  const cleared = clearedPartial(partial, model);
-  const event: AssistantMessageEvent = {
-    type: 'text_start',
-    contentIndex: 0,
-    partial: cleared,
-  };
-  Object.defineProperty(event, LLM_PARTIAL_STREAM_RESET, {
-    value: { abandoned: partial ?? cleared } satisfies AbandonedStreamAttempt,
-    // StreamFn composition spreads options and events, so an enumerable symbol
-    // survives the wrappers while staying invisible to JSON and provider
-    // payloads. Same convention as LLM_RETRY_CALL_IDENTITY.
-    enumerable: true,
-  });
-  return event;
-}
-
-/** The same assistant message with nothing generated yet. */
-function clearedPartial(
-  partial: AssistantMessage | undefined,
-  model: Parameters<StreamFn>[0],
-): AssistantMessage {
-  if (!partial) {
-    return {
-      role: 'assistant',
-      content: [],
-      api: String(model.api),
-      provider: String(model.provider),
-      model: String(model.id),
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: 'stop',
-      timestamp: 0,
-    } as AssistantMessage;
-  }
-  const cleared = { ...partial, content: [], stopReason: 'stop' as const };
-  delete (cleared as { errorMessage?: string }).errorMessage;
-  return cleared as AssistantMessage;
-}
-
-/** How the resent message ends when no further attempt is made after a reset. */
-function endedAfterReset(
-  partial: AssistantMessage | undefined,
-  model: Parameters<StreamFn>[0],
-  stopReason: 'aborted' | 'error',
-  errorMessage: string,
-): AssistantMessage {
-  return { ...clearedPartial(partial, model), stopReason, errorMessage } as AssistantMessage;
 }
 
 /** Release a failed attempt's transport before waiting for the next one. */
@@ -1958,13 +1863,37 @@ async function replayFailure(
   }
 }
 
+/** Ask the host lease to classify a thinking-only failure before any visible output was rendered. */
+async function classifyThinkingOnlyLeaseFailure(
+  lease: LLMCallLease | undefined,
+  drained: DrainedAttempt,
+  donePhysical: AssistantMessage | undefined,
+  facts: AttemptFacts,
+  ownedKind: 'empty_response' | 'reply_loop' | undefined,
+): Promise<LLMCallRetryDecision | undefined> {
+  if (!lease?.classifyFailure || drained.kind === 'ended' || drained.spokeVisibleOutput) {
+    return undefined;
+  }
+  if (ownedKind === 'reply_loop') return undefined;
+  const final = drained.kind === 'error' ? drained.message : donePhysical;
+  const decision = await lease.classifyFailure({
+    ...(drained.kind === 'thrown' ? { thrown: drained.error } : {}),
+    ...(final ? { final } : {}),
+    ...(facts.response ? { response: facts.response } : {}),
+  });
+  if (ownedKind === 'empty_response') {
+    return decision?.kind === 'retry' ? decision : undefined;
+  }
+  return decision;
+}
+
 /**
  * Own a committed attempt so a stream that breaks after the consumer already saw
  * output can be resent inside the same logical call.
  *
- * The resend continues the pre-commit loop's budget, backoff, elapsed window,
- * offline wait, cancellation, observer events, request lifecycle and
- * settlement — there is no second budget. Events are forwarded as they
+ * The resend continues the pre-commit loop's retry count, backoff, host
+ * deadline, offline wait, cancellation, observer events, request lifecycle and
+ * settlement — there is no second retry count. Events are forwarded as they
  * arrive; a stream-reset frame tells the consumer to close the abandoned
  * attempt before the resend, and the resent attempt's `start` frame is
  * suppressed so pi keeps a single assistant slot in the message history.
@@ -2001,12 +1930,17 @@ function recoveringStream(
 
   let requestAttempt = recovery.requestAttempt;
   let retriesUsed = recovery.retriesUsed;
-  let retryStartedAtMs = recovery.retryStartedAtMs;
+  let emptyRetries = recovery.emptyRetries;
+  let loopRetries = recovery.loopRetries;
+  let retryStartedAtMs: number | undefined;
   const wake = createSystemWakeLatch(networkRecovery);
-  if (retryStartedAtMs !== undefined) wake.arm();
-  let offlineSinceMs: number | undefined;
+  const networkWaitWindow = createNetworkWaitWindow();
   let offlinePolls = 0;
-  const event = (status: LLMRetryStatus, error?: LLMRetryError): LLMRetryEvent => ({
+  const event = (
+    status: LLMRetryStatus,
+    error?: LLMRetryError,
+    exhaustedReason?: LLMRetryExhaustedReason,
+  ): LLMRetryEvent => ({
     sessionId: input.sessionId,
     turnId: input.turnId,
     callId,
@@ -2015,6 +1949,7 @@ function recoveringStream(
     retryAttempt: retriesUsed,
     maxRetries: policy.maxRetries,
     requestAttempt,
+    ...(exhaustedReason ? { exhaustedReason } : {}),
     ...(error ? { error } : {}),
   });
   const beforeRequest = (
@@ -2029,24 +1964,25 @@ function recoveringStream(
     let stream = first;
     let facts = firstFacts;
     let suppressStart = false;
+    let everSpokeVisibleOutput = false;
 
     for (;;) {
       const drained = await forwardCommittedAttempt(stream, suppressStart, push);
+      if (drained.kind !== 'ended' && drained.spokeVisibleOutput) {
+        everSpokeVisibleOutput = true;
+      }
+      let donePhysical: AssistantMessage | undefined;
       if (drained.kind === 'done') {
         // The attempt's own result is the authority on what the provider
         // produced: a provider that fails while finalising must never be
         // reported as a success, or the agent loop would run the tools of a
         // message that does not exist.
-        let physical: AssistantMessage;
         try {
-          physical = await stream.result();
+          donePhysical = await stream.result();
         } catch (error) {
           rejectFinal(error);
           throw error;
         }
-        resolveFinal(physical);
-        push(drained.event);
-        return;
       }
       if (drained.kind === 'ended') {
         void stream.result().then(resolveFinal, rejectFinal);
@@ -2055,33 +1991,92 @@ function recoveringStream(
       // The attempt's known usage must be on the ledger before the next
       // physical request. Best effort: a broken attempt may never settle.
       if (drained.kind === 'error') await stream.result().catch(() => undefined);
-      const interruption = streamInterruptionFailure(drained, facts, nowMs());
+      const interruption = streamInterruptionFailure(drained, facts, nowMs(), {
+        ...(donePhysical ? { physical: donePhysical } : {}),
+        canRetryEmpty:
+          emptyRetries < recovery.replyGuard.emptyRetries && retriesUsed < policy.maxRetries,
+        canRetryLoop:
+          loopRetries < recovery.replyGuard.loopRetries && retriesUsed < policy.maxRetries,
+      });
       if (!interruption || signalAborted(signal)) {
+        if (drained.kind === 'done') {
+          resolveFinal(donePhysical ?? drained.message);
+          push(drained.event);
+          return;
+        }
         // Fail closed exactly as before: this attempt's own terminal frame.
         if (drained.kind === 'thrown') throw drained.error;
         resolveFinal(drained.message);
         push(drained.event);
         return;
       }
-      const partial = drained.partial;
-      const interruptedMessage =
-        drained.kind === 'error'
-          ? (drained.message.errorMessage ?? PUBLIC_ERROR_MESSAGES.network)
-          : asError(drained.error).message;
+      const hostVerdict = everSpokeVisibleOutput
+        ? undefined
+        : await classifyThinkingOnlyLeaseFailure(
+            recovery.lease,
+            drained,
+            donePhysical,
+            facts,
+            interruption.kind,
+          );
+      if (
+        hostVerdict?.kind === 'terminal' ||
+        (hostVerdict?.kind === 'recover' && !recovery.lease?.recover)
+      ) {
+        state.terminalErrorKind = hostVerdict.errorKind;
+        if (drained.kind === 'done') {
+          resolveFinal(donePhysical ?? drained.message);
+          push(drained.event);
+          return;
+        }
+        if (drained.kind === 'thrown') throw drained.error;
+        resolveFinal(drained.message);
+        push(drained.event);
+        return;
+      }
+      if (interruption.kind === 'empty_response') emptyRetries += 1;
+      if (interruption.kind === 'reply_loop') loopRetries += 1;
+      const partial = interruption.partial;
+      const interruptedMessage = interruption.interruptedMessage;
+      const awaitReset =
+        (
+          options as
+            | (Parameters<StreamFn>[2] & { [LLM_AWAIT_PARTIAL_STREAM_RESET]?: boolean })
+            | undefined
+        )?.[LLM_AWAIT_PARTIAL_STREAM_RESET] === true;
       let reset = false;
+      let resetSettled: Promise<void> | undefined;
       const ensureReset = (): void => {
         if (reset) return;
         reset = true;
         // The consumer must close what it already rendered before the resend.
-        push(partialStreamResetEvent(partial, model));
+        if (!awaitReset) {
+          push(partialStreamResetEvent(partial, model));
+          return;
+        }
+        let settle!: () => void;
+        resetSettled = new Promise<void>((resolve) => {
+          settle = resolve;
+        });
+        push(partialStreamResetEvent(partial, model, settle));
       };
       /** End the call when no further attempt is made, with the failure that ended it. */
       const giveUp = async (
         status: 'exhausted' | 'cancelled',
         error: LLMRetryError,
         last: RetryFailure | undefined,
+        exhaustedReason?: LLMRetryExhaustedReason,
       ): Promise<void> => {
-        await notify(input.observer, event(status, error));
+        if (interruption.handoverMessage && status === 'exhausted' && !last) {
+          if (requestAttempt > 1) await notify(input.observer, event('recovered'));
+          resolveFinal(interruption.handoverMessage);
+          push({ type: 'done', reason: 'stop', message: interruption.handoverMessage });
+          return;
+        }
+        await notify(
+          input.observer,
+          event(status, error, status === 'exhausted' ? exhaustedReason : undefined),
+        );
         if (last) {
           const delivered = terminalFailure(last);
           void delivered.result().then(resolveFinal, rejectFinal);
@@ -2090,7 +2085,9 @@ function recoveringStream(
         }
         if (!reset) {
           if (drained.kind === 'thrown') throw drained.error;
-          resolveFinal(drained.message);
+          resolveFinal(
+            drained.kind === 'done' ? (donePhysical ?? drained.message) : drained.message,
+          );
           push(drained.event);
           return;
         }
@@ -2104,21 +2101,33 @@ function recoveringStream(
         push({ type: 'error', reason: status === 'cancelled' ? 'aborted' : 'error', error: ended });
       };
 
-      let error = interruption.error;
-      let retryAfterMs = interruption.retryAfterMs;
-      let retryReason: LLMMetricErrorKind = 'network';
+      let error =
+        hostVerdict && !interruption.kind
+          ? publicRetryError(
+              normalizeLLMError({ errorMessage: interruptedMessage }),
+              hostVerdict.errorKind,
+            )
+          : interruption.error;
+      let retryAfterMs = hostVerdict?.retryAfterMs ?? interruption.retryAfterMs;
+      let retryReason: LLMMetricErrorKind = hostVerdict?.retryReason ?? interruption.retryReason;
+      let needsLeaseRecover = hostVerdict?.kind === 'recover';
       let last: RetryFailure | undefined;
       for (;;) {
         const failureAtMs = nowMs();
-        if (
-          networkRecovery &&
-          (await isDeviceOffline(networkRecovery, model.baseUrl, retryReason, signal))
-        ) {
-          // An offline device is waited out instead of spending the budget, as
-          // before the commit.
-          offlineSinceMs ??= failureAtMs;
-          if (failureAtMs - offlineSinceMs > networkRecovery.maxOfflineWaitMs) {
-            await giveUp('exhausted', error, last);
+        const postCommitConnectivity = networkRecovery
+          ? await checkDeviceConnectivity(networkRecovery, model.baseUrl, retryReason, signal)
+          : 'online';
+        if (networkRecovery && postCommitConnectivity !== 'online') {
+          // An offline or transport-congested device is waited out instead of
+          // spending the retry budget, bounded by its respective window.
+          if (
+            networkWaitWindow.recordAndIsExpired(
+              postCommitConnectivity,
+              failureAtMs,
+              networkRecovery,
+            )
+          ) {
+            await giveUp('exhausted', error, last, 'window_expired');
             return;
           }
           retryStartedAtMs = undefined;
@@ -2150,10 +2159,11 @@ function recoveringStream(
             return;
           }
           if (resumed) {
-            offlineSinceMs = undefined;
+            networkWaitWindow.reset();
             offlinePolls = 0;
           }
         } else {
+          networkWaitWindow.clearCongested();
           offlinePolls = 0;
           if (wake.take()) retryStartedAtMs = undefined;
           retryStartedAtMs ??= failureAtMs;
@@ -2167,13 +2177,33 @@ function recoveringStream(
               ? Date.now() + delayMs >= deadlineAt
               : failureAtMs + delayMs - retryStartedAtMs > policy.maxRetryElapsedMs;
           if (retriesUsed >= policy.maxRetries || expired) {
-            await giveUp('exhausted', error, last);
+            await giveUp(
+              'exhausted',
+              error,
+              last,
+              retriesUsed >= policy.maxRetries ? 'max_retries' : 'window_expired',
+            );
             return;
+          }
+          last = await releaseAttempt(last);
+          if (needsLeaseRecover && recovery.lease?.recover) {
+            needsLeaseRecover = false;
+            const recoverDeadline = Math.min(
+              deadlineAt ?? Infinity,
+              Date.now() + policy.maxRetryElapsedMs,
+            );
+            await recovery.lease.recover({
+              signal: recovery.lease.signal,
+              deadlineAt: recoverDeadline,
+            });
+            if (signalAborted(signal)) {
+              await giveUp('cancelled', error, undefined);
+              return;
+            }
           }
           state.retryTriggered = true;
           retriesUsed += 1;
           state.retryReason ??= retryReason;
-          last = await releaseAttempt(last);
           ensureReset();
           await notify(input.observer, {
             ...event('waiting', error),
@@ -2194,6 +2224,10 @@ function recoveringStream(
         // From here on every attempt resends a message the consumer already saw
         // a `start` for, including a retry that ends before producing output.
         suppressStart = true;
+        if (resetSettled) {
+          await waitResetOrAbort(resetSettled, signal);
+          resetSettled = undefined;
+        }
         if (signalAborted(signal)) {
           await giveUp('cancelled', error, undefined);
           return;
@@ -2232,23 +2266,58 @@ function recoveringStream(
         );
         if (next.kind === 'committed') {
           input.networkRecovery?.markReachable(model.baseUrl);
+          // Healthy streaming after recovery is forward progress, not retry wait; keep retriesUsed capped.
+          retryStartedAtMs = undefined;
+          wake.take();
           await notify(input.observer, event('recovered'));
           stream = next.stream;
           facts = next.facts;
           break;
         }
-        if (next.kind === 'terminal' || isAbortFailure(next.failure) || signalAborted(signal)) {
+        const nextOwned = next.failure.streamFailure;
+        // Once visible output was already shown, keep retries on the same account (pool-lease
+        // invariant); and never hand a reply this layer cut on its own (loop cut) to the host.
+        const nextHostDecision =
+          !everSpokeVisibleOutput &&
+          !(nextOwned && !nextOwned.retry) &&
+          !isAbortFailure(next.failure) &&
+          !signalAborted(signal)
+            ? await recovery.lease?.classifyFailure?.({
+                ...(next.failure.thrown !== undefined ? { thrown: next.failure.thrown } : {}),
+                ...(next.failure.final !== undefined ? { final: next.failure.final } : {}),
+                ...(next.failure.response !== undefined ? { response: next.failure.response } : {}),
+              })
+            : undefined;
+        if (nextHostDecision) {
+          next.failure.error = publicRetryError(
+            next.failure.normalized,
+            nextHostDecision.errorKind,
+          );
+          state.terminalErrorKind = nextHostDecision.errorKind;
+        }
+        const nextCannotRecover = nextHostDecision?.kind === 'recover' && !recovery.lease?.recover;
+        const nextTerminal = nextHostDecision
+          ? nextHostDecision.kind === 'terminal' || nextCannotRecover
+          : next.kind === 'terminal';
+        if (nextTerminal || isAbortFailure(next.failure) || signalAborted(signal)) {
           const cancelled = signalAborted(signal) || isAbortFailure(next.failure);
-          await giveUp(cancelled ? 'cancelled' : 'exhausted', next.failure.error, next.failure);
+          await giveUp(
+            cancelled ? 'cancelled' : 'exhausted',
+            next.failure.error,
+            next.failure,
+            'non_retryable',
+          );
           return;
         }
-        // A retryable pre-output failure of a resent attempt: same budget, same
-        // backoff and the same offline wait. No second reset frame. It is kept
-        // until the next wait, so an exhausted call still replays it.
         last = next.failure;
         error = next.failure.error;
-        retryAfterMs = next.failure.retryAfterMs;
-        retryReason = next.failure.retryReason;
+        retryAfterMs =
+          nextHostDecision?.retryAfterMs ??
+          (next.kind === 'failure' ? next.failure.retryAfterMs : undefined);
+        retryReason =
+          nextHostDecision?.retryReason ??
+          (next.kind === 'failure' ? next.failure.retryReason : next.failure.error.reason);
+        needsLeaseRecover = nextHostDecision?.kind === 'recover';
       }
     }
   };
@@ -2362,28 +2431,6 @@ function observeRequestSettlement(
   } as unknown as AssistantMessageEventStream;
 }
 
-async function settleResult(
-  source: AssistantMessageEventStream,
-  settle: (final: AssistantMessage | undefined, error?: unknown) => void,
-): Promise<AssistantMessage> {
-  try {
-    const final = await source.result();
-    settle(final);
-    return final;
-  } catch (error) {
-    settle(undefined, error);
-    throw error;
-  }
-}
-
-async function observe(promise: Promise<unknown>): Promise<void> {
-  try {
-    await promise;
-  } catch {
-    // The consumer-facing result retains the rejection.
-  }
-}
-
 function failureResult(
   input: {
     final?: AssistantMessage;
@@ -2439,33 +2486,19 @@ function failureResult(
   // error's own classification (429 is rate_limited, 529 overloaded, a 5xx
   // server_error), so metrics and the public error do not read every BYOK
   // failure as a network one.
-  const classifiedDecision = toLLMRetryDecision(normalized);
-  // Custom gateways may have unclassified failures, but never override a
-  // known cancellation, business limit, authentication or safety rejection.
-  const terminalDecision =
-    !classifiedDecision.retryable &&
-    (classifiedDecision.reason === 'abort' ||
-      classifiedDecision.reason === 'auth' ||
-      classifiedDecision.reason === 'usage_limit' ||
-      classifiedDecision.reason === 'credits_exhausted' ||
-      classifiedDecision.reason === 'content_filter');
-  const decision: { readonly retryable: boolean; readonly reason: LLMMetricErrorKind } =
-    contentReviewed || structuralProviderStop
-      ? { retryable: false, reason: toLLMMetricErrorKind(normalized.facts) }
-      : input.retryAllErrors &&
-          !classifiedDecision.retryable &&
-          !terminalDecision &&
-          !isLLMDeterministicRequestRejection(normalized) &&
-          !(input.final && isContextOverflow(input.final))
-        ? { retryable: true, reason: classifiedDecision.reason }
-        : // Opt-in hosts also resend a recognised transient stream interruption
-          // that happened before any output reached the consumer. Nothing was
-          // rendered, so this needs no reset frame.
-          input.recoverStreamInterruptions && isLLMRecoverableStreamInterruption(normalized)
-          ? { retryable: true, reason: 'network' as const }
-          : input.vetoDeterministicRejections && isLLMDeterministicStreamRefusal(normalized)
-            ? { retryable: false, reason: toLLMMetricErrorKind(normalized.facts) }
-            : classifiedDecision;
+  const shouldRetryHeader = parseShouldRetryHeader(input.response?.headers, [
+    input.providerError,
+    input.thrown,
+  ]);
+  const decision = decideAttemptRetry({
+    normalized,
+    contentReviewed: contentReviewed || structuralProviderStop,
+    shouldRetryHeader,
+    retryAllErrors: input.retryAllErrors === true,
+    recoverStreamInterruptions: input.recoverStreamInterruptions === true,
+    vetoDeterministicRejections: input.vetoDeterministicRejections === true,
+    isOverflow: Boolean(input.final && isContextOverflow(input.final)),
+  });
   if (!decision.retryable) {
     return {
       kind: 'terminal',
@@ -2497,6 +2530,10 @@ function failureResult(
         input.response?.headers,
         [input.providerError, input.thrown],
         input.nowMs(),
+        {
+          rateLimited: decision.reason === 'rate_limited' || decision.reason === 'tpm_rate_limited',
+          messages: [input.final?.errorMessage, normalized.sanitizedMessage],
+        },
       ),
       ...refusalWaitFields(input.final?.errorMessage, normalized.sanitizedMessage, input.thrown),
     },
@@ -2534,77 +2571,20 @@ function observeTerminalFailure(
   }
 }
 
-function observeCallSettlement(
-  source: AssistantMessageEventStream,
-  context: CallSettlementContext,
-): AssistantMessageEventStream {
-  if (!context.input.onCallSettled) return source;
-  let settled = false;
-  const settle = (final: AssistantMessage | undefined, error?: unknown): void => {
-    if (settled) return;
-    settled = true;
-    notifyCallSettled(context, error, final);
-  };
-  const result = settleResult(source, settle);
-  observe(result);
-
-  return {
-    [Symbol.asyncIterator]() {
-      let inner: AsyncIterator<AssistantMessageEvent>;
-      try {
-        inner = source[Symbol.asyncIterator]();
-      } catch (error) {
-        settle(undefined, error);
-        throw error;
-      }
-      const iterator: AsyncIterator<AssistantMessageEvent> = {
-        async next(...args) {
-          try {
-            return await inner.next(...args);
-          } catch (error) {
-            settle(undefined, error);
-            throw error;
-          }
-        },
-      };
-      if (inner.return) iterator.return = inner.return.bind(inner);
-      if (inner.throw) iterator.throw = inner.throw.bind(inner);
-      return iterator;
-    },
-    result: () => result,
-  } as unknown as AssistantMessageEventStream;
-}
-
-function notifyCallSettled(
-  context: CallSettlementContext,
-  thrown?: unknown,
-  final?: AssistantMessage,
-): void {
-  const observer = context.input.onCallSettled;
-  if (!observer || context.state.settled) return;
-  context.state.settled = true;
-  observeObserver(observer, callSettledEvent(context, thrown, final));
-}
-
-async function observeObserver(
-  observer: NonNullable<LLMRetryOptions['onCallSettled']>,
-  event: LLMCallSettledEvent,
-): Promise<void> {
-  try {
-    await observer(event);
-  } catch {
-    // Final-call observability must never change provider-call behavior.
-  }
-}
-
 function resolvePolicy(policy: Partial<LLMRetryPolicy> | undefined): LLMRetryPolicy {
   return { ...DEFAULT_LLM_RETRY_POLICY, ...(policy ?? {}) };
 }
 
 function resolveReplyGuardPolicy(
   policy: Partial<LLMReplyGuardPolicy> | undefined,
+  scope: LLMCallScope,
 ): LLMReplyGuardPolicy {
-  const merged = { ...DEFAULT_LLM_REPLY_GUARD_POLICY, ...(policy ?? {}) };
+  const defaultHold = scope === 'agent' ? DEFAULT_LLM_REPLY_GUARD_POLICY.holdReasoning : true;
+  const merged = {
+    ...DEFAULT_LLM_REPLY_GUARD_POLICY,
+    holdReasoning: defaultHold,
+    ...(policy ?? {}),
+  };
   const count = (value: number, fallback: number) =>
     Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
   const d = DEFAULT_LLM_REPLY_GUARD_POLICY;
@@ -2617,12 +2597,4 @@ function resolveReplyGuardPolicy(
     loopGuard: merged.loopGuard !== false,
     loopRetries: count(merged.loopRetries, d.loopRetries),
   };
-}
-
-async function notify(observer: LLMRetryOptions['observer'], event: LLMRetryEvent): Promise<void> {
-  try {
-    await observer?.(event);
-  } catch {
-    // Observability must never change provider-call correctness.
-  }
 }

@@ -1195,7 +1195,8 @@ type RemoteReturn<M extends RemoteCliMethod> =
  *   `packages/tui/src/runtime/remote-host.ts`, `TuiRemoteCliService`,
  *   translates an aborted signal into that cancel).
  * - `ret:newSessionId` / `ret:getPlanModeCapabilities` /
- *   `ret:getSessionCacheWarmingStatus` / `ret:isGoalEnabled` — locally SYNC
+ *   `ret:getSessionCacheWarmingStatus` / `ret:isGoalEnabled` /
+ *   `ret:getBunnyViewState` / `ret:reportBunnyViewState` — locally SYNC
  *   CliService methods, `Promise`s on the wire (a network roundtrip cannot be
  *   synchronous). Owned by the W4 port adapter since W4: the awaited ones ride
  *   async TUI accessors unchanged; `isGoalEnabled` is served as a cached
@@ -1220,6 +1221,8 @@ const EXPECTED_SURFACE_DELTAS = [
 	'ret:getPlanModeCapabilities',
 	'ret:getSessionCacheWarmingStatus',
 	'ret:isGoalEnabled',
+	'ret:getBunnyViewState',
+	'ret:reportBunnyViewState',
 ] as const satisfies readonly SurfaceDeltas[];
 type ExpectedDelta = (typeof EXPECTED_SURFACE_DELTAS)[number];
 /** Fails the compile when the real delta set outgrows the documented one. */
@@ -1950,5 +1953,45 @@ export class RemoteCliService implements RemoteCliSurface {
 		...params: RemoteCallParams<'endPluginHookSession'>
 	): Promise<Awaited<ReturnType<CliService['endPluginHookSession']>>> {
 		return this.invoke('endPluginHookSession', ...params);
+	}
+	getBunnyRoot(
+		...params: RemoteCallParams<'getBunnyRoot'>
+	): Promise<Awaited<ReturnType<CliService['getBunnyRoot']>>> {
+		return this.invoke('getBunnyRoot', ...params);
+	}
+	getBunnyViewState(
+		...params: RemoteCallParams<'getBunnyViewState'>
+	): Promise<Awaited<ReturnType<CliService['getBunnyViewState']>>> {
+		return this.invoke('getBunnyViewState', ...params);
+	}
+	reportBunnyViewState(
+		...params: RemoteCallParams<'reportBunnyViewState'>
+	): Promise<Awaited<ReturnType<CliService['reportBunnyViewState']>>> {
+		return this.invoke('reportBunnyViewState', ...params);
+	}
+	listBunnySpaces(
+		...params: RemoteCallParams<'listBunnySpaces'>
+	): Promise<Awaited<ReturnType<CliService['listBunnySpaces']>>> {
+		return this.invoke('listBunnySpaces', ...params);
+	}
+	listBunnyOpenAssignments(
+		...params: RemoteCallParams<'listBunnyOpenAssignments'>
+	): Promise<Awaited<ReturnType<CliService['listBunnyOpenAssignments']>>> {
+		return this.invoke('listBunnyOpenAssignments', ...params);
+	}
+	getDispatchedTaskAssigner(
+		...params: RemoteCallParams<'getDispatchedTaskAssigner'>
+	): Promise<Awaited<ReturnType<CliService['getDispatchedTaskAssigner']>>> {
+		return this.invoke('getDispatchedTaskAssigner', ...params);
+	}
+	listDispatchedTaskSessions(
+		...params: RemoteCallParams<'listDispatchedTaskSessions'>
+	): Promise<Awaited<ReturnType<CliService['listDispatchedTaskSessions']>>> {
+		return this.invoke('listDispatchedTaskSessions', ...params);
+	}
+	listArtifacts(
+		...params: RemoteCallParams<'listArtifacts'>
+	): Promise<Awaited<ReturnType<CliService['listArtifacts']>>> {
+		return this.invoke('listArtifacts', ...params);
 	}
 }

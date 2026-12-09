@@ -28,6 +28,7 @@ import { MatrixWebSearchToolDef } from "@mavis/agent-tools";
 import { openCas } from "@mavis/cas";
 import {
   getConfig,
+  isBunnyVerdictGateEnabledInConfig,
   resolveAgentCapabilities,
   resolveDurableRoot,
   type AgentBuiltinMcpToolId,
@@ -54,6 +55,7 @@ import { mergeDesktopTurnTools } from "./local-desktop-tool-modes.js";
 import { withLocalMemoryPolicyGuidance } from "./local-memory-policy-guidance.js";
 import { withoutLocalMavisCronGuidance } from "./local-mavis-cron-guidance.js";
 import {
+  filterDisabledBuiltinSkillTools,
   filterLocalBuiltinCapabilityTools,
   isDesktopExtensionSkillSelected,
   normalizedSkillName,
@@ -102,6 +104,7 @@ function durableCasToolOutputSpill(): CasToolOutputSpill {
 
 export function buildLocalNativeRuntimeTools(input: {
   dataDir?: string;
+  configGetter?: LocalTurnToolSourcesInput['configGetter'];
   workspaceRoot: string;
   agentName: string;
   /**
@@ -250,6 +253,11 @@ export function buildLocalNativeRuntimeTools(input: {
       mavisCronAdapter: input.mavisCronAdapter,
       mavisMcpAdapter: input.mavisMcpAdapter,
       mavisSessionAdapter: input.mavisSessionAdapter,
+      bunnyVerdictGate: input.mavisSessionAdapter
+        ? isBunnyVerdictGateEnabledInConfig(
+            (input.configGetter ?? getConfig)() as { bunny?: { verdictGate?: boolean } } | undefined,
+          )
+        : false,
       websiteDeployAdapter: new LocalWebsiteDeployClient({
         ...(input.authContext ? { authContext: input.authContext } : {}),
         ...(input.dataDir ? { dataDir: input.dataDir } : {}),
@@ -266,15 +274,26 @@ export function buildLocalNativeRuntimeTools(input: {
   const modelVisibleNativeTools = input.mavisCronAdapter
     ? nativeTools
     : nativeTools.map(withoutLocalMavisCronGuidance);
-  return filterLocalBuiltinCapabilityTools(
-    modelVisibleNativeTools.map((tool) => input.mavisHistoryOnly && tool.def.name === 'mavis'
-      ? restrictMavisToSessionHistory(tool) : tool).map((tool) =>
-      withLocalMemoryPolicyGuidance(tool, {
-        readEnabled: input.memoryReadEnabled !== false,
-        writeEnabled: input.memoryWriteEnabled !== false,
-      }),
+  return filterDisabledBuiltinSkillTools(
+    filterLocalBuiltinCapabilityTools(
+      modelVisibleNativeTools
+        .map((tool) =>
+          input.mavisHistoryOnly && tool.def.name === 'mavis'
+            ? restrictMavisToSessionHistory(tool)
+            : tool,
+        )
+        .map((tool) =>
+          withLocalMemoryPolicyGuidance(tool, {
+            readEnabled: input.memoryReadEnabled !== false,
+            writeEnabled: input.memoryWriteEnabled !== false,
+          }),
+        ),
+      capabilities,
     ),
-    capabilities,
+    {
+      disabledBuiltinSkillNames: input.disabledBuiltinSkillNames,
+      coordinator: input.agentName === "bunny",
+    },
   );
 }
 
@@ -327,6 +346,7 @@ export async function buildLocalTurnToolSources(
     input.enableTaskTool !== false && builtinCapabilities.features.delegation;
   const nativeTools = buildLocalNativeRuntimeTools({
     dataDir: input.dataDir,
+    configGetter: input.configGetter,
     workspaceRoot: input.workspaceRoot,
     agentName: input.agentName,
     sessionKind: input.sessionKind,

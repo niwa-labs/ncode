@@ -21,7 +21,16 @@ describe('mavis session messages contract', () => {
   it('resolves me and returns the service cursor without changing message identity', async () => {
     const { run, listMessages } = fixture();
     const result = await run({ session_id: 'me', limit: 2, before: 'message-3' });
-    expect(listMessages).toHaveBeenCalledWith({ sessionId: 'session-current', limit: 2, before: 'message-3' }, undefined);
+    expect(listMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-current',
+        limit: 2,
+        before: 'message-3',
+        callerSessionId: 'session-current',
+        view: { includeToolOutputs: false, includeThinking: false, maxOutputChars: 2_000 },
+      }),
+      undefined,
+    );
     expect(JSON.parse(result.text)).toMatchObject({ ok: true, response: {
       messages: [{ msg_id: 'message-2', msg_content: 'Original decision' }], hasMore: true, nextCursor: 'message-2',
     } });
@@ -55,7 +64,16 @@ describe('mavis session messages contract', () => {
     const { run, listMessages } = fixture();
     const result = await run({ session_id: 'cloud-explicit', source: 'cloud', limit: 100, before: 'cloud-before' });
     expect(result.isError).not.toBe(true);
-    expect(listMessages).toHaveBeenCalledWith({ sessionId: 'cloud-explicit', source: 'cloud', limit: 100, before: 'cloud-before' }, undefined);
+    expect(listMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'cloud-explicit',
+        source: 'cloud',
+        limit: 100,
+        before: 'cloud-before',
+        callerSessionId: 'session-current',
+      }),
+      undefined,
+    );
   });
 
   it('rejects cloud me and reports a missing session without claiming an empty success', async () => {
@@ -76,7 +94,10 @@ describe('mavis session messages contract', () => {
       hasMore: true, nextCursor: 'message-2',
     } as never);
     const result = await run({ session_id: 'me' });
-    expect(listMessages).toHaveBeenCalledWith({ sessionId: 'session-current', limit: 20 }, undefined);
+    expect(listMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-current', limit: 20 }),
+      undefined,
+    );
     expect(JSON.stringify(result)).not.toMatch(/THINKING_PRIVATE|RAW_ARGS_PRIVATE|RAW_RESULT_PRIVATE|BASE64_PRIVATE/);
     expect(JSON.parse(result.text)).toMatchObject({ response: { format: 'text', messages: [
       { msg_id: 'message-2', role: 'assistant', msg_content: 'Decision' },
@@ -117,7 +138,10 @@ describe('mavis session messages contract', () => {
     const ctx = { sessionId: 'session-current', agentName: 'mavis', turnId: 'history-read' };
     const result = await scoped.impl.execute(ctx, { command: 'session messages' });
     expect(result.isError).not.toBe(true);
-    expect(listMessages).toHaveBeenCalledWith({ sessionId: 'session-current', limit: 20 }, undefined);
+    expect(listMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-current', limit: 20 }),
+      undefined,
+    );
     listMessages.mockClear();
     for (const input of [
       { command: 'session send', args: { session_id: 'me', content: 'mutate' } },

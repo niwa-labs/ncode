@@ -2,7 +2,7 @@ import { RespDataType } from '@mavis/agent-core/protocol/agent-message';
 import { RuntimeEventType, type IRuntimeEvent } from '@mavis/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { LocalAgentTurnRunner } from '../../../local-runtime-v2/src/service/turn-system/agent-host/runner/local-agent-turn-runner.js';
+import { LocalAgentTurnRunner } from '../../../harness/src/agent-host/runner/local-agent-turn-runner.js';
 
 // An output recall tells the session projection whether the recalled attempt
 // is followed by a retry. Only then may the wire frame be marked messages-only

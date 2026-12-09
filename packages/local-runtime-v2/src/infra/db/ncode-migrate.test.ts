@@ -110,7 +110,7 @@ describe('Ncode fork migrations', () => {
     const first = await initializeDatabase({ database, dataDir });
     expect(first.pendingVersions).toEqual(ALL_MIGRATIONS.map((migration) => migration.version));
     expect(first.pendingNcodeMigrations).toEqual(['0001_add_turn_failure_reason']);
-    expect(Math.max(...upstreamVersions(database))).toBe(36);
+    expect(Math.max(...upstreamVersions(database))).toBe(76);
     expect(upstreamVersions(database)).not.toContain(19);
     expect(ncodeIds(database)).toEqual(NCODE_MIGRATIONS.map((migration) => migration.id));
     expect(hasFailureReason(database)).toBe(true);
@@ -124,14 +124,14 @@ describe('Ncode fork migrations', () => {
   it('upgrades a database whose later upstream numbers came from a published build', async () => {
     const { database, dataDir } = await openDatabase();
     runMigrations(database.rawDb, ALL_MIGRATIONS);
-    // Published MCode 0.7.x builds recorded versions 37-53 with their own tables.
+    // Simulate a future published build that recorded versions 77-93 with its own tables.
     const insertMarker = database.rawDb.prepare(
       'INSERT INTO local_runtime_v2_schema_migrations (version, applied_at_ms) VALUES (?, 1)',
     );
-    for (let version = 37; version <= 53; version += 1) insertMarker.run(version);
+    for (let version = 77; version <= 93; version += 1) insertMarker.run(version);
     database.rawDb.exec(`
-      CREATE TABLE local_runtime_v2_memory_scopes (scope_id TEXT PRIMARY KEY, body TEXT);
-      INSERT INTO local_runtime_v2_memory_scopes VALUES ('scope-1', 'kept');
+      CREATE TABLE local_runtime_v2_future_published_scopes (scope_id TEXT PRIMARY KEY, body TEXT);
+      INSERT INTO local_runtime_v2_future_published_scopes VALUES ('scope-1', 'kept');
     `);
     expect(hasFailureReason(database)).toBe(false);
 
@@ -142,9 +142,9 @@ describe('Ncode fork migrations', () => {
     expect(result.backup.created).toBe(true);
     expect(await backupCount(dataDir)).toBe(1);
     expect(hasFailureReason(database)).toBe(true);
-    expect(upstreamVersions(database).filter((version) => version > 36)).toHaveLength(17);
+    expect(upstreamVersions(database).filter((version) => version > 76)).toHaveLength(17);
     expect(
-      database.rawDb.prepare('SELECT body FROM local_runtime_v2_memory_scopes').all(),
+      database.rawDb.prepare('SELECT body FROM local_runtime_v2_future_published_scopes').all(),
     ).toEqual([{ body: 'kept' }]);
   });
 

@@ -114,6 +114,8 @@ export function planMcpDisclosure(input: {
    * stops deferring them.
    */
   inlineOnDemandToolNames?: readonly string[];
+  /** Builtin Skill names disabled for this Turn, omitted from namespace search. */
+  disabledSkillNames?: readonly string[];
   /**
    * The Session's prefix window (`ToolSearchWindow`). It applies while Tool Search
    * is enabled for the model; the plan then carries the window outcome.
@@ -187,6 +189,7 @@ export function planMcpDisclosure(input: {
       isCandidate,
       gatewaysExposed,
       maxSchemaTextLen,
+      ...(input.disabledSkillNames ? { disabledSkillNames: input.disabledSkillNames } : {}),
       stats: (deferred) => stats(deferred, deferred.length),
     });
     if ('plan' in continued) return continued.plan;
@@ -294,7 +297,13 @@ export function planMcpDisclosure(input: {
   const deferredEntries = entries.filter(
     (entry) => explicitlyDeferred(entry.tool) || deferredEntrySet.has(entry),
   );
-  const plan = freshPlan(entries, deferredEntries, maxSchemaTextLen, stats);
+  const plan = freshPlan(
+    entries,
+    deferredEntries,
+    maxSchemaTextLen,
+    input.disabledSkillNames,
+    stats,
+  );
   const decided = autoDecision ? { ...plan, autoDecision, thresholdTokens } : plan;
   if (!windowInput) {
     // Tool Search is off for this Turn: nothing deviates, earlier notices are withdrawn.
@@ -306,6 +315,7 @@ export function planMcpDisclosure(input: {
     entries,
     isCandidate,
     gatewaysExposed,
+    ...(input.disabledSkillNames ? { disabledSkillNames: input.disabledSkillNames } : {}),
     fingerprint,
     ...(reset ? { reset } : {}),
   });
@@ -317,6 +327,7 @@ function freshPlan(
   entries: readonly McpToolEntry[],
   deferredEntries: readonly McpToolEntry[],
   maxSchemaTextLen: number,
+  disabledSkillNames: readonly string[] | undefined,
   stats: (deferred: readonly McpToolEntry[], indexedCount: number) => McpDisclosureStats,
 ): McpDisclosurePlan {
   if (deferredEntries.length === 0) {
@@ -325,7 +336,10 @@ function freshPlan(
   const deferredRegistry = new Map<string, RuntimeTool>(
     deferredEntries.map(({ tool }) => [tool.def.name, tool]),
   );
-  const index = buildOrReuseIndex(deferredEntries, { maxSchemaTextLen });
+  const index = buildOrReuseIndex(deferredEntries, {
+    maxSchemaTextLen,
+    ...(disabledSkillNames ? { disabledSkillNames } : {}),
+  });
   const deferredServers = summarizeDeferredMcpServers(deferredEntries);
   return {
     deferred: true,

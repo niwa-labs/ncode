@@ -72,6 +72,7 @@ export async function buildLocalTurnToolSourcesForHost(
     toolsDisabled: input.toolsDisabled,
     ...(input.noBuiltinTools === undefined ? {} : { noBuiltinTools: input.noBuiltinTools }),
     dataDir: runtimeConfig.dataDir,
+    configGetter: input.host.configGetter,
     workspaceRoot: input.session.workspaceDir,
     agentName: input.resourceAgentName,
     // Same task-Session signal the memory scope above uses: it decides whether

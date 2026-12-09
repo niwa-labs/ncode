@@ -97,7 +97,7 @@ export function createTuiAutocomplete(
   );
 }
 
-/** Input commands hidden from the suggestions. */
+/** Input commands hidden from the suggestions, e.g. `/new` where Bunny is the default Agent. */
 export function unlistedInputCommandNames(
   catalog: TuiCommandCatalog | undefined,
   listed: readonly TuiCommand[],
@@ -162,7 +162,8 @@ export class TuiActiveRunFlow {
   private autocompleteHasLiveRun: boolean | undefined;
   private autocompleteSignature: string | undefined;
   private pendingAutocomplete:
-    { readonly provider: AutocompleteProvider; readonly signature: string } | undefined;
+    | { readonly provider: AutocompleteProvider; readonly signature: string }
+    | undefined;
   private contextInspection:
     | {
         readonly sessionId: string;
@@ -209,6 +210,8 @@ export class TuiActiveRunFlow {
       keybindings?: TuiKeybindingRegistry;
       queueEnabled: boolean;
       thinkerEnabled?: boolean;
+      /** Rereads the Session Queue after the runtime queued a steer that lost a race. */
+      refreshQueue?(sessionId: string): Promise<unknown>;
       isStopped?: () => boolean;
     },
   ) {
@@ -664,6 +667,9 @@ export class TuiActiveRunFlow {
         producerId: 'mcode',
         idempotencyKey: requestId,
         ...(requestedTurnId ? { requestedTurnId } : {}),
+        // A turn-switch race moves the message into the Session Queue instead
+        // of failing; only offered where this TUI shows that Queue.
+        ...(this.options.queueEnabled ? { raceFallback: 'queue' as const } : {}),
       });
     } catch (error) {
       this.options.controller.removeOptimisticUserMessage(requestId);
@@ -688,6 +694,18 @@ export class TuiActiveRunFlow {
       this.options.controller.snapshot().session?.sessionId !== session.sessionId
     ) {
       this.options.controller.removeOptimisticUserMessage(requestId);
+      return true;
+    }
+    if (receipt.mode === 'queued') {
+      // The runtime queued it after a turn-switch race: it is admitted, and the
+      // Queue panel (not the transcript) shows it until it runs.
+      this.options.controller.removeOptimisticUserMessage(requestId);
+      this.options.onChanged();
+      try {
+        await this.options.refreshQueue?.(session.sessionId);
+      } catch {
+        // The Queue event stream refreshes the panel as well.
+      }
       return true;
     }
     this.options.controller.acceptOptimisticUserMessage(
@@ -739,6 +757,7 @@ function autocompleteSignature(
     command.description,
     command.invocationKind ?? '',
     command.argumentHint ?? '',
+    !!command.submitOnEnter,
     !!command.getArgumentCompletions,
     command.composerTemplate ?? '',
     ...(command.aliases ?? []),
@@ -869,7 +888,8 @@ class TuiAutocompleteProvider implements AutocompleteProvider {
       ? items.filter((item) => item.value.toLocaleLowerCase().startsWith(commandQuery))
       : [];
     const rankedItems = prefixItems.length > 0 ? prefixItems : items;
-    // A command typed in full that is not offered in suggestions is submitted as typed.
+    // A command typed in full that is not offered (Bunny's `/new`) is submitted as typed:
+    // Enter must not swap it for a longer suggestion such as `/new-bunny`.
     const typedUnlistedCommand =
       commandQuery !== undefined &&
       this.unlistedCommandNames.has(commandQuery) &&
@@ -1105,12 +1125,14 @@ function toSlashCommand({
   name,
   description,
   argumentHint,
+  submitOnEnter,
   getArgumentCompletions,
 }: TuiCommand): SlashCommand {
   return {
     name,
     description,
     ...(argumentHint ? { argumentHint } : {}),
+    ...(submitOnEnter ? { submitOnEnter } : {}),
     ...(getArgumentCompletions ? { getArgumentCompletions } : {}),
   };
 }

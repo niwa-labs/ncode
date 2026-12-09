@@ -54,10 +54,17 @@ export interface OfflineWaitHandle {
   untilOnline(): Promise<boolean>;
 }
 
+export type LLMConnectivityVerdict = 'online' | 'offline' | 'congested';
+
 export interface LLMNetworkRecovery {
   readonly maxOfflineWaitMs: number;
+  readonly maxCongestedWaitMs?: number;
   markReachable(url: string | undefined): void;
   isOffline(url: string | undefined, signal?: AbortSignal): Promise<boolean>;
+  classifyConnectivity?(
+    baseUrl: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<LLMConnectivityVerdict>;
   onResume(listener: () => void): () => void;
   onOnline(listener: () => void): () => void;
   createOfflineWait?(options: {

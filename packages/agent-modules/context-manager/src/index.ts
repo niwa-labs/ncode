@@ -127,6 +127,8 @@ export {
 } from './request-media.js';
 export {
   DEFAULT_OUTPUT_LIMIT_MAX_RETRIES,
+  isOutputLimitCutOff,
+  OUTPUT_LIMIT_COMPACTED_PROMPT,
   OUTPUT_LIMIT_EXHAUSTED_REASON,
   OUTPUT_LIMIT_RETRY_REASON,
   decideOutputLimitRecovery,

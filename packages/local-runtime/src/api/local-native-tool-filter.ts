@@ -1,9 +1,42 @@
-import { isSessionHistoryOnlyTool, agentNameDescription, type LocalRuntimeTool } from '@mavis/agent-tools/desktop';
+import {
+  isSessionHistoryOnlyTool,
+  MAVIS_CAPABILITY_TOOL_NAMES,
+  agentNameDescription,
+  type LocalRuntimeTool,
+} from '@mavis/agent-tools/desktop';
+import {
+  isBuiltinSkillDisabled,
+  isNamespacedOnDemandToolDisabledBySkills,
+} from '@mavis/agent-tools/namespaced-tools';
+import { SPACE_SKILL_NAME, SPACE_TOOL_NAMES } from '@mavis/agent-tools/space';
 import {
   AGENT_BUILTIN_TOOL_IDS,
   isAgentBuiltinToolEnabled,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
+
+const SPACE_TOOL_NAME_SET: ReadonlySet<string> = new Set(SPACE_TOOL_NAMES);
+
+export function filterDisabledBuiltinSkillTools(
+  tools: LocalRuntimeTool[],
+  options: {
+    readonly disabledBuiltinSkillNames?: readonly string[];
+    readonly coordinator?: boolean;
+  } = {},
+): LocalRuntimeTool[] {
+  const { disabledBuiltinSkillNames, coordinator } = options;
+  if (!disabledBuiltinSkillNames?.length) return tools;
+  const hasSkillTool = tools.some((tool) => tool.def.name === 'skill');
+  const spaceDisabled =
+    hasSkillTool && isBuiltinSkillDisabled(SPACE_SKILL_NAME, disabledBuiltinSkillNames);
+  return tools.filter((tool) => {
+    if (spaceDisabled && SPACE_TOOL_NAME_SET.has(tool.def.name)) return false;
+    return !isNamespacedOnDemandToolDisabledBySkills(tool.def, {
+      coordinator,
+      disabledSkillNames: disabledBuiltinSkillNames,
+    });
+  });
+}
 
 export function filterLocalBuiltinCapabilityTools(
   tools: LocalRuntimeTool[],
@@ -14,7 +47,7 @@ export function filterLocalBuiltinCapabilityTools(
     (tool) =>
       (isSessionHistoryOnlyTool(tool)
         ? isAgentBuiltinToolEnabled(capabilities, 'read')
-        : tool.def.name !== 'mavis' || capabilities.features.mavis) &&
+        : !MAVIS_CAPABILITY_TOOL_NAMES.includes(tool.def.name) || capabilities.features.mavis) &&
       (!configurableToolNames.has(tool.def.name) ||
         isAgentBuiltinToolEnabled(
           capabilities,

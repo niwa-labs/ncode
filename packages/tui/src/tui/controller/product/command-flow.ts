@@ -1,9 +1,11 @@
 import { parsePluginMentions } from '@mavis/shared/plugin-mention';
+import { decodePluginMentions } from '../../widgets/editor/plugin-mentions.js';
 import {
   createTuiCommandCatalog,
   matchTuiCommandInput,
   type TuiCommandCatalog,
   type TuiCommandContribution,
+  type TuiCommandExecutionDisposition,
   type TuiCommandHandler,
   type TuiCommandReadiness,
 } from '../../commands/catalog.js';
@@ -20,7 +22,11 @@ import {
   parseTuiSandboxFilesystemModeArgument,
   type TuiSandboxFilesystemMode,
 } from '../../../application/sandbox-mode.js';
-import { TuiSettingsPicker } from '../../features/settings/picker.js';
+import {
+  TuiSettingsPicker,
+  type TuiSettingsSwitch,
+  type TuiSettingsSwitchState,
+} from '../../features/settings/picker.js';
 import { TuiHotkeysPicker } from '../../features/settings/hotkeys-picker.js';
 import { submittedEditorContent, submittedEditorTransport, type Editor } from '../../widgets/editor/editor.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
@@ -61,16 +67,23 @@ import {
 import { rebuildSessionMutationTransport } from '../../features/session-mutation/transport.js';
 import { toTuiTranscriptAttachments } from '../../features/composer/attachments.js';
 import { resolveTuiRuntimeFailure } from '../runtime/runtime-error-presentation.js';
-import type { TuiEditMessageAttachment, TuiSession } from '../../../runtime/port.js';
+import type { TuiEditMessageAttachment, TuiPtcSetting, TuiSession } from '../../../runtime/port.js';
 import { tuiParentSessionId } from '../../../runtime/delegation.js';
 import type { TuiAttachment, TuiTransportAttachment } from '../../../types/invocation.js';
 import { sessionMutationText } from '../../features/session-mutation/copy.js';
 import { parseTuiBashInput } from '../../commands/bash-input.js';
 import type { TuiBashFlow } from './bash-flow.js';
 import type { TuiSessionOwnership } from '../../daemon-connection-surface.js';
+import {
+  bunnyContextResetText,
+  createTuiBunnyContextResetCommand,
+  isBunnyContextResetWriteFailure,
+  type TuiBunnyContextResetPort,
+} from '../../features/bunny/context-reset.js';
 
 export interface TuiCommandFlowOptions {
   readonly bashFlow?: TuiBashFlow;
+  readonly bunnyContextReset?: TuiBunnyContextResetPort;
   readonly workspaceDir: string;
   readonly contributions?: readonly TuiCommandContribution[];
   readonly controller: TuiChatController;
@@ -93,6 +106,26 @@ export interface TuiCommandFlowOptions {
   readonly planModeFlow?: TuiPlanModeFlow;
   readonly permissionModeFlow?: TuiPermissionModeFlow;
   readonly sandboxPolicyFlow?: TuiSandboxPolicyFlow;
+  /**
+   * Global next-message suggestion switch; absent, or resolving undefined, when
+   * the Runtime cannot read or persist it.
+   */
+  readonly promptSuggestionSetting?: {
+    read(): Promise<boolean | undefined>;
+    write(enabled: boolean): Promise<boolean | undefined>;
+  };
+  /**
+   * Programmatic Tool Calling switch (`beta.ptc`, shared with Desktop); absent,
+   * or resolving undefined, when the Runtime cannot read or persist it.
+   */
+  readonly advisorSetting?: {
+    read(): Promise<boolean | undefined>;
+    write(enabled: boolean): Promise<boolean | undefined>;
+  };
+  readonly ptcSetting?: {
+    read(): Promise<TuiPtcSetting | undefined>;
+    write(enabled: boolean): Promise<TuiPtcSetting | undefined>;
+  };
   readonly auth?: McodeAuthPort;
   readonly openExternalTarget?: TuiExternalTargetOpener;
   readonly interactionFlow: TuiInteractionFlow;
@@ -203,6 +236,7 @@ export class TuiCommandFlow {
   private submissionCounter = 0;
   private preparingMessages = 0;
   private shellSubmissionPending = false;
+  private bunnyContextReset: Promise<boolean> | undefined;
   private readonly recoverableSubmissions = new Map<string, TuiSubmissionSnapshot>();
   private readonly sessionRetryability = new Map<string, boolean>();
   private readonly failedSubmissions = new Map<string, TuiSubmissionSnapshot>();
@@ -213,7 +247,13 @@ export class TuiCommandFlow {
   constructor(private readonly options: TuiCommandFlowOptions) {
     this.openExternalTarget =
       options.openExternalTarget ?? createTuiExternalTargetOpener(options.workspaceDir);
-    this.catalog = createTuiCommandCatalog(options.contributions, this.createHandlers(), () =>
+    const contributions = options.bunnyContextReset
+      ? [
+          ...(options.contributions ?? []),
+          createTuiBunnyContextResetCommand(({ args }) => this.resetBunnyContext(args)),
+        ]
+      : options.contributions;
+    this.catalog = createTuiCommandCatalog(contributions, this.createHandlers(), () =>
       this.commandContext(),
     );
   }
@@ -491,6 +531,16 @@ export class TuiCommandFlow {
       return this.restoreSeed(seed, input);
     }
     if (!preservePreparingHint) this.options.setHint(undefined);
+    if (
+      this.options.bunnyContextReset &&
+      !options.forceMessage &&
+      this.catalog.resolve(command)?.name === 'new'
+    ) {
+      this.restoreSeedResources(seed);
+      this.options.append(bunnyContextResetText('newHint'), 'warning');
+      this.options.onChanged();
+      return 'consumed';
+    }
     const isFirstMessage = (this.options.userMessageCount?.() ?? 0) === 0;
 
     const chat = this.options.controller.snapshot();
@@ -1727,6 +1777,7 @@ export class TuiCommandFlow {
       sideMode: this.options.sessionFlow.isSideModeActive?.() === true,
       advisorAvailable: this.options.advisorAvailable !== false,
       thinkerAvailable: this.options.thinkerAvailable === true,
+      bunnyContextReset: this.options.bunnyContextReset !== undefined,
     };
   }
 
@@ -2032,11 +2083,64 @@ export class TuiCommandFlow {
         this.options.surface.close(picker);
         if (this.settingsPicker === picker) this.settingsPicker = undefined;
       },
+      {
+        switches: this.settingsSwitches(),
+        onChanged: () => this.options.onChanged(),
+        onClosedFailure: (message) => this.options.append(message, 'warning'),
+      },
     );
     this.settingsPicker = picker;
     this.options.surface.show(picker);
   }
 
+  /** On/off preferences owned by the Runtime; a host without one leaves its row out. */
+  private settingsSwitches(): TuiSettingsSwitch[] {
+    const switches: TuiSettingsSwitch[] = [];
+    const suggestions = this.options.promptSuggestionSetting;
+    if (suggestions) {
+      const project = (enabled: boolean | undefined) =>
+        enabled === undefined ? undefined : { enabled };
+      switches.push({
+        id: 'prompt-suggestions',
+        label: 'Next-message suggestions',
+        description: 'Suggest a next message after each Turn; Tab accepts it.',
+        read: async () => project(await suggestions.read()),
+        write: async (enabled) => project(await suggestions.write(enabled)),
+        describeFailure: (action) =>
+          `Couldn't ${action === 'read' ? 'read' : 'save'} this setting. Check config.yaml, then retry.`,
+      });
+    }
+    const advisor =
+      this.options.advisorAvailable !== false ? this.options.advisorSetting : undefined;
+    if (advisor) {
+      const project = (enabled: boolean | undefined) =>
+        enabled === undefined ? undefined : { enabled };
+      switches.push({
+        id: 'advisor',
+        label: 'Advisor',
+        description:
+          'Allow sessions to consult their chosen advisor model (/advisor). Shared with Desktop.',
+        read: async () => project(await advisor.read()),
+        write: async (enabled) => project(await advisor.write(enabled)),
+        describeFailure: (action) =>
+          `Couldn't ${action === 'read' ? 'read' : 'save'} advisor.enabled. Check config.yaml, then retry.`,
+      });
+    }
+    const ptc = this.options.ptcSetting;
+    if (ptc) {
+      switches.push({
+        id: 'ptc',
+        label: 'Programmatic Tool Calling',
+        tag: 'Beta',
+        description: 'The Agent composes tool calls in run_code programs. Shared with Desktop.',
+        read: async () => projectPtcSwitch(await ptc.read()),
+        write: async (enabled) => projectPtcSwitch(await ptc.write(enabled)),
+        describeFailure: (action) =>
+          `Couldn't ${action === 'read' ? 'read' : 'save'} beta.ptc. Check config.yaml, then retry.`,
+      });
+    }
+    return switches;
+  }
   private showHotkeysPicker(): void {
     if (
       !this.options.keybindings ||
@@ -2181,6 +2285,40 @@ export class TuiCommandFlow {
   }
 
 
+  private async resetBunnyContext(args: string): Promise<TuiCommandExecutionDisposition> {
+    const port = this.options.bunnyContextReset;
+    const sessionId = this.options.controller.snapshot().session?.sessionId;
+    if (!port || !sessionId) return 'retained';
+    this.bunnyContextReset ??= (async () => {
+      try {
+        await this.options.controller.requireLoginForAgentAction();
+        await port.resetContext(sessionId);
+        return true;
+      } catch (error) {
+        if (isBunnyContextResetWriteFailure(error)) {
+          this.options.append(bunnyContextResetText('writeFailed'), 'error');
+        } else {
+          this.appendProtectedActionError(error);
+        }
+        return false;
+      } finally {
+        this.bunnyContextReset = undefined;
+      }
+    })();
+    if (!(await this.bunnyContextReset)) return 'retained';
+    void this.options.controller.reconcileOwnerHistory().catch(() => undefined);
+    const message = args.trim();
+    if (message) {
+      void this.submit(message, undefined, { forceMessage: true }).catch((error: unknown) => {
+        this.options.editor.setText(message);
+        this.appendProtectedActionError(error);
+        this.options.onChanged();
+      });
+    }
+    this.options.onChanged();
+    return 'consumed';
+  }
+
   private appendProtectedActionError(error: unknown, message?: string): void {
     this.options.append(
       error instanceof TuiLoginRequiredError
@@ -2196,6 +2334,17 @@ export class TuiCommandFlow {
 }
 
 function captureEditorDraft(editor: Editor, content: string) {
+  const decoded = decodePluginMentions(content);
+  if (decoded.mentions.length > 0) {
+    return {
+      schemaVersion: 1 as const,
+      text: decoded.text,
+      cursor: decoded.text.length,
+      pastes: [],
+      pasteCounter: 0,
+      pluginMentions: decoded.mentions,
+    };
+  }
   return (
     editor.captureDraft?.() ?? {
       schemaVersion: 1 as const,
@@ -2368,4 +2517,24 @@ function delayMs(ms: number): Promise<void> {
     const timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
+}
+
+export function projectPtcSwitch(
+  setting: TuiPtcSetting | undefined,
+): TuiSettingsSwitchState | undefined {
+  if (!setting) return undefined;
+  // The switch shows and flips the saved choice; --ptc only adds a note.
+  return {
+    enabled: setting.saved,
+    note: projectPtcSwitchNote(setting),
+  };
+}
+
+function projectPtcSwitchNote(setting: TuiPtcSetting): string {
+  if (setting.launchOverride && setting.enabled !== setting.saved) {
+    return setting.enabled
+      ? 'Saved off; --ptc keeps PTC on in this process anyway.'
+      : 'Saved on; --no-ptc keeps PTC off in this process anyway.';
+  }
+  return 'Applies to new Sessions and after /compact; this Session keeps its mode.';
 }

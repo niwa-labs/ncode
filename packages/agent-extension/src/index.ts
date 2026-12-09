@@ -8,7 +8,10 @@
 export { wrapUpExtension } from './wrap-up.js';
 export { requestMediaExtension, type RequestMediaExtensionOptions } from './request-media.js';
 export {
+  createOutputLimitRecovery,
   outputLimitRecoveryExtension,
+  type OutputLimitAfterCompactionHook,
+  type OutputLimitRecovery,
   type OutputLimitRecoveryExtensionOptions,
   type OutputLimitRecoveryObservation,
 } from './output-limit-recovery.js';
@@ -44,6 +47,7 @@ export {
 export {
   RUNAWAY_GUARD_REMINDER_CUSTOM_TYPE,
   runawayGuardExtension,
+  createProductionRunawayGuardToolPolicies,
   runawayGuardShadowExtension,
   replayRunawayGuardTrajectory,
   type RunawayGuardExtensionOptions,

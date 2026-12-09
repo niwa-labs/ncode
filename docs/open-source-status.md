@@ -8,8 +8,8 @@ installers and registry packages.
 | Concern | Version or revision |
 | --- | --- |
 | Ncode CLI and workspace | 0.4.5 |
-| Upstream MCode | 0.8.0 |
-| Git fork base | `009354d72657d021b5b7492e1783f8fba702e9b6` |
+| Upstream MCode | 0.8.5 |
+| Git fork base | `328e8f73de9aa993a94533d7f387b953cd0d0456` |
 | Earlier upstream source extraction | `9b9885e42a3cf1a3df1cfa52a46e4fdb034cfcee` in `release/extraction.json` |
 | Pi, Pi Durable and Chord | Pi v1.8.0 (`867444aa`), with fork changes noted under `third_party/` |
 | Embedded mcode-tools | 0.0.6, extracted from the pinned public npm archive (`@minimax-ai/code@0.8.3`) |

@@ -185,6 +185,15 @@ export const REMOTE_CLI_METHODS = [
 	'markNextPluginHookSessionStart',
 	'abortPluginHookSessionTurn',
 	'endPluginHookSession',
+	// Bunny coordinator & dispatched tasks / artifacts
+	'getBunnyRoot',
+	'getBunnyViewState',
+	'reportBunnyViewState',
+	'listBunnySpaces',
+	'listBunnyOpenAssignments',
+	'getDispatchedTaskAssigner',
+	'listDispatchedTaskSessions',
+	'listArtifacts',
 ] as const satisfies readonly (keyof CliService)[];
 
 /** Allowlist method-name union. */
@@ -356,6 +365,15 @@ export const REMOTE_CALL_PLANS = {
 	markNextPluginHookSessionStart: { kind: 'raw' },
 	abortPluginHookSessionTurn: { kind: 'raw' },
 	endPluginHookSession: { kind: 'raw' },
+	// Bunny coordinator & dispatched tasks / artifacts
+	getBunnyRoot: { kind: 'raw' },
+	getBunnyViewState: { kind: 'raw' },
+	reportBunnyViewState: { kind: 'raw' },
+	listBunnySpaces: { kind: 'raw' },
+	listBunnyOpenAssignments: { kind: 'raw' },
+	getDispatchedTaskAssigner: { kind: 'raw' },
+	listDispatchedTaskSessions: { kind: 'raw' },
+	listArtifacts: { kind: 'raw' },
 } as const satisfies Record<RemoteCliMethod, RemoteCallPlan>;
 
 /** `watchEvents` rides the `subscribe` frame — the allowlist's one exclusion. */

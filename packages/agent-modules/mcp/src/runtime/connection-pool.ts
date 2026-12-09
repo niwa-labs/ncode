@@ -43,6 +43,7 @@ import { findMcpAuthRequiredError } from '../oauth.js';
 import { createBearerAuthProvider } from './transport/auth.js';
 import { describeMcpCallError } from './call-error.js';
 import { createTransport } from './transport/factory.js';
+import { StandaloneSseOriginLimiter } from './transport/standalone-sse-limiter.js';
 import {
   MCP_DEFAULTS,
   NOOP_MCP_RUNTIME_LOGGER,
@@ -77,6 +78,8 @@ export interface McpServerLookup {
 export interface McpConnectionPoolOptions {
   idleTimeoutMs?: number;
   maxConcurrency?: number;
+  /** Max concurrent standalone GET SSE streams per origin for streamable-http servers. */
+  maxStandaloneSsePerOrigin?: number;
   logger?: McpRuntimeLogger;
   fetchImpl?: typeof fetch;
   /**
@@ -100,6 +103,7 @@ export interface McpConnectionPoolOptions {
       fetchImpl?: typeof fetch;
       authProvider?: AuthProvider;
       onStderrChunk?: (chunk: string) => void;
+      standaloneSseLimiter?: StandaloneSseOriginLimiter;
     },
   ) => McpTransport;
 }
@@ -225,6 +229,7 @@ export class McpConnectionPool {
 
   private readonly idleTimeoutMs: number;
   private readonly maxConcurrency: number;
+  private readonly standaloneSseLimiter: StandaloneSseOriginLimiter | undefined;
   private readonly logger: McpRuntimeLogger;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly metrics: McpPoolMetrics | undefined;
@@ -238,6 +243,10 @@ export class McpConnectionPool {
   ) {
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.maxConcurrency = options.maxConcurrency ?? MCP_DEFAULTS.maxConcurrency;
+    this.standaloneSseLimiter =
+      options.maxStandaloneSsePerOrigin !== undefined
+        ? new StandaloneSseOriginLimiter(options.maxStandaloneSsePerOrigin)
+        : undefined;
     this.logger = options.logger ?? NOOP_MCP_RUNTIME_LOGGER;
     this.fetchImpl = options.fetchImpl;
     this.metrics = options.metrics;
@@ -580,7 +589,6 @@ export class McpConnectionPool {
       sem.release();
     }
   }
-
   private getSemaphore(connectionKey: McpConnectionKey): Semaphore {
     let sem = this.semaphores.get(connectionKey);
     if (!sem) {
@@ -769,6 +777,7 @@ export class McpConnectionPool {
     const effectiveFetch = tokenOverrides?.fetchImpl ?? this.fetchImpl;
     const transport = this.createTransportImpl(server.transport, {
       ...transportOverrides,
+      ...(this.standaloneSseLimiter ? { standaloneSseLimiter: this.standaloneSseLimiter } : {}),
       ...(effectiveFetch ? { fetchImpl: effectiveFetch } : {}),
       ...(authProvider ? { authProvider } : {}),
       ...(this.stderrObservers.size > 0 ? { onStderrChunk: this.stderrChunkHandler(serverName) } : {}),
@@ -1092,10 +1101,6 @@ export class McpConnectionPool {
     this.idleCheckTimer = null;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
