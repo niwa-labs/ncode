@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.4.7 · 2026-12-10
+
+- Publish all 0.4.6 capabilities and fixes (including the unpublished 0.4.5 changes) as 0.4.7 to keep existing release tags immutable; v0.4.6 did not reach npm after an asynchronous background title-review request raced the offline ACP scenario test on Linux CI.
+- Filter asynchronous background session-title generation and review requests out of main-turn assertions in the offline scenario suite, with no runtime changes from 0.4.6.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.8.0.
+
 ## 0.4.6 · 2026-12-10
 
 - Add Bunny coordinator mode: launch Bunny directly with `ncode --bunny` (process-only without modifying `config.yaml`, working in both local and `ncoded` daemon modes) or `MCODE_TUI_DEFAULT_AGENT=bunny`. Includes `/new-bunny` in-place context resets, `/space` workline switching, `/library` delivered-artifact browsing, delegated task session inspection, and optional per-task model and reasoning-effort overrides.
