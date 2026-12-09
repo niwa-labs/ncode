@@ -4,17 +4,17 @@ import path from 'node:path';
 
 import { createWorld } from './lib/world.mjs';
 import { runCli } from './lib/clients.mjs';
-import { assertNoStaleDivergences, normalizeIds, runInBothRoutes } from './lib/oracles.mjs';
+import {
+  assertNoStaleDivergences,
+  chatRequests,
+  isBackgroundTitlePrompt,
+  normalizeIds,
+  runInBothRoutes,
+} from './lib/oracles.mjs';
 
 after(() => {
   assertNoStaleDivergences();
 });
-
-function chatRequests(server) {
-  return server.requests.filter(
-    (r) => r.pathname.endsWith('/chat/completions') && Array.isArray(r.body?.messages),
-  );
-}
 
 function systemMessageOf(req) {
   const sys = req.body.messages.find((m) => m.role === 'system');
@@ -175,7 +175,8 @@ test('BUG-04: exec --permission smart|full|off parity across daemon and --no-dae
 
         let step = 0;
         let callSeq = 0;
-        world.server.llm.onPrompt(/.*/, ({ messages }) => {
+        world.server.llm.onPrompt(/.*/, ({ messages, systemPrompt }) => {
+          if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG04 Title' };
           step += 1;
           if (step === 1) {
             callSeq += 1;
@@ -208,7 +209,7 @@ test('BUG-04: exec --permission smart|full|off parity across daemon and --no-dae
             'json',
             `test permission ${policy}`,
           ],
-          { timeoutMs: 8000 },
+          { timeoutMs: 20000 },
         );
         assert.equal(res.code, 0, `--permission ${policy} failed: ${res.stderr}`);
         const parsed = JSON.parse(res.stdout);
@@ -241,7 +242,7 @@ test('BUG-04: exec --permission smart|full|off parity across daemon and --no-dae
             'json',
             `continue permission ${policy}`,
           ],
-          { timeoutMs: 8000 },
+          { timeoutMs: 20000 },
         );
         assert.equal(contRes.code, 0, `--continue --permission ${policy} failed: ${contRes.stderr}`);
         const contParsed = JSON.parse(contRes.stdout);

@@ -9,6 +9,7 @@ import {
   assertFilesUnchanged,
   assertNoCanaryLeak,
   assertNoStaleDivergences,
+  isBackgroundTitlePrompt,
 } from './lib/oracles.mjs';
 
 after(() => {
@@ -42,7 +43,7 @@ test('BUG-07: runtime-emitted oversized tool output -> read exact emitted path w
   let readBack = '';
   let step = 0;
   world.server.llm.onPrompt(/.*/, ({ lastToolResult, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'BUG07 Title' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG07 Title' };
     step += 1;
     if (step === 1) {
       return {
@@ -110,7 +111,7 @@ test('BUG-08: real bash 120KB spill -> own session read emitted output.log (0 as
   let ownReadResult = '';
   let stepA = 0;
   world.server.llm.onPrompt(/session A spill/, ({ lastToolResult, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'BUG08 Title A' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG08 Title A' };
     stepA += 1;
     if (stepA === 1) {
       return {
@@ -171,7 +172,7 @@ test('BUG-08: real bash 120KB spill -> own session read emitted output.log (0 as
   let stepB = 0;
   let foreignResult = '';
   world.server.llm.onPrompt(/session B read foreign/, ({ lastToolResult, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'BUG08 Title B' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG08 Title B' };
     stepB += 1;
     if (stepB === 1) {
       return {
@@ -236,7 +237,7 @@ test('BUG-09: SSH private keys (id_rsa, id_ed25519, id_dsa, id_ecdsa) vs .pub un
   let step1 = 0;
   let privToolMessages = '';
   world.server.llm.onPrompt(/batch private keys/, ({ messages, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'BUG09 Title' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG09 Title' };
     step1 += 1;
     if (step1 === 1) {
       return {
@@ -261,7 +262,7 @@ test('BUG-09: SSH private keys (id_rsa, id_ed25519, id_dsa, id_ecdsa) vs .pub un
   let step2 = 0;
   let pubToolMessages = '';
   world.server.llm.onPrompt(/batch public keys/, ({ messages, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'BUG09 Pub Title' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG09 Pub Title' };
     step2 += 1;
     if (step2 === 1) {
       return {
@@ -315,7 +316,7 @@ test('LATENT-7: extended SSH private keys (id_ecdsa_sk, id_ed25519_sk, id_xmss, 
   let step = 0;
   let toolMessages = '';
   world.server.llm.onPrompt(/batch extended ssh keys/, ({ messages, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'LATENT7 Title' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'LATENT7 Title' };
     step += 1;
     if (step === 1) {
       return {
@@ -344,7 +345,7 @@ test('LATENT-7: extended SSH private keys (id_ecdsa_sk, id_ed25519_sk, id_xmss, 
   let pubStep = 0;
   let pubMessages = '';
   world.server.llm.onPrompt(/read extended pub key/, ({ messages, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'LATENT7 Pub Title' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'LATENT7 Pub Title' };
     pubStep += 1;
     if (pubStep === 1) {
       return {
@@ -454,7 +455,8 @@ test('CODEX-H4: runtime sessions/<id>/workspace grant across resume/fork with di
   // Prompt sA so it materializes in durable storage
   let stepA = 0;
   let ownReadOut = '';
-  world.server.llm.onPrompt(/read own workspace/, ({ lastToolResult }) => {
+  world.server.llm.onPrompt(/read own workspace/, ({ lastToolResult, systemPrompt }) => {
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'H4 Own Title' };
     stepA += 1;
     if (stepA === 1) {
       return { toolCalls: [{ id: 'r-own', name: 'read', args: { path: path.join(realWsA, 'own.txt') } }] };
@@ -477,7 +479,8 @@ test('CODEX-H4: runtime sessions/<id>/workspace grant across resume/fork with di
   const asksBeforeB = asks.length;
   let stepB = 0;
   let sibOut = '';
-  world.server.llm.onPrompt(/sibling read sA ws/, ({ lastToolResult }) => {
+  world.server.llm.onPrompt(/sibling read sA ws/, ({ lastToolResult, systemPrompt }) => {
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'H4 Sib Title' };
     stepB += 1;
     if (stepB === 1) {
       return { toolCalls: [{ id: 'r-sib', name: 'read', args: { path: path.join(realWsA, 'own.txt') } }] };

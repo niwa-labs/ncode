@@ -3,17 +3,11 @@ import assert from 'node:assert/strict';
 
 import { createWorld } from './lib/world.mjs';
 import { runCli, spawnAcp } from './lib/clients.mjs';
-import { assertNoStaleDivergences, assertToolPresence } from './lib/oracles.mjs';
+import { assertNoStaleDivergences, assertToolPresence, chatRequests } from './lib/oracles.mjs';
 
 after(() => {
   assertNoStaleDivergences();
 });
-
-function chatRequests(server) {
-  return server.requests.filter(
-    (r) => r.pathname.endsWith('/chat/completions') && Array.isArray(r.body?.messages),
-  );
-}
 
 function getConfigOption(configOptions, id) {
   return (configOptions ?? []).find((opt) => opt.id === id);

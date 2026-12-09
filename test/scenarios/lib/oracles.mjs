@@ -332,3 +332,27 @@ function extractTexts(output) {
   }
   return [['output', String(output)]];
 }
+
+/** Whether a chat-completion system prompt belongs to background session-title generation or review. */
+export function isBackgroundTitlePrompt(systemPrompt) {
+  const text = String(systemPrompt ?? '').trim();
+  return (
+    /conversation title generator/i.test(text) ||
+    /^Review the conversation title\b/i.test(text)
+  );
+}
+
+/** Main-turn `/chat/completions` requests recorded by FakeWorldServer, excluding async background title helpers. */
+export function chatRequests(server) {
+  return server.requests.filter((r) => {
+    if (!r.pathname.endsWith('/chat/completions') || !Array.isArray(r.body?.messages)) return false;
+    const sys = r.body.messages.find((m) => m.role === 'system');
+    const sysText =
+      typeof sys?.content === 'string'
+        ? sys.content
+        : Array.isArray(sys?.content)
+          ? sys.content.map((c) => c?.text ?? '').join('\n')
+          : '';
+    return !isBackgroundTitlePrompt(sysText);
+  });
+}

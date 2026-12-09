@@ -6,17 +6,16 @@ import path from 'node:path';
 
 import { createWorld } from './lib/world.mjs';
 import { runCli, spawnAcp } from './lib/clients.mjs';
-import { assertNoStaleDivergences, assertToolPresence } from './lib/oracles.mjs';
+import {
+  assertNoStaleDivergences,
+  assertToolPresence,
+  chatRequests,
+  isBackgroundTitlePrompt,
+} from './lib/oracles.mjs';
 
 after(() => {
   assertNoStaleDivergences();
 });
-
-function chatRequests(server) {
-  return server.requests.filter(
-    (r) => r.pathname.endsWith('/chat/completions') && Array.isArray(r.body?.messages),
-  );
-}
 
 async function attachObserverRaw(world, sessionId, observerDir, markerValue) {
   const status = await world.daemonStatus();
@@ -232,7 +231,8 @@ test('BUG-13: --ptc + --advisor probe completes within bounded timeout without d
 
   let mainCalls = 0;
   let advisorCalls = 0;
-  world.server.llm.onPrompt(/.*/, ({ model }) => {
+  world.server.llm.onPrompt(/.*/, ({ model, systemPrompt }) => {
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'BUG13 Title' };
     if (model === 'advisor-model') {
       advisorCalls += 1;
       return { text: 'ADVICE_OK' };
@@ -372,7 +372,7 @@ test('CODEX-H3: SessionToolEnvStore owner A -> observer C -> owner B -> daemon r
   const capturedBashOutputs = [];
   let stepCount = 0;
   world.server.llm.onPrompt(/.*/, ({ lastToolResult, systemPrompt }) => {
-    if (/conversation title generator/i.test(systemPrompt)) return { text: 'H3 Title' };
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'H3 Title' };
     if (lastToolResult) {
       capturedBashOutputs.push(String(lastToolResult));
       return { text: `OBS:${String(lastToolResult).trim()}` };
