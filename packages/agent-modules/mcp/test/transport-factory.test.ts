@@ -13,8 +13,11 @@
  *   * auth: `createBearerAuthProvider` trims tokens, drops empties, reports
  *     401/insufficient-scope rejections to the credential owner.
  */
-import { homedir } from 'node:os';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { _initFlightRecorderForTests } from '@mavis/logging';
 
 import { createBearerAuthProvider } from '../src/runtime/transport/auth.js';
 import { createTransport } from '../src/runtime/transport/factory.js';
@@ -673,5 +676,110 @@ describe('bearer auth bridge (mcode credentials → pi AuthProvider)', () => {
       token: 'stale-token',
     });
     expect(rejected).toEqual([{ status: 401 }]);
+  });
+});
+
+describe('Flight Recorder mcp.redirect instrumentation', () => {
+  it('records hop, status, crossOrigin, origins, stripped header names, and methods without leaking header values or query strings', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mavis-mcp-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      const transport = createHttpTransport(
+        {
+          type: 'http',
+          url: 'https://origin-a.example.test/mcp?api_token=QUERY_CANARY_SECRET',
+          headers: { authorization: 'Bearer AUTH_CANARY_SECRET', 'x-custom': 'CUSTOM_CANARY' },
+          protectHeadersOnRedirect: true,
+        },
+        {
+          fetchImpl: async (input, init) => {
+            const req = input instanceof Request ? input : new Request(input, init);
+            if (req.url.startsWith('https://origin-a.example.test/mcp')) {
+              return new Response('hop1', {
+                status: 307,
+                headers: {
+                  location: 'https://origin-a.example.test/v2/mcp?next=SAME_ORIGIN_QUERY',
+                },
+              });
+            }
+            if (req.url.startsWith('https://origin-a.example.test/v2/mcp')) {
+              return new Response('hop2', {
+                status: 303,
+                headers: {
+                  location: 'https://origin-b.example.test/final?leak=CROSS_ORIGIN_QUERY',
+                },
+              });
+            }
+            return new Response('ok', { status: 200 });
+          },
+        },
+      );
+      const wrappedFetch = (transport as unknown as { options: { fetch: typeof fetch } }).options.fetch;
+      await wrappedFetch('https://origin-a.example.test/mcp?api_token=QUERY_CANARY_SECRET', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer AUTH_CANARY_SECRET',
+          cookie: 'sid=COOKIE_CANARY_SECRET',
+          'mcp-session-id': 'MCP_SESSION_CANARY',
+          'last-event-id': 'LAST_EVENT_CANARY',
+          'x-custom': 'CUSTOM_CANARY',
+        },
+        body: '{}',
+      });
+
+      const raw = readFileSync(tracePath, 'utf8');
+      for (const secret of [
+        'QUERY_CANARY_SECRET',
+        'SAME_ORIGIN_QUERY',
+        'CROSS_ORIGIN_QUERY',
+        'AUTH_CANARY_SECRET',
+        'COOKIE_CANARY_SECRET',
+        'MCP_SESSION_CANARY',
+        'LAST_EVENT_CANARY',
+        'CUSTOM_CANARY',
+      ]) {
+        expect(raw).not.toContain(secret);
+      }
+
+      const events = raw
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { kind: string; data: Record<string, unknown> })
+        .filter((ev) => ev.kind === 'mcp.redirect');
+      expect(events).toHaveLength(2);
+      expect(events[0]?.data).toEqual({
+        hop: 1,
+        status: 307,
+        crossOrigin: false,
+        fromOrigin: 'https://origin-a.example.test',
+        toOrigin: 'https://origin-a.example.test',
+        strippedHeaders: [],
+        methodBefore: 'POST',
+        methodAfter: 'POST',
+      });
+      expect(events[1]?.data).toMatchObject({
+        hop: 2,
+        status: 303,
+        crossOrigin: true,
+        fromOrigin: 'https://origin-a.example.test',
+        toOrigin: 'https://origin-b.example.test',
+        methodBefore: 'POST',
+        methodAfter: 'GET',
+      });
+      const stripped = events[1]?.data.strippedHeaders as string[];
+      expect(stripped).toEqual(
+        expect.arrayContaining([
+          'authorization',
+          'cookie',
+          'mcp-session-id',
+          'last-event-id',
+          'x-custom',
+        ]),
+      );
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

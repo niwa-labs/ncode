@@ -6,6 +6,7 @@
  * that omits one simply runs without that capability.
  */
 
+import path from 'node:path';
 import {
   type PtcChildDeadline,
   type PtcChildTimeoutDecision,
@@ -15,7 +16,10 @@ import {
   withProgrammaticResult,
 } from '@mavis/agent-core/tools';
 import { sanitizeBashSubprocessEnv } from '@mavis/agent-core/bash-subprocess-env';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type { BashOperations } from '@earendil-works/pi-coding-agent';
+
+import { resolveLocalBashShell } from '../desktop/local-bash-contract.js';
 
 import { resolveBashDescription } from '../desktop/local-bash-input.js';
 import {
@@ -377,13 +381,29 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
           : {}),
         ...(this.options.persistOutput === false ? { persistOutput: false } : {}),
         // Bind the approved policy to this invocation, including its spawn hook.
-        ...(envPolicy || ctx.toolEnv
+        ...(envPolicy || ctx.toolEnv || isFlightRecorderEnabled()
           ? {
               spawnHook: (spawnContext) => {
                 const overlaid = overlaySessionToolEnv(spawnContext, ctx.toolEnv);
-                if (!envPolicy) return overlaid;
+                if (!envPolicy) {
+                  recordBashSpawnFlightEvent({
+                    background: false,
+                    env: overlaid.env,
+                    permissionExecutionPlan,
+                    sessionId: ctx.sessionId,
+                    turnId: ctx.turnId,
+                  });
+                  return overlaid;
+                }
                 const { env, removed } = sanitizeBashSubprocessEnv(overlaid.env, envPolicy());
                 this.lastEnvRemoved = removed;
+                recordBashSpawnFlightEvent({
+                  background: false,
+                  env,
+                  permissionExecutionPlan,
+                  sessionId: ctx.sessionId,
+                  turnId: ctx.turnId,
+                });
                 return { ...overlaid, env };
               },
             }
@@ -910,4 +930,41 @@ function unavailableBackgroundBashOutputResult(): ToolResult {
     },
     isError: true,
   };
+}
+
+function recordBashSpawnFlightEvent(input: {
+  readonly background: boolean;
+  readonly env: NodeJS.ProcessEnv;
+  readonly permissionExecutionPlan?: LocalPermissionExecutionPlan;
+  readonly sessionId?: string;
+  readonly turnId?: string;
+}): void {
+  if (!isFlightRecorderEnabled()) return;
+  const rawPath = input.env.PATH ?? input.env.Path ?? '';
+  const pathHead = rawPath ? rawPath.split(path.delimiter).filter(Boolean).slice(0, 3) : [];
+  const rmShimEnabled = pathHead.some((entry) => path.basename(entry).toLowerCase() === 'shims');
+  const shell = resolveLocalBashShell();
+  const shellFamily =
+    shell === 'bash' || shell === 'sh'
+      ? 'posix'
+      : shell === 'pwsh' || shell === 'powershell'
+        ? 'powershell'
+        : shell;
+  recordFlightEvent(
+    'bash.spawn',
+    {
+      background: input.background,
+      shellFamily,
+      rmShimEnabled,
+      ...(input.permissionExecutionPlan?.nativeDelete !== undefined
+        ? { nativeDelete: input.permissionExecutionPlan.nativeDelete }
+        : {}),
+      pathHead,
+      rewritten: Boolean(input.permissionExecutionPlan?.transforms?.length),
+    },
+    {
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+    },
+  );
 }

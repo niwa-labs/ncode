@@ -10,6 +10,7 @@ import type {
   TurnHistoryMutationCommit,
 } from './contracts.js';
 import { KeyedOperationLane } from '@mavis/shared/keyed-operation-lane';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import {
   AgentHostDependencyUnavailableError,
   assertAgentHostCapabilityAvailable,
@@ -162,9 +163,43 @@ export class DurableCanonicalHistoryStore implements CanonicalHistoryStore {
   ): Promise<TurnHistoryMutationCommit> {
     validateTurnMutation(mutation);
     return this.lane.run(mutation.sessionId, async () => {
-      const committed = await mutate();
-      const snapshot = this.readProviderSnapshot(committed);
-      validateTurnMutationCommit(committed);
+      let committed: TurnHistoryMutationCommit;
+      let snapshot: CanonicalHistorySnapshot;
+      try {
+        committed = await mutate();
+        snapshot = this.readProviderSnapshot(committed);
+        validateTurnMutationCommit(committed);
+      } catch (error) {
+        if (mutation.kind === 'settle-turn-tail' && isFlightRecorderEnabled()) {
+          recordFlightEvent(
+            'turn.settlement',
+            {
+              mode: mutation.mode,
+              ...(mutation.operation.variant !== undefined
+                ? { variant: mutation.operation.variant }
+                : {}),
+              accepted: false,
+              reason: error instanceof Error ? error.message : String(error),
+            },
+            { sessionId: mutation.sessionId, turnId: mutation.turnId },
+          );
+        }
+        throw error;
+      }
+      if (mutation.kind === 'settle-turn-tail' && isFlightRecorderEnabled()) {
+        recordFlightEvent(
+          'turn.settlement',
+          {
+            mode: mutation.mode,
+            ...(mutation.operation.variant !== undefined
+              ? { variant: mutation.operation.variant }
+              : {}),
+            accepted: true,
+            ...(committed.status !== 'committed' ? { reason: committed.status } : {}),
+          },
+          { sessionId: mutation.sessionId, turnId: mutation.turnId },
+        );
+      }
       return Object.freeze({
         ...snapshot,
         status: committed.status,
@@ -199,6 +234,20 @@ export class DurableCanonicalHistoryStore implements CanonicalHistoryStore {
 function validateTurnMutation(mutation: SettleTurnTailMutation | RetractTurnMutation): void {
   validateCanonicalHistorySessionId(mutation.sessionId);
   if (!mutation.turnId.trim() || !mutation.operation.id.trim()) {
+    if (mutation.kind === 'settle-turn-tail' && isFlightRecorderEnabled()) {
+      recordFlightEvent(
+        'turn.settlement',
+        {
+          mode: mutation.mode,
+          ...(mutation.operation.variant !== undefined
+            ? { variant: mutation.operation.variant }
+            : {}),
+          accepted: false,
+          reason: 'invalid_identity',
+        },
+        { sessionId: mutation.sessionId, turnId: mutation.turnId },
+      );
+    }
     throw new TypeError('Turn history mutation identity is invalid.');
   }
   if (mutation.kind === 'settle-turn-tail') {
@@ -222,6 +271,20 @@ const EXPECTED_SETTLEMENT_OPERATIONS = {
 
 function validateSettlementMutation(mutation: SettleTurnTailMutation): void {
   if (!Object.prototype.hasOwnProperty.call(EXPECTED_SETTLEMENT_OPERATIONS, mutation.mode)) {
+    if (isFlightRecorderEnabled()) {
+      recordFlightEvent(
+        'turn.settlement',
+        {
+          mode: mutation.mode,
+          ...(mutation.operation.variant !== undefined
+            ? { variant: mutation.operation.variant }
+            : {}),
+          accepted: false,
+          reason: 'invalid_settlement_mode',
+        },
+        { sessionId: mutation.sessionId, turnId: mutation.turnId },
+      );
+    }
     throw new TypeError('Turn history settlement operation is invalid.');
   }
   const expected = EXPECTED_SETTLEMENT_OPERATIONS[mutation.mode];
@@ -229,6 +292,20 @@ function validateSettlementMutation(mutation: SettleTurnTailMutation): void {
     mutation.operation.kind !== expected.kind ||
     mutation.operation.variant !== expected.variant
   ) {
+    if (isFlightRecorderEnabled()) {
+      recordFlightEvent(
+        'turn.settlement',
+        {
+          mode: mutation.mode,
+          ...(mutation.operation.variant !== undefined
+            ? { variant: mutation.operation.variant }
+            : {}),
+          accepted: false,
+          reason: 'invalid_settlement_operation',
+        },
+        { sessionId: mutation.sessionId, turnId: mutation.turnId },
+      );
+    }
     throw new TypeError('Turn history settlement operation is invalid.');
   }
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { describeEvalTurnAbort, type CompactionOutcome } from '@mavis/harness';
 import { normalizeAbortSource } from '@mavis/agent-core/pi-turn-runner';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type {
   AbortTurnInput,
   AbortTurnResult,
@@ -258,7 +259,7 @@ export function createTurnExecutionService(
         // otherwise every later completion notice of this Session would be held
         // as `busy` for the life of the process, worse than having no cascade.
         // The stop request itself keeps failing exactly as it did before.
-        releaseUserStopCascade(cascade, 'abort_failed');
+        releaseUserStopCascade(cascade, 'abort_failed', input, 'released');
         throw error;
       }
       if (result.status === 'turn-mismatch') {
@@ -266,7 +267,7 @@ export function createTurnExecutionService(
         // the abort landed, so the controller rejected it. Same outcome as a
         // stale stop — release the window, cascade nothing, and never `accept`:
         // a rejected stop must leave the Goal exactly as it was.
-        releaseUserStopCascade(cascade, 'turn_mismatch');
+        releaseUserStopCascade(cascade, 'turn_mismatch', input, 'released');
         return result;
       }
       if (result.status === 'not-running') {
@@ -283,7 +284,7 @@ export function createTurnExecutionService(
             // Not running here because another live Runtime runs it, and only that
             // Runtime can stop it. Pausing its Goal or sweeping its work from here
             // would act on a Turn this stop never reached (IM `/stop` lands here).
-            releaseUserStopCascade(cascade, 'owned_by_other_runtime');
+            releaseUserStopCascade(cascade, 'owned_by_other_runtime', input, 'foreign_owner');
             return result;
           }
           if (ownership.status === 'unknown') {
@@ -291,7 +292,7 @@ export function createTurnExecutionService(
             // closed rather than pausing a Goal or sweeping background work
             // that may belong to another live Runtime, and release the
             // suppression window first so future notices are not held forever.
-            releaseUserStopCascade(cascade, 'ownership_lookup_failed');
+            releaseUserStopCascade(cascade, 'ownership_lookup_failed', input, 'ownership_failed');
             try {
               options.logger?.info(
                 {
@@ -317,7 +318,10 @@ export function createTurnExecutionService(
       // response must not wait for background teardown. `not-running` still
       // cascades: that is exactly the "Turn already finished but background work
       // is still running" case this feature exists for.
-      cascade?.complete(result);
+      if (cascade) {
+        cascade.complete(result);
+        recordStopCascadeFlight(input, 'released', result.status);
+      }
       return result;
     },
     activeTurnId: (sessionId) => options.controller.activeTurnId(sessionId),
@@ -353,7 +357,9 @@ function beginUserStopCascade(
   if (!options.userStop) return undefined;
   if (normalizeAbortSource(input.reason) !== 'user_stop') return undefined;
   try {
-    return options.userStop.begin(input.sessionId);
+    const cascade = options.userStop.begin(input.sessionId);
+    if (cascade) recordStopCascadeFlight(input, 'started');
+    return cascade;
   } catch {
     // The stop itself is authoritative and must succeed even if the cascade
     // cannot start; this degrades to today's behaviour (no cascade).
@@ -469,12 +475,37 @@ function markUserStopBoundary(
  * throws; guarding anyway keeps a contract violation from replacing the abort's
  * own error, which the caller rethrows unchanged. The implementation logs.
  */
-function releaseUserStopCascade(cascade: UserStopCascadeRun | undefined, reason: string): void {
+function releaseUserStopCascade(
+  cascade: UserStopCascadeRun | undefined,
+  reason: string,
+  input: AbortTurnInput,
+  outcome: 'released' | 'ownership_failed' | 'foreign_owner',
+): void {
+  if (cascade) recordStopCascadeFlight(input, outcome, reason);
   try {
     cascade?.cancel(reason);
   } catch {
     // Swallowed on purpose: the original abort failure is what must surface.
   }
+}
+
+function recordStopCascadeFlight(
+  input: Pick<AbortTurnInput, 'sessionId' | 'turnId'>,
+  outcome: 'started' | 'released' | 'ownership_failed' | 'foreign_owner',
+  reason?: string,
+): void {
+  if (!isFlightRecorderEnabled()) return;
+  recordFlightEvent(
+    'stop.cascade',
+    {
+      outcome,
+      ...(reason !== undefined ? { reason } : {}),
+    },
+    {
+      sessionId: input.sessionId,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+    },
+  );
 }
 
 export class TurnOwnershipLookupError extends Error {

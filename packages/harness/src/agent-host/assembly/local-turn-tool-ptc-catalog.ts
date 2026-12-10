@@ -44,6 +44,7 @@ import {
   type CodemodeToolOutput,
   type NestedToolInvoker,
 } from '@mavis/codemode-host';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 
 import type { LocalTurnPtcScriptHost } from './local-turn-tool-ptc/local-turn-tool-ptc-scripts.js';
 import {
@@ -367,9 +368,25 @@ export function createPtcRunCodeTool(
         let nestedIndex = 0;
         let terminateOuter = false;
 
+        const recordPtcCatalogBlock = (toolName: string, reason: string): void => {
+          if (!isFlightRecorderEnabled()) return;
+          recordFlightEvent(
+            'tool.permission',
+            {
+              route: 'ptc_child',
+              toolName,
+              parentToolCallId,
+              decision: 'blocked',
+              reason,
+            },
+            { sessionId: turnCtx.sessionId, turnId: turnCtx.turnId },
+          );
+        };
+
         const refuseOverToolCallLimit = (toolName: string): never => {
           refusedToolCalls += 1;
           turnCtx.ptcObserver?.childCallSettled(toolName, 'limit_exceeded');
+          recordPtcCatalogBlock(toolName, 'ptc_tool_call_limit_exceeded');
           throw new Error(
             `PTC_TOOL_CALL_LIMIT_EXCEEDED: PTC refused this call after reaching the ${maxToolCalls}-call limit; it was not executed.`,
           );
@@ -385,6 +402,7 @@ export function createPtcRunCodeTool(
             }
             const target = callable.find((tool) => tool.def.name === name);
             if (!target && directToolNames.has(name)) {
+              recordPtcCatalogBlock(name, 'direct_only_tool');
               throw new Error(`${name} 只能直接调用，不能在 run_code 里调用`);
             }
             const ptcPolicyDecision = evaluatePtcChildTargetPolicy({
@@ -393,6 +411,7 @@ export function createPtcRunCodeTool(
               ...(target ? { tool: target } : {}),
             });
             if (ptcPolicyDecision) {
+              recordPtcCatalogBlock(name, ptcPolicyDecision.reason);
               throw new Error(ptcPolicyDecision.reason);
             }
             if (!target) throw new Error(`Tool "${name}" is not available to run_code`);
@@ -403,6 +422,7 @@ export function createPtcRunCodeTool(
               liveSessionToolPolicy &&
               !liveSessionToolPolicy(target)
             ) {
+              recordPtcCatalogBlock(name, 'session_tool_policy');
               throw new Error(`Tool "${name}" is not part of this session's tool policy`);
             }
 

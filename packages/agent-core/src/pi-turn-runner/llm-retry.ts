@@ -16,6 +16,7 @@ import {
   type LLMMetricErrorKind,
   type NormalizedLLMError,
 } from '@mavis/shared/llm-error-classifier';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import { LLM_AWAIT_PARTIAL_STREAM_RESET } from '../protocol/stream-reset.js';
 import { parseContentReviewError } from './content-review.js';
 
@@ -876,6 +877,13 @@ function createRetryLoop(
               error: failure.error,
             };
             await notify(input.observer, waiting);
+            recordLlmRetryFlight(input, {
+              attempt: requestAttempt,
+              reason: failure.error.reason,
+              status: failure.error.code ?? failure.response?.status,
+              delayMs,
+              willRetry: true,
+            });
             try {
               await sleep(delayMs, options?.signal);
             } catch (error) {
@@ -909,6 +917,12 @@ function createRetryLoop(
         if (recovery && connectivity !== 'online') {
           if (networkWaitWindow.recordAndIsExpired(connectivity, failureAtMs, recovery)) {
             await notify(input.observer, event('exhausted', failure.error, 'window_expired'));
+            recordLlmRetryFlight(input, {
+              attempt: requestAttempt,
+              reason: 'window_expired',
+              status: failure.error.code ?? failure.response?.status,
+              willRetry: false,
+            });
             return request.settleWith(
               await request.guardThrow(options?.signal, () =>
                 observeTerminalFailure(failure, settlement),
@@ -936,6 +950,13 @@ function createRetryLoop(
             delayMs: offlineDelayMs,
             nextRetryAtMs: nowMs() + offlineDelayMs,
             waitingFor: 'network',
+          });
+          recordLlmRetryFlight(input, {
+            attempt: requestAttempt,
+            reason: failure.error.reason,
+            status: failure.error.code ?? failure.response?.status,
+            delayMs: offlineDelayMs,
+            willRetry: true,
           });
           let resumed: boolean;
           try {
@@ -1016,6 +1037,14 @@ function createRetryLoop(
               input.observer,
               event(cancelled ? 'cancelled' : 'exhausted', failure.error, exhaustedReason),
             );
+            if (!cancelled) {
+              recordLlmRetryFlight(input, {
+                attempt: requestAttempt,
+                reason: exhaustedReason ?? failure.error.reason,
+                status: failure.error.code ?? failure.response?.status,
+                willRetry: false,
+              });
+            }
           }
           return request.settleWith(
             await request.guardThrow(options?.signal, () =>
@@ -1047,6 +1076,13 @@ function createRetryLoop(
           requestAttempt: requestAttempt + 1,
           delayMs,
           nextRetryAtMs: nowMs() + delayMs,
+        });
+        recordLlmRetryFlight(input, {
+          attempt: retriesUsed,
+          reason: failure.error.reason,
+          status: failure.error.code ?? failure.response?.status,
+          delayMs,
+          willRetry: true,
         });
         try {
           const sleptFromMs = nowMs();
@@ -2079,6 +2115,15 @@ function recoveringStream(
           input.observer,
           event(status, error, status === 'exhausted' ? exhaustedReason : undefined),
         );
+        if (status === 'exhausted') {
+          recordLlmRetryFlight(input, {
+            attempt: requestAttempt,
+            reason: exhaustedReason ?? error.reason,
+            status: error.code,
+            streamRecovered: false,
+            willRetry: false,
+          });
+        }
         if (last) {
           const delivered = terminalFailure(last);
           void delivered.result().then(resolveFinal, rejectFinal);
@@ -2150,6 +2195,14 @@ function recoveringStream(
             nextRetryAtMs: nowMs() + offlineDelayMs,
             waitingFor: 'network',
           });
+          recordLlmRetryFlight(input, {
+            attempt: retriesUsed || requestAttempt,
+            reason: error.reason,
+            status: error.code,
+            delayMs: offlineDelayMs,
+            streamRecovered: false,
+            willRetry: true,
+          });
           let resumed: boolean;
           try {
             const sleptFromMs = nowMs();
@@ -2213,6 +2266,14 @@ function recoveringStream(
             delayMs,
             nextRetryAtMs: nowMs() + delayMs,
           });
+          recordLlmRetryFlight(input, {
+            attempt: retriesUsed,
+            reason: error.reason,
+            status: error.code,
+            delayMs,
+            streamRecovered: false,
+            willRetry: true,
+          });
           try {
             const sleptFromMs = nowMs();
             await sleep(delayMs, signal);
@@ -2272,6 +2333,13 @@ function recoveringStream(
           retryStartedAtMs = undefined;
           wake.take();
           await notify(input.observer, event('recovered'));
+          recordLlmRetryFlight(input, {
+            attempt: retriesUsed,
+            reason: retryReason,
+            status: error.code,
+            streamRecovered: true,
+            willRetry: false,
+          });
           stream = next.stream;
           facts = next.facts;
           break;
@@ -2606,4 +2674,32 @@ function resolveReplyGuardPolicy(
     loopGuard: merged.loopGuard !== false,
     loopRetries: count(merged.loopRetries, d.loopRetries),
   };
+}
+
+function recordLlmRetryFlight(
+  input: Pick<LLMRetryOptions, 'sessionId' | 'turnId'>,
+  payload: {
+    readonly attempt: number;
+    readonly reason: string;
+    readonly status?: number;
+    readonly delayMs?: number;
+    readonly streamRecovered?: boolean;
+    readonly willRetry: boolean;
+  },
+): void {
+  if (!isFlightRecorderEnabled()) return;
+  recordFlightEvent(
+    'llm.retry',
+    {
+      attempt: payload.attempt,
+      reason: payload.reason,
+      ...(payload.status !== undefined ? { status: payload.status } : {}),
+      ...(payload.delayMs !== undefined ? { delayMs: payload.delayMs } : {}),
+      ...(payload.streamRecovered !== undefined
+        ? { streamRecovered: payload.streamRecovered }
+        : {}),
+      willRetry: payload.willRetry,
+    },
+    { sessionId: input.sessionId, turnId: input.turnId },
+  );
 }

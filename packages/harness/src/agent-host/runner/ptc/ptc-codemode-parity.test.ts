@@ -1,4 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { _initFlightRecorderForTests } from '@mavis/logging';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import {
   createAssistantMessageEventStream,
@@ -1285,4 +1289,159 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(third?.text).toContain('fast-ok');
     expect(stuckCalls).toBe(2);
   }, 20000);
+
+  it('emits tool.permission Flight Recorder events for direct and ptc_child allow/ask/deny/rewritten decisions', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mavis-perm-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      const gate = new LocalTurnPermissionGate({
+        enforceBuiltinTools: true,
+        executionPlans: {
+          snapshotInput: (input) => Object.freeze({ ...input }),
+          validate: (plan) => plan as never,
+        },
+        decisions: {
+          async check(input) {
+            if (input.toolName === 'bash') {
+              return {
+                behavior: 'ask',
+                reason: 'Confirm rm',
+                permissionMode: 'default',
+                decidedBy: 'mode',
+                ruleKind: null,
+                mode: 'default',
+                executionPlan: {
+                  originalInput: input.toolInput,
+                  effectiveInput: { command: 'mavis-trash foo' },
+                  intents: [],
+                  transforms: [{ kind: 'rm-rewrite' }],
+                  nativeDelete: false,
+                },
+              };
+            }
+            if (input.toolName === 'write') {
+              return {
+                behavior: 'deny',
+                reason: 'Plan mode forbids write',
+                decidedBy: 'mode',
+                ruleKind: null,
+                mode: 'default',
+              };
+            }
+            return {
+              behavior: 'allow',
+              reason: 'Allowed read',
+              decidedBy: 'mode',
+              ruleKind: null,
+              mode: 'auto',
+            };
+          },
+        },
+        approval: {
+          async request() {
+            return 'allowOnce';
+          },
+        },
+      });
+
+      await gate.beforeToolCall({
+        sessionId: 'ses-perm',
+        turnId: 'turn-perm',
+        agentName: 'main',
+        model: 'mock',
+        planMode: true,
+        toolContext: {
+          assistantMessage: assistant([]),
+          toolCall: { type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.txt' } },
+          args: { path: 'a.txt' },
+          context: { messages: [], tools: [] },
+        },
+      });
+      await gate.beforeToolCall({
+        sessionId: 'ses-perm',
+        turnId: 'turn-perm',
+        agentName: 'main',
+        model: 'mock',
+        planMode: true,
+        toolContext: {
+          assistantMessage: assistant([]),
+          toolCall: { type: 'toolCall', id: 'rc/1', name: 'write', arguments: { path: 'b.txt' } },
+          args: { path: 'b.txt' },
+          context: { messages: [], tools: [] },
+          parentToolCallId: 'rc',
+        },
+      });
+      await gate.beforeToolCall({
+        sessionId: 'ses-perm',
+        turnId: 'turn-perm',
+        agentName: 'main',
+        model: 'mock',
+        toolContext: {
+          assistantMessage: assistant([]),
+          toolCall: { type: 'toolCall', id: 'rc/2', name: 'bash', arguments: { command: 'rm foo' } },
+          args: { command: 'rm foo' },
+          context: { messages: [], tools: [] },
+          parentToolCallId: 'rc',
+        },
+      });
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              kind: string;
+              sessionId?: string;
+              turnId?: string;
+              data: Record<string, unknown>;
+            },
+        )
+        .filter((ev) => ev.kind === 'tool.permission');
+
+      expect(events).toHaveLength(4);
+      expect(events[0]?.data).toMatchObject({
+        route: 'direct',
+        toolName: 'read',
+        toolCallId: 'c1',
+        decision: 'allow',
+        permissionMode: 'auto',
+        planMode: true,
+        argsReplaced: false,
+      });
+      expect(events[1]?.data).toMatchObject({
+        route: 'ptc_child',
+        toolName: 'write',
+        toolCallId: 'rc/1',
+        parentToolCallId: 'rc',
+        decision: 'deny',
+        permissionMode: 'default',
+        planMode: true,
+        argsReplaced: false,
+      });
+      expect(events[2]?.data).toMatchObject({
+        route: 'ptc_child',
+        toolName: 'bash',
+        toolCallId: 'rc/2',
+        parentToolCallId: 'rc',
+        decision: 'ask',
+        permissionMode: 'default',
+        nativeDelete: false,
+      });
+      expect(events[3]?.data).toMatchObject({
+        route: 'ptc_child',
+        toolName: 'bash',
+        toolCallId: 'rc/2',
+        parentToolCallId: 'rc',
+        decision: 'rewritten',
+        permissionMode: 'default',
+        nativeDelete: false,
+        argsReplaced: true,
+      });
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

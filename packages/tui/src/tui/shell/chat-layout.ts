@@ -1,3 +1,5 @@
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
+
 import {
   LAYOUT_NODE,
   ScrollView,
@@ -27,6 +29,9 @@ export interface TuiChatLayoutParts {
   tasks?: Component;
   composer: Component;
   status: Component;
+  activeOverlay?: () => string | null;
+  streaming?: () => boolean;
+  flightMeta?: () => { readonly sessionId?: string; readonly turnId?: string } | undefined;
 }
 
 interface HeightAwareComponent extends Component {
@@ -60,6 +65,7 @@ interface MouseAwareComponent extends Component {
 
 export class TuiChatLayout implements Component {
   private viewportLayoutKey: string | undefined;
+  private lastFlightStateFingerprint: string | undefined;
   /** Rows above the transcript in the latest regular conversation frame. */
   private documentPreludeRows = 0;
   private discardedRows = 0;
@@ -280,6 +286,16 @@ export class TuiChatLayout implements Component {
       goal.length, notice.length, tasks.length, status.length,
     ];
     if (surface === 'welcome') {
+      this.recordFlightState({
+        mode: this.viewport() === 'fixed' ? 'fullscreen' : 'regular',
+        cols: width,
+        rows: this.terminal.rows || 24,
+        surface,
+        hasPromptSuggestion: this.hasVisiblePromptSuggestion(),
+        activeOverlay: this.resolveActiveOverlay(interactionActive),
+        heldRowCount: 0,
+        streaming: this.isStreaming(),
+      });
       if (interactionActive) {
         this.viewportLayoutKey = JSON.stringify([...viewportLayout, 0]);
         return this.fitDocumentFrame(
@@ -311,7 +327,7 @@ export class TuiChatLayout implements Component {
     }
 
     if (this.viewport() === 'document') {
-      return this.renderDocumentConversation(frame, viewportLayout, [
+      return this.renderDocumentConversation(width, interactionActive, frame, viewportLayout, [
         interaction,
         goal,
         followUp,
@@ -321,6 +337,16 @@ export class TuiChatLayout implements Component {
         status,
       ]);
     }
+    this.recordFlightState({
+      mode: this.viewport() === 'fixed' ? 'fullscreen' : 'regular',
+      cols: width,
+      rows: this.terminal.rows || 24,
+      surface,
+      hasPromptSuggestion: this.hasVisiblePromptSuggestion(),
+      activeOverlay: this.resolveActiveOverlay(interactionActive),
+      heldRowCount: 0,
+      streaming: this.isStreaming(),
+    });
     const footerEntries =
       interactionActive && this.viewport() === 'fixed'
         ? [interaction, activity, composer, status]
@@ -352,6 +378,8 @@ export class TuiChatLayout implements Component {
    * notice, and the hidden rows enter history once they are final.
    */
   private renderDocumentConversation(
+    width: number,
+    interactionActive: boolean,
     frame: ChatFrameLayout,
     viewportLayout: readonly unknown[],
     footerSections: readonly (readonly string[])[],
@@ -392,9 +420,11 @@ export class TuiChatLayout implements Component {
     let live = body.slice(finalRows);
     // Mutable tool rows can be replaced; streamed answer rows must enter history.
     const holdMutableRows = stableAware && transcriptPart.shouldHoldMutableRows?.() !== false;
+    let heldRowCount = 0;
     if (holdMutableRows && live.length > liveBudget) {
       const shown = Math.max(0, liveBudget - 1);
       const hidden = live.length - shown;
+      heldRowCount = hidden;
       live = [
         ...(liveBudget > 0
           ? insetPart([renderHeldRowsNotice(hidden, frame.contentWidth, this.heldRowsHint())])
@@ -402,6 +432,16 @@ export class TuiChatLayout implements Component {
         ...live.slice(live.length - shown),
       ];
     }
+    this.recordFlightState({
+      mode: 'regular',
+      cols: width,
+      rows: this.terminal.rows || 24,
+      surface: 'conversation',
+      hasPromptSuggestion: this.hasVisiblePromptSuggestion(),
+      activeOverlay: this.resolveActiveOverlay(interactionActive),
+      heldRowCount,
+      streaming: this.isStreaming(),
+    });
     return [...body.slice(0, finalRows), ...live, ...footer];
   }
 
@@ -489,6 +529,18 @@ export class TuiChatLayout implements Component {
     const fullInteraction =
       interactionMounted === false || viewportInteraction ? [] : renderPart(this.parts.interaction);
     const interactionActive = interactionMounted ?? fullInteraction.length > 0;
+    if (includeBody) {
+      this.recordFlightState({
+        mode: 'fullscreen',
+        cols: this.terminal.columns || width,
+        rows: this.terminal.rows || 24,
+        surface,
+        hasPromptSuggestion: this.hasVisiblePromptSuggestion(),
+        activeOverlay: this.resolveActiveOverlay(interactionActive),
+        heldRowCount: 0,
+        streaming: this.isStreaming(),
+      });
+    }
     if (interactionActive) {
       const status = this.renderStatus(
         frame,
@@ -613,6 +665,41 @@ export class TuiChatLayout implements Component {
         : Number.POSITIVE_INFINITY;
     const trimmedRows = Math.max(0, lines.length - maxRows);
     return trimmedRows > 0 ? lines.slice(trimmedRows) : lines;
+  }
+
+  private hasVisiblePromptSuggestion(): boolean {
+    const { composer } = this.parts;
+    return (
+      'visiblePromptSuggestion' in composer &&
+      typeof composer.visiblePromptSuggestion === 'function' &&
+      Boolean((composer.visiblePromptSuggestion as () => string | undefined)())
+    );
+  }
+
+  private resolveActiveOverlay(interactionActive: boolean): string | null {
+    if (this.parts.activeOverlay) return this.parts.activeOverlay();
+    return interactionActive ? 'interaction' : null;
+  }
+
+  private isStreaming(): boolean {
+    return this.parts.streaming ? this.parts.streaming() : false;
+  }
+
+  private recordFlightState(state: {
+    readonly mode: 'regular' | 'fullscreen';
+    readonly cols: number;
+    readonly rows: number;
+    readonly surface: TuiSurface;
+    readonly hasPromptSuggestion: boolean;
+    readonly activeOverlay: string | null;
+    readonly heldRowCount: number;
+    readonly streaming: boolean;
+  }): void {
+    if (!isFlightRecorderEnabled()) return;
+    const fingerprint = `${state.mode}|${state.cols}|${state.rows}|${state.surface}|${state.hasPromptSuggestion ? 1 : 0}|${state.activeOverlay ?? ''}|${state.heldRowCount}|${state.streaming ? 1 : 0}`;
+    if (fingerprint === this.lastFlightStateFingerprint) return;
+    this.lastFlightStateFingerprint = fingerprint;
+    recordFlightEvent('tui.state', state, this.parts.flightMeta?.());
   }
 }
 

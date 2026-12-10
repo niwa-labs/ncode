@@ -23,7 +23,7 @@
 
 import process from 'node:process';
 
-import { createLogger } from '@mavis/logging';
+import { createLogger, setFlightRecorderRole } from '@mavis/logging';
 
 import { McodedDaemon } from './daemon.js';
 import { mcodedMain } from './main.js';
@@ -53,6 +53,7 @@ export interface McodedDaemonEntryOptions {
 export async function mcodedDaemonEntry(
 	options: McodedDaemonEntryOptions = {},
 ): Promise<McodedDaemon> {
+	setFlightRecorderRole('daemon');
 	const argv = options.argv ?? process.argv.slice(2);
 	const env = options.env ?? process.env;
 	const homeDir = options.homeDir ?? env['HOME'];

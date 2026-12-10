@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type {
   AfterToolCallContext,
   AfterToolCallResult,
@@ -15,6 +16,7 @@ import {
   createWriteTool,
 } from '@earendil-works/pi-coding-agent';
 import { createBashEnvSpawnHook, resolveBashEnvPolicy } from '../bash-subprocess-env.js';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type { TSchema } from '@sinclair/typebox';
 import { isTurnTerminatingToolResultDetails } from '../tools/turn-termination.js';
 import {
@@ -90,9 +92,34 @@ export function newTools<TCtx extends ToolExecutionContext>(
       // agent-core cannot depend on the host's shim-aware policy without
       // breaking the src boundary (no node:fs here). If this fallback ever
       // becomes reachable with a dataDir, thread a policy in explicitly.
+      const baseSpawnHook = createBashEnvSpawnHook(resolveBashEnvPolicy());
       out.push(
         withFallbackExecutionMode(
-          createBashTool(cwd, { spawnHook: createBashEnvSpawnHook(resolveBashEnvPolicy()) }),
+          createBashTool(cwd, {
+            spawnHook: (spawnContext) => {
+              const next = baseSpawnHook(spawnContext);
+              if (isFlightRecorderEnabled()) {
+                const rawPath = next.env.PATH ?? next.env.Path ?? '';
+                const pathHead = rawPath
+                  ? rawPath.split(path.delimiter).filter(Boolean).slice(0, 3)
+                  : [];
+                recordFlightEvent(
+                  'bash.spawn',
+                  {
+                    background: false,
+                    shellFamily: process.platform === 'win32' ? 'powershell' : 'posix',
+                    rmShimEnabled: pathHead.some(
+                      (entry) => path.basename(entry).toLowerCase() === 'shims',
+                    ),
+                    pathHead,
+                    rewritten: false,
+                  },
+                  { sessionId: ctx.sessionId, turnId: ctx.turnId },
+                );
+              }
+              return next;
+            },
+          }),
           'sequential',
         ),
       );

@@ -1,4 +1,5 @@
 import type { PiBeforeToolCallHook, PiTurnRunnerLogger } from '@mavis/agent-core/pi-turn-runner';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type {
   RuntimePermissionMark,
   TurnPermissionMarkSource,
@@ -251,6 +252,8 @@ interface BeforeToolCallInput {
   readonly sessionLineage?: LocalTurnSessionLineage;
   /** Metrics-only kind from the Turn's trusted `SessionRecord`, so approval needs no lookup. */
   readonly sessionKind?: string;
+  /** Whether Plan Mode is active for this Turn (observability only). */
+  readonly planMode?: boolean;
   /** Compatible-compatible PreToolUse permission request. Policy deny always wins. */
   readonly preToolPermission?: {
     readonly behavior: 'allow' | 'ask';
@@ -310,7 +313,14 @@ export class LocalTurnPermissionGate {
     if (!assignmentCommand && shouldSkipPermissionCheck(this.options, callInput)) {
       // Desktop's built-in tool policy owns these tools elsewhere; the
       // side-Session confirmation is the only gate-level requirement here.
-      if (!sideApprovalRequired) return undefined;
+      if (!sideApprovalRequired) {
+        emitPermissionFlightEvent(callInput, request, {
+          decision: 'allow',
+          reason: 'builtin_exempt',
+          argsReplaced: false,
+        });
+        return undefined;
+      }
       const blocked = await this.resolveSideSessionApproval(callInput, request);
       return blocked ? { ...blocked, blockedBy: 'permission' } : undefined;
     }
@@ -415,6 +425,11 @@ export class LocalTurnPermissionGate {
         rewrite_applied: false,
         side_session: true,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: 'blocked',
+        reason: 'side_session_lookup_failed',
+        argsReplaced: false,
+      });
       return {
         block: permissionBlock(
           request.toolName,
@@ -438,6 +453,10 @@ export class LocalTurnPermissionGate {
       reason: SIDE_SESSION_APPROVAL_REASON,
       askSource: 'side_session',
     };
+    emitPermissionFlightEvent(input, request, {
+      decision: 'ask',
+      reason: SIDE_SESSION_APPROVAL_REASON,
+    });
     const outcome = await this.requestApprovalOutcome(input, request, ask);
     if (outcome.kind === 'unanswered') {
       if (outcome.cause === 'cancelled') {
@@ -450,8 +469,18 @@ export class LocalTurnPermissionGate {
           rewrite_applied: false,
           side_session: true,
         });
+        emitPermissionFlightEvent(input, request, {
+          decision: 'blocked',
+          reason: `unanswered:${outcome.cause}`,
+          argsReplaced: false,
+        });
         return permissionBlock(request.toolName, SIDE_SESSION_APPROVAL_REASON, 'user');
       }
+      emitPermissionFlightEvent(input, request, {
+        decision: 'blocked',
+        reason: `unanswered:${outcome.cause}`,
+        argsReplaced: false,
+      });
       return this.confirmationUnavailable(input, request, {
         side_session: true,
         unanswered: outcome.cause,
@@ -467,6 +496,11 @@ export class LocalTurnPermissionGate {
         rewrite_applied: false,
         side_session: true,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: 'deny',
+        reason: approval,
+        argsReplaced: false,
+      });
       return permissionBlock(
         request.toolName,
         SIDE_SESSION_APPROVAL_REASON,
@@ -481,6 +515,11 @@ export class LocalTurnPermissionGate {
       approval_decision: approval,
       rewrite_applied: false,
       side_session: true,
+    });
+    emitPermissionFlightEvent(input, request, {
+      decision: 'allow',
+      reason: approval,
+      argsReplaced: false,
     });
     return undefined;
   }
@@ -507,19 +546,33 @@ export class LocalTurnPermissionGate {
         decision_source: 'policy',
         rewrite_applied: false,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: 'deny',
+        permissionMode: decision.mode,
+        reason: decision.reason,
+        argsReplaced: false,
+      });
       return permissionBlock(request.toolName, decision.reason, 'policy');
     }
     const approvalDecision = toApprovalDecision(decision, input.preToolPermission);
     if (!approvalDecision) {
       this.recordPermissionMark(input, request, permissionMarkFromCheckDecision(decision));
       applyExecutionPlan(input.toolContext, executionPlan);
+      const argsReplaced = Boolean(executionPlan?.transforms.length);
       this.logEnforcement(input, request, {
         policy_behavior: 'allow',
         gate_result: 'proceed',
         decision_source: 'policy',
-        rewrite_applied: Boolean(executionPlan?.transforms.length),
+        rewrite_applied: argsReplaced,
         execution_plan_present: Boolean(executionPlan),
         transform_count: executionPlan?.transforms.length ?? 0,
+      });
+      emitPermissionFlightEvent(input, request, {
+        decision: argsReplaced ? 'rewritten' : 'allow',
+        permissionMode: decision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: decision.reason,
+        argsReplaced,
       });
       return undefined;
     }
@@ -536,14 +589,22 @@ export class LocalTurnPermissionGate {
         }),
       );
       applyExecutionPlan(input.toolContext, executionPlan);
+      const argsReplaced = Boolean(executionPlan?.transforms.length);
       this.logEnforcement(input, request, {
         policy_behavior: 'ask',
         gate_result: 'proceed',
         decision_source: 'plugin_hook',
         approval_decision: 'allow',
-        rewrite_applied: Boolean(executionPlan?.transforms.length),
+        rewrite_applied: argsReplaced,
         execution_plan_present: Boolean(executionPlan),
         transform_count: executionPlan?.transforms.length ?? 0,
+      });
+      emitPermissionFlightEvent(input, request, {
+        decision: argsReplaced ? 'rewritten' : 'allow',
+        permissionMode: approvalDecision.permissionMode ?? approvalDecision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: input.preToolPermission?.reason?.trim() || 'plugin_hook',
+        argsReplaced,
       });
       return undefined;
     }
@@ -589,6 +650,13 @@ export class LocalTurnPermissionGate {
         decision_source: 'plugin_hook',
         rewrite_applied: false,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: 'deny',
+        permissionMode: approvalDecision.permissionMode ?? approvalDecision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: pluginBlock.reason,
+        argsReplaced: false,
+      });
       return pluginBlock;
     }
     if (pluginDecision.updatedPermissions?.length) {
@@ -609,6 +677,13 @@ export class LocalTurnPermissionGate {
           gate_result: 'blocked',
           decision_source: 'plugin_hook',
           rewrite_applied: false,
+        });
+        emitPermissionFlightEvent(input, request, {
+          decision: 'deny',
+          permissionMode: approvalDecision.permissionMode ?? approvalDecision.mode,
+          nativeDelete: executionPlan?.nativeDelete,
+          reason: mutationBlock.reason,
+          argsReplaced: false,
         });
         return mutationBlock;
       }
@@ -696,12 +771,20 @@ export class LocalTurnPermissionGate {
         decision_source: 'policy_recheck',
         rewrite_applied: false,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: 'deny',
+        permissionMode: policyDecision.mode,
+        reason: policyDecision.reason,
+        argsReplaced: Boolean(pluginDecision.updatedInput),
+      });
       return permissionBlock(request.toolName, policyDecision.reason, 'policy');
     }
     const approvalDecision = toApprovalDecision(policyDecision, input.preToolPermission);
     if (!approvalDecision) {
       this.recordPermissionMark(input, request, permissionMarkFromCheckDecision(policyDecision));
       applyExecutionPlan(input.toolContext, executionPlan);
+      const argsReplaced =
+        Boolean(executionPlan?.transforms.length) || Boolean(pluginDecision.updatedInput);
       this.logEnforcement(input, request, {
         policy_behavior: 'allow',
         gate_result: 'proceed',
@@ -709,6 +792,13 @@ export class LocalTurnPermissionGate {
         rewrite_applied: Boolean(executionPlan?.transforms.length),
         execution_plan_present: Boolean(executionPlan),
         transform_count: executionPlan?.transforms.length ?? 0,
+      });
+      emitPermissionFlightEvent(input, request, {
+        decision: argsReplaced ? 'rewritten' : 'allow',
+        permissionMode: policyDecision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: policyDecision.reason,
+        argsReplaced,
       });
       return undefined;
     }
@@ -741,6 +831,8 @@ export class LocalTurnPermissionGate {
         }),
       );
       applyExecutionPlan(input.toolContext, executionPlan);
+      const argsReplaced =
+        Boolean(executionPlan?.transforms.length) || Boolean(pluginDecision.updatedInput);
       this.logEnforcement(input, request, {
         policy_behavior: 'ask',
         gate_result: 'proceed',
@@ -750,10 +842,23 @@ export class LocalTurnPermissionGate {
         execution_plan_present: Boolean(executionPlan),
         transform_count: executionPlan?.transforms.length ?? 0,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: argsReplaced ? 'rewritten' : 'allow',
+        permissionMode: decision.permissionMode ?? decision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: pluginDecision.reason?.trim() || 'plugin_hook',
+        argsReplaced,
+      });
       return undefined;
     }
     const miniAppBlock = await this.resolveMiniAppApproval(input, request);
     if (miniAppBlock) return miniAppBlock;
+    emitPermissionFlightEvent(input, request, {
+      decision: 'ask',
+      permissionMode: decision.permissionMode ?? decision.mode,
+      nativeDelete: executionPlan?.nativeDelete,
+      reason: decision.reason,
+    });
     const outcome = await this.requestApprovalOutcome(input, request, decision);
     if (outcome.kind === 'unanswered') {
       // §4: no answer ever arrived — a host that cannot prompt, or a failed
@@ -777,8 +882,22 @@ export class LocalTurnPermissionGate {
           unanswered: outcome.cause,
           rewrite_applied: false,
         });
+        emitPermissionFlightEvent(input, request, {
+          decision: 'blocked',
+          permissionMode: decision.permissionMode ?? decision.mode,
+          nativeDelete: executionPlan?.nativeDelete,
+          reason: `unanswered:${outcome.cause}`,
+          argsReplaced: false,
+        });
         return permissionBlock(request.toolName, decision.reason, 'user');
       }
+      emitPermissionFlightEvent(input, request, {
+        decision: 'blocked',
+        permissionMode: decision.permissionMode ?? decision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: `unanswered:${outcome.cause}`,
+        argsReplaced: false,
+      });
       return this.confirmationUnavailable(input, request, { unanswered: outcome.cause });
     }
     const approval = outcome.reply;
@@ -800,6 +919,13 @@ export class LocalTurnPermissionGate {
         approval_decision: approval,
         rewrite_applied: false,
       });
+      emitPermissionFlightEvent(input, request, {
+        decision: 'deny',
+        permissionMode: decision.permissionMode ?? decision.mode,
+        nativeDelete: executionPlan?.nativeDelete,
+        reason: approval,
+        argsReplaced: false,
+      });
       return permissionBlock(
         request.toolName,
         decision.reason,
@@ -818,6 +944,8 @@ export class LocalTurnPermissionGate {
       }),
     );
     applyExecutionPlan(input.toolContext, executionPlan);
+    const argsReplaced =
+      Boolean(executionPlan?.transforms.length) || Boolean(pluginDecision.updatedInput);
     this.logEnforcement(input, request, {
       policy_behavior: 'ask',
       gate_result: 'proceed',
@@ -826,6 +954,13 @@ export class LocalTurnPermissionGate {
       rewrite_applied: Boolean(executionPlan?.transforms.length),
       execution_plan_present: Boolean(executionPlan),
       transform_count: executionPlan?.transforms.length ?? 0,
+    });
+    emitPermissionFlightEvent(input, request, {
+      decision: argsReplaced ? 'rewritten' : 'allow',
+      permissionMode: decision.permissionMode ?? decision.mode,
+      nativeDelete: executionPlan?.nativeDelete,
+      reason: approval,
+      argsReplaced,
     });
     return undefined;
   }
@@ -850,6 +985,11 @@ export class LocalTurnPermissionGate {
       approval_decision: 'deny',
       rewrite_applied: false,
       miniapp_denied: true,
+    });
+    emitPermissionFlightEvent(input, request, {
+      decision: 'deny',
+      reason: 'miniapp_denied',
+      argsReplaced: false,
     });
     return permissionBlock(
       request.toolName,
@@ -880,6 +1020,11 @@ export class LocalTurnPermissionGate {
       decision_source: 'policy',
       rewrite_applied: false,
       miniapp_denied: true,
+    });
+    emitPermissionFlightEvent(input, request, {
+      decision: 'blocked',
+      reason: 'miniapp_lookup_failed',
+      argsReplaced: false,
     });
     return permissionBlock(
       request.toolName,
@@ -1433,4 +1578,46 @@ function readMutableRecord(value: unknown): Record<string, unknown> {
 
 function boundedPermissionError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 1_024);
+}
+
+function emitPermissionFlightEvent(
+  input: Pick<
+    BeforeToolCallInput,
+    'sessionId' | 'turnId' | 'toolContext' | 'planMode' | 'trustedExactWritePaths'
+  >,
+  request: PermissionToolRequest,
+  payload: {
+    readonly decision: 'allow' | 'ask' | 'deny' | 'rewritten' | 'blocked';
+    readonly permissionMode?: string;
+    readonly nativeDelete?: boolean;
+    readonly reason?: string;
+    readonly argsReplaced?: boolean;
+  },
+): void {
+  if (!isFlightRecorderEnabled()) return;
+  const parentToolCallId = input.toolContext.parentToolCallId;
+  const planMode =
+    input.planMode !== undefined
+      ? input.planMode
+      : input.trustedExactWritePaths && input.trustedExactWritePaths.length > 0
+        ? true
+        : undefined;
+  recordFlightEvent(
+    'tool.permission',
+    {
+      route: parentToolCallId ? 'ptc_child' : 'direct',
+      toolName: request.toolName,
+      toolCallId: request.toolCallId,
+      ...(parentToolCallId ? { parentToolCallId } : {}),
+      decision: payload.decision,
+      ...(payload.permissionMode !== undefined ? { permissionMode: payload.permissionMode } : {}),
+      ...(planMode !== undefined ? { planMode } : {}),
+      ...(payload.nativeDelete !== undefined ? { nativeDelete: payload.nativeDelete } : {}),
+      ...(payload.reason !== undefined && payload.reason.length > 0
+        ? { reason: payload.reason }
+        : {}),
+      ...(payload.argsReplaced !== undefined ? { argsReplaced: payload.argsReplaced } : {}),
+    },
+    { sessionId: input.sessionId, turnId: input.turnId },
+  );
 }

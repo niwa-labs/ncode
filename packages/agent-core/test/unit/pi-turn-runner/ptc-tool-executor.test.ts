@@ -1,4 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { _initFlightRecorderForTests } from '@mavis/logging';
 import { Agent, type AgentEvent, type StreamFn } from '@earendil-works/pi-agent-core';
 import {
   createAssistantMessageEventStream,
@@ -1016,6 +1020,180 @@ describe('PtcToolExecutor & PiTurnRunner PTC lifecycle', () => {
       expect(childOutcome.error?.code).toBe('PTC_OUTCOME_UNKNOWN');
     } finally {
       process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('emits tool.dispatch, tool.permission, and tool.outcome Flight Recorder events for PTC children', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mavis-ptc-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      const readTool: RuntimeTool = {
+        def: {
+          name: 'read',
+          description: 'Read a file.',
+          schema: Type.Object({ path: Type.String() }),
+        },
+        impl: {
+          execute: async (_ctx, input) => ({
+            tool_name: 'read',
+            text: `content:${(input as { path: string }).path}`,
+            content: [{ type: 'text', text: `content:${(input as { path: string }).path}` }],
+          }),
+        },
+        source: 'builtin',
+      };
+      const writeTool: RuntimeTool = {
+        def: {
+          name: 'write',
+          description: 'Write a file.',
+          schema: Type.Object({ path: Type.String(), content: Type.String() }),
+        },
+        impl: {
+          execute: async () => ({
+            tool_name: 'write',
+            text: 'written',
+            content: [{ type: 'text', text: 'written' }],
+          }),
+        },
+        source: 'builtin',
+      };
+
+      const parentMsg = assistant(
+        [toolCallBlock('rc-flight', 'run_code', { code: 'x' })],
+        'toolUse',
+      );
+      const agent = new Agent({
+        initialState: {
+          systemPrompt: 'sys',
+          model,
+          thinkingLevel: 'off',
+          tools: [],
+          messages: [parentMsg],
+        },
+        beforeToolCall: async (ctx) => {
+          if (ctx.toolCall.name === 'write') {
+            return { block: true, reason: 'Plan mode is read-only' };
+          }
+          if (ctx.toolCall.name === 'read') {
+            ctx.args = { path: 'rewritten.txt' };
+          }
+          return undefined;
+        },
+      });
+      const turn = {
+        input: {
+          sessionId: 'ses-ptc-flight',
+          turnId: 'turn-ptc-flight',
+          toolConfig: {
+            ptcTools: [readTool, writeTool],
+            context: { sessionId: 'ses-ptc-flight', turnId: 'turn-ptc-flight' },
+          },
+        },
+        bridge: { getActiveAssistantMessageId: () => 'msg-1' },
+        activeResumedToolCallIds: new Set(['rc-flight']),
+      } as unknown as Parameters<typeof createPtcToolExecutor>[0]['turn'];
+
+      const executor = createPtcToolExecutor({
+        agent,
+        turn,
+        nowMs: Date.now,
+        emit: async () => undefined,
+      });
+
+      const readOutcome = await executor.execute({
+        parentToolCallId: 'rc-flight',
+        toolCallId: 'rc-flight/1',
+        toolName: 'read',
+        args: { path: 'orig.txt' },
+      });
+      const writeOutcome = await executor.execute({
+        parentToolCallId: 'rc-flight',
+        toolCallId: 'rc-flight/2',
+        toolName: 'write',
+        args: { path: 'blocked.txt', content: 'hi' },
+      });
+
+      expect(readOutcome.isError).toBe(false);
+      expect(writeOutcome.isError).toBe(true);
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              kind: string;
+              sessionId?: string;
+              turnId?: string;
+              data: Record<string, unknown>;
+            },
+        );
+
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool.dispatch',
+          sessionId: 'ses-ptc-flight',
+          turnId: 'turn-ptc-flight',
+          data: {
+            route: 'ptc_child',
+            toolName: 'read',
+            toolCallId: 'rc-flight/1',
+            parentToolCallId: 'rc-flight',
+            argsKeys: ['path'],
+          },
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool.outcome',
+          sessionId: 'ses-ptc-flight',
+          turnId: 'turn-ptc-flight',
+          data: expect.objectContaining({
+            route: 'ptc_child',
+            toolName: 'read',
+            toolCallId: 'rc-flight/1',
+            parentToolCallId: 'rc-flight',
+            argsKeys: ['path'],
+            argsReplaced: true,
+            isError: false,
+            stopsAgent: false,
+          }),
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool.permission',
+          sessionId: 'ses-ptc-flight',
+          turnId: 'turn-ptc-flight',
+          data: expect.objectContaining({
+            route: 'ptc_child',
+            toolName: 'write',
+            toolCallId: 'rc-flight/2',
+            parentToolCallId: 'rc-flight',
+            decision: 'blocked',
+            reason: 'Plan mode is read-only',
+          }),
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool.outcome',
+          sessionId: 'ses-ptc-flight',
+          turnId: 'turn-ptc-flight',
+          data: expect.objectContaining({
+            route: 'ptc_child',
+            toolName: 'write',
+            toolCallId: 'rc-flight/2',
+            parentToolCallId: 'rc-flight',
+            isError: true,
+            stopsAgent: false,
+          }),
+        }),
+      );
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

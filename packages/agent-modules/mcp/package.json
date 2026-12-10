@@ -36,6 +36,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-mcp": "workspace:*",
+    "@mavis/logging": "workspace:^",
     "@mavis/shared": "workspace:^",
     "proper-lockfile": "^4"
   },

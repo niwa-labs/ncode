@@ -448,6 +448,7 @@ export function createTuiApplicationSurface(options: {
 }) {
   const { welcome, updateNotice, status, activity, composer, interaction, followUp, goal, tasks } =
     options.widgets;
+  let surfaceHost: TuiSurfaceHost | undefined;
   const layout = new TuiChatLayout(
     options.terminal,
     {
@@ -470,10 +471,24 @@ export function createTuiApplicationSurface(options: {
       tasks,
       composer,
       status,
+      activeOverlay: () => {
+        const activeSurface = surfaceHost?.getActiveSurface();
+        if (activeSurface && activeSurface.kind === 'feature') return activeSurface.id;
+        return interaction.isActive() ? 'interaction' : null;
+      },
+      streaming: () => Boolean(options.liveRunId()),
+      flightMeta: () => {
+        const snapshot = options.controller.snapshot();
+        const sessionId = snapshot.session?.sessionId;
+        const turnId = options.liveRunId(snapshot);
+        return sessionId || turnId
+          ? { ...(sessionId ? { sessionId } : {}), ...(turnId ? { turnId } : {}) }
+          : undefined;
+      },
     },
     () => (options.mode() === 'fullscreen' ? 'fixed' : 'document'),
   );
-  const surfaceHost = new TuiSurfaceHost({
+  surfaceHost = new TuiSurfaceHost({
     chat: {
       component: layout,
       focus: options.editor,

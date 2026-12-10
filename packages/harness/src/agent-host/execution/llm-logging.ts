@@ -4,7 +4,7 @@ import {
   type PiLLMRequestFailureInfo,
   type PiOnLlmCallPreparedHook,
 } from '@mavis/agent-core/pi-turn-runner';
-import { createLogger, traffic } from '@mavis/logging';
+import { createLogger, isFlightRecorderEnabled, recordFlightEvent, traffic } from '@mavis/logging';
 
 /**
  * mcode:llm seam (spec §4): request, first token, completion and failure
@@ -82,6 +82,24 @@ export function createTurnLlmCallObservation(input: {
       tools: prepared.tools,
       messages: prepared.messages,
     });
+    if (isFlightRecorderEnabled()) {
+      recordFlightEvent(
+        'llm.request',
+        {
+          model: prepared.model.id,
+          provider: prepared.model.provider,
+          api: prepared.model.api,
+          phase: prepared.phase,
+          scope: prepared.scope,
+          thinkingLevel: prepared.thinkingLevel,
+          messageCount: messages,
+          toolCount: tools,
+          imageCount: countMessageImages(prepared.messages),
+          ...(prepared.maxTokens !== undefined ? { maxTokens: prepared.maxTokens } : {}),
+        },
+        { sessionId: input.sessionId, turnId: input.turnId },
+      );
+    }
   };
 
   const afterLlmCall: PiAfterLlmCallHook = ({ message }) => {
@@ -126,6 +144,28 @@ export function createTurnLlmCallObservation(input: {
       ...(usage ? { usage } : {}),
       message,
     });
+    if (isFlightRecorderEnabled()) {
+      recordFlightEvent(
+        'llm.response',
+        {
+          model: message.model,
+          provider: message.provider,
+          stopReason: message.stopReason,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(latencyMs !== undefined ? { latencyMs } : {}),
+          ...(usage
+            ? {
+                usageInput: usage.input,
+                usageOutput: usage.output,
+                usageCacheRead: usage.cacheRead,
+                usageCacheWrite: usage.cacheWrite,
+              }
+            : {}),
+          isError: message.stopReason === 'error',
+        },
+        { sessionId: input.sessionId, turnId: input.turnId },
+      );
+    }
     return undefined;
   };
 
@@ -208,4 +248,24 @@ function estimateJsonBytes(value: unknown, depth = 0): number {
     total += estimateJsonBytes(item, depth + 1);
   }
   return total;
+}
+
+function countMessageImages(messages: readonly unknown[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue;
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        ((block as { type?: unknown }).type === 'image' ||
+          (block as { type?: unknown }).type === 'image_url')
+      ) {
+        count += 1;
+      }
+    }
+  }
+  return count;
 }

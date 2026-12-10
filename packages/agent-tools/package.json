@@ -117,6 +117,7 @@
     "@mavis/background-task": "workspace:^",
     "@mavis/cas": "workspace:*",
     "@mavis/context-manager": "workspace:^",
+    "@mavis/logging": "workspace:^",
     "@mavis/plugin-hooks": "workspace:^",
     "@mavis/protocol": "workspace:^",
     "@mavis/shared": "workspace:^",

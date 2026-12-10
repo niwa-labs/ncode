@@ -1,4 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { _initFlightRecorderForTests } from '@mavis/logging';
 
 import {
   DurableCanonicalHistoryStore,
@@ -103,4 +107,69 @@ describe('DurableCanonicalHistoryStore.settleTurnTail', () => {
       expect(settleTurnTail).not.toHaveBeenCalled();
     },
   );
+
+  it('emits turn.settlement Flight Recorder events for accepted and rejected settlements', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mavis-settlement-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      const { store } = createStore();
+      await store.settleTurnTail({
+        kind: 'settle-turn-tail',
+        sessionId: 'session-flight',
+        turnId: 'turn-flight-1',
+        mode: 'network',
+        approvedContent: '',
+        operation: {
+          id: 'agent-host:turn-flight-1:history:network-reconcile',
+          kind: 'network-reconcile',
+          variant: 'network',
+        },
+      });
+      expect(() =>
+        store.settleTurnTail({
+          kind: 'settle-turn-tail',
+          sessionId: 'session-flight',
+          turnId: 'turn-flight-2',
+          mode: 'safety',
+          approvedContent: '',
+          operation: {
+            id: 'agent-host:turn-flight-2:history:network-reconcile',
+            kind: 'network-reconcile',
+          },
+        }),
+      ).toThrowError('Turn history settlement operation is invalid.');
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              kind: string;
+              sessionId?: string;
+              turnId?: string;
+              data: Record<string, unknown>;
+            },
+        )
+        .filter((ev) => ev.kind === 'turn.settlement');
+
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({
+        kind: 'turn.settlement',
+        sessionId: 'session-flight',
+        turnId: 'turn-flight-1',
+        data: { mode: 'network', variant: 'network', accepted: true },
+      });
+      expect(events[1]).toMatchObject({
+        kind: 'turn.settlement',
+        sessionId: 'session-flight',
+        turnId: 'turn-flight-2',
+        data: { mode: 'safety', accepted: false, reason: 'invalid_settlement_operation' },
+      });
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

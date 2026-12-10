@@ -102,8 +102,8 @@ export function safeStringify(value: unknown, opts: SafeStringifyOptions = {}): 
     if (ty === 'string') {
       const s = v as string;
       const replaced = opts.transformString ? opts.transformString(s) : s;
-      if (replaced !== s) return write(replaced);
-      return JSON.stringify(s);
+      if (typeof replaced === 'string') return JSON.stringify(replaced);
+      return write(replaced);
     }
     if (ty === 'number') return Number.isFinite(v as number) ? String(v) : 'null';
     if (ty === 'boolean') return String(v);

@@ -18,6 +18,7 @@
  */
 import type { AuthProvider, McpFetch, McpTransport, StreamableHttpTransportOptions } from '@earendil-works/pi-mcp';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type { HttpTransportConfig, SseTransportConfig } from '../types.js';
 import {
   createStandaloneSseLimitedFetch,
@@ -121,11 +122,33 @@ function protectConfiguredHeadersOnRedirect(
         throw error;
       }
       const headers = new Headers(request.headers);
-      if (nextUrl.origin !== currentUrl.origin || nextUrl.origin !== serverUrl.origin) {
-        for (const name of protectedNames) headers.delete(name);
+      const crossOrigin =
+        nextUrl.origin !== currentUrl.origin || nextUrl.origin !== serverUrl.origin;
+      const strippedHeaders: string[] = [];
+      if (crossOrigin) {
+        for (const name of protectedNames) {
+          if (headers.has(name)) {
+            headers.delete(name);
+            strippedHeaders.push(name);
+          }
+        }
       }
+      const methodBefore = request.method.toUpperCase();
       await cancelResponseBody(response);
       const nextInit = redirectedRequestInit(redirectSource, response.status, headers);
+      const methodAfter = (nextInit.method ?? request.method).toUpperCase();
+      if (isFlightRecorderEnabled()) {
+        recordFlightEvent('mcp.redirect', {
+          hop: redirects + 1,
+          status: response.status,
+          crossOrigin,
+          fromOrigin: currentUrl.origin,
+          toOrigin: nextUrl.origin,
+          strippedHeaders,
+          methodBefore,
+          methodAfter,
+        });
+      }
       if (!('body' in nextInit) || nextInit.body === undefined) {
         await releaseUnusedRequestBodies(request, redirectSource);
       } else {

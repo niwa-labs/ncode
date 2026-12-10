@@ -1,5 +1,8 @@
 import type { PiLlmCallPreparedHookInput } from '@mavis/agent-core/pi-turn-runner';
 import { Buffer } from 'node:buffer';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const loggingCalls = vi.hoisted(() => {
@@ -7,23 +10,28 @@ const loggingCalls = vi.hoisted(() => {
   return { debugEvents };
 });
 
-vi.mock('@mavis/logging', () => ({
-  createLogger: () => ({
-    trace: () => undefined,
-    debug: (msg: string, fields?: Record<string, unknown>) => {
-      loggingCalls.debugEvents.push({ msg, fields: fields ?? {} });
-    },
-    info: () => undefined,
-    warn: () => undefined,
-    error: () => undefined,
-    child: () => {
-      throw new Error('child() is not used by llm-logging');
-    },
-    enabled: (level: string) => level === 'debug',
-  }),
-  traffic: () => undefined,
-}));
+vi.mock('@mavis/logging', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@mavis/logging')>();
+  return {
+    ...actual,
+    createLogger: () => ({
+      trace: () => undefined,
+      debug: (msg: string, fields?: Record<string, unknown>) => {
+        loggingCalls.debugEvents.push({ msg, fields: fields ?? {} });
+      },
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      child: () => {
+        throw new Error('child() is not used by llm-logging');
+      },
+      enabled: (level: string) => level === 'debug',
+    }),
+    traffic: () => undefined,
+  };
+});
 
+import { _initFlightRecorderForTests } from '@mavis/logging';
 import { createTurnLlmCallObservation } from './llm-logging.js';
 
 /** A message record as the provider sees it: every string except the internal
@@ -146,5 +154,95 @@ describe('createTurnLlmCallObservation bytes metric', () => {
     expect(request?.fields['bytes']).toBeGreaterThan(
       Buffer.byteLength('provider-visible argument payload'),
     );
+  });
+
+  it('emits llm.request with imageCount and llm.response via Flight Recorder when enabled', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mavis-llm-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      const messages = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'check images' },
+            { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+          ],
+          timestamp: 1,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'tc-1',
+          toolName: 'read',
+          content: [{ type: 'image', data: 'd29ybGQ=', mimeType: 'image/png' }],
+          timestamp: 2,
+        },
+      ];
+      const observation = createTurnLlmCallObservation({
+        sessionId: 'ses-llm',
+        turnId: 'turn-llm',
+      });
+      observation.onLlmCallPrepared(preparedInput(messages));
+      observation.afterLlmCall({
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'minimax-m2.7',
+          stopReason: 'stop',
+          usage: {
+            input: 100,
+            output: 20,
+            cacheRead: 50,
+            cacheWrite: 10,
+            totalTokens: 180,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: 3,
+        },
+      } as Parameters<typeof observation.afterLlmCall>[0]);
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              kind: string;
+              sessionId?: string;
+              turnId?: string;
+              data: Record<string, unknown>;
+            },
+        );
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({
+        kind: 'llm.request',
+        sessionId: 'ses-llm',
+        turnId: 'turn-llm',
+        data: expect.objectContaining({
+          messageCount: 2,
+          imageCount: 2,
+        }),
+      });
+      expect(events[1]).toMatchObject({
+        kind: 'llm.response',
+        sessionId: 'ses-llm',
+        turnId: 'turn-llm',
+        data: expect.objectContaining({
+          model: 'minimax-m2.7',
+          provider: 'minimax',
+          stopReason: 'stop',
+          usageInput: 100,
+          usageOutput: 20,
+          usageCacheRead: 50,
+          usageCacheWrite: 10,
+          isError: false,
+        }),
+      });
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

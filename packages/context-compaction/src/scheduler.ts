@@ -44,7 +44,7 @@ import { createHash } from 'node:crypto';
  * @module
  */
 
-import { createLogger } from '@mavis/logging';
+import { createLogger, isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 
 import { compact } from './compact.js';
 import { createWriterGate, type WriterGate } from './gate.js';
@@ -397,6 +397,28 @@ export function createBackgroundCompactionScheduler(
     });
   }
 
+  function currentTokenRatio(): number | undefined {
+    if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return undefined;
+    return usage().tokens / budgets.tokenBudget;
+  }
+
+  function recordCompactionFlight(payload: {
+    readonly phase: 'trigger' | 'prepare' | 'install' | 'fallback' | 'skip' | 'decline';
+    readonly ratio?: number;
+    readonly strategy?: string;
+    readonly reusedPrepared?: boolean;
+    readonly reason?: string;
+  }): void {
+    if (!isFlightRecorderEnabled()) return;
+    recordFlightEvent('compaction.decision', {
+      phase: payload.phase,
+      ...(payload.ratio !== undefined ? { ratio: payload.ratio } : {}),
+      ...(payload.strategy !== undefined ? { strategy: payload.strategy } : {}),
+      ...(payload.reusedPrepared !== undefined ? { reusedPrepared: payload.reusedPrepared } : {}),
+      ...(payload.reason !== undefined ? { reason: payload.reason } : {}),
+    });
+  }
+
   function progress(stage: CompactionProgressStage): void {
     try { options.onProgress?.(stage); } catch { /* Observation cannot change compaction. */ }
   }
@@ -421,11 +443,18 @@ export function createBackgroundCompactionScheduler(
       return !current || current.id !== source.id || sourceDigest(current) !== source.digest;
     }))) {
       log.info('discarding stale ready compaction', { entryId: ready.outcome.entryId });
+      recordCompactionFlight({
+        phase: 'decline',
+        ratio: currentTokenRatio(),
+        strategy: 'background',
+        reason: 'stale_ready_compaction',
+      });
       await options.readyStore?.clear();
       ready = undefined;
     }
     const attempt = currentAppendAttempt();
     let outcome: CompactionOutcome | null = null;
+    let reusedPrepared = false;
     // Phase 1 — the cut: a held summary is adopted, otherwise one is planned
     // over the current log. A cut prepared for the background line can be too
     // shallow for the admission about to install it (live 2026-11-29; see
@@ -440,6 +469,7 @@ export function createBackgroundCompactionScheduler(
         const appendedTokens = tokensAppendedSince(session.entries, held.source.length);
         if (!tooShallowForAdmission(held.outcome, appendedTokens)) {
           outcome = held.outcome;
+          reusedPrepared = true;
           break;
         }
         logDeclinedCut(held.outcome, appendedTokens);
@@ -478,6 +508,11 @@ export function createBackgroundCompactionScheduler(
         const candidate: ReadyCompaction = { version: 1, outcome, source, identity };
         ready = (await options.readyStore.save(candidate)) ?? candidate;
         log.info('compaction ready; installation deferred until admission', { entryId: outcome.entryId });
+        recordCompactionFlight({
+          phase: 'prepare',
+          ratio: currentTokenRatio(),
+          strategy: outcome.deterministic ? 'deterministic' : 'llm',
+        });
         return null;
       }
       const appendedTokens = tokensAppendedSince(session.entries, entries.length);
@@ -506,6 +541,12 @@ export function createBackgroundCompactionScheduler(
       return session.append(drafts, ready?.requestIds ? { ...(attempt ?? { generation: 0, identity }), requestIds: ready.requestIds } : attempt);
     });
     progress('installed');
+    recordCompactionFlight({
+      phase: 'install',
+      ratio: currentTokenRatio(),
+      strategy: outcome.deterministic ? 'deterministic' : 'llm',
+      reusedPrepared,
+    });
     if (ready) {
       // Commit already happened. A failed cache cleanup must not turn it into
       // a failed install; replay rejects this candidate against the new prefix.
@@ -691,6 +732,12 @@ export function createBackgroundCompactionScheduler(
       appended_tokens: appendedTokens,
       blocking_target: blockingRatio * budgets.tokenBudget,
     });
+    recordCompactionFlight({
+      phase: 'decline',
+      ratio: currentTokenRatio(),
+      strategy: 'background',
+      reason: 'too_shallow_for_admission',
+    });
   }
 
   function evaluate(): TriggerEvaluation {
@@ -730,6 +777,11 @@ export function createBackgroundCompactionScheduler(
     // turn must not drown while the LLM summarizer is paused. At the
     // background level the crossing is honestly skipped and named.
     if (ready && evaluation.level === 'background') {
+      recordCompactionFlight({
+        phase: 'skip',
+        ratio: evaluation.reasons[0]?.ratio ?? currentTokenRatio(),
+        reason: 'summary-ready',
+      });
       return { evaluation, level: evaluation.level, job: null, started: false, skippedReason: 'summary-ready' };
     }
     if (breaker.open) {
@@ -737,6 +789,12 @@ export function createBackgroundCompactionScheduler(
         log.info('blocking compaction triggered (deterministic fallback; breaker open)', {
           event: 'context_compaction_blocking_fallback',
           tokens: usage().tokens,
+        });
+        recordCompactionFlight({
+          phase: 'fallback',
+          ratio: evaluation.reasons[0]?.ratio ?? currentTokenRatio(),
+          strategy: 'deterministic',
+          reason: 'breaker-open',
         });
         return {
           evaluation,
@@ -748,6 +806,11 @@ export function createBackgroundCompactionScheduler(
       log.debug('compaction trigger suppressed: breaker open', {
         event: 'context_compaction_breaker_open',
         consecutive_failures: breaker.consecutiveFailures,
+      });
+      recordCompactionFlight({
+        phase: 'skip',
+        ratio: evaluation.reasons[0]?.ratio ?? currentTokenRatio(),
+        reason: 'breaker-open',
       });
       return {
         evaluation,
@@ -762,6 +825,11 @@ export function createBackgroundCompactionScheduler(
     const attemptKey = currentAttemptKey();
     if (lastFailure !== undefined && lastFailure.attemptKey === attemptKey) {
       if (lastFailure.retrySameSnapshot === 'never') {
+        recordCompactionFlight({
+          phase: 'skip',
+          ratio: evaluation.reasons[0]?.ratio ?? currentTokenRatio(),
+          reason: 'attempt-deduplicated',
+        });
         return {
           evaluation,
           level: evaluation.level,
@@ -776,6 +844,11 @@ export function createBackgroundCompactionScheduler(
         nextRetryAtMs !== undefined &&
         now() < nextRetryAtMs
       ) {
+        recordCompactionFlight({
+          phase: 'skip',
+          ratio: evaluation.reasons[0]?.ratio ?? currentTokenRatio(),
+          reason: 'transient-backoff',
+        });
         return {
           evaluation,
           level: evaluation.level,
@@ -792,6 +865,12 @@ export function createBackgroundCompactionScheduler(
       tokens,
       bytes,
       reasons: evaluation.reasons.length,
+    });
+    recordCompactionFlight({
+      phase: 'trigger',
+      ratio: evaluation.reasons[0]?.ratio ?? currentTokenRatio(),
+      strategy: evaluation.level === 'background' ? 'background' : 'blocking',
+      reason: evaluation.reasons[0]?.axis ?? evaluation.level,
     });
     return { evaluation, level: evaluation.level, job, started: true };
   }
@@ -847,9 +926,20 @@ export function createBackgroundCompactionScheduler(
       log.info('blocking compaction runs the deterministic fallback (breaker open)', {
         event: 'context_compaction_blocking_fallback',
       });
+      recordCompactionFlight({
+        phase: 'fallback',
+        ratio: currentTokenRatio(),
+        strategy: 'deterministic',
+        reason: 'breaker-open',
+      });
       return startJob({ ...input, deterministic: true });
     }
     input?.onJobStart?.();
+    recordCompactionFlight({
+      phase: 'trigger',
+      ratio: currentTokenRatio(),
+      strategy: input?.force ? 'manual' : 'blocking',
+    });
     return startJob(input);
   }
 

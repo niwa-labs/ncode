@@ -33,7 +33,11 @@
  *   with a started renderer (rebuilt by #416).
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { _initFlightRecorderForTests } from '@mavis/logging';
 import {
   CURSOR_MARKER,
   TuiMainScreen,
@@ -633,6 +637,160 @@ describe("transcript cache and long mutable blocks", () => {
     for (let i = 0; i < 100; i++) {
       expect(terminal.getScrollBuffer().filter((line) =>
         line.includes(`SCROLL_ROW_${String(i).padStart(3, "0")}`))).toHaveLength(1);
+    }
+  });
+});
+
+describe('Flight Recorder tui.state deduplication', () => {
+  it('deduplicates repeated renders with unchanged state and emits only on meaningful state transitions', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mavis-tui-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      let cols = 80;
+      let rows = 24;
+      let surface: 'welcome' | 'conversation' = 'welcome';
+      let mode: 'document' | 'fixed' = 'document';
+      let streaming = false;
+      let suggestion: string | undefined;
+      let overlay: string | null = null;
+      let spinnerFrame = 0;
+
+      const terminal = {
+        get columns() {
+          return cols;
+        },
+        get rows() {
+          return rows;
+        },
+      } as unknown as ConstructorParameters<typeof TuiChatLayout>[0];
+
+      const staticComponent = (text: string): Component => ({
+        render: () => [text],
+        invalidate: () => undefined,
+      });
+
+      const composerComponent = {
+        render: () => ['composer'],
+        invalidate: () => undefined,
+        visiblePromptSuggestion: () => suggestion,
+      };
+
+      const layout = new TuiChatLayout(
+        terminal,
+        {
+          surface: () => surface,
+          welcome: staticComponent('welcome'),
+          transcript: staticComponent('transcript'),
+          interaction: {
+            render: () => [],
+            invalidate: () => undefined,
+            isActive: () => overlay !== null,
+          } as Component,
+          activity: {
+            render: () => [`spinner-${spinnerFrame}`],
+            invalidate: () => undefined,
+          },
+          followUp: staticComponent(''),
+          composer: composerComponent,
+          status: staticComponent('status'),
+          activeOverlay: () => overlay,
+          streaming: () => streaming,
+          flightMeta: () => ({ sessionId: 'ses-tui', turnId: streaming ? 'turn-tui' : undefined }),
+        },
+        () => mode,
+      );
+
+      // 1. Initial welcome frame + 5 identical spinner ticks must emit ONLY 1 tui.state event.
+      for (let tick = 0; tick < 6; tick += 1) {
+        spinnerFrame = tick;
+        layout.render(cols);
+      }
+
+      // 2. Switch surface to conversation + start streaming -> 2nd event.
+      surface = 'conversation';
+      streaming = true;
+      layout.render(cols);
+      spinnerFrame += 1;
+      layout.render(cols);
+
+      // 3. Resize terminal 80x24 -> 60x20 -> 3rd event.
+      cols = 60;
+      rows = 20;
+      layout.render(cols);
+
+      // 4. Stop streaming + show prompt suggestion -> 4th event.
+      streaming = false;
+      suggestion = 'Follow up?';
+      layout.render(cols);
+
+      // 5. Open overlay + switch to fullscreen -> 5th event (and repeated fullscreen renders deduplicate).
+      overlay = 'settings';
+      mode = 'fixed';
+      layout.fullscreenLayoutRoot.render(cols);
+      spinnerFrame += 1;
+      layout.fullscreenLayoutRoot.render(cols);
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              kind: string;
+              sessionId?: string;
+              turnId?: string;
+              data: Record<string, unknown>;
+            },
+        )
+        .filter((ev) => ev.kind === 'tui.state');
+
+      expect(events).toHaveLength(5);
+      expect(events[0]?.data).toEqual({
+        mode: 'regular',
+        cols: 80,
+        rows: 24,
+        surface: 'welcome',
+        hasPromptSuggestion: false,
+        activeOverlay: null,
+        heldRowCount: 0,
+        streaming: false,
+      });
+      expect(events[1]?.data).toEqual({
+        mode: 'regular',
+        cols: 80,
+        rows: 24,
+        surface: 'conversation',
+        hasPromptSuggestion: false,
+        activeOverlay: null,
+        heldRowCount: 0,
+        streaming: true,
+      });
+      expect(events[2]?.data).toMatchObject({
+        mode: 'regular',
+        cols: 60,
+        rows: 20,
+        surface: 'conversation',
+        streaming: true,
+      });
+      expect(events[3]?.data).toMatchObject({
+        mode: 'regular',
+        cols: 60,
+        rows: 20,
+        hasPromptSuggestion: true,
+        streaming: false,
+      });
+      expect(events[4]?.data).toMatchObject({
+        mode: 'fullscreen',
+        cols: 60,
+        rows: 20,
+        activeOverlay: 'settings',
+        hasPromptSuggestion: true,
+        streaming: false,
+      });
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

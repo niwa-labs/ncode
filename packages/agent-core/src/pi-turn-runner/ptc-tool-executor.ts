@@ -10,6 +10,7 @@ import {
   type RunToolCallOptions,
 } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import {
   readToolRejectionReason,
   type ProgrammaticToolResult,
@@ -268,6 +269,12 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
       let afterHookThrew = false;
       let afterErrorOrigin: 'tool' | 'hook' | undefined;
       let admittedArgs: unknown = { ...request.args };
+      let argsReplaced = false;
+      const dispatchStartedAtMs = options.nowMs();
+      const flightMeta = {
+        sessionId: options.turn.input.sessionId,
+        turnId: options.turn.input.turnId,
+      };
 
       let startAcknowledged = false;
       let terminalEmissionAttempted = false;
@@ -286,6 +293,20 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
         parentToolCallId: request.parentToolCallId,
       };
 
+      if (isFlightRecorderEnabled()) {
+        recordFlightEvent(
+          'tool.dispatch',
+          {
+            route: 'ptc_child',
+            toolName: toolCall.name,
+            toolCallId: toolCall.id,
+            parentToolCallId: request.parentToolCallId,
+            argsKeys: ptcRecordKeys(request.args),
+          },
+          flightMeta,
+        );
+      }
+
       try {
         await emitChildEvent(startEvent);
         startAcknowledged = true;
@@ -302,6 +323,9 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
             beforeHookEntered = true;
             admittedArgs = ctx.args;
             if (!pausedBeforeToolCall) return undefined;
+            const beforeSnapshot = isFlightRecorderEnabled()
+              ? snapshotPtcArgsForChange(ctx.args)
+              : undefined;
             const childCtx: BeforeToolCallContext = {
               ...ctx,
               parentToolCallId: request.parentToolCallId,
@@ -311,6 +335,12 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
               const result = await pausedBeforeToolCall(childCtx, signal);
               if (childCtx.args !== ctx.args) {
                 ctx.args = childCtx.args;
+                argsReplaced = true;
+              } else if (
+                beforeSnapshot !== undefined &&
+                snapshotPtcArgsForChange(ctx.args) !== beforeSnapshot
+              ) {
+                argsReplaced = true;
               }
               admittedArgs = ctx.args;
               if (result?.block) {
@@ -321,6 +351,21 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
                   ...(blockedBy ? { blockedBy } : {}),
                   ...(approvalStatus ? { approvalStatus } : {}),
                 };
+                if (blockedBy !== 'permission' && isFlightRecorderEnabled()) {
+                  recordFlightEvent(
+                    'tool.permission',
+                    {
+                      route: 'ptc_child',
+                      toolName: toolCall.name,
+                      toolCallId: toolCall.id,
+                      parentToolCallId: request.parentToolCallId,
+                      decision: 'blocked',
+                      reason: beforeBlocked.reason,
+                      argsReplaced,
+                    },
+                    flightMeta,
+                  );
+                }
               }
               return result;
             } catch (error) {
@@ -410,6 +455,26 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
           readTurnLogger(options.turn),
         );
         finalizedOutcome = outcome;
+        if (isFlightRecorderEnabled()) {
+          recordFlightEvent(
+            'tool.outcome',
+            {
+              route: 'ptc_child',
+              toolName: toolCall.name,
+              toolCallId: toolCall.id,
+              parentToolCallId: request.parentToolCallId,
+              argsKeys: ptcRecordKeys(admittedArgs),
+              argsReplaced,
+              isError: outcome.isError === true,
+              durationMs:
+                finalized.durationMs !== undefined
+                  ? finalized.durationMs
+                  : Math.max(0, options.nowMs() - dispatchStartedAtMs),
+              stopsAgent: outcome.terminateAgent === true,
+            },
+            flightMeta,
+          );
+        }
         terminalEmissionAttempted = true;
         const terminalEvent: PtcChildTerminalEvent = {
           type: 'tool_execution_end',
@@ -442,6 +507,23 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
               terminateAgent: finalizedOutcome.terminateAgent,
             }
           : unknown;
+        if (!finalizedOutcome && isFlightRecorderEnabled()) {
+          recordFlightEvent(
+            'tool.outcome',
+            {
+              route: 'ptc_child',
+              toolName: toolCall.name,
+              toolCallId: toolCall.id,
+              parentToolCallId: request.parentToolCallId,
+              argsKeys: ptcRecordKeys(admittedArgs),
+              argsReplaced,
+              isError: true,
+              durationMs: Math.max(0, options.nowMs() - dispatchStartedAtMs),
+              stopsAgent: outcome.terminateAgent === true,
+            },
+            flightMeta,
+          );
+        }
         if (startAcknowledged && !terminalEmissionAttempted) {
           try {
             terminalEmissionAttempted = true;
@@ -1303,4 +1385,16 @@ function boundErrorMessage(message: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ptcRecordKeys(value: unknown): string[] {
+  return isRecord(value) ? Object.keys(value) : [];
+}
+
+function snapshotPtcArgsForChange(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
 }

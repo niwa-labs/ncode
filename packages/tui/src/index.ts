@@ -2,6 +2,8 @@
 
 import { fileURLToPath } from 'node:url';
 
+import { setFlightRecorderRole } from '@mavis/logging';
+
 import {
   configureTuiRuntimeEnvironment,
   resolveTuiStartupEnvironmentOption,
@@ -16,6 +18,7 @@ function isHelpOrVersionOnly(argv: readonly string[]): boolean {
 }
 
 async function main(): Promise<void> {
+  setFlightRecorderRole('cli');
   const packageName = resolveMcodePackageName(fileURLToPath(import.meta.url));
   const internalPackage = isInternalMcodePackageName(packageName);
   const rawArgs = process.argv.slice(2);

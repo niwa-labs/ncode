@@ -3,6 +3,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 
+import { setFlightRecorderRole } from '@mavis/logging';
+
 import {
   DEFAULT_PROFILE_NAME,
   LEGACY_PROFILE_ENV_VAR,
@@ -166,6 +168,7 @@ async function runForeground(
   env: NodeJS.ProcessEnv,
   homeDir: string | undefined,
 ): Promise<string> {
+  setFlightRecorderRole('daemon');
   // Revision 11 F2: the daemon-owned mcode-tools readiness resolves BEFORE
   // the host factory runs (product-daemon composes it before adapter start),
   // so the projection below pins the prompt surface to the broker THIS

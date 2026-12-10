@@ -26,6 +26,7 @@ export type PermissionWriteTarget = Readonly<{
 
 export type LocalPermissionExecutionPlan = Readonly<{
   nativeDelete?: boolean;
+  transforms?: readonly unknown[];
 }>;
 
 /** Local hosts resolve deletion policy from the approved invocation when present. */

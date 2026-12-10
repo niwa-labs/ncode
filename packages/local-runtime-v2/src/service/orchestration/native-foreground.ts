@@ -34,7 +34,7 @@ import {
   type UserInput,
 } from '@earendil-works/pi-durable';
 import type { OrchestrationHarness } from '@mavis/durable-orchestration';
-import { createLogger } from '@mavis/logging';
+import { createLogger, isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 
 const log = createLogger('mcode:native-foreground');
 const provider = 'mcode-foreground';
@@ -96,11 +96,19 @@ export class NativeForeground {
       const newMessages: AgentMessage[] = [];
       const toolArgs = new Map<string, unknown>();
       const toolStarts = new Set<string>();
+      const toolDispatched = new Set<string>();
+      const toolStartedAtMs = new Map<string, number>();
+      const toolArgsReplaced = new Map<string, boolean>();
+      const toolStopsAgent = new Set<string>();
       const toolResults = new Map<string, AgentToolResult>();
       const toolControls = new Map<string, { terminate?: boolean }>();
       const executedTools = new Map<string, AgentToolResult>();
       const resolvedTools = new Map<string, ToolRegistration<any>>();
       const missingMessages = new Map<string, string>();
+      const flightMeta =
+        typeof initialConfig.sessionId === 'string' && initialConfig.sessionId.length > 0
+          ? { sessionId: initialConfig.sessionId }
+          : undefined;
       let batchContext: AgentContext = current;
       let sequentialGeneration: number | undefined;
       let toolStop = false;
@@ -149,11 +157,33 @@ export class NativeForeground {
         return decision;
       }
 
+      function recordDirectToolDispatch(
+        callId: string,
+        toolName: string,
+        args: unknown,
+      ) {
+        if (toolDispatched.has(callId)) return;
+        toolDispatched.add(callId);
+        toolStartedAtMs.set(callId, Date.now());
+        if (!isFlightRecorderEnabled()) return;
+        recordFlightEvent(
+          'tool.dispatch',
+          {
+            route: 'direct',
+            toolName,
+            toolCallId: callId,
+            argsKeys: recordArgKeys(args),
+          },
+          flightMeta,
+        );
+      }
+
       async function startTool(
         callId: string,
         toolName: string,
         args: unknown,
       ) {
+        recordDirectToolDispatch(callId, toolName, args);
         if (toolStarts.has(callId)) return;
         toolStarts.add(callId);
         await emit({
@@ -174,6 +204,29 @@ export class NativeForeground {
             toolResults.get(toolCallId)?.details ?? message.details,
         };
         await startTool(toolCallId, toolName, args);
+        if (isFlightRecorderEnabled()) {
+          const startedAt = toolStartedAtMs.get(toolCallId);
+          const durationMs =
+            message.durationMs !== undefined
+              ? message.durationMs
+              : startedAt !== undefined
+                ? Math.max(0, Date.now() - startedAt)
+                : 0;
+          recordFlightEvent(
+            'tool.outcome',
+            {
+              route: 'direct',
+              toolName,
+              toolCallId,
+              argsKeys: recordArgKeys(args),
+              argsReplaced: toolArgsReplaced.get(toolCallId) === true,
+              isError: message.isError === true,
+              durationMs,
+              stopsAgent: toolStopsAgent.has(toolCallId),
+            },
+            flightMeta,
+          );
+        }
         await emit({
           type: 'tool_execution_end',
           toolCallId,
@@ -187,6 +240,10 @@ export class NativeForeground {
         await append(message);
         toolArgs.delete(toolCallId);
         toolStarts.delete(toolCallId);
+        toolDispatched.delete(toolCallId);
+        toolStartedAtMs.delete(toolCallId);
+        toolArgsReplaced.delete(toolCallId);
+        toolStopsAgent.delete(toolCallId);
         toolResults.delete(toolCallId);
         toolControls.delete(toolCallId);
         executedTools.delete(toolCallId);
@@ -500,15 +557,31 @@ export class NativeForeground {
                 args: call.arguments,
                 context: batchContext,
               };
+              recordDirectToolDispatch(call.id, call.name, hookContext.args);
+              const beforeArgsSnapshot = isFlightRecorderEnabled()
+                ? snapshotArgsForChange(hookContext.args)
+                : undefined;
               toolArgs.set(call.id, hookContext.args);
               const result = await config.beforeToolCall?.(
                 hookContext,
                 toolContext.abortSignal,
               );
               toolArgs.set(call.id, hookContext.args);
-              if (result?.terminateAgent) toolStop = true;
-              if (result?.block && result.terminate)
+              if (isFlightRecorderEnabled()) {
+                const replaced =
+                  hookContext.args !== call.arguments ||
+                  (beforeArgsSnapshot !== undefined &&
+                    snapshotArgsForChange(hookContext.args) !== beforeArgsSnapshot);
+                if (replaced) toolArgsReplaced.set(call.id, true);
+              }
+              if (result?.terminateAgent) {
+                toolStop = true;
+                toolStopsAgent.add(call.id);
+              }
+              if (result?.block && result.terminate) {
                 toolControls.set(call.id, { terminate: true });
+                toolStopsAgent.add(call.id);
+              }
               if (result?.block)
                 return { block: result.reason ?? 'Tool call blocked' };
               if (
@@ -557,7 +630,10 @@ export class NativeForeground {
                   isError: true,
                 };
               }
-              if (patch?.terminateAgent) toolStop = true;
+              if (patch?.terminateAgent) {
+                toolStop = true;
+                toolStopsAgent.add(call.id);
+              }
               const output = patch?.content ?? result.output;
               // Take the product `structuredContent` from the executed tool's
               // own result: the harness only mirrors it for tools that declare
@@ -581,6 +657,9 @@ export class NativeForeground {
                 patch?.terminate ??
                 toolControls.get(call.id)?.terminate ??
                 result.control?.terminate;
+              if (terminate || executedTools.get(call.id)?.terminate) {
+                toolStopsAgent.add(call.id);
+              }
               // The harness checks the structuredOutput contract AFTER the
               // afterTool chain, so this return value must obey it too. Product
               // events already keep the value via `toolResults` above.
@@ -779,6 +858,18 @@ export class NativeForeground {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function recordArgKeys(args: unknown): string[] {
+  return isPlainRecord(args) ? Object.keys(args) : [];
+}
+
+function snapshotArgsForChange(args: unknown): string | undefined {
+  try {
+    return JSON.stringify(args);
+  } catch {
+    return undefined;
+  }
 }
 
 function toNativeToolArguments(args: Record<string, unknown>): JsonObject {

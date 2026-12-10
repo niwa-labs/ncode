@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   createBashTool,
   createShellOutputDecoder,
@@ -8,10 +9,12 @@ import {
   localBashResultFromError,
   localBashResultFromPi,
   DESKTOP_BASH_PREVIEW_BYTES,
+  resolveLocalBashShell,
   type LocalSandboxBashOperationsFactory,
   type LocalBashEnvPolicySource,
   resolvePermissionBashEnvPolicy,
 } from '@mavis/agent-tools/desktop';
+import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 
 import { overlaySessionToolEnv, readSessionToolEnv } from '../turn-system/session-tool-env.js';
 import type { LocalBackgroundBashExecutor } from './contracts.js';
@@ -92,7 +95,40 @@ export function createLocalBackgroundBashExecutor(
           persistOutput: false,
         },
         operations,
-        spawnHook: (spawnContext) => sanitizeSpawn(overlaySessionToolEnv(spawnContext, toolEnv)),
+        spawnHook: (spawnContext) => {
+          const next = sanitizeSpawn(overlaySessionToolEnv(spawnContext, toolEnv));
+          if (isFlightRecorderEnabled()) {
+            const pathHead = extractPathHead(next.env);
+            const rmShimEnabled = pathHead.some(
+              (entry) => path.basename(entry).toLowerCase() === 'shims',
+            );
+            const shell = resolveLocalBashShell();
+            const shellFamily =
+              shell === 'bash' || shell === 'sh'
+                ? 'posix'
+                : shell === 'pwsh' || shell === 'powershell'
+                  ? 'powershell'
+                  : shell;
+            recordFlightEvent(
+              'bash.spawn',
+              {
+                background: input.identity.operationClass === 'explicit_background',
+                shellFamily,
+                rmShimEnabled,
+                ...(input.permissionExecutionPlan?.nativeDelete !== undefined
+                  ? { nativeDelete: input.permissionExecutionPlan.nativeDelete }
+                  : {}),
+                pathHead,
+                rewritten: Boolean(input.permissionExecutionPlan?.transforms?.length),
+              },
+              {
+                ...(input.identity.sessionId ? { sessionId: input.identity.sessionId } : {}),
+                ...(input.identity.turnId ? { turnId: input.identity.turnId } : {}),
+              },
+            );
+          }
+          return next;
+        },
       });
       try {
         const result = localBashResultFromPi(
@@ -115,4 +151,10 @@ export function createLocalBackgroundBashExecutor(
       }
     },
   };
+}
+
+function extractPathHead(env: NodeJS.ProcessEnv): string[] {
+  const raw = env.PATH ?? env.Path ?? '';
+  if (!raw) return [];
+  return raw.split(path.delimiter).filter(Boolean).slice(0, 3);
 }

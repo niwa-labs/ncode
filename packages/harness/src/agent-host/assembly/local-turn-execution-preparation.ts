@@ -220,6 +220,7 @@ export class NativeLocalTurnExecutionPreparationSource<
             cwd: input.execution.session.workspaceDir,
             toolContext,
             trustedExactWritePaths: context.trustedExactWritePaths,
+            ...(input.execution.assemblyContext.plan?.active === true ? { planMode: true } : {}),
             ...(input.execution.pluginMcpRuleSubjects
               ? { mcpRuleSubjects: input.execution.pluginMcpRuleSubjects }
               : {}),

@@ -79,10 +79,24 @@ export function parseLogFormat(value: string | undefined): LogFormat {
  */
 export const SECRET_FIELD_NAMES: ReadonlySet<string> = new Set([
   'apikey',
+  'api_key',
+  'api-key',
+  'x-api-key',
   'authorization',
+  'proxy-authorization',
   'token',
+  'access_token',
+  'refresh_token',
+  'id_token',
   'cookie',
+  'set-cookie',
+  'mcp-session-id',
+  'last-event-id',
+  'secret',
   'password',
+  'private_key',
+  'private-key',
+  'privatekey',
 ]);
 
 export function isSecretKey(key: string): boolean {

@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { _initFlightRecorderForTests } from '@mavis/logging';
 
 import {
   Agent,
@@ -862,5 +863,103 @@ describe('Standalone NativeForeground concurrency and daemon coexistence', () =>
     });
     await closedAgent.prompt('after close');
     expect(closedAgent.state.errorMessage).toContain('Standalone native foreground is closed');
+  });
+
+  it('emits direct tool.dispatch and tool.outcome Flight Recorder events including argsReplaced', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-fg-flight-'));
+    tempDirs.push(dir);
+    const tracePath = join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    const standalone = createStandaloneNativeForeground({ nowMs: Date.now });
+    try {
+      const echoTool: AgentTool<any> = {
+        name: 'echo',
+        label: 'echo',
+        description: 'Echoes text.',
+        parameters: Type.Object({ text: Type.String() }),
+        execute: async (_id, params: { text: string }) => ({
+          content: [{ type: 'text', text: params.text }],
+          details: {},
+        }),
+      };
+      const agent = new Agent({
+        runLoop: standalone.foregroundLoop('sess-flight-direct'),
+        sessionId: 'sess-flight-direct',
+        identity: { attribution: null },
+        initialState: {
+          model: TEST_MODEL,
+          thinkingLevel: 'off',
+          tools: [echoTool],
+          messages: [],
+        },
+        convertToLlm: (messages) => messages as never,
+        beforeToolCall: async (ctx) => {
+          ctx.args = { text: 'rewritten-direct' };
+          return undefined;
+        },
+        streamFn: scriptedStream([
+          () =>
+            makeAssistantMessage({
+              stopReason: 'toolUse',
+              content: [
+                {
+                  type: 'toolCall',
+                  id: 'call-direct-1',
+                  name: 'echo',
+                  arguments: { text: 'original-direct' },
+                },
+              ],
+            }),
+          () =>
+            makeAssistantMessage({
+              content: [{ type: 'text', text: 'done' }],
+            }),
+        ]),
+      });
+
+      await agent.prompt('run echo');
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              kind: string;
+              sessionId?: string;
+              data: Record<string, unknown>;
+            },
+        );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool.dispatch',
+          sessionId: 'sess-flight-direct',
+          data: {
+            route: 'direct',
+            toolName: 'echo',
+            toolCallId: 'call-direct-1',
+            argsKeys: ['text'],
+          },
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool.outcome',
+          sessionId: 'sess-flight-direct',
+          data: expect.objectContaining({
+            route: 'direct',
+            toolName: 'echo',
+            toolCallId: 'call-direct-1',
+            argsKeys: ['text'],
+            argsReplaced: true,
+            isError: false,
+            stopsAgent: false,
+          }),
+        }),
+      );
+    } finally {
+      _initFlightRecorderForTests({});
+      await standalone.close();
+    }
   });
 });

@@ -72,6 +72,7 @@
     }
   },
   "dependencies": {
+    "@mavis/logging": "workspace:^",
     "@mavis/protocol": "workspace:^",
     "@mavis/shared": "workspace:^",
     "@earendil-works/pi-agent-core": "workspace:*",
