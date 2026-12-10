@@ -225,22 +225,24 @@ export function buildLocalNativeRuntimeTools(input: {
       bashAdapter: input.bashAdapter,
       sandboxOperationsFactory: input.sandboxOperationsFactory,
       hostTrashRuntime: buildLocalHostTrashRuntime(input),
-      bashEnvPolicy: resolveAgentBashEnvPolicy(
-        input.dataDir,
-        undefined,
-        // The shim is the PATH half of the destructive-delete guard, so it
-        // reads the same flag live per launch: toggling the guard takes effect
-        // on the next command, and only an explicit `false` stops shadowing `rm`.
-        //
-        // Scoped exactly like the permission verdict: a sub-agent Session (or an
-        // unidentified origin) keeps the shim even when the main window disabled
-        // the guard. Without this the two layers would disagree — the permission
-        // layer would allow the delete and PATH would still route `rm` into the trash.
-        () =>
-          input.sessionKind === undefined ||
-          input.sessionKind === 'task' ||
-          (input.configGetter ?? getConfig)().permission?.dangerousCommandGateEnabled !== false,
-      ),
+      bashEnvPolicy: (plan) =>
+        resolveAgentBashEnvPolicy(
+          input.dataDir,
+          undefined,
+          // The shim is the PATH half of the destructive-delete guard. When the
+          // permission layer attached an execution plan, follow its decision-time
+          // `nativeDelete` flag so hosted decisions and shell execution never
+          // disagree for the same invocation. Without a plan, fall back to the
+          // live session-scoped config check, keeping sub-agent ('task') and
+          // unidentified (undefined) sessions guarded.
+          () =>
+            plan?.nativeDelete !== undefined
+              ? !plan.nativeDelete
+              : input.sessionKind === undefined ||
+                input.sessionKind === 'task' ||
+                (input.configGetter ?? getConfig)().permission?.dangerousCommandGateEnabled !==
+                  false,
+        ),
       webFetchAdapter,
       webSearchAdapter,
       taskAdapter: input.taskAdapter,

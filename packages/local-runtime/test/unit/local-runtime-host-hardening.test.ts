@@ -169,22 +169,42 @@ describe('LocalRuntimeApiHost startup & stop hardening', () => {
 });
 
 describe('HTTP JSON sanitization and agent route 5xx redaction', () => {
-  it('strips stack keys and Error stacks in json() responses', async () => {
+  it('strips stack keys on error responses while preserving domain stack fields on 2xx and normalizing Error everywhere', async () => {
     const err = new Error('sensitive backend details');
-    const response = json({
-      ok: false,
-      stack: 'Error: leaked top-level\n    at secret.ts:1',
-      nested: { err, stack: 'Error: leaked nested\n    at secret.ts:2', kept: 'value' },
-    });
-    const parsed = (await response.json()) as Record<string, unknown>;
-    expect(parsed).toEqual({
+    const errorResponse = json(
+      {
+        ok: false,
+        stack: 'Error: leaked top-level\n    at secret.ts:1',
+        nested: { err, stack: 'Error: leaked nested\n    at secret.ts:2', kept: 'value' },
+      },
+      { status: 500 },
+    );
+    const parsedError = (await errorResponse.json()) as Record<string, unknown>;
+    expect(parsedError).toEqual({
       ok: false,
       nested: {
         err: { name: 'Error', message: 'sensitive backend details' },
         kept: 'value',
       },
     });
-    expect(JSON.stringify(parsed)).not.toContain('secret.ts');
+    expect(JSON.stringify(parsedError)).not.toContain('secret.ts');
+
+    const okResponse = json({
+      ok: true,
+      stack: 'typescript',
+      nested: { err, stack: 'node', kept: 'value' },
+    });
+    const parsedOk = (await okResponse.json()) as Record<string, unknown>;
+    expect(parsedOk).toEqual({
+      ok: true,
+      stack: 'typescript',
+      nested: {
+        err: { name: 'Error', message: 'sensitive backend details' },
+        stack: 'node',
+        kept: 'value',
+      },
+    });
+    expect(JSON.stringify(parsedOk)).not.toContain(err.stack ?? 'Error:');
   });
 
   it('redacts 5xx errors in LocalApiAgentRoutes.createLocalAgent while preserving 4xx errors', async () => {

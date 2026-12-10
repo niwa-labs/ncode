@@ -411,19 +411,30 @@ export function buildLegacyDaemonProxyPath(
 
 // ─── Response factories ────────────────────────────────────────────────
 /**
- * JSON HTTP response. Drops `stack` keys and turns Error values into
- * `{ name, message }` so a caller cannot leak stack frames through this sink
+ * JSON HTTP response. Normalizes `Error` instances to `{ name, message }`
+ * everywhere and strips `stack` properties on error responses (`status >= 400`)
+ * so stack frames cannot leak through this sink while preserving legitimate
+ * domain fields named `stack` on successful responses
  * (CodeQL js/stack-trace-exposure).
  */
 export function json(data: unknown, init?: ResponseInit): Response {
-  return new Response(JSON.stringify(data, publicJsonReplacer), {
-    status: init?.status ?? 200,
+  const status = init?.status ?? 200;
+  const replacer = status >= 400 ? errorJsonReplacer : publicJsonReplacer;
+  return new Response(JSON.stringify(data, replacer), {
+    status,
     statusText: init?.statusText,
     headers: { ...JSON_HEADERS, ...(init?.headers ?? {}) },
   });
 }
 
-function publicJsonReplacer(key: string, value: unknown): unknown {
+function publicJsonReplacer(_key: string, value: unknown): unknown {
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message };
+  }
+  return value;
+}
+
+function errorJsonReplacer(key: string, value: unknown): unknown {
   if (key === "stack") return undefined;
   if (value instanceof Error) {
     return { name: value.name, message: value.message };

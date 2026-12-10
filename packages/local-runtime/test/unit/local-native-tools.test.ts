@@ -1386,6 +1386,34 @@ describe('local native turn tools', () => {
       expect((await runPath('conversation')).split(':')).not.toContain(shimDir);
       gateEnabled = true;
       expect((await runPath('conversation')).split(':')).toContain(shimDir);
+
+      // When a validated permissionExecutionPlan is attached, plan.nativeDelete is
+      // authoritative over live configGetter toggles so permission decision and shell
+      // PATH never disagree.
+      const { withPermissionExecutionPlan } = await import('@mavis/agent-tools/desktop');
+      const bash = buildLocalNativeRuntimeTools({
+        dataDir,
+        configGetter,
+        workspaceRoot: dataDir,
+        agentName: 'mavis',
+        sessionKind: 'conversation',
+      }).find((tool) => tool.def.name === 'bash');
+      expect(bash).toBeDefined();
+      const ctx = { sessionId: 'rm-shim-session', turnId: 'rm-shim-turn', agentName: 'mavis' };
+
+      gateEnabled = true;
+      const planNativeTrue = await bash!.impl.execute(
+        ctx,
+        withPermissionExecutionPlan({ command: 'printf "%s" "$PATH"' }, { nativeDelete: true }),
+      );
+      expect(planNativeTrue.text.split(':')).not.toContain(shimDir);
+
+      gateEnabled = false;
+      const planNativeFalse = await bash!.impl.execute(
+        ctx,
+        withPermissionExecutionPlan({ command: 'printf "%s" "$PATH"' }, { nativeDelete: false }),
+      );
+      expect(planNativeFalse.text.split(':')).toContain(shimDir);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }

@@ -3243,6 +3243,26 @@ describe('LocalPermissionFacade', () => {
         cleanup(dataDir);
       }
     });
+
+    it('honors nativeDeleteSnapshot: false on recheck even when the main window disables the guard', async () => {
+      const { facade, dataDir } = freshFacade({
+        permissionMode: 'default',
+        dangerousCommandGateEnabled: false,
+      });
+      try {
+        const r = await facade.checkPermission({
+          toolName: 'bash',
+          input: { command: 'rm -rf ./tmp-build' },
+          sessionScope: 'main',
+          nativeDeleteSnapshot: false,
+        });
+
+        expect(r.rewrittenInput?.command).toContain('mavis-trash');
+        expect(r.executionPlan?.nativeDelete).toBe(false);
+      } finally {
+        cleanup(dataDir);
+      }
+    });
   });
 
   describe('rewrittenInput (rm → mavis-trash)', () => {

@@ -102,7 +102,7 @@ export class TuiPermissionPicker implements Component, Focusable {
     }> = [
       {
         value: 'allowOnce',
-        label: '1 Allow for this conversation',
+        label: '1 Allow once',
       },
       ...(request.allowAlwaysSupported === false
         ? []
@@ -563,7 +563,7 @@ function permissionDecisionTone(toolName: string): TuiDecisionTone {
 function formatPendingPermissionDecision(decision: TuiPermissionDecision): string {
   if (decision === 'allowAlways') return 'Saving the permission rule and allowing this action…';
   if (decision === 'deny') return 'Denying this action…';
-  return 'Allowing for this conversation…';
+  return 'Allowing this action once…';
 }
 
 function permissionDecisionDetail(
@@ -574,7 +574,7 @@ function permissionDecisionDetail(
     return alwaysNeedsReview ? 'Review the saved scope next' : 'Stop asking for the scope below';
   }
   if (decision === 'deny') return 'Add guidance for NCode';
-  return 'Ask again in a new conversation';
+  return 'NCode asks again next time';
 }
 
 /**
@@ -658,11 +658,7 @@ function fitPermissionDecisionLabel(
   const prefix = String(Math.max(1, index));
   const candidates =
     decision === 'allowOnce'
-      ? [
-          `${prefix} Allow for this conversation`,
-          `${prefix} Allow conversation`,
-          `${prefix} Allow`,
-        ]
+      ? [`${prefix} Allow once`, `${prefix} Allow`]
       : decision === 'allowAlways'
         ? [
             `${prefix} Always allow matching actions`,

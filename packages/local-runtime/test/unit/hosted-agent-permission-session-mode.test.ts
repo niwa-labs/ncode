@@ -200,3 +200,59 @@ describe('hosted permission seam §4 attribution passthrough', () => {
     expect('decidedBy' in decision).toBe(false);
   });
 });
+
+describe('hosted permission seam delete-guard sessionScope resolution', () => {
+  it('resolves main vs subagent scope from trusted session records and stays fail-closed when unknown or unreadable', async () => {
+    const checkPermission = vi.fn(async () => ({ behavior: 'allow' as const, reason: 'test' }));
+    const ctx = {
+      configGetter: () => ({ permissionMode: 'default' }),
+      permissionService: { checkPermission },
+    } as unknown as LocalPermissionRouteContext;
+    const sessions = new Map<string, Record<string, unknown>>([
+      ['s-main', { sessionKind: 'conversation', sessionType: 'root' }],
+      ['s-task', { sessionKind: 'task', sessionType: 'branch', parentSessionId: 's-main' }],
+      [
+        's-legacy-worker',
+        {
+          sessionType: 'branch',
+          visibility: 'hidden',
+          parentSessionId: 's-main',
+          purpose: 'local-task:worker',
+        },
+      ],
+    ]);
+    const capabilities = createHostedAgentPermissionCapabilities({
+      permissionRouteContext: () => ctx,
+      supportsInteraction: () => false,
+      getSessionById: async (sessionId) => {
+        if (sessionId === 's-error') throw new Error('db busy');
+        return sessions.get(sessionId);
+      },
+    });
+
+    await capabilities.decisions.check({ ...ask, sessionId: 's-main' });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: 's-main', sessionScope: 'main' }),
+    );
+
+    await capabilities.decisions.check({ ...ask, sessionId: 's-task' });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: 's-task', sessionScope: 'subagent' }),
+    );
+
+    await capabilities.decisions.check({ ...ask, sessionId: 's-legacy-worker' });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: 's-legacy-worker', sessionScope: 'subagent' }),
+    );
+
+    await capabilities.decisions.check({ ...ask, sessionId: 's-missing' });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ sessionScope: expect.anything() }),
+    );
+
+    await capabilities.decisions.check({ ...ask, sessionId: 's-error' });
+    expect(checkPermission).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ sessionScope: expect.anything() }),
+    );
+  });
+});

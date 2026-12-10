@@ -5,8 +5,10 @@
 // reapply restores the guard. Until then native operations run unguarded,
 // as upstream does.
 import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent';
-import type { BashEnvPolicy } from '@mavis/agent-core/bash-subprocess-env';
-import type { LocalSandboxBashOperationsFactory } from '@mavis/agent-tools/desktop';
+import type {
+  LocalBashEnvPolicySource,
+  LocalSandboxBashOperationsFactory,
+} from '@mavis/agent-tools/desktop';
 import { nestedRuntimeGuardEnv } from '@mavis/shared/nested-runtime-guard';
 
 import { initializeLocalBackgroundBashExecutor } from '../background-bash/index.js';
@@ -27,7 +29,7 @@ import type { SandboxInvocationOutcome } from './observability/contracts.js';
 export function createDeferredLocalSandboxBashOperationsFactory(
   desiredEnabled: () => boolean,
   /** Carries the runtime's PATH shims into background bash; see ensureRmShim. */
-  envPolicy: BashEnvPolicy,
+  envPolicy: LocalBashEnvPolicySource,
 ): DeferredLocalSandboxBashOperationsFactory {
   let current: LocalSandboxBashOperationsFactory | undefined;
   const fallback = createUnavailableSandboxBashOperationsFactory(desiredEnabled);

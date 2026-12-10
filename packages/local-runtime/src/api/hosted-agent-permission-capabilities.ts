@@ -12,15 +12,30 @@ import {
 } from './host-helpers.js';
 import { isStricterPermissionMode } from '../permissions/mode-strictness.js';
 import type { LocalSessionPermissionMode } from '../permissions/session-permission-mode-port.js';
+import type { LocalSessionRecord } from '../sessions/controller.js';
+import { isLocalTaskWorkerPurpose } from '../sessions/session-policy.js';
 import { buildPermissionToolDescription } from './routes/permission-request-helpers.js';
 import {
   requestLocalPermissionApproval,
   type LocalPermissionRouteContext,
 } from './routes/permissions.js';
 
+type HostedPermissionSessionRecord = Partial<
+  Pick<
+    LocalSessionRecord,
+    'sessionKind' | 'sessionType' | 'parentSessionId' | 'visibility' | 'purpose'
+  >
+>;
+
 interface HostedAgentPermissionCapabilitiesHost {
   permissionRouteContext(): LocalPermissionRouteContext;
   supportsInteraction(capability: 'permissionPrompt'): boolean;
+  /**
+   * Trusted session lookup supplied by the host so hosted permission checks
+   * resolve the same main-vs-task delete-guard scope as the HTTP/v1 route.
+   * Absent or failed lookups remain unattributed (guarded default).
+   */
+  getSessionById?: (sessionId: string) => Promise<HostedPermissionSessionRecord | undefined>;
   /**
    * Per-session permission-mode registry (spec §2.4), late-bound by the V2
    * runtime. Sessions without an entry keep the process-mode chain.
@@ -62,11 +77,13 @@ export function createHostedAgentPermissionCapabilities(
         // explicit caller override still applies only when it is stricter,
         // so nothing can silently relax a Session's negotiated mode.
         const sessionMode = host.sessionPermissionModes?.get(input.sessionId)?.mode;
+        const sessionScope = await resolveHostedSessionScope(host, input.sessionId);
         const decision = await ctx.permissionService.checkPermission({
           toolName: input.toolName,
           input: { ...input.toolInput },
           agentName: input.agentName,
           sessionId: input.sessionId,
+          ...(sessionScope ? { sessionScope } : {}),
           permissionModeOverride:
             input.permissionMode !== undefined &&
             sessionMode !== undefined &&
@@ -250,4 +267,27 @@ function permissionOrigin(
     chatId: channelContext.chatId,
     ...(channelContext.threadId?.trim() ? { threadId: channelContext.threadId } : {}),
   };
+}
+
+async function resolveHostedSessionScope(
+  host: HostedAgentPermissionCapabilitiesHost,
+  sessionId: string,
+): Promise<'main' | 'subagent' | undefined> {
+  if (!sessionId || !host.getSessionById) return undefined;
+  try {
+    const session = await host.getSessionById(sessionId);
+    if (!session) return undefined;
+    if (session.sessionKind === 'task') return 'subagent';
+    if (
+      session.parentSessionId &&
+      session.sessionType === 'branch' &&
+      session.visibility === 'hidden' &&
+      (session.sessionKind === undefined || isLocalTaskWorkerPurpose(session.purpose?.trim()))
+    ) {
+      return 'subagent';
+    }
+    return 'main';
+  } catch {
+    return undefined;
+  }
 }

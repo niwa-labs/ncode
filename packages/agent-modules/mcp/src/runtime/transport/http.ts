@@ -7,9 +7,10 @@
  * preserved through this facade:
  *
  *   * `protectHeadersOnRedirect` / `authProvider` — manual-redirect fetch
- *     wrapper ensures configured headers, runtime headers, and credentials
- *     (`Authorization`, `Proxy-Authorization`, `Cookie`) never follow a
- *     cross-origin redirect (credential leak guard). pi transports take a plain
+ *     wrapper ensures configured headers, runtime headers, credentials
+ *     (`Authorization`, `Proxy-Authorization`, `Cookie`), and transport session
+ *     headers (`Mcp-Session-Id`, `Last-Event-ID`) never follow a cross-origin
+ *     redirect (credential and session leak guard). pi transports take a plain
  *     `fetch`.
  *   * Host fetch threading (proxy / enterprise-CA aware environments).
  *   * Bearer auth via pi `AuthProvider` — the pool bridges `tokenProvider`
@@ -63,6 +64,17 @@ const SENSITIVE_REDIRECT_HEADERS = [
   'authorization',
   'proxy-authorization',
   'cookie',
+  'mcp-session-id',
+  'last-event-id',
+] as const;
+
+const REQUEST_BODY_HEADERS = [
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'transfer-encoding',
 ] as const;
 
 function protectConfiguredHeadersOnRedirect(
@@ -78,31 +90,48 @@ function protectConfiguredHeadersOnRedirect(
     let request = new Request(input, { ...init, redirect: 'manual' });
     for (let redirects = 0; redirects <= 10; redirects += 1) {
       const redirectSource = request.clone();
-      const response = await fetchImpl(request);
+      let response: Response;
+      try {
+        response = await fetchImpl(request);
+      } catch (error) {
+        await releaseUnusedRequestBodies(request, redirectSource);
+        throw error;
+      }
       if (!isRedirect(response.status)) {
-        void redirectSource.body?.cancel().catch(() => undefined);
+        releaseUnusedRequestBody(redirectSource);
         return response;
       }
       const location = response.headers.get('location');
       if (!location) {
-        void redirectSource.body?.cancel().catch(() => undefined);
+        releaseUnusedRequestBody(redirectSource);
         return response;
       }
       if (redirects === 10) {
-        void redirectSource.body?.cancel().catch(() => undefined);
+        await releaseUnusedRequestBodies(request, redirectSource);
+        await cancelResponseBody(response);
         throw new TypeError('MCP redirect limit exceeded');
       }
       const currentUrl = new URL(request.url);
-      const nextUrl = new URL(location, currentUrl);
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch (error) {
+        await releaseUnusedRequestBodies(request, redirectSource);
+        await cancelResponseBody(response);
+        throw error;
+      }
       const headers = new Headers(request.headers);
       if (nextUrl.origin !== currentUrl.origin || nextUrl.origin !== serverUrl.origin) {
         for (const name of protectedNames) headers.delete(name);
       }
-      await response.body?.cancel();
-      request = new Request(
-        nextUrl,
-        redirectedRequestInit(redirectSource, response.status, headers),
-      );
+      await cancelResponseBody(response);
+      const nextInit = redirectedRequestInit(redirectSource, response.status, headers);
+      if (!('body' in nextInit) || nextInit.body === undefined) {
+        await releaseUnusedRequestBodies(request, redirectSource);
+      } else {
+        releaseUnusedRequestBody(request);
+      }
+      request = new Request(nextUrl, nextInit);
     }
     throw new TypeError('MCP redirect limit exceeded');
   };
@@ -113,20 +142,50 @@ function isRedirect(status: number): boolean {
 }
 
 function redirectedRequestInit(request: Request, status: number, headers: Headers): RequestInit {
+  const method = request.method.toUpperCase();
   const switchToGet =
-    status === 303 || ((status === 301 || status === 302) && request.method === 'POST');
+    (status === 303 && method !== 'GET' && method !== 'HEAD') ||
+    ((status === 301 || status === 302) && method === 'POST');
   if (switchToGet) {
-    headers.delete('content-length');
-    headers.delete('content-type');
+    for (const name of REQUEST_BODY_HEADERS) headers.delete(name);
   }
-  const includeBody = !switchToGet && request.body !== null;
+  const nextMethod = switchToGet ? 'GET' : request.method;
+  const includeBody =
+    !switchToGet && method !== 'GET' && method !== 'HEAD' && request.body !== null;
   return {
-    method: switchToGet ? 'GET' : request.method,
+    method: nextMethod,
     headers,
     signal: request.signal,
     ...(includeBody ? { body: request.body, duplex: 'half' as const } : {}),
     redirect: 'manual',
   };
+}
+
+function releaseUnusedRequestBody(request: Request): void {
+  if (request.body && !request.body.locked) {
+    void request.body.cancel().catch(() => undefined);
+  }
+}
+
+async function releaseUnusedRequestBodies(request: Request, redirectSource: Request): Promise<void> {
+  const canAwaitBoth =
+    (!request.body || !request.body.locked) &&
+    (!redirectSource.body || !redirectSource.body.locked);
+  if (canAwaitBoth) {
+    await Promise.allSettled([
+      request.body?.cancel().catch(() => undefined),
+      redirectSource.body?.cancel().catch(() => undefined),
+    ]);
+    return;
+  }
+  releaseUnusedRequestBody(request);
+  releaseUnusedRequestBody(redirectSource);
+}
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  if (response.body && !response.body.locked) {
+    await response.body.cancel().catch(() => undefined);
+  }
 }
 function mergeHeaders(
   configHeaders?: Record<string, string>,

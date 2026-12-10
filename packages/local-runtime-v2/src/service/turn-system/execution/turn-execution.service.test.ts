@@ -372,12 +372,10 @@ describe('user stop of a Turn owned by another Runtime', () => {
     expect(fixture.cascadeCancel).toHaveBeenCalledWith('owned_by_other_runtime');
   });
 
-  it('keeps stopping leftover work when the active Turn is local or unreadable', async () => {
+  it('keeps stopping leftover work when the active Turn is local or absent', async () => {
     for (const findActiveTurn of [
+      async () => undefined,
       async () => ({ turnId: 'turn-local', busyReason: 'turn' as const }),
-      async () => {
-        throw new Error('database busy');
-      },
     ]) {
       const fixture = harness();
       fixture.controller.abort.mockResolvedValue({ status: 'not-running' });
@@ -389,6 +387,36 @@ describe('user stop of a Turn owned by another Runtime', () => {
       expect(fixture.cascadeComplete).toHaveBeenCalledWith({ status: 'not-running' });
       expect(fixture.cascadeCancel).not.toHaveBeenCalled();
     }
+  });
+
+  it('fails closed with a retryable ownership lookup error and releases the cascade when findActiveTurn throws', async () => {
+    const fixture = harness();
+    fixture.controller.abort.mockResolvedValue({ status: 'not-running' });
+    const cause = new Error('database busy');
+    fixture.repository.findActiveTurn.mockRejectedValue(cause);
+
+    await expect(
+      fixture.service.abort({ sessionId: 'session-1', reason: 'user_stop' }),
+    ).rejects.toMatchObject({
+      name: 'TurnOwnershipLookupError',
+      code: 'TURN_OWNERSHIP_LOOKUP_FAILED',
+      retryable: true,
+      status: 503,
+      cause,
+    });
+
+    expect(fixture.cascadeAccept).not.toHaveBeenCalled();
+    expect(fixture.cascadeComplete).not.toHaveBeenCalled();
+    expect(fixture.cascadeCancel).toHaveBeenCalledWith('ownership_lookup_failed');
+    expect(fixture.loggerInfo).toHaveBeenCalledWith(
+      {
+        event: 'user_stop_cascade_skipped',
+        session_id: 'session-1',
+        reason: 'ownership_lookup_failed',
+        error: 'database busy',
+      },
+      expect.any(String),
+    );
   });
 });
 

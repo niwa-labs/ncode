@@ -3352,6 +3352,119 @@ describe('TuiChatController', () => {
     expect(transcript.snapshot().some((cell) => cell.sourceMessageId === 'stale')).toBe(false);
   });
 
+  it('stops after the latest page when the anchor set is empty', async () => {
+    const listMessagePage = vi.fn(async () => ({
+      messages: [
+        { id: 'm99', role: 'user' as const, content: 'recent user', timestamp: 99 },
+        { id: 'm100', role: 'assistant' as const, content: 'recent reply', timestamp: 100 },
+      ],
+      hasMore: true,
+      nextCursor: 'cursor-older',
+    }));
+    const runtime = {
+      getSession: vi.fn(async (sessionId: string) => ({ sessionId, workspaceDir: '/workspace' })),
+      getMessages: vi.fn(async () => []),
+      listMessagePage,
+    };
+    const transcript = new TranscriptStore();
+    const controller = new ProductionTuiChatController({
+      runtime: runtime as never,
+      transcript,
+      workspaceDir: '/workspace',
+    });
+
+    await controller.loadSessionProjection('session-empty-anchor');
+    await controller.refreshCurrentSessionHistory();
+
+    expect(listMessagePage).toHaveBeenCalledTimes(1);
+    expect(listMessagePage).toHaveBeenCalledWith('session-empty-anchor', {
+      limit: 80,
+      before: undefined,
+    });
+    expect(transcript.snapshot().map((cell) => cell.content)).toEqual([
+      'recent user',
+      'recent reply',
+    ]);
+  });
+
+  it('stops on surviving tracked anchors when the oldest anchor disappears and bounds full-miss pagination', async () => {
+    // 1. Oldest anchor ('m1') disappeared after rewind/pruning, while 'm2' survives on page 1.
+    const listMessagePageSurviving = vi.fn(
+      async (_sessionId: string, input?: { limit?: number; before?: string }) => {
+        if (!input?.before) {
+          return {
+            messages: [
+              { id: 'm0', role: 'user' as const, content: 'older than window', timestamp: 0 },
+              { id: 'm2', role: 'assistant' as const, content: 'surviving anchor', timestamp: 2 },
+              { id: 'm3', role: 'assistant' as const, content: 'newest reply', timestamp: 3 },
+            ],
+            hasMore: true,
+            nextCursor: 'cursor-ancient',
+          };
+        }
+        throw new Error('Should not scan older pages once oldest anchor disappearance is established');
+      },
+    );
+    const survivingTranscript = new TranscriptStore();
+    const survivingController = new ProductionTuiChatController({
+      runtime: {
+        getSession: vi.fn(async (sessionId: string) => ({ sessionId, workspaceDir: '/workspace' })),
+        getMessages: vi.fn(async () => [
+          { id: 'm1', role: 'user' as const, content: 'removed anchor', timestamp: 1 },
+          { id: 'm2', role: 'assistant' as const, content: 'surviving anchor', timestamp: 2 },
+        ]),
+        listMessagePage: listMessagePageSurviving,
+      } as never,
+      transcript: survivingTranscript,
+      workspaceDir: '/workspace',
+    });
+
+    await survivingController.loadSessionProjection('session-surviving-anchor');
+    await survivingController.refreshCurrentSessionHistory();
+
+    expect(listMessagePageSurviving).toHaveBeenCalledTimes(1);
+    expect(survivingTranscript.snapshot().map((cell) => cell.content)).toEqual([
+      'surviving anchor',
+      'newest reply',
+    ]);
+
+    // 2. All tracked anchors disappeared in a deep 50-page session: enforce bounded page cap.
+    let pageCalls = 0;
+    const listMessagePageBounded = vi.fn(async () => {
+      pageCalls += 1;
+      return {
+        messages: [
+          {
+            id: `unrelated-${pageCalls}`,
+            role: 'assistant' as const,
+            content: `page-${pageCalls}`,
+            timestamp: 100 - pageCalls,
+          },
+        ],
+        hasMore: pageCalls < 50,
+        nextCursor: `cursor-${pageCalls}`,
+      };
+    });
+    const boundedTranscript = new TranscriptStore();
+    const boundedController = new ProductionTuiChatController({
+      runtime: {
+        getSession: vi.fn(async (sessionId: string) => ({ sessionId, workspaceDir: '/workspace' })),
+        getMessages: vi.fn(async () => [
+          { id: 'gone-1', role: 'user' as const, content: 'rewound away', timestamp: 1 },
+        ]),
+        listMessagePage: listMessagePageBounded,
+      } as never,
+      transcript: boundedTranscript,
+      workspaceDir: '/workspace',
+    });
+
+    await boundedController.loadSessionProjection('session-bounded-miss');
+    await boundedController.refreshCurrentSessionHistory();
+
+    expect(listMessagePageBounded).toHaveBeenCalledTimes(10);
+    expect(boundedTranscript.snapshot().map((cell) => cell.content)).toEqual(['page-1']);
+  });
+
   it('prunes stale warning cells belonging to removed turns during replaceDurableProjection', () => {
     const store = new TranscriptStore();
     store.upsert({

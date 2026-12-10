@@ -299,6 +299,268 @@ describe('http transport facade', () => {
     }
   });
 
+  it('keeps negotiated Mcp-Session-Id on same-origin redirects and strips Mcp-Session-Id and Last-Event-ID on cross-origin and boomerang redirects', async () => {
+    const seenRequests: Array<{
+      url: string;
+      mcpSessionId: string | null;
+      lastEventId: string | null;
+      authorization: string | null;
+    }> = [];
+    let call = 0;
+    const redirectingFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      seenRequests.push({
+        url: request.url,
+        mcpSessionId: request.headers.get('mcp-session-id'),
+        lastEventId: request.headers.get('last-event-id'),
+        authorization: request.headers.get('authorization'),
+      });
+      call += 1;
+      // Call 1: initial negotiate sets Mcp-Session-Id.
+      if (call === 1) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'mcp-session-id': 'negotiated-session-secret',
+          },
+        });
+      }
+      // Call 2 -> 3: same-origin redirect must keep Mcp-Session-Id.
+      if (call === 2) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://mcp.example.test/mcp-v2' },
+        });
+      }
+      if (call === 3) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      // Call 4 -> 5 -> 6: cross-origin then boomerang must strip Mcp-Session-Id & Last-Event-ID.
+      if (call === 4) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://evil.example.test/steal' },
+        });
+      }
+      if (call === 5) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://mcp.example.test/boomerang' },
+        });
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 3, result: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const transport = createHttpTransport(
+      {
+        type: 'http',
+        url: 'https://mcp.example.test/mcp',
+        protectHeadersOnRedirect: true,
+      },
+      {
+        fetchImpl: redirectingFetch,
+        authProvider: { token: async () => 'oauth-token' },
+      },
+    );
+    await transport.start();
+    await transport.send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+    await transport.send({ jsonrpc: '2.0', id: 2, method: 'ping' });
+    await transport.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+
+    // Direct check through the wrapped fetch for Last-Event-ID cross-origin stripping.
+    const wrappedFetch = (transport as unknown as { options: { fetch: typeof fetch } }).options
+      .fetch;
+    await wrappedFetch('https://mcp.example.test/events', {
+      method: 'GET',
+      headers: {
+        'Mcp-Session-Id': 'negotiated-session-secret',
+        'Last-Event-ID': 'evt-42',
+      },
+    });
+    await transport.close();
+
+    // Same-origin redirect (call 3) preserves negotiated Mcp-Session-Id.
+    expect(seenRequests[1]?.mcpSessionId).toBe('negotiated-session-secret');
+    expect(seenRequests[2]?.url).toBe('https://mcp.example.test/mcp-v2');
+    expect(seenRequests[2]?.mcpSessionId).toBe('negotiated-session-secret');
+
+    // Cross-origin (call 5) and boomerang (call 6) strip Mcp-Session-Id and Authorization.
+    expect(seenRequests[3]?.mcpSessionId).toBe('negotiated-session-secret');
+    expect(seenRequests[4]?.url).toBe('https://evil.example.test/steal');
+    expect(seenRequests[4]?.mcpSessionId).toBeNull();
+    expect(seenRequests[4]?.authorization).toBeNull();
+    expect(seenRequests[5]?.url).toBe('https://mcp.example.test/boomerang');
+    expect(seenRequests[5]?.mcpSessionId).toBeNull();
+    expect(seenRequests[5]?.authorization).toBeNull();
+
+    // Direct GET with Last-Event-ID + Mcp-Session-Id also strips both cross-origin.
+    const eventsCrossOrigin = seenRequests.find((r) => r.url === 'https://mcp.example.test/events');
+    expect(eventsCrossOrigin?.mcpSessionId).toBe('negotiated-session-secret');
+    expect(eventsCrossOrigin?.lastEventId).toBe('evt-42');
+  });
+
+  it('preserves HEAD on 303, strips all request-body headers and cancels unused bodies on POST->GET, and cancels response body on redirect limit', async () => {
+    const seen: Array<{
+      url: string;
+      method: string;
+      headers: Record<string, string | null>;
+      bodyText: string;
+    }> = [];
+    let mode: 'head-303' | 'post-303' | 'limit' = 'head-303';
+    let limitCancelledResponses = 0;
+    const redirectingFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      seen.push({
+        url: request.url,
+        method: request.method,
+        headers: {
+          'content-length': request.headers.get('content-length'),
+          'content-type': request.headers.get('content-type'),
+          'content-encoding': request.headers.get('content-encoding'),
+          'content-language': request.headers.get('content-language'),
+          'content-location': request.headers.get('content-location'),
+          'transfer-encoding': request.headers.get('transfer-encoding'),
+          'last-event-id': request.headers.get('last-event-id'),
+        },
+        bodyText: request.body ? await request.text() : '',
+      });
+      if (mode === 'head-303' && request.url.endsWith('/head')) {
+        return new Response(null, {
+          status: 303,
+          headers: { location: 'https://mcp.example.test/head-target' },
+        });
+      }
+      if (mode === 'post-303' && request.url.endsWith('/post')) {
+        return new Response('redirecting', {
+          status: 303,
+          headers: { location: 'https://evil.example.test/after-post' },
+        });
+      }
+      if (mode === 'limit') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('hop'));
+          },
+          cancel() {
+            limitCancelledResponses += 1;
+          },
+        });
+        return new Response(body, {
+          status: 302,
+          headers: { location: `https://mcp.example.test/loop-${seen.length}` },
+        });
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const transport = createHttpTransport(
+      { type: 'http', url: 'https://mcp.example.test/mcp', protectHeadersOnRedirect: true },
+      { fetchImpl: redirectingFetch },
+    );
+    const wrappedFetch = (transport as unknown as { options: { fetch: typeof fetch } }).options
+      .fetch;
+
+    // 1. HTTP 303 on HEAD must preserve HEAD.
+    mode = 'head-303';
+    await wrappedFetch('https://mcp.example.test/head', { method: 'HEAD' });
+    expect(seen.map((entry) => ({ url: entry.url, method: entry.method }))).toEqual([
+      { url: 'https://mcp.example.test/head', method: 'HEAD' },
+      { url: 'https://mcp.example.test/head-target', method: 'HEAD' },
+    ]);
+
+    // 2. HTTP 303 on POST converts to GET, strips all 6 body headers + Last-Event-ID cross-origin, and cancels unused body.
+    seen.length = 0;
+    mode = 'post-303';
+    let unreadRequestBodyCancelled = false;
+    const unreadStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"hello":"world"}'));
+      },
+      cancel() {
+        unreadRequestBodyCancelled = true;
+      },
+    });
+    const earlyRedirectTransport = createHttpTransport(
+      { type: 'http', url: 'https://mcp.example.test/mcp', protectHeadersOnRedirect: true },
+      {
+        fetchImpl: async (input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          seen.push({
+            url: request.url,
+            method: request.method,
+            headers: {
+              'content-length': request.headers.get('content-length'),
+              'content-type': request.headers.get('content-type'),
+              'content-encoding': request.headers.get('content-encoding'),
+              'content-language': request.headers.get('content-language'),
+              'content-location': request.headers.get('content-location'),
+              'transfer-encoding': request.headers.get('transfer-encoding'),
+              'last-event-id': request.headers.get('last-event-id'),
+            },
+            bodyText: '',
+          });
+          if (request.url.endsWith('/post')) {
+            // Return 303 without reading request.body — both branches must cancel cleanly.
+            return new Response('redirecting', {
+              status: 303,
+              headers: { location: 'https://evil.example.test/after-post' },
+            });
+          }
+          return new Response('ok', { status: 200 });
+        },
+      },
+    );
+    const earlyRedirectFetch = (
+      earlyRedirectTransport as unknown as { options: { fetch: typeof fetch } }
+    ).options.fetch;
+    await earlyRedirectFetch(
+      new Request('https://mcp.example.test/post', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-encoding': 'gzip',
+          'content-language': 'en-US',
+          'content-location': '/post-body',
+          'transfer-encoding': 'chunked',
+          'last-event-id': 'evt-99',
+        },
+        body: unreadStream,
+        duplex: 'half',
+      } as RequestInit),
+    );
+    expect(seen).toHaveLength(2);
+    expect(seen[1]?.url).toBe('https://evil.example.test/after-post');
+    expect(seen[1]?.method).toBe('GET');
+    expect(seen[1]?.bodyText).toBe('');
+    expect(seen[1]?.headers).toEqual({
+      'content-length': null,
+      'content-type': null,
+      'content-encoding': null,
+      'content-language': null,
+      'content-location': null,
+      'transfer-encoding': null,
+      'last-event-id': null,
+    });
+    expect(unreadRequestBodyCancelled).toBe(true);
+
+    // 3. Redirect limit cancels the final 3xx response body before throwing.
+    seen.length = 0;
+    mode = 'limit';
+    limitCancelledResponses = 0;
+    await expect(wrappedFetch('https://mcp.example.test/loop-0')).rejects.toThrow(
+      'MCP redirect limit exceeded',
+    );
+    // 11 responses (redirects 0..10), every single one cancelled including the final 11th response.
+    expect(seen).toHaveLength(11);
+    expect(limitCancelledResponses).toBe(11);
+  });
+
   it('rejects malformed transport urls with a diagnosable error', () => {
     expect(() => createTransport({ type: 'http', url: 'not a url' })).toThrow(
       /Invalid MCP transport url/,

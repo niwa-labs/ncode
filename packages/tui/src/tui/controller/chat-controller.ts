@@ -67,6 +67,9 @@ export type {
   TuiSubmitOptions,
 } from './chat-controller-types.js';
 
+const VISIBLE_HISTORY_PAGE_LIMIT = 80;
+const MAX_VISIBLE_HISTORY_REFRESH_PAGES = 10;
+
 export class TuiChatController {
   private readonly runtime: TuiChatRuntimeLike;
   private readonly transcript: TranscriptStore;
@@ -332,25 +335,68 @@ export class TuiChatController {
     if (!this.runtime.listMessagePage) {
       return requireRuntimeMethod(this.runtime, 'getMessages')(sessionId, 0);
     }
-    const startId = this.historyMessageIds[0];
-    const visibleMessageIds = new Set([
+    const trackedAnchorIds = [
       ...this.historyMessageIds,
       ...this.transcript
         .snapshot()
         .flatMap((cell) => (cell.sourceMessageId ? [cell.sourceMessageId] : [])),
-    ]);
+    ];
+    const visibleMessageIds = new Set(trackedAnchorIds);
+    // Nothing in the current projection anchors an older history window: fetch
+    // only the latest page instead of scanning backward through the whole session.
+    if (visibleMessageIds.size === 0) {
+      const page = await this.runtime.listMessagePage(sessionId, {
+        limit: VISIBLE_HISTORY_PAGE_LIMIT,
+        before: undefined,
+      });
+      if (projectionSequence !== this.sessionProjectionSequence) return [];
+      return page.messages;
+    }
+
+    const startId = trackedAnchorIds[0];
+    const historyAnchorIds = new Set(this.historyMessageIds);
     const pages: TuiMessage[][] = [];
     const seenCursors = new Set<string>();
     let before: string | undefined;
-    for (;;) {
-      const page = await this.runtime.listMessagePage(sessionId, { limit: 80, before });
+    let sawSurvivingAnchor = false;
+    let sawSurvivingHistoryAnchor = false;
+    for (let pageCount = 0; pageCount < MAX_VISIBLE_HISTORY_REFRESH_PAGES; pageCount += 1) {
+      const page = await this.runtime.listMessagePage(sessionId, {
+        limit: VISIBLE_HISTORY_PAGE_LIMIT,
+        before,
+      });
       if (projectionSequence !== this.sessionProjectionSequence) return [];
       const startIndex = startId
         ? page.messages.findIndex((message) => message.id === startId)
         : -1;
       pages.push(startIndex >= 0 ? page.messages.slice(startIndex) : page.messages);
       if (startIndex >= 0) return pages.reverse().flat();
-      if (!page.hasMore) {
+
+      const firstSurvivingOnPage = page.messages.findIndex((message) =>
+        Boolean(message.id && visibleMessageIds.has(message.id)),
+      );
+      const firstSurvivingHistoryOnPage = page.messages.findIndex((message) =>
+        Boolean(message.id && historyAnchorIds.has(message.id)),
+      );
+      if (firstSurvivingOnPage >= 0) sawSurvivingAnchor = true;
+      if (firstSurvivingHistoryOnPage >= 0) sawSurvivingHistoryAnchor = true;
+
+      // Once we have passed into messages older than a surviving tracked anchor
+      // without finding `startId`, the oldest anchor disappeared (e.g. after
+      // rewind or pruning). Stop scanning instead of reading the full session.
+      const oldestAnchorDisappeared =
+        (firstSurvivingHistoryOnPage > 0 &&
+          !page.messages
+            .slice(0, firstSurvivingHistoryOnPage)
+            .some((message) => Boolean(message.id && visibleMessageIds.has(message.id)))) ||
+        (sawSurvivingHistoryAnchor && firstSurvivingOnPage < 0) ||
+        (historyAnchorIds.size === 0 && sawSurvivingAnchor && firstSurvivingOnPage < 0);
+
+      if (
+        !page.hasMore ||
+        oldestAnchorDisappeared ||
+        pageCount + 1 >= MAX_VISIBLE_HISTORY_REFRESH_PAGES
+      ) {
         const latestPage = pages[0] ?? [];
         const messages = pages.reverse().flat();
         const firstVisible = messages.findIndex(
@@ -365,6 +411,7 @@ export class TuiChatController {
       seenCursors.add(page.nextCursor);
       before = page.nextCursor;
     }
+    return pages[0] ?? [];
   }
 
   private invalidatePendingHistoryRefresh(): void {

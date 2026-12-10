@@ -5,6 +5,10 @@ import {
   TuiPermissionPicker,
   alwaysRuleNeedsReview,
 } from '../../src/tui/features/interaction/permission-picker.js';
+import { TuiInteractionFlow } from '../../src/tui/controller/interaction/interaction-flow.js';
+import { createTuiState } from '../../src/tui/state/model.js';
+import { TuiStateStore } from '../../src/tui/state/store.js';
+import { TranscriptStore } from '../../src/tui/transcript/store.js';
 import { stripAnsi } from '../../src/tui/rendering/text.js';
 
 function makeRequest(overrides: Partial<TuiPendingPermission> = {}): TuiPendingPermission {
@@ -27,7 +31,10 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
     const initial = picker.render(100).map(stripAnsi);
     const initialJoined = initial.join('\n');
 
-    expect(initialJoined).toContain('1 Allow for this conversation');
+    expect(initialJoined).toContain('1 Allow once');
+    expect(initialJoined).toContain('NCode asks again next time');
+    expect(initialJoined).not.toContain('Allow for this conversation');
+    expect(initialJoined).not.toContain('new conversation');
     expect(initialJoined).toContain('2 Always allow matching actions');
     expect(initialJoined).toContain('Stop asking for the scope below');
     expect(initialJoined).toContain('3 Deny and guide NCode');
@@ -46,8 +53,52 @@ describe('TuiPermissionPicker one-line options and one-step Always', () => {
 
     // Narrow width omits right-hand detail column while keeping 1 line per option
     const narrow = picker.render(42).map(stripAnsi).join('\n');
-    expect(narrow).toContain('1 Allow for this conversation');
+    expect(narrow).toContain('1 Allow once');
     expect(narrow).not.toContain('Stop asking for the scope below');
+
+    // Pending submission copy matches one-time approval semantics
+    picker.beginSubmitting('allowOnce');
+    const pending = picker.render(100).map(stripAnsi).join('\n');
+    expect(pending).toContain('Allowing this action once…');
+    expect(pending).not.toContain('conversation');
+  });
+
+  it('uses honest Allow once guidance when /always is rejected for non-rememberable actions', async () => {
+    const appended: Array<{ content: string; kind?: string }> = [];
+    const stateStore = new TuiStateStore(createTuiState());
+    stateStore.dispatch({
+      type: 'session/activate',
+      sessionId: 'session-1',
+    });
+    const flow = new TuiInteractionFlow({
+      runtime: {
+        getPendingQuestionnaire: vi.fn(async () => undefined),
+        listPendingPermissions: vi.fn(async () => []),
+        replyPermission: vi.fn(async () => true),
+        replyQuestionnaire: vi.fn(async () => true),
+        dismissQuestionnaire: vi.fn(async () => true),
+        getLatestPlanReview: vi.fn(async () => undefined),
+      } as never,
+      controller: {
+        snapshot: () => ({ session: { sessionId: 'session-1', agentName: 'mavis' }, sessions: [] }),
+      } as never,
+      stateStore,
+      transcript: new TranscriptStore(),
+      surface: { show: vi.fn(), close: vi.fn() } as never,
+      append: (content, kind) => {
+        appended.push({ content, kind });
+      },
+      onChanged: vi.fn(),
+      stopTurn: vi.fn(),
+    });
+    flow.setPermission(makeRequest({ allowAlwaysSupported: false }), 'session-1');
+
+    await flow.handleCommand('/always');
+
+    expect(appended).toContainEqual({
+      content: 'This action cannot be remembered; choose Allow once or Deny.',
+      kind: 'warning',
+    });
   });
 
   it('commits allowAlways in one step when a narrow inline scope is visible', () => {

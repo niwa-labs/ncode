@@ -277,12 +277,39 @@ export function createTurnExecutionService(
         // Goal must still be paused BEFORE the cascade stops tasks: a terminal
         // task wakes the queue, and a live Goal would otherwise start a new Turn.
         markUserStopBoundary(options, input, cascade, 'not_running');
-        if (cascade && (await isOwnedByOtherRuntime(options, input.sessionId))) {
-          // Not running here because another live Runtime runs it, and only that
-          // Runtime can stop it. Pausing its Goal or sweeping its work from here
-          // would act on a Turn this stop never reached (IM `/stop` lands here).
-          releaseUserStopCascade(cascade, 'owned_by_other_runtime');
-          return result;
+        if (cascade) {
+          const ownership = await checkActiveTurnOwnership(options, input.sessionId);
+          if (ownership.status === 'foreign') {
+            // Not running here because another live Runtime runs it, and only that
+            // Runtime can stop it. Pausing its Goal or sweeping its work from here
+            // would act on a Turn this stop never reached (IM `/stop` lands here).
+            releaseUserStopCascade(cascade, 'owned_by_other_runtime');
+            return result;
+          }
+          if (ownership.status === 'unknown') {
+            // Ownership could not be established from durable storage. Fail
+            // closed rather than pausing a Goal or sweeping background work
+            // that may belong to another live Runtime, and release the
+            // suppression window first so future notices are not held forever.
+            releaseUserStopCascade(cascade, 'ownership_lookup_failed');
+            try {
+              options.logger?.info(
+                {
+                  event: 'user_stop_cascade_skipped',
+                  session_id: input.sessionId,
+                  reason: 'ownership_lookup_failed',
+                  error:
+                    ownership.error instanceof Error
+                      ? ownership.error.message
+                      : String(ownership.error),
+                },
+                'Could not verify Turn ownership; skipping stop cascade',
+              );
+            } catch {
+              // Diagnostics must never mask the retryable lookup failure.
+            }
+            throw new TurnOwnershipLookupError(input.sessionId, ownership.error);
+          }
         }
         await acceptUserStopCascade(cascade, 'not_running');
       }
@@ -450,15 +477,35 @@ function releaseUserStopCascade(cascade: UserStopCascadeRun | undefined, reason:
   }
 }
 
-/** A read failure keeps today's behaviour: the stop is treated as local. */
-async function isOwnedByOtherRuntime(
+export class TurnOwnershipLookupError extends Error {
+  readonly code = 'TURN_OWNERSHIP_LOOKUP_FAILED' as const;
+  readonly retryable = true as const;
+  readonly status = 503 as const;
+
+  constructor(sessionId: string, cause?: unknown) {
+    super(
+      `Could not verify Turn ownership for Session "${sessionId}"; retry once storage is available.`,
+      ...(cause !== undefined ? [{ cause }] : []),
+    );
+    this.name = 'TurnOwnershipLookupError';
+  }
+}
+
+type ActiveTurnOwnership =
+  | { readonly status: 'local' }
+  | { readonly status: 'foreign' }
+  | { readonly status: 'unknown'; readonly error: unknown };
+
+/** Repository lookup failures are unknown ownership so stop cascades fail closed. */
+async function checkActiveTurnOwnership(
   options: TurnExecutionServiceOptions,
   sessionId: string,
-): Promise<boolean> {
+): Promise<ActiveTurnOwnership> {
   try {
-    return (await options.repository.findActiveTurn(sessionId))?.ownedByOtherRuntime === true;
-  } catch {
-    return false;
+    const active = await options.repository.findActiveTurn(sessionId);
+    return active?.ownedByOtherRuntime === true ? { status: 'foreign' } : { status: 'local' };
+  } catch (error) {
+    return { status: 'unknown', error };
   }
 }
 

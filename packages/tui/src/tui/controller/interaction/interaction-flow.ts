@@ -1244,7 +1244,7 @@ export class TuiInteractionFlow {
     const requestId = request.requestId;
     if (decision === 'allowAlways' && request.allowAlwaysSupported === false) {
       this.options.append(
-        'This action cannot be remembered; choose Allow for this conversation or Deny.',
+        'This action cannot be remembered; choose Allow once or Deny.',
         'warning',
       );
       this.showPermissionPicker();

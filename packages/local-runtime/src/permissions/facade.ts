@@ -736,7 +736,7 @@ export class LocalPermissionFacade {
       !resolveDeleteGuardEnforced(config, params.sessionScope);
     const command = readCommand(params.input);
     const guardOffEarlyAllow =
-      !resolveDeleteGuardEnforced(config, params.sessionScope) &&
+      nativeDelete &&
       command !== undefined &&
       isDeleteLikeCommand(command);
     const windowsDeleteNeedsRewrite =

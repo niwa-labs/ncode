@@ -324,23 +324,17 @@ async function createLocalRuntimeHostV2Internal(
   const sandboxOperationsFactory =
     createDeferredLocalSandboxBashOperationsFactory(
       () => options.configGetter?.().sandbox?.enabled ?? false,
-      // The rm shim is the PATH half of the destructive-delete guard, so it
-      // must move with it: consulted per launch, and only an explicit `false`
-      // stops shadowing `rm`.
-      resolveAgentBashEnvPolicy(
-        options.dataDir,
-        undefined,
-        // Background bash keeps the recoverable-delete shim unconditionally.
-        //
-        // Unlike the foreground tool — whose policy is rebuilt per Turn and so
-        // knows which Session it belongs to — this executor is created once for
-        // the whole process and only sees a `sessionId` at spawn time, with no
-        // synchronous way to tell a main-window run from a sub-agent one. The
-        // destructive-delete guard is therefore never relaxed here: an
-        // unattributable background delete keeps the recoverable net rather
-        // than inheriting the main window's opt-out.
-        () => true,
-      ),
+      // The rm shim is the PATH half of the destructive-delete guard. Background
+      // and managed-foreground bash honor the approved invocation's
+      // `permissionExecutionPlan.nativeDelete` so main-session deletes agree
+      // with the hosted permission decision, while task sessions
+      // (`nativeDelete: false`) and unattributed runs (no plan) stay guarded.
+      (plan) =>
+        resolveAgentBashEnvPolicy(
+          options.dataDir,
+          undefined,
+          () => plan?.nativeDelete !== true,
+        ),
     );
   const agentTelemetry = createDeferredAgentRuntimeTelemetry();
   let database: DatabaseClient | undefined;
