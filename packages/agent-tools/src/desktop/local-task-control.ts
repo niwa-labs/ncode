@@ -21,6 +21,7 @@ import type {
 } from './types.js';
 import { formatBashExecutionOutcome, readBashExecutionOutcome } from './local-bash-result.js';
 import { isPtcChildCall } from './output-limit.js';
+import { withDesktopCompletenessReport } from './ptc-result-projection.js';
 
 export const TASK_POLLING_NO_PROGRESS_CODE = 'TASK_POLLING_NO_PROGRESS';
 
@@ -384,8 +385,14 @@ function executionMode(task: BackgroundTask): string | undefined {
   return typeof mode === 'string' && mode ? mode : undefined;
 }
 
+/** Successful task-control results also state their completeness for PTC (side channel only). */
 function ok(toolName: string, text: string, details: Record<string, unknown>): ToolResult {
-  return { tool_name: toolName, text, content: [{ type: 'text', text }], details };
+  return withDesktopCompletenessReport(toolName, {
+    tool_name: toolName,
+    text,
+    content: [{ type: 'text', text }],
+    details,
+  });
 }
 
 function taskReadKey(ctx: LocalRuntimeToolContext, taskId: string): string {

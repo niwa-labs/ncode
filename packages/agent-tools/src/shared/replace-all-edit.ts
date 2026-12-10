@@ -119,7 +119,7 @@ function stripBom(text: string): string {
 }
 
 function normalizeToLf(text: string): string {
-  return text.replace(/\r\n/gu, '\n');
+  return text.replace(/\r\n/gu, '\n').replace(/\r/gu, '\n');
 }
 
 /**

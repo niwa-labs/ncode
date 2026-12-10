@@ -56,6 +56,14 @@ describe('LocalTodoWriteTool no-op detection (M3.1 dupe wave)', () => {
       event_emitted: false,
       unchanged: true,
     });
+    expect(first.programmatic).toEqual({
+      data: { total: 2, active: 2, completed: 0, cancelled: 0 },
+      completeness: { truncated: false },
+    });
+    expect(result.programmatic).toEqual({
+      data: { total: 2, active: 2, completed: 0, cancelled: 0 },
+      completeness: { truncated: false },
+    });
     expect(eventSink.emitTodoUpdated).toHaveBeenCalledTimes(1);
     // The reminder state still holds the record from the real write only.
     expect(getTodoState('ses_todowrite_1')).toBeDefined();
@@ -98,6 +106,10 @@ describe('LocalTodoWriteTool no-op detection (M3.1 dupe wave)', () => {
       active: 1,
       completed: 1,
       event_emitted: true,
+    });
+    expect(result.programmatic).toEqual({
+      data: { total: 2, active: 1, completed: 1, cancelled: 0 },
+      completeness: { truncated: false },
     });
     expect(result.details).not.toHaveProperty('unchanged', true);
     expect(eventSink.emitTodoUpdated).toHaveBeenCalledTimes(2);

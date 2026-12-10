@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { toRuntimeTool } from '@mavis/agent-core/tools';
 import { restrictMavisToSessionHistory, isSessionHistoryOnlyTool, LocalMavisTool } from '../../src/desktop/local-mavis.js';
+import { LocalMavisToolDef, LocalTaskToolDef } from '../../src/desktop/builtin-defs.js';
 import type { LocalMavisAgentAdapter, LocalMavisSessionAdapter } from '../../src/desktop/types.js';
 
 function fixture() {
@@ -152,6 +153,20 @@ describe('mavis session messages contract', () => {
       { command: 'session messages', args: null },
     ]) expect((await scoped.impl.execute(ctx, input)).isError).toBe(true);
     expect(listMessages).not.toHaveBeenCalled();
+  });
+
+  it('declares session messages view flags on LocalMavisArgsSchema and user-language title hint on LocalTaskSchema', () => {
+    const argsProps = (
+      LocalMavisToolDef.schema.properties as { args: { properties: Record<string, unknown> } }
+    ).args.properties;
+    expect(argsProps).toHaveProperty('include_tool_outputs');
+    expect(argsProps).toHaveProperty('max_output_chars');
+    expect(argsProps).toHaveProperty('include_thinking');
+
+    const taskDesc = (
+      LocalTaskToolDef.schema.properties as { description: { description?: string } }
+    ).description.description;
+    expect(taskDesc).toContain("Write it in the user's language, matching your replies");
   });
 
 });

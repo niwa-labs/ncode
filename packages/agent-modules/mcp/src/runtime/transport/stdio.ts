@@ -18,6 +18,10 @@
  *     on Windows) so explicitly configured MCP server env vars are ALWAYS
  *     preserved. `inheritEnv: false` is passed to pi's `StdioTransport` so the
  *     scrubbed parent secrets are not re-merged from `process.env` at spawn.
+ *   * `maxMessageBytes: MCP_STDIO_MAX_MESSAGE_BYTES` (64 MiB) — prevents the
+ *     transport from dropping connections on large single JSON-RPC responses
+ *     such as full-resolution images (oversized images are re-encoded later
+ *     before reaching a model request).
  *   * pi transport adds process-group kill for wrapper children (npx/uvx) and
  *     an exit hook — strictly stronger cleanup than the old SDK transport.
  */
@@ -28,6 +32,8 @@ import {
   stripSubprocessSecretKeysFrom,
 } from '@mavis/shared/runtime-boundary-env';
 import type { StdioTransportConfig } from '../types.js';
+
+export const MCP_STDIO_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 
 export interface McpStdioTransportOptions {
   env?: Record<string, string>;
@@ -46,6 +52,7 @@ export function createStdioTransport(
     env: buildProcessEnv(config.env, options?.env),
     inheritEnv: false,
     stderr: 'pipe',
+    maxMessageBytes: MCP_STDIO_MAX_MESSAGE_BYTES,
     ...(options?.onStderrChunk ? { onStderr: options.onStderrChunk } : {}),
   });
 }

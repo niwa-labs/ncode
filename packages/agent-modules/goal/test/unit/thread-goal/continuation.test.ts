@@ -20,6 +20,10 @@ import {
   renderRecoveryTerminalAuditPrompt,
   renderTerminalAuditPrompt,
 } from '../../../src/continuation.js';
+import {
+  compareThreadGoalReplyFingerprints,
+  fingerprintThreadGoalToolCall,
+} from '../../../src/index.js';
 
 describe('thread-goal renderKickoffPrompt', () => {
   it('substitutes the objective into the <objective> block', () => {
@@ -256,14 +260,14 @@ describe('thread-goal renderNudgePrompt', () => {
     expect(prompt).toContain('materially different next action');
   });
 
-  it('states the tool-less streak instead of a repeat when only that condition fired', () => {
+  it('states the no-new-tool-progress streak instead of a repeat when only that condition fired', () => {
     const prompt = renderNudgePrompt({
       objective: 'Finish the audit',
       noProgressStreak: 0,
       noToolStreak: 1,
     });
 
-    expect(prompt).toContain('ended without using a single tool');
+    expect(prompt).toContain('made no new tool progress');
     expect(prompt).not.toContain('repeated an earlier final response');
   });
 
@@ -275,7 +279,12 @@ describe('thread-goal renderNudgePrompt', () => {
     });
 
     expect(prompt).toContain('repeated an earlier final response');
-    expect(prompt).toContain('ended without using a single tool');
+    expect(prompt).toContain('made no new tool progress');
+  });
+
+  it('re-exports reply and tool-call fingerprint helpers from the package index', () => {
+    expect(compareThreadGoalReplyFingerprints).toBeTypeOf('function');
+    expect(fingerprintThreadGoalToolCall).toBeTypeOf('function');
   });
 
   it('keeps verifier gaps before the no-progress nudge', () => {

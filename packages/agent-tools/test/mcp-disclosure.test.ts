@@ -524,4 +524,37 @@ describe('mcp_invoke — the fail-closed deferred bridge', () => {
     const admission = authorizeMcpInvokeReference(invoke, input);
     expect(admission.kind).toBe('error');
   });
+
+  it('rejects non-object return values from prepareArguments before validation and execution', async () => {
+    let executed = false;
+    for (const badPrepared of [null, undefined, 'raw-string', 42, ['array']]) {
+      const target = {
+        ...makeTool('mcp_bad_prepare', 'bad prepare', Type.Object({}), async () => {
+          executed = true;
+          return { tool_name: 'mcp_bad_prepare', text: 'ok', content: [{ type: 'text', text: 'ok' }] };
+        }),
+      };
+      target.def = {
+        ...target.def,
+        prepareArguments: () => badPrepared as never,
+      };
+      const invoke = createMcpInvokeTool(new Map([['mcp_bad_prepare', target]]));
+      const resolution = resolveMcpInvokeTarget(invoke, {
+        tool_name: 'mcp_bad_prepare',
+        arguments: {},
+      });
+      expect(resolution).toEqual({
+        kind: 'error',
+        message: 'Prepared arguments for "mcp_bad_prepare" must be an object.',
+      });
+
+      const result = await invoke.impl.execute({} as ToolExecutionContext, {
+        tool_name: 'mcp_bad_prepare',
+        arguments: {},
+      });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain('Prepared arguments for "mcp_bad_prepare" must be an object.');
+    }
+    expect(executed).toBe(false);
+  });
 });

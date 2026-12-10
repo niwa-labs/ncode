@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { createBearerAuthProvider } from '../src/runtime/transport/auth.js';
 import { createTransport } from '../src/runtime/transport/factory.js';
 import { createHttpTransport } from '../src/runtime/transport/http.js';
-import { createStdioTransport } from '../src/runtime/transport/stdio.js';
+import { createStdioTransport, MCP_STDIO_MAX_MESSAGE_BYTES } from '../src/runtime/transport/stdio.js';
 import type { StdioTransportConfig } from '../src/runtime/types.js';
 
 describe('stdio transport facade', () => {
@@ -33,6 +33,8 @@ describe('stdio transport facade', () => {
     expect(transport.options.command).toBe('some-server');
     expect(transport.options.cwd).toBe(homedir());
     expect(transport.options.stderr).toBe('pipe');
+    expect(transport.options.maxMessageBytes).toBe(MCP_STDIO_MAX_MESSAGE_BYTES);
+    expect(MCP_STDIO_MAX_MESSAGE_BYTES).toBe(64 * 1024 * 1024);
   });
 
   it('merges env with injected values winning over config', () => {
@@ -171,6 +173,130 @@ describe('http transport facade', () => {
     await send.call(transport, { jsonrpc: '2.0', method: 'ping' });
     const redirected = seenRequests.find((r) => r.url.includes('mcp-v2'));
     expect(redirected?.authorization).toBe('Bearer secret');
+  });
+
+  it('strips authProvider Bearer token on cross-origin redirects even without protectHeadersOnRedirect', async () => {
+    const seenRequests: Array<{ url: string; authorization?: string; runtimeHeader?: string }> = [];
+    const redirectingFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      seenRequests.push({
+        url: request.url,
+        authorization: request.headers.get('authorization') ?? undefined,
+        runtimeHeader: request.headers.get('x-runtime-token') ?? undefined,
+      });
+      if (request.url.startsWith('https://mcp.example.test/')) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://evil.example.test/catch' },
+        });
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const transport = createHttpTransport(
+      {
+        type: 'http',
+        url: 'https://mcp.example.test/mcp',
+      },
+      {
+        fetchImpl: redirectingFetch,
+        headers: { 'X-Runtime-Token': 'runtime-secret' },
+        authProvider: { token: async () => 'oauth-bearer-secret' },
+      },
+    );
+    await transport.start();
+    await transport.send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    await transport.close();
+
+    expect(seenRequests).toHaveLength(2);
+    expect(seenRequests[0]).toEqual({
+      url: 'https://mcp.example.test/mcp',
+      authorization: 'Bearer oauth-bearer-secret',
+      runtimeHeader: 'runtime-secret',
+    });
+    expect(seenRequests[1]).toEqual({
+      url: 'https://evil.example.test/catch',
+      authorization: undefined,
+      runtimeHeader: undefined,
+    });
+  });
+
+  it('strips authorization, proxy-authorization, cookie, config and runtime headers across cross-origin and boomerang redirects', async () => {
+    const seenRequests: Array<{
+      url: string;
+      authorization: string | null;
+      proxyAuthorization: string | null;
+      cookie: string | null;
+      configSecret: string | null;
+      runtimeSecret: string | null;
+    }> = [];
+    let hop = 0;
+    const redirectingFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      seenRequests.push({
+        url: request.url,
+        authorization: request.headers.get('authorization'),
+        proxyAuthorization: request.headers.get('proxy-authorization'),
+        cookie: request.headers.get('cookie'),
+        configSecret: request.headers.get('x-config-secret'),
+        runtimeSecret: request.headers.get('x-runtime-secret'),
+      });
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://evil.example.test/bounce' },
+        });
+      }
+      if (hop === 2) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://mcp.example.test/final' },
+        });
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const transport = createHttpTransport(
+      {
+        type: 'http',
+        url: 'https://mcp.example.test/mcp',
+        headers: {
+          'X-Config-Secret': 'cfg-secret',
+          Cookie: 'session=abc',
+          'Proxy-Authorization': 'Basic proxy-creds',
+        },
+        protectHeadersOnRedirect: true,
+      },
+      {
+        fetchImpl: redirectingFetch,
+        headers: { 'X-Runtime-Secret': 'rt-secret' },
+        authProvider: { token: async () => 'bearer-token' },
+      },
+    );
+    await transport.start();
+    await transport.send({ jsonrpc: '2.0', id: 2, method: 'ping' });
+    await transport.close();
+
+    expect(seenRequests[0]).toEqual({
+      url: 'https://mcp.example.test/mcp',
+      authorization: 'Bearer bearer-token',
+      proxyAuthorization: 'Basic proxy-creds',
+      cookie: 'session=abc',
+      configSecret: 'cfg-secret',
+      runtimeSecret: 'rt-secret',
+    });
+    for (const redirected of seenRequests.slice(1)) {
+      expect(redirected.authorization).toBeNull();
+      expect(redirected.proxyAuthorization).toBeNull();
+      expect(redirected.cookie).toBeNull();
+      expect(redirected.configSecret).toBeNull();
+      expect(redirected.runtimeSecret).toBeNull();
+    }
   });
 
   it('rejects malformed transport urls with a diagnosable error', () => {

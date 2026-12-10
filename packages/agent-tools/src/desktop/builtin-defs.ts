@@ -409,7 +409,8 @@ const LocalTaskSchema = Type.Object(
   {
     description: Type.String({
       minLength: 1,
-      description: 'Short child Session title, separate from the execution prompt.',
+      description:
+        "Short child Session title shown to the user, separate from the execution prompt. Write it in the user's language, matching your replies; keep identifiers verbatim.",
     }),
     prompt: Type.String({
       description:
@@ -714,6 +715,25 @@ const LocalMavisArgsSchema = Type.Object(
       }),
     ),
     before: Type.Optional(Type.String({ description: 'session messages: pagination cursor.' })),
+    include_tool_outputs: Type.Optional(
+      Type.Boolean({
+        description:
+          "session messages: return each tool call's args and result, each cut to max_output_chars. Defaults to false: a summary with args_preview and result_chars, no result.",
+      }),
+    ),
+    max_output_chars: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description:
+          'session messages: character cap for each returned tool args, tool result and thinking. Defaults to 2,000; values above 20,000 use 20,000.',
+      }),
+    ),
+    include_thinking: Type.Optional(
+      Type.Boolean({
+        description:
+          'session messages: also return thinking, cut to max_output_chars. Defaults to false.',
+      }),
+    ),
     transport: Type.Optional(
       Type.Union(
         [

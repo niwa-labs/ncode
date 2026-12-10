@@ -343,9 +343,9 @@ describe("withLLMStreamTimeouts", () => {
 });
 
 describe("resolveLLMStreamTimeouts", () => {
-  it("defaults both bounds to the previous effective transport wait", () => {
+  it("keeps the first-event bound at the transport headers wait and lets streams stay silent for an hour", () => {
     expect(LLM_FIRST_EVENT_TIMEOUT_MS).toBe(300_000);
-    expect(LLM_STREAM_IDLE_TIMEOUT_MS).toBe(300_000);
+    expect(LLM_STREAM_IDLE_TIMEOUT_MS).toBe(3_600_000);
   });
 
   it("uses defaults, then environment overrides, then explicit host config", () => {

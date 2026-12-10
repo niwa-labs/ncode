@@ -3,6 +3,7 @@ import { todoSnapshotKey, updateTodoState } from '@mavis/system-reminder';
 
 import { LocalTodoWriteToolDef, type LocalTodoWriteToolInput } from './builtin-defs.js';
 import type { LocalRuntimeToolContext, LocalTodoEventSink } from './types.js';
+import { withDesktopCompletenessReport } from './ptc-result-projection.js';
 
 type TodoItem = LocalTodoWriteToolInput['todos'][number];
 
@@ -66,20 +67,24 @@ export class LocalTodoWriteTool implements ToolImpl<
       }
       unchangedLatchBySession.set(ctx.sessionId, true);
       const text = `unchanged: list identical to current (${active} active); don't rewrite until a status/item changes — continue the work`;
-      return {
-        tool_name: LocalTodoWriteToolDef.name,
-        text,
-        content: [{ type: 'text', text }],
-        details: {
-          todos,
-          total: todos.length,
-          active,
-          completed,
-          cancelled,
-          event_emitted: false,
-          unchanged: true,
+      return withDesktopCompletenessReport(
+        LocalTodoWriteToolDef.name,
+        {
+          tool_name: LocalTodoWriteToolDef.name,
+          text,
+          content: [{ type: 'text', text }],
+          details: {
+            todos,
+            total: todos.length,
+            active,
+            completed,
+            cancelled,
+            event_emitted: false,
+            unchanged: true,
+          },
         },
-      };
+        { data: { total: todos.length, active, completed, cancelled } },
+      );
     }
 
     unchangedLatchBySession.delete(ctx.sessionId);
@@ -107,19 +112,23 @@ export class LocalTodoWriteTool implements ToolImpl<
     }
 
     const text = `updated (${active} active, ${completed} completed). This list supersedes any earlier TodoWrite snapshot shown in reminders.`;
-    return {
-      tool_name: LocalTodoWriteToolDef.name,
-      text,
-      content: [{ type: 'text', text }],
-      details: {
-        todos,
-        total: todos.length,
-        active,
-        completed,
-        cancelled,
-        event_emitted: eventEmitted,
+    return withDesktopCompletenessReport(
+      LocalTodoWriteToolDef.name,
+      {
+        tool_name: LocalTodoWriteToolDef.name,
+        text,
+        content: [{ type: 'text', text }],
+        details: {
+          todos,
+          total: todos.length,
+          active,
+          completed,
+          cancelled,
+          event_emitted: eventEmitted,
+        },
       },
-    };
+      { data: { total: todos.length, active, completed, cancelled } },
+    );
   }
 }
 

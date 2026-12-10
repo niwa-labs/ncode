@@ -65,6 +65,7 @@ describe('LocalTaskOutputTool owner-input release receipt', () => {
       released: 'owner_input',
       timed_out: false,
     });
+    expect(result.programmatic?.completeness).toEqual({ truncated: false });
   });
 
   it('a normal wait or timeout carries no release marker', async () => {
@@ -73,5 +74,12 @@ describe('LocalTaskOutputTool owner-input release receipt', () => {
     expect(result.text).not.toContain('returned early');
     expect(result.details).not.toHaveProperty('released');
     expect(result.details).toMatchObject({ status: 'running', timed_out: true });
+    expect(result.programmatic?.completeness).toEqual({ truncated: false });
+  });
+
+  it('reports truncated completeness when task_output read is truncated', async () => {
+    const tool = new LocalTaskOutputTool(adapterWith({ truncated: true }));
+    const result = await tool.execute(context, { task_id: 'bg_wake_1' });
+    expect(result.programmatic?.completeness).toEqual({ truncated: true });
   });
 });

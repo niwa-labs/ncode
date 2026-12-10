@@ -251,11 +251,14 @@ function resolveTarget(
       message: `Arguments could not be prepared for "${selector}": ${boundedError(error)}`,
     };
   }
+  if (!isRecord(prepared)) {
+    return { kind: 'error', message: `Prepared arguments for "${selector}" must be an object.` };
+  }
   const inputSchema = reference?.inputSchema ?? target.def.schema;
   // Built-in deferred tools get lossless repair of transport artifacts (stringified
   // scalars, {"item": ...} array wrappers, JSON-text objects/arrays). Host-bound
   // tool_ref payloads stay structure-preserving.
-  let finalArguments: Record<string, unknown> = isRecord(prepared) ? prepared : decoded.arguments;
+  let finalArguments: Record<string, unknown> = prepared;
   let mismatch: string | undefined;
   if (selectorKind === 'tool_name') {
     const repaired = repairRuntimeToolInput(inputSchema, prepared);

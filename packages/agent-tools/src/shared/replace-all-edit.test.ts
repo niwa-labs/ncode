@@ -104,4 +104,13 @@ describe('buildReplaceAllEdit in pi edit space', () => {
       code: 'OLD_STRING_NOT_FOUND',
     });
   });
+
+  it('normalizes bare CR line endings as well as CRLF to LF', async () => {
+    await writeFile(file, 'a\rb\r\na\rb\r', 'utf-8');
+
+    const result = await buildReplaceAllEdit(file, 'a\rb', 'X\rY');
+
+    expect(result.replacedCount).toBe(2);
+    expect(result.edits).toEqual([{ oldText: 'a\nb\na\nb\n', newText: 'X\nY\nX\nY\n' }]);
+  });
 });

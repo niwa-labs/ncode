@@ -960,7 +960,7 @@ function createRetryLoop(
           requestAttempt += 1;
           continue;
         }
-        networkWaitWindow.reset();
+        networkWaitWindow.clearCongested();
         offlinePolls = 0;
         // A wake since the window opened restarts it: time asleep is not time retrying.
         if (wake.take()) {

@@ -819,7 +819,7 @@ export class McpConnectionPool {
       ...(this.standaloneSseLimiter ? { standaloneSseLimiter: this.standaloneSseLimiter } : {}),
       ...(effectiveFetch ? { fetchImpl: effectiveFetch } : {}),
       ...(authProvider ? { authProvider } : {}),
-      ...(this.stderrObservers.size > 0 ? { onStderrChunk: this.stderrChunkHandler(serverName) } : {}),
+      onStderrChunk: this.stderrChunkHandler(serverName),
     });
     const workspaceRoot = server.workspaceRoot ?? homedir();
     const clientOptions: McpClientOptions = {

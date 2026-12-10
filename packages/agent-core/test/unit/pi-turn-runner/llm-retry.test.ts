@@ -3633,10 +3633,11 @@ describe("withLLMRetry network offline wait and system resume recovery", () => {
     expect(histograms).toHaveLength(0);
   });
 
-  it("resets the offline wait start clock after returning online into a normal retry", async () => {
+  it("keeps the offline wait window anchored across flapping offline/online verdicts until system wake", async () => {
     let now = 0;
     let attempts = 0;
     let offline = true;
+    const observed: LLMRetryEvent[] = [];
     const { recovery } = fakeNetworkRecovery({ offline: true });
     recovery.isOffline = async () => offline;
 
@@ -3654,7 +3655,7 @@ describe("withLLMRetry network offline wait and system resume recovery", () => {
         offline = true;
         return errorStream("fetch failed: ECONNRESET");
       }
-      return successStream("recovered after second offline period");
+      return successStream("should not recover after maxOfflineWaitMs elapsed");
     }) as StreamFn;
 
     const wrapped = withLLMRetry(
@@ -3663,10 +3664,11 @@ describe("withLLMRetry network offline wait and system resume recovery", () => {
         policy: { maxRetries: 5, baseDelayMs: 1_000, maxDelayMs: 5_000, maxRetryElapsedMs: 600_000 },
         nowMs: () => now,
         sleep: async (ms: number) => {
-          // Advance past maxOfflineWaitMs (10s) during the online retry sleep,
-          // so the second offline period would immediately exhaust if offlineStartedAtMs wasn't reset.
+          // Advance past maxOfflineWaitMs (10s) during the online retry sleep;
+          // flapping online without a system wake must not reset offlineSinceMs.
           now += attempts === 2 ? 15_000 : ms;
         },
+        observer: (event: LLMRetryEvent) => observed.push(event),
         networkRecovery: { ...recovery, maxOfflineWaitMs: 10_000 },
       }),
     );
@@ -3675,8 +3677,58 @@ describe("withLLMRetry network offline wait and system resume recovery", () => {
     await collectEvents(out);
     const final = await out.result();
 
+    expect(final.stopReason).toBe("error");
+    expect(attempts).toBe(3);
+    expect(observed.at(-1)).toMatchObject({
+      status: "exhausted",
+      exhaustedReason: "window_expired",
+    });
+  });
+
+  it("clears the congested window when connectivity returns online so a later congestion burst gets a fresh window", async () => {
+    let now = 0;
+    let attempts = 0;
+    let verdict: "congested" | "online" = "congested";
+    const { recovery } = fakeNetworkRecovery({ offline: false });
+    recovery.classifyConnectivity = async () => verdict;
+
+    const inner = (async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        verdict = "congested";
+        return errorStream("fetch failed: ECONNRESET");
+      }
+      if (attempts === 2) {
+        verdict = "online";
+        return errorStream("[Error] 503 Service Unavailable");
+      }
+      if (attempts === 3) {
+        verdict = "congested";
+        return errorStream("fetch failed: ECONNRESET");
+      }
+      return successStream("recovered after fresh congested window");
+    }) as StreamFn;
+
+    const wrapped = withLLMRetry(
+      inner,
+      retryOptions({
+        policy: { maxRetries: 5, baseDelayMs: 1_000, maxDelayMs: 5_000, maxRetryElapsedMs: 600_000 },
+        nowMs: () => now,
+        sleep: async (ms: number) => {
+          // Advance past maxCongestedWaitMs (10s) during the online retry sleep:
+          // clearCongested() resets congestedSinceMs so attempt 3 still waits and recovers.
+          now += attempts === 2 ? 15_000 : ms;
+        },
+        networkRecovery: { ...recovery, maxOfflineWaitMs: 60_000, maxCongestedWaitMs: 10_000 },
+      }),
+    );
+
+    const out = await wrapped(fakeModel(), CONTEXT, {});
+    await collectEvents(out);
+    const final = await out.result();
+
     expect(final.stopReason).toBe("stop");
-    expect(final.content).toEqual([{ type: "text", text: "recovered after second offline period" }]);
+    expect(final.content).toEqual([{ type: "text", text: "recovered after fresh congested window" }]);
     expect(attempts).toBe(4);
   });
 

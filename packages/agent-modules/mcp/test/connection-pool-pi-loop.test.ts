@@ -318,4 +318,33 @@ describe('McpConnectionPool over pi-mcp — protocol loop', () => {
     expect(tools).toHaveLength(1);
     expect(second.initializeRequests).toHaveLength(1);
   });
+
+  it('always wires onStderrChunk for logging even with zero observers at connect and delivers to late observers', async () => {
+    scripted = createScriptedMcpServer();
+    let capturedOnStderrChunk: ((chunk: string) => void) | undefined;
+    createTransportMock.mockImplementation((_config, overrides) => {
+      capturedOnStderrChunk = (overrides as { onStderrChunk?: (chunk: string) => void } | undefined)
+        ?.onStderrChunk;
+      return scripted!.clientTransport;
+    });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    pool = makePool(httpServer, { logger });
+
+    // No stderr observers registered before connecting.
+    await pool.listTools('demo');
+    expect(capturedOnStderrChunk).toBeTypeOf('function');
+
+    capturedOnStderrChunk?.('boot line 1\n');
+    expect(logger.info).toHaveBeenCalledWith('[mcp:demo:stderr] boot line 1');
+
+    // Register an observer after the connection is already established.
+    const observed: Array<{ server: string; line: string }> = [];
+    const unsubscribe = pool.addStderrObserver((server, line) => {
+      observed.push({ server, line });
+    });
+    capturedOnStderrChunk?.('late line 2\r\n');
+    expect(logger.info).toHaveBeenCalledWith('[mcp:demo:stderr] late line 2');
+    expect(observed).toEqual([{ server: 'demo', line: 'late line 2' }]);
+    unsubscribe();
+  });
 });
