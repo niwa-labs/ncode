@@ -311,6 +311,7 @@
       "packages/local-runtime-v2/test/integration/unified-compaction-turn-barrier.e2e.test.ts",
       "packages/local-runtime-v2/test/integration/unified-summary-request.integration.test.ts",
       "packages/local-runtime-v2/test/integration/w04-v-l10-parent-input-compaction.e2e.test.ts",
+      "packages/local-runtime-v2/src/service/orchestration/native-foreground.test.ts",
       "packages/local-runtime-v2/test/integration/w10-durable-composition.integration.test.ts",
       "packages/local-runtime-v2/test/unit/service/permission/session-permission-mode.test.ts",
       "packages/local-runtime-v2/test/unit/service/permission/session-tool-policy.test.ts",

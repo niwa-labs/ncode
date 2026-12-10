@@ -45,10 +45,12 @@ const boundaryInput: UserInput = [
 type RunLoop = typeof runAgentLoop;
 type NativeStream = Models['streamSimple'];
 
+export type NativeForegroundHost = Pick<OrchestrationHarness, 'context' | 'registry'>;
+
 /**
- * Route the native task's model reference to the daemon-owned prepared transport.
+ * Route the native task's model reference to the runtime-owned prepared transport.
  * The reference contains no credentials. An old reference cannot issue requests
- * after daemon restart, and the native tool tasks use unsafe replay semantics.
+ * after restart, and the native tool tasks use unsafe replay semantics.
  */
 export class NativeForeground {
   private readonly routes = new Map<string, Model<Api>>();
@@ -70,7 +72,7 @@ export class NativeForeground {
   }
 
   loop(
-    harness: OrchestrationHarness,
+    harness: NativeForegroundHost,
     resolve: () => Promise<Conversation>,
   ): RunLoop {
     return async (prompts, initial, initialConfig, emit, signal, streamFn) => {
@@ -101,6 +103,12 @@ export class NativeForeground {
       let batchContext: AgentContext = current;
       let sequentialGeneration: number | undefined;
       let toolStop = false;
+      let pendingToolRound:
+        | {
+            readonly assistant: AssistantMessage;
+            readonly calls: Extract<AssistantMessage['content'][number], { type: 'toolCall' }>[];
+          }
+        | undefined;
       let pendingInput: AgentMessage[] = [];
       let eventTail = Promise.resolve();
 
@@ -153,6 +161,36 @@ export class NativeForeground {
           toolName,
           args,
         });
+      }
+
+      async function emitSettledToolResult(message: ToolResultMessage) {
+        const { toolCallId, toolName } = message;
+        const args = toolArgs.get(toolCallId);
+        const result = {
+          ...toolResults.get(toolCallId),
+          content: message.content,
+          details:
+            toolResults.get(toolCallId)?.details ?? message.details,
+        };
+        await startTool(toolCallId, toolName, args);
+        await emit({
+          type: 'tool_execution_end',
+          toolCallId,
+          toolName,
+          result,
+          isError: message.isError,
+          ...(message.durationMs === undefined
+            ? {}
+            : { durationMs: message.durationMs }),
+        });
+        await append(message);
+        toolArgs.delete(toolCallId);
+        toolStarts.delete(toolCallId);
+        toolResults.delete(toolCallId);
+        toolControls.delete(toolCallId);
+        executedTools.delete(toolCallId);
+        resolvedTools.delete(toolCallId);
+        missingMessages.delete(toolCallId);
       }
 
       function toToolRegistration(tool: AgentTool<any>): ToolRegistration<any> {
@@ -269,6 +307,7 @@ export class NativeForeground {
                 pendingInput = [];
                 if (steering.length) await appendInputs(steering);
                 requestStarted = true;
+                assistant = undefined;
                 const update = await config.prepareRequest?.(
                   {
                     context: current,
@@ -310,7 +349,9 @@ export class NativeForeground {
                 const extraAgentTools: AgentTool<any>[] = [];
                 for (const call of calls) {
                   if (tools.some((tool) => tool.name === call.name)) continue;
-                  const resolved = config.resolveMissingTool?.(call);
+                  const resolved =
+                    current.tools?.find((tool) => tool.name === call.name) ??
+                    config.resolveMissingTool?.(call);
                   if (resolved?.name === call.name) {
                     const registration = toToolRegistration(resolved);
                     resolvedTools.set(call.id, registration);
@@ -339,8 +380,14 @@ export class NativeForeground {
                 if (
                   message.stopReason === 'error' ||
                   message.stopReason === 'aborted'
-                )
+                ) {
+                  pendingToolRound = undefined;
                   await completeRound([]);
+                } else if (calls.length > 0 && message.stopReason !== 'length') {
+                  pendingToolRound = { assistant: message, calls };
+                } else {
+                  pendingToolRound = undefined;
+                }
                 if (extraTools.length > 0) return { resolvedTools: extraTools };
               } catch (error) {
                 failure ??= error;
@@ -386,6 +433,7 @@ export class NativeForeground {
             },
             async afterTools(_entry, results, api, toolContext) {
               try {
+                pendingToolRound = undefined;
                 await eventTail;
                 const calls =
                   assistant?.content.filter(
@@ -403,34 +451,8 @@ export class NativeForeground {
                   );
                   if (!message || message.role !== 'toolResult')
                     throw new Error('Native tool result is missing');
-                  const { toolCallId, toolName } = message;
-                  const args = toolArgs.get(toolCallId);
-                  const result = {
-                    ...toolResults.get(toolCallId),
-                    content: message.content,
-                    details:
-                      toolResults.get(toolCallId)?.details ?? message.details,
-                  };
-                  await startTool(toolCallId, toolName, args);
-                  await emit({
-                    type: 'tool_execution_end',
-                    toolCallId,
-                    toolName,
-                    result,
-                    isError: message.isError,
-                    ...(message.durationMs === undefined
-                      ? {}
-                      : { durationMs: message.durationMs }),
-                  });
-                  await append(message);
+                  await emitSettledToolResult(message);
                   messages.push(message);
-                  toolArgs.delete(toolCallId);
-                  toolStarts.delete(toolCallId);
-                  toolResults.delete(toolCallId);
-                  toolControls.delete(toolCallId);
-                  executedTools.delete(toolCallId);
-                  resolvedTools.delete(toolCallId);
-                  missingMessages.delete(toolCallId);
                 }
                 batchContext = current;
                 const decision = await completeRound(messages);
@@ -689,9 +711,37 @@ export class NativeForeground {
         const outcome = await submission.wait(context);
         await conversation.waitForIdle(context);
         await eventTail;
+        let roundSettledOnAbort = false;
+        if (!failure && pendingToolRound) {
+          const round = pendingToolRound;
+          pendingToolRound = undefined;
+          assistant = round.assistant;
+          const view = await conversation.context(context);
+          const committedByCallId = new Map<string, ToolResultMessage>();
+          for (const item of view.messages) {
+            if (item.role === 'toolResult') {
+              committedByCallId.set(item.toolCallId, item);
+            }
+          }
+          const messages: ToolResultMessage[] = [];
+          for (const call of round.calls) {
+            const committed = committedByCallId.get(call.id);
+            if (!committed) continue;
+            await emitSettledToolResult(committed);
+            messages.push(committed);
+          }
+          batchContext = current;
+          if (messages.length > 0) {
+            await completeRound(messages);
+            roundSettledOnAbort = true;
+          }
+        }
         if (failure) throw failure;
-        signal?.throwIfAborted();
+        if (assistant?.stopReason !== 'aborted' && !roundSettledOnAbort) {
+          signal?.throwIfAborted();
+        }
         if (
+          !roundSettledOnAbort &&
           outcome.status !== 'done' &&
           assistant?.stopReason !== 'error' &&
           assistant?.stopReason !== 'aborted'

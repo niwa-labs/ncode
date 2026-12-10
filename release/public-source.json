@@ -2502,6 +2502,7 @@
     "packages/local-runtime-v2/src/service/model-system/stream/openplatform-thinking-patcher.ts",
     "packages/local-runtime-v2/src/service/model-system/stream/payload-shape.ts",
     "packages/local-runtime-v2/src/service/model-system/subagent-model-rules.ts",
+    "packages/local-runtime-v2/src/service/orchestration/native-foreground.test.ts",
     "packages/local-runtime-v2/src/service/orchestration/native-foreground.ts",
     "packages/local-runtime-v2/src/service/orchestration/runtime-orchestration.ts",
     "packages/local-runtime-v2/src/service/orchestration/session-conversation-resolver.ts",

@@ -43,8 +43,13 @@ export type {
 	BackgroundRunSettlement,
 	BackgroundRunContext,
 } from './host-intents.js';
-export { openOrchestrationHarness } from './harness.js';
-export type { OrchestrationHarness, OrchestrationHarnessOptions } from './harness.js';
+export { openOrchestrationHarness, openInMemoryForegroundHarness } from './harness.js';
+export type {
+	OrchestrationHarness,
+	OrchestrationHarnessOptions,
+	ForegroundHarness,
+	ForegroundHarnessOptions,
+} from './harness.js';
 export {
 	DurableThreadGoalStore,
 	type DurableThreadGoalStoreOptions,

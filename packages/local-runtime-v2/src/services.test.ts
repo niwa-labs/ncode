@@ -4774,4 +4774,70 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
       "Invalid assignment limit",
     );
   });
+
+  it("wires standalone NativeForeground runLoopForSession for embedded CLI/TUI runtimes without a system log", async () => {
+    const previousExecutor = process.env.MCODE_FOREGROUND_EXECUTOR;
+    delete process.env.MCODE_FOREGROUND_EXECUTOR;
+    try {
+      for (const runtimeOwnerKind of ["tui", "cli"] as const) {
+        const services = await createRuntimeServices({
+          db: {} as AppDb,
+          dataDir: `/data/standalone-fg-${runtimeOwnerKind}`,
+          logger: noopLogger,
+          scheduler: {} as SchedulerClient,
+          eventBus: new EventBus<GlobalEvent>(),
+          compatibility: defaultCompatibility(),
+          agentService: localAgentService,
+          runtimeOwnerKind,
+          capabilityProfile: "cli",
+        });
+        const product = mocked.agentHostOptions?.["product"] as {
+          readonly runner?: { readonly runLoopForSession?: unknown };
+        };
+        expect(product.runner?.runLoopForSession).toBeTypeOf("function");
+        await services.close();
+      }
+
+      process.env.MCODE_FOREGROUND_EXECUTOR = "agent-loop";
+      const optedOut = await createRuntimeServices({
+        db: {} as AppDb,
+        dataDir: "/data/standalone-fg-opt-out",
+        logger: noopLogger,
+        scheduler: {} as SchedulerClient,
+        eventBus: new EventBus<GlobalEvent>(),
+        compatibility: defaultCompatibility(),
+        agentService: localAgentService,
+        runtimeOwnerKind: "tui",
+        capabilityProfile: "cli",
+      });
+      const optedOutProduct = mocked.agentHostOptions?.["product"] as {
+        readonly runner?: { readonly runLoopForSession?: unknown };
+      };
+      expect(optedOutProduct.runner?.runLoopForSession).toBeUndefined();
+      await optedOut.close();
+
+      delete process.env.MCODE_FOREGROUND_EXECUTOR;
+      const electronServices = await createRuntimeServices({
+        db: {} as AppDb,
+        dataDir: "/data/standalone-fg-electron",
+        logger: noopLogger,
+        scheduler: {} as SchedulerClient,
+        eventBus: new EventBus<GlobalEvent>(),
+        compatibility: defaultCompatibility(),
+        agentService: localAgentService,
+        runtimeOwnerKind: "electron",
+      });
+      const electronProduct = mocked.agentHostOptions?.["product"] as {
+        readonly runner?: { readonly runLoopForSession?: unknown };
+      };
+      expect(electronProduct.runner?.runLoopForSession).toBeUndefined();
+      await electronServices.close();
+    } finally {
+      if (previousExecutor === undefined) {
+        delete process.env.MCODE_FOREGROUND_EXECUTOR;
+      } else {
+        process.env.MCODE_FOREGROUND_EXECUTOR = previousExecutor;
+      }
+    }
+  });
 });

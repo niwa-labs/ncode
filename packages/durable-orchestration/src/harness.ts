@@ -21,6 +21,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import {
 	createRegistry,
 	Harness,
+	MemoryStorage,
 	type ConversationId,
 	type Extension,
 	type HarnessOptions,
@@ -128,6 +129,65 @@ export async function openOrchestrationHarness(options: OrchestrationHarnessOpti
 		task: (id, ctx = context) => harness.getTask(id, ctx),
 		abortTask: (id, ctx = context) => harness.abortTask(id, ctx),
 		resume: () => harness.resume(),
+		close: (ctx = context) => harness.close(ctx),
+	};
+}
+
+/** Options for an ephemeral in-memory foreground harness (no system log or cron/background bridge). */
+export interface ForegroundHarnessOptions {
+	readonly now?: () => number;
+	readonly onReport?: (error: unknown, info: { readonly type: string }) => void;
+	readonly models?: Models;
+	readonly settings?: HarnessOptions['settings'];
+}
+
+/** Minimal pi-durable harness surface required to drive foreground GenerationTask + ToolTask turns. */
+export interface ForegroundHarness {
+	readonly pi: Harness;
+	readonly registry: Registry;
+	readonly context: Context;
+	root(context?: Context): Promise<ConversationId>;
+	close(context?: Context): Promise<void>;
+}
+
+/**
+ * Opens an ephemeral in-memory pi-durable Harness for foreground turns when
+ * no daemon-owned system log is open (e.g. `--no-daemon` TUI/exec/ACP or
+ * `MCODE_HISTORY_PROVIDER=jsonl`). Avoids touching the shared system log or
+ * installing daemon-only cron/background extensions while executing turns
+ * through the exact same GenerationTask + ToolTask engine.
+ */
+export async function openInMemoryForegroundHarness(
+	options: ForegroundHarnessOptions = {},
+	context: Context = BACKGROUND_CONTEXT,
+): Promise<ForegroundHarness> {
+	const registry: Registry = createRegistry();
+	const harness = await Harness.open(
+		new MemoryStorage(),
+		{
+			registry,
+			identity: { attribution: null },
+			models: options.models ?? NO_MODELS,
+			...(options.settings ? { settings: options.settings } : {}),
+			...(options.now !== undefined ? { now: options.now } : {}),
+			onReport: (report) => {
+				const { error, kind: type } = report;
+				log.error('foreground harness reported a fault', {
+					reportType: type,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				options.onReport?.(error, { type });
+			},
+		},
+		context,
+	);
+	harness.resume();
+	const rootPromise = harness.root(context).then((c) => c.id);
+	return {
+		pi: harness,
+		registry,
+		context,
+		root: async () => await rootPromise,
 		close: (ctx = context) => harness.close(ctx),
 	};
 }

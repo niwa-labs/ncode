@@ -308,6 +308,7 @@ import {
   type DurableHistoryStorage,
 } from "./service/session-system/messages/history/durable-canonical-history-provider.js";
 import {
+  createStandaloneNativeForeground,
   openDurableRuntimeOrchestration,
   type RuntimeOrchestration,
 } from "./service/orchestration/runtime-orchestration.js";
@@ -651,16 +652,25 @@ export async function createRuntimeServices(
   // is a SYSTEM-log capability — the mcoded daemon opens it, embedded
   // runtimes (off-mode TUI/exec/ACP) run turns on their per-session files
   // without the hub features, loudly.
+  const nativeForegroundEnabled =
+    isCommandLineRuntimeOwner(options.runtimeOwnerKind) &&
+    process.env.MCODE_FOREGROUND_EXECUTOR !== "agent-loop";
   const orchestration = durableHistory?.system
     ? await openDurableRuntimeOrchestration({
         durableSystem: durableHistory.system,
-        nativeForeground: isCommandLineRuntimeOwner(options.runtimeOwnerKind) &&
-          process.env.MCODE_FOREGROUND_EXECUTOR !== "agent-loop",
+        nativeForeground: nativeForegroundEnabled,
         db: options.db,
         nowMs,
         metrics: options.metrics,
       })
     : undefined;
+  const standaloneForeground =
+    !orchestration?.orchestration.foregroundLoop && nativeForegroundEnabled
+      ? createStandaloneNativeForeground({ nowMs })
+      : undefined;
+  const foregroundLoop =
+    orchestration?.orchestration.foregroundLoop ??
+    standaloneForeground?.foregroundLoop;
   if (durableHistory && !durableHistory.system) {
     servicesLog.warn(
       "durable per-session mode without the system log: orchestration (goals, background tasks, cron), delegation steering and the usage mirror live on the daemon-owned system log; this runtime serves plain turns on its per-session files",
@@ -799,10 +809,11 @@ export async function createRuntimeServices(
     readyOwners: ownerLifecycle.ready,
     closeOwners: ownerLifecycle.close,
     ...(schedulerOverride ? { schedulerOverride } : {}),
-    ...(orchestration?.orchestration.foregroundLoop ? { foregroundLoop: orchestration.orchestration.foregroundLoop } : {}),
+    ...(foregroundLoop ? { foregroundLoop } : {}),
     ...(durableHistory ? { durableHistory } : {}),
   });
   } catch (error) {
+    if (standaloneForeground) await standaloneForeground.close().catch(() => {});
     if (orchestration) await orchestration.orchestration.close().catch(() => {});
     throw error;
   }
@@ -1015,6 +1026,7 @@ export async function createRuntimeServices(
           await recovery.close();
           bunnyStore.close();
         } finally {
+          if (standaloneForeground) await standaloneForeground.close();
           if (orchestration) await orchestration.orchestration.close();
         }
       })();

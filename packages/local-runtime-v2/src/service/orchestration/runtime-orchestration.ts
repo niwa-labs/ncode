@@ -5,9 +5,11 @@ import type { Models } from '@earendil-works/pi-ai';
 import {
   CronJobBridge,
   OrchestrationHosts,
+  openInMemoryForegroundHarness,
   openOrchestrationHarness,
   replaceRoster,
   rosterOf,
+  type ForegroundHarness,
   type OrchestrationHarness,
   type RosterMember,
 } from '@mavis/durable-orchestration';
@@ -222,4 +224,65 @@ export async function openDurableRuntimeOrchestration(
   });
   scheduler.bindCronHost(orchestration.hosts);
   return { orchestration, scheduler };
+}
+
+export interface StandaloneNativeForeground {
+  readonly foregroundLoop: (sessionId: string) => typeof runAgentLoop;
+  close(): Promise<void>;
+}
+
+/**
+ * Provides the exact same pi-durable NativeForeground (GenerationTask + ToolTask)
+ * engine for embedded / `--no-daemon` / jsonl runtimes that do not open the
+ * shared daemon system log. Each turn runs inside an ephemeral in-memory
+ * pi-durable Harness and closes it on settlement, avoiding any lock contention
+ * with a live daemon or unbounded RAM retention across long TUI sessions.
+ */
+export function createStandaloneNativeForeground(
+  options: {
+    readonly models?: Models;
+    readonly nowMs?: () => number;
+  } = {},
+): StandaloneNativeForeground {
+  const active = new Set<ForegroundHarness>();
+  let closed = false;
+  return {
+    foregroundLoop: () => async (prompts, initial, initialConfig, emit, signal, streamFn) => {
+      if (closed) {
+        throw new Error('Standalone native foreground is closed');
+      }
+      signal?.throwIfAborted();
+      const foreground = new NativeForeground(options.models);
+      const harness = await openInMemoryForegroundHarness({
+        ...(options.nowMs !== undefined ? { now: options.nowMs } : {}),
+        models: foreground.models,
+        // The existing product transport owns physical provider retries and quota waits.
+        settings: { retry: { enabled: false } },
+      });
+      active.add(harness);
+      try {
+        const rootId = await harness.root(harness.context);
+        const conversation = await harness.pi.conversation(rootId, harness.context);
+        if (!conversation) {
+          throw new Error('Standalone native foreground root conversation is unavailable');
+        }
+        return await foreground.loop(harness, async () => conversation)(
+          prompts,
+          initial,
+          initialConfig,
+          emit,
+          signal,
+          streamFn,
+        );
+      } finally {
+        active.delete(harness);
+        await harness.close().catch(() => {});
+      }
+    },
+    close: async () => {
+      closed = true;
+      await Promise.allSettled([...active].map((harness) => harness.close()));
+      active.clear();
+    },
+  };
 }
