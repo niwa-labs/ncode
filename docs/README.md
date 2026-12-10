@@ -4,9 +4,10 @@
 
 ## Get started
 
-- [Install from source](installation.md): prerequisites, build, project usage, updates, and removal.
-- [Examples](examples.md): code fixes, model selection, search, and image input.
-- [Run the built fork from an ACP editor](../packages/code-acp/README.md).
+- [Installation, profiles, and daemon](installation.md): npm install, source builds, multi-profile isolation, background daemon, updates, and removal.
+- [Runtime and ACP architecture](architecture.md): durable turn engine, `--no-daemon` execution, context compaction, and extended ACP control plane for orchestrators like Niwa.
+- [Examples](examples.md): provider configuration, BYOK key rotation, code fixes, search, and image input.
+- [ACP launcher and source checkout notes](../packages/code-acp/README.md): starting `ncode acp` over stdio for ACP orchestrators and host clients.
 - [Real TUI demo](demo.md): a 20-second replay, still image, and reproduction steps.
 - [Status line configuration](../packages/tui/docs/status-line-config.md): the default status line and optional machine-readable mode.
 - [Capabilities and service boundaries](tui-capabilities.md): accounts, tools, plugins, sandboxing, and network behavior.
@@ -15,8 +16,8 @@
 ## Contribute
 
 - [Contributing](../CONTRIBUTING.md) · [Maintainers and review](maintainers.md) · [Security reporting](../SECURITY.md)
-- [Technical Report (PDF)](MiniMax_Code_Technical_Report.pdf): whole-system efficiency across Token, Attention, and Leverage layers.
 - [Architecture](architecture.md) · [Verification](verification.md)
+- [Upstream MiniMax Code technical report (PDF)](MiniMax_Code_Technical_Report.pdf): background paper from the upstream MiniMax Code project.
 
 ## Maintain and release
 

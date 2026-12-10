@@ -1,147 +1,104 @@
-# Ncode · Niwa Labs
+# Ncode
 
-Ncode is a terminal coding agent from Niwa Labs, built as an independent fork of MiniMax Code (MCode 0.8.5) on Pi. Use MiniMax models or connect your own provider.
+**Ncode** is a local-first, durable coding agent and extended **Agent Client Protocol (ACP)** runtime by [Niwa Labs](https://github.com/niwa-labs)—built for both interactive terminal engineering and orchestrated multi-agent workloads in host clients like [Niwa](https://github.com/niwa-labs/niwa).
 
 **English** · [简体中文](README_ZH.md)
 
-[Get started](#quick-start) · [Documentation](docs/README.md) · [Technical Report](docs/MiniMax_Code_Technical_Report.pdf) · [Examples](docs/examples.md) · [Changelog](packages/tui/CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[ACP & orchestration](#niwa-and-ncode) · [Quick start](#quick-start) · [Architecture](docs/architecture.md) · [Examples](docs/examples.md) · [Documentation](docs/README.md) · [Changelog](packages/tui/CHANGELOG.md)
 
-![Source preview](docs/assets/source-preview.svg) ![Compatibility: Node.js 22.19+, 24.2+, 25, and 26](docs/assets/node.svg) [![First-party default license: MIT](docs/assets/license.svg)](LICENSE-STATUS.md)
+![Compatibility: Node.js 22.19+, 24.2+, 25, and 26](docs/assets/node.svg) [![First-party default license: MIT](docs/assets/license.svg)](LICENSE-STATUS.md)
 
-![Ncode terminal showing the local server online and the sign-in prompt in the pocket-pet workspace](docs/assets/ncode-terminal.png)
+## What Ncode is
 
-## What Ncode adds to MCode
+Ncode is an independent fork of MiniMax Code that evolved into a self-contained runtime for long-running local sessions and multi-agent orchestration. It combines three layers of engineering:
 
-- **A local daemon owns your turns.** The terminal, headless runs and ACP clients share one daemon per profile. Close the terminal and the task keeps running. Reopen the workspace with the continue option to see what happened. While a subagent works, Enter steers the parent now and Alt+Enter queues your next request.
-- **Daemon startup that waits.** The first start of a new build can spend minutes upgrading a large data folder. Ncode waits for that daemon, up to 30 minutes, instead of starting duplicates or giving up. Restarting a daemon waits the same way and brings it back under its own profile.
-- **Two accounts at once.** Each profile has its own login, sessions and settings. Run one profile in one terminal and another in a second terminal. Daemon commands honor the profile you name, wherever you put it.
-- **Per-session tool policy for ACP.** A client names the built-in tools a session may use. The list is stored with the session, survives a restart and can only shrink. A tool outside it is refused before it runs, through any route. Sessions with a list reach only the MCP servers their client supplied.
-- **Complete answers over ACP.** If the client has received only reasoning, Ncode sends the full answer. If part of the answer has streamed, Ncode sends only the remaining text. A client that detaches can fetch a turn's final answer, result and failure reason by turn ID after the outcome is saved.
-- **Scroll back from your editor.** An ACP client can page through earlier messages, tool calls, results and compaction summaries without attaching to the session. It can also check whether a turn is active and how much input is queued.
-- **Long sessions summarize early.** Ncode prepares a summary in the background while you keep working. When the next model call needs room, it uses that summary and keeps the latest messages, including input that arrived meanwhile. The original conversation stays readable.
-- **Background work survives a restart.** Pi streams replies and runs tools. Pi Durable schedules background work and saves progress in SQLite. If a child finishes shortly before the daemon restarts, the parent still gets the result.
-- **Daily check-in.** Open Ncode in a terminal while signed in to MiniMax to claim the day's credits. Once confirmed, that profile skips check-in for the rest of the day. ACP and headless runs skip it.
-- **A TypeScript SDK.** The repository includes an SDK that starts, streams and resumes headless conversations from Node.js code.
+- **Strongest foundations from MiniMax Code:** sandboxed programmatic tool execution that batches multi-step operations outside the prompt window, **Bunny** coordinator mode for parallel worklines, `/advisor` second-opinion review, and layered local safety.
+- **Latest-generation Pi core:** a modern multi-provider model engine paired with unified durable turn execution, persistent event logs, and crash-resilient task scheduling.
+- **Ncode's own runtime and control-plane work:** a deeply extended ACP surface built for orchestrators like [Niwa](https://github.com/niwa-labs/niwa), stall-free background auto-compaction with selectable context compression strategies (while keeping full history browsable), a shared per-profile daemon with unified `--no-daemon` execution, strict multi-profile isolation, and multi-provider BYOK with multi-key rotation.
 
-[Sessions, ACP history and context](docs/architecture.md) · [Run two accounts](#run-two-accounts)
+<a id="niwa-and-ncode"></a>
 
-## Niwa and Ncode
+## ACP control plane for orchestrators & host clients
 
-Niwa coordinates workflows across coding agents. Choose Ncode as its ACP backend when a workflow must control exactly which tools a session can call. Ncode extends the MCode adapter with client-only tool lists, per-session built-in tool policy, paged history that a client reads without taking over the session, and a way to check the active turn and queue depth after reconnecting.
+Most coding agents expose only a thin prompt-and-stream wrapper over ACP. Ncode treats ACP (`ncode acp`) as a primary orchestration control plane so host systems like [Niwa](https://github.com/niwa-labs/niwa) and custom agent supervisors can run, observe, steer, and recover real multi-turn workloads without fragile glue:
 
-- **Choose tools per session.** In Niwa's niwa-only mode, a workflow can grant the task list tool so the agent can inspect its assigned work. Built-in tools and MCP servers from the user profile or workspace stay out of the model's tool list. To keep a few built-in tools instead, the workflow sends an allow list when it opens the session. A separate ACP method reports what the session keeps.
-- **Pick up where you left off.** After a restart, Niwa restores the same session and resends its tool list. It can read past messages, tool calls and results from Ncode's local history, pair earlier calls with their results, and see whether work is still running.
-- **Keep a person in control of tool use.** Niwa can select the permission mode when opening or loading a session, show individual tool decisions and ask the operator to allow a call once or deny it. For requests that support saved decisions, Ncode also offers ACP clients an Always deny option.
-- **Ask questions in either direction.** When the agent needs a decision, Niwa shows its questionnaire to the operator and sends the answers back. When a workflow needs a structured answer from the agent, Niwa validates the JSON the agent returns over ACP.
+- **Paged session history without taking over live sessions.** Hosts can page backward through earlier messages, matched tool calls and outputs, and marked compaction summaries on demand—without claiming ownership of a running session or interrupting an active turn.
+- **Disconnect-proof turn tracking and complete final answers.** Orchestrators can bind their own turn IDs, inspect active turn state, latest activity, and queue depth after reconnecting, and fetch the committed final answer or redacted failure reason even if a stream dropped mid-flight or streamed only reasoning before settling.
+- **Live mid-turn steering, full queue control, and side questions.** Clients can steer an in-flight turn immediately, manage the durable follow-up queue end to end (list, enqueue, update, delete, or promote a queued item into a live steer), and ask concurrent read-only side questions against live session context without polluting the main thread.
+- **Subagent delegation control and session goal lifecycle.** Hosts can inspect active and finished subagents, read delegated transcripts, send follow-up instructions to or stop running children, and create, update, or clear long-running session goals with live status notifications.
+- **Strict per-session tool ceilings and session-only MCP isolation.** A host can lock any session to an explicit allowlist of built-in tools—or disable built-in tools and ambient workspace/profile MCP servers altogether so the session can reach only client-supplied MCP servers. Tool ceilings persist across restarts, inherit on session fork, and can only ever shrink.
+- **Per-session model, reasoning, approvals, and questionnaires.** Configure model, reasoning effort, context compression strategy, plan/default mode, and permission policy independently per session; handle human-in-the-loop tool approvals (including *Always deny*); and drive two-way interactive questionnaires with structured responses.
 
-To expose only session-supplied tools, start the ACP adapter with the two flags that turn off built-in tools and restrict MCP discovery to the session's own servers. The [architecture guide](docs/architecture.md) lists the exact flags and the policy details. [Niwa workflow example](https://github.com/niwa-labs/niwa#niwa-and-ncode)
+See the [architecture guide](docs/architecture.md) for ACP extension details and session-isolation modes.
+
+## Durable runtime, context & safety
+
+- **Shared per-profile daemon with unified `--no-daemon` mode.** By default, one background daemon per profile owns active turns and subagents—close your terminal or detach a client and work keeps running until you reconnect. When scripts, wrappers, or CI jobs need an isolated single-process tree, `--no-daemon` executes on the exact same durable turn engine.
+- **Background auto-compaction without turn stalls.** Long sessions begin summarizing older turns in the background while you continue working, avoiding sudden mid-task compaction pauses while keeping the full original transcript stored and browsable. Selectable context compression strategies let tool-heavy sessions stay lean without discarding history.
+- **Multi-provider BYOK, key rotation, and strict profiles.** Bring your own API keys for Anthropic, OpenAI, Google Gemini, MiniMax, or compatible self-hosted servers—with multi-key rotation and an optional `/advisor` model—or sign in with a managed account. Passing `--profile <name>` isolates credentials, sessions, daemon state, MCP servers, plugins, and skills completely on one machine.
+- **Interactive flow control and layered safety.** In the terminal, press `Enter` to steer an active turn, `Alt+Enter` to queue the next task, `Esc` to interrupt cleanly without losing completed tool outputs, or `/btw` for a concurrent side question; launch `ncode --bunny` to coordinate parallel worklines. Independent permission modes (`Ask`, `Auto`, `Full access`), filesystem sandboxing (`/sandbox`), and trash-routed recoverable deletes (`/delete-guard`) keep autonomous runs bounded by default.
+
+## Four surfaces, one runtime
+
+| Surface | Best for |
+| --- | --- |
+| **ACP server (`ncode acp`)** | Orchestrators and host clients such as [Niwa](https://github.com/niwa-labs/niwa) needing history paging, strict tool ceilings, live steering, queue control, delegation visibility, and disconnect recovery. |
+| **Interactive terminal (`ncode`)** | Everyday coding with live diffs, plan mode (`Shift+Tab`), mid-turn steering (`Enter`), queuing (`Alt+Enter`), `/btw` side questions, `/advisor` reviews, `/skills`, and `--bunny` coordination. |
+| **Headless CLI (`ncode exec`)** | Shell automation and CI pipelines, local diff reviews (`ncode exec review`), and structured JSON event or schema-validated outputs. |
+| **[TypeScript SDK](packages/code-sdk/README.md)** | Embedding multi-turn headless sessions directly inside Node.js applications and services. |
 
 ## Quick start
 
-### 1. Install Ncode
+### 1. Install
 
-Install the npm package @niwa-labs/ncode globally, then ask the ncode command for its version. Installing the same package again updates it.
+```bash
+npm install -g @niwa-labs/ncode
+ncode --version
+```
 
-To build from source, you need Git, Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, and pnpm 9.12.0. On Windows, keep the checkout on a local NTFS volume outside cloud-synced folders. The [installation guide](docs/installation.md) has the exact steps. Update a source build by checking out a newer revision and rebuilding. The official MiniMax installers, registry packages and update channel belong to [upstream](https://github.com/MiniMax-AI/minimax-code).
+Re-run the install command to update. Requires Node.js `22.19+` (`22.x`), `24.2+` (`24.x`), `25`, or `26`. For source builds and platform prerequisites, see the [installation guide](docs/installation.md).
 
-### 2. Sign in or bring your own API key
+### 2. Connect a model
 
-Sign in from the terminal with the login command and finish in your browser. Use its region option to choose a Global account; without it Ncode signs you in to a mainland China account. Then open Ncode, check your account on the status screen and pick a model on the provider screen. The logout command signs you out.
+Configure providers interactively with `/provider` and `/model` inside `ncode`, or register any compatible endpoint from the shell (`anthropic-messages`, `openai-completions`, `openai-responses`, or `google-generative-ai`):
 
-Token Plan needs an account with available credits. Ncode keeps user data in a folder named .minimax in your home directory, or named .minimax- followed by the profile name when a profile is selected. Two environment variables can override the folder. The installer's own folder is separate from this choice. Read [Accounts and data](docs/installation.md#accounts-and-data) before locating or removing configuration and sessions.
+```bash
+export ANTHROPIC_API_KEY="your-api-key"
+ncode provider add \
+  --name anthropic \
+  --base-url https://api.anthropic.com \
+  --api-format anthropic-messages \
+  --model claude-sonnet-4-5 \
+  --api-key-env ANTHROPIC_API_KEY \
+  --use
+```
 
-#### Run two accounts
+You can also sign in to a managed account with `ncode login` (`--region global` or `cn`). See [provider examples](docs/examples.md#2-choose-your-own-model) for custom endpoints and key rotation.
 
-A named profile owns a separate data folder, so its tokens, sessions, settings, MCP configuration, plugins and skills stay out of your other account. With no selector, Ncode uses the default profile.
+### 3. Run
 
-Sign in to each account with the login command and the profile option. Start the one you want by naming it with the same option, or by setting the profile environment variable for a whole shell. The option wins over the variable. The profile command lists your profiles and removes one.
+```bash
+ncode                                         # interactive terminal
+ncode --continue                              # resume the latest session here
+ncode --bunny                                 # Bunny parallel coordinator mode
+ncode exec "Run tests and fix failures"       # headless run for scripts & CI
+ncode acp                                     # ACP server over stdio for Niwa & orchestrators
+```
 
-Names are 1 to 64 characters: letters, numbers, dots, underscores and hyphens, beginning and ending with a letter or number. Ncode refuses any other name instead of correcting it. The name default is reserved and means the same as leaving the option out. [Profiles](docs/installation.md#profiles) covers the naming rules, the isolated state and every profile subcommand.
+Add `--profile <name>` on any command to run in an isolated profile, or `--no-daemon` for single-process execution without the background daemon. Run `ncode init` in a repository to generate project guidance in `AGENTS.md`. See [profiles and daemon management](docs/installation.md#local-daemon) for lifecycle details.
 
-#### Use your own API key
+## Documentation
 
-Bring-your-own-key needs no MiniMax login. Put the key in an environment variable, then add the provider with the provider add command: give it a name, the base URL, the API format, the model and the variable that holds the key. The use option tests the first listed model and, if the test passes, saves the provider and selects it. A failed test saves nothing. Leave the option out to save without testing.
+- [Documentation overview](docs/README.md)
+- [Runtime and ACP architecture](docs/architecture.md)
+- [Installation, profiles, daemon, and sandboxing](docs/installation.md)
+- [Provider configuration and examples](docs/examples.md)
+- [Capabilities and service boundaries](docs/tui-capabilities.md)
+- [TypeScript SDK](packages/code-sdk/README.md) · [Changelog](packages/tui/CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md) · [Source status](docs/open-source-status.md) · [Security](SECURITY.md)
 
-Four API formats are supported: OpenAI completions (`openai-completions`), OpenAI responses (`openai-responses`), Anthropic messages (`anthropic-messages`), and native Google Gemini (`google-generative-ai`). For custom or local models, set the context and output limits to your server's real values; each must be a positive integer and applies to every model you list. Without them, Ncode keeps its default limits.
-
-Providers added this way are stored in the active profile's settings file under `custom_provider` (including optional multi-key rotation via `options.apiKeys`). This is the supported path for third-party and self-hosted endpoints. The `minimax_api` section is reserved for the official MiniMax API. Relays that need a bearer authorization header on an Anthropic-compatible endpoint can set custom headers in the same file. The [model examples](docs/examples.md#2-choose-your-own-model) show the commands, connection checks and one-run model overrides, and [Third-party relays and custom auth headers](docs/examples.md#third-party-relays-and-custom-auth-headers) covers the headers.
-
-### 3. Work in your project
-
-Give a blinking pocket pet a focus timer. Then ask for a long press to pause and a celebration when the timer ends. You watch a request turn into something you can use.
-
-[![Pocket Pet: from a blinking face to a working focus companion](docs/assets/pocket-pet-demo.png)](docs/demo.md)
-
-[Watch the build story and browser demo](docs/demo.md) · [Build it yourself](examples/pocket-pet)
-
-No hardware is required. The example runs in your browser with no frontend dependencies, and the finished version needs no model account. Asking Ncode to edit the code needs a MiniMax account with available credits or your own compatible model API, and model calls may incur charges. The [walkthrough](examples/pocket-pet) has the setup and serve steps, the two prompts to paste and the finished demo mode. See also the [small code-repair example](examples/clamp) and [models, search and tools](docs/examples.md).
-
-Open a terminal in your project and start Ncode. Describe the task in the terminal, or pass it as the first argument when you launch. The init command writes project guidance to AGENTS.md; say what result you expect, what may change and how to verify it.
-
-| Entry point | Use it for |
-| --- | --- |
-| Interactive terminal | Explore code, continue a conversation, review changes and permissions, or ask concurrent `/btw` side questions. |
-| Headless exec command | Shell scripts, CI, batch work, automated diff review (`exec review`), and evaluations. |
-| ACP adapter | Editors and clients that support Agent Client Protocol (including `mcode/session/btw`, `--profile`, and `contextWindow`). |
-| [TypeScript SDK](packages/code-sdk/README.md) | Start, stream and resume headless conversations from Node.js code. Build it from a checkout. |
-
-### Lightweight conversations
-
-For a plain question or general knowledge, start a new session in lightweight mode with the mode option. Lightweight mode sends a small conversational prompt and no tool schemas. It leaves out workspace instructions, skills, memory blocks, MCP schemas and the full environment block, so it cannot read or change local files. Standard mode is the default and is the one to use for coding.
-
-The mode is fixed when a root session is created, so lightweight mode cannot be combined with the session or continue options. Subagent sessions do not inherit it. Compaction keeps the standard context. ACP and desktop sessions stay standard. A reopened lightweight session keeps its mode and shows Lightweight in the status line.
-
-### Continue your work
-
-The continue option resumes the latest session in the current workspace. The session option opens the session picker. Inside the terminal, `/sessions` finds earlier sessions and `/help` lists commands and shortcuts. See the [daemon commands](docs/installation.md#local-daemon) for inspecting and stopping the daemon.
-
-| Action | Shortcut / Command |
-| --- | --- |
-| Send a message or steer the running task | Enter |
-| Queue a follow-up while a task is running | Alt+Enter |
-| Ask a concurrent side question without interrupting | `/btw <question>` |
-| Insert a newline | Shift+Enter |
-| Reference a workspace file or directory | @ |
-| Toggle Plan Mode / review full plan | Shift+Tab (Ctrl+O in Plan Review) |
-| Switch permission modes | Alt+M |
-| Close a panel or interrupt a running task; interrupting before the model replies returns the message to the composer | Esc |
-
-## Uninstall
-
-Remove the npm package with npm's global uninstall. Your conversation history stays on disk. Removing an official MiniMax Code installation, cleaning up the shell PATH and deleting user data are covered in [Update or remove](docs/installation.md#update-or-remove). Back up anything you need first: deleting user data removes login state, provider configuration, caches and sessions for good.
-
-## What you can do
-
-| Task | Capabilities |
-| --- | --- |
-| **Edit and verify code** | Read files, inspect diffs, run shell commands and tests (with background `timeout_ms` up to 24 hours), batch tool calls via QuickJS PTC (`run_code` / `--no-ptc`), and control execution with permissions and sandboxing. |
-| **Choose your model** | Use a MiniMax account or Token Plan, or custom providers with OpenAI, Anthropic, or Google Gemini API formats, multi-key rotation, optional `/advisor` checks, and dedicated `compaction.model`. |
-| **Search and work with media** | Use built-in search, multimodal media budgeting (`requestMedia`), `mcode-tools` media tools, remote MCP OAuth + progressive `tool_search`, and managed connectors, subject to account access and service credits. |
-| **Keep work moving** | Resume sessions, plan tasks, use subagents and the Bunny coordinator preview (`/space`, `/library`, `/new-bunny`), and extend the agent with official, local or GitHub plugins, hooks, and built-in skills. |
-| **Connect your workflow** | Run scripted tasks with the headless CLI, drive it from Node.js with the SDK, or connect editors and clients through ACP. |
-
-Account features, updates, feedback and diagnostics are also included. Managed tools need network access and the relevant authorization. [Capabilities and service boundaries](docs/tui-capabilities.md) has the details.
-
-## Upstream Technical Report
-
-Upstream MiniMax Code publishes the [MiniMax Code Technical Report (PDF)](docs/MiniMax_Code_Technical_Report.pdf) (*MiniMax Code: Harness Engineering for Agent Efficiency*), covering Token, Attention, and Leverage efficiency layers across the harness architecture.
-
-![Whole-system efficiency in MiniMax Code: three-layer agent efficiency and eight-harness Pareto frontier on 230 tasks](docs/assets/technical-report-overview.png)
-
-## Build from source
-
-To develop Ncode or run this checkout, you need Git, Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, and pnpm 9.12.0. On Windows, run the source-location check before pnpm creates workspace links. The first build needs an internet connection: dependencies and the integrity-checked mcode-tools bundle come from public npm. The [installation guide](docs/installation.md) covers pnpm setup, system dependencies, running the built CLI from another directory and updates.
-
-This checkout builds the **Niwa Labs Ncode** source fork. The [source status](docs/open-source-status.md#version-and-evidence-baseline) lists its upstream MCode base and embedded tools.
-
-## Documentation and contributing
-
-- [Installation and account profiles](docs/installation.md)
-- [Architecture](docs/architecture.md) · [Technical Report (PDF)](docs/MiniMax_Code_Technical_Report.pdf)
-- [Contributing](CONTRIBUTING.md), [security reporting](SECURITY.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
-
-Use the Niwa Labs fork's issues for fork behavior. For MiniMax accounts, official installers or the desktop app, see [upstream MiniMax Code](https://github.com/MiniMax-AI/minimax-code).
+To uninstall: `npm uninstall -g @niwa-labs/ncode` (saved profiles and session history remain on disk unless deleted explicitly; see [update or remove](docs/installation.md#update-or-remove)).
 
 ## License
 
-First-party code defaults to [MIT](LICENSE). Existing file-level and package-level licenses remain in place. See [third-party notices](THIRD_PARTY_NOTICES.md) and [license status](LICENSE-STATUS.md) for dependencies, assets and mcode-tools.
+First-party code defaults to [MIT](LICENSE). Existing file-level and package-level licenses remain in place. See [third-party notices](THIRD_PARTY_NOTICES.md) and [license status](LICENSE-STATUS.md).
