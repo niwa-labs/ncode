@@ -161,8 +161,55 @@ function crashMessage(error: unknown): WorkerToHostMessage {
 }
 
 export async function startVm(options: StartVmOptions): Promise<VmSession> {
-	const { data, post } = options;
+	const { data } = options;
 	const maxStackSize = options.maxStackSize ?? MAX_STACK_SIZE;
+	const maxComputeMs =
+		data.maxComputeMs !== undefined && Number.isFinite(data.maxComputeMs) && data.maxComputeMs > 0
+			? data.maxComputeMs
+			: undefined;
+	let activeComputeMs = 0;
+	let computeSliceStartedAt: number | undefined;
+	let computeExceeded = false;
+	let computeTimeoutPosted = false;
+
+	const beginComputeSlice = () => {
+		if (maxComputeMs === undefined) return;
+		computeSliceStartedAt = performance.now();
+	};
+	const endComputeSlice = () => {
+		if (computeSliceStartedAt === undefined) return;
+		activeComputeMs += Math.max(0, performance.now() - computeSliceStartedAt);
+		computeSliceStartedAt = undefined;
+	};
+	const checkComputeBudget = (): boolean => {
+		if (maxComputeMs === undefined) return false;
+		if (computeExceeded) return true;
+		const sliceMs =
+			computeSliceStartedAt === undefined ? 0 : Math.max(0, performance.now() - computeSliceStartedAt);
+		if (activeComputeMs + sliceMs >= maxComputeMs) {
+			computeExceeded = true;
+			return true;
+		}
+		return false;
+	};
+	const postComputeTimeout = () => {
+		if (computeTimeoutPosted || maxComputeMs === undefined) return;
+		computeTimeoutPosted = true;
+		options.post({
+			type: "timeout",
+			budget: "compute",
+			message: `Execution exceeded compute budget of ${Math.round(maxComputeMs)} ms`,
+		});
+	};
+	const post = (message: WorkerToHostMessage): void => {
+		if (computeExceeded && (message.type === "done" || message.type === "crash" || message.type === "timeout")) {
+			postComputeTimeout();
+			return;
+		}
+		options.post(message);
+	};
+	const shouldInterrupt = (): boolean => options.shouldInterrupt() || checkComputeBudget();
+
 	const deterministic = data.deterministic;
 	const clock: VirtualClock | undefined = deterministic && {
 		creating: true,
@@ -176,7 +223,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		// Without a guard, deep recursion overflows the wasm stack and traps instead of throwing a
 		// catchable RangeError.
 		maxStackSize,
-		interruptHandler: options.shouldInterrupt,
+		interruptHandler: shouldInterrupt,
 		wasi: clock ? deterministicWasi(clock) : discardOutput,
 		...(options.moduleLoader ? { moduleLoader: options.moduleLoader } : {}),
 		...(clock ? { timezoneOffset: 0, intrinsics: Intrinsics.ALL & ~Intrinsics.WEAK_REF } : {}),
@@ -191,17 +238,22 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 	let current = 0;
 	const early = new Map<number, HostToWorkerMessage>();
 	const apply = (message: HostToWorkerMessage): void => {
-		vm.withScope(() => {
-			vm.callFunction(
-				settle,
-				api,
-				vm.newNumber(message.id),
-				message.ok ? vm.true : vm.false,
-				message.payload === undefined ? vm.undefined : vm.newString(message.payload),
-				message.properties === undefined ? vm.undefined : vm.newString(message.properties),
-			);
-		});
-		drain();
+		beginComputeSlice();
+		try {
+			vm.withScope(() => {
+				vm.callFunction(
+					settle,
+					api,
+					vm.newNumber(message.id),
+					message.ok ? vm.true : vm.false,
+					message.payload === undefined ? vm.undefined : vm.newString(message.payload),
+					message.properties === undefined ? vm.undefined : vm.newString(message.properties),
+				);
+			});
+			drain();
+		} finally {
+			endComputeSlice();
+		}
 	};
 	const session: VmSession = {
 		deliver(message) {
@@ -248,8 +300,9 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		while (exports.qjs_is_job_pending()) {
 			// A job only fails for uncatchable errors, such as an interrupt.
 			if (exports.qjs_execute_pending_job() < 0) throw new Error("Promise job failed");
-			if (++jobs % JOBS_PER_POLL === 0 && options.shouldInterrupt()) throw new Error("Execution interrupted");
+			if (++jobs % JOBS_PER_POLL === 0 && shouldInterrupt()) throw new Error("Execution interrupted");
 		}
+		if (checkComputeBudget()) throw new Error("Execution interrupted");
 		vm.callFunction(stalled, api).dispose();
 	};
 
@@ -280,6 +333,10 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 					});
 					break;
 				case "done": {
+					if (checkComputeBudget()) {
+						postComputeTimeout();
+						break;
+					}
 					// The host stops the VM on `done`, so the `idle` of this drain never arrives: report its numbers here.
 					const during = clock ? { during: { seq: current, issued } } : {};
 					if (a.toBoolean()) {
@@ -327,18 +384,27 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 
 		// The prefix shares the first line with the script so reported line numbers
 		// match the script as written.
-		let fn: JSValueHandle;
+		beginComputeSlice();
 		try {
-			fn = vm.evalCode(`(async () => {${data.code}\n})`, "codemode.js");
-		} catch (error) {
-			if (!(error instanceof JSException)) throw error;
-			post({ type: "done", ok: false, error: describeException(error) });
-			return session;
+			let fn: JSValueHandle;
+			try {
+				fn = vm.evalCode(`(async () => {${data.code}\n})`, "codemode.js");
+			} catch (error) {
+				if (computeExceeded) {
+					postComputeTimeout();
+					return session;
+				}
+				if (!(error instanceof JSException)) throw error;
+				post({ type: "done", ok: false, error: describeException(error) });
+				return session;
+			}
+			vm.callFunction(run, api, fn).dispose();
+			fn.dispose();
+			drain();
+			if (clock) post({ type: "idle", seq: 0, issued });
+		} finally {
+			endComputeSlice();
 		}
-		vm.callFunction(run, api, fn).dispose();
-		fn.dispose();
-		drain();
-		if (clock) post({ type: "idle", seq: 0, issued });
 	} catch (error) {
 		post(crashMessage(error));
 	}

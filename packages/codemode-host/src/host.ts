@@ -73,6 +73,8 @@ export interface CodemodeExecuteInput {
   /** Optional host callback that persists oversized output to artifact storage. */
   readonly spillOutput?: CodemodeSpillWriter;
   readonly timeoutMs?: number;
+  /** Active guest JS compute budget in ms (excluding host tool/approval waits). */
+  readonly maxComputeMs?: number;
   /** Live deadline reader (ms since epoch) for pausable/extensible wall clocks. */
   readonly readDeadlineAtMs?: () => number | undefined;
   /** Live pause predicate; when true, the wall clock waits until admission resumes. */
@@ -97,6 +99,7 @@ export interface CodemodeToolOutput {
   readonly truncated: boolean;
   readonly isError: boolean;
   readonly errorKind?: 'script' | 'timeout' | 'aborted' | 'sandbox';
+  readonly errorBudget?: 'compute';
   readonly errorMessage?: string;
   readonly wallTimeMs: number;
   readonly calls: readonly CodemodeNestedCall[];
@@ -346,6 +349,7 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
   const sandboxOptions: CodemodeSandboxOptions = {
     tools: nested.sandboxTools,
     timeoutMs: staticTimeoutMs,
+    ...(input.maxComputeMs !== undefined ? { maxComputeMs: input.maxComputeMs } : {}),
     memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
     ...(input.scriptRoots ? { scriptRoots: input.scriptRoots } : {}),
     // Bundled-daemon support: the worker file must exist beside the host chunk
@@ -379,7 +383,7 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
     wallClock.dispose();
   }
 
-  if (!result.ok && wallClock.didExpire()) {
+  if (!result.ok && wallClock.didExpire() && result.error.budget !== 'compute') {
     const budgetLabel =
       input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs)
         ? ` (${Math.round(input.timeoutMs)} ms)`
@@ -457,7 +461,13 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
     rawOutput: joined,
     truncated,
     isError: !result.ok,
-    ...(!result.ok ? { errorKind: result.error.kind, errorMessage: result.error.message } : {}),
+    ...(!result.ok
+      ? {
+          errorKind: result.error.kind,
+          ...(result.error.budget ? { errorBudget: result.error.budget } : {}),
+          errorMessage: result.error.message,
+        }
+      : {}),
     wallTimeMs,
     calls: nested.calls,
     capturedMedia: nested.capturedMedia,

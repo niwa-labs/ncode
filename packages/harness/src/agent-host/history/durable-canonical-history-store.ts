@@ -4,6 +4,7 @@ import type {
   CanonicalHistoryCompactionChange,
   CanonicalHistorySnapshot,
   CanonicalHistoryStore,
+  HistoryCommitOperationKind,
   RetractTurnMutation,
   SettleTurnTailMutation,
   TurnHistoryMutationCommit,
@@ -209,10 +210,25 @@ function validateTurnMutation(mutation: SettleTurnTailMutation | RetractTurnMuta
   }
 }
 
+const EXPECTED_SETTLEMENT_OPERATIONS = {
+  abort: { kind: 'abort-reconcile', variant: undefined },
+  network: { kind: 'network-reconcile', variant: 'network' },
+  safety: { kind: 'safety-reconcile', variant: undefined },
+  reply: { kind: 'reply-reconcile', variant: undefined },
+} as const satisfies Record<
+  SettleTurnTailMutation['mode'],
+  { readonly kind: HistoryCommitOperationKind; readonly variant: 'network' | undefined }
+>;
+
 function validateSettlementMutation(mutation: SettleTurnTailMutation): void {
-  const expected = `${mutation.mode}-reconcile`;
-  const expectedVariant = mutation.mode === 'network' ? 'network' : undefined;
-  if (mutation.operation.kind !== expected || mutation.operation.variant !== expectedVariant) {
+  if (!Object.prototype.hasOwnProperty.call(EXPECTED_SETTLEMENT_OPERATIONS, mutation.mode)) {
+    throw new TypeError('Turn history settlement operation is invalid.');
+  }
+  const expected = EXPECTED_SETTLEMENT_OPERATIONS[mutation.mode];
+  if (
+    mutation.operation.kind !== expected.kind ||
+    mutation.operation.variant !== expected.variant
+  ) {
     throw new TypeError('Turn history settlement operation is invalid.');
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentEvent, StreamFn } from '@earendil-works/pi-agent-core';
+import { Agent, type AgentEvent, type StreamFn } from '@earendil-works/pi-agent-core';
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -11,6 +11,7 @@ import { Type } from '@sinclair/typebox';
 
 import { EventBridge } from '../../../src/event-bridge/bridge.js';
 import { PiTurnRunner } from '../../../src/pi-turn-runner/pi-turn-runner.js';
+import { createPtcToolExecutor } from '../../../src/pi-turn-runner/ptc-tool-executor.js';
 import type { RuntimeEvent, RunTurnInput } from '../../../src/pi-turn-runner/types.js';
 import {
   createPtcToolFactCollector,
@@ -692,5 +693,329 @@ describe('PtcToolExecutor & PiTurnRunner PTC lifecycle', () => {
       parentToolCallId: 'rc-x',
     } as AgentEvent);
     expect(staleEnd.events).toEqual([]);
+  });
+
+  it('preserves both in-place mutation and full ctx.args replacement (with symbol metadata) in PTC child execution', async () => {
+    const EXEC_PLAN_SYM = Symbol.for('@mavis/permission/execution-plan');
+    const seen: Array<{ phase: string; id: string; text: string; plan: unknown }> = [];
+    const childTool: RuntimeTool = {
+      def: {
+        name: 'child_echo',
+        description: 'Echoes text',
+        schema: Type.Object({ text: Type.String() }),
+      },
+      impl: {
+        execute: async (ctx, input) => {
+          const rec = input as Record<PropertyKey, unknown>;
+          seen.push({
+            phase: 'execute',
+            id: ctx.toolCallId ?? '',
+            text: String(rec.text),
+            plan: rec[EXEC_PLAN_SYM],
+          });
+          return {
+            tool_name: 'child_echo',
+            text: String(rec.text),
+            content: [{ type: 'text', text: String(rec.text) }],
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCodeTool: RuntimeTool = {
+      def: {
+        name: 'run_code',
+        description: 'Run code',
+        schema: Type.Object({ code: Type.String() }),
+      },
+      impl: {
+        execute: async (ctx) => {
+          const first = await ctx.ptcExecutor!.execute({
+            parentToolCallId: ctx.toolCallId!,
+            toolCallId: `${ctx.toolCallId!}/1`,
+            toolName: 'child_echo',
+            args: { text: 'raw-1' },
+          });
+          const second = await ctx.ptcExecutor!.execute({
+            parentToolCallId: ctx.toolCallId!,
+            toolCallId: `${ctx.toolCallId!}/2`,
+            toolName: 'child_echo',
+            args: { text: 'raw-2' },
+          });
+          expect(first.isError).toBe(false);
+          expect(second.isError).toBe(false);
+          return {
+            tool_name: 'run_code',
+            text: 'ok',
+            content: [{ type: 'text', text: 'ok' }],
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const provider = scriptedProvider([
+      assistant([toolCallBlock('rc-args', 'run_code', { code: 'x' })], 'toolUse'),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    const runner = new PiTurnRunner();
+    await runner.runTurn({
+      sessionId: 'ses-ptc-args',
+      turnId: 'turn-ptc-args',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCodeTool],
+        ptcTools: [childTool],
+        disableBuiltinToolFallback: true,
+        context: { sessionId: 'ses-ptc-args', turnId: 'turn-ptc-args' },
+      },
+      hooks: {
+        beforeToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.id === 'rc-args/1') {
+              const mutable = ctx.args as Record<PropertyKey, unknown>;
+              mutable.text = 'mutated-child';
+              Object.defineProperty(mutable, EXEC_PLAN_SYM, {
+                value: { nativeDelete: true },
+                enumerable: false,
+                configurable: true,
+              });
+            } else if (ctx.toolCall.id === 'rc-args/2') {
+              const replacement: Record<PropertyKey, unknown> = { text: 'replaced-child' };
+              Object.defineProperty(replacement, EXEC_PLAN_SYM, {
+                value: { nativeDelete: false },
+                enumerable: false,
+                configurable: true,
+              });
+              ctx.args = replacement;
+            }
+            return undefined;
+          },
+        ],
+        onToolExecutionStartHook: [
+          (ctx) => {
+            if (ctx.toolCall.name !== 'child_echo') return;
+            const rec = ctx.args as Record<PropertyKey, unknown>;
+            seen.push({
+              phase: 'start',
+              id: ctx.toolCall.id,
+              text: String(rec.text),
+              plan: rec[EXEC_PLAN_SYM],
+            });
+          },
+        ],
+        afterToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.name !== 'child_echo') return undefined;
+            const rec = ctx.args as Record<PropertyKey, unknown>;
+            seen.push({
+              phase: 'after',
+              id: ctx.toolCall.id,
+              text: String(rec.text),
+              plan: rec[EXEC_PLAN_SYM],
+            });
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect(seen).toEqual([
+      { phase: 'start', id: 'rc-args/1', text: 'mutated-child', plan: { nativeDelete: true } },
+      { phase: 'execute', id: 'rc-args/1', text: 'mutated-child', plan: { nativeDelete: true } },
+      { phase: 'after', id: 'rc-args/1', text: 'mutated-child', plan: { nativeDelete: true } },
+      { phase: 'start', id: 'rc-args/2', text: 'replaced-child', plan: { nativeDelete: false } },
+      { phase: 'execute', id: 'rc-args/2', text: 'replaced-child', plan: { nativeDelete: false } },
+      { phase: 'after', id: 'rc-args/2', text: 'replaced-child', plan: { nativeDelete: false } },
+    ]);
+  });
+
+  it('resumePendingToolCalls stops immediately after terminateAgent and emits skipped error ToolResultMessages for remaining siblings', async () => {
+    const executed: string[] = [];
+    const runCodeTool: RuntimeTool = {
+      def: {
+        name: 'run_code',
+        description: 'Run code',
+        schema: Type.Object({ code: Type.String() }),
+      },
+      impl: {
+        execute: async () => {
+          executed.push('run_code');
+          return {
+            tool_name: 'run_code',
+            text: 'stopped by child',
+            content: [{ type: 'text', text: 'stopped by child' }],
+            details: { [TURN_TERMINATING_TOOL_RESULT_DETAIL]: true },
+          };
+        },
+      },
+      source: 'builtin',
+    };
+    const siblingTool: RuntimeTool = {
+      def: {
+        name: 'sibling_tool',
+        description: 'Should not run after terminateAgent',
+        schema: Type.Object({ id: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          executed.push(`sibling:${(input as { id: string }).id}`);
+          return {
+            tool_name: 'sibling_tool',
+            text: 'RAN',
+            content: [{ type: 'text', text: 'RAN' }],
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const provider = scriptedProvider([
+      assistant([{ type: 'text', text: 'SHOULD_NOT_CONTINUE' }], 'stop'),
+    ]);
+    const pendingAssistant = assistant(
+      [
+        toolCallBlock('res-rc', 'run_code', { code: 'terminate()' }),
+        toolCallBlock('res-sib-1', 'sibling_tool', { id: '1' }),
+        toolCallBlock('res-sib-2', 'sibling_tool', { id: '2' }),
+      ],
+      'toolUse',
+    );
+    const historyDeltaMessages: Array<{ role?: string; toolCallId?: string; isError?: boolean; content?: unknown }> = [];
+    const runner = new PiTurnRunner();
+    await runner.runTurn({
+      sessionId: 'ses-res-term',
+      turnId: 'turn-res-term',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: '' },
+      startMode: 'resume-tool-calls',
+      resumeAssistantMessageId: 'msg-res-term',
+      history: [{ role: 'user', content: [{ type: 'text', text: 'go' }], timestamp: 1 }, pendingAssistant],
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCodeTool, siblingTool],
+        ptcTools: [siblingTool],
+        disableBuiltinToolFallback: true,
+        context: { sessionId: 'ses-res-term', turnId: 'turn-res-term' },
+      },
+      hooks: {
+        onHistoryChangedHook: [
+          (change) => {
+            historyDeltaMessages.push(
+              ...(change.messages as Array<{
+                role?: string;
+                toolCallId?: string;
+                isError?: boolean;
+                content?: unknown;
+              }>),
+            );
+          },
+        ],
+      },
+    });
+
+    // Only run_code ran; later siblings were NOT executed, and no follow-up LLM call happened.
+    expect(executed).toEqual(['run_code']);
+    expect(provider.requests).toHaveLength(0);
+
+    const toolResults = historyDeltaMessages.filter((m) => m.role === 'toolResult');
+    expect(toolResults.map((m) => m.toolCallId)).toEqual(['res-rc', 'res-sib-1', 'res-sib-2']);
+    for (const skippedId of ['res-sib-1', 'res-sib-2']) {
+      const skipped = toolResults.find((m) => m.toolCallId === skippedId);
+      expect(skipped?.isError).toBe(true);
+      expect(JSON.stringify(skipped?.content)).toContain('skipped');
+    }
+  });
+
+  it('settles failing progress-event writes in PTC child onUpdate with the call without unhandledRejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const streamingChild: RuntimeTool = {
+        def: {
+          name: 'streaming_child',
+          description: 'Emits progress update',
+          schema: Type.Object({}),
+        },
+        impl: {
+          execute: async (_ctx, _input, _signal, onUpdate) => {
+            onUpdate?.({
+              content: [{ type: 'text', text: 'chunk-1' }],
+              details: {},
+            });
+            // Keep execute pending across timer ticks after onUpdate rejects to prove
+            // no premature unhandledRejection fires before Promise.all(updateEvents).
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            return {
+              tool_name: 'streaming_child',
+              text: 'finished',
+              content: [{ type: 'text', text: 'finished' }],
+            };
+          },
+        },
+        source: 'builtin',
+      };
+
+      const parentMsg = assistant([toolCallBlock('rc-upd-fail', 'run_code', { code: 'x' })], 'toolUse');
+      const agent = new Agent({
+        initialState: {
+          model,
+          thinkingLevel: 'off',
+          tools: [],
+          messages: [parentMsg],
+        },
+      });
+      const turn = {
+        input: {
+          toolConfig: {
+            ptcTools: [streamingChild],
+            context: { sessionId: 'ses-upd-fail', turnId: 'turn-upd-fail' },
+          },
+        },
+        bridge: { getActiveAssistantMessageId: () => 'msg-1' },
+        activeResumedToolCallIds: new Set(['rc-upd-fail']),
+      } as unknown as Parameters<typeof createPtcToolExecutor>[0]['turn'];
+
+      const emittedTypes: string[] = [];
+      let updateWriteFailed = false;
+      const executor = createPtcToolExecutor({
+        agent,
+        turn,
+        nowMs: Date.now,
+        emit: async (event) => {
+          emittedTypes.push(event.type);
+          if (event.type === 'tool_execution_update') {
+            updateWriteFailed = true;
+            throw new Error('durable progress write failed');
+          }
+        },
+      });
+
+      const childOutcome = await executor.execute({
+        parentToolCallId: 'rc-upd-fail',
+        toolCallId: 'rc-upd-fail/1',
+        toolName: 'streaming_child',
+        args: {},
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(updateWriteFailed).toBe(true);
+      expect(emittedTypes).toContain('tool_execution_update');
+      expect(emittedTypes).toContain('tool_execution_end');
+      expect(unhandled).toEqual([]);
+      expect(childOutcome.isError).toBe(true);
+      expect(childOutcome.record.status).toBe('unknown');
+      expect(childOutcome.error?.code).toBe('PTC_OUTCOME_UNKNOWN');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

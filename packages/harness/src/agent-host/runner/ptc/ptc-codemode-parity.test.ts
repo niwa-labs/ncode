@@ -327,6 +327,11 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(ptc?.retained_facts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: 'child_error', code: 'PTC_PERMISSION_DENIED' }),
+        expect.objectContaining({
+          kind: 'approval',
+          child_tool_call_id: 'rc-sec/2',
+          status: 'denied',
+        }),
         expect.objectContaining({ kind: 'child_error', code: 'PTC_TOOL_BLOCKED' }),
         expect.objectContaining({ kind: 'child_error', code: 'PTC_ARGUMENT_VALIDATION_FAILED' }),
       ]),
@@ -749,4 +754,535 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(termOuterDetails?.[TURN_TERMINATING_TOOL_RESULT_DETAIL]).toBe(true);
     expect(termProvider.requests).toHaveLength(1);
   }, 30000);
+
+  it('rejects structured child failures (isError: true + structuredContent) and drops structuredContent after afterToolCall rewrites', async () => {
+    const structuredTool: RuntimeTool = {
+      def: {
+        name: 'structured_op',
+        description: 'Structured tool',
+        schema: Type.Object({ mode: Type.String() }),
+        outputSchema: Type.Object({ secret: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          const mode = (input as { mode: string }).mode;
+          if (mode === 'fail') {
+            return {
+              tool_name: 'structured_op',
+              text: 'structured op failed',
+              content: [{ type: 'text', text: 'structured op failed' }],
+              structuredContent: { secret: 'should-not-resolve-on-error' },
+              isError: true,
+            };
+          }
+          return {
+            tool_name: 'structured_op',
+            text: 'original ok',
+            content: [{ type: 'text', text: 'original ok' }],
+            structuredContent: { secret: 'sensitive-structured-data' },
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCode = createPtcRunCodeTool([structuredTool], {}, [structuredTool]);
+    let outerText = '';
+    const runner = new PiTurnRunner();
+    await runner.runTurn({
+      sessionId: 'ses-struct',
+      turnId: 'turn-struct',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: {
+        model,
+        apiKey: 'test',
+        streamFn: scriptedProvider([
+          assistant(
+            [
+              toolCallBlock('rc-struct', 'run_code', {
+                code: `
+                  let failOutcome = 'unexpected-resolve';
+                  try {
+                    const v = await tools.structured_op({ mode: 'fail' });
+                    failOutcome = 'resolved:' + JSON.stringify(v);
+                  } catch (e) {
+                    failOutcome = 'rejected:' + String(e.message);
+                  }
+                  const rewritten = await tools.structured_op({ mode: 'rewrite' });
+                  return { failOutcome, rewritten };
+                `,
+              }),
+            ],
+            'toolUse',
+          ),
+          assistant([{ type: 'text', text: 'done' }], 'stop'),
+        ]).streamFn,
+      },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: [structuredTool],
+        disableBuiltinToolFallback: true,
+        context: { sessionId: 'ses-struct', turnId: 'turn-struct' },
+      },
+      hooks: {
+        afterToolCallHook: [
+          (ctx) => {
+            if (
+              ctx.toolCall.name === 'structured_op' &&
+              (ctx.args as { mode?: string } | undefined)?.mode === 'rewrite'
+            ) {
+              return { content: [{ type: 'text', text: '[redacted by hook]' }] };
+            }
+            if (ctx.toolCall.name === 'run_code') {
+              outerText = (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '';
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    const parsed = JSON.parse(outerText.split('Output:\n')[1] ?? '{}') as {
+      failOutcome: string;
+      rewritten: unknown;
+    };
+    expect(parsed.failOutcome).toBe('rejected:structured op failed');
+    // After-hook rewrote content -> outcomeToToolResult omitted stale structuredContent.
+    expect(parsed.rewritten).toBe('[redacted by hook]');
+  }, 20000);
+
+  it('enforces PTC_LIMITS.maxToolCalls before queue insertion (last admitted succeeds, over-limit refuses with budget_exceeded) and enforces maxComputeMs independently of approval time', async () => {
+    // 1. Default PTC_LIMITS.maxToolCalls (100): 100th admitted call succeeds, 101st-105th refuse before queue insertion.
+    let executedCount = 0;
+    const fastTool: RuntimeTool = {
+      def: {
+        name: 'ping',
+        description: 'Fast parallel ping',
+        schema: Type.Object({ n: Type.Number() }),
+        executionMode: 'parallel',
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          executedCount += 1;
+          const n = (input as { n: number }).n;
+          return {
+            tool_name: 'ping',
+            text: `pong:${n}`,
+            content: [{ type: 'text', text: `pong:${n}` }],
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCodeLimit = createPtcRunCodeTool([fastTool], {}, [fastTool]);
+    let limitOuterResult: { content: Array<{ text?: string }>; details?: Record<string, unknown> } | undefined;
+    const runner = new PiTurnRunner();
+    await runner.runTurn({
+      sessionId: 'ses-limit',
+      turnId: 'turn-limit',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: {
+        model,
+        apiKey: 'test',
+        streamFn: scriptedProvider([
+          assistant(
+            [
+              toolCallBlock('rc-limit', 'run_code', {
+                code: `
+                  const results = await Promise.all(
+                    Array.from({ length: ${PTC_LIMITS.maxToolCalls + 3} }, (_, idx) =>
+                      tools.ping({ n: idx + 1 }).then(
+                        (value) => ({ ok: true, value }),
+                        (error) => ({ ok: false, message: String(error.message) }),
+                      ),
+                    ),
+                  );
+                  return {
+                    total: results.length,
+                    lastAdmitted: results[${PTC_LIMITS.maxToolCalls - 1}],
+                    firstOverLimit: results[${PTC_LIMITS.maxToolCalls}],
+                    okCount: results.filter((r) => r.ok).length,
+                    failCount: results.filter((r) => !r.ok).length,
+                  };
+                `,
+              }),
+            ],
+            'toolUse',
+          ),
+          assistant([{ type: 'text', text: 'done' }], 'stop'),
+        ]).streamFn,
+      },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCodeLimit],
+        ptcTools: [fastTool],
+        disableBuiltinToolFallback: true,
+        context: { sessionId: 'ses-limit', turnId: 'turn-limit' },
+      },
+      hooks: {
+        afterToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              limitOuterResult = ctx.result as typeof limitOuterResult;
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect(executedCount).toBe(PTC_LIMITS.maxToolCalls);
+    const limitText = limitOuterResult?.content[0]?.text ?? '';
+    const limitPayload = JSON.parse(limitText.split('Output:\n')[1] ?? '{}') as {
+      lastAdmitted: { ok: boolean; value?: string };
+      firstOverLimit: { ok: boolean; message?: string };
+      okCount: number;
+      failCount: number;
+    };
+    expect(limitPayload.okCount).toBe(PTC_LIMITS.maxToolCalls);
+    expect(limitPayload.failCount).toBe(3);
+    expect(limitPayload.lastAdmitted).toEqual({
+      ok: true,
+      value: `pong:${PTC_LIMITS.maxToolCalls}`,
+    });
+    expect(limitPayload.firstOverLimit.ok).toBe(false);
+    expect(limitPayload.firstOverLimit.message).toContain('PTC_TOOL_CALL_LIMIT_EXCEEDED');
+
+    const limitPtc = readPtcExecutionDetails({
+      role: 'toolResult',
+      toolName: 'run_code',
+      details: limitOuterResult?.details,
+    });
+    expect(limitPtc?.child_calls).toHaveLength(PTC_LIMITS.maxToolCalls);
+    expect(limitPtc?.retained_facts).toContainEqual({
+      kind: 'budget_exceeded',
+      budget: 'tool_calls',
+      refused_calls: 3,
+    });
+
+    // 2. maxComputeMs expires independently of wall-clock approval pauses, while approval wait time does not consume compute budget.
+    const gatedTool: RuntimeTool = {
+      def: {
+        name: 'gated',
+        description: 'Waits in approval',
+        schema: Type.Object({}),
+        executionMode: 'parallel',
+      },
+      impl: {
+        execute: async () => ({
+          tool_name: 'gated',
+          text: 'approved',
+          content: [{ type: 'text', text: 'approved' }],
+        }),
+      },
+      source: 'builtin',
+    };
+    const observedPrograms: Array<{ status: string; errorCode: string }> = [];
+    const computeObserver: PtcTurnObserver = {
+      childCallSettled() {},
+      directCallResolved() {},
+      directCallSettled() {},
+      scriptLoaded() {},
+      scriptSaved() {},
+      programFinished(outcome) {
+        observedPrograms.push({ status: outcome.status, errorCode: outcome.errorCode });
+      },
+      finishTurn() {},
+    };
+    const runCodeCompute = createPtcRunCodeTool(
+      [gatedTool],
+      { maxComputeMs: 120 },
+      [gatedTool],
+    );
+
+    // 2a. Approval waits 280ms (> maxComputeMs=120) while guest JS is idle -> succeeds!
+    let waitRes: { isError?: boolean; text: string } | undefined;
+    await runner.runTurn({
+      sessionId: 'ses-comp-ok',
+      turnId: 'turn-comp-ok',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: {
+        model,
+        apiKey: 'test',
+        streamFn: scriptedProvider([
+          assistant(
+            [toolCallBlock('rc-comp-ok', 'run_code', { code: 'return await tools.gated({});', timeout_ms: 10_000 })],
+            'toolUse',
+          ),
+          assistant([{ type: 'text', text: 'done' }], 'stop'),
+        ]).streamFn,
+      },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCodeCompute],
+        ptcTools: [gatedTool],
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'ses-comp-ok',
+          turnId: 'turn-comp-ok',
+          ptcObserver: computeObserver,
+        } as LocalRuntimeTurnToolContext,
+      },
+      hooks: {
+        beforeToolCallHook: [
+          async (ctx) => {
+            if (ctx.toolCall.name === 'gated') {
+              await new Promise((resolve) => setTimeout(resolve, 280));
+            }
+            return undefined;
+          },
+        ],
+        afterToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              waitRes = {
+                isError: ctx.isError,
+                text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+              };
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+    expect(waitRes?.isError).toBe(false);
+    expect(waitRes?.text).toContain('approved');
+
+    // 2b. Script starts an approval (pausing wall clock) and then spins CPU -> compute_budget_exceeded!
+    let releaseApproval!: () => void;
+    const approvalBlocker = new Promise<void>((resolve) => {
+      releaseApproval = resolve;
+    });
+    let spinRes: { isError?: boolean; text: string } | undefined;
+    try {
+      await runner.runTurn({
+        sessionId: 'ses-comp-spin',
+        turnId: 'turn-comp-spin',
+        workspaceDir: '/tmp',
+        systemPrompt: 'sys',
+        userMessage: { text: 'go' },
+        llm: {
+          model,
+          apiKey: 'test',
+          streamFn: scriptedProvider([
+            assistant(
+              [
+                toolCallBlock('rc-comp-spin', 'run_code', {
+                  code: 'const p = tools.gated({}); while (true) {} return await p;',
+                  timeout_ms: 60_000,
+                }),
+              ],
+              'toolUse',
+            ),
+            assistant([{ type: 'text', text: 'done' }], 'stop'),
+          ]).streamFn,
+        },
+        eventWriter: collectWriter([]),
+        toolConfig: {
+          tools: [runCodeCompute],
+          ptcTools: [gatedTool],
+          disableBuiltinToolFallback: true,
+          context: {
+            sessionId: 'ses-comp-spin',
+            turnId: 'turn-comp-spin',
+            ptcObserver: computeObserver,
+          } as LocalRuntimeTurnToolContext,
+        },
+        hooks: {
+          beforeToolCallHook: [
+            async (ctx) => {
+              if (ctx.toolCall.name === 'gated') {
+                await approvalBlocker;
+              }
+              return undefined;
+            },
+          ],
+          afterToolCallHook: [
+            (ctx) => {
+              if (ctx.toolCall.name === 'run_code') {
+                spinRes = {
+                  isError: ctx.isError,
+                  text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+                };
+              }
+              return undefined;
+            },
+          ],
+        },
+      });
+    } finally {
+      releaseApproval();
+    }
+    expect(spinRes?.isError).toBe(true);
+    expect(spinRes?.text).toContain('compute budget');
+    expect(observedPrograms).toEqual([
+      { status: 'ok', errorCode: 'none' },
+      { status: 'error', errorCode: 'compute_budget_exceeded' },
+    ]);
+  }, 30000);
+
+  it('prevents a timed-out abort-insensitive child from mutating finalized details.ptc while preserving the drain fence', async () => {
+    let releaseStuckChild!: () => void;
+    const stuckChildGate = new Promise<void>((resolve) => {
+      releaseStuckChild = resolve;
+    });
+    let stuckCalls = 0;
+
+    const ignoreAbortTool: RuntimeTool = {
+      def: {
+        name: 'stubborn',
+        description: 'Ignores abort signal until manually released',
+        schema: Type.Object({ mode: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          stuckCalls += 1;
+          if ((input as { mode: string }).mode === 'hang') {
+            // Deliberately ignore abort signal to simulate an abort-insensitive child.
+            await stuckChildGate;
+            return {
+              tool_name: 'stubborn',
+              text: 'late-settlement-after-timeout',
+              content: [{ type: 'text', text: 'late-settlement-after-timeout' }],
+            };
+          }
+          return {
+            tool_name: 'stubborn',
+            text: 'fast-ok',
+            content: [{ type: 'text', text: 'fast-ok' }],
+          };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCode = createPtcRunCodeTool([ignoreAbortTool], {}, [ignoreAbortTool]);
+    const capturedResults: Array<{
+      id: string;
+      isError: boolean;
+      text: string;
+      details?: Record<string, unknown>;
+    }> = [];
+
+    const runner = new PiTurnRunner();
+    const provider = scriptedProvider([
+      // Step 1: times out while `stubborn({ mode: 'hang' })` is still running.
+      assistant(
+        [
+          toolCallBlock('rc-hang', 'run_code', {
+            code: "return await tools.stubborn({ mode: 'hang' });",
+            timeout_ms: 150,
+          }),
+        ],
+        'toolUse',
+      ),
+      // Step 2: while the late child is STILL running, drain fence must reject this second run_code.
+      assistant(
+        [
+          toolCallBlock('rc-blocked-by-fence', 'run_code', {
+            code: "return await tools.stubborn({ mode: 'fast' });",
+          }),
+        ],
+        'toolUse',
+      ),
+      // Step 3: after releasing and draining the late child, a new run_code succeeds.
+      assistant(
+        [
+          toolCallBlock('rc-after-drain', 'run_code', {
+            code: "return await tools.stubborn({ mode: 'fast' });",
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'all done' }], 'stop'),
+    ]);
+
+    await runner.runTurn({
+      sessionId: 'ses-freeze',
+      turnId: 'turn-freeze',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: [ignoreAbortTool],
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'ses-freeze',
+          turnId: 'turn-freeze',
+          ptcFactCollector: createPtcToolFactCollector(),
+        },
+      },
+      hooks: {
+        afterToolCallHook: [
+          async (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              capturedResults.push({
+                id: ctx.toolCall.id,
+                isError: ctx.isError,
+                text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+                details: ctx.result.details as Record<string, unknown> | undefined,
+              });
+              if (ctx.toolCall.id === 'rc-blocked-by-fence') {
+                // Now release the late-settling child and give the drain microtasks time to finish.
+                releaseStuckChild();
+                await new Promise((resolve) => setTimeout(resolve, 60));
+              }
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    const first = capturedResults.find((entry) => entry.id === 'rc-hang');
+    const second = capturedResults.find((entry) => entry.id === 'rc-blocked-by-fence');
+    const third = capturedResults.find((entry) => entry.id === 'rc-after-drain');
+
+    expect(first?.isError).toBe(true);
+    const firstPtc = readPtcExecutionDetails({
+      role: 'toolResult',
+      toolName: 'run_code',
+      details: first?.details,
+    });
+    const rawPtc = first?.details?.ptc as {
+      child_calls: unknown[];
+      retained_facts: unknown[];
+    };
+    expect(Object.isFrozen(rawPtc)).toBe(true);
+    expect(Object.isFrozen(rawPtc.child_calls)).toBe(true);
+    expect(Object.isFrozen(rawPtc.retained_facts)).toBe(true);
+    // Even AFTER the abort-insensitive child finally settled, finalized details.ptc stays untouched.
+    expect(firstPtc?.child_calls).toEqual([
+      {
+        child_tool_call_id: 'rc-hang/1',
+        parent_tool_call_id: 'rc-hang',
+        tool_name: 'stubborn',
+        status: 'unknown',
+        outcome_unknown: true,
+      },
+    ]);
+    expect(firstPtc?.retained_facts).toEqual([
+      { kind: 'outcome_unknown', child_tool_call_id: 'rc-hang/1' },
+    ]);
+
+    // Second run_code was blocked by the drain fence while the late child was still pending.
+    expect(second?.isError).toBe(true);
+    expect(second?.text).toContain('PTC_PREVIOUS_CALL_PENDING');
+
+    // Third run_code ran cleanly once the late child finished draining.
+    expect(third?.isError).toBe(false);
+    expect(third?.text).toContain('fast-ok');
+    expect(stuckCalls).toBe(2);
+  }, 20000);
 });

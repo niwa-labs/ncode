@@ -372,7 +372,7 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
               partialResult,
               parentToolCallId: request.parentToolCallId,
             };
-            void emitChildEvent(updateEvent);
+            return emitChildEvent(updateEvent);
           },
         };
 

@@ -189,6 +189,7 @@ interface ExecutionOptions {
 	/** Run the script's calls; unused when `control` is set. */
 	executors: { tools: ReadonlyMap<string, CodemodeTool>; globals: ReadonlyMap<string, CodemodeTool> };
 	timeoutMs: number;
+	maxComputeMs?: number;
 	signal: AbortSignal | undefined;
 	memoryLimitBytes: number | undefined;
 	store: Record<string, string>;
@@ -249,6 +250,7 @@ class Execution {
 			})),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			memoryLimitBytes: options.memoryLimitBytes,
+			...(options.maxComputeMs !== undefined ? { maxComputeMs: options.maxComputeMs } : {}),
 			store: options.store,
 			...(options.scriptRoots ? { scriptRoots: options.scriptRoots } : {}),
 			...(options.deterministic ? { deterministic: options.deterministic } : {}),
@@ -365,6 +367,13 @@ class Execution {
 				break;
 			case "crash":
 				this.finish({ kind: "sandbox", message: message.message });
+				break;
+			case "timeout":
+				this.finish({
+					kind: "timeout",
+					message: message.message,
+					...(message.budget ? { budget: message.budget } : {}),
+				});
 				break;
 		}
 	}
@@ -484,6 +493,7 @@ export class CodemodeSandboxBase {
 	private readonly toolsByName = new Map<string, CodemodeTool>();
 	private readonly globalsByName = new Map<string, CodemodeTool>();
 	private readonly timeoutMs: number;
+	private readonly maxComputeMs: number | undefined;
 	private readonly memoryLimitBytes: number | undefined;
 	private readonly scriptRoots: CodemodeScriptRoots | undefined;
 	private readonly launch: VmLauncher;
@@ -492,6 +502,7 @@ export class CodemodeSandboxBase {
 
 	constructor(options: CodemodeSandboxBaseOptions, launch: VmLauncher) {
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+		this.maxComputeMs = options.maxComputeMs;
 		this.memoryLimitBytes = options.memoryLimitBytes;
 		this.scriptRoots = options.scriptRoots;
 		this.launch = launch;
@@ -532,6 +543,7 @@ export class CodemodeSandboxBase {
 			globals: [...this.globalsByName.values()],
 			executors: { tools, globals: this.globalsByName },
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
+			...(this.maxComputeMs !== undefined ? { maxComputeMs: this.maxComputeMs } : {}),
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
 			store: serializeStore(options.store),

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Type } from '@sinclair/typebox';
 import {
   PTC_DEFAULT_WALL_CLOCK_MS,
@@ -137,6 +137,8 @@ export interface PtcRunCodeToolOptions {
   readonly unavailableMessage?: string;
   /** Host override of the guest compute budget. */
   readonly maxComputeMs?: number;
+  /** Optional override of the per-program admitted child-call budget (defaults to `PTC_LIMITS.maxToolCalls`). */
+  readonly maxToolCalls?: number;
   /** Directories the program's `import()` may read; absent means no loader. */
   readonly scriptRoots?: PtcScriptRoots;
   /** Session values `store` and `load` work on. */
@@ -346,12 +348,41 @@ export function createPtcRunCodeTool(
         const failureByChild = new Map<string, ChildFailureNote>();
         const truncationByChild = new Map<string, DesktopPtcTruncationVerdict>();
         const timing = createPtcProgramTiming();
+        const maxToolCalls =
+          options.maxToolCalls !== undefined &&
+          Number.isInteger(options.maxToolCalls) &&
+          options.maxToolCalls >= 0
+            ? options.maxToolCalls
+            : PTC_LIMITS.maxToolCalls;
+        const maxComputeMs =
+          options.maxComputeMs !== undefined &&
+          Number.isFinite(options.maxComputeMs) &&
+          options.maxComputeMs > 0
+            ? options.maxComputeMs
+            : PTC_LIMITS.maxComputeMs;
+        let admittedToolCalls = 0;
+        let refusedToolCalls = 0;
+        let programFinalized = false;
         let uncappedChildren = 0;
         let nestedIndex = 0;
         let terminateOuter = false;
 
+        const refuseOverToolCallLimit = (toolName: string): never => {
+          refusedToolCalls += 1;
+          turnCtx.ptcObserver?.childCallSettled(toolName, 'limit_exceeded');
+          throw new Error(
+            `PTC_TOOL_CALL_LIMIT_EXCEEDED: PTC refused this call after reaching the ${maxToolCalls}-call limit; it was not executed.`,
+          );
+        };
+
         const invoker: NestedToolInvoker = {
           invoke: async (name, args, invokeOptions) => {
+            if (programFinalized) {
+              throw new Error('PTC program has already finished.');
+            }
+            if (admittedToolCalls >= maxToolCalls) {
+              refuseOverToolCallLimit(name);
+            }
             const target = callable.find((tool) => tool.def.name === name);
             if (!target && directToolNames.has(name)) {
               throw new Error(`${name} 只能直接调用，不能在 run_code 里调用`);
@@ -376,6 +407,17 @@ export function createPtcRunCodeTool(
             }
 
             const callSignal = combineOptionalSignals(combinedSignal, invokeOptions?.signal);
+            if (callSignal?.aborted) {
+              throw callSignal.reason instanceof Error
+                ? callSignal.reason
+                : new Error('PTC subcall cancelled.');
+            }
+            if (admittedToolCalls >= maxToolCalls) {
+              refuseOverToolCallLimit(name);
+            }
+            // Count admission synchronously BEFORE queue insertion so concurrent
+            // Promise.all fan-outs cannot admit calls past maxToolCalls.
+            admittedToolCalls += 1;
 
             // Hidden tools (e.g. mcp_invoke refusal stub) stay out of the registered
             // ptcTools catalog and have no side effects to gate.
@@ -392,6 +434,9 @@ export function createPtcRunCodeTool(
               };
               const result = await target.impl.execute(hiddenCtx, args as never, callSignal);
               const isError = result.isError === true;
+              if (programFinalized) {
+                return { toolCallId: childToolCallId, result, isError };
+              }
               const record: PtcToolCallRecord = {
                 child_tool_call_id: childToolCallId,
                 parent_tool_call_id: parentToolCallId,
@@ -439,6 +484,9 @@ export function createPtcRunCodeTool(
               return await scheduler.run(
                 executionMode,
                 async (slotSignal) => {
+                  if (programFinalized) {
+                    throw new Error('PTC program has already finished.');
+                  }
                   nestedIndex += 1;
                   const childToolCallId = `${parentToolCallId}/${nestedIndex}`;
                   const pendingRecord: PtcToolCallRecord = {
@@ -465,6 +513,16 @@ export function createPtcRunCodeTool(
                     );
                   } finally {
                     activeChildRecords.delete(childToolCallId);
+                  }
+
+                  // Guard late-settling abort-insensitive children from mutating
+                  // already-finalized details.ptc state.
+                  if (programFinalized) {
+                    return {
+                      toolCallId: outcome.record.child_tool_call_id,
+                      result: outcomeToToolResult(execToolName, outcome),
+                      isError: outcome.isError === true,
+                    };
                   }
 
                   childRecords.push(outcome.record);
@@ -540,6 +598,9 @@ export function createPtcRunCodeTool(
             return await scheduler.run(
               executionMode,
               async (slotSignal) => {
+                if (programFinalized) {
+                  throw new Error('PTC program has already finished.');
+                }
                 nestedIndex += 1;
                 const childToolCallId = `${parentToolCallId}/${nestedIndex}`;
                 const pendingRecord: PtcToolCallRecord = {
@@ -572,6 +633,9 @@ export function createPtcRunCodeTool(
                   result = await target.impl.execute(nestedCtx, args as never, slotSignal);
                 } catch (error) {
                   activeChildRecords.delete(childToolCallId);
+                  if (programFinalized) {
+                    throw error;
+                  }
                   const errMsg = error instanceof Error ? error.message : String(error);
                   const code = slotSignal.aborted ? 'PTC_CANCELLED' : 'PTC_TOOL_EXECUTION_FAILED';
                   childRecords.push({
@@ -603,6 +667,13 @@ export function createPtcRunCodeTool(
                 }
                 activeChildRecords.delete(childToolCallId);
                 const isError = result.isError === true;
+                if (programFinalized) {
+                  return {
+                    toolCallId: childToolCallId,
+                    result,
+                    isError,
+                  };
+                }
                 childRecords.push({
                   child_tool_call_id: childToolCallId,
                   parent_tool_call_id: parentToolCallId,
@@ -683,6 +754,7 @@ export function createPtcRunCodeTool(
           invoker,
           sandboxMode: 'worker',
           timeoutMs: wallClockMs,
+          maxComputeMs,
           readDeadlineAtMs: () => readDeadlineAtMs(),
           readDeadlinePaused: () => readDeadlinePaused(),
           // Let finalizeResult enforce the exact 64 KiB PTC outer budget with
@@ -709,6 +781,9 @@ export function createPtcRunCodeTool(
           ...resolvedWorker,
           finalizeResult: async (toolCtx, _execInput, output, baseResult) => {
             const finalCtx = toolCtx as LocalRuntimeTurnToolContext;
+            // Mark finalized BEFORE snapshotting or awaiting artifact spill so
+            // late-settling abort-insensitive children cannot mutate details.ptc.
+            programFinalized = true;
             for (const pending of activeChildRecords.values()) {
               childRecords.push(pending);
               retainedFacts.push({
@@ -718,17 +793,41 @@ export function createPtcRunCodeTool(
             }
             activeChildRecords.clear();
 
-            for (const scriptImage of output.scriptImages) {
-              capturedMedia.push({
+            const snapshotChildCalls = Object.freeze(
+              childRecords.map((record) => Object.freeze({ ...record })),
+            );
+            const snapshotTaskOutputReads = Object.freeze(
+              taskOutputReads.map((read) => Object.freeze({ ...read })),
+            );
+            const snapshotBaseFacts: PtcRetainedFact[] = [
+              ...retainedFacts,
+              ...(refusedToolCalls > 0
+                ? [
+                    {
+                      kind: 'budget_exceeded' as const,
+                      budget: 'tool_calls' as const,
+                      refused_calls: refusedToolCalls,
+                    },
+                  ]
+                : []),
+            ];
+            const snapshotFailures = new Map(failureByChild);
+            const snapshotTruncations = new Map(truncationByChild);
+            const snapshotMedia: PtcMediaDelivery[] = [
+              ...capturedMedia,
+              ...output.scriptImages.map((scriptImage) => ({
                 childToolCallId: parentToolCallId,
                 content: {
-                  type: 'image',
+                  type: 'image' as const,
                   data: scriptImage.data,
                   mimeType: scriptImage.mimeType,
                 },
-                refs: [],
-              });
-            }
+                refs: [] as const,
+              })),
+            ];
+            const snapshotUncappedChildren = uncappedChildren;
+            const snapshotTerminateOuter = terminateOuter;
+            const snapshotRefusedToolCalls = refusedToolCalls;
 
             const finalBatch = executor?.getBatch(parentToolCallId);
             const { allowedMs, admissionWaitMs } = programWallClock(
@@ -736,24 +835,31 @@ export function createPtcRunCodeTool(
               finalBatch,
             );
 
-            const media = projectPtcOuterMedia(capturedMedia, modelCapabilities(finalCtx));
+            const media = projectPtcOuterMedia(snapshotMedia, modelCapabilities(finalCtx));
             const toolNames = new Map<string, string>(
-              childRecords.map((call) => [call.child_tool_call_id, call.tool_name] as const),
+              snapshotChildCalls.map((call) => [call.child_tool_call_id, call.tool_name] as const),
             );
-            const forcedPluginFeedback = retainedFacts.flatMap((fact) =>
+            const forcedPluginFeedback = snapshotBaseFacts.flatMap((fact) =>
               fact.kind === 'plugin_feedback' && fact.text ? [fact.text] : [],
             );
             const hostNotes = [
-              ...buildHostStatusSummary(output, childRecords, retainedFacts, failureByChild, toolNames),
+              ...buildHostStatusSummary(
+                output,
+                snapshotChildCalls,
+                snapshotBaseFacts,
+                snapshotFailures,
+                toolNames,
+                maxToolCalls,
+              ),
               ...media.retainedFacts.flatMap((fact) =>
-                factSummary(fact, { toolNames, failures: failureByChild }),
+                factSummary(fact, { toolNames, failures: snapshotFailures, maxToolCalls }),
               ),
               ...media.notes,
               ...forcedPluginFeedback,
             ];
 
             const primaryBody =
-              output.isError && output.errorKind === 'timeout'
+              output.isError && output.errorKind === 'timeout' && output.errorBudget !== 'compute'
                 ? `${output.rawOutput}\nThis program had ${Math.round(allowedMs)} ms. ${WALL_CLOCK_HINT}`
                 : output.rawOutput;
             const headerLine = output.header.replace(/\n$/u, '');
@@ -771,34 +877,44 @@ export function createPtcRunCodeTool(
               );
             }
 
-            const allRetainedFacts: PtcRetainedFact[] = [
-              ...retainedFacts,
-              ...media.retainedFacts,
-              ...(outer.incomplete
-                ? [{ kind: 'delivery_incomplete' as const, reason: 'outer_limit' as const }]
-                : []),
-            ];
-            const ptcDetails: PtcExecutionDetails = {
+            const allRetainedFacts: readonly PtcRetainedFact[] = Object.freeze(
+              [
+                ...snapshotBaseFacts,
+                ...media.retainedFacts,
+                ...(outer.incomplete
+                  ? [{ kind: 'delivery_incomplete' as const, reason: 'outer_limit' as const }]
+                  : []),
+              ].map((fact) => Object.freeze({ ...fact })),
+            );
+            const ptcDetails: PtcExecutionDetails = Object.freeze({
               version: 1,
-              child_calls: childRecords,
+              child_calls: snapshotChildCalls,
               retained_facts: allRetainedFacts,
-              ...(taskOutputReads.length > 0 ? { task_output_reads: taskOutputReads } : {}),
+              ...(snapshotTaskOutputReads.length > 0
+                ? { task_output_reads: snapshotTaskOutputReads }
+                : {}),
               ...(outer.forcedContent ? { host_forced_content: outer.forcedContent } : {}),
-            };
+            });
             const shouldTerminate =
-              terminateOuter ||
+              snapshotTerminateOuter ||
               allRetainedFacts.some((fact) => fact.kind === 'terminate_agent');
 
             if (executor) {
-              const executionResult = toPtcExecutionResult(output, ptcDetails, capturedMedia, committedStore);
+              const executionResult = toPtcExecutionResult(
+                output,
+                ptcDetails,
+                snapshotMedia,
+                committedStore,
+                snapshotRefusedToolCalls,
+              );
               logRunCodeFinished(finalCtx, parentToolCallId, executionResult, {
-                verdicts: truncationByChild,
-                failures: failureByChild,
+                verdicts: snapshotTruncations,
+                failures: snapshotFailures,
                 returnTruncated: outer.returnTruncated !== undefined,
                 returnTruncation: outer.returnTruncated?.report,
                 childOutput: ptcChildOutputFields(
                   executionResult,
-                  uncappedChildren,
+                  snapshotUncappedChildren,
                   !!outer.returnTruncated?.spilled,
                 ),
                 wallClock,
@@ -841,6 +957,7 @@ export function createPtcRunCodeTool(
             combinedSignal,
           );
         } finally {
+          programFinalized = true;
           scheduler.stop('ptc_program_finished');
           if (turnIdentity && programToken) {
             if (scheduler.isIdle()) {
@@ -1044,26 +1161,49 @@ export function buildPtcTurnCatalog(input: BuildPtcTurnCatalogInput): PtcTurnCat
   };
 }
 
-function resolveCodemodeWorker(explicitWorkerUrl: URL | undefined): {
+export function resolveCodemodeWorker(
+  explicitWorkerUrl: URL | undefined,
+  options: {
+    readonly argv1?: string | undefined;
+    readonly exists?: (filePath: string) => boolean;
+    readonly pathApi?: Pick<typeof path, 'dirname' | 'join'>;
+    readonly urlToPath?: (url: URL) => string;
+  } = {},
+): {
   readonly workerUrl?: URL;
   readonly wasmPath?: string;
 } {
-  const entryDirectory = path.dirname(process.argv[1] ?? '');
-  const bundledWorkerPath = path.join(entryDirectory, 'codemode-worker.js');
-  const bundledWasmPath = path.join(entryDirectory, 'quickjs.wasm');
-  const hasBundledWorker = existsSync(bundledWorkerPath) && existsSync(bundledWasmPath);
-  if (hasBundledWorker) {
+  const fileExists = options.exists ?? existsSync;
+  const pathApi = options.pathApi ?? path;
+  const urlToPath = options.urlToPath ?? fileURLToPath;
+
+  if (explicitWorkerUrl) {
+    let explicitWasmPath: string | undefined;
+    if (explicitWorkerUrl.protocol === 'file:') {
+      try {
+        explicitWasmPath = pathApi.join(
+          pathApi.dirname(urlToPath(explicitWorkerUrl)),
+          'quickjs.wasm',
+        );
+      } catch {
+        explicitWasmPath = undefined;
+      }
+    }
+    return {
+      workerUrl: explicitWorkerUrl,
+      ...(explicitWasmPath && fileExists(explicitWasmPath) ? { wasmPath: explicitWasmPath } : {}),
+    };
+  }
+
+  const entryPath = options.argv1 ?? process.argv[1] ?? '';
+  if (!entryPath) return {};
+  const entryDirectory = pathApi.dirname(entryPath);
+  const bundledWorkerPath = pathApi.join(entryDirectory, 'codemode-worker.js');
+  const bundledWasmPath = pathApi.join(entryDirectory, 'quickjs.wasm');
+  if (fileExists(bundledWorkerPath) && fileExists(bundledWasmPath)) {
     return { workerUrl: pathToFileURL(bundledWorkerPath), wasmPath: bundledWasmPath };
   }
-  if (!explicitWorkerUrl) return {};
-  const explicitWasmPath =
-    explicitWorkerUrl.protocol === 'file:'
-      ? path.join(path.dirname(explicitWorkerUrl.pathname), 'quickjs.wasm')
-      : undefined;
-  return {
-    workerUrl: explicitWorkerUrl,
-    ...(explicitWasmPath && existsSync(explicitWasmPath) ? { wasmPath: explicitWasmPath } : {}),
-  };
+  return {};
 }
 
 function modelCapabilities(
@@ -1142,12 +1282,17 @@ function outcomeToToolResult(toolName: string, outcome: PtcToolExecutionOutcome)
   const text = extractedText || (outcome.isError ? (outcome.error?.message ?? '') : '');
   const content: ToolResultContent[] =
     rawContent.length > 0 ? rawContent : text ? [{ type: 'text', text }] : [];
+  const includeStructuredContent =
+    outcome.isError !== true &&
+    rawResult.isError !== true &&
+    outcome.resultRewritten !== true &&
+    rawResult.structuredContent !== undefined;
   return {
     tool_name: toolName,
     text,
     content,
     ...(isRecord(rawResult.details) ? { details: rawResult.details } : {}),
-    ...(rawResult.structuredContent !== undefined
+    ...(includeStructuredContent
       ? { structuredContent: rawResult.structuredContent as ToolResult['structuredContent'] }
       : {}),
     ...(outcome.isError ? { isError: true } : {}),
@@ -1169,6 +1314,7 @@ function buildHostStatusSummary(
   retainedFacts: readonly PtcRetainedFact[],
   failures: ReadonlyMap<string, ChildFailureNote>,
   toolNames: ReadonlyMap<string, string>,
+  maxToolCalls: number = PTC_LIMITS.maxToolCalls,
 ): readonly string[] {
   const summaries: string[] = [];
   if (output.isError) {
@@ -1200,7 +1346,7 @@ function buildHostStatusSummary(
     }
   }
   for (const fact of retainedFacts) {
-    summaries.push(...factSummary(fact, { toolNames, failures }));
+    summaries.push(...factSummary(fact, { toolNames, failures, maxToolCalls }));
   }
   return summaries;
 }
@@ -1210,6 +1356,7 @@ function factSummary(
   context: {
     readonly toolNames?: ReadonlyMap<string, string>;
     readonly failures?: ReadonlyMap<string, ChildFailureNote>;
+    readonly maxToolCalls?: number;
   } = {},
 ): readonly string[] {
   const toolNames = context.toolNames ?? new Map<string, string>();
@@ -1273,7 +1420,7 @@ function factSummary(
     case 'budget_exceeded':
       return [
         fact.budget === 'tool_calls' && fact.refused_calls !== undefined
-          ? `PTC refused ${fact.refused_calls} child calls after reaching the ${PTC_LIMITS.maxToolCalls}-call limit.`
+          ? `PTC refused ${fact.refused_calls} child calls after reaching the ${context.maxToolCalls ?? PTC_LIMITS.maxToolCalls}-call limit.`
           : `PTC ${fact.budget} budget was exceeded; the program stopped before additional work could run.`,
       ];
     default:
@@ -1286,6 +1433,7 @@ function toPtcExecutionResult(
   details: PtcExecutionDetails,
   media: readonly PtcMediaDelivery[],
   storeWrites: PtcStoreCommit | undefined,
+  refusedToolCalls = 0,
 ): PtcExecutionResult {
   const base = {
     childCalls: [] as const,
@@ -1293,6 +1441,7 @@ function toPtcExecutionResult(
     media,
     incomplete: details.child_calls.some((call) => call.status === 'unknown'),
     ...(storeWrites ? { storeWrites } : {}),
+    ...(refusedToolCalls > 0 ? { refusedToolCalls } : {}),
   };
   if (!output.isError) {
     return {
@@ -1310,7 +1459,9 @@ function toPtcExecutionResult(
         : 'failed';
   const code =
     output.errorKind === 'timeout'
-      ? 'wall_clock_exceeded'
+      ? output.errorBudget === 'compute'
+        ? 'compute_budget_exceeded'
+        : 'wall_clock_exceeded'
       : output.errorKind === 'aborted'
         ? 'cancelled'
         : output.errorKind === 'sandbox'

@@ -17,6 +17,8 @@ export interface VmStartData {
 	tools: { name: string; jsName: string; description: string }[];
 	globals: { name: string; spread: boolean }[];
 	memoryLimitBytes: number | undefined;
+	/** Optional active JS compute budget in ms (excluding host tool/approval wait time). */
+	maxComputeMs?: number;
 	/** Snapshot for `load()`: key to JSON text. */
 	store: Record<string, string>;
 	/** Optional local script roots for `import(...)` inside the VM. */
@@ -53,6 +55,8 @@ export type WorkerToHostMessage =
 	| { type: "done"; ok: false; error: ScriptErrorJson; writes?: string; during?: CodemodeDuring }
 	/** The VM failed outside the script's control, for example a wasm trap. */
 	| { type: "crash"; message: string }
+	/** The VM exceeded an internal budget (for example active JS compute time). */
+	| { type: "timeout"; message: string; budget?: "compute" }
 	/** Deterministic mode, before the script runs: what the VM is, so a replay can refuse a different one. */
 	| { type: "started"; fingerprint: string }
 	/**
@@ -85,6 +89,7 @@ export function isWorkerToHostMessage(value: unknown): value is WorkerToHostMess
 		type === "output" ||
 		type === "done" ||
 		type === "crash" ||
+		type === "timeout" ||
 		type === "started" ||
 		type === "idle"
 	);

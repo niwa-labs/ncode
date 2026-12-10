@@ -516,7 +516,7 @@ async function resumePendingToolCalls(
   const outcomes: AgentToolCallOutcome[] = [];
   const toolResults: ToolResultMessage[] = [];
   turn.activeResumedToolCallIds ??= new Set();
-  for (const toolCall of pending) {
+  for (const [toolIndex, toolCall] of pending.entries()) {
     if (turn.input.signal?.aborted) return;
     await emit({
       type: 'tool_execution_start',
@@ -536,15 +536,14 @@ async function resumePendingToolCalls(
         ...(agent.onToolExecutionStart ? { onToolExecutionStart: agent.onToolExecutionStart } : {}),
         afterToolCall: agent.afterToolCall,
         ...(agent.missingToolMessage ? { missingToolMessage: agent.missingToolMessage } : {}),
-        onUpdate: (partialResult) => {
-          void emit({
+        onUpdate: (partialResult) =>
+          emit({
             type: 'tool_execution_update',
             toolCallId: toolCall.id,
             toolName: toolCall.name,
             args: toolCall.arguments,
             partialResult,
-          });
-        },
+          }),
       });
     } finally {
       turn.activeResumedToolCallIds.delete(toolCall.id);
@@ -563,6 +562,44 @@ async function resumePendingToolCalls(
     await emit({ type: 'message_end', message });
     outcomes.push(outcome);
     toolResults.push(message);
+
+    if (outcome.terminateAgent === true) {
+      for (const skippedToolCall of pending.slice(toolIndex + 1)) {
+        await emit({
+          type: 'tool_execution_start',
+          toolCallId: skippedToolCall.id,
+          toolName: skippedToolCall.name,
+          args: skippedToolCall.arguments,
+        });
+        const skippedOutcome: AgentToolCallOutcome = {
+          toolCall: skippedToolCall,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: 'Tool execution skipped because the agent was stopped by a hook',
+              },
+            ],
+            details: {},
+          },
+          isError: true,
+        };
+        await emit({
+          type: 'tool_execution_end',
+          toolCallId: skippedToolCall.id,
+          toolName: skippedToolCall.name,
+          result: skippedOutcome.result,
+          isError: true,
+        });
+        const skippedMessage = toolResultMessage(skippedOutcome);
+        agent.state.messages.push(skippedMessage);
+        await emit({ type: 'message_start', message: skippedMessage });
+        await emit({ type: 'message_end', message: skippedMessage });
+        outcomes.push(skippedOutcome);
+        toolResults.push(skippedMessage);
+      }
+      break;
+    }
   }
   await emit({ type: 'turn_end', message: assistant, toolResults });
   if (turn.input.signal?.aborted || stopsAgent(outcomes)) return;

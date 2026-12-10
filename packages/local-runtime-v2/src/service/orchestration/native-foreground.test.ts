@@ -522,6 +522,209 @@ describe.each([
       await fixture.close();
     }
   });
+
+  it('preserves both in-place mutation and full ctx.args replacement with symbol execution-plan metadata through beforeToolCall', async () => {
+    const fixture = await open();
+    const EXEC_PLAN_SYM = Symbol.for('@mavis/permission/execution-plan');
+    const WRITE_TARGET_SYM = Symbol.for('@mavis/permission/write-target');
+    try {
+      const observed: Array<{
+        phase: string;
+        callId: string;
+        value: string;
+        plan: unknown;
+        canonicalPath: unknown;
+        hidden: unknown;
+      }> = [];
+      const readRecord = (args: unknown) => args as Record<PropertyKey, unknown>;
+
+      const echoTool: AgentTool<any> = {
+        name: 'rewrite_echo',
+        label: 'Rewrite Echo',
+        description: 'Echoes rewritten args and trusted metadata',
+        parameters: Type.Object({ value: Type.String() }),
+        execute: async (callId, params) => {
+          const rec = readRecord(params);
+          const target = rec[WRITE_TARGET_SYM] as
+            | { canonicalPath?: string; resolveCurrent?: () => string }
+            | undefined;
+          observed.push({
+            phase: 'execute',
+            callId,
+            value: String(rec.value),
+            plan: rec[EXEC_PLAN_SYM],
+            canonicalPath: target?.resolveCurrent?.(),
+            hidden: rec.hiddenPlanField,
+          });
+          return {
+            content: [{ type: 'text', text: `seen:${String(rec.value)}` }],
+            details: {},
+          };
+        },
+      };
+
+      const agent = new Agent({
+        runLoop: fixture.foregroundLoop('sess-parity-before-args'),
+        identity: { attribution: null },
+        initialState: {
+          model: TEST_MODEL,
+          thinkingLevel: 'off',
+          tools: [echoTool],
+          messages: [],
+        },
+        convertToLlm: (messages) => messages as never,
+        streamFn: scriptedStream([
+          () =>
+            makeAssistantMessage({
+              stopReason: 'toolUse',
+              content: [
+                {
+                  type: 'toolCall',
+                  id: 'tc-inplace',
+                  name: 'rewrite_echo',
+                  arguments: { value: 'original-1' },
+                },
+                {
+                  type: 'toolCall',
+                  id: 'tc-replace',
+                  name: 'rewrite_echo',
+                  arguments: { value: 'original-2' },
+                },
+              ],
+            }),
+          () =>
+            makeAssistantMessage({
+              stopReason: 'stop',
+              content: [{ type: 'text', text: 'DONE' }],
+            }),
+        ]),
+        beforeToolCall: async (ctx) => {
+          if (ctx.toolCall.id === 'tc-inplace') {
+            const mutable = readRecord(ctx.args);
+            mutable.value = 'mutated-in-place';
+            Object.defineProperty(mutable, EXEC_PLAN_SYM, {
+              value: { nativeDelete: true },
+              enumerable: false,
+              configurable: true,
+            });
+            Object.defineProperty(mutable, WRITE_TARGET_SYM, {
+              value: { canonicalPath: '/tmp/a', resolveCurrent: () => '/tmp/a' },
+              enumerable: false,
+              configurable: true,
+            });
+            Object.defineProperty(mutable, 'hiddenPlanField', {
+              value: 'inplace-hidden',
+              enumerable: false,
+              configurable: true,
+            });
+          } else if (ctx.toolCall.id === 'tc-replace') {
+            const replacement: Record<PropertyKey, unknown> = { value: 'replaced-args' };
+            Object.defineProperty(replacement, EXEC_PLAN_SYM, {
+              value: { nativeDelete: false },
+              enumerable: false,
+              configurable: true,
+            });
+            Object.defineProperty(replacement, WRITE_TARGET_SYM, {
+              value: { canonicalPath: '/tmp/b', resolveCurrent: () => '/tmp/b' },
+              enumerable: false,
+              configurable: true,
+            });
+            Object.defineProperty(replacement, 'hiddenPlanField', {
+              value: 'replaced-hidden',
+              enumerable: false,
+              configurable: true,
+            });
+            ctx.args = replacement;
+          }
+          return undefined;
+        },
+        onToolExecutionStart: ({ toolCall, args }) => {
+          const rec = readRecord(args);
+          const target = rec[WRITE_TARGET_SYM] as { resolveCurrent?: () => string } | undefined;
+          observed.push({
+            phase: 'start',
+            callId: toolCall.id,
+            value: String(rec.value),
+            plan: rec[EXEC_PLAN_SYM],
+            canonicalPath: target?.resolveCurrent?.(),
+            hidden: rec.hiddenPlanField,
+          });
+        },
+        afterToolCall: async ({ toolCall, args }) => {
+          const rec = readRecord(args);
+          const target = rec[WRITE_TARGET_SYM] as { resolveCurrent?: () => string } | undefined;
+          observed.push({
+            phase: 'after',
+            callId: toolCall.id,
+            value: String(rec.value),
+            plan: rec[EXEC_PLAN_SYM],
+            canonicalPath: target?.resolveCurrent?.(),
+            hidden: rec.hiddenPlanField,
+          });
+          return undefined;
+        },
+      });
+
+      await agent.prompt('test beforeToolCall args rewrite');
+
+      const forInPlace = observed.filter((entry) => entry.callId === 'tc-inplace');
+      const forReplace = observed.filter((entry) => entry.callId === 'tc-replace');
+      expect(forInPlace).toEqual([
+        {
+          phase: 'start',
+          callId: 'tc-inplace',
+          value: 'mutated-in-place',
+          plan: { nativeDelete: true },
+          canonicalPath: '/tmp/a',
+          hidden: 'inplace-hidden',
+        },
+        {
+          phase: 'execute',
+          callId: 'tc-inplace',
+          value: 'mutated-in-place',
+          plan: { nativeDelete: true },
+          canonicalPath: '/tmp/a',
+          hidden: 'inplace-hidden',
+        },
+        {
+          phase: 'after',
+          callId: 'tc-inplace',
+          value: 'mutated-in-place',
+          plan: { nativeDelete: true },
+          canonicalPath: '/tmp/a',
+          hidden: 'inplace-hidden',
+        },
+      ]);
+      expect(forReplace).toEqual([
+        {
+          phase: 'start',
+          callId: 'tc-replace',
+          value: 'replaced-args',
+          plan: { nativeDelete: false },
+          canonicalPath: '/tmp/b',
+          hidden: 'replaced-hidden',
+        },
+        {
+          phase: 'execute',
+          callId: 'tc-replace',
+          value: 'replaced-args',
+          plan: { nativeDelete: false },
+          canonicalPath: '/tmp/b',
+          hidden: 'replaced-hidden',
+        },
+        {
+          phase: 'after',
+          callId: 'tc-replace',
+          value: 'replaced-args',
+          plan: { nativeDelete: false },
+          canonicalPath: '/tmp/b',
+          hidden: 'replaced-hidden',
+        },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
 });
 
 describe('Standalone NativeForeground concurrency and daemon coexistence', () => {

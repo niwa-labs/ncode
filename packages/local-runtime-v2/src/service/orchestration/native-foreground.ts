@@ -28,6 +28,7 @@ import {
   ToolTask,
   hook,
   type Conversation,
+  type JsonObject,
   type ToolExecutionResult,
   type ToolRegistration,
   type UserInput,
@@ -218,17 +219,18 @@ export class NativeForeground {
               throw new Error('Native foreground tool was not offered');
             const toolSignal = toolContext.abortSignal;
             toolSignal?.throwIfAborted();
-            toolArgs.set(api.callId, args);
-            await startTool(api.callId, tool.name, args);
+            const effectiveArgs = restoreToolArgMetadata(args, toolArgs.get(api.callId));
+            toolArgs.set(api.callId, effectiveArgs);
+            await startTool(api.callId, tool.name, effectiveArgs);
             config.onToolExecutionStart?.({
               assistantMessage: assistant,
               toolCall: call,
-              args,
+              args: effectiveArgs,
               context: batchContext,
             });
             const result = await tool.execute(
               api.callId,
-              args,
+              effectiveArgs,
               toolSignal,
               (partialResult) => {
                 eventTail = eventTail
@@ -237,7 +239,7 @@ export class NativeForeground {
                       type: 'tool_execution_update',
                       toolCallId: api.callId,
                       toolName: tool.name,
-                      args,
+                      args: effectiveArgs,
                       partialResult,
                     });
                   })
@@ -492,21 +494,31 @@ export class NativeForeground {
                     'New user input arrived during this round. Reconsider this call against the new instruction.',
                 };
               }
-              toolArgs.set(call.id, call.arguments);
+              const hookContext = {
+                assistantMessage: assistant,
+                toolCall: call,
+                args: call.arguments,
+                context: batchContext,
+              };
+              toolArgs.set(call.id, hookContext.args);
               const result = await config.beforeToolCall?.(
-                {
-                  assistantMessage: assistant,
-                  toolCall: call,
-                  args: call.arguments,
-                  context: batchContext,
-                },
+                hookContext,
                 toolContext.abortSignal,
               );
+              toolArgs.set(call.id, hookContext.args);
               if (result?.terminateAgent) toolStop = true;
               if (result?.block && result.terminate)
                 toolControls.set(call.id, { terminate: true });
               if (result?.block)
                 return { block: result.reason ?? 'Tool call blocked' };
+              if (
+                hookContext.args !== call.arguments &&
+                isPlainRecord(hookContext.args)
+              ) {
+                return {
+                  arguments: toNativeToolArguments(hookContext.args),
+                };
+              }
             },
             async afterTool(call, result, _api, toolContext) {
               if (!assistant) return;
@@ -763,6 +775,34 @@ export class NativeForeground {
       }
     };
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function toNativeToolArguments(args: Record<string, unknown>): JsonObject {
+  return JSON.parse(JSON.stringify(args)) as JsonObject;
+}
+
+/**
+ * Re-attaches trusted non-enumerable and symbol metadata (for example
+ * permission execution plans and write-target guards) that `pi-durable`'s JSON
+ * validation and intent checkpoint strip before calling `tool.execute`.
+ */
+function restoreToolArgMetadata<T>(target: T, source: unknown): T {
+  if (!isPlainRecord(target) || !isPlainRecord(source)) return target;
+  let cloned: Record<string, unknown> | undefined;
+  for (const key of Reflect.ownKeys(source)) {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key);
+    if (!descriptor) continue;
+    if (typeof key !== 'symbol' && descriptor.enumerable) continue;
+    cloned ??= { ...target };
+    if (!Object.prototype.hasOwnProperty.call(cloned, key)) {
+      Object.defineProperty(cloned, key, descriptor);
+    }
+  }
+  return (cloned ?? target) as T;
 }
 
 // Product tool values may carry private symbol metadata for UI and hooks.

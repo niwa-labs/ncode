@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
-import { agentLoop, Agent, type AgentLoopConfig, type StreamFn } from "../src/index.ts";
+import { agentLoop, Agent, runToolCall, type AgentLoopConfig, type StreamFn } from "../src/index.ts";
 import type { AgentContext, AgentMessage, AgentTool } from "../src/types.ts";
 
 function createUsage() {
@@ -588,5 +588,219 @@ describe("MiniMax seam: unexpectedToolCallFallback (row 1)", () => {
 			expect.arrayContaining([expect.objectContaining({ type: "toolCall" })]),
 		);
 		expect(expected.split(fallback)).toHaveLength(2);
+	});
+});
+
+describe("MiniMax seam: beforeToolCall args mutation/replacement and onUpdate settlement", () => {
+	const EXEC_PLAN_SYM = Symbol.for("@mavis/permission/execution-plan");
+
+	it("preserves both in-place mutation and full ctx.args replacement (with symbol metadata) in runToolCall", async () => {
+		const observed: Array<{ phase: string; value: string; plan: unknown; hidden: unknown }> = [];
+		const tool: AgentTool<EchoParameters> = {
+			name: "echo",
+			label: "echo",
+			description: "echo tool",
+			parameters: echoParameters,
+			async execute(_toolCallId, params) {
+				const record = params as Record<PropertyKey, unknown>;
+				observed.push({
+					phase: "execute",
+					value: String(record.value),
+					plan: record[EXEC_PLAN_SYM],
+					hidden: record.hiddenMeta,
+				});
+				return { content: [{ type: "text", text: String(record.value) }], details: {} };
+			},
+		};
+		const assistantMessage = createAssistantMessage([], "toolUse");
+		const context: AgentContext = { messages: [], tools: [tool] };
+
+		// 1. In-place mutation + symbol/non-enumerable metadata
+		const inPlaceOutcome = await runToolCall(
+			{ type: "toolCall", id: "tc-inplace", name: "echo", arguments: { value: "raw" } },
+			{
+				tools: [tool],
+				assistantMessage,
+				context,
+				beforeToolCall: async (ctx) => {
+					const mutable = ctx.args as Record<PropertyKey, unknown>;
+					mutable.value = "mutated-in-place";
+					Object.defineProperty(mutable, EXEC_PLAN_SYM, {
+						value: { nativeDelete: true },
+						enumerable: false,
+						configurable: true,
+					});
+					Object.defineProperty(mutable, "hiddenMeta", {
+						value: "inplace-meta",
+						enumerable: false,
+						configurable: true,
+					});
+					return undefined;
+				},
+				onToolExecutionStart: (ctx) => {
+					const record = ctx.args as Record<PropertyKey, unknown>;
+					observed.push({
+						phase: "start",
+						value: String(record.value),
+						plan: record[EXEC_PLAN_SYM],
+						hidden: record.hiddenMeta,
+					});
+				},
+				afterToolCall: async (ctx) => {
+					const record = ctx.args as Record<PropertyKey, unknown>;
+					observed.push({
+						phase: "after",
+						value: String(record.value),
+						plan: record[EXEC_PLAN_SYM],
+						hidden: record.hiddenMeta,
+					});
+					return undefined;
+				},
+			},
+		);
+		expect(inPlaceOutcome.isError).toBe(false);
+		expect(observed).toEqual([
+			{ phase: "start", value: "mutated-in-place", plan: { nativeDelete: true }, hidden: "inplace-meta" },
+			{ phase: "execute", value: "mutated-in-place", plan: { nativeDelete: true }, hidden: "inplace-meta" },
+			{ phase: "after", value: "mutated-in-place", plan: { nativeDelete: true }, hidden: "inplace-meta" },
+		]);
+
+		// 2. Full ctx.args = replacement reassignment + symbol/non-enumerable metadata
+		observed.length = 0;
+		const replaceOutcome = await runToolCall(
+			{ type: "toolCall", id: "tc-replace", name: "echo", arguments: { value: "raw" } },
+			{
+				tools: [tool],
+				assistantMessage,
+				context,
+				beforeToolCall: async (ctx) => {
+					const replacement: Record<PropertyKey, unknown> = { value: "replaced-object" };
+					Object.defineProperty(replacement, EXEC_PLAN_SYM, {
+						value: { nativeDelete: false },
+						enumerable: false,
+						configurable: true,
+					});
+					Object.defineProperty(replacement, "hiddenMeta", {
+						value: "replaced-meta",
+						enumerable: false,
+						configurable: true,
+					});
+					ctx.args = replacement;
+					return undefined;
+				},
+				onToolExecutionStart: (ctx) => {
+					const record = ctx.args as Record<PropertyKey, unknown>;
+					observed.push({
+						phase: "start",
+						value: String(record.value),
+						plan: record[EXEC_PLAN_SYM],
+						hidden: record.hiddenMeta,
+					});
+				},
+				afterToolCall: async (ctx) => {
+					const record = ctx.args as Record<PropertyKey, unknown>;
+					observed.push({
+						phase: "after",
+						value: String(record.value),
+						plan: record[EXEC_PLAN_SYM],
+						hidden: record.hiddenMeta,
+					});
+					return undefined;
+				},
+			},
+		);
+		expect(replaceOutcome.isError).toBe(false);
+		expect(observed).toEqual([
+			{ phase: "start", value: "replaced-object", plan: { nativeDelete: false }, hidden: "replaced-meta" },
+			{ phase: "execute", value: "replaced-object", plan: { nativeDelete: false }, hidden: "replaced-meta" },
+			{ phase: "after", value: "replaced-object", plan: { nativeDelete: false }, hidden: "replaced-meta" },
+		]);
+	});
+
+	it("preserves full ctx.args = replacement through agentLoop execution", async () => {
+		const seen: Array<{ value: string; plan: unknown }> = [];
+		const tool: AgentTool<EchoParameters> = {
+			name: "echo",
+			label: "echo",
+			description: "echo tool",
+			parameters: echoParameters,
+			async execute(_toolCallId, params) {
+				seen.push({ value: params.value, plan: (params as Record<PropertyKey, unknown>)[EXEC_PLAN_SYM] });
+				return { content: [{ type: "text", text: params.value }], details: {} };
+			},
+		};
+		let calls = 0;
+		const stream = agentLoop(
+			[createUserMessage("run echo")],
+			{ messages: [], tools: [tool] },
+			{
+				model: createModel(),
+				convertToLlm: identityConverter,
+				beforeToolCall: async (ctx) => {
+					const replacement = { value: "rewritten-in-loop" };
+					Object.defineProperty(replacement, EXEC_PLAN_SYM, {
+						value: { nativeDelete: true },
+						enumerable: false,
+						configurable: true,
+					});
+					ctx.args = replacement;
+					return undefined;
+				},
+			},
+			undefined,
+			() => {
+				calls += 1;
+				const mockStream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					const msg =
+						calls === 1
+							? createAssistantMessage(
+									[{ type: "toolCall", id: "tool-1", name: "echo", arguments: { value: "original" } }],
+									"toolUse",
+								)
+							: createAssistantMessage([{ type: "text", text: "done" }]);
+					mockStream.push({ type: "done", reason: msg.stopReason, message: msg });
+				});
+				return mockStream;
+			},
+		);
+		for await (const _event of stream) {
+			// consume
+		}
+		expect(seen).toEqual([{ value: "rewritten-in-loop", plan: { nativeDelete: true } }]);
+	});
+
+	it("settles rejecting onUpdate promises in runToolCall without firing unhandledRejection", async () => {
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const tool: AgentTool<EchoParameters> = {
+				name: "echo",
+				label: "echo",
+				description: "echo tool",
+				parameters: echoParameters,
+				async execute(_toolCallId, params, _signal, onUpdate) {
+					onUpdate?.({ content: [{ type: "text", text: "progress" }], details: {} });
+					await new Promise((resolve) => setTimeout(resolve, 25));
+					return { content: [{ type: "text", text: params.value }], details: {} };
+				},
+			};
+			await expect(
+				runToolCall(
+					{ type: "toolCall", id: "tc-upd", name: "echo", arguments: { value: "ok" } },
+					{
+						tools: [tool],
+						assistantMessage: createAssistantMessage([], "toolUse"),
+						context: { messages: [], tools: [tool] },
+						onUpdate: () => Promise.reject(new Error("progress sink write failed")),
+					},
+				),
+			).rejects.toThrow("progress sink write failed");
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
 	});
 });

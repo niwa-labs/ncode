@@ -77,4 +77,30 @@ describe('DurableCanonicalHistoryStore.settleTurnTail', () => {
       expect(settleTurnTail).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { mode: 'bogus', kind: 'bogus-reconcile', variant: undefined },
+    { mode: 'constructor', kind: 'constructor-reconcile', variant: undefined },
+    { mode: 'toString', kind: 'toString-reconcile', variant: undefined },
+  ])(
+    'rejects unknown runtime settlement mode ($mode) even when operation.kind matches ${mode}-reconcile',
+    ({ mode, kind, variant }) => {
+      const { store, settleTurnTail } = createStore();
+      expect(() =>
+        store.settleTurnTail({
+          kind: 'settle-turn-tail',
+          sessionId: 'session-1',
+          turnId: 'turn-1',
+          mode: mode as SettleTurnTailMutation['mode'],
+          approvedContent: '',
+          operation: {
+            id: `agent-host:turn-1:history:${kind}`,
+            kind: kind as SettleTurnTailMutation['operation']['kind'],
+            ...(variant ? { variant } : {}),
+          },
+        }),
+      ).toThrowError('Turn history settlement operation is invalid.');
+      expect(settleTurnTail).not.toHaveBeenCalled();
+    },
+  );
 });

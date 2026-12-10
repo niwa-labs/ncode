@@ -292,6 +292,7 @@ export class LocalTurnPermissionGate {
         readonly reason: string;
         readonly terminateAgent?: boolean;
         readonly blockedBy: 'permission';
+        readonly approvalStatus?: 'denied' | 'expired';
       }
     | undefined
   > {
@@ -428,7 +429,10 @@ export class LocalTurnPermissionGate {
   private async resolveSideSessionApproval(
     input: BeforeToolCallInput,
     request: PermissionToolRequest,
-  ): Promise<{ readonly block: true; readonly reason: string } | undefined> {
+  ): Promise<
+    | { readonly block: true; readonly reason: string; readonly approvalStatus?: 'denied' | 'expired' }
+    | undefined
+  > {
     const ask: Extract<LocalTurnPermissionDecision, { readonly behavior: 'ask' }> = {
       behavior: 'ask',
       reason: SIDE_SESSION_APPROVAL_REASON,
@@ -463,7 +467,12 @@ export class LocalTurnPermissionGate {
         rewrite_applied: false,
         side_session: true,
       });
-      return permissionBlock(request.toolName, SIDE_SESSION_APPROVAL_REASON, 'user');
+      return permissionBlock(
+        request.toolName,
+        SIDE_SESSION_APPROVAL_REASON,
+        'user',
+        input.signal?.aborted === true ? undefined : 'denied',
+      );
     }
     this.logEnforcement(input, request, {
       policy_behavior: 'ask',
@@ -482,7 +491,13 @@ export class LocalTurnPermissionGate {
     decision: LocalTurnPermissionDecision,
     executionPlan: Readonly<LocalTurnPermissionExecutionPlan> | undefined,
   ): Promise<
-    { readonly block: true; readonly reason: string; readonly terminateAgent?: boolean } | undefined
+    | {
+        readonly block: true;
+        readonly reason: string;
+        readonly terminateAgent?: boolean;
+        readonly approvalStatus?: 'denied' | 'expired';
+      }
+    | undefined
   > {
     if (decision.behavior === 'deny') {
       this.recordPermissionMark(input, request, permissionMarkFromCheckDecision(decision));
@@ -541,7 +556,13 @@ export class LocalTurnPermissionGate {
     approvalDecision: Extract<LocalTurnPermissionDecision, { readonly behavior: 'ask' }>,
     executionPlan: Readonly<LocalTurnPermissionExecutionPlan> | undefined,
   ): Promise<
-    { readonly block: true; readonly reason: string; readonly terminateAgent?: boolean } | undefined
+    | {
+        readonly block: true;
+        readonly reason: string;
+        readonly terminateAgent?: boolean;
+        readonly approvalStatus?: 'denied' | 'expired';
+      }
+    | undefined
   > {
     const pluginDecision = await requestPluginPermissionDecision(
       input,
@@ -647,7 +668,10 @@ export class LocalTurnPermissionGate {
     input: BeforeToolCallInput,
     pluginDecision: PluginPermissionDecision,
     previousPlan: Readonly<LocalTurnPermissionExecutionPlan> | undefined,
-  ): Promise<{ readonly block: true; readonly reason: string } | undefined> {
+  ): Promise<
+    | { readonly block: true; readonly reason: string; readonly approvalStatus?: 'denied' | 'expired' }
+    | undefined
+  > {
     applyHookUpdatedInput(input.toolContext, pluginDecision.updatedInput);
     const request = readPermissionToolRequest(
       input.toolContext,
@@ -699,7 +723,10 @@ export class LocalTurnPermissionGate {
 
   private async resolveApproval(
     resolution: ApprovalResolutionInput,
-  ): Promise<{ readonly block: true; readonly reason: string } | undefined> {
+  ): Promise<
+    | { readonly block: true; readonly reason: string; readonly approvalStatus?: 'denied' | 'expired' }
+    | undefined
+  > {
     const { input, request, decision, pluginDecision, executionPlan } = resolution;
     if (canPluginAutoApprove(pluginDecision, decision)) {
       // §4: the hook's auto-approval answered the prompt — the hook decided.
@@ -773,7 +800,12 @@ export class LocalTurnPermissionGate {
         approval_decision: approval,
         rewrite_applied: false,
       });
-      return permissionBlock(request.toolName, decision.reason, 'user');
+      return permissionBlock(
+        request.toolName,
+        decision.reason,
+        'user',
+        input.signal?.aborted === true ? undefined : 'denied',
+      );
     }
     this.recordPermissionMark(
       input,
@@ -1282,13 +1314,19 @@ function permissionBlock(
   toolName: string,
   reason: string,
   source: 'policy' | 'user',
-): { readonly block: true; readonly reason: string } {
+  approvalStatus?: 'denied' | 'expired',
+): {
+  readonly block: true;
+  readonly reason: string;
+  readonly approvalStatus?: 'denied' | 'expired';
+} {
   return {
     block: true,
     reason:
       source === 'user'
         ? `Permission denied by user for ${toolName}: ${reason}`
         : `Permission denied for ${toolName}: ${reason}`,
+    ...(approvalStatus ? { approvalStatus } : {}),
   };
 }
 

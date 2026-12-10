@@ -77,6 +77,8 @@ export interface CodemodeError {
 	name?: string;
 	message: string;
 	stack?: string;
+	/** Present when execution stopped because active guest JS compute time exceeded `maxComputeMs`. */
+	budget?: "compute";
 }
 
 /** Keys the script changed with `store()`. */
@@ -143,6 +145,12 @@ export interface CodemodeSandboxBaseOptions {
 	 * Default: 300000.
 	 */
 	timeoutMs?: number;
+	/**
+	 * Active guest JavaScript compute budget in milliseconds, excluding time spent waiting on
+	 * host tool calls or approvals. When exceeded, the VM interrupts and fails with
+	 * `kind: "timeout"` and `budget: "compute"`.
+	 */
+	maxComputeMs?: number;
 	/**
 	 * Maximum memory the QuickJS VM may allocate. Allocations beyond it fail inside the script as
 	 * `InternalError: out of memory`. Default: no limit beyond wasm32's 4 GiB address space.

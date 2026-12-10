@@ -64,6 +64,8 @@ export interface CodemodeRuntimeToolDeps {
   readonly workerUrl?: string | URL;
   readonly wasmPath?: string;
   readonly timeoutMs?: number;
+  /** Active guest JS compute budget in ms (excluding host tool/approval waits). */
+  readonly maxComputeMs?: number;
   /** Optional live deadline reader (ms since epoch) for pausable/extensible wall clocks. */
   readonly readDeadlineAtMs?: (ctx: ToolExecutionContext, timeoutMs?: number) => number | undefined;
   /** Optional live pause predicate (true while child admission/approval is waiting). */
@@ -177,6 +179,7 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           ...(deps.workerUrl !== undefined ? { workerUrl: deps.workerUrl } : {}),
           ...(deps.wasmPath !== undefined ? { wasmPath: deps.wasmPath } : {}),
           ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
+          ...(deps.maxComputeMs !== undefined ? { maxComputeMs: deps.maxComputeMs } : {}),
           ...(deps.readDeadlineAtMs
             ? { readDeadlineAtMs: () => deps.readDeadlineAtMs!(ctx, effectiveTimeoutMs) }
             : {}),

@@ -450,4 +450,91 @@ describe('multimodal capture, artifact spill, and pausable wall clock', () => {
     expect(output.isError).toBe(false);
     expect(output.text).toContain('approved');
   }, 15000);
+
+  it('rejects failed calls inside QuickJS even when the tool declares outputSchema and returns structuredContent', async () => {
+    const structuredTool: CallableToolDeclaration = {
+      name: 'structured_fail',
+      description: 'Fails with structuredContent',
+      outputSchema: Type.Object({ ok: Type.Boolean(), code: Type.String() }),
+    };
+    const outcomes = new Map<string, () => Partial<ToolResult>>([
+      [
+        'structured_fail',
+        () => ({
+          text: 'structured error message',
+          isError: true,
+          structuredContent: { ok: false, code: 'E_FAIL' },
+        }),
+      ],
+    ]);
+    const { invoker } = makeInvoker(outcomes);
+    const output = await executeCodemodeScript({
+      code: `
+        try {
+          const val = await tools.structured_fail({});
+          return { resolved: true, val };
+        } catch (err) {
+          return { resolved: false, message: String(err.message) };
+        }
+      `,
+      parentToolCallId: 'struct-err-1',
+      callableTools: [structuredTool],
+      invoker,
+      sandboxMode: 'inline',
+    });
+    expect(output.isError).toBe(false);
+    expect(output.text).toContain('"resolved":false');
+    expect(output.text).toContain('"message":"structured error message"');
+  });
+
+  it('enforces maxComputeMs independently of generous or paused wall clock while excluding host approval wait time', async () => {
+    // 1. CPU loop exceeds maxComputeMs even with a huge wall clock and paused deadline.
+    const pausedInvoker: NestedToolInvoker = {
+      invoke: async () => new Promise(() => {}),
+    };
+    const spinOutput = await executeCodemodeScript({
+      code: 'while (true) {}',
+      parentToolCallId: 'compute-spin-1',
+      callableTools: [ECHO_TOOL],
+      invoker: pausedInvoker,
+      sandboxMode: 'worker',
+      timeoutMs: 60_000,
+      maxComputeMs: 120,
+      readDeadlineAtMs: () => Date.now() + 60_000,
+      readDeadlinePaused: () => true,
+    });
+    expect(spinOutput.isError).toBe(true);
+    expect(spinOutput.errorKind).toBe('timeout');
+    expect(spinOutput.errorBudget).toBe('compute');
+    expect(spinOutput.text).toContain('compute budget');
+
+    // 2. Host approval wait longer than maxComputeMs does NOT count toward active JS compute.
+    const slowApprovalInvoker: NestedToolInvoker = {
+      invoke: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 260));
+        return {
+          toolCallId: 'nested-approve-1',
+          isError: false,
+          result: {
+            tool_name: 'echo',
+            text: 'approved-after-wait',
+            content: [{ type: 'text', text: 'approved-after-wait' }],
+          },
+        };
+      },
+    };
+    const waitOutput = await executeCodemodeScript({
+      code: 'const r = await tools.echo({ text: "hi" }); return r;',
+      parentToolCallId: 'compute-wait-1',
+      callableTools: [ECHO_TOOL],
+      invoker: slowApprovalInvoker,
+      sandboxMode: 'worker',
+      timeoutMs: 10_000,
+      maxComputeMs: 120,
+      readDeadlineAtMs: () => Date.now() + 10_000,
+      readDeadlinePaused: () => true,
+    });
+    expect(waitOutput.isError).toBe(false);
+    expect(waitOutput.text).toContain('approved-after-wait');
+  }, 15000);
 });

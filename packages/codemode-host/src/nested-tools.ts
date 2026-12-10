@@ -9,11 +9,10 @@
  * events exactly as for direct calls; nested results never reach the model —
  * only the script's own output and projected media attachments do.
  *
- * Script-value mapping mirrors the pinned coding-agent bridge
- * (extensions/codemode/execute.ts `toScriptValue` :506–514): a tool that
- * declares `outputSchema` resolves to its `structuredContent` (also on error
- * results that carry one); any other tool resolves to its text content; other
- * failures reject with the tool's error text.
+ * Script-value mapping: failed calls (`isError: true`) always reject with the
+ * tool's error text even when `structuredContent` is present; otherwise a tool
+ * that declares `outputSchema` resolves to its `structuredContent`, and any
+ * other tool resolves to its text content.
  */
 
 import type { ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
@@ -129,10 +128,10 @@ export function extractNestedResultMedia(
  * semantics against OUR ToolResult.
  */
 export function toScriptValue(tool: CallableToolDeclaration, result: ToolResult, isError: boolean): unknown {
-  const hasOutputSchema = tool.outputSchema !== undefined && tool.outputSchema !== false;
-  if (hasOutputSchema && result.structuredContent !== undefined) return result.structuredContent;
   const text = textOf(result);
   if (isError) throw new Error(text || `Tool "${tool.name}" failed`);
+  const hasOutputSchema = tool.outputSchema !== undefined && tool.outputSchema !== false;
+  if (hasOutputSchema && result.structuredContent !== undefined) return result.structuredContent;
   return text;
 }
 

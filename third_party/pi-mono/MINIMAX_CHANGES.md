@@ -37,6 +37,18 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-12-11 — preserve replaced `beforeToolCall` `args`, settle rejecting `onUpdate` promises, and enforce active JS `maxComputeMs` (`packages/agent/src/agent-loop.ts`, `packages/codemode`)
+
+- Reason:
+  1. `prepareToolCall` passed an inline `{ assistantMessage, toolCall, args: validatedArgs, context }` object to `config.beforeToolCall` and constructed `PreparedToolCall` from the local `validatedArgs` variable, discarding any `ctx.args = replacement` reassignment (including trusted execution-plan metadata attached to the replacement object).
+  2. In `executePreparedToolCall`, an `onUpdate` sink returning a promise that rejects while `tool.execute` is still awaiting could trigger an unhandled rejection before `Promise.all(updateEvents)` ran, or throw synchronously out of the tool's callback.
+  3. PTC (`run_code`) needs an active QuickJS guest compute budget (`maxComputeMs`) independent of wall-clock pauses during tool execution or user approval waits.
+- Change:
+  - `packages/agent/src/agent-loop.ts`: retained `hookContext` across `config.beforeToolCall(hookContext, signal)` and returned `args: hookContext.args` in `PreparedToolCall`; wrapped `onUpdate(partialResult)` in `executePreparedToolCall` to capture sync throws and attach a no-op `.catch(() => {})` before pushing to `updateEvents` so `Promise.all(updateEvents)` settles failures cleanly with the call.
+  - `packages/codemode/src/{types.ts,runtime/protocol.ts,runtime/execution.ts,runtime/vm.ts,runtime/inline.ts}`: added optional `maxComputeMs` on `CodemodeSandboxBaseOptions` / `VmStartData`, tracked active JS compute slices (`evalCode`/`run`/`drain` and `deliver`) in `startVm` (excluding idle host/approval waits), and emitted `{ type: "timeout", budget: "compute", message }` when the interrupt handler or job drain exceeds `maxComputeMs`.
+- Test: covered by `third_party/pi-mono/packages/agent/test/minimax-seams.test.ts`, `packages/agent-core/test/unit/pi-turn-runner/ptc-tool-executor.test.ts`, `packages/codemode-host/test/codemode-host.test.ts`, `packages/harness/src/agent-host/runner/ptc/ptc-codemode-parity.test.ts`, and `pnpm test:port-conformance`.
+- Removal condition: upstream `pi-agent-core` retains `beforeToolCall` `context.args` reassignments and guards async `onUpdate` rejections, and upstream `pi-codemode` adds an active JS compute-time budget independent of host tool waits.
+
 ### 2026-12-11 — forward `onToolExecutionStart` and `terminateAgent` in `runToolCall` (`packages/agent/src/agent-loop.ts`)
 
 - Reason: `resumePendingToolCalls` and PTC (`run_code`) child execution run individual tool calls through `runToolCall`. Without forwarding `onToolExecutionStart` to `executePreparedToolCall`, admitted tool-start observers never fire for resumed or PTC child calls; and without preserving `preparation.terminateAgent` on immediate blocked outcomes, a `beforeToolCall` hook that requests whole-agent stop loses `terminateAgent: true`.

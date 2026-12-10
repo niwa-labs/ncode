@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
@@ -10,6 +12,7 @@ import {
 import {
   readPtcChildTools,
   readPtcTurnReminder,
+  resolveCodemodeWorker,
 } from './local-turn-tool-ptc-catalog.js';
 import {
   evaluatePtcChildTargetPolicy,
@@ -574,4 +577,58 @@ describe('PTC cross-branch integration: background bash ctx + large deferred MCP
       input: { value: 'pong' },
     });
   }, 30_000);
+});
+
+describe('resolveCodemodeWorker precedence and fileURLToPath handling', () => {
+  it('gives explicit caller workerUrl precedence over process.argv[1] sibling and decodes escaped spaces', () => {
+    const argv1 = '/bundled/dist/mcoded.js';
+    const explicitDir = '/Applications/My App/Resources/app.asar.unpacked/dist';
+    const explicitWorkerUrl = pathToFileURL(path.join(explicitDir, 'codemode-worker.js'));
+    const explicitWasm = path.join(explicitDir, 'quickjs.wasm');
+    const bundledWorker = path.join('/bundled/dist', 'codemode-worker.js');
+    const bundledWasm = path.join('/bundled/dist', 'quickjs.wasm');
+
+    const existing = new Set([explicitWasm, bundledWorker, bundledWasm]);
+    const resolved = resolveCodemodeWorker(explicitWorkerUrl, {
+      argv1,
+      exists: (p) => existing.has(p),
+    });
+
+    expect(resolved.workerUrl?.href).toBe(explicitWorkerUrl.href);
+    expect(resolved.wasmPath).toBe(explicitWasm);
+  });
+
+  it('resolves Windows file URLs with escaped spaces via fileURLToPath instead of URL.pathname', () => {
+    const winWorkerUrl = new URL('file:///C:/Program%20Files/NCode%20App/dist/codemode-worker.js');
+    const winWorkerPath = 'C:\\Program Files\\NCode App\\dist\\codemode-worker.js';
+    const winWasmPath = 'C:\\Program Files\\NCode App\\dist\\quickjs.wasm';
+
+    const resolved = resolveCodemodeWorker(winWorkerUrl, {
+      argv1: 'D:\\other\\mcoded.js',
+      pathApi: path.win32,
+      urlToPath: (url) => {
+        expect(url).toBe(winWorkerUrl);
+        return winWorkerPath;
+      },
+      exists: (p) => p === winWasmPath,
+    });
+
+    expect(resolved.workerUrl).toBe(winWorkerUrl);
+    expect(resolved.wasmPath).toBe(winWasmPath);
+  });
+
+  it('falls back to process.argv[1] bundled sibling when no explicit workerUrl is supplied', () => {
+    const argv1 = '/opt/ncode/dist/mcoded.js';
+    const bundledWorker = path.join('/opt/ncode/dist', 'codemode-worker.js');
+    const bundledWasm = path.join('/opt/ncode/dist', 'quickjs.wasm');
+    const existing = new Set([bundledWorker, bundledWasm]);
+
+    const resolved = resolveCodemodeWorker(undefined, {
+      argv1,
+      exists: (p) => existing.has(p),
+    });
+
+    expect(resolved.workerUrl?.href).toBe(pathToFileURL(bundledWorker).href);
+    expect(resolved.wasmPath).toBe(bundledWasm);
+  });
 });

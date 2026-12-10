@@ -28,6 +28,7 @@ import type {
 	AgentToolCall,
 	AgentToolCallOutcome,
 	AgentToolResult,
+	BeforeToolCallContext,
 	PrepareNextTurnContext,
 	StreamFn,
 } from "./types.ts";
@@ -986,16 +987,15 @@ async function prepareToolCall(
 	try {
 		const preparedToolCall = prepareToolCallArguments(tool, toolCall);
 		const validatedArgs = validateToolArguments(tool, preparedToolCall);
+		let args: unknown = validatedArgs;
 		if (config.beforeToolCall) {
-			const beforeResult = await config.beforeToolCall(
-				{
-					assistantMessage,
-					toolCall,
-					args: validatedArgs,
-					context: currentContext,
-				},
-				signal,
-			);
+			const hookContext: BeforeToolCallContext = {
+				assistantMessage,
+				toolCall,
+				args: validatedArgs,
+				context: currentContext,
+			};
+			const beforeResult = await config.beforeToolCall(hookContext, signal);
 			if (signal?.aborted) {
 				return {
 					kind: "immediate",
@@ -1015,12 +1015,13 @@ async function prepareToolCall(
 					...(beforeResult.terminateAgent === true ? { terminateAgent: true } : {}),
 				};
 			}
+			args = hookContext.args;
 		}
 		return {
 			kind: "prepared",
 			toolCall,
 			tool,
-			args: validatedArgs,
+			args,
 		};
 	} catch (error) {
 		return {
@@ -1110,7 +1111,16 @@ async function executePreparedToolCall(
 			signal,
 			(partialResult) => {
 				if (!acceptingUpdates) return;
-				updateEvents.push(Promise.resolve(onUpdate(partialResult)));
+				let updatePromise: Promise<void>;
+				try {
+					updatePromise = Promise.resolve(onUpdate(partialResult));
+				} catch (error) {
+					updatePromise = Promise.reject(error);
+				}
+				// Prevent premature unhandledRejection while tool.execute is still pending;
+				// Promise.all(updateEvents) below still observes and propagates the failure.
+				updatePromise.catch(() => {});
+				updateEvents.push(updatePromise);
 			},
 		);
 		const durationMs = elapsed();
