@@ -185,6 +185,7 @@
       "packages/local-runtime-v2/src/application/agent/goal-final-reply.test.ts",
       "packages/local-runtime-v2/src/application/agent/session-tool-policy-guard.test.ts",
       "packages/harness/src/agent-host/history/committed-history-writer.abort.test.ts",
+      "packages/harness/src/agent-host/history/durable-canonical-history-store.test.ts",
       "packages/local-runtime-v2/src/application/session/content-timing.test.ts",
       "packages/local-runtime-v2/src/application/session/lazy-session-id.test.ts",
       "packages/local-runtime-v2/src/application/session/process-local-application.test.ts",

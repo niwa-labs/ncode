@@ -1262,6 +1262,7 @@
     "packages/harness/src/agent-host/history/committed-history-writer.ts",
     "packages/harness/src/agent-host/history/continuation-history.ts",
     "packages/harness/src/agent-host/history/contracts.ts",
+    "packages/harness/src/agent-host/history/durable-canonical-history-store.test.ts",
     "packages/harness/src/agent-host/history/durable-canonical-history-store.ts",
     "packages/harness/src/agent-host/history/history-operation-replay.ts",
     "packages/harness/src/agent-host/history/incremental-sha256.ts",
