@@ -79,6 +79,36 @@ export function releaseManifest(importers, version) {
   };
 }
 
+const REPO_WEB_BASE = 'https://github.com/niwa-labs/ncode';
+const REPO_RAW_BASE = 'https://raw.githubusercontent.com/niwa-labs/ncode';
+
+/**
+ * Reuse the repository's README.md for the published npm package while turning
+ * relative asset and document links into absolute GitHub URLs so images and
+ * links render cleanly on npmjs.com.
+ */
+export function renderPackageReadme(markdown, ref = 'main') {
+  const isExternalOrAnchor = (target) =>
+    /^(?:https?:|mailto:|#)/i.test(target.trim());
+  const normalizePath = (target) => target.trim().replace(/^\.\//, '');
+  // Rewrite image targets first (`![alt](relative/path)` -> raw GitHub URL).
+  const withImages = markdown.replace(
+    /!\[([^\]]*)\]\(([^)\s]+)\)/g,
+    (match, alt, target) =>
+      isExternalOrAnchor(target)
+        ? match
+        : `![${alt}](${REPO_RAW_BASE}/${ref}/${normalizePath(target)})`,
+  );
+  // Rewrite nested image links (`[![alt](img)](relative/path)`) and plain links (`[text](relative/path)`).
+  return withImages.replace(
+    /(?<!!)\[((?:!\[[^\]]*\]\([^)\s]+\)|[^\]])+)\]\(([^)\s]+)\)/g,
+    (match, label, target) =>
+      isExternalOrAnchor(target)
+        ? match
+        : `[${label}](${REPO_WEB_BASE}/blob/${ref}/${normalizePath(target)})`,
+  );
+}
+
 export async function packageCliRelease({ tag, out }) {
   const version = cliBuildVersion(root, tag);
   const dist = path.join(root, 'dist');
@@ -95,15 +125,8 @@ export async function packageCliRelease({ tag, out }) {
     writeFileSync(path.join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
     copyLicenses(stage);
     writeFileSync(path.join(stage, 'release.json'), JSON.stringify({ version, tag, revision, buildNode: process.version }, null, 2) + '\n');
-    writeFileSync(path.join(stage, 'README.md'), `# ${ncodeReleaseIdentity.title} ${version}
-
-${manifest.description}
-Built locally from source commit ${revision}.
-Install with \`npm install --global ${ncodeReleaseIdentity.packageName}\`. Node.js must satisfy the package engines requirement.
-Keep optional dependencies enabled and allow ${ncodeReleaseIdentity.packageName} and better-sqlite3 installation scripts.
-Run \`${ncodeReleaseIdentity.command}\` after installation.
-Read about [terminal sessions, ACP orchestration and profiles](https://github.com/niwa-labs/ncode#what-ncode-is).
-`);
+    const sourceReadme = readFileSync(path.join(root, 'README.md'), 'utf8');
+    writeFileSync(path.join(stage, 'README.md'), renderPackageReadme(sourceReadme));
     mkdirSync(out, { recursive: true });
     const archive = path.join(out, cliReleaseArchiveName(version));
     if (existsSync(archive) || existsSync(`${archive}.sha256`)) throw new Error(`Output already exists: ${archive}`);

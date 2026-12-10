@@ -1,5 +1,10 @@
 # Ncode changelog
 
+## 0.4.11 · 2026-12-10
+
+- Ship the full rewritten project `README.md` inside the published npm package (automatically rewriting relative badges and documentation links to absolute GitHub URLs so the package page renders cleanly on npmjs.com instead of a generated placeholder stub), and publish all 0.4.9–0.4.10 upgrades and fixes (Pi 1.9.0, unified durable foreground execution across daemon and `--no-daemon`, mid-turn abort/tool-cancel fixes, and rewritten docs) as 0.4.11.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.4.10 · 2026-12-10
 
 - Publish all 0.4.9 upgrades and fixes (Pi 1.9.0, unified durable foreground execution across daemon and `--no-daemon`, mid-turn tool-cancel/abort fixes, and rewritten README/architecture docs) as 0.4.10 to keep existing release tags immutable; v0.4.9 did not publish after the updated root package description omitted the `Niwa Labs` substring checked by the release manifest test.

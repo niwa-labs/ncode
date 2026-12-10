@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { cliBuildVersion, cliExternalModules, cliReleaseTargets, versionFromTag } from '../scripts/lib/cli-release.mjs';
-import { releaseManifest } from '../scripts/package-cli-release.mjs';
+import { releaseManifest, renderPackageReadme } from '../scripts/package-cli-release.mjs';
 import { compareRuns, exitCodeForStatus, renderReport, spread, validateRun, validateRequest, validateToolOutput, median, selectScenarios } from '../scripts/perf/report.mjs';
 import { copyMcodeToolsArtifact, downloadMcodeToolsArtifact, MCODE_TOOLS_ARTIFACT } from '../scripts/lib/mcode-tools-artifact.mjs';
 import { checkWindowsSourceLocation, runWindowsSourceLocationCheck } from '../scripts/check-windows-source-location.mjs';
@@ -435,6 +435,29 @@ test('npm release manifests require native SQLite and pin installed external dep
   mkdirSync(conflicting, { recursive: true });
   writeFileSync(path.join(conflicting, 'package.json'), JSON.stringify({ name: 'better-sqlite3', version: '9.9.9' }));
   assert.throws(() => releaseManifest([f.root, f.source], '0.4.13'), /Expected one installed version/);
+});
+
+test('npm release README rewrites relative badges and doc links to absolute GitHub URLs', () => {
+  const sample = [
+    '# Ncode',
+    '[Quick start](#quick-start) · [Docs](docs/README.md) · [Site](https://github.com/niwa-labs)',
+    '![Node](docs/assets/node.svg) [![MIT](docs/assets/license.svg)](LICENSE-STATUS.md)',
+  ].join('\n');
+  const rendered = renderPackageReadme(sample);
+  assert.match(rendered, /\[Quick start\]\(#quick-start\)/);
+  assert.match(rendered, /\[Docs\]\(https:\/\/github\.com\/niwa-labs\/ncode\/blob\/main\/docs\/README\.md\)/);
+  assert.match(rendered, /\[Site\]\(https:\/\/github\.com\/niwa-labs\)/);
+  assert.match(rendered, /!\[Node\]\(https:\/\/raw\.githubusercontent\.com\/niwa-labs\/ncode\/main\/docs\/assets\/node\.svg\)/);
+  assert.match(
+    rendered,
+    /\[!\[MIT\]\(https:\/\/raw\.githubusercontent\.com\/niwa-labs\/ncode\/main\/docs\/assets\/license\.svg\)\]\(https:\/\/github\.com\/niwa-labs\/ncode\/blob\/main\/LICENSE-STATUS\.md\)/,
+  );
+  const realRendered = renderPackageReadme(readFileSync(new URL('../README.md', import.meta.url), 'utf8'));
+  assert.doesNotMatch(realRendered, /Built locally from source commit/);
+  const remainingRelative = [...realRendered.matchAll(/\]\(([^)\s]+)\)/g)]
+    .map(m => m[1])
+    .filter(target => !/^(?:https?:|mailto:|#)/i.test(target));
+  assert.deepEqual(remainingRelative, []);
 });
 
 test('Ncode package verification builds, installs and publishes the same archive', t => {
