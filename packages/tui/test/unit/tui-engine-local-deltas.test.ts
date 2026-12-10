@@ -9,6 +9,7 @@ import {
   Editor,
   Input,
   Markdown,
+  ScrollView,
   SelectList,
   Text,
   TuiMainScreen,
@@ -25,6 +26,8 @@ import { VirtualTerminal } from '../pi-084-upstream/virtual-terminal.js';
 
 import { TuiInlinePanelHost } from '../../src/tui/shell/inline-panel.js';
 import { TuiPermissionModePicker } from '../../src/tui/features/interaction/permission-mode-picker.js';
+import { TuiPlanReviewPanel } from '../../src/tui/features/interaction/plan-review-panel.js';
+import { createActiveQuestionnaire } from '../../src/tui/interaction/questionnaire.js';
 import { TranscriptView } from '../../src/tui/transcript/view.js';
 import { createTranscriptCell } from '../../src/tui/transcript/model.js';
 import { TranscriptStore } from '../../src/tui/transcript/store.js';
@@ -1689,5 +1692,163 @@ describe('regular-mode retained document', () => {
     expect(history).toEqual(
       plain(['BANNER', ...fullTranscript, 'composer', 'status']),
     );
+  });
+
+  it('wraps regular-mode frames with DECAWM off/on inside synchronized output', () => {
+    const terminal = new RecordingVirtualTerminal(40, 10);
+    const tui = new TuiMainScreen(terminal);
+    tui.addChild(new Text('Hello', 0, 0));
+    tui.start();
+    tui.renderNow();
+
+    const frame = terminal.takeWrites();
+    expect(frame).toContain('\x1b[?2026h\x1b[?7l');
+    expect(frame).toContain('\x1b[?7h\x1b[?2026l');
+    tui.stop();
+  });
+
+  it('truncates the held-rows notice to fit narrow regular-mode panes (<37 cols)', () => {
+    const terminal = new RecordingVirtualTerminal(20, 6);
+    const layout = new TuiChatLayout(terminal, {
+      surface: () => 'conversation',
+      welcome: { render: () => [], invalidate: () => undefined },
+      transcript: {
+        render: () => Array.from({ length: 10 }, (_, idx) => `live-${idx}`),
+        invalidate: () => undefined,
+        getStableRowCount: () => 0,
+        shouldHoldMutableRows: () => true,
+      } as Component,
+      interaction: { render: () => [], invalidate: () => undefined },
+      activity: { render: () => ['act'], invalidate: () => undefined },
+      followUp: { render: () => [], invalidate: () => undefined },
+      composer: { render: () => ['comp'], invalidate: () => undefined },
+      status: { render: () => ['stat'], invalidate: () => undefined },
+    });
+
+    const lines = layout.render(20);
+    expect(lines.every((line) => visibleWidth(line) <= 20)).toBe(true);
+    expect(lines.some((line) => stripVTControlCharacters(line).includes('↑'))).toBe(true);
+  });
+
+  it('pads ScrollView rows by the full reserved scrollbarGutter width', () => {
+    const scrollView = new ScrollView(
+      { render: (width) => ['x'.repeat(width)], invalidate: () => undefined },
+      { scrollbar: 'always', scrollbarGutter: 3 },
+    );
+
+    const rendered = scrollView.render(10);
+    expect(rendered).toEqual(['xxxxxxx   ']);
+  });
+
+  it('dispatches fullscreen clicks through TuiAltScreen to PlanReviewPanel and supports full-view toggle', async () => {
+    const terminal = new RecordingVirtualTerminal(80, 14);
+    const actions: unknown[] = [];
+    const inlineHost = new TuiInlinePanelHost();
+    const state = createActiveQuestionnaire(
+      {
+        id: 'plan-1',
+        mode: 'plan',
+        modePayload: {
+          planReview: {
+            path: '/tmp/sample-plan.md',
+            markdown: '# Sample Plan\n\nStep 1\nStep 2',
+          },
+        },
+        steps: [
+          {
+            id: 'plan-review',
+            title: 'Plan Review',
+            prompt: 'Review the plan',
+            options: [],
+          },
+        ],
+      },
+      'session-1',
+    );
+    const panel = new TuiPlanReviewPanel(
+      state,
+      (action) => actions.push(action),
+      () => undefined,
+      { fullViewShortcut: () => 'Ctrl+O' },
+    );
+    inlineHost.show(panel);
+
+    expect(inlineHost.heldRowsHint()).toBe('Ctrl+O view full plan');
+    expect(inlineHost.toggleFullView()).toBe(true);
+    expect(panel.render(80).map((line) => stripVTControlCharacters(line)).join('\n')).toContain(
+      'Plan · pending review',
+    );
+    expect(inlineHost.toggleFullView()).toBe(true);
+
+    const layout = new TuiChatLayout(
+      terminal,
+      {
+        surface: () => 'conversation',
+        welcome: { render: () => [], invalidate: () => undefined },
+        transcript: { render: () => [], invalidate: () => undefined },
+        interaction: inlineHost,
+        activity: { render: () => [], invalidate: () => undefined },
+        followUp: { render: () => [], invalidate: () => undefined },
+        composer: { render: () => [], invalidate: () => undefined },
+        status: { render: () => ['status'], invalidate: () => undefined },
+      },
+      () => 'fixed',
+    );
+    const alt = new TuiAltScreen(terminal, { mouse: true });
+    alt.setLayoutRoot(layout.fullscreenLayoutRoot);
+    alt.start();
+    alt.renderNow();
+    await terminal.flush();
+
+    const viewportLines = terminal.getViewport();
+    const skipRow = viewportLines.findIndex((line) => line.includes('Skip for now'));
+    expect(skipRow).toBeGreaterThanOrEqual(0);
+
+    // SGR mouse press + release on the "Skip for now" row (1-based coordinates).
+    terminal.sendInput(`\x1b[<0;10;${skipRow + 1}M`);
+    terminal.sendInput(`\x1b[<0;10;${skipRow + 1}m`);
+
+    expect(actions).toEqual([{ kind: 'skip' }]);
+    alt.stop();
+  });
+
+  it('remaps clipped PlanReviewPanel mouse rows through viewportRows', () => {
+    const actions: unknown[] = [];
+    const state = createActiveQuestionnaire(
+      {
+        id: 'plan-clip',
+        mode: 'plan',
+        modePayload: {
+          planReview: {
+            path: `/tmp/${'long-segment/'.repeat(8)}plan.md`,
+            markdown: '# Plan',
+          },
+        },
+        steps: [
+          {
+            id: 'plan-review',
+            title: 'Plan Review',
+            prompt: 'Review',
+            description: 'Revised plan description',
+            options: [],
+          },
+        ],
+      },
+      'session-1',
+    );
+    const panel = new TuiPlanReviewPanel(state, (action) => actions.push(action), () => undefined);
+    const clipped = panel
+      .renderViewport(40, 8)
+      .map((line) => stripVTControlCharacters(line));
+    const approveRow = clipped.findIndex((line) => line.includes('Agree and start implementation'));
+    expect(approveRow).toBeGreaterThanOrEqual(0);
+
+    expect(panel.handleLayoutMouse({ action: 'press', button: 'primary', x: 4, y: approveRow })).toBe(
+      true,
+    );
+    expect(
+      panel.handleLayoutMouse({ action: 'release', button: 'primary', x: 4, y: approveRow }),
+    ).toBe(true);
+    expect(actions).toEqual([{ kind: 'approve' }]);
   });
 });

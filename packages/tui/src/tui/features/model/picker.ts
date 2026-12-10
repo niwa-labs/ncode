@@ -449,20 +449,20 @@ export class TuiModelPicker implements Component, Focusable {
         ),
       ),
     ];
-    if (!this.availability.hideProviderActions) {
+    if (this.availability.onAddProvider && !this.availability.hideProviderActions) {
       items.push({
         value: ADD_PROVIDER_ITEM_VALUE,
         label: '+ Add provider…',
         description: 'Configure an API Key provider and add its models',
         groupLabel: 'Providers',
       });
-      if (this.availability.codexOAuth) {
-        items.push({
-          value: CONNECT_CODEX_ITEM_VALUE,
-          ...codexOAuthAction(this.availability.codexOAuth.state),
-          groupLabel: 'Providers',
-        });
-      }
+    }
+    if (this.availability.codexOAuth && !this.availability.hideProviderActions) {
+      items.push({
+        value: CONNECT_CODEX_ITEM_VALUE,
+        ...codexOAuthAction(this.availability.codexOAuth.state),
+        groupLabel: 'Providers',
+      });
     }
 
     const list = new SelectList(items, Math.min(Math.max(items.length, 1), 10), modelPickerTheme, {

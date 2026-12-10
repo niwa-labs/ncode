@@ -9,7 +9,11 @@ import {
   isAccountOnHoldFailure,
   resolveAccountAppealUrl,
 } from '../../../account/matrix-account-client.js';
-import { tuiErrorDiagnostic } from '../../../user-facing-failure.js';
+import {
+  isOutputLimitExhaustedFailure,
+  OUTPUT_LIMIT_EXHAUSTED_SUMMARY,
+  tuiErrorDiagnostic,
+} from '../../../user-facing-failure.js';
 
 const AUTH_ERROR_CODES = new Set<number>([401, LLM_ERROR_CODES.LLM_AUTH_ERROR]);
 const RATE_LIMIT_ERROR_CODES = new Set<number>([
@@ -81,6 +85,16 @@ export function resolveTuiRuntimeFailure(
     return {
       content: `${formatAccountHoldNotice({ ...(endAt ? { endAt } : {}), appealUrl })}${code}\nYour prompt is preserved.`,
       retryable: false,
+    };
+  }
+  if (isOutputLimitExhaustedFailure(message)) {
+    return {
+      content: `${OUTPUT_LIMIT_EXHAUSTED_SUMMARY}${provider}${code}\n${
+        retryable
+          ? 'Lower the effort level, then run /retry to resend your last message.'
+          : 'Lower the effort level before sending the message again.'
+      } Your prompt is preserved.`,
+      retryable,
     };
   }
   if (errorCode === 403) {

@@ -32,7 +32,7 @@ const CUSTOM_FORMATS: readonly {
   { value: 'anthropic-messages', label: 'Anthropic Messages', description: '/v1/messages' },
   {
     value: 'google-generative-ai',
-    label: 'Google Generative AI',
+    label: 'Google Gemini',
     description: '/models/{id}:streamGenerateContent',
   },
 ];

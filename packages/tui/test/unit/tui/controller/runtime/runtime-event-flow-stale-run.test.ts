@@ -7,6 +7,9 @@ import type {
 } from '../../../../../src/runtime/port.js';
 import type { TuiObservability } from '../../../../../src/observability/index.js';
 import { TuiRuntimeEventFlow } from '../../../../../src/tui/controller/runtime/runtime-event-flow.js';
+import { normalizeTuiRuntimeEvent } from '../../../../../src/runtime/event-normalizer.js';
+import { resolveTuiRuntimeFailure } from '../../../../../src/tui/controller/runtime/runtime-error-presentation.js';
+import { OUTPUT_LIMIT_EXHAUSTED_SUMMARY } from '../../../../../src/user-facing-failure.js';
 import {
   createTuiState,
   TuiRunProjection,
@@ -806,5 +809,56 @@ describe('TuiRuntimeEventFlow daemon reconcile hook', () => {
     expect(fixture.interactionFlow.recover).not.toHaveBeenCalled();
 
     fixture.flow.stop();
+  });
+
+  it('formats reply content-review withdrawal and passes withdrawnTurnId on message.rewind', async () => {
+    const fixture = createFixture();
+    const normalized = normalizeTuiRuntimeEvent({
+      type: 'content.retry.exceeded',
+      timestamp: 100,
+      source: 'runtime',
+      payload: {
+        sessionId: 'session-1',
+        turnId: 'turn-withdrawn',
+        variant: 'reply',
+      },
+    });
+    expect(normalized).toMatchObject({
+      type: 'content.retry.exceeded',
+      turnId: 'turn-withdrawn',
+      variant: 'reply',
+    });
+
+    await handle(fixture.flow, normalized);
+    expect(fixture.append).toHaveBeenCalledWith(
+      "This reply may involve content we can't help with. Try a different topic.",
+      'warning',
+    );
+
+    await handle(
+      fixture.flow,
+      normalizeTuiRuntimeEvent({
+        type: 'message.rewind',
+        timestamp: 101,
+        source: 'runtime',
+        payload: { sessionId: 'session-1', contextReset: true },
+      }),
+    );
+    expect(fixture.controller.reconcileOwnerHistory).toHaveBeenCalledWith(true, 'turn-withdrawn');
+    fixture.flow.stop();
+  });
+
+  it('presents output_limit_exhausted with OUTPUT_LIMIT_EXHAUSTED_SUMMARY', () => {
+    const retryable = resolveTuiRuntimeFailure('output_limit_exhausted', 500, { retryable: true });
+    expect(retryable.content).toContain(OUTPUT_LIMIT_EXHAUSTED_SUMMARY);
+    expect(retryable.content).toContain('/retry');
+    expect(retryable.retryable).toBe(true);
+
+    const terminal = resolveTuiRuntimeFailure('output_limit_exhausted', undefined, {
+      retryable: false,
+    });
+    expect(terminal.content).toContain(OUTPUT_LIMIT_EXHAUSTED_SUMMARY);
+    expect(terminal.content).not.toContain('/retry');
+    expect(terminal.retryable).toBe(false);
   });
 });

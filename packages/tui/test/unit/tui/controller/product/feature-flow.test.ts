@@ -1253,7 +1253,7 @@ describe("TuiFeatureFlow", () => {
     const panel = harness.shown[0] as { render(width: number): string[] };
     const output = stripAnsi(panel.render(120).join("\n"));
     expect(output).not.toContain("Profile");
-    expect(output).toContain("legacy@example.com");
+    expect(output).toContain("Legacy");
   });
 
   it("shows local status while the account loads and ignores its result after closing", async () => {
@@ -1484,5 +1484,59 @@ describe("TuiFeatureFlow", () => {
     expect(
       harness.append.mock.calls.filter(([, kind]) => kind === "warning"),
     ).toHaveLength(0);
+  });
+
+  it("blocks deleting a custom provider in /provider while one of its models is active, and deletes otherwise", async () => {
+    const harness = createHarness();
+    const customProvider = {
+      providerId: "custom-acme",
+      name: "Acme",
+      apiFormat: "openai-compatible" as const,
+      baseUrl: "https://acme.example/v1",
+      hasApiKey: true,
+      models: [{ id: "acme-1", name: "Acme 1" }],
+    };
+    harness.runtime.listUserModelProviders.mockResolvedValue([customProvider] as never);
+    harness.runtime.listModels.mockResolvedValue([
+      {
+        providerId: "custom-acme",
+        modelId: "acme-1",
+        displayName: "Acme 1",
+        selected: true,
+      },
+    ]);
+
+    await harness.flow.showProviderManager();
+    const manager = harness.shown[0] as {
+      handleInput(data: string): void;
+      render(width: number): string[];
+    };
+    // Move past MiniMax Token Plan & MiniMax API Key rows onto custom-acme, press 'd' then 'y'.
+    manager.handleInput("\u001b[B");
+    manager.handleInput("\u001b[B");
+    manager.handleInput("d");
+    manager.handleInput("y");
+
+    await vi.waitFor(() =>
+      expect(stripAnsi(manager.render(100).join("\n"))).toContain(
+        "Switch to another model before deleting this provider",
+      ),
+    );
+    expect(harness.runtime.deleteUserModelProvider).not.toHaveBeenCalled();
+
+    harness.runtime.listModels.mockResolvedValue([
+      {
+        providerId: "minimax",
+        modelId: "MiniMax-M2.7",
+        displayName: "MiniMax M2.7",
+        selected: true,
+      },
+    ]);
+    manager.handleInput("d");
+    manager.handleInput("y");
+
+    await vi.waitFor(() =>
+      expect(harness.runtime.deleteUserModelProvider).toHaveBeenCalledWith("custom-acme"),
+    );
   });
 });

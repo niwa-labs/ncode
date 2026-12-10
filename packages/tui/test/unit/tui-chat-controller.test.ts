@@ -646,7 +646,7 @@ describe('TuiChatController', () => {
     await submission;
 
     await vi.waitFor(() =>
-      expect(runtime.getMessages).toHaveBeenCalledWith('session-history-deferred'),
+      expect(runtime.getMessages).toHaveBeenCalledWith('session-history-deferred', 0),
     );
   });
 
@@ -3277,5 +3277,122 @@ describe('TuiChatController', () => {
     await controller.ensureSession();
 
     expect(onSessionLifecycle.mock.calls).toEqual([[], ['session-after-clear']]);
+  });
+
+  it('paginates listMessagePage back to the visible anchor and invalidates stale refresh on beginRuntimeTurn', async () => {
+    let releaseRefresh!: () => void;
+    const listMessagePage = vi.fn(
+      async (_sessionId: string, input?: { limit?: number; before?: string }) => {
+        if (!input?.before) {
+          return {
+            messages: [
+              { id: 'm3', role: 'user' as const, content: 'third', timestamp: 3 },
+              { id: 'm4', role: 'assistant' as const, content: 'fourth', timestamp: 4 },
+            ],
+            hasMore: true,
+            nextCursor: 'cursor-1',
+          };
+        }
+        return {
+          messages: [
+            { id: 'm1', role: 'user' as const, content: 'first', timestamp: 1 },
+            { id: 'm2', role: 'assistant' as const, content: 'second', timestamp: 2 },
+          ],
+          hasMore: false,
+        };
+      },
+    );
+    const runtime = {
+      getSession: vi.fn(async (sessionId: string) => ({ sessionId, workspaceDir: '/workspace' })),
+      getMessages: vi.fn(async () => [
+        { id: 'm2', role: 'assistant' as const, content: 'second', timestamp: 2 },
+      ]),
+      listMessagePage,
+    };
+    const transcript = new TranscriptStore();
+    const controller = new ProductionTuiChatController({
+      runtime: runtime as never,
+      transcript,
+      workspaceDir: '/workspace',
+    });
+
+    await controller.loadSessionProjection('session-paged');
+    await controller.refreshCurrentSessionHistory();
+
+    expect(listMessagePage).toHaveBeenNthCalledWith(1, 'session-paged', {
+      limit: 80,
+      before: undefined,
+    });
+    expect(listMessagePage).toHaveBeenNthCalledWith(2, 'session-paged', {
+      limit: 80,
+      before: 'cursor-1',
+    });
+    expect(transcript.snapshot().map((cell) => cell.content)).toEqual([
+      'second',
+      'third',
+      'fourth',
+    ]);
+
+    listMessagePage.mockImplementationOnce(
+      async () =>
+        await new Promise((resolve) => {
+          releaseRefresh = () =>
+            resolve({
+              messages: [{ id: 'stale', role: 'assistant' as const, content: 'stale', timestamp: 9 }],
+              hasMore: false,
+            });
+        }),
+    );
+    const staleRefresh = controller.refreshCurrentSessionHistory();
+    await vi.waitFor(() => expect(releaseRefresh).toBeTypeOf('function'));
+    controller.beginRuntimeTurn('turn-live', 100);
+    releaseRefresh();
+    await staleRefresh;
+
+    expect(transcript.snapshot().some((cell) => cell.sourceMessageId === 'stale')).toBe(false);
+  });
+
+  it('prunes stale warning cells belonging to removed turns during replaceDurableProjection', () => {
+    const store = new TranscriptStore();
+    store.upsert({
+      id: 'live-user-1',
+      kind: 'user',
+      status: 'succeeded',
+      content: 'kept turn',
+      sourceMessageId: 'm1',
+      turnId: 'turn-1',
+      createdAtMs: 1,
+    });
+    store.upsert({
+      id: 'live-user-2',
+      kind: 'user',
+      status: 'succeeded',
+      content: 'removed turn',
+      sourceMessageId: 'm2',
+      turnId: 'turn-2',
+      createdAtMs: 2,
+    });
+    store.upsert({
+      id: 'local-warning-removed',
+      kind: 'warning',
+      status: 'succeeded',
+      content: 'Warning attached to removed turn',
+      ephemeral: true,
+      createdAtMs: 3,
+    });
+
+    store.replaceDurableProjection(() => {
+      store.upsert({
+        id: 'history-user-1',
+        kind: 'user',
+        status: 'succeeded',
+        content: 'kept turn',
+        sourceMessageId: 'm1',
+        turnId: 'turn-1',
+        createdAtMs: 1,
+      });
+    });
+
+    expect(store.snapshot().map((cell) => cell.id)).toEqual(['history-user-1']);
   });
 });

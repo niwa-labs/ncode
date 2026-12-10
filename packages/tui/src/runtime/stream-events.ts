@@ -476,6 +476,7 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
   // with the text in `summary` — project them onto the TUI's compaction marker
   // (same shape the legacy v2 parse produces).
   const isCompactionSummary = readString(message, ['role']) === 'compactionSummary';
+  const rawMetadata = readRecord(parseJsonValue(message.rawJson ?? message.raw_json)) ?? {};
   return compact({
     id: readString(message, ['msg_id', 'msgId', 'id']),
     turnId: readString(message, ['turn_id', 'turnId']) ?? fallbackTurnId,
@@ -495,7 +496,7 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
     content:
       readString(message, ['msg_content', 'msgContent', 'content']) ??
       (isCompactionSummary ? readString(message, ['summary']) : undefined),
-    editContent: readString(message, ['editContent']),
+    editContent: readString(message, ['editContent']) ?? readString(rawMetadata, ['editContent']),
     thinking: readString(message, ['thinking_content', 'thinkingContent', 'thinking']),
     thinkingDurationMs: readNumber(message, ['thinking_duration_ms', 'thinkingDurationMs']),
     toolCalls: withRawJsonToolParents(

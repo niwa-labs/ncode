@@ -787,6 +787,7 @@ export async function createTuiRuntime(
       ? { startupExecutionPolicy: 'quarantined' as const }
       : {}),
     promptSuggestionSurface: options.surface === 'tui',
+    partialStreamRecoverySurface: options.surface === 'tui',
   };
   const startupStartedAt = performance.now();
   if (ownsObservability) {

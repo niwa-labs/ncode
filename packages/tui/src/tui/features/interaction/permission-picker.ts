@@ -563,7 +563,7 @@ function permissionDecisionTone(toolName: string): TuiDecisionTone {
 function formatPendingPermissionDecision(decision: TuiPermissionDecision): string {
   if (decision === 'allowAlways') return 'Saving the permission rule and allowing this action…';
   if (decision === 'deny') return 'Denying this action…';
-  return 'Allowing this action…';
+  return 'Allowing for this conversation…';
 }
 
 function permissionDecisionDetail(
@@ -574,7 +574,7 @@ function permissionDecisionDetail(
     return alwaysNeedsReview ? 'Review the saved scope next' : 'Stop asking for the scope below';
   }
   if (decision === 'deny') return 'Add guidance for NCode';
-  return 'NCode asks again next time';
+  return 'Ask again in a new conversation';
 }
 
 /**
@@ -660,7 +660,7 @@ function fitPermissionDecisionLabel(
     decision === 'allowOnce'
       ? [
           `${prefix} Allow for this conversation`,
-          `${prefix} Allow this action`,
+          `${prefix} Allow conversation`,
           `${prefix} Allow`,
         ]
       : decision === 'allowAlways'

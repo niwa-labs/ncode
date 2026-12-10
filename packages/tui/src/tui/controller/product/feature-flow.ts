@@ -1243,6 +1243,19 @@ export class TuiFeatureFlow {
       onTestApiKey: (input) => this.providerApplication.testApiKey(input),
       onUnrestApiKey: (providerId, keyId) =>
         this.providerApplication.unrestApiKey(providerId, keyId),
+      onDelete: async (providerId) => {
+        const sessionId = this.currentSessionId();
+        if (sessionId) {
+          const models = await this.options.runtime.listModels(sessionId);
+          if (models.some((model) => model.providerId === providerId && model.selected)) {
+            throw new Error('Switch to another model before deleting this provider');
+          }
+        }
+        await this.providerApplication.remove(providerId);
+        if (this.pendingSessionModelSelection?.model.providerId === providerId) {
+          this.pendingSessionModelSelection = undefined;
+        }
+      },
       onSetMiniMaxApiKey: (apiKey) => this.providerApplication.setMiniMaxApiKey(apiKey),
       onSetMiniMaxSource: (source) =>
         this.providerApplication.setMiniMaxSource(source).then(() => undefined),

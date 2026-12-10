@@ -617,51 +617,58 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         warnings: [...account.warnings, ACCOUNT_LOGIN_EPOCH_MISMATCH_WARNING],
       };
     }
-    const identity = account.managedTokenPresent
-      ? await this.resolveAccountIdentity(options?.forceRefresh === true)
-      : undefined;
-    if (identity)
-      account = {
-        ...account,
-        identity: { email: identity.email, name: identity.name },
-      };
+    const membershipRequested = options?.includeMembership !== false;
+    const explicitUsageInspection = options?.includeMembership === true;
+    // Starts before the Token Plan request so an explicit refresh adds no serial latency.
+    const identityRequest = account.managedTokenPresent
+      ? this.resolveAccountIdentity(explicitUsageInspection && options?.forceRefresh === true)
+      : Promise.resolve(undefined);
     const isManagedLoginRoute =
       account.authMode === "managed-login" &&
       account.modelSource !== "byok" &&
       account.managedTokenPresent === true;
-    if (isManagedLoginRoute && this.accountHoldGetter) {
-      const accountHold = await this.accountHoldGetter({
-        authMode: account.authMode,
-        ...(options?.forceRefresh ? { forceRefresh: true } : {}),
-      }).catch(() => undefined);
-      if (accountHold?.onHold) {
-        const notice = formatAccountHoldNotice(accountHold);
-        account = {
-          ...account,
-          status: account.status === "ready" ? "warning" : account.status,
-          accountHold,
-          warnings: account.warnings.includes(notice)
-            ? account.warnings
-            : [...account.warnings, notice],
-        };
-      }
+    const accountHoldRequest =
+      isManagedLoginRoute && this.accountHoldGetter
+        ? this.accountHoldGetter({
+            authMode: account.authMode,
+            ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+          }).catch(() => undefined)
+        : Promise.resolve(undefined);
+    const shouldFetchTokenPlan =
+      membershipRequested &&
+      (explicitUsageInspection ||
+        (account.modelSource === "token-plan" &&
+          account.managedTokenPresent === true)) &&
+      Boolean(this.tokenPlanAccountStatusGetter);
+    const tokenPlanRequest =
+      shouldFetchTokenPlan && this.tokenPlanAccountStatusGetter
+        ? (options?.forceRefresh
+            ? this.tokenPlanAccountStatusGetter({ forceRefresh: true })
+            : this.tokenPlanAccountStatusGetter()
+          ).catch(() => undefined)
+        : Promise.resolve(undefined);
+    const [identity, accountHold, tokenPlan] = await Promise.all([
+      identityRequest,
+      accountHoldRequest,
+      tokenPlanRequest,
+    ]);
+    if (identity) {
+      account = {
+        ...account,
+        identity: { email: identity.email, name: identity.name },
+      };
     }
-    const membershipRequested = options?.includeMembership !== false;
-    const explicitUsageInspection = options?.includeMembership === true;
-    if (
-      !membershipRequested ||
-      (!explicitUsageInspection &&
-        (account.modelSource !== "token-plan" ||
-          account.managedTokenPresent !== true)) ||
-      !this.tokenPlanAccountStatusGetter
-    ) {
-      return account;
+    if (accountHold?.onHold) {
+      const notice = formatAccountHoldNotice(accountHold);
+      account = {
+        ...account,
+        status: account.status === "ready" ? "warning" : account.status,
+        accountHold,
+        warnings: account.warnings.includes(notice)
+          ? account.warnings
+          : [...account.warnings, notice],
+      };
     }
-    const tokenPlan = await (
-      options?.forceRefresh
-        ? this.tokenPlanAccountStatusGetter({ forceRefresh: true })
-        : this.tokenPlanAccountStatusGetter()
-    ).catch(() => undefined);
     if (!tokenPlan) return account;
     return {
       ...account,
@@ -1189,20 +1196,23 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     // Subagent rows are part of every projection now: a subagent promoted
     // foreground→background is a background task of the session and must reach
     // the work bar (owner bug 2026-11-06). The `includeSubagent` option stays
-    // for the explicit lifetime callers; it no longer changes the kinds.
-    void options;
+    // for the explicit lifetime callers; `machineStatus` additionally asks the
+    // Runtime for each terminal task's root notification ledger state.
     const kinds = ["bash", "workflow", "custom", "subagent"] as const;
+    const query = options?.machineStatus
+      ? { kinds: [...kinds], includeNotification: true }
+      : { kinds: [...kinds] };
     const [active, terminal] = await Promise.all([
       this.cliService.listBackgroundTasks({
         ownerSessionId,
         statuses: activeStatuses,
-        kinds: [...kinds],
+        ...query,
         limit: 100,
       }),
       this.cliService.listBackgroundTasks({
         ownerSessionId,
         statuses: terminalStatuses,
-        kinds: [...kinds],
+        ...query,
         limit: 100,
       }),
     ]);
@@ -1232,8 +1242,23 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         ...(task.lastError?.message
           ? { lastError: task.lastError.message }
           : {}),
-        ...(task.kind === 'bash' && task.metadata?.executionMode === 'managed_foreground'
+        ...(task.kind === "bash" &&
+        task.metadata?.executionMode === "managed_foreground"
           ? { foreground: true as const }
+          : {}),
+        ...(task.kind === "subagent" &&
+        typeof task.metadata?.childSessionId === "string"
+          ? { childSessionId: task.metadata.childSessionId }
+          : {}),
+        ...(task.notification
+          ? {
+              notification: {
+                state: task.notification.state,
+                ...(task.notification.turnId
+                  ? { turnId: task.notification.turnId }
+                  : {}),
+              },
+            }
           : {}),
       }));
   }

@@ -430,20 +430,26 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			// including Alt+] followed by text, must retain bounded recovery.
 			if (TERMINAL_REPLY_HEADER_PATTERN.test(this.buffer)) return;
 			const timeoutMs = this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs;
+			// Timers run before stdin reads within one event-loop turn. If a render
+			// blocks past the deadline, the rest of this sequence may already be
+			// queued. Arm the final 1ms from inside the timer so Node runs it in a
+			// later turn, after queued stdin has reached process(), which cancels it.
 			this.timeout = setTimeout(() => {
-				const flushed = this.flush();
+				this.timeout = setTimeout(() => {
+					const flushed = this.flush();
 
-				for (const sequence of flushed) {
-					if (sequence.length > 2 && isControlString(sequence)) {
-						// Recover the Alt key and reparse its tail so batched text,
-						// Enter, and control keys are not swallowed as one event.
-						this.emitDataSequence(sequence.slice(0, 2));
-						this.process(sequence.slice(2));
-					} else {
-						this.emitDataSequence(sequence);
+					for (const sequence of flushed) {
+						if (sequence.length > 2 && isControlString(sequence)) {
+							// Recover the Alt key and reparse its tail so batched text,
+							// Enter, and control keys are not swallowed as one event.
+							this.emitDataSequence(sequence.slice(0, 2));
+							this.process(sequence.slice(2));
+						} else {
+							this.emitDataSequence(sequence);
+						}
 					}
-				}
-			}, timeoutMs);
+				}, 1);
+			}, Math.max(0, timeoutMs - 1));
 		}
 	}
 

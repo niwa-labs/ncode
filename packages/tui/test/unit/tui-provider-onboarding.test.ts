@@ -775,7 +775,7 @@ it("keeps the imported list after a failed connection test and saves only once w
   );
 });
 
-it("describes the Google Generative AI custom format with /models/{id}:streamGenerateContent", () => {
+it("describes the Google Gemini custom format with /models/{id}:streamGenerateContent", () => {
   const onboarding = new TuiProviderOnboarding({
     templates: [],
     onSave: vi.fn(async () => ({ success: true })),
@@ -787,6 +787,6 @@ it("describes the Google Generative AI custom format with /models/{id}:streamGen
     onboarding.handleInput(input);
   }
   const rendered = stripAnsi(onboarding.render(120).join("\n"));
-  expect(rendered).toContain("Google Generative AI");
+  expect(rendered).toContain("Google Gemini");
   expect(rendered).toContain("/models/{id}:streamGenerateContent");
 });

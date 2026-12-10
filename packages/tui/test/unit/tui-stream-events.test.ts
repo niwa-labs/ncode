@@ -540,4 +540,17 @@ describe("Minimax Code stream event projection", () => {
       },
     });
   });
+
+  it("falls back to rawJson.editContent when top-level editContent is absent", () => {
+    expect(
+      normalizeTuiMessage({
+        msg_id: "message-edit-raw",
+        role: "user",
+        content: "expanded text",
+        rawJson: JSON.stringify({ editContent: "raw draft with @ref" }),
+      }),
+    ).toMatchObject({
+      editContent: "raw draft with @ref",
+    });
+  });
 });

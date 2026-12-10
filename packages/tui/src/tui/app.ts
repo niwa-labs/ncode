@@ -98,7 +98,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     displayModes: new TranscriptPresentationController(),
     workspaceDir: options.workspaceDir,
     appendOnly: () => renderer.mode === 'regular',
-    requestRender: () => tui.requestRender(),
+    // Trailing frame for a streaming reply whose presentation is being paced.
+    requestRender: () => (started && !stopped ? tui.requestRender() : undefined),
   });
   // Aggregated transcript counters join the render telemetry; the renderer
   // re-attaches the provider after every main/fullscreen mode switch.
@@ -353,6 +354,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     stopTurn: () => {
       void abortLiveTurn();
     },
+    keybindings: options.keybindings,
   });
   const featureFlow = new TuiFeatureFlow({
     dataDir: options.dataDir,

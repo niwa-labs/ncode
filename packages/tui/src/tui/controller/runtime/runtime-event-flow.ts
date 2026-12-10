@@ -721,14 +721,7 @@ export class TuiRuntimeEventFlow {
     if (matchesCurrentSession && event.type === 'content.retry.exceeded') {
       const turnId = event.turnId ?? this.liveTurn?.turnId;
       if (turnId) this.reviewStoppedTurn = { turnId, variant: event.variant };
-      this.options.append(
-        event.variant === 'auth'
-          ? 'Content review authentication expired. Run /login, then retry.'
-          : event.variant === 'network'
-            ? 'Content review did not return a usable result, so this response stopped. Unreviewed output was withheld. Retry; if this persists, use /feedback to report the review failure.'
-            : 'Content review withdrew this response. Rephrase your request, then retry.',
-        'warning',
-      );
+      this.options.append(contentReviewStopNotice(event.variant), 'warning');
       this.options.onChanged();
       return true;
     }
@@ -747,7 +740,14 @@ export class TuiRuntimeEventFlow {
       return true;
     }
     if (matchesCurrentSession && event.type === 'message.rewind') {
-      return this.options.controller.reconcileOwnerHistory(true).then(() => {
+      // A withdrawn Runtime-owned Turn leaves history; drop its live cells first
+      // so the withdrawal notice stays beside the Turn before it.
+      const withdrawnTurnId = this.reviewStoppedTurn?.turnId;
+      return (
+        withdrawnTurnId
+          ? this.options.controller.reconcileOwnerHistory(true, withdrawnTurnId)
+          : this.options.controller.reconcileOwnerHistory(true)
+      ).then(() => {
         this.options.onChanged();
         return true;
       });

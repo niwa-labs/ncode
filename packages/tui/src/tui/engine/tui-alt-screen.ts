@@ -9,6 +9,7 @@ import { ScrollView } from "./components/scroll-view.js";
 import { getKeybindings } from "./keybindings.js";
 import { isKeyRelease } from "./keys.js";
 import {
+	dispatchLayoutMouseEvent,
 	getLayoutBoxesAt,
 	getScrollbarGeometry,
 	getScrollViewBox,
@@ -16,6 +17,7 @@ import {
 	type LayoutFrame,
 	renderLayoutFrame,
 	type ScrollbarGeometry,
+	type TuiMouseEvent as LayoutMouseEvent,
 } from "./layout.js";
 import { getLayoutNode } from "./layout-node.js";
 import type { Terminal } from "./terminal.js";
@@ -120,6 +122,26 @@ interface SgrMouseEvent {
 	x: number;
 	y: number;
 	release: boolean;
+}
+
+function toLayoutMouseEvent(event: SgrMouseEvent): LayoutMouseEvent {
+	const baseButton = event.button & ~(4 | 8 | 16 | 32);
+	const button =
+		baseButton === 0
+			? "primary"
+			: baseButton === 1
+				? "middle"
+				: baseButton === 2
+					? "secondary"
+					: event.release && baseButton === 3
+						? "none"
+						: "unknown";
+	return {
+		action: event.release ? "release" : (event.button & 32) !== 0 ? "drag" : "press",
+		button,
+		x: event.x,
+		y: event.y,
+	};
 }
 
 interface WheelEvent {
@@ -957,6 +979,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				this.mousePressMoved = false;
 			}
 			if (render) this.requestRender();
+			return;
+		}
+
+		if (!overlay.hit && this.currentLayout && dispatchLayoutMouseEvent(this.currentLayout, toLayoutMouseEvent(raw))) {
+			if (type === "press") this.clearTextSelection();
 			return;
 		}
 

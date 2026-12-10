@@ -193,19 +193,20 @@ export class TuiDelegationFlow {
   /**
    * Machine-status count of the root's active background Tasks (bash/workflow/
    * custom and subagent rows, including subagents promoted foreground→background):
-   * queued, running or stopping, as listed by the Runtime. Bash still owned by its
-   * foreground tool call is not counted; the delegated-agent view stays in
-   * `agentCounts()`.
+   * queued, running or stopping, or terminal with a root notification the Runtime
+   * has not settled. Bash still owned by its foreground tool call is not counted;
+   * the delegated-agent view stays in `agentCounts()`.
    */
   backgroundTaskCount(): number {
     const current = this.options.currentSession();
     if (!current || this.rootSessionId !== current.sessionId) return 0;
-    const active = this.backgroundTasks.filter(
+    const unsettled = this.backgroundTasks.filter(
       (task) =>
         !task.foreground &&
-        (task.status === 'queued' || task.status === 'running' || task.status === 'stopping'),
+        (isActiveTaskStatus(task.status) ||
+          (task.kind !== 'subagent' && owesNotification(task))),
     ).length;
-    return this.backgroundTaskListBarrier === undefined ? active : Math.max(active, 1);
+    return this.backgroundTaskListBarrier === undefined ? unsettled : Math.max(unsettled, 1);
   }
 
   snapshot(): TuiAgentTeamSnapshot {
@@ -831,7 +832,13 @@ export class TuiDelegationFlow {
       // a background task of this session and must stay visible in the work bar
       // (owner bug 2026-11-06). The agent-team projection keeps showing its
       // child session as an agent; both views describe the same real work.
-      tasks = await list.call(this.options.runtime, rootSessionId, { includeSubagent: true });
+      tasks = await list.call(
+        this.options.runtime,
+        rootSessionId,
+        this.options.machineStatus
+          ? { includeSubagent: true, machineStatus: true }
+          : { includeSubagent: true },
+      );
     } catch {
       return false;
     }
@@ -1028,6 +1035,7 @@ function sameBackgroundTasks(
       return (
         candidate !== undefined &&
         task.taskId === candidate.taskId &&
+        task.kind === candidate.kind &&
         task.status === candidate.status &&
         task.description === candidate.description &&
         task.command === candidate.command &&

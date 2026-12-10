@@ -2766,4 +2766,140 @@ describe("guidance after a stale local run view", () => {
     await expect(flow.submit("push already arrived")).resolves.toBe("consumed");
     expect(recoverPendingInteractions).toHaveBeenCalledTimes(2);
   });
+
+  it("handles /suggestions [on|off] via promptSuggestionSetting", async () => {
+    let enabled = true;
+    const setHint = vi.fn();
+    const append = vi.fn();
+    const flow = new TuiCommandFlow({
+      controller: {
+        snapshot: () => ({ status: "idle", sessions: [] }),
+      } as never,
+      activeRunFlow: {} as never,
+      featureFlow: createFeatureFlowMock() as never,
+      feedbackFlow: {} as never,
+      sessionMutationFlow: {} as never,
+      updateFlow: {} as never,
+      interactionFlow: {
+        handleCommand: vi.fn(async () => false),
+        hasPending: vi.fn(() => false),
+      } as never,
+      sessionFlow: {} as never,
+      queueFlow: {} as never,
+      composerDraft: { hasContent: () => false } as never,
+      workspaceRoots: { additionalDirectories: () => [] } as never,
+      runProjection: { snapshot: () => ({ queuedCount: 0 }) } as never,
+      editor: { getText: () => "", setText: vi.fn() } as never,
+      surface: {} as never,
+      surfaceHost: { setChatFocus: vi.fn() } as never,
+      queueEnabled: false,
+      liveRunId: () => undefined,
+      runtimeStopping: () => false,
+      abortLiveTurn: vi.fn(async () => false),
+      leaveUi: vi.fn(async () => undefined),
+      whenReady: vi.fn(async () => undefined),
+      promptSuggestionSetting: {
+        read: vi.fn(async () => enabled),
+        write: vi.fn(async (next: boolean) => {
+          enabled = next;
+          return enabled;
+        }),
+      },
+      append,
+      setHint,
+      onChanged: vi.fn(),
+    });
+
+    await expect(flow.submit("/suggestions")).resolves.toBe("consumed");
+    expect(setHint).toHaveBeenLastCalledWith(
+      "Next-message suggestions on · shown after each turn · /suggestions off to stop",
+    );
+
+    await expect(flow.submit("/suggestions off")).resolves.toBe("consumed");
+    expect(enabled).toBe(false);
+    expect(setHint).toHaveBeenLastCalledWith(
+      "Next-message suggestions off · /suggestions on to resume",
+    );
+
+    await expect(flow.submit("/suggestions on")).resolves.toBe("consumed");
+    expect(enabled).toBe(true);
+    expect(setHint).toHaveBeenLastCalledWith(
+      "Next-message suggestions on · shown after each turn · /suggestions off to stop",
+    );
+
+    await expect(flow.submit("/suggestions maybe")).resolves.toBe("retained");
+    expect(append).toHaveBeenCalledWith("Usage: /suggestions [on | off]", "warning");
+  });
+
+  it("holds submissions while a Session is running in another NCode process and refreshes once finished", async () => {
+    let snapshot: { sessionId: string; state: string; runningElsewhere?: boolean } = {
+      sessionId: "session-foreign",
+      state: "running",
+      runningElsewhere: true,
+    };
+    const reconcileOwnerHistory = vi.fn(async () => true);
+    const reconcileRuntimeTurn = vi.fn();
+    const setHint = vi.fn();
+    const submit = vi.fn(async () => "submitted" as const);
+    const flow = new TuiCommandFlow({
+      controller: {
+        snapshot: () => ({
+          status: "idle",
+          session: { sessionId: "session-foreign", workspaceDir: "/workspace" },
+          sessions: [],
+        }),
+        submit,
+        reconcileOwnerHistory,
+      } as never,
+      activeRunFlow: {
+        currentSnapshot: () => snapshot,
+        refresh: vi.fn(async () => undefined),
+      } as never,
+      featureFlow: createFeatureFlowMock() as never,
+      feedbackFlow: {} as never,
+      sessionMutationFlow: {} as never,
+      updateFlow: {} as never,
+      interactionFlow: {
+        handleCommand: vi.fn(async () => false),
+        hasPending: vi.fn(() => false),
+      } as never,
+      sessionFlow: {} as never,
+      queueFlow: {} as never,
+      composerDraft: {
+        hasContent: () => false,
+        restoreSubmission: vi.fn(),
+      } as never,
+      workspaceRoots: { additionalDirectories: () => [] } as never,
+      runProjection: {
+        snapshot: () => ({ queuedCount: 0 }),
+        reconcileRuntimeTurn,
+      } as never,
+      editor: { getText: () => "", setText: vi.fn() } as never,
+      surface: {} as never,
+      surfaceHost: { setChatFocus: vi.fn() } as never,
+      queueEnabled: false,
+      liveRunId: () => undefined,
+      runtimeStopping: () => false,
+      abortLiveTurn: vi.fn(async () => false),
+      leaveUi: vi.fn(async () => undefined),
+      whenReady: vi.fn(async () => undefined),
+      append: vi.fn(),
+      setHint,
+      onChanged: vi.fn(),
+    });
+
+    await expect(flow.submit("hold this")).resolves.toBe("retained");
+    expect(submit).not.toHaveBeenCalled();
+    expect(setHint).toHaveBeenLastCalledWith(
+      "This Session is running in another NCode process and is read-only here. Your draft is preserved.",
+    );
+
+    snapshot = { sessionId: "session-foreign", state: "idle", runningElsewhere: true };
+    await expect(flow.submit("hold this")).resolves.toBe("retained");
+    expect(reconcileRuntimeTurn).toHaveBeenCalledWith(undefined);
+    expect(reconcileOwnerHistory).toHaveBeenCalledTimes(1);
+    expect(setHint).toHaveBeenLastCalledWith(
+      "The other NCode process finished; Session refreshed. Press Enter to send your draft.",
+    );
+  });
 });

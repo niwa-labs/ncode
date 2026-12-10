@@ -893,4 +893,41 @@ describe("visible presentation selector", () => {
       errorSettled: true,
     });
   });
+
+  it("shows a promptSuggestion placeholder only on an idle, empty main conversation composer", () => {
+    const shown = resolve({
+      surface: "conversation",
+      promptSuggestion: "Run the unit tests next",
+    });
+    expect(shown.composer.promptSuggestion).toBe("Run the unit tests next");
+    expect(shown.composer.placeholder).toBe("Run the unit tests next");
+
+    expect(
+      resolve({
+        surface: "welcome",
+        promptSuggestion: "Run the unit tests next",
+      }).composer.promptSuggestion,
+    ).toBeUndefined();
+    expect(
+      resolve({
+        surface: "conversation",
+        promptSuggestion: "Run the unit tests next",
+        draftCharacterCount: 1,
+      }).composer.promptSuggestion,
+    ).toBeUndefined();
+    expect(
+      resolve({
+        surface: "conversation",
+        promptSuggestion: "Run the unit tests next",
+        transientHint: "Saved",
+      }).composer.promptSuggestion,
+    ).toBeUndefined();
+    expect(
+      resolve({
+        surface: "conversation",
+        promptSuggestion: "Run the unit tests next",
+        currentLiveRunId: "turn-1",
+      }).composer.promptSuggestion,
+    ).toBeUndefined();
+  });
 });

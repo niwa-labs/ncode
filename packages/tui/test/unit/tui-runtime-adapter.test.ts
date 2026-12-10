@@ -948,4 +948,99 @@ describe("TuiRuntimeAdapter process-local facades", () => {
     expect(listDispatchedTaskSessions.mock.calls[0]).toHaveLength(1);
     expect(listDispatchedTaskSessions).toHaveBeenNthCalledWith(2, ["bunny-root"], 25);
   });
+
+  it("requests notification facts for machineStatus while keeping subagent rows and maps childSessionId/notification", async () => {
+    const listBackgroundTasks = vi.fn(async (input: { statuses?: readonly string[] }) =>
+      input.statuses?.includes("succeeded")
+        ? [
+            {
+              taskId: "agent-finished",
+              kind: "subagent" as const,
+              status: "succeeded" as const,
+              ownerSessionId: "session-1",
+              description: "review changes",
+              metadata: { childSessionId: "child-1" },
+              createdAt: 95,
+              updatedAt: 260,
+              endedAt: 260,
+              notification: { state: "pending" as const, turnId: "turn-delivery" },
+            },
+          ]
+        : [],
+    );
+    const adapter = new TuiRuntimeAdapter({ listBackgroundTasks } as never);
+
+    const tasks = await adapter.listBackgroundTasks("session-1", { machineStatus: true });
+    expect(tasks).toEqual([
+      {
+        taskId: "agent-finished",
+        kind: "subagent",
+        status: "succeeded",
+        ownerSessionId: "session-1",
+        description: "review changes",
+        createdAtMs: 95,
+        updatedAtMs: 260,
+        endedAtMs: 260,
+        childSessionId: "child-1",
+        notification: { state: "pending", turnId: "turn-delivery" },
+      },
+    ]);
+    expect(listBackgroundTasks).toHaveBeenNthCalledWith(1, {
+      ownerSessionId: "session-1",
+      statuses: ["queued", "running", "stopping"],
+      kinds: ["bash", "workflow", "custom", "subagent"],
+      includeNotification: true,
+      limit: 100,
+    });
+    expect(listBackgroundTasks).toHaveBeenNthCalledWith(2, {
+      ownerSessionId: "session-1",
+      statuses: ["succeeded", "failed", "canceled", "lost"],
+      kinds: ["bash", "workflow", "custom", "subagent"],
+      includeNotification: true,
+      limit: 100,
+    });
+  });
+
+  it("starts account identity refresh in parallel with Token Plan status lookup", async () => {
+    const order: string[] = [];
+    let releaseIdentity!: () => void;
+    let releaseQuota!: () => void;
+    const adapter = new TuiRuntimeAdapter(
+      {
+        getAccountStatus: vi.fn(async () => ({
+          provider: { id: "minimax", authMode: "managed-login" },
+          auth: { tokenPresent: true },
+          modelSource: "token-plan",
+          warnings: [],
+        })),
+      } as never,
+      {
+        accountIdentityRefresher: vi.fn(async () => {
+          order.push("identity:start");
+          await new Promise<void>((resolve) => {
+            releaseIdentity = resolve;
+          });
+          return { name: "Profile Name", email: "user@example.com" };
+        }),
+        tokenPlanAccountStatusGetter: vi.fn(async () => {
+          order.push("quota:start");
+          await new Promise<void>((resolve) => {
+            releaseQuota = resolve;
+          });
+          return { quotaState: "available" as const };
+        }),
+      },
+    );
+
+    const pending = adapter.getAccountStatus("session-1", {
+      includeMembership: true,
+      forceRefresh: true,
+    });
+    await vi.waitFor(() => expect(order).toEqual(["identity:start", "quota:start"]));
+    releaseQuota();
+    releaseIdentity();
+    const account = await pending;
+    expect(account.identity).toEqual({ name: "Profile Name", email: "user@example.com" });
+    expect(account.tokenPlanQuotaState).toBe("available");
+  });
 });

@@ -1025,4 +1025,36 @@ describe("TuiModelPicker favorites", () => {
     expect(rendered).toContain("★ Favorites · 2");
     expect(rendered).not.toMatch(/Search: \S/u);
   });
+
+  it("guards + Add provider independently from Codex OAuth and respects hideProviderActions", () => {
+    const codexOnly = new TuiModelPicker(catalog(), vi.fn(), vi.fn(), {
+      codexOAuth: {
+        state: {
+          connected: false,
+          source: "none",
+          authenticated: false,
+        },
+        onSelect: vi.fn(),
+      },
+    });
+    const codexOnlyRendered = lines(codexOnly).join("\n");
+    expect(codexOnlyRendered).not.toContain("+ Add provider…");
+    expect(codexOnlyRendered).toContain("+ Connect OpenAI Codex…");
+
+    const hidden = new TuiModelPicker(catalog(), vi.fn(), vi.fn(), {
+      onAddProvider: vi.fn(),
+      codexOAuth: {
+        state: {
+          connected: false,
+          source: "none",
+          authenticated: false,
+        },
+        onSelect: vi.fn(),
+      },
+      hideProviderActions: true,
+    });
+    const hiddenRendered = lines(hidden).join("\n");
+    expect(hiddenRendered).not.toContain("+ Add provider…");
+    expect(hiddenRendered).not.toContain("+ Connect OpenAI Codex…");
+  });
 });
