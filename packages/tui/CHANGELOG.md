@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.4.10 · 2026-12-10
+
+- Publish all 0.4.9 upgrades and fixes (Pi 1.9.0, unified durable foreground execution across daemon and `--no-daemon`, mid-turn tool-cancel/abort fixes, and rewritten README/architecture docs) as 0.4.10 to keep existing release tags immutable; v0.4.9 did not publish after the updated root package description omitted the `Niwa Labs` substring checked by the release manifest test.
+- Include `by Niwa Labs` in the root package description; no runtime changes from 0.4.9.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.4.9 · 2026-12-10
 
 - Upgrade bundled Pi, Pi Durable, and Chord from 1.8.0 to 1.9.0, bringing updated provider adapters (including `google-interactions`), refreshed 45-provider model catalogs, `pi-codemode` discovery and ranking improvements, and durable/Chord stability fixes while retaining all local Ncode/MiniMax patches and omitting upstream Pi's Pi-only Google OAuth client credentials.

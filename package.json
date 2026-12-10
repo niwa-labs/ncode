@@ -1,9 +1,9 @@
 {
   "name": "@niwa-labs/ncode",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "private": true,
   "type": "module",
-  "description": "Local-first, durable coding agent and extended ACP runtime for terminal work and multi-agent orchestrators like Niwa.",
+  "description": "Local-first, durable coding agent and extended ACP runtime by Niwa Labs for terminal work and multi-agent orchestrators like Niwa.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/niwa-labs/ncode.git"
