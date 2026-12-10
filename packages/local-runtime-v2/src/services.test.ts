@@ -4089,7 +4089,7 @@ function defaultCompatibility(
       recover: vi.fn(async () => undefined),
       pollRecovery: vi.fn(async () => false),
       // No cascade in this fixture: `begin` declining keeps today's stop behaviour.
-      userStop: { begin: vi.fn(async () => undefined) },
+      userStop: { begin: vi.fn(() => undefined) },
     },
     conversation: {
       bind: async (service) => {
@@ -4839,5 +4839,105 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
         process.env.MCODE_FOREGROUND_EXECUTOR = previousExecutor;
       }
     }
+  });
+
+  it("wires rewindEditActiveTurn and Plan review-fallback failure reporting in createRuntimeServices", async () => {
+    const compatibility = defaultCompatibility();
+    mocked.turnSystem.inspection.activeTurn.mockResolvedValue({
+      turnId: "turn-foreign",
+      busyReason: "turn",
+      locallyOwned: false,
+      ownedByOtherRuntime: true,
+    });
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data/rewind-and-plan-fallback",
+      logger: noopLogger,
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility,
+      agentService: localAgentService,
+    });
+
+    const workflow = mocked.applicationOptions?.[
+      "conversationMutationWorkflow"
+    ] as {
+      rewindSession: (
+        ctx: unknown,
+        input: { id: string; userMessageId: string },
+      ) => Promise<unknown>;
+    };
+    await expect(
+      workflow.rewindSession(
+        {},
+        {
+          id: "session-foreign",
+          userMessageId: "msg-1",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      message:
+        "Rewind and Edit are unavailable while the Session is running in another NCode process",
+    });
+    expect(mocked.turnSystem.inspection.activeTurn).toHaveBeenCalledWith(
+      "session-foreign",
+    );
+
+    const normalExtensions = mocked.agentHostOptions?.["normalExtensions"] as
+      | readonly {
+          readonly id: string;
+          init(api: {
+            params: Record<string, unknown>;
+            registerTool?(...args: unknown[]): void;
+            on(event: string, handler: (...args: unknown[]) => unknown): void;
+          }): void;
+        }[]
+      | undefined;
+    const planExtension = normalExtensions?.find(
+      (ext) => ext.id === "plan-mode",
+    );
+    expect(planExtension).toBeDefined();
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    planExtension?.init({
+      params: {},
+      contributeSystemPrompt: vi.fn(),
+      registerTool: vi.fn(),
+      registerReminderProvider: vi.fn(),
+      on: (event, handler) => handlers.set(event, handler),
+    } as never);
+    mocked.sessionSystem.sessions.interactionMode.get.mockRejectedValueOnce(
+      new Error("plan mode store unavailable"),
+    );
+    const planCtx = {
+      sessionId: "session-plan",
+      turnId: "turn-plan",
+      plan: { canonicalPath: "/history/session-plan/artifacts/plan.md" },
+    };
+    await handlers.get("after_tool_call")?.(
+      {
+        toolCall: { name: "write" },
+        args: { file_path: "/history/session-plan/artifacts/plan.md" },
+        isError: false,
+      },
+      undefined,
+      planCtx,
+    );
+    await handlers.get("after_llm_call")?.(
+      {
+        message: {
+          stopReason: "stop",
+          content: [{ type: "text", text: "Plan ready." }],
+        },
+      },
+      planCtx,
+    );
+    await handlers.get("turn_end")?.({ reason: "completed" }, planCtx);
+
+    expect(compatibility.agentHost.executor.reportFailure).toHaveBeenCalledWith(
+      "plan-lifecycle",
+      "owner=plan;stage=review-fallback;error=plan mode store unavailable",
+    );
+    await services.close();
   });
 });

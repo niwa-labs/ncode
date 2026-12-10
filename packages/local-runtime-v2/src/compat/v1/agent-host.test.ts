@@ -71,7 +71,7 @@ describe("createV1AgentHostProductCapabilities", () => {
         buildSystem: vi.fn(),
         confirmBackgroundTaskReads: vi.fn(),
       },
-      attachments: { materialize: vi.fn() },
+      attachments: { materialize: vi.fn(), listSessionReadablePaths: vi.fn() },
       websiteDeploy,
       permissions: { decisions: { check: vi.fn() } },
       hooks: { beforeToolCall: vi.fn(), afterToolCall: vi.fn() },
@@ -165,6 +165,9 @@ describe("createV1AgentHostProductCapabilities", () => {
       "local-code-review",
     ]);
     expect(product.eventObserver).toBeDefined();
+    expect(product.sessionAssets?.listSessionReadablePaths).toBe(
+      hosted.attachments.listSessionReadablePaths,
+    );
     expect(product.terminalMemory).toBe(hosted.terminalMemory);
     expect(product).not.toHaveProperty("legacyHistory");
     expect(product).not.toHaveProperty("sessionSystem");

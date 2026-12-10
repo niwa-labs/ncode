@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RuntimeEventType } from '@mavis/agent-core/protocol';
+import { RespDataType } from '@mavis/agent-core/protocol/agent-message';
 import { createSessionSystemAgentProjection } from './agent-projection.js';
 
 function setup() {
@@ -141,5 +143,90 @@ describe('messages-rewound frames', () => {
     // The rewind covers the turn's assistant messages on both paths.
     expect(rewind).toHaveBeenCalledWith({ sessionId: 's1', messageIds: ['assistant-1'] });
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ kind: 'messages-rewound', data }));
+  });
+});
+
+describe('PTC mid-execution display persistence', () => {
+  it('persists PTC tool call chunks as display rows and ignores non-PTC chunks', async () => {
+    const upsert = vi.fn(async () => undefined);
+    const get = vi.fn(async () => undefined);
+    const projection = createSessionSystemAgentProjection({
+      messages: { upsert, get, listTurn: vi.fn(async () => []), rewind: vi.fn() },
+      stream: { write: vi.fn() },
+      conversationFacts: { handle: vi.fn(async () => undefined) },
+      nowMs: () => 100,
+    } as never);
+    const context = { sessionId: 's1', turnId: 't1', turnSequence: 1 };
+
+    await projection.messages.projectRuntimeEvent({
+      context,
+      event: {
+        type: RuntimeEventType.STREAM_RESP,
+        payload: {
+          stream_resp: JSON.stringify({
+            type: RespDataType.AgentMessageChunk,
+            agent_message_chunk: {
+              msg_id: 'msg-ptc-1',
+              tool_calls: [
+                {
+                  tool_call_id: 'call-outer',
+                  tool_name: 'run_code',
+                  tool_call_status: 1,
+                },
+                {
+                  tool_call_id: 'call-child',
+                  tool_name: 'bash',
+                  parent_tool_call_id: 'call-outer',
+                  tool_call_status: 2,
+                },
+              ],
+            },
+          }),
+        },
+      } as never,
+    });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 's1',
+        turnId: 't1',
+        message: expect.objectContaining({
+          msg_id: 'msg-ptc-1',
+          tool_calls: expect.arrayContaining([
+            expect.objectContaining({ tool_call_id: 'call-outer', tool_name: 'run_code' }),
+            expect.objectContaining({
+              tool_call_id: 'call-child',
+              parent_tool_call_id: 'call-outer',
+            }),
+          ]),
+        }),
+      }),
+      undefined,
+    );
+
+    upsert.mockClear();
+    await projection.messages.projectRuntimeEvent({
+      context,
+      event: {
+        type: RuntimeEventType.STREAM_RESP,
+        payload: {
+          stream_resp: JSON.stringify({
+            type: RespDataType.AgentMessageChunk,
+            agent_message_chunk: {
+              msg_id: 'msg-plain-1',
+              tool_calls: [
+                {
+                  tool_call_id: 'call-read',
+                  tool_name: 'read',
+                  tool_call_status: 1,
+                },
+              ],
+            },
+          }),
+        },
+      } as never,
+    });
+    expect(upsert).not.toHaveBeenCalled();
   });
 });

@@ -468,8 +468,7 @@ function steerActivationInput(
   return {
     sessionId: input.sessionId,
     input: input.input,
-    clientRequestId: clientRequestId ?? input.idempotencyKey,
-    ...(input.receiptAliases?.length ? { receiptAliases: input.receiptAliases } : {}),
+    ...activationReceipt(input, clientRequestId),
     provenance: input.provenance,
     ...(options.sessionClio ? { admittedQueryId: sessionClioSteeringQueryId(input) } : {}),
     ...(input.clientIntent ? { clientIntent: input.clientIntent } : {}),
@@ -483,6 +482,19 @@ function steerActivationInput(
     ...(input.requestedTurnId ? { requestedTurnId: input.requestedTurnId } : {}),
     delivery: activationDelivery(input),
     immediateSendBatch: input.immediateSendBatch,
+  };
+}
+
+/** Per-item aliases are only admitted alongside the durable producer receipt. */
+function activationReceipt(
+  input: SteerSessionInput,
+  clientRequestId: string | undefined,
+): Pick<TurnActivationSubmission, 'clientRequestId' | 'receiptAliases'> {
+  return {
+    clientRequestId: clientRequestId ?? input.idempotencyKey,
+    ...(clientRequestId && input.receiptAliases?.length
+      ? { receiptAliases: input.receiptAliases }
+      : {}),
   };
 }
 
@@ -707,8 +719,10 @@ function isForegroundSteerSend(clientIntent: string | undefined): boolean {
 function durableSteeringReceiptId(input: SteerSessionInput): string | undefined {
   // The wire-safe Turn pin carries the same at-most-once contract as the
   // in-process callback: a producer that constrains admission keeps receipts.
+  // Per-item receiptAliases also require a durable producer receipt.
   // The read-only probe rides the same receipts without ever reserving one.
   return input.preDelivery ||
+    Boolean(input.receiptAliases?.length) ||
     input.expectActiveTurnId !== undefined ||
     input.receiptLookupOnly
     ? steeringReceiptId(input)

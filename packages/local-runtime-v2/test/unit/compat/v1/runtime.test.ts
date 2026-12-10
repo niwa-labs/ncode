@@ -643,6 +643,55 @@ describe("v1 runtime compatibility seams", () => {
       "workspace_write",
     );
   });
+
+  it("reads promptSuggestion.enabled default-on via resolvePromptSuggestionEnabled and writes explicit updates", async () => {
+    let promptSuggestion: { enabled?: boolean } | undefined;
+    const updateConfig = vi.fn(async (body: { field?: string; set?: unknown }) => {
+      if (body.field === "promptSuggestion.enabled") {
+        promptSuggestion = { enabled: body.set as boolean };
+      }
+    });
+    const services = createCompatibility().createServiceCompatibility(
+      createdHost({
+        configGetter: () => ({ promptSuggestion }),
+        updateConfig,
+      }),
+      { dataDir: "/tmp/runtime" } as CreateLocalRuntimeHostOptions,
+    );
+
+    // Absent config matches Ncode's default-on runtime behavior in services.ts.
+    await expect(
+      services.peripherals.configuration.getPromptSuggestionEnabled?.(),
+    ).resolves.toBe(true);
+
+    promptSuggestion = {};
+    await expect(
+      services.peripherals.configuration.getPromptSuggestionEnabled?.(),
+    ).resolves.toBe(true);
+
+    await expect(
+      services.peripherals.configuration.setPromptSuggestionEnabled?.({
+        enabled: false,
+      }),
+    ).resolves.toBe(false);
+    expect(updateConfig).toHaveBeenCalledWith({
+      field: "promptSuggestion.enabled",
+      set: false,
+    });
+    await expect(
+      services.peripherals.configuration.getPromptSuggestionEnabled?.(),
+    ).resolves.toBe(false);
+
+    await expect(
+      services.peripherals.configuration.setPromptSuggestionEnabled?.({
+        enabled: true,
+      }),
+    ).resolves.toBe(true);
+    expect(updateConfig).toHaveBeenLastCalledWith({
+      field: "promptSuggestion.enabled",
+      set: true,
+    });
+  });
 });
 
 describe("v1 runtime compatibility adapters and cleanup", () => {

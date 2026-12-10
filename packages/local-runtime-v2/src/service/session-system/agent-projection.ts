@@ -17,7 +17,10 @@ import {
 } from './messages/compaction-context-usage.js';
 import type { DisplayMessageRecord, MessageRepository } from './messages/repo/contract.js';
 import { streamMessageOrigin, type MessageOriginProjectionOptions } from './messages/source.js';
-import { mergePtcDisplayToolCalls } from './messages/ptc/display-tool-calls.js';
+import {
+  mergePtcDisplayToolCalls,
+  ptcToolCallDisplayMessage,
+} from './messages/ptc/display-tool-calls.js';
 import { projectPtcSafetyDisplay } from './messages/ptc/safety-reconcile.js';
 import { describeRetractedInput, type RetractedGoalKickoff } from './messages/retracted-input.js';
 import type { QueryCollapseProjector } from './query-collapse-projector.js';
@@ -118,7 +121,8 @@ export function createSessionSystemAgentProjection(options: SessionSystemAgentPr
     },
     messages: {
       projectRuntimeEvent: async (input: SessionAgentProjectionInput) => {
-        const message = displayMessage(input.event);
+        const message =
+          displayMessage(input.event) ?? ptcToolCallDisplayMessage(streamResponseData(input.event));
         if (message && !isTerminalAssistantDisplayError(message)) {
           const queryKey = await queryKeyForTurn(options, input.context);
           const merged = await mergePtcDisplayToolCalls(

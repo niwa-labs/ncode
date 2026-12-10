@@ -284,6 +284,71 @@ describe('createSteerSessionService durable steering receipts (replay authority)
   });
 });
 
+describe('createSteerSessionService receiptAliases durable receipts', () => {
+  it('makes producer receipts durable and forwards aliases on active steer, release, and fresh activation', async () => {
+    const receipts = createReceipts();
+    const steerActiveTurn = vi.fn(async () => ({
+      status: 'delivery-closed' as const,
+      turnId: 'turn-1',
+    }));
+    const activation = {
+      execute: vi.fn(async () => ({
+        accepted: true as const,
+        turnId: 'turn-new',
+        acceptedAtMs: 1,
+        completion: new Promise(() => undefined),
+      })),
+    };
+    let activeTurnId: string | undefined = 'turn-1';
+    const service = createSteerSessionService({
+      turns: { activeTurnId: () => activeTurnId, steerActiveTurn },
+      activation,
+      receipts,
+    });
+
+    // Active steer with receiptAliases reserves & releases the durable producer receipt with aliases.
+    const refused = await service.steer(steerInput({ receiptAliases: ['bg:task-1', 'bg:task-2'] }));
+    expect(refused).toEqual({ delivered: false, reason: 'delivery-closed' });
+    expect(receipts.findSteeringReceipt).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      clientRequestId: 'steer:mcode-acp\u0000req-1',
+    });
+    expect(receipts.reserveSteeringReceipt).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      clientRequestId: 'steer:mcode-acp\u0000req-1',
+      turnId: 'turn-1',
+      receiptAliases: ['bg:task-1', 'bg:task-2'],
+    });
+    expect(receipts.releaseSteeringReceipt).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      clientRequestId: 'steer:mcode-acp\u0000req-1',
+      turnId: 'turn-1',
+      receiptAliases: ['bg:task-1', 'bg:task-2'],
+    });
+
+    // Fresh Turn activation carries the durable producer receipt alongside receiptAliases.
+    activeTurnId = undefined;
+    const activated = await service.steer(steerInput({ receiptAliases: ['bg:task-1'] }));
+    expect(activated).toMatchObject({ delivered: true, mode: 'activated', turnId: 'turn-new' });
+    expect(activation.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientRequestId: 'steer:mcode-acp\u0000req-1',
+        receiptAliases: ['bg:task-1'],
+      }),
+    );
+
+    // Empty receiptAliases without preDelivery/expectActiveTurnId/receiptLookupOnly omits aliases.
+    activation.execute.mockClear();
+    receipts.findSteeringReceipt.mockClear();
+    await service.steer(steerInput({ receiptAliases: [] }));
+    expect(receipts.findSteeringReceipt).not.toHaveBeenCalled();
+    expect(activation.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ clientRequestId: 'req-1' }),
+    );
+    expect(activation.execute.mock.calls[0]?.[0]).not.toHaveProperty('receiptAliases');
+  });
+});
+
 function receipt(turnId: string): TurnIngressReceipt {
   return {
     sessionId: 'session-1',
@@ -363,7 +428,10 @@ function harness(options: {
 
 function steerInput(
   extra: Partial<
-    Pick<SteerSessionInput, 'expectActiveTurnId' | 'receiptLookupOnly' | 'sessionId'>
+    Pick<
+      SteerSessionInput,
+      'expectActiveTurnId' | 'receiptLookupOnly' | 'sessionId' | 'receiptAliases'
+    >
   >,
 ): SteerSessionInput {
   return {

@@ -99,5 +99,31 @@ describe('Browser turn context cap 12 and escaping', () => {
     } as never);
     expect(blocked).toMatchObject({ block: true });
     expect((blocked as { reason: string }).reason).toContain('BROWSER_PTC_STOPPED');
+
+    // Before admission the Plugin alias (`mcp_browser`) is also blocked once the program stopped.
+    const blockedAlias = guard.beforeToolCall({
+      toolCall: { name: 'mcp_browser' } as never,
+      args: { action: 'inspect' },
+      parentToolCallId: 'ptc-call-1',
+    } as never);
+    expect(blockedAlias).toMatchObject({ block: true });
+    expect((blockedAlias as { reason: string }).reason).toContain('BROWSER_PTC_STOPPED');
+
+    // A failing `mcp_browser` imitation never poisons a fresh PTC program because afterToolCall
+    // trusts only `browser` / `browser_*`.
+    guard.afterToolCall({
+      toolCall: { name: 'mcp_browser' } as never,
+      args: { action: 'click' },
+      isError: true,
+      result: { details: { action: 'click', code: 'FAILED' } },
+      parentToolCallId: 'ptc-call-2',
+    } as never);
+    expect(
+      guard.beforeToolCall({
+        toolCall: { name: 'browser' } as never,
+        args: { action: 'inspect' },
+        parentToolCallId: 'ptc-call-2',
+      } as never),
+    ).toBeUndefined();
   });
 });

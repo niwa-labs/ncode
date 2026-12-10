@@ -185,8 +185,12 @@ function readParentToolCallId(input: unknown): string | undefined {
   return typeof id === 'string' && id.trim() ? id : undefined;
 }
 
+/**
+ * Before admission the Plugin alias (`mcp_browser`) is still the public name;
+ * afterToolCall sees the admitted target. Blocking an imitation is harmless.
+ */
 function isBrowserToolName(name: string): boolean {
-  return name === 'browser' || name.startsWith('browser_');
+  return name === 'browser' || name === 'mcp_browser' || name.startsWith('browser_');
 }
 function isLegacyBrowserFeatureEnable(
   input: Parameters<BrowserUseTurnToolSafetyGuard['beforeToolCall']>[0],
@@ -198,7 +202,8 @@ function isLegacyBrowserFeatureEnable(
 }
 
 function isTrustedBrowserToolCall(toolCall: { readonly name: string }): boolean {
-  if (!isBrowserToolName(toolCall.name)) return false;
+  const name = toolCall.name;
+  if (name !== 'browser' && !name.startsWith('browser_')) return false;
 
   // Runtime-native tools historically had no source marker. When a marker is
   // present, reject configured/MCP tools that merely imitate a Browser name.

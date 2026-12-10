@@ -4,6 +4,7 @@ import {
   getRuntimeRegion,
   isManagedRuntime,
   replaceLocalManagedMinimaxProvider,
+  resolvePromptSuggestionEnabled,
 } from "@mavis/config";
 import type {
   InternalTurnPromptReadRegistry,
@@ -848,6 +849,17 @@ function createPeripheralApplication(
         host.apiHost.getProcessLocalSandboxFilesystemMode(),
       setSandboxFilesystemMode: ({ mode }) =>
         host.apiHost.setProcessLocalSandboxFilesystemMode(mode),
+      getPromptSuggestionEnabled: async () =>
+        readPromptSuggestionEnabled(host.apiHost.configGetter()),
+      setPromptSuggestionEnabled: async ({ enabled }) => {
+        // The same validated, lock-protected writer as the Desktop setting; an
+        // explicit value then wins over every surface's default.
+        await host.apiHost.updateConfig({
+          field: "promptSuggestion.enabled",
+          set: enabled,
+        });
+        return readPromptSuggestionEnabled(host.apiHost.configGetter());
+      },
       getAdvisorEnabled: async () =>
         host.apiHost.configGetter().advisor?.enabled === true,
       setAdvisorEnabled: async ({ enabled }) => {
@@ -897,6 +909,15 @@ function createPeripheralApplication(
       },
     },
   };
+}
+
+function readPromptSuggestionEnabled(
+  config: ReturnType<CreatedLocalRuntimeHost["apiHost"]["configGetter"]>,
+): boolean {
+  const promptSuggestion = (
+    config as { readonly promptSuggestion?: { readonly enabled?: boolean } }
+  ).promptSuggestion;
+  return resolvePromptSuggestionEnabled(promptSuggestion?.enabled, undefined);
 }
 
 export interface BackgroundTaskNotificationReceiptReader {

@@ -77,9 +77,14 @@ export function createRuntimeBrowserUseComposition(
     // config) drives the screenshot encoding; unset keys fall back to the
     // strictest known provider limits inside parseRequestMediaConfig.
     getImageEncoding: () => {
-      const { image } = parseRequestMediaConfig(
-        options.compatibility.agentHost.preparation.configBuilder.config().requestMedia,
-      );
+      let requestMedia: unknown;
+      try {
+        requestMedia =
+          options.compatibility.agentHost.preparation.configBuilder.config().requestMedia;
+      } catch {
+        requestMedia = undefined;
+      }
+      const { image } = parseRequestMediaConfig(requestMedia);
       return {
         maxWidth: image.max_width,
         maxHeight: image.max_height,
