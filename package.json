@@ -1,6 +1,6 @@
 {
   "name": "@niwa-labs/ncode",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "private": true,
   "type": "module",
   "description": "Local-first, durable coding agent and extended ACP runtime by Niwa Labs for terminal work and multi-agent orchestrators like Niwa.",

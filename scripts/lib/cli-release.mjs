@@ -61,5 +61,7 @@ export const cliExternalModules = [
   '@silvia-odwyer/photon-node',
 ];
 
-export const cliReleaseTargets = ['ubuntu-latest', 'macos-latest'].flatMap(os =>
+// Hosted macOS runners are excluded from the release publish matrix; macOS
+// package installation is verified locally on Darwin (`pnpm verify --profile package`).
+export const cliReleaseTargets = ['ubuntu-latest'].flatMap(os =>
   ['22.19.0', '24.2.0', '25', '26'].map(node => ({ os, node })));

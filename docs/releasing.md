@@ -18,7 +18,9 @@ package manifests and entries in both TUI changelogs. Push a protected release
 tag matching that version, such as `v0.4.13` or `v0.4.13-rc.1`. The tag push
 starts `cli-release.yml`. The workflow checks the tag, version, and ancestry on
 `main`, builds the archive, and tests isolated installations across the Linux
-and macOS matrix.
+Node matrix (`ubuntu-latest`). Run the local archive verification below on
+macOS before tagging to cover Darwin package installation without waiting on
+hosted macOS runner queues.
 After every installation check passes, the publish job downloads the same
 `cli-package` artifact from the run, checks the archive name and SHA-256, and
 publishes that archive with provenance and public access. Stable versions use

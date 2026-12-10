@@ -508,6 +508,7 @@ test('Ncode package verification builds, installs and publishes the same archive
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(outputPath, 'utf8'),
     `tag=v${version}\narchive=ncode-${version}.tar.gz\nmatrix=${JSON.stringify({ include: cliReleaseTargets })}\n`);
+  assert.ok(cliReleaseTargets.length > 0 && cliReleaseTargets.every(target => target.os === 'ubuntu-latest'));
   assert.equal(readFileSync(envPath, 'utf8'), `MCODE_RELEASE_TAG=v${version}\n`);
   const mismatch = runMetadata('v999999.0.0');
   assert.equal(mismatch.status, 1);
