@@ -15,6 +15,26 @@ function installPreload(spec) {
   const config = JSON.parse(spec.startsWith('{') ? spec : readFileSync(spec, 'utf8'));
   const allowed = new URL(config.origin);
   const allowedPort = allowed.port || (allowed.protocol === 'https:' ? '443' : '80');
+  const allowedLoopbackPorts = new Set([allowedPort]);
+  const allowedOriginSet = new Set([allowed.origin]);
+  if (Array.isArray(config.extraAllowedOrigins)) {
+    for (const rawOrigin of config.extraAllowedOrigins) {
+      try {
+        const parsedOrigin = new URL(String(rawOrigin));
+        if (
+          parsedOrigin.hostname === '127.0.0.1' ||
+          parsedOrigin.hostname === 'localhost' ||
+          parsedOrigin.hostname === '[::1]'
+        ) {
+          const p = parsedOrigin.port || (parsedOrigin.protocol === 'https:' ? '443' : '80');
+          allowedLoopbackPorts.add(p);
+          allowedOriginSet.add(parsedOrigin.origin);
+        }
+      } catch {
+        // Ignore invalid origin entries.
+      }
+    }
+  }
   const allowLocalhost = config.allowLocalhost !== false;
   const auditLog = config.auditLog;
   const routes = Array.isArray(config.routes) ? config.routes : [];
@@ -54,11 +74,11 @@ function installPreload(spec) {
   }
 
   function isAllowedLoopback(url) {
-    if (url.origin === allowed.origin) return true;
+    if (allowedOriginSet.has(url.origin)) return true;
     if (!allowLocalhost || url.protocol !== allowed.protocol) return false;
     const port = url.port || (url.protocol === 'https:' ? '443' : '80');
     return (
-      port === allowedPort &&
+      allowedLoopbackPorts.has(port) &&
       (url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]')
     );
   }
@@ -144,7 +164,7 @@ function installPreload(spec) {
         host === allowed.hostname ||
         (allowLocalhost &&
           (host === undefined || host === '127.0.0.1' || host === 'localhost' || host === '::1'));
-      if (hostOk && port === allowedPort) {
+      if (hostOk && allowedLoopbackPorts.has(port)) {
         return Reflect.apply(originalConnect, this, args);
       }
       return deny(`tcp ${host ?? 'localhost'}:${port}`, 'socket');

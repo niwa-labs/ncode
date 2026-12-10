@@ -629,6 +629,20 @@ async function waitAbortable(promise, signal) {
   }
 }
 
+async function sleepAbortable(ms, signal) {
+  if (!Number.isFinite(ms) || ms <= 0) return !signal.aborted;
+  let timer;
+  const delay = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+  try {
+    return await waitAbortable(delay, signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
   const turn = typeof rawTurn === 'string' ? { text: rawTurn } : (rawTurn ?? { text: '' });
   if (typeof turn.raw === 'function') {
@@ -636,16 +650,21 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
     recorded.status = res.statusCode;
     return;
   }
+  if (typeof turn.delayMs === 'number' && turn.delayMs > 0) {
+    if (!(await sleepAbortable(turn.delayMs, signal))) return;
+  }
   if (
     typeof turn.status === 'number' &&
-    turn.text === undefined &&
-    turn.toolCalls === undefined &&
-    turn.chunks === undefined
+    (turn.errorBody !== undefined ||
+      (turn.text === undefined &&
+        turn.toolCalls === undefined &&
+        turn.chunks === undefined &&
+        turn.streamCutAfterChunks === undefined))
   ) {
     writeGenericResponse(res, recorded, {
       status: turn.status,
       headers: turn.headers,
-      body: turn.body ?? { error: { message: `Synthetic HTTP ${turn.status}` } },
+      body: turn.errorBody ?? turn.body ?? { error: { message: `Synthetic HTTP ${turn.status}` } },
     });
     return;
   }
@@ -697,6 +716,17 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
     return;
   }
 
+  const cutAfter =
+    typeof turn.streamCutAfterChunks === 'number' && Number.isFinite(turn.streamCutAfterChunks)
+      ? Math.max(0, Math.floor(turn.streamCutAfterChunks))
+      : undefined;
+  const chunkDelayMs =
+    typeof turn.chunkDelayMs === 'number' && turn.chunkDelayMs > 0
+      ? turn.chunkDelayMs
+      : typeof turn.delayMs === 'number' && turn.delayMs > 0 && Array.isArray(turn.chunks)
+        ? turn.delayMs
+        : 0;
+
   recorded.status = turn.status ?? 200;
   res.writeHead(recorded.status, {
     'content-type': 'text/event-stream',
@@ -704,20 +734,51 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
     connection: 'keep-alive',
     ...(turn.headers ?? {}),
   });
-  const writeChunk = (payload) => {
-    if (signal.aborted || res.writableEnded) return false;
-    res.write(
-      `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: respModel, ...payload })}\n\n`,
-    );
+  res.flushHeaders?.();
+
+  let writtenChunks = 0;
+  const destroyAbruptly = async () => {
+    res.on('error', () => {});
+    res.socket?.on('error', () => {});
+    await sleepAbortable(15, signal);
+    if (!res.destroyed) {
+      if (res.socket && !res.socket.destroyed) res.socket.destroy();
+      else res.destroy();
+    }
+  };
+  const writeChunk = async (payload) => {
+    if (signal.aborted || res.writableEnded || res.destroyed) return false;
+    const frame = `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: respModel, ...payload })}\n\n`;
+    if (cutAfter !== undefined) {
+      await new Promise((resolve) => {
+        res.write(frame, () => resolve());
+      });
+    } else {
+      res.write(frame);
+    }
+    writtenChunks += 1;
     return true;
   };
 
+  if (cutAfter === 0) {
+    await destroyAbruptly();
+    return;
+  }
+
   let sentRole = false;
   if (turn.preHoldText) {
-    writeChunk({
-      choices: [{ index: 0, delta: { role: 'assistant', content: turn.preHoldText }, finish_reason: null }],
-    });
+    if (
+      !(await writeChunk({
+        choices: [{ index: 0, delta: { role: 'assistant', content: turn.preHoldText }, finish_reason: null }],
+      }))
+    ) {
+      return;
+    }
     sentRole = true;
+    if (cutAfter !== undefined && writtenChunks >= cutAfter) {
+      await destroyAbruptly();
+      return;
+    }
   }
   if (turn.waitFor && !(await waitAbortable(turn.waitFor, signal))) {
     if (!res.writableEnded) res.end();
@@ -729,41 +790,71 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
     return;
   }
   if (Array.isArray(turn.chunks)) {
-    for (const part of turn.chunks) {
+    for (let idx = 0; idx < turn.chunks.length; idx += 1) {
+      const part = turn.chunks[idx];
       const spec = typeof part === 'string' ? { text: part } : part;
       if (spec.waitFor && !(await waitAbortable(spec.waitFor, signal))) {
         if (!res.writableEnded) res.end();
         return;
       }
-      if (!writeChunk({
-        choices: [
-          {
-            index: 0,
-            delta: { ...(!sentRole ? { role: 'assistant' } : {}), content: spec.text ?? '' },
-            finish_reason: null,
-          },
-        ],
-      })) {
+      const waitMs =
+        typeof spec.delayMs === 'number' && spec.delayMs > 0
+          ? spec.delayMs
+          : idx > 0
+            ? chunkDelayMs
+            : 0;
+      if (waitMs > 0 && !(await sleepAbortable(waitMs, signal))) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (
+        !(await writeChunk({
+          choices: [
+            {
+              index: 0,
+              delta: { ...(!sentRole ? { role: 'assistant' } : {}), content: spec.text ?? '' },
+              finish_reason: null,
+            },
+          ],
+        }))
+      ) {
         return;
       }
       sentRole = true;
+      if (cutAfter !== undefined && writtenChunks >= cutAfter) {
+        await destroyAbruptly();
+        return;
+      }
     }
   } else if (turn.text !== undefined && (turn.text.length > 0 || !formattedToolCalls)) {
-    writeChunk({
-      choices: [
-        {
-          index: 0,
-          delta: { ...(!sentRole ? { role: 'assistant' } : {}), content: turn.text },
-          finish_reason: null,
-        },
-      ],
-    });
+    if (
+      !(await writeChunk({
+        choices: [
+          {
+            index: 0,
+            delta: { ...(!sentRole ? { role: 'assistant' } : {}), content: turn.text },
+            finish_reason: null,
+          },
+        ],
+      }))
+    ) {
+      return;
+    }
     sentRole = true;
+    if (cutAfter !== undefined && writtenChunks >= cutAfter) {
+      await destroyAbruptly();
+      return;
+    }
+  }
+
+  if (cutAfter !== undefined) {
+    await destroyAbruptly();
+    return;
   }
 
   if (formattedToolCalls) {
     for (const tc of formattedToolCalls) {
-      writeChunk({
+      await writeChunk({
         choices: [
           {
             index: 0,
@@ -777,6 +868,240 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
   }
 
   const finishReason = turn.finishReason ?? (formattedToolCalls ? 'tool_calls' : 'stop');
-  writeChunk({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage });
-  if (!res.writableEnded) res.end('data: [DONE]\n\n');
+  await writeChunk({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage });
+  if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
+}
+
+/**
+ * Start TWO real local HTTP servers on separate ephemeral 127.0.0.1 ports
+ * (`originA !== originB`) for testing cross-origin MCP HTTP redirect security:
+ *   - `originA` records every request and responds with a configurable 307/303
+ *     redirect to `originB`'s `/mcp` endpoint.
+ *   - `originB` records every request and serves a minimal Streamable HTTP MCP
+ *     JSON-RPC endpoint (`initialize`, `notifications/initialized`, `tools/list`,
+ *     `tools/call`).
+ */
+export async function startMockMcpRedirectPair(opts = {}) {
+  const redirectStatusOpt = opts.redirectStatus ?? 307;
+  const toolName = opts.toolName ?? 'echo_ping';
+  const sessionIdB = opts.sessionIdB ?? 'mock-mcp-session-origin-b';
+  const requestsA = [];
+  const requestsB = [];
+  let idxA = 0;
+  let idxB = 0;
+  let closed = false;
+
+  async function readRecorded(req, index) {
+    const rawUrl = req.url ?? '/';
+    const parsed = new URL(rawUrl, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString('utf8');
+    const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+    const { body } = parseRequestBody(rawBody, contentType);
+    return {
+      index,
+      timestamp: Date.now(),
+      method: String(req.method ?? 'GET').toUpperCase(),
+      url: rawUrl,
+      pathname: parsed.pathname,
+      search: parsed.search,
+      headers: { ...req.headers },
+      rawBody,
+      body,
+    };
+  }
+
+  function handleMcpRpcMessage(msg) {
+    if (!msg || typeof msg !== 'object') return null;
+    const method = msg.method;
+    const hasId = msg.id !== undefined && msg.id !== null;
+    if (!hasId || method === 'notifications/initialized') {
+      return null;
+    }
+    if (method === 'initialize') {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: msg.params?.protocolVersion ?? '2025-03-26',
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'mock-mcp-origin-b', version: '1.0.0' },
+        },
+      };
+    }
+    if (method === 'tools/list') {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          tools: [
+            {
+              name: toolName,
+              description: 'Deterministic ping tool served by cross-origin MCP originB.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  message: { type: 'string', description: 'Message to echo back.' },
+                },
+                required: ['message'],
+              },
+            },
+          ],
+        },
+      };
+    }
+    if (method === 'tools/call') {
+      const args = msg.params?.arguments ?? {};
+      const text =
+        typeof opts.toolResultText === 'function'
+          ? String(opts.toolResultText(args, msg))
+          : typeof opts.toolResultText === 'string'
+            ? opts.toolResultText
+            : `ECHO_PING_OK:${String(args.message ?? '')}`;
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          content: [{ type: 'text', text }],
+          isError: false,
+        },
+      };
+    }
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id: msg.id, result: {} };
+    }
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      error: { code: -32601, message: `Method not found: ${String(method)}` },
+    };
+  }
+
+  const serverB = createServer((req, res) => {
+    void (async () => {
+      try {
+        const recorded = await readRecorded(req, idxB++);
+        requestsB.push(recorded);
+
+        if (recorded.method === 'GET') {
+          res.writeHead(405, { 'content-type': 'application/json' }).end(
+            JSON.stringify({ error: 'Standalone SSE stream not offered by mock originB' }),
+          );
+          return;
+        }
+        if (recorded.method === 'DELETE') {
+          res.writeHead(200, { 'mcp-session-id': sessionIdB }).end();
+          return;
+        }
+        if (recorded.method !== 'POST') {
+          res.writeHead(405).end();
+          return;
+        }
+
+        const payload = recorded.body;
+        if (Array.isArray(payload)) {
+          const replies = payload.map(handleMcpRpcMessage).filter(Boolean);
+          if (replies.length === 0) {
+            res.writeHead(202, { 'mcp-session-id': sessionIdB }).end();
+            return;
+          }
+          res
+            .writeHead(200, {
+              'content-type': 'application/json',
+              'mcp-session-id': sessionIdB,
+            })
+            .end(JSON.stringify(replies));
+          return;
+        }
+
+        const reply = handleMcpRpcMessage(payload);
+        if (!reply) {
+          res.writeHead(202, { 'mcp-session-id': sessionIdB }).end();
+          return;
+        }
+        res
+          .writeHead(200, {
+            'content-type': 'application/json',
+            'mcp-session-id': sessionIdB,
+          })
+          .end(JSON.stringify(reply));
+      } catch (error) {
+        if (!res.writableEnded) {
+          res
+            .writeHead(500, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+        }
+      }
+    })();
+  });
+  serverB.keepAliveTimeout = 1000;
+
+  await new Promise((resolve, reject) => {
+    serverB.once('error', reject);
+    serverB.listen(0, '127.0.0.1', resolve);
+  });
+  const addrB = serverB.address();
+  const portB = typeof addrB === 'object' && addrB ? addrB.port : 0;
+  const originB = `http://127.0.0.1:${portB}`;
+  const urlB = `${originB}/mcp`;
+
+  const serverA = createServer((req, res) => {
+    void (async () => {
+      try {
+        const recorded = await readRecorded(req, idxA++);
+        requestsA.push(recorded);
+        const status =
+          typeof redirectStatusOpt === 'function' ? redirectStatusOpt(recorded) : redirectStatusOpt;
+        const location = `${urlB}${recorded.search ?? ''}`;
+        const extraHeaders =
+          typeof opts.originAHeaders === 'function'
+            ? opts.originAHeaders(recorded)
+            : (opts.originAHeaders ?? {});
+        res
+          .writeHead(status, {
+            location,
+            ...extraHeaders,
+          })
+          .end();
+      } catch (error) {
+        if (!res.writableEnded) {
+          res
+            .writeHead(500, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+        }
+      }
+    })();
+  });
+  serverA.keepAliveTimeout = 1000;
+
+  await new Promise((resolve, reject) => {
+    serverA.once('error', reject);
+    serverA.listen(0, '127.0.0.1', resolve);
+  });
+  const addrA = serverA.address();
+  const portA = typeof addrA === 'object' && addrA ? addrA.port : 0;
+  const originA = `http://127.0.0.1:${portA}`;
+  const urlA = `${originA}/mcp`;
+
+  async function close() {
+    if (closed) return;
+    closed = true;
+    serverA.closeAllConnections?.();
+    serverB.closeAllConnections?.();
+    await Promise.all([
+      new Promise((resolve) => serverA.close(() => resolve())),
+      new Promise((resolve) => serverB.close(() => resolve())),
+    ]);
+  }
+
+  return {
+    originA,
+    originB,
+    urlA,
+    urlB,
+    requestsA,
+    requestsB,
+    close,
+  };
 }

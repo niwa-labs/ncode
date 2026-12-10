@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withoutProxyEnvironment } from '../../offline-environment.mjs';
 import { startFakeWorldServer } from './fake-world-server.mjs';
+import { readFlightEvents as readFlightEventsFromFile } from './flight-recorder.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const PRELOAD_URL = pathToFileURL(fileURLToPath(new URL('./preload.mjs', import.meta.url))).href;
@@ -140,6 +141,12 @@ export async function createWorld(t, opts = {}) {
 
   const server = await startFakeWorldServer();
   const auditLog = path.join(root, 'net.audit.log');
+  const flightRecorderPath =
+    opts.flightRecorder === true
+      ? path.join(root, 'flight-recorder.jsonl')
+      : typeof opts.flightRecorder === 'string' && opts.flightRecorder.trim()
+        ? path.resolve(opts.flightRecorder)
+        : null;
   const preloadConfigPath = path.join(root, 'world-preload.json');
   const preloadConfig = {
     origin: server.origin,
@@ -152,6 +159,7 @@ export async function createWorld(t, opts = {}) {
       ...DEFAULT_EXTRA_SOCKET_PREFIXES,
       ...(opts.extraSocketPrefixes ?? []),
     ],
+    extraAllowedOrigins: Array.isArray(opts.allowedOrigins) ? [...opts.allowedOrigins] : [],
     allowLocalhost: true,
   };
   writeFileSync(preloadConfigPath, `${JSON.stringify(preloadConfig, null, 2)}\n`, { mode: 0o600 });
@@ -191,6 +199,7 @@ export async function createWorld(t, opts = {}) {
     NODE_OPTIONS: `--import=${PRELOAD_URL}`,
     ...(explicitDataDir ? { MINIMAX_DATA_DIR: explicitDataDir, MAVIS_DATA_DIR: explicitDataDir } : {}),
     ...(profile ? { MINIMAX_PROFILE: profile } : {}),
+    ...(flightRecorderPath ? { NCODE_FLIGHT_RECORDER: flightRecorderPath } : {}),
   };
   if (opts.env) {
     for (const [key, value] of Object.entries(opts.env)) {
@@ -220,6 +229,18 @@ export async function createWorld(t, opts = {}) {
 
   function readData(rel) {
     return readFileSync(path.join(dataDir, rel), 'utf8');
+  }
+
+  function allowOrigin(origin) {
+    if (typeof origin !== 'string' || !origin.trim()) return;
+    if (!preloadConfig.extraAllowedOrigins.includes(origin)) {
+      preloadConfig.extraAllowedOrigins.push(origin);
+      writeFileSync(preloadConfigPath, `${JSON.stringify(preloadConfig, null, 2)}\n`, { mode: 0o600 });
+    }
+  }
+
+  function readFlightEvents() {
+    return flightRecorderPath ? readFlightEventsFromFile(flightRecorderPath) : [];
   }
 
   function hashData(rel) {
@@ -413,6 +434,15 @@ export async function createWorld(t, opts = {}) {
       `--- Broker Files ---`,
       listBrokerFiles().join('\n') || '(none)',
       '',
+      ...(flightRecorderPath
+        ? [
+            `--- Flight Recorder (${flightRecorderPath}) ---`,
+            existsSync(flightRecorderPath)
+              ? readFileSync(flightRecorderPath, 'utf8').slice(-8000)
+              : '(absent)',
+            '',
+          ]
+        : []),
       ...collectDaemonLogTails(home),
     ];
     writeFileSync(logFile, `${lines.join('\n')}\n`, 'utf8');
@@ -519,6 +549,7 @@ export async function createWorld(t, opts = {}) {
     socketPath,
     workspace,
     auditLog,
+    flightRecorderPath,
     preloadConfigPath,
     env,
     server,
@@ -531,6 +562,8 @@ export async function createWorld(t, opts = {}) {
     writeData,
     readData,
     hashData,
+    allowOrigin,
+    readFlightEvents,
     seedAuth,
     makeCanary,
     daemonStatus,
