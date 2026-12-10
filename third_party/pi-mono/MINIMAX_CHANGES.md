@@ -5,9 +5,13 @@ This directory vendors `pi-mono` as source so MiniMax can patch, validate, and s
 ## Import baseline
 
 - Upstream: `https://github.com/earendil-works/pi.git` (the pi monorepo; the 0.79.x baseline was published as `pi-mono.git`, both share history)
-- Ref: `refs/tags/v1.8.0`, commit `867444aa64f64a5dd69efe74a620530fa5fd37ea`
-- Imported at: 2026-12-04
-- Previous baseline: v1.6.0+, commit `780bf31fcaeb252fa9b68df3964c735eae75bde3`, imported 2026-11-22
+- Ref: `refs/tags/v1.9.0`, commit `1a6ac0bd5f435e21e35f1f9314ac24765664820d`
+- Imported at: 2026-12-10
+- Previous baseline: v1.8.0, commit `867444aa64f64a5dd69efe74a620530fa5fd37ea`, imported 2026-12-04
+
+## 2026-12-10 — Pi 1.9.0 rebaseline
+
+Rebased vendored `pi-mono` packages from `v1.8.0` (`867444aa64f64a5dd69efe74a620530fa5fd37ea`) to `v1.9.0` (`1a6ac0bd5f435e21e35f1f9314ac24765664820d`) via three-way merge, retaining all NCode/MiniMax provider/agent/tool patches and `workspace:*` links, wiring `notifyProviderError` into the new `google-interactions.ts` adapter, regenerating `packages/ai/src/providers/data/` (including `google-ai-ultra`), omitting upstream pi's Pi-only Google OAuth client literal from `packages/coding-agent/src/core/client-identity.ts` (reading optional `PI_GOOGLE_AI_ULTRA_CLIENT_ID`/`PI_GOOGLE_AI_ULTRA_CLIENT_SECRET` env vars instead), and omitting the standalone `packages/evals/lab/` benchmark fixture catalogs.
 
 ## 2026-12-04 — Pi 1.8.0 rebaseline
 

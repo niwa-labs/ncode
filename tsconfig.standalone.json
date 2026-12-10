@@ -139,6 +139,9 @@
       "@earendil-works/pi-codemode/declarations": [
         "./third_party/pi-mono/packages/codemode/src/declarations.ts"
       ],
+      "@earendil-works/pi-codemode/discovery": [
+        "./third_party/pi-mono/packages/codemode/src/discovery.ts"
+      ],
       "@earendil-works/pi-codemode/portable": [
         "./third_party/pi-mono/packages/codemode/src/portable.ts"
       ],

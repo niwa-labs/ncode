@@ -45,7 +45,11 @@
         "third_party/pi-mono/packages/ai/test/tool-argument-unsafe-integer.test.ts",
         "third_party/pi-mono/packages/ai/test/bedrock-proxy-credentials.test.ts",
         "third_party/pi-mono/packages/ai/test/google-stop-reason-continuation.test.ts",
-        "third_party/pi-mono/packages/ai/test/openai-responses-input-transformations.test.ts"
+        "third_party/pi-mono/packages/ai/test/openai-responses-input-transformations.test.ts",
+        "third_party/pi-mono/packages/ai/test/google-ai-ultra-oauth.test.ts",
+        "third_party/pi-mono/packages/ai/test/google-interactions-errors.test.ts",
+        "third_party/pi-mono/packages/ai/test/google-interactions-replay.test.ts",
+        "third_party/pi-mono/packages/ai/test/google-interactions.test.ts"
       ]
     },
     "tui": {
@@ -70,7 +74,9 @@
         "third_party/pi-mono/packages/codemode/test/deterministic.test.ts",
         "third_party/pi-mono/packages/codemode/test/portable.test.ts",
         "third_party/pi-mono/packages/codemode/test/sandbox.test.ts",
-        "third_party/pi-mono/packages/codemode/test/source.test.ts"
+        "third_party/pi-mono/packages/codemode/test/source.test.ts",
+        "third_party/pi-mono/packages/codemode/test/discovery.test.ts",
+        "third_party/pi-mono/packages/codemode/test/ranking.test.ts"
       ]
     },
     "mcp": {
@@ -310,7 +316,9 @@
         "third_party/chord/test/store/read-index.test.ts",
         "third_party/chord/test/store/shared-read.test.ts",
         "third_party/chord/test/store/window-rows.test.ts",
-        "third_party/chord/test/store/window.test.ts"
+        "third_party/chord/test/store/window.test.ts",
+        "third_party/chord/test/host/member-demand.test.ts",
+        "third_party/chord/test/state/first-outcomes.test.ts"
       ]
     },
     "pi-durable": {
@@ -385,7 +393,6 @@
         "third_party/pi-durable/test/indexeddb-storage.test.ts",
         "third_party/pi-durable/test/jsonl-storage.test.ts",
         "third_party/pi-durable/test/memory-storage.test.ts",
-        "third_party/pi-durable/test/search.test.ts",
         "third_party/pi-durable/test/session-adoption.test.ts",
         "third_party/pi-durable/test/session-cached-storage.test.ts",
         "third_party/pi-durable/test/session-checkpoints-migrations.test.ts",
@@ -450,7 +457,7 @@
       ]
     }
   },
-  "pin": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+  "pin": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
   "inventory": {
     "comment": "Frozen upstream test corpus at the vendored pin (reproducible test corpus freeze, plan :673). Every file in `files` must be selected in `suites` or covered by exactly one `exclusions` prefix (longest prefix wins; an exact path is a valid prefix). The gate fails closed on drift: a test file on disk missing from this freeze (new upstream test after a vendor rebaseline), a frozen file missing from disk, or a frozen file that is neither selected nor excluded all fail the gate. `pin` is machine-checked against every vendored root that carries .minimax-vendor.json.",
     "files": [
@@ -522,6 +529,7 @@
       "third_party/chord/test/host/list-model.test.ts",
       "third_party/chord/test/host/list-ops.test.ts",
       "third_party/chord/test/host/list.test.ts",
+      "third_party/chord/test/host/member-demand.test.ts",
       "third_party/chord/test/host/member-reads.test.ts",
       "third_party/chord/test/host/members.test.ts",
       "third_party/chord/test/host/named-query.test.ts",
@@ -621,6 +629,7 @@
       "third_party/chord/test/node/plugins/stack.test.ts",
       "third_party/chord/test/node/plugins/testing.test.ts",
       "third_party/chord/test/node/plugins/watcher.test.ts",
+      "third_party/chord/test/node/plugins/win32-paths.test.ts",
       "third_party/chord/test/node/react/hooks.test.ts",
       "third_party/chord/test/node/react/stores.test.ts",
       "third_party/chord/test/node/reload/base.test.ts",
@@ -632,6 +641,7 @@
       "third_party/chord/test/node/reload/rollout.test.ts",
       "third_party/chord/test/node/reload/web.test.ts",
       "third_party/chord/test/node/surfaces/base-process.test.ts",
+      "third_party/chord/test/node/surfaces/build-memo.test.ts",
       "third_party/chord/test/node/surfaces/bundle.test.ts",
       "third_party/chord/test/node/surfaces/node-base.test.ts",
       "third_party/chord/test/node/surfaces/published.test.ts",
@@ -685,6 +695,7 @@
       "third_party/chord/test/state/batch.test.ts",
       "third_party/chord/test/state/dependents.test.ts",
       "third_party/chord/test/state/derive.test.ts",
+      "third_party/chord/test/state/first-outcomes.test.ts",
       "third_party/chord/test/state/follow.test.ts",
       "third_party/chord/test/state/framed.test.ts",
       "third_party/chord/test/state/native-source.test.ts",
@@ -850,7 +861,6 @@
       "third_party/pi-durable/test/jsonl-storage.test.ts",
       "third_party/pi-durable/test/memory-storage.test.ts",
       "third_party/pi-durable/test/provider-session-cache-e2e.test.ts",
-      "third_party/pi-durable/test/search.test.ts",
       "third_party/pi-durable/test/session-adoption.test.ts",
       "third_party/pi-durable/test/session-cached-storage.test.ts",
       "third_party/pi-durable/test/session-checkpoints-migrations.test.ts",
@@ -955,6 +965,10 @@
       "third_party/pi-mono/packages/ai/test/github-copilot-anthropic.test.ts",
       "third_party/pi-mono/packages/ai/test/github-copilot-oauth.test.ts",
       "third_party/pi-mono/packages/ai/test/github-copilot-request-size-overflow.test.ts",
+      "third_party/pi-mono/packages/ai/test/google-ai-ultra-oauth.test.ts",
+      "third_party/pi-mono/packages/ai/test/google-interactions-errors.test.ts",
+      "third_party/pi-mono/packages/ai/test/google-interactions-replay.test.ts",
+      "third_party/pi-mono/packages/ai/test/google-interactions.test.ts",
       "third_party/pi-mono/packages/ai/test/google-raw-stop-reason.test.ts",
       "third_party/pi-mono/packages/ai/test/google-shared-convert-tools.test.ts",
       "third_party/pi-mono/packages/ai/test/google-shared-gemini3-unsigned-tool-call.test.ts",
@@ -1096,7 +1110,9 @@
       "third_party/pi-mono/packages/ai/test/zen.test.ts",
       "third_party/pi-mono/packages/codemode/test/declarations.test.ts",
       "third_party/pi-mono/packages/codemode/test/deterministic.test.ts",
+      "third_party/pi-mono/packages/codemode/test/discovery.test.ts",
       "third_party/pi-mono/packages/codemode/test/portable.test.ts",
+      "third_party/pi-mono/packages/codemode/test/ranking.test.ts",
       "third_party/pi-mono/packages/codemode/test/sandbox.test.ts",
       "third_party/pi-mono/packages/codemode/test/source.test.ts",
       "third_party/pi-mono/packages/codemode/test/worker-lifetime.test.ts",
@@ -1230,6 +1246,7 @@
       "third_party/pi-mono/packages/coding-agent/test/keybindings-migration.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/keybindings.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/llama-extension.test.ts",
+      "third_party/pi-mono/packages/coding-agent/test/llama-model-kind.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/llama-ui.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/login-dialog-device-code.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/management-http.test.ts",
@@ -1470,7 +1487,6 @@
       "third_party/pi-mono/packages/coding-agent/test/tool-execution-component.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/tool-renderer-examples.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/tool-result-images.test.ts",
-      "third_party/pi-mono/packages/coding-agent/test/tool-search.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/tool-system-prompt-contributions.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/tools-manager.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/tools.test.ts",

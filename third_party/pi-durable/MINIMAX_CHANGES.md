@@ -12,10 +12,14 @@ Upstream is never upgraded without a deliberate rebase. Do not bump the pin, cop
 ## Import baseline
 
 - Upstream: `https://github.com/earendil-works/pi.git`
-- Ref: `refs/tags/v1.8.0`
-- Commit: `867444aa64f64a5dd69efe74a620530fa5fd37ea`
-- Imported at: 2026-12-04
-- Previous baseline: v1.6.0+, commit `780bf31fcaeb252fa9b68df3964c735eae75bde3`, imported 2026-11-22
+- Ref: `refs/tags/v1.9.0`
+- Commit: `1a6ac0bd5f435e21e35f1f9314ac24765664820d`
+- Imported at: 2026-12-10
+- Previous baseline: v1.8.0, commit `867444aa64f64a5dd69efe74a620530fa5fd37ea`, imported 2026-12-04
+
+## 2026-12-10 — Pi 1.9.0 runtime and Chord rebaseline
+
+Rebased both packages from `v1.8.0` (`867444aa64f64a5dd69efe74a620530fa5fd37ea`) to `v1.9.0` (`1a6ac0bd5f435e21e35f1f9314ac24765664820d`) via three-way merge, retaining workspace dependency links, foreground host seams (`afterTools`, `resolveMissingTool`), Chord standalone DOM references, and SQLite STAT4 test guards.
 
 ## 2026-12-04 — Pi 1.8.0 runtime and Chord rebaseline
 

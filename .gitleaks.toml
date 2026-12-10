@@ -140,12 +140,18 @@ regexes = [
   '''^qwen\-token\-plan\-cn\.json":"43066b96f8780a88850d11d3093f667bdcfd2a03baefb7cacf42b2316c1e5d46"$''',
   '''^qwen\-token\-plan\-cn\.json":"80824536f0c3cd83ab27424df2d664738cbe3f971b4e568a625432288fa53229"$''',
   '''^qwen\-token\-plan\-cn\.json":"e0baa915644eea7b2c59c525a1660465e55bea51577ff9cc2e0863ad46b70328"$''',
+  '''^qwen\-token\-plan\-cn\.json":"72b99a9a937e6bf1c48ce21bab419babe33cd6c9078deda58c20065a3a480c2e"$''',
+  '''^qwen\-token\-plan\-cn\.json":"89fc0317a5c65a78d71e5d2321b41a5cce343dd7ddd70e0d93776a4fe2647c70"$''',
   '''^qwen\-token\-plan\.json":"0630bf7fea9d8579c7ac990e32c40c3685f9db20b6dbfaf745b361fe5203113c"$''',
   '''^qwen\-token\-plan\.json":"600e61f7dfad9833ea1c2c31018d2bd544297ad3158b96953c8a70f9ed6ec693"$''',
   '''^qwen\-token\-plan\.json":"72b99a9a937e6bf1c48ce21bab419babe33cd6c9078deda58c20065a3a480c2e"$''',
+  '''^qwen\-token\-plan\.json":"784b184d94a9e74213a1e9d21820e5c4f565745f79064adb8f8858061201ae7c"$''',
   '''^xiaomi\-token\-plan\-ams\.json":"34fe47b0a79fec7843a01d542cb64b736e651a3e6691cc851183e5ce3eae0118"$''',
+  '''^xiaomi\-token\-plan\-ams\.json":"6e53de9a0b64ed5950dfe0a2026259775f35a9f2ec7a549b2a57080aa16334a2"$''',
   '''^xiaomi\-token\-plan\-cn\.json":"e69f9704b450dbb34b6db61a7b224dab5e5a91a39af3e505ecca4db8bfdc04f0"$''',
+  '''^xiaomi\-token\-plan\-cn\.json":"509020570ebd48a65085756a5746cf200edc1ed784682b86b6ebe01d49e57ebd"$''',
   '''^xiaomi\-token\-plan\-sgp\.json":"fd28cc293208617127ff888873772b7b52160538caa07ca3af641f3208d3ad20"$''',
+  '''^xiaomi\-token\-plan\-sgp\.json":"909483a3a90e3c712e9a677d109e3cb6868aef4fa90a28ceb215935d4dbbd860"$''',
 ]
 
 [[rules.allowlists]]

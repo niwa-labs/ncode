@@ -5,18 +5,18 @@
   "upstream": {
     "type": "git",
     "url": "https://github.com/earendil-works/pi.git",
-    "ref": "refs/tags/v1.8.0",
-    "commit": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
-    "commitSubject": "chore(release): 1.8.0",
-    "baseTag": "v1.8.0",
+    "ref": "refs/tags/v1.9.0",
+    "commit": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
+    "commitSubject": "chore(release): 1.9.0",
+    "baseTag": "v1.9.0",
     "previousBaseline": {
       "url": "https://github.com/earendil-works/pi.git",
-      "ref": "refs/heads/main",
-      "commit": "780bf31fcaeb252fa9b68df3964c735eae75bde3",
-      "importedAt": "2026-11-22"
+      "ref": "refs/tags/v1.8.0",
+      "commit": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+      "importedAt": "2026-12-03"
     }
   },
-  "importedAt": "2026-12-03",
+  "importedAt": "2026-12-10",
   "strategy": "source-vendor",
   "localChangeLog": "MINIMAX_CHANGES.md",
   "policy": "../AGENTS.md"
