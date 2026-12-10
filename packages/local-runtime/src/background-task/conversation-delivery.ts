@@ -16,9 +16,26 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
   conversation: RuntimeConversation;
   ownerSessionId: string;
   tasks: readonly BackgroundTask[];
+  /** Unfiltered batch tasks for retry-stable idempotency keys; defaults to `tasks`. */
+  batchTasks?: readonly BackgroundTask[];
   observedTerminalCount: number;
-}): Promise<'delivered' | 'busy' | 'failed' | 'deferred'> {
-  const { host, conversation, ownerSessionId, tasks, observedTerminalCount } = input;
+  holdAtAdmission?: (admission: {
+    readonly mode: 'activated' | 'steered';
+    readonly turnId: string;
+  }) => 'busy' | 'skipped' | undefined;
+}): Promise<'delivered' | 'busy' | 'skipped' | 'failed' | 'deferred'> {
+  const {
+    host,
+    conversation,
+    ownerSessionId,
+    tasks,
+    batchTasks,
+    observedTerminalCount,
+    holdAtAdmission,
+  } = input;
+  const keyTasks = batchTasks ?? tasks;
+  let held: 'busy' | 'skipped' | undefined;
+  let burstDeferred = false;
   try {
     const requestedTurnId = makeId('turn_task_delivery');
     // Owner override of verdict 09 §3.1 (2026-11-06): the wake envelope carries
@@ -31,23 +48,26 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
       ...buildBackgroundTaskDeliveryInput({
         ownerSessionId,
         tasks,
+        batchTasks: keyTasks,
         observedTerminalCount,
         requestedTurnId,
         outputs,
       }),
-      // §3.3 item 3: the burst budget gates NEW autonomous activations only.
-      // The authoritative admission mode arrives here before anything is
-      // delivered, so a delivery that would JOIN an already-active owner Turn
-      // is never rate-limited (batch bounds + the retry-stable idempotency key
-      // bound it instead), and a delivery that would WAKE an idle session
-      // consumes the 3/60s storm guard exactly once. Throwing inside `accept`
-      // rejects the admission before delivery — the same rejection path
-      // `task_append` uses — and the scheduler trails the batch to the
-      // window's release.
+      // Compose final-admission user-stop checks with the autonomous-activation
+      // burst budget (§3.3 item 3). User-stop hold runs first so a withheld
+      // delivery never consumes a burst slot; then only `mode === 'activated'`
+      // consumes the 3/60s storm guard, while joining an already-active owner
+      // Turn is never rate-limited. Throwing inside `accept` rejects the
+      // admission before delivery — the same rejection path `task_append` uses.
       preDelivery: {
-        accept: ({ mode }) => {
-          if (mode !== 'activated') return;
+        accept: (admission) => {
+          if (holdAtAdmission) {
+            held = holdAtAdmission(admission);
+            if (held) throw new BackgroundDeliveryWithheldError(held);
+          }
+          if (admission.mode !== 'activated') return;
           if (reserveActivationTurn(host, ownerSessionId) === undefined) {
+            burstDeferred = true;
             throw new LocalBackgroundDeliveryBurstDeferredError();
           }
         },
@@ -59,6 +79,11 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
       producer: 'Local background task delivery',
       ...(host.matrixLogger ? { matrixLogger: host.matrixLogger } : {}),
     });
+    // A fail-closed activated ingress can resolve after its pre-delivery hook
+    // withdrew the message, with a completion that later rejects. Observe it
+    // before returning the held/deferred result so that rejection never leaks.
+    if (held) return held;
+    if (burstDeferred) return 'deferred';
     try {
       host.metricsClient?.counter('background_task_delivery_admitted_total', 1, {
         mode: steered.mode,
@@ -68,12 +93,15 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
     }
     return 'delivered';
   } catch (error) {
-    if (error instanceof LocalBackgroundDeliveryBurstDeferredError) return 'deferred';
+    if (held) return held;
+    if (burstDeferred || error instanceof LocalBackgroundDeliveryBurstDeferredError) {
+      return 'deferred';
+    }
     if (error instanceof ConversationTurnRejectedError) return 'busy';
     try {
       host.matrixLogger?.warn(
-        { sessionId: ownerSessionId, turnId: batchDeliveryIdentity(tasks) },
-        `Local background task delivery failed for ${tasks
+        { sessionId: ownerSessionId, turnId: batchDeliveryIdentity(keyTasks) },
+        `Local background task delivery failed for ${keyTasks
           .map((task) => task.taskId)
           .join(', ')}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -81,6 +109,14 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
       // Diagnostic failures must not change the transport result or abandon retries.
     }
     return 'failed';
+  }
+}
+
+class BackgroundDeliveryWithheldError extends Error {
+  override readonly name = 'AbortError';
+
+  constructor(readonly result: 'busy' | 'skipped') {
+    super('Background task delivery was withheld at final admission');
   }
 }
 
@@ -111,6 +147,8 @@ export function backgroundTaskNotificationReceiptId(taskId: string): string {
 export function buildBackgroundTaskDeliveryInput(input: {
   ownerSessionId: string;
   tasks: readonly BackgroundTask[];
+  /** Unfiltered batch tasks for retry-stable idempotency keys; defaults to `tasks`. */
+  batchTasks?: readonly BackgroundTask[];
   observedTerminalCount: number;
   requestedTurnId: string;
   /** Result bodies keyed by taskId; the batch byte bounds still measure the metadata envelope only. */
@@ -121,7 +159,7 @@ export function buildBackgroundTaskDeliveryInput(input: {
     source: 'background-task',
     requestedTurnId: input.requestedTurnId,
     producerId: 'background-task-delivery',
-    idempotencyKey: batchDeliveryIdentity(input.tasks),
+    idempotencyKey: batchDeliveryIdentity(input.batchTasks ?? input.tasks),
     receiptAliases: input.tasks.map((task) => backgroundTaskNotificationReceiptId(task.taskId)),
     message: {
       content: buildBackgroundTaskDeliveryPrompt(input.tasks, input.outputs),

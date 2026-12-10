@@ -129,6 +129,13 @@ export function buildLocalNativeRuntimeTools(input: {
   bashAdapter?: LocalBashAdapter;
   sandboxOperationsFactory?: LocalSandboxBashOperationsFactory;
   authContext?: LocalRuntimeAuthContext;
+  /** Live host auth read per request; preferred over the `authContext` snapshot. */
+  authContextGetter?: () => LocalRuntimeAuthContext | undefined;
+  /** Host recovery for a rejected managed access token; enables one retry after a 401. */
+  authContextInvalidator?: (
+    rejectedAccessToken?: string,
+    loginEpoch?: string,
+  ) => void | Promise<void>;
   routingContextGetter?: () => LocalRuntimeRoutingContext | undefined;
   fetchImpl?: typeof fetch;
   webFetchAdapter?: LocalWebFetchAdapter;
@@ -225,14 +232,14 @@ export function buildLocalNativeRuntimeTools(input: {
         // reads the same flag live per launch: toggling the guard takes effect
         // on the next command, and only an explicit `false` stops shadowing `rm`.
         //
-        // Scoped exactly like the permission verdict: a sub-agent Session keeps
-        // the shim even when the main window disabled the guard. Without this
-        // the two layers would disagree — the permission layer would allow the
-        // delete and PATH would still route `rm` into the trash.
+        // Scoped exactly like the permission verdict: a sub-agent Session (or an
+        // unidentified origin) keeps the shim even when the main window disabled
+        // the guard. Without this the two layers would disagree — the permission
+        // layer would allow the delete and PATH would still route `rm` into the trash.
         () =>
-          input.sessionKind !== undefined &&
-          input.sessionKind !== 'task' &&
-          getConfig().permission?.dangerousCommandGateEnabled !== false,
+          input.sessionKind === undefined ||
+          input.sessionKind === 'task' ||
+          (input.configGetter ?? getConfig)().permission?.dangerousCommandGateEnabled !== false,
       ),
       webFetchAdapter,
       webSearchAdapter,
@@ -379,6 +386,10 @@ export async function buildLocalTurnToolSources(
     bashAdapter: input.bashAdapter,
     sandboxOperationsFactory: input.sandboxOperationsFactory,
     authContext: input.authContext,
+    ...(input.authContextGetter ? { authContextGetter: input.authContextGetter } : {}),
+    ...(input.authContextInvalidator
+      ? { authContextInvalidator: input.authContextInvalidator }
+      : {}),
     routingContextGetter: input.routingContextGetter,
     fetchImpl: input.fetchImpl,
     webSearchEnabled: input.nativeWebSearchEnabled === true,

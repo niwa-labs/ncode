@@ -7,7 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { LocalTaskRunnerHostWithSessionLookup } from '../../src/api/local-task-host.js';
 import { logger } from '../../src/common/logger.js';
-import { startLocalBackgroundTaskDeliveryTurn } from '../../src/background-task/delivery.js';
+import {
+  closeLocalBackgroundTaskDelivery,
+  scheduleLocalBackgroundTaskDelivery,
+  startLocalBackgroundTaskDeliveryTurn,
+} from '../../src/background-task/delivery.js';
 import type { BackgroundTask, BackgroundTaskStatus } from '../../src/background-task/domain.js';
 import { admitBackgroundTask } from '../../src/background-task/lifecycle.js';
 import { stopSessionBackgroundWork } from '../../src/background-task/session-cascade.js';
@@ -130,6 +134,171 @@ describe('user stop cascade: delivery recheck', () => {
     await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'late')).resolves.toBe(
       'delivered',
     );
+  });
+
+  it('holds a window opened after the delivery recheck inside preDelivery.accept with AbortError', async () => {
+    const fixture = harness([terminalTask('late')]);
+    let window: ReturnType<typeof openUserStopWindow> | undefined;
+    let caughtError: unknown;
+    fixture.steer.mockImplementation(async (input: {
+      preDelivery?: { accept: (admission: { mode: 'activated' | 'steered'; turnId: string }) => void };
+    }) => {
+      window = openUserStopWindow(fixture.host, OWNER, 1_000);
+      try {
+        input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-admission' });
+      } catch (error) {
+        caughtError = error;
+        throw error;
+      }
+      return { delivered: true, mode: 'activated', turnId: 'turn-admission' };
+    });
+
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'late')).resolves.toBe('busy');
+    expect(caughtError).toBeInstanceOf(Error);
+    expect((caughtError as Error).name).toBe('AbortError');
+    expect(fixture.metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
+      reason: 'user_stop_window_admission',
+    });
+    window!.close();
+  });
+
+  it('skips when all named tasks are suppressed at final admission and observes fail-closed completions', async () => {
+    const fixture = harness([terminalTask('target')]);
+    const warn = vi.fn();
+    (fixture.host as { matrixLogger?: { warn: typeof warn } }).matrixLogger = { warn };
+    let rejectCompletion!: (error: Error) => void;
+    const completion = new Promise<never>((_resolve, reject) => {
+      rejectCompletion = reject;
+    });
+    void completion.catch(() => undefined);
+
+    fixture.steer.mockImplementation(async (input: {
+      preDelivery?: { accept: (admission: { mode: 'activated' | 'steered'; turnId: string }) => void };
+    }) => {
+      const window = openUserStopWindow(fixture.host, OWNER, 1_000);
+      window.registerTargets(['target']);
+      window.close();
+      try {
+        input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-fail-closed' });
+      } catch {
+        // Simulate a fail-closed activated ingress that still resolves after preDelivery withdrew.
+        return { delivered: true, mode: 'activated', turnId: 'turn-fail-closed', completion };
+      }
+      throw new Error('Expected preDelivery to withhold suppressed task');
+    });
+
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'target')).resolves.toBe(
+      'skipped',
+    );
+    expect(fixture.metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
+      reason: 'user_stop_target_admission',
+    });
+    expect(fixture.metrics).not.toHaveBeenCalledWith(
+      'background_task_delivery_admitted_total',
+      expect.anything(),
+      expect.anything(),
+    );
+
+    rejectCompletion(new Error('lost activated delivery ownership'));
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        { sessionId: OWNER, turnId: 'turn-fail-closed' },
+        expect.stringContaining('lost activated delivery ownership'),
+      ),
+    );
+  });
+
+  it('does not consume the activation burst budget when userStopAdmissionHold withholds a delivery', async () => {
+    const fixture = harness([
+      terminalTask('held-first'),
+      terminalTask('wake-1'),
+      terminalTask('wake-2'),
+      terminalTask('wake-3'),
+      terminalTask('wake-4'),
+    ]);
+    let holdOnce = true;
+    fixture.steer.mockImplementation(async (input: {
+      preDelivery?: { accept: (admission: { mode: 'activated' | 'steered'; turnId: string }) => void };
+    }) => {
+      let window: ReturnType<typeof openUserStopWindow> | undefined;
+      if (holdOnce) {
+        holdOnce = false;
+        window = openUserStopWindow(fixture.host, OWNER, 1_000);
+      }
+      try {
+        input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-burst' });
+      } finally {
+        window?.close();
+      }
+      return {
+        delivered: true,
+        mode: 'activated',
+        turnId: 'turn-burst',
+        completion: Promise.resolve({ status: 'completed' }),
+      };
+    });
+
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'held-first')).resolves.toBe(
+      'busy',
+    );
+    // All 3 burst slots for the 60s window remain intact after the held attempt.
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'wake-1')).resolves.toBe(
+      'delivered',
+    );
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'wake-2')).resolves.toBe(
+      'delivered',
+    );
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'wake-3')).resolves.toBe(
+      'delivered',
+    );
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'wake-4')).resolves.toBe(
+      'deferred',
+    );
+  });
+
+  it('retries a partially suppressed batch with the same generation-aware idempotencyKey and only remaining tasks', async () => {
+    vi.useFakeTimers();
+    const target = { ...terminalTask('target'), metadata: { subTurnId: 'sub-1' } };
+    const remaining = { ...terminalTask('remaining'), metadata: { subTurnId: 'sub-2' } };
+    const fixture = harness([target, remaining]);
+    let attempts = 0;
+    fixture.steer.mockImplementation(async (input: {
+      idempotencyKey?: string;
+      message: { content: string; origin: { taskIds: string[] } };
+      preDelivery?: { accept: (admission: { mode: 'activated' | 'steered'; turnId: string }) => void };
+    }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        const window = openUserStopWindow(fixture.host, OWNER, 1_000);
+        window.registerTargets(['target']);
+        window.close();
+        input.preDelivery?.accept({ mode: 'steered', turnId: 'turn-1' });
+      }
+      return { delivered: true, mode: 'steered', turnId: `turn-${attempts}` };
+    });
+    try {
+      scheduleLocalBackgroundTaskDelivery(fixture.host, 'target');
+      scheduleLocalBackgroundTaskDelivery(fixture.host, 'remaining');
+      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(fixture.steer).toHaveBeenCalledTimes(2);
+      const first = fixture.steer.mock.calls[0]![0] as {
+        idempotencyKey: string;
+        message: { origin: { taskIds: string[] } };
+      };
+      const second = fixture.steer.mock.calls[1]![0] as {
+        idempotencyKey: string;
+        message: { origin: { taskIds: string[] }; content: string };
+      };
+      expect(second.idempotencyKey).toBe(first.idempotencyKey);
+      expect(second.message.origin.taskIds).toEqual(['remaining']);
+      expect(second.message.content).not.toContain('task_id="target"');
+      expect(second.message.content).toContain('child_turn_id="sub-2"');
+    } finally {
+      closeLocalBackgroundTaskDelivery(fixture.host);
+      vi.useRealTimers();
+    }
   });
 });
 

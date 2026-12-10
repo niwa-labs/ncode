@@ -6,7 +6,11 @@ import { isTerminalTaskStatus, type BackgroundTask } from './domain.js';
 import { startConversationBackgroundTaskDeliveryTurn } from './conversation-delivery.js';
 import { createDeliveryTaskPreview, selectDeliveryBatch } from './delivery-batch.js';
 import { remainingDeliveryWindowMs } from './delivery-burst.js';
-import { isTaskDeliverySuppressed, isUserStopWindowOpen } from './user-stop-suppression.js';
+import {
+  isTaskDeliverySuppressed,
+  isUserStopWindowOpen,
+  userStopAdmissionHold,
+} from './user-stop-suppression.js';
 
 const DELIVERY_RETRY_DELAYS_MS = [1_000, 2_000, 5_000] as const;
 const DELIVERY_RECOVERY_INITIAL_MS = 60_000;
@@ -76,6 +80,7 @@ async function deliverBatch(
 ): Promise<LocalBackgroundTaskDeliveryResult> {
   const session = await host.getSessionById(ownerSessionId);
   if (closedHosts.has(host) || !session || isLocalChildWorkerSession(session)) return 'skipped';
+  const batchTaskIds = previews.map((task) => task.taskId);
   // Gate 1 (Session): a user stop for this Session is still collecting its target
   // tasks, so we cannot yet tell targets from unrelated new work. Hold the whole
   // batch as `busy` — which the scheduler retries (1s/2s/5s, then cooldown) — and
@@ -83,12 +88,7 @@ async function deliverBatch(
   // lose the completion notice of a new task that happened to finish in the window.
   if (isUserStopWindowOpen(host, ownerSessionId)) {
     recordDeliverySuppressed(host, 'user_stop_window');
-    logDeliverySuppressed(
-      host,
-      ownerSessionId,
-      previews.map((task) => task.taskId),
-      'user_stop_window',
-    );
+    logDeliverySuppressed(host, ownerSessionId, batchTaskIds, 'user_stop_window');
     return 'busy';
   }
   const snapshot = await host.backgroundTaskService.reminderSnapshot(ownerSessionId);
@@ -102,9 +102,7 @@ async function deliverBatch(
   // finished much later, and retries/cooldown batches scheduled before the stop.
   // Suppressed terminals stay undelivered, so the next turn's background reminder
   // still reports them — no information is lost.
-  const suppressedIds = previews
-    .map((task) => task.taskId)
-    .filter((taskId) => isTaskDeliverySuppressed(host, taskId));
+  const suppressedIds = batchTaskIds.filter((taskId) => isTaskDeliverySuppressed(host, taskId));
   if (suppressedIds.length > 0) {
     recordDeliverySuppressed(host, 'user_stop_target', suppressedIds.length);
     logDeliverySuppressed(host, ownerSessionId, suppressedIds, 'user_stop_target');
@@ -123,20 +121,13 @@ async function deliverBatch(
   // Every candidate was suppressed or already consumed: nothing to say, and a
   // retry would say the same thing, so `skipped` (no reschedule) is correct.
   if (closedHosts.has(host) || tasks.length === 0) return 'skipped';
-  // Gate 1 again, after every await above. A stop that begins while this batch
-  // was reading the snapshot or re-reading its tasks opened the window after the
-  // first check, and its targets may not be registered yet — e.g. the Turn had
-  // ended and only background work remained, which is exactly what a user stop
-  // is for. Known bound: the few synchronous steps between this check and the
-  // ingress accepting the steer are not covered; that gap is sub-millisecond.
+  // Gate 1 again, after every await above. This catches a stop early and avoids
+  // an unnecessary ingress call. The pre-delivery hook below is the final
+  // guarantee: a window there stays `busy`; known targets become `skipped` only
+  // when every task named to the model is suppressed.
   if (isUserStopWindowOpen(host, ownerSessionId)) {
     recordDeliverySuppressed(host, 'user_stop_window_recheck');
-    logDeliverySuppressed(
-      host,
-      ownerSessionId,
-      previews.map((task) => task.taskId),
-      'user_stop_window_recheck',
-    );
+    logDeliverySuppressed(host, ownerSessionId, batchTaskIds, 'user_stop_window_recheck');
     return 'busy';
   }
   return startConversationBackgroundTaskDeliveryTurn({
@@ -144,7 +135,30 @@ async function deliverBatch(
     conversation: requireTaskConversation(host),
     ownerSessionId,
     tasks,
+    // `batchTasks` only forms the retry-stable idempotency key (preserving
+    // `@subTurnId` run generations); the message's `origin.taskIds` and prompt
+    // are built from `tasks`, so suppressed siblings are never named to the
+    // model even though they still key this batch.
+    batchTasks: previews,
     observedTerminalCount: snapshot.terminalTotal,
+    holdAtAdmission: (admission) => {
+      const hold = userStopAdmissionHold(
+        host,
+        ownerSessionId,
+        tasks.map((task) => task.taskId),
+      );
+      if (!hold) return undefined;
+      const count = 'suppressedIds' in hold ? hold.suppressedIds.length : 1;
+      recordDeliverySuppressed(host, hold.reason, count);
+      logDeliverySuppressed(
+        host,
+        ownerSessionId,
+        'suppressedIds' in hold ? hold.suppressedIds : batchTaskIds,
+        hold.reason,
+        { ...admission, result: hold.result },
+      );
+      return hold.result;
+    },
   });
 }
 
@@ -153,6 +167,8 @@ type DeliverySuppressionReason =
   | 'user_stop_window'
   | 'user_stop_window_recheck'
   | 'user_stop_target'
+  | 'user_stop_window_admission'
+  | 'user_stop_target_admission'
   | 'session_burst_limit';
 
 function recordDeliverySuppressed(
@@ -172,6 +188,11 @@ function logDeliverySuppressed(
   ownerSessionId: string,
   taskIds: readonly string[],
   reason: DeliverySuppressionReason,
+  admission?: {
+    readonly mode: 'activated' | 'steered';
+    readonly turnId: string;
+    readonly result: 'busy' | 'skipped';
+  },
 ): void {
   try {
     logger.info(
@@ -180,6 +201,7 @@ function logDeliverySuppressed(
         sessionId: ownerSessionId,
         taskIds: [...taskIds],
         reason,
+        ...(admission ?? {}),
       },
       'Suppressed local background task delivery after a user stop',
     );

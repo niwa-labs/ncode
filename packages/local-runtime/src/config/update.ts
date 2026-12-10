@@ -69,6 +69,23 @@ const LOCAL_SANDBOX_FILESYSTEM_MODES: ReadonlySet<string> = new Set(
 const LOCAL_CONFIG_WRITE_ERROR_MESSAGE = 'Local runtime failed to update config file';
 const LOCAL_CONFIG_FILE_MODE = 0o600;
 const DANGEROUS_CONFIG_PATH_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+const SCALAR_ONLY_CONFIG_FIELDS = new Set([
+  'permissionMode',
+  'defaultModel',
+  'defaultModelVariant',
+  'defaultLightModel',
+  'review.mode',
+  'worktreeRefreshBeforeCreate',
+  'permission.policyOwner',
+  'permission.storageWriteVersion',
+  'permission.dangerousCommandGateEnabled',
+  'permission.nativeDelete',
+  'sandbox.enabled',
+  'sandbox.filesystem.policy.mode',
+  'smartCleanup.enabled',
+  'advisor.enabled',
+  'promptSuggestion.enabled',
+]);
 
 class LocalConfigValidationError extends Error {
   override name = 'LocalConfigValidationError';
@@ -348,7 +365,7 @@ function applyLocalConfigUpdate(raw: Record<string, unknown>, body: Record<strin
       return;
     }
     if (Object.prototype.hasOwnProperty.call(body, 'put')) {
-      if (field === 'review.mode' || field === 'worktreeRefreshBeforeCreate') {
+      if (SCALAR_ONLY_CONFIG_FIELDS.has(field)) {
         throw new LocalConfigValidationError(`Unsupported config update operation for ${field}`);
       }
       const [target, key] = resolvePath(raw, field);
@@ -399,7 +416,8 @@ function assertMutableConfigField(field: string): void {
     field === 'sandbox.enabled' ||
     field === 'sandbox.filesystem.policy.mode' ||
     field === 'smartCleanup.enabled' ||
-    field === 'advisor.enabled'
+    field === 'advisor.enabled' ||
+    field === 'promptSuggestion.enabled'
   ) {
     return;
   }
@@ -496,6 +514,10 @@ function validateLocalConfigValue(field: string, value: unknown): unknown {
     if (typeof value === 'boolean') return value;
     throw new LocalConfigValidationError('advisor.enabled must be a boolean');
   }
+  if (field === 'promptSuggestion.enabled') {
+    if (typeof value === 'boolean') return value;
+    throw new LocalConfigValidationError('promptSuggestion.enabled must be a boolean');
+  }
   if (field === 'advisor') {
     if (!isPlainRecord(value)) {
       throw new LocalConfigValidationError('advisor.enabled must be a boolean');
@@ -539,6 +561,7 @@ function deepMergeRecord(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(patch)) {
+    if (isUnsafeConfigKey(key)) continue;
     out[key] =
       isPlainRecord(value) && isPlainRecord(out[key]) ? deepMergeRecord(out[key], value) : value;
   }
@@ -550,14 +573,24 @@ function resolvePath(
   field: string,
 ): [Record<string, unknown>, string] {
   const parts = field.split('.');
+  if (parts.some(isUnsafeConfigKey)) {
+    throw new LocalConfigValidationError(`Unsupported config field: ${field}`);
+  }
   const target = parts.slice(0, -1).reduce(ensurePlainRecordChild, raw);
   return [target, parts.at(-1) ?? field];
+}
+
+function isUnsafeConfigKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
 function ensurePlainRecordChild(
   target: Record<string, unknown>,
   key: string,
 ): Record<string, unknown> {
+  if (isUnsafeConfigKey(key)) {
+    throw new LocalConfigValidationError(`Unsupported config field: ${key}`);
+  }
   const value = Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined;
   if (isPlainRecord(value)) return value;
   const child: Record<string, unknown> = {};

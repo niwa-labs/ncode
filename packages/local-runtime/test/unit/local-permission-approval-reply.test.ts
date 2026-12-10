@@ -15,13 +15,16 @@ import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { LocalPermissionApprovalService } from '../../src/api/local-permission-approval-service.js';
+import type { ChannelPermissionAskEvent } from '../../src/channels/permission-bridge.js';
 import { LocalPermissionRuleStore } from '../../src/permissions/rules.js';
 import type { LocalPermissionRequestInput } from '../../src/api/routes/permission-request-helpers.js';
 
-function freshService(): {
+function freshService(options?: {
+  onPermissionAsk?: (event: ChannelPermissionAskEvent) => Promise<void>;
+}): {
   service: LocalPermissionApprovalService;
   ruleStore: LocalPermissionRuleStore;
   dataDir: string;
@@ -33,6 +36,9 @@ function freshService(): {
     nowMs: () => 1_000,
     permissionRules: ruleStore,
     publishGlobalEvent: () => {},
+    ...(options?.onPermissionAsk
+      ? { channelPermissionOutbound: { onPermissionAsk: options.onPermissionAsk } }
+      : {}),
   });
   return { service, ruleStore, dataDir };
 }
@@ -227,5 +233,79 @@ describe('LocalPermissionApprovalService reply persistence', () => {
     expect(existsSync(path.join(dataDir, 'permission.json'))).toBe(false);
     await expect(checkCall(ruleStore, 'npm test')).resolves.toMatchObject({ behavior: 'ask' });
     await expect(checkCall(ruleStore, 'git push')).resolves.toMatchObject({ behavior: 'ask' });
+  });
+
+  it('dedupes pending PTC asks by parentToolCallId and formats PTC channel card labels', async () => {
+    const channelAsks: ChannelPermissionAskEvent[] = [];
+    const { service, ruleStore } = freshService({
+      onPermissionAsk: vi.fn(async (event: ChannelPermissionAskEvent) => {
+        channelAsks.push(event);
+      }),
+    });
+
+    const first = service.begin(
+      askInput({
+        parentToolCallId: 'rc-1',
+        parentToolDescription: 'Inspect deployment logs',
+        stopPtcOnDeny: true,
+        toolDescription: 'curl command',
+      }),
+    );
+    const sameParent = service.begin(
+      askInput({
+        parentToolCallId: 'rc-1',
+        parentToolDescription: 'Inspect deployment logs',
+        stopPtcOnDeny: true,
+      }),
+    );
+    const otherParent = service.begin(
+      askInput({
+        parentToolCallId: 'rc-2',
+        parentToolDescription: 'Check staging status',
+        stopPtcOnDeny: true,
+      }),
+    );
+    const topLevel = service.begin(askInput({ toolDescription: 'Direct curl' }));
+
+    expect(sameParent.requestId).toBe(first.requestId);
+    expect(otherParent.requestId).not.toBe(first.requestId);
+    expect(topLevel.requestId).not.toBe(first.requestId);
+    expect(service.listPending()).toHaveLength(3);
+
+    expect(channelAsks).toHaveLength(3);
+    expect(channelAsks[0]!.request).toMatchObject({
+      toolDescription: 'PTC: Inspect deployment logs',
+      reason: '来自 PTC：Network call needs approval',
+    });
+    expect(channelAsks[1]!.request).toMatchObject({
+      toolDescription: 'PTC: Check staging status',
+      reason: '来自 PTC：Network call needs approval',
+    });
+    expect(channelAsks[2]!.request).toMatchObject({
+      toolDescription: 'Direct curl',
+      reason: 'Network call needs approval',
+    });
+
+    await service.reply([first.requestId], 'allowOnce');
+    await expect(first.promise).resolves.toBe('allowOnce');
+    await expect(sameParent.promise).resolves.toBe('allowOnce');
+    expect(service.dismiss(otherParent.requestId)).toBe(true);
+    expect(service.dismiss(topLevel.requestId)).toBe(true);
+    await expect(otherParent.promise).resolves.toBe('deny');
+    await expect(topLevel.promise).resolves.toBe('deny');
+    expect(await ruleStore.listRules()).toEqual([]);
+
+    // Bypass-immune PTC asks still refuse persistent rules on always replies.
+    const immunePtc = service.begin(
+      askInput({
+        parentToolCallId: 'rc-immune',
+        parentToolDescription: 'Protected operation',
+        stopPtcOnDeny: true,
+        bypassImmune: true,
+      }),
+    );
+    await service.reply([immunePtc.requestId], 'denyAlways');
+    await expect(immunePtc.promise).resolves.toBe('denyAlways');
+    expect(await ruleStore.listRules()).toEqual([]);
   });
 });

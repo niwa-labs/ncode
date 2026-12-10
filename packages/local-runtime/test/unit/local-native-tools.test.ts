@@ -11,6 +11,8 @@ import {
   buildLocalNativeRuntimeTools,
   buildLocalTurnToolSources,
 } from '../../src/api/local-native-tools.js';
+import { buildLocalTurnToolSourcesForHost } from '../../src/api/host-turn-tools.js';
+import { ensureRmShim, resolveRmShimDir } from '../../src/infra/ensure-rm-shim.js';
 import { resolveFeatureAwareBuiltinSkillNames } from '../../src/agent/feature-owned-skills.js';
 import { withoutLocalMavisCronGuidance } from '../../src/api/local-mavis-cron-guidance.js';
 import { filterLocalTurnCapabilityInventory } from '../../../harness/src/agent-host/assembly/local-turn-tool-catalog.js';
@@ -1343,6 +1345,131 @@ describe('local native turn tools', () => {
     );
     expect(readOnly).not.toContain('skill-management');
     expect(readOnly).not.toContain('windows-tool-bootstrap');
+  });
+
+  it('keeps the rm shim enabled for subagent and unidentified sessions while honoring configGetter for conversation sessions', async () => {
+    if (process.platform === 'win32') return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'local-native-rm-shim-'));
+    try {
+      ensureRmShim(dataDir);
+      const shimDir = resolveRmShimDir(dataDir);
+      let gateEnabled = false;
+      const configGetter = () =>
+        ({
+          dataDir,
+          provider: {},
+          permission: { dangerousCommandGateEnabled: gateEnabled },
+        }) as never;
+
+      const runPath = async (sessionKind: string | undefined) => {
+        const bash = buildLocalNativeRuntimeTools({
+          dataDir,
+          configGetter,
+          workspaceRoot: dataDir,
+          agentName: 'mavis',
+          sessionKind,
+        }).find((tool) => tool.def.name === 'bash');
+        expect(bash).toBeDefined();
+        const result = await bash!.impl.execute(
+          { sessionId: 'rm-shim-session', turnId: 'rm-shim-turn', agentName: 'mavis' },
+          { command: 'printf "%s" "$PATH"' },
+        );
+        return result.text;
+      };
+
+      // Subagent ('task') and unidentified (undefined) sessions must stay fail-closed
+      // with the recoverable-delete rm shim even when the main window opted out.
+      expect((await runPath('task')).split(':')).toContain(shimDir);
+      expect((await runPath(undefined)).split(':')).toContain(shimDir);
+
+      // Main conversation sessions honor configGetter live per command launch.
+      expect((await runPath('conversation')).split(':')).not.toContain(shimDir);
+      gateEnabled = true;
+      expect((await runPath('conversation')).split(':')).toContain(shimDir);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('wires liveAuthSources from host-turn-tools through web_search to read refreshed tokens and retry on 401', async () => {
+    vi.stubEnv('MAVIS_BUILD_ENV', 'test');
+    const dataDir = await mkdtemp(join(tmpdir(), 'local-native-live-auth-'));
+    const mcpService = new LocalMcpService(() => dataDir);
+    let currentToken = 'token-initial';
+    let currentEpoch = 'epoch-1';
+    const invalidated: Array<{ token?: string; epoch?: string }> = [];
+    const seenAuthHeaders: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      seenAuthHeaders.push(auth);
+      if (auth === 'Bearer token-rotated') {
+        return new Response(JSON.stringify({ code: 401, message: 'expired' }), { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          results: [{ title: 'Live', link: 'https://example.test', snippet: 'Refreshed' }],
+          total: 1,
+        }),
+        { status: 200 },
+      );
+    });
+    const host = {
+      configGetter: () => ({ dataDir, provider: {}, memory: { enabled: false } }),
+      authContextGetter: () => ({ accessToken: currentToken, loginEpoch: currentEpoch }),
+      authContextInvalidator: async (rejectedAccessToken?: string, loginEpoch?: string) => {
+        invalidated.push({ token: rejectedAccessToken, epoch: loginEpoch });
+        currentToken = 'token-refreshed';
+      },
+      routingContextGetter: () => ({ bedrockLane: 'live-lane' }),
+      fetchImpl,
+      getRuntimeOwnerKind: () => 'tui',
+      mcpService,
+      threadGoal: { runtimeToolsFor: async () => [] },
+      supportsInteraction: () => false,
+      questionnaireServiceDeps: () => undefined,
+      emitBusEvent: vi.fn(),
+      backgroundTaskService: {
+        get: async () => undefined,
+        list: async () => ({ items: [] }),
+        readOutput: async () => ({ content: '', nextOffset: 0 }),
+        stop: async () => undefined,
+      },
+    } as never;
+    try {
+      const sources = await buildLocalTurnToolSourcesForHost({
+        host,
+        session: {
+          sessionId: 'live-auth-session',
+          workspaceDir: dataDir,
+          sessionKind: 'conversation',
+          sessionType: 'root',
+        } as never,
+        resourceAgentName: 'mavis',
+        toolsDisabled: false,
+        cuModeActive: false,
+        mavisAgentAdapter: {} as never,
+        mavisSessionAdapter: {} as never,
+      });
+
+      // Rotate token AFTER building Turn tools: web_search must read the live getter,
+      // then recover once on 401 via authContextInvalidator.
+      currentToken = 'token-rotated';
+      const searchTool = sources.nativeTools.find((tool) => tool.def.name === 'web_search');
+      expect(searchTool).toBeDefined();
+      const result = await searchTool!.impl.execute(
+        { sessionId: 'live-auth-session', turnId: 'live-auth-turn' },
+        { query: 'MiniMax live auth' },
+      );
+
+      expect(JSON.parse(result.text)).toMatchObject({ total: 1 });
+      expect(seenAuthHeaders).toEqual(['Bearer token-rotated', 'Bearer token-refreshed']);
+      expect(invalidated).toEqual([{ token: 'token-rotated', epoch: 'epoch-1' }]);
+    } finally {
+      vi.unstubAllEnvs();
+      await mcpService.close();
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 
 });
