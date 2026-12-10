@@ -98,6 +98,7 @@ export * from './local-bash-result.js';
 export * from './local-bash-timing.js';
 export * from './local-bash-input.js';
 export * from './local-bash-contract.js';
+export * from './permission-execution.js';
 export { executeLocalHostTrashIfRequested } from './host-trash-executor.js';
 export type { LocalHostTrashRuntime } from './host-trash-executor.js';
 export * from './local-glob.js';

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  readPermissionExecutionPlan,
+  resolvePermissionBashEnvPolicy,
+  withPermissionExecutionPlan,
+} from '../../src/desktop/index.js';
 import { LocalMemoryTool } from '../../src/desktop/local-memory.js';
 import { MEMORY_TOOL_OUTPUT_MAX_BYTES } from '@mavis/shared/memory-limits';
 import type { LocalRuntimeToolContext } from '../../src/desktop/types.js';
@@ -72,5 +77,117 @@ describe('LocalMemoryTool output limit', () => {
     expect(result.text).toBe(text);
     expect(result.content).toEqual([{ type: 'text', text }]);
     expect(result.details).toEqual({ kind: 'memory', ok: false, code: 'MISSING_FIELD' });
+  });
+
+  it('keeps oversized memory output and structured data uncapped for PTC child calls', async () => {
+    const text = 'HEAD\n' + 'x'.repeat(MEMORY_TOOL_OUTPUT_MAX_BYTES + 2048) + '\nTAIL';
+    const data = {
+      ok: true,
+      target: 'main',
+      operation: 'search',
+      sizeBytes: Buffer.byteLength(text, 'utf8'),
+      matches: [{ line: 'alpha' }, { line: 'beta' }],
+    };
+    const tool = new LocalMemoryTool({
+      execute: async () => ({ text, details: { ok: true }, data }),
+    });
+    const ptcContext: LocalRuntimeToolContext = {
+      ...context,
+      parentToolCallId: 'ptc-call-1',
+    };
+    const result = await tool.execute(ptcContext, {
+      target: 'main',
+      operation: 'search',
+      query: 'x',
+    });
+
+    expect(result.text).toBe(text);
+    expect(result.details?.desktop_output_truncation).toBeUndefined();
+    expect(result.programmatic).toEqual({
+      data,
+      uncappedOutput: true,
+      completeness: { truncated: false },
+    });
+  });
+
+  it('omits uncappedOutput for PTC child calls that fit within the memory budget', async () => {
+    const data = { ok: true, target: 'main', operation: 'read', content: 'short' };
+    const tool = new LocalMemoryTool({
+      execute: async () => ({ text: 'short', details: { ok: true }, data }),
+    });
+    const result = await tool.execute(
+      { ...context, parentToolCallId: 'ptc-call-2' },
+      { target: 'main', operation: 'read' },
+    );
+
+    expect(result.programmatic).toEqual({
+      data,
+      completeness: { truncated: false },
+    });
+  });
+
+  it('reduces structured data to metadata counts when a direct call is truncated', async () => {
+    const text = 'START\n' + 'z'.repeat(MEMORY_TOOL_OUTPUT_MAX_BYTES + 4096) + '\nEND';
+    const data = {
+      ok: true,
+      target: 'topic',
+      operation: 'search',
+      sizeBytes: Buffer.byteLength(text, 'utf8'),
+      content: text,
+      matches: [{ line: 'one' }, { line: 'two' }, { line: 'three' }],
+      topics: ['work', 'ops'],
+    };
+    const tool = new LocalMemoryTool({
+      execute: async () => ({ text, details: { ok: true }, data }),
+    });
+    const result = await tool.execute(context, {
+      target: 'topic',
+      operation: 'search',
+      query: 'z',
+    });
+
+    expect(result.details?.desktop_output_truncation).toMatchObject({ truncated: true });
+    expect(result.programmatic).toEqual({
+      data: {
+        ok: true,
+        target: 'topic',
+        operation: 'search',
+        sizeBytes: data.sizeBytes,
+        matchCount: 3,
+        topicCount: 2,
+      },
+      completeness: { truncated: true },
+    });
+  });
+
+  it('preserves full structured data when a direct call is not truncated', async () => {
+    const data = {
+      ok: true,
+      target: 'main',
+      operation: 'read',
+      sizeBytes: 12,
+      content: 'short memory',
+    };
+    const tool = new LocalMemoryTool({
+      execute: async () => ({ text: 'short memory', details: { ok: true }, data }),
+    });
+    const result = await tool.execute(context, { target: 'main', operation: 'read' });
+
+    expect(result.programmatic).toEqual({
+      data,
+      completeness: { truncated: false },
+    });
+  });
+
+  it('re-exports permission-execution helpers from desktop index', () => {
+    const plan = { nativeDelete: true };
+    const input = withPermissionExecutionPlan({ command: 'rm a.txt' }, plan);
+    expect(readPermissionExecutionPlan(input)).toEqual(plan);
+    expect(
+      resolvePermissionBashEnvPolicy(
+        (resolved) => ({ mode: resolved?.nativeDelete ? 'strict' : 'off' }),
+        plan,
+      ),
+    ).toEqual({ mode: 'strict' });
   });
 });

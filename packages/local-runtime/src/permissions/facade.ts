@@ -95,6 +95,7 @@ import {
   evaluateLocalPermissionCheck,
   evaluateWindowsPathSafetyCheck,
   expandWindowsCommandSurfaces,
+  parseWindowsShellFamily,
   splitWindowsCommandSegments,
 } from './checkers.js';
 import { inspectTrashRuntime } from '../infra/ensure-trash-script.js';
@@ -249,16 +250,6 @@ function resolveDeleteGuardEnforced(
 ): boolean {
   if (sessionScope !== 'main') return true;
   return readDangerousCommandGateEnabled(config.permission?.dangerousCommandGateEnabled);
-}
-
-
-function parseWindowsShellFamily(command: string): 'cmd' | 'powershell' | undefined {
-  const executable = readLeadingExecutable(command)?.toLowerCase();
-  if (!executable) return undefined;
-  const base = path.win32.basename(executable).replace(/\.(?:exe|cmd|bat)$/i, '');
-  if (base === 'cmd') return 'cmd';
-  if (base === 'powershell' || base === 'pwsh') return 'powershell';
-  return undefined;
 }
 
 function resolveWindowsShellFamily(
@@ -658,6 +649,7 @@ export class LocalPermissionFacade {
             homeDir: homedir(),
           },
           requireRecoverableDelete: !nativeDelete,
+          nativeDelete,
         }),
       };
     }

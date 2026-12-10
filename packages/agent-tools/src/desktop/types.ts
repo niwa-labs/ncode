@@ -639,6 +639,7 @@ export interface LocalBackgroundBashExecutor {
     /** Additional Project folders the sandbox exposes like the workspace root. */
     workspaceRoots?: readonly string[];
     command: string;
+    permissionExecutionPlan?: LocalPermissionExecutionPlan;
     timeout?: number;
     signal: AbortSignal;
     onPreflightComplete?: () => void | Promise<void>;
@@ -878,7 +879,12 @@ export interface LocalMemoryAdapter {
     ctx: LocalRuntimeToolContext,
     input: LocalMemoryToolInput,
     signal?: AbortSignal,
-  ): Promise<{ text: string; details?: Record<string, unknown> }>;
+  ): Promise<{
+    text: string;
+    details?: Record<string, unknown>;
+    /** Structured copy of the same result for PTC; never shown to the model. */
+    readonly data?: Record<string, unknown>;
+  }>;
 }
 
 export interface LocalWorkspaceSemanticSearchMatch {

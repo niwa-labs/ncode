@@ -118,8 +118,9 @@ export function resolveManagedBinDir(dataDir: string): string {
  * `isGuardEnabled` is consulted per launch rather than captured, so toggling the
  * destructive-delete guard takes effect on the next command instead of on the
  * next process start. It is fail-closed: anything but an explicit `false` keeps
- * the shim active. With the guard off, deletes run as written and the shim
- * directory leaves the agent PATH; the managed bin directory stays.
+ * the shim active. With the guard off, deletes run as written and any inherited
+ * shim directory is actively stripped from the agent PATH; the managed bin
+ * directory stays.
  */
 export function resolveAgentBashEnvPolicy(
   dataDir?: string,
@@ -128,8 +129,13 @@ export function resolveAgentBashEnvPolicy(
 ): BashEnvPolicy {
   if (!dataDir) return resolveBashEnvPolicy({});
   const managedBinDir = resolveManagedBinDir(dataDir);
-  if (platform === 'win32') return resolveBashEnvPolicy({ prependPath: [managedBinDir] });
   const shimDir = resolveRmShimDir(dataDir);
+  if (platform === 'win32') {
+    return resolveBashEnvPolicy({
+      prependPath: [managedBinDir],
+      resolveRemovePath: () => (isGuardEnabled() ? undefined : [shimDir]),
+    });
+  }
   const shimPath = path.join(shimDir, 'rm');
   return resolveBashEnvPolicy({
     resolvePrependPath: () => {
@@ -137,6 +143,7 @@ export function resolveAgentBashEnvPolicy(
       if (isGuardEnabled()) entries.push(shimDir);
       return entries;
     },
+    resolveRemovePath: () => (isGuardEnabled() ? undefined : [shimDir]),
     spawnPreflight: () => {
       if (!isGuardEnabled()) return;
       try {

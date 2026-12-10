@@ -69,3 +69,90 @@ describe('bash subprocess default provider credentials', () => {
     expect(env.INPUT_MCODE_PROVIDER_API_KEY).toBe(providerEnv.INPUT_MCODE_PROVIDER_API_KEY);
   });
 });
+
+describe('bash subprocess PATH management and dynamic policy sources', () => {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const managedBin = process.platform === 'win32' ? 'C:\\runtime\\bin' : '/runtime/bin';
+  const shimDir = process.platform === 'win32' ? 'C:\\runtime\\shims' : '/runtime/shims';
+  const userBin = process.platform === 'win32' ? 'C:\\usr\\bin' : '/usr/bin';
+  const localBin = process.platform === 'win32' ? 'C:\\local\\bin' : '/usr/local/bin';
+
+  it('moves already-present managed prependPath entries to the front and deduplicates them', () => {
+    const original = {
+      PATH: [localBin, shimDir, userBin, managedBin, shimDir].join(sep),
+    };
+    const { env } = sanitizeBashSubprocessEnv(original, {
+      mode: 'off',
+      prependPath: [managedBin, shimDir, managedBin, 'relative/ignored'],
+    });
+    expect(env.PATH).toBe([managedBin, shimDir, localBin, userBin].join(sep));
+  });
+
+  it('strips named absolute removePath entries while preserving every other PATH entry', () => {
+    const trailingSlash = process.platform === 'win32' ? `${shimDir}\\` : `${shimDir}/`;
+    const original = {
+      PATH: [localBin, trailingSlash, userBin, 'relative/dir'].join(sep),
+    };
+    const { env } = sanitizeBashSubprocessEnv(original, {
+      mode: 'off',
+      removePath: [shimDir, 'relative/dir'],
+    });
+    expect(env.PATH).toBe([localBin, userBin, 'relative/dir'].join(sep));
+  });
+
+  it('strips removePath entries from Path casing as well', () => {
+    const original = {
+      Path: [shimDir, userBin].join(sep),
+    };
+    const { env } = sanitizeBashSubprocessEnv(original, {
+      mode: 'off',
+      removePath: [shimDir],
+      prependPath: [managedBin],
+    });
+    expect(env.PATH).toBeUndefined();
+    expect(env.Path).toBe([managedBin, userBin].join(sep));
+  });
+
+  it('supports live resolveRemovePath and resolvePrependPath toggles on the same policy', () => {
+    let guardEnabled = true;
+    const policy = resolveBashEnvPolicy({
+      mode: 'off',
+      resolvePrependPath: () => (guardEnabled ? [managedBin, shimDir] : [managedBin]),
+      resolveRemovePath: () => (guardEnabled ? undefined : [shimDir]),
+    });
+
+    const first = sanitizeBashSubprocessEnv({ PATH: [userBin, shimDir].join(sep) }, policy);
+    expect(first.env.PATH).toBe([managedBin, shimDir, userBin].join(sep));
+
+    guardEnabled = false;
+    const second = sanitizeBashSubprocessEnv({ PATH: first.env.PATH }, policy);
+    expect(second.env.PATH).toBe([managedBin, userBin].join(sep));
+  });
+
+  it('evaluates BashEnvPolicySource callbacks fresh on every sanitize and spawn-hook call', () => {
+    let dynamicMode: 'off' | 'scrub' = 'off';
+    const source = () => ({
+      mode: dynamicMode,
+      prependPath: [managedBin],
+      removePath: dynamicMode === 'scrub' ? [shimDir] : undefined,
+    });
+    const hook = createBashEnvSpawnHook(source);
+
+    const first = hook({
+      command: 'echo hi',
+      cwd: '.',
+      env: { PATH: [userBin, shimDir].join(sep), MCODE_PROVIDER_API_KEY: 'secret' },
+    });
+    expect(first.env.MCODE_PROVIDER_API_KEY).toBe('secret');
+    expect(first.env.PATH).toBe([managedBin, userBin, shimDir].join(sep));
+
+    dynamicMode = 'scrub';
+    const second = hook({
+      command: 'echo hi',
+      cwd: '.',
+      env: { PATH: [userBin, shimDir].join(sep), MCODE_PROVIDER_API_KEY: 'secret' },
+    });
+    expect(second.env.MCODE_PROVIDER_API_KEY).toBeUndefined();
+    expect(second.env.PATH).toBe([managedBin, userBin].join(sep));
+  });
+});
