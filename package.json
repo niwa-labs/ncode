@@ -1,9 +1,9 @@
 {
   "name": "@niwa-labs/ncode",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "private": true,
   "type": "module",
-  "description": "Ncode by Niwa Labs for MiniMax. An independent fork of MiniMax Code (MCode), built with Pi, with durable sessions, a local daemon and ACP.",
+  "description": "Local-first, durable coding agent and extended ACP runtime for terminal work and multi-agent orchestrators like Niwa.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/niwa-labs/ncode.git"

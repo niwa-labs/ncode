@@ -102,7 +102,7 @@ Built locally from source commit ${revision}.
 Install with \`npm install --global ${ncodeReleaseIdentity.packageName}\`. Node.js must satisfy the package engines requirement.
 Keep optional dependencies enabled and allow ${ncodeReleaseIdentity.packageName} and better-sqlite3 installation scripts.
 Run \`${ncodeReleaseIdentity.command}\` after installation.
-Read about [terminal sessions, ACP history and profiles](https://github.com/niwa-labs/ncode#what-ncode-adds-to-mcode).
+Read about [terminal sessions, ACP orchestration and profiles](https://github.com/niwa-labs/ncode#what-ncode-is).
 `);
     mkdirSync(out, { recursive: true });
     const archive = path.join(out, cliReleaseArchiveName(version));

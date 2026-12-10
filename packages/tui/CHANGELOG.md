@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.4.9 · 2026-12-10
+
+- Upgrade bundled Pi, Pi Durable, and Chord from 1.8.0 to 1.9.0, bringing updated provider adapters (including `google-interactions`), refreshed 45-provider model catalogs, `pi-codemode` discovery and ranking improvements, and durable/Chord stability fixes while retaining all local Ncode/MiniMax patches and omitting upstream Pi's Pi-only Google OAuth client credentials.
+- Unify `--no-daemon` and `MCODE_HISTORY_PROVIDER=jsonl` turns onto the same `pi-durable` `NativeForeground` (`GenerationTask` + `ToolTask`) execution engine used by `ncoded`, using an ephemeral per-turn in-memory harness that closes on settlement with zero lock contention alongside a running daemon and zero memory buildup over long sessions.
+- Fix mid-turn abort handling across both daemon and `--no-daemon` modes: flush committed `tool_execution_end`, `toolResult`, and `turn_end` events when a running tool round is cancelled so completed tool results remain in saved display history, avoid duplicate synthetic failure entries after streaming aborts, reset per-round assistant state cleanly, and resolve dynamically added tools.
+- Rewrite README and align architecture documentation around Ncode's durable local runtime and extended ACP control plane for orchestrators like Niwa.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.4.8 · 2026-12-10
 
 - Fix multi-second SQLite sidebar stalls on large workspaces: add composite indexes for sidebar project list ordering and root-session project lookups, short-circuit filtered project predicates with `EXISTS`, and replace the unindexed preview window CTE with per-project indexed seeks (cutting real 3,961-project / 11,271-session sidebar queries from ~22–31 s down to ~10–15 ms, >1,400× faster).
