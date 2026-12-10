@@ -34,8 +34,9 @@ import {
   type messageIDAllocator,
 } from './turn.js';
 import { setToolHooks } from './tools.js';
+import { createPtcToolExecutor } from './ptc-tool-executor.js';
 import type { ToolContextSizeEstimator } from './tool-context-size.js';
-import type { ToolExecutionContext } from '../tools/index.js';
+import type { PtcToolExecutor, ToolExecutionContext } from '../tools/index.js';
 import {
   isRunYieldAbort,
   type PiTurnRunnerLogger,
@@ -166,6 +167,7 @@ export class PiTurnRunner {
     let unsubscribeCaptureRelay: (() => void) | undefined;
     // Set only when an Inspector capture recorder exists for this Turn.
     let relayToCapture: ((event: AgentEvent) => void) | undefined;
+    let ptcExecutor: PtcToolExecutor | undefined;
     // Takes the abort forwarding off the caller's signal: it closes over the Agent and, through it, the whole Turn.
     let detachAbort: (() => void) | undefined;
     try {
@@ -230,6 +232,21 @@ export class PiTurnRunner {
       // RuntimeEvent 的顺序与旧的单体 runner 完全一致。后面的 `events.drain()`
       // 等待的就是这个队列。
       const events = subscribeEvents(agent, turn, history, this.now);
+      ptcExecutor = createPtcToolExecutor({
+        agent,
+        turn,
+        emit: events.dispatch,
+        nowMs: this.now,
+        // PTC child events go through the serialized dispatch, not
+        // agent.subscribe, so the capture relay needs them separately.
+        ...(relayToCapture ? { observeChildLifecycle: relayToCapture } : {}),
+        // Host hook over the child display copy only; the program's own value
+        // and the model-visible result never pass through it.
+        ...(input.toolConfig.context.shapePtcChildDisplayResult
+          ? { shapePtcChildDisplayResult: input.toolConfig.context.shapePtcChildDisplayResult }
+          : {}),
+      });
+      input.toolConfig.context.ptcExecutor = ptcExecutor;
 
       // 步骤 6 —— 接好取消逻辑。如果 caller 的 signal 已经 aborted，就根本不启动
       // Agent：直接退订、drain 掉已入队的事件，然后发出 `aborted` 终止帧。否则，
@@ -289,6 +306,9 @@ export class PiTurnRunner {
       throw error;
     } finally {
       detachAbort?.();
+      if (input.toolConfig.context.ptcExecutor === ptcExecutor) {
+        delete input.toolConfig.context.ptcExecutor;
+      }
       unsubscribeCaptureRelay?.();
       unsubscribeCaptureRelay = undefined;
       if (llmCapture?.drain) {

@@ -988,6 +988,7 @@ export class EventBridge {
       };
     }
     const args = event.args;
+    const eventParentToolCallId = readEventParentToolCallId(event);
     // §4: Start normally precedes the permission decision (pi emits it before
     // prepareToolCall), so this stamp only lands on re-emitted starts; the
     // final Finished/Failed status below is the guaranteed carrier.
@@ -997,6 +998,7 @@ export class EventBridge {
     const toolCall: RuntimeToolCall = {
       tool_name: event.toolName,
       tool_call_id: event.toolCallId,
+      ...(eventParentToolCallId ? { parent_tool_call_id: eventParentToolCallId } : {}),
       status: 'started',
       ...(args !== undefined && typeof args === 'object' && args !== null
         ? { args: args as Record<string, unknown> }
@@ -1029,7 +1031,11 @@ export class EventBridge {
           eventId: this.ctx.eventIdGenerator('coding_trace_tool_call_started'),
           phase: 'tool_call_started',
           message: 'Host tool call started',
-          attrs: { tool_name: event.toolName, tool_call_id: event.toolCallId },
+          attrs: {
+            tool_name: event.toolName,
+            tool_call_id: event.toolCallId,
+            ...(eventParentToolCallId ? { parent_tool_call_id: eventParentToolCallId } : {}),
+          },
         }),
         buildToolCallChunk({
           sessionId: this.ctx.sessionId,
@@ -1124,6 +1130,17 @@ export class EventBridge {
   private async onToolEnd(
     event: Extract<AgentEvent, { type: 'tool_execution_end' }>,
   ): Promise<BridgedEvents> {
+    const startedSnapshot = this.completedToolCalls.get(event.toolCallId);
+    const eventParentToolCallId = readEventParentToolCallId(event);
+    if (
+      eventParentToolCallId &&
+      (startedSnapshot?.parent_tool_call_id !== eventParentToolCallId ||
+        startedSnapshot.status !== 'started')
+    ) {
+      // A child belongs only to its registered parent. Bounded outer cleanup
+      // may have closed it as unknown before its real execution settles.
+      return { events: [] };
+    }
     if (!this.activeAssistantMessageId) {
       return {
         events: [
@@ -1145,7 +1162,6 @@ export class EventBridge {
     // terminal status + result on top of that snapshot so the flushed
     // RespData has the full (args + status=completed/failed + result)
     // shape — not just (status + result).
-    const startedSnapshot = this.completedToolCalls.get(event.toolCallId);
     // W04 pin tool contract: prefer the executor's monotonic durationMs (it
     // excludes before/after hooks); fall back to the host-side wall-clock
     // capture used when tool timing capture is enabled.
@@ -1157,7 +1173,6 @@ export class EventBridge {
         durationMs = this.now() - startMs;
       }
     }
-    const eventParentToolCallId = readEventParentToolCallId(event);
     const toolCall = this.endedToolCall(
       { ...event, ...(eventParentToolCallId ? { parentToolCallId: eventParentToolCallId } : {}) },
       startedSnapshot,
@@ -1197,7 +1212,7 @@ export class EventBridge {
     // Last-write-wins per tool_call_id so re-emitted ends (defensive) collapse
     // to a single entry.
     this.completedToolCalls.set(event.toolCallId, toolCall);
-    if (this.pendingToolCount > 0) {
+    if (eventParentToolCallId === undefined && this.pendingToolCount > 0) {
       this.pendingToolCount--;
     }
 
@@ -1207,7 +1222,11 @@ export class EventBridge {
     // path writes the terminal-state message into session_messages.data_json
     // — history-replay therefore returns the final tool_call_status,
     // not the start-time snapshot.
-    if (this.pendingToolCount === 0 && this.pendingCompletedMessage) {
+    if (
+      eventParentToolCallId === undefined &&
+      this.pendingToolCount === 0 &&
+      this.pendingCompletedMessage
+    ) {
       const flushed = await this.flushPendingCompletedMessage();
       if (flushed) events.push(flushed);
     }

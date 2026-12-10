@@ -515,6 +515,7 @@ async function resumePendingToolCalls(
   };
   const outcomes: AgentToolCallOutcome[] = [];
   const toolResults: ToolResultMessage[] = [];
+  turn.activeResumedToolCallIds ??= new Set();
   for (const toolCall of pending) {
     if (turn.input.signal?.aborted) return;
     await emit({
@@ -523,24 +524,31 @@ async function resumePendingToolCalls(
       toolName: toolCall.name,
       args: toolCall.arguments,
     });
-    const outcome = await runToolCall(toolCall, {
-      tools,
-      assistantMessage: assistant,
-      context,
-      signal: turn.input.signal,
-      beforeToolCall: agent.beforeToolCall,
-      afterToolCall: agent.afterToolCall,
-      ...(agent.missingToolMessage ? { missingToolMessage: agent.missingToolMessage } : {}),
-      onUpdate: (partialResult) => {
-        void emit({
-          type: 'tool_execution_update',
-          toolCallId: toolCall.id,
-          toolName: toolCall.name,
-          args: toolCall.arguments,
-          partialResult,
-        });
-      },
-    });
+    turn.activeResumedToolCallIds.add(toolCall.id);
+    let outcome: AgentToolCallOutcome;
+    try {
+      outcome = await runToolCall(toolCall, {
+        tools,
+        assistantMessage: assistant,
+        context,
+        signal: turn.input.signal,
+        beforeToolCall: agent.beforeToolCall,
+        ...(agent.onToolExecutionStart ? { onToolExecutionStart: agent.onToolExecutionStart } : {}),
+        afterToolCall: agent.afterToolCall,
+        ...(agent.missingToolMessage ? { missingToolMessage: agent.missingToolMessage } : {}),
+        onUpdate: (partialResult) => {
+          void emit({
+            type: 'tool_execution_update',
+            toolCallId: toolCall.id,
+            toolName: toolCall.name,
+            args: toolCall.arguments,
+            partialResult,
+          });
+        },
+      });
+    } finally {
+      turn.activeResumedToolCallIds.delete(toolCall.id);
+    }
     await emit({
       type: 'tool_execution_end',
       toolCallId: toolCall.id,

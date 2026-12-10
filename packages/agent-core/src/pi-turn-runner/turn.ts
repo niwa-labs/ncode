@@ -161,6 +161,13 @@ export interface turnState<TCtx extends ToolExecutionContext = ToolExecutionCont
    */
   history?: turnHistory;
   /**
+   * Serialized AgentEvent dispatcher bound by `subscribeEvents`, used so
+   * nested tool-call events share the same queue as outer Pi events.
+   */
+  dispatchEvent?: (event: AgentEvent) => Promise<void>;
+  /** Tool call IDs currently executing inside `resumePendingToolCalls`. */
+  activeResumedToolCallIds?: Set<string>;
+  /**
    * At most one recovered provider error per LLM call: `used` clears on the
    * next response that is not an error. `pending` waits for the runner to
    * repeat the request; `active` is handed to the next beforeLlmCall.
@@ -354,15 +361,24 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       ? { contextWindow: modelContextWindow }
       : {}),
   });
-  // Nested child calls (run_code's gateway invoker) report through this sink;
-  // the bridge owns chunk sequencing and the deferred parent message, the
-  // turn writer owns the durable push. Bound lazily: the writer lives on the
-  // turn state built below.
-  let turnStateRef: { readonly writer: PiEventWriter } | undefined;
+  // Nested child calls report through this sink; when the turn's serialized
+  // event dispatcher is bound by `subscribeEvents`, events enter the same
+  // ordered queue as outer `run_code` events so start/end frames cannot race.
+  let turnStateRef: turnState<TCtx> | undefined;
   const nestedToolEvents: NestedToolEventSink = {
     start: (call) => {
       const state = turnStateRef;
       if (!state) return;
+      if (state.dispatchEvent) {
+        void state.dispatchEvent({
+          type: 'tool_execution_start',
+          toolCallId: call.toolCallId,
+          toolName: call.toolName,
+          args: call.args ?? {},
+          parentToolCallId: call.parentToolCallId,
+        } as AgentEvent);
+        return;
+      }
       for (const event of bridge.nestedToolStart(call).events) {
         void state.writer.pushRuntime(event);
       }
@@ -370,6 +386,25 @@ export function newTurn<TCtx extends ToolExecutionContext>(
     end: (call) => {
       const state = turnStateRef;
       if (!state) return;
+      if (state.dispatchEvent) {
+        const isError = call.error !== undefined;
+        const result =
+          call.result !== undefined
+            ? call.result
+            : isError
+              ? { content: [{ type: 'text', text: call.error }], details: {} }
+              : { content: [], details: {} };
+        void state.dispatchEvent({
+          type: 'tool_execution_end',
+          toolCallId: call.toolCallId,
+          toolName: call.toolName,
+          result,
+          isError,
+          ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+          parentToolCallId: call.parentToolCallId,
+        } as AgentEvent);
+        return;
+      }
       for (const event of bridge.nestedToolEnd(call).events) {
         void state.writer.pushRuntime(event);
       }

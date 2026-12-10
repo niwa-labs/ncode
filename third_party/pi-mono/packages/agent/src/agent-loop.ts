@@ -851,8 +851,11 @@ type ExecutedToolCallOutcome = {
 
 type FinalizedToolCallOutcome = AgentToolCallOutcome;
 
-/** The `beforeToolCall`, `afterToolCall`, and `missingToolMessage` hooks of {@link AgentLoopConfig}. */
-export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall" | "missingToolMessage">;
+/** The `beforeToolCall`, `onToolExecutionStart`, `afterToolCall`, and `missingToolMessage` hooks of {@link AgentLoopConfig}. */
+export type ToolCallHooks = Pick<
+	AgentLoopConfig,
+	"beforeToolCall" | "onToolExecutionStart" | "afterToolCall" | "missingToolMessage"
+>;
 
 type ToolUpdateSink = (partialResult: AgentToolResult<any>) => Promise<void> | void;
 
@@ -938,7 +941,7 @@ function prepareToolCallArguments(tool: AgentTool<any>, toolCall: AgentToolCall)
  * prepared call, or undefined when the host did not configure `onToolExecutionStart`.
  */
 function admittedExecutionStart(
-	config: AgentLoopConfig,
+	config: Pick<AgentLoopConfig, "onToolExecutionStart">,
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
 	prepared: PreparedToolCall,
@@ -1065,7 +1068,12 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
 	const { assistantMessage, context, signal } = options;
 	const preparation = await prepareToolCall(context, assistantMessage, toolCall, options, signal, options.tools);
 	if (preparation.kind === "immediate") {
-		return { toolCall, result: preparation.result, isError: preparation.isError };
+		return {
+			toolCall,
+			result: preparation.result,
+			isError: preparation.isError,
+			...(preparation.terminateAgent === true ? { terminateAgent: true } : {}),
+		};
 	}
 	const executed = await executePreparedToolCall(
 		context,
@@ -1073,6 +1081,7 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
 		preparation,
 		signal,
 		options.onUpdate ?? (() => {}),
+		admittedExecutionStart(options, context, assistantMessage, preparation),
 	);
 	return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);
 }

@@ -12,18 +12,49 @@
 
 import { Type } from '@sinclair/typebox';
 import type { CodemodeScriptRoots, CodemodeStoreWrites } from '@earendil-works/pi-codemode';
-import type { RuntimeTool, ToolExecutionContext, ToolResult } from '@mavis/agent-core/tools';
+import type {
+  RuntimeTool,
+  ToolExecutionContext,
+  ToolResult,
+  ToolResultContent,
+} from '@mavis/agent-core/tools';
 
-import { executeCodemodeScript, type CodemodeSandboxMode } from './host.js';
+import {
+  executeCodemodeScript,
+  type CodemodeSandboxMode,
+  type CodemodeSpillWriter,
+  type CodemodeToolOutput,
+} from './host.js';
 import type { CallableToolDeclaration, CodemodeNestedCall, NestedToolInvoker } from './nested-tools.js';
 
 export const CODEMODE_TOOL_NAME = 'codemode';
 
 const codemodeSchema = Type.Object({
   code: Type.String({ description: 'Raw JavaScript source (not JSON, no code fence).' }),
+  timeout_ms: Type.Optional(
+    Type.Number({
+      description: 'Optional wall-clock timeout in milliseconds for this script execution.',
+    }),
+  ),
 });
 
+/** Host artifact writer contract matching `ToolOutputArtifactRepository.write` / `PtcReturnArtifactWriter`. */
+export type CodemodeReturnArtifactWriter = (input: {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly text: string;
+  readonly originalBytes: number;
+  readonly sensitive: boolean;
+}) => Promise<{
+  readonly reference: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}>;
+
 export interface CodemodeRuntimeToolDeps {
+  /** Override reported `tool_name` on returned results (defaults to `codemode`). */
+  readonly toolName?: string;
   /** Resolves the callable nested tools for this turn (active `direct` + `codemode`/`deferred`). */
   readonly resolveCallableTools: () => readonly CallableToolDeclaration[];
   /** The gateway invoker — the ONE executeTool funnel. */
@@ -33,7 +64,17 @@ export interface CodemodeRuntimeToolDeps {
   readonly workerUrl?: string | URL;
   readonly wasmPath?: string;
   readonly timeoutMs?: number;
+  /** Optional live deadline reader (ms since epoch) for pausable/extensible wall clocks. */
+  readonly readDeadlineAtMs?: (ctx: ToolExecutionContext, timeoutMs?: number) => number | undefined;
+  /** Optional live pause predicate (true while child admission/approval is waiting). */
+  readonly readDeadlinePaused?: (ctx: ToolExecutionContext) => boolean;
+  /** Optional clock source (defaults to `Date.now`). */
+  readonly nowMs?: () => number;
   readonly maxOutputTokens?: number;
+  /** Optional UTF-8 byte cap for outer script output (e.g. 64 KiB for `run_code`). */
+  readonly maxOutputBytes?: number;
+  /** Persists oversized script output to session artifact storage instead of dropping it. */
+  readonly writeReturnArtifact?: CodemodeReturnArtifactWriter;
   /** Allowed local directories for `await import(...)` inside scripts. */
   readonly scriptRoots?: CodemodeScriptRoots;
   /** Session store for `load()`; `store()` writes are committed via `onStoreWrites`. */
@@ -49,9 +90,64 @@ export interface CodemodeRuntimeToolDeps {
     writes: CodemodeStoreWrites,
   ) => Promise<{ readonly keys: readonly string[]; readonly bytes: number } | undefined>;
   readonly onCallsChanged?: (calls: readonly CodemodeNestedCall[]) => void;
+  /** Optional host hook to post-process the outer ToolResult (e.g. media budgeting, `details.ptc`). */
+  readonly finalizeResult?: (
+    ctx: ToolExecutionContext,
+    input: { readonly code: string; readonly timeout_ms?: number },
+    output: CodemodeToolOutput,
+    baseResult: ToolResult,
+  ) => Promise<ToolResult> | ToolResult;
+}
+
+function buildSpillWriter(
+  ctx: ToolExecutionContext,
+  toolName: string,
+  writeReturnArtifact: CodemodeReturnArtifactWriter,
+): CodemodeSpillWriter {
+  return async ({ text, originalBytes }) => {
+    let payload = text;
+    try {
+      payload = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      // Non-JSON script output: persist verbatim.
+    }
+    try {
+      const artifact = await writeReturnArtifact({
+        sessionId: ctx.sessionId,
+        turnId: ctx.turnId,
+        toolCallId: ctx.toolCallId ?? 'unknown',
+        toolName,
+        text: payload,
+        originalBytes: Math.max(originalBytes, new TextEncoder().encode(payload).byteLength),
+        sensitive: false,
+      });
+      return {
+        path: artifact.reference,
+        chunked: artifact.metadata?.read_format === 'chunked_jsonl_v1',
+      };
+    } catch (error) {
+      const code = (error as { readonly code?: unknown } | undefined)?.code;
+      return { error: typeof code === 'string' ? code : 'write_failed' };
+    }
+  };
+}
+
+function buildDefaultMediaBlocks(output: CodemodeToolOutput): ToolResultContent[] {
+  const blocks: ToolResultContent[] = [];
+  for (const media of output.capturedMedia) {
+    blocks.push(media.content);
+    if (media.dimensionNote) {
+      blocks.push({ type: 'text', text: media.dimensionNote });
+    }
+  }
+  for (const image of output.scriptImages) {
+    blocks.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+  }
+  return blocks;
 }
 
 export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): RuntimeTool<typeof codemodeSchema> {
+  const toolName = deps.toolName ?? CODEMODE_TOOL_NAME;
   return {
     def: {
       name: CODEMODE_TOOL_NAME,
@@ -65,6 +161,10 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
     impl: {
       async execute(ctx, input, signal): Promise<ToolResult> {
         const storeSnapshot = deps.readStore ? ((await deps.readStore(ctx)) ?? {}) : undefined;
+        const effectiveTimeoutMs = input.timeout_ms ?? deps.timeoutMs;
+        const spillOutput = deps.writeReturnArtifact
+          ? buildSpillWriter(ctx, toolName, deps.writeReturnArtifact)
+          : undefined;
         const output = await executeCodemodeScript({
           code: input.code,
           parentToolCallId: ctx.toolCallId ?? ctx.turnId,
@@ -76,20 +176,31 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           ...(deps.sandboxMode !== undefined ? { sandboxMode: deps.sandboxMode } : {}),
           ...(deps.workerUrl !== undefined ? { workerUrl: deps.workerUrl } : {}),
           ...(deps.wasmPath !== undefined ? { wasmPath: deps.wasmPath } : {}),
-          ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+          ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
+          ...(deps.readDeadlineAtMs
+            ? { readDeadlineAtMs: () => deps.readDeadlineAtMs!(ctx, effectiveTimeoutMs) }
+            : {}),
+          ...(deps.readDeadlinePaused
+            ? { readDeadlinePaused: () => deps.readDeadlinePaused!(ctx) }
+            : {}),
+          ...(deps.nowMs !== undefined ? { nowMs: deps.nowMs } : {}),
           ...(deps.maxOutputTokens !== undefined ? { maxOutputTokens: deps.maxOutputTokens } : {}),
+          ...(deps.maxOutputBytes !== undefined ? { maxOutputBytes: deps.maxOutputBytes } : {}),
+          ...(spillOutput ? { spillOutput } : {}),
           ...(deps.onCallsChanged !== undefined ? { onCallsChanged: deps.onCallsChanged } : {}),
         });
         const committedStore =
           output.storeWrites && deps.onStoreWrites
             ? await deps.onStoreWrites(ctx, output.storeWrites)
             : undefined;
-        return {
-          tool_name: CODEMODE_TOOL_NAME,
+        const mediaBlocks = buildDefaultMediaBlocks(output);
+        const baseResult: ToolResult = {
+          tool_name: toolName,
           text: output.text,
-          content: [{ type: 'text', text: output.text }],
+          content: [{ type: 'text', text: output.text }, ...mediaBlocks],
           details: {
             calls: output.calls,
+            ...(output.spill ? { spill: output.spill } : {}),
             ...(committedStore && committedStore.keys.length > 0
               ? {
                   ptc_store: {
@@ -101,6 +212,10 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           },
           ...(output.isError ? { isError: true } : {}),
         };
+        if (deps.finalizeResult) {
+          return deps.finalizeResult(ctx, input, output, baseResult);
+        }
+        return baseResult;
       },
     },
     source: 'configured',

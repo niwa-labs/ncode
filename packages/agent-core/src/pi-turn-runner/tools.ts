@@ -32,6 +32,18 @@ type ToolCallContextWithSource<TContext extends { toolCall: { name: string } }> 
   toolCall: TContext['toolCall'] & { source?: RuntimeToolSource };
 };
 
+const afterToolErrorOrigins = new WeakMap<AfterToolCallResult, 'tool' | 'hook'>();
+
+/**
+ * Reads whether `setToolHooks`'s `afterToolCall` set `isError` from the tool's
+ * own details (`'tool'`) or from a host after-tool hook (`'hook'`).
+ */
+export function readAfterToolErrorOrigin(
+  patch: AfterToolCallResult | undefined,
+): 'tool' | 'hook' | undefined {
+  return patch ? afterToolErrorOrigins.get(patch) : undefined;
+}
+
 export function newTools<TCtx extends ToolExecutionContext>(
   cwd: string,
   bound: readonly RuntimeTool<TSchema, TCtx>[],
@@ -115,6 +127,9 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
     const sourcedContext = attachRuntimeToolSource(toolContext, sourceByToolName);
     for (const hook of turn.hooks.beforeTool) {
       const result = await hook(sourcedContext, signal ?? turn.input.signal);
+      if (sourcedContext.args !== toolContext.args) {
+        toolContext.args = sourcedContext.args;
+      }
       if (result?.block) {
         if (result.terminateAgent === true) {
           turn.metrics?.observeToolBatchTerminatedByHook();
@@ -145,10 +160,15 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
   agent.afterToolCall = async (toolContext, signal) => {
     const baseContext = attachRuntimeToolSource(toolContext, sourceByToolName);
     let merged = toolResultErrorPatch(toolContext);
+    let errorOrigin: 'tool' | 'hook' | undefined = merged?.isError !== undefined ? 'tool' : undefined;
+    const mustTerminatePtcOuter = isPtcOuterTermination(turn, toolContext);
     let currentContext = merged ? applyToolResult(baseContext, merged) : baseContext;
     for (const hook of turn.hooks.afterTool) {
       const patch = await hook(currentContext, signal ?? turn.input.signal);
       if (!patch) continue;
+      if (patch.isError !== undefined) {
+        errorOrigin = 'hook';
+      }
       if (patch.terminateAgent === true) {
         turn.metrics?.observeToolBatchTerminatedByHook();
       }
@@ -161,6 +181,12 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
       // matches exactly what the pin's finalize step will do with the merged
       // override — including the content↔structuredContent drop rule.
       currentContext = applyToolResult(baseContext, merged);
+    }
+    if (mustTerminatePtcOuter) {
+      merged = mergeToolResult(merged, { terminateAgent: true });
+    }
+    if (merged && errorOrigin !== undefined) {
+      afterToolErrorOrigins.set(merged, errorOrigin);
     }
     return merged;
   };
@@ -331,6 +357,21 @@ function toolResultErrorPatch(context: AfterToolCallContext): AfterToolCallResul
   return toolResultIsError({ details: context.result.details })
     ? { isError: true }
     : undefined;
+}
+
+function isPtcOuterTermination(turn: turnState, context: AfterToolCallContext): boolean {
+  if (
+    context.toolCall.name !== 'run_code' ||
+    turn.input.toolConfig.ptcTools === undefined ||
+    !isTurnTerminatingToolResultDetails(context.result.details)
+  ) {
+    return false;
+  }
+  return (
+    turn.input.toolConfig.tools?.some(
+      (tool) => tool.def.name === 'run_code' && tool.source === 'builtin',
+    ) === true
+  );
 }
 
 function toolResultDetails(

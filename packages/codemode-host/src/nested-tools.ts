@@ -7,7 +7,7 @@
  * defaults/oversized argument/result omissions)"). The gateway applies
  * validation, admission, permission and the tool_call/tool_result dispatcher
  * events exactly as for direct calls; nested results never reach the model —
- * only the script's own output does.
+ * only the script's own output and projected media attachments do.
  *
  * Script-value mapping mirrors the pinned coding-agent bridge
  * (extensions/codemode/execute.ts `toScriptValue` :506–514): a tool that
@@ -16,7 +16,7 @@
  * failures reject with the tool's error text.
  */
 
-import type { ToolResult } from '@mavis/agent-core/tools';
+import type { ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
 import { renderToolSample, toCodemodeIdentifier } from '@earendil-works/pi-codemode/declarations';
 import type { CodemodeJsonSchema, CodemodeTool } from '@earendil-works/pi-codemode';
 
@@ -42,12 +42,21 @@ export interface CodemodeNestedCall {
   todos?: unknown;
 }
 
+/** One multimodal image/video block captured from a nested child tool before `toScriptValue` strips it. */
+export interface CodemodeCapturedMedia {
+  readonly childToolCallId: string;
+  readonly toolName: string;
+  readonly content: Extract<ToolResultContent, { type: 'image' | 'video' }>;
+  /** Adjacent `[Image: original WxH, displayed at WxH...]` note emitted by image-processing hooks. */
+  readonly dimensionNote?: string;
+}
+
 /** The gateway surface a host injects. `invoker` IS the gateway executeTool. */
 export interface NestedToolInvoker {
   invoke(
     name: string,
     args: unknown,
-    options: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal },
   ): Promise<{ toolCallId: string; result: ToolResult; isError: boolean }>;
 }
 
@@ -79,6 +88,42 @@ function textOf(result: ToolResult): string {
     .join('\n');
 }
 
+const IMAGE_DIMENSION_NOTE_PATTERN = /^\[Image: original \d+x\d+, displayed at \d+x\d+\./u;
+
+function readFollowingImageNote(next: unknown): string | undefined {
+  if (!next || typeof next !== 'object' || Reflect.get(next, 'type') !== 'text') return undefined;
+  const text = Reflect.get(next, 'text');
+  return typeof text === 'string' && IMAGE_DIMENSION_NOTE_PATTERN.test(text) ? text : undefined;
+}
+
+/**
+ * Extracts image/video blocks (and any adjacent image dimension note) from a
+ * nested child result before `toScriptValue` reduces it to guest text/JSON.
+ */
+export function extractNestedResultMedia(
+  childToolCallId: string,
+  toolName: string,
+  result: ToolResult,
+): CodemodeCapturedMedia[] {
+  const content = Array.isArray(result.content) ? result.content : [];
+  const captured: CodemodeCapturedMedia[] = [];
+  for (let index = 0; index < content.length; index += 1) {
+    const block = content[index];
+    if (!block || typeof block !== 'object') continue;
+    if (block.type !== 'image' && block.type !== 'video') continue;
+    if (typeof block.data !== 'string' || typeof block.mimeType !== 'string') continue;
+    const dimensionNote =
+      block.type === 'image' ? readFollowingImageNote(content[index + 1]) : undefined;
+    captured.push({
+      childToolCallId,
+      toolName,
+      content: block,
+      ...(dimensionNote ? { dimensionNote } : {}),
+    });
+  }
+  return captured;
+}
+
 /**
  * The value a script receives for a nested call — pinned `toScriptValue`
  * semantics against OUR ToolResult.
@@ -102,6 +147,8 @@ export interface CreateNestedToolsInput {
 export interface NestedToolsResult {
   readonly sandboxTools: CodemodeTool[];
   readonly calls: readonly CodemodeNestedCall[];
+  /** Multimodal blocks captured from nested tool results in execution order. */
+  readonly capturedMedia: readonly CodemodeCapturedMedia[];
   /** Calls still `running` were cut off: script end, timeout, abort (pinned :534–537). */
   readonly settleCancelled: () => void;
 }
@@ -113,6 +160,7 @@ export interface NestedToolsResult {
 export function createNestedCodemodeTools(input: CreateNestedToolsInput): NestedToolsResult {
   const { parentToolCallId, invoker, onCallsChanged } = input;
   const calls: CodemodeNestedCall[] = [];
+  const capturedMedia: CodemodeCapturedMedia[] = [];
   const publish = () => onCallsChanged?.(calls.map((call) => ({ ...call })));
 
   const sandboxTools: CodemodeTool[] = input.tools.map((tool) => ({
@@ -142,6 +190,10 @@ export function createNestedCodemodeTools(input: CreateNestedToolsInput): Nested
           );
         } else {
           record.status = 'ok';
+          const media = extractNestedResultMedia(outcome.toolCallId, tool.name, outcome.result);
+          if (media.length > 0) {
+            capturedMedia.push(...media);
+          }
           if (
             tool.name.toLowerCase() === 'todowrite' &&
             outcome.result.details &&
@@ -175,6 +227,7 @@ export function createNestedCodemodeTools(input: CreateNestedToolsInput): Nested
   return {
     sandboxTools,
     calls,
+    capturedMedia,
     settleCancelled: () => {
       for (const call of calls) {
         if (call.status === 'running') call.status = 'cancelled';

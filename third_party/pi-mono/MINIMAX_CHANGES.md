@@ -37,6 +37,13 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-12-11 — forward `onToolExecutionStart` and `terminateAgent` in `runToolCall` (`packages/agent/src/agent-loop.ts`)
+
+- Reason: `resumePendingToolCalls` and PTC (`run_code`) child execution run individual tool calls through `runToolCall`. Without forwarding `onToolExecutionStart` to `executePreparedToolCall`, admitted tool-start observers never fire for resumed or PTC child calls; and without preserving `preparation.terminateAgent` on immediate blocked outcomes, a `beforeToolCall` hook that requests whole-agent stop loses `terminateAgent: true`.
+- Change: added `"onToolExecutionStart"` to `ToolCallHooks`, widened `admittedExecutionStart`'s `config` parameter to `Pick<AgentLoopConfig, "onToolExecutionStart">`, forwarded `admittedExecutionStart(...)` in `runToolCall`, and preserved `preparation.terminateAgent === true` on immediate outcomes returned by `runToolCall`.
+- Test: covered by `packages/agent-core` PTC executor / `resumePendingToolCalls` tests and `pnpm test:port-conformance` (`agent` suite).
+- Removal condition: upstream `pi-agent-core` adds `onToolExecutionStart` and `terminateAgent` support to `runToolCall`.
+
 ### 2026-11-29 — Gemini `xhigh` thinking level, disabled thinking defaults, and exported `buildGoogleThinkingConfig` (`api/google-shared.ts`, `api/google-generative-ai.ts`, `api/google-vertex.ts`)
 
 - Reason: Gemini models with `xhigh` thinking levels, `gemini-pro-latest` / `gemini-flash-latest` aliases, Gemini 2.5 Pro minimum thinking budget (128), and Gemini 3+/latest disabled fallback (`LOW` rather than `thinkingBudget: 0`) require accurate wire `thinkingConfig` serialization, and host connection testing needs the same `thinkingConfig` builder without going through `completeSimple`.

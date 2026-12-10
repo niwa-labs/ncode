@@ -695,10 +695,6 @@ export function subscribeEvents(
   const convergeAtIdle = async (): Promise<void> => {
     if (!turn.input.tryBeginClose || continuationsClosed) return;
     try {
-      const latestAssistantMessage = () =>
-        [...agent.state.messages]
-          .reverse()
-          .find((message): message is AssistantMessage => message.role === 'assistant');
       let closeRefused = false;
       while (!continuationsClosed && !cannotContinueAtIdle()) {
         // A Turn whose work is closed only closes here: its pending user
@@ -962,6 +958,7 @@ export function subscribeEvents(
     return queued;
   };
 
+  turn.dispatchEvent = dispatch;
   const unsubscribe = agent.subscribe(dispatch);
 
   return {

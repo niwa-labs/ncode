@@ -348,3 +348,106 @@ describe('U22: deterministic replay (safe/never; zero gateway invocation) — pl
     expect(output.text).toContain('echo:"worker"');
   }, 30000);
 });
+
+describe('multimodal capture, artifact spill, and pausable wall clock', () => {
+  it('captures child image blocks and dimension notes onto outer ToolResult.content before toScriptValue strips them', async () => {
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const dimNote = '[Image: original 800x600, displayed at 400x300. Multiply coordinates by 2.00.]';
+    const outcomes = new Map<string, () => Partial<ToolResult>>([
+      [
+        'read',
+        () => ({
+          text: 'Read image file [image/png]',
+          content: [
+            { type: 'text', text: 'Read image file [image/png]' },
+            { type: 'image', data: pngBase64, mimeType: 'image/png' },
+            { type: 'text', text: dimNote },
+          ],
+        }),
+      ],
+    ]);
+    const { invoker } = makeInvoker(outcomes);
+    const tool = createCodemodeRuntimeTool({
+      resolveCallableTools: () => [{ name: 'read', description: 'Reads a file.' }],
+      invoker,
+      sandboxMode: 'inline',
+    });
+    const result = await tool.impl.execute(
+      { sessionId: 's', turnId: 't', toolCallId: 'call-img' },
+      { code: "const r = await tools.read({ path: 'shot.png' }); return r;" },
+      undefined,
+    );
+    expect(result.isError).toBeUndefined();
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: 'text' }),
+      { type: 'image', data: pngBase64, mimeType: 'image/png' },
+      { type: 'text', text: dimNote },
+    ]);
+  });
+
+  it('spills oversized (>64 KiB) output via writeReturnArtifact instead of emitting the W07 zone A placeholder', async () => {
+    const { invoker } = makeInvoker();
+    const writes: Array<{ text: string; originalBytes: number; toolName: string }> = [];
+    const tool = createCodemodeRuntimeTool({
+      toolName: 'run_code',
+      resolveCallableTools: () => [],
+      invoker,
+      sandboxMode: 'inline',
+      maxOutputBytes: 64 * 1024,
+      writeReturnArtifact: async (entry) => {
+        writes.push({
+          text: entry.text,
+          originalBytes: entry.originalBytes,
+          toolName: entry.toolName,
+        });
+        return { reference: '/tmp/session/reports/tool-outputs/spill-1.json' };
+      },
+    });
+    const result = await tool.impl.execute(
+      { sessionId: 's', turnId: 't', toolCallId: 'call-spill' },
+      { code: 'return { payload: "x".repeat(80000) };' },
+      undefined,
+    );
+    expect(result.isError).toBeUndefined();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.toolName).toBe('run_code');
+    expect(writes[0]?.originalBytes).toBeGreaterThan(64 * 1024);
+    expect(result.text).toContain('/tmp/session/reports/tool-outputs/spill-1.json');
+    expect(result.text).not.toContain('W07 zone A');
+    expect(result.text).not.toContain('Full output not persisted');
+  });
+
+  it('pauses dynamic wall clock while readDeadlinePaused() is true and resumes afterwards', async () => {
+    let now = 1_000;
+    let deadline = 1_150;
+    let paused = false;
+    const invoker: NestedToolInvoker = {
+      invoke: async () => {
+        paused = true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        // Admission pause moved the deadline forward.
+        now = 1_250;
+        deadline = 1_400;
+        paused = false;
+        return {
+          toolCallId: 'nested-1',
+          isError: false,
+          result: { tool_name: 'echo', text: 'approved', content: [{ type: 'text', text: 'approved' }] },
+        };
+      },
+    };
+    const output = await executeCodemodeScript({
+      code: "return await tools.echo({ text: 'after-approval' });",
+      parentToolCallId: 'pause-1',
+      callableTools: [ECHO_TOOL],
+      invoker,
+      sandboxMode: 'worker',
+      timeoutMs: 150,
+      nowMs: () => now,
+      readDeadlineAtMs: () => deadline,
+      readDeadlinePaused: () => paused,
+    });
+    expect(output.isError).toBe(false);
+    expect(output.text).toContain('approved');
+  }, 15000);
+});
