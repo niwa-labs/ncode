@@ -1,6 +1,6 @@
 {
   "name": "@minimax/code",
-  "version": "0.4.13",
+  "version": "0.4.14",
   "private": true,
   "description": "Minimax Code CLI and TUI product entry.",
   "type": "module",

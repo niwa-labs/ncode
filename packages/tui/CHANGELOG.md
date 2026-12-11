@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.4.14 · 2026-12-11
+
+- Publish all 0.4.13 fixes and capabilities (prompt-cache preservation on same-model `--model`/`-m`, restored Pi 1.9 PTC lifecycle and budgets, MCP cross-origin redirect header stripping, macOS symlinked data-dir OAuth canonicalization, TUI startup queueing and exit/banner fixes, Flight Recorder diagnostics, and E2E/drift checkup tooling) as 0.4.14; v0.4.13 did not publish after `pnpm-lock.yaml` missed the new workspace `@mavis/logging` links under `--frozen-lockfile`.
+- Refresh `pnpm-lock.yaml` for workspace `@mavis/logging` links; no runtime changes from 0.4.13.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.4.13 · 2026-12-11
 
 - Fix prompt-cache busting when specifying `--model` / `-m` without `--effort` (including on `--continue` / `-c` turns): same-model selections now preserve the session or default reasoning effort instead of snapping to the catalog's maximum effort, and add `-m` / `-c` shorthand flags to `ncode exec`.

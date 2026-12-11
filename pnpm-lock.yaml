@@ -95,6 +95,9 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: workspace:*
         version: link:../../third_party/pi-mono/packages/coding-agent
+      '@mavis/logging':
+        specifier: workspace:^
+        version: link:../logging
       '@mavis/protocol':
         specifier: workspace:^
         version: link:../protocol
@@ -280,6 +283,9 @@ importers:
       '@earendil-works/pi-mcp':
         specifier: workspace:*
         version: link:../../../third_party/pi-mono/packages/mcp
+      '@mavis/logging':
+        specifier: workspace:^
+        version: link:../../logging
       '@mavis/shared':
         specifier: workspace:^
         version: link:../../shared
@@ -444,6 +450,9 @@ importers:
       '@mavis/context-manager':
         specifier: workspace:^
         version: link:../agent-modules/context-manager
+      '@mavis/logging':
+        specifier: workspace:^
+        version: link:../logging
       '@mavis/plugin-hooks':
         specifier: workspace:^
         version: link:../agent-modules/plugin-hooks
