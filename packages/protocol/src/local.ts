@@ -1427,6 +1427,7 @@ export interface CreatorInfo {
 export interface SkillInfo {
   name: string;
   displayName?: string;
+  title?: string;
   description?: string;
   displayDescription?: string;
   scope?: SkillScope;

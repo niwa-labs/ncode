@@ -84,6 +84,7 @@ function currentCacheEntry(): BrowserSkillCacheEntry {
     skillDir: loaded.skillDir,
     base: Object.freeze({
       name: CONTROL_IN_APP_BROWSER_SKILL_NAME,
+      ...(loaded.title ? { title: loaded.title } : {}),
       description: loaded.description,
       content: loaded.content,
       location: loaded.locationUri,

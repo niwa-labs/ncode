@@ -116,6 +116,7 @@ export interface BrowserUseBoundSkill {
 
 /** Package-owned standalone Skill used only by explicit CLI/TUI Browser mode. */
 export interface BrowserUseBuiltinSkillDescriptor extends BrowserUseBoundSkill {
+  readonly title?: string;
   readonly description: string;
   readonly content: string;
   readonly location: string;

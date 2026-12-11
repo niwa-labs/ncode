@@ -6,6 +6,7 @@ export type AgentHostPluginHostCapability = 'computer-use';
 export interface AgentHostTurnSkillCapability {
   readonly pluginName: string;
   readonly name: string;
+  readonly title?: string;
   readonly description: string;
   readonly content: string;
   readonly location: string;

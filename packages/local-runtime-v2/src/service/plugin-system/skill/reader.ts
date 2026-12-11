@@ -31,13 +31,54 @@ export async function readPluginSkill(
       `${relativeSkillFile} frontmatter name does not match its directory`,
     );
   }
+  const title = readSkillStringField(frontmatter, 'title') ?? extractSkillBodyHeading(content);
   return {
     name,
+    ...(title ? { title } : {}),
     description,
     content,
     skillFilePath,
     skillRoot: path.dirname(skillFilePath),
   };
+}
+
+function extractSkillBodyHeading(content: string): string | undefined {
+  const opening = /^---\r?\n/u.exec(content);
+  let body = content;
+  if (opening) {
+    const remainder = content.slice(opening[0].length);
+    const closing = /(?:^|\r?\n)---(?:\r?\n|$)/u.exec(remainder);
+    if (closing && closing.index !== undefined) {
+      body = remainder.slice(closing.index + closing[0].length);
+    }
+  }
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  for (const rawLine of body.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/u.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (
+        marker[0] === fenceChar &&
+        marker.length >= fenceLen &&
+        trimmed.slice(marker.length).trim() === ''
+      ) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^#\s+(.+)$/u.exec(rawLine);
+    const heading = match?.[1]?.trim();
+    if (heading) return heading;
+  }
+  return undefined;
 }
 
 function validateAgentSkillsFrontmatter(

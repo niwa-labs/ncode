@@ -231,6 +231,7 @@ export class PluginSnapshotBuilder {
           freeze({
             pluginName: state.skillOwners.get(skill) ?? '',
             name: buildPluginSkillRuntimeName(state.skillOwners.get(skill) ?? '', skill.name),
+            ...(skill.title ? { title: skill.title } : {}),
             description: skill.description,
             content: skill.content,
             location: skill.skillFilePath,

@@ -6,6 +6,7 @@ import yaml from 'yaml';
 
 interface BuiltinMavisSkillFile {
   readonly name: string;
+  readonly title?: string;
   readonly description: string;
   readonly content: string;
   readonly locationUri: string;
@@ -23,7 +24,7 @@ export function readBuiltinMavisSkillFile(
   const label = options.label ?? skillName;
   const location = resolveMavisSkillAssetPath(skillName, label);
   const content = readFileSync(location, 'utf8');
-  const frontmatter = parseSkillFrontmatter(content, label);
+  const { frontmatter, body } = parseSkillFrontmatter(content, label);
   if (frontmatter.name !== skillName) {
     throw new Error(`${label} built-in Skill has an invalid name.`);
   }
@@ -32,8 +33,14 @@ export function readBuiltinMavisSkillFile(
   if (!description) {
     throw new Error(`${label} built-in Skill has no description.`);
   }
+  const frontmatterTitle =
+    typeof frontmatter.title === 'string' && frontmatter.title.trim()
+      ? frontmatter.title.trim()
+      : undefined;
+  const title = frontmatterTitle ?? firstMarkdownHeading(body);
   return {
     name: skillName,
+    ...(title ? { title } : {}),
     description,
     content,
     locationUri: pathToFileURL(location).href.replace(/^file:/u, 'files:'),
@@ -66,12 +73,48 @@ function resolveMavisSkillAssetPath(skillName: string, label: string): string {
   throw new Error(`${label} built-in Skill asset is missing.`);
 }
 
-function parseSkillFrontmatter(content: string, label: string): Readonly<Record<string, unknown>> {
+function parseSkillFrontmatter(
+  content: string,
+  label: string,
+): { readonly frontmatter: Readonly<Record<string, unknown>>; readonly body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
   if (!match) throw new Error(`${label} built-in Skill has no frontmatter.`);
   const value: unknown = yaml.parse(match[1] ?? '');
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} built-in Skill frontmatter is invalid.`);
   }
-  return value as Readonly<Record<string, unknown>>;
+  return {
+    frontmatter: value as Readonly<Record<string, unknown>>,
+    body: content.slice(match[0].length),
+  };
+}
+
+function firstMarkdownHeading(body: string): string | undefined {
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  for (const rawLine of body.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/u.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (
+        marker[0] === fenceChar &&
+        marker.length >= fenceLen &&
+        trimmed.slice(marker.length).trim() === ''
+      ) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^#\s+(.+)$/u.exec(rawLine);
+    const heading = match?.[1]?.trim();
+    if (heading) return heading;
+  }
+  return undefined;
 }

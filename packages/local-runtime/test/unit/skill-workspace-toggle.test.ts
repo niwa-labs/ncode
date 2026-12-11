@@ -112,4 +112,49 @@ describe('workspace standalone skill toggle fallback lookup', () => {
     });
     expect(afterEnable.skills.find((skill) => skill.name === 'repo-helper')?.enabled).toBe(true);
   });
+
+  it('ignores fenced code comments when extracting SkillInfo.title without altering displayName', async () => {
+    const fencedDir = join(workspaceDir, '.minimax', 'skills', 'code-only-skill');
+    await mkdir(fencedDir, { recursive: true });
+    await writeFile(
+      join(fencedDir, 'SKILL.md'),
+      [
+        '---',
+        'name: code-only-skill',
+        'description: Skill whose body has only a bash comment inside a code fence.',
+        '---',
+        '## Usage',
+        '```bash',
+        '# Not a markdown title',
+        'echo ok',
+        '```',
+      ].join('\n'),
+    );
+
+    const headingDir = join(workspaceDir, '.minimax', 'skills', 'ops-tool');
+    await mkdir(headingDir, { recursive: true });
+    await writeFile(
+      join(headingDir, 'SKILL.md'),
+      [
+        '---',
+        'name: ops-tool',
+        'description: Skill with a real heading after a code fence.',
+        '---',
+        '```sh',
+        '# Fenced shell comment',
+        '```',
+        '# Operations Toolkit',
+      ].join('\n'),
+    );
+
+    const provider = createLocalSkillRegistryProvider(() => ({ dataDir, provider: {} }));
+    const runtime = await provider.listRuntimeSkills({ agentName: 'mavis', workspaceDir });
+    const fenced = runtime.skills.find((skill) => skill.name === 'code-only-skill');
+    const headed = runtime.skills.find((skill) => skill.name === 'ops-tool');
+
+    expect(fenced?.title).toBeUndefined();
+    expect(fenced?.displayName).toBeUndefined();
+    expect(headed?.title).toBe('Operations Toolkit');
+    expect(headed?.displayName).toBeUndefined();
+  });
 });

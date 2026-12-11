@@ -4,6 +4,7 @@ import {
   type RuntimeEvent,
 } from "@mavis/agent-core/protocol";
 import { createHookExtension, type AgentExtension } from "@mavis/agent-runtime";
+import { normalizeSkillCatalogSource } from "@mavis/context-manager";
 import type {
   CreatedLocalRuntimeHost,
   LocalRuntimeApiHost,
@@ -158,11 +159,17 @@ export function createV1AgentHostProductCapabilities(
         skills: {
           listRuntimeSkills: (scope) => hosted.skills.listRuntimeSkills(scope),
           listCatalogEntries: async (scope) =>
-            (await hosted.skills.listRuntimeSkills(scope)).skills.map((skill) => ({
-              name: skill.name,
-              description: skill.description ?? "",
-              builtin: skill.sourceKind === "builtin",
-            })),
+            (await hosted.skills.listRuntimeSkills(scope)).skills.map((skill) => {
+              const title = skill.displayName ?? skill.title;
+              const source = normalizeSkillCatalogSource(skill.sourceKind);
+              return {
+                name: skill.name,
+                ...(title ? { title } : {}),
+                description: skill.description ?? "",
+                builtin: source === "builtin",
+                ...(source ? { source } : {}),
+              };
+            }),
         },
         modelRepairLogger: hosted.runnerLogger,
       },

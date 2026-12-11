@@ -873,8 +873,11 @@ async function loadPromptLayers(parameters: {
       ...registryCatalogEntries,
       ...desktopSkills.map((skill) => ({
         name: skill.name,
+        ...(skill.title ? { title: skill.title } : {}),
         description: skill.description,
         builtin: false,
+        source: 'plugin' as const,
+        ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
       })),
     ],
     desktopPluginSkills: desktopSkills.map((skill) => ({

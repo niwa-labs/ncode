@@ -1,6 +1,7 @@
 import {
   SKILL_NAME_ONLY_NOTICE,
   skillCatalogDescription,
+  skillCatalogTitle,
   type LocalSkillCatalogTokenEstimator,
   type LocalSkillsCatalogEntry,
 } from '@mavis/context-manager';
@@ -50,6 +51,13 @@ export function renderSkillAvailabilityNotice(
 ): string {
   const { added, changed, removed, availableAgain, reverted } = availability;
   const names = (list: readonly string[]) => list.map((name) => `- ${quote(name)}`);
+  // Quoted distinct titles by name; omitted when absent or redundant with name.
+  const titles = new Map(
+    [...added, ...changed].flatMap((entry) => {
+      const title = skillCatalogTitle(entry);
+      return title ? [[entry.name, quote(title)] as const] : [];
+    }),
+  );
   // Quoted descriptions by name; empty ones have nothing to show.
   const descriptions = new Map(
     [...added, ...changed].flatMap((entry) => {
@@ -60,11 +68,11 @@ export function renderSkillAvailabilityNotice(
   const shown = new Set<string>();
   const render = (nameOnlyLine: boolean) => {
     const lines = (entries: readonly LocalSkillsCatalogEntry[]) =>
-      entries.map((entry) =>
-        shown.has(entry.name)
-          ? `- ${quote(entry.name)}: ${descriptions.get(entry.name)}`
-          : `- ${quote(entry.name)}`,
-      );
+      entries.map((entry) => {
+        const quotedTitle = titles.get(entry.name);
+        const label = quotedTitle ? `${quote(entry.name)} (${quotedTitle})` : quote(entry.name);
+        return shown.has(entry.name) ? `- ${label}: ${descriptions.get(entry.name)}` : `- ${label}`;
+      });
     return [
       '<system-reminder>',
       SKILL_AVAILABILITY_NOTICE_TAG,

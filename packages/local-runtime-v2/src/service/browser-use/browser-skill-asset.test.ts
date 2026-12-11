@@ -15,6 +15,7 @@ describe('browser-skill-asset variants', () => {
     const programShort = readBrowserUseProgramSkillAsset(true);
 
     expect(full.name).toBe('control-in-app-browser');
+    expect(full.title).toBe('Control In-App Browser');
     expect(full.content).toContain('## Scripted Input With run_script');
     expect(full.content).toContain('## Start With Inspect');
     expect(full.content).toContain('mark_tab');

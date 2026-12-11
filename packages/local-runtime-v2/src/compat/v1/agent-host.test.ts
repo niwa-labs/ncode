@@ -172,6 +172,96 @@ describe("createV1AgentHostProductCapabilities", () => {
     expect(product).not.toHaveProperty("legacyHistory");
     expect(product).not.toHaveProperty("sessionSystem");
   });
+
+  it("threads title and canonical source/builtin flags in listCatalogEntries", async () => {
+    const hosted = buildHostedCapabilities({
+      buildUserPromptPrefix: vi.fn(),
+      beforeLlmCall: vi.fn(),
+      afterLlmCall: vi.fn(),
+      beforeToolCall: vi.fn(),
+      projectRuntimeEvent: vi.fn((_identity, event) => event),
+      endTurn: vi.fn(),
+    });
+    hosted.skills.listRuntimeSkills = vi.fn(async () => ({
+      skills: [
+        {
+          name: "core-global",
+          title: "Core Global Guide",
+          description: "Global builtin.",
+          sourceKind: "builtin-global",
+        },
+        {
+          name: "core-agent",
+          displayName: "Explicit Frontmatter Title",
+          title: "Markdown Heading",
+          description: "Agent builtin.",
+          sourceKind: "builtin-agent",
+        },
+        {
+          name: "repo-skill",
+          title: "Repo Helper",
+          description: "Workspace skill.",
+          sourceKind: "workspace",
+        },
+        {
+          name: "agent-skill",
+          description: "Agent custom skill.",
+          sourceKind: "agent",
+        },
+        {
+          name: "hub-skill",
+          title: "Market Skill",
+          description: "Installed hub skill.",
+          sourceKind: "skill-hub-local",
+        },
+      ],
+    })) as never;
+
+    const product = createV1AgentHostProductCapabilities({
+      createHostedAgentCapabilities: () => hosted,
+    } as never);
+    const entries = await product.preparation.configBuilder.skills.listCatalogEntries({
+      agentName: "mavis",
+      workspaceDir: "/tmp/repo",
+    });
+
+    expect(entries).toEqual([
+      {
+        name: "core-global",
+        title: "Core Global Guide",
+        description: "Global builtin.",
+        builtin: true,
+        source: "builtin",
+      },
+      {
+        name: "core-agent",
+        title: "Explicit Frontmatter Title",
+        description: "Agent builtin.",
+        builtin: true,
+        source: "builtin",
+      },
+      {
+        name: "repo-skill",
+        title: "Repo Helper",
+        description: "Workspace skill.",
+        builtin: false,
+        source: "project",
+      },
+      {
+        name: "agent-skill",
+        description: "Agent custom skill.",
+        builtin: false,
+        source: "agent",
+      },
+      {
+        name: "hub-skill",
+        title: "Market Skill",
+        description: "Installed hub skill.",
+        builtin: false,
+        source: "user",
+      },
+    ]);
+  });
 });
 
 describe("createV1AgentHostProductCapabilities website projection", () => {

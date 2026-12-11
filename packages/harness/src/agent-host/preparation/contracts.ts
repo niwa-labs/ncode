@@ -475,8 +475,11 @@ export interface LocalPromptSkillReader {
 
 export interface LocalPromptSkillCatalogEntry {
   readonly name: string;
+  readonly title?: string;
   readonly description: string;
   readonly builtin: boolean;
+  readonly source?: 'builtin' | 'user' | 'agent' | 'project' | 'plugin';
+  readonly pluginName?: string;
 }
 
 export interface LocalPromptSkillScope {

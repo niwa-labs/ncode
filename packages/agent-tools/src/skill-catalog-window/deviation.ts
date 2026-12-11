@@ -1,6 +1,6 @@
 import {
   normalizeSkillUsageKey,
-  skillCatalogDescription,
+  skillCatalogSignature,
   type LocalSkillsCatalogEntry,
 } from '@mavis/context-manager';
 import { noticeDue } from '../mcp-disclosure/window-notice.js';
@@ -54,16 +54,18 @@ export interface SkillAvailability {
 
 /**
  * Skills by normalized name; of names that normalize alike, the first by name
- * wins. The signature is the description as catalog lines and updates show it
- * (protected Skills whole, others capped): an edit past the cap, or a
- * builtin-tier flip, changes nothing the model sees, so it is no change to announce.
+ * wins. The signature is the visible title and compacted description as catalog
+ * lines and updates show them (protected Skills whole, others greedily
+ * block-packed within the cap): an edit past the packed blocks, a redundant
+ * title change, or a builtin-tier flip changes nothing the model sees, so it is
+ * no change to announce.
  */
 export function skillSnapshot(entries: readonly LocalSkillsCatalogEntry[]): SkillSnapshot {
   const snapshot = new Map<string, SkillSnapshotEntry>();
   for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
     const key = normalizeSkillUsageKey(entry.name);
     if (!snapshot.has(key)) {
-      snapshot.set(key, { entry, signature: skillCatalogDescription(entry) });
+      snapshot.set(key, { entry, signature: skillCatalogSignature(entry) });
     }
   }
   return snapshot;

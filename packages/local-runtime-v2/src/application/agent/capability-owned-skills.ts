@@ -4,6 +4,7 @@ import type { SessionRecord } from '../../service/session-system/index.js';
 
 interface CapabilityOwnedSkill {
   readonly name: string;
+  readonly title?: string;
   readonly description: string;
   readonly content: string;
   readonly location: string;
@@ -43,7 +44,13 @@ export function withCapabilityOwnedSkills<
         ...entries,
         ...owned
           .filter((s) => !seen.has(s.name))
-          .map((s) => ({ name: s.name, description: s.description, builtin: true })),
+          .map((s) => ({
+            name: s.name,
+            ...(s.title ? { title: s.title } : {}),
+            description: s.description,
+            builtin: true,
+            source: 'builtin' as const,
+          })),
       ];
     },
   } as TReader;

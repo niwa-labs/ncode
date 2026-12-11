@@ -66,6 +66,7 @@ export interface PluginMcpServer {
 
 export interface PluginSkill {
   readonly name: string;
+  readonly title?: string;
   readonly description: string;
   readonly content: string;
   readonly skillFilePath: string;

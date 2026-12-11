@@ -971,8 +971,33 @@ function stringValue(value: string | number | boolean | undefined): string | und
 }
 
 function firstHeading(body: string): string | undefined {
-  const match = body.match(/^#\s+(.+)$/m);
-  return match?.[1]?.trim();
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  for (const rawLine of body.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/u.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (
+        marker[0] === fenceChar &&
+        marker.length >= fenceLen &&
+        trimmed.slice(marker.length).trim() === ''
+      ) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^#\s+(.+)$/u.exec(rawLine);
+    const heading = match?.[1]?.trim();
+    if (heading) return heading;
+  }
+  return undefined;
 }
 
 function firstDescription(body: string): string | undefined {

@@ -1,4 +1,5 @@
 import type {
+  LocalSkillCatalogSource,
   LocalSkillsCatalogEntry,
   LocalSkillsCatalogRenderResult,
   SkillCatalogUsage,
@@ -184,8 +185,11 @@ function windowRecord(window: FrozenSkillCatalog): FrozenSkillCatalogRecord {
 function snapshotEntries(snapshot: SkillSnapshot): LocalSkillsCatalogEntry[] {
   return [...snapshot.values()].map(({ entry }) => ({
     name: entry.name,
+    ...(entry.title === undefined ? {} : { title: entry.title }),
     description: entry.description,
     builtin: entry.builtin,
+    ...(entry.source === undefined ? {} : { source: entry.source }),
+    ...(entry.pluginName === undefined ? {} : { pluginName: entry.pluginName }),
   }));
 }
 
@@ -271,11 +275,30 @@ function parseWindow(value: unknown): FrozenSkillCatalog {
 
 function parseEntry(value: unknown): LocalSkillsCatalogEntry {
   const fields = object(value);
+  const title = optional(fields.title, string);
+  const source = optional(fields.source, parseSource);
+  const pluginName = optional(fields.pluginName, string);
   return {
     name: string(fields.name),
+    ...(title === undefined ? {} : { title }),
     description: string(fields.description),
     builtin: boolean(fields.builtin),
+    ...(source === undefined ? {} : { source }),
+    ...(pluginName === undefined ? {} : { pluginName }),
   };
+}
+
+function parseSource(value: unknown): LocalSkillCatalogSource {
+  if (
+    value === 'builtin' ||
+    value === 'user' ||
+    value === 'agent' ||
+    value === 'project' ||
+    value === 'plugin'
+  ) {
+    return value;
+  }
+  throw new MalformedSkillCatalogRecord();
 }
 
 function parseDeviation(value: unknown): SkillDeviation {

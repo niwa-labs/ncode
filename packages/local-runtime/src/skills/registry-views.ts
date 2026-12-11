@@ -34,6 +34,7 @@ export function toSkillInfo(
   } = {
     name: entry.name,
     ...(displayName ? { displayName } : {}),
+    ...(entry.title && entry.title !== entry.name ? { title: entry.title } : {}),
     ...(installedHubMetadata?.creatorInfo ? { creatorInfo: installedHubMetadata.creatorInfo } : {}),
     ...(installedHubMetadata?.publisherSourceType !== undefined
       ? { publisherSourceType: installedHubMetadata.publisherSourceType }
