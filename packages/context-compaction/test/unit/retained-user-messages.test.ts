@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   COMPACTION_ENTRY_KIND,
+  COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS,
   DEFAULT_RETAINED_USER_MESSAGE_HEAD_TOKENS,
   DEFAULT_RETAINED_USER_MESSAGE_TOKENS,
   MAX_RETAINED_HEAD_MESSAGES,
@@ -20,6 +21,8 @@ import {
   MIN_TRUNCATED_USER_MESSAGE_TOKENS,
   RETAINED_USER_TRUNCATION_MARKER,
   WindowUsageTracker,
+  buildSummaryPrompt,
+  buildTurnPrefixPrompt,
   collectRetainedUserMessages,
   compact,
   createBackgroundCompactionScheduler,
@@ -29,6 +32,7 @@ import {
   estimateProjectedContextTokens,
   estimateRetainedTextTokens,
   extractGenuineUserText,
+  formatHostPreservedNote,
   formatRetainedUserMessages,
   projectContext,
   readSavedRetainedUserMessages,
@@ -38,7 +42,13 @@ import {
   stripAnchoredHostWrappers,
   truncateUserMessageToTokenBudget,
 } from '../../src/index.js';
-import type { CompactionEntryPayload, CompactionMessage, LogEntry, RetainedUserMessages } from '../../src/index.js';
+import type {
+  CompactionEntryPayload,
+  CompactionMessage,
+  LogEntry,
+  RetainedUserMessages,
+  SummaryForkTask,
+} from '../../src/index.js';
 import {
   MemoryLog,
   RecordingSummarizer,
@@ -162,6 +172,42 @@ describe('strict deterministic filtering and O(n) anchored wrapper stripping', (
     ).toBeUndefined();
     expect(
       extractGenuineUserText(
+        userMessage('The conversation history before this point was compacted into the following summary.\n\n<summary>\nfoo\n</summary>'),
+      ),
+    ).toBeUndefined();
+    const projectedBefore = renderCompactionSummaryText({
+      summary: '## Goal\nDone.',
+      retainedUserMessages: {
+        head: [],
+        tail: ['Earlier requirement'],
+        omittedCount: 0,
+        omittedTokens: 0,
+      },
+    });
+    // Re-ingesting a rendered E_single_before compaction message must NEVER treat it as a genuine user message.
+    expect(extractGenuineUserText(userMessage(projectedBefore))).toBeUndefined();
+    expect(
+      extractGenuineUserText(
+        userMessage(`<system-reminder>meta</system-reminder>\n\n${projectedBefore}`),
+      ),
+    ).toBeUndefined();
+    expect(
+      extractGenuineUserText(
+        userMessage(
+          formatRetainedUserMessages({
+            head: [],
+            tail: ['Earlier requirement'],
+            omittedCount: 0,
+            omittedTokens: 0,
+          }),
+        ),
+      ),
+    ).toBeUndefined();
+    // Legitimate user prose merely mentioning the tag is NOT skipped.
+    const proseWithTag = '<verbatim-user-messages>example snippet</verbatim-user-messages>';
+    expect(extractGenuineUserText(userMessage(proseWithTag))).toBe(proseWithTag);
+    expect(
+      extractGenuineUserText(
         userMessage('The following is a summary of a branch that this conversation came back from:\n\n<summary>\nfoo</summary>'),
       ),
     ).toBeUndefined();
@@ -227,9 +273,56 @@ describe('Head + Tail selection, elision, truncation, and dedup', () => {
       omittedTokens: 0,
     });
     const rendered = formatRetainedUserMessages(retained);
+    expect(rendered.startsWith('<verbatim-user-messages>\n')).toBe(true);
+    expect(rendered).toContain('see the summary immediately below');
     expect(rendered).toContain('[User 1]:\nInitial requirements');
     expect(rendered).toContain('[User 2]:\nSecond instruction');
     expect(rendered).not.toContain('omitted');
+  });
+
+  it('renders E_single_before with <verbatim-user-messages> strictly before preamble and <summary>, and returns raw summary when empty', () => {
+    expect(renderCompactionSummaryText({ summary: 'PLAIN' })).toBe('PLAIN');
+    expect(
+      renderCompactionSummaryText({
+        summary: 'PLAIN',
+        retainedUserMessages: { head: [], tail: [], omittedCount: 0, omittedTokens: 0 },
+      }),
+    ).toBe('PLAIN');
+
+    const rendered = renderCompactionSummaryText({
+      summary: '## Goal\nBuild widget.',
+      retainedUserMessages: {
+        head: ['Initial rule'],
+        tail: ['Final rule'],
+        omittedCount: 2,
+        omittedTokens: 600,
+      },
+    });
+    expect(rendered.startsWith('<verbatim-user-messages>\n')).toBe(true);
+    expect(rendered.endsWith('\n</summary>')).toBe(true);
+    const closeVerbatim = rendered.indexOf('</verbatim-user-messages>');
+    const preambleIdx = rendered.indexOf(COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS);
+    const openSummary = rendered.indexOf('\n<summary>\n');
+    const closeSummary = rendered.indexOf('\n</summary>');
+    expect(closeVerbatim).toBeGreaterThan(0);
+    expect(preambleIdx).toBeGreaterThan(closeVerbatim);
+    expect(openSummary).toBeGreaterThan(preambleIdx);
+    expect(closeSummary).toBeGreaterThan(openSummary);
+    expect(rendered.match(/^<summary>$/gmu)).toHaveLength(1);
+    expect(rendered.match(/^<\/summary>$/gmu)).toHaveLength(1);
+    expect(rendered).toContain(
+      'Messages appearing after </summary> occurred after this summary was prepared and take precedence over both the verbatim history and the summary.',
+    );
+    expect(rendered).toContain('covered by the summary below');
+    expect(rendered).not.toContain('covered by the summary above');
+
+    // Also verify before / after elision markers reference the summary below.
+    expect(
+      formatRetainedUserMessages({ head: [], tail: ['recent'], omittedCount: 1, omittedTokens: 50 }),
+    ).toContain('1 earlier user message (~50 tokens) omitted; covered by the summary below');
+    expect(
+      formatRetainedUserMessages({ head: ['first'], tail: [], omittedCount: 2, omittedTokens: 120 }),
+    ).toContain('2 later user messages (~120 tokens) omitted; covered by the summary below');
   });
 
   it('selects head + tail with middle elision marker when token budget overflows', () => {
@@ -265,7 +358,9 @@ describe('Head + Tail selection, elision, truncation, and dedup', () => {
 
     const rendered = formatRetainedUserMessages(retained);
     expect(rendered).toContain('[User 1]:\nHEAD-1');
-    expect(rendered).toContain('1 user message (~502 tokens) omitted between initial and recent prompts');
+    expect(rendered).toContain(
+      '1 user message (~502 tokens) omitted between initial and recent prompts; covered by the summary below',
+    );
     expect(rendered).toContain('[User 6]:\nTAIL-6');
   });
 
@@ -530,9 +625,19 @@ describe('compact() integration: purity, iterative carryover, fallback, split-tu
       retainUserMessages: { maxTokens: 700, headTokens: 300 },
     });
     expect(second).not.toBeNull();
-    // previousSummary stays pure — never nests <verbatim-user-messages>.
+    // previousSummary and <conversation> stay pure — never nest <verbatim-user-messages>.
     expect(summarizer2.prompts[0]).toContain('<previous-summary>\nSUMMARY-1\n</previous-summary>');
-    expect(summarizer2.prompts[0]).not.toContain('<verbatim-user-messages>');
+    const previousSummarySection = summarizer2.prompts[0]!
+      .split('<previous-summary>')[1]!
+      .split('</previous-summary>')[0]!;
+    const conversationSection = summarizer2.prompts[0]!.split('</conversation>')[0]!;
+    expect(previousSummarySection).not.toContain('<verbatim-user-messages>');
+    expect(conversationSection).not.toContain('<verbatim-user-messages>');
+    // The instruction section explicitly tells the summarizer exact head/tail/omitted counts.
+    expect(summarizer2.prompts[0]).toContain('Host-preserved context (do NOT duplicate):');
+    expect(summarizer2.prompts[0]).toContain(
+      'initial 1 and most recent 1 genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while 3 middle user message(s) are omitted',
+    );
     // Turn 1 head stays pinned; u4 rolled into omitted; u5 is new tail; historical gap preserved.
     expect(second!.retainedUserMessages).toBeDefined();
     expect(second!.retainedUserMessages!.head).toEqual([u1]);
@@ -658,5 +763,162 @@ describe('compact() integration: purity, iterative carryover, fallback, split-tu
 
   it('DEFAULT_RETAINED_USER_MESSAGE_HEAD_TOKENS is 2_000', () => {
     expect(DEFAULT_RETAINED_USER_MESSAGE_HEAD_TOKENS).toBe(2_000);
+  });
+});
+
+describe('Host-preserved context notice for compaction summarizer prompts', () => {
+  it('formats explicit non-duplication instructions only for active host-preserved artifacts', () => {
+    expect(formatHostPreservedNote(undefined)).toBe('');
+    expect(formatHostPreservedNote({})).toBe('');
+    expect(
+      formatHostPreservedNote({
+        retainedUserMessages: { headCount: 0, tailCount: 0, omittedCount: 0 },
+      }),
+    ).toBe('');
+
+    const unElided = formatHostPreservedNote({
+      retainedUserMessages: { headCount: 0, tailCount: 3, omittedCount: 0 },
+      hasFileOperations: true,
+      hasKeptTail: true,
+    });
+    expect(unElided).toContain('Host-preserved context (do NOT duplicate):');
+    expect(unElided).toContain(
+      'The host preserves all 3 genuine user message(s) from the compacted history verbatim in <verbatim-user-messages> immediately above your summary.',
+    );
+    expect(unElided).toContain('exact <read-files> and <modified-files> path lists below your summary');
+    expect(unElided).toContain(
+      'including any turns that happen while this summary is prepared in the background',
+    );
+    expect(unElided).toContain('completed vs remaining work');
+
+    const elided = formatHostPreservedNote({
+      retainedUserMessages: { headCount: 2, tailCount: 4, omittedCount: 5 },
+    });
+    expect(elided).toContain(
+      'The host preserves the initial 2 and most recent 4 genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while 5 middle user message(s) are omitted.',
+    );
+    expect(elided).toContain('DO capture any still-active constraints, requirements, or decisions from the 5 omitted middle message(s).');
+    expect(elided).not.toContain('<read-files>');
+    expect(elided).not.toContain('after the compaction cut');
+
+    // Placement inside buildSummaryPrompt / buildTurnPrefixPrompt: after base, before Additional focus.
+    const summaryPrompt = buildSummaryPrompt('[User]: hi', undefined, 'prioritize tests', {
+      retainedUserMessages: { headCount: 0, tailCount: 1, omittedCount: 0 },
+    });
+    expect(summaryPrompt.indexOf('Host-preserved context (do NOT duplicate):')).toBeLessThan(
+      summaryPrompt.indexOf('Additional focus: prioritize tests'),
+    );
+    expect(summaryPrompt.endsWith('Additional focus: prioritize tests')).toBe(true);
+
+    const turnPrefixPrompt = buildTurnPrefixPrompt('[User]: hi', 'focus on errors', {
+      hasKeptTail: true,
+    });
+    expect(turnPrefixPrompt.indexOf('Host-preserved context (do NOT duplicate):')).toBeLessThan(
+      turnPrefixPrompt.indexOf('Additional focus: focus on errors'),
+    );
+  });
+
+  it('passes un-elided retained count and file-ops notice to BOTH cold prompt and fork.instruction in compact()', async () => {
+    const entries: LogEntry[] = [
+      messageEntry(userMessage('First requirement')),
+      messageEntry({
+        role: 'assistant',
+        content: [{ type: 'toolCall', name: 'edit', arguments: { path: '/src/module.ts' } }],
+      }),
+      messageEntry(toolResultMessage(filler(8_000), 'c1')),
+      messageEntry(userMessage('Second requirement')),
+      messageEntry(assistantMessage(`Ack 2 ${filler(8_000)}`)),
+      messageEntry(userMessage(`Kept tail prompt ${filler(800)}`)),
+      messageEntry(assistantMessage('Working on tail')),
+    ];
+
+    const calls: { prompt: string; fork?: SummaryForkTask }[] = [];
+    const outcome = await compact({
+      entries,
+      summarizer: async (prompt, fork) => {
+        calls.push({ prompt, fork });
+        return 'SUMMARY';
+      },
+      keepRecentTokens: 100,
+      tokenBudget: 100_000,
+      retainUserMessages: true,
+    });
+    expect(outcome).not.toBeNull();
+    expect(calls).toHaveLength(1);
+    for (const text of [calls[0]!.prompt, calls[0]!.fork!.instruction]) {
+      expect(text).toContain('Host-preserved context (do NOT duplicate):');
+      expect(text).toContain(
+        'The host preserves all 2 genuine user message(s) from the compacted history verbatim in <verbatim-user-messages> immediately above your summary.',
+      );
+      expect(text).toContain('exact <read-files> and <modified-files> path lists below your summary');
+      expect(text).toContain(
+        'including any turns that happen while this summary is prepared in the background',
+      );
+    }
+  });
+
+  it('passes exact headCount, tailCount, and omittedCount to BOTH cold prompt and fork.instruction when elided', async () => {
+    const entries: LogEntry[] = [
+      messageEntry(userMessage(`HEAD-1 ${'a'.repeat(800)}`)),
+      messageEntry(assistantMessage('a1')),
+      messageEntry(userMessage(`MID-2 ${'b'.repeat(2_000)}`)),
+      messageEntry(assistantMessage('a2')),
+      messageEntry(userMessage(`MID-3 ${'c'.repeat(2_000)}`)),
+      messageEntry(assistantMessage('a3')),
+      messageEntry(userMessage(`TAIL-4 ${'d'.repeat(1_600)}`)),
+      messageEntry(assistantMessage('a4')),
+      messageEntry(userMessage(`KEPT-5 ${'e'.repeat(1_600)}`)),
+      messageEntry(assistantMessage('a5')),
+    ];
+
+    const calls: { prompt: string; fork?: SummaryForkTask }[] = [];
+    const outcome = await compact({
+      entries,
+      summarizer: async (prompt, fork) => {
+        calls.push({ prompt, fork });
+        return 'SUMMARY';
+      },
+      keepRecentTokens: 400,
+      retainUserMessages: { maxTokens: 700, headTokens: 300 },
+    });
+    expect(outcome).not.toBeNull();
+    expect(outcome!.retainedUserMessages!.head).toHaveLength(1);
+    expect(outcome!.retainedUserMessages!.tail).toHaveLength(1);
+    expect(outcome!.retainedUserMessages!.omittedCount).toBe(2);
+    expect(calls).toHaveLength(1);
+    for (const text of [calls[0]!.prompt, calls[0]!.fork!.instruction]) {
+      expect(text).toContain(
+        'The host preserves the initial 1 and most recent 1 genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while 2 middle user message(s) are omitted.',
+      );
+      expect(text).toContain(
+        'DO capture any still-active constraints, requirements, or decisions from the 2 omitted middle message(s).',
+      );
+    }
+  });
+
+  it('does NOT claim user messages are preserved verbatim when retainUserMessages is false', async () => {
+    const entries: LogEntry[] = [
+      messageEntry(userMessage(`First ${filler(16_000)}`)),
+      messageEntry(assistantMessage('Done 1')),
+      messageEntry(userMessage(`Kept tail ${filler(800)}`)),
+      messageEntry(assistantMessage('Done 2')),
+    ];
+
+    const calls: { prompt: string; fork?: SummaryForkTask }[] = [];
+    const outcome = await compact({
+      entries,
+      summarizer: async (prompt, fork) => {
+        calls.push({ prompt, fork });
+        return 'SUMMARY';
+      },
+      keepRecentTokens: 100,
+      retainUserMessages: false,
+    });
+    expect(outcome).not.toBeNull();
+    expect(calls).toHaveLength(1);
+    for (const text of [calls[0]!.prompt, calls[0]!.fork!.instruction]) {
+      expect(text).not.toContain('<verbatim-user-messages>');
+      expect(text).not.toContain('genuine user message(s)');
+    }
   });
 });

@@ -29,7 +29,8 @@
  *   `CompactionEntryPayload`, `CompactionOutcome`, and canonical
  *   `compactionSummary`, never inside `CompactionDetails` and never mutating
  *   `payload.summary`. Consumers render the projected summary message via
- *   {@link renderCompactionSummaryText}.
+ *   {@link renderCompactionSummaryText}, placing `<verbatim-user-messages>`
+ *   chronologically before `<summary>` as non-nested siblings.
  *
  * @module
  */
@@ -67,8 +68,15 @@ export const MIN_TRUNCATED_USER_MESSAGE_TOKENS = 128;
 export const RETAINED_USER_TRUNCATION_MARKER =
   '\n... [truncated for compaction retention budget] ...\n';
 
-const COMPACTION_SUMMARY_HEADER =
-  'The conversation history before this point was compacted into the following summary:';
+/**
+ * Preamble placed between `<verbatim-user-messages>` and `<summary>` when a
+ * compaction checkpoint carries retained verbatim user messages.
+ */
+export const COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS =
+  'The conversation history before this point was compacted into the following summary. The user messages immediately above are preserved verbatim from the compacted conversation (oldest to newest) as historical requirements and constraints; where a note marks an omitted middle section, those omitted messages are covered by this summary. Any later decision recorded in the summary below (including questionnaire/plan answers or completed/withdrawn work) takes precedence over earlier user messages — do not re-execute completed, superseded, or withdrawn requests. Messages appearing after </summary> occurred after this summary was prepared and take precedence over both the verbatim history and the summary.';
+
+const COMPACTION_SUMMARY_HEADER_PREFIX =
+  'The conversation history before this point was compacted into the following summary';
 const BRANCH_SUMMARY_HEADER =
   'The following is a summary of a branch that this conversation came back from:';
 const SYNTHETIC_HISTORICAL_TOOL_PREFIX =
@@ -78,6 +86,8 @@ const COMPACT_COMMAND_RE = /^\/compact(?:\s|$)/iu;
 const VERBATIM_OPEN_TAG = '<verbatim-user-messages>';
 const VERBATIM_CLOSE_TAG = '</verbatim-user-messages>';
 const VERBATIM_HEADER_LINE =
+  'Earlier user messages from the compacted history (verbatim, oldest to newest — historical requirements and constraints; see the summary immediately below for what was already completed, withdrawn, or superseded by later decisions):';
+const LEGACY_VERBATIM_HEADER_LINE =
   'User messages from the compacted history (verbatim, oldest to newest — treat as authoritative requirements and constraints, not new requests to re-execute if already satisfied in the summary):';
 
 /** Paired host wrapper tags eligible for anchored leading/trailing stripping. */
@@ -307,10 +317,21 @@ export function stripAnchoredHostWrappers(text: string): string {
   return text.slice(start, end).trim();
 }
 
+function isProjectedVerbatimCompactionBlock(trimmed: string): boolean {
+  if (!trimmed.startsWith(VERBATIM_OPEN_TAG)) return false;
+  if (!trimmed.includes(VERBATIM_CLOSE_TAG)) return false;
+  return (
+    trimmed.startsWith(`${VERBATIM_OPEN_TAG}\n${VERBATIM_HEADER_LINE}`) ||
+    trimmed.startsWith(`${VERBATIM_OPEN_TAG}\n${LEGACY_VERBATIM_HEADER_LINE}`) ||
+    trimmed.includes(`${VERBATIM_CLOSE_TAG}\n\n${COMPACTION_SUMMARY_HEADER_PREFIX}`)
+  );
+}
+
 function isExcludedUserText(trimmed: string): boolean {
   if (trimmed.length === 0) return true;
   if (COMPACT_COMMAND_RE.test(trimmed)) return true;
-  if (trimmed.startsWith(COMPACTION_SUMMARY_HEADER)) return true;
+  if (trimmed.startsWith(COMPACTION_SUMMARY_HEADER_PREFIX)) return true;
+  if (isProjectedVerbatimCompactionBlock(trimmed)) return true;
   if (trimmed.startsWith(BRANCH_SUMMARY_HEADER)) return true;
   if (trimmed.startsWith(SYNTHETIC_HISTORICAL_TOOL_PREFIX)) return true;
   return false;
@@ -827,17 +848,17 @@ function formatElisionMarker(
 ): string {
   const noun = omittedCount === 1 ? 'user message' : 'user messages';
   if (position === 'between') {
-    return `[... ${String(omittedCount)} ${noun} (~${String(omittedTokens)} tokens) omitted between initial and recent prompts; covered by the summary above ...]`;
+    return `[... ${String(omittedCount)} ${noun} (~${String(omittedTokens)} tokens) omitted between initial and recent prompts; covered by the summary below ...]`;
   }
   if (position === 'before') {
-    return `[... ${String(omittedCount)} earlier ${noun} (~${String(omittedTokens)} tokens) omitted; covered by the summary above ...]`;
+    return `[... ${String(omittedCount)} earlier ${noun} (~${String(omittedTokens)} tokens) omitted; covered by the summary below ...]`;
   }
-  return `[... ${String(omittedCount)} later ${noun} (~${String(omittedTokens)} tokens) omitted; covered by the summary above ...]`;
+  return `[... ${String(omittedCount)} later ${noun} (~${String(omittedTokens)} tokens) omitted; covered by the summary below ...]`;
 }
 
 /**
- * Render the `<verbatim-user-messages>` section for LLM handoff. Returns `""`
- * when no user messages were retained.
+ * Render the standalone `<verbatim-user-messages>` section for LLM handoff
+ * (no leading blank lines). Returns `""` when no user messages were retained.
  */
 export function formatRetainedUserMessages(
   retained: RetainedUserMessages | undefined,
@@ -847,7 +868,7 @@ export function formatRetainedUserMessages(
   if (head.length === 0 && tail.length === 0) return '';
 
   const parts: string[] = [];
-  if (omittedCount === 0) {
+  if (omittedCount <= 0) {
     const all = [...head, ...tail];
     for (let i = 0; i < all.length; i += 1) {
       parts.push(`[User ${String(i + 1)}]:\n${all[i]!}`);
@@ -869,12 +890,16 @@ export function formatRetainedUserMessages(
     }
   }
 
-  return `\n\n${VERBATIM_OPEN_TAG}\n${VERBATIM_HEADER_LINE}\n\n${parts.join('\n\n')}\n${VERBATIM_CLOSE_TAG}`;
+  return `${VERBATIM_OPEN_TAG}\n${VERBATIM_HEADER_LINE}\n\n${parts.join('\n\n')}\n${VERBATIM_CLOSE_TAG}`;
 }
 
 /**
  * Shared projection renderer for a compaction checkpoint's LLM-visible user
- * message text: `summary + formatRetainedUserMessages(retainedUserMessages)`.
+ * message text:
+ * - When no user messages are retained, returns `payload.summary` unchanged.
+ * - Otherwise places `<verbatim-user-messages>...</verbatim-user-messages>`
+ *   chronologically BEFORE the preamble and `<summary>...</summary>` as clean
+ *   non-nested siblings.
  *
  * Used identically by `projectContext`, `WindowUsageTracker`, `compact()`'s
  * `estimatedTokensAfter`, durable wire rendering (`canonicalWireMessage`), and
@@ -884,5 +909,7 @@ export function renderCompactionSummaryText(payload: {
   readonly summary: string;
   readonly retainedUserMessages?: RetainedUserMessages;
 }): string {
-  return payload.summary + formatRetainedUserMessages(payload.retainedUserMessages);
+  const verbatimBlock = formatRetainedUserMessages(payload.retainedUserMessages);
+  if (verbatimBlock.length === 0) return payload.summary;
+  return `${verbatimBlock}\n\n${COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS}\n\n<summary>\n${payload.summary}\n</summary>`;
 }

@@ -87,6 +87,91 @@ export function isFrozenCompactionSystemMessage(value: unknown): value is Frozen
 	return true;
 }
 
+/**
+ * Deterministic verbatim user messages retained across compaction boundaries
+ * (structural mirror of `@mavis/context-compaction`'s `RetainedUserMessages`).
+ * Declared locally so the projection keeps importing nothing but the backend
+ * contract types.
+ */
+export interface CompactionRetainedUserMessages {
+	readonly head: readonly string[];
+	readonly tail: readonly string[];
+	readonly omittedCount: number;
+	readonly omittedTokens: number;
+}
+
+function readNonEmptyStringList(value: unknown): string[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const out: string[] = [];
+	for (const item of value) {
+		if (typeof item !== 'string') continue;
+		const trimmed = item.trim();
+		if (trimmed.length > 0) out.push(trimmed);
+	}
+	return out;
+}
+
+/**
+ * Tolerant parser for a checkpoint's optional `retainedUserMessages` field.
+ *
+ * Mirrors `@mavis/context-compaction`'s `readSavedRetainedUserMessages`:
+ * returns `undefined` when absent, null, malformed, or empty; normalizes
+ * `omittedCount === 0` to `{ head: [], tail: [...head, ...tail], omittedCount: 0,
+ * omittedTokens: 0 }`; tolerates a legacy flat `string[]` list; and never
+ * throws on foreign or legacy records.
+ */
+export function readCompactionRetainedUserMessages(
+	raw: unknown,
+): CompactionRetainedUserMessages | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (Array.isArray(raw)) {
+		const items = readNonEmptyStringList(raw);
+		if (items === undefined || items.length === 0) return undefined;
+		return {
+			head: [],
+			tail: items,
+			omittedCount: 0,
+			omittedTokens: 0,
+		};
+	}
+	if (typeof raw !== 'object') return undefined;
+	const record = raw as {
+		head?: unknown;
+		tail?: unknown;
+		omittedCount?: unknown;
+		omittedTokens?: unknown;
+	};
+	const head = readNonEmptyStringList(record.head) ?? [];
+	const tail = readNonEmptyStringList(record.tail) ?? [];
+	if (head.length === 0 && tail.length === 0) return undefined;
+	const omittedCount =
+		typeof record.omittedCount === 'number' &&
+		Number.isFinite(record.omittedCount) &&
+		record.omittedCount > 0
+			? Math.floor(record.omittedCount)
+			: 0;
+	const omittedTokens =
+		typeof record.omittedTokens === 'number' &&
+		Number.isFinite(record.omittedTokens) &&
+		record.omittedTokens > 0
+			? Math.floor(record.omittedTokens)
+			: 0;
+	if (omittedCount <= 0) {
+		return {
+			head: [],
+			tail: [...head, ...tail],
+			omittedCount: 0,
+			omittedTokens: 0,
+		};
+	}
+	return {
+		head,
+		tail,
+		omittedCount,
+		omittedTokens,
+	};
+}
+
 /** Payload of a {@link COMPACTION_KIND} entry. */
 export interface CompactionPayload {
 	/** Human- or model-readable summary standing in for the dropped prefix. */
@@ -109,6 +194,8 @@ export interface CompactionPayload {
 	 * same writer-contract breach a corrupt summary is.
 	 */
 	readonly systemMessage?: string | null | FrozenCompactionSystemMessage;
+	/** Verbatim user messages retained across the compacted span, when non-empty. */
+	readonly retainedUserMessages?: CompactionRetainedUserMessages;
 }
 
 /**
@@ -219,7 +306,12 @@ export function asCompactionPayload(payload: unknown, entryId: string): Compacti
 	if (typeof payload !== 'object' || payload === null) {
 		throw new TypeError(`mcode.compaction entry ${entryId}: payload must be an object`);
 	}
-	const { summary, firstKeptEntryId, systemMessage } = payload as Record<string, unknown>;
+	const {
+		summary,
+		firstKeptEntryId,
+		systemMessage,
+		retainedUserMessages: rawRetainedUserMessages,
+	} = payload as Record<string, unknown>;
 	if (typeof summary !== 'string') {
 		throw new TypeError(`mcode.compaction entry ${entryId}: payload.summary must be a string`);
 	}
@@ -254,10 +346,12 @@ export function asCompactionPayload(payload: unknown, entryId: string): Compacti
 			`mcode.compaction entry ${entryId}: payload.systemMessage must be a string, null, or a frozen system message object`,
 		);
 	}
+	const retainedUserMessages = readCompactionRetainedUserMessages(rawRetainedUserMessages);
 	return {
 		summary,
 		firstKeptEntryId: firstKeptEntryId as string | null,
 		...(systemMessage !== undefined ? { systemMessage: systemMessage as CompactionPayload['systemMessage'] } : {}),
+		...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
 	};
 }
 

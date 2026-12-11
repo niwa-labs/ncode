@@ -175,10 +175,17 @@ function projectCompactionSummaryRetainedUsers(message: AgentMessage): AgentMess
   if (retainedUserMessages === undefined) return message;
   const summary = Reflect.get(message, 'summary');
   if (typeof summary !== 'string') return message;
-  return {
-    ...message,
-    summary: renderCompactionSummaryText({ summary, retainedUserMessages }),
+  const userMessage: UserMessage = {
+    role: 'user',
+    content: [
+      {
+        type: 'text',
+        text: renderCompactionSummaryText({ summary, retainedUserMessages }),
+      },
+    ],
+    timestamp: typeof message.timestamp === 'number' ? message.timestamp : Date.now(),
   };
+  return userMessage;
 }
 
 function isHostOnlyMessage(message: AgentMessage): boolean {

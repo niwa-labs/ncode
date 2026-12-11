@@ -32,6 +32,7 @@ import { convertBatch, convertEntry, convertEntryTails } from './convert-entry.j
 import { decodeEntryPayload } from './decode.js';
 import { compileKey, MINIMAX_M3_DIALECT } from './dialect.js';
 import { buildCompiledEntry } from './reminders.js';
+import { renderCompactionSummaryWithRetainedUsers } from './tags.js';
 import type { ContextManifest } from '../../context-projection/src/index.js';
 import type {
   AssembleStats,
@@ -266,6 +267,11 @@ export function createContextPlan(
     units.push([entry]);
   }
 
+  const summaryText =
+    manifest?.compaction === undefined
+      ? undefined
+      : renderCompactionSummaryWithRetainedUsers(manifest.compaction);
+
   return Object.freeze({
     version: 1 as const,
     contributions: Object.freeze(contributions),
@@ -284,12 +290,12 @@ export function createContextPlan(
           head: manifest.head,
           manifestSegments: manifest.segments.length,
           modelVisibleSelected,
-          ...(manifest.compaction === undefined
+          ...(summaryText === undefined
             ? {}
             : {
                 summary: Object.freeze({
-                  entryId: compactionSummaryEntryId(manifest.compaction.summary),
-                  text: manifest.compaction.summary,
+                  entryId: compactionSummaryEntryId(summaryText),
+                  text: summaryText,
                 }),
               }),
         }),

@@ -7,6 +7,7 @@ import { contextWireMessages } from "@mavis/agent-core/pi-turn-runner";
 import { normalizeContext, type Api, type Context, type Model } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS,
   renderCompactionSummaryText,
   type RetainedUserMessages,
 } from "@mavis/context-compaction";
@@ -69,6 +70,8 @@ interface ProviderCalls {
   main: number;
   /** Summary requests, through a fork or cold. */
   summary: number;
+  /** Captured summary request prompt text(s), in call order. */
+  summaryPrompts?: string[];
 }
 
 /** Text of a context's user messages: what the fixture provider measures. */
@@ -98,9 +101,12 @@ function fixtureProvider(calls: ProviderCalls): StreamFn {
       model,
     );
     const used = FIXED_PROMPT_TOKENS + Math.round(userChars(context) / 3);
-    const summary = /summar/i.test(lastUserText(context));
-    if (summary) calls.summary += 1;
-    else calls.main += 1;
+    const lastPrompt = lastUserText(context);
+    const summary = /summar/i.test(lastPrompt);
+    if (summary) {
+      calls.summary += 1;
+      calls.summaryPrompts?.push(lastPrompt);
+    } else calls.main += 1;
     const message = {
       role: "assistant",
       content: [{ type: "text", text: summary ? SUMMARY_TEXT : "ok" }],
@@ -164,10 +170,18 @@ interface TurnPath {
 }
 
 /** The production assembly: the product binding over the durable store, the context wire and the feed glue. */
-function composeTurnPath(): TurnPath {
-  const root = mkdtempSync(join(tmpdir(), "ncode-durable-ready-"));
+function composeTurnPath(options?: {
+  readonly root?: string;
+  readonly seedMessages?: readonly AgentMessage[];
+  readonly captureSummaryPrompts?: boolean;
+}): TurnPath {
+  const root = options?.root ?? mkdtempSync(join(tmpdir(), "ncode-durable-ready-"));
   const operations = new ContextOperationStore(join(root, "context-operations"));
-  const calls: ProviderCalls = { main: 0, summary: 0 };
+  const calls: ProviderCalls = {
+    main: 0,
+    summary: 0,
+    ...(options?.captureSummaryPrompts ? { summaryPrompts: [] } : {}),
+  };
   const progress: string[] = [];
   const canonical: { messages: unknown[] } = { messages: [] };
   const provider = fixtureProvider(calls);
@@ -214,7 +228,7 @@ function composeTurnPath(): TurnPath {
   };
   contextWire.seed({
     sessionId: SESSION,
-    messages: [userMessage("start", 1)],
+    messages: options?.seedMessages ?? [userMessage("start", 1)],
     model: {
       provider: FIXTURE_MODEL.provider,
       modelId: FIXTURE_MODEL.id,
@@ -369,5 +383,144 @@ describe("the anchored trigger through the durable ready store", () => {
     const after = await mainRequest(path, "turn-after");
     expect(percentLeft(after.usage.totalTokens)).toBeGreaterThanOrEqual(35);
     expect(path.calls).toEqual({ main: 14, summary: 1 });
+  });
+
+  it("50% background-prepare -> readyStore reload -> post-50% turns -> 75% deferred install preserves retainedUserMessages, 3-tier precedence preamble, and every post-50% turn verbatim", async () => {
+    const phase1 = composeTurnPath({ captureSummaryPrompts: true });
+    roots.push(phase1.root);
+
+    let preparedAtRound = 0;
+    let storedAt50: Awaited<ReturnType<ReturnType<ContextOperationStore["readyStore"]>["load"]>>;
+
+    // Phase 1: drive rounds until the 50% background trigger prepares and saves ready.json.
+    for (let round = 1; round <= 15; round += 1) {
+      phase1.contextWire.observeCommit({
+        sessionId: SESSION,
+        reason: "messageDelta",
+        messages: [userMessage(`phase1-turn-${round}-${"a".repeat(CHUNK_CHARS)}`, round * 10)],
+      });
+      const answer = await mainRequest(phase1, `p1-turn-${round}`);
+      phase1.contextWire.observeCommit({ sessionId: SESSION, reason: "messageDelta", messages: [answer] });
+      await phase1.bound.commitResponses([answer]);
+      await phase1.contextWire.whenCompactionIdle(SESSION);
+
+      if (phase1.progress.includes("preparing")) {
+        preparedAtRound = round;
+        storedAt50 = await phase1.operations.readyStore(SESSION).load();
+        break;
+      }
+    }
+
+    expect(preparedAtRound).toBeGreaterThan(0);
+    expect(phase1.calls.summary).toBe(1);
+    expect(hasSummary(phase1)).toBe(false);
+    expect(storedAt50).toBeDefined();
+
+    // Verify ready.json persisted retainedUserMessages cleanly and can be reloaded
+    // from disk by an independent ContextOperationStore instance.
+    const diskReloaded = await new ContextOperationStore(join(phase1.root, "context-operations"))
+      .readyStore(SESSION)
+      .load();
+    expect(diskReloaded).toEqual(storedAt50);
+    const retained50 = diskReloaded!.outcome.retainedUserMessages;
+    expect(retained50).toBeDefined();
+    const retained50Count = retained50!.head.length + retained50!.tail.length;
+    expect(retained50Count).toBeGreaterThan(0);
+
+    // Verify the summarizer received the Host-preserved context notice with the
+    // exact 50%-span retained user count and background-safe kept-tail instruction.
+    expect(phase1.calls.summaryPrompts).toHaveLength(1);
+    const summaryPrompt = phase1.calls.summaryPrompts![0]!;
+    expect(summaryPrompt).toContain("Host-preserved context (do NOT duplicate):");
+    if (retained50!.omittedCount === 0) {
+      expect(summaryPrompt).toContain(
+        `The host preserves all ${String(retained50Count)} genuine user message(s) from the compacted history verbatim in <verbatim-user-messages> immediately above your summary.`,
+      );
+    } else {
+      expect(summaryPrompt).toContain(
+        `The host preserves the initial ${String(retained50!.head.length)} and most recent ${String(retained50!.tail.length)} genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while ${String(retained50!.omittedCount)} middle user message(s) are omitted.`,
+      );
+    }
+    expect(summaryPrompt).toContain(
+      "Messages at and after the compaction cut (including any turns that happen while this summary is prepared in the background) are kept verbatim after your summary; summarize only the span above and do not reconstruct or speculate about later turns.",
+    );
+
+    // Phase 2: reload from the SAME operations dir (simulating restart / fresh
+    // scheduler adopting ready.json from disk) with the exact 50% canonical history,
+    // then append post-50% turns up to the 75% blocking admission edge.
+    const persistedHistory = JSON.parse(JSON.stringify(phase1.canonical.messages)) as AgentMessage[];
+    const phase2 = composeTurnPath({
+      root: phase1.root,
+      seedMessages: persistedHistory,
+      captureSummaryPrompts: true,
+    });
+    // Establish a fresh anchor before continuing post-50% turns.
+    const post50Markers: string[] = [];
+    for (let extra = 1; extra <= 12; extra += 1) {
+      const marker = `post50-supersede-${extra}`;
+      post50Markers.push(marker);
+      phase2.contextWire.observeCommit({
+        sessionId: SESSION,
+        reason: "messageDelta",
+        messages: [userMessage(`${marker}-${"b".repeat(CHUNK_CHARS)}`, 10_000 + extra * 10)],
+      });
+      const answer = await mainRequest(phase2, `p2-turn-${extra}`);
+      phase2.contextWire.observeCommit({ sessionId: SESSION, reason: "messageDelta", messages: [answer] });
+      const levelAtAnswer = phase2.contextWire.compactionBarrier(SESSION)!.evaluate().level;
+      await phase2.bound.commitResponses([answer]);
+      await phase2.contextWire.whenCompactionIdle(SESSION);
+      if (levelAtAnswer === "blocking") break;
+    }
+
+    // Zero second summarizer call: ready.json from 50% was adopted & installed at 75%!
+    expect(phase2.calls.summary).toBe(0);
+    expect(post50Markers.length).toBeGreaterThan(0);
+    expect(hasSummary(phase2)).toBe(true);
+    expect(await phase2.operations.readyStore(SESSION).load()).toBeUndefined();
+
+    const installedSummary = phase2.canonical.messages[0] as {
+      role: string;
+      summary: string;
+      retainedUserMessages?: RetainedUserMessages;
+    };
+    expect(installedSummary.role).toBe("compactionSummary");
+    expect(installedSummary.summary).toBe(SUMMARY_TEXT);
+    expect(installedSummary.retainedUserMessages).toEqual(retained50);
+
+    // Wire output has <verbatim-user-messages> strictly before preamble + single <summary>,
+    // with the full 3-tier precedence chain, followed verbatim by EVERY post-50% turn.
+    phase2.contextWire.observeCommit({
+      sessionId: SESSION,
+      reason: "replaceMessages",
+      messages: phase2.canonical.messages as never,
+    });
+    const wireRecords = phase2.bound.project()!.records;
+    const summaryWireText = wireRecords[0]!.text;
+    expect(wireRecords[0]!.role).toBe("user");
+    expect(summaryWireText).toBe(renderCompactionSummaryText(installedSummary));
+    expect(summaryWireText.startsWith("<verbatim-user-messages>\n")).toBe(true);
+    expect(summaryWireText.indexOf("</verbatim-user-messages>")).toBeLessThan(
+      summaryWireText.indexOf("\n<summary>\n"),
+    );
+    expect(summaryWireText.indexOf("\n<summary>\n")).toBeLessThan(
+      summaryWireText.indexOf("\n</summary>"),
+    );
+    expect(summaryWireText.match(/^<summary>$/gmu)).toHaveLength(1);
+    expect(summaryWireText.match(/^<\/summary>$/gmu)).toHaveLength(1);
+    expect(summaryWireText).toContain(COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS);
+    expect(summaryWireText).toContain(
+      "Messages appearing after </summary> occurred after this summary was prepared and take precedence over both the verbatim history and the summary.",
+    );
+
+    // Every post-50%..75% turn survives verbatim AFTER the compaction summary,
+    // each appearing exactly once (no duplication, no loss).
+    const postSummaryTexts = wireRecords.slice(1).map((record) => record.text);
+    for (const marker of post50Markers) {
+      const matches = postSummaryTexts.filter((text) => text.includes(marker));
+      expect(matches, `post-50% marker ${marker} kept verbatim once after summary`).toHaveLength(1);
+      expect(summaryWireText, `post-50% marker ${marker} not duplicated inside 50% verbatim block`).not.toContain(
+        marker,
+      );
+    }
   });
 });

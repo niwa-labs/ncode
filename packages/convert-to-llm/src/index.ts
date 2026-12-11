@@ -116,13 +116,17 @@ export {
 export {
   BRANCH_SUMMARY_PREFIX,
   BRANCH_SUMMARY_SUFFIX,
+  COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS,
   COMPACTION_SUMMARY_PREFIX,
   COMPACTION_SUMMARY_SUFFIX,
   type BashExecutionFields,
   type BranchSummaryFields,
+  type CompactionRetainedUserMessages,
   type CompactionSummaryFields,
   type CustomMessageFields,
   bashExecutionToText,
   branchSummaryText,
   compactionSummaryText,
+  readCompactionRetainedUserMessages,
+  renderCompactionSummaryWithRetainedUsers,
 } from './tags.js';

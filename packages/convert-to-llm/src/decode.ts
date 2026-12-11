@@ -18,6 +18,10 @@
  * onto the wire (the Context-MMU overlay), within this one conversion call.
  */
 
+import {
+  readCompactionRetainedUserMessages,
+  type CompactionRetainedUserMessages,
+} from './tags.js';
 import type { JsonValue } from './types.js';
 
 /**
@@ -100,7 +104,11 @@ export interface DecodedTagFields {
   };
   readonly custom?: { readonly customType: string; readonly display: boolean };
   readonly branchSummary?: { readonly summary: string };
-  readonly compactionSummary?: { readonly summary: string; readonly tokensBefore: number };
+  readonly compactionSummary?: {
+    readonly summary: string;
+    readonly tokensBefore: number;
+    readonly retainedUserMessages?: CompactionRetainedUserMessages;
+  };
 }
 
 /** A logical message decoded from an entry payload. */
@@ -387,7 +395,18 @@ function decodeMessage(raw: JsonValue): DecodedMessage | undefined {
       const tokensBefore = raw.tokensBefore;
       if (summary === undefined || summary.length === 0) return undefined;
       if (typeof tokensBefore !== 'number' || !Number.isFinite(tokensBefore)) return undefined;
-      return { role: 'compactionSummary' as const, parts: [], tag: { compactionSummary: { summary, tokensBefore } } };
+      const retainedUserMessages = readCompactionRetainedUserMessages(raw.retainedUserMessages);
+      return {
+        role: 'compactionSummary' as const,
+        parts: [],
+        tag: {
+          compactionSummary: {
+            summary,
+            tokensBefore,
+            ...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
+          },
+        },
+      };
     }
     default:
       return undefined;

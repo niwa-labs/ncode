@@ -220,13 +220,84 @@ Create a concise checkpoint of the request and of the progress visible above. It
 
 Only summarize information explicitly present above. Do not infer later messages.`;
 
+/** Host-preserved compaction artifacts that the summarizer should NOT duplicate. */
+export interface HostPreservedSummaryContext {
+  /** Exact retained verbatim user-message counts that the host will place above the summary. */
+  readonly retainedUserMessages?: {
+    readonly headCount: number;
+    readonly tailCount: number;
+    readonly omittedCount: number;
+  };
+  /** Whether the host will append deterministic `<read-files>` / `<modified-files>` lists below the summary. */
+  readonly hasFileOperations?: boolean;
+  /** Whether trailing messages after the cut are kept verbatim after the summary. */
+  readonly hasKeptTail?: boolean;
+}
+
+/**
+ * Format an explicit notice telling the summarizer what the host preserves
+ * deterministically so the model avoids duplicating user prompts, raw file
+ * lists, or kept trailing messages. Returns `""` when nothing is active.
+ */
+export function formatHostPreservedNote(context?: HostPreservedSummaryContext): string {
+  if (context === undefined) return '';
+  const bullets: string[] = [];
+  const retained = context.retainedUserMessages;
+  const retainedTotal = retained ? retained.headCount + retained.tailCount : 0;
+  const hasRetained = retained !== undefined && retainedTotal > 0;
+
+  if (hasRetained) {
+    if (retained.omittedCount <= 0) {
+      bullets.push(
+        `- The host preserves all ${String(retainedTotal)} genuine user message(s) from the compacted history verbatim in <verbatim-user-messages> immediately above your summary. Do NOT re-quote, copy, or restate user prompts or verbatim constraint lists. For "## Constraints & Preferences", list ONLY constraints modified/withdrawn later, implicit constraints from assistant/tool outcomes, or write "(see verbatim user messages above)" if none were changed.`,
+      );
+    } else if (retained.headCount > 0 && retained.tailCount > 0) {
+      bullets.push(
+        `- The host preserves the initial ${String(retained.headCount)} and most recent ${String(retained.tailCount)} genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while ${String(retained.omittedCount)} middle user message(s) are omitted. Do NOT re-quote the preserved initial or recent user prompts verbatim; DO capture any still-active constraints, requirements, or decisions from the ${String(retained.omittedCount)} omitted middle message(s).`,
+      );
+    } else if (retained.tailCount > 0) {
+      bullets.push(
+        `- The host preserves the most recent ${String(retained.tailCount)} genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while ${String(retained.omittedCount)} earlier user message(s) are omitted. Do NOT re-quote the preserved recent user prompts verbatim; DO capture any still-active constraints, requirements, or decisions from the ${String(retained.omittedCount)} omitted earlier message(s).`,
+      );
+    } else {
+      bullets.push(
+        `- The host preserves the initial ${String(retained.headCount)} genuine user message(s) verbatim in <verbatim-user-messages> immediately above your summary, while ${String(retained.omittedCount)} later user message(s) are omitted. Do NOT re-quote the preserved initial user prompts verbatim; DO capture any still-active constraints, requirements, or decisions from the ${String(retained.omittedCount)} omitted later message(s).`,
+      );
+    }
+  }
+
+  if (context.hasFileOperations) {
+    bullets.push(
+      `- The host automatically appends exact <read-files> and <modified-files> path lists below your summary. Do NOT emit standalone inventories of read or modified files — cite file paths only when explaining a specific change, finding, error, or next step.`,
+    );
+  }
+
+  if (context.hasKeptTail) {
+    bullets.push(
+      `- Messages at and after the compaction cut (including any turns that happen while this summary is prepared in the background) are kept verbatim after your summary; summarize only the span above and do not reconstruct or speculate about later turns.`,
+    );
+  }
+
+  if (hasRetained) {
+    bullets.push(
+      `- Focus your summary on what verbatim user messages and raw file lists do NOT show: completed vs remaining work, any earlier user request or constraint that was later withdrawn, superseded, or revised (especially via questionnaires, confirmations, or plan reviews), verified findings, errors, and concrete next steps.`,
+    );
+  }
+
+  if (bullets.length === 0) return '';
+  return `Host-preserved context (do NOT duplicate):\n${bullets.join('\n')}`;
+}
+
 /** Build the full history-summary prompt around the serialized conversation. */
 export function buildSummaryPrompt(
   conversationText: string,
   previousSummary?: string,
   customInstructions?: string,
+  hostPreserved?: HostPreservedSummaryContext,
 ): string {
   let base = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
+  const hostNote = formatHostPreservedNote(hostPreserved);
+  if (hostNote) base = `${base}\n\n${hostNote}`;
   if (customInstructions) base = `${base}\n\nAdditional focus: ${customInstructions}`;
 
   let prompt = `<conversation>\n${conversationText}\n</conversation>\n\n`;
@@ -235,9 +306,15 @@ export function buildSummaryPrompt(
 }
 
 /** Build the turn-prefix summary prompt for a split turn. */
-export function buildTurnPrefixPrompt(conversationText: string, customInstructions?: string): string {
+export function buildTurnPrefixPrompt(
+  conversationText: string,
+  customInstructions?: string,
+  hostPreserved?: HostPreservedSummaryContext,
+): string {
+  const hostNote = formatHostPreservedNote(hostPreserved);
+  const preservedSection = hostNote ? `\n\n${hostNote}` : '';
   const focus = customInstructions ? `\n\nAdditional focus: ${customInstructions}` : '';
-  return `<conversation>\n${conversationText}\n</conversation>\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}${focus}`;
+  return `<conversation>\n${conversationText}\n</conversation>\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}${preservedSection}${focus}`;
 }
 
 /** The glue of a split-turn summary: history first, then the turn context. */

@@ -20,6 +20,7 @@ export {
 	CONTROL_KIND_PREFIX,
 	USAGE_KIND,
 	type CompactionPayload,
+	type CompactionRetainedUserMessages,
 	type ContextEditPayload,
 	type ContextRewriteBlock,
 	type ContextRewriteMode,
@@ -40,6 +41,7 @@ export {
 	asUsagePayload,
 	isControlKind,
 	isFrozenCompactionSystemMessage,
+	readCompactionRetainedUserMessages,
 } from './kinds.js';
 export {
 	EMPTY_STATE,

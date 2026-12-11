@@ -1,5 +1,9 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, Model } from '@earendil-works/pi-ai';
+import {
+  COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS,
+  renderCompactionSummaryText,
+} from '@mavis/context-compaction';
 import { describe, expect, it } from 'vitest';
 
 import { projectAgentMessagesForModel } from '../../../src/pi-turn-runner/outbound-message-normalizer.js';
@@ -18,18 +22,19 @@ const MODEL: Model<Api> = {
 };
 
 describe('outbound-message-normalizer compactionSummary retainedUserMessages projection', () => {
-  it('non-mutatingly renders retainedUserMessages into outbound compactionSummary user text', () => {
+  it('non-mutatingly renders E_single_before with <verbatim-user-messages> strictly before a single <summary> block', () => {
+    const retainedUserMessages = {
+      head: ['Initial rule: zero magic heuristics'],
+      tail: ['Latest requirement: preserve byte-for-byte'],
+      omittedCount: 3,
+      omittedTokens: 2400,
+    };
     const summaryMessage = {
       role: 'compactionSummary',
       summary: '## Goal\nShip deterministic retention.',
       tokensBefore: 120_000,
       timestamp: 100,
-      retainedUserMessages: {
-        head: ['Initial rule: zero magic heuristics'],
-        tail: ['Latest requirement: preserve byte-for-byte'],
-        omittedCount: 3,
-        omittedTokens: 2400,
-      },
+      retainedUserMessages,
     } as unknown as AgentMessage;
 
     const result = projectAgentMessagesForModel([summaryMessage], MODEL);
@@ -43,10 +48,26 @@ describe('outbound-message-normalizer compactionSummary retainedUserMessages pro
             .filter((block) => block.type === 'text')
             .map((block) => block.text)
             .join('');
+
+    expect(text).toBe(
+      renderCompactionSummaryText({
+        summary: '## Goal\nShip deterministic retention.',
+        retainedUserMessages,
+      }),
+    );
+    expect(text.startsWith('<verbatim-user-messages>\n')).toBe(true);
+    expect(text.endsWith('\n</summary>')).toBe(true);
+    expect(text.indexOf('</verbatim-user-messages>')).toBeLessThan(text.indexOf('\n<summary>\n'));
+    expect(text.indexOf('\n<summary>\n')).toBeLessThan(text.indexOf('\n</summary>'));
+    // Zero Pi double-wrapping: exactly ONE <summary> and ONE </summary> tag.
+    expect(text.match(/^<summary>$/gmu)).toHaveLength(1);
+    expect(text.match(/^<\/summary>$/gmu)).toHaveLength(1);
+    expect(text).toContain(COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS);
     expect(text).toContain('## Goal\nShip deterministic retention.');
-    expect(text).toContain('<verbatim-user-messages>');
     expect(text).toContain('[User 1]:\nInitial rule: zero magic heuristics');
-    expect(text).toContain('3 user messages (~2400 tokens) omitted between initial and recent prompts');
+    expect(text).toContain(
+      '3 user messages (~2400 tokens) omitted between initial and recent prompts; covered by the summary below',
+    );
     expect(text).toContain('[User 5]:\nLatest requirement: preserve byte-for-byte');
 
     // Original canonical AgentMessage must never be mutated.
@@ -55,7 +76,7 @@ describe('outbound-message-normalizer compactionSummary retainedUserMessages pro
     );
   });
 
-  it('leaves compactionSummary without retainedUserMessages unchanged', () => {
+  it('leaves compactionSummary without retainedUserMessages unchanged with exact Pi framing', () => {
     const plainSummary = {
       role: 'compactionSummary',
       summary: 'Plain summary text',
@@ -72,7 +93,9 @@ describe('outbound-message-normalizer compactionSummary retainedUserMessages pro
             .filter((block) => block.type === 'text')
             .map((block) => block.text)
             .join('');
-    expect(text).toContain('Plain summary text');
+    expect(text).toBe(
+      'The conversation history before this point was compacted into the following summary:\n\n<summary>\nPlain summary text\n</summary>',
+    );
     expect(text).not.toContain('<verbatim-user-messages>');
   });
 });

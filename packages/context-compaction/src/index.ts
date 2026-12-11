@@ -93,6 +93,7 @@ export {
 } from './file-ops.js';
 export type { FileOperations } from './file-ops.js';
 export {
+  COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS,
   DEFAULT_RETAINED_USER_MESSAGE_HEAD_TOKENS,
   DEFAULT_RETAINED_USER_MESSAGE_TOKENS,
   MAX_RETAINED_HEAD_MESSAGES,
@@ -129,11 +130,13 @@ export {
   UPDATE_SUMMARIZATION_PROMPT,
   buildSummaryPrompt,
   buildTurnPrefixPrompt,
+  formatHostPreservedNote,
   imageArtifactPlaceholder,
   mergeSplitTurnSummary,
   serializeConversation,
   withSystemInstructions,
 } from './serialize.js';
+export type { HostPreservedSummaryContext } from './serialize.js';
 export {
   UnknownFirstKeptEntryError,
   projectContext,

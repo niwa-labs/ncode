@@ -269,9 +269,10 @@ export function convertEntry(
     // todo/unread-task snapshots AFTER the tool results that settled them.
     // Keeping the entire record in place also makes the whole prior request
     // an append-only cache prefix, including its reminders.
-    const residual = entry.kind === 'session.message'
-      ? text
-      : splitUserReminders(entry.id, entry.kind, text, dialect).residualText;
+    const residual =
+      entry.kind === 'session.message' || message.role === 'compactionSummary'
+        ? text
+        : splitUserReminders(entry.id, entry.kind, text, dialect).residualText;
     // Either reminders consumed the whole text (it lives on in the tails) or
     // the entry carried no provider-visible content at all; an empty user
     // record would only confuse the provider.

@@ -29,6 +29,7 @@ import {
 	asContextRewritePayload,
 	asUsagePayload,
 	isControlKind,
+	type CompactionRetainedUserMessages,
 	type ContextRewritePayload,
 } from './kinds.js';
 import {
@@ -90,6 +91,8 @@ export interface CompactionMark {
 	 * (`convert-to-llm` `transcriptStateFromCheckpoint`).
 	 */
 	readonly systemMessage?: string | null | import('./kinds.js').FrozenCompactionSystemMessage;
+	/** Verbatim user messages retained across the compacted span, when non-empty. */
+	readonly retainedUserMessages?: CompactionRetainedUserMessages;
 }
 
 /**
@@ -379,7 +382,10 @@ export function foldEntry(state: ProjectionState, entry: Entry): ProjectionState
 	// slots alone — O(window), never a re-fold of the log.
 	switch (entry.kind) {
 		case COMPACTION_KIND: {
-			const { summary, firstKeptEntryId, systemMessage } = asCompactionPayload(entry.payload, entry.id);
+			const { summary, firstKeptEntryId, systemMessage, retainedUserMessages } = asCompactionPayload(
+				entry.payload,
+				entry.id,
+			);
 			// pi spells retain-none as the compaction's own id (`firstKeptEntryId ?? id`);
 			// null is the explicit local spelling. Both cut every member.
 			const retainNone = firstKeptEntryId === null || firstKeptEntryId === entry.id;
@@ -412,6 +418,7 @@ export function foldEntry(state: ProjectionState, entry: Entry): ProjectionState
 					// reading — so the mark stays minimal, like the pin
 					// writer that omits the field when there is none.
 					...(systemMessage !== undefined && systemMessage !== null ? { systemMessage } : {}),
+					...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
 				},
 				// Newer emergency/manual compaction supersedes any older rewrite boundary.
 				contextRewrite: null,

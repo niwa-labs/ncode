@@ -1,12 +1,21 @@
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { Api, Model } from '@earendil-works/pi-ai';
+import { projectAgentMessagesForModel } from '@mavis/agent-core/pi-turn-runner';
 import { describe, expect, it } from 'vitest';
 
 import {
   COMPACTION_ENTRY_KIND,
+  COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS,
   estimateProjectedContextTokens,
+  projectContext,
   readSavedRetainedUserMessages,
   renderCompactionSummaryText,
+  type LogEntry,
   type RetainedUserMessages,
 } from '@mavis/context-compaction';
+import { buildProjection } from '@mavis/context-projection';
+import { assembleManifestPayload, convertEntry, type DurableEntry } from '@mavis/convert-to-llm';
+import type { Entry as BackendEntry, Seq } from '@mavis/durable-backend-sqlite-zstd';
 
 import { createProductUnifiedCompaction } from '../../../src/service/turn-system/compaction/product-unified-compaction.js';
 import {
@@ -219,16 +228,25 @@ describe('product-unified-compaction verbatim user-message retention', () => {
       omittedTokens: 0,
     });
 
-    // Wire projection renders summary + <verbatim-user-messages> as ONE user record.
+    // Wire projection renders E_single_before (<verbatim-user-messages> before
+    // preamble and single <summary>) as ONE user record.
     wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: first.replacement });
     const projectedWire = wire.projection('s')!.project()!;
     expect(projectedWire.records[0]!.role).toBe('user');
-    expect(projectedWire.records[0]!.text).toBe(renderCompactionSummaryText(cp1));
-    expect(projectedWire.records[0]!.text).toContain('<verbatim-user-messages>');
-    expect(projectedWire.records[0]!.text).toContain(initialConstraint);
-    expect(projectedWire.records[0]!.text).toContain(batchedPrompt);
-    expect(projectedWire.records[0]!.text).not.toContain('Automated goal continuation');
-    expect(projectedWire.records[0]!.text).not.toContain('Background job finished');
+    const wireText = projectedWire.records[0]!.text;
+    expect(wireText).toBe(renderCompactionSummaryText(cp1));
+    expect(wireText.startsWith('<verbatim-user-messages>\n')).toBe(true);
+    expect(wireText.indexOf('</verbatim-user-messages>')).toBeLessThan(
+      wireText.indexOf('\n<summary>\n'),
+    );
+    expect(wireText.indexOf('\n<summary>\n')).toBeLessThan(wireText.indexOf('\n</summary>'));
+    expect(wireText.match(/^<summary>$/gmu)).toHaveLength(1);
+    expect(wireText.match(/^<\/summary>$/gmu)).toHaveLength(1);
+    expect(wireText).toContain(COMPACTION_SUMMARY_PREAMBLE_WITH_RETAINED_USERS);
+    expect(wireText).toContain(initialConstraint);
+    expect(wireText).toContain(batchedPrompt);
+    expect(wireText).not.toContain('Automated goal continuation');
+    expect(wireText).not.toContain('Background job finished');
 
     // Measure agrees with projected token oracle (includes <verbatim-user-messages>).
     const entriesAfterCp1 = binding.compactionFor('s')!.entries();
@@ -364,5 +382,185 @@ describe('product-unified-compaction verbatim user-message retention', () => {
       omittedCount: 0,
       omittedTokens: 0,
     });
+  });
+
+  it('keeps 100% byte-identical E_single_before wire text across projectContext, outbound-normalizer, context-wire, context-projection+convert-to-llm, and convertEntry', () => {
+    const targetModel: Model<Api> = {
+      id: 'fixture-model',
+      name: 'Fixture',
+      api: 'anthropic-messages',
+      provider: 'fixture',
+      baseUrl: 'http://fixture.invalid',
+      reasoning: false,
+      input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 200_000,
+      maxTokens: 4096,
+    };
+
+    const scenarios: readonly {
+      readonly name: string;
+      readonly summary: string;
+      readonly retainedUserMessages: RetainedUserMessages;
+    }[] = [
+      {
+        name: 'un-elided',
+        summary: '## Goal\nUn-elided parity check.',
+        retainedUserMessages: {
+          head: [],
+          tail: ['First constraint', 'Second constraint'],
+          omittedCount: 0,
+          omittedTokens: 0,
+        },
+      },
+      {
+        name: 'elided head+tail',
+        summary: '## Goal\nElided parity check.',
+        retainedUserMessages: {
+          head: ['Initial architecture rule'],
+          tail: ['Recent revision'],
+          omittedCount: 3,
+          omittedTokens: 1200,
+        },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const expected = renderCompactionSummaryText({
+        summary: scenario.summary,
+        retainedUserMessages: scenario.retainedUserMessages,
+      });
+
+      // 1. @mavis/context-compaction projectContext
+      const compactionEntries: LogEntry[] = [
+        {
+          id: 'u0',
+          kind: 'mcode.message',
+          payload: { role: 'user', content: 'cut turn' },
+          seq: 1,
+          ordinal: 0,
+        },
+        {
+          id: 'u1',
+          kind: 'mcode.message',
+          payload: { role: 'user', content: 'kept turn' },
+          seq: 2,
+          ordinal: 0,
+        },
+        {
+          id: 'cp1',
+          kind: COMPACTION_ENTRY_KIND,
+          payload: {
+            summary: scenario.summary,
+            firstKeptEntryId: 'u1',
+            systemMessage: null,
+            isSplitTurn: false,
+            tokensBefore: 100_000,
+            estimatedTokensAfter: 5_000,
+            createdAtMs: 10,
+            retainedUserMessages: scenario.retainedUserMessages,
+          },
+          seq: 3,
+          ordinal: 0,
+        },
+      ];
+      const fromProjectContext = projectContext(compactionEntries).messages[0] as {
+        role: string;
+        content: string;
+      };
+      expect(fromProjectContext.role, scenario.name).toBe('user');
+      expect(fromProjectContext.content, `projectContext (${scenario.name})`).toBe(expected);
+
+      // 2. @mavis/agent-core projectAgentMessagesForModel
+      const canonicalSummary = {
+        role: 'compactionSummary',
+        summary: scenario.summary,
+        tokensBefore: 100_000,
+        timestamp: 10,
+        retainedUserMessages: scenario.retainedUserMessages,
+      } as unknown as AgentMessage;
+      const fromOutbound = projectAgentMessagesForModel([canonicalSummary], targetModel).messages[0]!;
+      const outboundText =
+        typeof fromOutbound.content === 'string'
+          ? fromOutbound.content
+          : fromOutbound.content
+              .filter((block) => block.type === 'text')
+              .map((block) => block.text)
+              .join('');
+      expect(fromOutbound.role, scenario.name).toBe('user');
+      expect(outboundText, `outbound-normalizer (${scenario.name})`).toBe(expected);
+
+      // 3. @mavis/local-runtime-v2 context-wire (canonicalWireMessage)
+      const wire = createTurnContextWire();
+      wire.seed({
+        sessionId: `parity-${scenario.name}`,
+        messages: [
+          canonicalSummary as never,
+          { role: 'user', content: 'kept turn', timestamp: 20 } as never,
+        ],
+      });
+      const fromWire = wire.projection(`parity-${scenario.name}`)!.project()!.records[0]!;
+      expect(fromWire.role, scenario.name).toBe('user');
+      expect(fromWire.text, `context-wire (${scenario.name})`).toBe(expected);
+
+      // 4. @mavis/context-projection buildProjection + @mavis/convert-to-llm assembleManifestPayload
+      const durableEntries: DurableEntry[] = [
+        {
+          id: 'u0',
+          parentId: null,
+          kind: 'pi.user',
+          payload: { model: [{ role: 'user', content: 'cut turn', timestamp: 1 }] },
+          seq: 1 as Seq,
+          ordinal: 0,
+        },
+        {
+          id: 'u1',
+          parentId: 'u0',
+          kind: 'pi.user',
+          payload: { model: [{ role: 'user', content: 'kept turn', timestamp: 2 }] },
+          seq: 2 as Seq,
+          ordinal: 0,
+        },
+        {
+          id: 'cp1',
+          parentId: 'u1',
+          kind: COMPACTION_ENTRY_KIND,
+          payload: {
+            summary: scenario.summary,
+            firstKeptEntryId: 'u1',
+            retainedUserMessages: scenario.retainedUserMessages as unknown as Record<string, never>,
+          } as DurableEntry['payload'],
+          seq: 3 as Seq,
+          ordinal: 0,
+        },
+      ];
+      const manifest = buildProjection(durableEntries as unknown as readonly BackendEntry[]);
+      const fromManifest = assembleManifestPayload(durableEntries, manifest).records[0]!;
+      expect(fromManifest.role, scenario.name).toBe('user');
+      expect(fromManifest.content, `context-projection+convert-to-llm (${scenario.name})`).toBe(
+        expected,
+      );
+
+      // 5. @mavis/convert-to-llm convertEntry on a compactionSummary message entry
+      const fromConvertEntry = convertEntry({
+        id: 'cs-entry',
+        parentId: null,
+        kind: 'pi.user',
+        payload: { model: [canonicalSummary] } as unknown as DurableEntry['payload'],
+        seq: 1 as Seq,
+        ordinal: 0,
+      })!;
+      expect(fromConvertEntry.role, scenario.name).toBe('user');
+      expect(fromConvertEntry.content, `convertEntry (${scenario.name})`).toBe(expected);
+
+      // Structural invariants on the shared wire string.
+      expect(expected.startsWith('<verbatim-user-messages>\n')).toBe(true);
+      expect(expected.indexOf('</verbatim-user-messages>')).toBeLessThan(
+        expected.indexOf('\n<summary>\n'),
+      );
+      expect(expected.indexOf('\n<summary>\n')).toBeLessThan(expected.indexOf('\n</summary>'));
+      expect(expected.match(/^<summary>$/gmu)).toHaveLength(1);
+      expect(expected.match(/^<\/summary>$/gmu)).toHaveLength(1);
+    }
   });
 });
