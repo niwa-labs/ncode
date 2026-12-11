@@ -326,10 +326,14 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) alt-screen buffer, SGR 
     return { text: 'FULLSCREEN_AFTER_RESIZE_OK' };
   });
 
-  const pty = await spawnTuiPty(world, ['--no-daemon', '--tui-mode', 'fullscreen'], {
-    cols: 80,
-    rows: 24,
-  });
+  const pty = await spawnTuiPty(
+    world,
+    ['--no-daemon', '--tui-mode', 'fullscreen', '-m', 'custom_provider:fixture/fixture-model'],
+    {
+      cols: 80,
+      rows: 24,
+    },
+  );
   try {
     await waitForTuiReady(pty);
     assert.equal(
@@ -338,6 +342,14 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) alt-screen buffer, SGR 
       `Expected fullscreen mode to switch @xterm/headless to alternate buffer:\n${pty.screenshot()}`,
     );
     assertViewportBounds(pty, 80, 24, 'fullscreen 80x24 startup');
+    assert.ok(
+      pty.viewportLines()[0].includes('███╗   ██╗'),
+      `Expected top row of NCODE wordmark visible at row 1 on 80x24 fullscreen empty-session startup:\n${pty.screenshot()}`,
+    );
+    assert.ok(
+      pty.viewportLines().slice(0, 18).every((line) => !line.trimEnd().endsWith('│')),
+      `Expected no scrollbar overflow track on 80x24 fullscreen empty-session startup:\n${pty.screenshot()}`,
+    );
 
     pty.write('fullscreen-initial');
     await sleep(80);

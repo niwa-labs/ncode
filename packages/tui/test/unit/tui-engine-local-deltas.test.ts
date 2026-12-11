@@ -22,6 +22,8 @@ import {
   visibleWidth,
 } from '../../src/tui/engine/public.js';
 import { TuiChatLayout, type TuiChatLayoutParts } from '../../src/tui/shell/chat-layout.js';
+import { TuiWelcome } from '../../src/tui/shell/welcome/component.js';
+import { startTuiStartupStatus } from '../../src/tui/startup-status.js';
 import { VirtualTerminal } from '../pi-084-upstream/virtual-terminal.js';
 
 import { TuiInlinePanelHost } from '../../src/tui/shell/inline-panel.js';
@@ -1850,5 +1852,65 @@ describe('regular-mode retained document', () => {
       panel.handleLayoutMouse({ action: 'release', button: 'primary', x: 4, y: approveRow }),
     ).toBe(true);
     expect(actions).toEqual([{ kind: 'approve' }]);
+  });
+
+  it('fits the welcome banner in 80x24 fullscreen when an empty session switches surface to conversation', async () => {
+    const terminal = new VirtualTerminal(80, 24);
+    const welcome = new TuiWelcome({
+      version: '0.4.12',
+      workspace: '/workspace',
+      runtimeStatus: 'ready',
+      daemonConnection: 'ready',
+      accountStatus: 'Account ready',
+    });
+    const layout = new TuiChatLayout(
+      terminal,
+      {
+        surface: () => 'conversation',
+        welcome,
+        transcript: { render: () => [], invalidate: () => undefined },
+        interaction: { render: () => [], invalidate: () => undefined, isActive: () => false },
+        activity: { render: () => [], invalidate: () => undefined },
+        followUp: { render: () => [], invalidate: () => undefined },
+        composer: { render: () => ['', '───', '› Ask Ncode', '───'], invalidate: () => undefined },
+        status: { render: () => ['status-1', 'status-2'], invalidate: () => undefined },
+      },
+      () => 'fixed',
+    );
+    const alt = new TuiAltScreen(terminal);
+    alt.setLayoutRoot(layout.fullscreenLayoutRoot);
+    alt.start();
+    try {
+      alt.renderNow();
+      await terminal.flush();
+
+      const viewport = terminal.getViewport().map((line) => stripVTControlCharacters(line));
+      expect(viewport[0]).toContain('███╗   ██╗');
+      expect(alt.viewportTop).toBe(0);
+      expect(viewport.slice(0, 18).every((line) => !line.trimEnd().endsWith('│'))).toBe(true);
+    } finally {
+      alt.stop();
+    }
+  });
+
+  it('keeps the leading spinner glyph when startup status refreshes to queued', () => {
+    const updates: Array<string | undefined> = [];
+    let queued = false;
+    const status = startTuiStartupStatus(
+      (value) => updates.push(value),
+      () => (queued ? 'Starting server… (queued)' : 'Starting server...'),
+    );
+    try {
+      expect(updates).toEqual(['⠋ Starting server...']);
+      queued = true;
+      status.refresh();
+      expect(updates).toEqual(['⠋ Starting server...', '⠋ Starting server… (queued)']);
+    } finally {
+      status.stop();
+    }
+    expect(updates.at(-1)).toBeUndefined();
+    const afterStopCount = updates.length;
+    status.refresh();
+    expect(updates.length).toBe(afterStopCount);
   });
 });

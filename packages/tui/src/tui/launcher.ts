@@ -622,18 +622,18 @@ export async function launchTui(
       });
       // Runtime failure also rejects hydration, which may never reach the await below.
       void app.ready.catch(() => undefined);
+      startupStatus = startTuiStartupStatus(
+        (status) => app?.setStartupStatus?.(status),
+        () => (pendingStartupSubmit ? 'Starting server… (queued)' : 'Starting server...'),
+      );
       if (app.editor) {
         app.editor.disableSubmit = true;
         app.editor.onSubmitWhileDisabled = () => {
           if (!app?.editor?.getText?.().trim()) return;
           pendingStartupSubmit = true;
-          app?.setStartupStatus?.('Starting server… (queued)');
+          startupStatus?.refresh();
         };
       }
-      startupStatus = startTuiStartupStatus(
-        (status) => app?.setStartupStatus?.(status),
-        () => (pendingStartupSubmit ? 'Starting server… (queued)' : 'Starting server...'),
-      );
       removeProcessGuards = (dependencies.installProcessGuards ?? installTuiProcessGuards)({
         process,
         // Process/terminal loss detaches a daemon window. Keyboard Stop

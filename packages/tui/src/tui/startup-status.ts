@@ -2,6 +2,7 @@ const STARTUP_STATUS_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', 
 const STARTUP_STATUS_INTERVAL_MS = 80;
 
 export interface TuiStartupStatus {
+  refresh(): void;
   stop(): void;
 }
 
@@ -19,6 +20,10 @@ export function startTuiStartupStatus(
       // Startup feedback must never affect Runtime or TUI initialization.
     }
   };
+  const currentFrame = () =>
+    STARTUP_STATUS_FRAMES[
+      (frameIndex + STARTUP_STATUS_FRAMES.length - 1) % STARTUP_STATUS_FRAMES.length
+    ];
   const renderFrame = () => {
     if (stopped) return;
     notify(`${STARTUP_STATUS_FRAMES[frameIndex]} ${label()}`);
@@ -30,6 +35,10 @@ export function startTuiStartupStatus(
   interval.unref?.();
 
   return {
+    refresh() {
+      if (stopped) return;
+      notify(`${currentFrame()} ${label()}`);
+    },
     stop() {
       if (stopped) return;
       stopped = true;

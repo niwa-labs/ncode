@@ -595,17 +595,17 @@ export class TuiChatLayout implements Component {
       body: [], footerSections: [goal, followUp, tasks, activity, composer, status],
       horizontalPadding: frame.horizontalPadding,
     };
+    const availableRows = Math.max(
+      1,
+      (this.terminal.rows || 24) -
+        goal.length -
+        followUp.length -
+        tasks.length -
+        activity.length -
+        composer.length -
+        status.length,
+    );
     if (surface === 'welcome') {
-      const availableRows = Math.max(
-        1,
-        (this.terminal.rows || 24) -
-          goal.length -
-          followUp.length -
-          tasks.length -
-          activity.length -
-          composer.length -
-          status.length,
-      );
       const welcome = isHeightAwareComponent(this.parts.welcome)
         ? insetLines(
             this.parts.welcome.renderViewport(frame.contentWidth, availableRows),
@@ -619,8 +619,14 @@ export class TuiChatLayout implements Component {
       };
     }
 
-    const welcome = renderPart(this.parts.welcome);
     const transcript = renderPart(this.parts.transcript);
+    const welcome =
+      transcript.length === 0 && isHeightAwareComponent(this.parts.welcome)
+        ? insetLines(
+            this.parts.welcome.renderViewport(frame.contentWidth, availableRows),
+            frame.horizontalPadding,
+          )
+        : renderPart(this.parts.welcome);
     return {
       body: [
         ...joinWelcomeAndTranscript(welcome, transcript),
