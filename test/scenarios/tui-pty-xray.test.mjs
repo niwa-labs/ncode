@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 
 import { createWorld } from './lib/world.mjs';
+import { filterFlightEvents } from './lib/flight-recorder.mjs';
 import { spawnTuiPty } from './lib/pty-client.mjs';
 import { assertNoStaleDivergences, isBackgroundTitlePrompt } from './lib/oracles.mjs';
 
@@ -143,6 +144,17 @@ test('TUI-PTY-1: narrow terminal (34x20) resilience with @xterm/headless 2D widt
 
     await exitTuiCleanly(pty);
     assertNoCrashOutput(pty, 'narrow 34x20 after exit');
+
+    const events = world.readFlightEvents();
+    const tuiStates = filterFlightEvents(events, { kind: 'tui.state' });
+    assert.ok(
+      tuiStates.some((ev) => ev.data?.mode === 'regular' && ev.data?.cols === 34 && ev.data?.rows === 20),
+      `Expected Flight Recorder tui.state with mode=regular 34x20, saw: ${JSON.stringify(tuiStates.map((e) => e.data))}`,
+    );
+    assert.ok(
+      filterFlightEvents(events, { kind: 'tool.dispatch', toolName: 'read' }).length >= 1,
+      'Expected Flight Recorder tool.dispatch for narrow TUI read tool call',
+    );
   } finally {
     await pty.close();
   }
@@ -352,6 +364,17 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) alt-screen buffer, SGR 
       'Clean fullscreen exit must restore the normal screen buffer (ESC[?1049l)',
     );
     assertNoCrashOutput(pty, 'fullscreen resize after exit');
+
+    const events = world.readFlightEvents();
+    const tuiStates = filterFlightEvents(events, { kind: 'tui.state' });
+    assert.ok(
+      tuiStates.some((ev) => ev.data?.mode === 'fullscreen' && ev.data?.cols === 80 && ev.data?.rows === 24),
+      `Expected Flight Recorder tui.state for fullscreen 80x24, saw: ${JSON.stringify(tuiStates.map((e) => e.data))}`,
+    );
+    assert.ok(
+      tuiStates.some((ev) => ev.data?.mode === 'fullscreen' && ev.data?.cols === 60 && ev.data?.rows === 20),
+      `Expected Flight Recorder tui.state for fullscreen 60x20 after resize, saw: ${JSON.stringify(tuiStates.map((e) => e.data))}`,
+    );
   } finally {
     await pty.close();
   }

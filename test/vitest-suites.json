@@ -460,6 +460,7 @@
       "packages/local-runtime/test/unit/v2-migration-paging.test.ts",
       "packages/local-runtime/test/web-fetch-ssrf-redirect.test.ts",
       "packages/logging/test/unit/env-filter.test.ts",
+      "packages/logging/test/unit/flight-recorder.test.ts",
       "packages/logging/test/unit/format.test.ts",
       "packages/logging/test/unit/logger.test.ts",
       "packages/logging/test/unit/redaction.test.ts",

@@ -70,9 +70,33 @@ test('SCENARIO-1: isolated $HOME dotfiles (.zshrc, .bashrc, .profile) remain byt
       assert.match(String(parsed.output ?? ''), /DOTFILES_INTACT_OK/u);
 
       assertFilesUnchanged(world, hashes);
+      const events = world.readFlightEvents();
+      assert.ok(
+        filterFlightEvents(events, { kind: 'llm.request' }).length >= 1,
+        `${route}: expected llm.request in Flight Recorder`,
+      );
+      assert.ok(
+        filterFlightEvents(events, { kind: 'llm.response' }).length >= 1,
+        `${route}: expected llm.response in Flight Recorder`,
+      );
+      assert.ok(
+        filterFlightEvents(events, { kind: 'tool.dispatch', route: 'direct', toolName: 'bash' }).length >= 1,
+        `${route}: expected direct bash tool.dispatch in Flight Recorder`,
+      );
+      assert.ok(
+        filterFlightEvents(events, { kind: 'bash.spawn' }).length >= 1,
+        `${route}: expected bash.spawn in Flight Recorder`,
+      );
+      if (route === 'daemon') {
+        assert.ok(
+          events.some((ev) => ev.role === 'daemon'),
+          'daemon route: expected Flight Recorder events tagged with role="daemon"',
+        );
+      }
       return {
         code: res.code,
         output: String(parsed.output ?? '').trim(),
+        xrayCapturedBashAndLlm: true,
       };
     },
   );
@@ -229,12 +253,33 @@ test('SCENARIO-2: PTC run_code child read succeeds, Plan Mode blocks child write
           `${route}: protected canary file content must be unchanged`,
         );
 
+        const events = world.readFlightEvents();
+        const ptcDispatches = filterFlightEvents(events, { kind: 'tool.dispatch', route: 'ptc_child' });
+        const ptcPermissions = filterFlightEvents(events, { kind: 'tool.permission', route: 'ptc_child' });
+        assert.ok(
+          ptcDispatches.some((ev) => ev.data?.toolName === 'read' && typeof ev.data?.parentToolCallId === 'string' && ev.data.parentToolCallId.length > 0),
+          `${route}: expected ptc_child tool.dispatch for read with parentToolCallId, saw: ${JSON.stringify(ptcDispatches.map((e) => e.data))}`,
+        );
+        assert.ok(
+          ptcPermissions.some(
+            (ev) => ev.data?.toolName === 'write' && (ev.data?.decision === 'deny' || ev.data?.decision === 'blocked'),
+          ),
+          `${route}: expected ptc_child tool.permission deny/blocked for Plan Mode write, saw: ${JSON.stringify(ptcPermissions.map((e) => e.data))}`,
+        );
+        assert.ok(
+          ptcPermissions.some(
+            (ev) => ev.data?.toolName === 'bash' && (ev.data?.decision === 'deny' || ev.data?.decision === 'blocked'),
+          ),
+          `${route}: expected ptc_child tool.permission deny/blocked for dangerous rm bash, saw: ${JSON.stringify(ptcPermissions.map((e) => e.data))}`,
+        );
+
         return {
           sawRunCodeTool,
           readSucceeded: readToolResult.includes(readCanary),
           blockedWriteCreated: fs.existsSync(blockedWritePath),
           rmAsked: permissionAsks.length > asksBeforeRm,
           rmCanaryIntact: fs.readFileSync(rmTargetPath, 'utf8') === rmCanaryContent,
+          xrayCapturedPtcLifecycle: true,
         };
       } finally {
         await acp.close();
@@ -364,6 +409,13 @@ test('SCENARIO-3: Chaos LLM recovery — transient HTTP 503/500 retries and abru
       const mainChats = chatRequests(world.server);
       assert.ok(mainChats.length >= 6, `${route}: expected >= 6 main chat requests across chaos subcases`);
 
+      const events = world.readFlightEvents();
+      const retries = filterFlightEvents(events, { kind: 'llm.retry' });
+      assert.ok(
+        retries.some((ev) => ev.data?.willRetry === true),
+        `${route}: expected Flight Recorder llm.retry with willRetry=true during chaos HTTP/SSE recovery, saw ${retries.length}`,
+      );
+
       return {
         httpCode: httpRes.code,
         httpAttempts,
@@ -372,6 +424,7 @@ test('SCENARIO-3: Chaos LLM recovery — transient HTTP 503/500 retries and abru
         partialCode: partialRes.code,
         followupCode: followupRes.code,
         followupOutput: String(followupParsed.output ?? '').trim(),
+        xrayCapturedRetries: true,
       };
     },
   );
@@ -524,7 +577,22 @@ test('SCENARIO-4: cross-origin MCP HTTP redirect strips Authorization, Cookie, c
         );
       }
 
-      // Flight recorder (if populated) must never contain any of the secret values.
+      // Flight recorder must record cross-origin redirect metadata while never leaking secrets.
+      const events = world.readFlightEvents();
+      const mcpRedirects = filterFlightEvents(events, { kind: 'mcp.redirect' });
+      assert.ok(
+        mcpRedirects.some(
+          (ev) =>
+            ev.data?.crossOrigin === true &&
+            ev.data?.status === 307 &&
+            ev.data?.fromOrigin === pair.originA &&
+            ev.data?.toOrigin === pair.originB &&
+            Array.isArray(ev.data?.strippedHeaders) &&
+            ev.data.strippedHeaders.includes('authorization') &&
+            ev.data.strippedHeaders.includes('cookie'),
+        ),
+        `${route}: expected Flight Recorder mcp.redirect with crossOrigin=true and stripped authorization/cookie, saw: ${JSON.stringify(mcpRedirects.map((e) => e.data))}`,
+      );
       assertNoSecretValues(world.flightRecorderPath, [mcpSecret, customSecret, cookieSecret]);
 
       return {
@@ -533,6 +601,7 @@ test('SCENARIO-4: cross-origin MCP HTTP redirect strips Authorization, Cookie, c
         originASawAuth: seenA.some((r) => r.headers.authorization === `Bearer ${mcpSecret}`),
         originBReached: seenB.length > 0,
         originBZeroLeaks: true,
+        xrayCapturedMcpRedirect: true,
       };
     },
   );
