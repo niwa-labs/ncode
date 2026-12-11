@@ -19,15 +19,36 @@ function assertNoCrashOutput(pty, label) {
   assert.equal(
     match,
     null,
-    `${label}: detected unexpected error/crash in PTY output: "${match?.[0]}"\ntail:\n${clean.slice(-2000)}`,
+    `${label}: detected unexpected error/crash in PTY output: "${match?.[0]}"\n${pty.screenshot()}`,
+  );
+}
+
+function assertViewportBounds(pty, expectedCols, expectedRows, label) {
+  const lines = pty.viewportLines();
+  assert.equal(
+    lines.length,
+    expectedRows,
+    `${label}: expected ${expectedRows} viewport rows, got ${lines.length}\n${pty.screenshot()}`,
+  );
+  for (let i = 0; i < lines.length; i += 1) {
+    const codePoints = [...lines[i]].length;
+    assert.ok(
+      codePoints <= expectedCols,
+      `${label}: row ${i + 1} exceeded ${expectedCols} columns (${codePoints}): ${JSON.stringify(lines[i])}\n${pty.screenshot()}`,
+    );
+  }
+  const cur = pty.cursor();
+  assert.ok(
+    cur.x >= 0 && cur.x <= expectedCols && cur.y >= 0 && cur.y < expectedRows,
+    `${label}: cursor out of bounds (${cur.x},${cur.y}) for ${expectedCols}x${expectedRows}\n${pty.screenshot()}`,
   );
 }
 
 async function waitForTuiReady(pty) {
   // Welcome header ("Ncode") renders on first frame; model name ("fixture-model") appears
   // in the status rail once runtime initialization settles and the composer is interactive.
-  await pty.waitFor(/Ncode/u, 15000);
-  await pty.waitFor(/fixture-model|Ask anything|Message/u, 15000);
+  await pty.waitForScreen(/Ncode/u, 15000);
+  await pty.waitForScreen(/fixture-model|Ask anything|Message/u, 15000);
   await sleep(150);
 }
 
@@ -44,10 +65,11 @@ async function exitTuiCleanly(pty) {
     pty.sendKey('ctrl-c');
   }
   const exitInfo = await pty.waitForExit(10000);
+  await pty.flushScreen();
   assert.equal(
     exitInfo.code,
     0,
-    `Expected clean TUI exit code 0, got code=${exitInfo.code}, signal=${exitInfo.signal}\ntail:\n${pty.cleanOutput().slice(-2000)}`,
+    `Expected clean TUI exit code 0, got code=${exitInfo.code}, signal=${exitInfo.signal}\n${pty.screenshot()}`,
   );
   return exitInfo;
 }
@@ -59,7 +81,7 @@ function sleep(ms) {
   });
 }
 
-test('TUI-PTY-1: narrow terminal (34x20) resilience with multi-line streaming and tool update', async (t) => {
+test('TUI-PTY-1: narrow terminal (34x20) resilience with @xterm/headless 2D width bounds, streaming, and tool update', async (t) => {
   const world = await createWorld(t, {
     serverMode: 'off',
     flightRecorder: true,
@@ -100,13 +122,22 @@ test('TUI-PTY-1: narrow terminal (34x20) resilience with multi-line streaming an
   });
   try {
     await waitForTuiReady(pty);
+    assert.equal(pty.bufferType(), 'normal', 'Regular narrow mode must use normal screen buffer');
+    assertViewportBounds(pty, 34, 20, 'narrow 34x20 startup');
 
-    const mark = pty.cleanOutput().length;
     pty.write('narrow-check');
     await sleep(60);
     pty.sendKey('enter');
 
-    await pty.waitFor('NARROW_DONE_OK', { timeoutMs: 20000, since: mark });
+    await pty.waitForScreen('NARROW_DONE_OK', 20000);
+    assertViewportBounds(pty, 34, 20, 'narrow 34x20 after reply');
+    assert.ok(
+      pty.scrollbackLines().length >= 20,
+      `Expected >= 20 scrollback lines, got ${pty.scrollbackLines().length}`,
+    );
+    const hit = pty.findText('NARROW_DONE_OK');
+    assert.ok(hit && hit.row >= 1 && hit.row <= 20 && hit.col >= 1 && hit.col <= 34, 'Expected NARROW_DONE_OK in 2D viewport');
+    assert.match(pty.screenshot(), /PTY 34x20 \| buffer=normal/u);
     assertNoCrashOutput(pty, 'narrow 34x20');
     assert.ok(step >= 2, `Expected tool call + final streamed reply, got ${step} step(s)`);
 
@@ -139,25 +170,31 @@ test('TUI-PTY-2: ZWJ emoji and Unicode round-trip in 80x24 regular mode', async 
   });
   try {
     await waitForTuiReady(pty);
+    assert.equal(pty.bufferType(), 'normal', 'Regular mode must use normal screen buffer');
+    assert.equal(pty.viewportLines().length, 24);
 
-    const mark = pty.cleanOutput().length;
     pty.write(unicodePrompt);
     await sleep(80);
     pty.sendKey('enter');
 
-    await pty.waitFor('UNICODE_ROUNDTRIP_OK', { timeoutMs: 20000, since: mark });
-    const cleanAfter = pty.cleanOutput().slice(mark);
+    await pty.waitForScreen('UNICODE_ROUNDTRIP_OK', 20000);
+    const screenText = pty.screen();
     assert.ok(
       observedUserPrompt.includes('👨‍👩‍👧‍👦') && observedUserPrompt.includes('проверка'),
       `Expected LLM to receive exact ZWJ emoji + Cyrillic prompt, got: ${JSON.stringify(observedUserPrompt)}`,
     );
     assert.ok(
-      cleanAfter.includes('👨‍👩‍👧‍👦'),
-      `Expected ZWJ emoji in rendered PTY output, tail:\n${cleanAfter.slice(-1500)}`,
+      screenText.includes('👨‍👩‍👧‍👦'),
+      `Expected ZWJ emoji in rendered 2D viewport:\n${pty.screenshot()}`,
     );
     assert.ok(
-      cleanAfter.includes('успешно'),
-      `Expected Cyrillic markdown reply in rendered PTY output, tail:\n${cleanAfter.slice(-1500)}`,
+      screenText.includes('успешно'),
+      `Expected Cyrillic markdown reply in rendered 2D viewport:\n${pty.screenshot()}`,
+    );
+    const pos = pty.findText('UNICODE_ROUNDTRIP_OK');
+    assert.ok(
+      pos && pos.row >= 1 && pos.row <= 24 && pos.col >= 1 && pos.col <= 80,
+      `Expected valid 1-based 2D coords for UNICODE_ROUNDTRIP_OK, got ${JSON.stringify(pos)}`,
     );
     assertNoCrashOutput(pty, 'unicode 80x24');
 
@@ -183,16 +220,20 @@ test('TUI-PTY-3: interactive /suggestions off and /suggestions on persist to con
   });
   try {
     await waitForTuiReady(pty);
+    assert.equal(pty.bufferType(), 'normal');
 
     // Toggle /suggestions off (press Esc to close any slash-argument menu while keeping draft, then Enter).
-    const markOff = pty.cleanOutput().length;
     pty.write('/suggestions off');
     await sleep(100);
     pty.sendKey('esc');
     await sleep(60);
     pty.sendKey('enter');
 
-    await pty.waitFor(/Next-message suggestions off/u, { timeoutMs: 15000, since: markOff });
+    await pty.waitForScreen(/Next-message suggestions off/u, 15000);
+    assert.ok(
+      pty.findText(/Next-message suggestions off/u),
+      `Expected off confirmation in 2D viewport:\n${pty.screenshot()}`,
+    );
     const configAfterOff = world.readData('config.yaml');
     assert.match(
       configAfterOff,
@@ -201,14 +242,17 @@ test('TUI-PTY-3: interactive /suggestions off and /suggestions on persist to con
     );
 
     // Toggle /suggestions on and verify restored persistence.
-    const markOn = pty.cleanOutput().length;
     pty.write('/suggestions on');
     await sleep(100);
     pty.sendKey('esc');
     await sleep(60);
     pty.sendKey('enter');
 
-    await pty.waitFor(/Next-message suggestions on/u, { timeoutMs: 15000, since: markOn });
+    await pty.waitForScreen(/Next-message suggestions on/u, 15000);
+    assert.ok(
+      pty.findText(/Next-message suggestions on/u),
+      `Expected on confirmation in 2D viewport:\n${pty.screenshot()}`,
+    );
     const configAfterOn = world.readData('config.yaml');
     assert.match(
       configAfterOn,
@@ -223,15 +267,20 @@ test('TUI-PTY-3: interactive /suggestions off and /suggestions on persist to con
   }
 });
 
-test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) launch, prompt, mid-session resize (80x24 -> 60x20), and clean exit', async (t) => {
+test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) alt-screen buffer, SGR mouse click/scroll, mid-session resize (80x24 -> 60x20), and clean exit', async (t) => {
   const world = await createWorld(t, {
     serverMode: 'off',
     flightRecorder: true,
   });
 
+  const manyLines = [
+    ...Array.from({ length: 28 }, (_, i) => `FS_ROW_${String(i + 1).padStart(2, '0')} fullscreen viewport scroll check`),
+    'FULLSCREEN_INITIAL_REPLY_OK',
+  ].join('\n');
+
   world.server.llm.onPrompt(/fullscreen-initial/u, ({ systemPrompt }) => {
     if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'Fullscreen' };
-    return { text: 'FULLSCREEN_INITIAL_REPLY_OK' };
+    return { text: manyLines };
   });
   world.server.llm.onPrompt(/fullscreen-after-resize/u, ({ systemPrompt }) => {
     if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'Fullscreen Resize' };
@@ -244,19 +293,37 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) launch, prompt, mid-ses
   });
   try {
     await waitForTuiReady(pty);
-    // Verify alternate screen buffer was actually entered in fullscreen mode.
-    assert.ok(
-      pty.output().includes('\x1b[?1049h'),
-      'Expected fullscreen mode to enter alternate screen buffer (ESC[?1049h)',
+    assert.equal(
+      pty.bufferType(),
+      'alternate',
+      `Expected fullscreen mode to switch @xterm/headless to alternate buffer:\n${pty.screenshot()}`,
     );
+    assertViewportBounds(pty, 80, 24, 'fullscreen 80x24 startup');
 
-    const mark1 = pty.cleanOutput().length;
     pty.write('fullscreen-initial');
     await sleep(80);
     pty.sendKey('enter');
-    await pty.waitFor('FULLSCREEN_INITIAL_REPLY_OK', { timeoutMs: 20000, since: mark1 });
+    await pty.waitForScreen('FULLSCREEN_INITIAL_REPLY_OK', 20000);
+    assertViewportBounds(pty, 80, 24, 'fullscreen 80x24 after reply');
 
-    // Resize PTY mid-session via real TIOCSWINSZ + SIGWINCH.
+    // Exercise SGR 1006 clickText and wheel scroll on the live fullscreen viewport.
+    const clickedPos = pty.clickText('FULLSCREEN_INITIAL_REPLY_OK');
+    assert.ok(
+      clickedPos.row >= 1 && clickedPos.row <= 24 && clickedPos.col >= 1 && clickedPos.col <= 80,
+      `Expected valid click coordinates, got ${JSON.stringify(clickedPos)}`,
+    );
+    for (let i = 0; i < 20; i += 1) {
+      pty.scroll('up', 20, 8);
+      await sleep(15);
+    }
+    await pty.waitForScreen('FS_ROW_01', 10000);
+    for (let i = 0; i < 25; i += 1) {
+      pty.scroll('down', 20, 8);
+      await sleep(15);
+    }
+    await pty.waitForScreen('FULLSCREEN_INITIAL_REPLY_OK', 10000);
+
+    // Resize PTY mid-session via real TIOCSWINSZ + SIGWINCH + lockstep xterm resize.
     const rawLenBeforeResize = pty.output().length;
     pty.resize(60, 20);
     await pty.waitFor((slice) => slice.length > 0, {
@@ -264,17 +331,26 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) launch, prompt, mid-ses
       raw: true,
       since: rawLenBeforeResize,
     });
+    await pty.flushScreen();
     await sleep(120);
+    assert.equal(pty.bufferType(), 'alternate', 'Fullscreen must stay in alternate buffer after resize');
+    assertViewportBounds(pty, 60, 20, 'fullscreen 60x20 after resize');
+    assert.match(pty.screenshot(), /PTY 60x20 \| buffer=alternate/u);
 
-    // Submit a second prompt after resize to prove the fullscreen viewport redrew cleanly and stays interactive.
-    const mark2 = pty.cleanOutput().length;
+    // Submit a second prompt after resize to prove fullscreen stays interactive and redrew cleanly.
     pty.write('fullscreen-after-resize');
     await sleep(80);
     pty.sendKey('enter');
-    await pty.waitFor('FULLSCREEN_AFTER_RESIZE_OK', { timeoutMs: 20000, since: mark2 });
+    await pty.waitForScreen('FULLSCREEN_AFTER_RESIZE_OK', 20000);
+    assertViewportBounds(pty, 60, 20, 'fullscreen 60x20 after second reply');
 
     assertNoCrashOutput(pty, 'fullscreen resize');
     await exitTuiCleanly(pty);
+    assert.equal(
+      pty.bufferType(),
+      'normal',
+      'Clean fullscreen exit must restore the normal screen buffer (ESC[?1049l)',
+    );
     assertNoCrashOutput(pty, 'fullscreen resize after exit');
   } finally {
     await pty.close();

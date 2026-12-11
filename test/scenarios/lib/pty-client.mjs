@@ -1,9 +1,35 @@
-// Reusable POSIX PTY harness backed by Python 3 stdlib (zero npm dependencies).
-// Runs `node <world.cliPath> ...` inside a real controlling pseudo-terminal on
-// macOS and Linux with real TIOCSWINSZ + SIGWINCH resize and orphan-free teardown.
+// Reusable POSIX PTY harness backed by Python 3 stdlib + @xterm/headless
+// (zero new npm dependencies). Runs `node <world.cliPath> ...` inside a real
+// controlling pseudo-terminal on macOS and Linux with real TIOCSWINSZ + SIGWINCH
+// resize, full VT100/xterm-256color/alt-screen 2D emulation, SGR 1006 mouse
+// injection, and orphan-free teardown.
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { StringDecoder } from 'node:string_decoder';
 import { mergeEnv } from './world.mjs';
+
+function loadXtermTerminal() {
+  const candidates = [
+    new URL('../../../third_party/pi-mono/packages/tui/package.json', import.meta.url),
+    import.meta.url,
+  ];
+  let lastError;
+  for (const base of candidates) {
+    try {
+      const req = createRequire(base);
+      const mod = req('@xterm/headless');
+      const TerminalCtor = mod?.Terminal ?? mod?.default?.Terminal;
+      if (typeof TerminalCtor === 'function') return TerminalCtor;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(
+    `Unable to resolve @xterm/headless from third_party/pi-mono/packages/tui or local node_modules: ${lastError?.message ?? 'unknown error'}`,
+  );
+}
+
+const XtermTerminal = loadXtermTerminal();
 
 const KEY_SEQUENCES = Object.freeze({
   enter: '\r',
@@ -259,9 +285,8 @@ if __name__ == "__main__":
 `;
 
 /**
- * Strip ANSI / OSC / CSI / DCS / APC escape sequences from terminal output
- * while preserving UTF-8 text (including ZWJ emoji and Unicode) and keeping
- * cursor-separated tokens readable.
+ * Strip ANSI / OSC / CSI / DCS / APC escape sequences from raw terminal stream
+ * output while preserving UTF-8 text (including ZWJ emoji and Unicode).
  */
 export function stripAnsi(raw) {
   let text = String(raw ?? '');
@@ -287,31 +312,59 @@ export function stripAnsi(raw) {
 }
 
 /**
+ * Map a UTF-16 string offset in `line.translateToString(true)` to a 1-based
+ * terminal column coordinate in `@xterm/headless` (wide-glyph & ZWJ aware).
+ */
+function stringOffsetToColumn(line, targetOffset) {
+  if (!line) return targetOffset + 1;
+  let offset = 0;
+  for (let x = 0; x < line.length; x += 1) {
+    const cell = line.getCell(x);
+    if (!cell || cell.getWidth() === 0) continue;
+    const chars = cell.getChars();
+    const cellLen = chars.length > 0 ? chars.length : 1;
+    if (targetOffset < offset + cellLen) {
+      return x + 1;
+    }
+    offset += cellLen;
+  }
+  return Math.max(1, targetOffset + 1);
+}
+
+/**
  * Spawn `node <world.cliPath> ...args` inside a real POSIX pseudo-terminal
- * driven by a small Python 3 stdlib helper.
+ * driven by a small Python 3 stdlib helper and emulated by `@xterm/headless`.
  */
 export async function spawnTuiPty(world, args = [], opts = {}) {
   if (process.platform === 'win32') {
     throw new Error('spawnTuiPty requires a POSIX platform (darwin or linux)');
   }
 
-  const cols = Number.isInteger(opts.cols) && opts.cols > 0 ? opts.cols : 80;
-  const rows = Number.isInteger(opts.rows) && opts.rows > 0 ? opts.rows : 24;
+  const initialCols = Number.isInteger(opts.cols) && opts.cols > 0 ? opts.cols : 80;
+  const initialRows = Number.isInteger(opts.rows) && opts.rows > 0 ? opts.rows : 24;
+  const scrollback = Number.isInteger(opts.scrollback) && opts.scrollback >= 0 ? opts.scrollback : 2000;
   const cwd = opts.cwd ?? world.workspace;
   const pythonBin = opts.python ?? process.env.PYTHON3 ?? 'python3';
   const env = mergeEnv(world.env, {
     TERM: world.env?.TERM || 'xterm-256color',
     COLORTERM: world.env?.COLORTERM || 'truecolor',
-    COLUMNS: String(cols),
-    LINES: String(rows),
+    COLUMNS: String(initialCols),
+    LINES: String(initialRows),
     ...(opts.env ?? {}),
+  });
+
+  const term = new XtermTerminal({
+    cols: initialCols,
+    rows: initialRows,
+    scrollback,
+    allowProposedApi: true,
   });
 
   const configPayload = JSON.stringify({
     cmd: [process.execPath, world.cliPath, ...args],
     cwd,
-    cols,
-    rows,
+    cols: initialCols,
+    rows: initialRows,
   });
 
   const helper = spawn(pythonBin, ['-u', '-c', PYTHON_PTY_DRIVER, configPayload], {
@@ -322,6 +375,8 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
   const unregisterChild = world._registerChild?.(helper);
 
   const decoder = new StringDecoder('utf8');
+  let currentCols = initialCols;
+  let currentRows = initialRows;
   let rawOutput = '';
   let cleanCache = null;
   let helperStdoutBuf = '';
@@ -330,8 +385,13 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
   let exited = false;
   let exitInfo = null;
   let closed = false;
+  let termDisposed = false;
+  let pendingTermWrites = 0;
+  let disposedSnapshot = null;
 
   const waiters = new Set();
+  const screenWaiters = new Set();
+  let flushWaiters = [];
 
   let resolveReady;
   let rejectReady;
@@ -354,28 +414,84 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     return cleanCache;
   }
 
-  function finishExit(info) {
-    if (exited) return;
-    const remainder = decoder.end();
-    if (remainder) {
-      rawOutput += remainder;
-      cleanCache = null;
+  function readViewportLines() {
+    if (termDisposed) return disposedSnapshot ? [...disposedSnapshot.viewport] : [];
+    const buf = term.buffer.active;
+    const baseY = buf.baseY;
+    const lines = [];
+    for (let i = 0; i < term.rows; i += 1) {
+      const line = buf.getLine(baseY + i);
+      lines.push(line ? line.translateToString(true) : '');
     }
-    exited = true;
-    exitInfo = info;
-    checkWaiters();
-    for (const waiter of [...waiters]) {
-      waiters.delete(waiter);
-      clearTimeout(waiter.timer);
-      waiter.reject(
-        new Error(
-          `PTY child exited (code=${info.code}, signal=${info.signal}) before matching ${waiter.label}\n` +
-            `cleanOutput (tail): ${getCleanOutput().slice(-2000)}\n` +
-            (helperStderr ? `helper stderr: ${helperStderr.slice(-1000)}\n` : ''),
-        ),
-      );
+    return lines;
+  }
+
+  function readScrollbackLines() {
+    if (termDisposed) return disposedSnapshot ? [...disposedSnapshot.scrollback] : [];
+    const buf = term.buffer.active;
+    const total = Math.min(buf.length, buf.baseY + term.rows);
+    const lines = [];
+    for (let y = 0; y < total; y += 1) {
+      const line = buf.getLine(y);
+      lines.push(line ? line.translateToString(true) : '');
     }
-    resolveExit(info);
+    return lines;
+  }
+
+  function getScreen() {
+    return readViewportLines().join('\n');
+  }
+
+  function getBufferType() {
+    if (termDisposed) return disposedSnapshot?.bufferType ?? 'normal';
+    return term.buffer.active.type === 'alternate' ? 'alternate' : 'normal';
+  }
+
+  function getCursor() {
+    if (termDisposed) return disposedSnapshot ? { ...disposedSnapshot.cursor } : { x: 0, y: 0 };
+    const buf = term.buffer.active;
+    return { x: buf.cursorX, y: buf.cursorY };
+  }
+
+  function renderScreenshot() {
+    const lines = readViewportLines();
+    const cur = getCursor();
+    const bufType = getBufferType();
+    const header = ` PTY ${currentCols}x${currentRows} | buffer=${bufType} | cursor=(${cur.x},${cur.y}) `;
+    const innerWidth = Math.max(currentCols, header.length + 2);
+    const topBorder = `┌─${header}${'─'.repeat(Math.max(0, innerWidth - header.length - 1))}┐`;
+    const bottomBorder = `└${'─'.repeat(innerWidth)}┘`;
+    const rowNumWidth = String(lines.length).length;
+    const body = lines.map((rowText, idx) => {
+      const num = String(idx + 1).padStart(rowNumWidth, '0');
+      return `│ ${num} │ ${rowText}`;
+    });
+    return [topBorder, ...body, bottomBorder].join('\n');
+  }
+
+  function flushScreen() {
+    if (termDisposed || pendingTermWrites === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      flushWaiters.push(resolve);
+    });
+  }
+
+  function notifyFlushWaiters() {
+    if (pendingTermWrites === 0 && flushWaiters.length > 0) {
+      const list = flushWaiters;
+      flushWaiters = [];
+      for (const resolve of list) resolve();
+    }
+  }
+
+  function enqueueTermWrite(text) {
+    if (termDisposed || !text) return;
+    pendingTermWrites += 1;
+    term.write(text, () => {
+      pendingTermWrites = Math.max(0, pendingTermWrites - 1);
+      checkScreenWaiters();
+      notifyFlushWaiters();
+    });
   }
 
   function checkWaiters() {
@@ -398,6 +514,77 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
         waiter.resolve(slice);
       }
     }
+  }
+
+  function checkScreenWaiters() {
+    if (screenWaiters.size === 0) return;
+    const lines = readViewportLines();
+    const screenText = lines.join('\n');
+    for (const waiter of [...screenWaiters]) {
+      let matched = false;
+      try {
+        matched = waiter.predicate(screenText, lines);
+      } catch (error) {
+        screenWaiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        waiter.reject(error);
+        continue;
+      }
+      if (matched) {
+        screenWaiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        waiter.resolve(screenText);
+      }
+    }
+  }
+
+  function rejectPendingWaitersOnExit(info) {
+    checkWaiters();
+    for (const waiter of [...waiters]) {
+      waiters.delete(waiter);
+      clearTimeout(waiter.timer);
+      waiter.reject(
+        new Error(
+          `PTY child exited (code=${info.code}, signal=${info.signal}) before matching ${waiter.label}\n` +
+            `cleanOutput (tail): ${getCleanOutput().slice(-2000)}\n` +
+            (helperStderr ? `helper stderr: ${helperStderr.slice(-1000)}\n` : ''),
+        ),
+      );
+    }
+
+    const settleScreenWaiters = () => {
+      checkScreenWaiters();
+      for (const waiter of [...screenWaiters]) {
+        screenWaiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        waiter.reject(
+          new Error(
+            `PTY child exited (code=${info.code}, signal=${info.signal}) before screen matched ${waiter.label}\n` +
+              `${renderScreenshot()}\n` +
+              (helperStderr ? `helper stderr: ${helperStderr.slice(-1000)}\n` : ''),
+          ),
+        );
+      }
+    };
+    if (pendingTermWrites > 0 && !termDisposed) {
+      void flushScreen().then(settleScreenWaiters);
+    } else {
+      settleScreenWaiters();
+    }
+  }
+
+  function finishExit(info) {
+    if (exited) return;
+    const remainder = decoder.end();
+    if (remainder) {
+      rawOutput += remainder;
+      cleanCache = null;
+      enqueueTermWrite(remainder);
+    }
+    exited = true;
+    exitInfo = info;
+    rejectPendingWaitersOnExit(info);
+    resolveExit(info);
   }
 
   function sendOp(payload) {
@@ -439,6 +626,7 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
         if (decoded) {
           rawOutput += decoded;
           cleanCache = null;
+          enqueueTermWrite(decoded);
           checkWaiters();
         }
       } else if (msg.event === 'exit') {
@@ -497,7 +685,76 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     if (!Number.isFinite(c) || !Number.isFinite(r)) {
       throw new TypeError(`Invalid PTY dimensions: cols=${nextCols}, rows=${nextRows}`);
     }
+    currentCols = c;
+    currentRows = r;
+    if (!termDisposed) {
+      term.resize(c, r);
+    }
     sendOp({ op: 'resize', cols: c, rows: r });
+    checkScreenWaiters();
+  }
+
+  function findText(matcher) {
+    if (typeof matcher !== 'string' && !(matcher instanceof RegExp)) {
+      throw new TypeError('findText matcher must be a string or RegExp');
+    }
+    if (termDisposed) {
+      const lines = readViewportLines();
+      for (let i = 0; i < lines.length; i += 1) {
+        const idx = matchIndexInLine(lines[i], matcher);
+        if (idx >= 0) return { row: i + 1, col: idx + 1 };
+      }
+      return null;
+    }
+    const buf = term.buffer.active;
+    const baseY = buf.baseY;
+    for (let i = 0; i < term.rows; i += 1) {
+      const line = buf.getLine(baseY + i);
+      if (!line) continue;
+      const text = line.translateToString(true);
+      const idx = matchIndexInLine(text, matcher);
+      if (idx >= 0) {
+        return { row: i + 1, col: stringOffsetToColumn(line, idx) };
+      }
+    }
+    return null;
+  }
+
+  function click(col, row, button = 0) {
+    const c = Math.max(1, Math.floor(Number(col)));
+    const r = Math.max(1, Math.floor(Number(row)));
+    const b = Math.max(0, Math.floor(Number(button)));
+    if (!Number.isFinite(c) || !Number.isFinite(r) || !Number.isFinite(b)) {
+      throw new TypeError(`Invalid SGR mouse click arguments: col=${col}, row=${row}, button=${button}`);
+    }
+    write(`\x1b[<${b};${c};${r}M\x1b[<${b};${c};${r}m`);
+  }
+
+  function clickText(matcher, button = 0) {
+    const pos = findText(matcher);
+    if (!pos) {
+      const label = typeof matcher === 'string' ? JSON.stringify(matcher) : String(matcher);
+      throw new Error(`clickText could not find ${label} in viewport\n${renderScreenshot()}`);
+    }
+    click(pos.col, pos.row, button);
+    return pos;
+  }
+
+  function scroll(direction, col, row) {
+    const dir = String(direction ?? '').trim().toLowerCase();
+    if (dir !== 'up' && dir !== 'down') {
+      throw new TypeError(`Invalid scroll direction "${direction}". Expected "up" or "down".`);
+    }
+    const code = dir === 'up' ? 64 : 65;
+    const c = Math.max(
+      1,
+      Math.floor(col !== undefined ? Number(col) : Math.max(1, Math.floor(currentCols / 2))),
+    );
+    const r = Math.max(
+      1,
+      Math.floor(row !== undefined ? Number(row) : Math.max(1, Math.floor(currentRows / 2))),
+    );
+    write(`\x1b[<${code};${c};${r}M`);
   }
 
   function waitFor(matcher, timeoutMsOrOpts = 15000, maybeOpts) {
@@ -509,20 +766,7 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     const raw = Boolean(opts.raw);
     const since = Number.isInteger(opts.since) && opts.since > 0 ? opts.since : 0;
 
-    let predicate;
-    let label;
-    if (typeof matcher === 'string') {
-      predicate = (slice) => slice.includes(matcher);
-      label = JSON.stringify(matcher);
-    } else if (matcher instanceof RegExp) {
-      predicate = (slice) => matcher.test(slice);
-      label = String(matcher);
-    } else if (typeof matcher === 'function') {
-      predicate = matcher;
-      label = matcher.name || 'predicate';
-    } else {
-      throw new TypeError('waitFor matcher must be a string, RegExp, or function');
-    }
+    const { predicate, label } = normalizeTextMatcher(matcher, 'waitFor');
 
     const currentFull = raw ? getOutput() : getCleanOutput();
     const currentSlice = since > 0 ? currentFull.slice(since) : currentFull;
@@ -556,6 +800,45 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     });
   }
 
+  async function waitForScreen(matcher, timeoutMsOrOpts = 15000) {
+    const opts =
+      typeof timeoutMsOrOpts === 'number'
+        ? { timeoutMs: timeoutMsOrOpts }
+        : { ...(timeoutMsOrOpts ?? {}) };
+    const timeoutMs = opts.timeoutMs ?? 15000;
+    const { predicate, label } = normalizeTextMatcher(matcher, 'waitForScreen');
+
+    await flushScreen();
+
+    const initialLines = readViewportLines();
+    const initialScreen = initialLines.join('\n');
+    if (predicate(initialScreen, initialLines)) {
+      return initialScreen;
+    }
+    if (exited) {
+      throw new Error(
+        `PTY child already exited (code=${exitInfo?.code}, signal=${exitInfo?.signal}) without screen matching ${label}\n` +
+          `${renderScreenshot()}`,
+      );
+    }
+
+    return await new Promise((resolve, reject) => {
+      const waiter = { predicate, label, resolve, reject, timer: undefined };
+      waiter.timer = setTimeout(() => {
+        screenWaiters.delete(waiter);
+        reject(
+          new Error(
+            `Timed out after ${timeoutMs}ms waiting for PTY screen matching ${label}\n` +
+              `${renderScreenshot()}\n` +
+              (helperStderr ? `helper stderr: ${helperStderr.slice(-1000)}` : ''),
+          ),
+        );
+      }, timeoutMs);
+      waiter.timer.unref?.();
+      screenWaiters.add(waiter);
+    });
+  }
+
   async function waitForExit(timeoutMs = 10000) {
     if (exited) return exitInfo;
     return await new Promise((resolve, reject) => {
@@ -563,7 +846,8 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
         reject(
           new Error(
             `Timed out after ${timeoutMs}ms waiting for PTY exit (pid=${childPid})\n` +
-              `cleanOutput (tail):\n${getCleanOutput().slice(-2500)}`,
+              `${renderScreenshot()}\n` +
+              `cleanOutput (tail):\n${getCleanOutput().slice(-2000)}`,
           ),
         );
       }, timeoutMs);
@@ -628,12 +912,37 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     }
     helper.stdout?.destroy();
     helper.stderr?.destroy();
+
+    if (!termDisposed) {
+      await raceTimeout(flushScreen(), 500);
+      disposedSnapshot = {
+        viewport: readViewportLines(),
+        scrollback: readScrollbackLines(),
+        bufferType: getBufferType(),
+        cursor: getCursor(),
+      };
+      termDisposed = true;
+      pendingTermWrites = 0;
+      notifyFlushWaiters();
+      try {
+        term.dispose();
+      } catch {
+        // Best-effort headless terminal disposal.
+      }
+    }
+
     return exitInfo ?? { code: null, signal: null };
   }
 
   const handle = {
     get pid() {
       return childPid;
+    },
+    get cols() {
+      return currentCols;
+    },
+    get rows() {
+      return currentRows;
     },
     get exited() {
       return exited;
@@ -649,7 +958,19 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     resize,
     output: getOutput,
     cleanOutput: getCleanOutput,
+    flushScreen,
+    viewportLines: readViewportLines,
+    scrollbackLines: readScrollbackLines,
+    screen: getScreen,
+    bufferType: getBufferType,
+    cursor: getCursor,
+    findText,
+    click,
+    clickText,
+    scroll,
+    screenshot: renderScreenshot,
     waitFor,
+    waitForScreen,
     waitForExit,
     close,
   };
@@ -685,6 +1006,39 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
   }
 
   return handle;
+}
+
+function normalizeTextMatcher(matcher, fnName) {
+  if (typeof matcher === 'string') {
+    return {
+      predicate: (text) => text.includes(matcher),
+      label: JSON.stringify(matcher),
+    };
+  }
+  if (matcher instanceof RegExp) {
+    return {
+      predicate: (text) => matcher.test(text),
+      label: String(matcher),
+    };
+  }
+  if (typeof matcher === 'function') {
+    return {
+      predicate: matcher,
+      label: matcher.name || 'predicate',
+    };
+  }
+  throw new TypeError(`${fnName} matcher must be a string, RegExp, or function`);
+}
+
+function matchIndexInLine(lineText, matcher) {
+  if (typeof matcher === 'string') {
+    return lineText.indexOf(matcher);
+  }
+  const re = matcher.flags.includes('g')
+    ? new RegExp(matcher.source, matcher.flags.replace(/g/gu, ''))
+    : matcher;
+  const match = re.exec(lineText);
+  return match ? match.index : -1;
 }
 
 function raceTimeout(promise, ms) {
