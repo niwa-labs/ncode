@@ -78,7 +78,13 @@ export interface WireCompactionBarrier {
   /** Runs (or joins) the blocking compaction, raced against `signal`. */
   readonly runBlocking: (
     signal?: AbortSignal,
-    options?: { readonly force?: boolean },
+    options?: {
+      readonly force?: boolean;
+      readonly keepRecentTokens?: number;
+      readonly retainUserMessages?: boolean;
+      readonly deterministic?: boolean;
+      readonly fallbackToDeterministicOnOverflow?: boolean;
+    },
   ) => Promise<WireCompactionCheckpoint | null>;
 }
 

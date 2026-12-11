@@ -59,6 +59,7 @@ import {
   resolveRetainedUserMessageBudget,
 } from './retained-user-messages.js';
 import { projectContext } from './project.js';
+import { isContextOverflowError } from './overflow.js';
 import {
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
@@ -213,6 +214,21 @@ export interface SchedulerLastFailure {
   readonly nextRetryAtMs?: number;
 }
 
+/** Options accepted by {@link BackgroundCompactionScheduler.runBlocking}. */
+export interface BlockingCompactionOptions {
+  readonly force?: boolean;
+  readonly signal?: AbortSignal;
+  readonly onJobStart?: () => void;
+  /** Override kept-tail token budget for this pass (e.g. `0` on progressive overflow recovery). */
+  readonly keepRecentTokens?: number;
+  /** Set `false` on last-resort overflow recovery to drop verbatim user-message retention. */
+  readonly retainUserMessages?: boolean;
+  /** Run deterministic compaction directly when a deterministic producer is wired. */
+  readonly deterministic?: boolean;
+  /** Fall back to deterministic compaction if the LLM summarizer itself fails with context overflow. */
+  readonly fallbackToDeterministicOnOverflow?: boolean;
+}
+
 export interface BackgroundCompactionScheduler {
   readonly budgets: CompactionBudgets;
   /** The shared writer gate. */
@@ -253,11 +269,7 @@ export interface BackgroundCompactionScheduler {
    * `onJobStart` runs right before this admission starts a job of its own,
    * never for a job it joins.
    */
-  runBlocking(input?: {
-    readonly force?: boolean;
-    readonly signal?: AbortSignal;
-    readonly onJobStart?: () => void;
-  }): Promise<CompactionOutcome | null>;
+  runBlocking(input?: BlockingCompactionOptions): Promise<CompactionOutcome | null>;
   /** Resolves when no compaction job is running. */
   whenIdle(): Promise<void>;
   /**
@@ -308,13 +320,15 @@ export function createBackgroundCompactionScheduler(
    */
   const promotedBy = new WeakMap<AbortSignal, AbortSignal>();
 
-  // Wave 3 (item 3.1): the resolved threshold knobs — explicit env knobs
-  // (default 65%/90%, canon §2.7), applied only when the budgets carry no
+  // Wave 3 (item 3.1): the resolved threshold knobs — explicit env knobs or
+  // window-aware adaptive defaults, applied only when the budgets carry no
   // explicit ratio of their own (tests pin exact ratios through budgets).
   const backgroundRatio =
-    budgets.backgroundThresholdRatio ?? resolveCompactionBackgroundThresholdRatio(env);
+    budgets.backgroundThresholdRatio ??
+    resolveCompactionBackgroundThresholdRatio(env, budgets.tokenBudget);
   const blockingRatio =
-    budgets.blockingThresholdRatio ?? resolveCompactionBlockingThresholdRatio(env);
+    budgets.blockingThresholdRatio ??
+    resolveCompactionBlockingThresholdRatio(env, budgets.tokenBudget);
 
   function usage(): { tokens: number; bytes: number } {
     usageTracker.ingest(session.entries);
@@ -441,25 +455,35 @@ export function createBackgroundCompactionScheduler(
     readonly background?: boolean;
     readonly anchorWaitSignal?: AbortSignal;
     readonly signal?: AbortSignal;
+    readonly keepRecentTokens?: number;
+    readonly retainUserMessages?: boolean;
+    readonly fallbackToDeterministicOnOverflow?: boolean;
   }): Promise<CompactionOutcome | null> {
     // Phase 1 — summarize WITHOUT the writer: the whole summarizer call runs
     // while urgent commits keep flowing through the gate. The deterministic
     // fallback (breaker open) makes no provider call at all.
+    const hasStrictOverrides =
+      runOptions?.keepRecentTokens !== undefined ||
+      runOptions?.retainUserMessages === false ||
+      runOptions?.deterministic === true;
     if (options.readyStore && !restoredReady) {
       ready = await options.readyStore.load();
       restoredReady = true;
     }
     const identity = options.summarizerKey?.() ?? 'default';
-    if (ready && (ready.version !== 1 || ready.identity !== identity || ready.source.some((source, index) => {
+    if (ready && (hasStrictOverrides || ready.version !== 1 || ready.identity !== identity || ready.source.some((source, index) => {
       const current = session.entries[index];
       return !current || current.id !== source.id || sourceDigest(current) !== source.digest;
     }))) {
-      log.info('discarding stale ready compaction', { entryId: ready.outcome.entryId });
+      log.info(
+        hasStrictOverrides ? 'discarding ready compaction for stricter cut' : 'discarding stale ready compaction',
+        { entryId: ready.outcome.entryId },
+      );
       recordCompactionFlight({
         phase: 'decline',
         ratio: currentTokenRatio(),
         strategy: 'background',
-        reason: 'stale_ready_compaction',
+        reason: hasStrictOverrides ? 'strict_override_cut' : 'stale_ready_compaction',
       });
       await options.readyStore?.clear();
       ready = undefined;
@@ -508,29 +532,58 @@ export function createBackgroundCompactionScheduler(
           ? Math.floor((budgets.byteBudget * RETAINED_USER_MESSAGE_WINDOW_FRACTION) / CHARS_PER_TOKEN)
           : undefined;
       const retainUserMessages =
-        options.retainUserMessages === false
+        runOptions?.retainUserMessages === false || options.retainUserMessages === false
           ? false
           : typeof options.retainUserMessages === 'object'
             ? options.retainUserMessages
             : byteRetainedBudget !== undefined && byteRetainedBudget < tokenRetainedBudget
               ? { maxTokens: byteRetainedBudget }
               : true;
-      outcome = await compact({
-        entries,
-        summarizer: (prompt, fork) => {
-          preparing();
-          return summarizer(prompt, fork && runOptions?.anchorWaitSignal
-            ? { ...fork, anchorWaitSignal: runOptions.anchorWaitSignal } : fork);
-        },
-        ...(runOptions?.force ? { force: true } : {}),
-        ...(options.deterministicSummary !== undefined
-          ? { deterministicSummary: runOptions?.deterministic === true ? (...args: Parameters<DeterministicSummaryProducer>) => { preparing(); return options.deterministicSummary!(...args); } : undefined }
-          : {}),
-        keepRecentTokens: options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS,
-        retainUserMessages,
-        tokenBudget: budgets.tokenBudget,
-        now,
-      });
+      const keepRecentTokens =
+        runOptions?.keepRecentTokens ?? options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
+      const runCompactPass = (useDeterministic: boolean) =>
+        compact({
+          entries,
+          summarizer: (prompt, fork) => {
+            preparing();
+            return summarizer(prompt, fork && runOptions?.anchorWaitSignal
+              ? { ...fork, anchorWaitSignal: runOptions.anchorWaitSignal } : fork);
+          },
+          ...(runOptions?.force ? { force: true } : {}),
+          ...(options.deterministicSummary !== undefined
+            ? {
+                deterministicSummary: useDeterministic
+                  ? (...args: Parameters<DeterministicSummaryProducer>) => {
+                      preparing();
+                      return options.deterministicSummary!(...args);
+                    }
+                  : undefined,
+              }
+            : {}),
+          keepRecentTokens,
+          retainUserMessages,
+          tokenBudget: budgets.tokenBudget,
+          now,
+        });
+      const useDeterministic =
+        runOptions?.deterministic === true && options.deterministicSummary !== undefined;
+      try {
+        outcome = await runCompactPass(useDeterministic);
+      } catch (err) {
+        if (
+          !useDeterministic &&
+          runOptions?.fallbackToDeterministicOnOverflow === true &&
+          options.deterministicSummary !== undefined &&
+          isContextOverflowError(err)
+        ) {
+          log.warn('summarizer overflowed during recovery compaction; falling back to deterministic summary', {
+            err,
+          });
+          outcome = await runCompactPass(true);
+        } else {
+          throw err;
+        }
+      }
       if (outcome === null) return null;
       if (options.readyStore && runOptions?.background && holdsForAdmission(runOptions)) {
         const candidate: ReadyCompaction = { version: 1, outcome, source, identity };
@@ -598,6 +651,9 @@ export function createBackgroundCompactionScheduler(
     readonly background?: boolean;
     readonly anchorWaitSignal?: AbortSignal;
     readonly signal?: AbortSignal;
+    readonly keepRecentTokens?: number;
+    readonly retainUserMessages?: boolean;
+    readonly fallbackToDeterministicOnOverflow?: boolean;
   }): Promise<CompactionOutcome | null> {
     if (inFlight !== null) return inFlight;
     const attemptKey = currentAttemptKey();
@@ -744,11 +800,17 @@ export function createBackgroundCompactionScheduler(
    * is under `keepRecentTokens`, so a fresh pass would keep the same messages —
    * is installed as before.
    */
+  /** Maximum appended tail share (of the blocking budget) a held ready summary may carry. */
+  const MAX_READY_TAIL_SHARE = 0.4;
+
   function tooShallowForAdmission(outcome: CompactionOutcome, appendedTokens: number): boolean {
     if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
+    const keepRecent = options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
+    if (appendedTokens < keepRecent) return false;
+    const blockingTarget = blockingRatio * budgets.tokenBudget;
     return (
-      outcome.estimatedTokensAfter + appendedTokens >= blockingRatio * budgets.tokenBudget &&
-      appendedTokens >= (options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS)
+      outcome.estimatedTokensAfter + appendedTokens >= blockingTarget ||
+      appendedTokens > blockingTarget * MAX_READY_TAIL_SHARE
     );
   }
 
@@ -903,12 +965,12 @@ export function createBackgroundCompactionScheduler(
     return { evaluation, level: evaluation.level, job, started: true };
   }
 
-  async function runBlocking(input?: {
-    readonly force?: boolean;
-    readonly signal?: AbortSignal;
-    readonly onJobStart?: () => void;
-  }): Promise<CompactionOutcome | null> {
+  async function runBlocking(input?: BlockingCompactionOptions): Promise<CompactionOutcome | null> {
     if (input?.signal?.aborted) throw new DOMException('Compaction admission cancelled', 'AbortError');
+    const hasStrictOverrides =
+      input?.keepRecentTokens !== undefined ||
+      input?.retainUserMessages === false ||
+      input?.deterministic === true;
     installSignal = input?.signal;
     if (input?.force === true && input.signal !== undefined) {
       // The manual admission's stop reaches its own job and nothing else.
@@ -932,10 +994,11 @@ export function createBackgroundCompactionScheduler(
     // checkpoint, it IS the blocking compaction: starting a second pass would
     // re-summarize the freshly cut window (a wasted model call on the 90%
     // path). Only a joined job that found nothing to compact (`null`) or
-    // failed falls through to a fresh pass over the current log.
+    // failed — or an explicit stricter recovery pass — falls through to a
+    // fresh pass over the current log.
     if (inFlight !== null) {
       const joined = await inFlight.catch(() => null);
-      if (joined !== null) {
+      if (joined !== null && !hasStrictOverrides) {
         log.debug('blocking compaction joined background job', {
           entryId: joined.entryId,
         });

@@ -42,13 +42,10 @@ describe('createUnifiedCompactionComposition', () => {
     expect(seam!.entries).toBe(binding.entries);
     expect(seam!.append).toBe(binding.append);
     expect(seam!.budgets.tokenBudget).toBe(100_000);
-    // Product policy installs at the owner 75% blocking knob, below the
-    // model reserve ceiling (80%).
-    expect(seam!.budgets.blockingThresholdRatio).toBeCloseTo(0.75);
-    // background clamped to ≤ blocking.
-    expect(seam!.budgets.backgroundThresholdRatio!).toBeLessThanOrEqual(
-      seam!.budgets.blockingThresholdRatio,
-    );
+    // Adaptive <=400K blocking ratio (92%) is clamped by the 20K model reserve
+    // ceiling on a 100K window -> 80%; background sits at 77% (<= blocking).
+    expect(seam!.budgets.blockingThresholdRatio).toBeCloseTo(0.8);
+    expect(seam!.budgets.backgroundThresholdRatio).toBeCloseTo(0.77);
     const resolution = composition.lastResolution('s1');
     expect(resolution?.settings.enabled).toBe(true);
     expect(resolution?.settings.reserveTokens).toBe(20_000);

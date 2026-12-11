@@ -50,13 +50,21 @@ export type {
   ResolvedCompactionSettings,
 } from './settings.js';
 export {
+  ADAPTIVE_BACKGROUND_LEAD_TOKENS,
+  ADAPTIVE_LARGE_BLOCKING_RATIO,
+  ADAPTIVE_LARGE_WINDOW_TOKENS,
+  ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO,
+  ADAPTIVE_SMALL_BLOCKING_RATIO,
+  ADAPTIVE_SMALL_WINDOW_TOKENS,
   COMPACTION_BG_THRESHOLD_ENV,
   COMPACTION_BLOCKING_THRESHOLD_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,
   DEFAULT_BLOCKING_THRESHOLD_PERCENT,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
+  resolveDefaultCompactionThresholds,
 } from './thresholds.js';
+export type { CompactionThresholdRatios } from './thresholds.js';
 export { createDeterministicSummaryProducer } from './deterministic-summary.js';
 export type {
   DeterministicSummaryInput,
@@ -171,6 +179,7 @@ export type { WindowUsage } from './usage-tracker.js';
 export type {
   BackgroundCompactionScheduler,
   BackgroundCompactionSchedulerOptions,
+  BlockingCompactionOptions,
   SchedulerNotification,
   SchedulerSession,
   SchedulerFailureStatus,

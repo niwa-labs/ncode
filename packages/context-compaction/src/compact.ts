@@ -202,12 +202,24 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     return null;
   }
 
+  const previousCheckpoint = previousCheckpointOf(entries);
+  const previousSummary = previousCheckpoint?.summary;
+
   const historyEnd = cut.isSplitTurn ? cut.turnStartIndex : cut.firstKeptEntryIndex;
   const historyMessages = flattenMessages(projected.entries, start, historyEnd);
   const turnPrefixMessages = cut.isSplitTurn
     ? flattenMessages(projected.entries, cut.turnStartIndex, cut.firstKeptEntryIndex)
     : [];
-  if (historyMessages.length === 0 && turnPrefixMessages.length === 0) {
+  const canTightenPreviousCheckpoint =
+    options.force === true &&
+    previousCheckpoint !== undefined &&
+    ((!retainEnabled && previousCheckpoint.retainedUserMessages !== undefined) ||
+      options.deterministicSummary !== undefined);
+  if (
+    historyMessages.length === 0 &&
+    turnPrefixMessages.length === 0 &&
+    !canTightenPreviousCheckpoint
+  ) {
     log.debug('compaction skipped', { entries: entries.length, reason: 'no-messages' });
     return null;
   }
@@ -217,8 +229,6 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
   // Compute deterministic host-preserved artifacts (file operations, kept tail,
   // and retained verbatim user messages) BEFORE calling the summarizer so the
   // summarizer prompt can explicitly state what the host carries over.
-  const previousCheckpoint = previousCheckpointOf(entries);
-  const previousSummary = previousCheckpoint?.summary;
 
   // File operations (pin compaction/utils.ts): seed from the previous
   // checkpoint's `details` (iterative compactions keep the file state) and add

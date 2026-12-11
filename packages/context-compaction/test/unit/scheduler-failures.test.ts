@@ -282,7 +282,7 @@ describe('circuit breaker', () => {
 
 describe('scheduler failure handling (acceptance: contract_violation → 1 attempt, breaker open, status visible)', () => {
   it('a contract-violating append opens the breaker after ONE attempt and the status carries the class', async () => {
-    const { scheduler, appended } = createFixture(windowAtTokens(60_000), {
+    const { scheduler, appended } = createFixture(windowAtTokens(80_000), {
       failFirstAppendWith: () => new TypeError('Canonical checkpoint compaction must contain one native summary.'),
     });
 

@@ -295,4 +295,45 @@ describe('В1 llm-retry context-overflow recovery (runAgent level)', () => {
     await new PiTurnRunner().runTurn(input);
     expect(deliveries.length).toBe(2);
   });
+
+  it('propagates retry overflow error into recovery.recover so multi-pass recovery can retry again and succeed', async () => {
+    const provider = scriptedProvider([
+      assistant([{ type: 'text', text: '' }], 'error', 'context_length_exceeded: attempt 1'),
+      assistant([{ type: 'text', text: '' }], 'error', 'context_length_exceeded: attempt 2'),
+      assistant([{ type: 'text', text: 'recovered on pass 2' }]),
+    ]);
+    let passes = 0;
+    const recovery: LLMContextOverflowRecovery = {
+      isOverflowError: (error) => String(error).includes('context_length_exceeded'),
+      recover: async (retry) => {
+        for (let pass = 1; pass <= 3; pass += 1) {
+          passes = pass;
+          try {
+            await retry();
+            return;
+          } catch (err) {
+            if (!String(err).includes('context_length_exceeded') || pass === 3) throw err;
+          }
+        }
+      },
+    };
+    const historyChanges: { messages: AgentMessage[] }[] = [];
+    const input = turnInput({
+      streamFn: provider.streamFn,
+      llmRetry: { contextOverflowRecovery: recovery },
+      hooks: {
+        onHistoryChangedHook: [
+          async (change) => {
+            historyChanges.push({ messages: [...change.messages] });
+          },
+        ],
+      },
+    });
+
+    await new PiTurnRunner().runTurn(input);
+
+    expect(passes).toBe(2);
+    expect(provider.requests).toHaveLength(3);
+    expect(deliveredAssistantTexts(historyChanges)).toContain('recovered on pass 2');
+  });
 });

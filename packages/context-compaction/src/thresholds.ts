@@ -1,32 +1,56 @@
 /**
  * Wave 3 (canon 05 §2.3/§2.7): the explicit threshold knobs of the double
- * trigger — the codex background scheme.
+ * trigger — the codex background scheme, updated with window-aware adaptive
+ * defaults.
  *
- * - The BACKGROUND threshold (default **50%**) starts the summarization job in
- *   the background, without any writer held, while the owner keeps working.
- *   Starting EARLY is the point of the scheme: by the time the blocking level
- *   is reached there is almost always an already-running job to join, so the
- *   ordinary turn never waits on a fresh summarization.
- * - The BLOCKING threshold (default **75%**, never above `window − reserve`)
- *   is the before-LLM admission edge: the turn waits only for the ALREADY
- *   RUNNING job (join), never for a new one started on top of it.
+ * - The BLOCKING threshold (swap/admission edge, never above `window − reserve`)
+ *   scales smoothly with the model's context window:
+ *   - `<= 400K`: **92%** (squeezes small/medium windows hard while preserving
+ *     ~32K output+thinking room on 400K and respecting `reserveTokens` on
+ *     smaller windows like 128K/200K);
+ *   - `400K..1M`: linear taper from **92%** down to **75%** (~88.8% on 512K);
+ *   - `>= 1M`: **75%** (750K on 1M — avoids long-context attention rot and
+ *     oversized cache costs while leaving generous working room).
+ * - The BACKGROUND threshold starts non-blocking summarization ahead of the
+ *   blocking edge by a fixed token lead (`60K`, capped at `15%` of the window
+ *   on windows below 400K):
+ *   - `200K`: 77% (154K) -> 91.8% (183.6K with 16K reserve)
+ *   - `400K`: 77% (308K) -> 92% (368K) — 60K lead, 32K headroom
+ *   - `512K`: 77.1% (395K) -> 88.8% (455K) — 60K lead, 57K headroom
+ *   - `1M`: 69% (690K) -> 75% (750K) — 60K lead, 250K headroom
  *
- * Both knobs are integer percentages of the context window, read from the
- * environment exactly like the other context knobs
- * (such as `MCODE_RESIDENT_IMAGE_BUDGET_TOKENS`): unset → owner default, an
- * explicit value must be an integer in 1..99 — anything else fails closed
- * with a clear error instead of silently disabling an axis.
+ * Explicit env knobs (`MCODE_COMPACTION_BG_THRESHOLD`,
+ * `MCODE_COMPACTION_BLOCKING_THRESHOLD`) override the adaptive curve when set;
+ * invalid values fail closed with a clear error.
  *
  * @module
  */
 
 import { DEFAULT_BACKGROUND_THRESHOLD_RATIO, DEFAULT_BLOCKING_THRESHOLD_RATIO } from './estimate.js';
 
-/** Owner default of the background trigger: 50% of the window (canon §2.7). */
-export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 50;
+/** Context window anchor up to which the high-utilization blocking ratio applies. */
+export const ADAPTIVE_SMALL_WINDOW_TOKENS = 400_000;
 
-/** Owner default of the blocking trigger: 75% of the window (owner decision 2026-11-11). */
-export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 75;
+/** Context window anchor at or above which the conservative large-window ratio applies. */
+export const ADAPTIVE_LARGE_WINDOW_TOKENS = 1_000_000;
+
+/** Default blocking ratio on small/medium windows (`<= 400K`, before `reserveTokens` clamp). */
+export const ADAPTIVE_SMALL_BLOCKING_RATIO = 0.92;
+
+/** Default blocking ratio on large windows (`>= 1M`). */
+export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.75;
+
+/** Fixed token lead for background preparation ahead of blocking admission (matches ~30-60s burst growth). */
+export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
+
+/** Maximum background lead as a share of the window on windows below 400K. */
+export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.15;
+
+/** Window-agnostic fallback background percent (matches the `<= 400K` anchor: 92% - 15%). */
+export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 77;
+
+/** Window-agnostic fallback blocking percent (matches the `<= 400K` anchor). */
+export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 92;
 
 /** Env knob: the background (non-blocking) trigger, percent of the window. */
 export const COMPACTION_BG_THRESHOLD_ENV = 'MCODE_COMPACTION_BG_THRESHOLD';
@@ -34,36 +58,88 @@ export const COMPACTION_BG_THRESHOLD_ENV = 'MCODE_COMPACTION_BG_THRESHOLD';
 /** Env knob: the blocking trigger, percent of the window. */
 export const COMPACTION_BLOCKING_THRESHOLD_ENV = 'MCODE_COMPACTION_BLOCKING_THRESHOLD';
 
+export interface CompactionThresholdRatios {
+  readonly backgroundThresholdRatio: number;
+  readonly blockingThresholdRatio: number;
+}
+
+function roundRatio(ratio: number): number {
+  return Math.round(ratio * 10_000) / 10_000;
+}
+
 /**
- * Resolves the background threshold ratio (canon 05 §2.7: default 50%).
- * Unset follows the owner default; an explicit value must be an integer
- * percentage in 1..99. Invalid values fail closed, like every context knob.
+ * Computes the window-aware default `(background, blocking)` threshold ratios:
+ * 92% blocking at `<= 400K` tapering linearly to 75% at `>= 1M`, with a fixed
+ * 60K-token background lead (capped at 15% of the window below 400K).
+ */
+export function resolveDefaultCompactionThresholds(
+  contextWindowTokens?: number,
+): CompactionThresholdRatios {
+  if (
+    contextWindowTokens === undefined ||
+    !Number.isFinite(contextWindowTokens) ||
+    contextWindowTokens <= 0
+  ) {
+    return {
+      backgroundThresholdRatio: DEFAULT_BACKGROUND_THRESHOLD_PERCENT / 100,
+      blockingThresholdRatio: DEFAULT_BLOCKING_THRESHOLD_PERCENT / 100,
+    };
+  }
+  const t = Math.min(
+    1,
+    Math.max(
+      0,
+      (contextWindowTokens - ADAPTIVE_SMALL_WINDOW_TOKENS) /
+        (ADAPTIVE_LARGE_WINDOW_TOKENS - ADAPTIVE_SMALL_WINDOW_TOKENS),
+    ),
+  );
+  const blockingThresholdRatio = roundRatio(
+    ADAPTIVE_SMALL_BLOCKING_RATIO -
+      (ADAPTIVE_SMALL_BLOCKING_RATIO - ADAPTIVE_LARGE_BLOCKING_RATIO) * t,
+  );
+  const leadRatio = Math.min(
+    ADAPTIVE_BACKGROUND_LEAD_TOKENS / contextWindowTokens,
+    ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO,
+  );
+  const backgroundThresholdRatio = roundRatio(Math.max(0, blockingThresholdRatio - leadRatio));
+  return { backgroundThresholdRatio, blockingThresholdRatio };
+}
+
+/**
+ * Resolves the background threshold ratio. An explicit env override wins;
+ * otherwise uses the window-aware adaptive default (or the window-agnostic
+ * fallback when no window size is supplied).
  */
 export function resolveCompactionBackgroundThresholdRatio(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  contextWindowTokens?: number,
 ): number {
-  return resolveThresholdRatio(COMPACTION_BG_THRESHOLD_ENV, DEFAULT_BACKGROUND_THRESHOLD_PERCENT, env);
+  const explicit = parseExplicitThresholdRatio(COMPACTION_BG_THRESHOLD_ENV, env);
+  if (explicit !== undefined) return explicit;
+  return resolveDefaultCompactionThresholds(contextWindowTokens).backgroundThresholdRatio;
 }
 
 /**
- * Resolves the blocking threshold ratio (owner decision 2026-11-11: default 75%). The
- * `window − reserve` ceiling is applied at budget composition
- * (`resolveCompactionBudgets`), where the window is known — the knob itself
- * only bounds the percentage shape.
+ * Resolves the blocking threshold ratio. An explicit env override wins;
+ * otherwise uses the window-aware adaptive default. The `window − reserve`
+ * ceiling is applied at budget composition (`resolveCompactionBudgets`), where
+ * the model settings are known.
  */
 export function resolveCompactionBlockingThresholdRatio(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  contextWindowTokens?: number,
 ): number {
-  return resolveThresholdRatio(COMPACTION_BLOCKING_THRESHOLD_ENV, DEFAULT_BLOCKING_THRESHOLD_PERCENT, env);
+  const explicit = parseExplicitThresholdRatio(COMPACTION_BLOCKING_THRESHOLD_ENV, env);
+  if (explicit !== undefined) return explicit;
+  return resolveDefaultCompactionThresholds(contextWindowTokens).blockingThresholdRatio;
 }
 
-function resolveThresholdRatio(
+function parseExplicitThresholdRatio(
   envName: string,
-  defaultPercent: number,
   env: Readonly<Record<string, string | undefined>>,
-): number {
+): number | undefined {
   const raw = env[envName]?.trim();
-  if (raw === undefined || raw === '') return defaultPercent / 100;
+  if (raw === undefined || raw === '') return undefined;
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 1 || value > 99) {
     throw new Error(

@@ -256,7 +256,7 @@ describe('cache anchor admission', () => {
         await new Promise<void>((resolve) => waitingSignal!.addEventListener('abort', () => resolve(), { once: true }));
       }
       return 'S';
-    }, { tokenBudget: 40_000 });
+    }, { tokenBudget: 27_000 });
     const notification = scheduler.notify();
     expect(notification.level).toBe('background');
     expect(waitingSignal?.aborted).toBe(false);
@@ -269,7 +269,7 @@ describe('cache anchor admission', () => {
     const entries = overloadedLog();
     let waitingSignal: AbortSignal | undefined;
     const scheduler = createBackgroundCompactionScheduler({
-      budgets: { tokenBudget: 40_000 },
+      budgets: { tokenBudget: 27_000 },
       session: { entries, append: async () => {} },
       summarizer: async (_prompt, fork) => {
         waitingSignal = fork?.anchorWaitSignal;

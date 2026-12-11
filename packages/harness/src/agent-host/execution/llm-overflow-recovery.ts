@@ -30,11 +30,23 @@ import type { LLMContextOverflowRecovery } from '@mavis/agent-core/pi-turn-runne
 import type { CanonicalHistoryMessage } from '../history/contracts.js';
 import type { WireCompactionBarrier } from '../../compaction/context-wire-contracts.js';
 
+/** Maximum progressive compaction-and-retry passes on context overflow. */
+export const DEFAULT_LLM_OVERFLOW_RECOVERY_MAX_RETRIES = 3;
+
 /** Host-owned pieces the recovery composes; all resolved per turn. */
 export interface LlmContextOverflowRecoveryDeps {
   readonly sessionId: string;
   /** The turn's abort signal — races the compaction wait (the user-stop budget). */
   readonly signal?: AbortSignal;
+  /**
+   * Maximum progressive compaction-and-retry passes after an overflow failure.
+   * Default {@link DEFAULT_LLM_OVERFLOW_RECOVERY_MAX_RETRIES} (3):
+   * - pass 1: adopt ready background block (0ms) or normal blocking compaction;
+   * - pass 2: compact everything up to the last message (`keepRecentTokens: 0`);
+   * - pass 3: minimal last-resort checkpoint (`keepRecentTokens: 0`, no
+   *   retained verbatim archive, deterministic fallback when available).
+   */
+  readonly maxRetries?: number;
   /**
    * The session's level-aware compaction admission (the unified scheduler).
    * Resolved per call: a reseed replaces the pipeline, and the recovery runs
@@ -57,28 +69,27 @@ export interface LlmContextOverflowRecoveryDeps {
 /**
  * Builds the `llmRetry.contextOverflowRecovery` implementation for one turn:
  * `runWithOverflowRecovery` with `attempt` = the observed original verdict
- * replayed once (the request already failed — it is never re-sent), then the
- * runner's single continuation (`agent.continue()`); `compact` = the unified
- * compaction + the reseed; the omission recorded on the terminal retry
- * failure. The original verdict therefore always precedes the compaction,
- * and the continuation — the only real provider request of the episode —
- * runs on the compacted window: exactly one compaction, exactly one retry.
+ * replayed once (the request already failed — it is never re-sent), followed
+ * by up to `maxRetries` (default 3) progressive compaction + continuation
+ * passes (`agent.continue()`). Pass 1 adopts any ready background block in
+ * 0ms; passes 2–3 progressively compact everything up to the latest message.
+ * On terminal failure, ONE append-only omission hides the failed attempt(s).
  */
 export function createLlmContextOverflowRecovery(
   deps: LlmContextOverflowRecoveryDeps,
 ): LLMContextOverflowRecovery {
-  // Captured AFTER the recovery compaction: the compaction rebuilt the log
+  // Captured AFTER each recovery compaction: the compaction rebuilt the log
   // projection, and the failed attempt's own record is its trailing entry at
-  // exactly that moment (the retry has appended nothing yet). Resolving
-  // later — at the terminal failure — would target the RETRY's record
-  // instead; resolving earlier would see a log that has not committed the
-  // failed response yet.
-  let failedAttemptTargets: readonly string[] = [];
+  // that moment. Accumulate across progressive passes so a terminal failure
+  // hides every failed assistant record in a single omission entry.
+  const failedAttemptTargets = new Set<string>();
+  const maxRetries = deps.maxRetries ?? DEFAULT_LLM_OVERFLOW_RECOVERY_MAX_RETRIES;
   return {
     isOverflowError: isContextOverflowError,
     recover: async (retry, failed) => {
       let originalReplayed = false;
       await runWithOverflowRecovery({
+        maxRetries,
         attempt: async () => {
           if (!originalReplayed) {
             // The original request already failed (the recovery exists
@@ -90,15 +101,16 @@ export function createLlmContextOverflowRecovery(
           return retry();
         },
         isOverflowError: isContextOverflowError,
-        compact: async () => {
-          const checkpoint = await runRecoveryCompaction(deps);
-          failedAttemptTargets =
-            deps.resolveFailedAttemptEntryIds?.(deps.sessionId) ?? failedAttemptTargets;
+        compact: async (recoveryAttempt) => {
+          const checkpoint = await runRecoveryCompaction(deps, recoveryAttempt);
+          for (const id of deps.resolveFailedAttemptEntryIds?.(deps.sessionId) ?? []) {
+            failedAttemptTargets.add(id);
+          }
           deps.reseed(dropTrailingFailedAttempt(checkpoint.replacement));
         },
         ...(deps.appendOmissionDraft !== undefined && deps.resolveFailedAttemptEntryIds !== undefined
           ? {
-              failedAttemptEntryIds: () => failedAttemptTargets,
+              failedAttemptEntryIds: () => [...failedAttemptTargets],
               appendEntry: (draft) => deps.appendOmissionDraft!(deps.sessionId, draft),
             }
           : {}),
@@ -108,15 +120,18 @@ export function createLlmContextOverflowRecovery(
 }
 
 /**
- * The ONE recovery compaction: joins an in-flight job or starts a fresh pass
- * over the current log; the committed checkpoint is resolved through the
- * seam (session-scoped — the reseed replaces the pipeline object, so the
- * stale one must never serve the replacement). A `null` outcome (nothing to
- * compact) or a failed wait throws: the retry must not re-send an oversized
- * request, and the original overflow propagates to the run outcome.
+ * Progressive recovery compaction:
+ * - pass 1: joins in-flight / adopts pre-compressed ready block in 0ms (or runs
+ *   normal blocking compaction with configured `keepRecentTokens`);
+ * - pass 2: forces a fresh cut right up to the latest message
+ *   (`keepRecentTokens: 0`), falling back to deterministic summary if the
+ *   summarizer itself overflows;
+ * - pass 3+: last-resort minimal checkpoint (`keepRecentTokens: 0`, drops
+ *   retained verbatim archive, uses deterministic summary when wired).
  */
 async function runRecoveryCompaction(
   deps: LlmContextOverflowRecoveryDeps,
+  recoveryAttempt: number,
 ): Promise<NonNullable<Awaited<ReturnType<WireCompactionBarrier['runBlocking']>>>> {
   const barrier = deps.barrier();
   if (barrier === undefined) {
@@ -124,15 +139,51 @@ async function runRecoveryCompaction(
       'context overflow recovery: the unified compaction seam is unavailable for this session',
     );
   }
-  const checkpoint = await barrier.runBlocking(deps.signal);
+  const runOptions =
+    recoveryAttempt <= 1
+      ? undefined
+      : recoveryAttempt === 2
+        ? {
+            force: true,
+            keepRecentTokens: 0,
+            fallbackToDeterministicOnOverflow: true,
+          }
+        : {
+            force: true,
+            keepRecentTokens: 0,
+            retainUserMessages: false,
+            deterministic: true,
+            fallbackToDeterministicOnOverflow: true,
+          };
+  const checkpoint =
+    runOptions === undefined
+      ? await barrier.runBlocking(deps.signal)
+      : await barrier.runBlocking(deps.signal, runOptions);
   if (checkpoint === null || checkpoint.replacement.length === 0) {
     throw new Error('context overflow recovery: the compaction committed no checkpoint');
   }
   return checkpoint;
 }
 
+function isErrorAssistantMessage(message: CanonicalHistoryMessage): boolean {
+  if (Reflect.get(message, 'role') !== 'assistant') return false;
+  if (Reflect.get(message, 'stopReason') === 'error') return true;
+  const content = Reflect.get(message, 'content');
+  if (typeof content === 'string') return content.length === 0;
+  if (Array.isArray(content)) {
+    return content.every(
+      (block) =>
+        typeof block === 'object' &&
+        block !== null &&
+        Reflect.get(block, 'type') === 'text' &&
+        Reflect.get(block, 'text') === '',
+    );
+  }
+  return false;
+}
+
 /**
- * Drops the failed attempt's own record from the reseeded window: the cut
+ * Drops the failed attempt's own record(s) from the reseeded window: the cut
  * replacement still ends with the failed assistant response (the most recent
  * canonical message), and the retried request must not re-send it — the
  * runner rejects it out of the transcript, and if the recovery fails
@@ -142,7 +193,12 @@ async function runRecoveryCompaction(
 function dropTrailingFailedAttempt(
   replacement: readonly CanonicalHistoryMessage[],
 ): readonly CanonicalHistoryMessage[] {
-  const last = replacement[replacement.length - 1];
-  if (last === undefined || Reflect.get(last, 'role') !== 'assistant') return replacement;
-  return replacement.slice(0, -1);
+  let end = replacement.length;
+  if (end > 0 && Reflect.get(replacement[end - 1]!, 'role') === 'assistant') {
+    end -= 1;
+    while (end > 0 && isErrorAssistantMessage(replacement[end - 1]!)) {
+      end -= 1;
+    }
+  }
+  return end === replacement.length ? replacement : replacement.slice(0, end);
 }

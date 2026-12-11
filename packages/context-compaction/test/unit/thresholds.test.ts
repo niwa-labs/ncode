@@ -21,23 +21,52 @@ import {
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
   resolveCompactionBudgets,
+  resolveDefaultCompactionThresholds,
 } from '../../src/index.js';
 
-describe('threshold knobs (canon 05 §2.7)', () => {
-  it('defaults are the owner 50% background and 75% blocking', () => {
-    expect(DEFAULT_BACKGROUND_THRESHOLD_PERCENT).toBe(50);
-    expect(DEFAULT_BLOCKING_THRESHOLD_PERCENT).toBe(75);
-    expect(resolveCompactionBackgroundThresholdRatio({})).toBe(0.5);
-    expect(resolveCompactionBlockingThresholdRatio({})).toBe(0.75);
+describe('threshold knobs (window-aware adaptive defaults + env overrides)', () => {
+  it('defaults use the <=400K window-agnostic fallback (77% background, 92% blocking)', () => {
+    expect(DEFAULT_BACKGROUND_THRESHOLD_PERCENT).toBe(77);
+    expect(DEFAULT_BLOCKING_THRESHOLD_PERCENT).toBe(92);
+    expect(resolveCompactionBackgroundThresholdRatio({})).toBe(0.77);
+    expect(resolveCompactionBlockingThresholdRatio({})).toBe(0.92);
   });
 
-  it('parses explicit integer percentages', () => {
-    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '70' })).toBe(0.7);
-    expect(resolveCompactionBlockingThresholdRatio({ [COMPACTION_BLOCKING_THRESHOLD_ENV]: '85' })).toBe(0.85);
+  it('scales smoothly across context windows (92% <=400K tapering to 75% >=1M, 60K/15% lead)', () => {
+    // <= 400K: 92% blocking, 15% (up to 60K) lead -> 77% background.
+    expect(resolveDefaultCompactionThresholds(200_000)).toEqual({
+      backgroundThresholdRatio: 0.77,
+      blockingThresholdRatio: 0.92,
+    });
+    expect(resolveDefaultCompactionThresholds(400_000)).toEqual({
+      backgroundThresholdRatio: 0.77,
+      blockingThresholdRatio: 0.92,
+    });
+    // 512K: smoothly interpolated (~77.1% -> ~88.8%, 60K lead).
+    const mid = resolveDefaultCompactionThresholds(512_000);
+    expect(mid.blockingThresholdRatio).toBeCloseTo(0.8883, 4);
+    expect(mid.backgroundThresholdRatio).toBeCloseTo(0.7711, 4);
+    expect((mid.blockingThresholdRatio - mid.backgroundThresholdRatio) * 512_000).toBeCloseTo(60_000, -2);
+    // 1M: 69% (690K) background -> 75% (750K) blocking, 60K lead.
+    expect(resolveDefaultCompactionThresholds(1_000_000)).toEqual({
+      backgroundThresholdRatio: 0.69,
+      blockingThresholdRatio: 0.75,
+    });
+    // 2M: clamped at 75% blocking with 60K lead (72% -> 75%).
+    expect(resolveDefaultCompactionThresholds(2_000_000)).toEqual({
+      backgroundThresholdRatio: 0.72,
+      blockingThresholdRatio: 0.75,
+    });
+  });
+
+  it('parses explicit integer percentages and overrides the adaptive curve', () => {
+    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '70' }, 1_000_000)).toBe(0.7);
+    expect(resolveCompactionBlockingThresholdRatio({ [COMPACTION_BLOCKING_THRESHOLD_ENV]: '85' }, 1_000_000)).toBe(0.85);
   });
 
   it('ignores blank values and fails closed on garbage', () => {
-    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' })).toBe(0.5);
+    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' })).toBe(0.77);
+    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' }, 1_000_000)).toBe(0.69);
     expect(() => resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: 'abc' })).toThrow(/MCODE_COMPACTION_BG_THRESHOLD/);
     expect(() => resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '0' })).toThrow(/1\.\.99/);
     expect(() => resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '100' })).toThrow(/1\.\.99/);
@@ -45,7 +74,21 @@ describe('threshold knobs (canon 05 §2.7)', () => {
   });
 });
 
-describe('budget composition clamps (canon 05 §2.7: blocking never above window − reserve)', () => {
+describe('budget composition clamps (blocking never above window − reserve)', () => {
+  it('applies adaptive window defaults automatically when no explicit ratios are passed', () => {
+    const base = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 };
+    const w200 = resolveCompactionBudgets(base, { contextWindowTokens: 200_000 });
+    expect(w200.backgroundThresholdRatio).toBe(0.77);
+    expect(w200.blockingThresholdRatio).toBeCloseTo((200_000 - 16_384) / 200_000, 12);
+
+    const w400 = resolveCompactionBudgets(base, { contextWindowTokens: 400_000 });
+    expect(w400.backgroundThresholdRatio).toBe(0.77);
+    expect(w400.blockingThresholdRatio).toBe(0.92);
+
+    const w1m = resolveCompactionBudgets(base, { contextWindowTokens: 1_000_000 });
+    expect(w1m.backgroundThresholdRatio).toBe(0.69);
+    expect(w1m.blockingThresholdRatio).toBe(0.75);
+  });
   it('the knobs apply verbatim when the reserve boundary is far above them', () => {
     const budgets = resolveCompactionBudgets(
       { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },

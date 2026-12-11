@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   renderCompactionSummaryText,
   resolveCompactionBackgroundThresholdRatio,
+  resolveDefaultCompactionThresholds,
   type RetainedUserMessages,
 } from '@mavis/context-compaction';
 
@@ -115,7 +116,7 @@ const MODEL_MAX_TOKENS = 4096;
 const PHASE1_MESSAGES = 20;
 const PHASE1_CHARS = 12_000;
 /** Phase 2: ONE huge delta — jumps past the blocking line in a single commit. */
-const PHASE2_CHARS = 230_000;
+const PHASE2_CHARS = 340_000;
 
 const SUMMARY_TEXT = 'Свернуто: длинная история fixture-хода сжата в краткое резюме.';
 
@@ -463,9 +464,9 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
 
   it('stops at the Context compaction wall when a refused summary leaves the deterministic cut above the blocking line', { timeout: 60_000 }, async () => {
     // Round-3 review MINOR 1: when a provider refusal opens the breaker and
-    // the kept tail itself exceeds the blocking line (~480 KB on a 600 KB
-    // budget), the deterministic cut commits and the barrier stops the turn
-    // at the Context compaction wall instead of sending a doomed request.
+    // the kept tail itself exceeds the blocking line (~560 KB on a 600 KB
+    // budget, above the 91.8% 200K blocking ceiling), the deterministic cut
+    // commits and the barrier stops the turn at the Context compaction wall.
     const path = composeTurnCompactionPath({ streamFn: refusedStreamFn });
     path.contextWire.seed({
       sessionId: SESSION,
@@ -480,7 +481,7 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
     path.contextWire.observeCommit({
       sessionId: SESSION,
       reason: 'messageDelta',
-      messages: [userMessage(`oversized-tail-${'x'.repeat(480_000)}`, 2)],
+      messages: [userMessage(`oversized-tail-${'x'.repeat(560_000)}`, 2)],
     });
     await path.contextWire.whenCompactionIdle(SESSION);
     expect(path.compactCommits).toHaveLength(0);
@@ -937,30 +938,32 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
 
 const FIT_SESSION = 'session-unified-barrier-fit';
 const FIT_TURN_ID = 'turn-unified-barrier-fit';
-/** The default model's window; a main request asks for 128 000 output tokens. */
+/** The default model's window; fixture main requests leave room below blocking without dynamic clamping. */
 const FIT_WINDOW_TOKENS = 512_000;
-const FIT_MAIN_MAX_TOKENS = 128_000;
-/** Owner default over the window: the blocking line at 75% (384 000); the background line is at 50%. */
-const FIT_BLOCKING_TOKENS = FIT_WINDOW_TOKENS * (3 / 4);
-/** Turn C2's message; turn C3's pushes the projected window past the blocking line. */
-const LONG_MESSAGE_CHARS = 1_200_000;
-const NEW_MESSAGE_CHARS = 500_000;
-/** The provider's measurement of the answer to the 1.2 MB message. */
-const MEASURED_LONG_TURN = 300_009;
+const FIT_MAIN_MAX_TOKENS = 48_000;
+/** Adaptive 512K blocking line (~88.8%, ~454.8K); background sits 60K earlier (~77.1%, ~394.8K). */
+const FIT_BLOCKING_TOKENS = Math.floor(
+  FIT_WINDOW_TOKENS * resolveDefaultCompactionThresholds(FIT_WINDOW_TOKENS).blockingThresholdRatio,
+);
+/** Turn C2's message (410K tokens, inside 395K..455K background band); turn C3's pushes past blocking. */
+const LONG_MESSAGE_CHARS = 1_640_000;
+const NEW_MESSAGE_CHARS = 300_000;
+/** The provider's measurement of the answer to the 1.64 MB message. */
+const MEASURED_LONG_TURN = 410_009;
 const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
 const FIT_SYSTEM_PROMPT = 'fixture system prompt';
 /** The M2.7 shape of round 3: a 200 000 window and two 500 KB turns. */
 const NARROW_WINDOW_TOKENS = 200_000;
 const NARROW_MAIN_MAX_TOKENS = 4096;
-const NARROW_BLOCKING_TOKENS = NARROW_WINDOW_TOKENS * (3 / 4);
+const NARROW_BLOCKING_TOKENS = NARROW_WINDOW_TOKENS - 16_384;
 const HALF_MB_CHARS = 500_000;
-/** The in-flight shape: a large early exchange, a smaller recent one, and a steer that crosses the blocking line. */
-const EARLY_MESSAGE_CHARS = 1_000_000;
+/** The in-flight shape: a large early exchange (340K) + recent (75K) = 415K (background), then steer (75K) -> blocking. */
+const EARLY_MESSAGE_CHARS = 1_360_000;
 const RECENT_MESSAGE_CHARS = 300_000;
 const SMALL_MESSAGE_CHARS = 10_000;
 const STEER_MESSAGE_CHARS = 300_000;
 /** The provider's measurement of the answer to the recent message. */
-const MEASURED_RECENT_TURN = 325_008;
+const MEASURED_RECENT_TURN = 415_008;
 
 const FIT_MODEL: Model<Api> = {
   id: 'fixture-model',

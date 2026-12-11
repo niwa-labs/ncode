@@ -449,10 +449,19 @@ async function runContextOverflowRecovery(agent: Agent, turn: turnState): Promis
       turn_id: turn.input.turnId,
       error: failure,
     },
-    '[pi-turn-runner] context overflow failed the request; compacting once and retrying',
+    '[pi-turn-runner] context overflow failed the request; running progressive compaction recovery',
   );
   rejectFailedAssistantResponse(agent, turn);
-  await recovery.recover(() => agent.continue(), { error: failure });
+  await recovery.recover(async () => {
+    await agent.continue();
+    const retryFailure = agent.state.errorMessage;
+    if (retryFailure !== undefined) {
+      if (recovery.isOverflowError(retryFailure)) {
+        rejectFailedAssistantResponse(agent, turn);
+      }
+      throw new Error(retryFailure);
+    }
+  }, { error: failure });
 }
 
 /**

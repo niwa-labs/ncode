@@ -73,6 +73,8 @@ const OVERFLOW_PATTERNS: RegExp[] = [
 export interface OverflowRecoveryReport {
   /** True when the first attempt failed with an overflow and compaction ran. */
   readonly compacted: boolean;
+  /** Number of recovery compaction-and-retry passes executed (0 when clean). */
+  readonly recoveryAttempts?: number;
   /** Error of the failed retry, when the recovery itself failed. */
   readonly retryError?: unknown;
   /** Omission draft created for the failed attempt's entries, if any. */
@@ -85,10 +87,18 @@ export interface OverflowRecoveryOptions<T> {
   /** Overrides the default overflow heuristic when provided. */
   isOverflowError?: (error: unknown) => boolean;
   /**
-   * Perform a compaction and durably append its checkpoint. Called at most
-   * once per recovery — never on a clean first attempt, never twice.
+   * Perform a compaction and durably append its checkpoint. Receives the
+   * 1-based recovery attempt number so callers can tighten the cut on
+   * subsequent overflow retries (e.g. instant ready swap -> keepRecent=0 ->
+   * minimal checkpoint). Never called on a clean first attempt.
    */
-  compact: () => Promise<unknown>;
+  compact: (recoveryAttempt: number) => Promise<unknown>;
+  /**
+   * Maximum number of recovery compaction-and-retry passes after an initial
+   * overflow failure. Default `1` (the W05 pinned contract); callers that want
+   * progressive multi-pass tightening (e.g. live turn recovery) pass up to 3.
+   */
+  maxRetries?: number;
   /**
    * Ids of the log entries the FAILED attempt produced (an aborted assistant
    * attempt may already have committed messages). An omission entry hiding
@@ -108,64 +118,103 @@ export interface OverflowRecoveryOptions<T> {
 }
 
 /**
- * Run `attempt` with exactly-once overflow recovery.
+ * Run `attempt` with bounded overflow recovery (default 1 retry; progressive
+ * callers pass `maxRetries: 3`).
  *
  * - First attempt succeeds -> returned, nothing else happens.
  * - First attempt fails with a non-overflow error -> the error propagates,
  *   no compaction, no retry.
- * - First attempt fails with an overflow -> `compact()` runs once, the
- *   attempt retries once.
- * - Retry succeeds -> result returned, no omission recorded.
- * - Retry fails -> `failedAttemptEntryIds()` + `appendEntry()` record a
- *   `mcode.context_edit` omission hiding the failed attempt, and the retry
- *   error propagates.
+ * - First attempt fails with an overflow -> runs up to `maxRetries` passes of
+ *   `compact(pass)` + `attempt()`, stopping immediately on success or on any
+ *   non-overflow error.
+ * - Any retry succeeds -> result returned, no omission recorded.
+ * - Terminal failure -> `failedAttemptEntryIds()` + `appendEntry()` record ONE
+ *   `mcode.context_edit` omission hiding the failed attempt(s), and the
+ *   terminal error propagates.
  */
 export async function runWithOverflowRecovery<T>(
   options: OverflowRecoveryOptions<T>,
 ): Promise<{ result: T; report: OverflowRecoveryReport }> {
   const isOverflow = options.isOverflowError ?? isContextOverflowError;
+  const maxRetries = options.maxRetries ?? 1;
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 1) {
+    throw new RangeError(`maxRetries must be a positive integer, got ${String(maxRetries)}`);
+  }
 
   let firstError: unknown;
   try {
-    return { result: await options.attempt(), report: { compacted: false } };
+    return { result: await options.attempt(), report: { compacted: false, recoveryAttempts: 0 } };
   } catch (error) {
     if (!isOverflow(error)) throw error;
     firstError = error;
   }
 
-  // Exactly one compaction, exactly one retry.
-  log.warn('context overflow detected; recovering', { err: firstError });
-  await options.compact();
-  try {
-    const result = await options.attempt();
-    log.info('overflow recovery succeeded', {});
-    return { result, report: { compacted: true } };
-  } catch (retryError) {
-    const report: { compacted: boolean; retryError: unknown; omissionDraft?: DurableEntryDraft } = {
-      compacted: true,
-      retryError,
-    };
-    const targetIds = options.failedAttemptEntryIds?.() ?? [];
-    if (options.appendEntry !== undefined && targetIds.length > 0) {
-      const reason = `overflow recovery failed after compaction: ${String(
-        firstError instanceof Error ? firstError.message : firstError,
-      )}; retry failed: ${String(retryError instanceof Error ? retryError.message : retryError)}`;
-      const omissionDraft = createOmissionEntryDraft(
-        // randomUUID discipline (see `generateLogEntryId`): a
-        // `omission-${Date.now()}` id collides when two omissions are recorded
-        // within the same millisecond, and duplicate entry ids corrupt the log.
-        options.omissionEntryId ?? generateLogEntryId('omission'),
-        targetIds,
-        reason,
-        options.now,
-      );
-      await options.appendEntry(omissionDraft);
-      report.omissionDraft = omissionDraft;
-    }
-    log.error('overflow recovery failed; retry error propagates', {
-      omitted: report.omissionDraft === undefined ? 0 : targetIds.length,
-      err: retryError,
+  let lastRetryError: unknown;
+  let completedPasses = 0;
+
+  for (let pass = 1; pass <= maxRetries; pass += 1) {
+    log.warn('context overflow detected; recovering', {
+      pass,
+      maxRetries,
+      err: pass === 1 ? firstError : lastRetryError,
     });
-    throw retryError;
+    try {
+      await options.compact(pass);
+    } catch (compactError) {
+      if (pass === 1) throw compactError;
+      // Earlier pass already compacted & retried; we cannot shrink further.
+      log.warn('progressive overflow compaction could not shrink further', {
+        pass,
+        err: compactError,
+      });
+      break;
+    }
+    completedPasses = pass;
+    try {
+      const result = await options.attempt();
+      log.info('overflow recovery succeeded', { pass });
+      return { result, report: { compacted: true, recoveryAttempts: pass } };
+    } catch (retryError) {
+      lastRetryError = retryError;
+      if (!isOverflow(retryError) || pass >= maxRetries) {
+        break;
+      }
+    }
   }
+
+  const report: {
+    compacted: boolean;
+    recoveryAttempts: number;
+    retryError: unknown;
+    omissionDraft?: DurableEntryDraft;
+  } = {
+    compacted: true,
+    recoveryAttempts: completedPasses,
+    retryError: lastRetryError,
+  };
+  const targetIds = options.failedAttemptEntryIds?.() ?? [];
+  if (options.appendEntry !== undefined && targetIds.length > 0) {
+    const reason = `overflow recovery failed after compaction: ${String(
+      firstError instanceof Error ? firstError.message : firstError,
+    )}; retry failed: ${String(
+      lastRetryError instanceof Error ? lastRetryError.message : lastRetryError,
+    )}`;
+    const omissionDraft = createOmissionEntryDraft(
+      // randomUUID discipline (see `generateLogEntryId`): a
+      // `omission-${Date.now()}` id collides when two omissions are recorded
+      // within the same millisecond, and duplicate entry ids corrupt the log.
+      options.omissionEntryId ?? generateLogEntryId('omission'),
+      targetIds,
+      reason,
+      options.now,
+    );
+    await options.appendEntry(omissionDraft);
+    report.omissionDraft = omissionDraft;
+  }
+  log.error('overflow recovery failed; retry error propagates', {
+    passes: completedPasses,
+    omitted: report.omissionDraft === undefined ? 0 : targetIds.length,
+    err: lastRetryError,
+  });
+  throw lastRetryError;
 }

@@ -269,6 +269,80 @@ describe('runWithOverflowRecovery', () => {
     expect(parsed).toMatchObject({ summary: 's', firstKeptEntryId: 'e9', isSplitTurn: false });
     expect(parseCompactionEntry({ ...draft, kind: 'mcode.message' })).toBeUndefined();
   });
+
+  it('progressive maxRetries=3 passes 1 -> 2 -> 3 and succeeds on pass 2 without recording an omission', async () => {
+    let attempts = 0;
+    const passes: number[] = [];
+    const omissions: LogEntry[] = [];
+    const { result, report } = await runWithOverflowRecovery({
+      maxRetries: 3,
+      attempt: async () => {
+        attempts += 1;
+        if (attempts <= 2) throw overflowError();
+        return 'ok-on-pass-2';
+      },
+      compact: async (pass) => {
+        passes.push(pass);
+      },
+      failedAttemptEntryIds: () => ['failed-a'],
+      appendEntry: async (draft) => {
+        omissions.push(stamp(draft, 1, 0));
+      },
+    });
+    expect(result).toBe('ok-on-pass-2');
+    expect(attempts).toBe(3);
+    expect(passes).toEqual([1, 2]);
+    expect(report.compacted).toBe(true);
+    expect(report.recoveryAttempts).toBe(2);
+    expect(omissions).toHaveLength(0);
+  });
+
+  it('progressive maxRetries=3 stops immediately on a non-overflow retry error', async () => {
+    let attempts = 0;
+    const passes: number[] = [];
+    const log = new MemoryLog();
+    await expect(
+      runWithOverflowRecovery({
+        maxRetries: 3,
+        attempt: async () => {
+          attempts += 1;
+          if (attempts === 1) throw overflowError();
+          throw new Error('503 service unavailable');
+        },
+        compact: async (pass) => {
+          passes.push(pass);
+        },
+        failedAttemptEntryIds: () => ['failed-1'],
+        appendEntry: (draft) => log.append([draft]),
+      }),
+    ).rejects.toThrow('503 service unavailable');
+    expect(passes).toEqual([1]);
+    expect(attempts).toBe(2);
+    expect(log.entries).toHaveLength(1);
+  });
+
+  it('progressive maxRetries=3 records ONE omission after exhausting all 3 passes', async () => {
+    let attempts = 0;
+    const passes: number[] = [];
+    const log = new MemoryLog();
+    await expect(
+      runWithOverflowRecovery({
+        maxRetries: 3,
+        attempt: async () => {
+          attempts += 1;
+          throw overflowError();
+        },
+        compact: async (pass) => {
+          passes.push(pass);
+        },
+        failedAttemptEntryIds: () => ['failed-1', 'failed-2', 'failed-3'],
+        appendEntry: (draft) => log.append([draft]),
+      }),
+    ).rejects.toThrow(/context length/i);
+    expect(passes).toEqual([1, 2, 3]);
+    expect(attempts).toBe(4);
+    expect(log.entries).toHaveLength(1);
+  });
 });
 
 describe('checkpoint retraction by omission', () => {

@@ -152,9 +152,9 @@ describe('BackgroundCompactionScheduler triggers', () => {
     expect(summarizer.callCount).toBe(0);
   });
 
-  it('starts a background job at 50% that the caller may drop', async () => {
+  it('starts a background job at 77% that the caller may drop', async () => {
     const summarizer = new RecordingSummarizer('S');
-    const { scheduler, log } = createScheduler(windowAtTokens(50_000), summarizer, { tokenBudget: 100_000 });
+    const { scheduler, log } = createScheduler(windowAtTokens(77_000), summarizer, { tokenBudget: 100_000 });
     const notification = scheduler.notify();
     expect(notification.level).toBe('background');
     expect(notification.started).toBe(true);
@@ -168,7 +168,7 @@ describe('BackgroundCompactionScheduler triggers', () => {
   it('deduplicates: a second notification joins the in-flight job', async () => {
     const summarizer = new RecordingSummarizer('S');
     const gate = createWriterGate();
-    const { scheduler } = createScheduler(windowAtTokens(76_000), summarizer, { tokenBudget: 100_000, gate });
+    const { scheduler } = createScheduler(windowAtTokens(80_000), summarizer, { tokenBudget: 100_000, gate });
 
     const release = await gate.acquire(0); // keep the first job from finishing its append
     const first = scheduler.notify();
@@ -182,9 +182,9 @@ describe('BackgroundCompactionScheduler triggers', () => {
     await second.job;
   });
 
-  it('reports the blocking level at 90% and the caller awaits the job', async () => {
+  it('reports the blocking level at 92% and the caller awaits the job', async () => {
     const summarizer = new RecordingSummarizer('S');
-    const { scheduler } = createScheduler(windowAtTokens(91_000), summarizer, { tokenBudget: 100_000 });
+    const { scheduler } = createScheduler(windowAtTokens(93_000), summarizer, { tokenBudget: 100_000 });
     const notification = scheduler.notify();
     expect(notification.level).toBe('blocking');
     const outcome = await notification.job;
@@ -193,12 +193,11 @@ describe('BackgroundCompactionScheduler triggers', () => {
 
   it('byte axis alone triggers: huge manifest with tiny token usage', async () => {
     const summarizer = new RecordingSummarizer('S');
-    // ~40k tokens across 200 entries: the byte budget trips in the 50–75%
-    // band long before the token budget (100M), and the window still has
-    // enough content for a real summary.
+    // ~40k tokens across 200 entries (~172KB bytes): the byte budget trips in
+    // the 69%..75% background band (1M token window) long before tokens do.
     const bigText = 'x'.repeat(800);
     const entries: LogEntry[] = Array.from({ length: 200 }, (_, i) => messageEntry(userMessage(`${bigText} ${i}`)));
-    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 100_000_000, byteBudget: 330_000 });
+    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 1_000_000, byteBudget: 235_000 });
     const notification = scheduler.notify();
     expect(notification.level).toBe('background');
     expect(notification.evaluation.reasons[0]).toMatchObject({ axis: 'bytes' });
@@ -224,9 +223,9 @@ describe('BackgroundCompactionScheduler triggers', () => {
     };
 
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(30_000));
-    // 30k of a 40k budget = 75%: the background trigger fires and the job
-    // reaches the summarizer call synchronously within notify().
+    log.entries.push(...windowAtTokens(33_000));
+    // 33k of a 40k budget = 82.5%: inside the 77%..92% background band, so the
+    // job reaches the summarizer call synchronously within notify().
     const scheduler = createBackgroundCompactionScheduler({
       budgets: { tokenBudget: 40_000 },
       session: {
@@ -273,7 +272,7 @@ describe('BackgroundCompactionScheduler triggers', () => {
     const log = new MemoryLog();
     log.entries.push(
       messageEntry(userMessage('question')),
-      messageEntry(assistantMessage(filler(240_000), { totalTokens: 60_000 })),
+      messageEntry(assistantMessage(filler(320_000), { totalTokens: 80_000 })),
     );
     const scheduler = createBackgroundCompactionScheduler({
       budgets: { tokenBudget: 100_000 },
@@ -286,8 +285,8 @@ describe('BackgroundCompactionScheduler triggers', () => {
       summarizer: gated,
     });
 
-    // 60k anchored of a 100k budget: the background line. The job reaches the
-    // summarizer; its cut keeps the 60k answer.
+    // 80k anchored of a 100k budget: the background line (77%..92%). The job
+    // reaches the summarizer; its cut keeps the 80k answer.
     expect(scheduler.notify().level).toBe('background');
     // The message that crosses the blocking line lands while the summary is
     // in flight.
@@ -313,7 +312,7 @@ describe('BackgroundCompactionScheduler triggers', () => {
     const log = new MemoryLog();
     log.entries.push(
       messageEntry(userMessage('question')),
-      messageEntry(assistantMessage(filler(240_000), { totalTokens: 60_000 })),
+      messageEntry(assistantMessage(filler(320_000), { totalTokens: 80_000 })),
     );
     const summarizer = new RecordingSummarizer('HELD SUMMARY', 'FRESH SUMMARY');
     let stored: import('../../src/index.js').ReadyCompaction | undefined;
@@ -363,12 +362,12 @@ describe('BackgroundCompactionScheduler triggers', () => {
 
   it('resolves the job with null when the projected window has nothing to summarize', async () => {
     const summarizer = new RecordingSummarizer('S');
-    // 60% trigger from the anchor, but the visible window is three tokens:
+    // 80% trigger from the anchor, but the visible window is three tokens:
     // nothing to summarize, the job resolves null instead of writing an
     // empty checkpoint.
     const entries: LogEntry[] = [
       messageEntry(userMessage('tiny')),
-      messageEntry(assistantMessage('x', { totalTokens: 60_000 })),
+      messageEntry(assistantMessage('x', { totalTokens: 80_000 })),
     ];
     const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 100_000 });
     const notification = scheduler.notify();
@@ -386,7 +385,7 @@ describe('BackgroundCompactionScheduler triggers', () => {
     // that tail, so nothing older remains to summarize. Each later crossing
     // costs a local cycle over the window and no provider request.
     const log = new MemoryLog();
-    log.entries.push(messageEntry(userMessage(filler(500_000))));
+    log.entries.push(messageEntry(userMessage(filler(640_000))));
     const summarizer = new RecordingSummarizer('S');
     let stored: import('../../src/index.js').ReadyCompaction | undefined;
     const scheduler = createBackgroundCompactionScheduler({
@@ -439,7 +438,7 @@ describe('BackgroundCompactionScheduler writer discipline', () => {
     };
 
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(60_000));
+    log.entries.push(...windowAtTokens(80_000));
     const scheduler = createBackgroundCompactionScheduler({
       budgets: { tokenBudget: 100_000 },
       session: {
@@ -536,7 +535,7 @@ describe('BackgroundCompactionScheduler writer discipline', () => {
 describe('durable ready summary', () => {
   it('holds the paid result, survives scheduler restart and preserves new tail without another model call', async () => {
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(60_000));
+    log.entries.push(...windowAtTokens(80_000));
     const summarizer = new RecordingSummarizer('READY SUMMARY');
     const stages: string[] = [];
     let stored: import('../../src/index.js').ReadyCompaction | undefined;
@@ -569,7 +568,7 @@ describe('durable ready summary', () => {
   });
 
   it('discards a ready candidate after a source replacement and replans', async () => {
-    const log = new MemoryLog(); log.entries.push(...windowAtTokens(60_000));
+    const log = new MemoryLog(); log.entries.push(...windowAtTokens(80_000));
     const summarizer = new RecordingSummarizer('READY SUMMARY');
     let stored: import('../../src/index.js').ReadyCompaction | undefined;
     const readyStore = { load: async () => stored, save: async (value: import('../../src/index.js').ReadyCompaction) => { stored = value; }, clear: async () => { stored = undefined; } };
@@ -608,7 +607,7 @@ describe('a stopped admission and the job it joined', () => {
 
   it('starts no job once the job it joined fails under the stop', async () => {
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(60_000));
+    log.entries.push(...windowAtTokens(80_000));
     const calls: string[] = [];
     const admission = new AbortController();
     // The joined job's request is abandoned when the admission's signal
@@ -638,7 +637,7 @@ describe('a stopped admission and the job it joined', () => {
 
   it('does not cancel the install of the blocking job a manual admission had joined', async () => {
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(91_000));
+    log.entries.push(...windowAtTokens(93_000));
     let release!: () => void;
     const summarizerGate = new Promise<void>((resolve) => { release = resolve; });
     const summarizer = new RecordingSummarizer('S');
@@ -666,7 +665,7 @@ describe('a stopped admission and the job it joined', () => {
 
   it('gives the background job a manual admission had joined back its hold', async () => {
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(60_000));
+    log.entries.push(...windowAtTokens(80_000));
     const ready = memoryStore();
     let release!: () => void;
     const summarizerGate = new Promise<void>((resolve) => { release = resolve; });
@@ -703,7 +702,7 @@ describe('a stopped admission and the job it joined', () => {
     // Without the stop nothing changes: the manual admission promotes the
     // job it joins and takes its checkpoint.
     const log = new MemoryLog();
-    log.entries.push(...windowAtTokens(60_000));
+    log.entries.push(...windowAtTokens(80_000));
     const ready = memoryStore();
     const summarizer = new RecordingSummarizer('JOINED');
     const scheduler = createBackgroundCompactionScheduler({
@@ -732,5 +731,103 @@ describe('a stopped admission and the job it joined', () => {
     expect(outcome).not.toBeNull();
     expect(started).toHaveLength(1);
     expect(log.entries.at(-1)!.kind).toBe(COMPACTION_ENTRY_KIND);
+  });
+});
+
+describe('tail-share guard and strict progressive recovery passes', () => {
+  it('declines a held ready summary whose appended tail exceeds 40% of the blocking budget', async () => {
+    const log = new MemoryLog();
+    // 400K window: background at 77% (308K), blocking at 92% (368K), 40% tail cap = ~147.2K.
+    log.entries.push(
+      messageEntry(userMessage('initial request')),
+      messageEntry(assistantMessage(filler(1_280_000), { totalTokens: 320_000 })),
+    );
+    const summarizer = new RecordingSummarizer('PRE_BURST_SUMMARY', 'POST_BURST_SUMMARY');
+    let stored: import('../../src/index.js').ReadyCompaction | undefined;
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000 },
+      session: { entries: log.entries, append: (drafts) => log.append(drafts) },
+      summarizer: summarizer.call,
+      readyStore: {
+        load: async () => stored,
+        save: async (candidate) => { stored = structuredClone(candidate); },
+        clear: async () => { stored = undefined; },
+      },
+    });
+
+    expect(scheduler.notify().level).toBe('background');
+    await scheduler.whenIdle();
+    expect(stored).toBeDefined();
+    expect(summarizer.callCount).toBe(1);
+
+    // Burst of ~160K tokens (> 40% of 368K blocking target) arrives after the ready snapshot.
+    const burst = messageEntry(userMessage(filler(640_000)));
+    log.entries.push(burst);
+    const installed = await scheduler.runBlocking();
+    expect(installed?.summary).toContain('POST_BURST_SUMMARY');
+    expect(summarizer.callCount).toBe(2);
+    expect(stored).toBeUndefined();
+  });
+
+  it('strict keepRecentTokens=0 pass discards a held ready summary and compacts up to the latest message', async () => {
+    const log = new MemoryLog();
+    const older = messageEntry(userMessage(filler(40_000)));
+    const olderAnswer = messageEntry(assistantMessage(filler(280_000), { totalTokens: 80_000 }));
+    const middle = messageEntry(userMessage(filler(32_000)));
+    const middleAnswer = messageEntry(assistantMessage(filler(32_000)));
+    const latest = messageEntry(userMessage('final question'));
+    log.entries.push(older, olderAnswer);
+
+    const summarizer = new RecordingSummarizer('READY_SUMMARY', 'TIGHT_SUMMARY');
+    let stored: import('../../src/index.js').ReadyCompaction | undefined;
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: (drafts) => log.append(drafts) },
+      summarizer: summarizer.call,
+      readyStore: {
+        load: async () => stored,
+        save: async (candidate) => { stored = structuredClone(candidate); },
+        clear: async () => { stored = undefined; },
+      },
+    });
+    scheduler.notify();
+    await scheduler.whenIdle();
+    expect(stored).toBeDefined();
+
+    log.entries.push(middle, middleAnswer, latest);
+    const outcome = await scheduler.runBlocking({ force: true, keepRecentTokens: 0 });
+    expect(outcome?.summary).toContain('TIGHT_SUMMARY');
+    expect(outcome?.firstKeptEntryId).toBe(latest.id);
+    expect(stored).toBeUndefined();
+  });
+
+  it('falls back to deterministic summary when summarizer overflows during recovery compaction', async () => {
+    const log = new MemoryLog();
+    log.entries.push(
+      messageEntry(userMessage(filler(40_000))),
+      messageEntry(assistantMessage(filler(40_000))),
+      messageEntry(userMessage('keep me')),
+    );
+    let deterministicCalls = 0;
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 100_000 },
+      session: { entries: log.entries, append: (drafts) => log.append(drafts) },
+      summarizer: async () => {
+        throw new Error('context_length_exceeded: prompt is too long');
+      },
+      deterministicSummary: () => {
+        deterministicCalls += 1;
+        return 'DETERMINISTIC RECOVERY SUMMARY';
+      },
+    });
+
+    const outcome = await scheduler.runBlocking({
+      force: true,
+      keepRecentTokens: 0,
+      fallbackToDeterministicOnOverflow: true,
+    });
+    expect(deterministicCalls).toBe(1);
+    expect(outcome?.deterministic).toBe(true);
+    expect(outcome?.summary).toContain('DETERMINISTIC RECOVERY SUMMARY');
   });
 });

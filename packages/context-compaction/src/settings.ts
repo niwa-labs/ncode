@@ -144,14 +144,15 @@ export interface CompactionModelWindow {
  *
  * - `tokenBudget` = the resolved model's context window (per-model budgets:
  *   a different model never reuses the previous model's budget);
- * - the BLOCKING threshold of the token axis is the resolved knob (canon 05
- *   §2.7: `MCODE_COMPACTION_BLOCKING_THRESHOLD`, default 90%) capped by the
- *   pi reserve boundary — never above `(contextWindow - reserveTokens) /
- *   contextWindow`;
- * - the background threshold is the resolved knob (canon 05 §2.7:
- *   `MCODE_COMPACTION_BG_THRESHOLD`, default 65%), clamped to stay at or
- *   below the blocking boundary (a huge reserve can push the blocking ratio
- *   below the knob — then background fires at the same point as blocking);
+ * - the BLOCKING threshold of the token axis is the resolved knob
+ *   (`MCODE_COMPACTION_BLOCKING_THRESHOLD` when set, otherwise the window-aware
+ *   adaptive default: 92% at `<= 400K` tapering linearly to 75% at `>= 1M`)
+ *   capped by the pi reserve boundary — never above
+ *   `(contextWindow - reserveTokens) / contextWindow`;
+ * - the background threshold is the resolved knob
+ *   (`MCODE_COMPACTION_BG_THRESHOLD` when set, otherwise 60K tokens ahead of
+ *   the adaptive blocking ratio, capped at 15% of the window below 400K),
+ *   clamped to stay at or below the blocking boundary;
  * - the byte axis shares the same ratios: one measure, one trigger rule
  *   (canon §2.6).
  */
@@ -161,6 +162,7 @@ export function resolveCompactionBudgets(
   thresholds?: {
     readonly backgroundThresholdRatio?: number;
     readonly blockingThresholdRatio?: number;
+    readonly env?: Readonly<Record<string, string | undefined>>;
   },
 ): CompactionBudgets {
   if (!Number.isFinite(model.contextWindowTokens) || model.contextWindowTokens <= 0) {
@@ -169,11 +171,13 @@ export function resolveCompactionBudgets(
   const reserve = Math.min(settings.reserveTokens, model.contextWindowTokens);
   const reserveRatio = (model.contextWindowTokens - reserve) / model.contextWindowTokens;
   const blockingRatio = Math.min(
-    thresholds?.blockingThresholdRatio ?? resolveCompactionBlockingThresholdRatio(),
+    thresholds?.blockingThresholdRatio ??
+      resolveCompactionBlockingThresholdRatio(thresholds?.env, model.contextWindowTokens),
     reserveRatio,
   );
   const backgroundRatio = Math.min(
-    thresholds?.backgroundThresholdRatio ?? resolveCompactionBackgroundThresholdRatio(),
+    thresholds?.backgroundThresholdRatio ??
+      resolveCompactionBackgroundThresholdRatio(thresholds?.env, model.contextWindowTokens),
     blockingRatio,
   );
   return {
@@ -186,10 +190,17 @@ export function resolveCompactionBudgets(
 
 /** Re-export for consumers computing the byte-axis defaults alongside. */
 export {
+  ADAPTIVE_BACKGROUND_LEAD_TOKENS,
+  ADAPTIVE_LARGE_BLOCKING_RATIO,
+  ADAPTIVE_LARGE_WINDOW_TOKENS,
+  ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO,
+  ADAPTIVE_SMALL_BLOCKING_RATIO,
+  ADAPTIVE_SMALL_WINDOW_TOKENS,
   DEFAULT_BACKGROUND_THRESHOLD_RATIO,
   DEFAULT_BLOCKING_THRESHOLD_RATIO,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
+  resolveDefaultCompactionThresholds,
   COMPACTION_BG_THRESHOLD_ENV,
   COMPACTION_BLOCKING_THRESHOLD_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,

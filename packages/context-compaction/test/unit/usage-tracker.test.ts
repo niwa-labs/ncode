@@ -602,7 +602,7 @@ describe('scheduler byte axis resets after a byte-triggered compaction', () => {
       entries.push(auditEntry());
     }
     log.entries.push(...entries);
-    const byteBudget = 200_000;
+    const byteBudget = 140_000;
     const scheduler = createBackgroundCompactionScheduler({
       budgets: { tokenBudget: 1_000_000_000, byteBudget },
       session: { entries: log.entries, append: async (drafts) => { await log.append(drafts); } },
@@ -620,7 +620,7 @@ describe('scheduler byte axis resets after a byte-triggered compaction', () => {
     // entries at all.
     const usageAfter = scheduler.usage();
     expect(usageAfter.bytes).toBe(windowManifestBytes(log.entries));
-    expect(usageAfter.bytes).toBeLessThan(byteBudget * 0.5);
+    expect(usageAfter.bytes).toBeLessThan(byteBudget * scheduler.measure().backgroundThresholdRatio);
     const second = scheduler.notify();
     expect(second.level).toBe('none');
     expect(second.started).toBe(false);

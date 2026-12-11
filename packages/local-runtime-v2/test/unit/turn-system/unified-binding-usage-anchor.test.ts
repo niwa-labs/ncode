@@ -285,17 +285,17 @@ describe('the product binding projects the usage anchor of the unified compactio
   it('a window the provider measured past the blocking line blocks', () => {
     const window = 200_000;
     const { wire, model } = compose(window);
-    // 480_000 characters estimate to 120_000 tokens (60 %, a background crossing);
-    // the provider counted 160_400 (80 %, the blocking line).
+    // 640_000 characters estimate to 160_000 tokens (80 %, a background crossing);
+    // the provider counted 190_400 (95.2 %, past the 91.8 % blocking line).
     wire.seed({
       sessionId: 's',
       messages: [
         canonicalUser('question', 1),
-        canonicalAnswer(2, { input: 160_000, output: 400, cacheRead: 0, cacheWrite: 0 }, 't'.repeat(480_000)),
+        canonicalAnswer(2, { input: 190_000, output: 400, cacheRead: 0, cacheWrite: 0 }, 't'.repeat(640_000)),
       ],
       model,
     });
-    expect(wire.contextMeasure('s')!.tokens).toBe(160_400);
+    expect(wire.contextMeasure('s')!.tokens).toBe(190_400);
     expect(wire.compactionBarrier('s')!.evaluate()).toMatchObject({ level: 'blocking' });
   });
 
@@ -459,10 +459,10 @@ describe('the product binding projects the usage anchor of the unified compactio
       sessionId: 's',
       reason: 'messageDelta',
       messages: [
-        canonicalAnswer(Date.now() + 1_000, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }),
+        canonicalAnswer(Date.now() + 1_000, { input: 190_000, output: 400, cacheRead: 0, cacheWrite: 0 }),
       ],
     });
-    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 150_400, estimated: false });
+    expect(wire.contextMeasure('s')).toMatchObject({ tokens: 190_400, estimated: false });
     expect(wire.compactionBarrier('s')!.evaluate()).toMatchObject({ level: 'blocking' });
 
     // The second cut keeps the previous tail's answer first. That answer's id was

@@ -44,7 +44,7 @@ import type { SessionRecord } from "../../src/service/session-system/index.js";
 
 const SESSION = "session-unified-durable-ready";
 const WINDOW = 200_000;
-/** Background line: 100 000 tokens (50% left). Blocking line: 150 000 (25% left). */
+/** Adaptive 200K defaults: background at 77% (154 000, ~23% left), blocking at 91.8% (183 616, ~8% left). */
 const MODEL_MAX_TOKENS = 4096;
 const SYSTEM_PROMPT = "fixture system prompt";
 /** One owner message of a round: 10 000 tokens to the provider, 7 500 to the estimate. */
@@ -273,12 +273,9 @@ function percentLeft(usedTokens: number): number {
   return Math.round(((WINDOW - Math.max(0, Math.min(usedTokens, WINDOW))) / WINDOW) * 100);
 }
 
-/** The provider's measurement of the latest answer: the trigger's anchor and the meter's numerator. */
+/** The unified measure's window share left at the crossing point. */
 function meterLeft(path: TurnPath): number {
-  const last = path.canonical.messages[path.canonical.messages.length - 1] as
-    | { role?: string; usage?: { totalTokens?: number } }
-    | undefined;
-  return percentLeft(last?.role === "assistant" ? (last.usage?.totalTokens ?? 0) : 0);
+  return percentLeft(path.contextWire.contextMeasure(SESSION)?.tokens ?? 0);
 }
 
 function hasSummary(path: TurnPath): boolean {
@@ -291,7 +288,7 @@ describe("the anchored trigger through the durable ready store", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  it("prepares a summary at about 50% left and installs it at the blocking edge without another request", async () => {
+  it("prepares a summary at the adaptive background line (~23% left) and installs it at the blocking edge without another request", async () => {
     const path = composeTurnPath();
     roots.push(path.root);
     /** The meter at the first crossing of each line. */
@@ -312,6 +309,7 @@ describe("the anchored trigger through the durable ready store", () => {
       if (levelAtPrompt !== "none" && backgroundCrossingLeft === undefined) {
         backgroundCrossingLeft = meterLeft(path);
       }
+      if (levelAtPrompt === "blocking") blockingCrossingLeft = meterLeft(path);
       const answer = await mainRequest(path, `turn-${round}`);
       path.contextWire.observeCommit({ sessionId: SESSION, reason: "messageDelta", messages: [answer] });
       // Read the trigger before any other step: a job the commit started
@@ -320,7 +318,9 @@ describe("the anchored trigger through the durable ready store", () => {
       if (levelAtAnswer !== "none" && backgroundCrossingLeft === undefined) {
         backgroundCrossingLeft = meterLeft(path);
       }
-      if (levelAtAnswer === "blocking") blockingCrossingLeft = meterLeft(path);
+      if (levelAtAnswer === "blocking" && blockingCrossingLeft === undefined) {
+        blockingCrossingLeft = meterLeft(path);
+      }
       await path.bound.commitResponses([answer]);
       // Let a job the commits started run to its end, as it does before the
       // next turn begins.
@@ -334,7 +334,7 @@ describe("the anchored trigger through the durable ready store", () => {
         expect(hasSummary(path)).toBe(false);
         expect(path.progress).not.toContain("installed");
       }
-      if (levelAtAnswer === "blocking") {
+      if (levelAtPrompt === "blocking" || levelAtAnswer === "blocking") {
         summaryRequestsAtTheEdge = path.calls.summary;
         break;
       }
@@ -343,11 +343,11 @@ describe("the anchored trigger through the durable ready store", () => {
       expect(hasSummary(path)).toBe(false);
     }
 
-    expect(path.calls.main).toBe(13);
+    expect(path.calls.main).toBe(17);
     expect(prepared, "a summary is prepared at the background line").toBe(true);
-    expect(backgroundCrossingLeft).toBe(50);
+    expect(backgroundCrossingLeft).toBe(21);
     expect(summaryRequestsAtTheEdge, "one summary request from the background line to the blocking edge").toBe(1);
-    expect(blockingCrossingLeft).toBe(25);
+    expect(blockingCrossingLeft).toBe(6);
 
     // The blocking edge: the commit that crossed the line installed the
     // prepared summary. The store is empty and the provider was not asked again.
@@ -376,24 +376,22 @@ describe("the anchored trigger through the durable ready store", () => {
     expect(expectedRendered).toContain("<verbatim-user-messages>");
     expect(expectedRendered).toContain("start");
     expect(request.records[0]).toMatchObject({ role: "user", text: expectedRendered });
-    // The request measures the cut window. The installed summary was planned
-    // at the background line (keeping subsequent chunks plus bounded verbatim
-    // user retention ≤8% of the window): the window went from 25% left to
-    // ~39% free, for one summary request.
+    // The request measures the cut window. With the tight 30K background lead,
+    // installing at ~92% leaves ~50%+ free for a single summary request.
     const after = await mainRequest(path, "turn-after");
-    expect(percentLeft(after.usage.totalTokens)).toBeGreaterThanOrEqual(35);
-    expect(path.calls).toEqual({ main: 14, summary: 1 });
+    expect(percentLeft(after.usage.totalTokens)).toBeGreaterThanOrEqual(45);
+    expect(path.calls).toEqual({ main: 18, summary: 1 });
   });
 
-  it("50% background-prepare -> readyStore reload -> post-50% turns -> 75% deferred install preserves retainedUserMessages, 3-tier precedence preamble, and every post-50% turn verbatim", async () => {
+  it("background-prepare -> readyStore reload -> post-bg turns -> blocking deferred install preserves retainedUserMessages, 3-tier precedence preamble, and every post-bg turn verbatim", async () => {
     const phase1 = composeTurnPath({ captureSummaryPrompts: true });
     roots.push(phase1.root);
 
     let preparedAtRound = 0;
     let storedAt50: Awaited<ReturnType<ReturnType<ContextOperationStore["readyStore"]>["load"]>>;
 
-    // Phase 1: drive rounds until the 50% background trigger prepares and saves ready.json.
-    for (let round = 1; round <= 15; round += 1) {
+    // Phase 1: drive rounds until the adaptive background trigger prepares and saves ready.json.
+    for (let round = 1; round <= 20; round += 1) {
       phase1.contextWire.observeCommit({
         sessionId: SESSION,
         reason: "messageDelta",
@@ -464,12 +462,13 @@ describe("the anchored trigger through the durable ready store", () => {
         reason: "messageDelta",
         messages: [userMessage(`${marker}-${"b".repeat(CHUNK_CHARS)}`, 10_000 + extra * 10)],
       });
+      const levelAtPrompt = phase2.contextWire.compactionBarrier(SESSION)!.evaluate().level;
       const answer = await mainRequest(phase2, `p2-turn-${extra}`);
       phase2.contextWire.observeCommit({ sessionId: SESSION, reason: "messageDelta", messages: [answer] });
       const levelAtAnswer = phase2.contextWire.compactionBarrier(SESSION)!.evaluate().level;
       await phase2.bound.commitResponses([answer]);
       await phase2.contextWire.whenCompactionIdle(SESSION);
-      if (levelAtAnswer === "blocking") break;
+      if (levelAtPrompt === "blocking" || levelAtAnswer === "blocking" || hasSummary(phase2)) break;
     }
 
     // Zero second summarizer call: ready.json from 50% was adopted & installed at 75%!

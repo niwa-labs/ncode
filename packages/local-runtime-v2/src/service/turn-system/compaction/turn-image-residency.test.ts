@@ -340,7 +340,7 @@ describe('offloaded images (wave 2, item 2.2): bytes from the artifact store, st
 
     const messages: CompactionMessage[] = [
       shot as CompactionMessage,
-      { role: 'assistant', content: [{ type: 'text', text: 'work '.repeat(56_000) }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'work '.repeat(64_000) }] },
       { role: 'user', content: 'new question' },
       { role: 'assistant', content: [{ type: 'text', text: 'recent answer' }] },
     ];

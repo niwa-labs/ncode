@@ -55,7 +55,7 @@ interface Harness {
   recovery: LLMContextOverflowRecovery;
   /** Continuations the recovery issued (the real provider requests). */
   continuations: number[];
-  compactions: number[];
+  compactions: Array<Parameters<WireCompactionBarrier['runBlocking']>[1]>;
   reseeds: WireCompactionCheckpoint['replacement'][];
   omissions: { id: string; kind: string; targetIds: readonly string[]; reason: string }[];
   /** The trailing entry the unified log would report after each phase. */
@@ -64,9 +64,9 @@ interface Harness {
   disableBarrier: () => void;
 }
 
-function harness(): Harness {
+function harness(options?: { readonly maxRetries?: number }): Harness {
   const continuations: number[] = [];
-  const compactions: number[] = [];
+  const compactions: Array<Parameters<WireCompactionBarrier['runBlocking']>[1]> = [];
   const reseeds: WireCompactionCheckpoint['replacement'][] = [];
   const omissions: Harness['omissions'][number][] = [];
   // The recovery starts AFTER the failed request committed its assistant
@@ -80,9 +80,9 @@ function harness(): Harness {
       evaluate: () => {
         throw new Error('evaluate is not part of the overflow recovery path');
       },
-      runBlocking: async () => {
+      runBlocking: async (_signal, runOptions) => {
         if (!barrierLive) return null;
-        compactions.push(1);
+        compactions.push(runOptions);
         return checkpoint([
           {
             role: 'compactionSummary',
@@ -99,6 +99,7 @@ function harness(): Harness {
   const harness: Harness = {
     recovery: createLlmContextOverflowRecovery({
       sessionId: 's1',
+      ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
       barrier,
       reseed: (messages) => reseeds.push(messages),
       resolveFailedAttemptEntryIds: () => (lastLogRole === 'assistant' ? ['mcode.message#failed'] : []),
@@ -126,15 +127,15 @@ function harness(): Harness {
   return harness;
 }
 
-describe('В1 overflow recovery — compact → replaceMessages → ONE retry → omission on the second failure', () => {
-  it('compacts once, issues exactly ONE continuation, reseeds the cut window without the failed record', async () => {
+describe('В1 overflow recovery — progressive compact (up to 3 passes) → replaceMessages → retry → omission on exhaustion', () => {
+  it('progressively tightens up to 3 passes (ready/normal -> keepRecent=0 -> minimal deterministic) and reseeds without failed record', async () => {
     const h = harness();
     let terminalError: unknown;
     try {
       await h.recovery.recover(
         async () => {
           h.continuations.push(1);
-          // The retried request still overflows — the terminal failure.
+          // Every retried request still overflows — exhausts all 3 passes.
           throw overflowError();
         },
         { error: overflowError() },
@@ -144,18 +145,45 @@ describe('В1 overflow recovery — compact → replaceMessages → ONE retry �
     }
 
     expect(String(terminalError)).toContain('context_length_exceeded');
-    expect(h.compactions).toHaveLength(1); // exactly one compaction
-    expect(h.continuations).toHaveLength(1); // exactly one retried request
-    // The reseed received the cut replacement minus the trailing failed
-    // assistant record — the retried request compiles the cut window.
-    expect(h.reseeds).toHaveLength(1);
+    expect(h.compactions).toEqual([
+      undefined,
+      { force: true, keepRecentTokens: 0, fallbackToDeterministicOnOverflow: true },
+      {
+        force: true,
+        keepRecentTokens: 0,
+        retainUserMessages: false,
+        deterministic: true,
+        fallbackToDeterministicOnOverflow: true,
+      },
+    ]);
+    expect(h.continuations).toHaveLength(3);
+    // Each reseed received the cut replacement minus the trailing failed assistant record.
+    expect(h.reseeds).toHaveLength(3);
     expect(h.reseeds[0]!.map((message) => Reflect.get(message, 'role'))).toEqual([
       'compactionSummary',
       'user',
     ]);
   });
 
-  it('records the omission on the terminal retry failure — targets captured after the compaction', async () => {
+  it('succeeds on pass 2 (keepRecentTokens=0) with zero omissions recorded', async () => {
+    const h = harness();
+    await h.recovery.recover(
+      async () => {
+        h.continuations.push(1);
+        if (h.continuations.length === 1) throw overflowError();
+      },
+      { error: overflowError() },
+    );
+
+    expect(h.continuations).toHaveLength(2);
+    expect(h.compactions).toEqual([
+      undefined,
+      { force: true, keepRecentTokens: 0, fallbackToDeterministicOnOverflow: true },
+    ]);
+    expect(h.omissions).toHaveLength(0);
+  });
+
+  it('records ONE omission on terminal overflow exhaustion — targets captured after compaction', async () => {
     const h = harness();
     let recoverError: unknown;
     try {
@@ -170,7 +198,7 @@ describe('В1 overflow recovery — compact → replaceMessages → ONE retry �
       recoverError = error;
     }
 
-    expect(h.continuations).toHaveLength(1);
+    expect(h.continuations).toHaveLength(3);
     expect(recoverError).toBeInstanceOf(Error);
     expect(h.omissions).toHaveLength(1);
     const omission = h.omissions[0]!;

@@ -439,7 +439,13 @@ export interface WireCompactionBarrier {
    */
   readonly runBlocking: (
     signal?: AbortSignal,
-    options?: { readonly force?: boolean },
+    options?: {
+      readonly force?: boolean;
+      readonly keepRecentTokens?: number;
+      readonly retainUserMessages?: boolean;
+      readonly deterministic?: boolean;
+      readonly fallbackToDeterministicOnOverflow?: boolean;
+    },
   ) => Promise<WireCompactionCheckpoint | null>;
 }
 

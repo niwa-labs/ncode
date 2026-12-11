@@ -66,8 +66,8 @@ describe('measure() — one number for the triggers and the status surface', () 
         expect(reason.budget).toBe(measure.tokenBudget);
       }
     }
-    expect(measure.backgroundThresholdRatio).toBe(0.5); // the owner knob default
-    expect(measure.blockingThresholdRatio).toBe(0.75);
+    expect(measure.backgroundThresholdRatio).toBe(0.77); // adaptive <=400K default
+    expect(measure.blockingThresholdRatio).toBe(0.92);
     expect(measure.bytes).toBeGreaterThan(0);
   });
 

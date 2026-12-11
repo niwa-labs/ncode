@@ -129,24 +129,20 @@ describe('shouldCompact (pi trigger rule: reserve only decides WHEN)', () => {
 describe('resolveCompactionBudgets (per-model budgets merged with our double trigger)', () => {
   it('blocking fires exactly at the reserve boundary of the resolved model', () => {
     const window = 200_000;
-    // reserve = 25% of the window: the pi boundary (window - reserve)/window
-    // sits exactly ON the owner blocking knob (75%), so the knob and the
-    // boundary coincide and the test observes the exact fire point.
+    // reserve = 15% of the window: the pi boundary (window - reserve)/window
+    // sits at 85% (below the 92% adaptive ceiling, above the 77% background line).
     const budgets = resolveCompactionBudgets(
-      { enabled: true, reserveTokens: 50_000, keepRecentTokens: 20_000 },
+      { enabled: true, reserveTokens: 30_000, keepRecentTokens: 20_000 },
       { contextWindowTokens: window },
     );
     expect(budgets.tokenBudget).toBe(window);
-    // Blocking ratio = min(knob 0.75, (window - reserve)/window = 0.75); the
-    // background keeps the owner 50% knob default — a real band exists below
-    // the blocking boundary.
-    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.75, 12);
-    expect(budgets.backgroundThresholdRatio).toBe(0.5);
+    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.85, 12);
+    expect(budgets.backgroundThresholdRatio).toBe(0.77);
     // Just below the boundary: background only.
-    expect(evaluateTriggers({ tokens: window - 50_001 }, budgets).level).toBe('background');
-    // At the boundary — the pi rule `contextTokens > contextWindow - reserve`
+    expect(evaluateTriggers({ tokens: window - 30_001 }, budgets).level).toBe('background');
+    // At the boundary — the pi rule `contextTokens >= contextWindow - reserve`
     // fires — the level is blocking.
-    expect(evaluateTriggers({ tokens: window - 50_000 }, budgets).level).toBe('blocking');
+    expect(evaluateTriggers({ tokens: window - 30_000 }, budgets).level).toBe('blocking');
   });
 
   it('when the reserve boundary sits at 0.75, background clamps to it (no band below a huge reserve)', () => {
@@ -156,13 +152,10 @@ describe('resolveCompactionBudgets (per-model budgets merged with our double tri
       { contextWindowTokens: window },
     );
     expect(budgets.blockingThresholdRatio).toBeCloseTo(0.75, 12);
-    // The background knob (0.5) sits below the boundary, so it survives
-    // unclamped; the clamp only bites when the reserve pushes the boundary
-    // UNDER the knob.
-    expect(budgets.backgroundThresholdRatio).toBeCloseTo(0.5, 12);
-    // One token below the reserve boundary the level drops to background
-    // (the 50% knob band below the boundary); at the boundary, blocking.
-    expect(evaluateTriggers({ tokens: window - 50_001 }, budgets).level).toBe('background');
+    // The adaptive background default (0.77) sits above the 0.75 reserve
+    // boundary, so it clamps down to 0.75.
+    expect(budgets.backgroundThresholdRatio).toBeCloseTo(0.75, 12);
+    expect(evaluateTriggers({ tokens: window - 50_001 }, budgets).level).toBe('none');
     expect(evaluateTriggers({ tokens: window - 50_000 }, budgets).level).toBe('blocking');
   });
 
@@ -209,16 +202,16 @@ describe('resolveCompactionBudgets (per-model budgets merged with our double tri
     expect(evaluateTriggers({ tokens: 1 }, budgets).level).toBe('blocking');
   });
 
-  it('the byte axis passes through and keeps our default thresholds', () => {
+  it('the byte axis passes through and keeps our adaptive default thresholds', () => {
     const budgets = resolveCompactionBudgets(
       { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },
       { contextWindowTokens: 100_000, byteBudget: 1000 },
     );
     expect(budgets.byteBudget).toBe(1000);
-    expect(budgets.backgroundThresholdRatio).toBe(0.5);
+    expect(budgets.backgroundThresholdRatio).toBe(0.77);
     // Byte-only overflow still fires (ours, not pi's).
     expect(evaluateTriggers({ tokens: 1, bytes: 900 }, budgets).level).toBe('blocking');
-    expect(evaluateTriggers({ tokens: 1, bytes: 700 }, budgets).level).toBe('background');
+    expect(evaluateTriggers({ tokens: 1, bytes: 800 }, budgets).level).toBe('background');
   });
 
   it('rejects a non-positive window', () => {
