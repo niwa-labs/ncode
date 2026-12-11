@@ -44,6 +44,12 @@ import {
 } from './file-ops.js';
 import { normalizeCheckpointSystemMessage } from './frozen-system.js';
 import {
+  collectRetainedUserMessages,
+  renderCompactionSummaryText,
+  resolveRetainedUserMessageBudget,
+  retainedUserMessagesFromPreviousCheckpoint,
+} from './retained-user-messages.js';
+import {
   NO_PRIOR_HISTORY_TEXT,
   buildSummaryPrompt,
   buildTurnPrefixPrompt,
@@ -171,6 +177,13 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
 
   const start = boundaryStartIndex(entries);
   const tokenBudget = options.tokenBudget;
+  const retainOption = options.retainUserMessages ?? false;
+  const retainEnabled = retainOption !== false;
+  const retainConfig = typeof retainOption === 'object' ? retainOption : undefined;
+  const retainedUserHeadroom =
+    retainEnabled && tokenBudget !== undefined
+      ? resolveRetainedUserMessageBudget(tokenBudget, retainConfig?.maxTokens)
+      : 0;
   const requestedKeepRecent =
     options.keepRecentTokens ?? options.settings?.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
   const keepRecentTokens =
@@ -179,6 +192,8 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
           requestedKeepRecent,
           tokenBudget,
           options.summaryHeadroomTokens,
+          undefined,
+          retainedUserHeadroom,
         )
       : requestedKeepRecent;
 
@@ -301,6 +316,26 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
   const { readFiles, modifiedFiles } = computeFileLists(fileOps);
   summary += formatFileOperations(readFiles, modifiedFiles);
 
+  // Kept tail messages: computed before retained-user collection so messages
+  // already verbatim after `firstKeptEntryId` are excluded via dedup, and used
+  // for post-compaction token estimation below.
+  const keptMessages = flattenMessages(projected.entries, cut.firstKeptEntryIndex, projected.entries.length);
+
+  // Deterministic verbatim user-message retention (head + tail), persisted
+  // top-level on the checkpoint without mutating `summary` or `details`. Runs
+  // identically on both LLM and deterministic-fallback paths.
+  const retainedUserMessages = retainEnabled
+    ? collectRetainedUserMessages({
+        summarizedMessages: isSplitTurn
+          ? [...historyMessages, ...turnPrefixMessages]
+          : historyMessages,
+        keptMessages,
+        previous: retainedUserMessagesFromPreviousCheckpoint(previousCheckpoint),
+        contextWindow: tokenBudget,
+        options: retainConfig,
+      })
+    : undefined;
+
   // The frozen system message of the boundary: the explicit FULL form (V-C09)
   // wins; the legacy string option follows; the default is the projected
   // system prompt. `renderedSystemText` is what the post-compaction estimate
@@ -313,12 +348,14 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
         : projected.systemMessage;
   const renderedSystemText = normalizeCheckpointSystemMessage(systemMessage).text;
 
-  // Post-compaction window: the new summary message + everything kept. The
-  // checkpoint makes any surviving usage anchor stale (see
-  // `estimateProjectedContextTokens`), so this is the pure-estimate path and
-  // the frozen system prompt counts here.
-  const keptMessages = flattenMessages(projected.entries, cut.firstKeptEntryIndex, projected.entries.length);
-  const summaryMessage: CompactionMessage = { role: 'user', content: summary };
+  // Post-compaction window: the rendered summary message (summary + any
+  // `<verbatim-user-messages>` block) + everything kept. The checkpoint makes
+  // any surviving usage anchor stale (see `estimateProjectedContextTokens`),
+  // so this is the pure-estimate path and the frozen system prompt counts here.
+  const summaryMessage: CompactionMessage = {
+    role: 'user',
+    content: renderCompactionSummaryText({ summary, retainedUserMessages }),
+  };
   let estimatedTokensAfter = estimateMessageTokens(summaryMessage);
   for (const message of keptMessages) estimatedTokensAfter += estimateMessageTokens(message);
   if (renderedSystemText !== null) {
@@ -373,6 +410,7 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
       createdAtMs: now(),
       ...(deterministic !== undefined ? { deterministic: true } : {}),
       ...(readFiles.length > 0 || modifiedFiles.length > 0 ? { details } : {}),
+      ...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
     },
   } as const;
 
@@ -400,6 +438,7 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     estimatedTokensAfter,
     systemMessage,
     details,
+    ...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
     ...(deterministic !== undefined ? { deterministic: true as const } : {}),
     ...(summaryUsage !== undefined ? { summaryUsage } : {}),
     ...(usageDraft !== undefined ? { usageDraft } : {}),

@@ -29,6 +29,7 @@ import {
 } from './types.js';
 import { isCompactionMessagePayload } from './entries.js';
 import { isFrozenSystemMessage, normalizeCheckpointSystemMessage } from './frozen-system.js';
+import { renderCompactionSummaryText } from './retained-user-messages.js';
 
 /** Thrown when a compaction checkpoint references an unknown first-kept entry. */
 export class UnknownFirstKeptEntryError extends Error {
@@ -125,7 +126,9 @@ export function projectContext(entries: readonly LogEntry[]): ProjectedContext {
   // checkpoint was appended — normally BEFORE the checkpoint entry itself.
   let keptFrom = 0;
   const summaryMessage: CompactionMessage | null =
-    lastCompaction === undefined ? null : { role: 'user', content: lastCompaction.payload.summary };
+    lastCompaction === undefined
+      ? null
+      : { role: 'user', content: renderCompactionSummaryText(lastCompaction.payload) };
   if (lastCompaction !== undefined) {
     keptFrom = entries.findIndex((entry) => entry.id === lastCompaction!.payload.firstKeptEntryId);
     if (keptFrom === -1) {

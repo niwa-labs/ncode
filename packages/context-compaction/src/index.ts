@@ -93,6 +93,28 @@ export {
 } from './file-ops.js';
 export type { FileOperations } from './file-ops.js';
 export {
+  DEFAULT_RETAINED_USER_MESSAGE_HEAD_TOKENS,
+  DEFAULT_RETAINED_USER_MESSAGE_TOKENS,
+  MAX_RETAINED_HEAD_MESSAGES,
+  MAX_RETAINED_USER_MESSAGES,
+  MAX_RETAINED_USER_MESSAGE_TOKENS,
+  MIN_TRUNCATED_USER_MESSAGE_TOKENS,
+  RETAINED_USER_MESSAGE_WINDOW_FRACTION,
+  RETAINED_USER_TRUNCATION_MARKER,
+  collectRetainedUserMessages,
+  dedupeRetainedUserMessagesAgainstKept,
+  estimateRetainedTextTokens,
+  extractGenuineUserText,
+  formatRetainedUserMessages,
+  readSavedRetainedUserMessages,
+  renderCompactionSummaryText,
+  resolveRetainedUserMessageBudget,
+  retainedUserMessagesFromPreviousCheckpoint,
+  stripAnchoredHostWrappers,
+  truncateUserMessageToTokenBudget,
+} from './retained-user-messages.js';
+export type { CollectRetainedUserMessagesInput } from './retained-user-messages.js';
+export {
   findCutPoint,
   findTurnStartIndex,
   isCutPointMessage,

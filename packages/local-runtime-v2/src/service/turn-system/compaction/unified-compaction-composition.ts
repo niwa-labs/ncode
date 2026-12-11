@@ -9,6 +9,7 @@ import {
   type LogEntry,
   type ModelKeyInput,
   type ResolvedCompactionSettings,
+  type RetainedUserMessagesOptions,
   type SchedulerAppendAttempt,
   type SchedulerAttemptSnapshot,
   type Summarizer,
@@ -110,6 +111,8 @@ export interface UnifiedCompactionCompositionOptions {
   readonly logBinding: (sessionId: string) => WireCompactionLogBinding | undefined;
   /** Recent-context budget override; default: the scheduler's own. */
   readonly keepRecentTokens?: (sessionId: string) => number | undefined;
+  /** Deterministic verbatim user-message retention policy. Default: enabled (`true`). */
+  readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
 }
 
 export interface UnifiedCompactionResolution {
@@ -177,6 +180,9 @@ export function createUnifiedCompactionComposition(
         append: binding.append,
         budgets: { ...budgets },
         ...(keepRecent !== undefined ? { keepRecentTokens: keepRecent } : {}),
+        ...(options.retainUserMessages !== undefined
+          ? { retainUserMessages: options.retainUserMessages }
+          : {}),
         // Wave 3 (item 3.1): the canonical attempt snapshot and (item 3.2)
         // the deterministic fallback producer forward from the binding.
         ...(binding.attemptSnapshot ? { attemptSnapshot: binding.attemptSnapshot } : {}),

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { estimateProjectedContextTokens } from '@mavis/context-compaction';
+import {
+  estimateMessageTokens,
+  estimateProjectedContextTokens,
+  renderCompactionSummaryText,
+  type RetainedUserMessages,
+} from '@mavis/context-compaction';
 
 import { createProductUnifiedCompaction } from '../../../src/service/turn-system/compaction/product-unified-compaction.js';
 import { createTurnContextWire } from '../../../src/service/turn-system/compaction/context-wire.js';
@@ -329,8 +334,13 @@ describe('the product binding projects the usage anchor of the unified compactio
     wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: checkpoint.replacement });
     const measure = wire.contextMeasure('s')!;
     expect(measure.estimated).toBe(true);
-    expect(measure.tokens).toBeLessThan(30_000);
+    // Kept tail (~20k) + summary + bounded verbatim user retention (≤8% of 200k = 16k).
+    expect(measure.tokens).toBeLessThan(40_000);
     expect(measure.tokens).toBe(estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens);
+    const renderedSummary = renderCompactionSummaryText(
+      commits[0]!.messages[0] as { summary: string; retainedUserMessages?: RetainedUserMessages },
+    );
+    expect(renderedSummary).toContain('<verbatim-user-messages>');
     // The completed fact carries the estimate of the cut window (four entries were summarized).
     expect(checkpoint.contextUsage).toMatchObject({ usedTokens: measure.tokens, totalCountSource: 'LOCAL_ESTIMATE' });
 
@@ -361,9 +371,19 @@ describe('the product binding projects the usage anchor of the unified compactio
 
     const checkpoint = (await wire.compactionBarrier('s')!.runBlocking())!;
     expect(checkpoint).toMatchObject({ messagesBefore: 3, messagesAfter: 3 });
-    // The binding rebuilt its log in place; the cut window estimates at 150 025 tokens.
+    // The binding rebuilt its log in place; the cut window includes the
+    // rendered summary (with verbatim `'start'`) plus the kept tail (150 002 tokens).
     const cutWindow = estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens;
-    expect(cutWindow).toBe(150_025);
+    const renderedSummaryTokens = estimateMessageTokens({
+      role: 'user',
+      content: renderCompactionSummaryText(
+        checkpoint.replacement[0] as unknown as {
+          summary: string;
+          retainedUserMessages?: RetainedUserMessages;
+        },
+      ),
+    });
+    expect(cutWindow).toBe(renderedSummaryTokens + 150_002);
     // The fact must not carry the pre-cut reading of the pipeline that ran the job.
     expect(checkpoint.contextUsage).toMatchObject({ usedTokens: cutWindow, totalCountSource: 'LOCAL_ESTIMATE' });
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: cutWindow, estimated: true });

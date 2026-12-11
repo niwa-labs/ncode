@@ -257,16 +257,21 @@ export function evaluateTriggers(
 }
 
 /**
- * Clamp `keepRecentTokens` so the kept tail plus the summary headroom stays
- * inside `ratio * tokenBudget` (the post-compaction ≤90% guarantee). The
- * result never exceeds the caller's requested value and never goes negative.
+ * Clamp `keepRecentTokens` so the kept tail plus the summary headroom (and any
+ * retained verbatim user-message budget) stays inside `ratio * tokenBudget`
+ * (the post-compaction ≤90% guarantee). The result never exceeds the caller's
+ * requested value and never goes negative.
  */
 export function resolveKeepRecentTokens(
   keepRecentTokens: number,
   tokenBudget: number,
   summaryHeadroomTokens: number = DEFAULT_SUMMARY_HEADROOM_TOKENS,
   postCompactionRatio: number = DEFAULT_BLOCKING_THRESHOLD_RATIO,
+  retainedUserTokens: number = 0,
 ): number {
-  const limit = Math.max(0, Math.floor(tokenBudget * postCompactionRatio) - summaryHeadroomTokens);
+  const retained = Number.isFinite(retainedUserTokens) && retainedUserTokens > 0
+    ? Math.floor(retainedUserTokens)
+    : 0;
+  const limit = Math.max(0, Math.floor(tokenBudget * postCompactionRatio) - summaryHeadroomTokens - retained);
   return Math.max(0, Math.min(keepRecentTokens, limit));
 }

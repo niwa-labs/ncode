@@ -44,6 +44,7 @@ import {
 import { isCompactionMessagePayload } from './entries.js';
 import { isFrozenSystemMessage, normalizeCheckpointSystemMessage } from './frozen-system.js';
 import { projectContext } from './project.js';
+import { renderCompactionSummaryText } from './retained-user-messages.js';
 import {
   COMPACTION_ENTRY_KIND,
   CONTEXT_EDIT_ENTRY_KIND,
@@ -283,7 +284,7 @@ export class WindowUsageTracker {
     if (entry.kind === COMPACTION_ENTRY_KIND) {
       const payload = parseCompactionPayload(entry.payload);
       if (payload !== undefined) {
-        const tokens = estimateTokensOf({ role: 'user', content: payload.summary });
+        const tokens = estimateTokensOf({ role: 'user', content: renderCompactionSummaryText(payload) });
         this.tokenMemo.set(entry.id, tokens);
         return tokens;
       }
@@ -503,9 +504,10 @@ export class WindowUsageTracker {
     this.windowEntryBytes -= this.windowEntryBytes - kept.reduce((sum, member) => sum + member.bytes, 0);
     this.window = kept;
 
-    // The checkpoint contributes its summary (a user message) and its payload
-    // bytes — both travel on the wire — and leads the message order.
-    const summaryTokens = estimateTokensOf({ role: 'user', content: payload.summary });
+    // The checkpoint contributes its rendered summary (a user message,
+    // including any retained verbatim user messages) and its payload bytes —
+    // both travel on the wire — and leads the message order.
+    const summaryTokens = estimateTokensOf({ role: 'user', content: renderCompactionSummaryText(payload) });
     const checkpointMember: WindowMember = {
       id: entry.id,
       rawIndex: this.consumed - 1,

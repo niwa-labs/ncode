@@ -192,6 +192,36 @@ export interface CompactionDetails {
   readonly modifiedFiles: readonly string[];
 }
 
+/**
+ * Structured verbatim user-message retention state persisted as a top-level
+ * optional field on `CompactionEntryPayload`, `CompactionOutcome`, and
+ * canonical `compactionSummary` (never inside `CompactionDetails` and never
+ * mutating `summary`).
+ *
+ * Normalized invariant:
+ * - Un-elided (`omittedCount === 0`): `head` is `[]` and `tail` holds all
+ *   retained messages chronologically.
+ * - Elided (`omittedCount > 0`): `head` holds pinned initial user message(s),
+ *   `tail` holds newest user message(s) chronologically, and `omittedCount` /
+ *   `omittedTokens` accumulate across iterative compactions.
+ */
+export interface RetainedUserMessages {
+  readonly head: readonly string[];
+  readonly tail: readonly string[];
+  readonly omittedCount: number;
+  readonly omittedTokens: number;
+}
+
+/** Explicit budget overrides for verbatim user-message retention. */
+export interface RetainedUserMessagesOptions {
+  /** Override total token budget directly (takes precedence over `tokenBudget`). */
+  readonly maxTokens?: number;
+  /** Override head slice token budget when middle elision occurs. Default `min(2_000, floor(budget / 2))`. */
+  readonly headTokens?: number;
+  /** Override maximum retained message count. Default `20`. */
+  readonly maxMessages?: number;
+}
+
 /** Payload of a `mcode.compaction` entry. */
 export interface CompactionEntryPayload {
   readonly summary: string;
@@ -218,6 +248,12 @@ export interface CompactionEntryPayload {
    * previous checkpoint's lists.
    */
   readonly details?: CompactionDetails;
+  /**
+   * Deterministic verbatim user messages retained (head + tail) from the
+   * summarized range and carried over across iterative compactions. Rendered
+   * alongside `summary` at projection/wire time via `renderCompactionSummaryText`.
+   */
+  readonly retainedUserMessages?: RetainedUserMessages;
 }
 
 /** Payload of a `mcode.context_edit` omission entry. */
@@ -519,6 +555,13 @@ export interface CompactOptions {
   readonly frozenSystemMessage?: import('./frozen-system.js').FrozenSystemMessage;
   /** Optional extra focus appended to the summarizer prompt. */
   readonly customInstructions?: string;
+  /**
+   * Deterministic verbatim user-message retention (head + tail) from the
+   * summarized span. Defaults to `false` in standalone `compact()` (preserving
+   * exact pi-v1.3 parity) and `true` in `createBackgroundCompactionScheduler()`.
+   * Pass `true` or an options object to enable/configure.
+   */
+  readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
   /** Id of the produced compaction entry. Default: generated. */
   readonly entryId?: string;
   /** Clock for the payload timestamp. Default `Date.now`. */
@@ -545,6 +588,11 @@ export interface CompactionOutcome {
   readonly systemMessage: string | null | import('./frozen-system.js').FrozenSystemMessage;
   /** File lists recorded in the checkpoint `details` (read-only/modified). */
   readonly details: CompactionDetails;
+  /**
+   * Verbatim genuine user messages retained (head + tail) from the summarized
+   * span, persisted top-level on the checkpoint draft when non-empty.
+   */
+  readonly retainedUserMessages?: RetainedUserMessages;
   /**
    * Wave 3 (item 3.2): `true` when the summary came from the deterministic
    * fallback producer — the honest producer marker the durable commit and the

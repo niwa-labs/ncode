@@ -4,7 +4,11 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { resolveCompactionBackgroundThresholdRatio } from '@mavis/context-compaction';
+import {
+  renderCompactionSummaryText,
+  resolveCompactionBackgroundThresholdRatio,
+  type RetainedUserMessages,
+} from '@mavis/context-compaction';
 
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext, type Api, type Context, type Model } from '@earendil-works/pi-ai/compat';
@@ -1586,6 +1590,14 @@ async function composeWindowFittingPath(
   return path;
 }
 
+function renderedSummaryLength(path: WindowFittingPath): number {
+  const summary = path.compactCommits.at(-1)!.messages[0] as {
+    summary: string;
+    retainedUserMessages?: RetainedUserMessages;
+  };
+  return renderCompactionSummaryText(summary).length;
+}
+
 /**
  * The verdict on the first main request of a turn: it went out only after the
  * blocking cut, and it carries the cut window.
@@ -1602,9 +1614,12 @@ function expectRequestOnTheCutWindow(path: WindowFittingPath, turn: string): voi
       `and answered "${first.stopReason}"`,
   ).toBeLessThan(FIT_BLOCKING_TOKENS);
   expect(first.stopReason, 'the provider ends the request normally').toBe('stop');
-  // The cut window: the summary leads, then the new message. The 1.2 MB
-  // message is gone, and so is the window that could not fit.
-  expect(first.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, NEW_MESSAGE_CHARS]);
+  // The cut window: the rendered summary (summary + bounded verbatim user
+  // retention) leads, then the new message. The 1.2 MB message is gone.
+  const summaryChars = renderedSummaryLength(path);
+  expect(summaryChars).toBeGreaterThanOrEqual(FIT_SUMMARY_TEXT.length);
+  expect(summaryChars).toBeLessThan(LONG_MESSAGE_CHARS / 4);
+  expect(first.userMessageChars).toEqual([summaryChars, NEW_MESSAGE_CHARS]);
   expect(first.inputTokens).toBeLessThan(FIT_BLOCKING_TOKENS);
   const committed = path.compactCommits.at(-1)!;
   expect(committed.messages.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
@@ -1734,7 +1749,7 @@ describe('the blocking barrier must not release a request on a window it has not
     expect(path.compactCommits).toHaveLength(1);
     const second = path.sent[2]!;
     expect(second.windowTokens).toBeLessThan(NARROW_BLOCKING_TOKENS);
-    expect(second.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, HALF_MB_CHARS]);
+    expect(second.userMessageChars).toEqual([renderedSummaryLength(path), HALF_MB_CHARS]);
   });
 
   it('a checkpoint committed while a request of the turn is in flight: the next request compiles the cut history', { timeout: 60_000 }, async () => {
@@ -1781,7 +1796,7 @@ describe('the blocking barrier must not release a request on a window it has not
       next.userMessageChars.join(', '),
       `the next request of the turn must compile the cut history; it went out with these user texts (characters) ` +
         `and the provider answered "${next.stopReason}"`,
-    ).toBe([FIT_SUMMARY_TEXT.length, RECENT_MESSAGE_CHARS, SMALL_MESSAGE_CHARS, STEER_MESSAGE_CHARS].join(', '));
+    ).toBe([renderedSummaryLength(path), RECENT_MESSAGE_CHARS, SMALL_MESSAGE_CHARS, STEER_MESSAGE_CHARS].join(', '));
     // The cut: the summary, then the recent exchange, the turn's message, the
     // steer, the answer and its tool result.
     expect(next.roles).toEqual(['system', 'user', 'user', 'assistant', 'user', 'user', 'assistant', 'toolResult']);
@@ -1831,7 +1846,7 @@ describe('the blocking barrier must not release a request on a window it has not
     expect(path.lastDecision?.type, 'the recovery already brought the cut to the turn').toBe('continue');
     const retry = path.sent.at(-1)!;
     expect(retry.roles).toEqual(['system', 'user', 'user']);
-    expect(retry.userMessageChars).toEqual([FIT_SUMMARY_TEXT.length, NEW_MESSAGE_CHARS]);
+    expect(retry.userMessageChars).toEqual([renderedSummaryLength(path), NEW_MESSAGE_CHARS]);
     expect(retry.stopReason).toBe('stop');
     expect(path.sent.map((call) => call.kind)).toEqual(['summary', 'main']);
   });

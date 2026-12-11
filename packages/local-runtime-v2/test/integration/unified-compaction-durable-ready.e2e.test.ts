@@ -6,6 +6,10 @@ import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import { contextWireMessages } from "@mavis/agent-core/pi-turn-runner";
 import { normalizeContext, type Api, type Context, type Model } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  renderCompactionSummaryText,
+  type RetainedUserMessages,
+} from "@mavis/context-compaction";
 
 import { ContextOperationStore } from "../../src/service/turn-system/compaction/context-operation-store.js";
 import { createProductUnifiedCompaction } from "../../src/service/turn-system/compaction/product-unified-compaction.js";
@@ -351,12 +355,19 @@ describe("the anchored trigger through the durable ready store", () => {
     await path.contextWire.whenCompactionIdle(SESSION);
     expect(path.contextWire.compactionBarrier(SESSION)!.evaluate().level).toBe("none");
     const request = path.bound.project()!;
-    expect(request.records[0]).toMatchObject({ role: "user", text: SUMMARY_TEXT });
+    const expectedRendered = renderCompactionSummaryText(
+      path.canonical.messages[0] as { summary: string; retainedUserMessages?: RetainedUserMessages },
+    );
+    expect(expectedRendered).toContain(SUMMARY_TEXT);
+    expect(expectedRendered).toContain("<verbatim-user-messages>");
+    expect(expectedRendered).toContain("start");
+    expect(request.records[0]).toMatchObject({ role: "user", text: expectedRendered });
     // The request measures the cut window. The installed summary was planned
-    // at the background line, so the kept tail is everything since then: the
-    // window went from 25% left to half of it free, for one summary request.
+    // at the background line (keeping subsequent chunks plus bounded verbatim
+    // user retention ≤8% of the window): the window went from 25% left to
+    // ~39% free, for one summary request.
     const after = await mainRequest(path, "turn-after");
-    expect(percentLeft(after.usage.totalTokens)).toBeGreaterThanOrEqual(50);
+    expect(percentLeft(after.usage.totalTokens)).toBeGreaterThanOrEqual(35);
     expect(path.calls).toEqual({ main: 14, summary: 1 });
   });
 });

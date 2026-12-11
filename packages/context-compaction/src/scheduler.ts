@@ -49,10 +49,15 @@ import { createLogger, isFlightRecorderEnabled, recordFlightEvent } from '@mavis
 import { compact } from './compact.js';
 import { createWriterGate, type WriterGate } from './gate.js';
 import {
+  CHARS_PER_TOKEN,
   DEFAULT_KEEP_RECENT_TOKENS,
   estimateMessageTokens,
   evaluateTriggers,
 } from './estimate.js';
+import {
+  RETAINED_USER_MESSAGE_WINDOW_FRACTION,
+  resolveRetainedUserMessageBudget,
+} from './retained-user-messages.js';
 import { projectContext } from './project.js';
 import {
   resolveCompactionBackgroundThresholdRatio,
@@ -73,6 +78,7 @@ import type {
   CompactionMeasure,
   CompactionOutcome,
   CompactionLevel,
+  RetainedUserMessagesOptions,
   SchedulerAppendAttempt,
   SchedulerAttemptSnapshot,
   TriggerEvaluation,
@@ -129,6 +135,12 @@ export interface BackgroundCompactionSchedulerOptions {
   readonly summarizer: Summarizer;
   /** Passed through to `compact`. Default {@link DEFAULT_KEEP_RECENT_TOKENS}. */
   readonly keepRecentTokens?: number;
+  /**
+   * Deterministic verbatim user-message retention (head + tail). Defaults to
+   * `true` in the scheduler so durable production compactions retain genuine
+   * user messages automatically.
+   */
+  readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
   /** Writer gate to share with the rest of the control plane. Default: private. */
   readonly gate?: WriterGate;
   /** Priority of the checkpoint append. Default: {@link BACKGROUND_COMPACTION_PRIORITY} (P4). */
@@ -488,6 +500,21 @@ export function createBackgroundCompactionScheduler(
       const preparing = () => {
         if (!preparationNotified) { preparationNotified = true; progress('preparing'); }
       };
+      const tokenRetainedBudget = resolveRetainedUserMessageBudget(budgets.tokenBudget);
+      const byteRetainedBudget =
+        budgets.byteBudget !== undefined &&
+        Number.isFinite(budgets.byteBudget) &&
+        budgets.byteBudget > 0
+          ? Math.floor((budgets.byteBudget * RETAINED_USER_MESSAGE_WINDOW_FRACTION) / CHARS_PER_TOKEN)
+          : undefined;
+      const retainUserMessages =
+        options.retainUserMessages === false
+          ? false
+          : typeof options.retainUserMessages === 'object'
+            ? options.retainUserMessages
+            : byteRetainedBudget !== undefined && byteRetainedBudget < tokenRetainedBudget
+              ? { maxTokens: byteRetainedBudget }
+              : true;
       outcome = await compact({
         entries,
         summarizer: (prompt, fork) => {
@@ -500,6 +527,7 @@ export function createBackgroundCompactionScheduler(
           ? { deterministicSummary: runOptions?.deterministic === true ? (...args: Parameters<DeterministicSummaryProducer>) => { preparing(); return options.deterministicSummary!(...args); } : undefined }
           : {}),
         keepRecentTokens: options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS,
+        retainUserMessages,
         tokenBudget: budgets.tokenBudget,
         now,
       });

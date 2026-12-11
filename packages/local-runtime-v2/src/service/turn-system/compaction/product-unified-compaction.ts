@@ -13,15 +13,22 @@ import {
 } from '@mavis/agent-core/pi-turn-runner';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type {
+  CompactionMessage,
   DurableEntryDraft,
   LogEntry,
+  RetainedUserMessages,
+  RetainedUserMessagesOptions,
   SummaryModelThinking,
   SummaryRequest,
   SummaryResponse,
   SummaryTransport,
 } from '@mavis/context-compaction';
 
-import { createDeterministicSummaryProducer } from '@mavis/context-compaction';
+import {
+  createDeterministicSummaryProducer,
+  dedupeRetainedUserMessagesAgainstKept,
+  readSavedRetainedUserMessages,
+} from '@mavis/context-compaction';
 import type { SchedulerAppendAttempt, SchedulerAttemptSnapshot } from '@mavis/context-compaction';
 
 import { createUnifiedCompactionComposition } from './unified-compaction-composition.js';
@@ -83,6 +90,8 @@ interface CompactionDraftPayload {
   readonly estimatedTokensAfter?: number;
   /** Wave 3 (item 3.2): the deterministic fallback producer made this summary. */
   readonly deterministic?: boolean;
+  /** Top-level deterministic verbatim user-message retention state, when non-empty. */
+  readonly retainedUserMessages?: RetainedUserMessages;
 }
 
 /**
@@ -178,6 +187,8 @@ export interface ProductUnifiedCompactionOptions<
     readonly provider: string;
     readonly modelId: string;
   }) => SummaryModelThinking | undefined;
+  /** Deterministic verbatim user-message retention policy. Default: enabled (`true`). */
+  readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
   readonly nowMs?: () => number;
 }
 
@@ -301,6 +312,9 @@ export function createProductUnifiedCompaction<
     // parity) is not wired yet; every field resolves to the W05 defaults
     // (enabled, reserve 16384, keepRecent 20000 — settings.ts).
     settings: () => ({}),
+    ...(options.retainUserMessages !== undefined
+      ? { retainUserMessages: options.retainUserMessages }
+      : {}),
     resolveSessionModel: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);
       const seed = sessionLog.model;
@@ -652,6 +666,7 @@ function projectionOf(
     // The canonical summary rides as a checkpoint of the log: it covers
     // everything before the next message (first-kept points at the tail).
     const summary = readText(Reflect.get(message, 'summary'));
+    const retainedUserMessages = readSavedRetainedUserMessages(message);
     return {
       kind: COMPACTION_ENTRY_KIND,
       payload: {
@@ -662,6 +677,7 @@ function projectionOf(
         tokensBefore: 0,
         estimatedTokensAfter: 0,
         createdAtMs: readNumber(Reflect.get(message, 'timestamp')) ?? 0,
+        ...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
       },
     };
   }
@@ -677,12 +693,29 @@ function projectionOf(
     timestamp: readNumber(Reflect.get(message, 'timestamp')) ?? timestamp,
   };
   if (role === 'user') {
+    // Fixed key order keeps SHA-256 content-addressed entry IDs identical
+    // between `compactionEntryOf` and commit-time `resolveCanonicalCutIndex`.
     // The immediate-send batch linkage is part of the CANONICAL user shape
-    // (isCanonicalRuntimeMessage requires it); the checkpoint's kept list
-    // must stay canonical-valid for the В1 barrier's `replaceMessages`
-    // delivery, so the projection preserves it like the wire projection does.
+    // (isCanonicalRuntimeMessage requires it); provenance fields let
+    // verbatim user-message retention identify genuine user input without
+    // guessing.
     const hostMetadata = Reflect.get(message, 'hostMetadata');
     if (hostMetadata !== undefined) payload.hostMetadata = hostMetadata;
+    if (Object.hasOwn(message, 'genuineUserQueryText')) {
+      const genuineUserQueryText = Reflect.get(message, 'genuineUserQueryText');
+      if (typeof genuineUserQueryText === 'string') {
+        payload.genuineUserQueryText = genuineUserQueryText;
+      }
+    }
+    if (Object.hasOwn(message, 'canonicalTextRange')) {
+      const canonicalTextRange = readCanonicalTextRange(Reflect.get(message, 'canonicalTextRange'));
+      if (canonicalTextRange !== undefined) {
+        payload.canonicalTextRange = canonicalTextRange;
+      }
+    }
+    if (Reflect.get(message, 'archonCompaction')) {
+      payload.archonCompaction = true;
+    }
   }
   if (role === 'toolResult') {
     setString(payload, 'toolCallId', Reflect.get(message, 'toolCallId'));
@@ -770,6 +803,25 @@ function readText(value: unknown): string {
 
 function readNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function readCanonicalTextRange(
+  value: unknown,
+): { readonly startOffset: number; readonly endOffset: number } | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const startOffset = Reflect.get(value, 'startOffset');
+  const endOffset = Reflect.get(value, 'endOffset');
+  if (
+    typeof startOffset !== 'number' ||
+    typeof endOffset !== 'number' ||
+    !Number.isSafeInteger(startOffset) ||
+    !Number.isSafeInteger(endOffset) ||
+    startOffset < 0 ||
+    endOffset < startOffset
+  ) {
+    return undefined;
+  }
+  return { startOffset, endOffset };
 }
 
 function setString(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -876,6 +928,20 @@ async function appendCompactionDrafts(
   const replacementSourceIndexes = kept.map((_message, offset) => cutIndex + offset);
   const compactionId = `ctx_${randomUUID()}`;
   const deterministic = (payload as { deterministic?: unknown }).deterministic === true;
+  // Re-deduplicate retained user messages against the fresh commit-time kept
+  // tail so a mid-job steer appended after the snapshot is never duplicated.
+  const draftRetained = readSavedRetainedUserMessages(payload);
+  const keptCompactionMessages: CompactionMessage[] = [];
+  for (const message of kept) {
+    const projected = projectionOf(message, timestamp);
+    if (projected?.kind === MESSAGE_ENTRY_KIND) {
+      keptCompactionMessages.push(projected.payload as CompactionMessage);
+    }
+  }
+  const retainedUserMessages = dedupeRetainedUserMessagesAgainstKept(
+    draftRetained,
+    keptCompactionMessages,
+  );
   const replacement: unknown[] = [
     {
       role: 'compactionSummary',
@@ -893,6 +959,7 @@ async function appendCompactionDrafts(
       // summary message the cut inserted. Extra fields pass the native
       // summary validator (only the minimal no-timestamp form is key-closed).
       compactionId,
+      ...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
     },
     ...kept,
   ];

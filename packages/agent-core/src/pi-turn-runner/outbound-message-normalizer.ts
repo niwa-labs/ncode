@@ -8,6 +8,10 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai';
 import { convertToLlm } from '@earendil-works/pi-coding-agent';
+import {
+  readSavedRetainedUserMessages,
+  renderCompactionSummaryText,
+} from '@mavis/context-compaction';
 import { stripMiniAppSuggestionTags } from '@mavis/shared/miniapp-suggestion';
 
 import { imageDimensions } from './image-dimensions.js';
@@ -70,7 +74,9 @@ export function projectAgentMessagesForModel(
    */
   omittedImageCount: number;
 } {
-  const providerVisible = messages.filter((message) => !isHostOnlyMessage(message));
+  const providerVisible = messages
+    .filter((message) => !isHostOnlyMessage(message))
+    .map(projectCompactionSummaryRetainedUsers);
   const compatible = removeOrphanToolResults(
     mergeImmediateSendBatches(convertToLlm(providerVisible)).map(stripHostOnlyFields),
   );
@@ -161,6 +167,18 @@ function stripHostOnlyFields(message: Message): Message {
   Reflect.deleteProperty(projected, 'canonicalTextRange');
   Reflect.deleteProperty(projected, 'hostMetadata');
   return projected;
+}
+
+function projectCompactionSummaryRetainedUsers(message: AgentMessage): AgentMessage {
+  if (message.role !== 'compactionSummary') return message;
+  const retainedUserMessages = readSavedRetainedUserMessages(message);
+  if (retainedUserMessages === undefined) return message;
+  const summary = Reflect.get(message, 'summary');
+  if (typeof summary !== 'string') return message;
+  return {
+    ...message,
+    summary: renderCompactionSummaryText({ summary, retainedUserMessages }),
+  };
 }
 
 function isHostOnlyMessage(message: AgentMessage): boolean {

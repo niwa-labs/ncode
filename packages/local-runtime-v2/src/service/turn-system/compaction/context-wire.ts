@@ -105,12 +105,15 @@ import type { ContextMmu, PageHandle } from '@mavis/context-mmu';
 // double-trigger scheduler the composed pipeline drives from `applyCommit`.
 import {
   createBackgroundCompactionScheduler,
+  readSavedRetainedUserMessages,
+  renderCompactionSummaryText,
   type BackgroundCompactionScheduler,
   type CompactionBudgets,
   type CompactionMeasure,
   type DeterministicSummaryProducer,
   type DurableEntryDraft,
   type LogEntry,
+  type RetainedUserMessagesOptions,
   type SchedulerAttemptSnapshot,
   type SchedulerFailureStatus,
   type Summarizer,
@@ -309,6 +312,8 @@ export interface ContextWireCompaction {
   };
   /** Recent-context budget for the cut point. Default: the scheduler's own. */
   readonly keepRecentTokens?: number;
+  /** Deterministic verbatim user-message retention policy. Default: enabled (`true`). */
+  readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
   /**
    * В1 barrier read: the canonical replacement of the session's LAST
    * checkpoint committed through `append` (the summary plus the kept tail —
@@ -560,6 +565,9 @@ export class ContextWirePipeline {
             readyStore: compaction.readyStore,
             onProgress: compaction.onProgress,
             keepRecentTokens: compaction.keepRecentTokens,
+            ...(compaction.retainUserMessages !== undefined
+              ? { retainUserMessages: compaction.retainUserMessages }
+              : {}),
             // Wave-0 item 0.2: the summarizer identity (model + prompt) is the
             // model/prompt half of the attempt key — a failed attempt under
             // one summarizer does not block a retry under another.
@@ -1589,12 +1597,22 @@ function canonicalWireMessage(
   // Native prompt sections travel through the Pi transcript, never as wire user text.
   if (role === 'system') return undefined;
   if (role === 'compactionSummary') {
-    // The legacy compaction summary rides as user text (the same role the
-    // legacy provider payload gives it).
+    // The compaction summary rides as ONE user record (summary plus any
+    // retained verbatim user messages), preserving 1:1 record count for
+    // `bindRequestFork`.
     const summary = Reflect.get(message, 'summary');
+    const retainedUserMessages = readSavedRetainedUserMessages(message);
     return {
       role: 'user',
-      content: [{ type: 'text', text: typeof summary === 'string' ? summary : '' }],
+      content: [
+        {
+          type: 'text',
+          text: renderCompactionSummaryText({
+            summary: typeof summary === 'string' ? summary : '',
+            ...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
+          }),
+        },
+      ],
     };
   }
   const content = Reflect.get(message, 'content');
