@@ -21,6 +21,7 @@
     "test:policy": "node scripts/run-vitest-suite.mjs policy",
     "test:byok": "node --test test/byok.test.mjs",
     "test:scenarios": "node --test --test-concurrency=4 test/scenarios/*.test.mjs",
+    "checkup:m4": "node scripts/checkup-m4.mjs",
     "check:standalone": "node scripts/check-standalone-boundary.mjs",
     "check:tsconfig": "node scripts/gen-tsconfig-paths.mjs",
     "gen:tsconfig": "node scripts/gen-tsconfig-paths.mjs --write",

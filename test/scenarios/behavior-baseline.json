@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "description": "Declarative traffic-light behavior corridors for offline drift tests (Layer A) and live MiniMax-M4 pre-release checkups (Layer B).",
+  "offline": {
+    "description": "Deterministic offline real-binary behavior probe against dist/cli.js + FakeWorldServer + @xterm/headless PTY + Flight Recorder.",
+    "reference": {
+      "updatedAt": "2026-12-11T00:00:00.000Z",
+      "source": "offline-probe-initial-baseline",
+      "totalEvents": 12,
+      "tuiStateCount": 4
+    },
+    "corridors": {
+      "requiredPulses": [
+        "llm.request",
+        "llm.response",
+        "tool.dispatch",
+        "tool.outcome",
+        "bash.spawn",
+        "tui.state"
+      ],
+      "maxTuiStateEvents": {
+        "greenMax": 16,
+        "yellowMax": 32,
+        "redAbove": 60
+      },
+      "thinkingLevelStable": {
+        "expected": true,
+        "failLevel": "RED"
+      },
+      "attributionRatio": {
+        "greenMin": 1,
+        "redBelow": 1
+      },
+      "llmErrors": {
+        "greenMax": 0,
+        "redAbove": 0
+      },
+      "shutdownLogLines": {
+        "greenMax": 0,
+        "redAbove": 0
+      },
+      "viewportOverflows": {
+        "greenMax": 0,
+        "redAbove": 0
+      },
+      "bannerRow1Intact": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "exitPlaceholderIntact": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "dotfilesUnchanged": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "secretLeaks": {
+        "greenMax": 0,
+        "redAbove": 0
+      }
+    }
+  },
+  "liveM4": {
+    "description": "Live MiniMax-M4 pre-release checkup corridors calibrated from verified Iteration 2 baseline.",
+    "reference": {
+      "updatedAt": "2026-12-11T00:50:00.000Z",
+      "source": "iteration-2-verified-live-m4",
+      "continuationCacheHitRatio": 0.9645,
+      "medianLatencyMs": 4662,
+      "medianTtftMs": 3209,
+      "tuiStateCount": 17,
+      "totalEvents": 132,
+      "thinkingLevels": [
+        "medium"
+      ]
+    },
+    "corridors": {
+      "requiredPulses": [
+        "llm.request",
+        "llm.response",
+        "tool.dispatch",
+        "tool.permission",
+        "tool.outcome",
+        "bash.spawn",
+        "tui.state"
+      ],
+      "continuationCacheHitRatio": {
+        "greenMin": 0.8,
+        "yellowMin": 0.5,
+        "redBelow": 0.5
+      },
+      "thinkingLevelStable": {
+        "expected": true,
+        "failLevel": "RED"
+      },
+      "imageRequestCount": {
+        "greenMin": 1,
+        "redBelow": 1
+      },
+      "planModeBlockedCount": {
+        "greenMin": 1,
+        "redBelow": 1
+      },
+      "planModeFileBlocked": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "attributionRatio": {
+        "greenMin": 1,
+        "redBelow": 1
+      },
+      "llmErrors": {
+        "greenMax": 0,
+        "yellowMax": 1,
+        "redAbove": 1
+      },
+      "nonIntegerTimingCount": {
+        "greenMax": 0,
+        "redAbove": 0
+      },
+      "medianLatencyMs": {
+        "greenMax": 15000,
+        "yellowMax": 35000,
+        "neverRed": true
+      },
+      "medianTtftMs": {
+        "greenMax": 10000,
+        "yellowMax": 25000,
+        "neverRed": true
+      },
+      "shutdownLogLines": {
+        "greenMax": 0,
+        "redAbove": 0
+      },
+      "viewportOverflows": {
+        "greenMax": 0,
+        "redAbove": 0
+      },
+      "bannerRow1Intact": {
+        "expected": true,
+        "failLevel": "RED"
+      },
+      "fullscreenBannerRow1Intact": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "fullscreenAltToNormal": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "fullscreenTrailingRegularTuiStates": {
+        "greenMax": 0,
+        "redAbove": 0,
+        "skipIfMissing": true
+      },
+      "earlyQueueSubmitted": {
+        "expected": true,
+        "failLevel": "RED",
+        "skipIfMissing": true
+      },
+      "exitPlaceholderIntact": {
+        "expected": true,
+        "failLevel": "RED"
+      },
+      "dotfilesUnchanged": {
+        "expected": true,
+        "failLevel": "RED"
+      },
+      "malformedEventLines": {
+        "greenMax": 0,
+        "redAbove": 0,
+        "skipIfMissing": true
+      },
+      "secretLeaks": {
+        "greenMax": 0,
+        "redAbove": 0
+      }
+    }
+  }
+}
