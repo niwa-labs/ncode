@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -100,5 +100,38 @@ describe('auth namespaces are isolated per profile', () => {
     // the other's token refresh.
     expect(work.lockPath).not.toBe(personal.lockPath);
     expect(work.lockPath.startsWith(work.namespaceHome)).toBe(true);
+  });
+
+  it('derives the same credential key and paths through a symlinked dataDir (macOS /tmp vs /private/tmp)', async () => {
+    if (process.platform === 'win32') return;
+    const root = await home();
+    const realBase = join(root, 'real-base');
+    const linkBase = join(root, 'link-base');
+    await mkdir(realBase, { recursive: true });
+    await symlink(realBase, linkBase);
+
+    // Before the leaf directory exists on disk, ancestor-walking realpathSync still agrees.
+    const fromLinkBefore = createAuthNamespace({
+      dataDir: join(linkBase, 'sandbox-data'),
+      buildEnv: 'prod',
+      region: 'en',
+    });
+    const fromRealBefore = createAuthNamespace({
+      dataDir: join(realBase, 'sandbox-data'),
+      buildEnv: 'prod',
+      region: 'en',
+    });
+    expect(fromLinkBefore.credentialKey).toEqual(fromRealBefore.credentialKey);
+    expect(fromLinkBefore.credentialPath).toBe(fromRealBefore.credentialPath);
+
+    // After the leaf directory exists on disk, both still match the pre-creation key.
+    await mkdir(join(realBase, 'sandbox-data'), { recursive: true });
+    const fromLinkAfter = createAuthNamespace({
+      dataDir: join(linkBase, 'sandbox-data'),
+      buildEnv: 'prod',
+      region: 'en',
+    });
+    expect(fromLinkAfter.credentialKey).toEqual(fromRealBefore.credentialKey);
+    expect(fromLinkAfter.credentialPath).toBe(fromRealBefore.credentialPath);
   });
 });

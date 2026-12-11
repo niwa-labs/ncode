@@ -84,7 +84,7 @@ export interface RuntimeOrchestrationOptions {
 export interface RuntimeOrchestration {
   /** The ONE durable scheduler (pinned pi harness over our storage). */
   readonly harness: OrchestrationHarness;
-  readonly foregroundLoop?: (sessionId: string) => typeof runAgentLoop;
+  readonly foregroundLoop?: (sessionId: string, turnId?: string) => typeof runAgentLoop;
   /** Host-intent ports (cron fire/nextFire registered by the cron composition). */
   readonly hosts: OrchestrationHosts;
   /** The cron wake bridge (durable WHEN of every cron job). */
@@ -136,12 +136,12 @@ export async function openRuntimeOrchestration(
   return {
     harness,
     ...(foreground ? {
-      foregroundLoop: (sessionId: string) => foreground.loop(harness, async () => {
+      foregroundLoop: (sessionId: string, turnId?: string) => foreground.loop(harness, async () => {
         const id = await options.conversationOfSession(sessionId);
         const conversation = id === undefined ? undefined : await harness.pi.conversation(id, harness.context);
         if (!conversation) throw new Error('Native foreground session has no conversation');
         return conversation;
-      }),
+      }, turnId),
     } : {}),
     hosts,
     cron,
@@ -227,7 +227,7 @@ export async function openDurableRuntimeOrchestration(
 }
 
 export interface StandaloneNativeForeground {
-  readonly foregroundLoop: (sessionId: string) => typeof runAgentLoop;
+  readonly foregroundLoop: (sessionId: string, turnId?: string) => typeof runAgentLoop;
   close(): Promise<void>;
 }
 
@@ -247,7 +247,7 @@ export function createStandaloneNativeForeground(
   const active = new Set<ForegroundHarness>();
   let closed = false;
   return {
-    foregroundLoop: () => async (prompts, initial, initialConfig, emit, signal, streamFn) => {
+    foregroundLoop: (_sessionId, turnId) => async (prompts, initial, initialConfig, emit, signal, streamFn) => {
       if (closed) {
         throw new Error('Standalone native foreground is closed');
       }
@@ -266,7 +266,7 @@ export function createStandaloneNativeForeground(
         if (!conversation) {
           throw new Error('Standalone native foreground root conversation is unavailable');
         }
-        return await foreground.loop(harness, async () => conversation)(
+        return await foreground.loop(harness, async () => conversation, turnId)(
           prompts,
           initial,
           initialConfig,

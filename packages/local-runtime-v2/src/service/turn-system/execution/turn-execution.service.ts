@@ -247,8 +247,12 @@ export function createTurnExecutionService(
       // delivery window synchronously; Session scope resolution stays in its handle.
       // The Goal is NOT paused here: only an accepted stop may do that (controller
       // `onAccepted`, or `not-running`).
+      const stopFlightMeta = {
+        sessionId: input.sessionId,
+        ...(input.turnId || activeTurnId ? { turnId: input.turnId ?? activeTurnId } : {}),
+      };
       const cascade = targetsCurrentTurn
-        ? beginUserStopCascade(options, input)
+        ? beginUserStopCascade(options, input, stopFlightMeta)
         : skipStaleUserStopCascade(options, input, activeTurnId);
       let result: AbortTurnResult;
       try {
@@ -259,7 +263,7 @@ export function createTurnExecutionService(
         // otherwise every later completion notice of this Session would be held
         // as `busy` for the life of the process, worse than having no cascade.
         // The stop request itself keeps failing exactly as it did before.
-        releaseUserStopCascade(cascade, 'abort_failed', input, 'released');
+        releaseUserStopCascade(cascade, 'abort_failed', stopFlightMeta, 'released');
         throw error;
       }
       if (result.status === 'turn-mismatch') {
@@ -267,7 +271,7 @@ export function createTurnExecutionService(
         // the abort landed, so the controller rejected it. Same outcome as a
         // stale stop — release the window, cascade nothing, and never `accept`:
         // a rejected stop must leave the Goal exactly as it was.
-        releaseUserStopCascade(cascade, 'turn_mismatch', input, 'released');
+        releaseUserStopCascade(cascade, 'turn_mismatch', stopFlightMeta, 'released');
         return result;
       }
       if (result.status === 'not-running') {
@@ -284,7 +288,7 @@ export function createTurnExecutionService(
             // Not running here because another live Runtime runs it, and only that
             // Runtime can stop it. Pausing its Goal or sweeping its work from here
             // would act on a Turn this stop never reached (IM `/stop` lands here).
-            releaseUserStopCascade(cascade, 'owned_by_other_runtime', input, 'foreign_owner');
+            releaseUserStopCascade(cascade, 'owned_by_other_runtime', stopFlightMeta, 'foreign_owner');
             return result;
           }
           if (ownership.status === 'unknown') {
@@ -292,7 +296,7 @@ export function createTurnExecutionService(
             // closed rather than pausing a Goal or sweeping background work
             // that may belong to another live Runtime, and release the
             // suppression window first so future notices are not held forever.
-            releaseUserStopCascade(cascade, 'ownership_lookup_failed', input, 'ownership_failed');
+            releaseUserStopCascade(cascade, 'ownership_lookup_failed', stopFlightMeta, 'ownership_failed');
             try {
               options.logger?.info(
                 {
@@ -320,7 +324,7 @@ export function createTurnExecutionService(
       // is still running" case this feature exists for.
       if (cascade) {
         cascade.complete(result);
-        recordStopCascadeFlight(input, 'released', result.status);
+        recordStopCascadeFlight(stopFlightMeta, 'released', result.status);
       }
       return result;
     },
@@ -353,12 +357,13 @@ interface TurnExecutionContext {
 function beginUserStopCascade(
   options: TurnExecutionServiceOptions,
   input: AbortTurnInput,
+  flightMeta: Pick<AbortTurnInput, 'sessionId' | 'turnId'>,
 ): UserStopCascadeRun | undefined {
   if (!options.userStop) return undefined;
   if (normalizeAbortSource(input.reason) !== 'user_stop') return undefined;
   try {
     const cascade = options.userStop.begin(input.sessionId);
-    if (cascade) recordStopCascadeFlight(input, 'started');
+    if (cascade) recordStopCascadeFlight(flightMeta, 'started');
     return cascade;
   } catch {
     // The stop itself is authoritative and must succeed even if the cascade
@@ -478,10 +483,10 @@ function markUserStopBoundary(
 function releaseUserStopCascade(
   cascade: UserStopCascadeRun | undefined,
   reason: string,
-  input: AbortTurnInput,
+  flightMeta: Pick<AbortTurnInput, 'sessionId' | 'turnId'>,
   outcome: 'released' | 'ownership_failed' | 'foreign_owner',
 ): void {
-  if (cascade) recordStopCascadeFlight(input, outcome, reason);
+  if (cascade) recordStopCascadeFlight(flightMeta, outcome, reason);
   try {
     cascade?.cancel(reason);
   } catch {

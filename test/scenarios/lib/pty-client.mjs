@@ -426,6 +426,34 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     return lines;
   }
 
+  function readViewportWidths() {
+    if (termDisposed) return disposedSnapshot ? [...disposedSnapshot.viewportWidths] : [];
+    const buf = term.buffer.active;
+    const baseY = buf.baseY;
+    const widths = [];
+    for (let i = 0; i < term.rows; i += 1) {
+      const line = buf.getLine(baseY + i);
+      if (!line) {
+        widths.push(0);
+        continue;
+      }
+      let usedCols = 0;
+      for (let x = line.length - 1; x >= 0; x -= 1) {
+        const cell = line.getCell(x);
+        if (!cell) continue;
+        const w = cell.getWidth();
+        if (w === 0) continue;
+        const ch = cell.getChars();
+        if (ch !== '' && ch !== ' ') {
+          usedCols = x + w;
+          break;
+        }
+      }
+      widths.push(usedCols);
+    }
+    return widths;
+  }
+
   function readScrollbackLines() {
     if (termDisposed) return disposedSnapshot ? [...disposedSnapshot.scrollback] : [];
     const buf = term.buffer.active;
@@ -917,6 +945,7 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
       await raceTimeout(flushScreen(), 500);
       disposedSnapshot = {
         viewport: readViewportLines(),
+        viewportWidths: readViewportWidths(),
         scrollback: readScrollbackLines(),
         bufferType: getBufferType(),
         cursor: getCursor(),
@@ -960,6 +989,7 @@ export async function spawnTuiPty(world, args = [], opts = {}) {
     cleanOutput: getCleanOutput,
     flushScreen,
     viewportLines: readViewportLines,
+    viewportWidths: readViewportWidths,
     scrollbackLines: readScrollbackLines,
     screen: getScreen,
     bufferType: getBufferType,

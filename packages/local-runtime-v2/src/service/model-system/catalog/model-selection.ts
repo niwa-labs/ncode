@@ -498,7 +498,7 @@ export function freezeManagedQueueModel(
 ): QueueSelection | undefined {
   const saved = queueSessionModel(session, frozenModel);
   const inherited = inheritedQueueSelection(config, session, saved);
-  const selection = requested ?? inherited;
+  const selection = mergeMatchingQueueSelection(requested, inherited);
   const requestedProvider = selection.provider_id ?? inherited.provider_id;
   const modelId = selection.model_id ?? inherited.model_id ?? '';
   // Only a listed managed model is frozen at admission. Anything else (another
@@ -519,6 +519,53 @@ export function freezeManagedQueueModel(
     parameterSnapshot: selection.parameterSnapshot,
   });
   return frozenQueueSelection(provider, modelId, selection, resolved);
+}
+
+/**
+ * Preserves unspecified session/default thinking, context limit, and variant when an
+ * explicit per-Turn model request names the exact same model (e.g. `ncode exec --model`
+ * or `ncode exec --continue --model` without `--effort`). Switching to a different model
+ * still starts from that target model's own defaults.
+ */
+function mergeMatchingQueueSelection(
+  requested: QueueSelection | undefined,
+  inherited: QueueSelection,
+): QueueSelection {
+  if (!requested) return inherited;
+  const requestedProvider = requested.provider_id?.trim() || inherited.provider_id;
+  const requestedModelId = requested.model_id?.trim() || inherited.model_id;
+  const sameModel =
+    Boolean(requestedProvider && requestedModelId) &&
+    requestedProvider === inherited.provider_id &&
+    requestedModelId === inherited.model_id;
+  if (!sameModel) return requested;
+
+  const disablesThinking =
+    requested.reasoning === false ||
+    requested.variant === '' ||
+    requested.variant === 'none-thinking' ||
+    requested.thinking?.effort === 'off';
+  const enablesThinking =
+    requested.reasoning === true ||
+    requested.variant === 'thinking' ||
+    requested.thinking?.effort === 'on';
+  const thinkingConflict =
+    disablesThinking || (enablesThinking && isThinkingEffortDisabled(inherited.thinking?.effort));
+  const hasExplicitSwitch =
+    requested.reasoning !== undefined ||
+    requested.variant !== undefined ||
+    requested.thinking?.effort === 'on' ||
+    requested.thinking?.effort === 'off';
+
+  const variant = hasExplicitSwitch ? requested.variant : (requested.variant ?? inherited.variant);
+  const contextLimit = requested.context_limit ?? inherited.context_limit;
+  const thinking = thinkingConflict ? requested.thinking : (requested.thinking ?? inherited.thinking);
+  return {
+    ...requested,
+    ...(variant === undefined ? {} : { variant }),
+    ...(contextLimit === undefined ? {} : { context_limit: contextLimit }),
+    ...(thinking === undefined ? {} : { thinking }),
+  };
 }
 
 function queueSessionModel(session: SessionSelection, frozenModel?: FrozenQueueSelection) {

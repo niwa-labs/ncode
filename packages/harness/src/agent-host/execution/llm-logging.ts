@@ -151,8 +151,8 @@ export function createTurnLlmCallObservation(input: {
           model: message.model,
           provider: message.provider,
           stopReason: message.stopReason,
-          ...(durationMs !== undefined ? { durationMs } : {}),
-          ...(latencyMs !== undefined ? { latencyMs } : {}),
+          ...(durationMs !== undefined ? { durationMs: Math.round(durationMs) } : {}),
+          ...(latencyMs !== undefined ? { latencyMs: Math.round(latencyMs) } : {}),
           ...(usage
             ? {
                 usageInput: usage.input,

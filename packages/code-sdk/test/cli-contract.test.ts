@@ -215,6 +215,14 @@ describe('ncode exec contract', () => {
       'mvs_contract',
     );
 
+    const shortFlags = await parseWithCli(
+      ['exec', '-m', 'minimax/MiniMax-M4', '-c', 'short-flag parity check'],
+      '',
+    );
+    expect(shortFlags.model).toBe('minimax/MiniMax-M4');
+    expect(shortFlags.continueSession).toBe(true);
+    expect(shortFlags.prompt).toBe('short-flag parity check');
+
     await expect(parseWithCli([...args, '--no-such-flag'], stdin)).rejects.toThrow(/no-such-flag/u);
     await expect(
       parseWithCli(

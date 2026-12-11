@@ -10,7 +10,11 @@ import {
   type RunToolCallOptions,
 } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
+import {
+  isFlightRecorderEnabled,
+  recordFlightEvent,
+  wasFlightEventRecorded,
+} from '@mavis/logging';
 import {
   readToolRejectionReason,
   type ProgrammaticToolResult,
@@ -351,7 +355,11 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
                   ...(blockedBy ? { blockedBy } : {}),
                   ...(approvalStatus ? { approvalStatus } : {}),
                 };
-                if (blockedBy !== 'permission' && isFlightRecorderEnabled()) {
+                if (
+                  blockedBy !== 'permission' &&
+                  !wasFlightEventRecorded(result) &&
+                  isFlightRecorderEnabled()
+                ) {
                   recordFlightEvent(
                     'tool.permission',
                     {

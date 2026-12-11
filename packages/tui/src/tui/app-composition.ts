@@ -477,6 +477,7 @@ export function createTuiApplicationSurface(options: {
         return interaction.isActive() ? 'interaction' : null;
       },
       streaming: () => Boolean(options.liveRunId()),
+      isActive: options.isActive,
       flightMeta: () => {
         const snapshot = options.controller.snapshot();
         const sessionId = snapshot.session?.sessionId;

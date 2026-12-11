@@ -11,6 +11,8 @@ export type {
 export {
   _initFlightRecorderForTests,
   isFlightRecorderEnabled,
+  markFlightEventRecorded,
   recordFlightEvent,
   setFlightRecorderRole,
+  wasFlightEventRecorded,
 } from './flight-recorder.js';

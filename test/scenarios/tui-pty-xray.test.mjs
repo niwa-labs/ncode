@@ -26,16 +26,16 @@ function assertNoCrashOutput(pty, label) {
 
 function assertViewportBounds(pty, expectedCols, expectedRows, label) {
   const lines = pty.viewportLines();
+  const widths = pty.viewportWidths();
   assert.equal(
     lines.length,
     expectedRows,
     `${label}: expected ${expectedRows} viewport rows, got ${lines.length}\n${pty.screenshot()}`,
   );
   for (let i = 0; i < lines.length; i += 1) {
-    const codePoints = [...lines[i]].length;
     assert.ok(
-      codePoints <= expectedCols,
-      `${label}: row ${i + 1} exceeded ${expectedCols} columns (${codePoints}): ${JSON.stringify(lines[i])}\n${pty.screenshot()}`,
+      widths[i] <= expectedCols,
+      `${label}: row ${i + 1} exceeded ${expectedCols} display columns (${widths[i]}): ${JSON.stringify(lines[i])}\n${pty.screenshot()}`,
     );
   }
   const cur = pty.cursor();
@@ -45,11 +45,32 @@ function assertViewportBounds(pty, expectedCols, expectedRows, label) {
   );
 }
 
+function assertNoShutdownLogSpam(pty, label) {
+  const clean = pty.cleanOutput();
+  assert.doesNotMatch(
+    clean,
+    /\bINFO\s+\[mcode:/u,
+    `${label}: --no-daemon TUI leaked raw INFO shutdown logs onto TTY:\n${clean.slice(-1500)}`,
+  );
+}
+
+function assertIntactExitPlaceholder(pty, label) {
+  const text = pty.scrollbackLines().join('\n');
+  assert.doesNotMatch(
+    text,
+    /›\s+sk Ncode to do anything/u,
+    `${label}: exit overwrote first character of composer placeholder:\n${pty.screenshot()}`,
+  );
+}
+
 async function waitForTuiReady(pty) {
   // Welcome header ("Ncode") renders on first frame; model name ("fixture-model") appears
-  // in the status rail once runtime initialization settles and the composer is interactive.
+  // in the status rail once runtime initialization settles and the startup spinner stops.
   await pty.waitForScreen(/Ncode/u, 15000);
-  await pty.waitForScreen(/fixture-model|Ask anything|Message/u, 15000);
+  await pty.waitForScreen(
+    (screen) => /fixture-model/u.test(screen) && !/Starting server/u.test(screen),
+    15000,
+  );
   await sleep(150);
 }
 
@@ -184,6 +205,10 @@ test('TUI-PTY-2: ZWJ emoji and Unicode round-trip in 80x24 regular mode', async 
     await waitForTuiReady(pty);
     assert.equal(pty.bufferType(), 'normal', 'Regular mode must use normal screen buffer');
     assert.equal(pty.viewportLines().length, 24);
+    assert.ok(
+      pty.viewportLines()[0].includes('███╗   ██╗'),
+      `Expected top row of NCODE wordmark visible at row 1 on 80x24 regular startup:\n${pty.screenshot()}`,
+    );
 
     pty.write(unicodePrompt);
     await sleep(80);
@@ -212,6 +237,8 @@ test('TUI-PTY-2: ZWJ emoji and Unicode round-trip in 80x24 regular mode', async 
 
     await exitTuiCleanly(pty);
     assertNoCrashOutput(pty, 'unicode 80x24 after exit');
+    assertNoShutdownLogSpam(pty, 'unicode 80x24 --no-daemon exit');
+    assertIntactExitPlaceholder(pty, 'unicode 80x24 regular exit');
   } finally {
     await pty.close();
   }
@@ -364,6 +391,8 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) alt-screen buffer, SGR 
       'Clean fullscreen exit must restore the normal screen buffer (ESC[?1049l)',
     );
     assertNoCrashOutput(pty, 'fullscreen resize after exit');
+    assertNoShutdownLogSpam(pty, 'fullscreen --no-daemon exit');
+    assertIntactExitPlaceholder(pty, 'fullscreen exit');
 
     const events = world.readFlightEvents();
     const tuiStates = filterFlightEvents(events, { kind: 'tui.state' });
@@ -375,6 +404,43 @@ test('TUI-PTY-4: fullscreen mode (--tui-mode fullscreen) alt-screen buffer, SGR 
       tuiStates.some((ev) => ev.data?.mode === 'fullscreen' && ev.data?.cols === 60 && ev.data?.rows === 20),
       `Expected Flight Recorder tui.state for fullscreen 60x20 after resize, saw: ${JSON.stringify(tuiStates.map((e) => e.data))}`,
     );
+    assert.equal(
+      tuiStates.some((ev) => ev.data?.mode === 'regular'),
+      false,
+      `Fullscreen session must not emit a spurious mode=regular tui.state on exit: ${JSON.stringify(tuiStates.map((e) => e.data))}`,
+    );
+  } finally {
+    await pty.close();
+  }
+});
+
+test('TUI-PTY-5: pressing Enter while Starting server... queues and auto-submits once runtime is ready', async (t) => {
+  const world = await createWorld(t, {
+    serverMode: 'off',
+    flightRecorder: true,
+  });
+
+  world.server.llm.onPrompt(/early-startup-submit/u, ({ systemPrompt }) => {
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'Early Submit' };
+    return { text: 'EARLY_SUBMIT_DELIVERED_OK' };
+  });
+
+  const pty = await spawnTuiPty(world, ['--no-daemon', '--tui-mode', 'regular'], {
+    cols: 80,
+    rows: 24,
+  });
+  try {
+    // Wait only for the first welcome frame (while Starting server... may still be active),
+    // immediately type and hit Enter without waiting for model hydration.
+    await pty.waitForScreen(/Ncode/u, 15000);
+    pty.write('early-startup-submit');
+    await sleep(30);
+    pty.sendKey('enter');
+
+    await pty.waitForScreen('EARLY_SUBMIT_DELIVERED_OK', 20000);
+    assertNoCrashOutput(pty, 'early startup submit');
+    await exitTuiCleanly(pty);
+    assertNoShutdownLogSpam(pty, 'early startup submit exit');
   } finally {
     await pty.close();
   }

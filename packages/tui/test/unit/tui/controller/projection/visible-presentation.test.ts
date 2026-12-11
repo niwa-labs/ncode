@@ -748,6 +748,14 @@ describe("visible presentation selector", () => {
     }
   });
 
+  it("fits the full wide welcome banner including the top wordmark row inside an 80x24 viewport", () => {
+    const { shell } = resolve({});
+    const rows = new TuiWelcome(shell).renderViewport(76, 18).map(stripAnsi);
+    expect(rows.length).toBeLessThanOrEqual(18);
+    expect(rows.find((line) => line.trim().length > 0)).toContain("███╗   ██╗");
+    expect(rows.join("\n")).toContain("Tips for getting started");
+  });
+
   it("projects the selected model and Token Plan quota without live activity details", () => {
     const presentation = resolve({
       currentLiveRunId: "turn-1",

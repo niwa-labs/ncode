@@ -1,5 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { _initFlightRecorderForTests } from '@mavis/logging';
 import type { AgentHostTurnOutcome } from '@mavis/harness';
 import type { TurnSubmissionPreparation } from '../contracts.js';
 import { createSessionOperationGate } from '../lifecycle/session-operation-gate.js';
@@ -24,6 +28,41 @@ describe('user stop cascade trigger', () => {
       status: 'aborted',
       turnId: 'turn-1',
     });
+  });
+
+  it('attributes stop.cascade Flight Recorder events to activeTurnId when abort omits turnId', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'turn-stop-flight-'));
+    const tracePath = path.join(dir, 'flight.jsonl');
+    _initFlightRecorderForTests({ NCODE_FLIGHT_RECORDER: tracePath });
+    try {
+      const fixture = harness();
+      fixture.controller.activeTurnId.mockReturnValue('turn-active-7');
+      fixture.controller.abort.mockResolvedValue({ status: 'aborted', turnId: 'turn-active-7' });
+
+      await fixture.service.abort({ sessionId: 'session-1', reason: 'user_stop' });
+
+      const events = readFileSync(tracePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { kind: string; sessionId?: string; turnId?: string; data: Record<string, unknown> });
+      expect(events).toEqual([
+        expect.objectContaining({
+          kind: 'stop.cascade',
+          sessionId: 'session-1',
+          turnId: 'turn-active-7',
+          data: { outcome: 'started' },
+        }),
+        expect.objectContaining({
+          kind: 'stop.cascade',
+          sessionId: 'session-1',
+          turnId: 'turn-active-7',
+          data: { outcome: 'released', reason: 'aborted' },
+        }),
+      ]);
+    } finally {
+      _initFlightRecorderForTests({});
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('opens the cascade before aborting, so a task driven terminal cannot slip a delivery through', async () => {

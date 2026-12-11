@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { MCODE_OAUTH_CLIENT_ID, type AuthNamespaceInput } from './contracts.js';
 import type { CredentialKey } from './credential-store/types.js';
@@ -18,8 +19,31 @@ export interface AuthNamespace {
   credentialKey: CredentialKey;
 }
 
+/**
+ * Canonicalizes the caller's `dataDir` via the nearest existing ancestor's
+ * `realpathSync` so symlinked roots (e.g. macOS `/tmp` -> `/private/tmp`) yield
+ * the same credential key in CLI processes and `ncoded` even before `dataDir`
+ * exists on disk. Never follows symlinks at or below `<dataDir>/auth`.
+ */
+function resolveCanonicalDataDir(rawDataDir: string): string {
+  const resolved = resolve(rawDataDir);
+  const tail: string[] = [];
+  let current = resolved;
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return resolved;
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function createAuthNamespace(input: AuthNamespaceInput): AuthNamespace {
-  const authHome = join(resolve(input.dataDir), 'auth');
+  const authHome = join(resolveCanonicalDataDir(input.dataDir), 'auth');
   const namespaceHome = join(authHome, input.buildEnv, input.region, MCODE_OAUTH_CLIENT_ID);
   const service = `com.minimax.mcode.oauth.${input.buildEnv}.${input.region}`;
   const account = createHash('sha256')

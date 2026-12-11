@@ -75,6 +75,7 @@ export class NativeForeground {
   loop(
     harness: NativeForegroundHost,
     resolve: () => Promise<Conversation>,
+    turnId?: string,
   ): RunLoop {
     return async (prompts, initial, initialConfig, emit, signal, streamFn) => {
       signal?.throwIfAborted();
@@ -105,9 +106,18 @@ export class NativeForeground {
       const executedTools = new Map<string, AgentToolResult>();
       const resolvedTools = new Map<string, ToolRegistration<any>>();
       const missingMessages = new Map<string, string>();
-      const flightMeta =
+      const flightSessionId =
         typeof initialConfig.sessionId === 'string' && initialConfig.sessionId.length > 0
-          ? { sessionId: initialConfig.sessionId }
+          ? initialConfig.sessionId
+          : undefined;
+      const flightTurnId =
+        typeof turnId === 'string' && turnId.length > 0 ? turnId : undefined;
+      const flightMeta =
+        flightSessionId || flightTurnId
+          ? {
+              ...(flightSessionId ? { sessionId: flightSessionId } : {}),
+              ...(flightTurnId ? { turnId: flightTurnId } : {}),
+            }
           : undefined;
       let batchContext: AgentContext = current;
       let sequentialGeneration: number | undefined;

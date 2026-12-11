@@ -10,6 +10,7 @@ import {
   resolveRequestedSessionModel,
   savedSessionModel,
 } from './model-selection.js';
+import { resolveTurnModelSelection } from '../../turn-system/agent-host/preparation/session-model-selection.js';
 import {
   readLocalModelOverride,
   readLocalModelThinkingSelection,
@@ -576,5 +577,141 @@ describe('runtime default read-boundary parameter normalization', () => {
     });
     expect(resolveRequestedSessionModel(byokConfig, { reasoning: true }).thinking).toBeUndefined();
     expect(resolveRequestedSessionModel(byokConfig, { variant: 'thinking' }).thinking).toBeUndefined();
+  });
+
+  it('preserves defaultModelThinking and session effectiveModelThinking when explicit queue request names the same model without --effort', () => {
+    const m4MaxDefault = {
+      limit: { context: 1_000_000, output: 128_000 },
+      contextWindowOptions: [400_000, 1_000_000],
+      thinking_config: { mode: 'forced_on' as const },
+      thinking: { effortOptions: ['low', 'medium', 'high', 'max'], defaultEffort: 'max' },
+    };
+    const m3Model = {
+      limit: { context: 512_000, output: 128_000 },
+      contextWindowOptions: [512_000],
+      thinking_config: { mode: 'forced_on' as const },
+      thinking: { effortOptions: ['low', 'medium', 'high'], defaultEffort: 'high' },
+    };
+    const config: LocalRuntimeConfig = {
+      dataDir: '/tmp/same-model-queue-effort',
+      defaultModel: 'minimax/MiniMax-M4',
+      defaultModelThinking: { effort: 'medium' },
+      defaultModelContextWindow: 400_000,
+      provider: {
+        minimax: {
+          options: { authMode: 'managed-login' },
+          models: { 'MiniMax-M4': m4MaxDefault, 'MiniMax-M3': m3Model },
+        },
+      },
+    };
+
+    // New session with `exec --model minimax/MiniMax-M4` (matching config.defaultModel) keeps effort=medium & context=400k.
+    expect(
+      freezeManagedQueueModel(config, {}, { provider_id: 'minimax', model_id: 'MiniMax-M4' }),
+    ).toMatchObject({
+      provider_id: 'minimax',
+      model_id: 'MiniMax-M4',
+      thinking: { effort: 'medium' },
+      context_limit: 400_000,
+    });
+
+    // Continued session (`exec --continue --model minimax/MiniMax-M4`) keeps session effectiveModelThinking=low.
+    expect(
+      freezeManagedQueueModel(
+        config,
+        {
+          effectiveModel: 'minimax/MiniMax-M4',
+          effectiveModelThinking: { effort: 'low' },
+          effectiveModelContextWindow: 1_000_000,
+        },
+        { provider_id: 'minimax', model_id: 'MiniMax-M4' },
+      ),
+    ).toMatchObject({
+      provider_id: 'minimax',
+      model_id: 'MiniMax-M4',
+      thinking: { effort: 'low' },
+      context_limit: 1_000_000,
+    });
+
+    // Explicit --effort still overrides inherited effort.
+    expect(
+      freezeManagedQueueModel(
+        config,
+        { effectiveModel: 'minimax/MiniMax-M4', effectiveModelThinking: { effort: 'low' } },
+        { provider_id: 'minimax', model_id: 'MiniMax-M4', thinking: { effort: 'high' } },
+      ),
+    ).toMatchObject({
+      thinking: { effort: 'high' },
+    });
+
+    // Switching to a DIFFERENT model uses that model's own catalog default (high), NOT MiniMax-M4's medium/low.
+    expect(
+      freezeManagedQueueModel(
+        config,
+        { effectiveModel: 'minimax/MiniMax-M4', effectiveModelThinking: { effort: 'low' } },
+        { provider_id: 'minimax', model_id: 'MiniMax-M3' },
+      ),
+    ).toMatchObject({
+      provider_id: 'minimax',
+      model_id: 'MiniMax-M3',
+      thinking: { effort: 'high' },
+    });
+  });
+
+  it('preserves matching default and session thinking effort in resolveTurnModelSelection for BYOK models', async () => {
+    const byokConfig: LocalRuntimeConfig = {
+      dataDir: '/tmp/byok-turn-selection-effort',
+      defaultModel: 'custom_provider:work/model-a',
+      defaultModelThinking: { effort: 'medium' },
+      defaultModelContextWindow: 200_000,
+      provider: {},
+      custom_provider: {
+        work: {
+          options: { baseURL: 'https://example.invalid/v1', apiKey: 'k' },
+          models: {
+            'model-a': {
+              limit: { context: 256_000, output: 16_000 },
+              thinking: { effortOptions: ['low', 'medium', 'high'], defaultEffort: 'high' },
+            },
+            'model-b': {
+              limit: { context: 256_000, output: 16_000 },
+              thinking: { effortOptions: ['low', 'medium', 'high'], defaultEffort: 'high' },
+            },
+          },
+        },
+      },
+    };
+
+    const sameDefault = await resolveTurnModelSelection({
+      config: byokConfig,
+      session: { sessionId: 's1', workspaceDir: '/tmp/w' },
+      requested: { provider_id: 'custom_provider:work', model_id: 'model-a' },
+    });
+    expect(sameDefault.thinking).toEqual({ effort: 'medium' });
+    expect(sameDefault.contextLimit).toBe(200_000);
+
+    const sameSession = await resolveTurnModelSelection({
+      config: byokConfig,
+      session: {
+        sessionId: 's2',
+        workspaceDir: '/tmp/w',
+        effectiveModel: 'custom_provider:work/model-a',
+        effectiveModelThinking: { effort: 'low' },
+      },
+      requested: { provider_id: 'custom_provider:work', model_id: 'model-a' },
+    });
+    expect(sameSession.thinking).toEqual({ effort: 'low' });
+
+    const differentModel = await resolveTurnModelSelection({
+      config: byokConfig,
+      session: {
+        sessionId: 's3',
+        workspaceDir: '/tmp/w',
+        effectiveModel: 'custom_provider:work/model-a',
+        effectiveModelThinking: { effort: 'low' },
+      },
+      requested: { provider_id: 'custom_provider:work', model_id: 'model-b' },
+    });
+    expect(differentModel.thinking).toBeUndefined();
   });
 });

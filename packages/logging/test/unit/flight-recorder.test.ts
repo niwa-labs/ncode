@@ -7,8 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   _initFlightRecorderForTests,
   isFlightRecorderEnabled,
+  markFlightEventRecorded,
   recordFlightEvent,
   setFlightRecorderRole,
+  wasFlightEventRecorded,
   type FlightEventRecord,
 } from '../../src/index.js';
 import { isSecretKey } from '../../src/env.js';
@@ -247,5 +249,14 @@ describe('Flight Recorder (NCODE_FLIGHT_RECORDER)', () => {
     expect(isFlightRecorderEnabled()).toBe(true);
     expect(() => recordFlightEvent('tool.dispatch', { toolName: 'bash' })).not.toThrow();
     expect(() => recordFlightEvent('tool.outcome', { toolName: 'bash' })).not.toThrow();
+  });
+
+  it('tracks recorded tokens without mutating the object shape', () => {
+    const decision = { block: true, reason: 'Plan Mode policy denied write' };
+    expect(wasFlightEventRecorded(decision)).toBe(false);
+    expect(wasFlightEventRecorded(null)).toBe(false);
+    markFlightEventRecorded(decision);
+    expect(wasFlightEventRecorded(decision)).toBe(true);
+    expect(Object.keys(decision)).toEqual(['block', 'reason']);
   });
 });

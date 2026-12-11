@@ -44,6 +44,8 @@ export interface EditorAttachmentElement extends EditorAttachmentPlaceholder {
 
 export class Editor implements Component, Focusable {
   onSubmit?: (text: string, draft: EditorDraftSnapshot) => void;
+  /** Fired when the user presses Enter while `disableSubmit` is true (e.g. during server startup). */
+  onSubmitWhileDisabled?: () => void;
   onChange?: (text: string) => void;
   onPaste?: (text: string) => boolean;
   onAttachmentPlaceholderDeleted?: (id: string) => void;
@@ -502,6 +504,10 @@ export class Editor implements Component, Focusable {
     if (this.handleAttachmentJump(data) || this.handleAtomicAttachmentInput(data)) return;
     const beforeCursor = this.engine.captureState().cursor;
     const maySubmit = getKeybindings().matches(data, 'tui.input.submit');
+    if (maySubmit && this.disableSubmit) {
+      this.onSubmitWhileDisabled?.();
+      return;
+    }
     if (maySubmit && !this.disableSubmit) this.pendingSubmission = this.captureDraft();
     this.engine.handleInput(data);
     this.snapCursorOutsideAttachment(beforeCursor);
@@ -523,6 +529,7 @@ export class Editor implements Component, Focusable {
     this.lastAttachmentSubmission = undefined;
     this.onAttachmentPlaceholderDeleted = undefined;
     this.onAttachmentPlaceholderRestored = undefined;
+    this.onSubmitWhileDisabled = undefined;
   }
 
   private handleEngineChange(text: string): void {

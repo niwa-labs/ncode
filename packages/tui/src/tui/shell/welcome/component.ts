@@ -75,7 +75,8 @@ export class TuiWelcome implements Component {
         : policy.welcome === 'stacked'
           ? renderStackedWelcome(this.state, safeWidth, options)
           : renderWideWelcome(this.state, safeWidth, options);
-    if (frame.length + 2 > height && policy.welcome !== 'compact') {
+    const contentRows = frame.filter((line) => line.length > 0).length;
+    if (contentRows > height && policy.welcome !== 'compact') {
       frame = renderCompactWelcome(this.state, safeWidth, options);
     }
     return fitWelcomeHeight(['', ...frame, ''], height);
@@ -176,7 +177,10 @@ function renderCompactWelcome(
     '',
     ...renderWelcomeHeader(state, width, staticBanner),
     ...(staticBanner ? [] : renderWelcomeAccountNoticeRows(state, width)),
-    renderFrameRow(renderSectionTitle('Tips'), width),
+    renderFrameRow(
+      renderSectionTitle(width >= 30 ? MINIMAX_CODE_WELCOME_DESIGN.sectionTitles.tips : 'Tips'),
+      width,
+    ),
     ...tips.map((text) =>
       renderFrameRow(chalk.hex(colors.muted)(resolveWelcomeCopy(text, keybindings)), width),
     ),

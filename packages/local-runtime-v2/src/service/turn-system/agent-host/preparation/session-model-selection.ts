@@ -45,6 +45,7 @@ import type {
   SessionContext,
 } from '@mavis/harness';
 import {
+  isThinkingEffortDisabled,
   resolveEffectiveAgentModelSelection,
   resolveLegacyMinimaxModel,
   sanitizeStoredModelParameters,
@@ -428,7 +429,8 @@ function logModelGateOutcome(
 
 /** Applies the selection priority once and records which tier actually won. */
 function selectRequestedModel(input: ResolveTurnModelSelectionInput): TurnModelSelection {
-  const explicitOrSession = input.requested ?? modelOverrideFromSession(input.session);
+  const sessionOverride = modelOverrideFromSession(input.session);
+  const explicitOrSession = input.requested ?? sessionOverride;
   const overrideProvider = explicitOrSession?.provider_id?.trim();
   const overrideModelId = explicitOrSession?.model_id?.trim();
   const base =
@@ -436,18 +438,74 @@ function selectRequestedModel(input: ResolveTurnModelSelectionInput): TurnModelS
   const providerId = overrideProvider || base?.provider;
   const modelId = overrideModelId || base?.modelId;
   if (!providerId || !modelId) throw new Error('Model selection is incomplete.');
-  const override: LocalAgentModelOverride =
-    explicitOrSession ??
-    sanitizeStoredModelParameters(input.config, providerId, modelId, {
-      variant: input.config.defaultModelVariant,
-      thinking: input.config.defaultModelThinking,
-      contextLimit: input.config.defaultModelContextWindow,
-    });
+  const fallback = matchingStoredModelParameters(input, sessionOverride, providerId, modelId);
+  const override: LocalAgentModelOverride = input.requested
+    ? mergeMatchingModelOverride(input.requested, fallback)
+    : (sessionOverride ?? fallback ?? {});
   return {
     providerId,
     modelId,
     source: selectionSource(input, overrideProvider, overrideModelId),
     ...turnModelParameters(override),
+  };
+}
+
+function matchingStoredModelParameters(
+  input: ResolveTurnModelSelectionInput,
+  sessionOverride: LocalAgentModelOverride | undefined,
+  providerId: string,
+  modelId: string,
+): LocalAgentModelOverride | undefined {
+  if (sessionOverride) {
+    return sessionOverride.provider_id === providerId && sessionOverride.model_id === modelId
+      ? sessionOverride
+      : undefined;
+  }
+  const configDefault = parseModelReference(input.config.defaultModel);
+  if (
+    !configDefault ||
+    configDefault.providerId !== providerId ||
+    configDefault.modelId !== modelId
+  ) {
+    return undefined;
+  }
+  return sanitizeStoredModelParameters(input.config, providerId, modelId, {
+    variant: input.config.defaultModelVariant,
+    thinking: input.config.defaultModelThinking,
+    contextLimit: input.config.defaultModelContextWindow,
+  });
+}
+
+function mergeMatchingModelOverride(
+  requested: LocalAgentModelOverride,
+  fallback: LocalAgentModelOverride | undefined,
+): LocalAgentModelOverride {
+  if (!fallback) return requested;
+  const disablesThinking =
+    requested.reasoning === false ||
+    requested.variant === '' ||
+    requested.variant === 'none-thinking' ||
+    requested.thinking?.effort === 'off';
+  const enablesThinking =
+    requested.reasoning === true ||
+    requested.variant === 'thinking' ||
+    requested.thinking?.effort === 'on';
+  const thinkingConflict =
+    disablesThinking || (enablesThinking && isThinkingEffortDisabled(fallback.thinking?.effort));
+  const hasExplicitSwitch =
+    requested.reasoning !== undefined ||
+    requested.variant !== undefined ||
+    requested.thinking?.effort === 'on' ||
+    requested.thinking?.effort === 'off';
+
+  const variant = hasExplicitSwitch ? requested.variant : (requested.variant ?? fallback.variant);
+  const contextLimit = requested.contextLimit ?? fallback.contextLimit;
+  const thinking = thinkingConflict ? requested.thinking : (requested.thinking ?? fallback.thinking);
+  return {
+    ...requested,
+    ...(variant === undefined ? {} : { variant }),
+    ...(contextLimit === undefined ? {} : { contextLimit }),
+    ...(thinking === undefined ? {} : { thinking }),
   };
 }
 

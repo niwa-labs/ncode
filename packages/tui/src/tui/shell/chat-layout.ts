@@ -31,6 +31,7 @@ export interface TuiChatLayoutParts {
   status: Component;
   activeOverlay?: () => string | null;
   streaming?: () => boolean;
+  isActive?: () => boolean;
   flightMeta?: () => { readonly sessionId?: string; readonly turnId?: string } | undefined;
 }
 
@@ -314,9 +315,10 @@ export class TuiChatLayout implements Component {
         status,
       ];
       const tailRows = tailEntries.reduce((total, lines) => total + lines.length, 0);
-      const availableWelcomeRows = Math.max(1, this.terminal.rows - tailRows);
+      const terminalRows = this.terminal.rows;
+      const availableWelcomeRows = Math.max(1, (terminalRows || 24) - tailRows);
       const welcome =
-        this.viewport() === 'fixed' && isHeightAwareComponent(this.parts.welcome)
+        terminalRows > 0 && isHeightAwareComponent(this.parts.welcome)
           ? insetLines(
               this.parts.welcome.renderViewport(frame.contentWidth, availableWelcomeRows),
               frame.horizontalPadding,
@@ -695,7 +697,7 @@ export class TuiChatLayout implements Component {
     readonly heldRowCount: number;
     readonly streaming: boolean;
   }): void {
-    if (!isFlightRecorderEnabled()) return;
+    if (!isFlightRecorderEnabled() || this.parts.isActive?.() === false) return;
     const fingerprint = `${state.mode}|${state.cols}|${state.rows}|${state.surface}|${state.hasPromptSuggestion ? 1 : 0}|${state.activeOverlay ?? ''}|${state.heldRowCount}|${state.streaming ? 1 : 0}`;
     if (fingerprint === this.lastFlightStateFingerprint) return;
     this.lastFlightStateFingerprint = fingerprint;

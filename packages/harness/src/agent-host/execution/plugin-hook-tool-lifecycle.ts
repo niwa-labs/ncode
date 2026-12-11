@@ -14,6 +14,11 @@ import {
   type RuntimeTool,
 } from '@mavis/agent-core/tools';
 import type { PluginHookCoordinator, PluginHookRunResult } from '@mavis/plugin-hooks';
+import {
+  isFlightRecorderEnabled,
+  markFlightEventRecorded,
+  recordFlightEvent,
+} from '@mavis/logging';
 
 import type { HostCapabilityReferenceTarget } from '../assembly/host-capability/contracts.js';
 import { getHostCapabilityTarget } from '../assembly/host-capability/registry.js';
@@ -193,10 +198,10 @@ export function createControlledToolHooks<TAgent extends AgentExecutionSnapshot>
           })
         );
       },
-      (context, signal) => {
+      async (context, signal) => {
         const effective = effectiveBeforeToolContext(delegatedToolCalls, context);
         const target = delegatedToolCalls.get(context.toolCall.id)?.target.target;
-        return toolPolicyGuard?.beforeToolCall({
+        const decision = await toolPolicyGuard?.beforeToolCall({
           ...(input.assemblyContext.plan ? { plan: input.assemblyContext.plan } : {}),
           genuineUserQueryText: input.request.genuineUserQueryText,
           turn: { sessionId: input.lease.sessionId, turnId: input.lease.turnId },
@@ -206,6 +211,27 @@ export function createControlledToolHooks<TAgent extends AgentExecutionSnapshot>
           toolContext: effective,
           ...(signal ? { signal } : {}),
         });
+        if (decision?.block && isFlightRecorderEnabled()) {
+          markFlightEventRecorded(decision);
+          const parentToolCallId = effective.parentToolCallId;
+          recordFlightEvent(
+            'tool.permission',
+            {
+              route: parentToolCallId ? 'ptc_child' : 'direct',
+              toolName: effective.toolCall.name,
+              toolCallId: effective.toolCall.id,
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              decision: 'blocked',
+              ...(input.assemblyContext.plan ? { planMode: true } : {}),
+              ...(typeof decision.reason === 'string' && decision.reason.length > 0
+                ? { reason: decision.reason }
+                : {}),
+              argsReplaced: false,
+            },
+            { sessionId: input.lease.sessionId, turnId: input.lease.turnId },
+          );
+        }
+        return decision;
       },
       (context) => {
         const effective = effectiveBeforeToolContext(delegatedToolCalls, context);

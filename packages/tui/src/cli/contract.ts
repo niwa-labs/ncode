@@ -269,7 +269,7 @@ export function applyExecCliContract(
         .argParser(collectOptionValue)
         .default([]),
     )
-    .addOption(new Option('--model <provider/model>', 'override the model for this Run only'))
+    .addOption(new Option('-m, --model <provider/model>', 'override the model for this Run only'))
     .addOption(new Option('--effort <level>', 'override the reasoning effort for this Run only'));
   if (options.exposeAdvisor !== false) {
     configured.addOption(
@@ -299,7 +299,7 @@ export function applyExecCliContract(
         .default('tui'),
     )
     .addOption(new Option('--session <id>', 'run in an existing active Session'))
-    .addOption(new Option('--continue', 'continue the latest active Session in --cwd'))
+    .addOption(new Option('-c, --continue', 'continue the latest active Session in --cwd'))
     .addOption(
       new Option('--config <path>', 'use an explicit Runtime config file for this process'),
     )
@@ -347,7 +347,7 @@ export function applyExecCliContract(
 export function applyExecReviewCliContract(command: Command): Command {
   const configured = command
     .addOption(new Option('--cwd <path>', 'workspace directory'))
-    .addOption(new Option('--model <provider/model>', 'override the model for this Run only'))
+    .addOption(new Option('-m, --model <provider/model>', 'override the model for this Run only'))
     .addOption(
       new Option('--advisor <provider/model|off>', 'select the advisor model for this Session only, or off'),
     )

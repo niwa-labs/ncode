@@ -66,6 +66,17 @@ let targetPath: string | undefined = resolveFlightRecorderPath(process.env);
 let currentRole: FlightRecorderRole | undefined;
 let dirPrepared = false;
 let seq = 0;
+const recordedTokens = new WeakSet<object>();
+
+/** Marks an internal result object as already recorded by a higher-level Flight Recorder site. */
+export function markFlightEventRecorded(token: object): void {
+  recordedTokens.add(token);
+}
+
+/** Returns `true` when `token` was already recorded via `markFlightEventRecorded`. */
+export function wasFlightEventRecorded(token: unknown): boolean {
+  return typeof token === 'object' && token !== null && recordedTokens.has(token);
+}
 
 /**
  * Cheap cached check: returns `true` only when `NCODE_FLIGHT_RECORDER` (or

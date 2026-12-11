@@ -146,7 +146,8 @@ export interface LaunchTuiOptions {
 }
 
 type LaunchApp = Pick<TuiApp, 'ready' | 'firstFrame' | 'start' | 'stop' | 'stopped' | 'submit'> & {
-  readonly editor?: Pick<TuiApp['editor'], 'disableSubmit'>;
+  readonly editor?: Pick<TuiApp['editor'], 'disableSubmit'> &
+    Partial<Pick<TuiApp['editor'], 'onSubmitWhileDisabled' | 'submit' | 'getText'>>;
   readonly setStartupStatus?: TuiApp['setStartupStatus'];
   readonly runStartupCheckin?: TuiApp['runStartupCheckin'];
   readonly showConfigNotice?: TuiApp['showConfigNotice'];
@@ -478,6 +479,7 @@ export async function launchTui(
     const tuiKeybindingRead = readTuiKeybindingOverrides(dataDir);
     let tuiKeybindingOverrides = tuiKeybindingRead.overrides;
     let initialStateReady = true;
+    let pendingStartupSubmit = false;
     try {
       const initializingRuntime = runtimePromise;
       if (!initializingRuntime) throw new Error('Runtime initialization did not start.');
@@ -620,8 +622,18 @@ export async function launchTui(
       });
       // Runtime failure also rejects hydration, which may never reach the await below.
       void app.ready.catch(() => undefined);
-      if (app.editor) app.editor.disableSubmit = true;
-      startupStatus = startTuiStartupStatus((status) => app?.setStartupStatus?.(status));
+      if (app.editor) {
+        app.editor.disableSubmit = true;
+        app.editor.onSubmitWhileDisabled = () => {
+          if (!app?.editor?.getText?.().trim()) return;
+          pendingStartupSubmit = true;
+          app?.setStartupStatus?.('Starting server… (queued)');
+        };
+      }
+      startupStatus = startTuiStartupStatus(
+        (status) => app?.setStartupStatus?.(status),
+        () => (pendingStartupSubmit ? 'Starting server… (queued)' : 'Starting server...'),
+      );
       removeProcessGuards = (dependencies.installProcessGuards ?? installTuiProcessGuards)({
         process,
         // Process/terminal loss detaches a daemon window. Keyboard Stop
@@ -697,7 +709,10 @@ export async function launchTui(
       );
       startupStatus.stop();
       startupStatus = undefined;
-      if (app.editor) app.editor.disableSubmit = false;
+      if (app.editor) {
+        app.editor.onSubmitWhileDisabled = undefined;
+        app.editor.disableSubmit = false;
+      }
     } catch (error) {
       observability.recordStartup({
         phase: 'tui.start',
@@ -728,7 +743,17 @@ export async function launchTui(
     // Restoring a session replaces its transcript. Append the server's daily
     // reward status only after that restore, without delaying the first prompt.
     if (initialStateReady && initialPrompt !== '/checkin') void app.runStartupCheckin?.();
-    if (initialPrompt) void submitInitialTuiPrompt(app, observability, initialPrompt);
+    if (initialPrompt) {
+      void submitInitialTuiPrompt(app, observability, initialPrompt);
+    } else if (
+      pendingStartupSubmit &&
+      initialStateReady &&
+      !options.showSessionPicker &&
+      app.editor?.getText?.().trim()
+    ) {
+      pendingStartupSubmit = false;
+      app.editor.submit?.();
+    }
     stoppedNormally = await Promise.race([
       app.stopped.then(() => true),
       processStopFailure.then(() => false),
@@ -760,15 +785,18 @@ export async function launchTui(
     });
     throw error;
   } finally {
+    const cleanupFailureLines: string[] = [];
     try {
-      // Release the terminal first: from here the UI is going away, and any
-      // shutdown-time log lines are legitimate plain terminal output again.
-      stderrCapture.restore();
+      // Keep stderr captured across UI and embedded runtime teardown so routine
+      // INFO shutdown logs (--no-daemon storage/runtime/broker close) go to the
+      // observability log file instead of spewing onto the user's terminal.
+      // Real cleanup failures are buffered and printed after restore().
       incidentReporter.setPhase('shutdown');
       incidentReporter.breadcrumb('cli.shutdown.started');
       stopStartupStatus(startupStatus);
       removeProcessGuards?.();
       if (app) {
+        if (app.editor) app.editor.onSubmitWhileDisabled = undefined;
         incidentReporter.setStep('ui');
         try {
           await Promise.resolve(app.stop());
@@ -782,13 +810,9 @@ export async function launchTui(
           runtimeShutdownFailed = await lifecycle.shutdownTuiRuntime(runtime, {
             reportFailure: (step, error) => {
               captureShutdownFailure(incidentReporter, step, error);
-              try {
-                process.stderr.write(
-                  `[ncode] ${step} cleanup failed: ${tuiErrorDiagnostic(error)}\n`,
-                );
-              } catch {
-                // The terminal may already be disconnected.
-              }
+              cleanupFailureLines.push(
+                `[ncode] ${step} cleanup failed: ${tuiErrorDiagnostic(error)}\n`,
+              );
             },
           });
         } catch (error) {
@@ -839,6 +863,14 @@ export async function launchTui(
         process.off('uncaughtExceptionMonitor', onUncaughtExceptionMonitor);
       }
     } finally {
+      stderrCapture.restore();
+      for (const line of cleanupFailureLines) {
+        try {
+          process.stderr.write(line);
+        } catch {
+          // The terminal may already be disconnected.
+        }
+      }
       restoreProcessWarnings();
     }
   }

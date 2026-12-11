@@ -304,7 +304,15 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 	protected override beforeTerminalStop(options: TuiStopOptions): void {
 		if (options.preserveScreen || this.previousLines.length === 0) return;
-		this.terminal.write(" ");
+		const cursorLine = this.previousLines[this.hardwareCursorRow];
+		if (cursorLine !== undefined) {
+			// Clear any reverse-video fake cursor on the active row without clobbering
+			// the underlying character (such as a placeholder's leading glyph or draft text).
+			const cleaned = cursorLine.replaceAll("\x1b[7m", "").replaceAll("\x1b[27m", "");
+			if (cleaned !== cursorLine) {
+				this.terminal.write(`\r\x1b[2K${cleaned}\r`);
+			}
+		}
 		const targetRow = this.previousLines.length;
 		const lineDiff = targetRow - this.hardwareCursorRow;
 		if (lineDiff > 0) this.terminal.write(`\x1b[${lineDiff}B`);

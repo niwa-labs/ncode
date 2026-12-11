@@ -58,7 +58,7 @@ export interface PiMessageIdAllocator extends messageIDAllocator {
 }
 
 export interface PiTurnRunnerOptions {
-  runLoopForSession?: (sessionId: string) => typeof runAgentLoop;
+  runLoopForSession?: (sessionId: string, turnId?: string) => typeof runAgentLoop;
   messageIdAllocator?: PiMessageIdAllocator;
   nowMs?: () => number;
   metricsClient?: MetricsClient;
@@ -195,7 +195,7 @@ export class PiTurnRunner {
       // Step 3: Create the pi Agent (injecting system prompt, model, tools, and history),
       // and a history cursor tracking how much of `agent.state.messages` has been reported
       // to the onHistoryChanged hook.
-      const agent = newAgent(turn, this.runLoopForSession?.(input.sessionId));
+      const agent = newAgent(turn, this.runLoopForSession?.(input.sessionId, input.turnId));
       if (llmCapture) {
         type CaptureListener = Parameters<LlmCaptureAgentEventSource['subscribe']>[0];
         const captureListeners = new Set<CaptureListener>();

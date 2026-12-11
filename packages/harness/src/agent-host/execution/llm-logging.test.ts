@@ -240,6 +240,7 @@ describe('createTurnLlmCallObservation bytes metric', () => {
           isError: false,
         }),
       });
+      expect(Number.isInteger(events[1]?.data.durationMs)).toBe(true);
     } finally {
       _initFlightRecorderForTests({});
       rmSync(dir, { recursive: true, force: true });

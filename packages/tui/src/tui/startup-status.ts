@@ -7,6 +7,7 @@ export interface TuiStartupStatus {
 
 export function startTuiStartupStatus(
   render: (status: string | undefined) => void,
+  label: () => string = () => 'Starting server...',
 ): TuiStartupStatus {
   let frameIndex = 0;
   let stopped = false;
@@ -20,7 +21,7 @@ export function startTuiStartupStatus(
   };
   const renderFrame = () => {
     if (stopped) return;
-    notify(`${STARTUP_STATUS_FRAMES[frameIndex]} Starting server...`);
+    notify(`${STARTUP_STATUS_FRAMES[frameIndex]} ${label()}`);
     frameIndex = (frameIndex + 1) % STARTUP_STATUS_FRAMES.length;
   };
 

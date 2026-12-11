@@ -265,7 +265,27 @@ export async function createWorld(t, opts = {}) {
     const status = seed.status ?? 'authenticated';
     const loginEpoch = seed.loginEpoch === null ? undefined : (seed.loginEpoch ?? 'epoch-1');
 
-    const authHome = path.join(path.resolve(targetDataDir), 'auth');
+    const resolvedTargetDir = path.resolve(targetDataDir);
+    let canonicalTargetDir = resolvedTargetDir;
+    try {
+      canonicalTargetDir = realpathSync(resolvedTargetDir);
+    } catch {
+      const tail = [];
+      let cur = resolvedTargetDir;
+      for (;;) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.push(path.basename(cur));
+        cur = parent;
+        try {
+          canonicalTargetDir = path.join(realpathSync(cur), ...tail.reverse());
+          break;
+        } catch {
+          // Keep walking upward until an existing ancestor is found.
+        }
+      }
+    }
+    const authHome = path.join(canonicalTargetDir, 'auth');
     const namespaceHome = path.join(authHome, buildEnv, authRegion, OAUTH_CLIENT_ID);
     ensurePrivateDirChain(targetDataDir, namespaceHome);
 

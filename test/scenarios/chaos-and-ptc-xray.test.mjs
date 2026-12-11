@@ -75,13 +75,39 @@ test('SCENARIO-1: isolated $HOME dotfiles (.zshrc, .bashrc, .profile) remain byt
         filterFlightEvents(events, { kind: 'llm.request' }).length >= 1,
         `${route}: expected llm.request in Flight Recorder`,
       );
+      const llmResponses = filterFlightEvents(events, { kind: 'llm.response' });
       assert.ok(
-        filterFlightEvents(events, { kind: 'llm.response' }).length >= 1,
+        llmResponses.length >= 1,
         `${route}: expected llm.response in Flight Recorder`,
       );
       assert.ok(
-        filterFlightEvents(events, { kind: 'tool.dispatch', route: 'direct', toolName: 'bash' }).length >= 1,
+        llmResponses.every(
+          (ev) => ev.data?.durationMs === undefined || Number.isInteger(ev.data.durationMs),
+        ),
+        `${route}: expected integer durationMs on llm.response events`,
+      );
+      const directDispatches = filterFlightEvents(events, {
+        kind: 'tool.dispatch',
+        route: 'direct',
+        toolName: 'bash',
+      });
+      assert.ok(
+        directDispatches.length >= 1,
         `${route}: expected direct bash tool.dispatch in Flight Recorder`,
+      );
+      assert.ok(
+        directDispatches.every((ev) => typeof ev.turnId === 'string' && ev.turnId.length > 0),
+        `${route}: expected direct tool.dispatch events to carry turnId, saw: ${JSON.stringify(directDispatches)}`,
+      );
+      const directOutcomes = filterFlightEvents(events, {
+        kind: 'tool.outcome',
+        route: 'direct',
+        toolName: 'bash',
+      });
+      assert.ok(
+        directOutcomes.length >= 1 &&
+          directOutcomes.every((ev) => typeof ev.turnId === 'string' && ev.turnId.length > 0),
+        `${route}: expected direct tool.outcome events to carry turnId, saw: ${JSON.stringify(directOutcomes)}`,
       );
       assert.ok(
         filterFlightEvents(events, { kind: 'bash.spawn' }).length >= 1,
@@ -262,9 +288,12 @@ test('SCENARIO-2: PTC run_code child read succeeds, Plan Mode blocks child write
         );
         assert.ok(
           ptcPermissions.some(
-            (ev) => ev.data?.toolName === 'write' && (ev.data?.decision === 'deny' || ev.data?.decision === 'blocked'),
+            (ev) =>
+              ev.data?.toolName === 'write' &&
+              ev.data?.decision === 'blocked' &&
+              ev.data?.planMode === true,
           ),
-          `${route}: expected ptc_child tool.permission deny/blocked for Plan Mode write, saw: ${JSON.stringify(ptcPermissions.map((e) => e.data))}`,
+          `${route}: expected ptc_child tool.permission decision=blocked with planMode=true for Plan Mode write, saw: ${JSON.stringify(ptcPermissions.map((e) => e.data))}`,
         );
         assert.ok(
           ptcPermissions.some(

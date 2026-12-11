@@ -883,7 +883,7 @@ describe('Standalone NativeForeground concurrency and daemon coexistence', () =>
         }),
       };
       const agent = new Agent({
-        runLoop: standalone.foregroundLoop('sess-flight-direct'),
+        runLoop: standalone.foregroundLoop('sess-flight-direct', 'turn-flight-direct'),
         sessionId: 'sess-flight-direct',
         identity: { attribution: null },
         initialState: {
@@ -927,6 +927,7 @@ describe('Standalone NativeForeground concurrency and daemon coexistence', () =>
             JSON.parse(line) as {
               kind: string;
               sessionId?: string;
+              turnId?: string;
               data: Record<string, unknown>;
             },
         );
@@ -934,6 +935,7 @@ describe('Standalone NativeForeground concurrency and daemon coexistence', () =>
         expect.objectContaining({
           kind: 'tool.dispatch',
           sessionId: 'sess-flight-direct',
+          turnId: 'turn-flight-direct',
           data: {
             route: 'direct',
             toolName: 'echo',
@@ -946,6 +948,7 @@ describe('Standalone NativeForeground concurrency and daemon coexistence', () =>
         expect.objectContaining({
           kind: 'tool.outcome',
           sessionId: 'sess-flight-direct',
+          turnId: 'turn-flight-direct',
           data: expect.objectContaining({
             route: 'direct',
             toolName: 'echo',
