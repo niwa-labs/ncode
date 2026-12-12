@@ -91,6 +91,13 @@ describe('parseAdvisorConfigFields', () => {
         advisor: { enabled: true, mode: 'dual', source: 'brief', cooldownSteps: 5 },
       }).advisor,
     ).toEqual({ enabled: true, mode: 'dual', source: 'brief', cooldownSteps: 5 });
+    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
+      expect(
+        parseAdvisorConfigFields({
+          advisor: { enabled: true, mode, source: 'evidence' },
+        }).advisor,
+      ).toEqual({ enabled: true, mode, source: 'evidence' });
+    }
     expect(
       parseAdvisorConfigFields({ advisor: { enabled: true, cooldownSteps: 0 } }).advisor,
     ).toEqual({ enabled: true, cooldownSteps: 0 });
@@ -113,6 +120,11 @@ describe('resolveAdvisorReviewEverySteps', () => {
     expect(
       resolveAdvisorReviewEverySteps({ advisor: { mode: 'dual', reviewEverySteps: 3 } }),
     ).toBeUndefined();
+    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
+      expect(
+        resolveAdvisorReviewEverySteps({ advisor: { mode, reviewEverySteps: 3 } }),
+      ).toBeUndefined();
+    }
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'proactive' } })).toBe(
       ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
     );
@@ -135,6 +147,11 @@ describe('parseAdvisorRemotePolicy', () => {
     expect(parseAdvisorRemotePolicy({ defaultMode: 'dual' })).toEqual({
       defaultMode: 'dual',
     });
+    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
+      expect(parseAdvisorRemotePolicy({ defaultMode: mode })).toEqual({
+        defaultMode: mode,
+      });
+    }
     expect(parseAdvisorRemotePolicy({ defaultMode: 'tool', defaultReviewEverySteps: 20 })).toEqual({
       defaultMode: 'tool',
       defaultReviewEverySteps: 20,
@@ -159,7 +176,7 @@ describe('parseAdvisorRemotePolicy', () => {
     const warn = vi.fn();
     parseAdvisorRemotePolicy({ default_mode: 'Proactive', default_review_every_steps: '5' }, warn);
     expect(warn.mock.calls.map(([message]) => message)).toEqual([
-      'default_mode "Proactive" is not "tool", "proactive", "thinker_gated", or "dual"; ignoring it',
+      'default_mode "Proactive" is not "tool", "proactive", "thinker_gated", "triage", "commit_gate", "belief_ledger", or "dual"; ignoring it',
       'default_review_every_steps "5" is not an integer from 1 to 1000; ignoring it',
     ]);
     warn.mockClear();

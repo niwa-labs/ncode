@@ -154,6 +154,7 @@ export type {
   ProductionAgentPreparation,
   ProductionAgentProductCapabilities,
   ProductionSessionTitleProductCapabilities,
+  ThinkerAdvisorBridge,
 } from './production-composition.js';
 export type { ToolResultCompactionConfig } from '@mavis/harness/compaction';
 export type { LocalAgentHostComposition } from './agent-host/local-agent-host-binding.js';
@@ -323,12 +324,30 @@ export { createMiniAppQualityReviewer, type MiniAppQualityReviewPort } from '@ma
 
 export {
   STRUCTURER_SESSION_PURPOSE,
+  type BeliefHypothesis,
+  type BeliefHypothesisState,
+  type BeliefLedger,
+  type ClaimBasis,
+  type CrystallizedCommitPlan,
+  type EvidenceBriefPacketInput,
+  type EvidenceBriefPacketResult,
+  type EvidenceBriefPendingToolCall,
+  type EvidenceQuoteRef,
+  type EvidenceQuoteVerification,
+  type EvidenceRecord,
   type PendingThinkerAdvisorRequest,
+  type PrepareReviewKind,
+  type PreparedReviewClaim,
+  type PreparedReviewProjection,
   type SessionContextStrategyEntry,
   type SessionContextStrategyRegistry,
+  type StructurerCrystallizePlanResult,
+  type StructurerPrepareReviewResult,
   type ThinkerAdvisorRequest,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
+  type ThinkerAdvisorRequestPeeker,
+  type ThinkerAdvisorTriggerKind,
   type ThinkerPromotionKind,
   type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';

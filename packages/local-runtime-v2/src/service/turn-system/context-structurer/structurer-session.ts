@@ -48,17 +48,25 @@ import {
   INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,
   UNIFIED_COMPANION_SYSTEM_PROMPT,
+  UNIFIED_CRYSTALLIZE_PLAN_SPEC,
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
+  UNIFIED_PREPARE_REVIEW_SPEC,
   UNIFIED_PROMOTE_LEVEL_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
+  extractBeliefLedger,
   extractMustKeepSteps,
   extractOutOfScope,
   extractStageTransition,
   extractStagesFromPlanOutput,
   extractSubtasksFromStructuredOutput,
   validateAndNormalizeStructurerPayload,
+  type BeliefHypothesis,
+  type BeliefLedger,
+  type CrystallizedCommitPlan,
+  type EvidenceQuoteRef,
+  type PreparedReviewProjection,
   type ThinkerPromotionKind,
 } from './schemas.js';
 
@@ -68,9 +76,102 @@ export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
 const MAX_SCHEMA_REPAIR_RETRIES = 2;
 const UNIFIED_PATCH_MAX_TOKENS = 8_000;
 const UNIFIED_FOLD_MAX_TOKENS = 16_000;
+const UNIFIED_TRIAGE_MAX_TOKENS = 4_096;
+const UNIFIED_CRYSTALLIZE_MAX_TOKENS = 4_096;
 const LEGACY_STAGE_MAX_TOKENS = 6_000;
 const LEGACY_FLUSH_MAX_TOKENS = 12_000;
 const THINKER_ADVISOR_MAX_TOKENS = 4_096;
+const DEFAULT_EVIDENCE_BUDGET_TOKENS = 8_000;
+const HARD_CAP_EVIDENCE_BUDGET_TOKENS = 12_000;
+const CITED_SNIPPET_MAX_CHARS = 2_200;
+const CITED_QUOTE_WINDOW_LINES = 30;
+const BLIND_SPOT_SNIPPET_MAX_CHARS = 1_800;
+const EVIDENCE_EXCLUDED_TOOLS = new Set(['advisor', 'advisor_review']);
+
+export interface EvidenceRecord {
+  readonly id: string;
+  readonly ordinal: number;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly pathHint?: string;
+  readonly text: string;
+  readonly isError: boolean;
+  readonly timestampMs: number;
+}
+
+export interface EvidenceQuoteVerification {
+  readonly found: boolean;
+  readonly matched: boolean;
+  readonly record?: EvidenceRecord;
+}
+
+export interface EvidenceBriefPendingToolCall {
+  readonly toolName: string;
+  readonly pathHint?: string;
+  readonly argsText: string;
+}
+
+export interface EvidenceBriefPacketInput {
+  readonly originalPrompts?: readonly string[];
+  readonly workerMessages?: readonly AgentMessage[];
+  readonly artifactTitle: string;
+  readonly artifactBody: string;
+  readonly citedRefs?: readonly EvidenceQuoteRef[];
+  readonly citedStepIds?: readonly string[];
+  readonly sinceEvidenceOrdinal?: number;
+  readonly pendingToolCall?: EvidenceBriefPendingToolCall;
+  readonly workerDraftText?: string;
+  readonly question?: string;
+  readonly budgetTokens?: number;
+}
+
+export interface EvidenceBriefPacketResult {
+  readonly packetText: string;
+  readonly citedEvidenceIds: readonly string[];
+  readonly blindSpotEvidenceIds: readonly string[];
+  readonly maxEvidenceOrdinal: number;
+  readonly estimatedTokens: number;
+}
+
+export type ThinkerAdvisorTriggerKind =
+  | 'promote_level'
+  | 'need_advisor'
+  | 'belief_prune'
+  | 'belief_commit';
+
+export interface StructurerPrepareReviewInput {
+  readonly mainSessionId: string;
+  readonly workspaceDir?: string;
+  readonly config: ContextStructurerConfig;
+  readonly originalPrompt?: string;
+  readonly workerDraftText?: string;
+  readonly workerMessages?: readonly AgentMessage[];
+  readonly llm: StructurerLlmCallEnv;
+}
+
+export interface StructurerPrepareReviewResult {
+  readonly projection: PreparedReviewProjection;
+  readonly latencyMs: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
+export interface StructurerCrystallizePlanInput {
+  readonly mainSessionId: string;
+  readonly workspaceDir?: string;
+  readonly config: ContextStructurerConfig;
+  readonly originalPrompt?: string;
+  readonly workerMessages?: readonly AgentMessage[];
+  readonly pendingToolCall: EvidenceBriefPendingToolCall;
+  readonly llm: StructurerLlmCallEnv;
+}
+
+export interface StructurerCrystallizePlanResult {
+  readonly plan: CrystallizedCommitPlan;
+  readonly latencyMs: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
 
 export const THINKER_ADVISOR_SYSTEM_PROMPT =
   "You are a stronger reviewer model auditing the Companion Thinker's stage plan or folded turn block against the raw Worker evidence.\n\n" +
@@ -109,6 +210,7 @@ export interface ThinkerRawStreamSnapshot {
 export interface PendingThinkerAdvisorRequest {
   readonly requestedAtMs: number;
   readonly flushCount: number;
+  readonly triggerKind?: ThinkerAdvisorTriggerKind;
   readonly promotionKind?: ThinkerPromotionKind;
   readonly fromStage?: string;
   readonly toStage?: string;
@@ -116,10 +218,16 @@ export interface PendingThinkerAdvisorRequest {
   readonly verifiedFacts?: readonly string[];
   readonly failedOrBlocked?: readonly string[];
   readonly question?: string;
+  readonly beliefLedger?: BeliefLedger;
+  readonly priorLeadingId?: string;
+  readonly evidenceRefs?: readonly EvidenceQuoteRef[];
+  readonly evidenceOrdinal?: number;
+  readonly decisionKey?: string;
   readonly consumed: boolean;
 }
 
 export interface ThinkerAdvisorRequest {
+  readonly triggerKind?: ThinkerAdvisorTriggerKind;
   readonly promotionKind?: ThinkerPromotionKind;
   readonly fromStage?: string;
   readonly toStage?: string;
@@ -127,7 +235,16 @@ export interface ThinkerAdvisorRequest {
   readonly verifiedFacts?: readonly string[];
   readonly failedOrBlocked?: readonly string[];
   readonly question?: string;
+  readonly beliefLedger?: BeliefLedger;
+  readonly priorLeadingId?: string;
+  readonly evidenceRefs?: readonly EvidenceQuoteRef[];
+  readonly evidenceOrdinal?: number;
+  readonly decisionKey?: string;
 }
+
+export type ThinkerAdvisorRequestPeeker = (
+  sessionId: string,
+) => ThinkerAdvisorRequest | undefined;
 
 export type ThinkerAdvisorRequestConsumer = (
   sessionId: string,
@@ -210,6 +327,8 @@ export interface StructurerPersistedState {
   readonly openQuestions?: readonly string[];
   /** Dead ends / traps accumulated via unified `patch_work_state` / `fold_turn`. */
   readonly doNotRepeat?: readonly string[];
+  /** Persisted typed belief ledger for `belief_ledger` and `dual` advisor modes. */
+  readonly beliefLedger?: BeliefLedger;
   /** Genuine user prompts observed across turns for verbatim Thinker self-compaction. */
   readonly userPrompts?: readonly string[];
   /** Per-turn folded blocks (keyed and sorted by 1-based `turnIndex`) for L2a layout. */
@@ -264,6 +383,8 @@ export interface StructurerBootstrapInput {
   readonly currentTurnDeltaText?: string;
   readonly snapshotEntryId?: string;
   readonly snapshotMessageCount?: number;
+  readonly requireBeliefLedger?: boolean;
+  readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
   readonly thinkerAdvisorLlm?: StructurerLlmCallEnv;
 }
@@ -281,6 +402,8 @@ export interface StructurerStageUpdateInput {
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
   readonly allowAdvisorEscalation?: boolean;
+  readonly requireBeliefLedger?: boolean;
+  readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
 }
 
@@ -297,6 +420,8 @@ export interface StructurerFlushInput {
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
   readonly allowAdvisorEscalation?: boolean;
+  readonly requireBeliefLedger?: boolean;
+  readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
   readonly thinkerAdvisorLlm?: StructurerLlmCallEnv;
 }
@@ -656,7 +781,8 @@ function rawWorkerMessageDedupKey(message: AgentMessage): string {
   return `${role}:hash:${digest}`;
 }
 
-export function stripLeadingRuntimeNotices(text: string): string {
+export function stripLeadingRuntimeNotices(text: string | undefined): string {
+  if (typeof text !== 'string' || text.length === 0) return '';
   let rest = text;
   for (;;) {
     const trimmedStart = rest.trimStart();
@@ -791,6 +917,200 @@ function buildAnchorAssistantMessage(model: Model<Api>, ackText: string): Assist
   };
 }
 
+interface SessionEvidenceStore {
+  readonly records: EvidenceRecord[];
+  readonly byToolCallId: Map<string, EvidenceRecord>;
+  readonly byId: Map<string, EvidenceRecord>;
+  readonly toolCallArgsById: Map<string, Record<string, unknown>>;
+}
+
+function normalizeEvidenceStepId(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  const match = /^\[?\s*E0*(\d+)\s*\]?$/iu.exec(trimmed);
+  if (!match) return undefined;
+  const num = Number.parseInt(match[1]!, 10);
+  return Number.isSafeInteger(num) && num >= 1 ? `E${num}` : undefined;
+}
+
+function extractToolResultText(message: AgentMessage): string {
+  const rec = message as unknown as Record<string, unknown>;
+  const content = rec.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+      const b = block as Record<string, unknown>;
+      if (b.type === 'text' && typeof b.text === 'string') {
+        parts.push(b.text);
+      }
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+function extractPathHintFromToolArgs(args: Readonly<Record<string, unknown>> | undefined): string | undefined {
+  if (!args) return undefined;
+  for (const key of ['file_path', 'path', 'target_file', 'filePath']) {
+    const val = args[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  if (typeof args.command === 'string' && args.command.trim().length > 0) {
+    const cmd = args.command.trim().replace(/\s+/gu, ' ');
+    return cmd.length > 160 ? `${cmd.slice(0, 157)}...` : cmd;
+  }
+  if (typeof args.pattern === 'string' && args.pattern.trim().length > 0) {
+    return `pattern:${args.pattern.trim().slice(0, 80)}`;
+  }
+  return undefined;
+}
+
+function normalizeWhitespaceLower(text: string): string {
+  return text.replace(/\s+/gu, ' ').trim().toLowerCase();
+}
+
+function extractDistinctIdentifierTokens(text: string): ReadonlySet<string> {
+  const matches = text.toLowerCase().match(/[a-z0-9_]{3,}/gu);
+  return new Set(matches ?? []);
+}
+
+function capVerbatimSnippet(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 80) return text.slice(0, maxChars);
+  const marker = `\n...[truncated ${text.length - maxChars} chars]...\n`;
+  const avail = Math.max(40, maxChars - marker.length);
+  const head = Math.floor(avail * 0.6);
+  const tail = avail - head;
+  return `${text.slice(0, head)}${marker}${text.slice(-tail)}`;
+}
+
+function extractQuotedVerbatimSpan(
+  recordText: string,
+  quotes: readonly string[],
+  maxChars: number,
+): string {
+  const nonEmptyQuotes = quotes.map((q) => q.trim()).filter((q) => q.length > 0);
+  if (nonEmptyQuotes.length === 0) {
+    return capVerbatimSnippet(recordText, maxChars);
+  }
+  const lines = recordText.split(/\r?\n/u);
+  let anchorLine = -1;
+  for (const quote of nonEmptyQuotes) {
+    const firstLineNorm = normalizeWhitespaceLower(quote.split(/\r?\n/u)[0] ?? quote);
+    if (firstLineNorm.length >= 4) {
+      const idx = lines.findIndex((line) => normalizeWhitespaceLower(line).includes(firstLineNorm));
+      if (idx >= 0) {
+        anchorLine = idx;
+        break;
+      }
+    }
+    const tokens = [...extractDistinctIdentifierTokens(quote)];
+    if (tokens.length > 0) {
+      let bestLine = -1;
+      let bestScore = 0;
+      for (let i = 0; i < lines.length; i += 1) {
+        const lowerLine = lines[i]!.toLowerCase();
+        let score = 0;
+        for (const tok of tokens) {
+          if (lowerLine.includes(tok)) score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestLine = i;
+        }
+      }
+      if (bestLine >= 0 && bestScore >= Math.max(1, Math.ceil(tokens.length * 0.4))) {
+        anchorLine = bestLine;
+        break;
+      }
+    }
+  }
+  if (anchorLine < 0) {
+    return capVerbatimSnippet(recordText, maxChars);
+  }
+  // Shrink the +/- line window symmetrically around anchorLine so the cited quote
+  // line is NEVER cut out of the middle when enforcing maxChars.
+  let radius = CITED_QUOTE_WINDOW_LINES;
+  while (radius >= 0) {
+    const start = Math.max(0, anchorLine - radius);
+    const end = Math.min(lines.length, anchorLine + radius + 1);
+    const prefix = start > 0 || end < lines.length ? `[lines ${start + 1}..${end} of ${lines.length}]\n` : '';
+    const candidate = `${prefix}${lines.slice(start, end).join('\n')}`;
+    if (candidate.length <= maxChars) {
+      return candidate;
+    }
+    radius = radius > 8 ? Math.floor(radius / 2) : radius - 1;
+  }
+  const singleLine = lines[anchorLine] ?? '';
+  const prefix = `[line ${anchorLine + 1} of ${lines.length}]\n`;
+  return capVerbatimSnippet(`${prefix}${singleLine}`, maxChars);
+}
+
+function resolveEvidenceBudgetTokens(explicitBudgetTokens?: number): number {
+  let target = explicitBudgetTokens;
+  if (target === undefined) {
+    const envRaw = process.env.NCODE_ADVISOR_EVIDENCE_BUDGET_TOKENS?.trim();
+    if (envRaw) {
+      const parsed = Number.parseInt(envRaw, 10);
+      if (Number.isFinite(parsed) && parsed >= 1_000) {
+        target = parsed;
+      }
+    }
+  }
+  const chosen = target ?? DEFAULT_EVIDENCE_BUDGET_TOKENS;
+  return Math.max(1_000, Math.min(HARD_CAP_EVIDENCE_BUDGET_TOKENS, Math.floor(chosen)));
+}
+
+function formatBeliefLedgerEchoSection(priorLedger: BeliefLedger | undefined): string {
+  if (!priorLedger || priorLedger.hypotheses.length === 0) {
+    return (
+      '## Belief Ledger Requirement (REQUIRED)\n' +
+      'Populate `belief_ledger` with immutable hypothesis IDs (`H1`, `H2`, ...), exact `state` ' +
+      '(`open` | `supported` | `refuted` | `committed`), `basis` (`observed` ONLY when directly ' +
+      'supported by verbatim `[E<n>]` quotes; `inferred` otherwise), verbatim `evidence: [{ step: "E<n>", quote }]`, ' +
+      'and `leading` (the ID of the current leading hypothesis, or `null`).'
+    );
+  }
+  return (
+    '## Prior Belief Ledger (PRESERVE immutable hypothesis IDs; update states/evidence ONLY from observed `[E<n>]` facts)\n' +
+    `\`\`\`json\n${JSON.stringify(priorLedger, null, 2)}\n\`\`\``
+  );
+}
+
+function emitAdvisorLabLog(fields: Record<string, unknown>, event: string): void {
+  log.info(`[advisor-lab] ${event}`, fields);
+  if (process.env.NCODE_ADVISOR_LAB_LOG === '1') {
+    console.error(`[advisor-lab] ${JSON.stringify({ event, ...fields })}`);
+  }
+}
+
+function pendingToRequest(pending: PendingThinkerAdvisorRequest): ThinkerAdvisorRequest {
+  const isBeliefTrigger =
+    pending.triggerKind === 'belief_prune' || pending.triggerKind === 'belief_commit';
+  return {
+    ...(isBeliefTrigger ? { triggerKind: pending.triggerKind } : {}),
+    ...(pending.promotionKind !== undefined ? { promotionKind: pending.promotionKind } : {}),
+    ...(pending.fromStage !== undefined ? { fromStage: pending.fromStage } : {}),
+    ...(pending.toStage !== undefined ? { toStage: pending.toStage } : {}),
+    ...(pending.hypothesisOrPlan !== undefined
+      ? { hypothesisOrPlan: pending.hypothesisOrPlan }
+      : {}),
+    ...(pending.verifiedFacts !== undefined ? { verifiedFacts: pending.verifiedFacts } : {}),
+    ...(pending.failedOrBlocked !== undefined
+      ? { failedOrBlocked: pending.failedOrBlocked }
+      : {}),
+    ...(pending.question !== undefined ? { question: pending.question } : {}),
+    ...(pending.beliefLedger !== undefined ? { beliefLedger: pending.beliefLedger } : {}),
+    ...(pending.priorLeadingId !== undefined ? { priorLeadingId: pending.priorLeadingId } : {}),
+    ...(pending.evidenceRefs !== undefined ? { evidenceRefs: pending.evidenceRefs } : {}),
+    ...(pending.evidenceOrdinal !== undefined ? { evidenceOrdinal: pending.evidenceOrdinal } : {}),
+    ...(pending.decisionKey !== undefined ? { decisionKey: pending.decisionKey } : {}),
+  };
+}
+
 /**
  * Manages durable hidden companion `context-structurer` child sessions.
  * Persists atomic state per main session so stop/restart restores both the
@@ -802,6 +1122,7 @@ export class ContextStructurerSessionManager {
     string,
     { readonly messages: AgentMessage[]; readonly seenKeys: Set<string> }
   >();
+  private readonly evidenceStores = new Map<string, SessionEvidenceStore>();
   private readonly pendingAdvisorRequests = new Map<string, PendingThinkerAdvisorRequest>();
   private readonly stateDir: string;
   private readonly sessionHost?: StructurerSessionLinkHost;
@@ -856,10 +1177,24 @@ export class ContextStructurerSessionManager {
     return join(this.stateDir, sessionHash(mainSessionId), 'structurer-session.json');
   }
 
+  private ensureEvidenceStore(mainSessionId: string): SessionEvidenceStore {
+    let store = this.evidenceStores.get(mainSessionId);
+    if (!store) {
+      store = {
+        records: [],
+        byToolCallId: new Map<string, EvidenceRecord>(),
+        byId: new Map<string, EvidenceRecord>(),
+        toolCallArgsById: new Map<string, Record<string, unknown>>(),
+      };
+      this.evidenceStores.set(mainSessionId, store);
+    }
+    return store;
+  }
+
   /**
    * Accumulates un-rewritten Worker messages chronologically so Advisor (`A4`) can
    * inspect full raw tool outputs & stacktraces without broken telephone even after
-   * Worker context rewrites.
+   * Worker context rewrites, and appends stable monotonic `E1, E2, ...` evidence records.
    */
   observeRawWorkerMessages(mainSessionId: string, messages: readonly AgentMessage[]): void {
     if (messages.length === 0) return;
@@ -868,14 +1203,321 @@ export class ContextStructurerSessionManager {
       stream = { messages: [], seenKeys: new Set<string>() };
       this.rawWorkerStreams.set(mainSessionId, stream);
     }
+    const evidence = this.ensureEvidenceStore(mainSessionId);
+
+    // First pass: register assistant toolCall arguments so preceding calls supply pathHint.
+    for (const msg of messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      if (isSyntheticStructurerMessage(msg)) continue;
+      const rec = msg as unknown as Record<string, unknown>;
+      if (rec.role === 'assistant' && Array.isArray(rec.content)) {
+        for (const part of rec.content) {
+          if (!part || typeof part !== 'object') continue;
+          const p = part as Record<string, unknown>;
+          if (
+            p.type === 'toolCall' &&
+            typeof p.id === 'string' &&
+            p.id.length > 0 &&
+            p.arguments &&
+            typeof p.arguments === 'object' &&
+            !Array.isArray(p.arguments)
+          ) {
+            evidence.toolCallArgsById.set(p.id, p.arguments as Record<string, unknown>);
+          }
+        }
+      }
+    }
+
     for (const msg of messages) {
       if (!msg || typeof msg !== 'object') continue;
       if (isSyntheticStructurerMessage(msg)) continue;
       const key = rawWorkerMessageDedupKey(msg);
-      if (stream.seenKeys.has(key)) continue;
-      stream.seenKeys.add(key);
-      stream.messages.push(msg);
+      if (!stream.seenKeys.has(key)) {
+        stream.seenKeys.add(key);
+        stream.messages.push(msg);
+      }
+
+      const rec = msg as unknown as Record<string, unknown>;
+      if (rec.role === 'toolResult') {
+        const toolName = typeof rec.toolName === 'string' && rec.toolName.trim() ? rec.toolName.trim() : 'tool';
+        if (EVIDENCE_EXCLUDED_TOOLS.has(toolName.toLowerCase())) {
+          continue;
+        }
+        const toolCallId =
+          typeof rec.toolCallId === 'string' && rec.toolCallId.trim().length > 0
+            ? rec.toolCallId.trim()
+            : `synthetic:${key}`;
+        if (evidence.byToolCallId.has(toolCallId)) continue;
+        const ordinal = evidence.records.length + 1;
+        const id = `E${ordinal}`;
+        const args = evidence.toolCallArgsById.get(toolCallId);
+        const pathHint = extractPathHintFromToolArgs(args);
+        const text = extractToolResultText(msg);
+        const timestampMs =
+          typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)
+            ? rec.timestamp
+            : Date.now();
+        const record: EvidenceRecord = {
+          id,
+          ordinal,
+          toolCallId,
+          toolName,
+          ...(pathHint ? { pathHint } : {}),
+          text,
+          isError: rec.isError === true,
+          timestampMs,
+        };
+        evidence.records.push(record);
+        evidence.byToolCallId.set(toolCallId, record);
+        evidence.byId.set(id, record);
+      }
     }
+  }
+
+  /** Alias for `observeRawWorkerMessages`. */
+  recordRawWorkerMessages(mainSessionId: string, messages: readonly AgentMessage[]): void {
+    this.observeRawWorkerMessages(mainSessionId, messages);
+  }
+
+  getEvidenceStore(mainSessionId: string): readonly EvidenceRecord[] {
+    return this.evidenceStores.get(mainSessionId)?.records ?? [];
+  }
+
+  getMaxEvidenceOrdinal(mainSessionId: string): number {
+    const records = this.evidenceStores.get(mainSessionId)?.records;
+    return records && records.length > 0 ? records[records.length - 1]!.ordinal : 0;
+  }
+
+  getEvidenceIdForToolCall(mainSessionId: string, toolCallId: string): string | undefined {
+    if (!toolCallId) return undefined;
+    return this.evidenceStores.get(mainSessionId)?.byToolCallId.get(toolCallId)?.id;
+  }
+
+  /**
+   * Deterministically verifies a cited quote against a primary `E<n>` evidence record.
+   * - `exact`: whitespace-normalized case-insensitive substring match.
+   * - `tokens`: exact match OR >= 75% of distinct 3+ char alphanumeric/identifier tokens appear in `record.text`.
+   */
+  verifyEvidenceQuote(
+    mainSessionId: string,
+    stepId: string,
+    quote: string,
+    mode: 'exact' | 'tokens' = 'tokens',
+  ): EvidenceQuoteVerification {
+    const normalizedId = normalizeEvidenceStepId(stepId);
+    if (!normalizedId) return { found: false, matched: false };
+    const record = this.evidenceStores.get(mainSessionId)?.byId.get(normalizedId);
+    if (!record) return { found: false, matched: false };
+    const normQuote = normalizeWhitespaceLower(quote);
+    if (normQuote.length === 0) {
+      return { found: true, matched: false, record };
+    }
+    const normText = normalizeWhitespaceLower(record.text);
+    if (normText.includes(normQuote)) {
+      return { found: true, matched: true, record };
+    }
+    if (mode === 'exact') {
+      return { found: true, matched: false, record };
+    }
+    const tokens = extractDistinctIdentifierTokens(quote);
+    if (tokens.size === 0) {
+      return { found: true, matched: false, record };
+    }
+    const lowerText = record.text.toLowerCase();
+    let hits = 0;
+    for (const token of tokens) {
+      if (lowerText.includes(token)) hits += 1;
+    }
+    return {
+      found: true,
+      matched: hits / tokens.size >= 0.75,
+      record,
+    };
+  }
+
+  /**
+   * Builds a lean, high-signal evidence packet for M4 within a tunable token budget
+   * (`NCODE_ADVISOR_EVIDENCE_BUDGET_TOKENS`, default 8,000, hard cap 12,000):
+   * - Verbatim genuine user prompt(s)
+   * - Thinker's structured domain artifact (plan / claims / belief ledger / question)
+   * - Pending tool-call arguments/diff (when invoked at a commit barrier)
+   * - Verbatim raw spans for each cited `E<n>` (±30 lines around matched quote or <=2,200 chars)
+   * - Blind-Spot Safety Slot: latest raw tool round (`E<max>`, `E<max-1>` if uncited) PLUS
+   *   any uncited `isError === true` record since `sinceEvidenceOrdinal`.
+   */
+  buildEvidenceBriefPacket(
+    mainSessionId: string,
+    input: EvidenceBriefPacketInput,
+  ): EvidenceBriefPacketResult {
+    if (input.workerMessages && input.workerMessages.length > 0) {
+      this.observeRawWorkerMessages(mainSessionId, input.workerMessages);
+    }
+    const budgetTokens = resolveEvidenceBudgetTokens(input.budgetTokens);
+    const budgetChars = Math.floor(budgetTokens * 3.8);
+    const records = this.getEvidenceStore(mainSessionId);
+    const store = this.evidenceStores.get(mainSessionId);
+    const maxEvidenceOrdinal = records.length > 0 ? records[records.length - 1]!.ordinal : 0;
+
+    // 1. Collect verbatim genuine user prompts
+    const promptsFromRaw: string[] = [];
+    const candidateMessages =
+      this.rawWorkerStreams.get(mainSessionId)?.messages ?? input.workerMessages ?? [];
+    for (const msg of candidateMessages) {
+      const text = extractUserTextFromAgentMessage(msg);
+      if (text) promptsFromRaw.push(text);
+    }
+    const prompts = mergeDistinctStrings(
+      mergeDistinctStrings(this.cache.get(mainSessionId)?.userPrompts, promptsFromRaw),
+      input.originalPrompts?.map((p) => stripLeadingRuntimeNotices(p).trim()).filter(Boolean),
+    );
+
+    const headerSections: string[] = [];
+    if (prompts.length > 0) {
+      const renderedPrompts = prompts.map((p, idx) =>
+        prompts.length === 1 ? p : `${idx + 1}. ${p}`,
+      );
+      headerSections.push(
+        `## User Request (Verbatim)\n${capVerbatimSnippet(renderedPrompts.join('\n\n'), Math.floor(budgetChars * 0.22))}`,
+      );
+    }
+    headerSections.push(
+      `## ${input.artifactTitle}\n${capVerbatimSnippet(input.artifactBody.trim(), Math.floor(budgetChars * 0.28))}`,
+    );
+    if (input.question?.trim()) {
+      headerSections.push(`## Review Question\n${input.question.trim()}`);
+    }
+    if (input.workerDraftText?.trim()) {
+      headerSections.push(
+        `## Worker Draft / Latest Note\n${capVerbatimSnippet(input.workerDraftText.trim(), Math.floor(budgetChars * 0.14))}`,
+      );
+    }
+    if (input.pendingToolCall) {
+      const pathLine = input.pendingToolCall.pathHint
+        ? ` | path=${input.pendingToolCall.pathHint}`
+        : '';
+      headerSections.push(
+        `## Pending Repository Mutation (${input.pendingToolCall.toolName}${pathLine})\n\`\`\`\n${capVerbatimSnippet(input.pendingToolCall.argsText, Math.floor(budgetChars * 0.2))}\n\`\`\``,
+      );
+    }
+
+    // 2. Collect cited E<n> records and quotes
+    const quotesByStepId = new Map<string, string[]>();
+    const citedOrderedIds: string[] = [];
+    const citedSet = new Set<string>();
+    for (const ref of input.citedRefs ?? []) {
+      const normId = normalizeEvidenceStepId(ref.step);
+      if (!normId || !store?.byId.has(normId)) continue;
+      if (!citedSet.has(normId)) {
+        citedSet.add(normId);
+        citedOrderedIds.push(normId);
+      }
+      const list = quotesByStepId.get(normId) ?? [];
+      if (ref.quote.trim().length > 0) list.push(ref.quote.trim());
+      quotesByStepId.set(normId, list);
+    }
+    for (const rawId of input.citedStepIds ?? []) {
+      const normId = normalizeEvidenceStepId(rawId);
+      if (!normId || !store?.byId.has(normId)) continue;
+      if (!citedSet.has(normId)) {
+        citedSet.add(normId);
+        citedOrderedIds.push(normId);
+      }
+    }
+
+    // 3. Collect Blind-Spot Safety Slot records (latest 2 uncited + all uncited errors since sinceEvidenceOrdinal)
+    const sinceOrd = Math.max(0, Math.floor(input.sinceEvidenceOrdinal ?? 0));
+    const blindSpotRecords: EvidenceRecord[] = [];
+    const blindSpotSeen = new Set<string>();
+    const pushBlindSpot = (rec: EvidenceRecord | undefined): void => {
+      if (!rec) return;
+      if (citedSet.has(rec.id) || blindSpotSeen.has(rec.id)) return;
+      blindSpotSeen.add(rec.id);
+      blindSpotRecords.push(rec);
+    };
+    // Uncited error records since last consultation take highest priority in the blind-spot slot!
+    for (const rec of records) {
+      if (rec.isError && rec.ordinal > sinceOrd) {
+        pushBlindSpot(rec);
+      }
+    }
+    // Plus latest raw tool round: E<max> and E<max-1> if uncited
+    if (records.length >= 1) pushBlindSpot(records[records.length - 1]);
+    if (records.length >= 2) pushBlindSpot(records[records.length - 2]);
+
+    const baseText = headerSections.join('\n\n');
+    const remainingForEvidence = Math.max(800, budgetChars - baseText.length - 200);
+    // Reserve up to 35% of evidence space for the blind-spot safety slot whenever blind-spot records exist
+    const blindSpotReserve =
+      blindSpotRecords.length > 0
+        ? Math.min(Math.floor(remainingForEvidence * 0.38), blindSpotRecords.length * (BLIND_SPOT_SNIPPET_MAX_CHARS + 120))
+        : 0;
+    let citedBudget = Math.max(400, remainingForEvidence - blindSpotReserve);
+
+    const citedBlocks: string[] = [];
+    const includedCitedIds: string[] = [];
+    for (let i = 0; i < citedOrderedIds.length; i += 1) {
+      const id = citedOrderedIds[i]!;
+      const rec = store!.byId.get(id)!;
+      const slotsLeft = citedOrderedIds.length - i;
+      const perItemCap = Math.min(
+        CITED_SNIPPET_MAX_CHARS,
+        Math.max(300, Math.floor(citedBudget / slotsLeft) - 100),
+      );
+      if (citedBudget < 160) break;
+      const span = extractQuotedVerbatimSpan(rec.text, quotesByStepId.get(id) ?? [], perItemCap);
+      const pathBit = rec.pathHint ? ` | path=${rec.pathHint}` : '';
+      const block = `### [${rec.id}] tool=${rec.toolName}${pathBit} | err=${rec.isError}\n\`\`\`\n${span}\n\`\`\``;
+      if (block.length > citedBudget && includedCitedIds.length > 0) break;
+      citedBlocks.push(block);
+      includedCitedIds.push(rec.id);
+      citedBudget = Math.max(0, citedBudget - block.length - 2);
+    }
+
+    let blindSpotBudget = Math.max(
+      blindSpotReserve,
+      Math.max(0, remainingForEvidence - citedBlocks.join('\n\n').length - 80),
+    );
+    const blindSpotBlocks: string[] = [];
+    const includedBlindSpotIds: string[] = [];
+    for (let i = 0; i < blindSpotRecords.length; i += 1) {
+      const rec = blindSpotRecords[i]!;
+      const slotsLeft = blindSpotRecords.length - i;
+      const perItemCap = Math.min(
+        BLIND_SPOT_SNIPPET_MAX_CHARS,
+        Math.max(240, Math.floor(blindSpotBudget / slotsLeft) - 100),
+      );
+      if (blindSpotBudget < 140) break;
+      const span = capVerbatimSnippet(rec.text, perItemCap);
+      const pathBit = rec.pathHint ? ` | path=${rec.pathHint}` : '';
+      const reasonTag = rec.isError ? 'uncited-error' : 'latest-round';
+      const block = `### [${rec.id}] (${reasonTag}) tool=${rec.toolName}${pathBit} | err=${rec.isError}\n\`\`\`\n${span}\n\`\`\``;
+      if (block.length > blindSpotBudget && includedBlindSpotIds.length > 0) break;
+      blindSpotBlocks.push(block);
+      includedBlindSpotIds.push(rec.id);
+      blindSpotBudget = Math.max(0, blindSpotBudget - block.length - 2);
+    }
+
+    const sections = [...headerSections];
+    if (citedBlocks.length > 0) {
+      sections.push(`## Cited Primary Evidence (Verbatim)\n\n${citedBlocks.join('\n\n')}`);
+    }
+    if (blindSpotBlocks.length > 0) {
+      sections.push(
+        `## Blind-Spot Safety Slot (Uncited Latest Tool Results & Errors)\n\n${blindSpotBlocks.join('\n\n')}`,
+      );
+    }
+
+    let packetText = sections.join('\n\n');
+    if (packetText.length > budgetChars) {
+      packetText = capVerbatimSnippet(packetText, budgetChars);
+    }
+    return {
+      packetText,
+      citedEvidenceIds: includedCitedIds,
+      blindSpotEvidenceIds: includedBlindSpotIds,
+      maxEvidenceOrdinal,
+      estimatedTokens: Math.ceil(packetText.length / 3.8),
+    };
   }
 
   /**
@@ -913,6 +1555,7 @@ export class ContextStructurerSessionManager {
     this.pendingAdvisorRequests.set(mainSessionId, {
       requestedAtMs: Date.now(),
       flushCount,
+      triggerKind: 'need_advisor',
       ...(rawQuestion.length > 0 ? { question: rawQuestion } : {}),
       consumed: false,
     });
@@ -952,6 +1595,7 @@ export class ContextStructurerSessionManager {
     this.pendingAdvisorRequests.set(mainSessionId, {
       requestedAtMs: Date.now(),
       flushCount,
+      triggerKind: 'promote_level',
       ...(promotionKind !== undefined ? { promotionKind } : {}),
       ...(fromStage !== undefined ? { fromStage } : {}),
       ...(toStage !== undefined ? { toStage } : {}),
@@ -964,8 +1608,154 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Returns and marks consumed the latest pending Thinker advisor request (`promote_level`
-   * or `need_advisor: true`) for `mainSessionId`, or `undefined` if none is pending.
+   * Computes deterministic state transitions across immutable hypothesis IDs in `belief_ledger`:
+   * - Prune transition: prior `leading` existed AND now has `state === 'refuted'`
+   *   (and in strict mode `NCODE_ADVISOR_LEDGER_PRUNE_STRICT !== '0'`, no hypothesis is `'supported'`).
+   * - Commit transition (when enabled): a hypothesis newly entered `state === 'committed'` with
+   *   `basis === 'inferred'`, failed/missing quote verification, or competing `'open'` hypotheses.
+   * Logs `[advisor-lab]` diagnostics and queues a `PendingThinkerAdvisorRequest` unless shadow mode is enabled.
+   */
+  private evaluateAndQueueBeliefLedgerTrigger(input: {
+    readonly mainSessionId: string;
+    readonly priorLedger: BeliefLedger | undefined;
+    readonly nextLedger: BeliefLedger | undefined;
+    readonly flushCount: number;
+    readonly enableCommitTrigger: boolean;
+  }): void {
+    const { mainSessionId, priorLedger, nextLedger, flushCount, enableCommitTrigger } = input;
+    if (!nextLedger) return;
+
+    const priorById = new Map<string, BeliefHypothesis>();
+    for (const h of priorLedger?.hypotheses ?? []) {
+      priorById.set(h.id, h);
+    }
+    const nextById = new Map<string, BeliefHypothesis>();
+    for (const h of nextLedger.hypotheses) {
+      nextById.set(h.id, h);
+    }
+    const maxEvidenceOrdinal = this.getMaxEvidenceOrdinal(mainSessionId);
+    const quoteMode: 'exact' | 'tokens' =
+      process.env.NCODE_ADVISOR_QUOTE_MODE === 'exact' ? 'exact' : 'tokens';
+    const strictPrune = process.env.NCODE_ADVISOR_LEDGER_PRUNE_STRICT !== '0';
+    const shadowMode = process.env.NCODE_ADVISOR_LEDGER_SHADOW === '1';
+
+    // 1. Prune transition on prior leading hypothesis refutation
+    const priorLeadingId = priorLedger?.leading ?? null;
+    if (priorLeadingId) {
+      const updatedLeading = nextById.get(priorLeadingId);
+      const hasSupportedAlternative = nextLedger.hypotheses.some((h) => h.state === 'supported');
+      if (
+        updatedLeading?.state === 'refuted' &&
+        (!strictPrune || !hasSupportedAlternative)
+      ) {
+        const evidenceRefs: EvidenceQuoteRef[] = [
+          ...updatedLeading.evidence,
+          ...nextLedger.hypotheses
+            .filter((h) => h.id !== updatedLeading.id && (h.state === 'open' || h.state === 'supported'))
+            .flatMap((h) => h.evidence),
+        ];
+        const decisionKey = `belief_prune:${priorLeadingId}`;
+        emitAdvisorLabLog(
+          {
+            session_id: mainSessionId,
+            trigger: 'belief_prune',
+            prior_leading: priorLeadingId,
+            refuted_statement: updatedLeading.statement,
+            strict_prune: strictPrune,
+            has_supported_alternative: hasSupportedAlternative,
+            evidence_ordinal: maxEvidenceOrdinal,
+            would_fire: shadowMode,
+            shadow: shadowMode,
+          },
+          shadowMode ? 'belief_ledger_shadow_would_fire' : 'belief_ledger_prune_triggered',
+        );
+        if (!shadowMode) {
+          this.pendingAdvisorRequests.set(mainSessionId, {
+            requestedAtMs: Date.now(),
+            flushCount,
+            triggerKind: 'belief_prune',
+            priorLeadingId,
+            beliefLedger: nextLedger,
+            evidenceRefs,
+            evidenceOrdinal: maxEvidenceOrdinal,
+            decisionKey,
+            hypothesisOrPlan: `Prior leading hypothesis ${priorLeadingId} was refuted: ${updatedLeading.statement}`,
+            question: `Leading hypothesis ${priorLeadingId} ("${updatedLeading.statement}") was refuted by primary evidence. Which remaining root-cause direction or verification check should the agent pursue next?`,
+            consumed: false,
+          });
+        }
+        return;
+      }
+    }
+
+    // 2. Commit transition on newly committed hypothesis with inference, unverified quote, or open competitors
+    const commitEnv = process.env.NCODE_ADVISOR_LEDGER_COMMIT_TRIGGER;
+    const commitTriggerActive =
+      commitEnv === '1' ? true : commitEnv === '0' ? false : enableCommitTrigger;
+    if (!commitTriggerActive) return;
+
+    for (const h of nextLedger.hypotheses) {
+      if (h.state !== 'committed') continue;
+      const priorH = priorById.get(h.id);
+      if (priorH?.state === 'committed') continue;
+      const hasCompetingOpen = nextLedger.hypotheses.some(
+        (other) => other.id !== h.id && other.state === 'open',
+      );
+      const quoteFailed =
+        h.evidence.length === 0 ||
+        h.evidence.some(
+          (ref) => !this.verifyEvidenceQuote(mainSessionId, ref.step, ref.quote, quoteMode).matched,
+        );
+      const reasons: string[] = [];
+      if (h.basis === 'inferred') reasons.push('inferred_basis');
+      if (quoteFailed) reasons.push('unverified_quote');
+      if (hasCompetingOpen) reasons.push('competing_open_hypotheses');
+      if (reasons.length === 0) continue;
+
+      const decisionKey = `belief_commit:${h.id}`;
+      emitAdvisorLabLog(
+        {
+          session_id: mainSessionId,
+          trigger: 'belief_commit',
+          hypothesis_id: h.id,
+          statement: h.statement,
+          reasons,
+          evidence_ordinal: maxEvidenceOrdinal,
+          would_fire: shadowMode,
+          shadow: shadowMode,
+        },
+        shadowMode ? 'belief_ledger_shadow_would_fire' : 'belief_ledger_commit_triggered',
+      );
+      if (!shadowMode) {
+        this.pendingAdvisorRequests.set(mainSessionId, {
+          requestedAtMs: Date.now(),
+          flushCount,
+          triggerKind: 'belief_commit',
+          beliefLedger: nextLedger,
+          evidenceRefs: h.evidence,
+          evidenceOrdinal: maxEvidenceOrdinal,
+          decisionKey,
+          hypothesisOrPlan: `Committed hypothesis ${h.id}: ${h.statement}`,
+          question: `Hypothesis ${h.id} ("${h.statement}") entered committed state (${reasons.join(', ')}). Verify whether the primary evidence supports committing to this explanation or if a counterexample/open hypothesis rules it out.`,
+          consumed: false,
+        });
+      }
+      return;
+    }
+  }
+
+  /**
+   * Peeks at the latest unconsumed pending Thinker advisor request WITHOUT consuming it.
+   */
+  peekPendingAdvisorRequest(mainSessionId: string): ThinkerAdvisorRequest | undefined {
+    const pending = this.pendingAdvisorRequests.get(mainSessionId);
+    if (!pending || pending.consumed) return undefined;
+    return pendingToRequest(pending);
+  }
+
+  /**
+   * Returns and marks consumed the latest pending Thinker advisor request (`promote_level`,
+   * `need_advisor: true`, or `belief_ledger` trigger) for `mainSessionId`, or `undefined` if none is pending.
    */
   consumePendingAdvisorRequest(mainSessionId: string): ThinkerAdvisorRequest | undefined {
     const pending = this.pendingAdvisorRequests.get(mainSessionId);
@@ -974,19 +1764,7 @@ export class ContextStructurerSessionManager {
       ...pending,
       consumed: true,
     });
-    return {
-      ...(pending.promotionKind !== undefined ? { promotionKind: pending.promotionKind } : {}),
-      ...(pending.fromStage !== undefined ? { fromStage: pending.fromStage } : {}),
-      ...(pending.toStage !== undefined ? { toStage: pending.toStage } : {}),
-      ...(pending.hypothesisOrPlan !== undefined
-        ? { hypothesisOrPlan: pending.hypothesisOrPlan }
-        : {}),
-      ...(pending.verifiedFacts !== undefined ? { verifiedFacts: pending.verifiedFacts } : {}),
-      ...(pending.failedOrBlocked !== undefined
-        ? { failedOrBlocked: pending.failedOrBlocked }
-        : {}),
-      ...(pending.question !== undefined ? { question: pending.question } : {}),
-    };
+    return pendingToRequest(pending);
   }
 
   /**
@@ -1000,6 +1778,7 @@ export class ContextStructurerSessionManager {
   clearSession(mainSessionId: string): void {
     this.cache.delete(mainSessionId);
     this.rawWorkerStreams.delete(mainSessionId);
+    this.evidenceStores.delete(mainSessionId);
     this.pendingAdvisorRequests.delete(mainSessionId);
   }
 
@@ -1129,6 +1908,16 @@ export class ContextStructurerSessionManager {
         description: UNIFIED_PROMOTE_LEVEL_SPEC.description,
         parameters: UNIFIED_PROMOTE_LEVEL_SPEC.parameters,
       },
+      {
+        name: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
+        description: UNIFIED_PREPARE_REVIEW_SPEC.description,
+        parameters: UNIFIED_PREPARE_REVIEW_SPEC.parameters,
+      },
+      {
+        name: UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName,
+        description: UNIFIED_CRYSTALLIZE_PLAN_SPEC.description,
+        parameters: UNIFIED_CRYSTALLIZE_PLAN_SPEC.parameters,
+      },
     ];
   }
 
@@ -1156,7 +1945,7 @@ export class ContextStructurerSessionManager {
   private collectVerbatimUserPrompts(
     mainSessionId: string,
     existing: StructurerPersistedState | undefined,
-    originalPrompt: string,
+    originalPrompt: string | undefined,
     inputUserPrompts?: readonly string[],
   ): readonly string[] {
     const rawUserTexts: string[] = [];
@@ -1197,6 +1986,7 @@ export class ContextStructurerSessionManager {
     readonly maxTokens: number;
     readonly effort: StructurerEffort;
     readonly persistPairedToolCalls: boolean;
+    readonly requireBeliefLedger?: boolean;
   }): Promise<StructurerCallResult> {
     const callStream = params.llm.streamFn ?? streamSimple;
     const workingMessages: Message[] = [...params.initialMessages];
@@ -1327,7 +2117,9 @@ export class ContextStructurerSessionManager {
         );
       }
 
-      const validation = validateAndNormalizeStructurerPayload(targetToolName, rawParsed);
+      const validation = validateAndNormalizeStructurerPayload(targetToolName, rawParsed, {
+        ...(params.requireBeliefLedger ? { requireBeliefLedger: true } : {}),
+      });
       if (validation.ok) {
         let nextMessages: Message[];
         if (params.persistPairedToolCalls) {
@@ -1716,6 +2508,9 @@ export class ContextStructurerSessionManager {
     );
 
     const userSections: string[] = [];
+    if (isUnified && input.requireBeliefLedger === true) {
+      userSections.push(formatBeliefLedgerEchoSection(existing?.beliefLedger));
+    }
     if (input.priorDeltaText && input.priorDeltaText.trim().length > 0) {
       userSections.push(`## Prior Un-ingested Activity\n\n${input.priorDeltaText}`);
     }
@@ -1818,6 +2613,7 @@ export class ContextStructurerSessionManager {
       maxTokens: bootstrapMaxTokens,
       effort: input.config.bootstrapEffort,
       persistPairedToolCalls: isUnified,
+      ...(isUnified && input.requireBeliefLedger ? { requireBeliefLedger: true } : {}),
     });
 
     const initialIsNoopEmptyPlan =
@@ -1882,6 +2678,7 @@ export class ContextStructurerSessionManager {
       existing?.doNotRepeat,
       asNonEmptyStrings(parsed.do_not_repeat),
     );
+    const nextBeliefLedger = extractBeliefLedger(parsed) ?? existing?.beliefLedger;
     const usedTokens =
       lastTurnUsedTokens > 0 ? lastTurnUsedTokens : estimateMessageTokens(nextHistory);
 
@@ -1908,6 +2705,7 @@ export class ContextStructurerSessionManager {
       ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
       ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
       ...(doNotRepeat.length > 0 ? { doNotRepeat } : {}),
+      ...(nextBeliefLedger ? { beliefLedger: nextBeliefLedger } : {}),
       ...(userPrompts.length > 0 ? { userPrompts } : {}),
       ...(existing?.turnBlocks && existing.turnBlocks.length > 0
         ? { turnBlocks: existing.turnBlocks }
@@ -1928,7 +2726,17 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
-    this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
+    if (input.requireBeliefLedger) {
+      this.evaluateAndQueueBeliefLedgerTrigger({
+        mainSessionId: input.mainSessionId,
+        priorLedger: existing?.beliefLedger,
+        nextLedger: nextBeliefLedger,
+        flushCount: nextState.flushCount,
+        enableCommitTrigger: input.enableLedgerCommitTrigger !== false,
+      });
+    } else {
+      this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
+    }
     return {
       state: nextState,
       parsed,
@@ -2022,6 +2830,9 @@ export class ContextStructurerSessionManager {
     const deltaMsg: Message = {
       role: 'user',
       content: [
+        ...(isUnified && input.requireBeliefLedger
+          ? [formatBeliefLedgerEchoSection(existing?.beliefLedger)]
+          : []),
         `## Worker Activity Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
         input.isTurnEnd
           ? isUnified
@@ -2054,6 +2865,7 @@ export class ContextStructurerSessionManager {
       maxTokens: isUnified ? UNIFIED_PATCH_MAX_TOKENS : LEGACY_STAGE_MAX_TOKENS,
       effort: input.config.helperEffort,
       persistPairedToolCalls: isUnified,
+      ...(isUnified && input.requireBeliefLedger ? { requireBeliefLedger: true } : {}),
     });
     const {
       calledToolName,
@@ -2078,6 +2890,7 @@ export class ContextStructurerSessionManager {
       existing?.doNotRepeat,
       asNonEmptyStrings(parsed.do_not_repeat),
     );
+    const nextBeliefLedger = extractBeliefLedger(parsed) ?? existing?.beliefLedger;
     const usedTokens =
       lastTurnUsedTokens > 0 ? lastTurnUsedTokens : estimateMessageTokens(nextHistory);
 
@@ -2106,6 +2919,7 @@ export class ContextStructurerSessionManager {
       ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
       ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
       ...(doNotRepeat.length > 0 ? { doNotRepeat } : {}),
+      ...(nextBeliefLedger ? { beliefLedger: nextBeliefLedger } : {}),
       ...(userPrompts.length > 0 ? { userPrompts } : {}),
       ...(existing?.turnBlocks && existing.turnBlocks.length > 0
         ? { turnBlocks: existing.turnBlocks }
@@ -2132,6 +2946,14 @@ export class ContextStructurerSessionManager {
         parsed,
         nextState.flushCount,
       );
+    } else if (input.requireBeliefLedger) {
+      this.evaluateAndQueueBeliefLedgerTrigger({
+        mainSessionId: input.mainSessionId,
+        priorLedger: existing?.beliefLedger,
+        nextLedger: nextBeliefLedger,
+        flushCount: nextState.flushCount,
+        enableCommitTrigger: input.enableLedgerCommitTrigger !== false,
+      });
     } else {
       this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     }
@@ -2223,7 +3045,7 @@ export class ContextStructurerSessionManager {
     const expectedToolName = isUnified ? UNIFIED_FOLD_TURN_SPEC.toolName : spec.toolName;
     const maxTokens = isUnified ? UNIFIED_FOLD_MAX_TOKENS : LEGACY_FLUSH_MAX_TOKENS;
 
-    const invokeStructurerTurn = (messagesForCall: Message[]) =>
+    const invokeStructurerTurn = (messagesForCall: Message[], requireLedgerForTurn = false) =>
       this.callStructurerWithSchemaRepair({
         mainSessionId: input.mainSessionId,
         structurerSessionId,
@@ -2235,6 +3057,7 @@ export class ContextStructurerSessionManager {
         maxTokens,
         effort: input.config.helperEffort,
         persistPairedToolCalls: isUnified,
+        ...(requireLedgerForTurn ? { requireBeliefLedger: true } : {}),
       });
 
     const effectiveTurnIndex = Math.max(
@@ -2308,6 +3131,9 @@ export class ContextStructurerSessionManager {
     const userTurnText =
       historyMessages.length === 0
         ? [
+            ...(isUnified && input.requireBeliefLedger
+              ? [formatBeliefLedgerEchoSection(existing?.beliefLedger)]
+              : []),
             `## Original User Task\n${input.originalPrompt}`,
             `## Mode\n${modeInstruction}`,
             ...(unifiedFoldHint ? [unifiedFoldHint] : []),
@@ -2315,6 +3141,9 @@ export class ContextStructurerSessionManager {
             `## Full Raw Session Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})\n\n${input.deltaText}`,
           ].join('\n\n')
         : [
+            ...(isUnified && input.requireBeliefLedger
+              ? [formatBeliefLedgerEchoSection(existing?.beliefLedger)]
+              : []),
             `## Incremental Delta (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
             `## Mode\n${modeInstruction}`,
             ...(unifiedFoldHint ? [unifiedFoldHint] : []),
@@ -2327,7 +3156,10 @@ export class ContextStructurerSessionManager {
       content: userTurnText,
       timestamp: Date.now(),
     };
-    let leafRes = await invokeStructurerTurn([...historyMessages, deltaMessage]);
+    let leafRes = await invokeStructurerTurn(
+      [...historyMessages, deltaMessage],
+      isUnified && input.requireBeliefLedger === true,
+    );
     if (input.thinkerAdvisorLlm) {
       leafRes = await this.reviewThinkerOutputWithAdvisor({
         mainSessionId: input.mainSessionId,
@@ -2428,6 +3260,7 @@ export class ContextStructurerSessionManager {
     const doNotRepeat = foldedTurnBlock
       ? mergeDistinctStrings(existing?.doNotRepeat, foldedTurnBlock.doNotRepeat)
       : existing?.doNotRepeat;
+    const nextBeliefLedger = extractBeliefLedger(parsed) ?? existing?.beliefLedger;
 
     const inputTokens = foldInputTokens + leafRes.inputTokens;
     const outputTokens = foldOutputTokens + leafRes.outputTokens;
@@ -2499,6 +3332,7 @@ export class ContextStructurerSessionManager {
         ? { openQuestions: existing.openQuestions }
         : {}),
       ...(doNotRepeat && doNotRepeat.length > 0 ? { doNotRepeat } : {}),
+      ...(nextBeliefLedger ? { beliefLedger: nextBeliefLedger } : {}),
       ...(userPrompts.length > 0 ? { userPrompts } : {}),
       ...(nextTurnBlocks && nextTurnBlocks.length > 0 ? { turnBlocks: nextTurnBlocks } : {}),
       blocks: nextBlocks,
@@ -2517,7 +3351,17 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
-    this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
+    if (input.requireBeliefLedger) {
+      this.evaluateAndQueueBeliefLedgerTrigger({
+        mainSessionId: input.mainSessionId,
+        priorLedger: existing?.beliefLedger,
+        nextLedger: nextBeliefLedger,
+        flushCount: nextState.flushCount,
+        enableCommitTrigger: input.enableLedgerCommitTrigger !== false,
+      });
+    } else {
+      this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
+    }
     return {
       state: nextState,
       parsed,
@@ -2525,6 +3369,184 @@ export class ContextStructurerSessionManager {
       inputTokens,
       outputTokens,
       rolledOver,
+    };
+  }
+
+  /**
+   * Builds a compact evidence index of recorded `[E<n>]` tool observations so synchronous
+   * forced Thinker calls (`prepare_review` and `crystallize_plan`) can cite exact `E<n>` IDs
+   * and verbatim quotes even when called before a full background Thinker delta sync.
+   */
+  private formatEvidenceLedgerForThinker(mainSessionId: string, maxTotalChars = 28_000): string {
+    const records = this.getEvidenceStore(mainSessionId);
+    if (records.length === 0) return '(No tool results observed yet.)';
+    const blocks: string[] = [];
+    let remaining = maxTotalChars;
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      const rec = records[i]!;
+      if (remaining < 160) break;
+      const perCap = Math.min(2_400, Math.max(240, remaining - 80));
+      const pathBit = rec.pathHint ? ` | path=${rec.pathHint}` : '';
+      const snippet = capVerbatimSnippet(rec.text, perCap);
+      const block = `### [${rec.id}] tool=${rec.toolName}${pathBit} | err=${rec.isError}\n${snippet}`;
+      blocks.push(block);
+      remaining = Math.max(0, remaining - block.length - 2);
+    }
+    blocks.reverse();
+    return blocks.join('\n\n');
+  }
+
+  /**
+   * Synchronous forced Thinker tool call (`prepare_review`) for Pull-Through Triage (`triage` / `dual`).
+   * Uses the immutable 5-tool companion prefix + warm read-only history prefix (zero disk race)
+   * and ALWAYS forces `{ type: 'tool', name: 'prepare_review' }`.
+   */
+  async prepareReviewProjection(
+    input: StructurerPrepareReviewInput,
+  ): Promise<StructurerPrepareReviewResult> {
+    const startedAt = Date.now();
+    if (input.workerMessages && input.workerMessages.length > 0) {
+      this.observeRawWorkerMessages(input.mainSessionId, input.workerMessages);
+    }
+    const existing = await this.load(input.mainSessionId);
+    const structurerSessionId = await this.resolveStructurerSessionId(
+      existing,
+      input.mainSessionId,
+      input.workspaceDir,
+      input.llm.model,
+    );
+    const historyPrefix: Message[] = existing ? [...existing.messages] : [];
+    const userPrompts = this.collectVerbatimUserPrompts(
+      input.mainSessionId,
+      existing,
+      input.originalPrompt ?? '',
+    );
+
+    const sections: string[] = [];
+    if (historyPrefix.length === 0 && userPrompts.length > 0) {
+      sections.push(`## User Request\n${userPrompts.join('\n\n')}`);
+    }
+    if (existing?.beliefLedger) {
+      sections.push(formatBeliefLedgerEchoSection(existing.beliefLedger));
+    }
+    sections.push(
+      `## Recorded Primary Evidence ([E1..E${this.getMaxEvidenceOrdinal(input.mainSessionId)}])\n${this.formatEvidenceLedgerForThinker(input.mainSessionId)}`,
+    );
+    if (input.workerDraftText?.trim()) {
+      sections.push(
+        `## Worker Draft / Question Before Consulting Advisor\n${capVerbatimSnippet(input.workerDraftText.trim(), 4_000)}`,
+      );
+    }
+    sections.push(
+      'The Worker invoked `advisor()` for review. Call `prepare_review` NOW with:\n' +
+        '- `kind`: `"answer_check"` (verifying a direct factual finding/answer), `"plan_check"` (checking a planned edit/architecture before coding), or `"stuck"` (unresolved error/contradiction/loop).\n' +
+        '- `question`: the exact question to resolve.\n' +
+        '- `claims`: every load-bearing factual claim in the Worker draft/plan. Mark `basis: "observed"` ONLY when directly stated in a primary `[E<n>]` output above and copy a verbatim `quote` from that exact `step: "E<n>"`. Mark `basis: "inferred"` for any extrapolation, assumption, or unverified claim.\n' +
+        '- `gaps`: any unverified edge case, missing file/caller check, failing command, or unresolved requirement (empty array ONLY if nothing remains unverified).',
+    );
+
+    const callResult = await this.callStructurerWithSchemaRepair({
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
+      llm: input.llm,
+      systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+      initialMessages: [
+        ...historyPrefix,
+        { role: 'user', content: sections.join('\n\n'), timestamp: Date.now() },
+      ],
+      tools: [...this.buildUnifiedCompanionTools()],
+      expectedToolName: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
+      allowedToolNames: [UNIFIED_PREPARE_REVIEW_SPEC.toolName],
+      maxTokens: UNIFIED_TRIAGE_MAX_TOKENS,
+      effort: input.config.helperEffort,
+      persistPairedToolCalls: true,
+    });
+
+    const projection = callResult.parsed as unknown as PreparedReviewProjection;
+    return {
+      projection,
+      latencyMs: Date.now() - startedAt,
+      inputTokens: callResult.inputTokens,
+      outputTokens: callResult.outputTokens,
+    };
+  }
+
+  /**
+   * Synchronous forced Thinker tool call (`crystallize_plan`) for Pre-Mutation Commit Gate (`commit_gate` / `dual`).
+   * Uses the immutable 5-tool companion prefix + warm read-only history prefix (zero disk race)
+   * and ALWAYS forces `{ type: 'tool', name: 'crystallize_plan' }`.
+   */
+  async crystallizeCommitPlan(
+    input: StructurerCrystallizePlanInput,
+  ): Promise<StructurerCrystallizePlanResult> {
+    const startedAt = Date.now();
+    if (input.workerMessages && input.workerMessages.length > 0) {
+      this.observeRawWorkerMessages(input.mainSessionId, input.workerMessages);
+    }
+    const existing = await this.load(input.mainSessionId);
+    const structurerSessionId = await this.resolveStructurerSessionId(
+      existing,
+      input.mainSessionId,
+      input.workspaceDir,
+      input.llm.model,
+    );
+    const historyPrefix: Message[] = existing ? [...existing.messages] : [];
+    const userPrompts = this.collectVerbatimUserPrompts(
+      input.mainSessionId,
+      existing,
+      input.originalPrompt ?? '',
+    );
+
+    const pathLine = input.pendingToolCall.pathHint
+      ? ` | path=${input.pendingToolCall.pathHint}`
+      : '';
+    const sections: string[] = [];
+    if (historyPrefix.length === 0 && userPrompts.length > 0) {
+      sections.push(`## User Request\n${userPrompts.join('\n\n')}`);
+    }
+    if (existing?.beliefLedger) {
+      sections.push(formatBeliefLedgerEchoSection(existing.beliefLedger));
+    }
+    sections.push(
+      `## Recorded Primary Evidence ([E1..E${this.getMaxEvidenceOrdinal(input.mainSessionId)}])\n${this.formatEvidenceLedgerForThinker(input.mainSessionId)}`,
+    );
+    sections.push(
+      `## Pending Repository Mutation (${input.pendingToolCall.toolName}${pathLine})\n\`\`\`\n${capVerbatimSnippet(input.pendingToolCall.argsText, 5_000)}\n\`\`\``,
+    );
+    sections.push(
+      'The Worker is about to execute its first repository mutation in this turn. Call `crystallize_plan` NOW with:\n' +
+        '- `root_cause`: concise diagnosis of the root cause or target requirement.\n' +
+        '- `affected_symbols`: exact files, functions, classes, or config keys impacted.\n' +
+        '- `proposed_changes`: concrete edits about to be applied.\n' +
+        '- `invariants`: correctness invariants and edge cases this change must preserve.\n' +
+        '- `evidence`: array of `{ step: "E<n>", quote }` citing verbatim supporting spans from primary evidence above.\n' +
+        '- `unverified`: callers, edge cases, tests, or assumptions NOT yet verified.\n' +
+        '- `question`: one sharp engineering sanity-check question for the senior reviewer.',
+    );
+
+    const callResult = await this.callStructurerWithSchemaRepair({
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
+      llm: input.llm,
+      systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+      initialMessages: [
+        ...historyPrefix,
+        { role: 'user', content: sections.join('\n\n'), timestamp: Date.now() },
+      ],
+      tools: [...this.buildUnifiedCompanionTools()],
+      expectedToolName: UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName,
+      allowedToolNames: [UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName],
+      maxTokens: UNIFIED_CRYSTALLIZE_MAX_TOKENS,
+      effort: input.config.helperEffort,
+      persistPairedToolCalls: true,
+    });
+
+    const plan = callResult.parsed as unknown as CrystallizedCommitPlan;
+    return {
+      plan,
+      latencyMs: Date.now() - startedAt,
+      inputTokens: callResult.inputTokens,
+      outputTokens: callResult.outputTokens,
     };
   }
 

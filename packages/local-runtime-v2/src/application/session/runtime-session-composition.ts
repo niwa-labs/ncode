@@ -69,6 +69,7 @@ import {
   type SessionContextStrategyRegistry,
   type SessionPtcModeRegistry,
   type SystemPromptOverrides,
+  type ThinkerAdvisorBridge,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
@@ -142,6 +143,7 @@ export interface RuntimeSessionCompositionInput {
   readonly getThinkerRawStream?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
   readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
+  readonly getThinkerAdvisorBridge?: () => ThinkerAdvisorBridge | undefined;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
@@ -198,6 +200,9 @@ export function createProductionSessionComposition(
       : {}),
     ...(input.clearPendingAdvisorRequest
       ? { clearPendingAdvisorRequest: input.clearPendingAdvisorRequest }
+      : {}),
+    ...(input.getThinkerAdvisorBridge
+      ? { getThinkerAdvisorBridge: input.getThinkerAdvisorBridge }
       : {}),
     ...(input.sessionAuxiliaryUsage
       ? {

@@ -474,3 +474,24 @@ async def test_sync_client_inside_running_loop_raises_once(fake_env: dict[str, s
 
         gc.collect()
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+async def test_domain_native_advisor_modes_and_evidence_source(fake_env: dict[str, str]) -> None:
+    client = MCode(MCodeOptions(env=fake_env))
+    for mode in ("triage", "commit_gate", "belief_ledger", "dual"):
+        thread = client.start_thread(
+            ThreadOptions(
+                advisor="minimax/MiniMax-M4",
+                advisor_mode=mode,
+                advisor_source="evidence",
+            )
+        )
+        await thread.run("inspect")
+        last_args = calls(fake_env)[-1]["args"]
+        assert f"--advisor-mode={mode}" in last_args
+        assert "--advisor-source=evidence" in last_args
+
+    with pytest.raises(MCodeInvocationError, match="advisor_mode"):
+        client.start_thread(ThreadOptions(advisor_mode="bogus"))  # type: ignore[arg-type]
+    with pytest.raises(MCodeInvocationError, match="advisor_source"):
+        client.start_thread(ThreadOptions(advisor_source="bogus"))  # type: ignore[arg-type]

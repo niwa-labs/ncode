@@ -2,15 +2,46 @@ import { ADVISOR_DEFAULT_COOLDOWN_STEPS } from '@mavis/shared/advisor-call';
 
 export const DEFAULT_ADVISOR_COOLDOWN_STEPS = ADVISOR_DEFAULT_COOLDOWN_STEPS;
 
-export type AdvisorConsultationSource = 'worker_tool' | 'thinker_promotion' | 'proactive_review';
+export type AdvisorConsultationSource =
+  | 'worker_tool'
+  | 'thinker_promotion'
+  | 'proactive_review'
+  | 'triage_escalation'
+  | 'commit_gate'
+  | 'belief_ledger';
+
+export interface AdvisorAcquireOptions {
+  readonly cooldownSteps?: number;
+  readonly currentEvidenceOrdinal?: number;
+  readonly decisionKey?: string;
+}
+
+export interface AdvisorCompletionFacts {
+  readonly evidenceOrdinal?: number;
+  readonly decisionKey?: string;
+  readonly adviceText?: string;
+  readonly verdict?: string;
+}
+
+export interface AdvisorLastConsultationFacts {
+  readonly lastSource?: AdvisorConsultationSource;
+  readonly lastEvidenceOrdinal?: number;
+  readonly lastDecisionKey?: string;
+  readonly lastAdviceText?: string;
+  readonly lastVerdict?: string;
+}
 
 export type AdvisorAcquireResult =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: 'in_flight' | 'cooldown';
+      readonly reason: 'in_flight' | 'cooldown' | 'coverage_duplicate';
       readonly stepsSinceLast?: number;
       readonly lastSource?: AdvisorConsultationSource;
+      readonly lastEvidenceOrdinal?: number;
+      readonly lastDecisionKey?: string;
+      readonly cachedAdvice?: string;
+      readonly lastVerdict?: string;
     };
 
 interface SessionAdvisorCoordinationState {
@@ -19,14 +50,20 @@ interface SessionAdvisorCoordinationState {
   inFlightSource?: AdvisorConsultationSource;
   lastConsultationStep?: number;
   lastConsultationSource?: AdvisorConsultationSource;
+  lastEvidenceOrdinal?: number;
+  lastDecisionKey?: string;
+  lastAdviceText?: string;
+  lastVerdict?: string;
 }
 
 /**
- * Shared per-session anti-duplicate guard coordinating Worker `advisor()` tool calls
- * and Thinker `promote_level` / runtime advisor escalations in `dual` and `thinker_gated` modes.
+ * Shared per-session anti-duplicate guard coordinating Worker `advisor()` tool calls,
+ * pull-through triage escalations, synchronous pre-mutation commit gates, belief-ledger
+ * escalations, and legacy Thinker promotions.
  *
- * Guarantees at most one in-flight consultation per session and enforces a step cooldown
- * across both consultation paths so Worker and Thinker never fire back-to-back duplicate M4 calls.
+ * Guarantees at most one in-flight consultation per session, suppresses coverage duplicates
+ * when no new primary `E<n>` evidence has arrived for the same decision frontier, and
+ * enforces step cooldown only when explicitly configured (`cooldownSteps > 0`).
  */
 export class AdvisorCoordinationGuard {
   private readonly sessions = new Map<string, SessionAdvisorCoordinationState>();
@@ -42,16 +79,39 @@ export class AdvisorCoordinationGuard {
     return this.sessions.get(sessionId)?.stepCount ?? 0;
   }
 
+  getLastConsultationFacts(sessionId: string): AdvisorLastConsultationFacts | undefined {
+    const state = this.sessions.get(sessionId);
+    if (!state) return undefined;
+    return {
+      ...(state.lastConsultationSource !== undefined
+        ? { lastSource: state.lastConsultationSource }
+        : {}),
+      ...(state.lastEvidenceOrdinal !== undefined
+        ? { lastEvidenceOrdinal: state.lastEvidenceOrdinal }
+        : {}),
+      ...(state.lastDecisionKey !== undefined ? { lastDecisionKey: state.lastDecisionKey } : {}),
+      ...(state.lastAdviceText !== undefined ? { lastAdviceText: state.lastAdviceText } : {}),
+      ...(state.lastVerdict !== undefined ? { lastVerdict: state.lastVerdict } : {}),
+    };
+  }
+
   /**
    * Attempts to acquire exclusive permission to run an advisor consultation for `sessionId`.
-   * Rejects when another consultation is already `in_flight` or when fewer than `cooldownSteps`
-   * Worker steps have elapsed since the previous counted consultation.
+   * Rejects when:
+   * 1. Another consultation is already `in_flight`.
+   * 2. Coverage-based semantic dedupe matches: `currentEvidenceOrdinal <= lastEvidenceOrdinal`
+   *    AND (`!decisionKey || decisionKey === lastDecisionKey`).
+   * 3. Explicit `cooldownSteps > 0` has not elapsed since the previous counted consultation.
    */
   tryAcquire(
     sessionId: string,
     source: AdvisorConsultationSource,
-    cooldownSteps: number,
+    cooldownStepsOrOptions: number | AdvisorAcquireOptions = 0,
   ): AdvisorAcquireResult {
+    const options: AdvisorAcquireOptions =
+      typeof cooldownStepsOrOptions === 'number'
+        ? { cooldownSteps: cooldownStepsOrOptions }
+        : cooldownStepsOrOptions;
     const state = this.ensureSession(sessionId);
     if (state.inFlight) {
       return {
@@ -60,7 +120,27 @@ export class AdvisorCoordinationGuard {
         ...(state.inFlightSource ? { lastSource: state.inFlightSource } : {}),
       };
     }
-    const effectiveCooldown = Number.isFinite(cooldownSteps) ? Math.max(0, cooldownSteps) : 0;
+
+    const { currentEvidenceOrdinal, decisionKey } = options;
+    if (
+      state.lastEvidenceOrdinal !== undefined &&
+      currentEvidenceOrdinal !== undefined &&
+      currentEvidenceOrdinal <= state.lastEvidenceOrdinal &&
+      (!decisionKey || decisionKey === state.lastDecisionKey)
+    ) {
+      return {
+        allowed: false,
+        reason: 'coverage_duplicate',
+        ...(state.lastConsultationSource ? { lastSource: state.lastConsultationSource } : {}),
+        lastEvidenceOrdinal: state.lastEvidenceOrdinal,
+        ...(state.lastDecisionKey !== undefined ? { lastDecisionKey: state.lastDecisionKey } : {}),
+        ...(state.lastAdviceText !== undefined ? { cachedAdvice: state.lastAdviceText } : {}),
+        ...(state.lastVerdict !== undefined ? { lastVerdict: state.lastVerdict } : {}),
+      };
+    }
+
+    const rawCooldown = options.cooldownSteps ?? 0;
+    const effectiveCooldown = Number.isFinite(rawCooldown) ? Math.max(0, rawCooldown) : 0;
     if (effectiveCooldown > 0 && state.lastConsultationStep !== undefined) {
       const stepsSinceLast = Math.max(0, state.stepCount - state.lastConsultationStep);
       if (stepsSinceLast < effectiveCooldown) {
@@ -79,15 +159,33 @@ export class AdvisorCoordinationGuard {
 
   /**
    * Releases the in-flight lock for `sessionId` and, when `counted` is true, updates the
-   * cooldown anchor (`lastConsultationStep` and `lastConsultationSource`).
+   * cooldown & coverage dedupe anchors (`lastConsultationStep`, `lastEvidenceOrdinal`,
+   * `lastDecisionKey`, `lastAdviceText`, `lastVerdict`).
    */
-  complete(sessionId: string, source: AdvisorConsultationSource, counted: boolean): void {
+  complete(
+    sessionId: string,
+    source: AdvisorConsultationSource,
+    counted: boolean,
+    facts?: AdvisorCompletionFacts,
+  ): void {
     const state = this.ensureSession(sessionId);
     state.inFlight = false;
     state.inFlightSource = undefined;
     if (counted) {
       state.lastConsultationStep = state.stepCount;
       state.lastConsultationSource = source;
+      if (facts?.evidenceOrdinal !== undefined) {
+        state.lastEvidenceOrdinal = facts.evidenceOrdinal;
+      }
+      if (facts?.decisionKey !== undefined) {
+        state.lastDecisionKey = facts.decisionKey;
+      }
+      if (facts?.adviceText !== undefined) {
+        state.lastAdviceText = facts.adviceText;
+      }
+      if (facts?.verdict !== undefined) {
+        state.lastVerdict = facts.verdict;
+      }
     }
   }
 

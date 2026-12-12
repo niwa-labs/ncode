@@ -93,32 +93,107 @@ export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
  * with real tool-call pairs.
  */
 export type ThinkerPromotionKind = 'stage_gate' | 'dead_end' | 'contradiction';
+export type ClaimBasis = 'observed' | 'inferred';
+export type BeliefHypothesisState = 'open' | 'supported' | 'refuted' | 'committed';
+export type PrepareReviewKind = 'answer_check' | 'plan_check' | 'stuck';
+
+export interface EvidenceQuoteRef {
+  readonly step: string;
+  readonly quote: string;
+}
+
+export interface BeliefHypothesis {
+  readonly id: string;
+  readonly statement: string;
+  readonly state: BeliefHypothesisState;
+  readonly basis: ClaimBasis;
+  readonly evidence: readonly EvidenceQuoteRef[];
+}
+
+export interface BeliefLedger {
+  readonly hypotheses: readonly BeliefHypothesis[];
+  readonly leading: string | null;
+}
+
+export interface PreparedReviewClaim {
+  readonly statement: string;
+  readonly basis: ClaimBasis;
+  readonly evidence: readonly EvidenceQuoteRef[];
+}
+
+export interface PreparedReviewProjection {
+  readonly kind: PrepareReviewKind;
+  readonly question: string;
+  readonly claims: readonly PreparedReviewClaim[];
+  readonly gaps: readonly string[];
+}
+
+export interface CrystallizedCommitPlan {
+  readonly root_cause: string;
+  readonly affected_symbols: readonly string[];
+  readonly proposed_changes: readonly string[];
+  readonly invariants: readonly string[];
+  readonly evidence: readonly EvidenceQuoteRef[];
+  readonly unverified: readonly string[];
+  readonly question: string;
+}
+
+const EvidenceRefSchema = Type.Object({
+  step: Type.String({
+    description: 'Stable evidence record ID such as "E1", "E2", etc. from the worker stream.',
+  }),
+  quote: Type.String({
+    description: 'Short verbatim quote copied directly from that E<n> tool output.',
+  }),
+});
+
+const ClaimBasisSchema = Type.Union([Type.Literal('observed'), Type.Literal('inferred')]);
+
+const BeliefHypothesisStateSchema = Type.Union([
+  Type.Literal('open'),
+  Type.Literal('supported'),
+  Type.Literal('refuted'),
+  Type.Literal('committed'),
+]);
+
+export const BeliefLedgerSchema = Type.Object({
+  hypotheses: Type.Array(
+    Type.Object({
+      id: Type.String({
+        description: 'Immutable hypothesis ID (e.g. "H1", "H2"); preserve prior IDs verbatim.',
+      }),
+      statement: Type.String(),
+      state: BeliefHypothesisStateSchema,
+      basis: ClaimBasisSchema,
+      evidence: Type.Array(EvidenceRefSchema),
+    }),
+  ),
+  leading: Type.Union([Type.String(), Type.Null()]),
+});
 
 export const UNIFIED_COMPANION_SYSTEM_PROMPT =
   'You are the Companion Stage Planner & Context Structurer (L1) running alongside the Worker agent. ' +
-  'You always have THREE stable tools arranged in a strict hierarchy: `patch_work_state`, `fold_turn`, and `promote_level`.\n\n' +
+  'You always have FIVE stable tools registered from Call 0: `patch_work_state`, `fold_turn`, `promote_level`, `prepare_review`, and `crystallize_plan`.\n\n' +
   '1. `patch_work_state` (L1 routine planning & progress updates): Use for initial stage planning, incremental progress tracking, and turn-end stage finalization.\n' +
   '   - If the user request is a greeting, casual chat, simple one-step lookup, or there is no material state change, call `patch_work_state` with `mode: "noop"` (and `stages: []` on initial planning if no plan is needed) — NEVER invent synthetic meta-stages such as "Respond to greeting" or "Await user instructions".\n' +
   '   - When the request involves real work, call `patch_work_state` with `mode: "patch"`, decomposing strictly within the literal scope of the user request into sequential top-level `stages` with boolean child `steps`.\n' +
   '   - CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion ONLY (0..100 in 5% increments; 0 for any unstarted `todo` stage, 100 when done) — NEVER cumulative progress across the whole plan.\n' +
-  '   - Maintain `out_of_scope` guardrails, `verified_facts`, `open_questions`, `do_not_repeat`, and optional `stage_transition` nudge when the Worker completes a stage or drifts out of scope.\n\n' +
+  '   - Maintain `out_of_scope` guardrails, `verified_facts`, `open_questions`, `do_not_repeat`, optional `stage_transition` nudge, and (when requested) `belief_ledger` preserving immutable hypothesis IDs with exact `[E<n>]` evidence quotes.\n\n' +
   '2. `fold_turn` (L1 context folding/compression): Use when asked to fold/compress a turn or work delta into a self-contained structured working-state block for Worker context rewriting.\n' +
   '   - Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, test pass/fail counts, decisions/constraints, `do_not_repeat` dead ends, `open_next` actions, and `must_keep_steps` (2-3 step IDs whose raw output holds load-bearing code or errors needed next).\n' +
-  '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, and `stage_transition` alongside the folded block.\n' +
+  '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, `stage_transition`, and `belief_ledger` alongside the folded block.\n' +
   '   - Keep titles compact and in the same language as the user request.\n\n' +
-  '3. `promote_level` (L1 -> L2 explicit escalation to the Senior Advisor): Call ONLY when allowed on a progress pass AND at least one of these three conditions holds:\n' +
-  '   - `stage_gate`: Worker is crossing a high-stakes stage boundary into code editing / fix implementation or complex final verification where a senior sanity-check prevents rework — explicitly NOT routine read-only exploration when file:line evidence is direct.\n' +
-  '   - `dead_end`: Worker is spinning or failing repeatedly without advancing its current stage.\n' +
-  '   - `contradiction`: Observed evidence contradicts Worker\'s current hypothesis or an explicit user constraint.\n' +
-  '   - Always supply concrete `from_stage`, `hypothesis_or_plan`, grounded `verified_facts`, and a sharp `advisor_question` (plus updated `stages`/`out_of_scope`/`stage_transition` when applicable). NEVER escalate during routine reading, exploration, or steady progress.\n' +
-  '   - On `fold_turn` (or `patch_work_state` when `promote_level` is not offered), optional `need_advisor` (strict default `false`) + `advisor_question` may only be set under the same strict conditions.';
+  '3. `promote_level` (legacy L1 -> L2 escalation): Call ONLY when explicitly offered on a progress pass for a high-stakes `stage_gate`, `dead_end`, or `contradiction`.\n\n' +
+  '4. `prepare_review` (synchronous triage projection): When invoked, decompose the Worker\'s draft/question into atomic `claims` grounded by exact `[E<n>]` step IDs and verbatim `quote`s (`basis: "observed"` ONLY when directly stated in primary evidence; `"inferred"` otherwise) plus concrete `gaps`.\n\n' +
+  '5. `crystallize_plan` (synchronous pre-mutation plan): When invoked before a repository write/edit, crystallize the `root_cause`, `affected_symbols`, `proposed_changes`, `invariants`, verbatim `[E<n>]` `evidence` quotes, `unverified` assumptions/callers/edge cases, and a sharp `question` for the senior reviewer.';
 
 export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
   toolName: 'patch_work_state',
   description:
-    'Initialize or update the working stage plan, per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), verified facts, open questions, do_not_repeat traps, out_of_scope guardrails, and optional stage_transition nudge — or return mode: "noop" when no plan or update is warranted.',
+    'Initialize or update the working stage plan, per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), verified facts, open questions, do_not_repeat traps, out_of_scope guardrails, optional belief_ledger, and optional stage_transition nudge — or return mode: "noop" when no plan or update is warranted.',
   systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
   parameters: Type.Object({
+    belief_ledger: Type.Optional(BeliefLedgerSchema),
     mode: Type.Union([Type.Literal('noop'), Type.Literal('patch')]),
     request_summary: Type.Optional(Type.String()),
     stages: Type.Optional(Type.Array(StageSchema)),
@@ -145,9 +220,10 @@ export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
 export const UNIFIED_FOLD_TURN_SPEC: StructurerToolSpec = {
   toolName: 'fold_turn',
   description:
-    'Fold a turn or work delta into a self-contained per-turn structured working-state block preserving exact file paths, symbols, lines, verified facts, edits applied, decisions/constraints, do_not_repeat dead ends, open_next actions, and must_keep_steps.',
+    'Fold a turn or work delta into a self-contained per-turn structured working-state block preserving exact file paths, symbols, lines, verified facts, edits applied, decisions/constraints, do_not_repeat dead ends, open_next actions, optional belief_ledger, and must_keep_steps.',
   systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
   parameters: Type.Object({
+    belief_ledger: Type.Optional(BeliefLedgerSchema),
     turn_index: Type.Number({
       minimum: 1,
       description: '1-based chronological user turn index covered by this folded block.',
@@ -200,6 +276,45 @@ export const UNIFIED_PROMOTE_LEVEL_SPEC: StructurerToolSpec = {
     verified_facts: Type.Array(Type.String()),
     failed_or_blocked: Type.Optional(Type.Array(Type.String())),
     advisor_question: Type.String(),
+  }),
+};
+
+export const UNIFIED_PREPARE_REVIEW_SPEC: StructurerToolSpec = {
+  toolName: 'prepare_review',
+  description:
+    'Project the Worker draft/question into verifiable claims grounded by verbatim [E<n>] evidence quotes, claim basis (observed vs inferred), and open gaps so the runtime can triage whether a senior reviewer call is needed.',
+  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object({
+    kind: Type.Union([
+      Type.Literal('answer_check'),
+      Type.Literal('plan_check'),
+      Type.Literal('stuck'),
+    ]),
+    question: Type.String(),
+    claims: Type.Array(
+      Type.Object({
+        statement: Type.String(),
+        basis: ClaimBasisSchema,
+        evidence: Type.Array(EvidenceRefSchema),
+      }),
+    ),
+    gaps: Type.Array(Type.String()),
+  }),
+};
+
+export const UNIFIED_CRYSTALLIZE_PLAN_SPEC: StructurerToolSpec = {
+  toolName: 'crystallize_plan',
+  description:
+    'Crystallize the root cause, affected symbols, proposed changes, invariants, verbatim [E<n>] evidence quotes, unverified assumptions, and a sharp review question immediately before a repository mutation.',
+  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object({
+    root_cause: Type.String(),
+    affected_symbols: Type.Array(Type.String()),
+    proposed_changes: Type.Array(Type.String()),
+    invariants: Type.Array(Type.String()),
+    evidence: Type.Array(EvidenceRefSchema),
+    unverified: Type.Array(Type.String()),
+    question: Type.String(),
   }),
 };
 
@@ -737,6 +852,40 @@ export function extractMustKeepSteps(parsed: Readonly<Record<string, unknown>>):
   return asStringArray(parsed.must_keep_steps) ?? [];
 }
 
+export function extractBeliefLedger(parsed: Readonly<Record<string, unknown>>): BeliefLedger | undefined {
+  const raw = parsed.belief_ledger;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.hypotheses)) return undefined;
+  const hypotheses: BeliefHypothesis[] = [];
+  for (const item of obj.hypotheses) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const h = item as Record<string, unknown>;
+    const id = typeof h.id === 'string' ? h.id.trim() : '';
+    const statement = typeof h.statement === 'string' ? h.statement.trim() : '';
+    const state =
+      h.state === 'open' || h.state === 'supported' || h.state === 'refuted' || h.state === 'committed'
+        ? h.state
+        : undefined;
+    const basis = h.basis === 'observed' || h.basis === 'inferred' ? h.basis : undefined;
+    if (!id || !statement || !state || !basis) continue;
+    const evidence: EvidenceQuoteRef[] = [];
+    if (Array.isArray(h.evidence)) {
+      for (const ref of h.evidence) {
+        if (!ref || typeof ref !== 'object' || Array.isArray(ref)) continue;
+        const r = ref as Record<string, unknown>;
+        const step = typeof r.step === 'string' ? r.step.trim() : '';
+        const quote = typeof r.quote === 'string' ? r.quote.trim() : '';
+        if (step && quote) evidence.push({ step, quote });
+      }
+    }
+    hypotheses.push({ id, statement, state, basis, evidence });
+  }
+  const leading =
+    typeof obj.leading === 'string' && obj.leading.trim().length > 0 ? obj.leading.trim() : null;
+  return { hypotheses, leading };
+}
+
 export interface SchemaValidationIssue {
   readonly path: string;
   readonly expected: string;
@@ -1003,6 +1152,7 @@ const STAGE_KEYS = new Set(['id', 'title', 'status', 'progress_pct', 'steps']);
 const INIT_STAGE_PLAN_KEYS = new Set(['request_summary', 'stages', 'out_of_scope']);
 const UPDATE_STAGE_PROGRESS_KEYS = new Set(['stages', 'out_of_scope', 'stage_transition']);
 const PATCH_WORK_STATE_KEYS = new Set([
+  'belief_ledger',
   'mode',
   'request_summary',
   'stages',
@@ -1016,6 +1166,7 @@ const PATCH_WORK_STATE_KEYS = new Set([
 ]);
 const PATCH_WORK_STATE_MODES = new Set(['noop', 'patch']);
 const FOLD_TURN_KEYS = new Set([
+  'belief_ledger',
   'turn_index',
   'title',
   'status',
@@ -1050,6 +1201,99 @@ const PROMOTE_LEVEL_KINDS = new Set<ThinkerPromotionKind>([
   'dead_end',
   'contradiction',
 ]);
+const EVIDENCE_REF_KEYS = new Set(['step', 'quote']);
+const CLAIM_BASES = new Set<ClaimBasis>(['observed', 'inferred']);
+const BELIEF_LEDGER_KEYS = new Set(['hypotheses', 'leading']);
+const BELIEF_HYPOTHESIS_KEYS = new Set(['id', 'statement', 'state', 'basis', 'evidence']);
+const BELIEF_HYPOTHESIS_STATES = new Set<BeliefHypothesisState>([
+  'open',
+  'supported',
+  'refuted',
+  'committed',
+]);
+const PREPARE_REVIEW_KEYS = new Set(['kind', 'question', 'claims', 'gaps']);
+const PREPARE_REVIEW_KINDS = new Set<PrepareReviewKind>(['answer_check', 'plan_check', 'stuck']);
+const PREPARE_REVIEW_CLAIM_KEYS = new Set(['statement', 'basis', 'evidence']);
+const CRYSTALLIZE_PLAN_KEYS = new Set([
+  'root_cause',
+  'affected_symbols',
+  'proposed_changes',
+  'invariants',
+  'evidence',
+  'unverified',
+  'question',
+]);
+
+function validateEvidenceRefArray(
+  rawRefs: unknown,
+  path: string,
+  v: ValidationCollector,
+): EvidenceQuoteRef[] {
+  if (!Array.isArray(rawRefs)) {
+    v.add(path, 'array of { step, quote } evidence references', rawRefs);
+    return [];
+  }
+  const refs: EvidenceQuoteRef[] = [];
+  for (let i = 0; i < rawRefs.length; i += 1) {
+    const rPath = `${path}[${i}]`;
+    const rObj = v.requireObject(rawRefs[i], rPath);
+    if (!rObj) continue;
+    v.checkUnknownKeys(rObj, EVIDENCE_REF_KEYS, rPath);
+    const step = v.requireString(rObj.step, `${rPath}.step`, { checkJsonLeak: false });
+    const quote = v.requireString(rObj.quote, `${rPath}.quote`, { checkJsonLeak: false });
+    if (step !== undefined && quote !== undefined) {
+      refs.push({ step, quote });
+    }
+  }
+  return refs;
+}
+
+function validateBeliefLedger(
+  rawLedger: unknown,
+  path: string,
+  v: ValidationCollector,
+): BeliefLedger | undefined {
+  const lObj = v.requireObject(rawLedger, path);
+  if (!lObj) return undefined;
+  v.checkUnknownKeys(lObj, BELIEF_LEDGER_KEYS, path);
+  const hypotheses: BeliefHypothesis[] = [];
+  if (!Array.isArray(lObj.hypotheses)) {
+    v.add(`${path}.hypotheses`, 'array of hypothesis objects', lObj.hypotheses);
+  } else {
+    for (let i = 0; i < lObj.hypotheses.length; i += 1) {
+      const hPath = `${path}.hypotheses[${i}]`;
+      const hObj = v.requireObject(lObj.hypotheses[i], hPath);
+      if (!hObj) continue;
+      v.checkUnknownKeys(hObj, BELIEF_HYPOTHESIS_KEYS, hPath);
+      const id = v.requireString(hObj.id, `${hPath}.id`, { checkJsonLeak: false });
+      const statement = v.requireString(hObj.statement, `${hPath}.statement`, {
+        checkJsonLeak: false,
+      });
+      const state = v.requireEnum(
+        hObj.state,
+        `${hPath}.state`,
+        BELIEF_HYPOTHESIS_STATES,
+      ) as BeliefHypothesisState | undefined;
+      const basis = v.requireEnum(hObj.basis, `${hPath}.basis`, CLAIM_BASES) as
+        | ClaimBasis
+        | undefined;
+      const evidence = validateEvidenceRefArray(hObj.evidence, `${hPath}.evidence`, v);
+      if (id !== undefined && statement !== undefined && state !== undefined && basis !== undefined) {
+        hypotheses.push({ id, statement, state, basis, evidence });
+      }
+    }
+  }
+  let leading: string | null = null;
+  if (lObj.leading === null || lObj.leading === undefined) {
+    leading = null;
+  } else if (typeof lObj.leading === 'string') {
+    const trimmed = lObj.leading.trim();
+    leading = trimmed.length > 0 ? trimmed : null;
+  } else {
+    v.add(`${path}.leading`, 'string | null', lObj.leading);
+  }
+  return { hypotheses, leading };
+}
 
 function validateStageArray(
   rawStages: unknown,
@@ -1216,9 +1460,14 @@ const FILE_MAP_QUEUE_KEYS = new Set(['step', 'status', 'detail']);
  * and leaked JSON structure inside string fields, emitting a readable error
  * suitable for LLM self-repair.
  */
+export interface StructurerPayloadValidationOptions {
+  readonly requireBeliefLedger?: boolean;
+}
+
 export function validateAndNormalizeStructurerPayload(
   toolName: string,
   rawPayload: unknown,
+  options?: StructurerPayloadValidationOptions,
 ): SchemaValidationResult {
   const v = new ValidationCollector();
   const root = v.requireObject(rawPayload, '$');
@@ -1252,6 +1501,18 @@ export function validateAndNormalizeStructurerPayload(
     };
   } else if (toolName === UNIFIED_PATCH_WORK_STATE_SPEC.toolName) {
     v.checkUnknownKeys(root, PATCH_WORK_STATE_KEYS, '$');
+    const beliefLedger =
+      root.belief_ledger !== undefined && root.belief_ledger !== null
+        ? validateBeliefLedger(root.belief_ledger, '$.belief_ledger', v)
+        : options?.requireBeliefLedger
+          ? (v.add(
+              '$.belief_ledger',
+              '{ hypotheses: [...], leading: string | null }',
+              root.belief_ledger,
+              'required when belief_ledger mode is active',
+            ),
+            undefined)
+          : undefined;
     const mode = v.requireEnum(root.mode, '$.mode', PATCH_WORK_STATE_MODES);
     const requestSummary = v.optionalString(root.request_summary, '$.request_summary', {
       checkJsonLeak: false,
@@ -1284,6 +1545,7 @@ export function validateAndNormalizeStructurerPayload(
       checkJsonLeak: false,
     });
     normalized = {
+      ...(beliefLedger !== undefined ? { belief_ledger: beliefLedger } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(requestSummary !== undefined ? { request_summary: requestSummary } : {}),
       ...(stages !== undefined ? { stages } : {}),
@@ -1303,6 +1565,18 @@ export function validateAndNormalizeStructurerPayload(
     };
   } else if (toolName === UNIFIED_FOLD_TURN_SPEC.toolName) {
     v.checkUnknownKeys(root, FOLD_TURN_KEYS, '$');
+    const beliefLedger =
+      root.belief_ledger !== undefined && root.belief_ledger !== null
+        ? validateBeliefLedger(root.belief_ledger, '$.belief_ledger', v)
+        : options?.requireBeliefLedger
+          ? (v.add(
+              '$.belief_ledger',
+              '{ hypotheses: [...], leading: string | null }',
+              root.belief_ledger,
+              'required when belief_ledger mode is active',
+            ),
+            undefined)
+          : undefined;
     const turnIndexRaw = v.requireNumberInRange(root.turn_index, '$.turn_index', 1, 100_000);
     const title = v.requireString(root.title, '$.title', { checkJsonLeak: false });
     const status = v.requireStatus(root.status, '$.status');
@@ -1352,6 +1626,7 @@ export function validateAndNormalizeStructurerPayload(
       checkJsonLeak: false,
     });
     normalized = {
+      ...(beliefLedger !== undefined ? { belief_ledger: beliefLedger } : {}),
       turn_index: turnIndexRaw !== undefined ? Math.max(1, Math.floor(turnIndexRaw)) : 1,
       title: title ?? '',
       status: status ?? 'in_progress',
@@ -1416,6 +1691,82 @@ export function validateAndNormalizeStructurerPayload(
         ? { failed_or_blocked: failedOrBlocked.filter((s) => s.length > 0) }
         : {}),
       ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
+    };
+  } else if (toolName === UNIFIED_PREPARE_REVIEW_SPEC.toolName) {
+    v.checkUnknownKeys(root, PREPARE_REVIEW_KEYS, '$');
+    const kind = v.requireEnum(root.kind, '$.kind', PREPARE_REVIEW_KINDS) as
+      | PrepareReviewKind
+      | undefined;
+    const question = v.requireString(root.question, '$.question', {
+      nonEmpty: false,
+      checkJsonLeak: false,
+    });
+    const claims: PreparedReviewClaim[] = [];
+    if (!Array.isArray(root.claims)) {
+      v.add('$.claims', 'array of claim objects', root.claims);
+    } else {
+      for (let i = 0; i < root.claims.length; i += 1) {
+        const cPath = `$.claims[${i}]`;
+        const cObj = v.requireObject(root.claims[i], cPath);
+        if (!cObj) continue;
+        v.checkUnknownKeys(cObj, PREPARE_REVIEW_CLAIM_KEYS, cPath);
+        const statement = v.requireString(cObj.statement, `${cPath}.statement`, {
+          checkJsonLeak: false,
+        });
+        const basis = v.requireEnum(cObj.basis, `${cPath}.basis`, CLAIM_BASES) as
+          | ClaimBasis
+          | undefined;
+        const evidence = validateEvidenceRefArray(cObj.evidence, `${cPath}.evidence`, v);
+        if (statement !== undefined && basis !== undefined) {
+          claims.push({ statement, basis, evidence });
+        }
+      }
+    }
+    const gaps = v.requireStringArray(root.gaps, '$.gaps', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    normalized = {
+      ...(kind !== undefined ? { kind } : {}),
+      question: question ?? '',
+      claims,
+      gaps: (gaps ?? []).filter((s) => s.length > 0),
+    };
+  } else if (toolName === UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName) {
+    v.checkUnknownKeys(root, CRYSTALLIZE_PLAN_KEYS, '$');
+    const rootCause = v.requireString(root.root_cause, '$.root_cause', {
+      nonEmpty: false,
+      checkJsonLeak: false,
+    });
+    const affectedSymbols = v.requireStringArray(root.affected_symbols, '$.affected_symbols', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const proposedChanges = v.requireStringArray(root.proposed_changes, '$.proposed_changes', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const invariants = v.requireStringArray(root.invariants, '$.invariants', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const evidence = validateEvidenceRefArray(root.evidence, '$.evidence', v);
+    const unverified = v.requireStringArray(root.unverified, '$.unverified', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const question = v.requireString(root.question, '$.question', {
+      nonEmpty: false,
+      checkJsonLeak: false,
+    });
+    normalized = {
+      root_cause: rootCause ?? '',
+      affected_symbols: (affectedSymbols ?? []).filter((s) => s.length > 0),
+      proposed_changes: (proposedChanges ?? []).filter((s) => s.length > 0),
+      invariants: (invariants ?? []).filter((s) => s.length > 0),
+      evidence,
+      unverified: (unverified ?? []).filter((s) => s.length > 0),
+      question: question ?? '',
     };
   } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.flat_list.toolName) {
     v.checkUnknownKeys(root, FLAT_LIST_KEYS, '$');

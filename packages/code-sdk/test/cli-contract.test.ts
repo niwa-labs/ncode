@@ -352,6 +352,24 @@ describe('ncode exec contract', () => {
       advisorSource: 'brief',
       advisorCooldownSteps: 7,
     });
+    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
+      const domainThread = {
+        cwd: join(dir, 'workspace'),
+        advisor: 'minimax/MiniMax-M4',
+        advisorMode: mode,
+        advisorSource: 'evidence' as const,
+      };
+      validateThreadOptions(domainThread, false);
+      const domainArgs = buildExecArgs({ thread: domainThread, sessionId: null, run: {} });
+      expect(domainArgs).toEqual(
+        expect.arrayContaining([`--advisor-mode=${mode}`, '--advisor-source=evidence']),
+      );
+      const domainInvocation = await parseWithCli(domainArgs, JSON.stringify({ prompt: 'Inspect' }));
+      expect(domainInvocation.contextStrategyPayload).toMatchObject({
+        advisorMode: mode,
+        advisorSource: 'evidence',
+      });
+    }
     validateThreadOptions({ advisorCooldownSteps: 0 }, false);
     expect(() => validateThreadOptions({ advisorCooldownSteps: -1 }, false)).toThrow(
       /advisorCooldownSteps/u,

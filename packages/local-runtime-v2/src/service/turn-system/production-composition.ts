@@ -37,7 +37,7 @@ import {
   type ToolOutputArtifact,
   type ToolOutputArtifactInput,
 } from '@mavis/agent-extension';
-import { withLLMRetry } from '@mavis/agent-core/pi-turn-runner';
+import { composeStreamFn, withLLMRetry } from '@mavis/agent-core/pi-turn-runner';
 import type { IAgentConfig } from '@mavis/protocol';
 import { adaptCanonicalHistory } from './lifecycle/canonical-history.adapter.js';
 import { createHostPtcWiring } from './lifecycle/ptc-session-store-composition.js';
@@ -125,6 +125,7 @@ import {
   type PluginHookSource,
   type MessagesFileApiPatcherLogger,
   type MemorySummaryContextLoader,
+  buildLocalRequestPayloadTransform,
   combineAgentEventObservers,
   createAssetsUploadSyncRecorder,
   createLlmContextOverflowRecovery,
@@ -174,9 +175,19 @@ import {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
   createContextStructurerExtension,
+  resolveContextStructurerConfig,
+  type EvidenceBriefPacketInput,
+  type EvidenceBriefPacketResult,
+  type EvidenceBriefPendingToolCall,
+  type EvidenceQuoteVerification,
+  type EvidenceRecord,
   type SessionContextStrategyRegistry,
+  type StructurerCrystallizePlanResult,
+  type StructurerLlmCallEnv,
+  type StructurerPrepareReviewResult,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
+  type ThinkerAdvisorRequestPeeker,
   type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';
 import { createHostCapabilityRegistry } from './product-tools/host-capability-adapters.js';
@@ -352,6 +363,51 @@ export interface ProductionSessionTitleProductCapabilities<
   readonly preparation: ProductionAgentPreparation;
 }
 
+/**
+ * Unified runtime bridge between the ContextStructurerSessionManager (Thinker) and
+ * the Advisor product layer (`triage`, `commit_gate`, `belief_ledger`, `dual`).
+ */
+export interface ThinkerAdvisorBridge {
+  readonly observeRawWorkerMessages: (
+    sessionId: string,
+    messages: readonly AgentMessage[],
+  ) => void;
+  readonly getRawStream: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
+  readonly getEvidenceStore: (sessionId: string) => readonly EvidenceRecord[];
+  readonly getMaxEvidenceOrdinal: (sessionId: string) => number;
+  readonly verifyEvidenceQuote: (
+    sessionId: string,
+    stepId: string,
+    quote: string,
+    mode?: 'exact' | 'tokens',
+  ) => EvidenceQuoteVerification;
+  readonly buildEvidenceBriefPacket: (
+    sessionId: string,
+    input: EvidenceBriefPacketInput,
+  ) => EvidenceBriefPacketResult;
+  readonly peekPendingAdvisorRequest: ThinkerAdvisorRequestPeeker;
+  readonly consumePendingAdvisorRequest: ThinkerAdvisorRequestConsumer;
+  readonly clearPendingAdvisorRequest: ThinkerAdvisorRequestClearer;
+  readonly runPrepareReview: (input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly workspaceDir?: string;
+    readonly workerMessages?: readonly AgentMessage[];
+    readonly workerDraftText?: string;
+    readonly fallbackModel: Model<Api>;
+    readonly signal?: AbortSignal;
+  }) => Promise<StructurerPrepareReviewResult | undefined>;
+  readonly runCrystallizePlan: (input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly workspaceDir?: string;
+    readonly workerMessages?: readonly AgentMessage[];
+    readonly pendingToolCall: EvidenceBriefPendingToolCall;
+    readonly fallbackModel: Model<Api>;
+    readonly signal?: AbortSignal;
+  }) => Promise<StructurerCrystallizePlanResult | undefined>;
+}
+
 export interface CreateLocalAgentHostOptions<
   TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
 > extends HostPtcOptions {
@@ -399,6 +455,8 @@ export interface CreateLocalAgentHostOptions<
   readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
   /** Exposes Thinker's pending advisor-request clearer (`dual` mode) once the host initializes. */
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
+  /** Exposes the unified Thinker <-> Advisor bridge (`E<n>` evidence store, forced Thinker tools, belief ledger requests). */
+  readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
   /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
@@ -788,6 +846,105 @@ export async function createLocalAgentHost<
   options.onThinkerAdvisorClearerReady?.((sessionId) =>
     contextStructurerManager.clearPendingAdvisorRequest(sessionId),
   );
+  if (options.onThinkerAdvisorBridgeReady) {
+    const bridgeFileApi = createFileApiRuntime({
+      db: options.db,
+      nowMs: options.nowMs ?? Date.now,
+      product: options.product.fileApi,
+    });
+    const resolveSessionThinkerConfig = (sessionId: string, fallbackModelId: string) => {
+      const saved = readDefaultThinkerFromDisk();
+      const savedThinker = saved
+        ? {
+            ...(saved.model ? { model: saved.model } : {}),
+            ...(saved.thinking?.effort ? { effort: saved.thinking.effort } : {}),
+          }
+        : undefined;
+      return resolveContextStructurerConfig(
+        fallbackModelId,
+        process.env,
+        savedThinker,
+        options.sessionContextStrategies?.get(sessionId),
+      );
+    };
+    const bridge: ThinkerAdvisorBridge = {
+      observeRawWorkerMessages: (sessionId, messages) =>
+        contextStructurerManager.observeRawWorkerMessages(sessionId, messages),
+      getRawStream: (sessionId) => contextStructurerManager.getRawStreamForAdvisor(sessionId),
+      getEvidenceStore: (sessionId) => contextStructurerManager.getEvidenceStore(sessionId),
+      getMaxEvidenceOrdinal: (sessionId) =>
+        contextStructurerManager.getMaxEvidenceOrdinal(sessionId),
+      verifyEvidenceQuote: (sessionId, stepId, quote, mode) =>
+        contextStructurerManager.verifyEvidenceQuote(sessionId, stepId, quote, mode),
+      buildEvidenceBriefPacket: (sessionId, input) =>
+        contextStructurerManager.buildEvidenceBriefPacket(sessionId, input),
+      peekPendingAdvisorRequest: (sessionId) =>
+        contextStructurerManager.peekPendingAdvisorRequest(sessionId),
+      consumePendingAdvisorRequest: (sessionId) =>
+        contextStructurerManager.consumePendingAdvisorRequest(sessionId),
+      clearPendingAdvisorRequest: (sessionId) =>
+        contextStructurerManager.clearPendingAdvisorRequest(sessionId),
+      runPrepareReview: async (input) => {
+        try {
+          const config = resolveSessionThinkerConfig(input.sessionId, input.fallbackModel.id);
+          const llm = await resolveBridgeThinkerLlm(options, bridgeFileApi, {
+            sessionId: input.sessionId,
+            ...(config.helperModel ? { modelSpec: config.helperModel } : {}),
+            ...(input.signal ? { signal: input.signal } : {}),
+          });
+          if (!llm) return undefined;
+          return await contextStructurerManager.prepareReviewProjection({
+            mainSessionId: input.sessionId,
+            ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
+            config,
+            ...(input.workerMessages ? { workerMessages: input.workerMessages } : {}),
+            ...(input.workerDraftText ? { workerDraftText: input.workerDraftText } : {}),
+            llm,
+          });
+        } catch (error) {
+          options.product.runner.logger?.warn?.(
+            {
+              sessionId: input.sessionId,
+              turnId: input.turnId,
+              error: describeError(error),
+            },
+            'context-structurer prepare_review bridge call failed',
+          );
+          return undefined;
+        }
+      },
+      runCrystallizePlan: async (input) => {
+        try {
+          const config = resolveSessionThinkerConfig(input.sessionId, input.fallbackModel.id);
+          const llm = await resolveBridgeThinkerLlm(options, bridgeFileApi, {
+            sessionId: input.sessionId,
+            ...(config.helperModel ? { modelSpec: config.helperModel } : {}),
+            ...(input.signal ? { signal: input.signal } : {}),
+          });
+          if (!llm) return undefined;
+          return await contextStructurerManager.crystallizeCommitPlan({
+            mainSessionId: input.sessionId,
+            ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
+            config,
+            ...(input.workerMessages ? { workerMessages: input.workerMessages } : {}),
+            pendingToolCall: input.pendingToolCall,
+            llm,
+          });
+        } catch (error) {
+          options.product.runner.logger?.warn?.(
+            {
+              sessionId: input.sessionId,
+              turnId: input.turnId,
+              error: describeError(error),
+            },
+            'context-structurer crystallize_plan bridge call failed',
+          );
+          return undefined;
+        }
+      },
+    };
+    options.onThinkerAdvisorBridgeReady(bridge);
+  }
   let contextWireRef: TurnContextWire | undefined;
   const compressorRegistry = createRuntimeContextCompressorRegistry({
     wireVerbatimWorker: createWireBarrierCompressorAdapter((sessionId) =>
@@ -1624,6 +1781,94 @@ async function resolveStructurerHelperModel<TAgent extends AgentExecutionSnapsho
       purpose === 'thinker-advisor'
         ? 'thinker-advisor failed to resolve model override; skipping review'
         : 'context-structurer failed to resolve helper model override; falling back to main model',
+    );
+    return undefined;
+  }
+}
+
+async function resolveBridgeThinkerLlm<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  fileApi: ReturnType<typeof createFileApiRuntime>,
+  input: {
+    readonly sessionId: string;
+    readonly modelSpec?: string;
+    readonly signal?: AbortSignal;
+  },
+): Promise<StructurerLlmCallEnv | undefined> {
+  try {
+    const session = await options.sessions.sessions.execution.getExecutionSnapshot(input.sessionId);
+    if (!session) return undefined;
+    const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
+    if (!agent) return undefined;
+
+    const resolveWithSpec = async (modelSpec?: string): Promise<StructurerLlmCallEnv> => {
+      let modelOverride:
+        | { readonly provider_id?: string; readonly model_id: string; readonly frozen: true }
+        | undefined;
+      if (modelSpec && modelSpec.trim()) {
+        const trimmed = modelSpec.trim();
+        const slashIdx = trimmed.indexOf('/');
+        const providerId = slashIdx > 0 ? trimmed.slice(0, slashIdx) : undefined;
+        const modelId = slashIdx > 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+        modelOverride = {
+          ...(providerId ? { provider_id: providerId } : {}),
+          model_id: modelId,
+          frozen: true,
+        };
+      }
+      const agentConfig = await options.preparation.buildAgentConfig({
+        session,
+        agent,
+        ...(modelOverride ? { model: modelOverride } : {}),
+        isSessionFirstTurn: false,
+      });
+      const llm = await options.preparation.resolveModel({
+        sessionId: input.sessionId,
+        turnId: `${input.sessionId}:context-structurer`,
+        agentConfig,
+      });
+      const auxiliaryPayloadTransform = buildLocalRequestPayloadTransform(
+        {
+          agentConfig: { ...agentConfig },
+          llm,
+          sessionId: input.sessionId,
+          signal: input.signal ?? new AbortController().signal,
+        },
+        { fileApi, ...(options.nowMs ? { nowMs: options.nowMs } : {}) },
+      );
+      return {
+        model: llm.model,
+        ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
+        ...(llm.headers ? { headers: llm.headers } : {}),
+        streamFn: composeStreamFn(llm),
+        auxiliaryPayloadTransform,
+        ...(input.signal ? { signal: input.signal } : {}),
+      };
+    };
+
+    if (input.modelSpec && input.modelSpec.trim()) {
+      try {
+        return await resolveWithSpec(input.modelSpec);
+      } catch (error) {
+        options.product.runner.logger?.warn?.(
+          {
+            sessionId: input.sessionId,
+            modelSpec: input.modelSpec,
+            error: describeError(error),
+          },
+          'context-structurer failed to resolve helper model for advisor bridge; falling back to worker model',
+        );
+      }
+    }
+    return await resolveWithSpec(undefined);
+  } catch (error) {
+    options.product.runner.logger?.warn?.(
+      {
+        sessionId: input.sessionId,
+        modelSpec: input.modelSpec,
+        error: describeError(error),
+      },
+      'context-structurer failed to resolve thinker model for advisor bridge',
     );
     return undefined;
   }

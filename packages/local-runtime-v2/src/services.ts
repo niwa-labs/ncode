@@ -259,6 +259,7 @@ import {
   createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   type SessionPtcModeRegistry,
+  type ThinkerAdvisorBridge,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
@@ -370,6 +371,8 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
   /** Binds Thinker's pending advisor-request clearer (`dual` mode) once AgentHost creates the manager. */
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
+  /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
+  readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -669,6 +672,9 @@ export async function createRuntimeServices(
     consume?: ThinkerAdvisorRequestConsumer;
     clear?: ThinkerAdvisorRequestClearer;
   } = {};
+  const thinkerAdvisorBridgeHolder: {
+    bridge?: ThinkerAdvisorBridge;
+  } = {};
   const sessionPtcModes = createSessionPtcModeRegistry({
     store: createSessionPtcModeFileStore(options.dataDir),
   });
@@ -772,6 +778,7 @@ export async function createRuntimeServices(
         thinkerAdvisorRequestHolder.consume?.(sessionId),
       clearPendingAdvisorRequest: (sessionId) =>
         thinkerAdvisorRequestHolder.clear?.(sessionId),
+      getThinkerAdvisorBridge: () => thinkerAdvisorBridgeHolder.bridge,
       sessionPtcModes,
       ...(durableHistory ? { durableHistory } : {}),
     });
@@ -834,6 +841,9 @@ export async function createRuntimeServices(
     },
     onThinkerAdvisorClearerReady: (clearer) => {
       thinkerAdvisorRequestHolder.clear = clearer;
+    },
+    onThinkerAdvisorBridgeReady: (bridge) => {
+      thinkerAdvisorBridgeHolder.bridge = bridge;
     },
     sessionPtcModes,
     sessionPermissionTurnProbe,
@@ -1026,6 +1036,9 @@ export async function createRuntimeServices(
     },
     onThinkerAdvisorClearerReady: (clearer) => {
       thinkerAdvisorRequestHolder.clear = clearer;
+    },
+    onThinkerAdvisorBridgeReady: (bridge) => {
+      thinkerAdvisorBridgeHolder.bridge = bridge;
     },
     sessionPtcModes,
     canvas,
@@ -1404,6 +1417,8 @@ interface RuntimeServiceOwnerInitializationInput
   readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
   /** Binds Thinker's pending advisor-request clearer (`dual` mode) once AgentHost creates the manager. */
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
+  /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
+  readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -1760,6 +1775,9 @@ async function initializeRuntimeTurnSystem(
           : {}),
         ...(input.onThinkerAdvisorClearerReady
           ? { onThinkerAdvisorClearerReady: input.onThinkerAdvisorClearerReady }
+          : {}),
+        ...(input.onThinkerAdvisorBridgeReady
+          ? { onThinkerAdvisorBridgeReady: input.onThinkerAdvisorBridgeReady }
           : {}),
         sessionPtcModes: input.sessionPtcModes,
         ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession

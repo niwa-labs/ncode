@@ -687,4 +687,36 @@ describe('ACP contextMode & stages wiring', () => {
       },
     );
   });
+
+  it('accepts domain-native advisorMode values (triage, commit_gate, belief_ledger, dual) and advisorSource=evidence via ACP _meta and set_config_option', async () => {
+    const harness = createHarness();
+    const client = acp.client({ name: 'test-client' });
+
+    await client.connectWith(createTuiAcpAgent({ runtime: harness.runtime, version: '1.0.0' }), async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+
+      const created = await connection.request(acp.methods.agent.session.new, {
+        cwd: '/workspace',
+        mcpServers: [],
+        _meta: {
+          'ncode/advisorMode': 'triage',
+          'ncode/advisorSource': 'evidence',
+        },
+      });
+      expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('triage');
+      expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('evidence');
+
+      for (const mode of ['commit_gate', 'belief_ledger', 'dual'] as const) {
+        const updated = await connection.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: created.sessionId,
+          configId: 'advisorMode',
+          value: mode,
+        });
+        expect(findConfigOption(updated, 'advisorMode')?.currentValue).toBe(mode);
+      }
+    });
+  });
 });

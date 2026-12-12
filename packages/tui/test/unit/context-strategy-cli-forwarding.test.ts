@@ -340,5 +340,28 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
         advisorCooldownSteps: 7,
       }),
     );
+
+    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
+      await program.parseAsync([
+        'node',
+        'ncode',
+        'exec',
+        '--advisor',
+        'minimax/MiniMax-M4',
+        '--advisor-mode',
+        mode,
+        '--advisor-source',
+        'evidence',
+        'domain-native check',
+      ]);
+      expect(runExec).toHaveBeenCalledWith(
+        'domain-native check',
+        expect.objectContaining({
+          advisor: 'minimax/MiniMax-M4',
+          advisorMode: mode,
+          advisorSource: 'evidence',
+        }),
+      );
+    }
   });
 });

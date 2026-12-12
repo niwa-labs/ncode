@@ -235,7 +235,9 @@ export function resolveContextStructurerConfig(
       ? 'off'
       : rewriteEnabled || defaultActive
         ? 'steer'
-        : CONTEXT_STRUCTURER_DEFAULTS.stages);
+        : sessionOverride?.advisorMode === 'belief_ledger'
+          ? 'track'
+          : CONTEXT_STRUCTURER_DEFAULTS.stages);
 
   const enabled = rewriteEnabled || stages !== 'off';
 

@@ -20,10 +20,13 @@ import type { ResolvedAdvisorModel } from '../../service/model-system/index.js';
 import {
   escapeQuotedTags,
   isFinalResponse,
+  type EvidenceBriefPacketInput,
+  type EvidenceBriefPacketResult,
   type ProductRequestHooks,
   type ProductRequestTurn,
   type ThinkerAdvisorRequest,
   type ThinkerAdvisorRequestConsumer,
+  type ThinkerAdvisorRequestPeeker,
 } from '../../service/turn-system/index.js';
 import {
   buildAdvisorMaterial,
@@ -33,12 +36,17 @@ import {
 } from './advisor-capture.js';
 import {
   DEFAULT_ADVISOR_COOLDOWN_STEPS,
+  type AdvisorConsultationSource,
   type AdvisorCoordinationGuard,
 } from './advisor-coordination.js';
 import { openAdvisorReviewRow, type AdvisorReviewView } from './advisor-review-display.js';
 import {
   ADVISOR_PROMPT_RULES as RULES,
+  EVIDENCE_ADVISOR_SYSTEM_PROMPT,
+  logAdvisorLabEvent,
+  parseAdvisorVerdict,
   runAdvisorConsultation,
+  shouldUseEvidenceAdvisorPrompt,
   type AdvisorConsultationDependencies,
   type AdvisorOutcome,
   type AdvisorSettlement,
@@ -149,21 +157,33 @@ interface AdvisorReviewLogger {
 interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly logger?: AdvisorReviewLogger;
   readonly getThinkerRawStream?: ThinkerRawStreamReader;
+  readonly peekPendingAdvisorRequest?: ThinkerAdvisorRequestPeeker;
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
+  readonly observeRawWorkerMessages?: (
+    sessionId: string,
+    messages: readonly AgentMessage[],
+  ) => void;
+  readonly getMaxEvidenceOrdinal?: (sessionId: string) => number;
+  readonly buildEvidenceBriefPacket?: (
+    sessionId: string,
+    input: EvidenceBriefPacketInput,
+  ) => EvidenceBriefPacketResult | undefined;
   readonly coordinationGuard?: AdvisorCoordinationGuard;
 }
 
-type RuntimeAdvisorReviewMode = 'proactive' | 'thinker_gated' | 'dual';
+type RuntimeAdvisorReviewMode = 'proactive' | 'thinker_gated' | 'belief_ledger' | 'dual';
 
 /**
- * Runtime-triggered advisor review hooks for `proactive`, `thinker_gated`, and `dual` modes:
+ * Runtime-triggered advisor review hooks for `proactive`, `thinker_gated`, `belief_ledger`, and `dual` modes:
  * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
  *   step counter (immune to Thinker `replaceMessages` dropping older messages) plus at most one
  *   pre-delivery final review per turn.
  * - `thinker_gated`: consults the advisor ONLY when the companion Thinker explicitly escalates
  *   (`promote_level` or `need_advisor: true`), forwarding Thinker's structured brief/question.
- * - `dual`: Worker keeps the `advisor` tool AND Thinker may escalate via `promote_level` /
- *   `need_advisor: true`, coordinated through a shared per-session `AdvisorCoordinationGuard`.
+ * - `belief_ledger`: delivers deterministic prune-on-refutation / unverified-commit escalations
+ *   with a lean `evidence` brief packet and Answer-Mode prompt.
+ * - `dual`: coordinates Worker `advisor()` triage, `commit_gate`, and `belief_ledger` escalations
+ *   through a shared per-session `AdvisorCoordinationGuard`.
  */
 export function createAdvisorReviewHooks(
   dependencies: AdvisorReviewDependencies,
@@ -172,7 +192,7 @@ export function createAdvisorReviewHooks(
     const binding = turn.advisor;
     if (!binding) return {};
     const mode = binding.mode ?? (binding.reviewEverySteps !== undefined ? 'proactive' : 'tool');
-    if (mode === 'tool') return {};
+    if (mode === 'tool' || mode === 'triage' || mode === 'commit_gate') return {};
     const every =
       mode === 'proactive'
         ? (binding.reviewEverySteps ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)
@@ -235,6 +255,7 @@ function createAdvisorReviewHook(
 
     let steps: number;
     let thinkerRequest: ThinkerAdvisorRequest | undefined;
+    const hasPeeker = typeof dependencies.peekPendingAdvisorRequest === 'function';
 
     if (mode === 'proactive') {
       const effectiveSteps =
@@ -250,20 +271,48 @@ function createAdvisorReviewHook(
       if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
     } else {
       if (await workClosed(turn)) return undefined;
-      const pending = dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
-      if (!pending) return undefined;
+      // CRITICAL FIX: Peek first (do NOT consume before admitted() and tryAcquire() succeed!).
+      const peeked = hasPeeker
+        ? dependencies.peekPendingAdvisorRequest!(turn.sessionId)
+        : dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
+      if (!peeked) return undefined;
       steps = Math.max(1, history.steps, state.stepsSinceLastReview);
-      thinkerRequest = pending;
+      thinkerRequest = peeked;
       if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
     }
 
-    const guardSource = mode === 'proactive' ? 'proactive_review' : 'thinker_promotion';
+    dependencies.observeRawWorkerMessages?.(turn.sessionId, input.canonicalMessages);
+    const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
+    const guardSource: AdvisorConsultationSource =
+      mode === 'proactive'
+        ? 'proactive_review'
+        : thinkerRequest?.triggerKind === 'belief_prune' ||
+            thinkerRequest?.triggerKind === 'belief_commit' ||
+            mode === 'belief_ledger'
+          ? 'belief_ledger'
+          : 'thinker_promotion';
     const cooldownSteps =
-      mode === 'proactive' ? 0 : (binding.cooldownSteps ?? DEFAULT_ADVISOR_COOLDOWN_STEPS);
+      mode === 'proactive'
+        ? 0
+        : binding.cooldownSteps ??
+          (mode === 'thinker_gated' || currentEvidenceOrdinal === undefined
+            ? DEFAULT_ADVISOR_COOLDOWN_STEPS
+            : 0);
     const guard = dependencies.coordinationGuard;
+    const priorFacts = guard?.getLastConsultationFacts(turn.sessionId);
     if (guard) {
-      const acquired = guard.tryAcquire(turn.sessionId, guardSource, cooldownSteps);
+      const acquired = guard.tryAcquire(turn.sessionId, guardSource, {
+        cooldownSteps,
+        ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
+        ...(thinkerRequest?.decisionKey !== undefined
+          ? { decisionKey: thinkerRequest.decisionKey }
+          : {}),
+      });
       if (!acquired.allowed) {
+        if (hasPeeker && acquired.reason === 'coverage_duplicate') {
+          // Consume only when suppressed as a true coverage duplicate so stale frontier duplicates do not retry.
+          dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
+        }
         dependencies.logger?.info?.(
           {
             session_id: turn.sessionId,
@@ -282,9 +331,16 @@ function createAdvisorReviewHook(
       }
     }
 
+    // Consume pending request ONLY after admitted() and tryAcquire() succeeded!
+    if (mode !== 'proactive' && hasPeeker) {
+      thinkerRequest = dependencies.consumePendingAdvisorRequest?.(turn.sessionId) ?? thinkerRequest;
+    }
+
     let counted = false;
     let settlement!: AdvisorSettlement;
     let durationMs = 0;
+    let verdict: string | undefined;
+    const useEvidencePrompt = shouldUseEvidenceReviewPrompt(binding, thinkerRequest);
     try {
       const row = openAdvisorReviewRow(input, {
         binding,
@@ -293,14 +349,39 @@ function createAdvisorReviewHook(
         ...(dependencies.logger ? { logger: dependencies.logger } : {}),
       });
       await row.start();
+      const material = requestMaterial(
+        input,
+        input.messages,
+        binding,
+        dependencies,
+        thinkerRequest,
+        priorFacts?.lastEvidenceOrdinal,
+      );
       const result = await consult(dependencies, turn, {
         signal: input.signal,
-        material: requestMaterial(input, input.messages, binding, dependencies.getThinkerRawStream),
+        material,
         review: { kind: 'proactive', steps },
+        useEvidencePrompt,
         ...(thinkerRequest ? { thinkerRequest } : {}),
       });
       settlement = result.settlement;
       durationMs = result.durationMs;
+      if (useEvidencePrompt && isAdvice(settlement)) {
+        verdict = parseAdvisorVerdict(settlement.text);
+        logAdvisorLabEvent(
+          dependencies.logger,
+          {
+            session_id: turn.sessionId,
+            turn_id: turn.turnId,
+            mode,
+            trigger_kind: thinkerRequest?.triggerKind ?? 'review',
+            verdict,
+            outcome: settlement.outcome,
+            evidence_ordinal: currentEvidenceOrdinal ?? 0,
+          },
+          'runtime_review_settled',
+        );
+      }
       const settled = settleReview(turn, input, settlement, { steps, timestamp: nowMs() });
       await row.settle({ view: settled.view, settlement, durationMs });
       if (!isStopped(settlement)) {
@@ -312,7 +393,14 @@ function createAdvisorReviewHook(
       state.messages = [...input.messages, settled.message];
       return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
     } finally {
-      guard?.complete(turn.sessionId, guardSource, counted);
+      guard?.complete(turn.sessionId, guardSource, counted, {
+        ...(currentEvidenceOrdinal !== undefined ? { evidenceOrdinal: currentEvidenceOrdinal } : {}),
+        ...(thinkerRequest?.decisionKey !== undefined
+          ? { decisionKey: thinkerRequest.decisionKey }
+          : {}),
+        ...(counted && isAdvice(settlement) ? { adviceText: settlement.text } : {}),
+        ...(verdict !== undefined ? { verdict } : {}),
+      });
     }
   };
 }
@@ -345,6 +433,7 @@ function createFinalReviewHook(
 
     let steps: number;
     let thinkerRequest: ThinkerAdvisorRequest | undefined;
+    const hasPeeker = typeof dependencies.peekPendingAdvisorRequest === 'function';
 
     if (mode === 'proactive') {
       const unreviewedSteps =
@@ -354,19 +443,46 @@ function createFinalReviewHook(
       if (unreviewedSteps < 1 && !history.compacted) return undefined;
       steps = unreviewedSteps + 1;
     } else {
-      const pending = dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
-      if (!pending) return undefined;
+      const peeked = hasPeeker
+        ? dependencies.peekPendingAdvisorRequest!(turn.sessionId)
+        : dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
+      if (!peeked) return undefined;
       steps = Math.max(1, state.stepsSinceLastReview + 1);
-      thinkerRequest = pending;
+      thinkerRequest = peeked;
     }
 
-    const guardSource = mode === 'proactive' ? 'proactive_review' : 'thinker_promotion';
+    const messages = [...(state.messages ?? request.messages), input.message];
+    dependencies.observeRawWorkerMessages?.(turn.sessionId, messages);
+    const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
+    const guardSource: AdvisorConsultationSource =
+      mode === 'proactive'
+        ? 'proactive_review'
+        : thinkerRequest?.triggerKind === 'belief_prune' ||
+            thinkerRequest?.triggerKind === 'belief_commit' ||
+            mode === 'belief_ledger'
+          ? 'belief_ledger'
+          : 'thinker_promotion';
     const cooldownSteps =
-      mode === 'proactive' ? 0 : (binding.cooldownSteps ?? DEFAULT_ADVISOR_COOLDOWN_STEPS);
+      mode === 'proactive'
+        ? 0
+        : binding.cooldownSteps ??
+          (mode === 'thinker_gated' || currentEvidenceOrdinal === undefined
+            ? DEFAULT_ADVISOR_COOLDOWN_STEPS
+            : 0);
     const guard = dependencies.coordinationGuard;
+    const priorFacts = guard?.getLastConsultationFacts(turn.sessionId);
     if (guard) {
-      const acquired = guard.tryAcquire(turn.sessionId, guardSource, cooldownSteps);
+      const acquired = guard.tryAcquire(turn.sessionId, guardSource, {
+        cooldownSteps,
+        ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
+        ...(thinkerRequest?.decisionKey !== undefined
+          ? { decisionKey: thinkerRequest.decisionKey }
+          : {}),
+      });
       if (!acquired.allowed) {
+        if (hasPeeker && acquired.reason === 'coverage_duplicate') {
+          dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
+        }
         dependencies.logger?.info?.(
           {
             session_id: turn.sessionId,
@@ -385,7 +501,14 @@ function createFinalReviewHook(
       }
     }
 
+    if (mode !== 'proactive' && hasPeeker) {
+      thinkerRequest = dependencies.consumePendingAdvisorRequest?.(turn.sessionId) ?? thinkerRequest;
+    }
+
     let counted = false;
+    let finalSettlement: AdvisorSettlement | undefined;
+    let verdict: string | undefined;
+    const useEvidencePrompt = shouldUseEvidenceReviewPrompt(binding, thinkerRequest);
     try {
       const row = openAdvisorReviewRow(request, {
         binding,
@@ -394,14 +517,28 @@ function createFinalReviewHook(
         ...(dependencies.logger ? { logger: dependencies.logger } : {}),
       });
       await row.start();
-      const messages = [...(state.messages ?? request.messages), input.message];
+      const material = requestMaterial(
+        request,
+        messages,
+        binding,
+        dependencies,
+        thinkerRequest,
+        priorFacts?.lastEvidenceOrdinal,
+      );
       const { settlement, durationMs } = await consult(dependencies, turn, {
         signal: input.signal,
-        material: requestMaterial(request, messages, binding, dependencies.getThinkerRawStream),
+        material,
         review: { kind: 'final', steps },
+        useEvidencePrompt,
         ...(thinkerRequest ? { thinkerRequest } : {}),
       });
-      const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
+      finalSettlement = settlement;
+      if (useEvidencePrompt && isAdvice(settlement)) {
+        verdict = parseAdvisorVerdict(settlement.text);
+      }
+      const view = isStopped(settlement)
+        ? stoppedView(settlement.outcome)
+        : reviewView(settlement, useEvidencePrompt);
       await row.settle({ view, settlement, durationMs });
       if (!isStopped(settlement)) {
         counted = true;
@@ -409,14 +546,23 @@ function createFinalReviewHook(
         state.reviewsInTurn += 1;
         state.stepsSinceLastReview = 0;
       }
-      if (view.failed || view.outcome === 'no_concerns') return undefined;
+      if (view.failed || view.outcome === 'no_concerns' || verdict === 'proceed') return undefined;
       return {
         type: 'followUp',
         reason: ADVISOR_REVIEW_CUSTOM_TYPE,
         prompt: reviewContent(finalAdviceText(settlement.text.trim())),
       };
     } finally {
-      guard?.complete(turn.sessionId, guardSource, counted);
+      guard?.complete(turn.sessionId, guardSource, counted, {
+        ...(currentEvidenceOrdinal !== undefined ? { evidenceOrdinal: currentEvidenceOrdinal } : {}),
+        ...(thinkerRequest?.decisionKey !== undefined
+          ? { decisionKey: thinkerRequest.decisionKey }
+          : {}),
+        ...(counted && finalSettlement && isAdvice(finalSettlement)
+          ? { adviceText: finalSettlement.text }
+          : {}),
+        ...(verdict !== undefined ? { verdict } : {}),
+      });
     }
   };
 }
@@ -480,14 +626,18 @@ function stoppedView(outcome: 'steered' | 'cancelled'): AdvisorReviewView {
 }
 
 /** The row of a review whose message reached the main model: the advisor's own words. */
-function reviewView(settlement: AdvisorSettlement): AdvisorReviewView {
+function reviewView(settlement: AdvisorSettlement, useEvidencePrompt = false): AdvisorReviewView {
   if (!isAdvice(settlement)) {
     return { outcome: settlement.outcome, text: settlement.text, failed: true };
   }
   const advice = settlement.text.trim();
-  return isNoConcerns(advice)
-    ? { outcome: 'no_concerns', text: '', failed: false }
-    : { outcome: settlement.outcome, text: fitAdvice(advice), failed: false };
+  if (isNoConcerns(advice)) {
+    return { outcome: 'no_concerns', text: '', failed: false };
+  }
+  if (useEvidencePrompt && parseAdvisorVerdict(advice) === 'proceed') {
+    return { outcome: settlement.outcome, text: fitAdvice(advice), failed: false };
+  }
+  return { outcome: settlement.outcome, text: fitAdvice(advice), failed: false };
 }
 
 /**
@@ -512,18 +662,108 @@ async function workClosed(turn: ProductRequestTurn): Promise<boolean> {
   }
 }
 
-/** What the advisor reads: `messages` (or Thinker's raw stream under A4) projected as the main request `input` was. */
+function shouldUseEvidenceReviewPrompt(
+  binding: ResolvedAdvisorModel,
+  thinkerRequest?: ThinkerAdvisorRequest,
+): boolean {
+  if (binding.source === 'evidence') return true;
+  if (binding.mode === 'belief_ledger') return true;
+  if (
+    thinkerRequest?.triggerKind === 'belief_prune' ||
+    thinkerRequest?.triggerKind === 'belief_commit'
+  ) {
+    return true;
+  }
+  return shouldUseEvidenceAdvisorPrompt(binding);
+}
+
+function shouldBuildEvidenceBriefForReview(
+  binding: ResolvedAdvisorModel,
+  thinkerRequest?: ThinkerAdvisorRequest,
+): boolean {
+  if (binding.source === 'evidence') return true;
+  if (binding.mode === 'belief_ledger') return true;
+  if (
+    thinkerRequest?.triggerKind === 'belief_prune' ||
+    thinkerRequest?.triggerKind === 'belief_commit'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** What the advisor reads: lean evidence brief packet, Thinker's raw stream under A4, or Worker's active messages. */
 function requestMaterial(
   input: PiBeforeLlmCallHookInput,
   messages: readonly AgentMessage[],
   binding: ResolvedAdvisorModel,
-  getThinkerRawStream?: ThinkerRawStreamReader,
+  dependencies: AdvisorReviewDependencies,
+  thinkerRequest?: ThinkerAdvisorRequest,
+  sinceEvidenceOrdinal?: number,
 ): AdvisorCallMaterial {
+  if (
+    dependencies.buildEvidenceBriefPacket &&
+    shouldBuildEvidenceBriefForReview(binding, thinkerRequest)
+  ) {
+    const artifactLines: string[] = [];
+    if (thinkerRequest?.priorLeadingId) {
+      artifactLines.push(`Prior leading hypothesis: ${thinkerRequest.priorLeadingId}`);
+    }
+    if (thinkerRequest?.hypothesisOrPlan) {
+      artifactLines.push(`Summary: ${thinkerRequest.hypothesisOrPlan}`);
+    }
+    if (thinkerRequest?.beliefLedger) {
+      artifactLines.push(
+        `Belief Ledger:\n${JSON.stringify(thinkerRequest.beliefLedger, null, 2)}`,
+      );
+    }
+    if (thinkerRequest?.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) {
+      artifactLines.push(
+        `Verified facts:\n${thinkerRequest.verifiedFacts.map((f) => `- ${f}`).join('\n')}`,
+      );
+    }
+    if (thinkerRequest?.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0) {
+      artifactLines.push(
+        `Failed / blocked:\n${thinkerRequest.failedOrBlocked.map((f) => `- ${f}`).join('\n')}`,
+      );
+    }
+    const artifactTitle =
+      thinkerRequest?.triggerKind === 'belief_prune'
+        ? 'Belief Ledger Prune-on-Refutation Alert'
+        : thinkerRequest?.triggerKind === 'belief_commit'
+          ? 'Belief Ledger Unverified Commit Alert'
+          : 'Advisor Evidence Review Brief';
+    const packet = dependencies.buildEvidenceBriefPacket(input.sessionId, {
+      workerMessages: messages,
+      artifactTitle,
+      artifactBody:
+        artifactLines.join('\n\n') ||
+        'Review the agent progress and primary evidence below.',
+      ...(thinkerRequest?.evidenceRefs && thinkerRequest.evidenceRefs.length > 0
+        ? { citedRefs: thinkerRequest.evidenceRefs }
+        : {}),
+      ...(sinceEvidenceOrdinal !== undefined ? { sinceEvidenceOrdinal } : {}),
+      ...(thinkerRequest?.question ? { question: thinkerRequest.question } : {}),
+    });
+    if (packet && packet.packetText.trim()) {
+      return buildAdvisorMaterial({
+        systemPrompt: input.systemPrompt ?? '',
+        messages,
+        model: input.model,
+        tools: input.tools ?? [],
+        binding,
+        evidencePacketText: packet.packetText,
+      });
+    }
+  }
+
   const sourceMessages = resolveAdvisorSourceMessages({
     sessionId: input.sessionId,
     workerMessages: messages,
     binding,
-    ...(getThinkerRawStream ? { getThinkerRawStream } : {}),
+    ...(dependencies.getThinkerRawStream
+      ? { getThinkerRawStream: dependencies.getThinkerRawStream }
+      : {}),
   });
   return buildAdvisorMaterial({
     systemPrompt: input.systemPrompt ?? '',
@@ -593,6 +833,7 @@ async function consult(
     readonly signal: AbortSignal | undefined;
     readonly material: AdvisorCallMaterial;
     readonly review: { readonly kind: keyof typeof REVIEW_NOTES; readonly steps: number };
+    readonly useEvidencePrompt?: boolean;
     readonly thinkerRequest?: ThinkerAdvisorRequest;
   },
 ): ReturnType<typeof runAdvisorConsultation> {
@@ -605,7 +846,7 @@ async function consult(
       scope: turn,
       material: request.material,
       signal,
-      systemPrompt: reviewSystemPrompt,
+      systemPrompt: request.useEvidencePrompt ? EVIDENCE_ADVISOR_SYSTEM_PROMPT : reviewSystemPrompt,
       closingNote: buildReviewClosingNote(request.review.kind, request.thinkerRequest),
       review: request.review,
     });

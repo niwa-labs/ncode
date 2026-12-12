@@ -31,7 +31,10 @@ export interface AdvisorConfig {
    * runtime hands the conversation to the advisor itself and puts the advice into the conversation.
    * `thinker_gated` offers no tool: the runtime consults the advisor only when the companion Thinker
    * explicitly escalates (`promote_level` or `need_advisor: true`).
-   * `dual` offers the `advisor` tool AND allows Thinker escalation, coordinated by a shared per-session cooldown guard.
+   * `triage` routes Worker `advisor` tool calls through a forced Thinker `prepare_review` check first.
+   * `commit_gate` runs a synchronous pre-mutation `crystallize_plan` + advisor barrier on the first repo edit.
+   * `belief_ledger` tracks a typed hypothesis ledger in Thinker and escalates deterministically on refutation/unverified commit.
+   * `dual` combines domain-native `triage`, `commit_gate`, and `belief_ledger` under a shared coverage guard.
    */
   mode?: AdvisorMode;
   /** Assistant steps between two proactive reviews; read only in `proactive` mode. */
@@ -44,12 +47,20 @@ export interface AdvisorConfig {
    * - `worker`: always use Worker's active (possibly compressed/rewritten) messages.
    * - `thinker_raw`: prefer Thinker's raw chronological Worker transcript (falling back to Worker if absent).
    * - `brief`: ultra-lean payload (original task + Thinker structured state + last 6 visible messages).
+   * - `evidence`: lean structured brief backed by verbatim cited `E<n>` evidence spans + blind-spot safety slot.
    */
   source?: AdvisorSource;
 }
 
-export type AdvisorMode = 'tool' | 'proactive' | 'thinker_gated' | 'dual';
-export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'brief';
+export type AdvisorMode =
+  | 'tool'
+  | 'proactive'
+  | 'thinker_gated'
+  | 'triage'
+  | 'commit_gate'
+  | 'belief_ledger'
+  | 'dual';
+export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'brief' | 'evidence';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
 export {
@@ -97,11 +108,25 @@ function parseAdvisorConfig(raw: unknown): AdvisorConfig {
 }
 
 export function isAdvisorMode(value: unknown): value is AdvisorMode {
-  return value === 'tool' || value === 'proactive' || value === 'thinker_gated' || value === 'dual';
+  return (
+    value === 'tool' ||
+    value === 'proactive' ||
+    value === 'thinker_gated' ||
+    value === 'triage' ||
+    value === 'commit_gate' ||
+    value === 'belief_ledger' ||
+    value === 'dual'
+  );
 }
 
 export function isAdvisorSource(value: unknown): value is AdvisorSource {
-  return value === 'auto' || value === 'worker' || value === 'thinker_raw' || value === 'brief';
+  return (
+    value === 'auto' ||
+    value === 'worker' ||
+    value === 'thinker_raw' ||
+    value === 'brief' ||
+    value === 'evidence'
+  );
 }
 
 /**
@@ -138,7 +163,7 @@ export function parseAdvisorRemotePolicy(
     record.default_review_every_steps ?? record.defaultReviewEverySteps;
   if (defaultMode !== undefined && !isAdvisorMode(defaultMode)) {
     warn(
-      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", "thinker_gated", or "dual"; ignoring it`,
+      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", "thinker_gated", "triage", "commit_gate", "belief_ledger", or "dual"; ignoring it`,
     );
   }
   if (

@@ -501,13 +501,16 @@ function advisorModeOption(
     id: ACP_CONFIG_ADVISOR_MODE,
     name: 'Advisor mode',
     description:
-      'Advisor consultation mode for this session: off, tool, thinker_gated, dual, or proactive',
+      'Advisor consultation mode for this session: off, tool, triage, commit_gate, belief_ledger, dual, thinker_gated, or proactive',
     currentValue: current,
     options: [
       { value: 'off', name: 'Off' },
       { value: 'tool', name: 'Tool (on-demand)' },
+      { value: 'triage', name: 'Triage (pull-through)' },
+      { value: 'commit_gate', name: 'Commit gate (pre-mutation)' },
+      { value: 'belief_ledger', name: 'Belief ledger (prune-on-refutation)' },
+      { value: 'dual', name: 'Dual (Triage + Commit gate + Ledger)' },
       { value: 'thinker_gated', name: 'Thinker-gated' },
-      { value: 'dual', name: 'Dual (Worker + Thinker)' },
       { value: 'proactive', name: 'Proactive' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
@@ -523,13 +526,14 @@ function advisorSourceOption(
     id: ACP_CONFIG_ADVISOR_SOURCE,
     name: 'Advisor source',
     description:
-      'Conversation stream inspected by the Advisor: auto, thinker_raw, worker, or brief',
+      'Conversation stream inspected by the Advisor: auto, thinker_raw, worker, brief, or evidence',
     currentValue: current,
     options: [
       { value: 'auto', name: 'Auto' },
       { value: 'thinker_raw', name: 'Thinker raw stream' },
       { value: 'worker', name: 'Worker stream' },
       { value: 'brief', name: 'Brief (lean summary + tail)' },
+      { value: 'evidence', name: 'Evidence (verbatim cited E<n> packet)' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };

@@ -12,15 +12,22 @@ import {
 import { readAdvisorToolBinding } from '../../service/turn-system/index.js';
 import { LocalAgentPreparationService } from '../../service/turn-system/agent-host/preparation/local-agent-preparation-service.js';
 import {
+  ADVISOR_SYSTEM_PROMPT_GUIDANCE,
   AdvisorCaptureStore,
   DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE,
   buildAdvisorMaterial,
   createAdvisorExtension,
   resolveAdvisorSourceMessages,
 } from './advisor-capture.js';
+import { createAdvisorCommitGateExtension } from './advisor-commit-gate.js';
 import { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
-import { createAdvisorTool, runAdvisorConsultation } from './advisor-tool.js';
+import {
+  EVIDENCE_ADVISOR_SYSTEM_PROMPT,
+  createAdvisorTool,
+  parseAdvisorVerdict,
+  runAdvisorConsultation,
+} from './advisor-tool.js';
 import { createAgentRuntime } from '@mavis/agent-runtime';
 
 function fakeModel(id = 'MiniMax-M3.1-Flash', provider = 'minimax'): Model<Api> {
@@ -897,8 +904,44 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
       sendsUserMessage: true,
     });
     expect(toolAssembly.systemPromptPrefix).toContain('Call advisor BEFORE substantive work');
-    expect(dualAssembly.systemPromptPrefix).toBe(DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE);
-    expect(dualAssembly.systemPromptPrefix).toContain('Do NOT call advisor during routine');
+    // Under domain-native triage, `dual` defaults to upstream ADVISOR_SYSTEM_PROMPT_GUIDANCE and supports calm via env.
+    expect(dualAssembly.systemPromptPrefix).toBe(ADVISOR_SYSTEM_PROMPT_GUIDANCE);
+    const prevDualPrompt = process.env.NCODE_ADVISOR_DUAL_PROMPT;
+    const prevTriagePrompt = process.env.NCODE_ADVISOR_TRIAGE_PROMPT;
+    process.env.NCODE_ADVISOR_DUAL_PROMPT = 'calm';
+    process.env.NCODE_ADVISOR_TRIAGE_PROMPT = 'calm';
+    try {
+      const calmDualAssembly = await runtime.assembleTurn({
+        sessionId: 'sess-prompt-dual-calm',
+        turnId: 't1',
+        agentName: 'mavis',
+        workspaceDir: '/tmp',
+        agentConfig: { advisor: dualBinding },
+        model: {},
+        history: [],
+        userInput: { text: 'Inspect' },
+        sendsUserMessage: true,
+      });
+      const calmTriageAssembly = await runtime.assembleTurn({
+        sessionId: 'sess-prompt-triage-calm',
+        turnId: 't1',
+        agentName: 'mavis',
+        workspaceDir: '/tmp',
+        agentConfig: { advisor: { ...dualBinding, mode: 'triage' } },
+        model: {},
+        history: [],
+        userInput: { text: 'Inspect' },
+        sendsUserMessage: true,
+      });
+      expect(calmDualAssembly.systemPromptPrefix).toBe(DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE);
+      expect(calmDualAssembly.systemPromptPrefix).toContain('Do NOT call advisor during routine');
+      expect(calmTriageAssembly.systemPromptPrefix).toBe(DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE);
+    } finally {
+      if (prevDualPrompt === undefined) delete process.env.NCODE_ADVISOR_DUAL_PROMPT;
+      else process.env.NCODE_ADVISOR_DUAL_PROMPT = prevDualPrompt;
+      if (prevTriagePrompt === undefined) delete process.env.NCODE_ADVISOR_TRIAGE_PROMPT;
+      else process.env.NCODE_ADVISOR_TRIAGE_PROMPT = prevTriagePrompt;
+    }
 
     // 2. Shared AdvisorCoordinationGuard anti-duplicate checks across Worker advisor() and Thinker promote_level
     const guard = new AdvisorCoordinationGuard();
@@ -1262,5 +1305,642 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     });
     expect(dualAutoMaterial.compactPayload).toBe(true);
     expect(dualAutoMaterial.briefPayload).toBeUndefined();
+  });
+
+  it('parses Answer-Mode verdicts and enforces coverage-based semantic dedupe on AdvisorCoordinationGuard', () => {
+    expect(parseAdvisorVerdict('VERDICT: proceed\nAll invariants covered.')).toBe('proceed');
+    expect(parseAdvisorVerdict('**VERDICT: revise**\nFix lock order in queue.ts:42.')).toBe('revise');
+    expect(parseAdvisorVerdict('  VERDICT: wrong_track\nWrong module.')).toBe('wrong_track');
+    expect(parseAdvisorVerdict('Looks good to me')).toBe('unknown');
+
+    const guard = new AdvisorCoordinationGuard();
+    expect(
+      guard.tryAcquire('sess-cov', 'worker_tool', {
+        cooldownSteps: 0,
+        currentEvidenceOrdinal: 4,
+        decisionKey: 'triage',
+      }),
+    ).toEqual({ allowed: true });
+    guard.complete('sess-cov', 'worker_tool', true, {
+      evidenceOrdinal: 4,
+      decisionKey: 'triage',
+      adviceText: 'VERDICT: proceed\nLock order verified.',
+      verdict: 'proceed',
+    });
+
+    // Same evidence ordinal & same (or omitted) decisionKey -> coverage_duplicate with cachedAdvice!
+    expect(
+      guard.tryAcquire('sess-cov', 'commit_gate', {
+        cooldownSteps: 0,
+        currentEvidenceOrdinal: 4,
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: 'coverage_duplicate',
+      lastSource: 'worker_tool',
+      lastEvidenceOrdinal: 4,
+      lastDecisionKey: 'triage',
+      lastVerdict: 'proceed',
+      cachedAdvice: 'VERDICT: proceed\nLock order verified.',
+    });
+
+    // New evidence ordinal (5 > 4) -> allowed even with cooldownSteps: 0!
+    expect(
+      guard.tryAcquire('sess-cov', 'commit_gate', {
+        cooldownSteps: 0,
+        currentEvidenceOrdinal: 5,
+      }),
+    ).toEqual({ allowed: true });
+  });
+
+  it('Mode A (triage): returns 0-token grounding receipt for verified observed answer_check, escalates inferred/stuck/failed-quote/gaps to M4 with evidence brief, and never clears pending Thinker requests before tryAcquire succeeds', async () => {
+    const structurer = new ContextStructurerSessionManager({ stateDir: '/tmp/nonexistent-triage' });
+    const sessionId = 'sess-mode-triage';
+    const u1 = { id: 'u1', role: 'user', content: 'What is MAX_WORKERS in pool.ts?', timestamp: 1 } as unknown as AgentMessage;
+    const a1 = {
+      id: 'a1',
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      stopReason: 'toolUse',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: 'toolCall', id: 'tc-pool', name: 'read', arguments: { file_path: 'src/pool.ts' } }],
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    const t1 = {
+      id: 't1',
+      role: 'toolResult',
+      toolCallId: 'tc-pool',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'export const MAX_WORKERS = 16;' }],
+      timestamp: 3,
+    } as unknown as AgentMessage;
+    structurer.recordRawWorkerMessages(sessionId, [u1, a1, t1]);
+
+    const m4Calls: Array<{ systemPrompt: string; userContent: string }> = [];
+    const resolveModel = async () => ({
+      agentConfig: {},
+      llm: {
+        model: fakeModel('MiniMax-M4'),
+        streamFn: ((_m: unknown, ctx: { systemPrompt?: string; messages: Array<{ role?: string; content?: unknown }> }) => {
+          const sys = ctx.systemPrompt ?? String(ctx.messages.find((m) => m.role === 'system')?.content ?? '');
+          const usr = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '');
+          m4Calls.push({ systemPrompt: sys, userContent: usr });
+          const reply: AssistantMessage = {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'VERDICT: revise\nVerify pool.ts:16 worker cap under burst.\nCHECK: rg MAX_WORKERS src/' }],
+            api: 'anthropic-messages',
+            provider: 'minimax',
+            model: 'MiniMax-M4',
+            usage: {
+              input: 200,
+              output: 30,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 230,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'stop',
+            timestamp: Date.now(),
+          };
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => reply,
+          };
+        }) as never,
+      } as never,
+    });
+
+    const guard = new AdvisorCoordinationGuard();
+    const captures = new AdvisorCaptureStore();
+    const clearSpy = vi.fn();
+    let nextProjection: {
+      kind: 'answer_check' | 'plan_check' | 'stuck';
+      question: string;
+      claims: Array<{ statement: string; basis: 'observed' | 'inferred'; evidence: Array<{ step: string; quote: string }> }>;
+      gaps: string[];
+    } = {
+      kind: 'answer_check',
+      question: 'Confirm MAX_WORKERS is 16.',
+      claims: [
+        {
+          statement: 'MAX_WORKERS is 16 in src/pool.ts',
+          basis: 'observed',
+          evidence: [{ step: 'E1', quote: 'export const MAX_WORKERS = 16;' }],
+        },
+      ],
+      gaps: [],
+    };
+
+    const triageBinding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'triage',
+      source: 'evidence',
+      cooldownSteps: 0,
+    };
+
+    const advisorTool = createAdvisorTool({
+      captures,
+      coordinationGuard: guard,
+      clearPendingAdvisorRequest: clearSpy,
+      observeRawWorkerMessages: (id, msgs) => structurer.recordRawWorkerMessages(id, msgs),
+      getMaxEvidenceOrdinal: (id) => structurer.getMaxEvidenceOrdinal(id),
+      verifyEvidenceQuote: (id, step, quote, mode) => structurer.verifyEvidenceQuote(id, step, quote, mode),
+      buildEvidenceBriefPacket: (id, input) => structurer.buildEvidenceBriefPacket(id, input),
+      runThinkerPrepareReview: async () => ({
+        projection: nextProjection,
+        latencyMs: 12,
+        inputTokens: 80,
+        outputTokens: 30,
+      }),
+      resolveModel,
+      buildPayloadTransform: () => undefined,
+    });
+
+    const invokeTriage = async (
+      callId: string,
+      messages: AgentMessage[] = [u1, a1, t1],
+      bindingOverride: ResolvedAdvisorModel = triageBinding,
+    ) => {
+      captures.observePrepared({
+        sessionId,
+        turnId: 'turn-1',
+        systemPrompt: 'sys',
+        messages,
+        model: fakeModel(),
+        tools: [],
+      } as never);
+      captures.captureCall({
+        sessionId,
+        turnId: 'turn-1',
+        toolCallId: callId,
+        assistantMessage: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'MAX_WORKERS is 16.' },
+            { type: 'toolCall', id: callId, name: 'advisor', arguments: {} },
+          ],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'MiniMax-M3.1-Flash',
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        },
+        binding: bindingOverride,
+      });
+      return await advisorTool.impl.execute({ sessionId, turnId: 'turn-1', toolCallId: callId } as never, {});
+    };
+
+    // 1. Verified observed answer_check with zero gaps -> 0-token grounding receipt, ZERO M4 calls!
+    const receipt = await invokeTriage('triage-1');
+    expect(receipt.isError).toBeUndefined();
+    expect(receipt.text).toContain('VERDICT: proceed');
+    expect(receipt.text).toContain('E1');
+    expect(receipt.details).toMatchObject({
+      outcome: 'triage_grounded',
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+    expect(m4Calls).toHaveLength(0);
+
+    // 2. Fabricated quote / inferred claim / gaps -> escalates to M4 with evidence packet & Answer-Mode prompt!
+    nextProjection = {
+      kind: 'answer_check',
+      question: 'Is burst cap handled?',
+      claims: [
+        {
+          statement: 'Burst cap defaults to 32',
+          basis: 'observed',
+          evidence: [{ step: 'E1', quote: 'export const BURST_CAP = 32;' }], // fabricated quote!
+        },
+      ],
+      gaps: ['Did not check burst handler'],
+    };
+    const dualEvidenceBinding: ResolvedAdvisorModel = { ...triageBinding, mode: 'dual' };
+    const escalated = await invokeTriage('triage-2', [u1, a1, t1], dualEvidenceBinding);
+    expect(escalated.isError).toBeUndefined();
+    expect(escalated.text).toContain('VERDICT: revise');
+    expect(m4Calls).toHaveLength(1);
+    expect(m4Calls[0]?.systemPrompt).toBe(EVIDENCE_ADVISOR_SYSTEM_PROMPT);
+    expect(m4Calls[0]?.userContent).toContain('export const MAX_WORKERS = 16;');
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+
+    // 3. CRITICAL FIX: when guard rejects acquire (e.g. coverage_duplicate), clearPendingAdvisorRequest MUST NOT be called!
+    clearSpy.mockClear();
+    const blocked = await invokeTriage('triage-3', [u1, a1, t1], dualEvidenceBinding);
+    expect(blocked.details).toMatchObject({
+      outcome: 'suppressed',
+      reason: 'coverage_duplicate',
+    });
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(m4Calls).toHaveLength(1);
+  });
+
+  it('Mode B (commit_gate): ignores read-only tools and external /tmp scratch writes, gates first workspace edit with crystallize_plan + M4, blocks once on revise and allows retry, and dedupes via coverage ordinal', async () => {
+    const structurer = new ContextStructurerSessionManager({ stateDir: '/tmp/nonexistent-commit-gate' });
+    const guard = new AdvisorCoordinationGuard();
+    const sessionId = 'sess-commit-gate';
+    const workspaceDir = '/tmp/ncode-ws-project';
+
+    const u1 = { id: 'u1', role: 'user', content: 'Fix race in src/lock.ts', timestamp: 1 } as unknown as AgentMessage;
+    const a1 = {
+      id: 'a1',
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      stopReason: 'toolUse',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: 'toolCall', id: 'tc-r1', name: 'read', arguments: { file_path: 'src/lock.ts' } }],
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    const t1 = {
+      id: 't1',
+      role: 'toolResult',
+      toolCallId: 'tc-r1',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'let locked = false;\nexport function acquire() { locked = true; }' }],
+      timestamp: 3,
+    } as unknown as AgentMessage;
+    structurer.recordRawWorkerMessages(sessionId, [u1, a1, t1]);
+
+    const commitBinding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'commit_gate',
+      source: 'evidence',
+      cooldownSteps: 0,
+    };
+
+    let m4VerdictText = 'VERDICT: revise\nCheck re-entrant acquire in src/lock.ts.\nCHECK: rg acquire src/';
+    const m4Calls: Array<{ systemPrompt: string; userContent: string }> = [];
+    const crystallizeSpy = vi.fn(async () => ({
+      plan: {
+        root_cause: 'Non-atomic acquire flag',
+        affected_symbols: ['acquire'],
+        proposed_changes: ['Guard acquire with queue'],
+        invariants: ['Single owner at a time'],
+        evidence: [{ step: 'E1', quote: 'export function acquire() { locked = true; }' }],
+        unverified: ['Re-entrancy callers'],
+        question: 'Can acquire be called re-entrantly?',
+      },
+      latencyMs: 15,
+      inputTokens: 100,
+      outputTokens: 45,
+    }));
+
+    const ext = createAdvisorCommitGateExtension({
+      coordinationGuard: guard,
+      observeRawWorkerMessages: (id, msgs) => structurer.recordRawWorkerMessages(id, msgs),
+      getMaxEvidenceOrdinal: (id) => structurer.getMaxEvidenceOrdinal(id),
+      verifyEvidenceQuote: (id, step, quote, mode) => structurer.verifyEvidenceQuote(id, step, quote, mode),
+      buildEvidenceBriefPacket: (id, input) => structurer.buildEvidenceBriefPacket(id, input),
+      runThinkerCrystallizePlan: crystallizeSpy,
+      resolveModel: async () => ({
+        agentConfig: {},
+        llm: {
+          model: fakeModel('MiniMax-M4'),
+          streamFn: ((_m: unknown, ctx: { systemPrompt?: string; messages: Array<{ role?: string; content?: unknown }> }) => {
+            const sys = ctx.systemPrompt ?? String(ctx.messages.find((m) => m.role === 'system')?.content ?? '');
+            const usr = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '');
+            m4Calls.push({ systemPrompt: sys, userContent: usr });
+            const reply: AssistantMessage = {
+              role: 'assistant',
+              content: [{ type: 'text', text: m4VerdictText }],
+              api: 'anthropic-messages',
+              provider: 'minimax',
+              model: 'MiniMax-M4',
+              usage: { input: 220, output: 35, cacheRead: 0, cacheWrite: 0, totalTokens: 255, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: 'stop',
+              timestamp: Date.now(),
+            };
+            return {
+              async *[Symbol.asyncIterator]() {},
+              result: async () => reply,
+            };
+          }) as never,
+        } as never,
+      }),
+      buildPayloadTransform: () => undefined,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+
+    const hooks = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>();
+    await ext.init({
+      on: (event: string, fn: (...args: unknown[]) => Promise<unknown> | unknown) => {
+        hooks.set(event, fn);
+      },
+    } as never);
+
+    const turnCtx = {
+      sessionId,
+      turnId: 'turn-1',
+      workspaceDir,
+      agentConfig: { advisor: commitBinding },
+      history: [u1, a1, t1],
+    };
+    await hooks.get('on_llm_call_prepared')?.(
+      {
+        sessionId,
+        turnId: 'turn-1',
+        systemPrompt: 'sys',
+        messages: [u1, a1, t1],
+        model: fakeModel(),
+        tools: [],
+      },
+      turnCtx,
+    );
+
+    // 1. Read-only tool does NOT trigger
+    expect(
+      await hooks.get('before_tool_call')?.(
+        { toolCall: { id: 'c-read', name: 'read', arguments: { file_path: 'src/lock.ts' } } },
+        undefined,
+        turnCtx,
+      ),
+    ).toBeUndefined();
+    expect(crystallizeSpy).not.toHaveBeenCalled();
+
+    // 2. External scratch write (/tmp/repro.py outside workspaceDir) does NOT trigger
+    expect(
+      await hooks.get('before_tool_call')?.(
+        { toolCall: { id: 'c-tmp', name: 'write', arguments: { file_path: '/tmp/repro.py', content: 'print(1)' } } },
+        undefined,
+        turnCtx,
+      ),
+    ).toBeUndefined();
+    expect(crystallizeSpy).not.toHaveBeenCalled();
+
+    // 3. First workspace edit (even though workspaceDir is under /tmp/!) DOES trigger crystallize_plan + M4 and blocks on revise!
+    const blocked = await hooks.get('before_tool_call')?.(
+      {
+        toolCall: {
+          id: 'c-edit-1',
+          name: 'edit',
+          arguments: { file_path: `${workspaceDir}/src/lock.ts`, old_string: 'locked = true', new_string: 'locked = !locked' },
+        },
+      },
+      undefined,
+      turnCtx,
+    );
+    expect(crystallizeSpy).toHaveBeenCalledTimes(1);
+    expect(m4Calls).toHaveLength(1);
+    expect(m4Calls[0]?.systemPrompt).toBe(EVIDENCE_ADVISOR_SYSTEM_PROMPT);
+    expect(m4Calls[0]?.userContent).toContain('Pending Repository Mutation');
+    expect(blocked).toMatchObject({
+      block: true,
+      reason: expect.stringContaining('VERDICT: revise'),
+    });
+
+    // 4. Worker's revised retry in the same turn proceeds immediately without infinite blocking (maxPerTurn=1)!
+    const retry = await hooks.get('before_tool_call')?.(
+      {
+        toolCall: {
+          id: 'c-edit-2',
+          name: 'edit',
+          arguments: { file_path: 'src/lock.ts', old_string: 'locked = true', new_string: 'if (!locked) locked = true' },
+        },
+      },
+      undefined,
+      turnCtx,
+    );
+    expect(retry).toBeUndefined();
+    expect(m4Calls).toHaveLength(1);
+
+    // 5. Next turn with SAME evidence ordinal E1 -> coverage dedupe skips commit_gate at 0 tokens!
+    const turn2Ctx = { ...turnCtx, turnId: 'turn-2' };
+    m4VerdictText = 'VERDICT: proceed\nLooks good.';
+    const deduped = await hooks.get('before_tool_call')?.(
+      {
+        toolCall: {
+          id: 'c-edit-3',
+          name: 'edit',
+          arguments: { file_path: 'src/lock.ts', old_string: 'a', new_string: 'b' },
+        },
+      },
+      undefined,
+      turn2Ctx,
+    );
+    expect(deduped).toBeUndefined();
+    expect(m4Calls).toHaveLength(1); // Coverage dedupe avoided duplicate M4 call!
+  });
+
+  it('Mode C (belief_ledger) & advisor-review early-consume fix: peeks before admitted/tryAcquire, preserves request across cooldown/unadmitted steps, delivers belief_prune with evidence brief, and does not loop on VERDICT: proceed', async () => {
+    const structurer = new ContextStructurerSessionManager({ stateDir: '/tmp/nonexistent-belief-review' });
+    const guard = new AdvisorCoordinationGuard();
+    const sessionId = 'sess-belief-review';
+    const u1 = { id: 'u1', role: 'user', content: 'Fix timeout in client.ts', timestamp: 1 } as unknown as AgentMessage;
+    const a1 = {
+      id: 'a1',
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      stopReason: 'toolUse',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: 'toolCall', id: 'tc-cl1', name: 'read', arguments: { file_path: 'src/client.ts' } }],
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    const t1 = {
+      id: 't1',
+      role: 'toolResult',
+      toolCallId: 'tc-cl1',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'const timeoutMs = 5000; // socket idle timeout' }],
+      timestamp: 3,
+    } as unknown as AgentMessage;
+    structurer.recordRawWorkerMessages(sessionId, [u1, a1, t1]);
+
+    // Queue a belief_prune request directly via manager queue slot
+    let pending:
+      | {
+          readonly triggerKind: 'belief_prune';
+          readonly reason: string;
+          readonly question: string;
+          readonly priorLeadingId: string;
+          readonly nextLeadingId: string | null;
+          readonly evidenceRefs: readonly { readonly step: string; readonly quote: string }[];
+          readonly createdAtMs: number;
+          readonly flushCount: number;
+        }
+      | undefined = {
+      triggerKind: 'belief_prune',
+      reason: 'Prior leading hypothesis H1 was refuted with no supported replacement.',
+      question: 'Which alternative hypothesis explains the timeout?',
+      priorLeadingId: 'H1',
+      nextLeadingId: null,
+      evidenceRefs: [{ step: 'E1', quote: 'const timeoutMs = 5000; // socket idle timeout' }],
+      createdAtMs: Date.now(),
+      flushCount: 1,
+    };
+
+    const m4Calls: Array<{ systemPrompt: string; userContent: string }> = [];
+    let nextAdvice = 'VERDICT: revise\nCheck DNS timeout separate from socket idle timeout.\nCHECK: rg timeoutMs src/';
+    const reviewHooks = createAdvisorReviewHooks({
+      coordinationGuard: guard,
+      peekPendingAdvisorRequest: () => pending,
+      consumePendingAdvisorRequest: () => {
+        const cur = pending;
+        pending = undefined;
+        return cur;
+      },
+      observeRawWorkerMessages: (id, msgs) => structurer.recordRawWorkerMessages(id, msgs),
+      getMaxEvidenceOrdinal: (id) => structurer.getMaxEvidenceOrdinal(id),
+      buildEvidenceBriefPacket: (id, input) => structurer.buildEvidenceBriefPacket(id, input),
+      resolveModel: async () => ({
+        agentConfig: {},
+        llm: {
+          model: fakeModel('MiniMax-M4'),
+          streamFn: ((_m: unknown, ctx: { systemPrompt?: string; messages: Array<{ role?: string; content?: unknown }> }) => {
+            const sys = ctx.systemPrompt ?? String(ctx.messages.find((m) => m.role === 'system')?.content ?? '');
+            const usr = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '');
+            m4Calls.push({ systemPrompt: sys, userContent: usr });
+            const reply: AssistantMessage = {
+              role: 'assistant',
+              content: [{ type: 'text', text: nextAdvice }],
+              api: 'anthropic-messages',
+              provider: 'minimax',
+              model: 'MiniMax-M4',
+              usage: { input: 180, output: 25, cacheRead: 0, cacheWrite: 0, totalTokens: 205, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: 'stop',
+              timestamp: Date.now(),
+            };
+            return {
+              async *[Symbol.asyncIterator]() {},
+              result: async () => reply,
+            };
+          }) as never,
+        } as never,
+      }),
+      buildPayloadTransform: () => undefined,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+
+    const beliefBinding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'belief_ledger',
+      source: 'evidence',
+      cooldownSteps: 0,
+    };
+
+    let canAppendAllowed = false;
+    const turnHooks = reviewHooks({
+      sessionId,
+      turnId: 'turn-1',
+      advisor: beliefBinding,
+      canAppend: () => canAppendAllowed,
+    } as never);
+
+    // 1. When canAppend returns false, peek MUST NOT consume the pending request!
+    const deniedDecision = await turnHooks.beforeLlmCall?.[0]?.({
+      sessionId,
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: [u1, a1, t1],
+      canonicalMessages: [u1, a1, t1],
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(deniedDecision).toBeUndefined();
+    expect(pending).toBeDefined();
+    expect(m4Calls).toHaveLength(0);
+
+    // 2. When admitted becomes true, pending request is consumed and delivered with evidence brief + Answer-Mode prompt!
+    canAppendAllowed = true;
+    const delivered = await turnHooks.beforeLlmCall?.[0]?.({
+      sessionId,
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: [u1, a1, t1],
+      canonicalMessages: [u1, a1, t1],
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(delivered).toMatchObject({ type: 'appendMessage', reason: 'advisor_review' });
+    expect(pending).toBeUndefined();
+    expect(m4Calls).toHaveLength(1);
+    expect(m4Calls[0]?.systemPrompt).toBe(EVIDENCE_ADVISOR_SYSTEM_PROMPT);
+    expect(m4Calls[0]?.userContent).toContain('Belief Ledger Prune-on-Refutation Alert');
+    expect(m4Calls[0]?.userContent).toContain('const timeoutMs = 5000;');
+
+    // 3. Stale duplicate request at same E1 ordinal is suppressed by coverage_duplicate AND consumed!
+    pending = {
+      triggerKind: 'belief_prune',
+      reason: 'Duplicate alert at same evidence frontier.',
+      question: 'Check again?',
+      priorLeadingId: 'H1',
+      nextLeadingId: null,
+      evidenceRefs: [{ step: 'E1', quote: 'const timeoutMs = 5000;' }],
+      createdAtMs: Date.now(),
+      flushCount: 2,
+    };
+    const dupDecision = await turnHooks.beforeLlmCall?.[0]?.({
+      sessionId,
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: [u1, a1, t1],
+      canonicalMessages: [u1, a1, t1],
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(dupDecision).toBeUndefined();
+    expect(pending).toBeUndefined();
+    expect(m4Calls).toHaveLength(1);
+
+    // 4. afterLlmCall with VERDICT: proceed returns undefined (does NOT force rewrite loop)
+    nextAdvice = 'VERDICT: proceed\nFinal answer covers the socket timeout fix.';
+    const proactiveEvidenceBinding: ResolvedAdvisorModel = {
+      ...beliefBinding,
+      mode: 'proactive',
+      reviewEverySteps: 10,
+      source: 'evidence',
+    };
+    const finalTurnHooks = reviewHooks({
+      sessionId: 'sess-final-proceed',
+      turnId: 'turn-1',
+      advisor: proactiveEvidenceBinding,
+      canAppend: () => true,
+    } as never);
+    await finalTurnHooks.beforeLlmCall?.[0]?.({
+      sessionId: 'sess-final-proceed',
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: [u1, a1, t1],
+      canonicalMessages: [u1, a1, t1],
+    } as unknown as PiBeforeLlmCallHookInput);
+    const finalReplyMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Timeout fixed cleanly.' }],
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: Date.now(),
+    } as unknown as AgentMessage;
+    const finalDecision = await finalTurnHooks.afterLlmCall?.[0]?.({
+      sessionId: 'sess-final-proceed',
+      turnId: 'turn-1',
+      message: finalReplyMsg,
+      messages: [u1, a1, t1, finalReplyMsg],
+    } as never);
+    expect(finalDecision).toBeUndefined();
+    expect(m4Calls).toHaveLength(2);
   });
 });

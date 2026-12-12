@@ -11,20 +11,24 @@ import {
   ContextStructurerSessionManager,
   THINKER_ADVISOR_SYSTEM_PROMPT,
   UNIFIED_COMPANION_SYSTEM_PROMPT,
+  UNIFIED_CRYSTALLIZE_PLAN_SPEC,
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
+  UNIFIED_PREPARE_REVIEW_SPEC,
   UNIFIED_PROMOTE_LEVEL_SPEC,
   buildRewrittenMessages,
   createContextStructurerExtension,
   createSessionContextStrategyFileStore,
   createSessionContextStrategyRegistry,
   estimateTokens,
+  extractBeliefLedger,
   extractMustKeepSteps,
   extractSubtasksFromStructuredOutput,
   formatTrustHeader,
   resolveContextStructurerConfig,
   sanitizePersistedStructurerHistory,
   validateAndNormalizeStructurerPayload,
+  type BeliefLedger,
   type ContextRewriteTelemetryEvent,
   type FoldedTurnBlock,
   type StructurerPersistedState,
@@ -3001,11 +3005,13 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       llm: { model: fakeModel(), streamFn: streamFn as never },
     });
 
-    // Call 0 has ALL THREE unified tools and 8_000 patch output budget!
+    // Call 0 has ALL FIVE unified tools (immutable KV-cache prefix) and 8_000 patch output budget!
     expect(recordedCalls[0]?.toolNames).toEqual([
       'patch_work_state',
       'fold_turn',
       'promote_level',
+      'prepare_review',
+      'crystallize_plan',
     ]);
     expect(recordedCalls[0]?.maxTokens).toBe(8_000);
     expect(recordedCalls[0]?.systemPrompt).toContain(UNIFIED_COMPANION_SYSTEM_PROMPT.slice(0, 40));
@@ -3040,6 +3046,8 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       'patch_work_state',
       'fold_turn',
       'promote_level',
+      'prepare_review',
+      'crystallize_plan',
     ]);
     expect(recordedCalls[1]?.systemPrompt).toBe(recordedCalls[0]?.systemPrompt);
     expect(recordedCalls[1]?.maxTokens).toBe(16_000);
@@ -4476,10 +4484,15 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(recordedToolChoices[5]).toEqual({ type: 'tool', name: 'patch_work_state' });
   });
 
-  it('rewrite-coordinator automatically wires allowAdvisorEscalation=true when active session advisor mode is dual or thinker_gated', async () => {
+  it('rewrite-coordinator enables allowAdvisorEscalation=true ONLY for legacy thinker_gated while dual and tool ALWAYS force patch_work_state', async () => {
     const tempDir = createTempDir();
     const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
     const strategyRegistry = createSessionContextStrategyRegistry();
+    strategyRegistry.set('sess-coord-tg', {
+      contextMode: 'graph',
+      stages: 'steer',
+      advisorMode: 'thinker_gated',
+    });
     strategyRegistry.set('sess-coord-dual', {
       contextMode: 'graph',
       stages: 'steer',
@@ -4514,6 +4527,22 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
               id: `tc_${sessionId}_${call}`,
               name: 'patch_work_state',
               arguments: {
+                ...(sessionId === 'sess-coord-dual'
+                  ? {
+                      belief_ledger: {
+                        hypotheses: [
+                          {
+                            id: 'H1',
+                            statement: 'Root cause in auth retry path',
+                            state: 'open',
+                            basis: 'inferred',
+                            evidence: [],
+                          },
+                        ],
+                        leading: 'H1',
+                      },
+                    }
+                  : {}),
                 mode: 'patch',
                 stages: [
                   {
@@ -4623,13 +4652,18 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       } as unknown as PiBeforeLlmCallHookInput);
     };
 
+    await runSession('sess-coord-tg');
     await runSession('sess-coord-dual');
     await runSession('sess-coord-tool');
 
-    // Call 0 (bootstrap) is always forced patch_work_state; Call 1 (stage update) is `any` for dual, forced for tool!
-    expect(toolChoicesBySession.get('sess-coord-dual')).toEqual([
+    // Legacy thinker_gated keeps `any` on Call 1; domain-native `dual` and `tool` ALWAYS force patch_work_state!
+    expect(toolChoicesBySession.get('sess-coord-tg')).toEqual([
       { type: 'tool', name: 'patch_work_state' },
       { type: 'any' },
+    ]);
+    expect(toolChoicesBySession.get('sess-coord-dual')).toEqual([
+      { type: 'tool', name: 'patch_work_state' },
+      { type: 'tool', name: 'patch_work_state' },
     ]);
     expect(toolChoicesBySession.get('sess-coord-tool')).toEqual([
       { type: 'tool', name: 'patch_work_state' },
@@ -4814,5 +4848,514 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     const persistedNoProv = await manager.load('sess-orig-noprov');
     expect(persistedNoProv?.plannedUserMessageCount).toBe(1);
     expect(persistedNoProv?.userPrompts).toEqual([realPrompt2]);
+  });
+
+  it('maintains monotonic E<n> EvidenceStore across rewrites, verifies exact/token quotes, and builds bounded evidence packets with blind-spot error slots', () => {
+    const manager = new ContextStructurerSessionManager({ stateDir: createTempDir() });
+    const sessionId = 'sess-evidence-1';
+    const userPrompt = 'Fix retry backoff overflow in src/retry.ts without breaking jitter.';
+
+    const longFileLines = Array.from({ length: 120 }, (_, i) => {
+      if (i === 59) return '  const delayMs = Math.min(baseMs * 2 ** attempt, MAX_RETRY_DELAY_MS);';
+      return `// line ${i + 1} padding context for retry module`;
+    }).join('\n');
+
+    const round1: AgentMessage[] = [
+      { id: 'u1', role: 'user', content: userPrompt, timestamp: 1 } as unknown as AgentMessage,
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'tc-read-1', name: 'read', arguments: { file_path: 'src/retry.ts' } },
+          { type: 'toolCall', id: 'tc-adv-skip', name: 'advisor', arguments: {} },
+        ],
+        timestamp: 2,
+      } as unknown as AgentMessage,
+      {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'tc-read-1',
+        toolName: 'read',
+        content: [{ type: 'text', text: longFileLines }],
+        isError: false,
+        timestamp: 3,
+      } as unknown as AgentMessage,
+      {
+        id: 't-adv',
+        role: 'toolResult',
+        toolCallId: 'tc-adv-skip',
+        toolName: 'advisor',
+        content: [{ type: 'text', text: 'VERDICT: proceed' }],
+        isError: false,
+        timestamp: 4,
+      } as unknown as AgentMessage,
+    ];
+
+    manager.recordRawWorkerMessages(sessionId, round1);
+    // Re-observing the same toolCallId deduplicates without advancing ordinal; advisor toolResult is ignored.
+    manager.recordRawWorkerMessages(sessionId, round1);
+    expect(manager.getMaxEvidenceOrdinal(sessionId)).toBe(1);
+    expect(manager.getEvidenceIdForToolCall(sessionId, 'tc-read-1')).toBe('E1');
+    expect(manager.getEvidenceIdForToolCall(sessionId, 'tc-adv-skip')).toBeUndefined();
+    expect(manager.getEvidenceStore(sessionId)[0]).toMatchObject({
+      id: 'E1',
+      ordinal: 1,
+      toolCallId: 'tc-read-1',
+      toolName: 'read',
+      pathHint: 'src/retry.ts',
+      isError: false,
+    });
+
+    // Simulate replaceMessages dropping earlier round1 messages and introducing two new tool calls!
+    const postRewriteMessages: AgentMessage[] = [
+      { id: 'u1', role: 'user', content: userPrompt, timestamp: 1 } as unknown as AgentMessage,
+      {
+        id: 'a2',
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'tc-test-err', name: 'bash', arguments: { command: 'pnpm test retry' } },
+          { type: 'toolCall', id: 'tc-read-2', name: 'read', arguments: { path: 'src/config.ts' } },
+        ],
+        timestamp: 10,
+      } as unknown as AgentMessage,
+      {
+        id: 't2',
+        role: 'toolResult',
+        toolCallId: 'tc-test-err',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'FAIL src/retry.test.ts: RangeError MAX_RETRY_DELAY_MS exceeded' }],
+        isError: true,
+        timestamp: 11,
+      } as unknown as AgentMessage,
+      {
+        id: 't3',
+        role: 'toolResult',
+        toolCallId: 'tc-read-2',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'export const MAX_RETRY_DELAY_MS = 30_000;' }],
+        isError: false,
+        timestamp: 12,
+      } as unknown as AgentMessage,
+    ];
+
+    manager.recordRawWorkerMessages(sessionId, postRewriteMessages);
+    expect(manager.getMaxEvidenceOrdinal(sessionId)).toBe(3);
+    expect(manager.getEvidenceStore(sessionId).map((r) => [r.id, r.pathHint, r.isError])).toEqual([
+      ['E1', 'src/retry.ts', false],
+      ['E2', 'pnpm test retry', true],
+      ['E3', 'src/config.ts', false],
+    ]);
+
+    // Quote verification: exact & tokens modes
+    expect(
+      manager.verifyEvidenceQuote(
+        sessionId,
+        'E1',
+        'const   delayMs = Math.min(baseMs * 2 ** attempt, MAX_RETRY_DELAY_MS);',
+        'exact',
+      ),
+    ).toMatchObject({ found: true, matched: true });
+    expect(
+      manager.verifyEvidenceQuote(
+        sessionId,
+        'E1',
+        'delayMs Math.min baseMs attempt MAX_RETRY_DELAY_MS',
+        'tokens',
+      ),
+    ).toMatchObject({ found: true, matched: true });
+    expect(
+      manager.verifyEvidenceQuote(
+        sessionId,
+        'E1',
+        'completely fabricated nonexistent symbol foobarBazQux',
+        'tokens',
+      ),
+    ).toMatchObject({ found: true, matched: false });
+    expect(manager.verifyEvidenceQuote(sessionId, 'E99', 'anything', 'tokens')).toEqual({
+      found: false,
+      matched: false,
+    });
+    expect(manager.verifyEvidenceQuote(sessionId, 'E1', '   ', 'tokens')).toMatchObject({
+      found: true,
+      matched: false,
+    });
+
+    // Build evidence brief packet citing only E1; Blind-Spot Safety Slot MUST include uncited error E2 + latest uncited E3!
+    const packet = manager.buildEvidenceBriefPacket(sessionId, {
+      originalPrompt: userPrompt,
+      artifactTitle: 'Thinker Triage Projection',
+      artifactBody: 'Checking retry cap behavior.',
+      citedRefs: [{ step: 'E1', quote: 'Math.min(baseMs * 2 ** attempt, MAX_RETRY_DELAY_MS)' }],
+      sinceEvidenceOrdinal: 1,
+      pendingToolCall: {
+        toolName: 'edit',
+        pathHint: 'src/retry.ts',
+        argsText: '{"file_path":"src/retry.ts","old_string":"2 ** attempt","new_string":"2 ** Math.min(attempt, 10)"}',
+      },
+      question: 'Does clamping attempt prevent Infinity overflow?',
+    });
+
+    expect(packet.citedEvidenceIds).toEqual(['E1']);
+    expect(packet.blindSpotEvidenceIds).toContain('E2');
+    expect(packet.blindSpotEvidenceIds).toContain('E3');
+    expect(packet.maxEvidenceOrdinal).toBe(3);
+    expect(packet.estimatedTokens).toBeLessThanOrEqual(12_000);
+    expect(packet.packetText).toContain(userPrompt);
+    expect(packet.packetText).toContain('[E1]');
+    expect(packet.packetText).toContain('Math.min(baseMs * 2 ** attempt, MAX_RETRY_DELAY_MS)');
+    expect(packet.packetText).toContain('Blind-Spot Safety Slot');
+    expect(packet.packetText).toContain('RangeError MAX_RETRY_DELAY_MS exceeded');
+    expect(packet.packetText).toContain('Pending Repository Mutation');
+  });
+
+  it('invokes prepare_review and crystallize_plan with forced tool_choice and all 5 Call-0 unified tools', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const sessionId = 'sess-forced-tools';
+    manager.recordRawWorkerMessages(sessionId, [
+      { id: 'u1', role: 'user', content: 'Verify auth token TTL', timestamp: 1 } as unknown as AgentMessage,
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { file_path: 'src/auth.ts' } }],
+        timestamp: 2,
+      } as unknown as AgentMessage,
+      {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'tc1',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'export const TOKEN_TTL_SEC = 3600;' }],
+        timestamp: 3,
+      } as unknown as AgentMessage,
+    ]);
+
+    const recorded: Array<{ toolNames: string[]; toolChoice: unknown }> = [];
+    const makeForcedStream = (toolName: string, args: Record<string, unknown>) =>
+      (
+        model: Model<Api>,
+        context: { tools?: Array<{ name: string }>; messages: Array<{ toolsAdded?: Array<{ name: string }> }> },
+        opts?: { onPayload?: (payload: unknown, model: Model<Api>) => unknown },
+      ) => {
+        const tools = context.tools ?? context.messages[0]?.toolsAdded ?? [];
+        const patched = opts?.onPayload?.({ messages: [] }, model) as { tool_choice?: unknown } | undefined;
+        recorded.push({
+          toolNames: tools.map((t) => t.name),
+          toolChoice: patched?.tool_choice,
+        });
+        const assistant: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: `call_${recorded.length}`, name: toolName, arguments: args }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 150,
+            output: 40,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 190,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        };
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => assistant,
+        } as never;
+      };
+
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', { NCODE_STAGES: 'track' });
+    const prepResult = await manager.prepareReviewProjection({
+      mainSessionId: sessionId,
+      config,
+      workerDraftText: 'TOKEN_TTL_SEC is 3600 seconds.',
+      llm: {
+        model: fakeModel(),
+        streamFn: makeForcedStream(UNIFIED_PREPARE_REVIEW_SPEC.toolName, {
+          kind: 'answer_check',
+          question: 'Confirm TOKEN_TTL_SEC value.',
+          claims: [
+            {
+              statement: 'TOKEN_TTL_SEC is set to 3600',
+              basis: 'observed',
+              evidence: [{ step: 'E1', quote: 'export const TOKEN_TTL_SEC = 3600;' }],
+            },
+          ],
+          gaps: [],
+        }) as never,
+      },
+    });
+    expect(prepResult.projection.kind).toBe('answer_check');
+    expect(prepResult.projection.claims).toHaveLength(1);
+    expect(recorded[0]).toEqual({
+      toolNames: ['patch_work_state', 'fold_turn', 'promote_level', 'prepare_review', 'crystallize_plan'],
+      toolChoice: { type: 'tool', name: 'prepare_review' },
+    });
+
+    const planResult = await manager.crystallizeCommitPlan({
+      mainSessionId: sessionId,
+      config,
+      pendingToolCall: {
+        toolName: 'edit',
+        pathHint: 'src/auth.ts',
+        argsText: '{"file_path":"src/auth.ts","old_string":"3600","new_string":"7200"}',
+      },
+      llm: {
+        model: fakeModel(),
+        streamFn: makeForcedStream(UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName, {
+          root_cause: 'TTL too short for batch jobs',
+          affected_symbols: ['TOKEN_TTL_SEC'],
+          proposed_changes: ['Increase TOKEN_TTL_SEC from 3600 to 7200'],
+          invariants: ['Must stay <= session max TTL'],
+          evidence: [{ step: 'E1', quote: 'TOKEN_TTL_SEC = 3600' }],
+          unverified: ['Session max TTL constant not yet checked'],
+          question: 'Is 7200 safe against refresh window?',
+        }) as never,
+      },
+    });
+    expect(planResult.plan.affected_symbols).toEqual(['TOKEN_TTL_SEC']);
+    expect(planResult.plan.unverified).toEqual(['Session max TTL constant not yet checked']);
+    expect(recorded[1]).toEqual({
+      toolNames: ['patch_work_state', 'fold_turn', 'promote_level', 'prepare_review', 'crystallize_plan'],
+      toolChoice: { type: 'tool', name: 'crystallize_plan' },
+    });
+  });
+
+  it('tracks belief_ledger across passes, echoes prior ledger verbatim, detects leading->refuted prune and unverified commit transitions, and honors shadow mode', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const sessionId = 'sess-belief-ledger';
+
+    // Schema validation requires belief_ledger ONLY when requireBeliefLedger is true
+    const basePatch = {
+      mode: 'patch',
+      stages: [{ id: 'S1', title: 'Investigate', status: 'in_progress', progress_pct: 20, steps: [{ id: 'S1.1', title: 'Check logs', done: false }] }],
+    };
+    expect(validateAndNormalizeStructurerPayload(UNIFIED_PATCH_WORK_STATE_SPEC.toolName, basePatch).ok).toBe(true);
+    expect(
+      validateAndNormalizeStructurerPayload(UNIFIED_PATCH_WORK_STATE_SPEC.toolName, basePatch, {
+        requireBeliefLedger: true,
+      }).ok,
+    ).toBe(false);
+
+    manager.recordRawWorkerMessages(sessionId, [
+      { id: 'u1', role: 'user', content: 'Fix race condition in queue.ts', timestamp: 1 } as unknown as AgentMessage,
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'tc-q1', name: 'read', arguments: { file_path: 'src/queue.ts' } }],
+        timestamp: 2,
+      } as unknown as AgentMessage,
+      {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'tc-q1',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'mutex.acquire(); // lock already held here' }],
+        timestamp: 3,
+      } as unknown as AgentMessage,
+    ]);
+
+    const seenUserDeltas: string[] = [];
+    const makeLedgerStream = (ledger: BeliefLedger) =>
+      (model: Model<Api>, context: { messages: Array<{ role: string; content: unknown }> }) => {
+        const lastUser = [...context.messages].reverse().find((m) => m.role === 'user');
+        seenUserDeltas.push(typeof lastUser?.content === 'string' ? lastUser.content : '');
+        const assistant: AssistantMessage = {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: `tc_bl_${seenUserDeltas.length}`,
+              name: 'patch_work_state',
+              arguments: {
+                belief_ledger: ledger,
+                ...basePatch,
+              },
+            },
+          ],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 120,
+            output: 35,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 155,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        };
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => assistant,
+        } as never;
+      };
+
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', { NCODE_STAGES: 'track' });
+    const initialLedger: BeliefLedger = {
+      hypotheses: [
+        {
+          id: 'H1',
+          statement: 'Missing mutex lock around dequeue',
+          state: 'open',
+          basis: 'inferred',
+          evidence: [],
+        },
+        {
+          id: 'H2',
+          statement: 'Stale cursor index on wrap-around',
+          state: 'open',
+          basis: 'inferred',
+          evidence: [],
+        },
+      ],
+      leading: 'H1',
+    };
+
+    const boot = await manager.bootstrapStagePlan({
+      mainSessionId: sessionId,
+      config,
+      originalPrompt: 'Fix race condition in queue.ts',
+      userPrompts: ['Fix race condition in queue.ts'],
+      firstUserEntryId: 'u1',
+      userMessageCount: 1,
+      requireBeliefLedger: true,
+      enableLedgerCommitTrigger: true,
+      llm: { model: fakeModel(), streamFn: makeLedgerStream(initialLedger) as never },
+    });
+    expect(extractBeliefLedger({ belief_ledger: boot.state.beliefLedger })).toEqual(initialLedger);
+    expect(manager.peekPendingAdvisorRequest(sessionId)).toBeUndefined();
+
+    // Pass 2: H1 (prior leading) is REFUTED with primary evidence E1 and no supported hypothesis -> Prune transition!
+    const refutedLedger: BeliefLedger = {
+      hypotheses: [
+        {
+          id: 'H1',
+          statement: 'Missing mutex lock around dequeue',
+          state: 'refuted',
+          basis: 'observed',
+          evidence: [{ step: 'E1', quote: 'mutex.acquire(); // lock already held here' }],
+        },
+        {
+          id: 'H2',
+          statement: 'Stale cursor index on wrap-around',
+          state: 'open',
+          basis: 'inferred',
+          evidence: [],
+        },
+      ],
+      leading: 'H2',
+    };
+
+    await manager.updateStageProgress({
+      mainSessionId: sessionId,
+      config,
+      originalPrompt: 'Fix race condition in queue.ts',
+      deltaText: '### [E1] tool=read\nmutex.acquire(); // lock already held here',
+      deltaStepRange: ['E1', 'E1'],
+      snapshotMessageCount: 3,
+      snapshotEntryId: 't1',
+      requireBeliefLedger: true,
+      enableLedgerCommitTrigger: true,
+      llm: { model: fakeModel(), streamFn: makeLedgerStream(refutedLedger) as never },
+    });
+
+    // Prior belief ledger MUST be echoed verbatim in the Thinker delta prompt!
+    expect(seenUserDeltas[1]).toContain('Prior Belief Ledger');
+    expect(seenUserDeltas[1]).toContain('Missing mutex lock around dequeue');
+
+    // Peek does NOT consume; consume returns it once!
+    const peeked = manager.peekPendingAdvisorRequest(sessionId);
+    expect(peeked).toMatchObject({
+      triggerKind: 'belief_prune',
+      priorLeadingId: 'H1',
+      beliefLedger: { leading: 'H2' },
+      evidenceRefs: [{ step: 'E1', quote: 'mutex.acquire(); // lock already held here' }],
+    });
+    expect(manager.peekPendingAdvisorRequest(sessionId)).toEqual(peeked);
+    expect(manager.consumePendingAdvisorRequest(sessionId)).toEqual(peeked);
+    expect(manager.peekPendingAdvisorRequest(sessionId)).toBeUndefined();
+
+    // Pass 3: Shadow mode suppresses queueing on unverified commit!
+    const prevShadow = process.env.NCODE_ADVISOR_LEDGER_SHADOW;
+    process.env.NCODE_ADVISOR_LEDGER_SHADOW = '1';
+    try {
+      const committedInferredLedger: BeliefLedger = {
+        hypotheses: [
+          refutedLedger.hypotheses[0]!,
+          {
+            id: 'H2',
+            statement: 'Stale cursor index on wrap-around',
+            state: 'committed',
+            basis: 'inferred',
+            evidence: [],
+          },
+        ],
+        leading: 'H2',
+      };
+      await manager.updateStageProgress({
+        mainSessionId: sessionId,
+        config,
+        originalPrompt: 'Fix race condition in queue.ts',
+        deltaText: '### [E1] committing H2 without verification',
+        deltaStepRange: ['E1', 'E1'],
+        snapshotMessageCount: 4,
+        snapshotEntryId: 't2',
+        requireBeliefLedger: true,
+        enableLedgerCommitTrigger: true,
+        llm: { model: fakeModel(), streamFn: makeLedgerStream(committedInferredLedger) as never },
+      });
+      expect(manager.peekPendingAdvisorRequest(sessionId)).toBeUndefined();
+    } finally {
+      if (prevShadow === undefined) delete process.env.NCODE_ADVISOR_LEDGER_SHADOW;
+      else process.env.NCODE_ADVISOR_LEDGER_SHADOW = prevShadow;
+    }
+
+    // Pass 4: Non-shadow commit transition queues belief_commit when enableLedgerCommitTrigger=true!
+    const committedH3Ledger: BeliefLedger = {
+      hypotheses: [
+        refutedLedger.hypotheses[0]!,
+        {
+          id: 'H3',
+          statement: 'Unchecked ring buffer wrap',
+          state: 'committed',
+          basis: 'inferred',
+          evidence: [],
+        },
+      ],
+      leading: 'H3',
+    };
+    await manager.updateStageProgress({
+      mainSessionId: sessionId,
+      config,
+      originalPrompt: 'Fix race condition in queue.ts',
+      deltaText: '### [E1] committing H3 without verification',
+      deltaStepRange: ['E1', 'E1'],
+      snapshotMessageCount: 5,
+      snapshotEntryId: 't3',
+      requireBeliefLedger: true,
+      enableLedgerCommitTrigger: true,
+      llm: { model: fakeModel(), streamFn: makeLedgerStream(committedH3Ledger) as never },
+    });
+    expect(manager.consumePendingAdvisorRequest(sessionId)).toMatchObject({
+      triggerKind: 'belief_commit',
+      beliefLedger: { leading: 'H3' },
+    });
+  });
+
+  it('defaults stages to track in resolveContextStructurerConfig when advisorMode is belief_ledger', () => {
+    const resolved = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      {},
+      undefined,
+      { advisorMode: 'belief_ledger' },
+    );
+    expect(resolved.stages).toBe('track');
+    expect(resolved.enabled).toBe(true);
   });
 });

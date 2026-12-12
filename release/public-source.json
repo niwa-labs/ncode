@@ -1746,6 +1746,7 @@
     "packages/local-runtime-v2/src/application/session/advisor-agent-product.ts",
     "packages/local-runtime-v2/src/application/session/advisor-capture.test.ts",
     "packages/local-runtime-v2/src/application/session/advisor-capture.ts",
+    "packages/local-runtime-v2/src/application/session/advisor-commit-gate.ts",
     "packages/local-runtime-v2/src/application/session/advisor-coordination.ts",
     "packages/local-runtime-v2/src/application/session/advisor-review-display.ts",
     "packages/local-runtime-v2/src/application/session/advisor-review.ts",

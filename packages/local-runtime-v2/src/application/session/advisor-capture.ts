@@ -24,7 +24,7 @@ const ASK_USER_TOOL_NAME = 'ask_user';
  * follow the Turn's advisor binding. It is a runtime contribution rather than prompt-asset text,
  * so seeded and custom prompts carry it too, and it comes and goes with the tool.
  */
-const ADVISOR_SYSTEM_PROMPT_GUIDANCE = `<advisor>
+export const ADVISOR_SYSTEM_PROMPT_GUIDANCE = `<advisor>
 The advisor tool is on in this session. Calling it hands your whole conversation so far to a stronger reviewer model and returns its advice. It takes no parameters; to ask about something specific, write the question in your reply right before the call.
 
 Call advisor BEFORE substantive work: before writing, before committing to an interpretation, before building on an assumption. If the task needs orientation first (finding files, reading code), do that, then call advisor. Orientation is not substantive work; writing, editing and declaring an answer are.
@@ -83,6 +83,15 @@ export interface AdvisorCallMaterial {
    * caps `toolResult` text at 3K chars, and strips stale `<prev_model_think>` on earlier assistant turns.
    */
   readonly briefPayload?: boolean;
+  /**
+   * Pre-built lean evidence packet (`--advisor-source evidence` or domain-native modes).
+   * When present, sent directly to the advisor model instead of serializing the full raw transcript.
+   */
+  readonly evidencePacketText?: string;
+  /** Unprojected Worker messages captured at tool-call time (used for Thinker triage evidence sync). */
+  readonly rawWorkerMessages?: readonly AgentMessage[];
+  /** Main Worker model metadata captured for Thinker helper fallback when no explicit Thinker override is set. */
+  readonly workerModel?: Model<Api>;
 }
 
 export type ThinkerRawStreamReader = (
@@ -331,13 +340,19 @@ export function buildAdvisorMaterial(input: {
   readonly userInput?: string;
   readonly compactPayload?: boolean;
   readonly briefPayload?: boolean;
+  readonly evidencePacketText?: string;
+  readonly rawWorkerMessages?: readonly AgentMessage[];
 }): AdvisorCallMaterial {
   const briefPayload = input.briefPayload ?? input.binding.source === 'brief';
   const compactPayload =
     input.compactPayload ??
     (briefPayload ||
       input.binding.source === 'worker' ||
+      input.binding.source === 'evidence' ||
       input.binding.mode === 'thinker_gated' ||
+      input.binding.mode === 'triage' ||
+      input.binding.mode === 'commit_gate' ||
+      input.binding.mode === 'belief_ledger' ||
       input.binding.mode === 'dual');
   return {
     systemPrompt: input.systemPrompt,
@@ -349,6 +364,13 @@ export function buildAdvisorMaterial(input: {
     ...(input.userInput === undefined ? {} : { userInput: input.userInput }),
     ...(compactPayload ? { compactPayload: true } : {}),
     ...(briefPayload ? { briefPayload: true } : {}),
+    ...(input.evidencePacketText !== undefined
+      ? { evidencePacketText: input.evidencePacketText }
+      : {}),
+    ...(input.rawWorkerMessages !== undefined
+      ? { rawWorkerMessages: input.rawWorkerMessages }
+      : {}),
+    workerModel: input.model,
   };
 }
 
@@ -422,6 +444,7 @@ export class AdvisorCaptureStore {
         model: view.model,
         tools: view.tools,
         binding: input.binding,
+        rawWorkerMessages: workerMessages,
         ...(turn.userInput === undefined ? {} : { userInput: turn.userInput }),
       }),
     );
@@ -479,9 +502,17 @@ export function createAdvisorExtension(
         if (!isEnabled(context.sessionId)) return undefined;
         const binding = readAdvisorToolBinding(context.agentConfig.advisor);
         if (!binding) return undefined;
-        return binding.mode === 'dual'
-          ? DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE
-          : ADVISOR_SYSTEM_PROMPT_GUIDANCE;
+        if (binding.mode === 'triage') {
+          return process.env.NCODE_ADVISOR_TRIAGE_PROMPT === 'calm'
+            ? DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE
+            : ADVISOR_SYSTEM_PROMPT_GUIDANCE;
+        }
+        if (binding.mode === 'dual') {
+          return process.env.NCODE_ADVISOR_DUAL_PROMPT === 'calm'
+            ? DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE
+            : ADVISOR_SYSTEM_PROMPT_GUIDANCE;
+        }
+        return ADVISOR_SYSTEM_PROMPT_GUIDANCE;
       });
       api.on('turn_start', (event, ctx) => {
         if (

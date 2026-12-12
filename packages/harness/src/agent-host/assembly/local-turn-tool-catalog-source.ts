@@ -360,11 +360,21 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
   if (!isNonEmptyString(providerId) || !isNonEmptyString(modelId)) return undefined;
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
   const validMode =
-    mode === 'tool' || mode === 'proactive' || mode === 'thinker_gated' || mode === 'dual'
+    mode === 'tool' ||
+    mode === 'proactive' ||
+    mode === 'thinker_gated' ||
+    mode === 'triage' ||
+    mode === 'commit_gate' ||
+    mode === 'belief_ledger' ||
+    mode === 'dual'
       ? mode
       : undefined;
   const validSource =
-    source === 'auto' || source === 'worker' || source === 'thinker_raw' || source === 'brief'
+    source === 'auto' ||
+    source === 'worker' ||
+    source === 'thinker_raw' ||
+    source === 'brief' ||
+    source === 'evidence'
       ? source
       : undefined;
   return {
@@ -385,15 +395,17 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
 }
 
 /**
- * The binding of a Turn that offers the `advisor` tool: an advisor in `tool` or `dual` mode.
- * In `proactive` or `thinker_gated` mode the runtime consults the advisor itself and the main
- * model gets no tool and no guidance on calling it.
+ * The binding of a Turn that offers the `advisor` tool: an advisor in `tool`, `triage`, or `dual` mode.
+ * In `proactive`, `thinker_gated`, `commit_gate`, or `belief_ledger` mode the runtime consults the advisor
+ * itself and the main model gets no tool and no guidance on calling it.
  */
 export function readAdvisorToolBinding(value: unknown): ResolvedAdvisorModel | undefined {
   const binding = readAdvisorBinding(value);
   if (!binding) return undefined;
   if (binding.mode !== undefined) {
-    return binding.mode === 'tool' || binding.mode === 'dual' ? binding : undefined;
+    return binding.mode === 'tool' || binding.mode === 'triage' || binding.mode === 'dual'
+      ? binding
+      : undefined;
   }
   return binding.reviewEverySteps === undefined ? binding : undefined;
 }

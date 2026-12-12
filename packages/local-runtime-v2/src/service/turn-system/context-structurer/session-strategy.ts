@@ -69,6 +69,9 @@ function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
     value === 'tool' ||
     value === 'proactive' ||
     value === 'thinker_gated' ||
+    value === 'triage' ||
+    value === 'commit_gate' ||
+    value === 'belief_ledger' ||
     value === 'dual'
   );
 }

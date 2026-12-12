@@ -263,6 +263,7 @@ function formatMessagesDeltaForStructurer(
   messages: readonly AgentMessage[],
   startIndex: number,
   endIndexExclusive: number,
+  resolveEvidenceId?: (toolCallId: string) => string | undefined,
 ): { readonly text: string; readonly stepRange: readonly [string, string]; readonly stepIndexByStepId: Map<string, number> } {
   const lines: string[] = [];
   const stepIndexByStepId = new Map<string, number>();
@@ -283,9 +284,12 @@ function formatMessagesDeltaForStructurer(
         lastStep = sid;
         const rec = msg as unknown as Record<string, unknown>;
         const toolName = String(rec.toolName ?? 'tool');
+        const toolCallId = typeof rec.toolCallId === 'string' ? rec.toolCallId : '';
+        const evidenceId = toolCallId ? resolveEvidenceId?.(toolCallId) : undefined;
         const isErr = rec.isError === true;
         const body = extractMessageText(msg);
-        lines.push(`### ${sid} | tool=${toolName} | err=${isErr}\n${body}`);
+        const stepLabel = evidenceId ? `[${evidenceId}] ${sid}` : sid;
+        lines.push(`### ${stepLabel} | tool=${toolName} | err=${isErr}\n${body}`);
       }
     } else if (i >= startIndex) {
       const text = extractMessageText(msg).trim();
@@ -1083,8 +1087,12 @@ export function createContextStructurerExtension(
         const sessionOverride = deps.getSessionStrategyOverride?.(hookInput.sessionId);
         const boundAdvisor = ctx ? readAdvisorBinding(ctx.agentConfig?.advisor) : undefined;
         const activeAdvisorMode = boundAdvisor?.mode ?? sessionOverride?.advisorMode;
-        const allowAdvisorEscalation =
-          activeAdvisorMode === 'thinker_gated' || activeAdvisorMode === 'dual';
+        const allowAdvisorEscalation = activeAdvisorMode === 'thinker_gated';
+        const requireBeliefLedger =
+          activeAdvisorMode === 'belief_ledger' || activeAdvisorMode === 'dual';
+        const enableLedgerCommitTrigger = activeAdvisorMode === 'belief_ledger';
+        const resolveEvidenceId = (toolCallId: string) =>
+          deps.sessionManager.getEvidenceIdForToolCall(hookInput.sessionId, toolCallId);
         const baseConfig = resolveContextStructurerConfig(
           hookInput.model.id,
           deps.env,
@@ -1092,6 +1100,12 @@ export function createContextStructurerExtension(
           sessionOverride,
         );
         if (!baseConfig.enabled) {
+          if (activeAdvisorMode && activeAdvisorMode !== 'off') {
+            deps.sessionManager.observeRawWorkerMessages(
+              hookInput.sessionId,
+              hookInput.canonicalMessages,
+            );
+          }
           sessionConfigBySession.set(hookInput.sessionId, baseConfig);
           latestMessagesBySession.delete(hookInput.sessionId);
           return { type: 'continue' };
@@ -1107,6 +1121,12 @@ export function createContextStructurerExtension(
           : baseConfig;
         sessionConfigBySession.set(hookInput.sessionId, config);
         if (!config.enabled) {
+          if (activeAdvisorMode && activeAdvisorMode !== 'off') {
+            deps.sessionManager.observeRawWorkerMessages(
+              hookInput.sessionId,
+              hookInput.canonicalMessages,
+            );
+          }
           latestMessagesBySession.delete(hookInput.sessionId);
           return { type: 'continue' };
         }
@@ -1290,6 +1310,7 @@ export function createContextStructurerExtension(
               hookInput.canonicalMessages,
               priorStartIdx,
               latestUserIndex,
+              resolveEvidenceId,
             );
             if (priorFormatted.text.trim().length > 0) {
               priorDeltaText = priorFormatted.text;
@@ -1301,6 +1322,7 @@ export function createContextStructurerExtension(
               hookInput.canonicalMessages,
               latestUserIndex + 1,
               bootstrapEndIdx,
+              resolveEvidenceId,
             );
             if (currentFormatted.text.trim().length > 0) {
               currentTurnDeltaText = currentFormatted.text;
@@ -1331,6 +1353,9 @@ export function createContextStructurerExtension(
                 ...(currentTurnDeltaText ? { currentTurnDeltaText } : {}),
                 snapshotEntryId: bootstrapSnapshotEntryId,
                 snapshotMessageCount: bootstrapEndIdx,
+                ...(requireBeliefLedger
+                  ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
+                  : {}),
                 llm,
                 ...(thinkerAdvisorLlm ? { thinkerAdvisorLlm } : {}),
               });
@@ -1442,6 +1467,7 @@ export function createContextStructurerExtension(
           hookInput.canonicalMessages,
           deltaStartForCompanion,
           targetEndIdx,
+          resolveEvidenceId,
         );
         const deltaText =
           formatted.text.trim().length > 0
@@ -1483,6 +1509,9 @@ export function createContextStructurerExtension(
                 snapshotMessageCount: endIdx,
                 snapshotEntryId,
                 ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
+                ...(requireBeliefLedger
+                  ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
+                  : {}),
                 llm,
               });
             } catch (error) {
@@ -1560,6 +1589,9 @@ export function createContextStructurerExtension(
               snapshotMessageCount: targetEndIdx,
               snapshotEntryId,
               ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
+              ...(requireBeliefLedger
+                ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
+                : {}),
               llm,
               ...(thinkerAdvisorLlm ? { thinkerAdvisorLlm } : {}),
             });
@@ -1734,10 +1766,20 @@ export function createContextStructurerExtension(
           );
           if (endIdx <= ingestStartIdx) return;
 
-          const formatted = formatMessagesDeltaForStructurer(finalMessages, ingestStartIdx, endIdx);
+          deps.sessionManager.observeRawWorkerMessages(event.sessionId, finalMessages);
+          const formatted = formatMessagesDeltaForStructurer(
+            finalMessages,
+            ingestStartIdx,
+            endIdx,
+            (toolCallId) => deps.sessionManager.getEvidenceIdForToolCall(event.sessionId, toolCallId),
+          );
           if (!formatted.text.trim()) return;
 
           const sessionOverride = deps.getSessionStrategyOverride?.(event.sessionId);
+          const requireBeliefLedger =
+            sessionOverride?.advisorMode === 'belief_ledger' ||
+            sessionOverride?.advisorMode === 'dual';
+          const enableLedgerCommitTrigger = sessionOverride?.advisorMode === 'belief_ledger';
           const baseFreshConfig = resolveContextStructurerConfig(
             lastCtx.hookInput.model.id,
             deps.env,
@@ -1779,7 +1821,6 @@ export function createContextStructurerExtension(
             phase: 'updating',
           });
           try {
-            deps.sessionManager.observeRawWorkerMessages(event.sessionId, finalMessages);
             // Final turn boundary: only finalize stage progress, never rewrite/restructure context.
             const updated = await deps.sessionManager.updateStageProgress({
               mainSessionId: event.sessionId,
@@ -1793,6 +1834,9 @@ export function createContextStructurerExtension(
               snapshotMessageCount: endIdx,
               snapshotEntryId,
               isTurnEnd: true,
+              ...(requireBeliefLedger
+                ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
+                : {}),
               llm,
             });
             emitStageTelemetryNow({

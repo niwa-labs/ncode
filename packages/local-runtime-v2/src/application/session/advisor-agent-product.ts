@@ -13,6 +13,7 @@ import {
   readSessionAgentExecutionSnapshot,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
+  type ThinkerAdvisorBridge,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
 } from '../../service/turn-system/index.js';
@@ -21,6 +22,7 @@ import {
   createAdvisorExtension,
   type ThinkerRawStreamReader,
 } from './advisor-capture.js';
+import { createAdvisorCommitGateExtension } from './advisor-commit-gate.js';
 import { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
 import {
@@ -56,6 +58,8 @@ export interface AdvisorAgentProductDependencies {
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
   /** Clears any queued Thinker advisor escalation when Worker calls `advisor()` directly in `dual` mode. */
   readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
+  /** Unified Thinker <-> Advisor bridge (`E<n>` evidence store, forced Thinker tools, belief ledger requests). */
+  readonly getThinkerAdvisorBridge?: () => ThinkerAdvisorBridge | undefined;
   /** Optional shared per-session coordination guard; defaults to a fresh instance per product. */
   readonly coordinationGuard?: AdvisorCoordinationGuard;
   /** Records Advisor LLM usage into the per-session auxiliary usage ledger. */
@@ -80,10 +84,40 @@ export function withAdvisorAgentProduct(
   dependencies: AdvisorAgentProductDependencies,
 ): ProductionAgentProductCapabilities {
   const coordinationGuard = dependencies.coordinationGuard ?? new AdvisorCoordinationGuard();
+  const readBridge = () => dependencies.getThinkerAdvisorBridge?.();
+  const getThinkerRawStream: ThinkerRawStreamReader | undefined =
+    dependencies.getThinkerAdvisorBridge || dependencies.getThinkerRawStream
+      ? (sessionId) =>
+          readBridge()?.getRawStream(sessionId) ?? dependencies.getThinkerRawStream?.(sessionId)
+      : undefined;
+  const clearPendingAdvisorRequest: ThinkerAdvisorRequestClearer | undefined =
+    dependencies.getThinkerAdvisorBridge || dependencies.clearPendingAdvisorRequest
+      ? (sessionId) => {
+          const bridge = readBridge();
+          if (bridge) {
+            bridge.clearPendingAdvisorRequest(sessionId);
+            return;
+          }
+          dependencies.clearPendingAdvisorRequest?.(sessionId);
+        }
+      : undefined;
+  const consumePendingAdvisorRequest: ThinkerAdvisorRequestConsumer | undefined =
+    dependencies.getThinkerAdvisorBridge || dependencies.consumePendingAdvisorRequest
+      ? (sessionId) =>
+          readBridge()?.consumePendingAdvisorRequest(sessionId) ??
+          dependencies.consumePendingAdvisorRequest?.(sessionId)
+      : undefined;
+  const isAdvisorSurfaceEnabled = (sessionId?: string): boolean => {
+    if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
+    if (noBuiltinToolsFromEnv(process.env)) return false;
+    if (sessionId && dependencies.sessionToolPolicy) {
+      const policy = dependencies.sessionToolPolicy.get(sessionId);
+      if (policy && !policy.allow.has(ADVISOR_TOOL_NAME)) return false;
+    }
+    return true;
+  };
   const captures = new AdvisorCaptureStore({
-    ...(dependencies.getThinkerRawStream
-      ? { getThinkerRawStream: dependencies.getThinkerRawStream }
-      : {}),
+    ...(getThinkerRawStream ? { getThinkerRawStream } : {}),
   });
   // The runtime options the Turn executor gives its own requests' payload transform.
   const payloadRuntime: PayloadRuntime = {
@@ -103,8 +137,24 @@ export function withAdvisorAgentProduct(
     ...consultation,
     captures,
     coordinationGuard,
-    ...(dependencies.clearPendingAdvisorRequest
-      ? { clearPendingAdvisorRequest: dependencies.clearPendingAdvisorRequest }
+    ...(clearPendingAdvisorRequest ? { clearPendingAdvisorRequest } : {}),
+    ...(dependencies.getThinkerAdvisorBridge
+      ? {
+          observeRawWorkerMessages: (sessionId, messages) =>
+            readBridge()?.observeRawWorkerMessages(sessionId, messages),
+          getMaxEvidenceOrdinal: (sessionId) => readBridge()?.getMaxEvidenceOrdinal(sessionId) ?? 0,
+          verifyEvidenceQuote: (sessionId, stepId, quote, mode) =>
+            readBridge()?.verifyEvidenceQuote(sessionId, stepId, quote, mode) ?? {
+              found: false,
+              matched: false,
+            },
+          buildEvidenceBriefPacket: (sessionId, input) =>
+            readBridge()?.buildEvidenceBriefPacket(sessionId, input),
+          runThinkerPrepareReview: async (input) => {
+            const bridge = readBridge();
+            return bridge ? await bridge.runPrepareReview(input) : undefined;
+          },
+        }
       : {}),
   });
   return {
@@ -114,12 +164,20 @@ export function withAdvisorAgentProduct(
       productRequestHooks: createAdvisorReviewHooks({
         ...consultation,
         coordinationGuard,
-        ...(dependencies.getThinkerRawStream
-          ? { getThinkerRawStream: dependencies.getThinkerRawStream }
+        ...(getThinkerRawStream ? { getThinkerRawStream } : {}),
+        ...(dependencies.getThinkerAdvisorBridge
+          ? {
+              peekPendingAdvisorRequest: (sessionId) =>
+                readBridge()?.peekPendingAdvisorRequest(sessionId),
+              observeRawWorkerMessages: (sessionId, messages) =>
+                readBridge()?.observeRawWorkerMessages(sessionId, messages),
+              getMaxEvidenceOrdinal: (sessionId) =>
+                readBridge()?.getMaxEvidenceOrdinal(sessionId) ?? 0,
+              buildEvidenceBriefPacket: (sessionId, input) =>
+                readBridge()?.buildEvidenceBriefPacket(sessionId, input),
+            }
           : {}),
-        ...(dependencies.consumePendingAdvisorRequest
-          ? { consumePendingAdvisorRequest: dependencies.consumePendingAdvisorRequest }
-          : {}),
+        ...(consumePendingAdvisorRequest ? { consumePendingAdvisorRequest } : {}),
         logger: dependencies.logger,
       }),
     },
@@ -143,13 +201,34 @@ export function withAdvisorAgentProduct(
     },
     normalExtensions: [
       createAdvisorExtension(captures, {
-        isEnabled: (sessionId) => {
+        isEnabled: isAdvisorSurfaceEnabled,
+      }),
+      createAdvisorCommitGateExtension({
+        ...consultation,
+        coordinationGuard,
+        ...(getThinkerRawStream ? { getThinkerRawStream } : {}),
+        ...(dependencies.getThinkerAdvisorBridge
+          ? {
+              observeRawWorkerMessages: (sessionId, messages) =>
+                readBridge()?.observeRawWorkerMessages(sessionId, messages),
+              getMaxEvidenceOrdinal: (sessionId) =>
+                readBridge()?.getMaxEvidenceOrdinal(sessionId) ?? 0,
+              verifyEvidenceQuote: (sessionId, stepId, quote, mode) =>
+                readBridge()?.verifyEvidenceQuote(sessionId, stepId, quote, mode) ?? {
+                  found: false,
+                  matched: false,
+                },
+              buildEvidenceBriefPacket: (sessionId, input) =>
+                readBridge()?.buildEvidenceBriefPacket(sessionId, input),
+              runThinkerCrystallizePlan: async (input) => {
+                const bridge = readBridge();
+                return bridge ? await bridge.runCrystallizePlan(input) : undefined;
+              },
+            }
+          : {}),
+        isEnabled: () => {
           if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
           if (noBuiltinToolsFromEnv(process.env)) return false;
-          if (sessionId && dependencies.sessionToolPolicy) {
-            const policy = dependencies.sessionToolPolicy.get(sessionId);
-            if (policy && !policy.allow.has(ADVISOR_TOOL_NAME)) return false;
-          }
           return true;
         },
       }),
