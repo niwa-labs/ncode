@@ -23,7 +23,7 @@ StageTrackingMode = Literal["off", "track", "steer"]
 WorkerCompactionStrategy = Literal["wire_verbatim", "structured_graph", "structured_fold", "off"]
 ThinkerCompactionStrategy = Literal["wire_verbatim", "hybrid_rollover", "off"]
 StrategyEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
-AdvisorSessionMode = Literal["off", "tool", "proactive"]
+AdvisorSessionMode = Literal["off", "tool", "proactive", "thinker_gated"]
 AdvisorStreamSource = Literal["auto", "worker", "thinker_raw"]
 
 
@@ -213,7 +213,7 @@ class ThreadOptions:
     advisor: str | None = None
     """Session advisor model (``--advisor``): ``provider/model`` or ``off``."""
     advisor_mode: AdvisorSessionMode | None = None
-    """Session advisor mode (``--advisor-mode``): ``off``, ``tool``, or ``proactive``."""
+    """Session advisor mode (``--advisor-mode``): ``off``, ``tool``, ``thinker_gated``, or ``proactive``."""
     advisor_effort: StrategyEffortLevel | None = None
     """Session advisor reasoning effort (``--advisor-effort``)."""
     advisor_source: AdvisorStreamSource | None = None

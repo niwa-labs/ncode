@@ -11,6 +11,8 @@ import {
   ContextStructurerSessionManager,
   THINKER_ADVISOR_SYSTEM_PROMPT,
   UNIFIED_COMPANION_SYSTEM_PROMPT,
+  UNIFIED_FOLD_TURN_SPEC,
+  UNIFIED_PATCH_WORK_STATE_SPEC,
   buildRewrittenMessages,
   createContextStructurerExtension,
   createSessionContextStrategyFileStore,
@@ -3880,5 +3882,196 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
 
     expect(thinkerCalls).toBe(1);
     expect(flushed.state.turnBlocks?.[0]?.title).toBe('Original folded turn');
+  });
+
+  it('validates need_advisor & advisor_question on patch_work_state and fold_turn, and tracks single-consume pending advisor requests in ContextStructurerSessionManager', async () => {
+    const patchValidated = validateAndNormalizeStructurerPayload(
+      UNIFIED_PATCH_WORK_STATE_SPEC.toolName,
+      {
+        mode: 'patch',
+        stages: [
+          {
+            id: 'S1',
+            title: 'Fix parser',
+            status: 'in_progress',
+            progress_pct: 50,
+            steps: [{ id: 'S1.1', title: 'Patch regex', done: false }],
+          },
+        ],
+        need_advisor: true,
+        advisor_question: 'Worker failed twice editing {"regex": "^foo$"} in parser.ts:42.',
+      },
+    );
+    expect(patchValidated.ok).toBe(true);
+    if (patchValidated.ok) {
+      expect(patchValidated.value.need_advisor).toBe(true);
+      expect(patchValidated.value.advisor_question).toBe(
+        'Worker failed twice editing {"regex": "^foo$"} in parser.ts:42.',
+      );
+    }
+
+    const foldValidated = validateAndNormalizeStructurerPayload(UNIFIED_FOLD_TURN_SPEC.toolName, {
+      turn_index: 1,
+      title: 'Retry loop',
+      status: 'in_progress',
+      goal: 'Fix retry',
+      verified_facts: ['retry.ts:12 fails'],
+      files_touched: ['retry.ts'],
+      edits_applied: [],
+      decisions_and_constraints: [],
+      do_not_repeat: [],
+      open_next: ['Ask advisor'],
+      must_keep_steps: ['S02'],
+      need_advisor: true,
+      advisor_question: 'Contradictory behavior between mock {"ok": true} and live test.',
+    });
+    expect(foldValidated.ok).toBe(true);
+    if (foldValidated.ok) {
+      expect(foldValidated.value.need_advisor).toBe(true);
+      expect(foldValidated.value.advisor_question).toContain('{"ok": true}');
+    }
+
+    const tempDir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'graph',
+    });
+
+    let callIdx = 0;
+    const streamFn = (model: Model<Api>) => {
+      callIdx += 1;
+      const toolCall =
+        callIdx === 1
+          ? {
+              type: 'toolCall' as const,
+              id: 'tc_patch_no',
+              name: 'patch_work_state',
+              arguments: {
+                mode: 'patch',
+                stages: [
+                  {
+                    id: 'S1',
+                    title: 'Explore',
+                    status: 'in_progress',
+                    progress_pct: 20,
+                    steps: [{ id: 'S1.1', title: 'Read files', done: false }],
+                  },
+                ],
+                need_advisor: false,
+              },
+            }
+          : callIdx === 2
+            ? {
+                type: 'toolCall' as const,
+                id: 'tc_patch_yes',
+                name: 'patch_work_state',
+                arguments: {
+                  mode: 'patch',
+                  stages: [
+                    {
+                      id: 'S1',
+                      title: 'Explore',
+                      status: 'in_progress',
+                      progress_pct: 40,
+                      steps: [{ id: 'S1.1', title: 'Read files', done: true }],
+                    },
+                  ],
+                  need_advisor: true,
+                  advisor_question: 'Stuck on failing SQL migration after 2 retries.',
+                },
+              }
+            : {
+                type: 'toolCall' as const,
+                id: 'tc_fold_yes',
+                name: 'fold_turn',
+                arguments: {
+                  turn_index: 1,
+                  title: 'Migration debug',
+                  status: 'blocked',
+                  goal: 'Fix migration',
+                  verified_facts: ['err in db.ts'],
+                  files_touched: ['db.ts'],
+                  edits_applied: [],
+                  decisions_and_constraints: [],
+                  do_not_repeat: [],
+                  open_next: ['Consult advisor'],
+                  must_keep_steps: ['S03'],
+                  need_advisor: true,
+                  advisor_question: 'Second question while first still pending.',
+                },
+              };
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [toolCall],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 100,
+          output: 40,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 140,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    // Call 1: need_advisor=false -> nothing pending
+    await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-tg',
+      config,
+      originalPrompt: 'Fix migration',
+      firstUserEntryId: 'u1',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+    expect(manager.consumePendingAdvisorRequest('sess-tg')).toBeUndefined();
+
+    // Call 2: need_advisor=true -> recorded!
+    await manager.updateStageProgress({
+      mainSessionId: 'sess-tg',
+      config,
+      originalPrompt: 'Fix migration',
+      deltaText: '### S01 | tool=Bash | err=true\nfailed',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 3,
+      snapshotEntryId: 'e3',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+
+    // Call 3: another need_advisor=true while first is unconsumed -> keeps first pending request!
+    await manager.flushDelta({
+      mainSessionId: 'sess-tg',
+      config,
+      originalPrompt: 'Fix migration',
+      turnIndex: 1,
+      deltaText: '### S02 | tool=Bash | err=true\nfailed again',
+      deltaStepRange: ['S02', 'S02'],
+      snapshotMessageCount: 5,
+      snapshotEntryId: 'e5',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+
+    // First consume returns original question; second consume returns undefined!
+    expect(manager.consumePendingAdvisorRequest('sess-tg')).toEqual({
+      question: 'Stuck on failing SQL migration after 2 retries.',
+    });
+    expect(manager.consumePendingAdvisorRequest('sess-tg')).toBeUndefined();
+
+    // SessionContextStrategyRegistry also persists `advisorMode: 'thinker_gated'`
+    const reg = createSessionContextStrategyRegistry({
+      store: createSessionContextStrategyFileStore(tempDir),
+    });
+    reg.set('sess-tg', { advisorMode: 'thinker_gated' });
+    const reloaded = createSessionContextStrategyRegistry({
+      store: createSessionContextStrategyFileStore(tempDir),
+    });
+    expect(reloaded.get('sess-tg')?.advisorMode).toBe('thinker_gated');
   });
 });

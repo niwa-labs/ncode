@@ -48,6 +48,7 @@ export {
   sanitizePersistedStructurerHistory,
   type ContextStructurerSessionManagerOptions,
   type FoldedTurnBlock,
+  type PendingThinkerAdvisorRequest,
   type StructurerBootstrapInput,
   type StructurerFlushInput,
   type StructurerFlushResult,
@@ -56,6 +57,8 @@ export {
   type StructurerSessionLinkHost,
   type StructurerStageUpdateInput,
   type StructurerUsageEvent,
+  type ThinkerAdvisorRequest,
+  type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
   type ThinkerSelfCompactionInput,
 } from './structurer-session.js';

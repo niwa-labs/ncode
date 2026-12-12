@@ -393,6 +393,10 @@ export interface CreateLocalAgentHostOptions<
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
+  /** Exposes Thinker's pending advisor-request consumer (`thinker_gated` mode) once the host initializes. */
+  readonly onThinkerAdvisorRequestReady?: (
+    consumer: (sessionId: string) => { readonly question?: string } | undefined,
+  ) => void;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
   /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
@@ -775,6 +779,9 @@ export async function createLocalAgentHost<
   });
   options.onThinkerRawStreamReady?.((sessionId) =>
     contextStructurerManager.getRawStreamForAdvisor(sessionId),
+  );
+  options.onThinkerAdvisorRequestReady?.((sessionId) =>
+    contextStructurerManager.consumePendingAdvisorRequest(sessionId),
   );
   let contextWireRef: TurnContextWire | undefined;
   const compressorRegistry = createRuntimeContextCompressorRegistry({

@@ -9,8 +9,9 @@ import {
   ContextStructurerSessionManager,
   createSessionContextStrategyRegistry,
 } from '../../service/turn-system/context-structurer/index.js';
+import { readAdvisorToolBinding } from '../../service/turn-system/index.js';
 import { LocalAgentPreparationService } from '../../service/turn-system/agent-host/preparation/local-agent-preparation-service.js';
-import { AdvisorCaptureStore, resolveAdvisorSourceMessages } from './advisor-capture.js';
+import { AdvisorCaptureStore, buildAdvisorMaterial, resolveAdvisorSourceMessages } from './advisor-capture.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
 import { runAdvisorConsultation } from './advisor-tool.js';
 
@@ -133,9 +134,11 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
       providerId: 'custom_provider:test',
       modelId: 'advisor-m4',
       effort: 'high',
+      mode: 'proactive',
       reviewEverySteps: 3,
       source: 'thinker_raw',
     });
+    expect(readAdvisorToolBinding(a4Prep.advisor)).toBeUndefined();
 
     // 4. Per-session `advisorMode: 'tool'` clears `reviewEverySteps` even if global config is proactive!
     runtimeConfig.advisor!.mode = 'proactive';
@@ -145,8 +148,25 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
       advisorSource: 'worker',
     });
     const toolPrep = await prepareForSession('sess-tool-override', true);
+    expect(toolPrep.advisor?.mode).toBe('tool');
     expect(toolPrep.advisor?.reviewEverySteps).toBeUndefined();
     expect(toolPrep.advisor?.source).toBe('worker');
+    expect(readAdvisorToolBinding(toolPrep.advisor)).toMatchObject({ mode: 'tool' });
+
+    // 5. Per-session `advisorMode: 'thinker_gated'` sets mode='thinker_gated', no reviewEverySteps, and hides advisor tool!
+    strategyRegistry.set('sess-thinker-gated', {
+      advisorMode: 'thinker_gated',
+      advisorModel: 'custom_provider:test/advisor-m4',
+    });
+    const tgPrep = await prepareForSession('sess-thinker-gated', false);
+    expect(tgPrep.advisor).toMatchObject({
+      providerId: 'custom_provider:test',
+      modelId: 'advisor-m4',
+      mode: 'thinker_gated',
+    });
+    expect(tgPrep.advisor?.reviewEverySteps).toBeUndefined();
+    expect(readAdvisorToolBinding(tgPrep.advisor)).toBeUndefined();
+
     // Global config remained untouched by session overrides
     expect(runtimeConfig.advisor?.mode).toBe('proactive');
     expect(runtimeConfig.advisor?.reviewEverySteps).toBe(5);
@@ -231,6 +251,53 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
       getThinkerRawStream: (id) => structurer.getRawStreamForAdvisor(id),
     });
     expect(fallback).toBe(workerRewrittenMessages);
+
+    // 4. `thinker_gated` defaults to compressed Worker messages unless `source: 'thinker_raw'` is explicit!
+    const tgDefault = resolveAdvisorSourceMessages({
+      sessionId: 'sess-a4-stream',
+      workerMessages: workerRewrittenMessages,
+      binding: { ...baseBinding, mode: 'thinker_gated' },
+      getThinkerRawStream: (id) => structurer.getRawStreamForAdvisor(id),
+    });
+    expect(tgDefault).toBe(workerRewrittenMessages);
+
+    const tgExplicitRaw = resolveAdvisorSourceMessages({
+      sessionId: 'sess-a4-stream',
+      workerMessages: workerRewrittenMessages,
+      binding: { ...baseBinding, mode: 'thinker_gated', source: 'thinker_raw' },
+      getThinkerRawStream: (id) => structurer.getRawStreamForAdvisor(id),
+    });
+    expect(JSON.stringify(tgExplicitRaw)).toContain('RAW_POSTGRES_STACKTRACE');
+
+    // 5. buildAdvisorMaterial enables compactPayload automatically for `worker` source or `thinker_gated` mode
+    const materialMsgs: AgentMessage[] = [u1, rewriteMsg];
+    expect(
+      buildAdvisorMaterial({
+        systemPrompt: 'sys',
+        messages: materialMsgs,
+        model: fakeModel(),
+        tools: [],
+        binding: { ...baseBinding, mode: 'thinker_gated' },
+      }).compactPayload,
+    ).toBe(true);
+    expect(
+      buildAdvisorMaterial({
+        systemPrompt: 'sys',
+        messages: materialMsgs,
+        model: fakeModel(),
+        tools: [],
+        binding: { ...baseBinding, source: 'worker' },
+      }).compactPayload,
+    ).toBe(true);
+    expect(
+      buildAdvisorMaterial({
+        systemPrompt: 'sys',
+        messages: materialMsgs,
+        model: fakeModel(),
+        tools: [],
+        binding: { ...baseBinding, mode: 'proactive', source: 'auto' },
+      }).compactPayload,
+    ).toBeUndefined();
   });
 
   it('wires Thinker raw stream through AdvisorCaptureStore (tool mode) and proactive review hooks + records advisor usage to auxiliary ledger', async () => {
@@ -432,5 +499,334 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     } as unknown as PiBeforeLlmCallHookInput);
     expect(seenTranscript).toContain('UNCOMPRESSED_RAW_SECRET_DETAIL_777');
     expect(seenTranscript).toContain('Latest Thinker state header');
+  });
+
+  it('thinker_gated mode makes zero M4 calls unless Thinker raises need_advisor, then forwards advisor_question with compactPayload and consumes once', async () => {
+    const transcripts: string[] = [];
+    let pending: { readonly question?: string } | undefined;
+    const consumePendingAdvisorRequest = vi.fn(() => {
+      const current = pending;
+      pending = undefined;
+      return current;
+    });
+
+    const advisorReply: AssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Check the race condition in retry.ts:44.' }],
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M4',
+      usage: {
+        input: 500,
+        output: 40,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 540,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: 10,
+    };
+
+    const hooks = createAdvisorReviewHooks({
+      consumePendingAdvisorRequest,
+      resolveModel: async () => ({
+        agentConfig: {},
+        llm: {
+          model: fakeModel('MiniMax-M4'),
+          streamFn: ((_m: unknown, ctx: { messages: Array<{ content: unknown }> }) => {
+            transcripts.push(JSON.stringify(ctx.messages));
+            return {
+              async *[Symbol.asyncIterator]() {},
+              result: async () => advisorReply,
+            };
+          }) as never,
+        } as never,
+      }),
+      buildPayloadTransform: () => undefined,
+    });
+
+    const binding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'thinker_gated',
+    };
+    const u1 = { id: 'u1', role: 'user', content: 'Fix retry loop', timestamp: 1 } as unknown as AgentMessage;
+    const makeStep = (idx: number, toolText = `ok step ${idx}`): [AgentMessage, AgentMessage] => [
+      {
+        id: `a_${idx}`,
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        stopReason: 'toolUse',
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [{ type: 'toolCall', id: `tc_${idx}`, name: 'Edit', arguments: { path: 'retry.ts' } }],
+        timestamp: idx * 2,
+      } as unknown as AgentMessage,
+      {
+        id: `t_${idx}`,
+        role: 'toolResult',
+        toolCallId: `tc_${idx}`,
+        toolName: 'Edit',
+        content: [{ type: 'text', text: toolText }],
+        isError: true,
+        timestamp: idx * 2 + 1,
+      } as unknown as AgentMessage,
+    ];
+    const finalReply: AssistantMessage = {
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      stopReason: 'stop',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: 'text', text: 'All done.' }],
+      timestamp: 99,
+    };
+
+    // Turn 1: Even with multiple Edit calls + error toolResults, Thinker did NOT raise need_advisor -> ZERO M4 calls (zero heuristics)!
+    const turn1 = hooks({
+      sessionId: 'sess-tg-quiet',
+      turnId: 'turn-1',
+      advisor: binding,
+      canAppend: () => true,
+    } as never);
+    const msgs1: AgentMessage[] = [u1, ...makeStep(1), ...makeStep(2), ...makeStep(3)];
+    await turn1.beforeLlmCall?.[0]?.({
+      sessionId: 'sess-tg-quiet',
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'HUGE_WORKER_SYSTEM_PROMPT',
+      tools: [],
+      messages: msgs1,
+      canonicalMessages: msgs1,
+    } as unknown as PiBeforeLlmCallHookInput);
+    const after1 = await turn1.afterLlmCall?.[0]?.({
+      sessionId: 'sess-tg-quiet',
+      turnId: 'turn-1',
+      message: finalReply,
+      messages: [...msgs1, finalReply],
+    } as never);
+    expect(after1).toBeUndefined();
+    expect(transcripts).toHaveLength(0);
+
+    // Turn 2: Thinker raises need_advisor mid-work -> fires ONCE with advisor_question & compactPayload (omits bulky <system_prompt>, truncates huge toolResult)!
+    const turn2 = hooks({
+      sessionId: 'sess-tg-mid',
+      turnId: 'turn-2',
+      advisor: binding,
+      canAppend: () => true,
+    } as never);
+    pending = { question: 'Worker retried Edit on retry.ts twice without fixing TimeoutError.' };
+    const hugeToolOutput = `HEAD_INFO_${'x'.repeat(6_000)}_TAIL_TIMEOUT_ERROR`;
+    const msgs2: AgentMessage[] = [u1, ...makeStep(1, hugeToolOutput)];
+    const midDecision = await turn2.beforeLlmCall?.[0]?.({
+      sessionId: 'sess-tg-mid',
+      turnId: 'turn-2',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'HUGE_WORKER_SYSTEM_PROMPT_SHOULD_BE_OMITTED',
+      tools: [],
+      messages: msgs2,
+      canonicalMessages: msgs2,
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(midDecision).toMatchObject({ type: 'appendMessage', reason: 'advisor_review' });
+    expect(transcripts).toHaveLength(1);
+    expect(transcripts[0]).toContain('Worker retried Edit on retry.ts twice without fixing TimeoutError.');
+    expect(transcripts[0]).not.toContain('HUGE_WORKER_SYSTEM_PROMPT_SHOULD_BE_OMITTED');
+    expect(transcripts[0]).toContain('HEAD_INFO_');
+    expect(transcripts[0]).toContain('_TAIL_TIMEOUT_ERROR');
+    expect(transcripts[0]).toContain('...[truncated ');
+
+    // Subsequent step without a new need_advisor signal does NOT re-fire!
+    const msgs2Next: AgentMessage[] = [...msgs2, ...makeStep(2)];
+    const midDecision2 = await turn2.beforeLlmCall?.[0]?.({
+      sessionId: 'sess-tg-mid',
+      turnId: 'turn-2',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: msgs2Next,
+      canonicalMessages: msgs2Next,
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(midDecision2).toBeUndefined();
+    expect(transcripts).toHaveLength(1);
+
+    // Pre-delivery: fires ONLY if Thinker raised need_advisor right before final reply, and max 1 per turn!
+    pending = { question: 'Verify final patch handles retry=0 edge case.' };
+    const finalDecision1 = await turn2.afterLlmCall?.[0]?.({
+      sessionId: 'sess-tg-mid',
+      turnId: 'turn-2',
+      message: finalReply,
+      messages: [...msgs2Next, finalReply],
+    } as never);
+    expect(finalDecision1).toMatchObject({ type: 'followUp', reason: 'advisor_review' });
+    expect(transcripts).toHaveLength(2);
+    expect(transcripts[1]).toContain('Verify final patch handles retry=0 edge case.');
+
+    // Even if Thinker raises another need_advisor after followUp, pre-delivery is capped at 1 per turn!
+    pending = { question: 'Second final review should be capped.' };
+    const finalDecision2 = await turn2.afterLlmCall?.[0]?.({
+      sessionId: 'sess-tg-mid',
+      turnId: 'turn-2',
+      message: finalReply,
+      messages: [...msgs2Next, finalReply],
+    } as never);
+    expect(finalDecision2).toBeUndefined();
+    expect(transcripts).toHaveLength(2);
+  });
+
+  it('proactive mode uses rewrite-proof step counting across Thinker replaceMessages and caps final review at 1 per turn', async () => {
+    let advisorCalls = 0;
+    const advisorReply: AssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Double check edge case.' }],
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M4',
+      usage: {
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 120,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: 10,
+    };
+
+    const hooks = createAdvisorReviewHooks({
+      resolveModel: async () => ({
+        agentConfig: {},
+        llm: {
+          model: fakeModel('MiniMax-M4'),
+          streamFn: (() => {
+            advisorCalls += 1;
+            return {
+              async *[Symbol.asyncIterator]() {},
+              result: async () => advisorReply,
+            };
+          }) as never,
+        } as never,
+      }),
+      buildPayloadTransform: () => undefined,
+    });
+
+    const binding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'proactive',
+      reviewEverySteps: 3,
+    };
+    const turnHooks = hooks({
+      sessionId: 'sess-proactive-rw',
+      turnId: 'turn-1',
+      advisor: binding,
+      canAppend: () => true,
+    } as never);
+
+    const u1 = { id: 'u1', role: 'user', content: 'Refactor', timestamp: 1 } as unknown as AgentMessage;
+    const rewriteMsg = {
+      role: 'custom',
+      customType: 'context_rewrite',
+      content: '<structured-context-rewrite>folded</structured-context-rewrite>',
+      display: false,
+      timestamp: 50,
+    } as unknown as AgentMessage;
+    const makeStep = (idx: number): [AgentMessage, AgentMessage] => [
+      {
+        id: `a_${idx}`,
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        stopReason: 'toolUse',
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [{ type: 'toolCall', id: `tc_${idx}`, name: 'Read', arguments: {} }],
+        timestamp: idx * 2,
+      } as unknown as AgentMessage,
+      {
+        id: `t_${idx}`,
+        role: 'toolResult',
+        toolCallId: `tc_${idx}`,
+        toolName: 'Read',
+        content: [{ type: 'text', text: `res ${idx}` }],
+        timestamp: idx * 2 + 1,
+      } as unknown as AgentMessage,
+    ];
+    const callBefore = (msgs: AgentMessage[]) =>
+      turnHooks.beforeLlmCall?.[0]?.({
+        sessionId: 'sess-proactive-rw',
+        turnId: 'turn-1',
+        phase: 'iteration',
+        model: fakeModel(),
+        systemPrompt: 'sys',
+        tools: [],
+        messages: msgs,
+        canonicalMessages: msgs,
+      } as unknown as PiBeforeLlmCallHookInput);
+
+    // Steps 1 & 2: below interval 3
+    expect(await callBefore([u1, ...makeStep(1)])).toBeUndefined();
+    expect(await callBefore([u1, ...makeStep(1), ...makeStep(2)])).toBeUndefined();
+    expect(advisorCalls).toBe(0);
+
+    // Thinker rewrites messages before Step 3, dropping Steps 1 & 2 from canonicalMessages!
+    // History only sees 1 step, yet rewrite-proof counter knows 3 steps elapsed -> FIRES on Step 3!
+    const step3Decision = await callBefore([u1, rewriteMsg, ...makeStep(3)]);
+    expect(step3Decision).toMatchObject({ type: 'appendMessage', reason: 'advisor_review' });
+    expect(advisorCalls).toBe(1);
+
+    // Thinker rewrites again before Step 4 and drops the `<advisor-review>` marker while keeping 4 raw assistant steps!
+    // Must NOT falsely double-trigger on Step 4 (only 1 step elapsed since Review #1)!
+    const step4Decision = await callBefore([
+      u1,
+      rewriteMsg,
+      ...makeStep(1),
+      ...makeStep(2),
+      ...makeStep(3),
+      ...makeStep(4),
+    ]);
+    expect(step4Decision).toBeUndefined();
+    expect(advisorCalls).toBe(1);
+
+    // Final reply #1 after Step 4 -> fires pre-delivery review ONCE!
+    const finalReply: AssistantMessage = {
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      stopReason: 'stop',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: 'text', text: 'Done v1.' }],
+      timestamp: 99,
+    };
+    const final1 = await turnHooks.afterLlmCall?.[0]?.({
+      sessionId: 'sess-proactive-rw',
+      turnId: 'turn-1',
+      message: finalReply,
+      messages: [u1, rewriteMsg, ...makeStep(4), finalReply],
+    } as never);
+    expect(final1).toMatchObject({ type: 'followUp', reason: 'advisor_review' });
+    expect(advisorCalls).toBe(2);
+
+    // Worker does Step 5 and emits Final reply #2 -> capped at max 1 final review per turn!
+    expect(await callBefore([u1, rewriteMsg, ...makeStep(5)])).toBeUndefined();
+    const final2 = await turnHooks.afterLlmCall?.[0]?.({
+      sessionId: 'sess-proactive-rw',
+      turnId: 'turn-1',
+      message: finalReply,
+      messages: [u1, rewriteMsg, ...makeStep(5), finalReply],
+    } as never);
+    expect(final2).toBeUndefined();
+    expect(advisorCalls).toBe(2);
   });
 });

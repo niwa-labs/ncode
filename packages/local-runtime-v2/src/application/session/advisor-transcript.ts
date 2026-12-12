@@ -46,6 +46,12 @@ export interface AdvisorTranscriptOptions {
    * block before it is the same whichever kind of consultation comes next.
    */
   readonly closingNote?: string;
+  /**
+   * Lean payload hygiene for compressed-Worker / thinker-gated consultations:
+   * omits the bulky Worker tool-boilerplate `<system_prompt>` block and caps
+   * individual oversized `toolResult` text blocks while preserving head + tail.
+   */
+  readonly compactPayload?: boolean;
 }
 
 export interface AdvisorTranscript {
@@ -68,6 +74,9 @@ const TRIM_STRIDE_RATIO = 0.2;
 const CAN_ASK_USER_NOTE = 'In this session the agent can ask the user a question.';
 const CANNOT_ASK_USER_NOTE =
   'In this session the agent cannot ask the user anything; it has to settle open questions itself.';
+const COMPACT_TOOL_RESULT_MAX_CHARS = 4_000;
+const COMPACT_TOOL_RESULT_HEAD_CHARS = 2_000;
+const COMPACT_TOOL_RESULT_TAIL_CHARS = 1_500;
 /**
  * Wrapper tags this transcript writes. A literal closing tag inside quoted content is escaped,
  * including whitespace after the slash or attributes; an opening tag is left as it is, since it
@@ -111,6 +120,7 @@ export function serializeAdvisorTranscript(
   input: AdvisorTranscriptInput,
   options: AdvisorTranscriptOptions,
 ): AdvisorTranscript {
+  const compactPayload = options.compactPayload === true;
   const count = input.messages.length;
   const kept = options.budget
     ? keepWithinBudget(input, options, options.budget)
@@ -128,11 +138,11 @@ export function serializeAdvisorTranscript(
     if (index < kept.headStart || (index >= kept.headEnd && index < kept.tailStart)) return;
     if (isAdvisorReview(message)) writer.endBlock();
     writer.line('');
-    writeMessage(writer, message);
+    writeMessage(writer, message, compactPayload);
     if (callsAdvisor(message)) writer.endBlock();
   });
   writer.endBlock();
-  writeClosing(writer, input, options.closingNote);
+  writeClosing(writer, input, options.closingNote, compactPayload);
   return { content: writer.finish(), omittedMessages };
 }
 
@@ -146,12 +156,15 @@ function writeClosing(
   writer: TranscriptWriter,
   input: Pick<AdvisorTranscriptInput, 'systemPrompt' | 'canAskUser'>,
   note: string | undefined,
+  compactPayload: boolean,
 ): void {
   writer.line('</transcript>');
-  writer.line('');
-  writer.line('<system_prompt>');
-  writer.line(escapeWrapperTags(input.systemPrompt));
-  writer.line('</system_prompt>');
+  if (!compactPayload) {
+    writer.line('');
+    writer.line('<system_prompt>');
+    writer.line(escapeWrapperTags(input.systemPrompt));
+    writer.line('</system_prompt>');
+  }
   if (input.canAskUser !== undefined) {
     writer.line('');
     writer.line(input.canAskUser ? CAN_ASK_USER_NOTE : CANNOT_ASK_USER_NOTE);
@@ -227,16 +240,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Estimates every part once; keeps everything when it fits. */
 function keepWithinBudget(
   input: AdvisorTranscriptInput,
-  options: Pick<AdvisorTranscriptOptions, 'supportsImages' | 'closingNote'>,
+  options: Pick<AdvisorTranscriptOptions, 'supportsImages' | 'closingNote' | 'compactPayload'>,
   budget: NonNullable<AdvisorTranscriptOptions['budget']>,
 ): KeptMessages {
   const { counter } = budget;
   const { supportsImages } = options;
+  const compactPayload = options.compactPayload === true;
   const frame = new TranscriptWriter(supportsImages);
   writeOpening(frame);
-  writeClosing(frame, input, options.closingNote);
+  writeClosing(frame, input, options.closingNote, compactPayload);
   const fixed = contentTokens(frame.finish(), counter);
-  const costs = input.messages.map((message) => messageTokens(message, supportsImages, counter));
+  const costs = input.messages.map((message) =>
+    messageTokens(message, supportsImages, compactPayload, counter),
+  );
   const total = costs.reduce((sum, cost) => sum + cost, fixed);
   if (total <= budget.maxTokens) {
     return { headStart: 0, headEnd: costs.length, tailStart: costs.length };
@@ -321,11 +337,12 @@ function pickHead(
 function messageTokens(
   message: Message,
   supportsImages: boolean,
+  compactPayload: boolean,
   counter: AdvisorTranscriptTokenCounter,
 ): number {
   const writer = new TranscriptWriter(supportsImages);
   writer.line('');
-  writeMessage(writer, message);
+  writeMessage(writer, message, compactPayload);
   return contentTokens(writer.finish(), counter);
 }
 
@@ -343,16 +360,20 @@ function contentTokens(
   );
 }
 
-function writeMessage(writer: TranscriptWriter, message: Message): void {
+function writeMessage(
+  writer: TranscriptWriter,
+  message: Message,
+  compactPayload: boolean,
+): void {
   if (message.role === 'user') writeUser(writer, message);
   else if (message.role === 'assistant') writeAssistant(writer, message);
-  else if (message.role === 'toolResult') writeToolResult(writer, message);
+  else if (message.role === 'toolResult') writeToolResult(writer, message, compactPayload);
 }
 
 function writeUser(writer: TranscriptWriter, message: UserMessage): void {
   writer.line('<user>');
   if (typeof message.content === 'string') writer.line(escapeWrapperTags(message.content));
-  else writeBlocks(writer, message.content);
+  else writeBlocks(writer, message.content, false);
   writer.line('</user>');
 }
 
@@ -382,22 +403,37 @@ function writeAssistant(writer: TranscriptWriter, message: AssistantMessage): vo
   writer.line('</assistant>');
 }
 
-function writeToolResult(writer: TranscriptWriter, message: ToolResultMessage): void {
+function writeToolResult(
+  writer: TranscriptWriter,
+  message: ToolResultMessage,
+  compactPayload: boolean,
+): void {
   writer.line(
     `<tool_result name="${escapeAttribute(message.toolName)}" error="${message.isError ? 'true' : 'false'}">`,
   );
-  writeBlocks(writer, message.content);
+  writeBlocks(writer, message.content, compactPayload);
   writer.line('</tool_result>');
 }
 
 function writeBlocks(
   writer: TranscriptWriter,
   blocks: readonly (TextContent | ImageContent)[],
+  capLongText: boolean,
 ): void {
   for (const block of blocks) {
-    if (block.type === 'text') writer.line(escapeWrapperTags(block.text));
-    else if (block.type === 'image') writer.image(block);
+    if (block.type === 'text') {
+      const text = capLongText ? capToolResultText(block.text) : block.text;
+      writer.line(escapeWrapperTags(text));
+    } else if (block.type === 'image') {
+      writer.image(block);
+    }
   }
+}
+
+function capToolResultText(text: string): string {
+  if (text.length <= COMPACT_TOOL_RESULT_MAX_CHARS) return text;
+  const omitted = text.length - COMPACT_TOOL_RESULT_HEAD_CHARS - COMPACT_TOOL_RESULT_TAIL_CHARS;
+  return `${text.slice(0, COMPACT_TOOL_RESULT_HEAD_CHARS)}\n...[truncated ${omitted} chars for advisor]...\n${text.slice(-COMPACT_TOOL_RESULT_TAIL_CHARS)}`;
 }
 
 /** Accumulates text lines and splices image blocks in order behind their markers. */

@@ -593,3 +593,115 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     expect(body).not.toMatch(/step [123] /u);
   });
 });
+
+describe('serializeAdvisorTranscript with compactPayload', () => {
+  it('omits bulky Worker <system_prompt> and caps oversized toolResult blocks while preserving head and error tail', () => {
+    const bulkySystemPrompt = `TOOL_BOILERPLATE_${'S'.repeat(12_000)}`;
+    const head = `HEAD_MARKER_${'H'.repeat(2_200)}`;
+    const middle = `MIDDLE_DROP_${'M'.repeat(20_000)}`;
+    const tail = `${'T'.repeat(1_300)}_STACKTRACE_TAIL_LINE_99`;
+    const hugeOutput = `${head}${middle}${tail}`;
+    const shortOutput = 'short tool output under 4k';
+    const longUserMessage = `USER_REQUIREMENT_${'U'.repeat(5_000)}_END_USER`;
+
+    const messages: Message[] = [
+      { role: 'user', content: longUserMessage, timestamp: 1 },
+      readCall('big'),
+      {
+        role: 'toolResult',
+        toolCallId: 'big',
+        toolName: 'Read',
+        content: [{ type: 'text', text: hugeOutput }],
+        isError: true,
+        timestamp: 2,
+      },
+      readCall('small'),
+      {
+        role: 'toolResult',
+        toolCallId: 'small',
+        toolName: 'Bash',
+        content: [{ type: 'text', text: shortOutput }],
+        isError: false,
+        timestamp: 3,
+      },
+    ];
+
+    const result = serializeAdvisorTranscript(
+      { systemPrompt: bulkySystemPrompt, messages, canAskUser: false },
+      {
+        supportsImages: false,
+        compactPayload: true,
+        closingNote: 'Thinker question: check line 99.',
+      },
+    );
+    const body = text(result.content);
+
+    // 1. Bulky Worker <system_prompt> is omitted completely
+    expect(body).not.toContain('<system_prompt>');
+    expect(body).not.toContain('TOOL_BOILERPLATE_');
+    // 2. Oversized toolResult is truncated with head + omitted marker + tail preserved
+    expect(body).toContain('HEAD_MARKER_');
+    expect(body).toContain('...[truncated ');
+    expect(body).toContain('chars for advisor]...');
+    expect(body).toContain('_STACKTRACE_TAIL_LINE_99');
+    expect(body).not.toContain('MIDDLE_DROP_');
+    // 3. Short toolResult and user message stay verbatim
+    expect(body).toContain(shortOutput);
+    expect(body).toContain(longUserMessage);
+    // 4. Closing block keeps canAskUser + closingNote and remains cache-breakpoint compatible
+    expect(body).toContain('In this session the agent cannot ask the user anything');
+    expect(body).toContain('Thinker question: check line 99.');
+    const trailer = textBlocks(result.content).at(-1)!;
+    expect(trailer.startsWith('</transcript>\n')).toBe(true);
+    expect(trailer.endsWith('End of transcript. Give the agent your advice now.')).toBe(true);
+    const marked = markTranscriptCachePrefix({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'conversation\n' },
+            { type: 'text', text: trailer, cache_control: { type: 'ephemeral' } },
+          ],
+        },
+      ],
+    });
+    expect(marked.messages[0]!.content[0]).toMatchObject({
+      cache_control: { type: 'ephemeral' },
+    });
+  });
+
+  it('accounts for compactPayload savings inside keepWithinBudget', () => {
+    const counter = {
+      estimateTextTokens: (value: string) => value.length,
+      estimateVisualTokens: () => 1_000,
+    };
+    const messages: Message[] = [
+      { role: 'user', content: 'Fix bug', timestamp: 1 },
+      readCall('big'),
+      {
+        role: 'toolResult',
+        toolCallId: 'big',
+        toolName: 'Read',
+        content: [{ type: 'text', text: 'A'.repeat(20_000) }],
+        isError: false,
+        timestamp: 2,
+      },
+    ];
+    const input = { systemPrompt: 'S'.repeat(15_000), messages };
+
+    // Budget of 6_000 chars: full payload overflows (~35K), compactPayload fits completely (~4K)!
+    const full = serializeAdvisorTranscript(input, {
+      supportsImages: false,
+      budget: { maxTokens: 6_000, counter },
+    });
+    const compact = serializeAdvisorTranscript(input, {
+      supportsImages: false,
+      compactPayload: true,
+      budget: { maxTokens: 6_000, counter },
+    });
+
+    expect(full.omittedMessages).toBeGreaterThan(0);
+    expect(compact.omittedMessages).toBe(0);
+    expect(text(compact.content).length).toBeLessThanOrEqual(6_000);
+  });
+});

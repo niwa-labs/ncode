@@ -364,6 +364,10 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
+  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` mode) once AgentHost creates the manager. */
+  readonly onThinkerAdvisorRequestReady?: (
+    consumer: (sessionId: string) => { readonly question?: string } | undefined,
+  ) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -659,6 +663,9 @@ export async function createRuntimeServices(
   const thinkerRawStreamHolder: {
     read?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
   } = {};
+  const thinkerAdvisorRequestHolder: {
+    consume?: (sessionId: string) => { readonly question?: string } | undefined;
+  } = {};
   const sessionPtcModes = createSessionPtcModeRegistry({
     store: createSessionPtcModeFileStore(options.dataDir),
   });
@@ -758,6 +765,8 @@ export async function createRuntimeServices(
       sessionContextStrategies,
       sessionAuxiliaryUsage,
       getThinkerRawStream: (sessionId) => thinkerRawStreamHolder.read?.(sessionId),
+      consumePendingAdvisorRequest: (sessionId) =>
+        thinkerAdvisorRequestHolder.consume?.(sessionId),
       sessionPtcModes,
       ...(durableHistory ? { durableHistory } : {}),
     });
@@ -814,6 +823,9 @@ export async function createRuntimeServices(
     sessionAuxiliaryUsage,
     onThinkerRawStreamReady: (reader) => {
       thinkerRawStreamHolder.read = reader;
+    },
+    onThinkerAdvisorRequestReady: (consumer) => {
+      thinkerAdvisorRequestHolder.consume = consumer;
     },
     sessionPtcModes,
     sessionPermissionTurnProbe,
@@ -1000,6 +1012,9 @@ export async function createRuntimeServices(
     sessionAuxiliaryUsage,
     onThinkerRawStreamReady: (reader) => {
       thinkerRawStreamHolder.read = reader;
+    },
+    onThinkerAdvisorRequestReady: (consumer) => {
+      thinkerAdvisorRequestHolder.consume = consumer;
     },
     sessionPtcModes,
     canvas,
@@ -1374,6 +1389,10 @@ interface RuntimeServiceOwnerInitializationInput
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
+  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` mode) once AgentHost creates the manager. */
+  readonly onThinkerAdvisorRequestReady?: (
+    consumer: (sessionId: string) => { readonly question?: string } | undefined,
+  ) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -1724,6 +1743,9 @@ async function initializeRuntimeTurnSystem(
         sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
         ...(input.onThinkerRawStreamReady
           ? { onThinkerRawStreamReady: input.onThinkerRawStreamReady }
+          : {}),
+        ...(input.onThinkerAdvisorRequestReady
+          ? { onThinkerAdvisorRequestReady: input.onThinkerAdvisorRequestReady }
           : {}),
         sessionPtcModes: input.sessionPtcModes,
         ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession

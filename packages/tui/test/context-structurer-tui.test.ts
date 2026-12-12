@@ -940,6 +940,12 @@ describe('context-structurer TUI surface', () => {
     panel.handleInput('a');
     await Promise.resolve();
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'tool' });
+    panel.handleInput('a');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'thinker_gated' });
+    panel.handleInput('a');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'proactive' });
     panel.handleInput('r');
     await Promise.resolve();
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'thinker_raw' });

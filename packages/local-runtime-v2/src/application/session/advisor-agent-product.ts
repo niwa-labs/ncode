@@ -13,6 +13,7 @@ import {
   readSessionAgentExecutionSnapshot,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
+  type ThinkerAdvisorRequestConsumer,
 } from '../../service/turn-system/index.js';
 import {
   AdvisorCaptureStore,
@@ -49,6 +50,8 @@ export interface AdvisorAgentProductDependencies {
   };
   /** Reads Thinker's accumulated un-rewritten Worker stream for Lab 3 (`A4`) Advisor reviews. */
   readonly getThinkerRawStream?: ThinkerRawStreamReader;
+  /** Consumes Thinker's pending `need_advisor: true` escalation for `thinker_gated` Advisor mode. */
+  readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
   /** Records Advisor LLM usage into the per-session auxiliary usage ledger. */
   readonly onAdvisorUsage?: AdvisorConsultationDependencies['onAdvisorUsage'];
 }
@@ -98,6 +101,9 @@ export function withAdvisorAgentProduct(
         ...consultation,
         ...(dependencies.getThinkerRawStream
           ? { getThinkerRawStream: dependencies.getThinkerRawStream }
+          : {}),
+        ...(dependencies.consumePendingAdvisorRequest
+          ? { consumePendingAdvisorRequest: dependencies.consumePendingAdvisorRequest }
           : {}),
         logger: dependencies.logger,
       }),

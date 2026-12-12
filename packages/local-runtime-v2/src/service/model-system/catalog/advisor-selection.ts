@@ -1,6 +1,7 @@
 import {
   isAdvisorReleasedInConfig,
   resolveAdvisorSwitch,
+  type AdvisorMode,
   type AdvisorSource,
 } from '@mavis/config';
 import type { ConversationModelThinkingSelection } from '@mavis/conversation-contract';
@@ -36,6 +37,8 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  /** Advisor consultation mode (`tool` exposes the tool; `proactive` / `thinker_gated` use runtime review hooks). */
+  readonly mode?: AdvisorMode;
   /** Proactive mode only: assistant steps between two reviews; the Turn then offers no tool. */
   readonly reviewEverySteps?: number;
   /** Transcript stream fed into the advisor (`auto` | `worker` | `thinker_raw`). */

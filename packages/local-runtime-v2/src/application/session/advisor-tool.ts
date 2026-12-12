@@ -436,6 +436,7 @@ async function consultAdvisor(
     supportsImages: resolved.llm.model.input.includes('image'),
     budget: transcriptBudget(resolved.llm.model, systemPrompt),
     ...(consultation.closingNote ? { closingNote: consultation.closingNote } : {}),
+    ...(material.compactPayload ? { compactPayload: true } : {}),
   });
   const settlement = await adviseOn(
     { dependencies, ctx, resolved, signal, systemPrompt },

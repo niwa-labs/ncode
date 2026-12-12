@@ -196,7 +196,7 @@ export type WorkerCompactionStrategy =
   | 'off';
 export type ThinkerCompactionStrategy = 'wire_verbatim' | 'hybrid_rollover' | 'off';
 export type StrategyEffortLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AdvisorSessionMode = 'off' | 'tool' | 'proactive';
+export type AdvisorSessionMode = 'off' | 'tool' | 'proactive' | 'thinker_gated';
 export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw';
 
 export interface NcodeOptions {
@@ -245,7 +245,7 @@ export interface ThreadOptions {
   readonly thinkerAdvisorEffort?: StrategyEffortLevel;
   /** Session advisor model (`--advisor`): `provider/model` or `off`. */
   readonly advisor?: string;
-  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, or `proactive`. */
+  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, `thinker_gated`, or `proactive`. */
   readonly advisorMode?: AdvisorSessionMode;
   /** Session advisor reasoning effort (`--advisor-effort`). */
   readonly advisorEffort?: StrategyEffortLevel;

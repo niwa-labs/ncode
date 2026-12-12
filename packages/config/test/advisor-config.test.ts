@@ -84,6 +84,9 @@ describe('parseAdvisorConfigFields', () => {
         .advisor,
     ).toEqual({ enabled: true, mode: 'proactive', reviewEverySteps: 5 });
     expect(
+      parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'thinker_gated' } }).advisor,
+    ).toEqual({ enabled: true, mode: 'thinker_gated' });
+    expect(
       parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'often', reviewEverySteps: 0 } })
         .advisor,
     ).toEqual({ enabled: true });
@@ -92,9 +95,12 @@ describe('parseAdvisorConfigFields', () => {
 });
 
 describe('resolveAdvisorReviewEverySteps', () => {
-  it('has no interval in tool mode, the default one without a valid interval, else the chosen one', () => {
+  it('has no interval in tool or thinker_gated mode, the default one without a valid interval, else the chosen one', () => {
     expect(resolveAdvisorReviewEverySteps({})).toBeUndefined();
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'tool', reviewEverySteps: 3 } })).toBeUndefined();
+    expect(
+      resolveAdvisorReviewEverySteps({ advisor: { mode: 'thinker_gated', reviewEverySteps: 3 } }),
+    ).toBeUndefined();
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'proactive' } })).toBe(
       ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
     );
@@ -110,6 +116,9 @@ describe('parseAdvisorRemotePolicy', () => {
     expect(parseAdvisorRemotePolicy({ default_mode: 'proactive', default_review_every_steps: 4 })).toEqual({
       defaultMode: 'proactive',
       defaultReviewEverySteps: 4,
+    });
+    expect(parseAdvisorRemotePolicy({ defaultMode: 'thinker_gated' })).toEqual({
+      defaultMode: 'thinker_gated',
     });
     expect(parseAdvisorRemotePolicy({ defaultMode: 'tool', defaultReviewEverySteps: 20 })).toEqual({
       defaultMode: 'tool',
@@ -135,7 +144,7 @@ describe('parseAdvisorRemotePolicy', () => {
     const warn = vi.fn();
     parseAdvisorRemotePolicy({ default_mode: 'Proactive', default_review_every_steps: '5' }, warn);
     expect(warn.mock.calls.map(([message]) => message)).toEqual([
-      'default_mode "Proactive" is not "tool" or "proactive"; ignoring it',
+      'default_mode "Proactive" is not "tool", "proactive", or "thinker_gated"; ignoring it',
       'default_review_every_steps "5" is not an integer from 1 to 1000; ignoring it',
     ]);
     warn.mockClear();
@@ -175,6 +184,10 @@ describe('resolveAdvisorJoin', () => {
     expect(resolveAdvisorJoin({ mode: 'tool', reviewEverySteps: 12 }, remote)).toEqual({
       mode: 'tool',
       reviewEverySteps: 12,
+    });
+    expect(resolveAdvisorJoin({ mode: 'thinker_gated' }, remote)).toEqual({
+      mode: 'thinker_gated',
+      reviewEverySteps: 4,
     });
   });
 

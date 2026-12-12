@@ -62,7 +62,12 @@ function isStageTrackingMode(value: unknown): value is StageTrackingMode {
 }
 
 function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
-  return value === 'off' || value === 'tool' || value === 'proactive';
+  return (
+    value === 'off' ||
+    value === 'tool' ||
+    value === 'proactive' ||
+    value === 'thinker_gated'
+  );
 }
 
 function nonEmptyTrimmed(value: unknown): string | undefined {

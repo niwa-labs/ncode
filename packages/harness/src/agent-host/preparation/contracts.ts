@@ -400,9 +400,11 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  /** Advisor consultation mode (`tool` exposes the `advisor` tool; `proactive` and `thinker_gated` use runtime review hooks). */
+  readonly mode?: 'tool' | 'proactive' | 'thinker_gated';
   /**
    * Proactive mode: assistant steps between two reviews the runtime asks the advisor for. The
-   * main model is then not offered the `advisor` tool. Absent is tool mode.
+   * main model is then not offered the `advisor` tool. Absent is tool mode (unless `mode` is set).
    */
   readonly reviewEverySteps?: number;
   /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available). */

@@ -1,9 +1,12 @@
 import { messagesHaveSkillAvailabilityNotice } from '@mavis/agent-tools';
 import {
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
+  isAdvisorMode,
   isAdvisorReviewEverySteps,
   isAdvisorSource,
+  resolveAdvisorJoin,
   resolveAdvisorReviewEverySteps,
+  type AdvisorMode,
   type AdvisorSource,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
@@ -246,9 +249,9 @@ export class LocalAgentPreparationService
     }
 
     const stored = input.session.advisor;
+    const overrideMode = sessionOverride?.advisorMode;
     const hasExplicitSessionAdvisor =
-      sessionOverride?.advisorMode === 'tool' ||
-      sessionOverride?.advisorMode === 'proactive' ||
+      isAdvisorMode(overrideMode) ||
       Boolean(overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off');
     if (!hasExplicitSessionAdvisor && !stored?.enabled) return undefined;
     if (!isLocalTurnBuiltinToolAllowed(ADVISOR_TOOL_NAME, readAgentProfile(agentConfig))) {
@@ -280,19 +283,15 @@ export class LocalAgentPreparationService
     this.reportAdvisorRead(input, read);
     if (!read.advisor) return undefined;
 
+    const effectiveMode: AdvisorMode = isAdvisorMode(overrideMode)
+      ? overrideMode
+      : resolveAdvisorJoin(config.advisor, undefined).mode;
+
     let reviewEverySteps: number | undefined;
-    if (sessionOverride?.advisorMode === 'tool') {
-      reviewEverySteps = undefined;
-    } else if (sessionOverride?.advisorMode === 'proactive') {
-      reviewEverySteps = isAdvisorReviewEverySteps(sessionOverride.advisorEverySteps)
+    if (effectiveMode === 'proactive') {
+      reviewEverySteps = isAdvisorReviewEverySteps(sessionOverride?.advisorEverySteps)
         ? sessionOverride.advisorEverySteps
         : (resolveAdvisorReviewEverySteps(config) ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS);
-    } else {
-      const globalEvery = resolveAdvisorReviewEverySteps(config);
-      reviewEverySteps =
-        globalEvery !== undefined && isAdvisorReviewEverySteps(sessionOverride?.advisorEverySteps)
-          ? sessionOverride.advisorEverySteps
-          : globalEvery;
     }
 
     const effectiveSource: AdvisorSource | undefined = isAdvisorSource(
@@ -305,6 +304,7 @@ export class LocalAgentPreparationService
 
     return {
       ...read.advisor,
+      mode: effectiveMode,
       ...(reviewEverySteps !== undefined ? { reviewEverySteps } : {}),
       ...(effectiveSource !== undefined ? { source: effectiveSource } : {}),
     };

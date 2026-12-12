@@ -113,6 +113,19 @@ async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
     with pytest.raises(MCodeInvocationError, match="thinker_advisor_effort"):
         client.start_thread(ThreadOptions(thinker_advisor_effort="ultra"))  # type: ignore[arg-type]
 
+    tg_thread = client.start_thread(
+        ThreadOptions(
+            cwd=str(tmp_path),
+            advisor="minimax/MiniMax-M4",
+            advisor_mode="thinker_gated",
+        )
+    )
+    await tg_thread.run("hi")
+    assert "--advisor-mode=thinker_gated" in calls(fake_env)[1]["args"]
+
+    with pytest.raises(MCodeInvocationError, match="advisor_mode"):
+        client.start_thread(ThreadOptions(advisor_mode="bogus"))  # type: ignore[arg-type]
+
 
 async def test_multi_turn_and_resume_use_session(fake_env: dict[str, str]) -> None:
     client = MCode(MCodeOptions(env=fake_env))

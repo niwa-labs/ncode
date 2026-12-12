@@ -104,6 +104,21 @@ export interface ThinkerRawStreamSnapshot {
   readonly flushCount: number;
 }
 
+export interface PendingThinkerAdvisorRequest {
+  readonly requestedAtMs: number;
+  readonly flushCount: number;
+  readonly question?: string;
+  readonly consumed: boolean;
+}
+
+export interface ThinkerAdvisorRequest {
+  readonly question?: string;
+}
+
+export type ThinkerAdvisorRequestConsumer = (
+  sessionId: string,
+) => ThinkerAdvisorRequest | undefined;
+
 export interface StructurerUsageEvent {
   readonly mainSessionId: string;
   readonly structurerSessionId: string;
@@ -738,6 +753,7 @@ export class ContextStructurerSessionManager {
     string,
     { readonly messages: AgentMessage[]; readonly seenKeys: Set<string> }
   >();
+  private readonly pendingAdvisorRequests = new Map<string, PendingThinkerAdvisorRequest>();
   private readonly stateDir: string;
   private readonly sessionHost?: StructurerSessionLinkHost;
   private readonly onUsage?: (event: StructurerUsageEvent) => void;
@@ -831,9 +847,46 @@ export class ContextStructurerSessionManager {
     };
   }
 
+  /**
+   * Records a pending Thinker advisor escalation when `patch_work_state` or `fold_turn`
+   * explicitly sets `need_advisor: true` (skipped if an unconsumed request is already pending).
+   */
+  private recordPendingAdvisorRequestFromParsed(
+    mainSessionId: string,
+    parsed: Readonly<Record<string, unknown>>,
+    flushCount: number,
+  ): void {
+    if (parsed.need_advisor !== true) return;
+    const existing = this.pendingAdvisorRequests.get(mainSessionId);
+    if (existing && !existing.consumed) return;
+    const rawQuestion =
+      typeof parsed.advisor_question === 'string' ? parsed.advisor_question.trim() : '';
+    this.pendingAdvisorRequests.set(mainSessionId, {
+      requestedAtMs: Date.now(),
+      flushCount,
+      ...(rawQuestion.length > 0 ? { question: rawQuestion } : {}),
+      consumed: false,
+    });
+  }
+
+  /**
+   * Returns and marks consumed the latest pending Thinker `need_advisor: true` request
+   * for `mainSessionId`, or `undefined` if none is pending.
+   */
+  consumePendingAdvisorRequest(mainSessionId: string): ThinkerAdvisorRequest | undefined {
+    const pending = this.pendingAdvisorRequests.get(mainSessionId);
+    if (!pending || pending.consumed) return undefined;
+    this.pendingAdvisorRequests.set(mainSessionId, {
+      ...pending,
+      consumed: true,
+    });
+    return pending.question !== undefined ? { question: pending.question } : {};
+  }
+
   clearSession(mainSessionId: string): void {
     this.cache.delete(mainSessionId);
     this.rawWorkerStreams.delete(mainSessionId);
+    this.pendingAdvisorRequests.delete(mainSessionId);
   }
 
   async load(mainSessionId: string): Promise<StructurerPersistedState | undefined> {
@@ -1700,6 +1753,7 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
+    this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     return {
       state: nextState,
       parsed,
@@ -1884,6 +1938,7 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
+    this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     return {
       state: nextState,
       parsed,
@@ -2255,6 +2310,7 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
+    this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     return {
       state: nextState,
       parsed,

@@ -346,9 +346,20 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
  */
 export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undefined {
   if (!isRecord(value)) return undefined;
-  const { providerId, modelId, effort, contextWindow, maxOutputTokens, reviewEverySteps, source } = value;
+  const {
+    providerId,
+    modelId,
+    effort,
+    contextWindow,
+    maxOutputTokens,
+    mode,
+    reviewEverySteps,
+    source,
+  } = value;
   if (!isNonEmptyString(providerId) || !isNonEmptyString(modelId)) return undefined;
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
+  const validMode =
+    mode === 'tool' || mode === 'proactive' || mode === 'thinker_gated' ? mode : undefined;
   const validSource =
     source === 'auto' || source === 'worker' || source === 'thinker_raw' ? source : undefined;
   return {
@@ -357,6 +368,7 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
     ...(isNonEmptyString(effort) ? { effort } : {}),
     contextWindow,
     maxOutputTokens,
+    ...(validMode ? { mode: validMode } : {}),
     ...(Number.isSafeInteger(reviewEverySteps) && (reviewEverySteps as number) > 0
       ? { reviewEverySteps: reviewEverySteps as number }
       : {}),
@@ -365,13 +377,17 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
 }
 
 /**
- * The binding of a Turn that offers the `advisor` tool: an advisor in tool mode. In proactive mode
- * (`reviewEverySteps`) the runtime consults the advisor itself and the main model gets no tool and
+ * The binding of a Turn that offers the `advisor` tool: an advisor in tool mode. In proactive or
+ * thinker-gated mode the runtime consults the advisor itself and the main model gets no tool and
  * no guidance on calling it.
  */
 export function readAdvisorToolBinding(value: unknown): ResolvedAdvisorModel | undefined {
   const binding = readAdvisorBinding(value);
-  return binding?.reviewEverySteps === undefined ? binding : undefined;
+  if (!binding) return undefined;
+  if (binding.mode !== undefined) {
+    return binding.mode === 'tool' ? binding : undefined;
+  }
+  return binding.reviewEverySteps === undefined ? binding : undefined;
 }
 
 function isNonEmptyString(value: unknown): value is string {

@@ -61,7 +61,12 @@ const THINKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
   'hybrid_rollover',
   'off',
 ];
-const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = ['off', 'tool', 'proactive'];
+const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
+  'off',
+  'tool',
+  'thinker_gated',
+  'proactive',
+];
 const ADVISOR_SOURCE_CYCLE: readonly AdvisorStreamSource[] = ['auto', 'thinker_raw', 'worker'];
 
 const ADVISOR_SOURCE_EXPLANATIONS: Readonly<Record<AdvisorStreamSource, string>> = {
@@ -848,7 +853,9 @@ export class TuiContextPagePanel implements Component, Focusable {
         'Proactive cadence',
         mode === 'proactive'
           ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}`
-          : `on-demand (${cadenceSteps} steps when proactive)`,
+          : mode === 'thinker_gated'
+            ? 'thinker-gated (on need_advisor signal)'
+            : `on-demand (${cadenceSteps} steps when proactive)`,
       ),
       keyValueRow('Stream source', source, source === 'thinker_raw' ? COLOR_THINKER : colors.signal),
       ...wrapMultiline(
@@ -867,7 +874,7 @@ export class TuiContextPagePanel implements Component, Focusable {
     lines.push(
       '',
       chalk.hex(colors.dim)(
-        'Actions: [a] cycle advisor mode (off → tool → proactive) · [r] cycle stream source · [e] choose Advisor model',
+        'Actions: [a] cycle advisor mode (off → tool → thinker_gated → proactive) · [r] cycle stream source · [e] choose Advisor model',
       ),
     );
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));

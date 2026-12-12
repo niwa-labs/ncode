@@ -318,5 +318,20 @@ describe('ncode exec contract', () => {
     expect(() =>
       validateThreadOptions({ thinkerAdvisorEffort: 'ultra' as never }, false),
     ).toThrow(/thinkerAdvisorEffort/u);
+
+    const thinkerGatedThread = {
+      cwd: join(dir, 'workspace'),
+      advisor: 'minimax/MiniMax-M4',
+      advisorMode: 'thinker_gated' as const,
+    };
+    validateThreadOptions(thinkerGatedThread, false);
+    const tgArgs = buildExecArgs({ thread: thinkerGatedThread, sessionId: null, run: {} });
+    expect(tgArgs).toContain('--advisor-mode=thinker_gated');
+    const tgInvocation = await parseWithCli(tgArgs, JSON.stringify({ prompt: 'Inspect' }));
+    expect(tgInvocation.contextStrategyPayload?.advisorMode).toBe('thinker_gated');
+
+    expect(() =>
+      validateThreadOptions({ advisorMode: 'bogus' as never }, false),
+    ).toThrow(/advisorMode/u);
   });
 });

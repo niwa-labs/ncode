@@ -58,6 +58,11 @@ export interface AdvisorCallMaterial {
    * review covers. Continuations, recoveries and retries have none.
    */
   readonly userInput?: string;
+  /**
+   * When true, omits bulky Worker tool-boilerplate `<system_prompt>` and caps individual
+   * oversized `toolResult` text blocks in the serialized Advisor transcript.
+   */
+  readonly compactPayload?: boolean;
 }
 
 export type ThinkerRawStreamReader = (
@@ -118,7 +123,12 @@ function advisorMessageDedupKey(message: AgentMessage): string {
 export function resolveAdvisorSourceMessages(
   input: AdvisorSourceMessageResolutionInput,
 ): readonly AgentMessage[] {
-  const effectiveSource = input.binding.source ?? 'auto';
+  const effectiveSource =
+    input.binding.source === 'thinker_raw'
+      ? 'thinker_raw'
+      : input.binding.source === 'worker' || input.binding.mode === 'thinker_gated'
+        ? 'worker'
+        : 'auto';
   if (effectiveSource === 'worker') {
     return input.workerMessages;
   }
@@ -172,7 +182,11 @@ export function buildAdvisorMaterial(input: {
   readonly tools: readonly { readonly name: string }[];
   readonly binding: ResolvedAdvisorModel;
   readonly userInput?: string;
+  readonly compactPayload?: boolean;
 }): AdvisorCallMaterial {
+  const compactPayload =
+    input.compactPayload ??
+    (input.binding.source === 'worker' || input.binding.mode === 'thinker_gated');
   return {
     systemPrompt: input.systemPrompt,
     messages: projectAgentMessagesForModel(input.messages, input.model).messages,
@@ -181,6 +195,7 @@ export function buildAdvisorMaterial(input: {
     imagesKept: resolveRequestMediaSupport(input.model).image,
     binding: input.binding,
     ...(input.userInput === undefined ? {} : { userInput: input.userInput }),
+    ...(compactPayload ? { compactPayload: true } : {}),
   };
 }
 

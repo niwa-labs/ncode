@@ -500,11 +500,13 @@ function advisorModeOption(
     type: 'select',
     id: ACP_CONFIG_ADVISOR_MODE,
     name: 'Advisor mode',
-    description: 'Advisor consultation mode for this session: off, tool, or proactive',
+    description:
+      'Advisor consultation mode for this session: off, tool, thinker_gated, or proactive',
     currentValue: current,
     options: [
       { value: 'off', name: 'Off' },
       { value: 'tool', name: 'Tool (on-demand)' },
+      { value: 'thinker_gated', name: 'Thinker-gated' },
       { value: 'proactive', name: 'Proactive' },
     ],
     _meta: { 'minimax-code/scope': 'session' },

@@ -10,6 +10,7 @@ import { isAcceptedGoalCompletionResult } from '@mavis/goal';
 import { isGenuineUserInput } from '@mavis/harness/compaction';
 import {
   ADVISOR_REVIEW_CLOSING_TAG,
+  ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   ADVISOR_REVIEW_OPENING_TAG,
   isAdvisorAnsweredOutcome,
   isAdvisorReviewUserContent,
@@ -21,6 +22,7 @@ import {
   isFinalResponse,
   type ProductRequestHooks,
   type ProductRequestTurn,
+  type ThinkerAdvisorRequestConsumer,
 } from '../../service/turn-system/index.js';
 import {
   buildAdvisorMaterial,
@@ -142,66 +144,113 @@ interface AdvisorReviewLogger {
 interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly logger?: AdvisorReviewLogger;
   readonly getThinkerRawStream?: ThinkerRawStreamReader;
+  readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
 }
 
+type RuntimeAdvisorReviewMode = 'proactive' | 'thinker_gated';
+
 /**
- * Proactive mode (`advisor.mode: proactive`): before a main request, once the agent has taken
- * `reviewEverySteps` assistant steps since the Turn's latest user message or the latest review,
- * the runtime hands the conversation to the advisor and appends its answer to history as a hidden
- * message the main model reads next. The main model is offered no `advisor` tool in this mode.
- * The user sees each review as an `advisor_review` row: running while the advisor answers, then
- * the advice (see advisor-review-display.ts).
+ * Runtime-triggered advisor review hooks for `proactive` and `thinker_gated` modes:
+ * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
+ *   step counter (immune to Thinker `replaceMessages` dropping older messages) plus at most one
+ *   pre-delivery final review per turn.
+ * - `thinker_gated`: consults the advisor ONLY when the companion Thinker explicitly raised
+ *   `need_advisor: true` (both mid-work and pre-delivery), forwarding Thinker's `advisor_question`.
  *
- * A final reply (no tool calls) after work the advisor has not seen gets the review before the
- * final delivery: its advice, if any, keeps the Turn going as a follow-up the main model answers,
- * as oh-my-pi's agent-end review and a blocking Stop hook do (`createFinalReviewHook`).
- *
- * Stateless: whether a review is due is read from history each time, so a compaction, a restart
- * or a rewind needs no bookkeeping. A review the user interrupts by sending a message, or that a
- * stop cancels, leaves nothing; any other failure of a mid-work review leaves a short note, so the
- * count restarts and the next review waits a full interval instead of retrying on every step.
+ * The main model is offered no `advisor` tool in either mode. The user sees each review as an
+ * `advisor_review` row: running while the advisor answers, then the advice.
  */
 export function createAdvisorReviewHooks(
   dependencies: AdvisorReviewDependencies,
 ): ProductRequestHooks {
   return (turn) => {
     const binding = turn.advisor;
-    const every = binding?.reviewEverySteps;
-    if (!binding || every === undefined) return {};
-    // The Turn's latest main request, for the review of the reply that answers it.
-    const seen: TurnRequestView = {};
+    if (!binding) return {};
+    const mode = binding.mode ?? (binding.reviewEverySteps !== undefined ? 'proactive' : 'tool');
+    if (mode === 'tool') return {};
+    const every =
+      mode === 'proactive'
+        ? (binding.reviewEverySteps ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)
+        : undefined;
+    // Per-turn rewrite-proof state shared by mid-work and pre-delivery review hooks.
+    const state: TurnReviewState = {
+      totalTurnSteps: 0,
+      stepsSinceLastReview: 0,
+      reviewsInTurn: 0,
+      finalReviews: 0,
+    };
     return {
-      beforeLlmCall: [createAdvisorReviewHook(dependencies, turn, { binding, every }, seen)],
-      afterLlmCall: [createFinalReviewHook(dependencies, turn, binding, seen)],
+      beforeLlmCall: [
+        createAdvisorReviewHook(dependencies, turn, { binding, mode, every }, state),
+      ],
+      afterLlmCall: [createFinalReviewHook(dependencies, turn, { binding, mode }, state)],
     };
   };
 }
 
 /**
- * The Turn's latest main request as the review hook saw it, with the review it appended: what the
- * reply to that request answered. Request plumbing only; whether a review is due stays in history.
+ * Per-turn state shared between `beforeLlmCall` and `afterLlmCall`: holds the latest main request
+ * view plus rewrite-proof step and review counters so Thinker `replaceMessages` cannot starve
+ * `proactive` cadence or trigger infinite final-review loops.
  */
-interface TurnRequestView {
+interface TurnReviewState {
   input?: PiBeforeLlmCallHookInput;
   messages?: readonly AgentMessage[];
+  totalTurnSteps: number;
+  stepsSinceLastReview: number;
+  reviewsInTurn: number;
+  finalReviews: number;
 }
 
 function createAdvisorReviewHook(
   dependencies: AdvisorReviewDependencies,
   turn: ProductRequestTurn,
-  review: { readonly binding: ResolvedAdvisorModel; readonly every: number },
-  seen: TurnRequestView,
+  review: {
+    readonly binding: ResolvedAdvisorModel;
+    readonly mode: RuntimeAdvisorReviewMode;
+    readonly every?: number;
+  },
+  state: TurnReviewState,
 ): PiBeforeLlmCallHook {
   const nowMs = dependencies.nowMs ?? Date.now;
-  const { binding, every } = review;
+  const { binding, mode, every } = review;
   return async (input) => {
-    seen.input = input;
-    seen.messages = input.messages;
-    const steps = dueSteps(input, every);
-    if (steps === undefined) return undefined;
-    // A wrap-up request has no tools: the agent could not act on the advice.
-    if (await workClosed(turn)) return undefined;
-    if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
+    state.input = input;
+    state.messages = input.messages;
+    if (input.signal?.aborted || input.recovery) return undefined;
+    if (lastVisible(input.canonicalMessages)?.role !== 'toolResult') return undefined;
+
+    state.totalTurnSteps += 1;
+    state.stepsSinceLastReview += 1;
+
+    const history = stepsSinceReview(input.canonicalMessages);
+    // After an accepted Goal completion every tool call is refused: there is no work to steer.
+    if (history.goalCompleted) return undefined;
+
+    let steps: number;
+    let thinkerQuestion: string | undefined;
+
+    if (mode === 'proactive') {
+      const effectiveSteps =
+        state.reviewsInTurn > 0
+          ? state.stepsSinceLastReview
+          : Math.max(history.steps, state.stepsSinceLastReview);
+      if (!history.compacted && effectiveSteps < (every ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)) {
+        return undefined;
+      }
+      steps = effectiveSteps;
+      // A wrap-up request has no tools: the agent could not act on the advice.
+      if (await workClosed(turn)) return undefined;
+      if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
+    } else {
+      if (await workClosed(turn)) return undefined;
+      const pending = dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
+      if (!pending) return undefined;
+      steps = Math.max(1, history.steps, state.stepsSinceLastReview);
+      thinkerQuestion = pending.question;
+      if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
+    }
+
     const row = openAdvisorReviewRow(input, {
       binding,
       steps,
@@ -213,33 +262,63 @@ function createAdvisorReviewHook(
       signal: input.signal,
       material: requestMaterial(input, input.messages, binding, dependencies.getThinkerRawStream),
       review: { kind: 'proactive', steps },
+      ...(thinkerQuestion ? { thinkerQuestion } : {}),
     });
     const settled = settleReview(turn, input, settlement, { steps, timestamp: nowMs() });
     await row.settle({ view: settled.view, settlement, durationMs });
+    if (!isStopped(settlement)) {
+      state.reviewsInTurn += 1;
+      state.stepsSinceLastReview = 0;
+    }
     if (!settled.message) return undefined;
-    seen.messages = [...input.messages, settled.message];
+    state.messages = [...input.messages, settled.message];
     return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
   };
 }
 
 /**
- * The review before the final delivery: when the main model ends the Turn with a final reply
- * after steps the advisor has not reviewed, the advisor reviews the work and that reply. No
- * concerns, a failure or a stop let the Turn end; advice comes back as a follow-up the main model
- * answers, so the Turn goes on. A final reply that comes right after such a follow-up, with no
- * step between, ends the Turn: the advisor already reviewed everything before it.
+ * The review before the final delivery: capped at most once per turn (`finalReviews < 1`).
+ * - In `proactive` mode: runs when there is unreviewed work in this turn.
+ * - In `thinker_gated` mode: runs ONLY when Thinker explicitly raised `need_advisor: true`.
  */
 function createFinalReviewHook(
   dependencies: AdvisorReviewDependencies,
   turn: ProductRequestTurn,
-  binding: ResolvedAdvisorModel,
-  seen: TurnRequestView,
+  review: {
+    readonly binding: ResolvedAdvisorModel;
+    readonly mode: RuntimeAdvisorReviewMode;
+  },
+  state: TurnReviewState,
 ): PiAfterLlmCallHook {
   const nowMs = dependencies.nowMs ?? Date.now;
+  const { binding, mode } = review;
   return async (input) => {
-    const request = seen.input;
-    const steps = finalReviewSteps(input);
-    if (!request || steps === undefined || (await workClosed(turn))) return undefined;
+    const request = state.input;
+    if (!request || input.signal?.aborted) return undefined;
+    if (state.finalReviews >= 1) return undefined;
+    if (await workClosed(turn)) return undefined;
+
+    // `messages` ends with the reply under review; the stretch is counted before it.
+    const history = stepsSinceReview(input.messages.slice(0, -1));
+    if (history.goalCompleted) return undefined;
+
+    let steps: number;
+    let thinkerQuestion: string | undefined;
+
+    if (mode === 'proactive') {
+      const unreviewedSteps =
+        state.reviewsInTurn > 0
+          ? state.stepsSinceLastReview
+          : Math.max(history.steps, state.stepsSinceLastReview);
+      if (unreviewedSteps < 1 && !history.compacted) return undefined;
+      steps = unreviewedSteps + 1;
+    } else {
+      const pending = dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
+      if (!pending) return undefined;
+      steps = Math.max(1, state.stepsSinceLastReview + 1);
+      thinkerQuestion = pending.question;
+    }
+
     const row = openAdvisorReviewRow(request, {
       binding,
       steps,
@@ -247,14 +326,20 @@ function createFinalReviewHook(
       ...(dependencies.logger ? { logger: dependencies.logger } : {}),
     });
     await row.start();
-    const messages = [...(seen.messages ?? request.messages), input.message];
+    const messages = [...(state.messages ?? request.messages), input.message];
     const { settlement, durationMs } = await consult(dependencies, turn, {
       signal: input.signal,
       material: requestMaterial(request, messages, binding, dependencies.getThinkerRawStream),
       review: { kind: 'final', steps },
+      ...(thinkerQuestion ? { thinkerQuestion } : {}),
     });
     const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
     await row.settle({ view, settlement, durationMs });
+    if (!isStopped(settlement)) {
+      state.finalReviews += 1;
+      state.reviewsInTurn += 1;
+      state.stepsSinceLastReview = 0;
+    }
     if (view.failed || view.outcome === 'no_concerns') return undefined;
     return {
       type: 'followUp',
@@ -262,22 +347,6 @@ function createFinalReviewHook(
       prompt: reviewContent(finalAdviceText(settlement.text.trim())),
     };
   };
-}
-
-/**
- * The steps since the latest review, final reply or user message when a final reply needs review,
- * else undefined: at least one step besides the reply itself, or work a compaction summarized.
- * A reply after an accepted Goal completion is not reviewed: the Goal refuses any further work.
- */
-function finalReviewSteps(input: {
-  readonly signal?: AbortSignal;
-  readonly messages: readonly AgentMessage[];
-}): number | undefined {
-  if (input.signal?.aborted) return undefined;
-  // `messages` ends with the reply under review; the stretch is counted before it.
-  const { steps, compacted, goalCompleted } = stepsSinceReview(input.messages.slice(0, -1));
-  if (goalCompleted) return undefined;
-  return steps >= 1 || compacted ? steps + 1 : undefined;
 }
 
 /**
@@ -350,22 +419,6 @@ function reviewView(settlement: AdvisorSettlement): AdvisorReviewView {
 }
 
 /**
- * The steps since the last review when one is due before this request, else undefined. A
- * repeated call after a provider failure sends the same request again: no new step happened.
- * After a compaction the earlier steps of the stretch are summarized away and their count is
- * lost, so a review is due then rather than risk never reaching the interval (at most once per
- * compaction, since the review restarts the count).
- */
-function dueSteps(input: PiBeforeLlmCallHookInput, every: number): number | undefined {
-  if (input.signal?.aborted || input.recovery) return undefined;
-  if (lastVisible(input.canonicalMessages)?.role !== 'toolResult') return undefined;
-  const { steps, compacted, goalCompleted } = stepsSinceReview(input.canonicalMessages);
-  // After an accepted Goal completion every tool call is refused: there is no work to steer.
-  if (goalCompleted) return undefined;
-  return compacted || steps >= every ? steps : undefined;
-}
-
-/**
  * The latest message other than a hidden runtime one: reminders that earlier hooks of this
  * request appended (Todo, background tasks) come after the tool result the step ended with.
  */
@@ -409,6 +462,15 @@ function requestMaterial(
   });
 }
 
+function buildReviewClosingNote(
+  kind: keyof typeof REVIEW_NOTES,
+  thinkerQuestion?: string,
+): string {
+  const trimmed = thinkerQuestion?.trim();
+  if (!trimmed) return REVIEW_NOTES[kind];
+  return `The companion Thinker specifically requested your review on this issue:\n${trimmed}\n\n${REVIEW_NOTES[kind]}`;
+}
+
 /**
  * One review that gives way to a message the user sends, as the `advisor` tool does: the review
  * prompt, and the note of its kind after the transcript.
@@ -420,6 +482,7 @@ async function consult(
     readonly signal: AbortSignal | undefined;
     readonly material: AdvisorCallMaterial;
     readonly review: { readonly kind: keyof typeof REVIEW_NOTES; readonly steps: number };
+    readonly thinkerQuestion?: string;
   },
 ): ReturnType<typeof runAdvisorConsultation> {
   const settled = new AbortController();
@@ -432,7 +495,7 @@ async function consult(
       material: request.material,
       signal,
       systemPrompt: reviewSystemPrompt,
-      closingNote: REVIEW_NOTES[request.review.kind],
+      closingNote: buildReviewClosingNote(request.review.kind, request.thinkerQuestion),
       review: request.review,
     });
   } finally {

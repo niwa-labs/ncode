@@ -17,7 +17,7 @@ const WORKER_COMPACTION_STRATEGIES = new Set([
 ]);
 const THINKER_COMPACTION_STRATEGIES = new Set(['wire_verbatim', 'hybrid_rollover', 'off']);
 const STRATEGY_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const ADVISOR_MODES = new Set(['off', 'tool', 'proactive']);
+const ADVISOR_MODES = new Set(['off', 'tool', 'proactive', 'thinker_gated']);
 const ADVISOR_SOURCES = new Set(['auto', 'worker', 'thinker_raw']);
 const MAX_ADVISOR_EVERY_STEPS = 1_000;
 
@@ -138,7 +138,7 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   }
   if (options.advisorMode !== undefined && !ADVISOR_MODES.has(options.advisorMode)) {
     throw new NcodeInvocationError(
-      `advisorMode must be off, tool or proactive; received ${JSON.stringify(options.advisorMode)}.`,
+      `advisorMode must be off, tool, thinker_gated or proactive; received ${JSON.stringify(options.advisorMode)}.`,
     );
   }
   if (options.advisorEffort !== undefined && !STRATEGY_EFFORTS.has(options.advisorEffort)) {

@@ -102,7 +102,8 @@ export const UNIFIED_COMPANION_SYSTEM_PROMPT =
   '2. `fold_turn`: Use when asked to fold/compress a turn or work delta into a self-contained structured working-state block for Worker context rewriting.\n' +
   '   - Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, test pass/fail counts, decisions/constraints, `do_not_repeat` dead ends, `open_next` actions, and `must_keep_steps` (2-3 step IDs whose raw output holds load-bearing code or errors needed next).\n' +
   '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, and `stage_transition` alongside the folded block.\n' +
-  '   - Keep titles compact and in the same language as the user request.';
+  '   - Keep titles compact and in the same language as the user request.\n' +
+  '   - Both tools accept optional `need_advisor` (boolean, strict default `false`) and `advisor_question` (1-3 sentences): set `need_advisor: true` ONLY when Worker is genuinely stuck/looping without progress, hit a contradictory root cause, or has an unverified risky code edit. NEVER set `need_advisor: true` during routine reading, exploration, or steady progress.';
 
 export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
   toolName: 'patch_work_state',
@@ -118,6 +119,18 @@ export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
     verified_facts: Type.Optional(Type.Array(Type.String())),
     open_questions: Type.Optional(Type.Array(Type.String())),
     do_not_repeat: Type.Optional(Type.Array(Type.String())),
+    need_advisor: Type.Optional(
+      Type.Boolean({
+        description:
+          'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
+      }),
+    ),
+    advisor_question: Type.Optional(
+      Type.String({
+        description:
+          'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
+      }),
+    ),
   }),
 };
 
@@ -144,6 +157,18 @@ export const UNIFIED_FOLD_TURN_SPEC: StructurerToolSpec = {
     stages: Type.Optional(Type.Array(StageSchema)),
     out_of_scope: Type.Optional(Type.Array(Type.String())),
     stage_transition: Type.Optional(Type.String()),
+    need_advisor: Type.Optional(
+      Type.Boolean({
+        description:
+          'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
+      }),
+    ),
+    advisor_question: Type.Optional(
+      Type.String({
+        description:
+          'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
+      }),
+    ),
   }),
 };
 
@@ -955,6 +980,8 @@ const PATCH_WORK_STATE_KEYS = new Set([
   'verified_facts',
   'open_questions',
   'do_not_repeat',
+  'need_advisor',
+  'advisor_question',
 ]);
 const PATCH_WORK_STATE_MODES = new Set(['noop', 'patch']);
 const FOLD_TURN_KEYS = new Set([
@@ -972,6 +999,8 @@ const FOLD_TURN_KEYS = new Set([
   'stages',
   'out_of_scope',
   'stage_transition',
+  'need_advisor',
+  'advisor_question',
 ]);
 
 function validateStageArray(
@@ -1202,6 +1231,10 @@ export function validateAndNormalizeStructurerPayload(
       nonEmptyItems: false,
       checkJsonLeak: false,
     });
+    const needAdvisor = v.optionalBoolean(root.need_advisor, '$.need_advisor');
+    const advisorQuestion = v.optionalString(root.advisor_question, '$.advisor_question', {
+      checkJsonLeak: false,
+    });
     normalized = {
       ...(mode !== undefined ? { mode } : {}),
       ...(requestSummary !== undefined ? { request_summary: requestSummary } : {}),
@@ -1217,6 +1250,8 @@ export function validateAndNormalizeStructurerPayload(
       ...(doNotRepeat !== undefined
         ? { do_not_repeat: doNotRepeat.filter((s) => s.length > 0) }
         : {}),
+      ...(needAdvisor !== undefined ? { need_advisor: needAdvisor } : {}),
+      ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
     };
   } else if (toolName === UNIFIED_FOLD_TURN_SPEC.toolName) {
     v.checkUnknownKeys(root, FOLD_TURN_KEYS, '$');
@@ -1264,6 +1299,10 @@ export function validateAndNormalizeStructurerPayload(
     const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition', {
       checkJsonLeak: false,
     });
+    const needAdvisor = v.optionalBoolean(root.need_advisor, '$.need_advisor');
+    const advisorQuestion = v.optionalString(root.advisor_question, '$.advisor_question', {
+      checkJsonLeak: false,
+    });
     normalized = {
       turn_index: turnIndexRaw !== undefined ? Math.max(1, Math.floor(turnIndexRaw)) : 1,
       title: title ?? '',
@@ -1279,6 +1318,8 @@ export function validateAndNormalizeStructurerPayload(
       ...(stages !== undefined ? { stages } : {}),
       ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
       ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
+      ...(needAdvisor !== undefined ? { need_advisor: needAdvisor } : {}),
+      ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
     };
   } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.flat_list.toolName) {
     v.checkUnknownKeys(root, FLAT_LIST_KEYS, '$');

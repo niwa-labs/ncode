@@ -26,6 +26,8 @@ export interface AdvisorConfig {
    * How the advisor joins the work. `tool` (the default) offers the main model the `advisor` tool and
    * it decides when to consult. `proactive` offers no tool: every `reviewEverySteps` assistant steps the
    * runtime hands the conversation to the advisor itself and puts the advice into the conversation.
+   * `thinker_gated` offers no tool: the runtime consults the advisor only when the companion Thinker
+   * explicitly sets `need_advisor: true`.
    */
   mode?: AdvisorMode;
   /** Assistant steps between two proactive reviews; read only in `proactive` mode. */
@@ -39,7 +41,7 @@ export interface AdvisorConfig {
   source?: AdvisorSource;
 }
 
-export type AdvisorMode = 'tool' | 'proactive';
+export type AdvisorMode = 'tool' | 'proactive' | 'thinker_gated';
 export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
@@ -82,7 +84,7 @@ function parseAdvisorConfig(raw: unknown): AdvisorConfig {
 }
 
 export function isAdvisorMode(value: unknown): value is AdvisorMode {
-  return value === 'tool' || value === 'proactive';
+  return value === 'tool' || value === 'proactive' || value === 'thinker_gated';
 }
 
 export function isAdvisorSource(value: unknown): value is AdvisorSource {
@@ -122,7 +124,9 @@ export function parseAdvisorRemotePolicy(
   const defaultReviewEverySteps =
     record.default_review_every_steps ?? record.defaultReviewEverySteps;
   if (defaultMode !== undefined && !isAdvisorMode(defaultMode)) {
-    warn(`default_mode ${JSON.stringify(defaultMode)} is not "tool" or "proactive"; ignoring it`);
+    warn(
+      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", or "thinker_gated"; ignoring it`,
+    );
   }
   if (
     defaultReviewEverySteps !== undefined &&

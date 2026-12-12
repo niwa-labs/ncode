@@ -69,6 +69,7 @@ import {
   type SessionContextStrategyRegistry,
   type SessionPtcModeRegistry,
   type SystemPromptOverrides,
+  type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
 } from '../../service/turn-system/index.js';
 import type { AgentSessionPorts } from '../agent/agent-application.js';
@@ -138,6 +139,7 @@ export interface RuntimeSessionCompositionInput {
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
   readonly sessionAuxiliaryUsage?: SessionAuxiliaryUsageRegistry;
   readonly getThinkerRawStream?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
+  readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
@@ -189,6 +191,9 @@ export function createProductionSessionComposition(
     nowMs: input.nowMs,
     ...(input.sessionToolPolicy ? { sessionToolPolicy: input.sessionToolPolicy } : {}),
     ...(input.getThinkerRawStream ? { getThinkerRawStream: input.getThinkerRawStream } : {}),
+    ...(input.consumePendingAdvisorRequest
+      ? { consumePendingAdvisorRequest: input.consumePendingAdvisorRequest }
+      : {}),
     ...(input.sessionAuxiliaryUsage
       ? {
           onAdvisorUsage: ({ sessionId, label, model, usage }) => {

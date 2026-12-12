@@ -298,5 +298,23 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       }),
       expect.anything(),
     );
+
+    await program.parseAsync([
+      'node',
+      'ncode',
+      'exec',
+      '--advisor',
+      'minimax/MiniMax-M4',
+      '--advisor-mode',
+      'thinker_gated',
+      'check bug',
+    ]);
+    expect(runExec).toHaveBeenCalledWith(
+      'check bug',
+      expect.objectContaining({
+        advisor: 'minimax/MiniMax-M4',
+        advisorMode: 'thinker_gated',
+      }),
+    );
   });
 });

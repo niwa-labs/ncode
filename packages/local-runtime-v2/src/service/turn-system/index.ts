@@ -323,8 +323,11 @@ export { createMiniAppQualityReviewer, type MiniAppQualityReviewPort } from '@ma
 
 export {
   STRUCTURER_SESSION_PURPOSE,
+  type PendingThinkerAdvisorRequest,
   type SessionContextStrategyEntry,
   type SessionContextStrategyRegistry,
+  type ThinkerAdvisorRequest,
+  type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';
 export {

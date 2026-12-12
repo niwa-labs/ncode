@@ -15,7 +15,7 @@ _STAGE_MODES = {"off", "track", "steer"}
 _WORKER_COMPACTION_STRATEGIES = {"wire_verbatim", "structured_graph", "structured_fold", "off"}
 _THINKER_COMPACTION_STRATEGIES = {"wire_verbatim", "hybrid_rollover", "off"}
 _STRATEGY_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
-_ADVISOR_MODES = {"off", "tool", "proactive"}
+_ADVISOR_MODES = {"off", "tool", "proactive", "thinker_gated"}
 _ADVISOR_SOURCES = {"auto", "worker", "thinker_raw"}
 MAX_ADVISOR_EVERY_STEPS = 1000
 MAX_TIMEOUT_MS = 2**31 - 1
@@ -77,7 +77,8 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         )
     if options.advisor_mode is not None and options.advisor_mode not in _ADVISOR_MODES:
         raise MCodeInvocationError(
-            f"advisor_mode must be off, tool or proactive; received {options.advisor_mode!r}."
+            "advisor_mode must be off, tool, thinker_gated or proactive; "
+            f"received {options.advisor_mode!r}."
         )
     if options.advisor_effort is not None and options.advisor_effort not in _STRATEGY_EFFORTS:
         raise MCodeInvocationError(

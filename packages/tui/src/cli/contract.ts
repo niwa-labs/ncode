@@ -70,7 +70,7 @@ export const THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Thinker Advisor (minimal, low, medium, high, xhigh, or max)';
 
 export const ADVISOR_MODE_OPTION_DESCRIPTION =
-  'advisor mode for this Session: off, tool, or proactive';
+  'advisor mode for this Session: off, tool, thinker_gated, or proactive';
 
 export const ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Advisor (minimal, low, medium, high, xhigh, or max)';
