@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 
 import {
+  isAdvisorCooldownSteps,
   isAdvisorReviewEverySteps,
   isAdvisorSource,
 } from '@mavis/config';
@@ -34,6 +35,7 @@ export interface SessionContextStrategyEntry extends SessionContextStrategyPaylo
   readonly advisorEffort?: string;
   readonly advisorSource?: AdvisorStreamSource;
   readonly advisorEverySteps?: number;
+  readonly advisorCooldownSteps?: number;
 }
 
 export interface SessionContextStrategyStore {
@@ -66,7 +68,8 @@ function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
     value === 'off' ||
     value === 'tool' ||
     value === 'proactive' ||
-    value === 'thinker_gated'
+    value === 'thinker_gated' ||
+    value === 'dual'
   );
 }
 
@@ -102,6 +105,9 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
     ...(isAdvisorSource(entry.advisorSource) ? { advisorSource: entry.advisorSource } : {}),
     ...(isAdvisorReviewEverySteps(entry.advisorEverySteps)
       ? { advisorEverySteps: entry.advisorEverySteps }
+      : {}),
+    ...(isAdvisorCooldownSteps(entry.advisorCooldownSteps)
+      ? { advisorCooldownSteps: entry.advisorCooldownSteps }
       : {}),
   };
 }

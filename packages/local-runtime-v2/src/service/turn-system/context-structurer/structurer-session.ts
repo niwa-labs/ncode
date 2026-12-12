@@ -50,6 +50,7 @@ import {
   UNIFIED_COMPANION_SYSTEM_PROMPT,
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
+  UNIFIED_PROMOTE_LEVEL_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
   extractMustKeepSteps,
@@ -58,6 +59,7 @@ import {
   extractStagesFromPlanOutput,
   extractSubtasksFromStructuredOutput,
   validateAndNormalizeStructurerPayload,
+  type ThinkerPromotionKind,
 } from './schemas.js';
 
 const log = createLogger('ncode:context-structurer');
@@ -107,17 +109,31 @@ export interface ThinkerRawStreamSnapshot {
 export interface PendingThinkerAdvisorRequest {
   readonly requestedAtMs: number;
   readonly flushCount: number;
+  readonly promotionKind?: ThinkerPromotionKind;
+  readonly fromStage?: string;
+  readonly toStage?: string;
+  readonly hypothesisOrPlan?: string;
+  readonly verifiedFacts?: readonly string[];
+  readonly failedOrBlocked?: readonly string[];
   readonly question?: string;
   readonly consumed: boolean;
 }
 
 export interface ThinkerAdvisorRequest {
+  readonly promotionKind?: ThinkerPromotionKind;
+  readonly fromStage?: string;
+  readonly toStage?: string;
+  readonly hypothesisOrPlan?: string;
+  readonly verifiedFacts?: readonly string[];
+  readonly failedOrBlocked?: readonly string[];
   readonly question?: string;
 }
 
 export type ThinkerAdvisorRequestConsumer = (
   sessionId: string,
 ) => ThinkerAdvisorRequest | undefined;
+
+export type ThinkerAdvisorRequestClearer = (sessionId: string) => void;
 
 export interface StructurerUsageEvent {
   readonly mainSessionId: string;
@@ -264,6 +280,7 @@ export interface StructurerStageUpdateInput {
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
+  readonly allowAdvisorEscalation?: boolean;
   readonly llm: StructurerLlmCallEnv;
 }
 
@@ -279,12 +296,14 @@ export interface StructurerFlushInput {
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
+  readonly allowAdvisorEscalation?: boolean;
   readonly llm: StructurerLlmCallEnv;
   readonly thinkerAdvisorLlm?: StructurerLlmCallEnv;
 }
 
 interface StructurerCallResult {
   readonly assistant: AssistantMessage;
+  readonly calledToolName: string;
   readonly parsed: Record<string, unknown>;
   readonly nextMessages: Message[];
   readonly inputTokens: number;
@@ -363,12 +382,13 @@ function mapEffortToReasoning(effort: StructurerEffort): SimpleStreamOptions['re
 
 function extractToolCallResult(
   assistant: AssistantMessage,
-  expectedToolName: string,
+  allowedToolNames: readonly string[],
 ): { readonly toolCall: ToolCall; readonly args: Record<string, unknown> } | undefined {
+  const allowedSet = new Set(allowedToolNames);
   for (const part of assistant.content) {
     if (
       part.type === 'toolCall' &&
-      part.name === expectedToolName &&
+      allowedSet.has(part.name) &&
       part.arguments &&
       typeof part.arguments === 'object'
     ) {
@@ -870,8 +890,53 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Returns and marks consumed the latest pending Thinker `need_advisor: true` request
-   * for `mainSessionId`, or `undefined` if none is pending.
+   * Records a rich structured pending Thinker advisor escalation when `promote_level` is called.
+   */
+  private recordPendingAdvisorRequestFromPromoteLevel(
+    mainSessionId: string,
+    parsed: Readonly<Record<string, unknown>>,
+    flushCount: number,
+  ): void {
+    const rawKind = parsed.promotion_kind;
+    const promotionKind: ThinkerPromotionKind | undefined =
+      rawKind === 'stage_gate' || rawKind === 'dead_end' || rawKind === 'contradiction'
+        ? rawKind
+        : undefined;
+    const fromStage =
+      typeof parsed.from_stage === 'string' && parsed.from_stage.trim().length > 0
+        ? parsed.from_stage.trim()
+        : undefined;
+    const toStage =
+      typeof parsed.to_stage === 'string' && parsed.to_stage.trim().length > 0
+        ? parsed.to_stage.trim()
+        : undefined;
+    const hypothesisOrPlan =
+      typeof parsed.hypothesis_or_plan === 'string' && parsed.hypothesis_or_plan.trim().length > 0
+        ? parsed.hypothesis_or_plan.trim()
+        : undefined;
+    const verifiedFacts = asNonEmptyStrings(parsed.verified_facts);
+    const failedOrBlocked = asNonEmptyStrings(parsed.failed_or_blocked);
+    const question =
+      typeof parsed.advisor_question === 'string' && parsed.advisor_question.trim().length > 0
+        ? parsed.advisor_question.trim()
+        : undefined;
+    this.pendingAdvisorRequests.set(mainSessionId, {
+      requestedAtMs: Date.now(),
+      flushCount,
+      ...(promotionKind !== undefined ? { promotionKind } : {}),
+      ...(fromStage !== undefined ? { fromStage } : {}),
+      ...(toStage !== undefined ? { toStage } : {}),
+      ...(hypothesisOrPlan !== undefined ? { hypothesisOrPlan } : {}),
+      ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(failedOrBlocked.length > 0 ? { failedOrBlocked } : {}),
+      ...(question !== undefined ? { question } : {}),
+      consumed: false,
+    });
+  }
+
+  /**
+   * Returns and marks consumed the latest pending Thinker advisor request (`promote_level`
+   * or `need_advisor: true`) for `mainSessionId`, or `undefined` if none is pending.
    */
   consumePendingAdvisorRequest(mainSessionId: string): ThinkerAdvisorRequest | undefined {
     const pending = this.pendingAdvisorRequests.get(mainSessionId);
@@ -880,7 +945,27 @@ export class ContextStructurerSessionManager {
       ...pending,
       consumed: true,
     });
-    return pending.question !== undefined ? { question: pending.question } : {};
+    return {
+      ...(pending.promotionKind !== undefined ? { promotionKind: pending.promotionKind } : {}),
+      ...(pending.fromStage !== undefined ? { fromStage: pending.fromStage } : {}),
+      ...(pending.toStage !== undefined ? { toStage: pending.toStage } : {}),
+      ...(pending.hypothesisOrPlan !== undefined
+        ? { hypothesisOrPlan: pending.hypothesisOrPlan }
+        : {}),
+      ...(pending.verifiedFacts !== undefined ? { verifiedFacts: pending.verifiedFacts } : {}),
+      ...(pending.failedOrBlocked !== undefined
+        ? { failedOrBlocked: pending.failedOrBlocked }
+        : {}),
+      ...(pending.question !== undefined ? { question: pending.question } : {}),
+    };
+  }
+
+  /**
+   * Clears any queued Thinker advisor escalation (e.g. when Worker consults `advisor()`
+   * directly in `dual` mode so a stale escalation does not double-fire).
+   */
+  clearPendingAdvisorRequest(mainSessionId: string): void {
+    this.pendingAdvisorRequests.delete(mainSessionId);
   }
 
   clearSession(mainSessionId: string): void {
@@ -1010,6 +1095,11 @@ export class ContextStructurerSessionManager {
         description: UNIFIED_FOLD_TURN_SPEC.description,
         parameters: UNIFIED_FOLD_TURN_SPEC.parameters,
       },
+      {
+        name: UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
+        description: UNIFIED_PROMOTE_LEVEL_SPEC.description,
+        parameters: UNIFIED_PROMOTE_LEVEL_SPEC.parameters,
+      },
     ];
   }
 
@@ -1070,12 +1160,23 @@ export class ContextStructurerSessionManager {
     readonly initialMessages: readonly Message[];
     readonly tools: Tool[];
     readonly expectedToolName: string;
+    readonly allowedToolNames?: readonly string[];
     readonly maxTokens: number;
     readonly effort: StructurerEffort;
     readonly persistPairedToolCalls: boolean;
   }): Promise<StructurerCallResult> {
     const callStream = params.llm.streamFn ?? streamSimple;
     const workingMessages: Message[] = [...params.initialMessages];
+    const allowedTools =
+      params.allowedToolNames && params.allowedToolNames.length > 0
+        ? params.allowedToolNames
+        : [params.expectedToolName];
+    const allowedToolSet = new Set(allowedTools);
+    const toolChoice =
+      allowedTools.length === 1
+        ? { type: 'tool', name: allowedTools[0]! }
+        : { type: 'any' };
+    const allowedListText = allowedTools.map((name) => `\`${name}\``).join(' or ');
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
 
@@ -1096,7 +1197,7 @@ export class ContextStructurerSessionManager {
             payload && typeof payload === 'object'
               ? {
                   ...(payload as Record<string, unknown>),
-                  tool_choice: { type: 'tool', name: params.expectedToolName },
+                  tool_choice: toolChoice,
                 }
               : payload;
           return params.llm.auxiliaryPayloadTransform
@@ -1108,10 +1209,15 @@ export class ContextStructurerSessionManager {
       const normalized = normalizeContext(context);
       const stream = await callStream(params.llm.model, normalized, streamOpts);
       const assistant = await stream.result();
+      const extracted = extractToolCallResult(assistant, allowedTools);
+      const usagePhase =
+        extracted && allowedToolSet.has(extracted.toolCall.name)
+          ? extracted.toolCall.name
+          : params.expectedToolName;
       this.emitUsageFromAssistant({
         mainSessionId: params.mainSessionId,
         structurerSessionId: params.structurerSessionId,
-        phase: params.expectedToolName,
+        phase: usagePhase,
         model: params.llm.model,
         assistant,
       });
@@ -1124,7 +1230,42 @@ export class ContextStructurerSessionManager {
       totalInputTokens += turnInputTokens;
       totalOutputTokens += turnOutputTokens;
 
-      const extracted = extractToolCallResult(assistant, params.expectedToolName);
+      if (allowedTools.length > 1 && extracted && !allowedToolSet.has(extracted.toolCall.name)) {
+        const disallowedError = `Tool \`${extracted.toolCall.name}\` is not allowed on this pass. Call ${allowedListText} with valid JSON arguments.`;
+        log.warn('context-structurer called disallowed tool; requesting self-repair', {
+          calledToolName: extracted.toolCall.name,
+          allowedTools,
+          attempt: attempt + 1,
+        });
+        if (attempt < MAX_SCHEMA_REPAIR_RETRIES) {
+          if (params.persistPairedToolCalls) {
+            const [pairedAssistant, pairedErrorResult] = toPairedToolCallMessages({
+              assistant,
+              toolName: extracted.toolCall.name,
+              toolCallId: extracted.toolCall.id,
+              args: extracted.args,
+              resultText: disallowedError,
+              isError: true,
+            });
+            workingMessages.push(pairedAssistant, pairedErrorResult);
+          } else {
+            workingMessages.push(toDurableTextAssistantMessage(assistant, extracted.args), {
+              role: 'user',
+              content: disallowedError,
+              timestamp: Date.now(),
+            });
+          }
+          continue;
+        }
+        throw new Error(
+          `context-structurer called disallowed tool ${extracted.toolCall.name} after ${MAX_SCHEMA_REPAIR_RETRIES + 1} attempts`,
+        );
+      }
+
+      const targetToolName =
+        extracted && allowedToolSet.has(extracted.toolCall.name)
+          ? extracted.toolCall.name
+          : params.expectedToolName;
       const rawParsed = extracted?.args ?? parseJsonFallback(assistant);
       if (!rawParsed) {
         if (params.llm.signal?.aborted || assistant.stopReason === 'aborted') {
@@ -1132,7 +1273,7 @@ export class ContextStructurerSessionManager {
         }
         if (attempt < MAX_SCHEMA_REPAIR_RETRIES) {
           log.warn('context-structurer missing tool payload; requesting self-repair', {
-            toolName: params.expectedToolName,
+            toolName: targetToolName,
             attempt: attempt + 1,
             stopReason: assistant.stopReason,
           });
@@ -1141,19 +1282,19 @@ export class ContextStructurerSessionManager {
             {
               role: 'user',
               content:
-                `Your previous response did not produce a valid \`${params.expectedToolName}\` tool call payload ` +
-                `(stopReason=${assistant.stopReason}). Call \`${params.expectedToolName}\` now with valid JSON arguments.`,
+                `Your previous response did not produce a valid ${allowedListText} tool call payload ` +
+                `(stopReason=${assistant.stopReason}). Call ${allowedListText} now with valid JSON arguments.`,
               timestamp: Date.now(),
             },
           );
           continue;
         }
         throw new Error(
-          `context-structurer failed to produce ${params.expectedToolName} payload (stopReason=${assistant.stopReason})`,
+          `context-structurer failed to produce ${targetToolName} payload (stopReason=${assistant.stopReason})`,
         );
       }
 
-      const validation = validateAndNormalizeStructurerPayload(params.expectedToolName, rawParsed);
+      const validation = validateAndNormalizeStructurerPayload(targetToolName, rawParsed);
       if (validation.ok) {
         let nextMessages: Message[];
         if (params.persistPairedToolCalls) {
@@ -1161,10 +1302,10 @@ export class ContextStructurerSessionManager {
             extracted?.toolCall.id || `tc_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
           const [pairedAssistant, pairedResult] = toPairedToolCallMessages({
             assistant,
-            toolName: params.expectedToolName,
+            toolName: targetToolName,
             toolCallId,
             args: validation.value,
-            resultText: JSON.stringify({ ok: true, tool: params.expectedToolName }),
+            resultText: JSON.stringify({ ok: true, tool: targetToolName }),
             isError: false,
           });
           nextMessages = [...workingMessages, pairedAssistant, pairedResult];
@@ -1176,6 +1317,7 @@ export class ContextStructurerSessionManager {
         }
         return {
           assistant,
+          calledToolName: targetToolName,
           parsed: validation.value,
           nextMessages,
           inputTokens: totalInputTokens,
@@ -1187,7 +1329,7 @@ export class ContextStructurerSessionManager {
       }
 
       log.warn('context-structurer schema validation failed; requesting self-repair', {
-        toolName: params.expectedToolName,
+        toolName: targetToolName,
         attempt: attempt + 1,
         issuesCount: validation.issues.length,
         firstIssue: validation.issues[0]?.message,
@@ -1197,7 +1339,7 @@ export class ContextStructurerSessionManager {
         if (params.persistPairedToolCalls && extracted) {
           const [pairedAssistant, pairedErrorResult] = toPairedToolCallMessages({
             assistant,
-            toolName: extracted.toolCall.name || params.expectedToolName,
+            toolName: extracted.toolCall.name || targetToolName,
             toolCallId: extracted.toolCall.id,
             args: rawParsed,
             resultText: validation.errorText,
@@ -1218,7 +1360,7 @@ export class ContextStructurerSessionManager {
       }
 
       throw new Error(
-        `context-structurer ${params.expectedToolName} schema validation failed after ${MAX_SCHEMA_REPAIR_RETRIES + 1} attempts:\n${validation.errorText}`,
+        `context-structurer ${targetToolName} schema validation failed after ${MAX_SCHEMA_REPAIR_RETRIES + 1} attempts:\n${validation.errorText}`,
       );
     }
 
@@ -1834,6 +1976,15 @@ export class ContextStructurerSessionManager {
     const tools: Tool[] = isUnified
       ? [...this.buildUnifiedCompanionTools()]
       : [...this.buildLegacyCompanionTools(input.config.topology)];
+    const canPromoteLevel =
+      isUnified && !input.isTurnEnd && input.allowAdvisorEscalation === true;
+    const allowedToolNames = canPromoteLevel
+      ? [UNIFIED_PATCH_WORK_STATE_SPEC.toolName, UNIFIED_PROMOTE_LEVEL_SPEC.toolName]
+      : [
+          isUnified
+            ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
+            : UPDATE_STAGE_PROGRESS_SPEC.toolName,
+        ];
 
     const deltaMsg: Message = {
       role: 'user',
@@ -1843,9 +1994,11 @@ export class ContextStructurerSessionManager {
           ? isUnified
             ? 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `patch_work_state` (`mode: "patch"`) to mark all completed stages (`100%`, `status: "done"`), child `done` flags, and verified facts accurately.'
             : 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `update_stage_progress` to mark all completed stages (`100%`, `status: "done"`) and child `done` flags accurately.'
-          : isUnified
-            ? 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, verified facts, open questions, do_not_repeat, and optional `stage_transition` via `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged).'
-            : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
+          : canPromoteLevel
+            ? 'Choose `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged) for normal stage progress, verified facts, open questions, do_not_repeat, and optional `stage_transition` — OR choose `promote_level` to escalate to the Senior Advisor ONLY for a high-stakes `stage_gate` (e.g. Diagnosis -> Code Edit or complex verification), `dead_end`, or `contradiction` (NEVER for routine read-only exploration).'
+            : isUnified
+              ? 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, verified facts, open questions, do_not_repeat, and optional `stage_transition` via `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged).'
+              : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
         input.deltaText,
       ].join('\n\n'),
       timestamp: Date.now(),
@@ -1864,11 +2017,13 @@ export class ContextStructurerSessionManager {
       expectedToolName: isUnified
         ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
         : UPDATE_STAGE_PROGRESS_SPEC.toolName,
+      allowedToolNames,
       maxTokens: isUnified ? UNIFIED_PATCH_MAX_TOKENS : LEGACY_STAGE_MAX_TOKENS,
       effort: input.config.helperEffort,
       persistPairedToolCalls: isUnified,
     });
     const {
+      calledToolName,
       parsed,
       nextMessages: nextHistory,
       inputTokens,
@@ -1938,7 +2093,15 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
-    this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
+    if (calledToolName === UNIFIED_PROMOTE_LEVEL_SPEC.toolName) {
+      this.recordPendingAdvisorRequestFromPromoteLevel(
+        input.mainSessionId,
+        parsed,
+        nextState.flushCount,
+      );
+    } else {
+      this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
+    }
     return {
       state: nextState,
       parsed,
@@ -2064,7 +2227,11 @@ export class ContextStructurerSessionManager {
       const foldPromptText = [
         `## Tree Fold Request (${foldSummaryLabel})`,
         `## Mode\n${buildStructurerModeInstruction('tree_fold', true, foldSummaryLabel)}`,
-        ...(isUnified ? [`Call \`fold_turn\` with \`turn_index: ${effectiveTurnIndex}\` to fold these sibling blocks.`] : []),
+        ...(isUnified
+          ? [
+              `REQUIRED TOOL: \`fold_turn\` (do NOT emit \`patch_work_state\` arguments). Call \`fold_turn\` with \`turn_index: ${effectiveTurnIndex}\` to fold these sibling blocks.`,
+            ]
+          : []),
         '## Blocks to Fold into ONE Parent Summary Node',
         ...carriedBlocks.map(
           (b) => `### ${b.id} (L${b.level ?? 0}${b.title ? ` — ${b.title}` : ''})\n${b.content}`,
@@ -2096,7 +2263,14 @@ export class ContextStructurerSessionManager {
       ? 'The Worker just finished its turn. Incorporate the complete final response and all completed work into the structured working state, marking all finished stages/epics as `done` (`100%`).'
       : undefined;
     const unifiedFoldHint = isUnified
-      ? `Call \`fold_turn\` now with \`turn_index: ${effectiveTurnIndex}\`, preserving exact file paths, symbols, line numbers, verified_facts, edits_applied, decisions_and_constraints, do_not_repeat, open_next, and must_keep_steps.`
+      ? [
+          `REQUIRED TOOL: \`fold_turn\` (do NOT emit \`patch_work_state\` arguments). Call \`fold_turn\` now with \`turn_index: ${effectiveTurnIndex}\`, preserving exact file paths, symbols, line numbers, verified_facts, edits_applied, decisions_and_constraints, do_not_repeat, open_next, and must_keep_steps.`,
+          ...(input.allowAdvisorEscalation === true
+            ? [
+                'You may set `need_advisor: true` with a concise `advisor_question` ONLY if Worker is stuck without progress or at a critical stage gate.',
+              ]
+            : []),
+        ].join(' ')
       : undefined;
     const userTurnText =
       historyMessages.length === 0

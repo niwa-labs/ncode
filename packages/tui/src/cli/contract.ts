@@ -10,7 +10,7 @@ import {
   type ContextCompressionStrategyId,
   type SessionContextStrategyPayload,
 } from '@mavis/protocol/local';
-import { isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
+import { isAdvisorCooldownSteps, isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
 import { parseAdvisorOverride, parseHeadlessModelOverride } from '../headless/model-selection.js';
 import type { TuiMode } from '../tui/engine/public.js';
 import { parseTuiProfileName } from '../runtime/profile.js';
@@ -70,16 +70,19 @@ export const THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Thinker Advisor (minimal, low, medium, high, xhigh, or max)';
 
 export const ADVISOR_MODE_OPTION_DESCRIPTION =
-  'advisor mode for this Session: off, tool, thinker_gated, or proactive';
+  'advisor mode for this Session: off, tool, thinker_gated, dual, or proactive';
 
 export const ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Advisor (minimal, low, medium, high, xhigh, or max)';
 
 export const ADVISOR_SOURCE_OPTION_DESCRIPTION =
-  'stream inspected by the Advisor: auto, worker, or thinker_raw';
+  'stream inspected by the Advisor: auto, worker, thinker_raw, or brief';
 
 export const ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION =
   'proactive advisor review interval in assistant steps (1-1000)';
+
+export const ADVISOR_COOLDOWN_STEPS_OPTION_DESCRIPTION =
+  'minimum worker steps between advisor consultations in dual/thinker_gated modes (0-1000)';
 
 export function parseContextStrategyCliOption(value: string): ContextStrategyCliValue {
   const v = value.trim().toLowerCase();
@@ -183,6 +186,18 @@ export function parseAdvisorEveryStepsCliOption(value: string): number {
   return parsed;
 }
 
+export function parseAdvisorCooldownStepsCliOption(value: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new InvalidArgumentError('advisor-cooldown-steps must be an integer between 0 and 1000');
+  }
+  const parsed = Number(trimmed);
+  if (!isAdvisorCooldownSteps(parsed)) {
+    throw new InvalidArgumentError('advisor-cooldown-steps must be an integer between 0 and 1000');
+  }
+  return parsed;
+}
+
 export interface RawContextStrategyCliOptions {
   readonly contextMode?: ContextStrategyCliValue;
   readonly stages?: StageTrackingCliValue;
@@ -197,6 +212,7 @@ export interface RawContextStrategyCliOptions {
   readonly advisorEffort?: string;
   readonly advisorSource?: AdvisorStreamSource | string;
   readonly advisorEverySteps?: number | string;
+  readonly advisorCooldownSteps?: number | string;
 }
 
 export function applyExtendedContextStrategyCliOptions(
@@ -266,6 +282,12 @@ export function applyExtendedContextStrategyCliOptions(
         '--advisor-every-steps <count>',
         ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION,
       ).argParser(parseAdvisorEveryStepsCliOption),
+    )
+    .addOption(
+      new Option(
+        '--advisor-cooldown-steps <count>',
+        ADVISOR_COOLDOWN_STEPS_OPTION_DESCRIPTION,
+      ).argParser(parseAdvisorCooldownStepsCliOption),
     );
 }
 
@@ -286,6 +308,7 @@ export function buildContextStrategyPayloadFromCli(
     advisorEffort?: string;
     advisorSource?: AdvisorStreamSource;
     advisorEverySteps?: number;
+    advisorCooldownSteps?: number;
   } = {};
 
   if (raw.contextMode !== undefined) {
@@ -351,6 +374,19 @@ export function buildContextStrategyPayloadFromCli(
           })()
         : parseAdvisorEveryStepsCliOption(raw.advisorEverySteps);
   }
+  if (raw.advisorCooldownSteps !== undefined) {
+    payload.advisorCooldownSteps =
+      typeof raw.advisorCooldownSteps === 'number'
+        ? (() => {
+            if (!isAdvisorCooldownSteps(raw.advisorCooldownSteps)) {
+              throw new InvalidArgumentError(
+                'advisor-cooldown-steps must be an integer between 0 and 1000',
+              );
+            }
+            return raw.advisorCooldownSteps;
+          })()
+        : parseAdvisorCooldownStepsCliOption(raw.advisorCooldownSteps);
+  }
 
   return Object.keys(payload).length > 0 ? payload : undefined;
 }
@@ -370,7 +406,8 @@ export function hasExtendedContextStrategyFields(
     payload.advisorModel !== undefined ||
     payload.advisorEffort !== undefined ||
     payload.advisorSource !== undefined ||
-    payload.advisorEverySteps !== undefined
+    payload.advisorEverySteps !== undefined ||
+    payload.advisorCooldownSteps !== undefined
   );
 }
 

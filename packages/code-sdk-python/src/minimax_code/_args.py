@@ -15,9 +15,10 @@ _STAGE_MODES = {"off", "track", "steer"}
 _WORKER_COMPACTION_STRATEGIES = {"wire_verbatim", "structured_graph", "structured_fold", "off"}
 _THINKER_COMPACTION_STRATEGIES = {"wire_verbatim", "hybrid_rollover", "off"}
 _STRATEGY_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
-_ADVISOR_MODES = {"off", "tool", "proactive", "thinker_gated"}
-_ADVISOR_SOURCES = {"auto", "worker", "thinker_raw"}
+_ADVISOR_MODES = {"off", "tool", "proactive", "thinker_gated", "dual"}
+_ADVISOR_SOURCES = {"auto", "worker", "thinker_raw", "brief"}
 MAX_ADVISOR_EVERY_STEPS = 1000
+MAX_ADVISOR_COOLDOWN_STEPS = 1000
 MAX_TIMEOUT_MS = 2**31 - 1
 
 
@@ -77,7 +78,7 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         )
     if options.advisor_mode is not None and options.advisor_mode not in _ADVISOR_MODES:
         raise MCodeInvocationError(
-            "advisor_mode must be off, tool, thinker_gated or proactive; "
+            "advisor_mode must be off, tool, thinker_gated, dual or proactive; "
             f"received {options.advisor_mode!r}."
         )
     if options.advisor_effort is not None and options.advisor_effort not in _STRATEGY_EFFORTS:
@@ -87,7 +88,7 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         )
     if options.advisor_source is not None and options.advisor_source not in _ADVISOR_SOURCES:
         raise MCodeInvocationError(
-            "advisor_source must be auto, worker or thinker_raw; "
+            "advisor_source must be auto, worker, thinker_raw or brief; "
             f"received {options.advisor_source!r}."
         )
     if options.advisor_every_steps is not None and (
@@ -97,10 +98,21 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         raise MCodeInvocationError(
             f"advisor_every_steps must be an integer between 1 and {MAX_ADVISOR_EVERY_STEPS}."
         )
+    if options.advisor_cooldown_steps is not None and (
+        not _non_negative_int(options.advisor_cooldown_steps)
+        or options.advisor_cooldown_steps > MAX_ADVISOR_COOLDOWN_STEPS
+    ):
+        raise MCodeInvocationError(
+            f"advisor_cooldown_steps must be an integer between 0 and {MAX_ADVISOR_COOLDOWN_STEPS}."
+        )
 
 
 def _positive_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _non_negative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def validate_run_options(options: RunOptions) -> None:
@@ -155,6 +167,8 @@ def build_exec_args(
     push("--advisor-source", thread.advisor_source)
     if thread.advisor_every_steps is not None:
         push("--advisor-every-steps", str(thread.advisor_every_steps))
+    if thread.advisor_cooldown_steps is not None:
+        push("--advisor-cooldown-steps", str(thread.advisor_cooldown_steps))
     push("--config", config_path)
     if session_id is None:
         push("--mode", thread.mode)

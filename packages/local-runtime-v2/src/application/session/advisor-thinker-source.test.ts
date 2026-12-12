@@ -11,9 +11,17 @@ import {
 } from '../../service/turn-system/context-structurer/index.js';
 import { readAdvisorToolBinding } from '../../service/turn-system/index.js';
 import { LocalAgentPreparationService } from '../../service/turn-system/agent-host/preparation/local-agent-preparation-service.js';
-import { AdvisorCaptureStore, buildAdvisorMaterial, resolveAdvisorSourceMessages } from './advisor-capture.js';
+import {
+  AdvisorCaptureStore,
+  DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE,
+  buildAdvisorMaterial,
+  createAdvisorExtension,
+  resolveAdvisorSourceMessages,
+} from './advisor-capture.js';
+import { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
-import { runAdvisorConsultation } from './advisor-tool.js';
+import { createAdvisorTool, runAdvisorConsultation } from './advisor-tool.js';
+import { createAgentRuntime } from '@mavis/agent-runtime';
 
 function fakeModel(id = 'MiniMax-M3.1-Flash', provider = 'minimax'): Model<Api> {
   return {
@@ -166,6 +174,28 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     });
     expect(tgPrep.advisor?.reviewEverySteps).toBeUndefined();
     expect(readAdvisorToolBinding(tgPrep.advisor)).toBeUndefined();
+
+    // 6. Per-session `advisorMode: 'dual'` with `advisorSource: 'brief'` & `advisorCooldownSteps: 7` exposes advisor tool!
+    strategyRegistry.set('sess-dual', {
+      advisorMode: 'dual',
+      advisorModel: 'custom_provider:test/advisor-m4',
+      advisorSource: 'brief',
+      advisorCooldownSteps: 7,
+    });
+    const dualPrep = await prepareForSession('sess-dual', false);
+    expect(dualPrep.advisor).toMatchObject({
+      providerId: 'custom_provider:test',
+      modelId: 'advisor-m4',
+      mode: 'dual',
+      source: 'brief',
+      cooldownSteps: 7,
+    });
+    expect(dualPrep.advisor?.reviewEverySteps).toBeUndefined();
+    expect(readAdvisorToolBinding(dualPrep.advisor)).toMatchObject({
+      mode: 'dual',
+      source: 'brief',
+      cooldownSteps: 7,
+    });
 
     // Global config remained untouched by session overrides
     expect(runtimeConfig.advisor?.mode).toBe('proactive');
@@ -828,5 +858,409 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     } as never);
     expect(final2).toBeUndefined();
     expect(advisorCalls).toBe(2);
+  });
+
+  it('dual mode coordinates Worker advisor() tool and Thinker promote_level via shared AdvisorCoordinationGuard, clears stale escalations, and injects economy dual prompt', async () => {
+    // 1. System prompt injection: tool keeps original guidance, dual injects economy DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE
+    const runtime = await createAgentRuntime({
+      base: [createAdvisorExtension(new AdvisorCaptureStore())],
+    });
+    const dualBinding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'dual',
+      source: 'brief',
+      cooldownSteps: 3,
+    };
+    const toolAssembly = await runtime.assembleTurn({
+      sessionId: 'sess-prompt-tool',
+      turnId: 't1',
+      agentName: 'mavis',
+      workspaceDir: '/tmp',
+      agentConfig: { advisor: { ...dualBinding, mode: 'tool' } },
+      model: {},
+      history: [],
+      userInput: { text: 'Inspect' },
+      sendsUserMessage: true,
+    });
+    const dualAssembly = await runtime.assembleTurn({
+      sessionId: 'sess-prompt-dual',
+      turnId: 't1',
+      agentName: 'mavis',
+      workspaceDir: '/tmp',
+      agentConfig: { advisor: dualBinding },
+      model: {},
+      history: [],
+      userInput: { text: 'Inspect' },
+      sendsUserMessage: true,
+    });
+    expect(toolAssembly.systemPromptPrefix).toContain('Call advisor BEFORE substantive work');
+    expect(dualAssembly.systemPromptPrefix).toBe(DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE);
+    expect(dualAssembly.systemPromptPrefix).toContain('Do NOT call advisor during routine');
+
+    // 2. Shared AdvisorCoordinationGuard anti-duplicate checks across Worker advisor() and Thinker promote_level
+    const guard = new AdvisorCoordinationGuard();
+    const structurer = new ContextStructurerSessionManager({ stateDir: '/tmp/nonexistent-dual' });
+    const captures = new AdvisorCaptureStore();
+    const transcripts: string[] = [];
+    const clearSpy = vi.fn((sessionId: string) => structurer.clearPendingAdvisorRequest(sessionId));
+
+    const advisorReply: AssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Verify deadlock ordering in lock.ts:44.' }],
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M4',
+      usage: {
+        input: 300,
+        output: 40,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 340,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: 10,
+    };
+
+    const resolveModel = async () => ({
+      agentConfig: {},
+      llm: {
+        model: fakeModel('MiniMax-M4'),
+        streamFn: ((_m: unknown, ctx: { messages: Array<{ content: unknown }> }) => {
+          transcripts.push(JSON.stringify(ctx.messages));
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => advisorReply,
+          };
+        }) as never,
+      } as never,
+    });
+
+    const advisorTool = createAdvisorTool({
+      captures,
+      coordinationGuard: guard,
+      clearPendingAdvisorRequest: clearSpy,
+      resolveModel,
+      buildPayloadTransform: () => undefined,
+    });
+    const reviewHooks = createAdvisorReviewHooks({
+      coordinationGuard: guard,
+      consumePendingAdvisorRequest: (id) => structurer.consumePendingAdvisorRequest(id),
+      resolveModel,
+      buildPayloadTransform: () => undefined,
+    });
+
+    const sessionId = 'sess-dual-coord';
+    const turnHooks = reviewHooks({
+      sessionId,
+      turnId: 'turn-1',
+      advisor: dualBinding,
+      canAppend: () => true,
+    } as never);
+
+    const u1 = { id: 'u1', role: 'user', content: 'Fix lock deadlock', timestamp: 1 } as unknown as AgentMessage;
+    const makeStep = (idx: number): [AgentMessage, AgentMessage] => [
+      {
+        id: `a_${idx}`,
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        stopReason: 'toolUse',
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [{ type: 'toolCall', id: `tc_${idx}`, name: 'Read', arguments: {} }],
+        timestamp: idx * 2,
+      } as unknown as AgentMessage,
+      {
+        id: `t_${idx}`,
+        role: 'toolResult',
+        toolCallId: `tc_${idx}`,
+        toolName: 'Read',
+        content: [{ type: 'text', text: `step ${idx}` }],
+        timestamp: idx * 2 + 1,
+      } as unknown as AgentMessage,
+    ];
+
+    const queuePromote = (question: string) => {
+      (structurer as unknown as {
+        recordPendingAdvisorRequestFromPromoteLevel: (
+          id: string,
+          parsed: Record<string, unknown>,
+          flushCount: number,
+        ) => void;
+      }).recordPendingAdvisorRequestFromPromoteLevel(
+        sessionId,
+        {
+          promotion_kind: 'stage_gate',
+          from_stage: 'S1 Diagnosis',
+          to_stage: 'S2 Code Edit',
+          hypothesis_or_plan: 'Acquire lock before reading cursor',
+          verified_facts: ['lock.ts:44 unlocked read'],
+          failed_or_blocked: ['Naive retry failed'],
+          advisor_question: question,
+        },
+        1,
+      );
+    };
+
+    const callWorkerAdvisorTool = async (callId: string) => {
+      captures.observePrepared({
+        sessionId,
+        turnId: 'turn-1',
+        systemPrompt: 'BULKY_SYSTEM_PROMPT',
+        messages: [u1, ...makeStep(1)],
+        model: fakeModel(),
+        tools: [],
+      } as never);
+      captures.captureCall({
+        sessionId,
+        turnId: 'turn-1',
+        toolCallId: callId,
+        assistantMessage: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: callId, name: 'advisor', arguments: {} }],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'MiniMax-M3.1-Flash',
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'toolUse',
+          timestamp: 99,
+        },
+        binding: dualBinding,
+      });
+      return await advisorTool.impl.execute(
+        { sessionId, turnId: 'turn-1', toolCallId: callId } as never,
+        {},
+      );
+    };
+
+    // Case A: Thinker promotes at step 1 -> M4 fires with rich formatted promotion brief!
+    queuePromote('Check mutex ordering before editing lock.ts.');
+    const promoteDecision = await turnHooks.beforeLlmCall?.[0]?.({
+      sessionId,
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: [u1, ...makeStep(1)],
+      canonicalMessages: [u1, ...makeStep(1)],
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(promoteDecision).toMatchObject({ type: 'appendMessage', reason: 'advisor_review' });
+    expect(transcripts).toHaveLength(1);
+    expect(transcripts[0]).toContain('stage_gate: S1 Diagnosis -> S2 Code Edit');
+    expect(transcripts[0]).toContain('Acquire lock before reading cursor');
+    expect(transcripts[0]).toContain('lock.ts:44 unlocked read');
+    expect(transcripts[0]).toContain('Naive retry failed');
+    expect(transcripts[0]).toContain('Check mutex ordering before editing lock.ts.');
+
+    // Case B: Worker immediately calls advisor() -> suppressed by cooldown (zero M4 tokens, non-error ToolResult)!
+    const suppressedWorker = await callWorkerAdvisorTool('adv-dup-1');
+    expect(suppressedWorker.isError).toBeUndefined();
+    expect(suppressedWorker.text).toContain('cooldown is 3 steps');
+    expect(suppressedWorker.details).toMatchObject({
+      outcome: 'suppressed',
+      reason: 'cooldown',
+      inputTokens: 0,
+      outputTokens: 0,
+      lastSource: 'thinker_promotion',
+    });
+    expect(transcripts).toHaveLength(1); // Zero extra M4 calls!
+
+    // Case C: Advance 3 Worker steps -> cooldown expires -> Worker advisor() succeeds and clears any stale queued Thinker escalation!
+    for (const stepNum of [2, 3, 4]) {
+      await turnHooks.beforeLlmCall?.[0]?.({
+        sessionId,
+        turnId: 'turn-1',
+        phase: 'iteration',
+        model: fakeModel(),
+        systemPrompt: 'sys',
+        tools: [],
+        messages: [u1, ...makeStep(stepNum)],
+        canonicalMessages: [u1, ...makeStep(stepNum)],
+      } as unknown as PiBeforeLlmCallHookInput);
+    }
+    queuePromote('Stale Thinker escalation that Worker supersedes');
+    const allowedWorker = await callWorkerAdvisorTool('adv-allowed-2');
+    expect(allowedWorker.isError).toBeUndefined();
+    expect(allowedWorker.text).toContain('Verify deadlock ordering');
+    expect(clearSpy).toHaveBeenCalledWith(sessionId);
+    expect(structurer.consumePendingAdvisorRequest(sessionId)).toBeUndefined();
+    expect(transcripts).toHaveLength(2);
+
+    // Case D: Thinker queues a new promote_level 1 step after Worker advisor() -> suppressed by cooldown (zero M4 tokens)!
+    queuePromote('Too-soon Thinker promotion right after Worker tool call');
+    const suppressedThinker = await turnHooks.beforeLlmCall?.[0]?.({
+      sessionId,
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: [u1, ...makeStep(5)],
+      canonicalMessages: [u1, ...makeStep(5)],
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(suppressedThinker).toBeUndefined();
+    expect(transcripts).toHaveLength(2);
+
+    // Case E: Concurrent in_flight guard blocks overlapping acquires until complete()
+    const g2 = new AdvisorCoordinationGuard();
+    expect(g2.tryAcquire('s-inflight', 'worker_tool', 5)).toEqual({ allowed: true });
+    expect(g2.tryAcquire('s-inflight', 'thinker_promotion', 5)).toEqual({
+      allowed: false,
+      reason: 'in_flight',
+      lastSource: 'worker_tool',
+    });
+    g2.complete('s-inflight', 'worker_tool', false); // cancelled/stopped does not trigger cooldown
+    expect(g2.tryAcquire('s-inflight', 'thinker_promotion', 5)).toEqual({ allowed: true });
+    g2.complete('s-inflight', 'thinker_promotion', true);
+    expect(g2.tryAcquire('s-inflight', 'worker_tool', 5)).toEqual({
+      allowed: false,
+      reason: 'cooldown',
+      stepsSinceLast: 0,
+      lastSource: 'thinker_promotion',
+    });
+  });
+
+  it('brief advisor source keeps original task + Thinker structured state + last 6 visible messages without duplicating task and sets compactPayload + briefPayload', () => {
+    const reminderNoise = {
+      id: 'rem0',
+      role: 'user',
+      content: '<system-reminder>Deferred tool catalog noise</system-reminder>',
+      timestamp: 0,
+    } as unknown as AgentMessage;
+    const u1 = {
+      id: 'u1',
+      role: 'user',
+      content: 'ORIGINAL_TASK: fix SQLite timeout under load',
+      timestamp: 1,
+    } as unknown as AgentMessage;
+    const rewriteMsg = {
+      role: 'custom',
+      customType: 'context_rewrite',
+      content: '<structured-context-rewrite>Fallback context rewrite summary</structured-context-rewrite>',
+      display: false,
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    const hiddenStage = {
+      role: 'custom',
+      customType: 'context_stage_plan',
+      content: '<stage-plan>hidden</stage-plan>',
+      display: false,
+      timestamp: 3,
+    } as unknown as AgentMessage;
+
+    const makeRound = (idx: number): [AgentMessage, AgentMessage] => [
+      {
+        id: `a_${idx}`,
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        stopReason: 'toolUse',
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [{ type: 'toolCall', id: `tc_${idx}`, name: 'Read', arguments: { idx } }],
+        timestamp: 10 + idx * 2,
+      } as unknown as AgentMessage,
+      {
+        id: `t_${idx}`,
+        role: 'toolResult',
+        toolCallId: `tc_${idx}`,
+        toolName: 'Read',
+        content: [{ type: 'text', text: `ROUND_RESULT_${idx}` }],
+        timestamp: 11 + idx * 2,
+      } as unknown as AgentMessage,
+    ];
+
+    const workerMessages: AgentMessage[] = [
+      reminderNoise,
+      u1,
+      rewriteMsg,
+      hiddenStage,
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+      ...makeRound(5),
+    ];
+
+    const briefBinding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      mode: 'dual',
+      source: 'brief',
+    };
+
+    // 1. With Thinker structuredStateHeader -> [u1, <system-reminder>(header), ...last 6 visible (rounds 3,4,5)]
+    const briefWithThinker = resolveAdvisorSourceMessages({
+      sessionId: 'sess-brief',
+      workerMessages,
+      binding: briefBinding,
+      getThinkerRawStream: () => ({
+        messages: workerMessages,
+        structuredStateHeader: '<thinker-structured-state>\nStages: S1 Diagnosis (done 100%)\n</thinker-structured-state>',
+        turnBlockCount: 1,
+        flushCount: 1,
+      }),
+    });
+    expect(briefWithThinker).toHaveLength(1 + 1 + 6);
+    expect(briefWithThinker[0]).toBe(u1);
+    expect(String((briefWithThinker[1] as unknown as Record<string, unknown>).content)).toContain(
+      '<thinker-structured-state>',
+    );
+    const serialized = JSON.stringify(briefWithThinker);
+    expect(serialized).toContain('ORIGINAL_TASK');
+    expect(serialized).not.toContain('Deferred tool catalog noise');
+    expect(serialized).not.toContain('ROUND_RESULT_1');
+    expect(serialized).not.toContain('ROUND_RESULT_2');
+    expect(serialized).toContain('ROUND_RESULT_3');
+    expect(serialized).toContain('ROUND_RESULT_4');
+    expect(serialized).toContain('ROUND_RESULT_5');
+
+    // 2. Without Thinker raw stream -> falls back cleanly to latest context_rewrite block in workerMessages
+    const briefWithRewriteFallback = resolveAdvisorSourceMessages({
+      sessionId: 'sess-brief-fallback',
+      workerMessages,
+      binding: briefBinding,
+    });
+    expect(briefWithRewriteFallback).toHaveLength(1 + 1 + 6);
+    expect(
+      String((briefWithRewriteFallback[1] as unknown as Record<string, unknown>).content),
+    ).toContain('Fallback context rewrite summary');
+
+    // 3. Short conversation (< 6 messages): never duplicates first user message!
+    const shortBrief = resolveAdvisorSourceMessages({
+      sessionId: 'sess-brief-short',
+      workerMessages: [u1, ...makeRound(1)],
+      binding: briefBinding,
+    });
+    expect(shortBrief).toHaveLength(3);
+    expect(shortBrief.filter((m) => m === u1)).toHaveLength(1);
+
+    // 4. buildAdvisorMaterial sets compactPayload + briefPayload for brief, and compactPayload for dual/thinker_gated/worker
+    const briefMaterial = buildAdvisorMaterial({
+      systemPrompt: 'sys',
+      messages: briefWithThinker,
+      model: fakeModel(),
+      tools: [],
+      binding: briefBinding,
+    });
+    expect(briefMaterial.compactPayload).toBe(true);
+    expect(briefMaterial.briefPayload).toBe(true);
+
+    const dualAutoMaterial = buildAdvisorMaterial({
+      systemPrompt: 'sys',
+      messages: [u1],
+      model: fakeModel(),
+      tools: [],
+      binding: { ...briefBinding, source: 'auto' },
+    });
+    expect(dualAutoMaterial.compactPayload).toBe(true);
+    expect(dualAutoMaterial.briefPayload).toBeUndefined();
   });
 });

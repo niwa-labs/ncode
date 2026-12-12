@@ -69,6 +69,7 @@ import {
   type SessionContextStrategyRegistry,
   type SessionPtcModeRegistry,
   type SystemPromptOverrides,
+  type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
 } from '../../service/turn-system/index.js';
@@ -140,6 +141,7 @@ export interface RuntimeSessionCompositionInput {
   readonly sessionAuxiliaryUsage?: SessionAuxiliaryUsageRegistry;
   readonly getThinkerRawStream?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
+  readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
@@ -193,6 +195,9 @@ export function createProductionSessionComposition(
     ...(input.getThinkerRawStream ? { getThinkerRawStream: input.getThinkerRawStream } : {}),
     ...(input.consumePendingAdvisorRequest
       ? { consumePendingAdvisorRequest: input.consumePendingAdvisorRequest }
+      : {}),
+    ...(input.clearPendingAdvisorRequest
+      ? { clearPendingAdvisorRequest: input.clearPendingAdvisorRequest }
       : {}),
     ...(input.sessionAuxiliaryUsage
       ? {

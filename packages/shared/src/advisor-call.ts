@@ -75,3 +75,18 @@ export function isAdvisorReviewEverySteps(value: unknown): value is number {
     (value as number) <= ADVISOR_REVIEW_MAX_EVERY_STEPS
   );
 }
+
+/** Default minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes. */
+export const ADVISOR_DEFAULT_COOLDOWN_STEPS = 5;
+
+/** Upper bound of `advisor.cooldownSteps`. */
+export const ADVISOR_MAX_COOLDOWN_STEPS = 1_000;
+
+/** Whether a value is a valid advisor cooldown step count (0 disables cooldown). */
+export function isAdvisorCooldownSteps(value: unknown): value is number {
+  return (
+    Number.isSafeInteger(value) &&
+    (value as number) >= 0 &&
+    (value as number) <= ADVISOR_MAX_COOLDOWN_STEPS
+  );
+}

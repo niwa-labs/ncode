@@ -13,6 +13,7 @@ import {
   readSessionAgentExecutionSnapshot,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
+  type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
 } from '../../service/turn-system/index.js';
 import {
@@ -20,6 +21,7 @@ import {
   createAdvisorExtension,
   type ThinkerRawStreamReader,
 } from './advisor-capture.js';
+import { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
 import {
   createAdvisorTool,
@@ -50,8 +52,12 @@ export interface AdvisorAgentProductDependencies {
   };
   /** Reads Thinker's accumulated un-rewritten Worker stream for Lab 3 (`A4`) Advisor reviews. */
   readonly getThinkerRawStream?: ThinkerRawStreamReader;
-  /** Consumes Thinker's pending `need_advisor: true` escalation for `thinker_gated` Advisor mode. */
+  /** Consumes Thinker's pending advisor escalation (`promote_level` / `need_advisor: true`) for `thinker_gated` / `dual` mode. */
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
+  /** Clears any queued Thinker advisor escalation when Worker calls `advisor()` directly in `dual` mode. */
+  readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
+  /** Optional shared per-session coordination guard; defaults to a fresh instance per product. */
+  readonly coordinationGuard?: AdvisorCoordinationGuard;
   /** Records Advisor LLM usage into the per-session auxiliary usage ledger. */
   readonly onAdvisorUsage?: AdvisorConsultationDependencies['onAdvisorUsage'];
 }
@@ -73,6 +79,7 @@ export function withAdvisorAgentProduct(
   product: ProductionAgentProductCapabilities,
   dependencies: AdvisorAgentProductDependencies,
 ): ProductionAgentProductCapabilities {
+  const coordinationGuard = dependencies.coordinationGuard ?? new AdvisorCoordinationGuard();
   const captures = new AdvisorCaptureStore({
     ...(dependencies.getThinkerRawStream
       ? { getThinkerRawStream: dependencies.getThinkerRawStream }
@@ -92,13 +99,21 @@ export function withAdvisorAgentProduct(
     logger: dependencies.logger,
     ...(dependencies.nowMs ? { nowMs: dependencies.nowMs } : {}),
   };
-  const tool = createAdvisorTool({ ...consultation, captures });
+  const tool = createAdvisorTool({
+    ...consultation,
+    captures,
+    coordinationGuard,
+    ...(dependencies.clearPendingAdvisorRequest
+      ? { clearPendingAdvisorRequest: dependencies.clearPendingAdvisorRequest }
+      : {}),
+  });
   return {
     ...product,
     executor: {
       ...product.executor,
       productRequestHooks: createAdvisorReviewHooks({
         ...consultation,
+        coordinationGuard,
         ...(dependencies.getThinkerRawStream
           ? { getThinkerRawStream: dependencies.getThinkerRawStream }
           : {}),

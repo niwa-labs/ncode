@@ -65,14 +65,21 @@ const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
   'off',
   'tool',
   'thinker_gated',
+  'dual',
   'proactive',
 ];
-const ADVISOR_SOURCE_CYCLE: readonly AdvisorStreamSource[] = ['auto', 'thinker_raw', 'worker'];
+const ADVISOR_SOURCE_CYCLE: readonly AdvisorStreamSource[] = [
+  'auto',
+  'thinker_raw',
+  'worker',
+  'brief',
+];
 
 const ADVISOR_SOURCE_EXPLANATIONS: Readonly<Record<AdvisorStreamSource, string>> = {
   auto: 'Uses thinker_raw when Thinker is active; falls back to worker stream otherwise.',
   thinker_raw: "Inspects Thinker's un-rewritten raw conversation stream before Worker folding.",
   worker: "Inspects Worker's active (possibly folded/compacted) conversation stream.",
+  brief: "Ultra-lean payload: original task + Thinker's structured state + last 6 visible messages.",
 };
 
 const GRID_FILLED = '⛁';
@@ -854,8 +861,10 @@ export class TuiContextPagePanel implements Component, Focusable {
         mode === 'proactive'
           ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}`
           : mode === 'thinker_gated'
-            ? 'thinker-gated (on need_advisor signal)'
-            : `on-demand (${cadenceSteps} steps when proactive)`,
+            ? 'thinker-gated (on promote_level / need_advisor)'
+            : mode === 'dual'
+              ? 'dual (Worker tool + Thinker promote_level)'
+              : `on-demand (${cadenceSteps} steps when proactive)`,
       ),
       keyValueRow('Stream source', source, source === 'thinker_raw' ? COLOR_THINKER : colors.signal),
       ...wrapMultiline(
@@ -874,7 +883,7 @@ export class TuiContextPagePanel implements Component, Focusable {
     lines.push(
       '',
       chalk.hex(colors.dim)(
-        'Actions: [a] cycle advisor mode (off → tool → thinker_gated → proactive) · [r] cycle stream source · [e] choose Advisor model',
+        'Actions: [a] cycle advisor mode (off → tool → thinker_gated → dual → proactive) · [r] cycle stream source · [e] choose Advisor model',
       ),
     );
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));

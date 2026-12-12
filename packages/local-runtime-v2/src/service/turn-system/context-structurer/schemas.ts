@@ -88,22 +88,30 @@ export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
 
 /**
  * Lab 2D Winner (`F3_unified_real_tc`): ONE stable companion system prompt paired with
- * ONE stable 2-tool surface (`[patch_work_state, fold_turn]`) from Call 0 onward so KV-cache
- * stays hot across planning, progress tracking, and per-turn folding with real tool-call pairs.
+ * ONE stable 3-tool surface (`[patch_work_state, fold_turn, promote_level]`) from Call 0 onward
+ * so KV-cache stays hot across planning, progress tracking, per-turn folding, and L1->L2 escalation
+ * with real tool-call pairs.
  */
+export type ThinkerPromotionKind = 'stage_gate' | 'dead_end' | 'contradiction';
+
 export const UNIFIED_COMPANION_SYSTEM_PROMPT =
-  'You are the Companion Stage Planner & Context Structurer running alongside the Worker agent. ' +
-  'You always have TWO stable tools: `patch_work_state` and `fold_turn`.\n\n' +
-  '1. `patch_work_state`: Use for initial stage planning, incremental progress tracking, and turn-end stage finalization.\n' +
+  'You are the Companion Stage Planner & Context Structurer (L1) running alongside the Worker agent. ' +
+  'You always have THREE stable tools arranged in a strict hierarchy: `patch_work_state`, `fold_turn`, and `promote_level`.\n\n' +
+  '1. `patch_work_state` (L1 routine planning & progress updates): Use for initial stage planning, incremental progress tracking, and turn-end stage finalization.\n' +
   '   - If the user request is a greeting, casual chat, simple one-step lookup, or there is no material state change, call `patch_work_state` with `mode: "noop"` (and `stages: []` on initial planning if no plan is needed) — NEVER invent synthetic meta-stages such as "Respond to greeting" or "Await user instructions".\n' +
   '   - When the request involves real work, call `patch_work_state` with `mode: "patch"`, decomposing strictly within the literal scope of the user request into sequential top-level `stages` with boolean child `steps`.\n' +
   '   - CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion ONLY (0..100 in 5% increments; 0 for any unstarted `todo` stage, 100 when done) — NEVER cumulative progress across the whole plan.\n' +
   '   - Maintain `out_of_scope` guardrails, `verified_facts`, `open_questions`, `do_not_repeat`, and optional `stage_transition` nudge when the Worker completes a stage or drifts out of scope.\n\n' +
-  '2. `fold_turn`: Use when asked to fold/compress a turn or work delta into a self-contained structured working-state block for Worker context rewriting.\n' +
+  '2. `fold_turn` (L1 context folding/compression): Use when asked to fold/compress a turn or work delta into a self-contained structured working-state block for Worker context rewriting.\n' +
   '   - Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, test pass/fail counts, decisions/constraints, `do_not_repeat` dead ends, `open_next` actions, and `must_keep_steps` (2-3 step IDs whose raw output holds load-bearing code or errors needed next).\n' +
   '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, and `stage_transition` alongside the folded block.\n' +
-  '   - Keep titles compact and in the same language as the user request.\n' +
-  '   - Both tools accept optional `need_advisor` (boolean, strict default `false`) and `advisor_question` (1-3 sentences): set `need_advisor: true` ONLY when Worker is genuinely stuck/looping without progress, hit a contradictory root cause, or has an unverified risky code edit. NEVER set `need_advisor: true` during routine reading, exploration, or steady progress.';
+  '   - Keep titles compact and in the same language as the user request.\n\n' +
+  '3. `promote_level` (L1 -> L2 explicit escalation to the Senior Advisor): Call ONLY when allowed on a progress pass AND at least one of these three conditions holds:\n' +
+  '   - `stage_gate`: Worker is crossing a high-stakes stage boundary into code editing / fix implementation or complex final verification where a senior sanity-check prevents rework — explicitly NOT routine read-only exploration when file:line evidence is direct.\n' +
+  '   - `dead_end`: Worker is spinning or failing repeatedly without advancing its current stage.\n' +
+  '   - `contradiction`: Observed evidence contradicts Worker\'s current hypothesis or an explicit user constraint.\n' +
+  '   - Always supply concrete `from_stage`, `hypothesis_or_plan`, grounded `verified_facts`, and a sharp `advisor_question` (plus updated `stages`/`out_of_scope`/`stage_transition` when applicable). NEVER escalate during routine reading, exploration, or steady progress.\n' +
+  '   - On `fold_turn` (or `patch_work_state` when `promote_level` is not offered), optional `need_advisor` (strict default `false`) + `advisor_question` may only be set under the same strict conditions.';
 
 export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
   toolName: 'patch_work_state',
@@ -169,6 +177,29 @@ export const UNIFIED_FOLD_TURN_SPEC: StructurerToolSpec = {
           'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
       }),
     ),
+  }),
+};
+
+export const UNIFIED_PROMOTE_LEVEL_SPEC: StructurerToolSpec = {
+  toolName: 'promote_level',
+  description:
+    'Escalate from L1 Thinker to L2 Senior Advisor ONLY at a high-stakes stage_gate (e.g. Diagnosis -> Code Edit or complex verification), dead_end (spinning without progress), or contradiction (evidence conflicts with hypothesis/constraint), atomically updating stages and verified facts.',
+  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object({
+    promotion_kind: Type.Union([
+      Type.Literal('stage_gate'),
+      Type.Literal('dead_end'),
+      Type.Literal('contradiction'),
+    ]),
+    from_stage: Type.String(),
+    to_stage: Type.Optional(Type.String()),
+    stages: Type.Optional(Type.Array(StageSchema)),
+    out_of_scope: Type.Optional(Type.Array(Type.String())),
+    stage_transition: Type.Optional(Type.String()),
+    hypothesis_or_plan: Type.String(),
+    verified_facts: Type.Array(Type.String()),
+    failed_or_blocked: Type.Optional(Type.Array(Type.String())),
+    advisor_question: Type.String(),
   }),
 };
 
@@ -1002,6 +1033,23 @@ const FOLD_TURN_KEYS = new Set([
   'need_advisor',
   'advisor_question',
 ]);
+const PROMOTE_LEVEL_KEYS = new Set([
+  'promotion_kind',
+  'from_stage',
+  'to_stage',
+  'stages',
+  'out_of_scope',
+  'stage_transition',
+  'hypothesis_or_plan',
+  'verified_facts',
+  'failed_or_blocked',
+  'advisor_question',
+]);
+const PROMOTE_LEVEL_KINDS = new Set<ThinkerPromotionKind>([
+  'stage_gate',
+  'dead_end',
+  'contradiction',
+]);
 
 function validateStageArray(
   rawStages: unknown,
@@ -1319,6 +1367,54 @@ export function validateAndNormalizeStructurerPayload(
       ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
       ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
       ...(needAdvisor !== undefined ? { need_advisor: needAdvisor } : {}),
+      ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
+    };
+  } else if (toolName === UNIFIED_PROMOTE_LEVEL_SPEC.toolName) {
+    v.checkUnknownKeys(root, PROMOTE_LEVEL_KEYS, '$');
+    const promotionKind = v.requireEnum(
+      root.promotion_kind,
+      '$.promotion_kind',
+      PROMOTE_LEVEL_KINDS,
+    );
+    const fromStage = v.requireString(root.from_stage, '$.from_stage', { checkJsonLeak: false });
+    const toStage = v.optionalString(root.to_stage, '$.to_stage', { checkJsonLeak: false });
+    const stages =
+      root.stages !== undefined && root.stages !== null
+        ? validateStageArray(root.stages, '$.stages', v, { checkJsonLeak: false })
+        : undefined;
+    const outOfScope = v.optionalStringArray(root.out_of_scope, '$.out_of_scope', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition', {
+      checkJsonLeak: false,
+    });
+    const hypothesisOrPlan = v.requireString(root.hypothesis_or_plan, '$.hypothesis_or_plan', {
+      checkJsonLeak: false,
+    });
+    const verifiedFacts = v.requireStringArray(root.verified_facts, '$.verified_facts', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const failedOrBlocked = v.optionalStringArray(root.failed_or_blocked, '$.failed_or_blocked', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const advisorQuestion = v.requireString(root.advisor_question, '$.advisor_question', {
+      checkJsonLeak: false,
+    });
+    normalized = {
+      ...(promotionKind !== undefined ? { promotion_kind: promotionKind } : {}),
+      ...(fromStage !== undefined ? { from_stage: fromStage } : {}),
+      ...(toStage !== undefined ? { to_stage: toStage } : {}),
+      ...(stages !== undefined ? { stages } : {}),
+      ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
+      ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
+      ...(hypothesisOrPlan !== undefined ? { hypothesis_or_plan: hypothesisOrPlan } : {}),
+      verified_facts: (verifiedFacts ?? []).filter((s) => s.length > 0),
+      ...(failedOrBlocked !== undefined
+        ? { failed_or_blocked: failedOrBlocked.filter((s) => s.length > 0) }
+        : {}),
       ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
     };
   } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.flat_list.toolName) {

@@ -330,6 +330,33 @@ describe('ncode exec contract', () => {
     const tgInvocation = await parseWithCli(tgArgs, JSON.stringify({ prompt: 'Inspect' }));
     expect(tgInvocation.contextStrategyPayload?.advisorMode).toBe('thinker_gated');
 
+    const dualBriefThread = {
+      cwd: join(dir, 'workspace'),
+      advisor: 'minimax/MiniMax-M4',
+      advisorMode: 'dual' as const,
+      advisorSource: 'brief' as const,
+      advisorCooldownSteps: 7,
+    };
+    validateThreadOptions(dualBriefThread, false);
+    const dualArgs = buildExecArgs({ thread: dualBriefThread, sessionId: null, run: {} });
+    expect(dualArgs).toEqual(
+      expect.arrayContaining([
+        '--advisor-mode=dual',
+        '--advisor-source=brief',
+        '--advisor-cooldown-steps=7',
+      ]),
+    );
+    const dualInvocation = await parseWithCli(dualArgs, JSON.stringify({ prompt: 'Inspect' }));
+    expect(dualInvocation.contextStrategyPayload).toMatchObject({
+      advisorMode: 'dual',
+      advisorSource: 'brief',
+      advisorCooldownSteps: 7,
+    });
+    validateThreadOptions({ advisorCooldownSteps: 0 }, false);
+    expect(() => validateThreadOptions({ advisorCooldownSteps: -1 }, false)).toThrow(
+      /advisorCooldownSteps/u,
+    );
+
     expect(() =>
       validateThreadOptions({ advisorMode: 'bogus' as never }, false),
     ).toThrow(/advisorMode/u);

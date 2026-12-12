@@ -1,6 +1,7 @@
 import { messagesHaveSkillAvailabilityNotice } from '@mavis/agent-tools';
 import {
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
+  isAdvisorCooldownSteps,
   isAdvisorMode,
   isAdvisorReviewEverySteps,
   isAdvisorSource,
@@ -294,6 +295,14 @@ export class LocalAgentPreparationService
         : (resolveAdvisorReviewEverySteps(config) ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS);
     }
 
+    const effectiveCooldownSteps: number | undefined = isAdvisorCooldownSteps(
+      sessionOverride?.advisorCooldownSteps,
+    )
+      ? sessionOverride.advisorCooldownSteps
+      : isAdvisorCooldownSteps(config.advisor?.cooldownSteps)
+        ? config.advisor.cooldownSteps
+        : undefined;
+
     const effectiveSource: AdvisorSource | undefined = isAdvisorSource(
       sessionOverride?.advisorSource,
     )
@@ -306,6 +315,7 @@ export class LocalAgentPreparationService
       ...read.advisor,
       mode: effectiveMode,
       ...(reviewEverySteps !== undefined ? { reviewEverySteps } : {}),
+      ...(effectiveCooldownSteps !== undefined ? { cooldownSteps: effectiveCooldownSteps } : {}),
       ...(effectiveSource !== undefined ? { source: effectiveSource } : {}),
     };
   }

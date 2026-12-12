@@ -1314,6 +1314,7 @@ function resolveLaunchContextStrategyPayload(
     advisorEffort?: string;
     advisorSource?: SessionContextStrategyPayload['advisorSource'];
     advisorEverySteps?: number;
+    advisorCooldownSteps?: number;
   } = {
     ...options.contextStrategyPayload,
   };

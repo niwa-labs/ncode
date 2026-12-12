@@ -327,7 +327,9 @@ export {
   type SessionContextStrategyEntry,
   type SessionContextStrategyRegistry,
   type ThinkerAdvisorRequest,
+  type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
+  type ThinkerPromotionKind,
   type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';
 export {

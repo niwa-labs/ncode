@@ -40,6 +40,21 @@ On short reactive tasks where the next action is dictated by tool output you jus
 Give the advice serious weight. If a step fails empirically, or you have primary-source evidence that contradicts a specific claim, adapt. If your evidence points one way and the advisor points another, do not silently switch: state the conflict in your reply and call advisor once more.
 </advisor>`;
 
+/**
+ * Economy system-prompt guidance for `dual` mode: Worker may still invoke `advisor`,
+ * while the companion Thinker also monitors high-stakes stage gates automatically.
+ */
+export const DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE = `<advisor>
+The advisor tool is available in this session (dual mode). Calling it hands a focused brief of your work to an expensive senior reviewer model and returns its advice. It takes no parameters; to ask about something specific, write the question clearly in your reply right before the call.
+
+The advisor is expensive and the companion Thinker also monitors high-stakes stage gates automatically:
+- Do NOT call advisor during routine file reading, searching, or exploration when direct file/line evidence is sufficient.
+- Do NOT call advisor right after an advisor review already arrived — act on that guidance and gather fresh evidence first.
+- Call advisor ONLY when you are genuinely stuck or looping without progress, hit contradictory evidence, or are genuinely uncertain before a risky code edit.
+
+Give the advice serious weight. If primary-source evidence contradicts a specific claim, state the conflict clearly and adapt based on verified evidence.
+</advisor>`;
+
 /** Everything one `advisor` call needs, frozen when the main model issued the call. */
 export interface AdvisorCallMaterial {
   readonly systemPrompt: string;
@@ -63,6 +78,11 @@ export interface AdvisorCallMaterial {
    * oversized `toolResult` text blocks in the serialized Advisor transcript.
    */
   readonly compactPayload?: boolean;
+  /**
+   * When true (`--advisor-source brief`), applies ultra-lean serialization: omits `<system_prompt>`,
+   * caps `toolResult` text at 3K chars, and strips stale `<prev_model_think>` on earlier assistant turns.
+   */
+  readonly briefPayload?: boolean;
 }
 
 export type ThinkerRawStreamReader = (
@@ -114,15 +134,142 @@ function advisorMessageDedupKey(message: AgentMessage): string {
   return `hash:${role}:${ts}:${digest}`;
 }
 
+const BRIEF_TAIL_VISIBLE_MESSAGES = 6;
+const SYSTEM_REMINDER_BLOCK_RE = /<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/giu;
+
+function isHiddenCustomMessage(message: AgentMessage): boolean {
+  const rec = message as unknown as Record<string, unknown>;
+  return rec.role === 'custom' && rec.display === false;
+}
+
+function isReminderOnlyAgentUserMessage(message: AgentMessage): boolean {
+  const rec = message as unknown as Record<string, unknown>;
+  if (rec.role !== 'user') return false;
+  const onlyReminders = (text: string) => text.replace(SYSTEM_REMINDER_BLOCK_RE, '').trim() === '';
+  const content = rec.content;
+  if (typeof content === 'string') return onlyReminders(content);
+  if (Array.isArray(content)) {
+    return (
+      content.length > 0 &&
+      content.every(
+        (part) =>
+          part !== null &&
+          typeof part === 'object' &&
+          (part as Record<string, unknown>).type === 'text' &&
+          typeof (part as Record<string, unknown>).text === 'string' &&
+          onlyReminders((part as Record<string, unknown>).text as string),
+      )
+    );
+  }
+  return false;
+}
+
+function extractContextRewriteSummary(messages: readonly AgentMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const rec = messages[i] as unknown as Record<string, unknown>;
+    if (rec.role === 'custom' && rec.customType === 'context_rewrite') {
+      const content = rec.content;
+      if (typeof content === 'string' && content.trim().length > 0) {
+        return content.trim();
+      }
+      if (Array.isArray(content)) {
+        const joined = content
+          .filter(
+            (part): part is { type: 'text'; text: string } =>
+              part !== null &&
+              typeof part === 'object' &&
+              (part as Record<string, unknown>).type === 'text' &&
+              typeof (part as Record<string, unknown>).text === 'string',
+          )
+          .map((part) => part.text)
+          .join('\n')
+          .trim();
+        if (joined.length > 0) return joined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function buildBriefAdvisorMessages(
+  input: AdvisorSourceMessageResolutionInput,
+): readonly AgentMessage[] {
+  const leadingTaskIndices = new Set<number>();
+  const leadingTaskMessages: AgentMessage[] = [];
+  let cursor = 0;
+  while (cursor < input.workerMessages.length) {
+    const msg = input.workerMessages[cursor]!;
+    if (
+      isSyntheticContextRewriteMessage(msg) ||
+      isHiddenCustomMessage(msg) ||
+      isReminderOnlyAgentUserMessage(msg)
+    ) {
+      cursor += 1;
+      continue;
+    }
+    break;
+  }
+  while (cursor < input.workerMessages.length) {
+    const msg = input.workerMessages[cursor]!;
+    const rec = msg as unknown as Record<string, unknown>;
+    if (rec.role === 'user' && !isReminderOnlyAgentUserMessage(msg)) {
+      leadingTaskIndices.add(cursor);
+      leadingTaskMessages.push(msg);
+      cursor += 1;
+      continue;
+    }
+    break;
+  }
+  if (leadingTaskMessages.length === 0 && input.workerMessages.length > 0) {
+    const first = input.workerMessages[0]!;
+    if ((first as unknown as Record<string, unknown>).role === 'user') {
+      leadingTaskIndices.add(0);
+      leadingTaskMessages.push(first);
+    }
+  }
+
+  const thinkerHeader = input.getThinkerRawStream?.(input.sessionId)?.structuredStateHeader?.trim();
+  const structuredSummary = thinkerHeader || extractContextRewriteSummary(input.workerMessages);
+
+  const visibleTailCandidates: AgentMessage[] = [];
+  for (let i = 0; i < input.workerMessages.length; i += 1) {
+    if (leadingTaskIndices.has(i)) continue;
+    const msg = input.workerMessages[i]!;
+    if (
+      isSyntheticContextRewriteMessage(msg) ||
+      isHiddenCustomMessage(msg) ||
+      isReminderOnlyAgentUserMessage(msg)
+    ) {
+      continue;
+    }
+    visibleTailCandidates.push(msg);
+  }
+  const tailMessages = visibleTailCandidates.slice(-BRIEF_TAIL_VISIBLE_MESSAGES);
+
+  const output: AgentMessage[] = [...leadingTaskMessages];
+  if (structuredSummary) {
+    output.push({
+      role: 'user',
+      content: `<system-reminder>\n${structuredSummary}\n</system-reminder>`,
+      timestamp: Date.now(),
+    } as unknown as AgentMessage);
+  }
+  output.push(...tailMessages);
+  return output;
+}
+
 /**
- * Lab 3 (`A4_m4_med_on_thinker_raw`): selects whether Advisor reads Thinker's raw un-rewritten
- * chronological Worker stream (plus structured state header and any newest unobserved Worker tail
- * messages) or Worker's active messages. Falls back seamlessly to Worker messages whenever
- * Thinker is inactive or has not observed raw messages yet.
+ * Lab 3 (`A4_m4_med_on_thinker_raw`): selects whether Advisor reads an ultra-lean `brief`
+ * snapshot, Thinker's raw un-rewritten chronological Worker stream (plus structured state header
+ * and any newest unobserved Worker tail messages), or Worker's active messages. Falls back
+ * seamlessly to Worker messages whenever Thinker is inactive or has not observed raw messages yet.
  */
 export function resolveAdvisorSourceMessages(
   input: AdvisorSourceMessageResolutionInput,
 ): readonly AgentMessage[] {
+  if (input.binding.source === 'brief') {
+    return buildBriefAdvisorMessages(input);
+  }
   const effectiveSource =
     input.binding.source === 'thinker_raw'
       ? 'thinker_raw'
@@ -183,10 +330,15 @@ export function buildAdvisorMaterial(input: {
   readonly binding: ResolvedAdvisorModel;
   readonly userInput?: string;
   readonly compactPayload?: boolean;
+  readonly briefPayload?: boolean;
 }): AdvisorCallMaterial {
+  const briefPayload = input.briefPayload ?? input.binding.source === 'brief';
   const compactPayload =
     input.compactPayload ??
-    (input.binding.source === 'worker' || input.binding.mode === 'thinker_gated');
+    (briefPayload ||
+      input.binding.source === 'worker' ||
+      input.binding.mode === 'thinker_gated' ||
+      input.binding.mode === 'dual');
   return {
     systemPrompt: input.systemPrompt,
     messages: projectAgentMessagesForModel(input.messages, input.model).messages,
@@ -196,6 +348,7 @@ export function buildAdvisorMaterial(input: {
     binding: input.binding,
     ...(input.userInput === undefined ? {} : { userInput: input.userInput }),
     ...(compactPayload ? { compactPayload: true } : {}),
+    ...(briefPayload ? { briefPayload: true } : {}),
   };
 }
 
@@ -322,11 +475,14 @@ export function createAdvisorExtension(
     description:
       'Tell the main model when to call the advisor, and capture the conversation it sees for those calls.',
     init(api) {
-      api.contributeSystemPrompt((context) =>
-        isEnabled(context.sessionId) && readAdvisorToolBinding(context.agentConfig.advisor)
-          ? ADVISOR_SYSTEM_PROMPT_GUIDANCE
-          : undefined,
-      );
+      api.contributeSystemPrompt((context) => {
+        if (!isEnabled(context.sessionId)) return undefined;
+        const binding = readAdvisorToolBinding(context.agentConfig.advisor);
+        if (!binding) return undefined;
+        return binding.mode === 'dual'
+          ? DUAL_ADVISOR_SYSTEM_PROMPT_GUIDANCE
+          : ADVISOR_SYSTEM_PROMPT_GUIDANCE;
+      });
       api.on('turn_start', (event, ctx) => {
         if (
           event.isOrdinaryInputTurn &&

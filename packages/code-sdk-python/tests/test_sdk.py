@@ -123,6 +123,24 @@ async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
     await tg_thread.run("hi")
     assert "--advisor-mode=thinker_gated" in calls(fake_env)[1]["args"]
 
+    dual_thread = client.start_thread(
+        ThreadOptions(
+            cwd=str(tmp_path),
+            advisor="minimax/MiniMax-M4",
+            advisor_mode="dual",
+            advisor_source="brief",
+            advisor_cooldown_steps=7,
+        )
+    )
+    await dual_thread.run("hi")
+    dual_args = calls(fake_env)[2]["args"]
+    assert "--advisor-mode=dual" in dual_args
+    assert "--advisor-source=brief" in dual_args
+    assert "--advisor-cooldown-steps=7" in dual_args
+
+    client.start_thread(ThreadOptions(advisor_cooldown_steps=0))
+    with pytest.raises(MCodeInvocationError, match="advisor_cooldown_steps"):
+        client.start_thread(ThreadOptions(advisor_cooldown_steps=-1))
     with pytest.raises(MCodeInvocationError, match="advisor_mode"):
         client.start_thread(ThreadOptions(advisor_mode="bogus"))  # type: ignore[arg-type]
 

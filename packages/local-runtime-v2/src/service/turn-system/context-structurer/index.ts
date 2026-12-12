@@ -26,6 +26,7 @@ export {
   UNIFIED_COMPANION_SYSTEM_PROMPT,
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
+  UNIFIED_PROMOTE_LEVEL_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
   deriveStageProgressPct,
@@ -40,6 +41,7 @@ export {
   type SchemaValidationResult,
   type StructurerToolSpec,
   type StructurerTopologySpec,
+  type ThinkerPromotionKind,
 } from './schemas.js';
 export {
   ContextStructurerSessionManager,
@@ -58,6 +60,7 @@ export {
   type StructurerStageUpdateInput,
   type StructurerUsageEvent,
   type ThinkerAdvisorRequest,
+  type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
   type ThinkerSelfCompactionInput,

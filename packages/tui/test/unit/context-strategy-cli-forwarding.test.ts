@@ -316,5 +316,29 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
         advisorMode: 'thinker_gated',
       }),
     );
+
+    await program.parseAsync([
+      'node',
+      'ncode',
+      'exec',
+      '--advisor',
+      'minimax/MiniMax-M4',
+      '--advisor-mode',
+      'dual',
+      '--advisor-source',
+      'brief',
+      '--advisor-cooldown-steps',
+      '7',
+      'check bug',
+    ]);
+    expect(runExec).toHaveBeenCalledWith(
+      'check bug',
+      expect.objectContaining({
+        advisor: 'minimax/MiniMax-M4',
+        advisorMode: 'dual',
+        advisorSource: 'brief',
+        advisorCooldownSteps: 7,
+      }),
+    );
   });
 });

@@ -8,6 +8,7 @@ import type {
   PiBeforeLlmCallReplaceMetadata,
 } from '@mavis/agent-core/pi-turn-runner';
 import type { AgentExtension } from '@mavis/agent-runtime';
+import { readAdvisorBinding } from '@mavis/harness';
 import type {
   ContextRewritePayload,
   ContextRewriteSubtask,
@@ -1045,8 +1046,12 @@ export function createContextStructurerExtension(
         return undefined;
       });
 
-      pi.on('before_llm_call', async (hookInput) => {
+      pi.on('before_llm_call', async (hookInput, ctx) => {
         const sessionOverride = deps.getSessionStrategyOverride?.(hookInput.sessionId);
+        const boundAdvisor = ctx ? readAdvisorBinding(ctx.agentConfig?.advisor) : undefined;
+        const activeAdvisorMode = boundAdvisor?.mode ?? sessionOverride?.advisorMode;
+        const allowAdvisorEscalation =
+          activeAdvisorMode === 'thinker_gated' || activeAdvisorMode === 'dual';
         const baseConfig = resolveContextStructurerConfig(
           hookInput.model.id,
           deps.env,
@@ -1447,6 +1452,7 @@ export function createContextStructurerExtension(
                 deltaStepRange: stepRange,
                 snapshotMessageCount: endIdx,
                 snapshotEntryId,
+                ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
                 llm,
               });
             } catch (error) {
@@ -1523,6 +1529,7 @@ export function createContextStructurerExtension(
               deltaStepRange: stepRange,
               snapshotMessageCount: targetEndIdx,
               snapshotEntryId,
+              ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
               llm,
               ...(thinkerAdvisorLlm ? { thinkerAdvisorLlm } : {}),
             });

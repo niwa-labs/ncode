@@ -13,6 +13,7 @@ import {
   UNIFIED_COMPANION_SYSTEM_PROMPT,
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
+  UNIFIED_PROMOTE_LEVEL_SPEC,
   buildRewrittenMessages,
   createContextStructurerExtension,
   createSessionContextStrategyFileStore,
@@ -3000,8 +3001,12 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       llm: { model: fakeModel(), streamFn: streamFn as never },
     });
 
-    // Call 0 has BOTH unified tools and 8_000 patch output budget!
-    expect(recordedCalls[0]?.toolNames).toEqual(['patch_work_state', 'fold_turn']);
+    // Call 0 has ALL THREE unified tools and 8_000 patch output budget!
+    expect(recordedCalls[0]?.toolNames).toEqual([
+      'patch_work_state',
+      'fold_turn',
+      'promote_level',
+    ]);
     expect(recordedCalls[0]?.maxTokens).toBe(8_000);
     expect(recordedCalls[0]?.systemPrompt).toContain(UNIFIED_COMPANION_SYSTEM_PROMPT.slice(0, 40));
 
@@ -3031,7 +3036,11 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       snapshotEntryId: 'e4',
       llm: { model: fakeModel(), streamFn: streamFn as never },
     });
-    expect(recordedCalls[1]?.toolNames).toEqual(['patch_work_state', 'fold_turn']);
+    expect(recordedCalls[1]?.toolNames).toEqual([
+      'patch_work_state',
+      'fold_turn',
+      'promote_level',
+    ]);
     expect(recordedCalls[1]?.systemPrompt).toBe(recordedCalls[0]?.systemPrompt);
     expect(recordedCalls[1]?.maxTokens).toBe(16_000);
     expect(flushed.state.turnBlocks).toHaveLength(1);
@@ -4064,14 +4073,567 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     });
     expect(manager.consumePendingAdvisorRequest('sess-tg')).toBeUndefined();
 
-    // SessionContextStrategyRegistry also persists `advisorMode: 'thinker_gated'`
+    // SessionContextStrategyRegistry also persists `advisorMode: 'thinker_gated'`, `'dual'`, `advisorSource: 'brief'`, and `advisorCooldownSteps`
     const reg = createSessionContextStrategyRegistry({
       store: createSessionContextStrategyFileStore(tempDir),
     });
     reg.set('sess-tg', { advisorMode: 'thinker_gated' });
+    reg.set('sess-dual', {
+      advisorMode: 'dual',
+      advisorSource: 'brief',
+      advisorCooldownSteps: 7,
+    });
     const reloaded = createSessionContextStrategyRegistry({
       store: createSessionContextStrategyFileStore(tempDir),
     });
     expect(reloaded.get('sess-tg')?.advisorMode).toBe('thinker_gated');
+    expect(reloaded.get('sess-dual')).toEqual({
+      advisorMode: 'dual',
+      advisorSource: 'brief',
+      advisorCooldownSteps: 7,
+    });
+  });
+
+  it('validates promote_level schema, supports tool_choice=any selection in updateStageProgress, atomically updates stages + rich pending request, repairs disallowed tool calls, and clears via clearPendingAdvisorRequest', async () => {
+    // 1. Schema validation & normalization (including progress_pct snapping)
+    const validPromote = validateAndNormalizeStructurerPayload(
+      UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
+      {
+        promotion_kind: 'stage_gate',
+        from_stage: 'S1 Diagnosis',
+        to_stage: 'S2 Implement Fix',
+        stages: [
+          {
+            id: 'S1',
+            title: 'Diagnosis',
+            status: 'done',
+            progress_pct: 98,
+            steps: [{ id: 'S1.1', title: 'Locate race', done: true }],
+          },
+          {
+            id: 'S2',
+            title: 'Implement Fix',
+            status: 'in_progress',
+            progress_pct: 12,
+            steps: [{ id: 'S2.1', title: 'Patch lock', done: false }],
+          },
+        ],
+        out_of_scope: ['Refactor unrelated modules'],
+        stage_transition: 'Stage 1 complete — verify fix design before editing lock.ts',
+        hypothesis_or_plan: 'Acquire mutex before reading queue cursor in lock.ts:44',
+        verified_facts: ['lock.ts:44 reads cursor without lock', 'tests fail under concurrency'],
+        failed_or_blocked: ['Naive retry loop still flakes 2/5 runs'],
+        advisor_question: 'Does moving mutex acquisition above cursor read risk deadlock with flush()?',
+      },
+    );
+    expect(validPromote.ok).toBe(true);
+    if (validPromote.ok) {
+      expect(validPromote.value.promotion_kind).toBe('stage_gate');
+      expect((validPromote.value.stages as Array<{ progress_pct: number }>)[0]?.progress_pct).toBe(100);
+      expect((validPromote.value.stages as Array<{ progress_pct: number }>)[1]?.progress_pct).toBe(10);
+    }
+
+    const badKind = validateAndNormalizeStructurerPayload(UNIFIED_PROMOTE_LEVEL_SPEC.toolName, {
+      promotion_kind: 'random_guess',
+      from_stage: 'S1',
+      hypothesis_or_plan: 'plan',
+      verified_facts: [],
+      advisor_question: 'q?',
+    });
+    expect(badKind.ok).toBe(false);
+
+    const unknownField = validateAndNormalizeStructurerPayload(
+      UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
+      {
+        promotion_kind: 'dead_end',
+        from_stage: 'S1',
+        hypothesis_or_plan: 'plan',
+        verified_facts: [],
+        advisor_question: 'q?',
+        bogus_key: 123,
+      },
+    );
+    expect(unknownField.ok).toBe(false);
+
+    // 2. Live session flow: allowAdvisorEscalation=true -> tool_choice: { type: 'any' }
+    const tempDir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'graph',
+    });
+
+    const recordedToolChoices: unknown[] = [];
+    const recordedUserPrompts: string[] = [];
+    let stepIdx = 0;
+
+    const makeAssistant = (toolCall: {
+      id: string;
+      name: string;
+      arguments: Record<string, unknown>;
+    }, model: Model<Api>): AssistantMessage => ({
+      role: 'assistant',
+      content: [{ type: 'toolCall', ...toolCall }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 150,
+        output: 60,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 210,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'toolUse',
+      timestamp: Date.now(),
+    });
+
+    const streamFn = (
+      model: Model<Api>,
+      context: { messages: Array<{ role: string; content: unknown }> },
+      opts?: { onPayload?: (payload: unknown, model: Model<Api>) => unknown },
+    ) => {
+      stepIdx += 1;
+      const patched = opts?.onPayload?.({ messages: [] }, model) as
+        | { tool_choice?: unknown }
+        | undefined;
+      recordedToolChoices.push(patched?.tool_choice);
+      const lastUser = [...context.messages].reverse().find((m) => m.role === 'user');
+      recordedUserPrompts.push(typeof lastUser?.content === 'string' ? lastUser.content : '');
+
+      let tc: { id: string; name: string; arguments: Record<string, unknown> };
+      if (stepIdx === 1) {
+        // Call 1: bootstrapStagePlan -> forced patch_work_state
+        tc = {
+          id: 'tc_boot',
+          name: 'patch_work_state',
+          arguments: {
+            mode: 'patch',
+            stages: [
+              {
+                id: 'S1',
+                title: 'Diagnosis',
+                status: 'in_progress',
+                progress_pct: 0,
+                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: false }],
+              },
+              {
+                id: 'S2',
+                title: 'Implement Fix',
+                status: 'todo',
+                progress_pct: 0,
+                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: false }],
+              },
+            ],
+          },
+        };
+      } else if (stepIdx === 2) {
+        // Call 2: updateStageProgress (allowAdvisorEscalation=true) chooses patch_work_state (routine progress)
+        tc = {
+          id: 'tc_patch_routine',
+          name: 'patch_work_state',
+          arguments: {
+            mode: 'patch',
+            stages: [
+              {
+                id: 'S1',
+                title: 'Diagnosis',
+                status: 'in_progress',
+                progress_pct: 50,
+                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: true }],
+              },
+              {
+                id: 'S2',
+                title: 'Implement Fix',
+                status: 'todo',
+                progress_pct: 0,
+                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: false }],
+              },
+            ],
+          },
+        };
+      } else if (stepIdx === 3) {
+        // Call 3 (attempt 1): mistakenly emits fold_turn when only [patch_work_state, promote_level] allowed -> triggers self-repair!
+        tc = {
+          id: 'tc_wrong_fold',
+          name: 'fold_turn',
+          arguments: { turn_index: 1 },
+        };
+      } else if (stepIdx === 4) {
+        // Call 3 (attempt 2): self-repairs and emits promote_level!
+        tc = {
+          id: 'tc_promote',
+          name: 'promote_level',
+          arguments: {
+            promotion_kind: 'stage_gate',
+            from_stage: 'S1 Diagnosis',
+            to_stage: 'S2 Implement Fix',
+            stages: [
+              {
+                id: 'S1',
+                title: 'Diagnosis',
+                status: 'done',
+                progress_pct: 100,
+                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: true }],
+              },
+              {
+                id: 'S2',
+                title: 'Implement Fix',
+                status: 'in_progress',
+                progress_pct: 0,
+                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: false }],
+              },
+            ],
+            out_of_scope: ['Touch billing'],
+            stage_transition: 'Confirm deadlock safety before editing lock.ts',
+            hypothesis_or_plan: 'Move mutex lock before cursor read at lock.ts:44',
+            verified_facts: ['lock.ts:44 reads cursor unlocked'],
+            failed_or_blocked: ['Retry workaround flaked'],
+            advisor_question: 'Could taking mutex before cursor read deadlock with flush()?',
+          },
+        };
+      } else if (stepIdx === 5) {
+        // Call 4: flushDelta (allowAdvisorEscalation=true) -> forced fold_turn with explicit header + escalation note
+        tc = {
+          id: 'tc_fold_ok',
+          name: 'fold_turn',
+          arguments: {
+            turn_index: 1,
+            title: 'Lock diagnosis',
+            status: 'in_progress',
+            goal: 'Fix lock race',
+            verified_facts: ['lock.ts:44 reads cursor unlocked'],
+            files_touched: ['lock.ts'],
+            edits_applied: [],
+            decisions_and_constraints: [],
+            do_not_repeat: [],
+            open_next: ['Patch lock.ts'],
+            must_keep_steps: ['S02'],
+          },
+        };
+      } else {
+        // Call 5: isTurnEnd=true updateStageProgress -> forced patch_work_state even if allowAdvisorEscalation=true!
+        tc = {
+          id: 'tc_end',
+          name: 'patch_work_state',
+          arguments: {
+            mode: 'patch',
+            stages: [
+              {
+                id: 'S1',
+                title: 'Diagnosis',
+                status: 'done',
+                progress_pct: 100,
+                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: true }],
+              },
+              {
+                id: 'S2',
+                title: 'Implement Fix',
+                status: 'done',
+                progress_pct: 100,
+                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: true }],
+              },
+            ],
+          },
+        };
+      }
+
+      const assistant = makeAssistant(tc, model);
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    // Bootstrap
+    await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-promote',
+      config,
+      originalPrompt: 'Fix concurrency bug in lock.ts',
+      firstUserEntryId: 'u1',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+    expect(recordedToolChoices[0]).toEqual({ type: 'tool', name: 'patch_work_state' });
+
+    // Routine progress with allowAdvisorEscalation=true chooses patch_work_state
+    await manager.updateStageProgress({
+      mainSessionId: 'sess-promote',
+      config,
+      originalPrompt: 'Fix concurrency bug in lock.ts',
+      deltaText: '### S01 | tool=Read | err=false\nlock.ts contents',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 3,
+      snapshotEntryId: 'e3',
+      allowAdvisorEscalation: true,
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+    expect(recordedToolChoices[1]).toEqual({ type: 'any' });
+    expect(recordedUserPrompts[1]).toContain('promote_level');
+    expect(manager.consumePendingAdvisorRequest('sess-promote')).toBeUndefined();
+
+    // High-stakes stage_gate: recovers from disallowed fold_turn and emits promote_level!
+    const promoted = await manager.updateStageProgress({
+      mainSessionId: 'sess-promote',
+      config,
+      originalPrompt: 'Fix concurrency bug in lock.ts',
+      deltaText: '### S02 | tool=Bash | err=true\nconcurrency race reproduced',
+      deltaStepRange: ['S02', 'S02'],
+      snapshotMessageCount: 5,
+      snapshotEntryId: 'e5',
+      allowAdvisorEscalation: true,
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+    expect(recordedToolChoices[2]).toEqual({ type: 'any' });
+    expect(recordedToolChoices[3]).toEqual({ type: 'any' });
+    // Atomic stage + verified_facts + out_of_scope + stage_transition update!
+    expect(promoted.state.subtasks.find((s) => s.id === 'S1')?.status).toBe('done');
+    expect(promoted.state.subtasks.find((s) => s.id === 'S1')?.progressPct).toBe(100);
+    expect(promoted.state.subtasks.find((s) => s.id === 'S2')?.status).toBe('in_progress');
+    expect(promoted.state.outOfScope).toEqual(['Touch billing']);
+    expect(promoted.state.stageGuidance).toBe('Confirm deadlock safety before editing lock.ts');
+    expect(promoted.state.verifiedFacts).toContain('lock.ts:44 reads cursor unlocked');
+
+    // Paired assistant(toolCall: promote_level) + toolResult persisted cleanly!
+    const lastTwo = promoted.state.messages.slice(-2);
+    expect((lastTwo[0] as AssistantMessage).content[0]).toMatchObject({
+      type: 'toolCall',
+      id: 'tc_promote',
+      name: 'promote_level',
+    });
+    expect(lastTwo[1]).toMatchObject({
+      role: 'toolResult',
+      toolCallId: 'tc_promote',
+      toolName: 'promote_level',
+      isError: false,
+    });
+
+    // Rich structured pending request consumed once
+    const consumed = manager.consumePendingAdvisorRequest('sess-promote');
+    expect(consumed).toEqual({
+      promotionKind: 'stage_gate',
+      fromStage: 'S1 Diagnosis',
+      toStage: 'S2 Implement Fix',
+      hypothesisOrPlan: 'Move mutex lock before cursor read at lock.ts:44',
+      verifiedFacts: ['lock.ts:44 reads cursor unlocked'],
+      failedOrBlocked: ['Retry workaround flaked'],
+      question: 'Could taking mutex before cursor read deadlock with flush()?',
+    });
+    expect(manager.consumePendingAdvisorRequest('sess-promote')).toBeUndefined();
+
+    // Re-queue via clearPendingAdvisorRequest check
+    (manager as unknown as {
+      recordPendingAdvisorRequestFromPromoteLevel: (
+        id: string,
+        parsed: Record<string, unknown>,
+        flushCount: number,
+      ) => void;
+    }).recordPendingAdvisorRequestFromPromoteLevel(
+      'sess-promote',
+      {
+        promotion_kind: 'dead_end',
+        from_stage: 'S2',
+        hypothesis_or_plan: 'stuck',
+        verified_facts: ['fact'],
+        advisor_question: 'help?',
+      },
+      1,
+    );
+    manager.clearPendingAdvisorRequest('sess-promote');
+    expect(manager.consumePendingAdvisorRequest('sess-promote')).toBeUndefined();
+
+    // flushDelta keeps tool_choice={ type: 'tool', name: 'fold_turn' } and adds explicit header + escalation note
+    await manager.flushDelta({
+      mainSessionId: 'sess-promote',
+      config,
+      originalPrompt: 'Fix concurrency bug in lock.ts',
+      turnIndex: 1,
+      deltaText: '### S03 | tool=Read\nmore context',
+      deltaStepRange: ['S03', 'S03'],
+      snapshotMessageCount: 6,
+      snapshotEntryId: 'e6',
+      allowAdvisorEscalation: true,
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+    expect(recordedToolChoices[4]).toEqual({ type: 'tool', name: 'fold_turn' });
+    expect(recordedUserPrompts[4]).toContain(
+      'REQUIRED TOOL: `fold_turn` (do NOT emit `patch_work_state` arguments)',
+    );
+    expect(recordedUserPrompts[4]).toContain('need_advisor: true');
+
+    // isTurnEnd=true keeps forced patch_work_state even when allowAdvisorEscalation=true
+    await manager.updateStageProgress({
+      mainSessionId: 'sess-promote',
+      config,
+      originalPrompt: 'Fix concurrency bug in lock.ts',
+      deltaText: '### S04 | tool=Bash\nall tests pass',
+      deltaStepRange: ['S04', 'S04'],
+      snapshotMessageCount: 8,
+      snapshotEntryId: 'e8',
+      isTurnEnd: true,
+      allowAdvisorEscalation: true,
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
+    });
+    expect(recordedToolChoices[5]).toEqual({ type: 'tool', name: 'patch_work_state' });
+  });
+
+  it('rewrite-coordinator automatically wires allowAdvisorEscalation=true when active session advisor mode is dual or thinker_gated', async () => {
+    const tempDir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
+    const strategyRegistry = createSessionContextStrategyRegistry();
+    strategyRegistry.set('sess-coord-dual', {
+      contextMode: 'graph',
+      stages: 'steer',
+      advisorMode: 'dual',
+    });
+    strategyRegistry.set('sess-coord-tool', {
+      contextMode: 'graph',
+      stages: 'steer',
+      advisorMode: 'tool',
+    });
+
+    const toolChoicesBySession = new Map<string, unknown[]>();
+    const makeStreamFn = (sessionId: string) => {
+      let call = 0;
+      return (
+        model: Model<Api>,
+        _context: unknown,
+        opts?: { onPayload?: (payload: unknown, model: Model<Api>) => unknown },
+      ) => {
+        call += 1;
+        const patched = opts?.onPayload?.({ messages: [] }, model) as
+          | { tool_choice?: unknown }
+          | undefined;
+        const list = toolChoicesBySession.get(sessionId) ?? [];
+        list.push(patched?.tool_choice);
+        toolChoicesBySession.set(sessionId, list);
+        const assistant: AssistantMessage = {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: `tc_${sessionId}_${call}`,
+              name: 'patch_work_state',
+              arguments: {
+                mode: 'patch',
+                stages: [
+                  {
+                    id: 'S1',
+                    title: 'Diagnose',
+                    status: 'in_progress',
+                    progress_pct: call === 1 ? 0 : 50,
+                    steps: [{ id: 'S1.1', title: 'Read', done: call > 1 }],
+                  },
+                ],
+              },
+            },
+          ],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 100,
+            output: 30,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 130,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        };
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => assistant,
+        } as never;
+      };
+    };
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      getSessionStrategyOverride: (id) => strategyRegistry.get(id),
+      env: {
+        NCODE_CONTEXT_STRUCTURER_SYNC: '1',
+        NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'sync',
+        NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
+        NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '999999',
+      },
+    });
+    const handlers: Array<(input: PiBeforeLlmCallHookInput, ctx?: unknown) => Promise<unknown>> = [];
+    ext.init({
+      on: (event: string, fn: (input: PiBeforeLlmCallHookInput, ctx?: unknown) => Promise<unknown>) => {
+        if (event === 'before_llm_call') handlers.push(fn);
+      },
+    } as never);
+    const beforeLlm = handlers[0]!;
+
+    const runSession = async (sessionId: string) => {
+      const sf = makeStreamFn(sessionId);
+      const u1 = { id: 'u1', role: 'user', content: 'Fix bug', timestamp: 1 } as unknown as AgentMessage;
+      const a1 = {
+        id: 'a1',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c1', name: 'Read', arguments: {} }],
+        timestamp: 2,
+      } as unknown as AgentMessage;
+      const t1 = {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'c1',
+        toolName: 'Read',
+        content: [{ type: 'text', text: 'x'.repeat(2_500) }],
+        timestamp: 3,
+      } as unknown as AgentMessage;
+      // Call 1: bootstrap
+      await beforeLlm({
+        sessionId,
+        turnId: 't1',
+        phase: 'iteration',
+        model: fakeModel(),
+        systemPrompt: 'sys',
+        tools: [],
+        messages: [u1, a1, t1],
+        canonicalMessages: [u1, a1, t1],
+        streamFn: sf as never,
+      } as unknown as PiBeforeLlmCallHookInput);
+      // Call 2: stage update (>500 tok delta)
+      const a2 = {
+        id: 'a2',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c2', name: 'Bash', arguments: {} }],
+        timestamp: 4,
+      } as unknown as AgentMessage;
+      const t2 = {
+        id: 't2',
+        role: 'toolResult',
+        toolCallId: 'c2',
+        toolName: 'Bash',
+        content: [{ type: 'text', text: 'y'.repeat(2_500) }],
+        timestamp: 5,
+      } as unknown as AgentMessage;
+      await beforeLlm({
+        sessionId,
+        turnId: 't1',
+        phase: 'iteration',
+        model: fakeModel(),
+        systemPrompt: 'sys',
+        tools: [],
+        messages: [u1, a1, t1, a2, t2],
+        canonicalMessages: [u1, a1, t1, a2, t2],
+        streamFn: sf as never,
+      } as unknown as PiBeforeLlmCallHookInput);
+    };
+
+    await runSession('sess-coord-dual');
+    await runSession('sess-coord-tool');
+
+    // Call 0 (bootstrap) is always forced patch_work_state; Call 1 (stage update) is `any` for dual, forced for tool!
+    expect(toolChoicesBySession.get('sess-coord-dual')).toEqual([
+      { type: 'tool', name: 'patch_work_state' },
+      { type: 'any' },
+    ]);
+    expect(toolChoicesBySession.get('sess-coord-tool')).toEqual([
+      { type: 'tool', name: 'patch_work_state' },
+      { type: 'tool', name: 'patch_work_state' },
+    ]);
   });
 });

@@ -376,6 +376,17 @@ describe('ACP contextMode & stages wiring', () => {
           }),
         ).rejects.toMatchObject({ code: -32602 });
 
+        const afterAdvisorSourceBrief = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'advisorSource',
+            value: 'brief',
+          },
+        );
+        expect(findConfigOption(afterAdvisorSourceBrief, 'advisorSource')?.currentValue).toBe(
+          'brief',
+        );
         const afterAdvisorSource = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
@@ -397,6 +408,15 @@ describe('ACP contextMode & stages wiring', () => {
         expect(findConfigOption(afterAdvisorMode, 'advisorMode')?.currentValue).toBe(
           'thinker_gated',
         );
+        const afterAdvisorDual = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'advisorMode',
+            value: 'dual',
+          },
+        );
+        expect(findConfigOption(afterAdvisorDual, 'advisorMode')?.currentValue).toBe('dual');
         const restoredAdvisorMode = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {

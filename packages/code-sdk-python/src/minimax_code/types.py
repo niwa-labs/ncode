@@ -23,8 +23,8 @@ StageTrackingMode = Literal["off", "track", "steer"]
 WorkerCompactionStrategy = Literal["wire_verbatim", "structured_graph", "structured_fold", "off"]
 ThinkerCompactionStrategy = Literal["wire_verbatim", "hybrid_rollover", "off"]
 StrategyEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
-AdvisorSessionMode = Literal["off", "tool", "proactive", "thinker_gated"]
-AdvisorStreamSource = Literal["auto", "worker", "thinker_raw"]
+AdvisorSessionMode = Literal["off", "tool", "proactive", "thinker_gated", "dual"]
+AdvisorStreamSource = Literal["auto", "worker", "thinker_raw", "brief"]
 
 
 class ExecError(TypedDict):
@@ -213,13 +213,15 @@ class ThreadOptions:
     advisor: str | None = None
     """Session advisor model (``--advisor``): ``provider/model`` or ``off``."""
     advisor_mode: AdvisorSessionMode | None = None
-    """Session advisor mode (``--advisor-mode``): ``off``, ``tool``, ``thinker_gated``, or ``proactive``."""
+    """Session advisor mode (``--advisor-mode``): ``off``, ``tool``, ``thinker_gated``, ``dual``, or ``proactive``."""
     advisor_effort: StrategyEffortLevel | None = None
     """Session advisor reasoning effort (``--advisor-effort``)."""
     advisor_source: AdvisorStreamSource | None = None
-    """Advisor stream source (``--advisor-source``): ``auto``, ``worker``, or ``thinker_raw``."""
+    """Advisor stream source (``--advisor-source``): ``auto``, ``worker``, ``thinker_raw``, or ``brief``."""
     advisor_every_steps: int | None = None
     """Proactive advisor review interval in assistant steps (``--advisor-every-steps``, 1..1000)."""
+    advisor_cooldown_steps: int | None = None
+    """Minimum worker steps between advisor consultations in dual/thinker_gated modes (``--advisor-cooldown-steps``, 0..1000)."""
     system_prompt: str | None = None
     append_system_prompt: str | None = None
 

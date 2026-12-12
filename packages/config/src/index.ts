@@ -28,9 +28,12 @@ export {
   type PtcUserCohort,
 } from './ptc-default-config.js';
 export {
+  ADVISOR_DEFAULT_COOLDOWN_STEPS,
+  ADVISOR_MAX_COOLDOWN_STEPS,
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   ADVISOR_REVIEW_MAX_EVERY_STEPS,
   isAdvisorContextWindow,
+  isAdvisorCooldownSteps,
   isAdvisorMode,
   isAdvisorReviewEverySteps,
   isAdvisorSource,

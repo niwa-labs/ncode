@@ -175,6 +175,8 @@ import {
   STRUCTURER_SESSION_PURPOSE,
   createContextStructurerExtension,
   type SessionContextStrategyRegistry,
+  type ThinkerAdvisorRequestClearer,
+  type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';
 import { createHostCapabilityRegistry } from './product-tools/host-capability-adapters.js';
@@ -393,10 +395,10 @@ export interface CreateLocalAgentHostOptions<
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
-  /** Exposes Thinker's pending advisor-request consumer (`thinker_gated` mode) once the host initializes. */
-  readonly onThinkerAdvisorRequestReady?: (
-    consumer: (sessionId: string) => { readonly question?: string } | undefined,
-  ) => void;
+  /** Exposes Thinker's pending advisor-request consumer (`thinker_gated` / `dual` mode) once the host initializes. */
+  readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
+  /** Exposes Thinker's pending advisor-request clearer (`dual` mode) once the host initializes. */
+  readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
   /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
@@ -782,6 +784,9 @@ export async function createLocalAgentHost<
   );
   options.onThinkerAdvisorRequestReady?.((sessionId) =>
     contextStructurerManager.consumePendingAdvisorRequest(sessionId),
+  );
+  options.onThinkerAdvisorClearerReady?.((sessionId) =>
+    contextStructurerManager.clearPendingAdvisorRequest(sessionId),
   );
   let contextWireRef: TurnContextWire | undefined;
   const compressorRegistry = createRuntimeContextCompressorRegistry({

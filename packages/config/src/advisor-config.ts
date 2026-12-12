@@ -1,6 +1,9 @@
 import {
+  ADVISOR_DEFAULT_COOLDOWN_STEPS,
+  ADVISOR_MAX_COOLDOWN_STEPS,
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   ADVISOR_REVIEW_MAX_EVERY_STEPS,
+  isAdvisorCooldownSteps,
   isAdvisorReviewEverySteps,
 } from '@mavis/shared/advisor-call';
 
@@ -27,27 +30,34 @@ export interface AdvisorConfig {
    * it decides when to consult. `proactive` offers no tool: every `reviewEverySteps` assistant steps the
    * runtime hands the conversation to the advisor itself and puts the advice into the conversation.
    * `thinker_gated` offers no tool: the runtime consults the advisor only when the companion Thinker
-   * explicitly sets `need_advisor: true`.
+   * explicitly escalates (`promote_level` or `need_advisor: true`).
+   * `dual` offers the `advisor` tool AND allows Thinker escalation, coordinated by a shared per-session cooldown guard.
    */
   mode?: AdvisorMode;
   /** Assistant steps between two proactive reviews; read only in `proactive` mode. */
   reviewEverySteps?: number;
+  /** Minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes (0 disables). */
+  cooldownSteps?: number;
   /**
    * Transcript stream fed into the advisor:
    * - `auto` (default): use Thinker's raw chronological Worker transcript when available, else Worker messages.
    * - `worker`: always use Worker's active (possibly compressed/rewritten) messages.
    * - `thinker_raw`: prefer Thinker's raw chronological Worker transcript (falling back to Worker if absent).
+   * - `brief`: ultra-lean payload (original task + Thinker structured state + last 6 visible messages).
    */
   source?: AdvisorSource;
 }
 
-export type AdvisorMode = 'tool' | 'proactive' | 'thinker_gated';
-export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw';
+export type AdvisorMode = 'tool' | 'proactive' | 'thinker_gated' | 'dual';
+export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'brief';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
 export {
+  ADVISOR_DEFAULT_COOLDOWN_STEPS,
+  ADVISOR_MAX_COOLDOWN_STEPS,
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   ADVISOR_REVIEW_MAX_EVERY_STEPS,
+  isAdvisorCooldownSteps,
   isAdvisorReviewEverySteps,
 } from '@mavis/shared/advisor-call';
 
@@ -79,16 +89,19 @@ function parseAdvisorConfig(raw: unknown): AdvisorConfig {
     ...(isAdvisorReviewEverySteps(record.reviewEverySteps)
       ? { reviewEverySteps: record.reviewEverySteps }
       : {}),
+    ...(isAdvisorCooldownSteps(record.cooldownSteps)
+      ? { cooldownSteps: record.cooldownSteps }
+      : {}),
     ...(isAdvisorSource(record.source) ? { source: record.source } : {}),
   };
 }
 
 export function isAdvisorMode(value: unknown): value is AdvisorMode {
-  return value === 'tool' || value === 'proactive' || value === 'thinker_gated';
+  return value === 'tool' || value === 'proactive' || value === 'thinker_gated' || value === 'dual';
 }
 
 export function isAdvisorSource(value: unknown): value is AdvisorSource {
-  return value === 'auto' || value === 'worker' || value === 'thinker_raw';
+  return value === 'auto' || value === 'worker' || value === 'thinker_raw' || value === 'brief';
 }
 
 /**
@@ -125,7 +138,7 @@ export function parseAdvisorRemotePolicy(
     record.default_review_every_steps ?? record.defaultReviewEverySteps;
   if (defaultMode !== undefined && !isAdvisorMode(defaultMode)) {
     warn(
-      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", or "thinker_gated"; ignoring it`,
+      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", "thinker_gated", or "dual"; ignoring it`,
     );
   }
   if (

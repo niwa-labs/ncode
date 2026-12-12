@@ -52,6 +52,12 @@ export interface AdvisorTranscriptOptions {
    * individual oversized `toolResult` text blocks while preserving head + tail.
    */
   readonly compactPayload?: boolean;
+  /**
+   * Ultra-lean brief payload (`--advisor-source brief`):
+   * omits `<system_prompt>`, caps `toolResult` text at 3K chars (1600 head + 1100 tail),
+   * and omits `<prev_model_think>` blocks on all assistant messages except the last one.
+   */
+  readonly briefPayload?: boolean;
 }
 
 export interface AdvisorTranscript {
@@ -77,6 +83,27 @@ const CANNOT_ASK_USER_NOTE =
 const COMPACT_TOOL_RESULT_MAX_CHARS = 4_000;
 const COMPACT_TOOL_RESULT_HEAD_CHARS = 2_000;
 const COMPACT_TOOL_RESULT_TAIL_CHARS = 1_500;
+const BRIEF_TOOL_RESULT_MAX_CHARS = 3_000;
+const BRIEF_TOOL_RESULT_HEAD_CHARS = 1_600;
+const BRIEF_TOOL_RESULT_TAIL_CHARS = 1_100;
+
+interface ToolResultCapPolicy {
+  readonly maxChars: number;
+  readonly headChars: number;
+  readonly tailChars: number;
+}
+
+const COMPACT_TOOL_RESULT_CAP: ToolResultCapPolicy = {
+  maxChars: COMPACT_TOOL_RESULT_MAX_CHARS,
+  headChars: COMPACT_TOOL_RESULT_HEAD_CHARS,
+  tailChars: COMPACT_TOOL_RESULT_TAIL_CHARS,
+};
+
+const BRIEF_TOOL_RESULT_CAP: ToolResultCapPolicy = {
+  maxChars: BRIEF_TOOL_RESULT_MAX_CHARS,
+  headChars: BRIEF_TOOL_RESULT_HEAD_CHARS,
+  tailChars: BRIEF_TOOL_RESULT_TAIL_CHARS,
+};
 /**
  * Wrapper tags this transcript writes. A literal closing tag inside quoted content is escaped,
  * including whitespace after the slash or attributes; an opening tag is left as it is, since it
@@ -120,10 +147,17 @@ export function serializeAdvisorTranscript(
   input: AdvisorTranscriptInput,
   options: AdvisorTranscriptOptions,
 ): AdvisorTranscript {
-  const compactPayload = options.compactPayload === true;
+  const briefPayload = options.briefPayload === true;
+  const compactPayload = options.compactPayload === true || briefPayload;
+  const toolResultCap = briefPayload
+    ? BRIEF_TOOL_RESULT_CAP
+    : compactPayload
+      ? COMPACT_TOOL_RESULT_CAP
+      : undefined;
+  const lastAssistantIndex = findLastAssistantIndex(input.messages);
   const count = input.messages.length;
   const kept = options.budget
-    ? keepWithinBudget(input, options, options.budget)
+    ? keepWithinBudget(input, options, options.budget, lastAssistantIndex)
     : { headStart: 0, headEnd: count, tailStart: count };
   const omittedMessages = kept.headStart + kept.tailStart - kept.headEnd;
   // One marker: in the gap after the task, or at the start when only leading reminders went.
@@ -138,12 +172,22 @@ export function serializeAdvisorTranscript(
     if (index < kept.headStart || (index >= kept.headEnd && index < kept.tailStart)) return;
     if (isAdvisorReview(message)) writer.endBlock();
     writer.line('');
-    writeMessage(writer, message, compactPayload);
+    writeMessage(writer, message, {
+      toolResultCap,
+      omitThinking: briefPayload && index !== lastAssistantIndex,
+    });
     if (callsAdvisor(message)) writer.endBlock();
   });
   writer.endBlock();
   writeClosing(writer, input, options.closingNote, compactPayload);
   return { content: writer.finish(), omittedMessages };
+}
+
+function findLastAssistantIndex(messages: readonly Message[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'assistant') return i;
+  }
+  return -1;
 }
 
 function writeOpening(writer: TranscriptWriter): void {
@@ -240,18 +284,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Estimates every part once; keeps everything when it fits. */
 function keepWithinBudget(
   input: AdvisorTranscriptInput,
-  options: Pick<AdvisorTranscriptOptions, 'supportsImages' | 'closingNote' | 'compactPayload'>,
+  options: Pick<
+    AdvisorTranscriptOptions,
+    'supportsImages' | 'closingNote' | 'compactPayload' | 'briefPayload'
+  >,
   budget: NonNullable<AdvisorTranscriptOptions['budget']>,
+  lastAssistantIndex: number,
 ): KeptMessages {
   const { counter } = budget;
   const { supportsImages } = options;
-  const compactPayload = options.compactPayload === true;
+  const briefPayload = options.briefPayload === true;
+  const compactPayload = options.compactPayload === true || briefPayload;
+  const toolResultCap = briefPayload
+    ? BRIEF_TOOL_RESULT_CAP
+    : compactPayload
+      ? COMPACT_TOOL_RESULT_CAP
+      : undefined;
   const frame = new TranscriptWriter(supportsImages);
   writeOpening(frame);
   writeClosing(frame, input, options.closingNote, compactPayload);
   const fixed = contentTokens(frame.finish(), counter);
-  const costs = input.messages.map((message) =>
-    messageTokens(message, supportsImages, compactPayload, counter),
+  const costs = input.messages.map((message, index) =>
+    messageTokens(
+      message,
+      supportsImages,
+      {
+        toolResultCap,
+        omitThinking: briefPayload && index !== lastAssistantIndex,
+      },
+      counter,
+    ),
   );
   const total = costs.reduce((sum, cost) => sum + cost, fixed);
   if (total <= budget.maxTokens) {
@@ -334,15 +396,20 @@ function pickHead(
   return { headStart: 0, headEnd: 0, cost: 0 };
 }
 
+interface MessageWriteOptions {
+  readonly toolResultCap?: ToolResultCapPolicy;
+  readonly omitThinking: boolean;
+}
+
 function messageTokens(
   message: Message,
   supportsImages: boolean,
-  compactPayload: boolean,
+  writeOpts: MessageWriteOptions,
   counter: AdvisorTranscriptTokenCounter,
 ): number {
   const writer = new TranscriptWriter(supportsImages);
   writer.line('');
-  writeMessage(writer, message, compactPayload);
+  writeMessage(writer, message, writeOpts);
   return contentTokens(writer.finish(), counter);
 }
 
@@ -363,24 +430,29 @@ function contentTokens(
 function writeMessage(
   writer: TranscriptWriter,
   message: Message,
-  compactPayload: boolean,
+  writeOpts: MessageWriteOptions,
 ): void {
   if (message.role === 'user') writeUser(writer, message);
-  else if (message.role === 'assistant') writeAssistant(writer, message);
-  else if (message.role === 'toolResult') writeToolResult(writer, message, compactPayload);
+  else if (message.role === 'assistant') writeAssistant(writer, message, writeOpts.omitThinking);
+  else if (message.role === 'toolResult') writeToolResult(writer, message, writeOpts.toolResultCap);
 }
 
 function writeUser(writer: TranscriptWriter, message: UserMessage): void {
   writer.line('<user>');
   if (typeof message.content === 'string') writer.line(escapeWrapperTags(message.content));
-  else writeBlocks(writer, message.content, false);
+  else writeBlocks(writer, message.content, undefined);
   writer.line('</user>');
 }
 
-function writeAssistant(writer: TranscriptWriter, message: AssistantMessage): void {
+function writeAssistant(
+  writer: TranscriptWriter,
+  message: AssistantMessage,
+  omitThinking: boolean,
+): void {
   writer.line('<assistant>');
   for (const block of message.content) {
     if (block.type === 'thinking') {
+      if (omitThinking) continue;
       // Encrypted, redacted or signature-only reasoning has no readable text: keep its place.
       const text = block.redacted === true ? '' : block.thinking.trim();
       if (text) {
@@ -406,23 +478,23 @@ function writeAssistant(writer: TranscriptWriter, message: AssistantMessage): vo
 function writeToolResult(
   writer: TranscriptWriter,
   message: ToolResultMessage,
-  compactPayload: boolean,
+  toolResultCap: ToolResultCapPolicy | undefined,
 ): void {
   writer.line(
     `<tool_result name="${escapeAttribute(message.toolName)}" error="${message.isError ? 'true' : 'false'}">`,
   );
-  writeBlocks(writer, message.content, compactPayload);
+  writeBlocks(writer, message.content, toolResultCap);
   writer.line('</tool_result>');
 }
 
 function writeBlocks(
   writer: TranscriptWriter,
   blocks: readonly (TextContent | ImageContent)[],
-  capLongText: boolean,
+  toolResultCap: ToolResultCapPolicy | undefined,
 ): void {
   for (const block of blocks) {
     if (block.type === 'text') {
-      const text = capLongText ? capToolResultText(block.text) : block.text;
+      const text = toolResultCap ? capToolResultText(block.text, toolResultCap) : block.text;
       writer.line(escapeWrapperTags(text));
     } else if (block.type === 'image') {
       writer.image(block);
@@ -430,10 +502,10 @@ function writeBlocks(
   }
 }
 
-function capToolResultText(text: string): string {
-  if (text.length <= COMPACT_TOOL_RESULT_MAX_CHARS) return text;
-  const omitted = text.length - COMPACT_TOOL_RESULT_HEAD_CHARS - COMPACT_TOOL_RESULT_TAIL_CHARS;
-  return `${text.slice(0, COMPACT_TOOL_RESULT_HEAD_CHARS)}\n...[truncated ${omitted} chars for advisor]...\n${text.slice(-COMPACT_TOOL_RESULT_TAIL_CHARS)}`;
+function capToolResultText(text: string, cap: ToolResultCapPolicy): string {
+  if (text.length <= cap.maxChars) return text;
+  const omitted = text.length - cap.headChars - cap.tailChars;
+  return `${text.slice(0, cap.headChars)}\n...[truncated ${omitted} chars for advisor]...\n${text.slice(-cap.tailChars)}`;
 }
 
 /** Accumulates text lines and splices image blocks in order behind their markers. */

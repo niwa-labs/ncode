@@ -29,12 +29,19 @@ import {
   type LocalResolvedModelConfig,
   type ResolvedAdvisorModel,
 } from '../../service/model-system/index.js';
-import { ADVISOR_TOOL_NAME } from '../../service/turn-system/index.js';
+import {
+  ADVISOR_TOOL_NAME,
+  type ThinkerAdvisorRequestClearer,
+} from '../../service/turn-system/index.js';
 import {
   isExplicitInputTooLargeError,
   isFinalContextOverflow,
 } from '../agent/goal-evaluator-verifier.js';
 import type { AdvisorCallMaterial, AdvisorCaptureStore } from './advisor-capture.js';
+import {
+  DEFAULT_ADVISOR_COOLDOWN_STEPS,
+  type AdvisorCoordinationGuard,
+} from './advisor-coordination.js';
 import {
   markTranscriptCachePrefix,
   serializeAdvisorTranscript,
@@ -209,6 +216,8 @@ export interface AdvisorConsultationDependencies {
 
 export interface AdvisorToolDependencies extends AdvisorConsultationDependencies {
   readonly captures: Pick<AdvisorCaptureStore, 'read'>;
+  readonly coordinationGuard?: AdvisorCoordinationGuard;
+  readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
 }
 
 const ADVISOR_TOOL_SCHEMA = Type.Object({}, { additionalProperties: false });
@@ -252,6 +261,65 @@ async function runAdvisor(
       },
       { durationMs: 0 },
     );
+  }
+  const isDual = material.binding.mode === 'dual';
+  if (isDual) {
+    dependencies.clearPendingAdvisorRequest?.(ctx.sessionId);
+  }
+  const guard = isDual ? dependencies.coordinationGuard : undefined;
+  if (guard) {
+    const cooldownSteps = material.binding.cooldownSteps ?? DEFAULT_ADVISOR_COOLDOWN_STEPS;
+    const acquired = guard.tryAcquire(ctx.sessionId, 'worker_tool', cooldownSteps);
+    if (!acquired.allowed) {
+      dependencies.logger?.info?.(
+        {
+          session_id: ctx.sessionId,
+          turn_id: ctx.turnId,
+          advisor_model: formatModelKey(material.binding.providerId, material.binding.modelId),
+          reason: acquired.reason,
+          ...(acquired.stepsSinceLast !== undefined
+            ? { steps_since_last: acquired.stepsSinceLast }
+            : {}),
+          ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
+        },
+        '[advisor] worker tool consultation suppressed by coordination guard',
+      );
+      const suppressedText =
+        acquired.reason === 'in_flight'
+          ? 'An advisor review is already in progress for this session. Act on that guidance and gather fresh evidence before calling advisor again.'
+          : `The advisor already reviewed your work recently (${acquired.stepsSinceLast ?? 0} step${acquired.stepsSinceLast === 1 ? '' : 's'} ago; cooldown is ${cooldownSteps} steps). Act on that guidance and gather fresh evidence before consulting the advisor again.`;
+      return {
+        tool_name: ADVISOR_TOOL_NAME,
+        text: suppressedText,
+        content: [{ type: 'text', text: suppressedText }],
+        details: {
+          providerId: material.binding.providerId,
+          modelId: material.binding.modelId,
+          durationMs: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          outcome: 'suppressed',
+          reason: acquired.reason,
+          ...(acquired.stepsSinceLast !== undefined
+            ? { stepsSinceLast: acquired.stepsSinceLast }
+            : {}),
+          ...(acquired.lastSource ? { lastSource: acquired.lastSource } : {}),
+        },
+      };
+    }
+    let counted = false;
+    try {
+      const { settlement, durationMs } = await runAdvisorConsultation(dependencies, {
+        scope: ctx,
+        material,
+        signal,
+      });
+      counted = settlement.outcome !== 'steered' && settlement.outcome !== 'cancelled';
+      return toolResult(settlement, { binding: material.binding, durationMs });
+    } finally {
+      guard.complete(ctx.sessionId, 'worker_tool', counted);
+    }
   }
   const { settlement, durationMs } = await runAdvisorConsultation(dependencies, {
     scope: ctx,
@@ -437,6 +505,7 @@ async function consultAdvisor(
     budget: transcriptBudget(resolved.llm.model, systemPrompt),
     ...(consultation.closingNote ? { closingNote: consultation.closingNote } : {}),
     ...(material.compactPayload ? { compactPayload: true } : {}),
+    ...(material.briefPayload ? { briefPayload: true } : {}),
   });
   const settlement = await adviseOn(
     { dependencies, ctx, resolved, signal, systemPrompt },

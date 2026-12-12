@@ -22,6 +22,7 @@ import {
   isFinalResponse,
   type ProductRequestHooks,
   type ProductRequestTurn,
+  type ThinkerAdvisorRequest,
   type ThinkerAdvisorRequestConsumer,
 } from '../../service/turn-system/index.js';
 import {
@@ -30,6 +31,10 @@ import {
   type AdvisorCallMaterial,
   type ThinkerRawStreamReader,
 } from './advisor-capture.js';
+import {
+  DEFAULT_ADVISOR_COOLDOWN_STEPS,
+  type AdvisorCoordinationGuard,
+} from './advisor-coordination.js';
 import { openAdvisorReviewRow, type AdvisorReviewView } from './advisor-review-display.js';
 import {
   ADVISOR_PROMPT_RULES as RULES,
@@ -145,20 +150,20 @@ interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly logger?: AdvisorReviewLogger;
   readonly getThinkerRawStream?: ThinkerRawStreamReader;
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
+  readonly coordinationGuard?: AdvisorCoordinationGuard;
 }
 
-type RuntimeAdvisorReviewMode = 'proactive' | 'thinker_gated';
+type RuntimeAdvisorReviewMode = 'proactive' | 'thinker_gated' | 'dual';
 
 /**
- * Runtime-triggered advisor review hooks for `proactive` and `thinker_gated` modes:
+ * Runtime-triggered advisor review hooks for `proactive`, `thinker_gated`, and `dual` modes:
  * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
  *   step counter (immune to Thinker `replaceMessages` dropping older messages) plus at most one
  *   pre-delivery final review per turn.
- * - `thinker_gated`: consults the advisor ONLY when the companion Thinker explicitly raised
- *   `need_advisor: true` (both mid-work and pre-delivery), forwarding Thinker's `advisor_question`.
- *
- * The main model is offered no `advisor` tool in either mode. The user sees each review as an
- * `advisor_review` row: running while the advisor answers, then the advice.
+ * - `thinker_gated`: consults the advisor ONLY when the companion Thinker explicitly escalates
+ *   (`promote_level` or `need_advisor: true`), forwarding Thinker's structured brief/question.
+ * - `dual`: Worker keeps the `advisor` tool AND Thinker may escalate via `promote_level` /
+ *   `need_advisor: true`, coordinated through a shared per-session `AdvisorCoordinationGuard`.
  */
 export function createAdvisorReviewHooks(
   dependencies: AdvisorReviewDependencies,
@@ -222,13 +227,14 @@ function createAdvisorReviewHook(
 
     state.totalTurnSteps += 1;
     state.stepsSinceLastReview += 1;
+    dependencies.coordinationGuard?.recordWorkerStep(turn.sessionId);
 
     const history = stepsSinceReview(input.canonicalMessages);
     // After an accepted Goal completion every tool call is refused: there is no work to steer.
     if (history.goalCompleted) return undefined;
 
     let steps: number;
-    let thinkerQuestion: string | undefined;
+    let thinkerRequest: ThinkerAdvisorRequest | undefined;
 
     if (mode === 'proactive') {
       const effectiveSteps =
@@ -247,32 +253,67 @@ function createAdvisorReviewHook(
       const pending = dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
       if (!pending) return undefined;
       steps = Math.max(1, history.steps, state.stepsSinceLastReview);
-      thinkerQuestion = pending.question;
+      thinkerRequest = pending;
       if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
     }
 
-    const row = openAdvisorReviewRow(input, {
-      binding,
-      steps,
-      nowMs,
-      ...(dependencies.logger ? { logger: dependencies.logger } : {}),
-    });
-    await row.start();
-    const { settlement, durationMs } = await consult(dependencies, turn, {
-      signal: input.signal,
-      material: requestMaterial(input, input.messages, binding, dependencies.getThinkerRawStream),
-      review: { kind: 'proactive', steps },
-      ...(thinkerQuestion ? { thinkerQuestion } : {}),
-    });
-    const settled = settleReview(turn, input, settlement, { steps, timestamp: nowMs() });
-    await row.settle({ view: settled.view, settlement, durationMs });
-    if (!isStopped(settlement)) {
-      state.reviewsInTurn += 1;
-      state.stepsSinceLastReview = 0;
+    const guardSource = mode === 'proactive' ? 'proactive_review' : 'thinker_promotion';
+    const cooldownSteps =
+      mode === 'proactive' ? 0 : (binding.cooldownSteps ?? DEFAULT_ADVISOR_COOLDOWN_STEPS);
+    const guard = dependencies.coordinationGuard;
+    if (guard) {
+      const acquired = guard.tryAcquire(turn.sessionId, guardSource, cooldownSteps);
+      if (!acquired.allowed) {
+        dependencies.logger?.info?.(
+          {
+            session_id: turn.sessionId,
+            turn_id: turn.turnId,
+            steps,
+            mode,
+            reason: acquired.reason,
+            ...(acquired.stepsSinceLast !== undefined
+              ? { steps_since_last: acquired.stepsSinceLast }
+              : {}),
+            ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
+          },
+          '[advisor] runtime review suppressed by coordination guard',
+        );
+        return undefined;
+      }
     }
-    if (!settled.message) return undefined;
-    state.messages = [...input.messages, settled.message];
-    return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
+
+    let counted = false;
+    let settlement!: AdvisorSettlement;
+    let durationMs = 0;
+    try {
+      const row = openAdvisorReviewRow(input, {
+        binding,
+        steps,
+        nowMs,
+        ...(dependencies.logger ? { logger: dependencies.logger } : {}),
+      });
+      await row.start();
+      const result = await consult(dependencies, turn, {
+        signal: input.signal,
+        material: requestMaterial(input, input.messages, binding, dependencies.getThinkerRawStream),
+        review: { kind: 'proactive', steps },
+        ...(thinkerRequest ? { thinkerRequest } : {}),
+      });
+      settlement = result.settlement;
+      durationMs = result.durationMs;
+      const settled = settleReview(turn, input, settlement, { steps, timestamp: nowMs() });
+      await row.settle({ view: settled.view, settlement, durationMs });
+      if (!isStopped(settlement)) {
+        counted = true;
+        state.reviewsInTurn += 1;
+        state.stepsSinceLastReview = 0;
+      }
+      if (!settled.message) return undefined;
+      state.messages = [...input.messages, settled.message];
+      return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
+    } finally {
+      guard?.complete(turn.sessionId, guardSource, counted);
+    }
   };
 }
 
@@ -303,7 +344,7 @@ function createFinalReviewHook(
     if (history.goalCompleted) return undefined;
 
     let steps: number;
-    let thinkerQuestion: string | undefined;
+    let thinkerRequest: ThinkerAdvisorRequest | undefined;
 
     if (mode === 'proactive') {
       const unreviewedSteps =
@@ -316,36 +357,67 @@ function createFinalReviewHook(
       const pending = dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
       if (!pending) return undefined;
       steps = Math.max(1, state.stepsSinceLastReview + 1);
-      thinkerQuestion = pending.question;
+      thinkerRequest = pending;
     }
 
-    const row = openAdvisorReviewRow(request, {
-      binding,
-      steps,
-      nowMs,
-      ...(dependencies.logger ? { logger: dependencies.logger } : {}),
-    });
-    await row.start();
-    const messages = [...(state.messages ?? request.messages), input.message];
-    const { settlement, durationMs } = await consult(dependencies, turn, {
-      signal: input.signal,
-      material: requestMaterial(request, messages, binding, dependencies.getThinkerRawStream),
-      review: { kind: 'final', steps },
-      ...(thinkerQuestion ? { thinkerQuestion } : {}),
-    });
-    const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
-    await row.settle({ view, settlement, durationMs });
-    if (!isStopped(settlement)) {
-      state.finalReviews += 1;
-      state.reviewsInTurn += 1;
-      state.stepsSinceLastReview = 0;
+    const guardSource = mode === 'proactive' ? 'proactive_review' : 'thinker_promotion';
+    const cooldownSteps =
+      mode === 'proactive' ? 0 : (binding.cooldownSteps ?? DEFAULT_ADVISOR_COOLDOWN_STEPS);
+    const guard = dependencies.coordinationGuard;
+    if (guard) {
+      const acquired = guard.tryAcquire(turn.sessionId, guardSource, cooldownSteps);
+      if (!acquired.allowed) {
+        dependencies.logger?.info?.(
+          {
+            session_id: turn.sessionId,
+            turn_id: turn.turnId,
+            steps,
+            mode,
+            reason: acquired.reason,
+            ...(acquired.stepsSinceLast !== undefined
+              ? { steps_since_last: acquired.stepsSinceLast }
+              : {}),
+            ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
+          },
+          '[advisor] final review suppressed by coordination guard',
+        );
+        return undefined;
+      }
     }
-    if (view.failed || view.outcome === 'no_concerns') return undefined;
-    return {
-      type: 'followUp',
-      reason: ADVISOR_REVIEW_CUSTOM_TYPE,
-      prompt: reviewContent(finalAdviceText(settlement.text.trim())),
-    };
+
+    let counted = false;
+    try {
+      const row = openAdvisorReviewRow(request, {
+        binding,
+        steps,
+        nowMs,
+        ...(dependencies.logger ? { logger: dependencies.logger } : {}),
+      });
+      await row.start();
+      const messages = [...(state.messages ?? request.messages), input.message];
+      const { settlement, durationMs } = await consult(dependencies, turn, {
+        signal: input.signal,
+        material: requestMaterial(request, messages, binding, dependencies.getThinkerRawStream),
+        review: { kind: 'final', steps },
+        ...(thinkerRequest ? { thinkerRequest } : {}),
+      });
+      const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
+      await row.settle({ view, settlement, durationMs });
+      if (!isStopped(settlement)) {
+        counted = true;
+        state.finalReviews += 1;
+        state.reviewsInTurn += 1;
+        state.stepsSinceLastReview = 0;
+      }
+      if (view.failed || view.outcome === 'no_concerns') return undefined;
+      return {
+        type: 'followUp',
+        reason: ADVISOR_REVIEW_CUSTOM_TYPE,
+        prompt: reviewContent(finalAdviceText(settlement.text.trim())),
+      };
+    } finally {
+      guard?.complete(turn.sessionId, guardSource, counted);
+    }
   };
 }
 
@@ -464,11 +536,50 @@ function requestMaterial(
 
 function buildReviewClosingNote(
   kind: keyof typeof REVIEW_NOTES,
-  thinkerQuestion?: string,
+  thinkerRequest?: ThinkerAdvisorRequest,
 ): string {
-  const trimmed = thinkerQuestion?.trim();
-  if (!trimmed) return REVIEW_NOTES[kind];
-  return `The companion Thinker specifically requested your review on this issue:\n${trimmed}\n\n${REVIEW_NOTES[kind]}`;
+  if (!thinkerRequest) return REVIEW_NOTES[kind];
+  const lines: string[] = [];
+  const hasStructuredPromotion = Boolean(
+    thinkerRequest.promotionKind ||
+      thinkerRequest.fromStage ||
+      thinkerRequest.toStage ||
+      thinkerRequest.hypothesisOrPlan ||
+      (thinkerRequest.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) ||
+      (thinkerRequest.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0),
+  );
+  if (hasStructuredPromotion) {
+    const kindLabel = thinkerRequest.promotionKind ?? 'escalation';
+    const stageSpan =
+      thinkerRequest.fromStage && thinkerRequest.toStage
+        ? `${thinkerRequest.fromStage} -> ${thinkerRequest.toStage}`
+        : thinkerRequest.fromStage ?? thinkerRequest.toStage;
+    lines.push(
+      `The companion Thinker promoted this turn to Senior Advisor (${kindLabel}${stageSpan ? `: ${stageSpan}` : ''}):`,
+    );
+    if (thinkerRequest.hypothesisOrPlan?.trim()) {
+      lines.push(`- Hypothesis / plan: ${thinkerRequest.hypothesisOrPlan.trim()}`);
+    }
+    if (thinkerRequest.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) {
+      lines.push(
+        `- Verified facts:\n${thinkerRequest.verifiedFacts.map((fact) => `  - ${fact}`).join('\n')}`,
+      );
+    }
+    if (thinkerRequest.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0) {
+      lines.push(
+        `- Failed / blocked:\n${thinkerRequest.failedOrBlocked.map((item) => `  - ${item}`).join('\n')}`,
+      );
+    }
+    if (thinkerRequest.question?.trim()) {
+      lines.push(`- Question: ${thinkerRequest.question.trim()}`);
+    }
+  } else if (thinkerRequest.question?.trim()) {
+    lines.push(
+      `The companion Thinker specifically requested your review on this issue:\n${thinkerRequest.question.trim()}`,
+    );
+  }
+  if (lines.length === 0) return REVIEW_NOTES[kind];
+  return `${lines.join('\n')}\n\n${REVIEW_NOTES[kind]}`;
 }
 
 /**
@@ -482,7 +593,7 @@ async function consult(
     readonly signal: AbortSignal | undefined;
     readonly material: AdvisorCallMaterial;
     readonly review: { readonly kind: keyof typeof REVIEW_NOTES; readonly steps: number };
-    readonly thinkerQuestion?: string;
+    readonly thinkerRequest?: ThinkerAdvisorRequest;
   },
 ): ReturnType<typeof runAdvisorConsultation> {
   const settled = new AbortController();
@@ -495,7 +606,7 @@ async function consult(
       material: request.material,
       signal,
       systemPrompt: reviewSystemPrompt,
-      closingNote: buildReviewClosingNote(request.review.kind, request.thinkerQuestion),
+      closingNote: buildReviewClosingNote(request.review.kind, request.thinkerRequest),
       review: request.review,
     });
   } finally {

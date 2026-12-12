@@ -705,3 +705,107 @@ describe('serializeAdvisorTranscript with compactPayload', () => {
     expect(text(compact.content).length).toBeLessThanOrEqual(6_000);
   });
 });
+
+describe('serializeAdvisorTranscript with briefPayload', () => {
+  it('omits <system_prompt>, strips stale <prev_model_think> on earlier assistant messages while keeping the latest assistant thought, and caps toolResult at 3K chars (1600 head + 1100 tail)', () => {
+    const head = `BRIEF_HEAD_${'H'.repeat(1_700)}`;
+    const middle = `BRIEF_MIDDLE_${'M'.repeat(1_000)}`;
+    const tail = `${'T'.repeat(1_000)}_BRIEF_TAIL_END`;
+    const mediumOutput = `${head}${middle}${tail}`; // ~3725 chars: over 3K brief cap, under 4K compact cap!
+    const underCapOutput = 'UNDER_3K_OK_' + 'z'.repeat(2_500);
+
+    const messages: Message[] = [
+      { role: 'user', content: 'Fix database timeout', timestamp: 1 },
+      assistant([
+        { type: 'thinking', thinking: 'STALE_THINKING_STEP_1_SHOULD_DROP' },
+        { type: 'thinking', thinking: '', thinkingSignature: 'stale-sig', redacted: true },
+        { type: 'text', text: 'Checking step 1.' },
+        { type: 'toolCall', id: 'c1', name: 'Read', arguments: { path: 'db.ts' } },
+      ]),
+      {
+        role: 'toolResult',
+        toolCallId: 'c1',
+        toolName: 'Read',
+        content: [{ type: 'text', text: mediumOutput }],
+        isError: false,
+        timestamp: 2,
+      },
+      assistant([
+        { type: 'thinking', thinking: 'STALE_THINKING_STEP_2_SHOULD_DROP' },
+        { type: 'toolCall', id: 'c2', name: 'Bash', arguments: { command: 'npm test' } },
+      ]),
+      {
+        role: 'toolResult',
+        toolCallId: 'c2',
+        toolName: 'Bash',
+        content: [{ type: 'text', text: underCapOutput }],
+        isError: true,
+        timestamp: 3,
+      },
+      assistant([
+        { type: 'thinking', thinking: 'LATEST_THINKING_MUST_STAY' },
+        { type: 'text', text: 'Ready to patch db.ts.' },
+        { type: 'toolCall', id: 'c3', name: 'advisor', arguments: {} },
+      ]),
+    ];
+
+    const brief = serializeAdvisorTranscript(
+      { systemPrompt: 'HUGE_SYSTEM_PROMPT_OMITTED', messages, canAskUser: false },
+      { supportsImages: false, briefPayload: true },
+    );
+    const body = text(brief.content);
+
+    // 1. <system_prompt> omitted
+    expect(body).not.toContain('<system_prompt>');
+    expect(body).not.toContain('HUGE_SYSTEM_PROMPT_OMITTED');
+
+    // 2. Stale <prev_model_think> stripped on earlier assistant turns, kept on the very last assistant message
+    expect(body).not.toContain('STALE_THINKING_STEP_1_SHOULD_DROP');
+    expect(body).not.toContain('STALE_THINKING_STEP_2_SHOULD_DROP');
+    expect(body).not.toContain('<prev_model_think/>');
+    expect(body).toContain('<prev_model_think>\nLATEST_THINKING_MUST_STAY\n</prev_model_think>');
+    expect(body).toContain('Checking step 1.');
+    expect(body).toContain('<tool_call name="Read">');
+
+    // 3. toolResult capped at 3_000 chars (1_600 head + marker + 1_100 tail), while <= 3K stays intact
+    expect(body).toContain('BRIEF_HEAD_');
+    expect(body).toContain('...[truncated ');
+    expect(body).toContain('_BRIEF_TAIL_END');
+    expect(body).not.toContain('BRIEF_MIDDLE_');
+    expect(body).toContain(underCapOutput);
+
+    // Contrast: compactPayload (non-brief) keeps 3.7K output untruncated and preserves earlier thinking!
+    const compactOnly = text(
+      serializeAdvisorTranscript(
+        { systemPrompt: 'HUGE_SYSTEM_PROMPT_OMITTED', messages },
+        { supportsImages: false, compactPayload: true },
+      ).content,
+    );
+    expect(compactOnly).toContain('BRIEF_MIDDLE_');
+    expect(compactOnly).toContain('STALE_THINKING_STEP_1_SHOULD_DROP');
+  });
+
+  it('keeps latest assistant thinking even when trailing toolResult follows the last assistant message', () => {
+    const messages: Message[] = [
+      { role: 'user', content: 'Fix race', timestamp: 1 },
+      assistant([
+        { type: 'thinking', thinking: 'OLD_THOUGHT' },
+        { type: 'toolCall', id: 'c1', name: 'Read', arguments: {} },
+      ]),
+      readResult('c1'),
+      assistant([
+        { type: 'thinking', thinking: 'FINAL_ASSISTANT_THOUGHT' },
+        { type: 'toolCall', id: 'c2', name: 'Bash', arguments: {} },
+      ]),
+      readResult('c2'),
+    ];
+    const body = text(
+      serializeAdvisorTranscript(
+        { systemPrompt: 'sys', messages },
+        { supportsImages: false, briefPayload: true },
+      ).content,
+    );
+    expect(body).not.toContain('OLD_THOUGHT');
+    expect(body).toContain('<prev_model_think>\nFINAL_ASSISTANT_THOUGHT\n</prev_model_think>');
+  });
+});

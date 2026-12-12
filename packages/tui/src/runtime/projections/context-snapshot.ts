@@ -331,7 +331,8 @@ function projectAdvisorSnapshot(
       strategy.advisorModel !== undefined ||
       strategy.advisorEffort !== undefined ||
       strategy.advisorSource !== undefined ||
-      strategy.advisorEverySteps !== undefined);
+      strategy.advisorEverySteps !== undefined ||
+      strategy.advisorCooldownSteps !== undefined);
   if (!hasStrategyAdvisor && advisorConfig === undefined && reviewCount === 0) {
     return undefined;
   }

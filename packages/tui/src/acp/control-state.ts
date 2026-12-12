@@ -501,12 +501,13 @@ function advisorModeOption(
     id: ACP_CONFIG_ADVISOR_MODE,
     name: 'Advisor mode',
     description:
-      'Advisor consultation mode for this session: off, tool, thinker_gated, or proactive',
+      'Advisor consultation mode for this session: off, tool, thinker_gated, dual, or proactive',
     currentValue: current,
     options: [
       { value: 'off', name: 'Off' },
       { value: 'tool', name: 'Tool (on-demand)' },
       { value: 'thinker_gated', name: 'Thinker-gated' },
+      { value: 'dual', name: 'Dual (Worker + Thinker)' },
       { value: 'proactive', name: 'Proactive' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
@@ -521,12 +522,14 @@ function advisorSourceOption(
     type: 'select',
     id: ACP_CONFIG_ADVISOR_SOURCE,
     name: 'Advisor source',
-    description: 'Conversation stream inspected by the Advisor: auto, thinker_raw, or worker',
+    description:
+      'Conversation stream inspected by the Advisor: auto, thinker_raw, worker, or brief',
     currentValue: current,
     options: [
       { value: 'auto', name: 'Auto' },
       { value: 'thinker_raw', name: 'Thinker raw stream' },
       { value: 'worker', name: 'Worker stream' },
+      { value: 'brief', name: 'Brief (lean summary + tail)' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };

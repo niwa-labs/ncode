@@ -138,10 +138,10 @@ export const THINKER_COMPACTION_STRATEGIES = [
 ] as const;
 export type ThinkerCompactionStrategy = (typeof THINKER_COMPACTION_STRATEGIES)[number];
 
-export const ADVISOR_SESSION_MODES = ['off', 'tool', 'proactive', 'thinker_gated'] as const;
+export const ADVISOR_SESSION_MODES = ['off', 'tool', 'proactive', 'thinker_gated', 'dual'] as const;
 export type AdvisorSessionMode = (typeof ADVISOR_SESSION_MODES)[number];
 
-export const ADVISOR_STREAM_SOURCES = ['auto', 'worker', 'thinker_raw'] as const;
+export const ADVISOR_STREAM_SOURCES = ['auto', 'worker', 'thinker_raw', 'brief'] as const;
 export type AdvisorStreamSource = (typeof ADVISOR_STREAM_SOURCES)[number];
 
 /**
@@ -162,6 +162,7 @@ export interface SessionContextStrategyPayload {
   readonly advisorEffort?: string;
   readonly advisorSource?: AdvisorStreamSource;
   readonly advisorEverySteps?: number;
+  readonly advisorCooldownSteps?: number;
 }
 
 /**

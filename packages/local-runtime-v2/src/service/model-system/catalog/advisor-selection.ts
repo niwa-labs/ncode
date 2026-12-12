@@ -37,11 +37,13 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
-  /** Advisor consultation mode (`tool` exposes the tool; `proactive` / `thinker_gated` use runtime review hooks). */
+  /** Advisor consultation mode (`tool` / `dual` expose the tool; `proactive` / `thinker_gated` / `dual` use runtime review hooks). */
   readonly mode?: AdvisorMode;
   /** Proactive mode only: assistant steps between two reviews; the Turn then offers no tool. */
   readonly reviewEverySteps?: number;
-  /** Transcript stream fed into the advisor (`auto` | `worker` | `thinker_raw`). */
+  /** Minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes. */
+  readonly cooldownSteps?: number;
+  /** Transcript stream fed into the advisor (`auto` | `worker` | `thinker_raw` | `brief`). */
   readonly source?: AdvisorSource;
 }
 

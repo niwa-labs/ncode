@@ -247,6 +247,10 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         rootOpts.advisorEverySteps !== undefined
           ? { advisorEverySteps: rootOpts.advisorEverySteps }
           : {}),
+        ...(commandOptions.advisorCooldownSteps === undefined &&
+        rootOpts.advisorCooldownSteps !== undefined
+          ? { advisorCooldownSteps: rootOpts.advisorCooldownSteps }
+          : {}),
       });
       return activeLane
         ? options.runExec(prompt, resolved, activeLane)
@@ -333,6 +337,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           advisorEffort: commandOptions.advisorEffort ?? rootOpts.advisorEffort,
           advisorSource: commandOptions.advisorSource ?? rootOpts.advisorSource,
           advisorEverySteps: commandOptions.advisorEverySteps ?? rootOpts.advisorEverySteps,
+          advisorCooldownSteps:
+            commandOptions.advisorCooldownSteps ?? rootOpts.advisorCooldownSteps,
         };
         const contextStrategy = mergedStrategyOptions.contextMode;
         const stages = mergedStrategyOptions.stages;

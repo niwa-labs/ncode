@@ -1,4 +1,4 @@
-import { isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
+import { isAdvisorCooldownSteps, isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
 import { subscriptionWaitText } from '@mavis/shared/llm-retry-event';
 import { compactionProgressText } from '@mavis/shared/global-events';
 import type { MavisRegion } from '@mavis/config';
@@ -212,6 +212,10 @@ const ACP_ADVISOR_SOURCE_META_KEYS = [
 const ACP_ADVISOR_EVERY_STEPS_META_KEYS = [
   'minimax-code/advisorEverySteps',
   'ncode/advisorEverySteps',
+] as const;
+const ACP_ADVISOR_COOLDOWN_STEPS_META_KEYS = [
+  'minimax-code/advisorCooldownSteps',
+  'ncode/advisorCooldownSteps',
 ] as const;
 const ACP_CLOSE_USAGE_FLUSH_TIMEOUT_MS = 250;
 const acpLog = createLogger('mcode:acp');
@@ -2916,6 +2920,7 @@ function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPaylo
     advisorEffort?: string;
     advisorSource?: AdvisorStreamSource;
     advisorEverySteps?: number;
+    advisorCooldownSteps?: number;
   } = {};
 
   const modeEntry = readFirstMetaValue(meta, ACP_CONTEXT_MODE_META_KEYS);
@@ -3071,6 +3076,20 @@ function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPaylo
       );
     }
     result.advisorEverySteps = advisorEveryStepsEntry.value;
+  }
+
+  const advisorCooldownStepsEntry = readFirstMetaValue(
+    meta,
+    ACP_ADVISOR_COOLDOWN_STEPS_META_KEYS,
+  );
+  if (advisorCooldownStepsEntry !== undefined) {
+    if (!isAdvisorCooldownSteps(advisorCooldownStepsEntry.value)) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `invalid ${advisorCooldownStepsEntry.key} (expected integer between 0 and 1000)`,
+      );
+    }
+    result.advisorCooldownSteps = advisorCooldownStepsEntry.value;
   }
 
   return result;

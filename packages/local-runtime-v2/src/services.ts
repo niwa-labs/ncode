@@ -259,6 +259,8 @@ import {
   createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   type SessionPtcModeRegistry,
+  type ThinkerAdvisorRequestClearer,
+  type ThinkerAdvisorRequestConsumer,
   type ThinkerRawStreamSnapshot,
   contextResetSessions,
   normalizePtcScriptSpecifier,
@@ -364,10 +366,10 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
-  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` mode) once AgentHost creates the manager. */
-  readonly onThinkerAdvisorRequestReady?: (
-    consumer: (sessionId: string) => { readonly question?: string } | undefined,
-  ) => void;
+  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` / `dual` mode) once AgentHost creates the manager. */
+  readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
+  /** Binds Thinker's pending advisor-request clearer (`dual` mode) once AgentHost creates the manager. */
+  readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -664,7 +666,8 @@ export async function createRuntimeServices(
     read?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
   } = {};
   const thinkerAdvisorRequestHolder: {
-    consume?: (sessionId: string) => { readonly question?: string } | undefined;
+    consume?: ThinkerAdvisorRequestConsumer;
+    clear?: ThinkerAdvisorRequestClearer;
   } = {};
   const sessionPtcModes = createSessionPtcModeRegistry({
     store: createSessionPtcModeFileStore(options.dataDir),
@@ -767,6 +770,8 @@ export async function createRuntimeServices(
       getThinkerRawStream: (sessionId) => thinkerRawStreamHolder.read?.(sessionId),
       consumePendingAdvisorRequest: (sessionId) =>
         thinkerAdvisorRequestHolder.consume?.(sessionId),
+      clearPendingAdvisorRequest: (sessionId) =>
+        thinkerAdvisorRequestHolder.clear?.(sessionId),
       sessionPtcModes,
       ...(durableHistory ? { durableHistory } : {}),
     });
@@ -826,6 +831,9 @@ export async function createRuntimeServices(
     },
     onThinkerAdvisorRequestReady: (consumer) => {
       thinkerAdvisorRequestHolder.consume = consumer;
+    },
+    onThinkerAdvisorClearerReady: (clearer) => {
+      thinkerAdvisorRequestHolder.clear = clearer;
     },
     sessionPtcModes,
     sessionPermissionTurnProbe,
@@ -1015,6 +1023,9 @@ export async function createRuntimeServices(
     },
     onThinkerAdvisorRequestReady: (consumer) => {
       thinkerAdvisorRequestHolder.consume = consumer;
+    },
+    onThinkerAdvisorClearerReady: (clearer) => {
+      thinkerAdvisorRequestHolder.clear = clearer;
     },
     sessionPtcModes,
     canvas,
@@ -1389,10 +1400,10 @@ interface RuntimeServiceOwnerInitializationInput
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
-  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` mode) once AgentHost creates the manager. */
-  readonly onThinkerAdvisorRequestReady?: (
-    consumer: (sessionId: string) => { readonly question?: string } | undefined,
-  ) => void;
+  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` / `dual` mode) once AgentHost creates the manager. */
+  readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
+  /** Binds Thinker's pending advisor-request clearer (`dual` mode) once AgentHost creates the manager. */
+  readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -1746,6 +1757,9 @@ async function initializeRuntimeTurnSystem(
           : {}),
         ...(input.onThinkerAdvisorRequestReady
           ? { onThinkerAdvisorRequestReady: input.onThinkerAdvisorRequestReady }
+          : {}),
+        ...(input.onThinkerAdvisorClearerReady
+          ? { onThinkerAdvisorClearerReady: input.onThinkerAdvisorClearerReady }
           : {}),
         sessionPtcModes: input.sessionPtcModes,
         ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession

@@ -400,15 +400,17 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
-  /** Advisor consultation mode (`tool` exposes the `advisor` tool; `proactive` and `thinker_gated` use runtime review hooks). */
-  readonly mode?: 'tool' | 'proactive' | 'thinker_gated';
+  /** Advisor consultation mode (`tool` and `dual` expose the `advisor` tool; `proactive`, `thinker_gated`, and `dual` use runtime review hooks). */
+  readonly mode?: 'tool' | 'proactive' | 'thinker_gated' | 'dual';
   /**
    * Proactive mode: assistant steps between two reviews the runtime asks the advisor for. The
    * main model is then not offered the `advisor` tool. Absent is tool mode (unless `mode` is set).
    */
   readonly reviewEverySteps?: number;
-  /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available). */
-  readonly source?: 'auto' | 'worker' | 'thinker_raw';
+  /** Minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes. */
+  readonly cooldownSteps?: number;
+  /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available; `brief` sends an ultra-lean brief). */
+  readonly source?: 'auto' | 'worker' | 'thinker_raw' | 'brief';
 }
 
 /** A preparation after the harness added the credential of its model. */

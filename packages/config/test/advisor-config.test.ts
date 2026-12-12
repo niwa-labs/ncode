@@ -87,8 +87,17 @@ describe('parseAdvisorConfigFields', () => {
       parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'thinker_gated' } }).advisor,
     ).toEqual({ enabled: true, mode: 'thinker_gated' });
     expect(
-      parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'often', reviewEverySteps: 0 } })
-        .advisor,
+      parseAdvisorConfigFields({
+        advisor: { enabled: true, mode: 'dual', source: 'brief', cooldownSteps: 5 },
+      }).advisor,
+    ).toEqual({ enabled: true, mode: 'dual', source: 'brief', cooldownSteps: 5 });
+    expect(
+      parseAdvisorConfigFields({ advisor: { enabled: true, cooldownSteps: 0 } }).advisor,
+    ).toEqual({ enabled: true, cooldownSteps: 0 });
+    expect(
+      parseAdvisorConfigFields({
+        advisor: { enabled: true, mode: 'often', reviewEverySteps: 0, cooldownSteps: -1 },
+      }).advisor,
     ).toEqual({ enabled: true });
     expect(parseAdvisorConfigFields({ advisor: { reviewEverySteps: 2.5 } }).advisor).toEqual({});
   });
@@ -100,6 +109,9 @@ describe('resolveAdvisorReviewEverySteps', () => {
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'tool', reviewEverySteps: 3 } })).toBeUndefined();
     expect(
       resolveAdvisorReviewEverySteps({ advisor: { mode: 'thinker_gated', reviewEverySteps: 3 } }),
+    ).toBeUndefined();
+    expect(
+      resolveAdvisorReviewEverySteps({ advisor: { mode: 'dual', reviewEverySteps: 3 } }),
     ).toBeUndefined();
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'proactive' } })).toBe(
       ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
@@ -119,6 +131,9 @@ describe('parseAdvisorRemotePolicy', () => {
     });
     expect(parseAdvisorRemotePolicy({ defaultMode: 'thinker_gated' })).toEqual({
       defaultMode: 'thinker_gated',
+    });
+    expect(parseAdvisorRemotePolicy({ defaultMode: 'dual' })).toEqual({
+      defaultMode: 'dual',
     });
     expect(parseAdvisorRemotePolicy({ defaultMode: 'tool', defaultReviewEverySteps: 20 })).toEqual({
       defaultMode: 'tool',
@@ -144,7 +159,7 @@ describe('parseAdvisorRemotePolicy', () => {
     const warn = vi.fn();
     parseAdvisorRemotePolicy({ default_mode: 'Proactive', default_review_every_steps: '5' }, warn);
     expect(warn.mock.calls.map(([message]) => message)).toEqual([
-      'default_mode "Proactive" is not "tool", "proactive", or "thinker_gated"; ignoring it',
+      'default_mode "Proactive" is not "tool", "proactive", "thinker_gated", or "dual"; ignoring it',
       'default_review_every_steps "5" is not an integer from 1 to 1000; ignoring it',
     ]);
     warn.mockClear();
@@ -280,13 +295,16 @@ describe('advisor automatic max context window', () => {
     expect(resolveAdvisorMaxContextWindow({})).toBeUndefined();
   });
 
-  it('parses valid advisor.source values (auto, worker, thinker_raw) and drops invalid values', () => {
+  it('parses valid advisor.source values (auto, worker, thinker_raw, brief) and drops invalid values', () => {
     expect(parseAdvisorConfigFields({ advisor: { enabled: true, source: 'thinker_raw' } }).advisor).toEqual({
       enabled: true,
       source: 'thinker_raw',
     });
     expect(parseAdvisorConfigFields({ advisor: { source: 'worker' } }).advisor).toEqual({
       source: 'worker',
+    });
+    expect(parseAdvisorConfigFields({ advisor: { source: 'brief' } }).advisor).toEqual({
+      source: 'brief',
     });
     expect(parseAdvisorConfigFields({ advisor: { source: 'auto' } }).advisor).toEqual({
       source: 'auto',

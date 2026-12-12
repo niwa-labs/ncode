@@ -17,9 +17,10 @@ const WORKER_COMPACTION_STRATEGIES = new Set([
 ]);
 const THINKER_COMPACTION_STRATEGIES = new Set(['wire_verbatim', 'hybrid_rollover', 'off']);
 const STRATEGY_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const ADVISOR_MODES = new Set(['off', 'tool', 'proactive', 'thinker_gated']);
-const ADVISOR_SOURCES = new Set(['auto', 'worker', 'thinker_raw']);
+const ADVISOR_MODES = new Set(['off', 'tool', 'proactive', 'thinker_gated', 'dual']);
+const ADVISOR_SOURCES = new Set(['auto', 'worker', 'thinker_raw', 'brief']);
 const MAX_ADVISOR_EVERY_STEPS = 1_000;
+const MAX_ADVISOR_COOLDOWN_STEPS = 1_000;
 
 export interface ExecArgsInput {
   readonly configPath?: string;
@@ -66,6 +67,9 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--advisor-source', thread.advisorSource);
   if (thread.advisorEverySteps !== undefined) {
     push('--advisor-every-steps', String(thread.advisorEverySteps));
+  }
+  if (thread.advisorCooldownSteps !== undefined) {
+    push('--advisor-cooldown-steps', String(thread.advisorCooldownSteps));
   }
   push('--config', input.configPath);
   // A continued Session keeps the context mode it was created with.
@@ -138,7 +142,7 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   }
   if (options.advisorMode !== undefined && !ADVISOR_MODES.has(options.advisorMode)) {
     throw new NcodeInvocationError(
-      `advisorMode must be off, tool, thinker_gated or proactive; received ${JSON.stringify(options.advisorMode)}.`,
+      `advisorMode must be off, tool, thinker_gated, dual or proactive; received ${JSON.stringify(options.advisorMode)}.`,
     );
   }
   if (options.advisorEffort !== undefined && !STRATEGY_EFFORTS.has(options.advisorEffort)) {
@@ -148,7 +152,7 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   }
   if (options.advisorSource !== undefined && !ADVISOR_SOURCES.has(options.advisorSource)) {
     throw new NcodeInvocationError(
-      `advisorSource must be auto, worker or thinker_raw; received ${JSON.stringify(options.advisorSource)}.`,
+      `advisorSource must be auto, worker, thinker_raw or brief; received ${JSON.stringify(options.advisorSource)}.`,
     );
   }
   if (
@@ -158,6 +162,15 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   ) {
     throw new NcodeInvocationError(
       `advisorEverySteps must be an integer between 1 and ${String(MAX_ADVISOR_EVERY_STEPS)}.`,
+    );
+  }
+  if (
+    options.advisorCooldownSteps !== undefined &&
+    (!isNonNegativeInteger(options.advisorCooldownSteps) ||
+      options.advisorCooldownSteps > MAX_ADVISOR_COOLDOWN_STEPS)
+  ) {
+    throw new NcodeInvocationError(
+      `advisorCooldownSteps must be an integer between 0 and ${String(MAX_ADVISOR_COOLDOWN_STEPS)}.`,
     );
   }
 }
@@ -184,4 +197,8 @@ export function validateRunOptions(options: RunOptions): void {
 
 function isPositiveInteger(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegativeInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
 }
