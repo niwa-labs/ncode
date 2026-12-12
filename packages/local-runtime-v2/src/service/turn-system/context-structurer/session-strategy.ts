@@ -27,6 +27,8 @@ export interface SessionContextStrategyEntry extends SessionContextStrategyPaylo
   readonly thinkerCompaction?: ContextCompressionStrategyId;
   readonly thinkerModel?: string;
   readonly thinkerEffort?: string;
+  readonly thinkerAdvisorModel?: string;
+  readonly thinkerAdvisorEffort?: string;
   readonly advisorMode?: AdvisorSessionMode;
   readonly advisorModel?: string;
   readonly advisorEffort?: string;
@@ -72,6 +74,8 @@ function nonEmptyTrimmed(value: unknown): string | undefined {
 function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrategyEntry {
   const thinkerModel = nonEmptyTrimmed(entry.thinkerModel);
   const thinkerEffort = nonEmptyTrimmed(entry.thinkerEffort);
+  const thinkerAdvisorModel = nonEmptyTrimmed(entry.thinkerAdvisorModel);
+  const thinkerAdvisorEffort = nonEmptyTrimmed(entry.thinkerAdvisorEffort);
   const advisorModel = nonEmptyTrimmed(entry.advisorModel);
   const advisorEffort = nonEmptyTrimmed(entry.advisorEffort);
   return {
@@ -85,6 +89,8 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
       : {}),
     ...(thinkerModel !== undefined ? { thinkerModel } : {}),
     ...(thinkerEffort !== undefined ? { thinkerEffort } : {}),
+    ...(thinkerAdvisorModel !== undefined ? { thinkerAdvisorModel } : {}),
+    ...(thinkerAdvisorEffort !== undefined ? { thinkerAdvisorEffort } : {}),
     ...(isAdvisorSessionMode(entry.advisorMode) ? { advisorMode: entry.advisorMode } : {}),
     ...(advisorModel !== undefined ? { advisorModel } : {}),
     ...(advisorEffort !== undefined ? { advisorEffort } : {}),

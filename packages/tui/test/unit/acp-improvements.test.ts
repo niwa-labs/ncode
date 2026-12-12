@@ -598,6 +598,8 @@ describe('ACP improvements reproduction & regression suite', () => {
         'thinkerCompaction',
         'thinkerModel',
         'thinkerEffort',
+        'thinkerAdvisorModel',
+        'thinkerAdvisorEffort',
         'advisorMode',
         'advisorSource',
         'advisorModel',

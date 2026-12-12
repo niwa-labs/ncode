@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import type { Api, Model } from '@earendil-works/pi-ai/compat';
 import type {
   PiBeforeLlmCallHookDecision,
@@ -25,6 +25,7 @@ import {
   hashNormalizedPrompt,
   type FoldedTurnBlock,
   type StructurerFlushResult,
+  type StructurerLlmCallEnv,
   type StructurerPersistedState,
 } from './structurer-session.js';
 
@@ -61,7 +62,27 @@ export interface ContextStructurerExtensionDeps {
   readonly resolveHelperModel?: (input: {
     readonly sessionId: string;
     readonly modelSpec: string;
-  }) => Promise<{ readonly model: Model<Api>; readonly apiKey?: string; readonly headers?: Record<string, string> } | undefined>;
+  }) => Promise<
+    | {
+        readonly model: Model<Api>;
+        readonly apiKey?: string;
+        readonly headers?: Record<string, string>;
+        readonly streamFn?: StreamFn;
+      }
+    | undefined
+  >;
+  readonly resolveThinkerAdvisorModel?: (input: {
+    readonly sessionId: string;
+    readonly modelSpec: string;
+  }) => Promise<
+    | {
+        readonly model: Model<Api>;
+        readonly apiKey?: string;
+        readonly headers?: Record<string, string>;
+        readonly streamFn?: StreamFn;
+      }
+    | undefined
+  >;
   readonly getWorkspaceDir?: (sessionId: string) => string | undefined;
   readonly getSavedThinkerConfig?: () =>
     | Promise<{ readonly model?: string; readonly effort?: string } | undefined>
@@ -1110,7 +1131,7 @@ export function createContextStructurerExtension(
         const latestUserPrompt = latestUser ? extractMessageText(latestUser).trim() : '';
         const latestUserPromptHash = latestUserPrompt ? hashNormalizedPrompt(latestUserPrompt) : null;
 
-        const resolveLlmEnv = async () => {
+        const resolveLlmEnv = async (): Promise<StructurerLlmCallEnv> => {
           const resolvedOverride =
             config.helperModel && deps.resolveHelperModel
               ? await deps.resolveHelperModel({
@@ -1122,10 +1143,59 @@ export function createContextStructurerExtension(
             model: resolvedOverride?.model ?? hookInput.model,
             apiKey: resolvedOverride?.apiKey ?? hookInput.apiKey,
             headers: resolvedOverride?.headers ?? hookInput.headers,
-            streamFn: hookInput.streamFn,
+            streamFn: resolvedOverride?.streamFn ?? hookInput.streamFn,
             auxiliaryPayloadTransform: hookInput.auxiliaryPayloadTransform,
             signal: hookInput.signal,
           };
+        };
+
+        const resolveThinkerAdvisorLlmEnv = async (): Promise<StructurerLlmCallEnv | undefined> => {
+          if (!config.thinkerAdvisorModel) return undefined;
+          const resolver = deps.resolveThinkerAdvisorModel ?? deps.resolveHelperModel;
+          if (!resolver) {
+            log.warn('thinker-advisor model configured without resolver; skipping review', {
+              sessionId: hookInput.sessionId,
+              modelSpec: config.thinkerAdvisorModel,
+            });
+            return undefined;
+          }
+          try {
+            const resolved = await resolver({
+              sessionId: hookInput.sessionId,
+              modelSpec: config.thinkerAdvisorModel,
+            });
+            if (!resolved) {
+              log.warn('thinker-advisor model could not be resolved; skipping review', {
+                sessionId: hookInput.sessionId,
+                modelSpec: config.thinkerAdvisorModel,
+              });
+              return undefined;
+            }
+            const sameProvider = resolved.model.provider === hookInput.model.provider;
+            return {
+              model: resolved.model,
+              ...(resolved.apiKey !== undefined
+                ? { apiKey: resolved.apiKey }
+                : sameProvider && hookInput.apiKey !== undefined
+                  ? { apiKey: hookInput.apiKey }
+                  : {}),
+              ...(resolved.headers !== undefined
+                ? { headers: resolved.headers }
+                : sameProvider && hookInput.headers !== undefined
+                  ? { headers: hookInput.headers }
+                  : {}),
+              streamFn: resolved.streamFn ?? hookInput.streamFn,
+              auxiliaryPayloadTransform: hookInput.auxiliaryPayloadTransform,
+              signal: hookInput.signal,
+            };
+          } catch (error) {
+            log.warn('thinker-advisor model resolution failed; skipping review', {
+              sessionId: hookInput.sessionId,
+              modelSpec: config.thinkerAdvisorModel,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          }
         };
 
         // 2. Tool-gated bootstrap AND follow-up user turn re-planning:
@@ -1201,7 +1271,10 @@ export function createContextStructurerExtension(
               currentTurnDeltaText = currentFormatted.text;
             }
           }
-          const llm = await resolveLlmEnv();
+          const [llm, thinkerAdvisorLlm] = await Promise.all([
+            resolveLlmEnv(),
+            resolveThinkerAdvisorLlmEnv(),
+          ]);
 
           const runBootstrap = async (): Promise<StructurerFlushResult | undefined> => {
             deps.onActivityChange?.({
@@ -1224,6 +1297,7 @@ export function createContextStructurerExtension(
                 snapshotEntryId: bootstrapSnapshotEntryId,
                 snapshotMessageCount: bootstrapEndIdx,
                 llm,
+                ...(thinkerAdvisorLlm ? { thinkerAdvisorLlm } : {}),
               });
             } catch (error) {
               log.warn('context-structurer stage plan bootstrap failed; continuing without bootstrap', {
@@ -1429,6 +1503,8 @@ export function createContextStructurerExtension(
           return { type: 'continue' };
         }
 
+        const thinkerAdvisorLlm = await resolveThinkerAdvisorLlmEnv();
+
         const runFlush = async (): Promise<StructurerFlushResult | undefined> => {
           deps.onActivityChange?.({
             sessionId: hookInput.sessionId,
@@ -1448,6 +1524,7 @@ export function createContextStructurerExtension(
               snapshotMessageCount: targetEndIdx,
               snapshotEntryId,
               llm,
+              ...(thinkerAdvisorLlm ? { thinkerAdvisorLlm } : {}),
             });
           } catch (error) {
             log.warn('context-structurer flush failed; main turn continues uninterrupted', {
@@ -1653,7 +1730,7 @@ export function createContextStructurerExtension(
             model: resolvedOverride?.model ?? lastCtx.hookInput.model,
             apiKey: resolvedOverride?.apiKey ?? lastCtx.hookInput.apiKey,
             headers: resolvedOverride?.headers ?? lastCtx.hookInput.headers,
-            streamFn: lastCtx.hookInput.streamFn,
+            streamFn: resolvedOverride?.streamFn ?? lastCtx.hookInput.streamFn,
             auxiliaryPayloadTransform: lastCtx.hookInput.auxiliaryPayloadTransform,
             // Detached from turn abort signal so turn teardown does not cancel the post-turn sync.
             signal: undefined,

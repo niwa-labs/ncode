@@ -64,6 +64,10 @@ export interface ContextStructurerConfig {
   readonly helperModel?: string;
   /** Reasoning effort for the structurer session (default: `xhigh`). */
   readonly helperEffort: StructurerEffort;
+  /** Optional Thinker Advisor reviewer model (`provider/modelId`); undefined when off/unset. */
+  readonly thinkerAdvisorModel?: string;
+  /** Reasoning effort for the Thinker Advisor reviewer (default: `medium`). */
+  readonly thinkerAdvisorEffort: StructurerEffort;
   /** Maximum non-contiguous `must_keep` raw steps preserved in `r2` retention. */
   readonly maxMustKeepSteps: number;
   /** Minimum recent raw steps preserved verbatim as the live tail. */
@@ -95,6 +99,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   selfRolloverRatio: 0.85,
   sync: false,
   helperEffort: 'xhigh',
+  thinkerAdvisorEffort: 'medium',
   maxMustKeepSteps: 3,
   minTailSteps: 3,
   minTailTokens: 12_000,
@@ -303,6 +308,22 @@ export function resolveContextStructurerConfig(
         ? undefined
         : sessionThinkerModel
       : env.NCODE_CONTEXT_STRUCTURER_MODEL?.trim() || savedThinker?.model?.trim() || undefined;
+  const parseOptionalAdvisorModel = (raw: string | undefined): string | undefined => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'off' || lower === 'none') return undefined;
+    return trimmed;
+  };
+  const sessionThinkerAdvisorModel = sessionOverride?.thinkerAdvisorModel?.trim();
+  const thinkerAdvisorModel =
+    sessionThinkerAdvisorModel !== undefined && sessionThinkerAdvisorModel.length > 0
+      ? parseOptionalAdvisorModel(sessionThinkerAdvisorModel)
+      : parseOptionalAdvisorModel(env.NCODE_THINKER_ADVISOR_MODEL);
+  const thinkerAdvisorEffort =
+    parseEffortValue(sessionOverride?.thinkerAdvisorEffort) ??
+    parseEffortValue(env.NCODE_THINKER_ADVISOR_EFFORT) ??
+    CONTEXT_STRUCTURER_DEFAULTS.thinkerAdvisorEffort;
   const sync = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER_SYNC) ?? CONTEXT_STRUCTURER_DEFAULTS.sync;
   const explicitSelfRolloverRatio = parseOptionalRatioEnv(env.NCODE_CONTEXT_STRUCTURER_ROLLOVER_RATIO);
 
@@ -344,6 +365,8 @@ export function resolveContextStructurerConfig(
     sync,
     ...(helperModel ? { helperModel } : {}),
     helperEffort,
+    ...(thinkerAdvisorModel ? { thinkerAdvisorModel } : {}),
+    thinkerAdvisorEffort,
     maxMustKeepSteps: parsePosIntEnv(
       env.NCODE_CONTEXT_STRUCTURER_MAX_MUST_KEEP,
       CONTEXT_STRUCTURER_DEFAULTS.maxMustKeepSteps,

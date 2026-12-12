@@ -251,6 +251,8 @@ describe('ncode exec contract', () => {
       thinkerCompaction: 'hybrid_rollover' as const,
       thinkerModel: 'anthropic/claude-opus-4-6',
       thinkerEffort: 'high' as const,
+      thinkerAdvisor: 'minimax/MiniMax-M4',
+      thinkerAdvisorEffort: 'medium' as const,
       advisor: 'openai/gpt-5',
       advisorMode: 'proactive' as const,
       advisorEffort: 'medium' as const,
@@ -272,6 +274,8 @@ describe('ncode exec contract', () => {
         '--thinker-compaction=hybrid_rollover',
         '--thinker-model=anthropic/claude-opus-4-6',
         '--thinker-effort=high',
+        '--thinker-advisor=minimax/MiniMax-M4',
+        '--thinker-advisor-effort=medium',
         '--advisor=openai/gpt-5',
         '--advisor-mode=proactive',
         '--advisor-effort=medium',
@@ -290,6 +294,8 @@ describe('ncode exec contract', () => {
       thinkerCompaction: 'hybrid_rollover',
       thinkerModel: 'anthropic/claude-opus-4-6',
       thinkerEffort: 'high',
+      thinkerAdvisorModel: 'minimax/MiniMax-M4',
+      thinkerAdvisorEffort: 'medium',
       advisorModel: 'openai/gpt-5',
       advisorMode: 'proactive',
       advisorEffort: 'medium',
@@ -309,5 +315,8 @@ describe('ncode exec contract', () => {
     expect(() => validateThreadOptions({ advisorEverySteps: 0 }, false)).toThrow(
       /advisorEverySteps/u,
     );
+    expect(() =>
+      validateThreadOptions({ thinkerAdvisorEffort: 'ultra' as never }, false),
+    ).toThrow(/thinkerAdvisorEffort/u);
   });
 });

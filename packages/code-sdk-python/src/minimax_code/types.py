@@ -206,6 +206,10 @@ class ThreadOptions:
     """Companion Thinker model (``--thinker-model``): ``provider/model`` or ``same``."""
     thinker_effort: StrategyEffortLevel | None = None
     """Companion Thinker reasoning effort (``--thinker-effort``)."""
+    thinker_advisor: str | None = None
+    """Optional advisor model reviewing companion Thinker plans and turn folds (``--thinker-advisor``): ``provider/model`` or ``off``."""
+    thinker_advisor_effort: StrategyEffortLevel | None = None
+    """Reasoning effort for the Thinker Advisor (``--thinker-advisor-effort``)."""
     advisor: str | None = None
     """Session advisor model (``--advisor``): ``provider/model`` or ``off``."""
     advisor_mode: AdvisorSessionMode | None = None

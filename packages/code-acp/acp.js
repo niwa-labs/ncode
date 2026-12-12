@@ -764,6 +764,8 @@ const BOOTSTRAP_ACP_VALUE_FLAGS = new Set([
   '--thinker-compaction',
   '--thinker-model',
   '--thinker-effort',
+  '--thinker-advisor',
+  '--thinker-advisor-effort',
   '--advisor',
   '--advisor-mode',
   '--advisor-effort',

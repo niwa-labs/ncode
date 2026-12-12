@@ -44,6 +44,7 @@ export {
 export {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
+  THINKER_ADVISOR_SYSTEM_PROMPT,
   sanitizePersistedStructurerHistory,
   type ContextStructurerSessionManagerOptions,
   type FoldedTurnBlock,

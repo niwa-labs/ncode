@@ -67,6 +67,14 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
             "thinker_effort must be minimal, low, medium, high, xhigh or max; "
             f"received {options.thinker_effort!r}."
         )
+    if (
+        options.thinker_advisor_effort is not None
+        and options.thinker_advisor_effort not in _STRATEGY_EFFORTS
+    ):
+        raise MCodeInvocationError(
+            "thinker_advisor_effort must be minimal, low, medium, high, xhigh or max; "
+            f"received {options.thinker_advisor_effort!r}."
+        )
     if options.advisor_mode is not None and options.advisor_mode not in _ADVISOR_MODES:
         raise MCodeInvocationError(
             f"advisor_mode must be off, tool or proactive; received {options.advisor_mode!r}."
@@ -138,6 +146,8 @@ def build_exec_args(
     push("--thinker-compaction", thread.thinker_compaction)
     push("--thinker-model", thread.thinker_model)
     push("--thinker-effort", thread.thinker_effort)
+    push("--thinker-advisor", thread.thinker_advisor)
+    push("--thinker-advisor-effort", thread.thinker_advisor_effort)
     push("--advisor", thread.advisor)
     push("--advisor-mode", thread.advisor_mode)
     push("--advisor-effort", thread.advisor_effort)

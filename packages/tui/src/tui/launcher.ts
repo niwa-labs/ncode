@@ -1307,6 +1307,8 @@ function resolveLaunchContextStrategyPayload(
     thinkerCompaction?: SessionContextStrategyPayload['thinkerCompaction'];
     thinkerModel?: string;
     thinkerEffort?: string;
+    thinkerAdvisorModel?: string;
+    thinkerAdvisorEffort?: string;
     advisorMode?: SessionContextStrategyPayload['advisorMode'];
     advisorModel?: string;
     advisorEffort?: string;

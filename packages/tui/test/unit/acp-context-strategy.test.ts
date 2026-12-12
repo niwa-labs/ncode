@@ -298,6 +298,8 @@ describe('ACP contextMode & stages wiring', () => {
           _meta: {
             'minimax-code/thinkerModel': 'anthropic/claude-opus-4-6',
             'ncode/thinkerEffort': 'high',
+            'minimax-code/thinkerAdvisorModel': 'minimax/MiniMax-M4',
+            'ncode/thinkerAdvisorEffort': 'medium',
             'ncode/advisorMode': 'proactive',
             'minimax-code/advisorEffort': 'medium',
             'ncode/advisorSource': 'thinker_raw',
@@ -311,6 +313,10 @@ describe('ACP contextMode & stages wiring', () => {
           'anthropic/claude-opus-4-6',
         );
         expect(findConfigOption(created, 'thinkerEffort')?.currentValue).toBe('high');
+        expect(findConfigOption(created, 'thinkerAdvisorModel')?.currentValue).toBe(
+          'minimax/MiniMax-M4',
+        );
+        expect(findConfigOption(created, 'thinkerAdvisorEffort')?.currentValue).toBe('medium');
         expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('proactive');
         expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('thinker_raw');
         expect(findConfigOption(created, 'advisorModel')?.currentValue).toBe('openai/gpt-5');
@@ -337,6 +343,38 @@ describe('ACP contextMode & stages wiring', () => {
           },
         );
         expect(findConfigOption(afterThinkerModel, 'thinkerModel')?.currentValue).toBe('same');
+
+        const afterThinkerAdvisorModel = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'thinkerAdvisorModel',
+            value: 'openai/gpt-5',
+          },
+        );
+        expect(
+          findConfigOption(afterThinkerAdvisorModel, 'thinkerAdvisorModel')?.currentValue,
+        ).toBe('openai/gpt-5');
+
+        const afterThinkerAdvisorEffort = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'thinkerAdvisorEffort',
+            value: 'high',
+          },
+        );
+        expect(
+          findConfigOption(afterThinkerAdvisorEffort, 'thinkerAdvisorEffort')?.currentValue,
+        ).toBe('high');
+
+        await expect(
+          connection.request(acp.methods.agent.session.setConfigOption, {
+            sessionId: created.sessionId,
+            configId: 'thinkerAdvisorEffort',
+            value: 'ultra',
+          }),
+        ).rejects.toMatchObject({ code: -32602 });
 
         const afterAdvisorSource = await connection.request(
           acp.methods.agent.session.setConfigOption,
@@ -376,6 +414,8 @@ describe('ACP contextMode & stages wiring', () => {
           thinkerCompaction: 'hybrid_rollover',
           thinkerModel: 'same',
           thinkerEffort: 'high',
+          thinkerAdvisorModel: 'openai/gpt-5',
+          thinkerAdvisorEffort: 'high',
           advisorMode: 'proactive',
           advisorModel: 'openai/gpt-5',
           advisorEffort: 'medium',

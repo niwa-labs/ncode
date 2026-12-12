@@ -155,6 +155,8 @@ export interface SessionContextStrategyPayload {
   readonly thinkerCompaction?: ContextCompressionStrategyId;
   readonly thinkerModel?: string;
   readonly thinkerEffort?: string;
+  readonly thinkerAdvisorModel?: string;
+  readonly thinkerAdvisorEffort?: string;
   readonly advisorMode?: AdvisorSessionMode;
   readonly advisorModel?: string;
   readonly advisorEffort?: string;

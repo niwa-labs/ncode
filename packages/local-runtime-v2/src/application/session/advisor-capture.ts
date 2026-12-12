@@ -128,15 +128,6 @@ export function resolveAdvisorSourceMessages(
   }
 
   const output: AgentMessage[] = [];
-  const header = thinkerRaw.structuredStateHeader?.trim();
-  if (header) {
-    output.push({
-      role: 'user',
-      content: `<system-reminder>\n${header}\n</system-reminder>`,
-      timestamp: Date.now(),
-    } as unknown as AgentMessage);
-  }
-
   const seenRefs = new Set<AgentMessage>();
   const seenKeys = new Set<string>();
   for (const msg of thinkerRaw.messages) {
@@ -153,6 +144,17 @@ export function resolveAdvisorSourceMessages(
     seenRefs.add(msg);
     seenKeys.add(key);
     output.push(msg);
+  }
+
+  // Place mutable Thinker structured state at the TAIL (never index 0!) so the append-only
+  // raw chronological transcript prefix stays byte-identical for Advisor KV-cache hits.
+  const header = thinkerRaw.structuredStateHeader?.trim();
+  if (header) {
+    output.push({
+      role: 'user',
+      content: `<system-reminder>\n${header}\n</system-reminder>`,
+      timestamp: Date.now(),
+    } as unknown as AgentMessage);
   }
 
   return output;

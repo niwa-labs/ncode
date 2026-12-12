@@ -58,6 +58,8 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--thinker-compaction', thread.thinkerCompaction);
   push('--thinker-model', thread.thinkerModel);
   push('--thinker-effort', thread.thinkerEffort);
+  push('--thinker-advisor', thread.thinkerAdvisor);
+  push('--thinker-advisor-effort', thread.thinkerAdvisorEffort);
   push('--advisor', thread.advisor);
   push('--advisor-mode', thread.advisorMode);
   push('--advisor-effort', thread.advisorEffort);
@@ -124,6 +126,14 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   if (options.thinkerEffort !== undefined && !STRATEGY_EFFORTS.has(options.thinkerEffort)) {
     throw new NcodeInvocationError(
       `thinkerEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.thinkerEffort)}.`,
+    );
+  }
+  if (
+    options.thinkerAdvisorEffort !== undefined &&
+    !STRATEGY_EFFORTS.has(options.thinkerAdvisorEffort)
+  ) {
+    throw new NcodeInvocationError(
+      `thinkerAdvisorEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.thinkerAdvisorEffort)}.`,
     );
   }
   if (options.advisorMode !== undefined && !ADVISOR_MODES.has(options.advisorMode)) {

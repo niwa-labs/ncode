@@ -792,6 +792,8 @@ describe('context-structurer TUI surface', () => {
           thinkerCompaction: 'wire_verbatim',
           thinkerModel: 'anthropic/claude-opus-4-6',
           thinkerEffort: 'high',
+          thinkerAdvisorModel: 'minimax/MiniMax-M4',
+          thinkerAdvisorEffort: 'medium',
           advisorMode: 'off',
           advisorModel: 'openai/gpt-5',
           advisorEffort: 'high',
@@ -898,6 +900,8 @@ describe('context-structurer TUI surface', () => {
     expect(panel.currentTab()).toBe('thinker');
     const thinkerText = panel.render(100).map(stripAnsi).join('\n');
     expect(thinkerText).toContain('unified_f3');
+    expect(thinkerText).toContain('Thinker Advisor');
+    expect(thinkerText).toContain('minimax/MiniMax-M4 (medium)');
     expect(thinkerText).toContain('sess-structurer-9988');
     expect(thinkerText).toContain('Patch auth retry');
     expect(thinkerText).toContain('Stage 1 done — move to Stage 2 patch.');

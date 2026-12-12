@@ -1,7 +1,7 @@
 import { randomUUID as compactionProgressId } from 'node:crypto';
 import path, { dirname } from 'node:path';
 
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 // pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry; streamFns
 // take the normalized TranscriptContext (system prompt folded into the leading
@@ -726,17 +726,20 @@ export async function createLocalAgentHost<
     ...(options.sessionAuxiliaryUsage
       ? {
           onUsage: (event) => {
+            const source = event.source ?? 'thinker';
+            const label = event.label ?? (source === 'advisor' ? 'thinker_advisor' : 'thinker');
             options.sessionAuxiliaryUsage?.record({
               sessionId: event.mainSessionId,
-              source: 'thinker',
-              label: 'thinker',
+              source,
+              label,
               model: event.model,
-              childSessionId: event.structurerSessionId,
+              ...(source === 'thinker' ? { childSessionId: event.structurerSessionId } : {}),
               inputTokens: event.inputTokens,
               outputTokens: event.outputTokens,
               reasoningTokens: event.reasoningTokens,
               cacheReadTokens: event.cacheReadTokens,
               cacheWriteTokens: event.cacheWriteTokens,
+              ...(event.totalTokens !== undefined ? { totalTokens: event.totalTokens } : {}),
               costUsd: event.costUsd,
             });
           },
@@ -1460,7 +1463,9 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
     getSessionStrategyOverride: (sessionId) =>
       options.sessionContextStrategies?.get(sessionId),
     resolveHelperModel: async ({ sessionId, modelSpec }) =>
-      resolveStructurerHelperModel(options, { sessionId, modelSpec }),
+      resolveStructurerHelperModel(options, { sessionId, modelSpec, purpose: 'context-structurer' }),
+    resolveThinkerAdvisorModel: async ({ sessionId, modelSpec }) =>
+      resolveStructurerHelperModel(options, { sessionId, modelSpec, purpose: 'thinker-advisor' }),
     onActivityChange: (event) => {
       const timestamp = (options.nowMs ?? Date.now)();
       options.sessions.stream.write({
@@ -1554,8 +1559,18 @@ async function resolveStructurerHelperModel<TAgent extends AgentExecutionSnapsho
   input: {
     readonly sessionId: string;
     readonly modelSpec: string;
+    readonly purpose?: 'context-structurer' | 'thinker-advisor';
   },
-): Promise<{ readonly model: Model<Api>; readonly apiKey?: string; readonly headers?: Record<string, string> } | undefined> {
+): Promise<
+  | {
+      readonly model: Model<Api>;
+      readonly apiKey?: string;
+      readonly headers?: Record<string, string>;
+      readonly streamFn?: StreamFn;
+    }
+  | undefined
+> {
+  const purpose = input.purpose ?? 'context-structurer';
   try {
     const session = await options.sessions.sessions.execution.getExecutionSnapshot(input.sessionId);
     if (!session) return undefined;
@@ -1577,18 +1592,26 @@ async function resolveStructurerHelperModel<TAgent extends AgentExecutionSnapsho
     });
     const llm = await options.preparation.resolveModel({
       sessionId: input.sessionId,
-      turnId: `${input.sessionId}:context-structurer`,
+      turnId: `${input.sessionId}:${purpose}`,
       agentConfig,
     });
     return {
       model: llm.model,
       ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
       ...(llm.headers ? { headers: llm.headers } : {}),
+      ...(llm.streamFn ? { streamFn: llm.streamFn } : {}),
     };
   } catch (error) {
     options.product.runner.logger?.warn?.(
-      { sessionId: input.sessionId, modelSpec: input.modelSpec, error: describeError(error) },
-      'context-structurer failed to resolve helper model override; falling back to main model',
+      {
+        sessionId: input.sessionId,
+        modelSpec: input.modelSpec,
+        purpose,
+        error: describeError(error),
+      },
+      purpose === 'thinker-advisor'
+        ? 'thinker-advisor failed to resolve model override; skipping review'
+        : 'context-structurer failed to resolve helper model override; falling back to main model',
     );
     return undefined;
   }

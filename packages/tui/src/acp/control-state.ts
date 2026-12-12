@@ -44,6 +44,8 @@ export const ACP_CONFIG_WORKER_COMPACTION = 'workerCompaction';
 export const ACP_CONFIG_THINKER_COMPACTION = 'thinkerCompaction';
 export const ACP_CONFIG_THINKER_MODEL = 'thinkerModel';
 export const ACP_CONFIG_THINKER_EFFORT = 'thinkerEffort';
+export const ACP_CONFIG_THINKER_ADVISOR_MODEL = 'thinkerAdvisorModel';
+export const ACP_CONFIG_THINKER_ADVISOR_EFFORT = 'thinkerAdvisorEffort';
 export const ACP_CONFIG_ADVISOR_MODE = 'advisorMode';
 export const ACP_CONFIG_ADVISOR_SOURCE = 'advisorSource';
 export const ACP_CONFIG_ADVISOR_MODEL = 'advisorModel';
@@ -187,6 +189,8 @@ export function configOptions(
   options.push(thinkerCompactionOption(strategy?.thinkerCompaction));
   options.push(thinkerModelOption(strategy?.thinkerModel, entries));
   options.push(thinkerEffortOption(strategy?.thinkerEffort));
+  options.push(thinkerAdvisorModelOption(strategy?.thinkerAdvisorModel, entries));
+  options.push(thinkerAdvisorEffortOption(strategy?.thinkerAdvisorEffort));
   options.push(advisorModeOption(strategy?.advisorMode));
   options.push(advisorSourceOption(strategy?.advisorSource));
   options.push(advisorModelOption(strategy?.advisorModel, entries));
@@ -428,6 +432,57 @@ function thinkerEffortOption(thinkerEffort: string | undefined): acp.SessionConf
     id: ACP_CONFIG_THINKER_EFFORT,
     name: 'Thinker effort',
     description: 'Reasoning effort used by the companion Thinker in this session',
+    currentValue: current,
+    options: ACP_THINKER_EFFORT_LEVELS.map((effort) => ({
+      value: effort,
+      name: labelEffort(effort),
+    })),
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function thinkerAdvisorModelOption(
+  thinkerAdvisorModel: string | undefined,
+  entries: readonly AcpModelCatalogEntry[],
+): acp.SessionConfigOption {
+  const normalized = thinkerAdvisorModel?.trim();
+  const lower = normalized?.toLowerCase();
+  const current =
+    normalized && normalized.length > 0 && lower !== 'none'
+      ? lower === 'off'
+        ? 'off'
+        : normalized
+      : 'off';
+  const modelOptions = uniqueBaseModelOptions(entries);
+  const options: Array<{ value: string; name: string }> = [
+    { value: 'off', name: 'Off' },
+    ...modelOptions,
+  ];
+  if (current !== 'off' && !options.some((opt) => opt.value === current)) {
+    options.push({ value: current, name: current });
+  }
+  return {
+    type: 'select',
+    id: ACP_CONFIG_THINKER_ADVISOR_MODEL,
+    name: 'Thinker advisor model',
+    description: 'Model reviewing companion Thinker plans and turn folds in this session, or off',
+    currentValue: current,
+    options,
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function thinkerAdvisorEffortOption(
+  thinkerAdvisorEffort: string | undefined,
+): acp.SessionConfigOption {
+  const normalized = thinkerAdvisorEffort?.trim().toLowerCase();
+  const current =
+    ACP_THINKER_EFFORT_LEVELS.find((level) => level === normalized) ?? 'medium';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_THINKER_ADVISOR_EFFORT,
+    name: 'Thinker advisor effort',
+    description: 'Reasoning effort used by the Thinker Advisor reviewer in this session',
     currentValue: current,
     options: ACP_THINKER_EFFORT_LEVELS.map((effort) => ({
       value: effort,

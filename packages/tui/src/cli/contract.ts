@@ -63,6 +63,12 @@ export const THINKER_MODEL_OPTION_DESCRIPTION =
 export const THINKER_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the companion Thinker (minimal, low, medium, high, xhigh, or max)';
 
+export const THINKER_ADVISOR_OPTION_DESCRIPTION =
+  'optional advisor model reviewing companion Thinker plans and turn folds (provider/model or off)';
+
+export const THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION =
+  'reasoning effort for the Thinker Advisor (minimal, low, medium, high, xhigh, or max)';
+
 export const ADVISOR_MODE_OPTION_DESCRIPTION =
   'advisor mode for this Session: off, tool, or proactive';
 
@@ -121,6 +127,23 @@ export function parseThinkerModelCliOption(value: string): string {
   return trimmed;
 }
 
+export function parseThinkerAdvisorCliOption(value: string): string {
+  const trimmed = value.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'off' || lower === 'none') return 'off';
+  const slash = trimmed.indexOf('/');
+  if (slash < 1 || slash === trimmed.length - 1 || /\s/.test(trimmed)) {
+    throw new InvalidArgumentError('--thinker-advisor must use provider/model or off');
+  }
+  const modelId = trimmed.slice(slash + 1);
+  if (modelId.includes('#')) {
+    throw new InvalidArgumentError(
+      '--thinker-advisor does not take a #variant; use provider/model or off',
+    );
+  }
+  return trimmed;
+}
+
 export function parseStrategyEffortCliOption(value: string, flag = 'effort'): StrategyEffortCliValue {
   const v = value.trim().toLowerCase();
   const match = STRATEGY_EFFORT_CLI_VALUES.find((candidate) => candidate === v);
@@ -167,6 +190,8 @@ export interface RawContextStrategyCliOptions {
   readonly thinkerCompaction?: ContextCompressionStrategyId | string;
   readonly thinkerModel?: string;
   readonly thinkerEffort?: string;
+  readonly thinkerAdvisor?: string;
+  readonly thinkerAdvisorEffort?: string;
   readonly advisor?: string;
   readonly advisorMode?: AdvisorSessionMode | string;
   readonly advisorEffort?: string;
@@ -199,6 +224,18 @@ export function applyExtendedContextStrategyCliOptions(
       new Option('--thinker-effort <level>', THINKER_EFFORT_OPTION_DESCRIPTION).argParser((value) =>
         parseStrategyEffortCliOption(value, 'thinker-effort'),
       ),
+    )
+    .addOption(
+      new Option(
+        '--thinker-advisor <provider/model|off>',
+        THINKER_ADVISOR_OPTION_DESCRIPTION,
+      ).argParser(parseThinkerAdvisorCliOption),
+    )
+    .addOption(
+      new Option(
+        '--thinker-advisor-effort <level>',
+        THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION,
+      ).argParser((value) => parseStrategyEffortCliOption(value, 'thinker-advisor-effort')),
     );
   if (options.includeAdvisor) {
     command.addOption(
@@ -242,6 +279,8 @@ export function buildContextStrategyPayloadFromCli(
     thinkerCompaction?: ContextCompressionStrategyId;
     thinkerModel?: string;
     thinkerEffort?: string;
+    thinkerAdvisorModel?: string;
+    thinkerAdvisorEffort?: string;
     advisorMode?: AdvisorSessionMode;
     advisorModel?: string;
     advisorEffort?: string;
@@ -266,6 +305,15 @@ export function buildContextStrategyPayloadFromCli(
   }
   if (raw.thinkerEffort !== undefined) {
     payload.thinkerEffort = parseStrategyEffortCliOption(raw.thinkerEffort, 'thinker-effort');
+  }
+  if (raw.thinkerAdvisor !== undefined) {
+    payload.thinkerAdvisorModel = parseThinkerAdvisorCliOption(raw.thinkerAdvisor);
+  }
+  if (raw.thinkerAdvisorEffort !== undefined) {
+    payload.thinkerAdvisorEffort = parseStrategyEffortCliOption(
+      raw.thinkerAdvisorEffort,
+      'thinker-advisor-effort',
+    );
   }
   if (raw.advisor !== undefined) {
     const parsedAdvisor = parseAdvisorOverride(raw.advisor);
@@ -316,6 +364,8 @@ export function hasExtendedContextStrategyFields(
     payload.thinkerCompaction !== undefined ||
     payload.thinkerModel !== undefined ||
     payload.thinkerEffort !== undefined ||
+    payload.thinkerAdvisorModel !== undefined ||
+    payload.thinkerAdvisorEffort !== undefined ||
     payload.advisorMode !== undefined ||
     payload.advisorModel !== undefined ||
     payload.advisorEffort !== undefined ||

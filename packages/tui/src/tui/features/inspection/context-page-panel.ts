@@ -624,6 +624,16 @@ export class TuiContextPagePanel implements Component, Focusable {
       'Same as Worker';
     const effortLabel =
       s?.effort ?? strategy.thinkerEffort ?? this.extras.selectedThinker?.effort ?? 'default';
+    const rawThinkerAdvisor = strategy.thinkerAdvisorModel?.trim();
+    const thinkerAdvisorLower = rawThinkerAdvisor?.toLowerCase();
+    const thinkerAdvisorEnabled =
+      Boolean(rawThinkerAdvisor) &&
+      thinkerAdvisorLower !== 'off' &&
+      thinkerAdvisorLower !== 'none';
+    const thinkerAdvisorEffort = strategy.thinkerAdvisorEffort?.trim() || 'medium';
+    const thinkerAdvisorLabel = thinkerAdvisorEnabled
+      ? `${safeInline(rawThinkerAdvisor!)} (${safeInline(thinkerAdvisorEffort)})`
+      : 'off';
     const protocolLabel =
       s?.toolProtocol ?? (preset === 'raw' ? 'none (raw mode)' : 'unified_f3');
 
@@ -633,6 +643,11 @@ export class TuiContextPagePanel implements Component, Focusable {
       keyValueRow('Preset', preset, COLOR_THINKER),
       keyValueRow('Stages', stages, stages === 'off' ? colors.muted : colors.signal),
       keyValueRow('Model', `${safeInline(modelLabel)} (${safeInline(effortLabel)})`),
+      keyValueRow(
+        'Thinker Advisor',
+        thinkerAdvisorLabel,
+        thinkerAdvisorEnabled ? colors.warning : colors.muted,
+      ),
       keyValueRow('Tool protocol', safeInline(protocolLabel)),
       keyValueRow('Companion session', s ? safeInline(s.sessionId) : 'not started yet'),
     ];

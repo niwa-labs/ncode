@@ -9,6 +9,7 @@ import type { PiBeforeLlmCallHook, PiBeforeLlmCallHookInput } from '@mavis/agent
 
 import {
   ContextStructurerSessionManager,
+  THINKER_ADVISOR_SYSTEM_PROMPT,
   UNIFIED_COMPANION_SYSTEM_PROMPT,
   buildRewrittenMessages,
   createContextStructurerExtension,
@@ -2774,6 +2775,8 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       thinkerCompaction: 'wire_verbatim',
       thinkerModel: 'same',
       thinkerEffort: 'medium',
+      thinkerAdvisorModel: 'minimax/MiniMax-M4',
+      thinkerAdvisorEffort: 'high',
       advisorMode: 'proactive',
       advisorModel: 'minimax/MiniMax-M4',
       advisorEffort: 'medium',
@@ -2790,6 +2793,8 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       thinkerCompaction: 'wire_verbatim',
       thinkerModel: 'same',
       thinkerEffort: 'medium',
+      thinkerAdvisorModel: 'minimax/MiniMax-M4',
+      thinkerAdvisorEffort: 'high',
       advisorMode: 'proactive',
       advisorModel: 'minimax/MiniMax-M4',
       advisorEffort: 'medium',
@@ -3341,5 +3346,539 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
 
     manager.clearSession('sess-raw-stream');
     expect(manager.getRawStreamForAdvisor('sess-raw-stream')).toBeUndefined();
+  });
+
+  it('resolveContextStructurerConfig resolves thinkerAdvisorModel/Effort from sessionOverride -> env and treats off/none as disabled', () => {
+    // 1. Default: no advisor model, effort defaults to 'medium'.
+    const defaults = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {});
+    expect(defaults.thinkerAdvisorModel).toBeUndefined();
+    expect(defaults.thinkerAdvisorEffort).toBe('medium');
+
+    // 2. Env fallback when no session override is provided.
+    const fromEnv = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'graph',
+      NCODE_THINKER_ADVISOR_MODEL: 'minimax/MiniMax-M4',
+      NCODE_THINKER_ADVISOR_EFFORT: 'high',
+    });
+    expect(fromEnv.thinkerAdvisorModel).toBe('minimax/MiniMax-M4');
+    expect(fromEnv.thinkerAdvisorEffort).toBe('high');
+
+    // 3. Env 'none' / 'off' resolves to undefined.
+    const envNone = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_THINKER_ADVISOR_MODEL: 'none',
+    });
+    expect(envNone.thinkerAdvisorModel).toBeUndefined();
+
+    // 4. Session override 'off' overrides env model cleanly!
+    const sessionOff = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      {
+        NCODE_THINKER_ADVISOR_MODEL: 'minimax/MiniMax-M4',
+        NCODE_THINKER_ADVISOR_EFFORT: 'high',
+      },
+      undefined,
+      {
+        thinkerAdvisorModel: 'off',
+        thinkerAdvisorEffort: 'low',
+      },
+    );
+    expect(sessionOff.thinkerAdvisorModel).toBeUndefined();
+    expect(sessionOff.thinkerAdvisorEffort).toBe('low');
+
+    // 5. Session override explicit model + effort wins over env.
+    const sessionExplicit = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      {
+        NCODE_THINKER_ADVISOR_MODEL: 'openai/gpt-5',
+        NCODE_THINKER_ADVISOR_EFFORT: 'low',
+      },
+      undefined,
+      {
+        thinkerAdvisorModel: 'minimax/MiniMax-M4',
+        thinkerAdvisorEffort: 'xhigh',
+      },
+    );
+    expect(sessionExplicit.thinkerAdvisorModel).toBe('minimax/MiniMax-M4');
+    expect(sessionExplicit.thinkerAdvisorEffort).toBe('xhigh');
+  });
+
+  it('thinkerAdvisor returning NO_CONCERNS performs zero refinement call and records thinker_advisor usage', async () => {
+    const dir = createTempDir();
+    const usageEvents: StructurerUsageEvent[] = [];
+    const manager = new ContextStructurerSessionManager({
+      stateDir: dir,
+      onUsage: (ev) => usageEvents.push(ev),
+    });
+
+    let thinkerCalls = 0;
+    const thinkerStreamFn = (model: Model<Api>) => {
+      thinkerCalls += 1;
+      const isBootstrap = thinkerCalls === 1;
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: `tc_no_concerns_${thinkerCalls}`,
+            name: isBootstrap ? 'patch_work_state' : 'fold_turn',
+            arguments: isBootstrap
+              ? {
+                  mode: 'patch',
+                  request_summary: 'Fix parser edge case',
+                  stages: [
+                    {
+                      id: 'ST1',
+                      title: 'Inspect parser.ts',
+                      status: 'in_progress',
+                      progress_pct: 0,
+                      steps: [{ id: 'ST1.1', title: 'Read parser.ts', done: false }],
+                    },
+                  ],
+                  out_of_scope: ['Touch lexer.ts'],
+                }
+              : {
+                  turn_index: 1,
+                  title: 'Fixed parser edge case',
+                  status: 'done',
+                  goal: 'Fix parser.ts escape handling',
+                  verified_facts: ['parser.ts:42 escaped quote bug confirmed'],
+                  files_touched: ['src/parser.ts'],
+                  edits_applied: ['src/parser.ts:42 handled escaped quote'],
+                  decisions_and_constraints: ['Keep streaming API compatible'],
+                  do_not_repeat: [],
+                  open_next: ['Run parser tests'],
+                  must_keep_steps: ['S01'],
+                },
+          },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 1_000,
+          output: 200,
+          cacheRead: 50,
+          cacheWrite: 20,
+          totalTokens: 1_270,
+          cost: { input: 0.001, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+        },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    const advisorInputs: Array<{ systemPrompt: string; reasoning: unknown }> = [];
+    const advisorStreamFn = (
+      model: Model<Api>,
+      context: { systemPrompt?: string; messages: Array<{ role?: string; content?: unknown }> },
+      options?: { reasoning?: unknown },
+    ) => {
+      const firstSys = context.messages[0]?.role === 'system' ? context.messages[0] : undefined;
+      const systemPrompt =
+        context.systemPrompt ?? (typeof firstSys?.content === 'string' ? firstSys.content : '');
+      advisorInputs.push({ systemPrompt, reasoning: options?.reasoning });
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: '  no_concerns  ' }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 650,
+          output: 8,
+          cacheRead: 120,
+          cacheWrite: 30,
+          totalTokens: 848,
+          reasoning: 40,
+          cost: { input: 0.002, output: 0.0005, cacheRead: 0, cacheWrite: 0, total: 0.0025 },
+        } as AssistantMessage['usage'],
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    const config = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      { NCODE_CONTEXT_MODE: 'graph', NCODE_STAGES: 'steer' },
+      undefined,
+      { thinkerAdvisorModel: 'minimax/MiniMax-M4', thinkerAdvisorEffort: 'medium' },
+    );
+
+    const thinkerAdvisorLlm = {
+      model: fakeModel('MiniMax-M4'),
+      streamFn: advisorStreamFn as never,
+    };
+
+    // 1. Bootstrap stage plan -> 1 Thinker call + 1 Advisor NO_CONCERNS -> 0 refinement call!
+    const boot = await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-ta-ok',
+      config,
+      originalPrompt: 'Fix parser edge case',
+      userPrompts: ['Fix parser edge case'],
+      firstUserEntryId: 'u1',
+      userMessageCount: 1,
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: thinkerStreamFn as never },
+      thinkerAdvisorLlm,
+    });
+    expect(thinkerCalls).toBe(1);
+    expect(advisorInputs).toHaveLength(1);
+    expect(advisorInputs[0]?.systemPrompt).toBe(THINKER_ADVISOR_SYSTEM_PROMPT);
+    expect(advisorInputs[0]?.reasoning).toBe('medium');
+    expect(boot.state.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'toolResult']);
+
+    // 2. Flush fold_turn -> 1 Thinker call + 1 Advisor NO_CONCERNS -> 0 refinement call!
+    const flushed = await manager.flushDelta({
+      mainSessionId: 'sess-ta-ok',
+      config,
+      originalPrompt: 'Fix parser edge case',
+      userPrompts: ['Fix parser edge case'],
+      turnIndex: 1,
+      deltaText: '### S01 | tool=edit | err=false\nEdited src/parser.ts:42',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 4,
+      snapshotEntryId: 'e4',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: thinkerStreamFn as never },
+      thinkerAdvisorLlm,
+    });
+    expect(thinkerCalls).toBe(2);
+    expect(advisorInputs).toHaveLength(2);
+    expect(flushed.state.turnBlocks?.[0]?.title).toBe('Fixed parser edge case');
+
+    // Usage sink recorded BOTH Thinker calls AND BOTH thinker_advisor calls with exact metadata!
+    const advisorUsage = usageEvents.filter((e) => e.source === 'advisor');
+    expect(advisorUsage).toHaveLength(2);
+    for (const ev of advisorUsage) {
+      expect(ev.source).toBe('advisor');
+      expect(ev.label).toBe('thinker_advisor');
+      expect(ev.model).toBe('minimax/MiniMax-M4');
+      expect(ev.inputTokens).toBe(650);
+      expect(ev.outputTokens).toBe(8);
+      expect(ev.reasoningTokens).toBe(40);
+      expect(ev.cacheReadTokens).toBe(120);
+      expect(ev.cacheWriteTokens).toBe(30);
+      expect(ev.totalTokens).toBe(848);
+      expect(ev.costUsd).toBeCloseTo(0.0025, 6);
+    }
+
+    // 3. Noop empty stage plan (`subtasks.length === 0`) skips Thinker Advisor completely!
+    let noopThinkerCalls = 0;
+    const noopStream = (model: Model<Api>) => {
+      noopThinkerCalls += 1;
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'tc_noop',
+            name: 'patch_work_state',
+            arguments: { mode: 'noop' },
+          },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 200, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 220, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+    await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-ta-noop',
+      config,
+      originalPrompt: 'hi',
+      firstUserEntryId: 'u1',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: noopStream as never },
+      thinkerAdvisorLlm,
+    });
+    expect(noopThinkerCalls).toBe(1);
+    expect(advisorInputs).toHaveLength(2); // advisor NOT invoked for empty plan!
+  });
+
+  it('thinkerAdvisor substantive critique triggers 1 refinement call, updates folded block & guidance, preserves paired toolCall/toolResult history, and records thinker_advisor usage', async () => {
+    const dir = createTempDir();
+    const usageEvents: StructurerUsageEvent[] = [];
+    const manager = new ContextStructurerSessionManager({
+      stateDir: dir,
+      onUsage: (ev) => usageEvents.push(ev),
+    });
+
+    const thinkerCapturedMessages: Message[][] = [];
+    let thinkerCallIdx = 0;
+    const thinkerResponses = [
+      // Initial fold_turn: dropped error line & gave misleading stage_transition
+      {
+        turn_index: 1,
+        title: 'Patched retry logic',
+        status: 'done',
+        goal: 'Fix retry cap in auth.ts',
+        verified_facts: ['Edited auth.ts'],
+        files_touched: ['src/auth.ts'],
+        edits_applied: ['Updated retry constant'],
+        decisions_and_constraints: ['Keep backoff exponential'],
+        do_not_repeat: [],
+        open_next: ['Done'],
+        must_keep_steps: ['S01'],
+        stage_transition: 'All done — finish up.',
+      },
+      // Refined fold_turn after M4 advisor critique: restores exact path/line/error and fixes guidance
+      {
+        turn_index: 1,
+        title: 'Patched retry logic (test still failing)',
+        status: 'in_progress',
+        goal: 'Fix retry cap in src/auth.ts without breaking 429 handling',
+        verified_facts: [
+          'src/auth.ts:42 MAX_RETRIES changed from 3 to 2',
+          'test/auth.test.ts:88 failed with AssertionError on HTTP 429 Retry-After',
+        ],
+        files_touched: ['src/auth.ts', 'test/auth.test.ts'],
+        edits_applied: ['src/auth.ts:42 set MAX_RETRIES = 2'],
+        decisions_and_constraints: ['Keep exponential backoff and preserve HTTP 429 Retry-After'],
+        do_not_repeat: [],
+        open_next: ['Fix HTTP 429 handling in src/auth.ts:55 and re-run test/auth.test.ts:88'],
+        must_keep_steps: ['S01', 'S02'],
+        stage_transition: 'Do NOT finish yet — fix failing test/auth.test.ts:88 for HTTP 429 Retry-After.',
+      },
+    ];
+
+    const thinkerStreamFn = (
+      model: Model<Api>,
+      context: { messages: Message[] },
+    ) => {
+      thinkerCapturedMessages.push([...context.messages]);
+      const payload = thinkerResponses[Math.min(thinkerCallIdx, thinkerResponses.length - 1)]!;
+      thinkerCallIdx += 1;
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: `tc_fold_${thinkerCallIdx}`,
+            name: 'fold_turn',
+            arguments: payload as never,
+          },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 1_200,
+          output: 260,
+          cacheRead: 400,
+          cacheWrite: 0,
+          totalTokens: 1_860,
+          cost: { input: 0.001, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+        },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    const critique =
+      '1. Dropped failing test `test/auth.test.ts:88` (AssertionError on HTTP 429 Retry-After) from verified_facts and must_keep_steps (`S02`).\n' +
+      '2. Marked turn `done` and set misleading `stage_transition` despite failing test — set status `in_progress` and direct Worker to fix HTTP 429 handling in `src/auth.ts:55`.';
+    let advisorCalls = 0;
+    const advisorStreamFn = (model: Model<Api>) => {
+      advisorCalls += 1;
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: critique }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 1_400,
+          output: 95,
+          cacheRead: 200,
+          cacheWrite: 50,
+          totalTokens: 1_825,
+          reasoning: 80,
+          cost: { input: 0.004, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.006 },
+        } as AssistantMessage['usage'],
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    const config = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      { NCODE_CONTEXT_MODE: 'graph', NCODE_STAGES: 'steer' },
+      undefined,
+      { thinkerAdvisorModel: 'minimax/MiniMax-M4', thinkerAdvisorEffort: 'medium' },
+    );
+
+    const flushed = await manager.flushDelta({
+      mainSessionId: 'sess-ta-refine',
+      config,
+      originalPrompt: 'Fix retry cap in src/auth.ts',
+      userPrompts: ['Fix retry cap in src/auth.ts'],
+      turnIndex: 1,
+      deltaText:
+        '### S01 | tool=edit | err=false\nsrc/auth.ts:42 MAX_RETRIES = 2\n\n' +
+        '### S02 | tool=bash | err=true\nFAIL test/auth.test.ts:88 AssertionError on HTTP 429 Retry-After',
+      deltaStepRange: ['S01', 'S02'],
+      snapshotMessageCount: 5,
+      snapshotEntryId: 'e5',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: thinkerStreamFn as never },
+      thinkerAdvisorLlm: { model: fakeModel('MiniMax-M4'), streamFn: advisorStreamFn as never },
+    });
+
+    // Exactly 1 advisor call and 2 Thinker calls (1 initial + 1 refinement)!
+    expect(advisorCalls).toBe(1);
+    expect(thinkerCallIdx).toBe(2);
+
+    // Refinement prompt carried <thinker-advisor-review> wrapped user message after the initial paired tool turn!
+    const refineMessages = thinkerCapturedMessages[1] ?? [];
+    const lastRefineUser = refineMessages[refineMessages.length - 1];
+    expect(lastRefineUser?.role).toBe('user');
+    expect(String(lastRefineUser?.content)).toBe(
+      `<thinker-advisor-review>\n${critique}\n</thinker-advisor-review>\nApply only the valid concrete corrections above and emit the updated payload.`,
+    );
+
+    // Worker receives the M4-audited folded block & stageGuidance!
+    expect(flushed.state.turnBlocks?.[0]?.status).toBe('in_progress');
+    expect(flushed.state.turnBlocks?.[0]?.verifiedFacts).toContain(
+      'test/auth.test.ts:88 failed with AssertionError on HTTP 429 Retry-After',
+    );
+    expect(flushed.state.turnBlocks?.[0]?.openNext).toContain(
+      'Fix HTTP 429 handling in src/auth.ts:55 and re-run test/auth.test.ts:88',
+    );
+    expect(flushed.state.stageGuidance).toBe(
+      'Do NOT finish yet — fix failing test/auth.test.ts:88 for HTTP 429 Retry-After.',
+    );
+    expect(flushed.state.mustKeepSteps).toEqual(['S01', 'S02']);
+
+    // Paired toolCall / toolResult history is strictly preserved (and survives disk reload)!
+    expect(flushed.state.messages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'toolResult',
+      'user',
+      'assistant',
+      'toolResult',
+    ]);
+    const reloaded = await new ContextStructurerSessionManager({ stateDir: dir }).load(
+      'sess-ta-refine',
+    );
+    expect(reloaded?.messages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'toolResult',
+      'user',
+      'assistant',
+      'toolResult',
+    ]);
+    const a1 = reloaded?.messages[1] as AssistantMessage;
+    const r1 = reloaded?.messages[2] as unknown as Record<string, unknown>;
+    const a2 = reloaded?.messages[4] as AssistantMessage;
+    const r2 = reloaded?.messages[5] as unknown as Record<string, unknown>;
+    expect(a1.content[0]?.type).toBe('toolCall');
+    expect(r1.toolCallId).toBe((a1.content[0] as { id: string }).id);
+    expect(a2.content[0]?.type).toBe('toolCall');
+    expect(r2.toolCallId).toBe((a2.content[0] as { id: string }).id);
+
+    // Usage records: initial Thinker + thinker_advisor + refined Thinker!
+    expect(usageEvents.map((e) => `${e.source}:${e.label}:${e.model}`)).toEqual([
+      'thinker:thinker:minimax/MiniMax-M3.1-Flash',
+      'advisor:thinker_advisor:minimax/MiniMax-M4',
+      'thinker:thinker:minimax/MiniMax-M3.1-Flash',
+    ]);
+    const advisorEvent = usageEvents[1]!;
+    expect(advisorEvent.inputTokens).toBe(1_400);
+    expect(advisorEvent.outputTokens).toBe(95);
+    expect(advisorEvent.reasoningTokens).toBe(80);
+    expect(advisorEvent.cacheReadTokens).toBe(200);
+    expect(advisorEvent.cacheWriteTokens).toBe(50);
+    expect(advisorEvent.totalTokens).toBe(1_825);
+    expect(advisorEvent.costUsd).toBeCloseTo(0.006, 6);
+  });
+
+  it('thinkerAdvisor error falls back gracefully to original Thinker output without breaking the turn', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+
+    let thinkerCalls = 0;
+    const thinkerStreamFn = (model: Model<Api>) => {
+      thinkerCalls += 1;
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'tc_err_fallback',
+            name: 'fold_turn',
+            arguments: {
+              turn_index: 1,
+              title: 'Original folded turn',
+              status: 'in_progress',
+              goal: 'Keep going on advisor failure',
+              verified_facts: ['fact 1'],
+              files_touched: ['a.ts'],
+              edits_applied: [],
+              decisions_and_constraints: [],
+              do_not_repeat: [],
+              open_next: ['step 2'],
+              must_keep_steps: [],
+            },
+          },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 600, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    const failingAdvisorStreamFn = () => {
+      throw new Error('upstream advisor timeout');
+    };
+
+    const config = resolveContextStructurerConfig(
+      'MiniMax-M3.1-Flash',
+      { NCODE_CONTEXT_MODE: 'graph' },
+      undefined,
+      { thinkerAdvisorModel: 'minimax/MiniMax-M4' },
+    );
+
+    const flushed = await manager.flushDelta({
+      mainSessionId: 'sess-ta-err',
+      config,
+      originalPrompt: 'Keep going',
+      turnIndex: 1,
+      deltaText: '### S01 | tool=read | err=false\ncontent',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 2,
+      snapshotEntryId: 'e2',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: thinkerStreamFn as never },
+      thinkerAdvisorLlm: { model: fakeModel('MiniMax-M4'), streamFn: failingAdvisorStreamFn as never },
+    });
+
+    expect(thinkerCalls).toBe(1);
+    expect(flushed.state.turnBlocks?.[0]?.title).toBe('Original folded turn');
   });
 });

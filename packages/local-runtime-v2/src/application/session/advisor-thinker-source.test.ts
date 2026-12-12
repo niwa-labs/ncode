@@ -208,8 +208,9 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     expect(autoSerialized).toContain('Thinker Working State (flush #1)');
     expect(autoSerialized).toContain('tc_adv');
     expect(autoSerialized).not.toContain('short summary omitting stacktrace');
-    // Leading structured state header is wrapped in <system-reminder> so advisor-transcript keeps u1 as task head!
-    expect(String((autoMessages[0] as unknown as Record<string, unknown>).content)).toContain(
+    // Mutable structured state summary is placed at the TAIL (not index 0) so u1 + raw prefix stay KV-cache stable!
+    expect(autoMessages[0]).toBe(u1);
+    expect(String((autoMessages[autoMessages.length - 1] as unknown as Record<string, unknown>).content)).toContain(
       '<system-reminder>',
     );
 

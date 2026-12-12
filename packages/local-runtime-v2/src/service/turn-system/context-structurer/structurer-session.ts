@@ -68,6 +68,16 @@ const UNIFIED_PATCH_MAX_TOKENS = 8_000;
 const UNIFIED_FOLD_MAX_TOKENS = 16_000;
 const LEGACY_STAGE_MAX_TOKENS = 6_000;
 const LEGACY_FLUSH_MAX_TOKENS = 12_000;
+const THINKER_ADVISOR_MAX_TOKENS = 4_096;
+
+export const THINKER_ADVISOR_SYSTEM_PROMPT =
+  "You are a stronger reviewer model auditing the Companion Thinker's stage plan or folded turn block against the raw Worker evidence.\n\n" +
+  'Reply with exact NO_CONCERNS and nothing else unless at least one of these holds:\n' +
+  '1. The Thinker dropped a load-bearing user constraint, exact file path, symbol name, line number, error/stacktrace, or edit applied from the raw Worker evidence.\n' +
+  '2. The Thinker misattributed a file path, symbol, line number, or behavior not supported by the raw evidence.\n' +
+  '3. The Thinker marked an unverified stage or step as `done` (or `100%`) despite missing verification or contradicting evidence.\n' +
+  '4. The Thinker emitted misleading or harmful `stage_guidance` / `stage_transition` or `open_next` that would steer the Worker off track.\n\n' +
+  'When raising a concern, respond in under 200 words with only the concrete corrections to apply now (quote exact file paths, symbols, constraints, or stage IDs). Do not restate the task or praise correct parts.';
 
 export interface FoldedTurnBlock {
   readonly turnIndex: number;
@@ -97,6 +107,8 @@ export interface ThinkerRawStreamSnapshot {
 export interface StructurerUsageEvent {
   readonly mainSessionId: string;
   readonly structurerSessionId: string;
+  readonly source?: 'thinker' | 'advisor';
+  readonly label?: string;
   readonly phase: string;
   readonly model: string;
   readonly inputTokens: number;
@@ -104,6 +116,7 @@ export interface StructurerUsageEvent {
   readonly reasoningTokens: number;
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
+  readonly totalTokens?: number;
   readonly costUsd: number;
 }
 
@@ -221,6 +234,7 @@ export interface StructurerBootstrapInput {
   readonly snapshotEntryId?: string;
   readonly snapshotMessageCount?: number;
   readonly llm: StructurerLlmCallEnv;
+  readonly thinkerAdvisorLlm?: StructurerLlmCallEnv;
 }
 
 export interface StructurerStageUpdateInput {
@@ -251,6 +265,18 @@ export interface StructurerFlushInput {
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
   readonly llm: StructurerLlmCallEnv;
+  readonly thinkerAdvisorLlm?: StructurerLlmCallEnv;
+}
+
+interface StructurerCallResult {
+  readonly assistant: AssistantMessage;
+  readonly parsed: Record<string, unknown>;
+  readonly nextMessages: Message[];
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly lastTurnUsedTokens: number;
+  readonly systemTokens: number;
+  readonly toolsTokens: number;
 }
 
 export interface StructurerFlushResult {
@@ -666,6 +692,21 @@ function readUsageCost(usage: AssistantMessage['usage'] | undefined): number {
   return typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : 0;
 }
 
+function isThinkerAdvisorNoConcerns(text: string): boolean {
+  const cleaned = text.trim().replace(/^[*_`\s]+|[*_`.!\s]+$/gu, '');
+  return cleaned.length === 0 || cleaned.toUpperCase() === 'NO_CONCERNS';
+}
+
+function clipTextForThinkerAdvisor(text: string, contextWindowTokens: number): string {
+  const budgetChars = Math.max(
+    24_000,
+    Math.floor(Math.max(16_000, contextWindowTokens) * 0.65 * 3.8),
+  );
+  if (text.length <= budgetChars) return text;
+  const half = Math.floor(budgetChars / 2);
+  return `${text.slice(0, half)}\n\n[... truncated ${text.length - budgetChars} chars for reviewer budget ...]\n\n${text.slice(-half)}`;
+}
+
 function buildAnchorAssistantMessage(model: Model<Api>, ackText: string): AssistantMessage {
   return {
     role: 'assistant',
@@ -832,6 +873,8 @@ export class ContextStructurerSessionManager {
   private emitUsageFromAssistant(params: {
     readonly mainSessionId: string;
     readonly structurerSessionId: string;
+    readonly source?: 'thinker' | 'advisor';
+    readonly label?: string;
     readonly phase: string;
     readonly model: Model<Api>;
     readonly assistant: AssistantMessage;
@@ -844,15 +887,32 @@ export class ContextStructurerSessionManager {
     const reasoningTokens = readUsageCount(Reflect.get(usage as unknown as object, 'reasoning'));
     const cacheReadTokens = readUsageCount(usage.cacheRead);
     const cacheWriteTokens = readUsageCount(usage.cacheWrite);
+    const explicitTotal = readUsageCount(usage.totalTokens);
+    const totalTokens =
+      explicitTotal > 0
+        ? explicitTotal
+        : inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens;
+    const costUsd = readUsageCost(usage);
     if (
-      inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens === 0
+      inputTokens +
+        outputTokens +
+        reasoningTokens +
+        cacheReadTokens +
+        cacheWriteTokens +
+        totalTokens ===
+        0 &&
+      costUsd === 0
     ) {
       return;
     }
+    const source = params.source ?? 'thinker';
+    const label = params.label ?? (source === 'advisor' ? 'thinker_advisor' : 'thinker');
     try {
       this.onUsage({
         mainSessionId: params.mainSessionId,
         structurerSessionId: params.structurerSessionId,
+        source,
+        label,
         phase: params.phase,
         model: `${params.model.provider}/${params.model.id}`,
         inputTokens,
@@ -860,7 +920,8 @@ export class ContextStructurerSessionManager {
         reasoningTokens,
         cacheReadTokens,
         cacheWriteTokens,
-        costUsd: readUsageCost(usage),
+        totalTokens,
+        costUsd,
       });
     } catch {
       // Usage attribution is best-effort and never interrupts Thinker execution.
@@ -959,16 +1020,7 @@ export class ContextStructurerSessionManager {
     readonly maxTokens: number;
     readonly effort: StructurerEffort;
     readonly persistPairedToolCalls: boolean;
-  }): Promise<{
-    readonly assistant: AssistantMessage;
-    readonly parsed: Record<string, unknown>;
-    readonly nextMessages: Message[];
-    readonly inputTokens: number;
-    readonly outputTokens: number;
-    readonly lastTurnUsedTokens: number;
-    readonly systemTokens: number;
-    readonly toolsTokens: number;
-  }> {
+  }): Promise<StructurerCallResult> {
     const callStream = params.llm.streamFn ?? streamSimple;
     const workingMessages: Message[] = [...params.initialMessages];
     let totalInputTokens = 0;
@@ -1118,6 +1170,162 @@ export class ContextStructurerSessionManager {
     }
 
     throw new Error(`context-structurer exhausted schema repair retries for ${params.expectedToolName}`);
+  }
+
+  /**
+   * Optional Thinker Advisor review (`thinker: M3.1 + M4-advisor`):
+   * Audits Thinker's candidate stage plan or folded turn block against the raw Worker evidence.
+   * - Replies `NO_CONCERNS` (or empty / error): returns original Thinker result with zero extra Thinker calls.
+   * - Substantive critique: appends `<thinker-advisor-review>` to Thinker's history and executes
+   *   exactly 1 refinement call via `callStructurerWithSchemaRepair`, preserving paired tool calls.
+   */
+  private async reviewThinkerOutputWithAdvisor(params: {
+    readonly mainSessionId: string;
+    readonly structurerSessionId: string;
+    readonly reviewKind: 'stage_plan' | 'fold_turn';
+    readonly thinkerLlm: StructurerLlmCallEnv;
+    readonly thinkerAdvisorLlm: StructurerLlmCallEnv;
+    readonly thinkerEffort: StructurerEffort;
+    readonly advisorEffort: StructurerEffort;
+    readonly systemPrompt: string;
+    readonly tools: Tool[];
+    readonly expectedToolName: string;
+    readonly maxTokens: number;
+    readonly persistPairedToolCalls: boolean;
+    readonly originalPrompt: string;
+    readonly userPrompts?: readonly string[];
+    readonly rawEvidenceText?: string;
+    readonly candidateResult: StructurerCallResult;
+  }): Promise<StructurerCallResult> {
+    if (params.thinkerAdvisorLlm.signal?.aborted) {
+      return params.candidateResult;
+    }
+
+    const evidenceSections: string[] = [
+      `## Review Target\n${
+        params.reviewKind === 'stage_plan'
+          ? `Stage plan (\`${params.expectedToolName}\`)`
+          : `Folded turn working state (\`${params.expectedToolName}\`)`
+      }`,
+      `## User Request\n${params.originalPrompt}`,
+    ];
+    if (params.userPrompts && params.userPrompts.length > 1) {
+      evidenceSections.push(
+        `## All User Prompts\n${params.userPrompts.map((p, idx) => `${idx + 1}. ${p}`).join('\n')}`,
+      );
+    }
+    if (params.rawEvidenceText && params.rawEvidenceText.trim().length > 0) {
+      const clipped = clipTextForThinkerAdvisor(
+        params.rawEvidenceText.trim(),
+        params.thinkerAdvisorLlm.model.contextWindow || 200_000,
+      );
+      evidenceSections.push(`## Raw Worker Evidence\n${clipped}`);
+    }
+    evidenceSections.push(
+      `## Candidate Thinker Output (\`${params.expectedToolName}\`)\n\`\`\`json\n${JSON.stringify(params.candidateResult.parsed, null, 2)}\n\`\`\``,
+    );
+
+    let advisorText = '';
+    try {
+      const callStream = params.thinkerAdvisorLlm.streamFn ?? streamSimple;
+      const context: Context = {
+        systemPrompt: THINKER_ADVISOR_SYSTEM_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: evidenceSections.join('\n\n'),
+            timestamp: Date.now(),
+          },
+        ],
+        tools: [],
+      };
+      const streamOpts: SimpleStreamOptions = {
+        apiKey: params.thinkerAdvisorLlm.apiKey,
+        headers: params.thinkerAdvisorLlm.headers,
+        maxTokens: THINKER_ADVISOR_MAX_TOKENS,
+        reasoning: mapEffortToReasoning(params.advisorEffort),
+        sessionId: `${params.mainSessionId}:thinker-advisor`,
+        signal: params.thinkerAdvisorLlm.signal,
+        ...(params.thinkerAdvisorLlm.auxiliaryPayloadTransform
+          ? {
+              onPayload: (payload, model) =>
+                params.thinkerAdvisorLlm.auxiliaryPayloadTransform!(payload, model),
+            }
+          : {}),
+      };
+      const normalized = normalizeContext(context);
+      const stream = await callStream(params.thinkerAdvisorLlm.model, normalized, streamOpts);
+      const advisorAssistant = await stream.result();
+      this.emitUsageFromAssistant({
+        mainSessionId: params.mainSessionId,
+        structurerSessionId: params.structurerSessionId,
+        source: 'advisor',
+        label: 'thinker_advisor',
+        phase: `thinker_advisor:${params.reviewKind}`,
+        model: params.thinkerAdvisorLlm.model,
+        assistant: advisorAssistant,
+      });
+      if (advisorAssistant.stopReason === 'error' || advisorAssistant.stopReason === 'aborted') {
+        log.warn('thinker-advisor returned non-terminal stopReason; keeping original Thinker output', {
+          mainSessionId: params.mainSessionId,
+          reviewKind: params.reviewKind,
+          stopReason: advisorAssistant.stopReason,
+        });
+        return params.candidateResult;
+      }
+      advisorText = advisorAssistant.content
+        .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+        .map((part) => part.text)
+        .join('\n')
+        .trim();
+    } catch (error) {
+      log.warn('thinker-advisor review failed; keeping original Thinker output', {
+        mainSessionId: params.mainSessionId,
+        reviewKind: params.reviewKind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return params.candidateResult;
+    }
+
+    if (isThinkerAdvisorNoConcerns(advisorText)) {
+      return params.candidateResult;
+    }
+
+    const reviewUserMsg: Message = {
+      role: 'user',
+      content:
+        `<thinker-advisor-review>\n${advisorText}\n</thinker-advisor-review>\n` +
+        'Apply only the valid concrete corrections above and emit the updated payload.',
+      timestamp: Date.now(),
+    };
+    const workingMessages: Message[] = [...params.candidateResult.nextMessages, reviewUserMsg];
+
+    try {
+      const refined = await this.callStructurerWithSchemaRepair({
+        mainSessionId: params.mainSessionId,
+        structurerSessionId: params.structurerSessionId,
+        llm: params.thinkerLlm,
+        systemPrompt: params.systemPrompt,
+        initialMessages: workingMessages,
+        tools: params.tools,
+        expectedToolName: params.expectedToolName,
+        maxTokens: params.maxTokens,
+        effort: params.thinkerEffort,
+        persistPairedToolCalls: params.persistPairedToolCalls,
+      });
+      return {
+        ...refined,
+        inputTokens: params.candidateResult.inputTokens + refined.inputTokens,
+        outputTokens: params.candidateResult.outputTokens + refined.outputTokens,
+      };
+    } catch (error) {
+      log.warn('thinker refinement after advisor review failed; keeping original Thinker output', {
+        mainSessionId: params.mainSessionId,
+        reviewKind: params.reviewKind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return params.candidateResult;
+    }
   }
 
   /**
@@ -1363,20 +1571,63 @@ export class ContextStructurerSessionManager {
           },
         ];
 
-    const callResult = await this.callStructurerWithSchemaRepair({
+    const bootstrapSystemPrompt = isUnified
+      ? UNIFIED_COMPANION_SYSTEM_PROMPT
+      : INIT_STAGE_PLAN_SPEC.systemPrompt;
+    const bootstrapExpectedToolName = isUnified
+      ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
+      : INIT_STAGE_PLAN_SPEC.toolName;
+    const bootstrapMaxTokens = isUnified ? UNIFIED_PATCH_MAX_TOKENS : LEGACY_STAGE_MAX_TOKENS;
+
+    let callResult = await this.callStructurerWithSchemaRepair({
       mainSessionId: input.mainSessionId,
       structurerSessionId,
       llm: input.llm,
-      systemPrompt: isUnified ? UNIFIED_COMPANION_SYSTEM_PROMPT : INIT_STAGE_PLAN_SPEC.systemPrompt,
+      systemPrompt: bootstrapSystemPrompt,
       initialMessages: messagesForCall,
       tools,
-      expectedToolName: isUnified
-        ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
-        : INIT_STAGE_PLAN_SPEC.toolName,
-      maxTokens: isUnified ? UNIFIED_PATCH_MAX_TOKENS : LEGACY_STAGE_MAX_TOKENS,
+      expectedToolName: bootstrapExpectedToolName,
+      maxTokens: bootstrapMaxTokens,
       effort: input.config.bootstrapEffort,
       persistPairedToolCalls: isUnified,
     });
+
+    const initialIsNoopEmptyPlan =
+      isUnified &&
+      callResult.parsed.mode === 'noop' &&
+      !Array.isArray(callResult.parsed.stages);
+    const initialSubtasks = initialIsNoopEmptyPlan
+      ? ([] as readonly ContextRewriteSubtask[])
+      : extractStagesFromPlanOutput(callResult.parsed).subtasks;
+
+    if (initialSubtasks.length > 0 && input.thinkerAdvisorLlm) {
+      const rawEvidenceParts: string[] = [];
+      if (input.priorDeltaText?.trim()) {
+        rawEvidenceParts.push(`### Prior Un-ingested Activity\n${input.priorDeltaText.trim()}`);
+      }
+      if (input.currentTurnDeltaText?.trim()) {
+        rawEvidenceParts.push(`### Initial Worker Activity\n${input.currentTurnDeltaText.trim()}`);
+      }
+      callResult = await this.reviewThinkerOutputWithAdvisor({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        reviewKind: 'stage_plan',
+        thinkerLlm: input.llm,
+        thinkerAdvisorLlm: input.thinkerAdvisorLlm,
+        thinkerEffort: input.config.bootstrapEffort,
+        advisorEffort: input.config.thinkerAdvisorEffort,
+        systemPrompt: bootstrapSystemPrompt,
+        tools,
+        expectedToolName: bootstrapExpectedToolName,
+        maxTokens: bootstrapMaxTokens,
+        persistPairedToolCalls: isUnified,
+        originalPrompt: input.originalPrompt,
+        userPrompts,
+        ...(rawEvidenceParts.length > 0 ? { rawEvidenceText: rawEvidenceParts.join('\n\n') } : {}),
+        candidateResult: callResult,
+      });
+    }
+
     const {
       parsed,
       nextMessages: nextHistory,
@@ -1814,7 +2065,27 @@ export class ContextStructurerSessionManager {
       content: userTurnText,
       timestamp: Date.now(),
     };
-    const leafRes = await invokeStructurerTurn([...historyMessages, deltaMessage]);
+    let leafRes = await invokeStructurerTurn([...historyMessages, deltaMessage]);
+    if (input.thinkerAdvisorLlm) {
+      leafRes = await this.reviewThinkerOutputWithAdvisor({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        reviewKind: 'fold_turn',
+        thinkerLlm: input.llm,
+        thinkerAdvisorLlm: input.thinkerAdvisorLlm,
+        thinkerEffort: input.config.helperEffort,
+        advisorEffort: input.config.thinkerAdvisorEffort,
+        systemPrompt: companionSystemPrompt,
+        tools,
+        expectedToolName,
+        maxTokens,
+        persistPairedToolCalls: isUnified,
+        originalPrompt: input.originalPrompt,
+        userPrompts,
+        rawEvidenceText: `### Raw Worker Delta (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})\n${input.deltaText}`,
+        candidateResult: leafRes,
+      });
+    }
     const { parsed, nextMessages: nextHistory } = leafRes;
 
     const flushCount = (existing?.flushCount ?? 0) + 1;

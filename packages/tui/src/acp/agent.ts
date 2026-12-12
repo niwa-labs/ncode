@@ -60,6 +60,8 @@ import {
   ACP_CONFIG_MODEL,
   ACP_CONFIG_PERMISSION_MODE,
   ACP_CONFIG_STAGES,
+  ACP_CONFIG_THINKER_ADVISOR_EFFORT,
+  ACP_CONFIG_THINKER_ADVISOR_MODEL,
   ACP_CONFIG_THINKER_COMPACTION,
   ACP_CONFIG_THINKER_EFFORT,
   ACP_CONFIG_THINKER_MODEL,
@@ -188,6 +190,14 @@ const ACP_THINKER_MODEL_META_KEYS = [
 const ACP_THINKER_EFFORT_META_KEYS = [
   'minimax-code/thinkerEffort',
   'ncode/thinkerEffort',
+] as const;
+const ACP_THINKER_ADVISOR_MODEL_META_KEYS = [
+  'minimax-code/thinkerAdvisorModel',
+  'ncode/thinkerAdvisorModel',
+] as const;
+const ACP_THINKER_ADVISOR_EFFORT_META_KEYS = [
+  'minimax-code/thinkerAdvisorEffort',
+  'ncode/thinkerAdvisorEffort',
 ] as const;
 const ACP_ADVISOR_MODE_META_KEYS = ['minimax-code/advisorMode', 'ncode/advisorMode'] as const;
 const ACP_ADVISOR_MODEL_META_KEYS = ['minimax-code/advisorModel', 'ncode/advisorModel'] as const;
@@ -2754,6 +2764,8 @@ function isAcpContextStrategyConfigId(configId: string): boolean {
     configId === ACP_CONFIG_THINKER_COMPACTION ||
     configId === ACP_CONFIG_THINKER_MODEL ||
     configId === ACP_CONFIG_THINKER_EFFORT ||
+    configId === ACP_CONFIG_THINKER_ADVISOR_MODEL ||
+    configId === ACP_CONFIG_THINKER_ADVISOR_EFFORT ||
     configId === ACP_CONFIG_ADVISOR_MODE ||
     configId === ACP_CONFIG_ADVISOR_SOURCE ||
     configId === ACP_CONFIG_ADVISOR_MODEL
@@ -2824,6 +2836,26 @@ function parseAcpContextStrategyConfigPatch(
     }
     return { thinkerEffort };
   }
+  if (configId === ACP_CONFIG_THINKER_ADVISOR_MODEL) {
+    const thinkerAdvisorModel = parseAcpModelRefValue(value);
+    if (!thinkerAdvisorModel) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `Invalid ${ACP_CONFIG_THINKER_ADVISOR_MODEL}: ${value}`,
+      );
+    }
+    return { thinkerAdvisorModel };
+  }
+  if (configId === ACP_CONFIG_THINKER_ADVISOR_EFFORT) {
+    const thinkerAdvisorEffort = parseAcpEffortValue(value);
+    if (!thinkerAdvisorEffort) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ACP_THINKER_EFFORT_LEVELS] },
+        `Invalid ${ACP_CONFIG_THINKER_ADVISOR_EFFORT}: ${value}`,
+      );
+    }
+    return { thinkerAdvisorEffort };
+  }
   if (configId === ACP_CONFIG_ADVISOR_MODE) {
     const advisorMode = parseAcpAdvisorModeValue(value);
     if (!advisorMode) {
@@ -2877,6 +2909,8 @@ function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPaylo
     thinkerCompaction?: ContextCompressionStrategyId;
     thinkerModel?: string;
     thinkerEffort?: string;
+    thinkerAdvisorModel?: string;
+    thinkerAdvisorEffort?: string;
     advisorMode?: AdvisorSessionMode;
     advisorModel?: string;
     advisorEffort?: string;
@@ -2954,6 +2988,30 @@ function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPaylo
       );
     }
     result.thinkerEffort = thinkerEffort;
+  }
+
+  const thinkerAdvisorModelEntry = readFirstMetaValue(meta, ACP_THINKER_ADVISOR_MODEL_META_KEYS);
+  if (thinkerAdvisorModelEntry !== undefined) {
+    const thinkerAdvisorModel = parseAcpModelRefValue(thinkerAdvisorModelEntry.value);
+    if (!thinkerAdvisorModel) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `invalid ${thinkerAdvisorModelEntry.key} (expected provider/model or off)`,
+      );
+    }
+    result.thinkerAdvisorModel = thinkerAdvisorModel;
+  }
+
+  const thinkerAdvisorEffortEntry = readFirstMetaValue(meta, ACP_THINKER_ADVISOR_EFFORT_META_KEYS);
+  if (thinkerAdvisorEffortEntry !== undefined) {
+    const thinkerAdvisorEffort = parseAcpEffortValue(thinkerAdvisorEffortEntry.value);
+    if (!thinkerAdvisorEffort) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ACP_THINKER_EFFORT_LEVELS] },
+        `invalid ${thinkerAdvisorEffortEntry.key} (expected ${ACP_THINKER_EFFORT_LEVELS.join(', ')})`,
+      );
+    }
+    result.thinkerAdvisorEffort = thinkerAdvisorEffort;
   }
 
   const advisorModeEntry = readFirstMetaValue(meta, ACP_ADVISOR_MODE_META_KEYS);

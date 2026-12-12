@@ -224,6 +224,13 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         ...(commandOptions.thinkerEffort === undefined && rootOpts.thinkerEffort !== undefined
           ? { thinkerEffort: rootOpts.thinkerEffort }
           : {}),
+        ...(commandOptions.thinkerAdvisor === undefined && rootOpts.thinkerAdvisor !== undefined
+          ? { thinkerAdvisor: rootOpts.thinkerAdvisor }
+          : {}),
+        ...(commandOptions.thinkerAdvisorEffort === undefined &&
+        rootOpts.thinkerAdvisorEffort !== undefined
+          ? { thinkerAdvisorEffort: rootOpts.thinkerAdvisorEffort }
+          : {}),
         ...(commandOptions.advisor === undefined && rootOpts.advisor !== undefined
           ? { advisor: rootOpts.advisor }
           : {}),
@@ -318,6 +325,9 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           thinkerCompaction: commandOptions.thinkerCompaction ?? rootOpts.thinkerCompaction,
           thinkerModel: commandOptions.thinkerModel ?? rootOpts.thinkerModel,
           thinkerEffort: commandOptions.thinkerEffort ?? rootOpts.thinkerEffort,
+          thinkerAdvisor: commandOptions.thinkerAdvisor ?? rootOpts.thinkerAdvisor,
+          thinkerAdvisorEffort:
+            commandOptions.thinkerAdvisorEffort ?? rootOpts.thinkerAdvisorEffort,
           advisor: commandOptions.advisor ?? rootOpts.advisor,
           advisorMode: commandOptions.advisorMode ?? rootOpts.advisorMode,
           advisorEffort: commandOptions.advisorEffort ?? rootOpts.advisorEffort,

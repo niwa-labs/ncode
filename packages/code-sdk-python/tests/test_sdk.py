@@ -78,6 +78,8 @@ async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
             thinker_compaction="hybrid_rollover",
             thinker_model="anthropic/claude-opus-4-6",
             thinker_effort="high",
+            thinker_advisor="minimax/MiniMax-M4",
+            thinker_advisor_effort="medium",
             advisor="openai/gpt-5",
             advisor_mode="proactive",
             advisor_effort="medium",
@@ -94,6 +96,8 @@ async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
         "--thinker-compaction=hybrid_rollover",
         "--thinker-model=anthropic/claude-opus-4-6",
         "--thinker-effort=high",
+        "--thinker-advisor=minimax/MiniMax-M4",
+        "--thinker-advisor-effort=medium",
         "--advisor=openai/gpt-5",
         "--advisor-mode=proactive",
         "--advisor-effort=medium",
@@ -106,6 +110,8 @@ async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
         client.start_thread(ThreadOptions(compaction="bogus"))  # type: ignore[arg-type]
     with pytest.raises(MCodeInvocationError, match="advisor_every_steps"):
         client.start_thread(ThreadOptions(advisor_every_steps=0))
+    with pytest.raises(MCodeInvocationError, match="thinker_advisor_effort"):
+        client.start_thread(ThreadOptions(thinker_advisor_effort="ultra"))  # type: ignore[arg-type]
 
 
 async def test_multi_turn_and_resume_use_session(fake_env: dict[str, str]) -> None:

@@ -239,6 +239,10 @@ export interface ThreadOptions {
   readonly thinkerModel?: string;
   /** Companion Thinker reasoning effort (`--thinker-effort`). */
   readonly thinkerEffort?: StrategyEffortLevel;
+  /** Optional advisor model reviewing companion Thinker plans and turn folds (`--thinker-advisor`): `provider/model` or `off`. */
+  readonly thinkerAdvisor?: string;
+  /** Reasoning effort for the Thinker Advisor (`--thinker-advisor-effort`). */
+  readonly thinkerAdvisorEffort?: StrategyEffortLevel;
   /** Session advisor model (`--advisor`): `provider/model` or `off`. */
   readonly advisor?: string;
   /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, or `proactive`. */
