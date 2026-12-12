@@ -279,13 +279,16 @@ function formatMessagesDeltaForStructurer(
       stepNum += 1;
       const sid = `S${String(stepNum).padStart(2, '0')}`;
       stepIndexByStepId.set(sid, i);
+      const rec = msg as unknown as Record<string, unknown>;
+      const toolCallId = typeof rec.toolCallId === 'string' ? rec.toolCallId : '';
+      const evidenceId = toolCallId ? resolveEvidenceId?.(toolCallId) : undefined;
+      if (evidenceId) {
+        stepIndexByStepId.set(evidenceId.toUpperCase(), i);
+      }
       if (i >= startIndex) {
         if (!firstStep) firstStep = sid;
         lastStep = sid;
-        const rec = msg as unknown as Record<string, unknown>;
         const toolName = String(rec.toolName ?? 'tool');
-        const toolCallId = typeof rec.toolCallId === 'string' ? rec.toolCallId : '';
-        const evidenceId = toolCallId ? resolveEvidenceId?.(toolCallId) : undefined;
         const isErr = rec.isError === true;
         const body = extractMessageText(msg);
         const stepLabel = evidenceId ? `[${evidenceId}] ${sid}` : sid;
@@ -544,10 +547,20 @@ export function buildRewrittenMessages(input: {
   // 2. Keep non-contiguous `must_keep_steps` in `r2` retention (with their full tool round!).
   if (config.retention === 'r2' && state.mustKeepSteps.length > 0) {
     let keptCount = 0;
-    for (const sid of state.mustKeepSteps) {
+    for (const rawRef of state.mustKeepSteps) {
       if (keptCount >= config.maxMustKeepSteps) break;
-      const idx = stepIndexByStepId.get(sid);
-      if (idx !== undefined && idx < snapshotMessageCount) {
+      let idx = stepIndexByStepId.get(rawRef) ?? stepIndexByStepId.get(rawRef.trim().toUpperCase());
+      if (idx === undefined) {
+        const matches = rawRef.match(/\b(?:E\d+|S\d+)\b/gi) ?? [];
+        for (const token of matches) {
+          const candidate = stepIndexByStepId.get(token.toUpperCase());
+          if (candidate !== undefined) {
+            idx = candidate;
+            break;
+          }
+        }
+      }
+      if (idx !== undefined && idx < snapshotMessageCount && !keepIndexes.has(idx)) {
         keepIndexes.add(idx);
         keptCount += 1;
       }

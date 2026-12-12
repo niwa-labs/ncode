@@ -3674,7 +3674,7 @@ export class ContextStructurerSessionManager {
       expectedToolName: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
       allowedToolNames: [UNIFIED_PREPARE_REVIEW_SPEC.toolName],
       maxTokens: UNIFIED_TRIAGE_MAX_TOKENS,
-      effort: input.config.helperEffort,
+      effort: 'low',
       persistPairedToolCalls: true,
     });
 
@@ -3768,7 +3768,7 @@ export class ContextStructurerSessionManager {
       expectedToolName: UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName,
       allowedToolNames: [UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName],
       maxTokens: UNIFIED_CRYSTALLIZE_MAX_TOKENS,
-      effort: input.config.helperEffort,
+      effort: 'low',
       persistPairedToolCalls: true,
     });
 

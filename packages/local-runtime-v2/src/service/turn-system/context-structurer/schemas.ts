@@ -332,8 +332,8 @@ export const UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT =
   'Decompose the Worker draft/question into atomic `claims` and concrete `gaps` checked strictly against the recorded `[E1..En]` primary evidence.\n' +
   '- `kind`: `"answer_check"` (verifying a direct factual finding/answer), `"plan_check"` (checking a planned edit/design), or `"stuck"` (unresolved error/contradiction/loop).\n' +
   '- `question`: the exact question to resolve.\n' +
-  '- `claims`: every load-bearing claim. Set `basis: "observed"` ONLY when directly stated in `[E<n>]` and copy a short verbatim `quote` from that exact `step: "E<n>"`; set `basis: "inferred"` otherwise.\n' +
-  '- `gaps`: every unverified assumption, missing caller/file check, failing test, or unresolved edge case (`[]` ONLY if nothing remains unverified).\n' +
+  '- `claims`: up to 8 most load-bearing claims (merge related points concisely). Set `basis: "observed"` ONLY when directly stated in `[E<n>]` and copy a short verbatim `quote` (<=120 chars) from that exact `step: "E<n>"`; set `basis: "inferred"` otherwise.\n' +
+  '- `gaps`: up to 5 concrete unverified assumptions, missing caller/file checks, failing tests, or unresolved edge cases (`[]` ONLY if nothing remains unverified).\n' +
   'Emit ONLY the 4 top-level keys (`kind`, `question`, `claims`, `gaps`) — no extra keys. Example JSON:\n' +
   '{\n' +
   '  "kind": "answer_check", "question": "Confirm MAX_WORKERS default", "gaps": [],\n' +
@@ -370,7 +370,7 @@ export const UNIFIED_CRYSTALLIZE_PLAN_SYSTEM_PROMPT =
   '- `affected_symbols`: exact files, functions, classes, or config keys impacted.\n' +
   '- `proposed_changes`: concrete edits about to be applied.\n' +
   '- `invariants`: correctness invariants and edge cases this change must preserve.\n' +
-  '- `evidence`: array of `{ "step": "E<n>", "quote": "..." }` copied verbatim from `[E<n>]` above; `unverified`: unchecked callers/edge cases/tests; `question`: one sharp review question.\n' +
+  '- `evidence`: array of up to 8 `{ "step": "E<n>", "quote": "..." }` objects (NEVER bare `"E<n>"` strings!) with short verbatim quotes (<=120 chars) from `[E<n>]` above; `unverified`: unchecked callers/edge cases/tests; `question`: one sharp review question.\n' +
   'Emit ONLY those 7 top-level keys — no extra keys. Example JSON:\n' +
   '{\n' +
   '  "root_cause": "Missing null guard", "affected_symbols": ["src/a.ts:fn"], "proposed_changes": ["Add null check"], "invariants": ["Preserve return type"],\n' +
