@@ -34,7 +34,7 @@ import type {
   ContextRewriteSubtaskStatus,
   ContextRewriteTopology,
 } from '@mavis/context-projection';
-import { CHECKPOINT_SYSTEM_PROMPT } from '@mavis/harness/compaction';
+import { CHECKPOINT_SYSTEM_PROMPT, readGenuineUserQueryText } from '@mavis/harness/compaction';
 import { createLogger } from '@mavis/logging';
 
 import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
@@ -656,15 +656,44 @@ function rawWorkerMessageDedupKey(message: AgentMessage): string {
   return `${role}:hash:${digest}`;
 }
 
+export function stripLeadingRuntimeNotices(text: string): string {
+  let rest = text;
+  for (;;) {
+    const trimmedStart = rest.trimStart();
+    const afterReminder = trimmedStart.replace(
+      /^<system-reminder>[\s\S]*?<\/system-reminder>\s*/u,
+      '',
+    );
+    if (afterReminder !== trimmedStart) {
+      rest = afterReminder;
+      continue;
+    }
+    const afterPtc = trimmedStart.replace(
+      /^PTC is enabled for this turn\.[^\n]*(?:\n+|$)/u,
+      '',
+    );
+    if (afterPtc !== trimmedStart) {
+      rest = afterPtc;
+      continue;
+    }
+    return trimmedStart;
+  }
+}
+
 function extractUserTextFromAgentMessage(message: AgentMessage): string | undefined {
   const rec = message as unknown as Record<string, unknown>;
   if (rec.role !== 'user') return undefined;
-  const content = rec.content;
-  if (typeof content === 'string') {
-    const trimmed = content.trim();
+  if (Reflect.get(message, 'archonCompaction')) return undefined;
+  const recorded = readGenuineUserQueryText(message);
+  if (recorded !== undefined) {
+    const trimmed = recorded.trim();
     return trimmed.length > 0 ? trimmed : undefined;
   }
-  if (Array.isArray(content)) {
+  const content = rec.content;
+  let raw = '';
+  if (typeof content === 'string') {
+    raw = content;
+  } else if (Array.isArray(content)) {
     const parts: string[] = [];
     for (const block of content) {
       if (block && typeof block === 'object' && (block as Record<string, unknown>).type === 'text') {
@@ -672,10 +701,10 @@ function extractUserTextFromAgentMessage(message: AgentMessage): string | undefi
         if (typeof text === 'string' && text.trim()) parts.push(text.trim());
       }
     }
-    const joined = parts.join('\n').trim();
-    return joined.length > 0 ? joined : undefined;
+    raw = parts.join('\n');
   }
-  return undefined;
+  const cleaned = stripLeadingRuntimeNotices(raw).trim();
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function formatStructuredStateHeaderForAdvisor(state: StructurerPersistedState | undefined): string | undefined {
@@ -1138,9 +1167,13 @@ export class ContextStructurerSessionManager {
         if (text) rawUserTexts.push(text);
       }
     }
+    const cleanedOriginal = stripLeadingRuntimeNotices(originalPrompt).trim();
+    const cleanedInputPrompts = (inputUserPrompts ?? [])
+      .map((p) => stripLeadingRuntimeNotices(p).trim())
+      .filter((p) => p.length > 0);
     return mergeDistinctStrings(
       mergeDistinctStrings(existing?.userPrompts, rawUserTexts),
-      [...(inputUserPrompts ?? []), ...(originalPrompt.trim() ? [originalPrompt.trim()] : [])],
+      [...cleanedInputPrompts, ...(cleanedOriginal ? [cleanedOriginal] : [])],
     );
   }
 

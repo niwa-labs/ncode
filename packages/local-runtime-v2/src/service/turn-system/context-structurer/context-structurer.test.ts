@@ -4636,4 +4636,183 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       { type: 'tool', name: 'patch_work_state' },
     ]);
   });
+
+  it('extracts real user prompt as originalPrompt when leading user messages are <system-reminder>-only or carry PTC prefixes', async () => {
+    const tempDir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
+    const capturedUserPrompts: string[] = [];
+
+    const streamFn = (
+      model: Model<Api>,
+      context: { messages: Array<{ role: string; content: unknown }> },
+    ) => {
+      const lastUser = [...context.messages].reverse().find((m) => m.role === 'user');
+      capturedUserPrompts.push(typeof lastUser?.content === 'string' ? lastUser.content : '');
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: `tc_orig_${capturedUserPrompts.length}`,
+            name: 'patch_work_state',
+            arguments: {
+              mode: 'patch',
+              stages: [
+                {
+                  id: 'S1',
+                  title: 'Inspect',
+                  status: 'in_progress',
+                  progress_pct: 0,
+                  steps: [{ id: 'S1.1', title: 'Read code', done: false }],
+                },
+              ],
+            },
+          },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 100,
+          output: 30,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 130,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: async () => assistant,
+      } as never;
+    };
+
+    const ext = createContextStructurerExtension({
+      sessionManager: manager,
+      env: {
+        NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_SYNC: '1',
+        NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'sync',
+        NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '999999',
+      },
+    });
+    let beforeLlm: PiBeforeLlmCallHook | undefined;
+    ext.init({
+      on: (event: string, fn: PiBeforeLlmCallHook) => {
+        if (event === 'before_llm_call') beforeLlm = fn;
+      },
+    } as never);
+    expect(beforeLlm).toBeDefined();
+
+    // Case 1: Leading static <system-reminder>-only user message (no provenance) followed by
+    // genuine user prompt with PTC prefix + canonicalTextRange provenance.
+    const ptcPrefix =
+      'PTC is enabled for this turn. Use run_code with await tools.<name>(args) for eligible ordinary tools.\n\n<system-reminder>Deferred tools</system-reminder>\n\n';
+    const realPrompt = 'Refactor the token bucket limiter to support burst refills.';
+    const combinedText = `${ptcPrefix}${realPrompt}`;
+    const messagesWithProvenance: AgentMessage[] = [
+      {
+        id: 'u_static',
+        role: 'user',
+        content: '<system-reminder>Static environment and workspace metadata</system-reminder>',
+        timestamp: 1,
+      } as unknown as AgentMessage,
+      {
+        id: 'u_real',
+        role: 'user',
+        content: combinedText,
+        canonicalTextRange: {
+          startOffset: ptcPrefix.length,
+          endOffset: combinedText.length,
+        },
+        timestamp: 2,
+      } as unknown as AgentMessage,
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c1', name: 'Read', arguments: { path: 'limiter.ts' } }],
+        timestamp: 3,
+      } as unknown as AgentMessage,
+      {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'c1',
+        toolName: 'Read',
+        content: [{ type: 'text', text: 'export class TokenBucket {}' }],
+        timestamp: 4,
+      } as unknown as AgentMessage,
+    ];
+
+    await beforeLlm!({
+      sessionId: 'sess-orig-prov',
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: messagesWithProvenance,
+      canonicalMessages: messagesWithProvenance,
+      streamFn: streamFn as never,
+    } as unknown as PiBeforeLlmCallHookInput);
+
+    expect(capturedUserPrompts[0]).toContain(`## Initial User Request\n\n${realPrompt}`);
+    expect(capturedUserPrompts[0]).not.toContain('Static environment and workspace metadata');
+    expect(capturedUserPrompts[0]).not.toContain('PTC is enabled for this turn');
+    expect(capturedUserPrompts[0]).not.toContain('## Prior Un-ingested Activity');
+    const persistedProv = await manager.load('sess-orig-prov');
+    expect(persistedProv?.plannedUserMessageCount).toBe(1);
+    expect(persistedProv?.lastPlannedUserEntryId).toBe('u_real');
+    expect(persistedProv?.userPrompts).toEqual([realPrompt]);
+
+    // Case 2: Leading <system-reminder>-only user message and plain real user prompt WITHOUT provenance fields.
+    const realPrompt2 = 'Fix flaky retry jitter calculation in backoff.ts.';
+    const messagesNoProvenance: AgentMessage[] = [
+      {
+        id: 'u_rem',
+        role: 'user',
+        content: '<system-reminder>Host runtime notice only</system-reminder>',
+        timestamp: 10,
+      } as unknown as AgentMessage,
+      {
+        id: 'u_task',
+        role: 'user',
+        content: realPrompt2,
+        timestamp: 11,
+      } as unknown as AgentMessage,
+      {
+        id: 'a2',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c2', name: 'Read', arguments: { path: 'backoff.ts' } }],
+        timestamp: 12,
+      } as unknown as AgentMessage,
+      {
+        id: 't2',
+        role: 'toolResult',
+        toolCallId: 'c2',
+        toolName: 'Read',
+        content: [{ type: 'text', text: 'export function jitter() {}' }],
+        timestamp: 13,
+      } as unknown as AgentMessage,
+    ];
+
+    await beforeLlm!({
+      sessionId: 'sess-orig-noprov',
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel(),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: messagesNoProvenance,
+      canonicalMessages: messagesNoProvenance,
+      streamFn: streamFn as never,
+    } as unknown as PiBeforeLlmCallHookInput);
+
+    expect(capturedUserPrompts[1]).toContain(`## Initial User Request\n\n${realPrompt2}`);
+    expect(capturedUserPrompts[1]).not.toContain('Host runtime notice only');
+    const persistedNoProv = await manager.load('sess-orig-noprov');
+    expect(persistedNoProv?.plannedUserMessageCount).toBe(1);
+    expect(persistedNoProv?.userPrompts).toEqual([realPrompt2]);
+  });
 });

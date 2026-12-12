@@ -9,6 +9,7 @@ import type {
 } from '@mavis/agent-core/pi-turn-runner';
 import type { AgentExtension } from '@mavis/agent-runtime';
 import { readAdvisorBinding } from '@mavis/harness';
+import { isGenuineUserInput, readGenuineUserQueryText } from '@mavis/harness/compaction';
 import type {
   ContextRewritePayload,
   ContextRewriteSubtask,
@@ -24,6 +25,7 @@ import {
   ContextStructurerSessionManager,
   estimateMessageTokens,
   hashNormalizedPrompt,
+  stripLeadingRuntimeNotices,
   type FoldedTurnBlock,
   type StructurerFlushResult,
   type StructurerLlmCallEnv,
@@ -321,23 +323,57 @@ function hasToolActivitySince(
   return false;
 }
 
-function findLatestUserMessageIndex(messages: readonly AgentMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
+function isCandidateUserMessage(message: AgentMessage): boolean {
+  return (
+    isUserMessage(message) &&
+    !isRewriteMessage(message) &&
+    !isStageMessage(message) &&
+    !Reflect.get(message, 'archonCompaction')
+  );
+}
+
+function hasExplicitEmptyGenuineQuery(message: AgentMessage): boolean {
+  const recorded = readGenuineUserQueryText(message);
+  return recorded !== undefined && recorded.trim().length === 0;
+}
+
+function extractUserPromptText(message: AgentMessage): string {
+  const recorded = readGenuineUserQueryText(message);
+  if (recorded !== undefined) {
+    return recorded.trim();
+  }
+  return stripLeadingRuntimeNotices(extractMessageText(message)).trim();
+}
+
+function selectPrimaryUserIndices(messages: readonly AgentMessage[]): readonly number[] {
+  const genuine: number[] = [];
+  const substantiveFallback: number[] = [];
+  const allCandidates: number[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i]!;
-    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
-      return i;
+    if (!isCandidateUserMessage(msg)) continue;
+    allCandidates.push(i);
+    if (isGenuineUserInput(msg)) {
+      genuine.push(i);
+    } else if (!hasExplicitEmptyGenuineQuery(msg) && extractUserPromptText(msg).length > 0) {
+      substantiveFallback.push(i);
     }
   }
-  return -1;
+  if (genuine.length > 0) return genuine;
+  if (substantiveFallback.length > 0) return substantiveFallback;
+  return allCandidates;
+}
+
+function findLatestUserMessageIndex(messages: readonly AgentMessage[]): number {
+  const indices = selectPrimaryUserIndices(messages);
+  return indices.length > 0 ? indices[indices.length - 1]! : -1;
 }
 
 function collectGenuineUserPrompts(messages: readonly AgentMessage[]): readonly string[] {
   const prompts: string[] = [];
-  for (const msg of messages) {
-    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
-      const text = extractMessageText(msg).trim();
-      if (text) prompts.push(text);
-    }
+  for (const idx of selectPrimaryUserIndices(messages)) {
+    const text = extractUserPromptText(messages[idx]!);
+    if (text) prompts.push(text);
   }
   return prompts;
 }
@@ -346,13 +382,10 @@ function countGenuineUserTurnsBefore(
   messages: readonly AgentMessage[],
   endIndexExclusive: number,
 ): number {
-  let count = 0;
   const limit = Math.min(messages.length, Math.max(0, endIndexExclusive));
-  for (let i = 0; i < limit; i += 1) {
-    const msg = messages[i]!;
-    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
-      count += 1;
-    }
+  let count = 0;
+  for (const idx of selectPrimaryUserIndices(messages)) {
+    if (idx < limit) count += 1;
   }
   return Math.max(1, count);
 }
@@ -1077,16 +1110,17 @@ export function createContextStructurerExtension(
           latestMessagesBySession.delete(hookInput.sessionId);
           return { type: 'continue' };
         }
-        const initialUserIdx = hookInput.canonicalMessages.findIndex(isUserMessage);
-        const initialUserMsg =
-          initialUserIdx >= 0 ? hookInput.canonicalMessages[initialUserIdx] : undefined;
-        const capturedPrompt = initialUserMsg
-          ? extractMessageText(initialUserMsg).trim()
+        const primaryUserIndices = selectPrimaryUserIndices(hookInput.canonicalMessages);
+        const firstUserIndex = primaryUserIndices[0] ?? -1;
+        const firstUser =
+          firstUserIndex >= 0 ? hookInput.canonicalMessages[firstUserIndex] : undefined;
+        const originalPrompt = firstUser
+          ? extractUserPromptText(firstUser) || extractMessageText(firstUser).trim()
           : '';
         lastTurnContextBySession.set(hookInput.sessionId, {
           hookInput,
           config,
-          originalPrompt: capturedPrompt,
+          originalPrompt,
         });
         latestMessagesBySession.set(hookInput.sessionId, [...hookInput.canonicalMessages]);
         // Capture un-rewritten Worker messages into Thinker's raw stream before any rewrite occurs,
@@ -1114,26 +1148,19 @@ export function createContextStructurerExtension(
         }
 
         const persisted = await deps.sessionManager.load(hookInput.sessionId);
-        const firstUserIndex = hookInput.canonicalMessages.findIndex(isUserMessage);
-        const firstUser = firstUserIndex >= 0 ? hookInput.canonicalMessages[firstUserIndex] : undefined;
-        const originalPrompt = firstUser ? extractMessageText(firstUser).trim() : '';
         const firstUserEntryId =
           firstUser && firstUserIndex >= 0 ? messageIdOf(firstUser, firstUserIndex) : null;
 
-        let userMessageCount = 0;
-        let latestUserIndex = -1;
-        for (let i = 0; i < hookInput.canonicalMessages.length; i += 1) {
-          const msg = hookInput.canonicalMessages[i]!;
-          if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
-            userMessageCount += 1;
-            latestUserIndex = i;
-          }
-        }
+        const userMessageCount = primaryUserIndices.length;
+        const latestUserIndex =
+          primaryUserIndices.length > 0 ? primaryUserIndices[primaryUserIndices.length - 1]! : -1;
         const latestUser =
           latestUserIndex >= 0 ? hookInput.canonicalMessages[latestUserIndex] : undefined;
         const latestUserEntryId =
           latestUser && latestUserIndex >= 0 ? messageIdOf(latestUser, latestUserIndex) : null;
-        const latestUserPrompt = latestUser ? extractMessageText(latestUser).trim() : '';
+        const latestUserPrompt = latestUser
+          ? extractUserPromptText(latestUser) || extractMessageText(latestUser).trim()
+          : '';
         const latestUserPromptHash = latestUserPrompt ? hashNormalizedPrompt(latestUserPrompt) : null;
 
         const resolveLlmEnv = async (): Promise<StructurerLlmCallEnv> => {
@@ -1251,9 +1278,12 @@ export function createContextStructurerExtension(
           if (isFollowUpUserTurn) {
             deliveredStagePlan.delete(hookInput.sessionId);
           }
-          const priorStartIdx = resolveDeltaStartIndex(
-            hookInput.canonicalMessages,
-            persisted?.lastIngestedEntryId ?? null,
+          const priorStartIdx = Math.max(
+            firstUserIndex >= 0 ? firstUserIndex : 0,
+            resolveDeltaStartIndex(
+              hookInput.canonicalMessages,
+              persisted?.lastIngestedEntryId ?? null,
+            ),
           );
           if (latestUserIndex > priorStartIdx) {
             const priorFormatted = formatMessagesDeltaForStructurer(
