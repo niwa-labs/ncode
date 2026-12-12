@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import {
+  BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
+  evaluateAdaptiveCompressionTrigger,
+} from '@mavis/context-compaction';
 import {
   projectTuiContextSnapshot,
   reconcileContextSnapshots,
@@ -13,6 +17,12 @@ import {
   createTuiContextInspection,
   formatTuiStagesInspection,
 } from '../src/tui/features/inspection/product-inspection.js';
+import {
+  parseTuiContextPageTab,
+  TuiContextPagePanel,
+} from '../src/tui/features/inspection/context-page-panel.js';
+import { formatTuiExitUsageSummary } from '../src/tui/exit-summary.js';
+import { formatTuiExitMessage } from '../src/tui/launcher.js';
 import { TuiTodoProjection } from '../src/tui/controller/projection/turn-todo-projection.js';
 import { TuiTodoPanel } from '../src/tui/shell/todo-panel.js';
 import { hydrateTuiHistory } from '../src/tui/controller/projection/turn-history-projection.js';
@@ -679,5 +689,421 @@ describe('context-structurer TUI surface', () => {
         todos: [{ content: 'Regular todo works', status: 'in_progress' }],
       }),
     ).toBe(true);
+  });
+
+  it('computes real adaptive compaction thresholds in createTuiContextInspection and honors workerCompaction=off', () => {
+    const expectedTrigger = evaluateAdaptiveCompressionTrigger({
+      contextWindowTokens: 200_000,
+      usedTokens: 50_000,
+    });
+    const enabledInspection = createTuiContextInspection({
+      status: 'live',
+      modelLabel: 'minimax/MiniMax-M3.1-Flash',
+      contextUsage: {
+        contextWindowTokens: 200_000,
+        usedTokens: 50_000,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [
+          { kind: 'SYSTEM_PROMPT', tokens: 10_000 },
+          { kind: 'MESSAGES', tokens: 40_000 },
+        ],
+      },
+      strategy: {
+        contextMode: 'graph',
+        workerCompaction: 'structured_graph',
+      },
+    });
+    expect(enabledInspection?.visualization?.kind).toBe('context');
+    if (enabledInspection?.visualization?.kind === 'context') {
+      expect(enabledInspection.visualization.compactionThresholdTokens).toBe(
+        expectedTrigger.blockingThresholdTokens,
+      );
+      expect(enabledInspection.visualization.backgroundCompactionThresholdTokens).toBe(
+        expectedTrigger.backgroundThresholdTokens,
+      );
+      const rendered = new ContextVisualization(enabledInspection.visualization)
+        .render(100)
+        .map(stripAnsi)
+        .join('\n');
+      expect(rendered).toContain('Auto-compact');
+    }
+
+    const disabledInspection = createTuiContextInspection({
+      status: 'live',
+      modelLabel: 'minimax/MiniMax-M3.1-Flash',
+      contextUsage: {
+        contextWindowTokens: 200_000,
+        usedTokens: 50_000,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [{ kind: 'MESSAGES', tokens: 50_000 }],
+      },
+      strategy: {
+        workerCompaction: 'off',
+      },
+    });
+    expect(disabledInspection?.visualization?.kind).toBe('context');
+    if (disabledInspection?.visualization?.kind === 'context') {
+      expect(disabledInspection.visualization.compactionThresholdTokens).toBeNull();
+      expect(disabledInspection.visualization.backgroundCompactionThresholdTokens).toBeUndefined();
+    }
+  });
+
+  it('renders 4-tab TuiContextPagePanel with tab navigation, adaptive thresholds, bySource breakdown, and interactive session strategy controls', async () => {
+    expect(parseTuiContextPageTab('thinker')).toBe('thinker');
+    expect(parseTuiContextPageTab('compaction')).toBe('compaction');
+    expect(parseTuiContextPageTab('advisor')).toBe('advisor');
+    expect(parseTuiContextPageTab('overview')).toBe('overview');
+    expect(parseTuiContextPageTab('explain this repo')).toBeUndefined();
+
+    const onUpdateStrategy = vi.fn(async (patch) => patch);
+    const onOpenThinkerPicker = vi.fn();
+    const onOpenAdvisorPicker = vi.fn();
+    const onTriggerCompact = vi.fn();
+    const onCancel = vi.fn();
+    const requestRender = vi.fn();
+
+    const panel = new TuiContextPagePanel({
+      maxRows: 80,
+      requestRender,
+      onCancel,
+      onUpdateStrategy,
+      onOpenThinkerPicker,
+      onOpenAdvisorPicker,
+      onTriggerCompact,
+    });
+    panel.setSnapshot(
+      {
+        status: 'live',
+        modelLabel: 'minimax/MiniMax-M3.1-Flash',
+        contextUsage: {
+          contextWindowTokens: 200_000,
+          usedTokens: 58_000,
+          totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+          components: [
+            { kind: 'SYSTEM_PROMPT', tokens: 6_000 },
+            { kind: 'TOOLS', tokens: 12_000 },
+            { kind: 'MESSAGES', tokens: 40_000 },
+          ],
+        },
+        strategy: {
+          contextMode: 'raw',
+          stages: 'off',
+          workerCompaction: 'wire_verbatim',
+          thinkerCompaction: 'wire_verbatim',
+          thinkerModel: 'anthropic/claude-opus-4-6',
+          thinkerEffort: 'high',
+          advisorMode: 'off',
+          advisorModel: 'openai/gpt-5',
+          advisorEffort: 'high',
+          advisorSource: 'auto',
+          advisorEverySteps: 10,
+        },
+        structurer: {
+          sessionId: 'sess-structurer-9988',
+          mode: 'living',
+          topology: 'nested_graph',
+          flushCount: 2,
+          rolloverCount: 1,
+          tokensBefore: 58_000,
+          tokensAfter: 16_000,
+          structuredTokens: 5_000,
+          rawKeptTokens: 3_000,
+          rawTailTokens: 8_000,
+          usedTokens: 42_000,
+          systemPromptTokens: 2_000,
+          toolsTokens: 4_000,
+          contextWindowTokens: 200_000,
+          modelId: 'anthropic/claude-opus-4-6',
+          effort: 'high',
+          workerCompactionStrategy: 'structured_graph',
+          thinkerCompactionStrategy: 'hybrid_rollover',
+          toolProtocol: 'unified_f3',
+          outOfScope: ['Inspect GitLab pipelines'],
+          stageGuidance: 'Stage 1 done — move to Stage 2 patch.',
+          subtasks: sampleRewrite.subtasks,
+        },
+        advisor: {
+          enabled: true,
+          mode: 'proactive',
+          model: 'openai/gpt-5',
+          effort: 'high',
+          source: 'thinker_raw',
+          reviewEverySteps: 10,
+          reviewCount: 2,
+          lastOutcome: 'advice',
+          lastReviewAtMs: 1_700_000_000_000,
+        },
+      },
+      {
+        usage: {
+          bySource: [
+            {
+              source: 'worker',
+              label: 'Worker',
+              model: 'MiniMax-M3.1-Flash',
+              requests: 4,
+              inputTokens: 20_000,
+              outputTokens: 2_500,
+              reasoningTokens: 300,
+              cacheReadTokens: 12_000,
+              cacheWriteTokens: 1_000,
+              totalTokens: 35_500,
+              costUsd: 0.042,
+            },
+            {
+              source: 'thinker',
+              label: 'Thinker',
+              model: 'claude-opus-4-6',
+              requests: 2,
+              inputTokens: 8_000,
+              outputTokens: 1_100,
+              reasoningTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              totalTokens: 9_100,
+              costUsd: 0.031,
+            },
+            {
+              source: 'advisor',
+              label: 'Advisor',
+              model: 'gpt-5',
+              requests: 1,
+              inputTokens: 4_000,
+              outputTokens: 400,
+              reasoningTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              totalTokens: 4_400,
+              costUsd: 0.015,
+            },
+          ],
+        },
+      },
+    );
+
+    // Tab 1: Overview
+    expect(panel.currentTab()).toBe('overview');
+    const overviewText = panel.render(100).map(stripAnsi).join('\n');
+    expect(overviewText).toContain('1 Overview');
+    expect(overviewText).toContain('2 Thinker');
+    expect(overviewText).toContain('3 Compaction');
+    expect(overviewText).toContain('4 Advisor');
+    expect(overviewText).toContain('3-Layer Context Stack');
+    expect(overviewText).toContain('MiniMax-M3.1-Flash (worker)');
+    expect(overviewText).toContain('claude-opus-4-6 (thinker)');
+    expect(overviewText).toContain('gpt-5 (advisor)');
+
+    // Switch to Tab 2: Thinker via Tab key
+    panel.handleInput('\t');
+    expect(panel.currentTab()).toBe('thinker');
+    const thinkerText = panel.render(100).map(stripAnsi).join('\n');
+    expect(thinkerText).toContain('unified_f3');
+    expect(thinkerText).toContain('sess-structurer-9988');
+    expect(thinkerText).toContain('Patch auth retry');
+    expect(thinkerText).toContain('Stage 1 done — move to Stage 2 patch.');
+    panel.handleInput('m');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ contextMode: 'graph' });
+    panel.handleInput('s');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ stages: 'track' });
+    panel.handleInput('t');
+    expect(onOpenThinkerPicker).toHaveBeenCalledOnce();
+
+    // Switch to Tab 3: Compaction via '3' hotkey
+    panel.handleInput('3');
+    expect(panel.currentTab()).toBe('compaction');
+    const compactionText = panel.render(100).map(stripAnsi).join('\n');
+    for (const descriptor of Object.values(BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS)) {
+      expect(compactionText).toContain(descriptor.id);
+    }
+    expect(compactionText).toContain('Adaptive Window Thresholds');
+    panel.handleInput('w');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ workerCompaction: 'structured_graph' });
+    panel.handleInput('k');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ thinkerCompaction: 'hybrid_rollover' });
+    panel.handleInput('c');
+    expect(onTriggerCompact).toHaveBeenCalledOnce();
+
+    // Switch to Tab 4: Advisor via Right arrow
+    panel.handleInput('\x1b[C');
+    expect(panel.currentTab()).toBe('advisor');
+    const advisorText = panel.render(100).map(stripAnsi).join('\n');
+    expect(advisorText).toContain('thinker_raw');
+    expect(advisorText).toContain('openai/gpt-5');
+    panel.handleInput('a');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'tool' });
+    panel.handleInput('r');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'thinker_raw' });
+    panel.handleInput('e');
+    expect(onOpenAdvisorPicker).toHaveBeenCalledOnce();
+
+    // Shift+Tab navigates backwards and Esc closes
+    panel.handleInput('\x1b[Z');
+    expect(panel.currentTab()).toBe('compaction');
+    const cancelCountBeforeEsc = onCancel.mock.calls.length;
+    panel.handleInput('\x1b');
+    expect(onCancel.mock.calls.length).toBe(cancelCountBeforeEsc + 1);
+  });
+
+  it('matches /context [tab] arguments while keeping free-form /context text as a user prompt', async () => {
+    const baseCtx = {
+      hasSession: true,
+      hasParentSession: false,
+      managedTokenPresent: false,
+      queueEnabled: true,
+      hasLiveRun: false,
+      queuedCount: 0,
+      canRetry: false,
+    };
+    const contextHandler = vi.fn();
+    const catalog = createTuiCommandCatalog([], { context: contextHandler }, () => baseCtx);
+
+    await expect(catalog.dispatch('/context thinker')).resolves.toMatchObject({ status: 'handled' });
+    expect(contextHandler).toHaveBeenCalledWith(expect.objectContaining({ args: 'thinker' }));
+
+    await expect(catalog.dispatch('/context compaction')).resolves.toMatchObject({
+      status: 'handled',
+    });
+    expect(contextHandler).toHaveBeenCalledWith(expect.objectContaining({ args: 'compaction' }));
+
+    await expect(catalog.dispatch('/context explain this repository')).resolves.toMatchObject({
+      status: 'unrecognized',
+    });
+  });
+
+  it('formats TUI exit token usage summary with single-model collapse and multi-agent breakdown', () => {
+    expect(formatTuiExitUsageSummary(undefined)).toBeUndefined();
+    expect(
+      formatTuiExitUsageSummary({
+        summary: {
+          inputTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 0,
+          costUsd: 0,
+        },
+      }),
+    ).toBeUndefined();
+
+    // Worker-only collapses to plain model name (no "(worker)" suffix) and omits Cost when $0.
+    const singleModel = formatTuiExitUsageSummary({
+      bySource: [
+        {
+          source: 'worker',
+          label: 'Worker',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 3,
+          inputTokens: 4_000,
+          outputTokens: 800,
+          reasoningTokens: 100,
+          cacheReadTokens: 6_000,
+          cacheWriteTokens: 0,
+          totalTokens: 10_800,
+          costUsd: 0,
+        },
+      ],
+    });
+    expect(singleModel).toBeDefined();
+    expect(singleModel).toContain('MiniMax-M3.1-Flash');
+    expect(singleModel).not.toContain('(worker)');
+    expect(singleModel).toContain('60% cached');
+    expect(singleModel).not.toContain('Cost');
+    expect(singleModel).toContain('Total');
+
+    // Multi-agent shows role suffix across worker, thinker, advisor, compaction, and subagent.
+    const multiAgentUsage = {
+      bySource: [
+        {
+          source: 'worker' as const,
+          label: 'Worker',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 5,
+          inputTokens: 10_000,
+          outputTokens: 2_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 10_000,
+          cacheWriteTokens: 0,
+          totalTokens: 22_000,
+          costUsd: 0.025,
+        },
+        {
+          source: 'thinker' as const,
+          label: 'Thinker',
+          model: 'claude-opus-4-6',
+          requests: 2,
+          inputTokens: 6_000,
+          outputTokens: 1_200,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 7_200,
+          costUsd: 0.04,
+        },
+        {
+          source: 'advisor' as const,
+          label: 'Advisor',
+          model: 'gpt-5',
+          requests: 1,
+          inputTokens: 3_000,
+          outputTokens: 500,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 3_500,
+          costUsd: 0.02,
+        },
+        {
+          source: 'compaction' as const,
+          label: 'Compaction',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 1,
+          inputTokens: 5_000,
+          outputTokens: 400,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 5_400,
+          costUsd: 0.005,
+        },
+        {
+          source: 'subagent' as const,
+          label: 'Subagent',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 2,
+          inputTokens: 4_000,
+          outputTokens: 900,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 4_900,
+          costUsd: 0.01,
+        },
+      ],
+      totalWithBuiltins: {
+        inputTokens: 28_000,
+        outputTokens: 5_000,
+        reasoningTokens: 0,
+        cacheReadTokens: 10_000,
+        cacheWriteTokens: 0,
+        totalTokens: 43_000,
+        costUsd: 0.1,
+      },
+    };
+    const exitMessage = formatTuiExitMessage('mvs_demo123', undefined, false, multiAgentUsage);
+    expect(exitMessage).toContain('MiniMax-M3.1-Flash (worker)');
+    expect(exitMessage).toContain('claude-opus-4-6 (thinker)');
+    expect(exitMessage).toContain('gpt-5 (advisor)');
+    expect(exitMessage).toContain('MiniMax-M3.1-Flash (compaction)');
+    expect(exitMessage).toContain('MiniMax-M3.1-Flash (subagent)');
+    expect(exitMessage).toContain('43,000');
+    expect(exitMessage).toContain('$0.1000');
+    expect(exitMessage).toContain('ncode --session mvs_demo123');
   });
 });

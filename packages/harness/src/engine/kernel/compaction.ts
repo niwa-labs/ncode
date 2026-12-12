@@ -60,6 +60,9 @@ export function createCompactionDependencies<TAgent extends AgentExecutionSnapsh
       ? { prepareManualWireCompaction: host.prepareManualWireCompaction }
       : {}),
     ...(host.toolResultOffload ? { toolResultOffload: host.toolResultOffload } : {}),
+    ...(host.proactiveCompactionDisabled
+      ? { proactiveCompactionDisabled: host.proactiveCompactionDisabled }
+      : {}),
   };
 }
 

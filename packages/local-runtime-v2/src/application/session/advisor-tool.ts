@@ -191,6 +191,17 @@ export interface AdvisorConsultationDependencies {
     readonly sessionId: string;
     readonly turnId: string;
   }) => LLMUsageRecorder | undefined;
+  /**
+   * Records Advisor LLM usage into the per-session auxiliary usage ledger (separate from
+   * Worker's `local_runtime_token_usage` table so Worker context-window anchors stay intact).
+   */
+  readonly onAdvisorUsage?: (event: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly label: string;
+    readonly model: string;
+    readonly usage: AssistantMessage['usage'];
+  }) => void;
   readonly nowMs?: () => number;
   /** Limit on one whole call; defaults to {@link ADVISOR_CALL_TIMEOUT_MS}. */
   readonly timeoutMs?: number;
@@ -290,6 +301,16 @@ export async function runAdvisorConsultation(
     (callSignal) => settleConsultation(dependencies, consultation, callSignal),
   );
   const durationMs = Math.max(0, nowMs() - startedAtMs);
+  const finalUsage = settlement.final?.usage;
+  if (finalUsage) {
+    dependencies.onAdvisorUsage?.({
+      sessionId: scope.sessionId,
+      turnId: scope.turnId,
+      label: request.review ? 'advisor_review' : 'advisor',
+      model: formatModelKey(material.binding.providerId, material.binding.modelId),
+      usage: finalUsage,
+    });
+  }
   logSettled(dependencies, {
     scope,
     binding: material.binding,

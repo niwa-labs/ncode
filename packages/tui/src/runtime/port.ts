@@ -1,6 +1,13 @@
 import type { TuiAttachment, TuiTransportAttachment } from '../types/invocation.js';
 import type { GlobalThreadGoal } from '@mavis/shared/global-events';
-import type { ContextStrategyPreset, StageTrackingMode } from '@mavis/protocol/local';
+import type {
+  AdvisorSessionMode,
+  AdvisorStreamSource,
+  ContextCompressionStrategyId,
+  ContextStrategyPreset,
+  SessionContextStrategyPayload,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 import type {
   TuiCompactionResult,
   TuiMcpAuthClearResult,
@@ -17,6 +24,8 @@ import type {
   TuiQueuedMessage,
   TuiQueueReceipt,
   TuiSessionUsage,
+  TuiSessionUsageSource,
+  TuiSessionUsageSourceRole,
   TuiSessionUsageSummary,
   TuiSkillList,
 } from '../types/runtime-models.js';
@@ -236,6 +245,7 @@ export interface CreateTuiSessionInput {
   purpose?: string;
   contextMode?: ContextStrategyPreset;
   stages?: StageTrackingMode;
+  contextStrategy?: SessionContextStrategyPayload;
 }
 
 export type TuiSessionMcpServer =
@@ -427,23 +437,11 @@ export interface TuiConfigurationPort extends McodeProviderRuntimePort {
   ): Promise<TuiSessionPermissionMode | undefined>;
   setSessionContextStrategy?(
     sessionId: string,
-    strategy: {
-      readonly contextMode?: ContextStrategyPreset;
-      readonly stages?: StageTrackingMode;
-    },
-  ): Promise<{
-    readonly contextMode?: ContextStrategyPreset;
-    readonly stages?: StageTrackingMode;
-  }>;
+    strategy: SessionContextStrategyPayload,
+  ): Promise<SessionContextStrategyPayload>;
   getSessionContextStrategy?(
     sessionId: string,
-  ): Promise<
-    | {
-        readonly contextMode?: ContextStrategyPreset;
-        readonly stages?: StageTrackingMode;
-      }
-    | undefined
-  >;
+  ): Promise<SessionContextStrategyPayload | undefined>;
   /**
    * Per-session built-in tool policy (`minimax-code/toolPolicy`): `bind`
    * rides session/new, load and resume with the client's validated allow
@@ -642,7 +640,22 @@ export interface TuiContextStructurerSnapshot {
   readonly stageGuidance?: string;
   readonly outOfScope?: readonly string[];
   readonly lastRewrittenAtMs?: number;
+  readonly workerCompactionStrategy?: ContextCompressionStrategyId;
+  readonly thinkerCompactionStrategy?: ContextCompressionStrategyId;
+  readonly toolProtocol?: string;
   readonly subtasks: readonly TuiContextStructurerSubtask[];
+}
+
+export interface TuiContextAdvisorSnapshot {
+  readonly enabled: boolean;
+  readonly mode?: AdvisorSessionMode;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly source?: AdvisorStreamSource;
+  readonly reviewEverySteps?: number;
+  readonly reviewCount: number;
+  readonly lastOutcome?: string;
+  readonly lastReviewAtMs?: number;
 }
 
 export interface TuiContextSnapshotResponse {
@@ -658,6 +671,8 @@ export interface TuiContextSnapshotResponse {
     readonly lastCompactedAtMs?: number;
   };
   readonly structurer?: TuiContextStructurerSnapshot;
+  readonly strategy?: SessionContextStrategyPayload;
+  readonly advisor?: TuiContextAdvisorSnapshot;
 }
 
 /** Mirrors the durable turn-liveness view served over the ACP extension. */
@@ -1178,6 +1193,8 @@ export type {
   TuiQueueReceipt,
   TuiSessionUsage,
   TuiSessionUsageRow,
+  TuiSessionUsageSource,
+  TuiSessionUsageSourceRole,
   TuiSessionUsageSummary,
   TuiSkillList,
 } from '../types/runtime-models.js';

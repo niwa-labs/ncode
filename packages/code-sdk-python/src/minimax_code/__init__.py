@@ -15,7 +15,10 @@ from .errors import (
 from .sync import SyncMCode, SyncThread
 from .thread import StreamedTurn, Thread
 from .types import (
+    AdvisorSessionMode,
+    AdvisorStreamSource,
     AgentMessageItem,
+    ContextStrategyPreset,
     ExecError,
     ExecItem,
     ExecResult,
@@ -23,19 +26,26 @@ from .types import (
     ModelIdentity,
     ReasoningItem,
     RunOptions,
+    StageTrackingMode,
+    StrategyEffortLevel,
+    ThinkerCompactionStrategy,
     ThreadEvent,
     ThreadItem,
     ThreadOptions,
     ToolCallItem,
     Turn,
     Usage,
+    WorkerCompactionStrategy,
 )
 
 __version__ = "0.1.1"
 
 __all__ = [
     "MCODE_EXEC_EXIT_CODES",
+    "AdvisorSessionMode",
+    "AdvisorStreamSource",
     "AgentMessageItem",
+    "ContextStrategyPreset",
     "ExecError",
     "ExecItem",
     "ExecResult",
@@ -51,9 +61,12 @@ __all__ = [
     "ModelIdentity",
     "ReasoningItem",
     "RunOptions",
+    "StageTrackingMode",
+    "StrategyEffortLevel",
     "StreamedTurn",
     "SyncMCode",
     "SyncThread",
+    "ThinkerCompactionStrategy",
     "Thread",
     "ThreadBusyError",
     "ThreadEvent",
@@ -62,5 +75,6 @@ __all__ = [
     "ToolCallItem",
     "Turn",
     "Usage",
+    "WorkerCompactionStrategy",
     "__version__",
 ]

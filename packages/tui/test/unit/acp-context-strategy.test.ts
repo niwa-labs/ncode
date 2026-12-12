@@ -1,16 +1,35 @@
 import * as acp from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createSessionContextStrategyRegistry } from '@mavis/local-runtime-v2';
+import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
 
 import { createTuiAcpAgent } from '../../src/acp/agent.js';
+import { usageUpdate } from '../../src/acp/control-state.js';
 import type { TuiAcpRuntime } from '../../src/acp/runtime.js';
-import type { TuiSession } from '../../src/runtime/port.js';
+import type {
+  TuiContextSnapshotResponse,
+  TuiSession,
+  TuiSessionUsage,
+} from '../../src/runtime/port.js';
 
-function createHarness() {
-  const strategyRegistry = createSessionContextStrategyRegistry();
+function createHarness(options?: {
+  contextSnapshot?: TuiContextSnapshotResponse;
+  sessionUsage?: TuiSessionUsage;
+}) {
+  const strategyStore = new Map<string, SessionContextStrategyPayload>();
   let nextSession = 0;
   const sessions = new Map<string, TuiSession>();
+  const setStrategy = (
+    sessionId: string,
+    patch: SessionContextStrategyPayload,
+  ): SessionContextStrategyPayload => {
+    const merged: SessionContextStrategyPayload = {
+      ...(strategyStore.get(sessionId) ?? {}),
+      ...patch,
+    };
+    strategyStore.set(sessionId, merged);
+    return merged;
+  };
   const newSessionId = vi.fn(() => {
     nextSession += 1;
     return `session-${nextSession}`;
@@ -21,32 +40,33 @@ function createHarness() {
       sessionId,
       contextMode,
       stages,
+      contextStrategy,
     }: {
       workspaceDir: string;
       sessionId?: string;
       contextMode?: 'graph' | 'fold' | 'raw';
       stages?: 'steer' | 'track' | 'off';
+      contextStrategy?: SessionContextStrategyPayload;
     }) => {
       const id = sessionId ?? newSessionId();
       const session: TuiSession = { sessionId: id, workspaceDir };
       sessions.set(id, session);
-      if (contextMode !== undefined || stages !== undefined) {
-        strategyRegistry.set(id, {
+      if (contextStrategy || contextMode !== undefined || stages !== undefined) {
+        setStrategy(id, {
           ...(contextMode !== undefined ? { contextMode } : {}),
           ...(stages !== undefined ? { stages } : {}),
+          ...(contextStrategy ?? {}),
         });
       }
       return session;
     },
   );
   const setSessionContextStrategy = vi.fn(
-    async (
-      sessionId: string,
-      strategy: { contextMode?: 'graph' | 'fold' | 'raw'; stages?: 'steer' | 'track' | 'off' },
-    ) => strategyRegistry.set(sessionId, strategy),
+    async (sessionId: string, strategy: SessionContextStrategyPayload) =>
+      setStrategy(sessionId, strategy),
   );
   const getSessionContextStrategy = vi.fn(async (sessionId: string) =>
-    strategyRegistry.get(sessionId),
+    strategyStore.get(sessionId),
   );
   const sendMessage = vi.fn(async function* sendMessage() {
     yield { type: 'session-status', status: 'finished' as const, turnId: 'turn-1' };
@@ -69,12 +89,18 @@ function createHarness() {
     sendMessage,
     abortSession: vi.fn(async () => true),
     steer: vi.fn(async () => ({ turnId: 'turn-1', mode: 'steered' as const })),
-    listModels: vi.fn(async () => []),
+    listModels: vi.fn(async () => [
+      { providerId: 'minimax', modelId: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash' },
+      { providerId: 'anthropic', modelId: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+      { providerId: 'openai', modelId: 'gpt-5', displayName: 'GPT-5' },
+    ]),
     selectModel: vi.fn(async () => true),
     selectSessionModel: vi.fn(async () => true),
-    getContextSnapshot: vi.fn(async () => ({ status: 'empty' as const })),
+    getContextSnapshot: vi.fn(
+      async () => options?.contextSnapshot ?? ({ status: 'empty' as const } as TuiContextSnapshotResponse),
+    ),
     getDelegationSnapshot: vi.fn(async () => ({ members: [] })),
-    getSessionUsage: vi.fn(async () => ({})),
+    getSessionUsage: vi.fn(async () => options?.sessionUsage ?? {}),
     listSkills: vi.fn(async () => ({ skills: [] })),
     listMcpServers: vi.fn(async () => []),
     requestCompaction: vi.fn(async () => ({ success: true })),
@@ -97,7 +123,10 @@ function createHarness() {
 
   return {
     runtime: runtime as unknown as TuiAcpRuntime,
-    strategyRegistry,
+    strategyRegistry: {
+      get: (sessionId: string) => strategyStore.get(sessionId),
+      set: setStrategy,
+    },
     createSession,
     setSessionContextStrategy,
     sessions,
@@ -234,5 +263,337 @@ describe('ACP contextMode & stages wiring', () => {
         }),
       ).rejects.toMatchObject({ code: -32602 });
     });
+  });
+
+  it('supports all compaction, thinker, and advisor _meta keys, configOptions, CLI defaults, and validation', async () => {
+    const harness = createHarness();
+    const updates: acp.SessionNotification[] = [];
+    const client = acp
+      .client({ name: 'test-client' })
+      .onNotification(acp.methods.client.session.update, ({ params }) => {
+        updates.push(params);
+      });
+
+    await client.connectWith(
+      createTuiAcpAgent({
+        runtime: harness.runtime,
+        version: '1.0.0',
+        defaultContextStrategy: {
+          contextMode: 'graph',
+          workerCompaction: 'structured_graph',
+          thinkerCompaction: 'hybrid_rollover',
+          advisorMode: 'tool',
+          advisorModel: 'openai/gpt-5',
+        },
+      }),
+      async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+
+        const created = await connection.request(acp.methods.agent.session.new, {
+          cwd: '/workspace',
+          mcpServers: [],
+          _meta: {
+            'minimax-code/thinkerModel': 'anthropic/claude-opus-4-6',
+            'ncode/thinkerEffort': 'high',
+            'ncode/advisorMode': 'proactive',
+            'minimax-code/advisorEffort': 'medium',
+            'ncode/advisorSource': 'thinker_raw',
+            'minimax-code/advisorEverySteps': 12,
+          },
+        });
+
+        expect(findConfigOption(created, 'workerCompaction')?.currentValue).toBe('structured_graph');
+        expect(findConfigOption(created, 'thinkerCompaction')?.currentValue).toBe('hybrid_rollover');
+        expect(findConfigOption(created, 'thinkerModel')?.currentValue).toBe(
+          'anthropic/claude-opus-4-6',
+        );
+        expect(findConfigOption(created, 'thinkerEffort')?.currentValue).toBe('high');
+        expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('proactive');
+        expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('thinker_raw');
+        expect(findConfigOption(created, 'advisorModel')?.currentValue).toBe('openai/gpt-5');
+
+        // Mutate session-scoped options on the pending session before materialization
+        const afterWorkerCompaction = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'workerCompaction',
+            value: 'structured_fold',
+          },
+        );
+        expect(findConfigOption(afterWorkerCompaction, 'workerCompaction')?.currentValue).toBe(
+          'structured_fold',
+        );
+
+        const afterThinkerModel = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'thinkerModel',
+            value: 'same',
+          },
+        );
+        expect(findConfigOption(afterThinkerModel, 'thinkerModel')?.currentValue).toBe('same');
+
+        const afterAdvisorSource = await connection.request(
+          acp.methods.agent.session.setConfigOption,
+          {
+            sessionId: created.sessionId,
+            configId: 'advisorSource',
+            value: 'worker',
+          },
+        );
+        expect(findConfigOption(afterAdvisorSource, 'advisorSource')?.currentValue).toBe('worker');
+
+        await expect(
+          connection.request(acp.methods.agent.session.setConfigOption, {
+            sessionId: created.sessionId,
+            configId: 'workerCompaction',
+            value: 'hybrid_rollover',
+          }),
+        ).rejects.toMatchObject({ code: -32602 });
+
+        await expect(
+          connection.request(acp.methods.agent.session.setConfigOption, {
+            sessionId: created.sessionId,
+            configId: 'advisorSource',
+            value: 'invalid_stream',
+          }),
+        ).rejects.toMatchObject({ code: -32602 });
+
+        // Materialize on first prompt and verify full strategy payload reaches createSession
+        await connection.request(acp.methods.agent.session.prompt, {
+          sessionId: created.sessionId,
+          prompt: [{ type: 'text', text: 'run turn' }],
+        });
+
+        expect(harness.strategyRegistry.get(created.sessionId)).toEqual({
+          contextMode: 'graph',
+          workerCompaction: 'structured_fold',
+          thinkerCompaction: 'hybrid_rollover',
+          thinkerModel: 'same',
+          thinkerEffort: 'high',
+          advisorMode: 'proactive',
+          advisorModel: 'openai/gpt-5',
+          advisorEffort: 'medium',
+          advisorSource: 'worker',
+          advisorEverySteps: 12,
+        });
+
+        expect(
+          updates.some(
+            (notification) =>
+              notification.sessionId === created.sessionId &&
+              notification.update.sessionUpdate === 'config_option_update',
+          ),
+        ).toBe(true);
+      },
+    );
+  });
+
+  it('preserves Worker context occupancy in usageUpdate while exposing multi-agent bySource breakdown in usage_update, PromptResponse, session/close, and /usage', async () => {
+    const multiAgentUsage: TuiSessionUsage = {
+      summary: {
+        inputTokens: 10_000,
+        outputTokens: 2_000,
+        reasoningTokens: 200,
+        cacheReadTokens: 8_000,
+        cacheWriteTokens: 1_000,
+        totalTokens: 21_000,
+        costUsd: 0.02,
+      },
+      bySource: [
+        {
+          source: 'worker',
+          label: 'Worker',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 4,
+          inputTokens: 10_000,
+          outputTokens: 2_000,
+          reasoningTokens: 200,
+          cacheReadTokens: 8_000,
+          cacheWriteTokens: 1_000,
+          totalTokens: 21_000,
+          costUsd: 0.02,
+        },
+        {
+          source: 'thinker',
+          label: 'Thinker',
+          model: 'claude-opus-4-6',
+          requests: 2,
+          inputTokens: 6_000,
+          outputTokens: 900,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 6_900,
+          costUsd: 0.03,
+        },
+        {
+          source: 'advisor',
+          label: 'Advisor',
+          model: 'gpt-5',
+          requests: 1,
+          inputTokens: 4_000,
+          outputTokens: 500,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 4_500,
+          costUsd: 0.015,
+        },
+        {
+          source: 'compaction',
+          label: 'Compaction',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 1,
+          inputTokens: 3_000,
+          outputTokens: 300,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 3_300,
+          costUsd: 0.005,
+        },
+        {
+          source: 'subagent',
+          label: 'Subagent',
+          model: 'MiniMax-M3.1-Flash',
+          requests: 2,
+          inputTokens: 5_000,
+          outputTokens: 1_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 6_000,
+          costUsd: 0.01,
+        },
+      ],
+      totalWithBuiltins: {
+        inputTokens: 28_000,
+        outputTokens: 4_700,
+        reasoningTokens: 200,
+        cacheReadTokens: 8_000,
+        cacheWriteTokens: 1_000,
+        totalTokens: 41_700,
+        costUsd: 0.08,
+      },
+    };
+    const workerSnapshot: TuiContextSnapshotResponse = {
+      status: 'live',
+      contextUsage: {
+        usedTokens: 18_500,
+        contextWindowTokens: 200_000,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [],
+      },
+    };
+
+    // Pure unit check on usageUpdate()
+    const projected = usageUpdate(workerSnapshot, multiAgentUsage);
+    expect(projected?.used).toBe(18_500);
+    expect(projected?.size).toBe(200_000);
+    expect(projected?.cost).toEqual({ amount: 0.08, currency: 'USD' });
+    const minimaxMeta = (projected?._meta as Record<string, unknown> | undefined)?.[
+      'minimax-code/usage'
+    ] as { totals?: { totalTokens?: number }; bySource?: Array<{ source: string }> } | undefined;
+    const ncodeMeta = (projected?._meta as Record<string, unknown> | undefined)?.['ncode/usage'];
+    expect(minimaxMeta?.totals?.totalTokens).toBe(41_700);
+    expect(minimaxMeta?.bySource?.map((entry) => entry.source)).toEqual([
+      'worker',
+      'thinker',
+      'advisor',
+      'compaction',
+      'subagent',
+    ]);
+    expect(ncodeMeta).toEqual(minimaxMeta);
+
+    // Full ACP flow: prompt response usage + _meta, /usage table, and session/close final usage_update
+    const harness = createHarness({
+      contextSnapshot: workerSnapshot,
+      sessionUsage: multiAgentUsage,
+    });
+    const updates: acp.SessionNotification[] = [];
+    const client = acp
+      .client({ name: 'test-client' })
+      .onNotification(acp.methods.client.session.update, ({ params }) => {
+        updates.push(params);
+      });
+
+    await client.connectWith(
+      createTuiAcpAgent({ runtime: harness.runtime, version: '1.0.0' }),
+      async (connection) => {
+        await connection.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+        });
+        const created = await connection.request(acp.methods.agent.session.new, {
+          cwd: '/workspace',
+          mcpServers: [],
+        });
+
+        const promptResponse = await connection.request(acp.methods.agent.session.prompt, {
+          sessionId: created.sessionId,
+          prompt: [{ type: 'text', text: 'do work' }],
+        });
+
+        expect(promptResponse.usage).toMatchObject({
+          totalTokens: 41_700,
+          inputTokens: 28_000,
+          outputTokens: 4_700,
+          thoughtTokens: 200,
+          cachedReadTokens: 8_000,
+          cachedWriteTokens: 1_000,
+        });
+        expect(
+          (promptResponse._meta as Record<string, unknown> | undefined)?.['minimax-code/usage'],
+        ).toEqual(minimaxMeta);
+        expect(
+          (promptResponse._meta as Record<string, unknown> | undefined)?.['ncode/usage'],
+        ).toEqual(minimaxMeta);
+
+        // /usage slash command renders per-role/model breakdown table
+        updates.length = 0;
+        await connection.request(acp.methods.agent.session.prompt, {
+          sessionId: created.sessionId,
+          prompt: [{ type: 'text', text: '/usage' }],
+        });
+        const usageText = updates
+          .map((item) =>
+            item.update.sessionUpdate === 'agent_message_chunk' && item.update.content.type === 'text'
+              ? item.update.content.text
+              : '',
+          )
+          .join('');
+        expect(usageText).toContain('MiniMax-M3.1-Flash (worker)');
+        expect(usageText).toContain('claude-opus-4-6 (thinker)');
+        expect(usageText).toContain('gpt-5 (advisor)');
+        expect(usageText).toContain('MiniMax-M3.1-Flash (compaction)');
+        expect(usageText).toContain('MiniMax-M3.1-Flash (subagent)');
+        expect(usageText).toContain('41,700');
+
+        // session/close emits a final usage_update with full breakdown
+        updates.length = 0;
+        await connection.request(acp.methods.agent.session.close, {
+          sessionId: created.sessionId,
+        });
+        const closeUsageUpdate = updates.find(
+          (item) => item.update.sessionUpdate === 'usage_update',
+        );
+        expect(closeUsageUpdate?.update).toMatchObject({
+          sessionUpdate: 'usage_update',
+          used: 18_500,
+          size: 200_000,
+          cost: { amount: 0.08, currency: 'USD' },
+          _meta: {
+            'minimax-code/usage': minimaxMeta,
+            'ncode/usage': minimaxMeta,
+          },
+        });
+      },
+    );
   });
 });

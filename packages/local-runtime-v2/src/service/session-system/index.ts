@@ -99,12 +99,19 @@ export * from './stream/index.js';
 export {
   SessionUsageService,
   SessionUsageServiceError,
+  createSessionAuxiliaryUsageFileStore,
+  createSessionAuxiliaryUsageRegistry,
   createSessionUsageRepository,
   recordCommittedPiUsage,
   summarizeCommittedPiGoalUsage,
   sumCommittedPiUsageTokens,
 } from './usage/index.js';
 export type {
+  AuxiliaryUsageEntry,
+  AuxiliaryUsageRecordInput,
+  AuxiliaryUsageSource,
+  SessionAuxiliaryUsageRegistry,
+  SessionAuxiliaryUsageStore,
   SessionUsageFailureReason,
   SessionUsageGlobalInput,
   SessionUsageGlobalResult,

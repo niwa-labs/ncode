@@ -236,6 +236,8 @@ export interface AgentHostCompactionDependencies<
   ) => Promise<WireCompactionBarrier | undefined>;
   /** Best-effort tool-result text offload pass in wire mode. */
   readonly toolResultOffload?: (sessionId: string) => Promise<void>;
+  /** Per-session gate disabling proactive compaction (e.g. workerCompaction: 'off'); emergency recovery stays active. */
+  readonly proactiveCompactionDisabled?: (sessionId: string) => boolean;
 }
 
 /** Constructor seam for the accepted-work Host; it contains no product workflow. */

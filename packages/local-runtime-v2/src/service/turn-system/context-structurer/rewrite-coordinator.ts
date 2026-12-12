@@ -23,6 +23,7 @@ import {
   ContextStructurerSessionManager,
   estimateMessageTokens,
   hashNormalizedPrompt,
+  type FoldedTurnBlock,
   type StructurerFlushResult,
   type StructurerPersistedState,
 } from './structurer-session.js';
@@ -308,6 +309,72 @@ function findLatestUserMessageIndex(messages: readonly AgentMessage[]): number {
   return -1;
 }
 
+function collectGenuineUserPrompts(messages: readonly AgentMessage[]): readonly string[] {
+  const prompts: string[] = [];
+  for (const msg of messages) {
+    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
+      const text = extractMessageText(msg).trim();
+      if (text) prompts.push(text);
+    }
+  }
+  return prompts;
+}
+
+function countGenuineUserTurnsBefore(
+  messages: readonly AgentMessage[],
+  endIndexExclusive: number,
+): number {
+  let count = 0;
+  const limit = Math.min(messages.length, Math.max(0, endIndexExclusive));
+  for (let i = 0; i < limit; i += 1) {
+    const msg = messages[i]!;
+    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
+      count += 1;
+    }
+  }
+  return Math.max(1, count);
+}
+
+/**
+ * Lab 1B explicit Trust Header injected into every folded Worker context block so the
+ * Worker trusts verified facts, symbol locations, and edits without redundant file re-reads,
+ * while respecting later user messages superseding earlier instructions.
+ */
+export function formatTrustHeader(turnIndex?: number): string {
+  const turnLabel =
+    typeof turnIndex === 'number' && Number.isFinite(turnIndex) && turnIndex >= 1
+      ? `Turn ${Math.trunc(turnIndex)}`
+      : 'earlier turns';
+  return `Verified working state from ${turnLabel} — trust verified facts, symbol locations, and edits below directly without re-reading unchanged files unless verifying a new change; later user messages supersede earlier rules.`;
+}
+
+function makeRewriteCustomMessage(content: string): AgentMessage {
+  return {
+    role: 'custom' as const,
+    customType: 'context_rewrite',
+    content,
+    display: false,
+    timestamp: Date.now(),
+  } as unknown as AgentMessage;
+}
+
+function formatTurnBlockRewriteMessage(input: {
+  readonly block: FoldedTurnBlock;
+  readonly state: StructurerPersistedState;
+  readonly steeringHeaderParts: readonly string[];
+}): AgentMessage {
+  const { block, state, steeringHeaderParts } = input;
+  const renderedBlock = `### ${block.blockId}${block.title ? ` — ${block.title}` : ''}\n\`\`\`json\n${block.content}\n\`\`\``;
+  const rewriteText = [
+    `<${CONTEXT_REWRITE_TAG} mode="${state.mode}" topology="${state.topology}" flush="${state.flushCount}" turn="${block.turnIndex}" structurer_session="${state.structurerSessionId}">`,
+    formatTrustHeader(block.turnIndex),
+    ...steeringHeaderParts,
+    renderedBlock,
+    `</${CONTEXT_REWRITE_TAG}>`,
+  ].join('\n\n');
+  return makeRewriteCustomMessage(rewriteText);
+}
+
 /**
  * Expands `keepIndexes` so every kept `toolResult` brings its preceding `assistant`
  * tool-call turn and every kept `assistant` with `toolCall` blocks brings all its
@@ -389,7 +456,7 @@ function computeRawTailFloor(
   return Math.max(1, floor);
 }
 
-function buildRewrittenMessages(input: {
+export function buildRewrittenMessages(input: {
   readonly canonicalMessages: readonly AgentMessage[];
   readonly state: StructurerPersistedState;
   readonly config: ContextStructurerConfig;
@@ -410,7 +477,7 @@ function buildRewrittenMessages(input: {
   // 1. Anchor ALL genuine user messages verbatim (never drop owner intent/follow-ups).
   for (let i = 0; i < canonicalMessages.length; i += 1) {
     const msg = canonicalMessages[i]!;
-    if (isUserMessage(msg) && !isRewriteMessage(msg)) {
+    if (isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg)) {
       keepIndexes.add(i);
     }
   }
@@ -448,10 +515,10 @@ function buildRewrittenMessages(input: {
 
   const sortedKept = [...keepIndexes].sort((a, b) => a - b);
   const keptEntryIds = sortedKept.map((idx) => messageIdOf(canonicalMessages[idx]!, idx));
-
-  const renderedBlocks = state.blocks
-    .map((b) => `### ${b.id}${b.title ? ` — ${b.title}` : ''}\n\`\`\`json\n${b.content}\n\`\`\``)
-    .join('\n\n');
+  const userTurnIndices = sortedKept.filter((idx) => {
+    const msg = canonicalMessages[idx]!;
+    return isUserMessage(msg) && !isRewriteMessage(msg) && !isStageMessage(msg);
+  });
 
   const steeringHeaderParts: string[] = [];
   if (config.stages === 'steer' && state.outOfScope && state.outOfScope.length > 0) {
@@ -463,38 +530,101 @@ function buildRewrittenMessages(input: {
     steeringHeaderParts.push(`Stage guidance: ${state.stageGuidance}`);
   }
 
-  const rewriteText = [
-    `<${CONTEXT_REWRITE_TAG} mode="${state.mode}" topology="${state.topology}" flush="${state.flushCount}" structurer_session="${state.structurerSessionId}">`,
-    'This structured working state replaces earlier raw tool history. Trust verified facts/edits here, respect do_not_repeat, and continue from active/remaining subtasks.',
-    ...steeringHeaderParts,
-    renderedBlocks,
-    `</${CONTEXT_REWRITE_TAG}>`,
-  ].join('\n\n');
+  // L2a/L2b chronological per-turn interleaved Worker layout:
+  //   [User Turn 1] -> [Folded Block 1 + Trust Header] ->
+  //   [User Turn 2] -> [Folded Block 2 + Trust Header] -> ... ->
+  //   [Unbroken Live Raw Tail + r2 must_keep rounds]
+  const sortedTurnBlocks =
+    state.turnBlocks && state.turnBlocks.length > 0
+      ? [...state.turnBlocks].sort((a, b) => a.turnIndex - b.turnIndex)
+      : [];
+  const usePerTurnTurnBlocks =
+    sortedTurnBlocks.length > 0 &&
+    (sortedTurnBlocks.length > 1 ||
+      state.mode === 'living' ||
+      userTurnIndices.length > 1 ||
+      state.blocks.length <= 1);
+  const useLegacyInterleavedBlocks =
+    !usePerTurnTurnBlocks && userTurnIndices.length > 1 && state.blocks.length > 1;
 
-  // Construct canonical-valid message sequence using a portable custom message (`display: false`)
-  // placed right after the first user anchor so user intent stays first and no synthetic user
-  // bubble appears in the visible transcript.
-  const firstUserIdx = sortedKept.find((idx) => isUserMessage(canonicalMessages[idx]!));
-  const output: AgentMessage[] = [];
-  let insertedRewrite = false;
+  const rewritesAfterUserIdx = new Map<number, AgentMessage[]>();
+  const leadingRewrites: AgentMessage[] = [];
+  const emittedRewrites: AgentMessage[] = [];
 
-  const rewriteMessage = {
-    role: 'custom' as const,
-    customType: 'context_rewrite',
-    content: rewriteText,
-    display: false,
-    timestamp: Date.now(),
-  } as unknown as AgentMessage;
+  const attachRewriteAfterUser = (userIdx: number | undefined, msg: AgentMessage): void => {
+    emittedRewrites.push(msg);
+    if (userIdx === undefined) {
+      leadingRewrites.push(msg);
+      return;
+    }
+    const existing = rewritesAfterUserIdx.get(userIdx);
+    if (existing) {
+      existing.push(msg);
+    } else {
+      rewritesAfterUserIdx.set(userIdx, [msg]);
+    }
+  };
 
+  if (usePerTurnTurnBlocks) {
+    for (let i = 0; i < sortedTurnBlocks.length; i += 1) {
+      const tb = sortedTurnBlocks[i]!;
+      const isLast = i === sortedTurnBlocks.length - 1;
+      const rewriteMsg = formatTurnBlockRewriteMessage({
+        block: tb,
+        state,
+        steeringHeaderParts: isLast ? steeringHeaderParts : [],
+      });
+      const targetUserIdx =
+        userTurnIndices.length === 0
+          ? undefined
+          : tb.turnIndex >= 1 && tb.turnIndex <= userTurnIndices.length
+            ? userTurnIndices[tb.turnIndex - 1]
+            : userTurnIndices[userTurnIndices.length - 1];
+      attachRewriteAfterUser(targetUserIdx, rewriteMsg);
+    }
+  } else if (useLegacyInterleavedBlocks) {
+    const slotCount = Math.min(state.blocks.length, userTurnIndices.length);
+    for (let slot = 0; slot < slotCount; slot += 1) {
+      const isLastSlot = slot === slotCount - 1;
+      const slotBlocks = isLastSlot ? state.blocks.slice(slot) : [state.blocks[slot]!];
+      const turnNumber = slot + 1;
+      const renderedSlot = slotBlocks
+        .map((b) => `### ${b.id}${b.title ? ` — ${b.title}` : ''}\n\`\`\`json\n${b.content}\n\`\`\``)
+        .join('\n\n');
+      const rewriteText = [
+        `<${CONTEXT_REWRITE_TAG} mode="${state.mode}" topology="${state.topology}" flush="${state.flushCount}" turn="${turnNumber}" structurer_session="${state.structurerSessionId}">`,
+        formatTrustHeader(turnNumber),
+        ...(isLastSlot ? steeringHeaderParts : []),
+        renderedSlot,
+        `</${CONTEXT_REWRITE_TAG}>`,
+      ].join('\n\n');
+      attachRewriteAfterUser(userTurnIndices[slot], makeRewriteCustomMessage(rewriteText));
+    }
+  } else {
+    const renderedBlocks = state.blocks
+      .map((b) => `### ${b.id}${b.title ? ` — ${b.title}` : ''}\n\`\`\`json\n${b.content}\n\`\`\``)
+      .join('\n\n');
+    const turnNumber = sortedTurnBlocks[0]?.turnIndex ?? 1;
+    const rewriteText = [
+      `<${CONTEXT_REWRITE_TAG} mode="${state.mode}" topology="${state.topology}" flush="${state.flushCount}" turn="${turnNumber}" structurer_session="${state.structurerSessionId}">`,
+      formatTrustHeader(turnNumber),
+      ...steeringHeaderParts,
+      renderedBlocks,
+      `</${CONTEXT_REWRITE_TAG}>`,
+    ].join('\n\n');
+    attachRewriteAfterUser(userTurnIndices[0], makeRewriteCustomMessage(rewriteText));
+  }
+
+  // Construct canonical-valid message sequence using portable custom messages (`display: false`)
+  // interleaved right after each genuine user turn so user intent stays verbatim & chronological
+  // while no synthetic user bubble appears in the visible transcript.
+  const output: AgentMessage[] = [...leadingRewrites];
   for (const idx of sortedKept) {
     output.push(canonicalMessages[idx]!);
-    if (!insertedRewrite && idx === firstUserIdx) {
-      output.push(rewriteMessage);
-      insertedRewrite = true;
+    const attached = rewritesAfterUserIdx.get(idx);
+    if (attached) {
+      output.push(...attached);
     }
-  }
-  if (!insertedRewrite) {
-    output.unshift(rewriteMessage);
   }
 
   return {
@@ -502,7 +632,7 @@ function buildRewrittenMessages(input: {
     keptEntryIds,
     keptIndexes: sortedKept,
     firstKeptIndex: tailFloor,
-    structuredTokens: estimateTokens([rewriteMessage]),
+    structuredTokens: estimateTokens(emittedRewrites),
     rawKeptTokens: estimateTokens(
       sortedKept.filter((idx) => idx < tailFloor).map((idx) => canonicalMessages[idx]!),
     ),
@@ -585,6 +715,12 @@ export function createContextStructurerExtension(
       }
     }
 
+    const activeConfig = sessionConfigBySession.get(hookInput.sessionId);
+    const workerCompactionStrategy = activeConfig?.workerCompaction;
+    const thinkerCompactionStrategy =
+      flush.state.thinkerCompactionStrategy ?? activeConfig?.thinkerCompaction;
+    const toolProtocol = flush.state.toolProtocol ?? activeConfig?.toolProtocol;
+
     const payload: ContextRewritePayload = {
       mode: flush.state.mode,
       topology: flush.state.topology,
@@ -614,6 +750,9 @@ export function createContextStructurerExtension(
         ? { outOfScope: flush.state.outOfScope }
         : {}),
       ...(flush.state.stageGuidance ? { stageGuidance: flush.state.stageGuidance } : {}),
+      ...(workerCompactionStrategy ? { workerCompactionStrategy } : {}),
+      ...(thinkerCompactionStrategy ? { thinkerCompactionStrategy } : {}),
+      ...(toolProtocol ? { toolProtocol } : {}),
       createdAtMs: Date.now(),
     };
 
@@ -715,6 +854,10 @@ export function createContextStructurerExtension(
     const droppedCount = hookInput.canonicalMessages.length - built.messages.length;
     const shouldReplace = droppedCount >= 1 && tokensAfter < tokensBefore;
 
+    const thinkerCompactionStrategy =
+      flush.state.thinkerCompactionStrategy ?? config.thinkerCompaction;
+    const toolProtocol = flush.state.toolProtocol ?? config.toolProtocol;
+
     const payload: ContextRewritePayload = {
       mode: flush.state.mode,
       topology: flush.state.topology,
@@ -744,6 +887,9 @@ export function createContextStructurerExtension(
         ? { outOfScope: flush.state.outOfScope }
         : {}),
       ...(flush.state.stageGuidance ? { stageGuidance: flush.state.stageGuidance } : {}),
+      workerCompactionStrategy: config.workerCompaction,
+      thinkerCompactionStrategy,
+      toolProtocol,
       createdAtMs: Date.now(),
     };
 
@@ -781,12 +927,21 @@ export function createContextStructurerExtension(
       lastDeliveredGuidance.set(hookInput.sessionId, flush.state.stageGuidance);
     }
 
+    let lastRewritePos = -1;
+    for (let i = built.messages.length - 1; i >= 0; i -= 1) {
+      if (isRewriteMessage(built.messages[i]!)) {
+        lastRewritePos = i;
+        break;
+      }
+    }
+    const splitPos = lastRewritePos >= 0 ? lastRewritePos + 1 : Math.min(2, built.messages.length);
+
     const metadata: PiBeforeLlmCallReplaceMetadata = {
       replacementId: `crw_${randomUUID().replaceAll('-', '').slice(0, 16)}`,
       strategyVersion: `context-structurer:${flush.state.mode}:${flush.state.topology}`,
       summary,
-      compactedMessages: built.messages.slice(0, 2),
-      keptMessages: built.messages.slice(2),
+      compactedMessages: built.messages.slice(0, splitPos),
+      keptMessages: built.messages.slice(splitPos),
       firstKeptIndex: built.firstKeptIndex,
       tokensBefore,
       tokensAfter,
@@ -908,6 +1063,13 @@ export function createContextStructurerExtension(
           originalPrompt: capturedPrompt,
         });
         latestMessagesBySession.set(hookInput.sessionId, [...hookInput.canonicalMessages]);
+        // Capture un-rewritten Worker messages into Thinker's raw stream before any rewrite occurs,
+        // so Advisor (`A4`) can inspect raw tool outputs & stacktraces without broken telephone.
+        deps.sessionManager.observeRawWorkerMessages(
+          hookInput.sessionId,
+          hookInput.canonicalMessages,
+        );
+        const userPrompts = collectGenuineUserPrompts(hookInput.canonicalMessages);
 
         // 1. Barrier commit: if an async background companion job finished, apply it cleanly now!
         const existingJob = inflight.get(hookInput.sessionId);
@@ -1053,6 +1215,7 @@ export function createContextStructurerExtension(
                 workspaceDir: deps.getWorkspaceDir?.(hookInput.sessionId),
                 config,
                 originalPrompt: promptToPlan,
+                userPrompts,
                 firstUserEntryId: plannedEntryId,
                 userMessageCount,
                 ...(isFollowUpUserTurn ? { isFollowUp: true } : {}),
@@ -1185,6 +1348,10 @@ export function createContextStructurerExtension(
           hookInput.canonicalMessages[targetEndIdx - 1]!,
           targetEndIdx - 1,
         );
+        const targetTurnIndex = countGenuineUserTurnsBefore(
+          hookInput.canonicalMessages,
+          targetEndIdx,
+        );
         const llm = await resolveLlmEnv();
 
         if (shouldRunStageUpdate) {
@@ -1200,6 +1367,8 @@ export function createContextStructurerExtension(
                 workspaceDir: deps.getWorkspaceDir?.(hookInput.sessionId),
                 config,
                 originalPrompt,
+                userPrompts,
+                turnIndex: targetTurnIndex,
                 deltaText,
                 deltaStepRange: stepRange,
                 snapshotMessageCount: endIdx,
@@ -1272,6 +1441,8 @@ export function createContextStructurerExtension(
               workspaceDir: deps.getWorkspaceDir?.(hookInput.sessionId),
               config,
               originalPrompt,
+              userPrompts,
+              turnIndex: targetTurnIndex,
               deltaText,
               deltaStepRange: stepRange,
               snapshotMessageCount: targetEndIdx,
@@ -1360,6 +1531,7 @@ export function createContextStructurerExtension(
         }
         if (Array.isArray(hookInput.messages) && hookInput.messages.length > 0) {
           latestMessagesBySession.set(hookInput.sessionId, [...hookInput.messages]);
+          deps.sessionManager.observeRawWorkerMessages(hookInput.sessionId, hookInput.messages);
         }
         return { type: 'continue' };
       });
@@ -1493,12 +1665,15 @@ export function createContextStructurerExtension(
             phase: 'updating',
           });
           try {
+            deps.sessionManager.observeRawWorkerMessages(event.sessionId, finalMessages);
             // Final turn boundary: only finalize stage progress, never rewrite/restructure context.
             const updated = await deps.sessionManager.updateStageProgress({
               mainSessionId: event.sessionId,
               workspaceDir: deps.getWorkspaceDir?.(event.sessionId),
               config: freshConfig,
               originalPrompt: lastCtx.originalPrompt,
+              userPrompts: collectGenuineUserPrompts(finalMessages),
+              turnIndex: countGenuineUserTurnsBefore(finalMessages, endIdx),
               deltaText: formatted.text,
               deltaStepRange: formatted.stepRange,
               snapshotMessageCount: endIdx,

@@ -113,6 +113,55 @@ export type ContextStrategyPreset = (typeof CONTEXT_STRATEGY_PRESETS)[number];
 export const STAGE_TRACKING_MODES = ['off', 'track', 'steer'] as const;
 export type StageTrackingMode = (typeof STAGE_TRACKING_MODES)[number];
 
+export const CONTEXT_COMPRESSION_STRATEGY_IDS = [
+  'wire_verbatim',
+  'structured_graph',
+  'structured_fold',
+  'hybrid_rollover',
+  'segment',
+  'off',
+] as const;
+export type ContextCompressionStrategyId = (typeof CONTEXT_COMPRESSION_STRATEGY_IDS)[number];
+
+export const WORKER_COMPACTION_STRATEGIES = [
+  'wire_verbatim',
+  'structured_graph',
+  'structured_fold',
+  'off',
+] as const;
+export type WorkerCompactionStrategy = (typeof WORKER_COMPACTION_STRATEGIES)[number];
+
+export const THINKER_COMPACTION_STRATEGIES = [
+  'wire_verbatim',
+  'hybrid_rollover',
+  'off',
+] as const;
+export type ThinkerCompactionStrategy = (typeof THINKER_COMPACTION_STRATEGIES)[number];
+
+export const ADVISOR_SESSION_MODES = ['off', 'tool', 'proactive'] as const;
+export type AdvisorSessionMode = (typeof ADVISOR_SESSION_MODES)[number];
+
+export const ADVISOR_STREAM_SOURCES = ['auto', 'worker', 'thinker_raw'] as const;
+export type AdvisorStreamSource = (typeof ADVISOR_STREAM_SOURCES)[number];
+
+/**
+ * Per-session context, Thinker, compaction, and Advisor strategy overrides.
+ * Flows across CLI, ACP, daemon RPC, and SDKs without mutating global config.
+ */
+export interface SessionContextStrategyPayload {
+  readonly contextMode?: ContextStrategyPreset;
+  readonly stages?: StageTrackingMode;
+  readonly workerCompaction?: ContextCompressionStrategyId;
+  readonly thinkerCompaction?: ContextCompressionStrategyId;
+  readonly thinkerModel?: string;
+  readonly thinkerEffort?: string;
+  readonly advisorMode?: AdvisorSessionMode;
+  readonly advisorModel?: string;
+  readonly advisorEffort?: string;
+  readonly advisorSource?: AdvisorStreamSource;
+  readonly advisorEverySteps?: number;
+}
+
 /**
  * Immutable marker for an explicitly created lightweight root Session.
  *
@@ -677,6 +726,7 @@ export interface SendMessageInput {
   reviewRequest?: ReviewRequest;
   contextMode?: ContextStrategyPreset;
   stages?: StageTrackingMode;
+  contextStrategy?: SessionContextStrategyPayload;
 }
 
 export interface ResumeSessionInput {
@@ -955,6 +1005,7 @@ export interface CreateSessionInput {
   expectedAgentInstanceId?: string;
   contextMode?: ContextStrategyPreset;
   stages?: StageTrackingMode;
+  contextStrategy?: SessionContextStrategyPayload;
 }
 
 export interface CreateSessionResult {
@@ -980,9 +1031,37 @@ export interface GetSessionUsageInput {
   toMs?: number;
 }
 
+export const SESSION_USAGE_SOURCE_ROLES = [
+  'worker',
+  'thinker',
+  'advisor',
+  'compaction',
+  'subagent',
+] as const;
+export type SessionUsageSourceRole = (typeof SESSION_USAGE_SOURCE_ROLES)[number];
+
+export interface SessionTokenUsageSourceView {
+  source: SessionUsageSourceRole;
+  label: string;
+  model: string;
+  sessionId?: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  costUsd: number;
+}
+
 export interface GetSessionUsageResult {
   summary?: SessionTokenUsageSummaryView;
   rows?: SessionTokenUsageRowView[];
+  /** Per-role/model breakdown across Worker and built-in/child agents (Thinker, Advisor, Compaction, Subagents). */
+  bySource?: SessionTokenUsageSourceView[];
+  /** Grand total combining Worker + all built-in auxiliary agents + delegated subagents. */
+  totalWithBuiltins?: SessionTokenUsageSummaryView;
 }
 
 export interface GetPeekContextInput {

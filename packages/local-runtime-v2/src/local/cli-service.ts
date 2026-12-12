@@ -292,14 +292,15 @@ export class CliService {
         )
       : await this.options.applications.session.lifecycle.createSession(ctx, req, options);
     const createdId = resp.sessionId ?? resp.session?.sessionId;
-    if (
-      createdId &&
-      (req.contextMode !== undefined || req.stages !== undefined)
-    ) {
-      this.options.sessionContextStrategies?.set(createdId, {
-        ...(req.contextMode !== undefined ? { contextMode: req.contextMode } : {}),
-        ...(req.stages !== undefined ? { stages: req.stages } : {}),
-      });
+    if (createdId) {
+      const mergedStrategy = mergeContextStrategyInput(
+        req.contextMode,
+        req.stages,
+        req.contextStrategy,
+      );
+      if (mergedStrategy) {
+        this.options.sessionContextStrategies?.set(createdId, mergedStrategy);
+      }
     }
     return resp;
   }
@@ -530,11 +531,13 @@ export class CliService {
   ): Promise<
     ProcessLocalStreamResult<SessionStreamFrameView, SessionStreamErrorBody>
   > {
-    if (req.contextMode !== undefined || req.stages !== undefined) {
-      this.options.sessionContextStrategies?.set(req.id, {
-        ...(req.contextMode !== undefined ? { contextMode: req.contextMode } : {}),
-        ...(req.stages !== undefined ? { stages: req.stages } : {}),
-      });
+    const mergedStrategy = mergeContextStrategyInput(
+      req.contextMode,
+      req.stages,
+      req.contextStrategy,
+    );
+    if (mergedStrategy) {
+      this.options.sessionContextStrategies?.set(req.id, mergedStrategy);
     }
     return options
       ? this.options.conversation.sendMessage(ctx, req, options)
@@ -1737,4 +1740,17 @@ function projectProcessDrain(drain: CliProcessLifecycleDrainLike): CliProcessDra
     activeBackgroundTaskCount: drain.activeBackgroundTaskCount ?? 0,
     idle: drain.idle,
   };
+}
+
+function mergeContextStrategyInput(
+  contextMode: SessionContextStrategyEntry["contextMode"],
+  stages: SessionContextStrategyEntry["stages"],
+  contextStrategy: SessionContextStrategyEntry | undefined,
+): SessionContextStrategyEntry | undefined {
+  const merged: SessionContextStrategyEntry = {
+    ...(contextMode !== undefined ? { contextMode } : {}),
+    ...(stages !== undefined ? { stages } : {}),
+    ...(contextStrategy ?? {}),
+  };
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }

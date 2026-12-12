@@ -758,6 +758,17 @@ const BOOTSTRAP_ACP_VALUE_FLAGS = new Set([
   '--system-prompt-file',
   '--append-system-prompt',
   '--append-system-prompt-file',
+  '--context-mode',
+  '--stages',
+  '--compaction',
+  '--thinker-compaction',
+  '--thinker-model',
+  '--thinker-effort',
+  '--advisor',
+  '--advisor-mode',
+  '--advisor-effort',
+  '--advisor-source',
+  '--advisor-every-steps',
 ]);
 
 function validateBootstrapProfileName(raw, sourceLabel = '--profile') {

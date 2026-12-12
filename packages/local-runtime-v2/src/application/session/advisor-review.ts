@@ -22,7 +22,12 @@ import {
   type ProductRequestHooks,
   type ProductRequestTurn,
 } from '../../service/turn-system/index.js';
-import { buildAdvisorMaterial, type AdvisorCallMaterial } from './advisor-capture.js';
+import {
+  buildAdvisorMaterial,
+  resolveAdvisorSourceMessages,
+  type AdvisorCallMaterial,
+  type ThinkerRawStreamReader,
+} from './advisor-capture.js';
 import { openAdvisorReviewRow, type AdvisorReviewView } from './advisor-review-display.js';
 import {
   ADVISOR_PROMPT_RULES as RULES,
@@ -136,6 +141,7 @@ interface AdvisorReviewLogger {
 
 interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly logger?: AdvisorReviewLogger;
+  readonly getThinkerRawStream?: ThinkerRawStreamReader;
 }
 
 /**
@@ -205,7 +211,7 @@ function createAdvisorReviewHook(
     await row.start();
     const { settlement, durationMs } = await consult(dependencies, turn, {
       signal: input.signal,
-      material: requestMaterial(input, input.messages, binding),
+      material: requestMaterial(input, input.messages, binding, dependencies.getThinkerRawStream),
       review: { kind: 'proactive', steps },
     });
     const settled = settleReview(turn, input, settlement, { steps, timestamp: nowMs() });
@@ -244,7 +250,7 @@ function createFinalReviewHook(
     const messages = [...(seen.messages ?? request.messages), input.message];
     const { settlement, durationMs } = await consult(dependencies, turn, {
       signal: input.signal,
-      material: requestMaterial(request, messages, binding),
+      material: requestMaterial(request, messages, binding, dependencies.getThinkerRawStream),
       review: { kind: 'final', steps },
     });
     const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
@@ -381,15 +387,22 @@ async function workClosed(turn: ProductRequestTurn): Promise<boolean> {
   }
 }
 
-/** What the advisor reads: `messages` projected as the main request `input` was. */
+/** What the advisor reads: `messages` (or Thinker's raw stream under A4) projected as the main request `input` was. */
 function requestMaterial(
   input: PiBeforeLlmCallHookInput,
   messages: readonly AgentMessage[],
   binding: ResolvedAdvisorModel,
+  getThinkerRawStream?: ThinkerRawStreamReader,
 ): AdvisorCallMaterial {
+  const sourceMessages = resolveAdvisorSourceMessages({
+    sessionId: input.sessionId,
+    workerMessages: messages,
+    binding,
+    ...(getThinkerRawStream ? { getThinkerRawStream } : {}),
+  });
   return buildAdvisorMaterial({
     systemPrompt: input.systemPrompt ?? '',
-    messages,
+    messages: sourceMessages,
     model: input.model,
     tools: input.tools ?? [],
     binding,

@@ -1122,6 +1122,9 @@ export class TuiChatController {
       ...(stageGuidance ? { stageGuidance } : {}),
       ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
       ...(num(rw.createdAtMs) !== undefined ? { lastRewrittenAtMs: num(rw.createdAtMs) } : {}),
+      ...(typeof rw.toolProtocol === 'string' && rw.toolProtocol.trim()
+        ? { toolProtocol: rw.toolProtocol.trim() }
+        : {}),
       subtasks,
     };
 
@@ -1153,6 +1156,8 @@ export class TuiChatController {
           status: prev?.status ?? 'live',
           ...(prev?.model ? { model: prev.model } : {}),
           ...(prev?.compaction ? { compaction: prev.compaction } : {}),
+          ...(prev?.strategy ? { strategy: prev.strategy } : {}),
+          ...(prev?.advisor ? { advisor: prev.advisor } : {}),
           ...(contextUsage ? { contextUsage } : {}),
           structurer,
         },

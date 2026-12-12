@@ -72,6 +72,7 @@ import {
   isSideChatModeMessage,
   ArchiveTitleModelAdapter,
   type RootArchiveTitleModel,
+  type SessionAuxiliaryUsageRegistry,
   type SessionRecord,
   type SessionSystemOwner,
   resolveSessionHistoryPaths,
@@ -152,6 +153,11 @@ import {
   type SessionPtcModeRegistry,
 } from './agent-host/codemode-gate.js';
 import { readSessionToolEnv } from './session-tool-env.js';
+import {
+  createRuntimeContextCompressorRegistry,
+  createWireBarrierCompressorAdapter,
+  resolveSessionCompressionPolicy,
+} from './compaction/compressor-registry.js';
 import { ContextOperationStore } from './compaction/context-operation-store.js';
 import {
   createTurnContextWire,
@@ -169,6 +175,7 @@ import {
   STRUCTURER_SESSION_PURPOSE,
   createContextStructurerExtension,
   type SessionContextStrategyRegistry,
+  type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';
 import { createHostCapabilityRegistry } from './product-tools/host-capability-adapters.js';
 import { desktopPromptBlocks } from './product-tools/desktop-catalog-rules.js';
@@ -378,8 +385,14 @@ export interface CreateLocalAgentHostOptions<
    * build. Absent in embeddings/tests: the legacy all-tools mode.
    */
   readonly sessionToolPolicy?: Pick<SessionToolPolicyRegistry, 'get'>;
-  /** Per-session context-strategy registry (`contextMode` + `stages`). */
+  /** Per-session context-strategy registry (`contextMode`, `stages`, compaction/thinker/advisor overrides). */
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
+  /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
+  readonly sessionAuxiliaryUsage?: SessionAuxiliaryUsageRegistry;
+  /** Exposes Thinker's raw un-rewritten Worker stream reader for Advisor (`A4`) once the host initializes. */
+  readonly onThinkerRawStreamReady?: (
+    reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
+  ) => void;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
   /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
@@ -710,6 +723,25 @@ export async function createLocalAgentHost<
       options.product.preparation.configBuilder.config().dataDir,
       'context-structurer',
     ),
+    ...(options.sessionAuxiliaryUsage
+      ? {
+          onUsage: (event) => {
+            options.sessionAuxiliaryUsage?.record({
+              sessionId: event.mainSessionId,
+              source: 'thinker',
+              label: 'thinker',
+              model: event.model,
+              childSessionId: event.structurerSessionId,
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+              reasoningTokens: event.reasoningTokens,
+              cacheReadTokens: event.cacheReadTokens,
+              cacheWriteTokens: event.cacheWriteTokens,
+              costUsd: event.costUsd,
+            });
+          },
+        }
+      : {}),
     sessionLinkHost: {
       ensureHiddenChildSession: async ({ parentSessionId, workspaceDir, modelId }) => {
         const existingChildren = await options.sessions.repositories.sessions.list({
@@ -738,6 +770,26 @@ export async function createLocalAgentHost<
       },
     },
   });
+  options.onThinkerRawStreamReady?.((sessionId) =>
+    contextStructurerManager.getRawStreamForAdvisor(sessionId),
+  );
+  let contextWireRef: TurnContextWire | undefined;
+  const compressorRegistry = createRuntimeContextCompressorRegistry({
+    wireVerbatimWorker: createWireBarrierCompressorAdapter((sessionId) =>
+      contextWireRef?.compactionBarrier(sessionId),
+    ),
+    wireVerbatimThinker: (input) => contextStructurerManager.compactThinkerWireVerbatim(input),
+    hybridRolloverThinker: (input) => contextStructurerManager.compactThinkerHybridRollover(input),
+    segment: {
+      onProfile: (sessionId) => segmentCompaction.segments.onProfile(sessionId),
+    },
+  });
+  contextStructurerManager.setCompressorRegistry(compressorRegistry);
+  const isProactiveCompactionDisabled = (sessionId: string): boolean =>
+    resolveSessionCompressionPolicy(
+      options.sessionContextStrategies?.get(sessionId),
+      compressorRegistry,
+    ).worker === 'off';
   bindCoordinatorMemoryPrompt(options);
   const checkpointStorageWorker =
     options.checkpointStorageWorker ?? options.product.checkpointStorageWorker;
@@ -746,6 +798,25 @@ export async function createLocalAgentHost<
   const unifiedCompaction = contextWireEnabled
     ? createProductUnifiedCompaction({
         requestFork: true,
+        proactiveDisabled: isProactiveCompactionDisabled,
+        ...(options.sessionAuxiliaryUsage
+          ? {
+              onCompactionUsage: ({ sessionId, model, usage }) => {
+                options.sessionAuxiliaryUsage?.record({
+                  sessionId,
+                  source: 'compaction',
+                  label: 'compaction',
+                  model,
+                  inputTokens: usage.input ?? 0,
+                  outputTokens: usage.output ?? 0,
+                  cacheReadTokens: usage.cacheRead ?? 0,
+                  cacheWriteTokens: usage.cacheWrite ?? 0,
+                  ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
+                  costUsd: usage.cost?.total ?? 0,
+                });
+              },
+            }
+          : {}),
         onProgress: (sessionId, stage) =>
           options.publishCompactionProgress?.({
             type: 'session.compaction.progress',
@@ -791,6 +862,7 @@ export async function createLocalAgentHost<
         unifiedCompaction,
       )
     : undefined;
+  contextWireRef = contextWire;
   const dependencies: HarnessDependencies<TAgent> = {
     policy: createHostProductPolicy(options, getImageEncoding, {
       checkpointBarrier,
@@ -811,6 +883,7 @@ export async function createLocalAgentHost<
     },
     pools: {
       disposeSession: async (sessionId) => {
+        contextStructurerManager.clearSession(sessionId);
         await options.product.permission.mutations?.clearSession(sessionId);
       },
     },
@@ -877,6 +950,7 @@ export async function createLocalAgentHost<
         contextWire,
         toolOutputArtifacts,
         getToolResultCompactionConfig,
+        isProactiveCompactionDisabled,
       ),
     ),
     model: { credential: (model) => options.preparation.credential(model) },
@@ -1157,6 +1231,7 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
   contextWire: TurnContextWire | undefined,
   toolOutputArtifacts: ToolOutputArtifactRepository,
   getToolResultCompactionConfig: () => ToolResultCompactionConfig,
+  proactiveCompactionDisabled: (sessionId: string) => boolean,
 ): HostCompactionBinding {
   const adaptedHistory = contextWire
     ? adaptCanonicalHistory(
@@ -1182,6 +1257,7 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
     requestMessages,
     segments: segmentCompaction.segments,
     segmentPrefixLength: segmentCompaction.segmentPrefixLength,
+    proactiveCompactionDisabled,
     ...(options.compactionLlmRetry ? { llmRetry: options.compactionLlmRetry } : {}),
     ...(contextWire ? { disableContextTriggers: true } : {}),
     ...(contextWire && adaptedHistory

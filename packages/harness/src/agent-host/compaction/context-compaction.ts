@@ -108,6 +108,7 @@ export type AgentHostCompactionHookDependencies = Pick<
   | 'compactionModel'
   | 'wireCompactionBarrier'
   | 'toolResultOffload'
+  | 'proactiveCompactionDisabled'
 >;
 
 export class ContextCompactionAttemptFactory {
@@ -241,6 +242,9 @@ export function createAutomaticContextCompactionHook(
     input: PiBeforeLlmCallHookInput,
     wait: { started: boolean },
   ): Promise<PiBeforeLlmCallHookDecision> => {
+    if (dependencies.proactiveCompactionDisabled?.(input.sessionId) && !input.recovery) {
+      return { type: 'continue' };
+    }
     const wireBarrier = dependencies.wireCompactionBarrier?.(input.sessionId);
     let barrierEvaluation: TriggerEvaluation | undefined;
     if (wireBarrier !== undefined) {

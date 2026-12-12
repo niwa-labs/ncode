@@ -266,4 +266,20 @@ describe('advisor automatic max context window', () => {
     ).toBe(128_000);
     expect(resolveAdvisorMaxContextWindow({})).toBeUndefined();
   });
+
+  it('parses valid advisor.source values (auto, worker, thinker_raw) and drops invalid values', () => {
+    expect(parseAdvisorConfigFields({ advisor: { enabled: true, source: 'thinker_raw' } }).advisor).toEqual({
+      enabled: true,
+      source: 'thinker_raw',
+    });
+    expect(parseAdvisorConfigFields({ advisor: { source: 'worker' } }).advisor).toEqual({
+      source: 'worker',
+    });
+    expect(parseAdvisorConfigFields({ advisor: { source: 'auto' } }).advisor).toEqual({
+      source: 'auto',
+    });
+    expect(parseAdvisorConfigFields({ advisor: { enabled: true, source: 'bogus' } }).advisor).toEqual({
+      enabled: true,
+    });
+  });
 });

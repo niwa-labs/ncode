@@ -164,6 +164,10 @@ export interface ConversationMutationWorkflowDependencies {
   readonly sessionPtcModes?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /** Forked and side Sessions inherit the source Session's context/compaction/advisor strategy overrides. */
+  readonly sessionContextStrategies?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+  };
   readonly worktree: ForkWorktreePort;
   readonly attachmentRegistration: LocalAttachmentRegistrationPort;
   readonly publishGlobalEvent: GlobalEventPublisher;
@@ -248,6 +252,7 @@ function createForkService(
     sessionPermissionModes: input.sessionPermissionModes,
     sessionToolPolicy: input.sessionToolPolicy,
     sessionPtcModes: input.sessionPtcModes,
+    sessionContextStrategies: input.sessionContextStrategies,
     worktree: input.worktree,
     sessionDataVersion: input.sessionFork.sessionDataVersion,
     history: {

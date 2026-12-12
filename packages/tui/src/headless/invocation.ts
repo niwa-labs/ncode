@@ -17,6 +17,10 @@ import { TuiExecError } from './exit-policy.js';
 import { parseAdvisorOverride } from './model-selection.js';
 import type { TuiAdvisorSelection } from '../runtime/port.js';
 import {
+  buildContextStrategyPayloadFromCli,
+  type RawContextStrategyCliOptions,
+} from '../cli/contract.js';
+import {
   resolveSystemPromptOverrides,
   type RawSystemPromptOptions,
   type SystemPromptOverrides,
@@ -25,6 +29,7 @@ import type { TuiExecFormat } from './output.js';
 import type {
   ContextStrategyPreset,
   McodeContextMode,
+  SessionContextStrategyPayload,
   StageTrackingMode,
 } from '@mavis/protocol/local';
 
@@ -44,7 +49,9 @@ export function runtimePermissionMode(
   }
 }
 
-export interface RawTuiExecOptions extends RawSystemPromptOptions {
+export interface RawTuiExecOptions
+  extends RawSystemPromptOptions,
+    RawContextStrategyCliOptions {
   /** Internal command identity set by `mcode exec review`. */
   review?: true;
   input?: string;
@@ -53,10 +60,7 @@ export interface RawTuiExecOptions extends RawSystemPromptOptions {
   file?: string[];
   model?: string;
   effort?: string;
-  advisor?: string;
   mode?: string;
-  contextMode?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   promptMode?: string;
   session?: string;
   continue?: boolean;
@@ -89,6 +93,7 @@ export interface ResolvedTuiExecInvocation {
   contextMode?: McodeContextMode;
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
+  contextStrategyPayload?: SessionContextStrategyPayload;
   /**
    * `--ptc` (true) or `--no-ptc` (false): the tool call mode of a Session this Run creates;
    * config.yaml is unchanged.
@@ -192,6 +197,7 @@ export async function resolveTuiExecInvocation(
   const permission: TuiPermissionPolicy = requestedPermission;
   const effort = readEffortOption(options);
   const advisor = options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
+  const contextStrategyPayload = readContextStrategyPayload(options);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -253,6 +259,7 @@ export async function resolveTuiExecInvocation(
     ...(contextMode === 'lightweight' ? { contextMode } : {}),
     ...(options.contextMode ? { contextStrategy: options.contextMode } : {}),
     ...(options.stages ? { stages: options.stages } : {}),
+    ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
     ...(typeof options.ptc === 'boolean' ? { ptc: options.ptc } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
     continueSession: options.continue === true,
@@ -300,6 +307,7 @@ async function resolveTuiExecReviewInvocation(
   }
   const effort = readEffortOption(options);
   const advisor = options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
+  const contextStrategyPayload = readContextStrategyPayload(options);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -335,6 +343,16 @@ async function resolveTuiExecReviewInvocation(
     ...(options.daemon === false ? { noDaemon: true } : {}),
     ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
   };
+}
+
+function readContextStrategyPayload(
+  options: RawTuiExecOptions,
+): SessionContextStrategyPayload | undefined {
+  try {
+    return buildContextStrategyPayloadFromCli(options);
+  } catch (error) {
+    throw invocationError(errorMessage(error), error);
+  }
 }
 
 function readSystemPromptOverrides(options: RawTuiExecOptions): SystemPromptOverrides | undefined {

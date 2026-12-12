@@ -321,4 +321,16 @@ export type { PtcSessionStoreLogger } from '@mavis/harness';
 
 export { createMiniAppQualityReviewer, type MiniAppQualityReviewPort } from '@mavis/harness';
 
+export {
+  STRUCTURER_SESSION_PURPOSE,
+  type SessionContextStrategyEntry,
+  type SessionContextStrategyRegistry,
+  type ThinkerRawStreamSnapshot,
+} from './context-structurer/index.js';
+export {
+  createRuntimeContextCompressorRegistry,
+  createWireBarrierCompressorAdapter,
+  resolveSessionCompressionPolicy,
+} from './compaction/compressor-registry.js';
+
 export * from './persistence/cli-sunset-notice.js';

@@ -8,7 +8,12 @@ import {
 } from '../application/turn-execution-facts.js';
 import type { TuiTurnRunOutcome, TuiTurnRunUsage } from '../application/turn-run-outcome.js';
 
+import { buildAcpUsageMeta } from './control-state.js';
+import type { TuiSessionUsageSummary } from '../types/runtime-models.js';
+
 const TUI_ACP_TURN_META_KEY = 'minimax-code/turn';
+const TUI_ACP_USAGE_META_KEY = 'minimax-code/usage';
+const TUI_ACP_NCODE_USAGE_META_KEY = 'ncode/usage';
 
 /** MCode Turn facts published in `PromptResponse._meta["minimax-code/turn"]`. */
 export interface TuiAcpTurnMeta {
@@ -41,18 +46,29 @@ export async function createTuiAcpPromptResponse(options: {
   readonly durationMs: number;
 }): Promise<acp.PromptResponse> {
   const turnIds = [options.outcome.turnId, ...options.continuationTurnIds];
-  const facts = await Promise.all(
-    turnIds.map((turnId, index) =>
-      resolveTurnExecutionFacts(
-        options.runtime,
-        options.sessionId,
-        turnId,
-        index === 0 ? initialOutcome(options) : continuationOutcome(options, turnId),
+  const [facts, sessionUsage] = await Promise.all([
+    Promise.all(
+      turnIds.map((turnId, index) =>
+        resolveTurnExecutionFacts(
+          options.runtime,
+          options.sessionId,
+          turnId,
+          index === 0 ? initialOutcome(options) : continuationOutcome(options, turnId),
+        ),
       ),
     ),
-  );
+    options.runtime.getSessionUsage(options.sessionId).catch(() => undefined),
+  ]);
   const combined = sumTurnUsage(facts.map((fact) => fact.usage));
-  const usage = toAcpUsage(combined.usage);
+  const turnUsage = toAcpUsage(combined.usage);
+  const hasBuiltinsBreakdown =
+    Boolean(sessionUsage?.bySource && sessionUsage.bySource.length > 0) ||
+    hasNonZeroSessionSummary(sessionUsage?.totalWithBuiltins);
+  const sessionUsageMeta = hasBuiltinsBreakdown ? buildAcpUsageMeta(sessionUsage) : undefined;
+  const builtinAcpUsage = hasBuiltinsBreakdown
+    ? toAcpUsageFromSummary(sessionUsage?.totalWithBuiltins ?? sessionUsage?.summary)
+    : undefined;
+  const usage = builtinAcpUsage ?? turnUsage;
   const model = [...facts].reverse().find((fact) => fact.model)?.model;
   const meta: TuiAcpTurnMeta = {
     runId: tuiAcpRunId(options.outcome.turnId),
@@ -67,7 +83,15 @@ export async function createTuiAcpPromptResponse(options: {
   return {
     stopReason: options.stopReason,
     ...(usage ? { usage } : {}),
-    _meta: { [TUI_ACP_TURN_META_KEY]: meta },
+    _meta: {
+      [TUI_ACP_TURN_META_KEY]: meta,
+      ...(sessionUsageMeta
+        ? {
+            [TUI_ACP_USAGE_META_KEY]: sessionUsageMeta,
+            [TUI_ACP_NCODE_USAGE_META_KEY]: sessionUsageMeta,
+          }
+        : {}),
+    },
   };
 }
 
@@ -118,6 +142,35 @@ function sumTurnUsage(values: readonly (TuiTurnRunUsage | undefined)[]): {
   return {
     ...(usage ? { usage } : {}),
     incomplete: values.some((value) => value === undefined),
+  };
+}
+
+function hasNonZeroSessionSummary(summary: TuiSessionUsageSummary | undefined): boolean {
+  if (!summary) return false;
+  return (
+    (summary.totalTokens ?? 0) > 0 ||
+    (summary.inputTokens ?? 0) > 0 ||
+    (summary.outputTokens ?? 0) > 0
+  );
+}
+
+function toAcpUsageFromSummary(summary: TuiSessionUsageSummary | undefined): acp.Usage | undefined {
+  if (!summary || !hasNonZeroSessionSummary(summary)) return undefined;
+  const inputTokens = summary.inputTokens ?? 0;
+  const outputTokens = summary.outputTokens ?? 0;
+  const totalTokens =
+    summary.totalTokens ??
+    inputTokens + outputTokens + (summary.cacheReadTokens ?? 0) + (summary.cacheWriteTokens ?? 0);
+  if (totalTokens <= 0) return undefined;
+  return {
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    ...(summary.reasoningTokens !== undefined ? { thoughtTokens: summary.reasoningTokens } : {}),
+    ...(summary.cacheReadTokens !== undefined ? { cachedReadTokens: summary.cacheReadTokens } : {}),
+    ...(summary.cacheWriteTokens !== undefined
+      ? { cachedWriteTokens: summary.cacheWriteTokens }
+      : {}),
   };
 }
 

@@ -16,6 +16,11 @@ import {
   type MavisRegion,
 } from '@mavis/config';
 
+import type {
+  ContextStrategyPreset,
+  SessionContextStrategyPayload,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 import type { TuiAcpRuntime } from '../acp/runtime.js';
 import { takeAcpAuthApiKeyFromEnvironment } from '../acp/agent.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
@@ -72,8 +77,9 @@ export async function runTuiAcpCommand(
   noDaemon?: boolean,
   noBuiltinTools?: boolean,
   sessionMcpOnly?: boolean,
-  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset,
-  stages?: import('@mavis/protocol/local').StageTrackingMode,
+  contextStrategy?: ContextStrategyPreset,
+  stages?: StageTrackingMode,
+  contextStrategyPayload?: SessionContextStrategyPayload,
 ): Promise<void> {
   const processRef = dependencies.processRef ?? process;
   const controller = new AbortController();
@@ -126,6 +132,14 @@ export async function runTuiAcpCommand(
       sessionMcpOnlyFromEnv(process.env);
     const hostInProcess =
       noDaemon === true || externalToolsOnly || systemPromptOverrides !== undefined;
+    const mergedContextStrategyPayload: SessionContextStrategyPayload | undefined =
+      contextStrategy !== undefined || stages !== undefined || contextStrategyPayload !== undefined
+        ? {
+            ...(contextStrategy !== undefined ? { contextMode: contextStrategy } : {}),
+            ...(stages !== undefined ? { stages } : {}),
+            ...contextStrategyPayload,
+          }
+        : undefined;
     const runtimeOptions = {
       dataDir,
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
@@ -141,6 +155,9 @@ export async function runTuiAcpCommand(
       ...(hostInProcess ? { noDaemon: true } : {}),
       ...(contextStrategy ? { contextStrategy } : {}),
       ...(stages ? { stages } : {}),
+      ...(mergedContextStrategyPayload
+        ? { contextStrategyPayload: mergedContextStrategyPayload }
+        : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
 
@@ -243,6 +260,9 @@ export async function runTuiAcpCommand(
         rememberRegion,
         ...(authApiKey ? { authApiKey } : {}),
         ...(activeProfile !== undefined ? { profile: activeProfile } : {}),
+        ...(mergedContextStrategyPayload
+          ? { defaultContextStrategy: mergedContextStrategyPayload }
+          : {}),
       });
     } finally {
       serveSettled = true;

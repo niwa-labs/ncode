@@ -16,6 +16,9 @@ import { toTuiTranscriptAttachments } from '../../features/composer/attachments.
 import type {
   TuiActiveRunSnapshot,
   TuiActiveRunControlPort,
+  TuiAdvisor,
+  TuiConfigurationPort,
+  TuiContextSnapshotResponse,
   TuiConversationPort,
   TuiInspectionPort,
   TuiSession,
@@ -36,11 +39,11 @@ import { TuiHelpPanel } from '../../features/help/panel.js';
 import type { TuiChatController, TuiChatSnapshot } from '../chat-controller.js';
 import { isRuntimeMethodNotImplemented } from '../support.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
+import { formatTuiStagesInspection } from '../../features/inspection/product-inspection.js';
 import {
-  createTuiContextInspection,
-  formatTuiContextSnapshot,
-  formatTuiStagesInspection,
-} from '../../features/inspection/product-inspection.js';
+  parseTuiContextPageTab,
+  TuiContextPagePanel,
+} from '../../features/inspection/context-page-panel.js';
 import { TuiReportInspectionPanel } from '../../features/inspection/report-panel.js';
 import type { TranscriptInspectionReport } from '../../transcript/model.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
@@ -167,7 +170,14 @@ export class TuiActiveRunFlow {
   private contextInspection:
     | {
         readonly sessionId: string;
-        readonly kind: 'context' | 'stages';
+        readonly kind: 'context';
+        readonly panel: TuiContextPagePanel;
+        lastSnapshot?: TuiContextSnapshotResponse;
+        lastTodoCount?: number;
+      }
+    | {
+        readonly sessionId: string;
+        readonly kind: 'stages';
         readonly panel: TuiReportInspectionPanel;
         lastRenderedContent?: string;
       }
@@ -178,6 +188,10 @@ export class TuiActiveRunFlow {
       runtime: TuiConversationPort &
         TuiActiveRunControlPort &
         Pick<TuiInspectionPort, 'getContextSnapshot'> &
+        Partial<Pick<TuiInspectionPort, 'getSessionUsage'>> &
+        Partial<
+          Pick<TuiConfigurationPort, 'setSessionContextStrategy' | 'getSessionContextStrategy'>
+        > &
         Partial<TuiWorkspaceFilePort>;
       controller: TuiChatController;
       editor: Editor;
@@ -210,6 +224,12 @@ export class TuiActiveRunFlow {
       keybindings?: TuiKeybindingRegistry;
       queueEnabled: boolean;
       thinkerEnabled?: boolean;
+      advisorAvailable?: boolean;
+      selectedAdvisor?: () => TuiAdvisor | undefined;
+      selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
+      onOpenThinkerPicker?: () => void | Promise<void>;
+      onOpenAdvisorPicker?: () => void | Promise<void>;
+      onTriggerCompact?: () => void | Promise<void>;
       /** Rereads the Session Queue after the runtime queued a steer that lost a race. */
       refreshQueue?(sessionId: string): Promise<unknown>;
       isStopped?: () => boolean;
@@ -369,13 +389,62 @@ export class TuiActiveRunFlow {
     this.options.showInteraction(panel);
   }
 
-  async showContext(): Promise<void> {
+  async showContext(rawTab?: string): Promise<void> {
     if (this.isStopped()) return;
     const session = this.options.requireSession();
     if (!session) return;
-    const panel = new TuiReportInspectionPanel({
-      title: 'Context',
-      loadingMessage: 'Loading context details…',
+    const initialTab = parseTuiContextPageTab(rawTab) ?? 'overview';
+    const currentExtras = () => ({
+      todos: this.options.controller.currentTodos(),
+      selectedAdvisor: this.options.selectedAdvisor?.(),
+      selectedThinker: this.options.selectedThinker?.(),
+    });
+    const refreshContextPanel = async (
+      panel: TuiContextPagePanel,
+      sessionId: string,
+    ): Promise<void> => {
+      const [response, usage] = await Promise.all([
+        this.options.runtime.getContextSnapshot(sessionId),
+        this.options.runtime.getSessionUsage?.(sessionId).catch(() => undefined) ??
+          Promise.resolve(undefined),
+      ]);
+      if (this.isStopped()) return;
+      if (this.options.controller.snapshot().session?.sessionId !== sessionId) {
+        this.closeContextInspection(panel);
+        return;
+      }
+      if (!this.isCurrentContextInspection(panel)) return;
+      const effectiveThinker =
+        this.options.thinkerEnabled === true ||
+        (response.strategy?.contextMode !== undefined && response.strategy.contextMode !== 'raw') ||
+        (response.strategy?.stages !== undefined && response.strategy.stages !== 'off');
+      const resolved = effectiveThinker
+        ? (() => {
+            this.options.controller.applyFetchedContextSnapshot?.(sessionId, response);
+            return reconcileContextSnapshots(
+              this.options.controller.snapshot().contextSnapshot,
+              response,
+            );
+          })()
+        : (() => {
+            const cleanResponse = stripContextStructurer(response);
+            this.options.controller.applyFetchedContextSnapshot?.(sessionId, cleanResponse);
+            return cleanResponse;
+          })();
+      if (this.contextInspection?.panel === panel && this.contextInspection.kind === 'context') {
+        this.contextInspection.lastSnapshot = resolved;
+        this.contextInspection.lastTodoCount = this.options.controller.currentTodos().length;
+      }
+      panel.setSnapshot(resolved, {
+        ...currentExtras(),
+        ...(usage ? { usage } : {}),
+      });
+    };
+
+    const panel = new TuiContextPagePanel({
+      initialTab,
+      thinkerEnabled: this.options.thinkerEnabled,
+      advisorAvailable: this.options.advisorAvailable,
       maxRows: () => {
         const rows = Number.isFinite(this.options.terminal.rows) ? this.options.terminal.rows : 24;
         return Math.max(4, rows - 4);
@@ -385,32 +454,31 @@ export class TuiActiveRunFlow {
       onDispose: () => {
         if (this.contextInspection?.panel === panel) this.contextInspection = undefined;
       },
+      ...(this.options.runtime.setSessionContextStrategy
+        ? {
+            onUpdateStrategy: async (patch) => {
+              const updated = await this.options.runtime.setSessionContextStrategy?.(
+                session.sessionId,
+                patch,
+              );
+              await refreshContextPanel(panel, session.sessionId).catch(() => undefined);
+              return updated;
+            },
+          }
+        : {}),
+      ...(this.options.onOpenThinkerPicker
+        ? { onOpenThinkerPicker: this.options.onOpenThinkerPicker }
+        : {}),
+      ...(this.options.onOpenAdvisorPicker
+        ? { onOpenAdvisorPicker: this.options.onOpenAdvisorPicker }
+        : {}),
+      ...(this.options.onTriggerCompact
+        ? { onTriggerCompact: this.options.onTriggerCompact }
+        : {}),
     });
-    this.showContextInspection(session.sessionId, panel);
+    this.showContextPage(session.sessionId, panel);
     try {
-      const response = await this.options.runtime.getContextSnapshot(session.sessionId);
-      if (this.isStopped()) return;
-      if (this.options.controller.snapshot().session?.sessionId !== session.sessionId) {
-        this.closeContextInspection(panel);
-        return;
-      }
-      if (!this.isCurrentContextInspection(panel)) {
-        return;
-      }
-      if (this.options.thinkerEnabled === true) {
-        this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, response);
-        const reconciled = reconcileContextSnapshots(
-          this.options.controller.snapshot().contextSnapshot,
-          response,
-        );
-        const inspection = createTuiContextInspection(reconciled);
-        panel.setResult(formatTuiContextSnapshot(reconciled), inspection);
-      } else {
-        const cleanResponse = stripContextStructurer(response);
-        this.options.controller.applyFetchedContextSnapshot?.(session.sessionId, cleanResponse);
-        const inspection = createTuiContextInspection(cleanResponse);
-        panel.setResult(formatTuiContextSnapshot(cleanResponse), inspection);
-      }
+      await refreshContextPanel(panel, session.sessionId);
     } catch (error) {
       if (this.isStopped()) return;
       if (this.options.controller.snapshot().session?.sessionId !== session.sessionId) {
@@ -462,7 +530,7 @@ export class TuiActiveRunFlow {
         todos: currentTodos,
         width,
       });
-      if (this.contextInspection?.panel === panel) {
+      if (this.contextInspection?.kind === 'stages' && this.contextInspection.panel === panel) {
         this.contextInspection.lastRenderedContent = initialContent;
       }
       panel.setResult(initialContent);
@@ -484,7 +552,7 @@ export class TuiActiveRunFlow {
         todos: this.options.controller.currentTodos(),
         width,
       });
-      if (this.contextInspection?.panel === panel) {
+      if (this.contextInspection?.kind === 'stages' && this.contextInspection.panel === panel) {
         this.contextInspection.lastRenderedContent = refreshedContent;
       }
       panel.setResult(refreshedContent);
@@ -496,24 +564,32 @@ export class TuiActiveRunFlow {
         todos: this.options.controller.currentTodos(),
         width,
       });
-      if (this.contextInspection?.panel === panel) {
+      if (this.contextInspection?.kind === 'stages' && this.contextInspection.panel === panel) {
         this.contextInspection.lastRenderedContent = fallbackContent;
       }
       panel.setResult(fallbackContent);
     }
   }
 
+  private showContextPage(sessionId: string, panel: TuiContextPagePanel): void {
+    this.closeContextInspection();
+    this.contextInspection = { sessionId, kind: 'context', panel };
+    this.options.showInteraction(panel);
+  }
+
   private showContextInspection(
     sessionId: string,
     panel: TuiReportInspectionPanel,
-    kind: 'context' | 'stages' = 'context',
+    kind: 'stages' = 'stages',
   ): void {
     this.closeContextInspection();
     this.contextInspection = { sessionId, kind, panel };
     this.options.showInteraction(panel);
   }
 
-  private closeContextInspection(panel?: TuiReportInspectionPanel): boolean {
+  private closeContextInspection(
+    panel?: TuiReportInspectionPanel | TuiContextPagePanel,
+  ): boolean {
     const current = this.contextInspection;
     if (!current || (panel && current.panel !== panel)) return false;
     this.contextInspection = undefined;
@@ -527,7 +603,31 @@ export class TuiActiveRunFlow {
       this.closeContextInspection();
       return;
     }
-    if (this.options.thinkerEnabled !== true || this.contextInspection.kind !== 'stages') return;
+    if (this.contextInspection.kind === 'context') {
+      const live = chat.contextSnapshot;
+      const todos = this.options.controller.currentTodos();
+      if (
+        live &&
+        (live !== this.contextInspection.lastSnapshot ||
+          todos.length !== this.contextInspection.lastTodoCount)
+      ) {
+        this.contextInspection.lastSnapshot = live;
+        this.contextInspection.lastTodoCount = todos.length;
+        const resolved =
+          this.options.thinkerEnabled === true ||
+          (live.strategy?.contextMode !== undefined && live.strategy.contextMode !== 'raw') ||
+          (live.strategy?.stages !== undefined && live.strategy.stages !== 'off')
+            ? live
+            : stripContextStructurer(live);
+        this.contextInspection.panel.setSnapshot(resolved, {
+          todos,
+          selectedAdvisor: this.options.selectedAdvisor?.(),
+          selectedThinker: this.options.selectedThinker?.(),
+        });
+      }
+      return;
+    }
+    if (this.options.thinkerEnabled !== true) return;
     const todos = this.options.controller.currentTodos();
     const structurer = chat.contextSnapshot?.structurer;
     if (!structurer && todos.length === 0) return;
@@ -541,7 +641,9 @@ export class TuiActiveRunFlow {
     }
   }
 
-  private isCurrentContextInspection(panel: TuiReportInspectionPanel): boolean {
+  private isCurrentContextInspection(
+    panel: TuiReportInspectionPanel | TuiContextPagePanel,
+  ): boolean {
     return this.contextInspection?.panel === panel;
   }
 

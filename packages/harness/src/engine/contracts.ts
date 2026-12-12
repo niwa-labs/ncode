@@ -455,6 +455,8 @@ export interface HostCompactionBinding {
   readonly prepareManualWireCompaction?: AgentHostCompactionDependencies['prepareManualWireCompaction'];
   /** Best-effort tool-result text offload pass in wire mode. */
   readonly toolResultOffload?: AgentHostCompactionDependencies['toolResultOffload'];
+  /** Per-session gate disabling proactive compaction (workerCompaction: 'off'). */
+  readonly proactiveCompactionDisabled?: AgentHostCompactionDependencies['proactiveCompactionDisabled'];
   /** When true, automatic context triggers are disabled (unified wire scheduler owns them). */
   readonly disableContextTriggers?: boolean;
 }

@@ -1,3 +1,4 @@
+export * from './auxiliary-usage.js';
 export * from './pi-usage.js';
 export * from './commit-signal.js';
 export * from './service.js';

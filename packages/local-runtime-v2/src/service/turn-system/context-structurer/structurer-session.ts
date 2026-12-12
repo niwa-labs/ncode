@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import {
   normalizeContext,
   streamSimple,
@@ -14,21 +15,41 @@ import {
   type Tool,
   type ToolCall,
 } from '@earendil-works/pi-ai/compat';
-import type { StreamFn } from '@earendil-works/pi-agent-core';
+import {
+  BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
+  collectRetainedUserMessages,
+  createContextCompressorRegistry,
+  evaluateAdaptiveCompressionTrigger,
+  formatRetainedUserMessages,
+  type CompactionMessage,
+  type ContextCompressionResult,
+  type ContextCompressionTriggerInput,
+  type ContextCompressorRegistry,
+  type ThinkerCompressionStrategyId,
+} from '@mavis/context-compaction';
 import type {
   ContextRewriteBlock,
   ContextRewriteMode,
   ContextRewriteSubtask,
+  ContextRewriteSubtaskStatus,
   ContextRewriteTopology,
 } from '@mavis/context-projection';
-import { createLogger } from '@mavis/logging';
 import { CHECKPOINT_SYSTEM_PROMPT } from '@mavis/harness/compaction';
+import { createLogger } from '@mavis/logging';
 
 import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
-import type { ContextStructurerConfig, StructurerEffort } from './config.js';
+import {
+  CONTEXT_STRUCTURER_DEFAULTS,
+  type ContextStructurerConfig,
+  type StructurerEffort,
+  type StructurerToolProtocol,
+} from './config.js';
 import {
   INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,
+  UNIFIED_COMPANION_SYSTEM_PROMPT,
+  UNIFIED_FOLD_TURN_SPEC,
+  UNIFIED_PATCH_WORK_STATE_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
   extractMustKeepSteps,
@@ -43,6 +64,73 @@ const log = createLogger('ncode:context-structurer');
 
 export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
 const MAX_SCHEMA_REPAIR_RETRIES = 2;
+const UNIFIED_PATCH_MAX_TOKENS = 8_000;
+const UNIFIED_FOLD_MAX_TOKENS = 16_000;
+const LEGACY_STAGE_MAX_TOKENS = 6_000;
+const LEGACY_FLUSH_MAX_TOKENS = 12_000;
+
+export interface FoldedTurnBlock {
+  readonly turnIndex: number;
+  readonly blockId: string;
+  readonly title: string;
+  readonly status: ContextRewriteSubtaskStatus;
+  readonly goal: string;
+  readonly verifiedFacts: readonly string[];
+  readonly filesTouched: readonly string[];
+  readonly editsApplied: readonly string[];
+  readonly decisionsAndConstraints: readonly string[];
+  readonly doNotRepeat: readonly string[];
+  readonly openNext: readonly string[];
+  readonly mustKeepSteps: readonly string[];
+  readonly stepRange?: readonly [string, string];
+  readonly content: string;
+  readonly updatedAtMs: number;
+}
+
+export interface ThinkerRawStreamSnapshot {
+  readonly messages: readonly AgentMessage[];
+  readonly structuredStateHeader?: string;
+  readonly turnBlockCount: number;
+  readonly flushCount: number;
+}
+
+export interface StructurerUsageEvent {
+  readonly mainSessionId: string;
+  readonly structurerSessionId: string;
+  readonly phase: string;
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly costUsd: number;
+}
+
+export interface ThinkerSelfCompactionInput {
+  readonly role: 'thinker';
+  readonly mainSessionId: string;
+  readonly structurerSessionId: string;
+  readonly llm: StructurerLlmCallEnv;
+  readonly effort: StructurerEffort;
+  readonly history: readonly Message[];
+  readonly originalPrompt: string;
+  readonly userPrompts: readonly string[];
+  readonly contextWindowTokens: number;
+  readonly tokensBefore: number;
+  readonly mode: ContextRewriteMode;
+  readonly topology: ContextRewriteTopology;
+  readonly flushCount: number;
+  readonly blocks: readonly ContextRewriteBlock[];
+  readonly turnBlocks?: readonly FoldedTurnBlock[];
+  readonly subtasks?: readonly ContextRewriteSubtask[];
+  readonly outOfScope?: readonly string[];
+  readonly stageGuidance?: string;
+  readonly verifiedFacts?: readonly string[];
+  readonly openQuestions?: readonly string[];
+  readonly doNotRepeat?: readonly string[];
+  readonly continuationAck: string;
+}
 
 export interface StructurerPersistedState {
   readonly version: 1;
@@ -50,6 +138,8 @@ export interface StructurerPersistedState {
   readonly structurerSessionId: string;
   readonly mode: ContextRewriteMode;
   readonly topology: ContextRewriteTopology;
+  readonly toolProtocol?: StructurerToolProtocol;
+  readonly thinkerCompactionStrategy?: ThinkerCompressionStrategyId;
   /** Durable conversation history of the companion structurer session (preserves KV-cache). */
   readonly messages: readonly Message[];
   /** Number of main-session messages already ingested into the structurer session. */
@@ -64,13 +154,23 @@ export interface StructurerPersistedState {
   readonly plannedUserMessageCount?: number;
   /** Normalized SHA-256 prefix of the user prompt for which the stage plan was created. */
   readonly lastPlannedUserPromptHash?: string | null;
-  /** Whether the initial stage plan has been established via `init_stage_plan`. */
+  /** Whether the initial stage plan has been established. */
   readonly stagePlanInitialized?: boolean;
   /** Out-of-scope guardrails generated from the literal user request. */
   readonly outOfScope?: readonly string[];
   /** Latest optional next-stage transition nudge for Worker #1. */
   readonly stageGuidance?: string;
-  /** Accumulated structured blocks (1 item in `living` mode; 1..K items in `shelf` mode). */
+  /** Verified facts accumulated via unified `patch_work_state` / `fold_turn`. */
+  readonly verifiedFacts?: readonly string[];
+  /** Open questions accumulated via unified `patch_work_state`. */
+  readonly openQuestions?: readonly string[];
+  /** Dead ends / traps accumulated via unified `patch_work_state` / `fold_turn`. */
+  readonly doNotRepeat?: readonly string[];
+  /** Genuine user prompts observed across turns for verbatim Thinker self-compaction. */
+  readonly userPrompts?: readonly string[];
+  /** Per-turn folded blocks (keyed and sorted by 1-based `turnIndex`) for L2a layout. */
+  readonly turnBlocks?: readonly FoldedTurnBlock[];
+  /** Accumulated structured blocks (backwards-compatible with living/shelf/tree_fold). */
   readonly blocks: readonly ContextRewriteBlock[];
   /** Normalized subtasks extracted from the latest structured output for TUI display. */
   readonly subtasks: readonly ContextRewriteSubtask[];
@@ -113,6 +213,8 @@ export interface StructurerBootstrapInput {
   readonly originalPrompt: string;
   readonly firstUserEntryId: string | null;
   readonly userMessageCount?: number;
+  readonly turnIndex?: number;
+  readonly userPrompts?: readonly string[];
   readonly isFollowUp?: boolean;
   readonly priorDeltaText?: string;
   readonly currentTurnDeltaText?: string;
@@ -126,6 +228,8 @@ export interface StructurerStageUpdateInput {
   readonly workspaceDir?: string;
   readonly config: ContextStructurerConfig;
   readonly originalPrompt: string;
+  readonly userPrompts?: readonly string[];
+  readonly turnIndex?: number;
   readonly deltaText: string;
   readonly deltaStepRange: readonly [string, string];
   readonly snapshotMessageCount: number;
@@ -139,6 +243,8 @@ export interface StructurerFlushInput {
   readonly workspaceDir?: string;
   readonly config: ContextStructurerConfig;
   readonly originalPrompt: string;
+  readonly userPrompts?: readonly string[];
+  readonly turnIndex?: number;
   readonly deltaText: string;
   readonly deltaStepRange: readonly [string, string];
   readonly snapshotMessageCount: number;
@@ -154,6 +260,14 @@ export interface StructurerFlushResult {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly rolledOver: boolean;
+}
+
+export interface ContextStructurerSessionManagerOptions {
+  readonly stateDir?: string;
+  readonly baseDir?: string;
+  readonly sessionLinkHost?: StructurerSessionLinkHost;
+  readonly compressorRegistry?: ContextCompressorRegistry;
+  readonly onUsage?: (event: StructurerUsageEvent) => void;
 }
 
 function sessionHash(sessionId: string): string {
@@ -211,11 +325,15 @@ function extractToolCallResult(
   expectedToolName: string,
 ): { readonly toolCall: ToolCall; readonly args: Record<string, unknown> } | undefined {
   for (const part of assistant.content) {
-    if (part.type === 'toolCall' && part.name === expectedToolName && part.arguments && typeof part.arguments === 'object') {
+    if (
+      part.type === 'toolCall' &&
+      part.name === expectedToolName &&
+      part.arguments &&
+      typeof part.arguments === 'object'
+    ) {
       return { toolCall: part, args: part.arguments as Record<string, unknown> };
     }
   }
-  // Fallback: any toolCall with object arguments
   for (const part of assistant.content) {
     if (part.type === 'toolCall' && part.arguments && typeof part.arguments === 'object') {
       return { toolCall: part, args: part.arguments as Record<string, unknown> };
@@ -246,11 +364,6 @@ function parseJsonFallback(assistant: AssistantMessage): Record<string, unknown>
   }
 }
 
-/**
- * Manages durable hidden companion `context-structurer` child sessions.
- * Persists atomic state per main session so stop/restart restores both the
- * hidden session link and `lastIngestedEntryId` watermark without losing KV-cache.
- */
 function toDurableTextAssistantMessage(
   assistant: AssistantMessage,
   parsed: Readonly<Record<string, unknown>>,
@@ -262,53 +375,424 @@ function toDurableTextAssistantMessage(
   };
 }
 
-function sanitizePersistedStructurerHistory(messages: readonly Message[]): readonly Message[] {
+/**
+ * Builds a clean paired `assistant(toolCall)` + `toolResult` turn for `unified_f3`
+ * history persistence so the model keeps issuing genuine tool calls instead of
+ * imitating raw JSON text assistant replies.
+ */
+function toPairedToolCallMessages(params: {
+  readonly assistant: AssistantMessage;
+  readonly toolName: string;
+  readonly toolCallId: string;
+  readonly args: Record<string, unknown>;
+  readonly resultText: string;
+  readonly isError: boolean;
+}): readonly [AssistantMessage, Message] {
+  const toolCallPart: ToolCall = {
+    type: 'toolCall',
+    id: params.toolCallId,
+    name: params.toolName,
+    arguments: params.args as ToolCall['arguments'],
+  };
+  const assistantMsg: AssistantMessage = {
+    ...params.assistant,
+    content: [toolCallPart],
+    stopReason: 'toolUse',
+  };
+  const toolResultMsg: Message = {
+    role: 'toolResult',
+    toolCallId: params.toolCallId,
+    toolName: params.toolName,
+    content: [{ type: 'text', text: params.resultText }],
+    isError: params.isError,
+    timestamp: Date.now(),
+  };
+  return [assistantMsg, toolResultMsg];
+}
+
+/**
+ * Sanitizes persisted structurer conversation history on load:
+ * - PRESERVES valid paired `assistant(toolCall)` + immediately following matching `toolResult`(s)
+ *   (Lab 2D `unified_f3` fix — eliminates in-context JSON-text imitation).
+ * - ONLY sanitizes orphaned/unpaired `assistant(toolCall)` messages (converting them to plain JSON
+ *   text) and drops orphaned/unmatched `toolResult` messages (preventing provider HTTP 400 (2013)).
+ */
+export function sanitizePersistedStructurerHistory(messages: readonly Message[]): readonly Message[] {
   const out: Message[] = [];
-  for (const msg of messages) {
-    if (!msg || typeof msg !== 'object') continue;
-    if (msg.role === 'toolResult') continue;
+  let i = 0;
+  while (i < messages.length) {
+    const msg = messages[i];
+    if (!msg || typeof msg !== 'object') {
+      i += 1;
+      continue;
+    }
+    if (msg.role === 'toolResult') {
+      // Orphaned toolResult not preceded by a matching assistant(toolCall): drop it.
+      i += 1;
+      continue;
+    }
     if (msg.role === 'assistant' && Array.isArray(msg.content)) {
-      const hasToolCall = msg.content.some((p) => p && typeof p === 'object' && p.type === 'toolCall');
-      if (hasToolCall) {
-        const toolPart = msg.content.find(
-          (p): p is ToolCall => p !== null && typeof p === 'object' && p.type === 'toolCall',
-        );
-        const text = toolPart?.arguments ? JSON.stringify(toolPart.arguments) : '{}';
+      const toolCalls = msg.content.filter(
+        (p): p is ToolCall =>
+          p !== null &&
+          typeof p === 'object' &&
+          p.type === 'toolCall' &&
+          typeof p.id === 'string' &&
+          p.id.length > 0,
+      );
+      if (toolCalls.length > 0) {
+        const expectedIds = new Set(toolCalls.map((tc) => tc.id));
+        const matchedResults = new Map<string, Message>();
+        let cursor = i + 1;
+        while (cursor < messages.length) {
+          const next = messages[cursor];
+          if (!next || typeof next !== 'object' || next.role !== 'toolResult') break;
+          const tcId = typeof next.toolCallId === 'string' ? next.toolCallId : '';
+          if (expectedIds.has(tcId) && !matchedResults.has(tcId)) {
+            matchedResults.set(tcId, next);
+          }
+          cursor += 1;
+        }
+        if (matchedResults.size === expectedIds.size) {
+          // Every toolCall in this assistant turn has a contiguous matching toolResult: keep intact!
+          out.push(msg);
+          for (const tc of toolCalls) {
+            out.push(matchedResults.get(tc.id)!);
+          }
+          i = cursor;
+          continue;
+        }
+        // Orphaned or partially paired legacy toolCall: convert assistant turn to plain JSON text
+        // and discard the incomplete/unmatched trailing toolResults.
+        const firstTool = toolCalls[0];
+        const text = firstTool?.arguments ? JSON.stringify(firstTool.arguments) : '{}';
         out.push({
           ...msg,
           content: [{ type: 'text', text }],
           stopReason: 'stop',
         });
+        i = cursor;
         continue;
       }
     }
     out.push(msg);
+    i += 1;
   }
   return out;
 }
 
+function asNonEmptyStrings(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function mergeDistinctStrings(
+  existing: readonly string[] | undefined,
+  incoming: readonly string[] | undefined,
+): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of [existing ?? [], incoming ?? []]) {
+    for (const item of list) {
+      const trimmed = item.trim();
+      if (trimmed.length > 0 && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function upsertFoldedTurnBlock(
+  existing: readonly FoldedTurnBlock[] | undefined,
+  block: FoldedTurnBlock,
+): readonly FoldedTurnBlock[] {
+  const byTurn = new Map<number, FoldedTurnBlock>();
+  for (const item of existing ?? []) {
+    byTurn.set(item.turnIndex, item);
+  }
+  byTurn.set(block.turnIndex, block);
+  return [...byTurn.values()].sort((a, b) => a.turnIndex - b.turnIndex);
+}
+
+function extractFoldedTurnBlockFromParsed(
+  parsed: Readonly<Record<string, unknown>>,
+  fallbackTurnIndex: number,
+  stepRange: readonly [string, string],
+  blockId: string,
+): FoldedTurnBlock {
+  const turnIndex =
+    typeof parsed.turn_index === 'number' && Number.isFinite(parsed.turn_index) && parsed.turn_index >= 1
+      ? Math.floor(parsed.turn_index)
+      : Math.max(1, Math.floor(fallbackTurnIndex));
+  const rawStatus = typeof parsed.status === 'string' ? parsed.status : 'in_progress';
+  const status: ContextRewriteSubtaskStatus =
+    rawStatus === 'done' || rawStatus === 'in_progress' || rawStatus === 'todo' || rawStatus === 'blocked'
+      ? rawStatus
+      : 'in_progress';
+  return {
+    turnIndex,
+    blockId,
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : `Turn ${turnIndex}`,
+    status,
+    goal: typeof parsed.goal === 'string' ? parsed.goal.trim() : '',
+    verifiedFacts: asNonEmptyStrings(parsed.verified_facts),
+    filesTouched: asNonEmptyStrings(parsed.files_touched),
+    editsApplied: asNonEmptyStrings(parsed.edits_applied),
+    decisionsAndConstraints: asNonEmptyStrings(parsed.decisions_and_constraints),
+    doNotRepeat: asNonEmptyStrings(parsed.do_not_repeat),
+    openNext: asNonEmptyStrings(parsed.open_next),
+    mustKeepSteps: asNonEmptyStrings(parsed.must_keep_steps),
+    stepRange,
+    content: JSON.stringify(parsed, null, 2),
+    updatedAtMs: Date.now(),
+  };
+}
+
+function isSyntheticStructurerMessage(message: AgentMessage): boolean {
+  const rec = message as unknown as Record<string, unknown>;
+  if (rec.role !== 'custom') return false;
+  const ct = rec.customType;
+  return (
+    ct === 'context_rewrite' ||
+    ct === 'context_stage_plan' ||
+    ct === 'context_stage_guidance'
+  );
+}
+
+function rawWorkerMessageDedupKey(message: AgentMessage): string {
+  const rec = message as unknown as Record<string, unknown>;
+  const role = typeof rec.role === 'string' ? rec.role : 'unknown';
+  for (const key of ['id', 'entryId', 'messageId']) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.length > 0) {
+      return `${role}:id:${val}`;
+    }
+  }
+  if (role === 'toolResult' && typeof rec.toolCallId === 'string' && rec.toolCallId.length > 0) {
+    return `toolResult:tc:${rec.toolCallId}`;
+  }
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        role,
+        timestamp: typeof rec.timestamp === 'number' ? rec.timestamp : null,
+        toolName: typeof rec.toolName === 'string' ? rec.toolName : null,
+        content: rec.content ?? null,
+      }),
+      'utf8',
+    )
+    .digest('hex')
+    .slice(0, 16);
+  return `${role}:hash:${digest}`;
+}
+
+function extractUserTextFromAgentMessage(message: AgentMessage): string | undefined {
+  const rec = message as unknown as Record<string, unknown>;
+  if (rec.role !== 'user') return undefined;
+  const content = rec.content;
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (block && typeof block === 'object' && (block as Record<string, unknown>).type === 'text') {
+        const text = (block as Record<string, unknown>).text;
+        if (typeof text === 'string' && text.trim()) parts.push(text.trim());
+      }
+    }
+    const joined = parts.join('\n').trim();
+    return joined.length > 0 ? joined : undefined;
+  }
+  return undefined;
+}
+
+function formatStructuredStateHeaderForAdvisor(state: StructurerPersistedState | undefined): string | undefined {
+  if (!state) return undefined;
+  const lines: string[] = [];
+  if (state.subtasks.length > 0) {
+    const stages = state.subtasks.filter((s) => s.isStage || !s.parentId);
+    const items = stages.length > 0 ? stages : state.subtasks;
+    lines.push(
+      'Stages: ' +
+        items
+          .map((s) => `${s.id} ${s.title} (${s.status}${s.progressPct !== undefined ? ` ${s.progressPct}%` : ''})`)
+          .join(' | '),
+    );
+  }
+  if (state.turnBlocks && state.turnBlocks.length > 0) {
+    for (const tb of state.turnBlocks) {
+      const bits: string[] = [`Turn ${tb.turnIndex} [${tb.status}] ${tb.title}`];
+      if (tb.verifiedFacts.length > 0) bits.push(`facts: ${tb.verifiedFacts.slice(0, 6).join('; ')}`);
+      if (tb.editsApplied.length > 0) bits.push(`edits: ${tb.editsApplied.slice(0, 6).join('; ')}`);
+      if (tb.doNotRepeat.length > 0) bits.push(`do_not_repeat: ${tb.doNotRepeat.slice(0, 4).join('; ')}`);
+      if (tb.openNext.length > 0) bits.push(`open_next: ${tb.openNext.slice(0, 4).join('; ')}`);
+      lines.push(`- ${bits.join(' | ')}`);
+    }
+  } else if (state.blocks.length > 0) {
+    const latest = state.blocks[state.blocks.length - 1]!;
+    const clipped = latest.content.length > 1_500 ? `${latest.content.slice(0, 1_500)}…` : latest.content;
+    lines.push(`Latest structured state (${state.mode}/${state.topology}, flush #${state.flushCount}):\n${clipped}`);
+  }
+  if (state.verifiedFacts && state.verifiedFacts.length > 0 && (!state.turnBlocks || state.turnBlocks.length === 0)) {
+    lines.push(`Verified facts: ${state.verifiedFacts.slice(0, 8).join('; ')}`);
+  }
+  if (state.doNotRepeat && state.doNotRepeat.length > 0 && (!state.turnBlocks || state.turnBlocks.length === 0)) {
+    lines.push(`Do not repeat: ${state.doNotRepeat.slice(0, 6).join('; ')}`);
+  }
+  if (state.outOfScope && state.outOfScope.length > 0) {
+    lines.push(`Out of scope: ${state.outOfScope.join('; ')}`);
+  }
+  if (lines.length === 0) return undefined;
+  return `<thinker-structured-state>\n${lines.join('\n')}\n</thinker-structured-state>`;
+}
+
+function readUsageCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+function readUsageCost(usage: AssistantMessage['usage'] | undefined): number {
+  const total = usage?.cost?.total;
+  return typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : 0;
+}
+
+function buildAnchorAssistantMessage(model: Model<Api>, ackText: string): AssistantMessage {
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text: ackText }],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'stop',
+    timestamp: Date.now(),
+  };
+}
+
+/**
+ * Manages durable hidden companion `context-structurer` child sessions.
+ * Persists atomic state per main session so stop/restart restores both the
+ * hidden session link and `lastIngestedEntryId` watermark without losing KV-cache.
+ */
 export class ContextStructurerSessionManager {
   private readonly cache = new Map<string, StructurerPersistedState>();
+  private readonly rawWorkerStreams = new Map<
+    string,
+    { readonly messages: AgentMessage[]; readonly seenKeys: Set<string> }
+  >();
   private readonly stateDir: string;
   private readonly sessionHost?: StructurerSessionLinkHost;
+  private readonly onUsage?: (event: StructurerUsageEvent) => void;
+  private compressorRegistry: ContextCompressorRegistry;
 
   constructor(
-    stateDirOrOptions:
-      | string
-      | { readonly stateDir: string; readonly sessionLinkHost?: StructurerSessionLinkHost },
+    stateDirOrOptions: string | ContextStructurerSessionManagerOptions,
     sessionHost?: StructurerSessionLinkHost,
   ) {
     if (typeof stateDirOrOptions === 'string') {
       this.stateDir = stateDirOrOptions;
       this.sessionHost = sessionHost;
+      this.compressorRegistry = this.createDefaultThinkerCompressorRegistry();
     } else {
-      this.stateDir = stateDirOrOptions.stateDir;
+      this.stateDir = stateDirOrOptions.stateDir ?? stateDirOrOptions.baseDir ?? '';
       this.sessionHost = stateDirOrOptions.sessionLinkHost;
+      this.onUsage = stateDirOrOptions.onUsage;
+      this.compressorRegistry =
+        stateDirOrOptions.compressorRegistry ?? this.createDefaultThinkerCompressorRegistry();
     }
+  }
+
+  /**
+   * Binds the shared runtime `ContextCompressorRegistry` so Thinker self-compaction
+   * and Worker compaction execute through the exact same universal registry instance.
+   */
+  setCompressorRegistry(registry: ContextCompressorRegistry): void {
+    this.compressorRegistry = registry;
+  }
+
+  getCompressorRegistry(): ContextCompressorRegistry {
+    return this.compressorRegistry;
+  }
+
+  private createDefaultThinkerCompressorRegistry(): ContextCompressorRegistry {
+    return createContextCompressorRegistry([
+      {
+        ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.wire_verbatim,
+        evaluate: (input) => evaluateAdaptiveCompressionTrigger(input),
+        compress: (input) => this.compactThinkerWireVerbatim(input as ThinkerSelfCompactionInput),
+      },
+      {
+        ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.hybrid_rollover,
+        evaluate: (input) => evaluateAdaptiveCompressionTrigger(input),
+        compress: (input) => this.compactThinkerHybridRollover(input as ThinkerSelfCompactionInput),
+      },
+    ]);
   }
 
   private statePath(mainSessionId: string): string {
     return join(this.stateDir, sessionHash(mainSessionId), 'structurer-session.json');
+  }
+
+  /**
+   * Accumulates un-rewritten Worker messages chronologically so Advisor (`A4`) can
+   * inspect full raw tool outputs & stacktraces without broken telephone even after
+   * Worker context rewrites.
+   */
+  observeRawWorkerMessages(mainSessionId: string, messages: readonly AgentMessage[]): void {
+    if (messages.length === 0) return;
+    let stream = this.rawWorkerStreams.get(mainSessionId);
+    if (!stream) {
+      stream = { messages: [], seenKeys: new Set<string>() };
+      this.rawWorkerStreams.set(mainSessionId, stream);
+    }
+    for (const msg of messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      if (isSyntheticStructurerMessage(msg)) continue;
+      const key = rawWorkerMessageDedupKey(msg);
+      if (stream.seenKeys.has(key)) continue;
+      stream.seenKeys.add(key);
+      stream.messages.push(msg);
+    }
+  }
+
+  /**
+   * Exposes Thinker's accumulated un-rewritten Worker transcript plus a concise
+   * latest structured state summary header for Advisor (`A4_m4_med_on_thinker_raw`).
+   * Returns `undefined` when no raw stream has been observed for this session.
+   */
+  getRawStreamForAdvisor(mainSessionId: string): ThinkerRawStreamSnapshot | undefined {
+    const stream = this.rawWorkerStreams.get(mainSessionId);
+    if (!stream || stream.messages.length === 0) return undefined;
+    const state = this.cache.get(mainSessionId);
+    const structuredStateHeader = formatStructuredStateHeaderForAdvisor(state);
+    return {
+      messages: [...stream.messages],
+      ...(structuredStateHeader ? { structuredStateHeader } : {}),
+      turnBlockCount: state?.turnBlocks?.length ?? 0,
+      flushCount: state?.flushCount ?? 0,
+    };
+  }
+
+  clearSession(mainSessionId: string): void {
+    this.cache.delete(mainSessionId);
+    this.rawWorkerStreams.delete(mainSessionId);
   }
 
   async load(mainSessionId: string): Promise<StructurerPersistedState | undefined> {
@@ -345,6 +829,44 @@ export class ContextStructurerSessionManager {
     this.cache.set(state.mainSessionId, state);
   }
 
+  private emitUsageFromAssistant(params: {
+    readonly mainSessionId: string;
+    readonly structurerSessionId: string;
+    readonly phase: string;
+    readonly model: Model<Api>;
+    readonly assistant: AssistantMessage;
+  }): void {
+    if (!this.onUsage) return;
+    const usage = params.assistant.usage;
+    if (!usage) return;
+    const inputTokens = readUsageCount(usage.input);
+    const outputTokens = readUsageCount(usage.output);
+    const reasoningTokens = readUsageCount(Reflect.get(usage as unknown as object, 'reasoning'));
+    const cacheReadTokens = readUsageCount(usage.cacheRead);
+    const cacheWriteTokens = readUsageCount(usage.cacheWrite);
+    if (
+      inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens === 0
+    ) {
+      return;
+    }
+    try {
+      this.onUsage({
+        mainSessionId: params.mainSessionId,
+        structurerSessionId: params.structurerSessionId,
+        phase: params.phase,
+        model: `${params.model.provider}/${params.model.id}`,
+        inputTokens,
+        outputTokens,
+        reasoningTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        costUsd: readUsageCost(usage),
+      });
+    } catch {
+      // Usage attribution is best-effort and never interrupts Thinker execution.
+    }
+  }
+
   private async resolveStructurerSessionId(
     existing: StructurerPersistedState | undefined,
     mainSessionId: string,
@@ -362,7 +884,22 @@ export class ContextStructurerSessionManager {
     );
   }
 
-  private buildCompanionTools(topology: ContextRewriteTopology): readonly Tool[] {
+  private buildUnifiedCompanionTools(): readonly Tool[] {
+    return [
+      {
+        name: UNIFIED_PATCH_WORK_STATE_SPEC.toolName,
+        description: UNIFIED_PATCH_WORK_STATE_SPEC.description,
+        parameters: UNIFIED_PATCH_WORK_STATE_SPEC.parameters,
+      },
+      {
+        name: UNIFIED_FOLD_TURN_SPEC.toolName,
+        description: UNIFIED_FOLD_TURN_SPEC.description,
+        parameters: UNIFIED_FOLD_TURN_SPEC.parameters,
+      },
+    ];
+  }
+
+  private buildLegacyCompanionTools(topology: ContextRewriteTopology): readonly Tool[] {
     const spec = STRUCTURER_TOPOLOGY_SPECS[topology];
     return [
       {
@@ -378,17 +915,42 @@ export class ContextStructurerSessionManager {
     ];
   }
 
-  private buildCompanionSystemPrompt(topology: ContextRewriteTopology): string {
+  private buildLegacyCompanionSystemPrompt(topology: ContextRewriteTopology): string {
     const spec = STRUCTURER_TOPOLOGY_SPECS[topology];
     return `${spec.systemPrompt}\n\n${UPDATE_STAGE_PROGRESS_SPEC.systemPrompt}`;
   }
 
+  private collectVerbatimUserPrompts(
+    mainSessionId: string,
+    existing: StructurerPersistedState | undefined,
+    originalPrompt: string,
+    inputUserPrompts?: readonly string[],
+  ): readonly string[] {
+    const rawUserTexts: string[] = [];
+    const rawStream = this.rawWorkerStreams.get(mainSessionId);
+    if (rawStream) {
+      for (const msg of rawStream.messages) {
+        const text = extractUserTextFromAgentMessage(msg);
+        if (text) rawUserTexts.push(text);
+      }
+    }
+    return mergeDistinctStrings(
+      mergeDistinctStrings(existing?.userPrompts, rawUserTexts),
+      [...(inputUserPrompts ?? []), ...(originalPrompt.trim() ? [originalPrompt.trim()] : [])],
+    );
+  }
+
   /**
-   * Executes a single structurer LLM turn with strict-yet-adaptive schema validation
-   * and up to `MAX_SCHEMA_REPAIR_RETRIES` (2) follow-up self-repair turns when the
-   * model emits malformed or JSON-leaked arguments.
+   * Executes a single structurer LLM turn with schema validation and up to
+   * `MAX_SCHEMA_REPAIR_RETRIES` (2) self-repair turns.
+   *
+   * When `persistPairedToolCalls` is true (`unified_f3` default), real paired
+   * `assistant(toolCall)` + `toolResult` messages are persisted into `nextMessages`
+   * so subsequent turns never drift into raw JSON text imitation.
    */
   private async callStructurerWithSchemaRepair(params: {
+    readonly mainSessionId: string;
+    readonly structurerSessionId: string;
     readonly llm: StructurerLlmCallEnv;
     readonly systemPrompt: string;
     readonly initialMessages: readonly Message[];
@@ -396,6 +958,7 @@ export class ContextStructurerSessionManager {
     readonly expectedToolName: string;
     readonly maxTokens: number;
     readonly effort: StructurerEffort;
+    readonly persistPairedToolCalls: boolean;
   }): Promise<{
     readonly assistant: AssistantMessage;
     readonly parsed: Record<string, unknown>;
@@ -440,6 +1003,14 @@ export class ContextStructurerSessionManager {
       const normalized = normalizeContext(context);
       const stream = await callStream(params.llm.model, normalized, streamOpts);
       const assistant = await stream.result();
+      this.emitUsageFromAssistant({
+        mainSessionId: params.mainSessionId,
+        structurerSessionId: params.structurerSessionId,
+        phase: params.expectedToolName,
+        model: params.llm.model,
+        assistant,
+      });
+
       const turnInputTokens =
         (assistant.usage?.input ?? 0) +
         (assistant.usage?.cacheRead ?? 0) +
@@ -479,13 +1050,25 @@ export class ContextStructurerSessionManager {
 
       const validation = validateAndNormalizeStructurerPayload(params.expectedToolName, rawParsed);
       if (validation.ok) {
-        // Store as plain JSON text (no toolCall/toolResult pair) so subsequent companion turns
-        // switching tool_choice between `init_stage_plan`, `update_stage_progress`, and
-        // `emit_context_*` never hit provider HTTP 400 orphan tool-id errors.
-        const nextMessages: Message[] = [
-          ...workingMessages,
-          toDurableTextAssistantMessage(assistant, validation.value),
-        ];
+        let nextMessages: Message[];
+        if (params.persistPairedToolCalls) {
+          const toolCallId =
+            extracted?.toolCall.id || `tc_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+          const [pairedAssistant, pairedResult] = toPairedToolCallMessages({
+            assistant,
+            toolName: params.expectedToolName,
+            toolCallId,
+            args: validation.value,
+            resultText: JSON.stringify({ ok: true, tool: params.expectedToolName }),
+            isError: false,
+          });
+          nextMessages = [...workingMessages, pairedAssistant, pairedResult];
+        } else {
+          nextMessages = [
+            ...workingMessages,
+            toDurableTextAssistantMessage(assistant, validation.value),
+          ];
+        }
         return {
           assistant,
           parsed: validation.value,
@@ -506,14 +1089,26 @@ export class ContextStructurerSessionManager {
       });
 
       if (attempt < MAX_SCHEMA_REPAIR_RETRIES) {
-        workingMessages.push(
-          toDurableTextAssistantMessage(assistant, rawParsed),
-          {
-            role: 'user',
-            content: validation.errorText,
-            timestamp: Date.now(),
-          },
-        );
+        if (params.persistPairedToolCalls && extracted) {
+          const [pairedAssistant, pairedErrorResult] = toPairedToolCallMessages({
+            assistant,
+            toolName: extracted.toolCall.name || params.expectedToolName,
+            toolCallId: extracted.toolCall.id,
+            args: rawParsed,
+            resultText: validation.errorText,
+            isError: true,
+          });
+          workingMessages.push(pairedAssistant, pairedErrorResult);
+        } else {
+          workingMessages.push(
+            toDurableTextAssistantMessage(assistant, rawParsed),
+            {
+              role: 'user',
+              content: validation.errorText,
+              timestamp: Date.now(),
+            },
+          );
+        }
         continue;
       }
 
@@ -526,13 +1121,144 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Call #1 of the companion session: exposes ONLY `init_stage_plan` at `bootstrapEffort`
-   * (default `high`) to decompose the user request into 5%-step stages, boolean leaf steps,
-   * and explicit `out_of_scope` guardrails before additional tools unlock on subsequent calls.
+   * Routes Thinker companion self-compaction through the universal `ContextCompressorRegistry`.
+   * Trigger thresholds come from `evaluateAdaptiveCompressionTrigger` (honoring explicit
+   * `selfRolloverRatio` overrides when provided, otherwise adaptive window thresholds).
+   */
+  private async maybeCompactThinkerHistory(params: {
+    readonly mainSessionId: string;
+    readonly structurerSessionId: string;
+    readonly phase: string;
+    readonly config: ContextStructurerConfig;
+    readonly llm: StructurerLlmCallEnv;
+    readonly effort: StructurerEffort;
+    readonly history: readonly Message[];
+    readonly projectedTokens: number;
+    readonly contextWindowTokens: number;
+    readonly originalPrompt: string;
+    readonly userPrompts: readonly string[];
+    readonly mode: ContextRewriteMode;
+    readonly topology: ContextRewriteTopology;
+    readonly flushCount: number;
+    readonly blocks: readonly ContextRewriteBlock[];
+    readonly turnBlocks?: readonly FoldedTurnBlock[];
+    readonly subtasks?: readonly ContextRewriteSubtask[];
+    readonly outOfScope?: readonly string[];
+    readonly stageGuidance?: string;
+    readonly verifiedFacts?: readonly string[];
+    readonly openQuestions?: readonly string[];
+    readonly doNotRepeat?: readonly string[];
+    readonly continuationAck: string;
+  }): Promise<{
+    readonly history: Message[];
+    readonly rolledOver: boolean;
+    readonly strategyId: ThinkerCompressionStrategyId;
+  }> {
+    const thinkerStrategy: ThinkerCompressionStrategyId =
+      params.config.thinkerCompaction ?? 'wire_verbatim';
+    const compressor = this.compressorRegistry.resolveForRole<ThinkerSelfCompactionInput, Message>(
+      'thinker',
+      thinkerStrategy,
+    );
+    if (compressor.id === 'off' || params.history.length === 0) {
+      return {
+        history: [...params.history],
+        rolledOver: false,
+        strategyId: compressor.id === 'off' ? 'off' : thinkerStrategy,
+      };
+    }
+
+    const hasCustomRatio =
+      params.config.explicitSelfRolloverRatio !== undefined ||
+      params.config.selfRolloverRatio !== CONTEXT_STRUCTURER_DEFAULTS.selfRolloverRatio;
+    const triggerInput: ContextCompressionTriggerInput = {
+      usedTokens: params.projectedTokens,
+      contextWindowTokens: params.contextWindowTokens,
+      ...(hasCustomRatio
+        ? {
+            backgroundRatio: Math.max(
+              0.05,
+              Math.min(params.config.selfRolloverRatio * 0.85, params.config.selfRolloverRatio - 0.05),
+            ),
+            blockingRatio: params.config.selfRolloverRatio,
+          }
+        : {}),
+    };
+    const evaluation = compressor.evaluate
+      ? compressor.evaluate(triggerInput)
+      : evaluateAdaptiveCompressionTrigger(triggerInput);
+
+    if (evaluation.level !== 'blocking') {
+      return {
+        history: [...params.history],
+        rolledOver: false,
+        strategyId: thinkerStrategy,
+      };
+    }
+
+    const result = await compressor.compress({
+      role: 'thinker',
+      mainSessionId: params.mainSessionId,
+      structurerSessionId: params.structurerSessionId,
+      llm: params.llm,
+      effort: params.effort,
+      history: params.history,
+      originalPrompt: params.originalPrompt,
+      userPrompts: params.userPrompts,
+      contextWindowTokens: params.contextWindowTokens,
+      tokensBefore: params.projectedTokens,
+      mode: params.mode,
+      topology: params.topology,
+      flushCount: params.flushCount,
+      blocks: params.blocks,
+      turnBlocks: params.turnBlocks,
+      subtasks: params.subtasks,
+      outOfScope: params.outOfScope,
+      stageGuidance: params.stageGuidance,
+      verifiedFacts: params.verifiedFacts,
+      openQuestions: params.openQuestions,
+      doNotRepeat: params.doNotRepeat,
+      continuationAck: params.continuationAck,
+    });
+
+    if (!result.changed || !result.messages || result.messages.length === 0) {
+      return {
+        history: [...params.history],
+        rolledOver: false,
+        strategyId: thinkerStrategy,
+      };
+    }
+
+    log.info('context-structurer self-compaction completed', {
+      mainSessionId: params.mainSessionId,
+      structurerSessionId: params.structurerSessionId,
+      phase: params.phase,
+      strategyId: result.strategyId,
+      projectedTokens: params.projectedTokens,
+      tokensAfter: result.tokensAfter,
+      contextWindowTokens: params.contextWindowTokens,
+      ...(result.metadata ?? {}),
+    });
+
+    return {
+      history: [...result.messages],
+      rolledOver: true,
+      strategyId: (result.strategyId === 'hybrid_rollover' || result.strategyId === 'off'
+        ? result.strategyId
+        : 'wire_verbatim') as ThinkerCompressionStrategyId,
+    };
+  }
+
+  /**
+   * Call #1 of the companion session (or follow-up user turn re-planning).
+   * In `unified_f3` (default), uses ONE stable system prompt + `[patch_work_state, fold_turn]`
+   * from Call 0 onward and persists real paired `assistant(toolCall)` + `toolResult` turns.
    */
   async bootstrapStagePlan(input: StructurerBootstrapInput): Promise<StructurerFlushResult> {
     const startedAt = Date.now();
     const contextWindowTokens = input.llm.model.contextWindow || 200_000;
+    const protocol: StructurerToolProtocol = input.config.toolProtocol ?? 'unified_f3';
+    const isUnified = protocol === 'unified_f3';
     const existing = await this.load(input.mainSessionId);
     const structurerSessionId = await this.resolveStructurerSessionId(
       existing,
@@ -541,16 +1267,17 @@ export class ContextStructurerSessionManager {
       input.llm.model,
     );
 
-    const initTool: Tool = {
-      name: INIT_STAGE_PLAN_SPEC.toolName,
-      description: INIT_STAGE_PLAN_SPEC.description,
-      parameters: INIT_STAGE_PLAN_SPEC.parameters,
-    };
-
     const isFollowUp = input.isFollowUp === true && Boolean(existing && existing.messages.length > 0);
     let historyMessages: Message[] = isFollowUp && existing ? [...existing.messages] : [];
     let rolloverCount = existing?.rolloverCount ?? 0;
     let rolledOver = false;
+
+    const userPrompts = this.collectVerbatimUserPrompts(
+      input.mainSessionId,
+      existing,
+      input.originalPrompt,
+      input.userPrompts,
+    );
 
     const userSections: string[] = [];
     if (input.priorDeltaText && input.priorDeltaText.trim().length > 0) {
@@ -562,7 +1289,9 @@ export class ContextStructurerSessionManager {
         userSections.push(`## Initial Worker Activity\n\n${input.currentTurnDeltaText}`);
       }
       userSections.push(
-        'The user submitted a new follow-up request in this session. Call `init_stage_plan` now: if the request genuinely warrants a plan, emit sequential stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails tailored to this request; if there is nothing meaningful to decompose, return `stages: []` and `out_of_scope: []`.',
+        isUnified
+          ? 'The user submitted a new follow-up request in this session. Call `patch_work_state` now: if the request genuinely warrants a plan, emit `mode: "patch"` with sequential stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails tailored to this request; if there is nothing meaningful to decompose, emit `mode: "noop"` with `stages: []` and `out_of_scope: []`.'
+          : 'The user submitted a new follow-up request in this session. Call `init_stage_plan` now: if the request genuinely warrants a plan, emit sequential stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails tailored to this request; if there is nothing meaningful to decompose, return `stages: []` and `out_of_scope: []`.',
       );
     } else {
       userSections.push('## Initial User Request', input.originalPrompt);
@@ -570,64 +1299,50 @@ export class ContextStructurerSessionManager {
         userSections.push(`## Initial Worker Activity\n\n${input.currentTurnDeltaText}`);
       }
       userSections.push(
-        'Call `init_stage_plan` now: if the request genuinely warrants a plan, emit top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails; if there is nothing meaningful to decompose, return `stages: []` and `out_of_scope: []`.',
+        isUnified
+          ? 'Call `patch_work_state` now: if the request genuinely warrants a plan, emit `mode: "patch"` with top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails; if there is nothing meaningful to decompose, emit `mode: "noop"` with `stages: []` and `out_of_scope: []`.'
+          : 'Call `init_stage_plan` now: if the request genuinely warrants a plan, emit top-level stages (`progress_pct` in 5% increments, starting at 0), concise boolean child `steps` (`done: false`), and `out_of_scope` guardrails; if there is nothing meaningful to decompose, return `stages: []` and `out_of_scope: []`.',
       );
     }
     const userContent = userSections.join('\n\n');
 
-    if (isFollowUp && existing) {
+    if (
+      isFollowUp &&
+      existing &&
+      (existing.blocks.length > 0 || existing.subtasks.length > 0)
+    ) {
       const projectedTokens =
         (existing.usedTokens ?? estimateMessageTokens(historyMessages)) +
         Math.ceil(userContent.length / 3.8);
-      if (
-        (existing.blocks.length > 0 || existing.subtasks.length > 0) &&
-        projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
-      ) {
-        const rollover = await this.buildHybridRolloverSeed({
-          llm: input.llm,
-          effort: input.config.bootstrapEffort,
-          history: historyMessages,
-          originalPrompt: input.originalPrompt,
-          mode: existing.mode,
-          topology: existing.topology,
-          flushCount: existing.flushCount,
-          blocks: existing.blocks,
-          subtasks: existing.subtasks,
-          outOfScope: existing.outOfScope,
-          stageGuidance: existing.stageGuidance,
-        });
-        historyMessages = [
-          { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
-          {
-            role: 'assistant',
-            content: [{ type: 'text', text: 'Understood. Continuing session planning from this checkpoint.' }],
-            api: input.llm.model.api,
-            provider: input.llm.model.provider,
-            model: input.llm.model.id,
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-            stopReason: 'stop',
-            timestamp: Date.now(),
-          },
-        ];
+      const compacted = await this.maybeCompactThinkerHistory({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        phase: isUnified ? 'patch_work_state:bootstrap' : 'init_stage_plan',
+        config: input.config,
+        llm: input.llm,
+        effort: input.config.bootstrapEffort,
+        history: historyMessages,
+        projectedTokens,
+        contextWindowTokens,
+        originalPrompt: input.originalPrompt,
+        userPrompts,
+        mode: existing.mode,
+        topology: existing.topology,
+        flushCount: existing.flushCount,
+        blocks: existing.blocks,
+        turnBlocks: existing.turnBlocks,
+        subtasks: existing.subtasks,
+        outOfScope: existing.outOfScope,
+        stageGuidance: existing.stageGuidance,
+        verifiedFacts: existing.verifiedFacts,
+        openQuestions: existing.openQuestions,
+        doNotRepeat: existing.doNotRepeat,
+        continuationAck: 'Understood. Continuing session planning from this checkpoint.',
+      });
+      if (compacted.rolledOver) {
+        historyMessages = compacted.history;
         rolloverCount += 1;
         rolledOver = true;
-        log.info('context-structurer self-rollover completed', {
-          mainSessionId: input.mainSessionId,
-          structurerSessionId,
-          phase: 'init_stage_plan',
-          rolloverCount,
-          projectedTokens,
-          contextWindowTokens,
-          usedNativeSummary: rollover.usedNativeSummary,
-          nativeSummaryChars: rollover.nativeSummaryChars,
-        });
       }
     }
 
@@ -638,14 +1353,29 @@ export class ContextStructurerSessionManager {
     };
     const messagesForCall = [...historyMessages, userMsg];
 
+    const tools: Tool[] = isUnified
+      ? [...this.buildUnifiedCompanionTools()]
+      : [
+          {
+            name: INIT_STAGE_PLAN_SPEC.toolName,
+            description: INIT_STAGE_PLAN_SPEC.description,
+            parameters: INIT_STAGE_PLAN_SPEC.parameters,
+          },
+        ];
+
     const callResult = await this.callStructurerWithSchemaRepair({
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
       llm: input.llm,
-      systemPrompt: INIT_STAGE_PLAN_SPEC.systemPrompt,
+      systemPrompt: isUnified ? UNIFIED_COMPANION_SYSTEM_PROMPT : INIT_STAGE_PLAN_SPEC.systemPrompt,
       initialMessages: messagesForCall,
-      tools: [initTool],
-      expectedToolName: INIT_STAGE_PLAN_SPEC.toolName,
-      maxTokens: 6_000,
+      tools,
+      expectedToolName: isUnified
+        ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
+        : INIT_STAGE_PLAN_SPEC.toolName,
+      maxTokens: isUnified ? UNIFIED_PATCH_MAX_TOKENS : LEGACY_STAGE_MAX_TOKENS,
       effort: input.config.bootstrapEffort,
+      persistPairedToolCalls: isUnified,
     });
     const {
       parsed,
@@ -657,7 +1387,22 @@ export class ContextStructurerSessionManager {
       toolsTokens,
     } = callResult;
 
-    const { subtasks, outOfScope } = extractStagesFromPlanOutput(parsed);
+    const isNoopEmptyPlan =
+      isUnified && parsed.mode === 'noop' && !Array.isArray(parsed.stages);
+    const { subtasks, outOfScope, stageGuidance } = isNoopEmptyPlan
+      ? { subtasks: [] as readonly ContextRewriteSubtask[], outOfScope: [] as readonly string[], stageGuidance: undefined }
+      : extractStagesFromPlanOutput(parsed);
+    const verifiedFacts = mergeDistinctStrings(
+      existing?.verifiedFacts,
+      asNonEmptyStrings(parsed.verified_facts),
+    );
+    const openQuestions = Array.isArray(parsed.open_questions)
+      ? asNonEmptyStrings(parsed.open_questions)
+      : existing?.openQuestions;
+    const doNotRepeat = mergeDistinctStrings(
+      existing?.doNotRepeat,
+      asNonEmptyStrings(parsed.do_not_repeat),
+    );
     const usedTokens =
       lastTurnUsedTokens > 0 ? lastTurnUsedTokens : estimateMessageTokens(nextHistory);
 
@@ -667,6 +1412,8 @@ export class ContextStructurerSessionManager {
       structurerSessionId,
       mode: input.config.mode,
       topology: input.config.topology,
+      toolProtocol: protocol,
+      thinkerCompactionStrategy: input.config.thinkerCompaction ?? 'wire_verbatim',
       messages: nextHistory,
       lastIngestedMessageCount:
         input.snapshotMessageCount ?? existing?.lastIngestedMessageCount ?? 0,
@@ -678,6 +1425,14 @@ export class ContextStructurerSessionManager {
       lastPlannedUserPromptHash: hashNormalizedPrompt(input.originalPrompt),
       stagePlanInitialized: true,
       outOfScope: subtasks.length > 0 ? outOfScope : [],
+      ...(stageGuidance ? { stageGuidance } : {}),
+      ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
+      ...(doNotRepeat.length > 0 ? { doNotRepeat } : {}),
+      ...(userPrompts.length > 0 ? { userPrompts } : {}),
+      ...(existing?.turnBlocks && existing.turnBlocks.length > 0
+        ? { turnBlocks: existing.turnBlocks }
+        : {}),
       blocks: existing?.blocks ?? [],
       subtasks,
       mustKeepSteps: existing?.mustKeepSteps ?? [],
@@ -705,13 +1460,14 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Lightweight progress-tracking pass on Calls #2+: unlocks `[update_stage_progress, <topologyTool>]`
-   * and updates 5%-step stage progress, boolean leaf checkboxes, and optional next-stage guidance
-   * without rewriting main-session history while raw tokens remain below `triggerTokens`.
+   * Lightweight progress-tracking pass: updates 5%-step stage progress, boolean leaf
+   * checkboxes, verified facts, open questions, do_not_repeat, and optional stage guidance.
    */
   async updateStageProgress(input: StructurerStageUpdateInput): Promise<StructurerFlushResult> {
     const startedAt = Date.now();
     const contextWindowTokens = input.llm.model.contextWindow || 200_000;
+    const protocol: StructurerToolProtocol = input.config.toolProtocol ?? 'unified_f3';
+    const isUnified = protocol === 'unified_f3';
     const existing = await this.load(input.mainSessionId);
     const structurerSessionId = await this.resolveStructurerSessionId(
       existing,
@@ -722,70 +1478,69 @@ export class ContextStructurerSessionManager {
     let historyMessages: Message[] = existing ? [...existing.messages] : [];
     let rolloverCount = existing?.rolloverCount ?? 0;
     let rolledOver = false;
-    const projectedTokens =
-      (existing?.usedTokens ?? estimateMessageTokens(historyMessages)) +
-      Math.ceil(input.deltaText.length / 3.8);
+
+    const userPrompts = this.collectVerbatimUserPrompts(
+      input.mainSessionId,
+      existing,
+      input.originalPrompt,
+      input.userPrompts,
+    );
+
     if (
       existing &&
       historyMessages.length > 0 &&
-      (existing.blocks.length > 0 || existing.subtasks.length > 0) &&
-      projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
+      (existing.blocks.length > 0 || existing.subtasks.length > 0)
     ) {
-      const rollover = await this.buildHybridRolloverSeed({
+      const projectedTokens =
+        (existing.usedTokens ?? estimateMessageTokens(historyMessages)) +
+        Math.ceil(input.deltaText.length / 3.8);
+      const compacted = await this.maybeCompactThinkerHistory({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        phase: isUnified ? 'patch_work_state:update' : 'update_stage_progress',
+        config: input.config,
         llm: input.llm,
         effort: input.config.helperEffort,
         history: historyMessages,
+        projectedTokens,
+        contextWindowTokens,
         originalPrompt: input.originalPrompt,
+        userPrompts,
         mode: existing.mode,
         topology: existing.topology,
         flushCount: existing.flushCount,
         blocks: existing.blocks,
+        turnBlocks: existing.turnBlocks,
         subtasks: existing.subtasks,
         outOfScope: existing.outOfScope,
         stageGuidance: existing.stageGuidance,
+        verifiedFacts: existing.verifiedFacts,
+        openQuestions: existing.openQuestions,
+        doNotRepeat: existing.doNotRepeat,
+        continuationAck: 'Understood. Continuing stage tracking from this checkpoint.',
       });
-      historyMessages = [
-        { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
-        {
-          role: 'assistant',
-          content: [{ type: 'text', text: 'Understood. Continuing stage tracking from this checkpoint.' }],
-          api: input.llm.model.api,
-          provider: input.llm.model.provider,
-          model: input.llm.model.id,
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-          stopReason: 'stop',
-          timestamp: Date.now(),
-        },
-      ];
-      rolloverCount += 1;
-      rolledOver = true;
-      log.info('context-structurer self-rollover completed', {
-        mainSessionId: input.mainSessionId,
-        structurerSessionId,
-        phase: 'update_stage_progress',
-        rolloverCount,
-        projectedTokens,
-        contextWindowTokens,
-        usedNativeSummary: rollover.usedNativeSummary,
-        nativeSummaryChars: rollover.nativeSummaryChars,
-      });
+      if (compacted.rolledOver) {
+        historyMessages = compacted.history;
+        rolloverCount += 1;
+        rolledOver = true;
+      }
     }
-    const tools = [...this.buildCompanionTools(input.config.topology)];
+
+    const tools: Tool[] = isUnified
+      ? [...this.buildUnifiedCompanionTools()]
+      : [...this.buildLegacyCompanionTools(input.config.topology)];
 
     const deltaMsg: Message = {
       role: 'user',
       content: [
         `## Worker Activity Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
         input.isTurnEnd
-          ? 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `update_stage_progress` to mark all completed stages (`100%`, `status: "done"`) and child `done` flags accurately.'
-          : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
+          ? isUnified
+            ? 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `patch_work_state` (`mode: "patch"`) to mark all completed stages (`100%`, `status: "done"`), child `done` flags, and verified facts accurately.'
+            : 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `update_stage_progress` to mark all completed stages (`100%`, `status: "done"`) and child `done` flags accurately.'
+          : isUnified
+            ? 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, verified facts, open questions, do_not_repeat, and optional `stage_transition` via `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged).'
+            : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
         input.deltaText,
       ].join('\n\n'),
       timestamp: Date.now(),
@@ -793,13 +1548,20 @@ export class ContextStructurerSessionManager {
     const messagesForCall = [...historyMessages, deltaMsg];
 
     const callResult = await this.callStructurerWithSchemaRepair({
+      mainSessionId: input.mainSessionId,
+      structurerSessionId,
       llm: input.llm,
-      systemPrompt: this.buildCompanionSystemPrompt(input.config.topology),
+      systemPrompt: isUnified
+        ? UNIFIED_COMPANION_SYSTEM_PROMPT
+        : this.buildLegacyCompanionSystemPrompt(input.config.topology),
       initialMessages: messagesForCall,
       tools,
-      expectedToolName: UPDATE_STAGE_PROGRESS_SPEC.toolName,
-      maxTokens: 6_000,
+      expectedToolName: isUnified
+        ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
+        : UPDATE_STAGE_PROGRESS_SPEC.toolName,
+      maxTokens: isUnified ? UNIFIED_PATCH_MAX_TOKENS : LEGACY_STAGE_MAX_TOKENS,
       effort: input.config.helperEffort,
+      persistPairedToolCalls: isUnified,
     });
     const {
       parsed,
@@ -812,6 +1574,17 @@ export class ContextStructurerSessionManager {
     } = callResult;
 
     const { subtasks, outOfScope, stageGuidance } = extractStagesFromPlanOutput(parsed);
+    const verifiedFacts = mergeDistinctStrings(
+      existing?.verifiedFacts,
+      asNonEmptyStrings(parsed.verified_facts),
+    );
+    const openQuestions = Array.isArray(parsed.open_questions)
+      ? asNonEmptyStrings(parsed.open_questions)
+      : existing?.openQuestions;
+    const doNotRepeat = mergeDistinctStrings(
+      existing?.doNotRepeat,
+      asNonEmptyStrings(parsed.do_not_repeat),
+    );
     const usedTokens =
       lastTurnUsedTokens > 0 ? lastTurnUsedTokens : estimateMessageTokens(nextHistory);
 
@@ -821,6 +1594,8 @@ export class ContextStructurerSessionManager {
       structurerSessionId,
       mode: input.config.mode,
       topology: input.config.topology,
+      toolProtocol: protocol,
+      thinkerCompactionStrategy: input.config.thinkerCompaction ?? 'wire_verbatim',
       messages: nextHistory,
       lastIngestedMessageCount: input.snapshotMessageCount,
       lastIngestedEntryId: input.snapshotEntryId,
@@ -835,6 +1610,13 @@ export class ContextStructurerSessionManager {
       stagePlanInitialized: true,
       outOfScope: outOfScope.length > 0 ? outOfScope : existing?.outOfScope,
       ...(stageGuidance ? { stageGuidance } : {}),
+      ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
+      ...(doNotRepeat.length > 0 ? { doNotRepeat } : {}),
+      ...(userPrompts.length > 0 ? { userPrompts } : {}),
+      ...(existing?.turnBlocks && existing.turnBlocks.length > 0
+        ? { turnBlocks: existing.turnBlocks }
+        : {}),
       blocks: existing?.blocks ?? [],
       subtasks: Array.isArray(parsed.stages) ? subtasks : (existing?.subtasks ?? []),
       mustKeepSteps: existing?.mustKeepSteps ?? [],
@@ -863,15 +1645,18 @@ export class ContextStructurerSessionManager {
 
   /**
    * Feeds a new raw delta from the main session into the durable hidden child session
-   * and returns the updated structured representation (supporting `living` and `shelf`
-   * modes, all 5 topologies, and automatic self-rollover at `selfRolloverRatio`).
+   * and returns the updated structured representation (supporting `unified_f3` `fold_turn`
+   * per-turn blocks, legacy 5-topology outputs, living/shelf/tree_fold modes, and universal
+   * Thinker self-compaction through `ContextCompressorRegistry`).
    */
   async flushDelta(input: StructurerFlushInput): Promise<StructurerFlushResult> {
     const startedAt = Date.now();
+    const protocol: StructurerToolProtocol = input.config.toolProtocol ?? 'unified_f3';
+    const isUnified = protocol === 'unified_f3';
     const spec = STRUCTURER_TOPOLOGY_SPECS[input.config.topology];
     const contextWindowTokens = input.llm.model.contextWindow || 200_000;
 
-    let existing = await this.load(input.mainSessionId);
+    const existing = await this.load(input.mainSessionId);
     const structurerSessionId = await this.resolveStructurerSessionId(
       existing,
       input.mainSessionId,
@@ -883,84 +1668,79 @@ export class ContextStructurerSessionManager {
     let rolloverCount = existing?.rolloverCount ?? 0;
     let rolledOver = false;
 
-    // Self-rollover inside the companion session when its own context reaches `selfRolloverRatio`
-    // (default 85% of its full window): combine native model compaction of the Thinker history
-    // with its latest verified structured blocks so the same structurerSessionId can run indefinitely.
-    const projectedTokens =
-      (existing?.usedTokens ?? estimateMessageTokens(historyMessages)) +
-      Math.ceil(input.deltaText.length / 3.8);
-    if (
-      existing &&
-      existing.blocks.length > 0 &&
-      projectedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
-    ) {
-      const rollover = await this.buildHybridRolloverSeed({
+    const userPrompts = this.collectVerbatimUserPrompts(
+      input.mainSessionId,
+      existing,
+      input.originalPrompt,
+      input.userPrompts,
+    );
+
+    // Pre-flush self-compaction via the universal ContextCompressorRegistry.
+    if (existing && (existing.blocks.length > 0 || (existing.turnBlocks?.length ?? 0) > 0)) {
+      const projectedTokens =
+        (existing.usedTokens ?? estimateMessageTokens(historyMessages)) +
+        Math.ceil(input.deltaText.length / 3.8);
+      const compacted = await this.maybeCompactThinkerHistory({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        phase: 'pre_flush',
+        config: input.config,
         llm: input.llm,
         effort: input.config.helperEffort,
         history: historyMessages,
+        projectedTokens,
+        contextWindowTokens,
         originalPrompt: input.originalPrompt,
+        userPrompts,
         mode: existing.mode,
         topology: existing.topology,
         flushCount: existing.flushCount,
         blocks: existing.blocks,
+        turnBlocks: existing.turnBlocks,
         subtasks: existing.subtasks,
         outOfScope: existing.outOfScope,
         stageGuidance: existing.stageGuidance,
+        verifiedFacts: existing.verifiedFacts,
+        openQuestions: existing.openQuestions,
+        doNotRepeat: existing.doNotRepeat,
+        continuationAck: 'Understood. Continuing incremental context structuring from this checkpoint.',
       });
-      historyMessages = [
-        { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
-        {
-          role: 'assistant',
-          content: [{ type: 'text', text: 'Understood. Continuing incremental context structuring from this checkpoint.' }],
-          api: input.llm.model.api,
-          provider: input.llm.model.provider,
-          model: input.llm.model.id,
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-          stopReason: 'stop',
-          timestamp: Date.now(),
-        },
-      ];
-      rolloverCount += 1;
-      rolledOver = true;
-      log.info('context-structurer self-rollover completed', {
-        mainSessionId: input.mainSessionId,
-        structurerSessionId,
-        phase: 'pre_flush',
-        rolloverCount,
-        projectedTokens,
-        contextWindowTokens,
-        usedNativeSummary: rollover.usedNativeSummary,
-        nativeSummaryChars: rollover.nativeSummaryChars,
-      });
+      if (compacted.rolledOver) {
+        historyMessages = compacted.history;
+        rolloverCount += 1;
+        rolledOver = true;
+      }
     }
 
-    const tools = [...this.buildCompanionTools(input.config.topology)];
-    const companionSystemPrompt = this.buildCompanionSystemPrompt(input.config.topology);
+    const tools: Tool[] = isUnified
+      ? [...this.buildUnifiedCompanionTools()]
+      : [...this.buildLegacyCompanionTools(input.config.topology)];
+    const companionSystemPrompt = isUnified
+      ? UNIFIED_COMPANION_SYSTEM_PROMPT
+      : this.buildLegacyCompanionSystemPrompt(input.config.topology);
+    const expectedToolName = isUnified ? UNIFIED_FOLD_TURN_SPEC.toolName : spec.toolName;
+    const maxTokens = isUnified ? UNIFIED_FOLD_MAX_TOKENS : LEGACY_FLUSH_MAX_TOKENS;
 
     const invokeStructurerTurn = (messagesForCall: Message[]) =>
       this.callStructurerWithSchemaRepair({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
         llm: input.llm,
         systemPrompt: companionSystemPrompt,
         initialMessages: messagesForCall,
         tools,
-        expectedToolName: spec.toolName,
-        maxTokens: 12_000,
+        expectedToolName,
+        maxTokens,
         effort: input.config.helperEffort,
+        persistPairedToolCalls: isUnified,
       });
 
+    const effectiveTurnIndex = Math.max(
+      1,
+      Math.floor(input.turnIndex ?? existing?.plannedUserMessageCount ?? 1),
+    );
+
     // Hierarchical binary/pyramid tree fold (`tree_fold` mode):
-    //   Flush 1: [leaf-1(L0)]
-    //   Flush 2: [leaf-1(L0), leaf-2(L0)]
-    //   Flush 3: fold(leaf-1, leaf-2) -> summ(1..2)(L1), then append leaf-3(L0) => [summ(1..2)(L1), leaf-3(L0)]
-    //   Flush 4: [summ(1..2)(L1), leaf-3(L0), leaf-4(L0)]
-    //   Flush 5: fold(summ(1..2), leaf-3, leaf-4) -> summ(1..4)(L2), then append leaf-5(L0) => [summ(1..4)(L2), leaf-5(L0)]
     let carriedBlocks: readonly ContextRewriteBlock[] = existing?.blocks ?? [];
     let foldInputTokens = 0;
     let foldOutputTokens = 0;
@@ -978,6 +1758,7 @@ export class ContextStructurerSessionManager {
       const foldPromptText = [
         `## Tree Fold Request (${foldSummaryLabel})`,
         `## Mode\n${buildStructurerModeInstruction('tree_fold', true, foldSummaryLabel)}`,
+        ...(isUnified ? [`Call \`fold_turn\` with \`turn_index: ${effectiveTurnIndex}\` to fold these sibling blocks.`] : []),
         '## Blocks to Fold into ONE Parent Summary Node',
         ...carriedBlocks.map(
           (b) => `### ${b.id} (L${b.level ?? 0}${b.title ? ` — ${b.title}` : ''})\n${b.content}`,
@@ -1008,17 +1789,22 @@ export class ContextStructurerSessionManager {
     const turnEndNote = input.isTurnEnd
       ? 'The Worker just finished its turn. Incorporate the complete final response and all completed work into the structured working state, marking all finished stages/epics as `done` (`100%`).'
       : undefined;
+    const unifiedFoldHint = isUnified
+      ? `Call \`fold_turn\` now with \`turn_index: ${effectiveTurnIndex}\`, preserving exact file paths, symbols, line numbers, verified_facts, edits_applied, decisions_and_constraints, do_not_repeat, open_next, and must_keep_steps.`
+      : undefined;
     const userTurnText =
       historyMessages.length === 0
         ? [
             `## Original User Task\n${input.originalPrompt}`,
             `## Mode\n${modeInstruction}`,
+            ...(unifiedFoldHint ? [unifiedFoldHint] : []),
             ...(turnEndNote ? [turnEndNote] : []),
             `## Full Raw Session Stream (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})\n\n${input.deltaText}`,
           ].join('\n\n')
         : [
             `## Incremental Delta (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`,
             `## Mode\n${modeInstruction}`,
+            ...(unifiedFoldHint ? [unifiedFoldHint] : []),
             ...(turnEndNote ? [turnEndNote] : []),
             input.deltaText,
           ].join('\n\n');
@@ -1033,15 +1819,29 @@ export class ContextStructurerSessionManager {
 
     const flushCount = (existing?.flushCount ?? 0) + 1;
     const serializedContent = JSON.stringify(parsed, null, 2);
+    const newBlockId =
+      input.config.mode === 'living'
+        ? isUnified
+          ? `turn-${effectiveTurnIndex}`
+          : `live-${flushCount}`
+        : input.config.mode === 'tree_fold'
+          ? `leaf-${flushCount}`
+          : `shelf-${flushCount}`;
+
+    const foldedTurnBlock = isUnified
+      ? extractFoldedTurnBlockFromParsed(parsed, effectiveTurnIndex, input.deltaStepRange, newBlockId)
+      : undefined;
+    const nextTurnBlocks = foldedTurnBlock
+      ? upsertFoldedTurnBlock(existing?.turnBlocks, foldedTurnBlock)
+      : existing?.turnBlocks;
+
     const newBlock: ContextRewriteBlock = {
-      id:
-        input.config.mode === 'living'
-          ? `live-${flushCount}`
-          : input.config.mode === 'tree_fold'
-            ? `leaf-${flushCount}`
-            : `shelf-${flushCount}`,
-      title:
-        input.config.mode === 'living'
+      id: newBlockId,
+      title: isUnified && foldedTurnBlock
+        ? input.config.mode === 'tree_fold'
+          ? `Leaf L0 #${flushCount} — Turn ${foldedTurnBlock.turnIndex}: ${foldedTurnBlock.title}`
+          : `Turn ${foldedTurnBlock.turnIndex} — ${foldedTurnBlock.title}`
+        : input.config.mode === 'living'
           ? `Living Context (${spec.topology}, flush #${flushCount})`
           : input.config.mode === 'tree_fold'
             ? `Leaf L0 #${flushCount} (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})`
@@ -1055,7 +1855,19 @@ export class ContextStructurerSessionManager {
 
     let nextBlocks: readonly ContextRewriteBlock[];
     let nextShelfCount: number;
-    if (input.config.mode === 'living' || isShelfMerge) {
+    if (input.config.mode === 'living') {
+      if (isUnified && nextTurnBlocks && nextTurnBlocks.length > 0) {
+        nextBlocks = nextTurnBlocks.map((tb) => ({
+          id: tb.blockId,
+          title: `Turn ${tb.turnIndex} — ${tb.title}`,
+          content: tb.content,
+          ...(tb.stepRange ? { stepRange: tb.stepRange } : {}),
+        }));
+      } else {
+        nextBlocks = [newBlock];
+      }
+      nextShelfCount = 0;
+    } else if (isShelfMerge) {
       nextBlocks = [newBlock];
       nextShelfCount = 0;
     } else if (input.config.mode === 'tree_fold') {
@@ -1066,13 +1878,24 @@ export class ContextStructurerSessionManager {
       nextShelfCount = (existing?.shelfBlocksSinceMerge ?? 0) + 1;
     }
 
-    const extractedSubtasks = extractSubtasksFromStructuredOutput(input.config.topology, parsed);
+    const extractedSubtasks = isUnified
+      ? Array.isArray(parsed.stages)
+        ? extractStagesFromPlanOutput(parsed).subtasks
+        : []
+      : extractSubtasksFromStructuredOutput(input.config.topology, parsed);
     const subtasks =
       extractedSubtasks.length > 0 ? extractedSubtasks : (existing?.subtasks ?? []);
     const mustKeepSteps = extractMustKeepSteps(parsed).slice(0, input.config.maxMustKeepSteps);
     const parsedOutOfScope = extractOutOfScope(parsed);
     const outOfScope = parsedOutOfScope.length > 0 ? parsedOutOfScope : existing?.outOfScope;
     const stageGuidance = extractStageTransition(parsed);
+    const verifiedFacts = foldedTurnBlock
+      ? mergeDistinctStrings(existing?.verifiedFacts, foldedTurnBlock.verifiedFacts)
+      : existing?.verifiedFacts;
+    const doNotRepeat = foldedTurnBlock
+      ? mergeDistinctStrings(existing?.doNotRepeat, foldedTurnBlock.doNotRepeat)
+      : existing?.doNotRepeat;
+
     const inputTokens = foldInputTokens + leafRes.inputTokens;
     const outputTokens = foldOutputTokens + leafRes.outputTokens;
     let usedTokens =
@@ -1080,59 +1903,40 @@ export class ContextStructurerSessionManager {
         ? leafRes.lastTurnUsedTokens
         : estimateMessageTokens(nextHistory);
 
-    // Post-flush self-rollover: if this flush pushed the companion structurer past `selfRolloverRatio`
-    // (default 85% of its full window), compact its saved conversation using native model compaction
-    // layered with its own latest verified structured blocks while keeping the same `structurerSessionId`.
+    // Post-flush self-compaction via the universal ContextCompressorRegistry.
     let persistedHistory: Message[] = nextHistory;
-    if (
-      !rolledOver &&
-      usedTokens >= Math.floor(contextWindowTokens * input.config.selfRolloverRatio)
-    ) {
-      const rollover = await this.buildHybridRolloverSeed({
+    if (!rolledOver) {
+      const compacted = await this.maybeCompactThinkerHistory({
+        mainSessionId: input.mainSessionId,
+        structurerSessionId,
+        phase: 'post_flush',
+        config: input.config,
         llm: input.llm,
         effort: input.config.helperEffort,
         history: nextHistory,
+        projectedTokens: usedTokens,
+        contextWindowTokens,
         originalPrompt: input.originalPrompt,
+        userPrompts,
         mode: input.config.mode,
         topology: input.config.topology,
         flushCount,
         blocks: nextBlocks,
+        turnBlocks: nextTurnBlocks,
         subtasks,
         outOfScope,
         stageGuidance,
+        verifiedFacts,
+        openQuestions: existing?.openQuestions,
+        doNotRepeat,
+        continuationAck: 'Understood. Continuing incremental context structuring from this checkpoint.',
       });
-      persistedHistory = [
-        { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
-        {
-          role: 'assistant',
-          content: [{ type: 'text', text: 'Understood. Continuing incremental context structuring from this checkpoint.' }],
-          api: input.llm.model.api,
-          provider: input.llm.model.provider,
-          model: input.llm.model.id,
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-          stopReason: 'stop',
-          timestamp: Date.now(),
-        },
-      ];
-      usedTokens = estimateMessageTokens(persistedHistory);
-      rolloverCount += 1;
-      rolledOver = true;
-      log.info('context-structurer post-flush self-rollover completed', {
-        mainSessionId: input.mainSessionId,
-        structurerSessionId,
-        phase: 'post_flush',
-        rolloverCount,
-        contextWindowTokens,
-        usedNativeSummary: rollover.usedNativeSummary,
-        nativeSummaryChars: rollover.nativeSummaryChars,
-      });
+      if (compacted.rolledOver) {
+        persistedHistory = compacted.history;
+        usedTokens = estimateMessageTokens(persistedHistory);
+        rolloverCount += 1;
+        rolledOver = true;
+      }
     }
 
     const nextState: StructurerPersistedState = {
@@ -1141,6 +1945,8 @@ export class ContextStructurerSessionManager {
       structurerSessionId,
       mode: input.config.mode,
       topology: input.config.topology,
+      toolProtocol: protocol,
+      thinkerCompactionStrategy: input.config.thinkerCompaction ?? 'wire_verbatim',
       messages: persistedHistory,
       lastIngestedMessageCount: input.snapshotMessageCount,
       lastIngestedEntryId: input.snapshotEntryId,
@@ -1155,6 +1961,13 @@ export class ContextStructurerSessionManager {
       stagePlanInitialized: true,
       ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
       ...(stageGuidance ? { stageGuidance } : {}),
+      ...(verifiedFacts && verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(existing?.openQuestions && existing.openQuestions.length > 0
+        ? { openQuestions: existing.openQuestions }
+        : {}),
+      ...(doNotRepeat && doNotRepeat.length > 0 ? { doNotRepeat } : {}),
+      ...(userPrompts.length > 0 ? { userPrompts } : {}),
+      ...(nextTurnBlocks && nextTurnBlocks.length > 0 ? { turnBlocks: nextTurnBlocks } : {}),
       blocks: nextBlocks,
       subtasks,
       mustKeepSteps,
@@ -1213,11 +2026,219 @@ export class ContextStructurerSessionManager {
   }
 
   /**
+   * Universal `wire_verbatim` Thinker self-compaction adapter (NEW DEFAULT):
+   * preserves genuine user turns verbatim in a deterministic head+tail archive
+   * placed BEFORE the concise native summary + latest structured state & stage plan.
+   */
+  async compactThinkerWireVerbatim(
+    input: ThinkerSelfCompactionInput,
+  ): Promise<ContextCompressionResult<Message>> {
+    const nativeSummary = await this.generateNativeCheckpointSummary({
+      mainSessionId: input.mainSessionId,
+      structurerSessionId: input.structurerSessionId,
+      llm: input.llm,
+      effort: input.effort,
+      history: input.history,
+    });
+
+    const userCompactionMessages: CompactionMessage[] = input.userPrompts.map((text, idx) => ({
+      role: 'user',
+      content: text,
+      timestamp: idx + 1,
+      genuineUserQueryText: text,
+    }));
+    const retained = collectRetainedUserMessages({
+      summarizedMessages: userCompactionMessages,
+      contextWindow: input.contextWindowTokens,
+    });
+    const verbatimArchiveBlock = retained ? formatRetainedUserMessages(retained) : '';
+
+    const sections: string[] = [];
+    if (verbatimArchiveBlock) {
+      sections.push(verbatimArchiveBlock);
+    } else if (input.originalPrompt.trim()) {
+      sections.push(
+        `<verbatim-user-messages>\n1. ${input.originalPrompt.trim()}\n</verbatim-user-messages>`,
+      );
+    }
+    sections.push('## Thinker Self-Compaction Checkpoint (Wire Verbatim + Structured State)');
+    if (nativeSummary) {
+      sections.push(`### Native Conversation Checkpoint\n${nativeSummary}`);
+    }
+    if (input.subtasks && input.subtasks.length > 0) {
+      sections.push(
+        `### Latest Stage Plan & Progress\n${JSON.stringify({
+          subtasks: input.subtasks,
+          ...(input.outOfScope && input.outOfScope.length > 0
+            ? { out_of_scope: input.outOfScope }
+            : {}),
+          ...(input.stageGuidance ? { stage_transition: input.stageGuidance } : {}),
+        })}`,
+      );
+    }
+    if (
+      (input.verifiedFacts && input.verifiedFacts.length > 0) ||
+      (input.openQuestions && input.openQuestions.length > 0) ||
+      (input.doNotRepeat && input.doNotRepeat.length > 0)
+    ) {
+      sections.push(
+        `### Latest Working State Notes\n${JSON.stringify({
+          ...(input.verifiedFacts && input.verifiedFacts.length > 0
+            ? { verified_facts: input.verifiedFacts }
+            : {}),
+          ...(input.openQuestions && input.openQuestions.length > 0
+            ? { open_questions: input.openQuestions }
+            : {}),
+          ...(input.doNotRepeat && input.doNotRepeat.length > 0
+            ? { do_not_repeat: input.doNotRepeat }
+            : {}),
+        })}`,
+      );
+    }
+    if (input.turnBlocks && input.turnBlocks.length > 0) {
+      sections.push(
+        `### Latest Folded Turn Blocks (${input.turnBlocks.length} turns, after ${input.flushCount} flushes):`,
+        ...input.turnBlocks.map((tb) => `### Turn ${tb.turnIndex}: ${tb.title}\n${tb.content}`),
+      );
+    } else if (input.blocks.length > 0) {
+      sections.push(
+        `### Latest Verified Structured State (${input.mode}/${input.topology}, after ${input.flushCount} flushes):`,
+        ...input.blocks.map((b) => `### ${b.id}${b.title ? `: ${b.title}` : ''}\n${b.content}`),
+      );
+    }
+
+    const seedContent = sections.join('\n\n');
+    const compactedMessages: Message[] = [
+      { role: 'user', content: seedContent, timestamp: Date.now() },
+      buildAnchorAssistantMessage(input.llm.model, input.continuationAck),
+    ];
+    const tokensAfter = estimateMessageTokens(compactedMessages);
+    return {
+      changed: true,
+      strategyId: 'wire_verbatim',
+      method: 'thinker_wire_verbatim',
+      tokensBefore: input.tokensBefore,
+      tokensAfter,
+      messages: compactedMessages,
+      summaryText: nativeSummary || seedContent,
+      metadata: {
+        usedNativeSummary: nativeSummary.length > 0,
+        nativeSummaryChars: nativeSummary.length,
+        retainedUserCount: retained ? retained.head.length + retained.tail.length : 0,
+      },
+    };
+  }
+
+  /**
+   * Universal `hybrid_rollover` Thinker self-compaction adapter:
+   * preserves the legacy hybrid rollover checkpoint combining native summary + structured blocks.
+   */
+  async compactThinkerHybridRollover(
+    input: ThinkerSelfCompactionInput,
+  ): Promise<ContextCompressionResult<Message>> {
+    const rollover = await this.buildHybridRolloverSeed({
+      mainSessionId: input.mainSessionId,
+      structurerSessionId: input.structurerSessionId,
+      llm: input.llm,
+      effort: input.effort,
+      history: input.history,
+      originalPrompt: input.originalPrompt,
+      mode: input.mode,
+      topology: input.topology,
+      flushCount: input.flushCount,
+      blocks: input.blocks,
+      subtasks: input.subtasks,
+      outOfScope: input.outOfScope,
+      stageGuidance: input.stageGuidance,
+    });
+    const compactedMessages: Message[] = [
+      { role: 'user', content: rollover.seedContent, timestamp: Date.now() },
+      buildAnchorAssistantMessage(input.llm.model, input.continuationAck),
+    ];
+    const tokensAfter = estimateMessageTokens(compactedMessages);
+    return {
+      changed: true,
+      strategyId: 'hybrid_rollover',
+      method: 'thinker_hybrid_rollover',
+      tokensBefore: input.tokensBefore,
+      tokensAfter,
+      messages: compactedMessages,
+      summaryText: rollover.seedContent,
+      metadata: {
+        usedNativeSummary: rollover.usedNativeSummary,
+        nativeSummaryChars: rollover.nativeSummaryChars,
+      },
+    };
+  }
+
+  private async generateNativeCheckpointSummary(params: {
+    readonly mainSessionId: string;
+    readonly structurerSessionId: string;
+    readonly llm: StructurerLlmCallEnv;
+    readonly effort: StructurerEffort;
+    readonly history: readonly Message[];
+  }): Promise<string> {
+    if (params.history.length === 0 || params.llm.signal?.aborted) return '';
+    try {
+      const callStream = params.llm.streamFn ?? streamSimple;
+      const context: Context = {
+        systemPrompt: CHECKPOINT_SYSTEM_PROMPT,
+        messages: [
+          ...params.history,
+          {
+            role: 'user',
+            content:
+              'Summarize the companion context-structurer conversation above into a concise checkpoint preserving key findings, dead ends, and rationale.',
+            timestamp: Date.now(),
+          },
+        ],
+        tools: [],
+      };
+      const streamOpts: SimpleStreamOptions = {
+        apiKey: params.llm.apiKey,
+        headers: params.llm.headers,
+        maxTokens: 8_000,
+        reasoning: mapEffortToReasoning(params.effort),
+        signal: params.llm.signal,
+        ...(params.llm.auxiliaryPayloadTransform
+          ? {
+              onPayload: (payload, model) =>
+                params.llm.auxiliaryPayloadTransform!(payload, model),
+            }
+          : {}),
+      };
+      const normalized = normalizeContext(context);
+      const stream = await callStream(params.llm.model, normalized, streamOpts);
+      const assistant = await stream.result();
+      this.emitUsageFromAssistant({
+        mainSessionId: params.mainSessionId,
+        structurerSessionId: params.structurerSessionId,
+        phase: 'rollover',
+        model: params.llm.model,
+        assistant,
+      });
+      const text = assistant.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n')
+        .trim();
+      return text;
+    } catch (error) {
+      log.warn('context-structurer native compaction fallback during rollover', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return '';
+    }
+  }
+
+  /**
    * Builds a hybrid rollover seed combining native model checkpoint summarization of the
    * Thinker's own conversation with its latest verified structured blocks. Falls back cleanly
    * to the structured blocks alone if native summarization fails or returns empty text.
    */
   private async buildHybridRolloverSeed(params: {
+    readonly mainSessionId: string;
+    readonly structurerSessionId: string;
     readonly llm: StructurerLlmCallEnv;
     readonly effort: StructurerEffort;
     readonly history: readonly Message[];
@@ -1234,53 +2255,13 @@ export class ContextStructurerSessionManager {
     readonly usedNativeSummary: boolean;
     readonly nativeSummaryChars: number;
   }> {
-    let nativeSummary = '';
-    if (params.history.length > 0 && !params.llm.signal?.aborted) {
-      try {
-        const callStream = params.llm.streamFn ?? streamSimple;
-        const context: Context = {
-          systemPrompt: CHECKPOINT_SYSTEM_PROMPT,
-          messages: [
-            ...params.history,
-            {
-              role: 'user',
-              content:
-                'Summarize the companion context-structurer conversation above into a concise checkpoint preserving key findings, dead ends, and rationale.',
-              timestamp: Date.now(),
-            },
-          ],
-          tools: [],
-        };
-        const streamOpts: SimpleStreamOptions = {
-          apiKey: params.llm.apiKey,
-          headers: params.llm.headers,
-          maxTokens: 8_000,
-          reasoning: mapEffortToReasoning(params.effort),
-          signal: params.llm.signal,
-          ...(params.llm.auxiliaryPayloadTransform
-            ? {
-                onPayload: (payload, model) =>
-                  params.llm.auxiliaryPayloadTransform!(payload, model),
-              }
-            : {}),
-        };
-        const normalized = normalizeContext(context);
-        const stream = await callStream(params.llm.model, normalized, streamOpts);
-        const assistant = await stream.result();
-        const text = assistant.content
-          .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-          .map((block) => block.text)
-          .join('\n')
-          .trim();
-        if (text.length > 0) {
-          nativeSummary = text;
-        }
-      } catch (error) {
-        log.warn('context-structurer native compaction fallback during rollover', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    const nativeSummary = await this.generateNativeCheckpointSummary({
+      mainSessionId: params.mainSessionId,
+      structurerSessionId: params.structurerSessionId,
+      llm: params.llm,
+      effort: params.effort,
+      history: params.history,
+    });
 
     const sections: string[] = [
       '## Self-Rollover Checkpoint (Native Compaction + Structured State)',

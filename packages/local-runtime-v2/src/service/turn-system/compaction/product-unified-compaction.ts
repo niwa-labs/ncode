@@ -189,6 +189,15 @@ export interface ProductUnifiedCompactionOptions<
   }) => SummaryModelThinking | undefined;
   /** Deterministic verbatim user-message retention policy. Default: enabled (`true`). */
   readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+  /** Disables proactive background/blocking compaction for sessions with `workerCompaction: 'off'`. */
+  readonly proactiveDisabled?: (sessionId: string) => boolean;
+  /** Captures compaction summary LLM usage into the per-session auxiliary usage ledger. */
+  readonly onCompactionUsage?: (event: {
+    readonly sessionId: string;
+    readonly model: string;
+    readonly usage: NonNullable<SummaryResponse['usage']>;
+    readonly path: 'request_fork' | 'cold';
+  }) => void;
   readonly nowMs?: () => number;
 }
 
@@ -314,6 +323,9 @@ export function createProductUnifiedCompaction<
     settings: () => ({}),
     ...(options.retainUserMessages !== undefined
       ? { retainUserMessages: options.retainUserMessages }
+      : {}),
+    ...(options.proactiveDisabled
+      ? { proactiveDisabled: options.proactiveDisabled }
       : {}),
     resolveSessionModel: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);
@@ -1096,13 +1108,22 @@ function createPreparationSummaryTransport(
           const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
           const stream = await candidate.request.stream(prefixLength, instruction, request.signal ?? sessionLog.summarySignal, request.maxOutputTokens);
           const message = await stream.result();
+          const usage = mapUsage(message.usage);
+          if (usage) {
+            options.onCompactionUsage?.({
+              sessionId,
+              model: candidate.modelKey,
+              usage,
+              path: 'request_fork',
+            });
+          }
           log.info('compaction request fork completed', {
             session_id: sessionId, prefix_messages: prefixLength, covered_prefix_messages: prefixLength,
             cache_read_tokens: message.usage.cacheRead,
           });
           return {
             text: assistantText(message), stopReason: message.stopReason,
-            errorMessage: message.errorMessage, hasToolCall: hasToolCall(message), usage: mapUsage(message.usage),
+            errorMessage: message.errorMessage, hasToolCall: hasToolCall(message), usage,
           };
         } catch (error) {
           // Never retry a failed provider request through a cold route. Only
@@ -1192,6 +1213,15 @@ function createPreparationSummaryTransport(
       streamOptions as never,
     );
     const message = await stream.result();
+    const usage = mapUsage(Reflect.get(message, 'usage'));
+    if (usage) {
+      options.onCompactionUsage?.({
+        sessionId,
+        model: `${resolved.model.provider}/${resolved.model.id}`,
+        usage,
+        path: 'cold',
+      });
+    }
     return {
       text: assistantText(message),
       stopReason: readText(Reflect.get(message, 'stopReason')) || 'stop',
@@ -1199,7 +1229,7 @@ function createPreparationSummaryTransport(
         ? { errorMessage: readText(Reflect.get(message, 'errorMessage')) }
         : {}),
       hasToolCall: hasToolCall(message),
-      usage: mapUsage(Reflect.get(message, 'usage')),
+      usage,
     };
   };
 }

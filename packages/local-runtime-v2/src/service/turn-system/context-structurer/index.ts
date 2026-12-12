@@ -11,6 +11,7 @@ export {
   type StageTrackingMode,
   type StructurerBootstrapMode,
   type StructurerEffort,
+  type StructurerToolProtocol,
 } from './config.js';
 export {
   createSessionContextStrategyFileStore,
@@ -22,6 +23,9 @@ export {
 export {
   INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,
+  UNIFIED_COMPANION_SYSTEM_PROMPT,
+  UNIFIED_FOLD_TURN_SPEC,
+  UNIFIED_PATCH_WORK_STATE_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
   deriveStageProgressPct,
@@ -40,6 +44,9 @@ export {
 export {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
+  sanitizePersistedStructurerHistory,
+  type ContextStructurerSessionManagerOptions,
+  type FoldedTurnBlock,
   type StructurerBootstrapInput,
   type StructurerFlushInput,
   type StructurerFlushResult,
@@ -47,13 +54,18 @@ export {
   type StructurerPersistedState,
   type StructurerSessionLinkHost,
   type StructurerStageUpdateInput,
+  type StructurerUsageEvent,
+  type ThinkerRawStreamSnapshot,
+  type ThinkerSelfCompactionInput,
 } from './structurer-session.js';
 export {
   CONTEXT_REWRITE_TAG,
   STAGE_GUIDANCE_CUSTOM_TYPE,
   STAGE_PLAN_CUSTOM_TYPE,
+  buildRewrittenMessages,
   createContextStructurerExtension,
   estimateTokens,
+  formatTrustHeader,
   type ContextRewriteEventKind,
   type ContextRewriteTelemetryEvent,
   type ContextStructurerExtensionDeps,

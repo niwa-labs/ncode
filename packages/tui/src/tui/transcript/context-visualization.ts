@@ -181,11 +181,21 @@ export class ContextVisualization implements Component {
     }
 
     const thresholdPercent = Math.round((threshold / window) * 100);
-    const distance = formatCompact(Math.max(0, threshold - this.data.usedTokens));
+    const background = this.data.backgroundCompactionThresholdTokens;
+    const hasBackground =
+      background !== null &&
+      background !== undefined &&
+      Number.isFinite(background) &&
+      background > 0 &&
+      background < threshold;
+    const distanceTarget = hasBackground ? background : threshold;
+    const distance = formatCompact(Math.max(0, distanceTarget - this.data.usedTokens));
     const heading = `${chalk.bold.hex(colors.muted)('Auto-compact')}${chalk.hex(colors.dim)(
       ' · ',
     )}${paintCompaction(lifecycle, this.data.compaction)}`;
-    const detail = `Starts at ${formatCompact(threshold)} · ${thresholdPercent}% of window · ${distance} away`;
+    const detail = hasBackground
+      ? `Starts at ${formatCompact(background)} (${Math.round((background / window) * 100)}%) · Swap at ${formatCompact(threshold)} (${thresholdPercent}%) · ${distance} away`
+      : `Starts at ${formatCompact(threshold)} · ${thresholdPercent}% of window · ${distance} away`;
     return [heading, paintCompaction(detail, this.data.compaction)];
   }
 

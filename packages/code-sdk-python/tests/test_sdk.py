@@ -65,6 +65,49 @@ async def test_run_returns_turn_and_builds_args(fake_env: dict[str, str], tmp_pa
     ]
 
 
+async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
+    fake_env: dict[str, str], tmp_path: Path
+) -> None:
+    client = MCode(MCodeOptions(env=fake_env))
+    thread = client.start_thread(
+        ThreadOptions(
+            cwd=str(tmp_path),
+            context_mode="graph",
+            stages="steer",
+            compaction="structured_graph",
+            thinker_compaction="hybrid_rollover",
+            thinker_model="anthropic/claude-opus-4-6",
+            thinker_effort="high",
+            advisor="openai/gpt-5",
+            advisor_mode="proactive",
+            advisor_effort="medium",
+            advisor_source="thinker_raw",
+            advisor_every_steps=12,
+        )
+    )
+    await thread.run("hi")
+    (call,) = calls(fake_env)
+    for flag in (
+        "--context-mode=graph",
+        "--stages=steer",
+        "--compaction=structured_graph",
+        "--thinker-compaction=hybrid_rollover",
+        "--thinker-model=anthropic/claude-opus-4-6",
+        "--thinker-effort=high",
+        "--advisor=openai/gpt-5",
+        "--advisor-mode=proactive",
+        "--advisor-effort=medium",
+        "--advisor-source=thinker_raw",
+        "--advisor-every-steps=12",
+    ):
+        assert flag in call["args"]
+
+    with pytest.raises(MCodeInvocationError, match="compaction"):
+        client.start_thread(ThreadOptions(compaction="bogus"))  # type: ignore[arg-type]
+    with pytest.raises(MCodeInvocationError, match="advisor_every_steps"):
+        client.start_thread(ThreadOptions(advisor_every_steps=0))
+
+
 async def test_multi_turn_and_resume_use_session(fake_env: dict[str, str]) -> None:
     client = MCode(MCodeOptions(env=fake_env))
     thread = client.start_thread()

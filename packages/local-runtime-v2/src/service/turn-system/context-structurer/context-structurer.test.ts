@@ -1,24 +1,32 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai/compat';
+import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai/compat';
 import type { PiBeforeLlmCallHook, PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner';
 
 import {
   ContextStructurerSessionManager,
+  UNIFIED_COMPANION_SYSTEM_PROMPT,
+  buildRewrittenMessages,
   createContextStructurerExtension,
   createSessionContextStrategyFileStore,
   createSessionContextStrategyRegistry,
   estimateTokens,
   extractMustKeepSteps,
   extractSubtasksFromStructuredOutput,
+  formatTrustHeader,
   resolveContextStructurerConfig,
+  sanitizePersistedStructurerHistory,
   validateAndNormalizeStructurerPayload,
   type ContextRewriteTelemetryEvent,
+  type FoldedTurnBlock,
+  type StructurerPersistedState,
+  type StructurerUsageEvent,
 } from './index.js';
+import { createRuntimeContextCompressorRegistry } from '../compaction/compressor-registry.js';
 
 const tmpDirs: string[] = [];
 
@@ -360,6 +368,7 @@ describe('ContextStructurerSessionManager', () => {
 
     const config = {
       ...resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_MODE: 'shelf',
         NCODE_CONTEXT_STRUCTURER_SHELF_MERGE_EVERY: '2',
       }),
@@ -431,6 +440,7 @@ describe('ContextStructurerSessionManager', () => {
       { toolName: 'emit_context_file_map', args: { global_constraints: ['g'], modules_and_files: [], verification_and_remaining_queue: [{ step: 'step5', status: 'todo', detail: '' }], dead_ends_and_do_not_repeat: [], must_keep_steps: [] } },
     ]);
     const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
       NCODE_CONTEXT_STRUCTURER_MODE: 'tree_fold',
       NCODE_CONTEXT_STRUCTURER_TOPOLOGY: 'file_map',
     });
@@ -500,6 +510,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'off',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '2000',
@@ -660,6 +671,7 @@ describe('createContextStructurerExtension', () => {
       env: {
         NCODE_CONTEXT_MODE: 'raw',
         NCODE_STAGES: 'steer',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'async',
         NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
       },
@@ -915,6 +927,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
       },
     });
@@ -1108,6 +1121,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '1000',
@@ -1324,6 +1338,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '2000',
         NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS: '1000',
@@ -1558,6 +1573,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
         NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS: '10000',
@@ -1702,6 +1718,7 @@ describe('createContextStructurerExtension', () => {
       sessionManager: manager,
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
       },
@@ -1893,6 +1910,7 @@ describe('createContextStructurerExtension', () => {
 
     const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
       NCODE_CONTEXT_STRUCTURER: '1',
+      NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
     });
 
     await manager.bootstrapStagePlan({
@@ -2095,6 +2113,7 @@ describe('createContextStructurerExtension', () => {
 
     const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
       NCODE_CONTEXT_STRUCTURER: '1',
+      NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
     });
 
     const bootstrapped = await manager.bootstrapStagePlan({
@@ -2290,6 +2309,7 @@ describe('createContextStructurerExtension', () => {
       sessionManager: manager,
       env: {
         NCODE_CONTEXT_STRUCTURER: 'true',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
         NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'sync',
         NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS: '500',
@@ -2448,6 +2468,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
       },
     });
@@ -2579,6 +2600,7 @@ describe('createContextStructurerExtension', () => {
       onRewriteCommitted: (ev) => committed.push(ev),
       env: {
         NCODE_CONTEXT_STRUCTURER: '1',
+        NCODE_CONTEXT_STRUCTURER_PROTOCOL: 'legacy',
         NCODE_CONTEXT_STRUCTURER_SYNC: 'true',
       },
     });
@@ -2724,5 +2746,600 @@ describe('createContextStructurerExtension', () => {
       }),
     ).resolves.toBeUndefined();
     expect(savedConfigReads).toBe(0);
+  });
+});
+
+describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker Compaction & Session Overrides', () => {
+  it('persists full SessionContextStrategyEntry, reads legacy schemaVersion 1 files, and inherits on fork', () => {
+    const dataDir = createTempDir();
+    const store = createSessionContextStrategyFileStore(dataDir);
+
+    // Backward-compatible read of a schemaVersion: 1 sidecar file
+    const legacyDir = join(dataDir, 'v2', 'session-context-strategy');
+    mkdirSync(legacyDir, { recursive: true });
+    const legacyId = 'sess-legacy-v1';
+    writeFileSync(
+      join(legacyDir, `${Buffer.from(legacyId, 'utf8').toString('base64url')}.json`),
+      JSON.stringify({ schemaVersion: 1, contextMode: 'graph', stages: 'steer' }),
+      'utf8',
+    );
+    const registry = createSessionContextStrategyRegistry({ store });
+    expect(registry.get(legacyId)).toEqual({ contextMode: 'graph', stages: 'steer' });
+
+    // Full v2 entry with all Wave 2 fields
+    registry.set('sess-parent', {
+      contextMode: 'graph',
+      stages: 'steer',
+      workerCompaction: 'structured_graph',
+      thinkerCompaction: 'wire_verbatim',
+      thinkerModel: 'same',
+      thinkerEffort: 'medium',
+      advisorMode: 'proactive',
+      advisorModel: 'minimax/MiniMax-M4',
+      advisorEffort: 'medium',
+      advisorSource: 'thinker_raw',
+      advisorEverySteps: 4,
+    });
+
+    // Reload from disk verifies atomic v2 write
+    const reloaded = createSessionContextStrategyRegistry({ store });
+    expect(reloaded.get('sess-parent')).toEqual({
+      contextMode: 'graph',
+      stages: 'steer',
+      workerCompaction: 'structured_graph',
+      thinkerCompaction: 'wire_verbatim',
+      thinkerModel: 'same',
+      thinkerEffort: 'medium',
+      advisorMode: 'proactive',
+      advisorModel: 'minimax/MiniMax-M4',
+      advisorEffort: 'medium',
+      advisorSource: 'thinker_raw',
+      advisorEverySteps: 4,
+    });
+
+    // Inherit on fork copies all fields to child without sharing mutations
+    reloaded.inherit('sess-child', 'sess-parent');
+    expect(reloaded.get('sess-child')).toEqual(reloaded.get('sess-parent'));
+    reloaded.set('sess-child', { advisorMode: 'off' });
+    expect(reloaded.get('sess-parent')?.advisorMode).toBe('proactive');
+    expect(reloaded.get('sess-child')?.advisorMode).toBe('off');
+  });
+
+  it('resolveContextStructurerConfig honors workerCompaction, thinkerCompaction, thinkerModel=same, and thinkerEffort', () => {
+    const sameModel = resolveContextStructurerConfig(
+      'gpt-5',
+      {},
+      { model: 'minimax/MiniMax-M3.1-Flash', effort: 'high' },
+      {
+        workerCompaction: 'structured_fold',
+        thinkerCompaction: 'hybrid_rollover',
+        thinkerModel: 'same',
+        thinkerEffort: 'low',
+      },
+    );
+    expect(sameModel.enabled).toBe(true);
+    expect(sameModel.rewriteEnabled).toBe(true);
+    expect(sameModel.mode).toBe('tree_fold');
+    expect(sameModel.workerCompaction).toBe('structured_fold');
+    expect(sameModel.thinkerCompaction).toBe('hybrid_rollover');
+    expect(sameModel.helperModel).toBeUndefined(); // 'same' clears helperModel to reuse Worker model!
+    expect(sameModel.helperEffort).toBe('low');
+    expect(sameModel.toolProtocol).toBe('unified_f3');
+
+    const explicitModel = resolveContextStructurerConfig(
+      'gpt-5',
+      {},
+      { model: 'minimax/MiniMax-M3.1-Flash' },
+      {
+        workerCompaction: 'structured_graph',
+        thinkerModel: 'anthropic/claude-opus-4-6',
+        thinkerEffort: 'xhigh',
+      },
+    );
+    expect(explicitModel.enabled).toBe(true);
+    expect(explicitModel.mode).toBe('living');
+    expect(explicitModel.workerCompaction).toBe('structured_graph');
+    expect(explicitModel.thinkerCompaction).toBe('wire_verbatim');
+    expect(explicitModel.helperModel).toBe('anthropic/claude-opus-4-6');
+    expect(explicitModel.helperEffort).toBe('xhigh');
+  });
+
+  it('validates patch_work_state (noop/patch) and fold_turn without false JSON-leak rejections on code/fact snippets', () => {
+    const noopRes = validateAndNormalizeStructurerPayload('patch_work_state', { mode: 'noop' });
+    expect(noopRes.ok).toBe(true);
+
+    const foldWithJsonCode = validateAndNormalizeStructurerPayload('fold_turn', {
+      turn_index: 1,
+      title: 'Fix JSON config parser',
+      status: 'done',
+      goal: 'Parse nested {"mode": "proactive", "source": "thinker_raw"} payloads cleanly',
+      verified_facts: [
+        'packages/config/src/advisor-config.ts:71 accepts {"enabled":true,"source":"thinker_raw"}',
+      ],
+      files_touched: ['packages/config/src/advisor-config.ts'],
+      edits_applied: [
+        'Added ...(isAdvisorSource(record.source) ? { source: record.source } : {}) to parseAdvisorConfig',
+      ],
+      decisions_and_constraints: ['Keep schemaVersion: 1 readable'],
+      do_not_repeat: ['Do not reject {"key":"val"} inside verified_facts'],
+      open_next: ['Run vitest'],
+      must_keep_steps: ['S02'],
+    });
+    expect(foldWithJsonCode.ok).toBe(true);
+  });
+
+  it('unified_f3 uses ONE stable system prompt + 2-tool list from Call 0, persists paired toolCall+toolResult, and records usage', async () => {
+    const dir = createTempDir();
+    const usageEvents: StructurerUsageEvent[] = [];
+    const manager = new ContextStructurerSessionManager({
+      stateDir: dir,
+      onUsage: (ev) => usageEvents.push(ev),
+    });
+
+    const recordedCalls: Array<{
+      systemPrompt: string;
+      toolNames: string[];
+      maxTokens: number | undefined;
+      messages: Message[];
+    }> = [];
+    let callIdx = 0;
+    const responses = [
+      {
+        toolName: 'patch_work_state',
+        args: {
+          mode: 'patch',
+          request_summary: 'Fix auth retry',
+          stages: [
+            {
+              id: 'ST1',
+              title: 'Investigate auth.ts',
+              status: 'in_progress',
+              progress_pct: 25,
+              steps: [{ id: 'ST1.1', title: 'Read auth.ts', done: true }],
+            },
+          ],
+          out_of_scope: ['Refactor billing'],
+          verified_facts: ['auth.ts:42 retries 3x on HTTP 401'],
+        },
+        input: 900,
+        output: 180,
+      },
+      {
+        toolName: 'fold_turn',
+        args: {
+          turn_index: 1,
+          title: 'Investigated and patched auth.ts',
+          status: 'done',
+          goal: 'Fix auth retry cap',
+          verified_facts: ['auth.ts:42 now caps retries at 2'],
+          files_touched: ['src/auth.ts'],
+          edits_applied: ['src/auth.ts:42 set MAX_RETRIES = 2'],
+          decisions_and_constraints: ['Keep backoff exponential'],
+          do_not_repeat: ['Do not touch src/billing.ts'],
+          open_next: ['Run integration tests'],
+          must_keep_steps: ['S01'],
+        },
+        input: 1_800,
+        output: 320,
+      },
+    ];
+
+    const streamFn = (
+      model: Model<Api>,
+      context: { systemPrompt?: string; messages: Message[]; tools?: Array<{ name: string }> },
+      options?: { maxTokens?: number },
+    ) => {
+      const next = responses[Math.min(callIdx++, responses.length - 1)]!;
+      const firstSys =
+        (context.messages[0] as unknown as { role?: string; content?: string; toolsAdded?: Array<{ name: string }> })
+          ?.role === 'system'
+          ? (context.messages[0] as unknown as { role?: string; content?: string; toolsAdded?: Array<{ name: string }> })
+          : undefined;
+      const toolsList = context.tools ?? firstSys?.toolsAdded ?? [];
+      const systemPrompt =
+        context.systemPrompt ??
+        (typeof firstSys?.content === 'string' ? firstSys.content : '');
+      recordedCalls.push({
+        systemPrompt,
+        toolNames: toolsList.map((t) => t.name),
+        maxTokens: options?.maxTokens,
+        messages: [...context.messages],
+      });
+      const assistant: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: `tc_unified_${callIdx}`,
+            name: next.toolName,
+            arguments: next.args as never,
+          },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: next.input,
+          output: next.output,
+          cacheRead: 100,
+          cacheWrite: 50,
+          totalTokens: next.input + next.output,
+          cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+        },
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'done', reason: 'toolUse', message: assistant };
+        },
+        result: async () => assistant,
+      } as never;
+    };
+
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'graph',
+      NCODE_STAGES: 'steer',
+    });
+    expect(config.toolProtocol).toBe('unified_f3');
+
+    const boot = await manager.bootstrapStagePlan({
+      mainSessionId: 'sess-f3-1',
+      config,
+      originalPrompt: 'Fix auth retry',
+      userPrompts: ['Fix auth retry'],
+      firstUserEntryId: 'u1',
+      userMessageCount: 1,
+      llm: { model: fakeModel(), streamFn: streamFn as never },
+    });
+
+    // Call 0 has BOTH unified tools and 8_000 patch output budget!
+    expect(recordedCalls[0]?.toolNames).toEqual(['patch_work_state', 'fold_turn']);
+    expect(recordedCalls[0]?.maxTokens).toBe(8_000);
+    expect(recordedCalls[0]?.systemPrompt).toContain(UNIFIED_COMPANION_SYSTEM_PROMPT.slice(0, 40));
+
+    // Real paired assistant(toolCall) + toolResult persisted (NOT text-imitation JSON!)
+    const bootRoles = boot.state.messages.map((m) => m.role);
+    expect(bootRoles).toEqual(['user', 'assistant', 'toolResult']);
+    const bootAssistant = boot.state.messages[1] as AssistantMessage;
+    expect(bootAssistant.content[0]?.type).toBe('toolCall');
+    expect((boot.state.messages[2] as unknown as Record<string, unknown>).toolCallId).toBe(
+      (bootAssistant.content[0] as { id: string }).id,
+    );
+
+    // Reload from disk: sanitizePersistedStructurerHistory preserves valid paired calls!
+    const reloaded = await new ContextStructurerSessionManager({ stateDir: dir }).load('sess-f3-1');
+    expect(reloaded?.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'toolResult']);
+
+    // Flush Call 1 uses IDENTICAL system prompt + 2-tool list + 16_000 fold output budget!
+    const flushed = await manager.flushDelta({
+      mainSessionId: 'sess-f3-1',
+      config,
+      originalPrompt: 'Fix auth retry',
+      userPrompts: ['Fix auth retry'],
+      turnIndex: 1,
+      deltaText: '### S01 | tool=edit\nPatched auth.ts',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 4,
+      snapshotEntryId: 'e4',
+      llm: { model: fakeModel(), streamFn: streamFn as never },
+    });
+    expect(recordedCalls[1]?.toolNames).toEqual(['patch_work_state', 'fold_turn']);
+    expect(recordedCalls[1]?.systemPrompt).toBe(recordedCalls[0]?.systemPrompt);
+    expect(recordedCalls[1]?.maxTokens).toBe(16_000);
+    expect(flushed.state.turnBlocks).toHaveLength(1);
+    expect(flushed.state.turnBlocks?.[0]?.turnIndex).toBe(1);
+    expect(flushed.state.messages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'toolResult',
+      'user',
+      'assistant',
+      'toolResult',
+    ]);
+
+    // Auxiliary usage callback fired for BOTH Thinker LLM calls!
+    expect(usageEvents).toHaveLength(2);
+    expect(usageEvents[0]?.inputTokens).toBe(900);
+    expect(usageEvents[1]?.inputTokens).toBe(1_800);
+    expect(usageEvents[1]?.costUsd).toBeCloseTo(0.003, 6);
+  });
+
+  it('sanitizePersistedStructurerHistory preserves valid paired toolCall+toolResult while sanitizing orphaned calls', () => {
+    const model = fakeModel();
+    const pairedAssistant: AssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc_ok', name: 'patch_work_state', arguments: { mode: 'noop' } }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse',
+      timestamp: 1,
+    };
+    const pairedResult: Message = {
+      role: 'toolResult',
+      toolCallId: 'tc_ok',
+      toolName: 'patch_work_state',
+      content: [{ type: 'text', text: 'OK' }],
+      isError: false,
+      timestamp: 2,
+    };
+    const orphanedAssistant: AssistantMessage = {
+      ...pairedAssistant,
+      content: [{ type: 'toolCall', id: 'tc_orphan', name: 'fold_turn', arguments: { turn_index: 1 } }],
+      timestamp: 3,
+    };
+    const orphanedResult: Message = {
+      role: 'toolResult',
+      toolCallId: 'tc_missing_parent',
+      toolName: 'fold_turn',
+      content: [{ type: 'text', text: 'stray' }],
+      isError: false,
+      timestamp: 4,
+    };
+
+    const sanitized = sanitizePersistedStructurerHistory([
+      { role: 'user', content: 'start', timestamp: 0 },
+      pairedAssistant,
+      pairedResult,
+      orphanedAssistant,
+      orphanedResult,
+    ]);
+    expect(sanitized.map((m) => m.role)).toEqual(['user', 'assistant', 'toolResult', 'assistant']);
+    // First pair preserved intact as real toolCall + toolResult
+    expect((sanitized[1] as AssistantMessage).content[0]?.type).toBe('toolCall');
+    expect((sanitized[2] as unknown as Record<string, unknown>).toolCallId).toBe('tc_ok');
+    // Orphaned assistant downgraded to durable text, stray toolResult dropped
+    expect((sanitized[3] as AssistantMessage).content[0]?.type).toBe('text');
+  });
+
+  it('routes Thinker self-compaction through universal ContextCompressorRegistry (wire_verbatim verbatim archive BEFORE summary, hybrid_rollover, off)', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const registry = createRuntimeContextCompressorRegistry({
+      wireVerbatimThinker: (input) => manager.compactThinkerWireVerbatim(input),
+      hybridRolloverThinker: (input) => manager.compactThinkerHybridRollover(input),
+    });
+    manager.setCompressorRegistry(registry);
+
+    const makeStream = (inputTokens: number) =>
+      ((
+        model: Model<Api>,
+        context: {
+          messages: Array<{ role?: string; toolsAdded?: unknown[] }>;
+          tools?: unknown[];
+        },
+      ) => {
+        const firstSys = context.messages[0]?.role === 'system' ? context.messages[0] : undefined;
+        const toolsList = context.tools ?? firstSys?.toolsAdded ?? [];
+        const isSummaryCall = toolsList.length === 0;
+        const assistant: AssistantMessage = isSummaryCall
+          ? {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Concise native Thinker summary of progress.' }],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: { input: 500, output: 120, cacheRead: 0, cacheWrite: 0, totalTokens: 620, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: 'stop',
+              timestamp: Date.now(),
+            }
+          : {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'toolCall',
+                  id: `tc_${Date.now()}`,
+                  name: 'fold_turn',
+                  arguments: {
+                    turn_index: 1,
+                    title: 'Compaction test turn',
+                    status: 'in_progress',
+                    goal: 'Verify Thinker self-compaction',
+                    verified_facts: ['fact A'],
+                    files_touched: ['a.ts'],
+                    edits_applied: ['edit A'],
+                    decisions_and_constraints: ['keep user prompts verbatim'],
+                    do_not_repeat: [],
+                    open_next: ['step 2'],
+                    must_keep_steps: [],
+                  },
+                },
+              ],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: { input: inputTokens, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: inputTokens + 200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: 'toolUse',
+              timestamp: Date.now(),
+            };
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => assistant,
+        } as never;
+      });
+
+    // 1. Default `wire_verbatim` compacts and puts <verbatim-user-messages> BEFORE native summary!
+    const wireCfg = {
+      ...resolveContextStructurerConfig('MiniMax-M3.1-Flash', { NCODE_CONTEXT_MODE: 'graph' }),
+      selfRolloverRatio: 0.5,
+    };
+    const wireRes = await manager.flushDelta({
+      mainSessionId: 'sess-thinker-wire',
+      config: wireCfg,
+      originalPrompt: 'OWNER_EXACT_CONSTRAINT_ALPHA',
+      userPrompts: ['OWNER_EXACT_CONSTRAINT_ALPHA', 'OWNER_FOLLOWUP_BETA'],
+      turnIndex: 2,
+      deltaText: 'step output',
+      deltaStepRange: ['S01', 'S02'],
+      snapshotMessageCount: 4,
+      snapshotEntryId: 'e4',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash', 100_000), streamFn: makeStream(60_000) as never },
+    });
+    expect(wireRes.rolledOver).toBe(true);
+    expect(wireRes.state.thinkerCompactionStrategy).toBe('wire_verbatim');
+    expect(wireRes.state.messages).toHaveLength(2);
+    const seedText = String(wireRes.state.messages[0]?.content ?? '');
+    expect(seedText).toContain('OWNER_EXACT_CONSTRAINT_ALPHA');
+    expect(seedText).toContain('OWNER_FOLLOWUP_BETA');
+    expect(seedText).toContain('Concise native Thinker summary of progress.');
+    // Verbatim user archive MUST precede the native summary!
+    expect(seedText.indexOf('OWNER_EXACT_CONSTRAINT_ALPHA')).toBeLessThan(
+      seedText.indexOf('Concise native Thinker summary of progress.'),
+    );
+
+    // 2. `thinkerCompaction: 'off'` skips self-compaction completely!
+    const offCfg = {
+      ...resolveContextStructurerConfig('MiniMax-M3.1-Flash', {}, undefined, {
+        workerCompaction: 'structured_graph',
+        thinkerCompaction: 'off',
+      }),
+      selfRolloverRatio: 0.5,
+    };
+    const offRes = await manager.flushDelta({
+      mainSessionId: 'sess-thinker-off',
+      config: offCfg,
+      originalPrompt: 'No self compaction',
+      turnIndex: 1,
+      deltaText: 'step output',
+      deltaStepRange: ['S01', 'S01'],
+      snapshotMessageCount: 2,
+      snapshotEntryId: 'e2',
+      llm: { model: fakeModel('MiniMax-M3.1-Flash', 100_000), streamFn: makeStream(80_000) as never },
+    });
+    expect(offRes.rolledOver).toBe(false);
+    expect(offRes.state.rolloverCount).toBe(0);
+  });
+
+  it('buildRewrittenMessages emits Lab 1/1B L2a per-turn interleaved Worker layout with explicit Trust Headers and preserves tool-round integrity', () => {
+    const u1 = { id: 'u1', role: 'user', content: 'Turn 1: inspect parser.ts', timestamp: 1 } as unknown as AgentMessage;
+    const a1 = { id: 'a1', role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'Read', arguments: { path: 'parser.ts' } }], timestamp: 2 } as unknown as AgentMessage;
+    const t1 = { id: 't1', role: 'toolResult', toolCallId: 'tc1', toolName: 'Read', content: [{ type: 'text', text: 'raw parser output '.repeat(100) }], timestamp: 3 } as unknown as AgentMessage;
+    const u2 = { id: 'u2', role: 'user', content: 'Turn 2: fix lexer.ts', timestamp: 4 } as unknown as AgentMessage;
+    const a2 = { id: 'a2', role: 'assistant', content: [{ type: 'toolCall', id: 'tc2', name: 'Edit', arguments: { path: 'lexer.ts' } }], timestamp: 5 } as unknown as AgentMessage;
+    const t2 = { id: 't2', role: 'toolResult', toolCallId: 'tc2', toolName: 'Edit', content: [{ type: 'text', text: 'edited lexer.ts '.repeat(100) }], timestamp: 6 } as unknown as AgentMessage;
+    const u3 = { id: 'u3', role: 'user', content: 'Turn 3: run tests now', timestamp: 7 } as unknown as AgentMessage;
+    const a3 = { id: 'a3', role: 'assistant', content: [{ type: 'toolCall', id: 'tc3', name: 'Bash', arguments: { command: 'pnpm test' } }], timestamp: 8 } as unknown as AgentMessage;
+    const t3 = { id: 't3', role: 'toolResult', toolCallId: 'tc3', toolName: 'Bash', content: [{ type: 'text', text: 'all green' }], timestamp: 9 } as unknown as AgentMessage;
+
+    const canonicalMessages = [u1, a1, t1, u2, a2, t2, u3, a3, t3];
+    const tb1: FoldedTurnBlock = {
+      turnIndex: 1,
+      blockId: 'turn-1',
+      title: 'Inspected parser.ts',
+      status: 'done',
+      goal: 'Inspect parser.ts',
+      verifiedFacts: ['parser.ts:10 parses tokens'],
+      filesTouched: ['parser.ts'],
+      editsApplied: [],
+      decisionsAndConstraints: [],
+      doNotRepeat: [],
+      openNext: [],
+      mustKeepSteps: [],
+      content: JSON.stringify({ turn_index: 1, title: 'Inspected parser.ts' }),
+      updatedAtMs: 10,
+    };
+    const tb2: FoldedTurnBlock = {
+      turnIndex: 2,
+      blockId: 'turn-2',
+      title: 'Fixed lexer.ts',
+      status: 'done',
+      goal: 'Fix lexer.ts',
+      verifiedFacts: ['lexer.ts:20 fixed escape bug'],
+      filesTouched: ['lexer.ts'],
+      editsApplied: ['lexer.ts:20 handled backslash'],
+      decisionsAndConstraints: [],
+      doNotRepeat: [],
+      openNext: ['Run tests'],
+      mustKeepSteps: [],
+      content: JSON.stringify({ turn_index: 2, title: 'Fixed lexer.ts' }),
+      updatedAtMs: 11,
+    };
+    const state: StructurerPersistedState = {
+      version: 1,
+      mainSessionId: 'sess-l2a',
+      structurerSessionId: 'struct-l2a',
+      mode: 'living',
+      topology: 'nested_graph',
+      toolProtocol: 'unified_f3',
+      thinkerCompactionStrategy: 'wire_verbatim',
+      messages: [],
+      lastIngestedMessageCount: 6,
+      lastIngestedEntryId: 't2',
+      blocks: [
+        { id: 'turn-1', title: 'Turn 1 — Inspected parser.ts', content: tb1.content },
+        { id: 'turn-2', title: 'Turn 2 — Fixed lexer.ts', content: tb2.content },
+      ],
+      turnBlocks: [tb1, tb2],
+      subtasks: [],
+      mustKeepSteps: ['S01'],
+      flushCount: 2,
+      shelfBlocksSinceMerge: 0,
+      rolloverCount: 0,
+      usedTokens: 500,
+      contextWindowTokens: 200_000,
+      updatedAtMs: 12,
+    };
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'graph',
+      NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS: '50',
+      NCODE_CONTEXT_STRUCTURER_TAIL_STEPS: '1',
+    });
+
+    const built = buildRewrittenMessages({
+      canonicalMessages,
+      state,
+      config,
+      snapshotMessageCount: 6,
+      stepIndexByStepId: new Map([['S01', 2]]),
+    });
+
+    // Exact L2a per-turn interleaved order:
+    // [U1] -> [Folded Block 1 + Trust Header] -> [r2 kept round A1+T1] -> [U2] -> [Folded Block 2 + Trust Header] -> [U3] -> [Live Tail A3+T3]
+    const rolesAndIds = built.messages.map((m) => {
+      const rec = m as unknown as Record<string, unknown>;
+      return rec.role === 'custom' ? `rewrite:${String(rec.content).includes('turn="1"') ? '1' : '2'}` : String(rec.id);
+    });
+    expect(rolesAndIds).toEqual(['u1', 'rewrite:1', 'a1', 't1', 'u2', 'rewrite:2', 'u3', 'a3', 't3']);
+
+    // Explicit Lab 1B Trust Header on both folded turn blocks!
+    const rewriteMsgs = built.messages.filter(
+      (m) => (m as unknown as Record<string, unknown>).role === 'custom',
+    );
+    expect(rewriteMsgs).toHaveLength(2);
+    expect(String((rewriteMsgs[0] as unknown as Record<string, unknown>).content)).toContain(
+      formatTrustHeader(1),
+    );
+    expect(String((rewriteMsgs[1] as unknown as Record<string, unknown>).content)).toContain(
+      formatTrustHeader(2),
+    );
+    expect(built.structuredTokens).toBeGreaterThan(0);
+  });
+
+  it('captures un-rewritten Worker raw stream in Thinker and exposes it via getRawStreamForAdvisor across rewrites', () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+
+    const u1 = { id: 'u1', role: 'user', content: 'Debug crash', timestamp: 1 } as unknown as AgentMessage;
+    const a1 = { id: 'a1', role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'Bash', arguments: { command: 'node app.js' } }], timestamp: 2 } as unknown as AgentMessage;
+    const t1 = { id: 't1', role: 'toolResult', toolCallId: 'tc1', toolName: 'Bash', content: [{ type: 'text', text: 'RAW_STACKTRACE_LINE_42: TypeError' }], timestamp: 3 } as unknown as AgentMessage;
+    const rewriteSynthetic = { role: 'custom', customType: 'context_rewrite', content: '<structured-context-rewrite/>', display: false, timestamp: 4 } as unknown as AgentMessage;
+    const u2 = { id: 'u2', role: 'user', content: 'Check line 42', timestamp: 5 } as unknown as AgentMessage;
+
+    manager.observeRawWorkerMessages('sess-raw-stream', [u1, a1, t1]);
+    // After Worker rewrite drops a1/t1 and inserts context_rewrite, Thinker observes rewritten list + u2
+    manager.observeRawWorkerMessages('sess-raw-stream', [u1, rewriteSynthetic, u2]);
+
+    const snapshot = manager.getRawStreamForAdvisor('sess-raw-stream');
+    expect(snapshot).toBeDefined();
+    // Preserves raw a1 + t1 (RAW_STACKTRACE_LINE_42), omits synthetic context_rewrite, deduplicates u1, appends u2!
+    const ids = snapshot!.messages.map((m) => (m as unknown as Record<string, unknown>).id);
+    expect(ids).toEqual(['u1', 'a1', 't1', 'u2']);
+    expect(JSON.stringify(snapshot!.messages)).toContain('RAW_STACKTRACE_LINE_42');
+    expect(JSON.stringify(snapshot!.messages)).not.toContain('structured-context-rewrite');
+
+    manager.clearSession('sess-raw-stream');
+    expect(manager.getRawStreamForAdvisor('sess-raw-stream')).toBeUndefined();
   });
 });

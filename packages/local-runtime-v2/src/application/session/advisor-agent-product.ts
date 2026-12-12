@@ -14,7 +14,11 @@ import {
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
 } from '../../service/turn-system/index.js';
-import { AdvisorCaptureStore, createAdvisorExtension } from './advisor-capture.js';
+import {
+  AdvisorCaptureStore,
+  createAdvisorExtension,
+  type ThinkerRawStreamReader,
+} from './advisor-capture.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
 import {
   createAdvisorTool,
@@ -43,6 +47,10 @@ export interface AdvisorAgentProductDependencies {
   readonly sessionToolPolicy?: {
     get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
   };
+  /** Reads Thinker's accumulated un-rewritten Worker stream for Lab 3 (`A4`) Advisor reviews. */
+  readonly getThinkerRawStream?: ThinkerRawStreamReader;
+  /** Records Advisor LLM usage into the per-session auxiliary usage ledger. */
+  readonly onAdvisorUsage?: AdvisorConsultationDependencies['onAdvisorUsage'];
 }
 
 /**
@@ -62,7 +70,11 @@ export function withAdvisorAgentProduct(
   product: ProductionAgentProductCapabilities,
   dependencies: AdvisorAgentProductDependencies,
 ): ProductionAgentProductCapabilities {
-  const captures = new AdvisorCaptureStore();
+  const captures = new AdvisorCaptureStore({
+    ...(dependencies.getThinkerRawStream
+      ? { getThinkerRawStream: dependencies.getThinkerRawStream }
+      : {}),
+  });
   // The runtime options the Turn executor gives its own requests' payload transform.
   const payloadRuntime: PayloadRuntime = {
     fileApi: dependencies.fileApi,
@@ -73,6 +85,7 @@ export function withAdvisorAgentProduct(
     buildPayloadTransform: (input) => buildLocalRequestPayloadTransform(input, payloadRuntime),
     // A Goal charges the advisor's tokens like its compaction: counted, never admitted.
     usageRecorder: (turn) => product.turnUsageRecorder?.(turn),
+    ...(dependencies.onAdvisorUsage ? { onAdvisorUsage: dependencies.onAdvisorUsage } : {}),
     logger: dependencies.logger,
     ...(dependencies.nowMs ? { nowMs: dependencies.nowMs } : {}),
   };
@@ -83,6 +96,9 @@ export function withAdvisorAgentProduct(
       ...product.executor,
       productRequestHooks: createAdvisorReviewHooks({
         ...consultation,
+        ...(dependencies.getThinkerRawStream
+          ? { getThinkerRawStream: dependencies.getThinkerRawStream }
+          : {}),
         logger: dependencies.logger,
       }),
     },

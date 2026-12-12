@@ -1,5 +1,8 @@
 import type { V1SessionCompatibility } from "../compat/v1/session.js";
-import type { InitializedSessionApplicationSystem } from "../service/session-system/index.js";
+import type {
+  InitializedSessionApplicationSystem,
+  SessionAuxiliaryUsageRegistry,
+} from "../service/session-system/index.js";
 import type { TurnService } from "../service/turn-system/index.js";
 import type { LocalAttachmentRegistrationPort } from "./conversation/attachment-registration.js";
 import { QueueApplication } from "./queue/queue-application.js";
@@ -64,6 +67,7 @@ export interface InitializeApplicationsOptions {
   ) => Promise<void>;
   readonly conversationMutationPort: ConversationMutationPort;
   readonly conversationMutationWorkflow?: ConversationMutationWorkflow;
+  readonly auxiliaryUsage?: Pick<SessionAuxiliaryUsageRegistry, "list">;
 }
 
 export type InitializeApplications = (
@@ -165,6 +169,8 @@ export const initializeApplications: InitializeApplications = (options) => {
     conversationActions: options.sessionSystem.messages.conversationActions,
     conversationMutation: options.conversationMutationPort,
     forkOriginSessions: options.sessionSystem.repositories.sessions,
+    childSessions: options.sessionSystem.repositories.sessions,
+    ...(options.auxiliaryUsage ? { auxiliaryUsage: options.auxiliaryUsage } : {}),
   });
   const diff = new SessionDiffApplication({
     service: options.sessionSystem.diff,

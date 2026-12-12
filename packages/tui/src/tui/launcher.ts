@@ -27,7 +27,12 @@ import { isTuiThinkerEnabled } from './product-features.js';
 import { createTuiDaemonConnectionSurface } from './daemon-connection-surface.js';
 import type { CreatedTuiRuntime, CreateTuiRuntimeDependencies } from '../runtime/lifecycle.js';
 import { parseAdvisorOverride, parseHeadlessModelOverride } from '../headless/model-selection.js';
-import type { TuiAdvisorSelection, TuiRuntime, TuiWorkspaceRoot } from '../runtime/port.js';
+import type {
+  TuiAdvisorSelection,
+  TuiRuntime,
+  TuiSessionUsage,
+  TuiWorkspaceRoot,
+} from '../runtime/port.js';
 import { createDeferredTuiRuntime } from '../runtime/deferred.js';
 import {
   captureTuiIncidentBestEffort,
@@ -107,7 +112,13 @@ import {
   BUNNY_TUI_AGENT_NAME,
 } from '../product-context.js';
 import { startTuiStartupStatus, type TuiStartupStatus } from './startup-status.js';
-import type { McodeContextMode } from '@mavis/protocol/local';
+import { formatTuiExitUsageSummary } from './exit-summary.js';
+import type {
+  ContextStrategyPreset,
+  McodeContextMode,
+  SessionContextStrategyPayload,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 
 const MINIMAX_CODE_EXIT_SLOGAN = 'Intelligence with everyone, bye~';
 const PROFILE_OPTION = '--profile';
@@ -134,8 +145,9 @@ export interface LaunchTuiOptions {
   externalEditorCommand?: string;
   resumeDraftAfterLogin?: boolean;
   contextMode?: McodeContextMode;
-  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
-  stages?: import('@mavis/protocol/local').StageTrackingMode;
+  contextStrategy?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
+  contextStrategyPayload?: SessionContextStrategyPayload;
   ptc?: boolean;
   lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
@@ -171,8 +183,9 @@ interface RuntimeLifecycleModule {
       ptcLaunchOverride?: boolean;
       observability: TuiObservability;
       contextMode?: McodeContextMode;
-      contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
-      stages?: import('@mavis/protocol/local').StageTrackingMode;
+      contextStrategy?: ContextStrategyPreset;
+      stages?: StageTrackingMode;
+      contextStrategyPayload?: SessionContextStrategyPayload;
       lane?: string;
       profile?: string;
       noDaemon?: boolean;
@@ -409,6 +422,7 @@ export async function launchTui(
   let firstFrameObservation: Promise<boolean> | undefined;
   let activeSessionId: string | undefined;
   let activeSessionIsBunny = false;
+  let exitUsage: TuiSessionUsage | undefined;
   let resumeProfile = options.profile;
   let stoppedNormally = false;
   let runtimeInitialized = false;
@@ -430,6 +444,7 @@ export async function launchTui(
     const runtimeStartedAt = performance.now();
     incidentReporter.breadcrumb('cli.runtime.initialize.started');
     observability.recordStartup({ phase: 'runtime.initialize', outcome: 'started' });
+    const effectiveContextStrategyPayload = resolveLaunchContextStrategyPayload(options);
     try {
       lifecycle = await (
         dependencies.loadRuntimeLifecycle ?? (() => import('../runtime/lifecycle.js'))
@@ -447,6 +462,9 @@ export async function launchTui(
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
           ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
           ...(options.stages ? { stages: options.stages } : {}),
+          ...(effectiveContextStrategyPayload
+            ? { contextStrategyPayload: effectiveContextStrategyPayload }
+            : {}),
           ...(bedrockLane ? { lane: bedrockLane } : {}),
           ...(options.profile ? { profile: options.profile } : {}),
           ...(options.noDaemon || options.systemPromptOverrides ? { noDaemon: true } : {}),
@@ -500,8 +518,15 @@ export async function launchTui(
         productFeatures: {
           advisor: isMcodeAdvisorAvailable(advisorConfigured),
           thinker: isTuiThinkerEnabled({
-            contextMode: options.contextMode,
-            stages: options.stages,
+            contextMode:
+              options.contextStrategy ??
+              effectiveContextStrategyPayload?.contextMode ??
+              (effectiveContextStrategyPayload?.workerCompaction === 'structured_graph'
+                ? 'graph'
+                : effectiveContextStrategyPayload?.workerCompaction === 'structured_fold'
+                  ? 'fold'
+                  : undefined),
+            stages: options.stages ?? effectiveContextStrategyPayload?.stages,
             env: process.env,
           }),
         },
@@ -769,6 +794,9 @@ export async function launchTui(
         const profile = snapshot?.account?.profile;
         resumeProfile = profile === undefined ? process.env[PROFILE_ENV_VAR]?.trim() : profile ?? undefined;
       }
+      if (activeSessionId && runtime) {
+        exitUsage = await fetchExitUsageWithTimeout(runtime.adapter, activeSessionId);
+      }
     }
   } catch (error) {
     launchFailed = true;
@@ -885,7 +913,7 @@ export async function launchTui(
   if (stoppedNormally && runtimeInitialized && !runtimeShutdownFailed) {
     try {
       (dependencies.writeExitMessage ?? ((message) => process.stdout.write(message)))(
-        formatTuiExitMessage(activeSessionId, resumeProfile, activeSessionIsBunny),
+        formatTuiExitMessage(activeSessionId, resumeProfile, activeSessionIsBunny, exitUsage),
       );
     } catch {
       // A closed output stream must not turn a completed TUI shutdown into a failure.
@@ -1089,9 +1117,17 @@ const RESTART_OPTIONS_WITH_REQUIRED_VALUES = new Set([
   '--mode',
   '--context-mode',
   '--stages',
+  '--compaction',
+  '--thinker-compaction',
+  '--thinker-model',
+  '--thinker-effort',
   '-m',
   '--model',
   '--advisor',
+  '--advisor-mode',
+  '--advisor-effort',
+  '--advisor-source',
+  '--advisor-every-steps',
   '--system-prompt',
   '--system-prompt-file',
   '--append-system-prompt',
@@ -1202,12 +1238,20 @@ const VALUE_TAKING_ROOT_FLAGS = new Set([
   '-m',
   '--model',
   '--advisor',
+  '--advisor-mode',
+  '--advisor-effort',
+  '--advisor-source',
+  '--advisor-every-steps',
   '--session',
   '--resume',
   '--tui-mode',
   '--mode',
   '--context-mode',
   '--stages',
+  '--compaction',
+  '--thinker-compaction',
+  '--thinker-model',
+  '--thinker-effort',
   '--profile',
   '--lane',
   '--env',
@@ -1251,6 +1295,65 @@ function isNodeExecutable(executable: string): boolean {
 
 const TUI_CLIENT_METRICS_FLUSH_TIMEOUT_MS = 300;
 const TUI_CLIENT_METRICS_CRASH_FLUSH_TIMEOUT_MS = 1_000;
+const TUI_EXIT_USAGE_FETCH_TIMEOUT_MS = 400;
+
+function resolveLaunchContextStrategyPayload(
+  options: LaunchTuiOptions,
+): SessionContextStrategyPayload | undefined {
+  const payload: {
+    contextMode?: ContextStrategyPreset;
+    stages?: StageTrackingMode;
+    workerCompaction?: SessionContextStrategyPayload['workerCompaction'];
+    thinkerCompaction?: SessionContextStrategyPayload['thinkerCompaction'];
+    thinkerModel?: string;
+    thinkerEffort?: string;
+    advisorMode?: SessionContextStrategyPayload['advisorMode'];
+    advisorModel?: string;
+    advisorEffort?: string;
+    advisorSource?: SessionContextStrategyPayload['advisorSource'];
+    advisorEverySteps?: number;
+  } = {
+    ...options.contextStrategyPayload,
+  };
+  if (options.contextStrategy !== undefined && payload.contextMode === undefined) {
+    payload.contextMode = options.contextStrategy;
+  }
+  if (options.stages !== undefined && payload.stages === undefined) {
+    payload.stages = options.stages;
+  }
+  if (options.advisor !== undefined) {
+    const parsedAdvisor = parseAdvisorOverride(options.advisor);
+    if (parsedAdvisor.enabled) {
+      payload.advisorModel ??= `${parsedAdvisor.providerId}/${parsedAdvisor.modelId}`;
+      payload.advisorMode ??= 'tool';
+    } else {
+      payload.advisorModel ??= 'off';
+      payload.advisorMode ??= 'off';
+    }
+  }
+  return Object.values(payload).some((value) => value !== undefined) ? payload : undefined;
+}
+
+async function fetchExitUsageWithTimeout(
+  runtime: TuiRuntime,
+  sessionId: string,
+): Promise<TuiSessionUsage | undefined> {
+  if (typeof runtime.getSessionUsage !== 'function') return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      runtime.getSessionUsage(sessionId).catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), TUI_EXIT_USAGE_FETCH_TIMEOUT_MS);
+        timer.unref();
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function isExistingFile(file: string): boolean {
   try {
@@ -1264,9 +1367,12 @@ export function formatTuiExitMessage(
   sessionId?: string,
   profile?: string,
   bunny = false,
+  usage?: TuiSessionUsage,
 ): string {
+  const usageSummary = formatTuiExitUsageSummary(usage);
   const sessionHint = sessionId ? formatTuiSessionHint(sessionId, profile, bunny) : undefined;
-  return `${sessionHint ?? '\n'}${sessionHint ? '\n' : ''}${MINIMAX_CODE_EXIT_SLOGAN}\n`;
+  const prefix = `${usageSummary ?? ''}${sessionHint ?? (usageSummary ? '' : '\n')}`;
+  return `${prefix}${sessionHint || usageSummary ? '\n' : ''}${MINIMAX_CODE_EXIT_SLOGAN}\n`;
 }
 
 export function formatTuiSessionHint(
@@ -1336,15 +1442,20 @@ async function prepareInitialTuiState(
     if (advisor) {
       await selectStartupAdvisor(runtime, advisor, options.advisor ?? '', session.sessionId);
     }
+    const strategyOverride = resolveLaunchContextStrategyPayload(options);
+    if (strategyOverride && runtime.setSessionContextStrategy) {
+      await runtime.setSessionContextStrategy(session.sessionId, strategyOverride).catch(() => undefined);
+    }
     // Rehydrate account status, model/effort, advisor and queued-input state from Runtime.
+    // Per-session `--advisor` overrides travel through session strategy without mutating config.yaml.
     await app.openSession(session.sessionId);
-    // A model named with --advisor is an explicit choice to use it, as a pick in /advisor is:
-    // with the global switch off, `/advisor on` turns it on and says so in the Transcript.
-    if (
-      advisor?.enabled &&
-      (await runtime.getAdvisorEnabled?.().catch(() => undefined)) === false
-    ) {
-      await app.submit('/advisor on');
+  } else {
+    const strategyOverride = resolveLaunchContextStrategyPayload(options);
+    if (strategyOverride && (sessionId || options.continueLatestSession) && runtime.setSessionContextStrategy) {
+      const activeId = app.controller?.snapshot().session?.sessionId ?? sessionId;
+      if (activeId) {
+        await runtime.setSessionContextStrategy(activeId, strategyOverride).catch(() => undefined);
+      }
     }
   }
   if (options.showSessionPicker) await app.submit('/sessions');

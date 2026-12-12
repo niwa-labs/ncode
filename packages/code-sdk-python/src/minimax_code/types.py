@@ -18,6 +18,13 @@ ExecItemType = Literal["agent_message", "reasoning", "tool_call"]
 PermissionPolicy = Literal["smart", "full", "off"]
 ContextMode = Literal["standard", "lightweight"]
 PromptMode = Literal["tui", "coding", "work"]
+ContextStrategyPreset = Literal["raw", "graph", "fold"]
+StageTrackingMode = Literal["off", "track", "steer"]
+WorkerCompactionStrategy = Literal["wire_verbatim", "structured_graph", "structured_fold", "off"]
+ThinkerCompactionStrategy = Literal["wire_verbatim", "hybrid_rollover", "off"]
+StrategyEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+AdvisorSessionMode = Literal["off", "tool", "proactive"]
+AdvisorStreamSource = Literal["auto", "worker", "thinker_raw"]
 
 
 class ExecError(TypedDict):
@@ -187,6 +194,28 @@ class ThreadOptions:
     mode: ContextMode | None = None
     """Context mode for a new Thread. ``lightweight`` cannot be resumed."""
     prompt_mode: PromptMode | None = None
+    context_mode: ContextStrategyPreset | None = None
+    """Context compression strategy (``--context-mode``): ``raw``, ``graph``, or ``fold``."""
+    stages: StageTrackingMode | None = None
+    """Companion stage progress & steering (``--stages``): ``off``, ``track``, or ``steer``."""
+    compaction: WorkerCompactionStrategy | None = None
+    """Worker context compaction strategy (``--compaction``)."""
+    thinker_compaction: ThinkerCompactionStrategy | None = None
+    """Companion Thinker self-compaction strategy (``--thinker-compaction``)."""
+    thinker_model: str | None = None
+    """Companion Thinker model (``--thinker-model``): ``provider/model`` or ``same``."""
+    thinker_effort: StrategyEffortLevel | None = None
+    """Companion Thinker reasoning effort (``--thinker-effort``)."""
+    advisor: str | None = None
+    """Session advisor model (``--advisor``): ``provider/model`` or ``off``."""
+    advisor_mode: AdvisorSessionMode | None = None
+    """Session advisor mode (``--advisor-mode``): ``off``, ``tool``, or ``proactive``."""
+    advisor_effort: StrategyEffortLevel | None = None
+    """Session advisor reasoning effort (``--advisor-effort``)."""
+    advisor_source: AdvisorStreamSource | None = None
+    """Advisor stream source (``--advisor-source``): ``auto``, ``worker``, or ``thinker_raw``."""
+    advisor_every_steps: int | None = None
+    """Proactive advisor review interval in assistant steps (``--advisor-every-steps``, 1..1000)."""
     system_prompt: str | None = None
     append_system_prompt: str | None = None
 

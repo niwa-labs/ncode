@@ -92,6 +92,11 @@ export interface TuiCommand {
    * hint are exact-token commands.
    */
   argumentHint?: string;
+  /**
+   * Optional predicate narrowing which argument payloads count as this command rather than a plain
+   * user prompt (for example `/context thinker` vs `/context explain this repo`).
+   */
+  acceptsArgs?: (args: string) => boolean;
   /** Submit the bare command on Enter while keeping Tab and space argument completion. */
   submitOnEnter?: boolean;
   /** Pi-compatible argument candidates, resolved when the Composer queries this command. */
@@ -113,6 +118,7 @@ export interface TuiCommandInputDescriptor {
   readonly name: string;
   readonly aliases?: readonly string[];
   readonly argumentHint?: string;
+  readonly acceptsArgs?: (args: string) => boolean;
 }
 
 export interface TuiCommandInputMatch<TCommand extends TuiCommandInputDescriptor> {
@@ -410,6 +416,28 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ...TUI_COMMAND_DESCRIPTORS.context,
     category: 'Runtime',
     discoverability: 'contextual',
+    argumentHint: '[overview|thinker|compaction|advisor]',
+    submitOnEnter: true,
+    acceptsArgs: (args) => {
+      const normalized = args.trim().toLowerCase();
+      return (
+        normalized === 'overview' ||
+        normalized === 'thinker' ||
+        normalized === 'compaction' ||
+        normalized === 'compact' ||
+        normalized === 'advisor' ||
+        normalized === '1' ||
+        normalized === '2' ||
+        normalized === '3' ||
+        normalized === '4'
+      );
+    },
+    getArgumentCompletions: argumentCompleter([
+      ['overview', 'Worker context map, message mix, and 3-layer stack'],
+      ['thinker', 'Companion Thinker strategy, stages, and context'],
+      ['compaction', 'Per-role compression policy and adaptive thresholds'],
+      ['advisor', 'Advisor layer mode, model, source, and cadence'],
+    ]),
     visibleWhen: (context) => context.hasSession,
     unavailableReason: 'Start or resume a Session before viewing context.',
   },
@@ -819,6 +847,7 @@ export function matchTuiCommandInput<TCommand extends TuiCommandInputDescriptor>
   if (!source) return undefined;
   const args = raw.slice(token.length).trim();
   if (args && !source.argumentHint) return undefined;
+  if (args && source.acceptsArgs && !source.acceptsArgs(args)) return undefined;
   return { source, raw, token, args };
 }
 

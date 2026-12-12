@@ -27,9 +27,11 @@ import {
   type PluginCapabilityProvenance,
   type SessionMessageUsageView,
   type SessionMessageView,
+  type SessionTokenUsageSourceView,
   type SessionTokenUsageSummaryView,
   type SessionTokenUsageRowView,
   type SessionToolCallView,
+  type SessionUsageSourceRole,
 } from "@mavis/protocol/local";
 
 import {
@@ -47,6 +49,7 @@ import {
   type PeekContextService,
   type QueryCollapseState,
   type QueryCollapseViewState,
+  type SessionAuxiliaryUsageRegistry,
   type SessionFileAsset,
   type SessionFilesService,
   type SessionMaintenanceService,
@@ -56,6 +59,7 @@ import {
   type SessionSourceQueryService,
   type StaleCompactionMessageRepair,
 } from "../../service/session-system/index.js";
+import { STRUCTURER_SESSION_PURPOSE } from "../../service/turn-system/index.js";
 import type { ApplicationContext } from "../context.js";
 import { AppError } from "../errors.js";
 import { queryCollapseSteeringProjection } from "../conversation/query-collapse-identity.js";
@@ -85,6 +89,18 @@ export interface SessionContentApplicationOptions {
         | { readonly sessionId: string; readonly title?: string | null }
         | undefined
       )[]
+    >;
+  };
+  readonly auxiliaryUsage?: Pick<SessionAuxiliaryUsageRegistry, "list">;
+  readonly childSessions?: {
+    listChildren(
+      parentSessionId: string,
+    ): Promise<
+      readonly {
+        readonly sessionId: string;
+        readonly title?: string | null;
+        readonly purpose?: string | null;
+      }[]
     >;
   };
 }
@@ -248,12 +264,209 @@ export class SessionContentApplication {
     request: GetSessionUsageReq,
   ): Promise<GetSessionUsageResp> {
     try {
-      const { summary, rows } = await this.options.usage.readSession({
-        sessionId: request.id,
+      const range = {
         ...(request.fromMs !== undefined ? { from: request.fromMs } : {}),
         ...(request.toMs !== undefined ? { to: request.toMs } : {}),
+      };
+      const { summary, rows } = await this.options.usage.readSession({
+        sessionId: request.id,
+        ...range,
       });
-      return { summary, rows: rows.map(toUsageView) };
+
+      const buckets = new Map<string, SessionTokenUsageSourceView>();
+      const addBucket = (entry: {
+        readonly key: string;
+        readonly source: SessionUsageSourceRole;
+        readonly label: string;
+        readonly model: string;
+        readonly sessionId?: string;
+        readonly inputTokens: number;
+        readonly outputTokens: number;
+        readonly reasoningTokens: number;
+        readonly cacheReadTokens: number;
+        readonly cacheWriteTokens: number;
+        readonly totalTokens: number;
+        readonly costUsd: number;
+      }): void => {
+        const existing = buckets.get(entry.key);
+        if (existing) {
+          existing.requests += 1;
+          existing.inputTokens += entry.inputTokens;
+          existing.outputTokens += entry.outputTokens;
+          existing.reasoningTokens += entry.reasoningTokens;
+          existing.cacheReadTokens += entry.cacheReadTokens;
+          existing.cacheWriteTokens += entry.cacheWriteTokens;
+          existing.totalTokens += entry.totalTokens;
+          existing.costUsd += entry.costUsd;
+          if (!existing.sessionId && entry.sessionId) {
+            existing.sessionId = entry.sessionId;
+          }
+          return;
+        }
+        buckets.set(entry.key, {
+          source: entry.source,
+          label: entry.label,
+          model: entry.model,
+          ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+          requests: 1,
+          inputTokens: entry.inputTokens,
+          outputTokens: entry.outputTokens,
+          reasoningTokens: entry.reasoningTokens,
+          cacheReadTokens: entry.cacheReadTokens,
+          cacheWriteTokens: entry.cacheWriteTokens,
+          totalTokens: entry.totalTokens,
+          costUsd: entry.costUsd,
+        });
+      };
+
+      // 1. Worker rows grouped by model.
+      for (const row of rows) {
+        const model = row.model?.trim() || "unknown";
+        const inputTokens = row.inputTokens ?? 0;
+        const outputTokens = row.outputTokens ?? 0;
+        const reasoningTokens = row.reasoningTokens ?? 0;
+        addBucket({
+          key: `worker\u0000worker\u0000${model}`,
+          source: "worker",
+          label: "worker",
+          model,
+          sessionId: request.id,
+          inputTokens,
+          outputTokens,
+          reasoningTokens,
+          cacheReadTokens: row.cacheReadTokens ?? 0,
+          cacheWriteTokens: row.cacheWriteTokens ?? 0,
+          totalTokens: inputTokens + outputTokens + reasoningTokens,
+          costUsd: row.costUsd ?? 0,
+        });
+      }
+
+      // 2. Auxiliary ledger rows (thinker, advisor, compaction) grouped by (source, label, model).
+      const auxEntries = this.options.auxiliaryUsage?.list(request.id, range) ?? [];
+      let hasAuxThinker = false;
+      const countedChildIds = new Set<string>();
+      for (const aux of auxEntries) {
+        if (aux.source === "thinker") hasAuxThinker = true;
+        if (aux.sessionId) countedChildIds.add(aux.sessionId);
+        addBucket({
+          key: `${aux.source}\u0000${aux.label}\u0000${aux.model}`,
+          source: aux.source,
+          label: aux.label,
+          model: aux.model,
+          ...(aux.sessionId ? { sessionId: aux.sessionId } : {}),
+          inputTokens: aux.inputTokens,
+          outputTokens: aux.outputTokens,
+          reasoningTokens: aux.reasoningTokens,
+          cacheReadTokens: aux.cacheReadTokens,
+          cacheWriteTokens: aux.cacheWriteTokens,
+          totalTokens: aux.totalTokens,
+          costUsd: aux.costUsd,
+        });
+      }
+
+      // 3. Child sessions (`parent_session_id === request.id`) from session/usage repo.
+      const children =
+        (await this.options.childSessions?.listChildren(request.id)) ?? [];
+      for (const child of children) {
+        if (!child.sessionId || child.sessionId === request.id) continue;
+        if (countedChildIds.has(child.sessionId)) continue;
+        const isThinkerChild = child.purpose === STRUCTURER_SESSION_PURPOSE;
+        // Avoid double-counting Thinker when auxiliary ledger already recorded Thinker usage.
+        if (isThinkerChild && hasAuxThinker) continue;
+        let childRows: readonly SessionUsageRow[];
+        try {
+          const childUsage = await this.options.usage.readSession({
+            sessionId: child.sessionId,
+            ...range,
+          });
+          childRows = childUsage.rows;
+        } catch {
+          continue;
+        }
+        const source: SessionUsageSourceRole = isThinkerChild
+          ? "thinker"
+          : "subagent";
+        const label = isThinkerChild
+          ? "thinker"
+          : child.title?.trim() || child.purpose?.trim() || "subagent";
+        for (const row of childRows) {
+          const model = row.model?.trim() || "unknown";
+          const inputTokens = row.inputTokens ?? 0;
+          const outputTokens = row.outputTokens ?? 0;
+          const reasoningTokens = row.reasoningTokens ?? 0;
+          addBucket({
+            key: `${source}\u0000${child.sessionId}\u0000${label}\u0000${model}`,
+            source,
+            label,
+            model,
+            sessionId: child.sessionId,
+            inputTokens,
+            outputTokens,
+            reasoningTokens,
+            cacheReadTokens: row.cacheReadTokens ?? 0,
+            cacheWriteTokens: row.cacheWriteTokens ?? 0,
+            totalTokens: inputTokens + outputTokens + reasoningTokens,
+            costUsd: row.costUsd ?? 0,
+          });
+        }
+      }
+
+      const roleRank: Readonly<Record<SessionUsageSourceRole, number>> = {
+        worker: 0,
+        thinker: 1,
+        advisor: 2,
+        compaction: 3,
+        subagent: 4,
+      };
+      const bySource = [...buckets.values()].sort((a, b) => {
+        const byRole = roleRank[a.source] - roleRank[b.source];
+        if (byRole !== 0) return byRole;
+        const byLabel = a.label.localeCompare(b.label);
+        if (byLabel !== 0) return byLabel;
+        return a.model.localeCompare(b.model);
+      });
+
+      const totalWithBuiltins: SessionTokenUsageSummaryView =
+        bySource.length === 0
+          ? {
+              inputTokens: summary.inputTokens ?? 0,
+              outputTokens: summary.outputTokens ?? 0,
+              reasoningTokens: summary.reasoningTokens ?? 0,
+              cacheReadTokens: summary.cacheReadTokens ?? 0,
+              cacheWriteTokens: summary.cacheWriteTokens ?? 0,
+              totalTokens: summary.totalTokens ?? 0,
+              costUsd: summary.costUsd ?? 0,
+              turns: summary.turns ?? 0,
+            }
+          : bySource.reduce<Required<SessionTokenUsageSummaryView>>(
+              (acc, item) => ({
+                inputTokens: acc.inputTokens + item.inputTokens,
+                outputTokens: acc.outputTokens + item.outputTokens,
+                reasoningTokens: acc.reasoningTokens + item.reasoningTokens,
+                cacheReadTokens: acc.cacheReadTokens + item.cacheReadTokens,
+                cacheWriteTokens: acc.cacheWriteTokens + item.cacheWriteTokens,
+                totalTokens: acc.totalTokens + item.totalTokens,
+                costUsd: acc.costUsd + item.costUsd,
+                turns: acc.turns + item.requests,
+              }),
+              {
+                inputTokens: 0,
+                outputTokens: 0,
+                reasoningTokens: 0,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                totalTokens: 0,
+                costUsd: 0,
+                turns: 0,
+              },
+            );
+
+      return {
+        summary,
+        rows: rows.map(toUsageView),
+        bySource,
+        totalWithBuiltins,
+      };
     } catch (error) {
       if (error instanceof SessionUsageServiceError) {
         throw new AppError(400, error.reason, error.message);

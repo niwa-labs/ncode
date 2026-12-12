@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 
 import { createLogger } from '@mavis/logging';
+import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
 import type { TuiAttachment } from '../application/invocation.js';
 import { TuiRunCoordinator, sessionModelReference } from '../application/run-coordinator.js';
 import type { TuiTurnRunOutcome } from '../application/turn-run-outcome.js';
@@ -91,6 +92,7 @@ export interface TuiExecInput {
   model?: string;
   effort?: string;
   advisor?: string | TuiAdvisorSelection;
+  contextStrategy?: SessionContextStrategyPayload;
   sessionId?: string;
   continueSession?: boolean;
   permission?: TuiPermissionPolicy;
@@ -134,7 +136,7 @@ export type TuiHeadlessRuntime = Pick<
     | 'getAdvisorEnabled'
     | 'setAdvisorEnabled'
   > &
-  Partial<Pick<TuiConfigurationPort, 'bindSessionPermissionMode'>> &
+  Partial<Pick<TuiConfigurationPort, 'bindSessionPermissionMode' | 'setSessionContextStrategy'>> &
   // Lifetime projection (§5.4 №20): the drain reads owned background work
   // (all kinds, subagents included) before the process may exit.
   Partial<Pick<TuiBackgroundTaskCapability, 'listBackgroundTasks'>>;
@@ -277,6 +279,14 @@ export async function runTuiExec(
         }
       : sessionModelReference(session);
     assertNotCancelled();
+    if (
+      input.contextStrategy &&
+      (input.sessionId || input.continueSession) &&
+      dependencies.runtime.setSessionContextStrategy
+    ) {
+      await dependencies.runtime.setSessionContextStrategy(session.sessionId, input.contextStrategy);
+      assertNotCancelled();
+    }
     if (input.advisor !== undefined) {
       const advisorSelection =
         typeof input.advisor === 'string' ? parseAdvisorOverride(input.advisor) : input.advisor;
@@ -889,6 +899,13 @@ async function resolveSession(
   return runtime.createSession({
     workspaceDir: input.workspaceDir,
     title: summarizePrompt(input.prompt, input.attachments?.length ?? 0),
+    ...(input.contextStrategy ? { contextStrategy: input.contextStrategy } : {}),
+    ...(input.contextStrategy?.contextMode !== undefined
+      ? { contextMode: input.contextStrategy.contextMode }
+      : {}),
+    ...(input.contextStrategy?.stages !== undefined
+      ? { stages: input.contextStrategy.stages }
+      : {}),
   });
 }
 

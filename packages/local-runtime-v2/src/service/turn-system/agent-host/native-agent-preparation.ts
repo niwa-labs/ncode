@@ -4,6 +4,7 @@ import type {
   LocalModelResolverLike,
   LocalModelResolverOptions,
 } from '../../model-system/index.js';
+import type { SessionContextStrategyRegistry } from '../context-structurer/index.js';
 import {
   LocalAgentConfigBuilder,
   LocalAgentPreparationService,
@@ -18,6 +19,7 @@ export interface NativeAgentPreparationOptions {
 export interface NativeLocalAgentPreparationOptions {
   readonly configBuilder: LocalAgentConfigBuilderOptions;
   readonly modelResolver: LocalModelResolverLike;
+  readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
 }
 
 /** Builds the shared native config/model preparation used by AgentHost and title calls. */
@@ -39,5 +41,8 @@ export function createNativeLocalAgentPreparation(
         }),
     }),
     modelResolver: options.modelResolver,
+    ...(options.sessionContextStrategies
+      ? { sessionContextStrategies: options.sessionContextStrategies }
+      : {}),
   });
 }

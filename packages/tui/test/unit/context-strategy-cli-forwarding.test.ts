@@ -99,4 +99,188 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       expect.anything(),
     );
   });
+
+  it('forwards full compaction, thinker, and advisor flags across interactive, exec, acp, and TuiRuntimeAdapter', async () => {
+    const launchTui = vi.fn(async () => undefined);
+    const runExec = vi.fn(async () => undefined);
+    const runAcp = vi.fn(async () => undefined);
+    const program = createTuiProgram({
+      version: '0.2.0',
+      launchTui,
+      runExec,
+      runAcp,
+      runLogin: vi.fn(async () => undefined),
+      runLogout: vi.fn(async () => undefined),
+      runUpdate: vi.fn(async () => undefined),
+    });
+
+    await program.parseAsync([
+      'node',
+      'ncode',
+      '--context-mode',
+      'graph',
+      '--stages',
+      'steer',
+      '--compaction',
+      'structured_graph',
+      '--thinker-compaction',
+      'hybrid_rollover',
+      '--thinker-model',
+      'anthropic/claude-opus-4-6',
+      '--thinker-effort',
+      'high',
+      '--advisor',
+      'openai/gpt-5',
+      '--advisor-mode',
+      'proactive',
+      '--advisor-effort',
+      'medium',
+      '--advisor-source',
+      'thinker_raw',
+      '--advisor-every-steps',
+      '12',
+      'refactor module',
+    ]);
+    const expectedPayload = {
+      contextMode: 'graph',
+      stages: 'steer',
+      workerCompaction: 'structured_graph',
+      thinkerCompaction: 'hybrid_rollover',
+      thinkerModel: 'anthropic/claude-opus-4-6',
+      thinkerEffort: 'high',
+      advisorModel: 'openai/gpt-5',
+      advisorMode: 'proactive',
+      advisorEffort: 'medium',
+      advisorSource: 'thinker_raw',
+      advisorEverySteps: 12,
+    };
+    expect(launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialPrompt: 'refactor module',
+        contextStrategy: 'graph',
+        stages: 'steer',
+        contextStrategyPayload: expectedPayload,
+      }),
+    );
+
+    await program.parseAsync([
+      'node',
+      'ncode',
+      'exec',
+      '--compaction',
+      'structured_fold',
+      '--thinker-compaction',
+      'off',
+      '--thinker-model',
+      'same',
+      '--thinker-effort',
+      'low',
+      '--advisor',
+      'openai/gpt-5',
+      '--advisor-mode',
+      'tool',
+      '--advisor-effort',
+      'high',
+      '--advisor-source',
+      'worker',
+      '--advisor-every-steps',
+      '8',
+      'run checks',
+    ]);
+    expect(runExec).toHaveBeenCalledWith(
+      'run checks',
+      expect.objectContaining({
+        compaction: 'structured_fold',
+        thinkerCompaction: 'off',
+        thinkerModel: 'same',
+        thinkerEffort: 'low',
+        advisor: 'openai/gpt-5',
+        advisorMode: 'tool',
+        advisorEffort: 'high',
+        advisorSource: 'worker',
+        advisorEverySteps: 8,
+      }),
+    );
+
+    await program.parseAsync([
+      'node',
+      'ncode',
+      'acp',
+      '--context-mode',
+      'graph',
+      '--stages',
+      'steer',
+      '--compaction',
+      'structured_graph',
+      '--thinker-compaction',
+      'hybrid_rollover',
+      '--thinker-model',
+      'anthropic/claude-opus-4-6',
+      '--thinker-effort',
+      'high',
+      '--advisor',
+      'openai/gpt-5',
+      '--advisor-mode',
+      'proactive',
+      '--advisor-effort',
+      'medium',
+      '--advisor-source',
+      'thinker_raw',
+      '--advisor-every-steps',
+      '12',
+    ]);
+    expect(runAcp).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      false,
+      'graph',
+      'steer',
+      expectedPayload,
+    );
+
+    const createSession = vi.fn(async (req: Record<string, unknown>) => ({
+      sessionId: 'sess-rpc-2',
+      session: {
+        sessionId: 'sess-rpc-2',
+        agentName: 'minimax',
+        workspaceDir: req.workspaceDir as string,
+      },
+    }));
+    const sendMessage = vi.fn(async () => ({
+      ok: true as const,
+      source: (async function* () {})(),
+    }));
+    const adapter = new TuiRuntimeAdapter(
+      {
+        createSession,
+        sendMessage,
+        listModels: vi.fn(async () => ({ models: [] })),
+      } as unknown as CliService,
+      { contextStrategyPayload: expectedPayload },
+    );
+
+    await adapter.createSession({ workspaceDir: '/tmp/ws' });
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/tmp/ws',
+        contextStrategy: expectedPayload,
+      }),
+    );
+
+    for await (const _ of adapter.sendMessage({ id: 'sess-rpc-2', content: 'hi' })) {
+      // drain
+    }
+    expect(sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'sess-rpc-2',
+        content: 'hi',
+        contextStrategy: expectedPayload,
+      }),
+      expect.anything(),
+    );
+  });
 });

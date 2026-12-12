@@ -2,6 +2,7 @@ import { Readable, Writable } from 'node:stream';
 
 import * as acp from '@agentclientprotocol/sdk';
 import type { MavisRegion } from '@mavis/config';
+import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
 
 import { createTuiAcpAgent } from './agent.js';
 import type { TuiAcpRuntime } from './runtime.js';
@@ -16,6 +17,7 @@ export interface ServeTuiAcpStdioOptions {
   readonly rememberRegion?: (region: MavisRegion) => void;
   readonly authApiKey?: string;
   readonly profile?: string | null;
+  readonly defaultContextStrategy?: SessionContextStrategyPayload;
 }
 
 export async function serveTuiAcpStdio(options: ServeTuiAcpStdioOptions): Promise<void> {
@@ -27,6 +29,9 @@ export async function serveTuiAcpStdio(options: ServeTuiAcpStdioOptions): Promis
     ...(options.rememberRegion ? { rememberRegion: options.rememberRegion } : {}),
     ...(options.authApiKey ? { authApiKey: options.authApiKey } : {}),
     ...(options.profile !== undefined ? { profile: options.profile } : {}),
+    ...(options.defaultContextStrategy
+      ? { defaultContextStrategy: options.defaultContextStrategy }
+      : {}),
   }).connect(stream);
   const close = () => connection.close(options.signal?.reason);
   options.signal?.addEventListener('abort', close, { once: true });

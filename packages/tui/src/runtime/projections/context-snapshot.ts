@@ -1,10 +1,22 @@
-import type { TuiContextSnapshotResponse } from '../port.js';
+import { isContextCompressionStrategyId } from '@mavis/context-compaction';
+import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
+import type {
+  TuiAdvisor,
+  TuiContextAdvisorSnapshot,
+  TuiContextSnapshotResponse,
+} from '../port.js';
+
+interface ContextMessageToolCallView {
+  readonly toolName?: string;
+  readonly toolCallResultData?: string;
+}
 
 interface ContextMessageView {
   readonly kind?: string;
   readonly timestamp?: number | bigint;
   readonly rawJson?: string;
   readonly raw_json?: string;
+  readonly toolCalls?: readonly ContextMessageToolCallView[];
 }
 
 interface ContextModelView {
@@ -17,6 +29,8 @@ export function projectTuiContextSnapshot(input: {
   readonly messages: readonly ContextMessageView[];
   readonly active: boolean;
   readonly model?: ContextModelView;
+  readonly strategy?: SessionContextStrategyPayload;
+  readonly advisorConfig?: TuiAdvisor;
 }): TuiContextSnapshotResponse {
   let latestUsage: NonNullable<TuiContextSnapshotResponse['contextUsage']> | undefined;
   let compaction: TuiContextSnapshotResponse['compaction'];
@@ -31,12 +45,17 @@ export function projectTuiContextSnapshot(input: {
     if (compaction && latestUsage && structurer) break;
   }
   const model = projectContextModel(input.model);
+  const strategy =
+    input.strategy && Object.keys(input.strategy).length > 0 ? input.strategy : undefined;
+  const advisor = projectAdvisorSnapshot(input.messages, strategy, input.advisorConfig);
   if (!latestUsage) {
     return {
       status: input.active ? 'loading' : 'empty',
       ...(model ? { model } : {}),
       ...(compaction ? { compaction } : {}),
       ...(structurer ? { structurer } : {}),
+      ...(strategy ? { strategy } : {}),
+      ...(advisor ? { advisor } : {}),
     };
   }
   return {
@@ -45,6 +64,8 @@ export function projectTuiContextSnapshot(input: {
     contextUsage: latestUsage,
     compaction: compaction ?? { state: 'never' },
     ...(structurer ? { structurer } : {}),
+    ...(strategy ? { strategy } : {}),
+    ...(advisor ? { advisor } : {}),
   };
 }
 
@@ -200,6 +221,16 @@ function readStructurerSnapshot(
   const lastRewrittenAtMs =
     nonNegativeNumber(rw.createdAtMs) ??
     (timestamp !== undefined && Number.isFinite(Number(timestamp)) ? Number(timestamp) : undefined);
+  const workerCompactionStrategy = isContextCompressionStrategyId(rw.workerCompactionStrategy)
+    ? rw.workerCompactionStrategy
+    : undefined;
+  const thinkerCompactionStrategy = isContextCompressionStrategyId(rw.thinkerCompactionStrategy)
+    ? rw.thinkerCompactionStrategy
+    : undefined;
+  const toolProtocol =
+    typeof rw.toolProtocol === 'string' && rw.toolProtocol.trim()
+      ? rw.toolProtocol.trim()
+      : undefined;
   const rawSubtasks = Array.isArray(rw.subtasks) ? rw.subtasks : [];
   const subtasks: NonNullable<TuiContextSnapshotResponse['structurer']>['subtasks'][number][] = [];
   for (const entry of rawSubtasks) {
@@ -252,8 +283,124 @@ function readStructurerSnapshot(
     ...(stageGuidance ? { stageGuidance } : {}),
     ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
     ...(lastRewrittenAtMs !== undefined ? { lastRewrittenAtMs } : {}),
+    ...(workerCompactionStrategy ? { workerCompactionStrategy } : {}),
+    ...(thinkerCompactionStrategy ? { thinkerCompactionStrategy } : {}),
+    ...(toolProtocol ? { toolProtocol } : {}),
     subtasks,
   };
+}
+
+function projectAdvisorSnapshot(
+  messages: readonly ContextMessageView[],
+  strategy: SessionContextStrategyPayload | undefined,
+  advisorConfig: TuiAdvisor | undefined,
+): TuiContextAdvisorSnapshot | undefined {
+  let reviewCount = 0;
+  let lastOutcome: string | undefined;
+  let lastReviewAtMs: number | undefined;
+  let observedModel: string | undefined;
+
+  for (const message of messages) {
+    const ts =
+      message.timestamp !== undefined && Number.isFinite(Number(message.timestamp))
+        ? Number(message.timestamp)
+        : undefined;
+    let countedMessage = false;
+    for (const tc of message.toolCalls ?? []) {
+      if (tc.toolName !== 'advisor' && tc.toolName !== 'advisor_review') continue;
+      reviewCount += 1;
+      countedMessage = true;
+      if (ts !== undefined) lastReviewAtMs = ts;
+      const facts = parseAdvisorResultDetails(tc.toolCallResultData);
+      if (facts.outcome) lastOutcome = facts.outcome;
+      if (facts.model) observedModel = facts.model;
+    }
+    if (!countedMessage && message.kind === 'advisor_review') {
+      reviewCount += 1;
+      if (ts !== undefined) lastReviewAtMs = ts;
+      const rawJson = message.rawJson ?? message.raw_json;
+      const facts = parseAdvisorResultDetails(rawJson);
+      if (facts.outcome) lastOutcome = facts.outcome;
+      if (facts.model) observedModel = facts.model;
+    }
+  }
+
+  const hasStrategyAdvisor =
+    strategy !== undefined &&
+    (strategy.advisorMode !== undefined ||
+      strategy.advisorModel !== undefined ||
+      strategy.advisorEffort !== undefined ||
+      strategy.advisorSource !== undefined ||
+      strategy.advisorEverySteps !== undefined);
+  if (!hasStrategyAdvisor && advisorConfig === undefined && reviewCount === 0) {
+    return undefined;
+  }
+
+  const configModel =
+    advisorConfig?.providerId && advisorConfig?.modelId
+      ? `${advisorConfig.providerId}/${advisorConfig.modelId}`
+      : undefined;
+  const strategyModel =
+    strategy?.advisorModel && strategy.advisorModel !== 'off' ? strategy.advisorModel : undefined;
+  const model = strategyModel ?? configModel ?? observedModel;
+  const effort = strategy?.advisorEffort ?? advisorConfig?.thinking?.effort;
+  const enabled =
+    strategy?.advisorMode !== undefined
+      ? strategy.advisorMode !== 'off'
+      : strategy?.advisorModel !== undefined
+        ? strategy.advisorModel !== 'off'
+        : advisorConfig?.enabled === true;
+  const mode = strategy?.advisorMode ?? (enabled ? 'tool' : 'off');
+  const source = strategy?.advisorSource ?? 'auto';
+
+  return {
+    enabled,
+    mode,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    source,
+    ...(strategy?.advisorEverySteps !== undefined
+      ? { reviewEverySteps: strategy.advisorEverySteps }
+      : {}),
+    reviewCount,
+    ...(lastOutcome ? { lastOutcome } : {}),
+    ...(lastReviewAtMs !== undefined ? { lastReviewAtMs } : {}),
+  };
+}
+
+function parseAdvisorResultDetails(
+  raw: string | undefined,
+): { readonly outcome?: string; readonly model?: string } {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return {};
+    const details =
+      (isRecord(parsed.details) ? parsed.details : undefined) ??
+      (isRecord(parsed.advisor) ? parsed.advisor : undefined) ??
+      (isRecord(parsed.metadata) && isRecord(parsed.metadata.advisor)
+        ? parsed.metadata.advisor
+        : undefined);
+    if (!details) return {};
+    const outcome =
+      typeof details.outcome === 'string' && details.outcome.trim()
+        ? details.outcome.trim()
+        : undefined;
+    const providerId =
+      typeof details.providerId === 'string' && details.providerId.trim()
+        ? details.providerId.trim()
+        : undefined;
+    const modelId =
+      typeof details.modelId === 'string' && details.modelId.trim()
+        ? details.modelId.trim()
+        : undefined;
+    return {
+      ...(outcome ? { outcome } : {}),
+      ...(providerId && modelId ? { model: `${providerId}/${modelId}` } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -319,5 +466,7 @@ export function reconcileContextSnapshots(
       : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(structurer ? { structurer } : {}),
+    ...(fetched.strategy ?? live.strategy ? { strategy: fetched.strategy ?? live.strategy } : {}),
+    ...(fetched.advisor ?? live.advisor ? { advisor: fetched.advisor ?? live.advisor } : {}),
   };
 }

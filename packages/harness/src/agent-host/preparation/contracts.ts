@@ -405,6 +405,8 @@ export interface ResolvedAdvisorModel {
    * main model is then not offered the `advisor` tool. Absent is tool mode.
    */
   readonly reviewEverySteps?: number;
+  /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available). */
+  readonly source?: 'auto' | 'worker' | 'thinker_raw';
 }
 
 /** A preparation after the harness added the credential of its model. */

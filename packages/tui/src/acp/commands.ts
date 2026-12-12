@@ -360,18 +360,57 @@ function formatMcpServers(servers: Awaited<ReturnType<TuiAcpRuntime['listMcpServ
 }
 
 function formatUsage(usage: Awaited<ReturnType<TuiAcpRuntime['getSessionUsage']>>): string {
-  const summary = usage.summary;
-  if (!summary) return 'No usage has been recorded for this session.';
+  const summary = usage.totalWithBuiltins ?? usage.summary;
+  const bySource = usage.bySource;
+  if (!summary && (!bySource || bySource.length === 0)) {
+    return 'No usage has been recorded for this session.';
+  }
+  const lines: string[] = ['Session usage:'];
+  if (bySource && bySource.length > 0) {
+    const onlyWorker = bySource.every((entry) => entry.source === 'worker');
+    const showCost =
+      bySource.some((entry) => entry.costUsd > 0) || (summary?.costUsd ?? 0) > 0;
+    const header = showCost
+      ? 'Model (role) | Reqs | Input (Cached) | Output | Total | Cost'
+      : 'Model (role) | Reqs | Input (Cached) | Output | Total';
+    lines.push(header);
+    lines.push('-'.repeat(header.length));
+    for (const entry of bySource) {
+      const label = onlyWorker ? entry.model : `${entry.model} (${entry.source})`;
+      const inputCol =
+        entry.cacheReadTokens > 0
+          ? `${formatInteger(entry.inputTokens)} (${formatInteger(entry.cacheReadTokens)} cached)`
+          : formatInteger(entry.inputTokens);
+      const base = `${label} | ${formatInteger(entry.requests)} | ${inputCol} | ${formatInteger(entry.outputTokens)} | ${formatInteger(entry.totalTokens)}`;
+      lines.push(showCost ? `${base} | $${entry.costUsd.toFixed(4)}` : base);
+    }
+    if (summary) {
+      const totalInput =
+        (summary.cacheReadTokens ?? 0) > 0
+          ? `${formatInteger(summary.inputTokens ?? 0)} (${formatInteger(summary.cacheReadTokens ?? 0)} cached)`
+          : formatInteger(summary.inputTokens ?? 0);
+      const totalReqs = bySource.reduce((acc, entry) => acc + entry.requests, 0);
+      const grandTotal = `${formatInteger(summary.totalTokens ?? 0)}`;
+      const grandBase = `Grand Total | ${formatInteger(totalReqs)} | ${totalInput} | ${formatInteger(summary.outputTokens ?? 0)} | ${grandTotal}`;
+      lines.push('-'.repeat(header.length));
+      lines.push(
+        showCost
+          ? `${grandBase} | ${summary.costUsd === undefined ? 'unknown' : `$${summary.costUsd.toFixed(4)}`}`
+          : grandBase,
+      );
+    }
+    return lines.join('\n');
+  }
   return [
     'Session usage:',
-    `Input tokens: ${formatInteger(summary.inputTokens ?? 0)}`,
-    `Output tokens: ${formatInteger(summary.outputTokens ?? 0)}`,
-    `Reasoning tokens: ${formatInteger(summary.reasoningTokens ?? 0)}`,
-    `Cache read tokens: ${formatInteger(summary.cacheReadTokens ?? 0)}`,
-    `Cache write tokens: ${formatInteger(summary.cacheWriteTokens ?? 0)}`,
-    `Total tokens: ${formatInteger(summary.totalTokens ?? 0)}`,
-    `Turns: ${formatInteger(summary.turns ?? 0)}`,
-    `Cost: ${summary.costUsd === undefined ? 'unknown' : `$${summary.costUsd.toFixed(4)}`}`,
+    `Input tokens: ${formatInteger(summary?.inputTokens ?? 0)}`,
+    `Output tokens: ${formatInteger(summary?.outputTokens ?? 0)}`,
+    `Reasoning tokens: ${formatInteger(summary?.reasoningTokens ?? 0)}`,
+    `Cache read tokens: ${formatInteger(summary?.cacheReadTokens ?? 0)}`,
+    `Cache write tokens: ${formatInteger(summary?.cacheWriteTokens ?? 0)}`,
+    `Total tokens: ${formatInteger(summary?.totalTokens ?? 0)}`,
+    `Turns: ${formatInteger(summary?.turns ?? 0)}`,
+    `Cost: ${summary?.costUsd === undefined ? 'unknown' : `$${summary.costUsd.toFixed(4)}`}`,
   ].join('\n');
 }
 

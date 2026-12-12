@@ -1,13 +1,22 @@
 import { messagesHaveSkillAvailabilityNotice } from '@mavis/agent-tools';
-import { resolveAdvisorReviewEverySteps } from '@mavis/config';
+import {
+  ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
+  isAdvisorReviewEverySteps,
+  isAdvisorSource,
+  resolveAdvisorReviewEverySteps,
+  type AdvisorSource,
+} from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
 
 import {
   readAdvisorSelection,
+  readStoredAdvisorSelection,
+  type AdvisorModelSelectionInput,
   type LocalModelResolverLike,
   type LocalModelResolveInput,
   type LocalResolvedModelConfig,
 } from '../../../model-system/index.js';
+import type { SessionContextStrategyRegistry } from '../../context-structurer/index.js';
 import {
   ADVISOR_TOOL_NAME,
   isLocalTurnBuiltinToolAllowed,
@@ -41,6 +50,7 @@ import {
 export interface LocalAgentPreparationServiceOptions {
   readonly configBuilder: LocalAgentConfigBuilder;
   readonly modelResolver: LocalModelResolverLike;
+  readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
   readonly logger?: LocalAgentPreparationLogger;
 }
 
@@ -218,25 +228,86 @@ export class LocalAgentPreparationService
   }
 
   /**
-   * One binding per Turn, recomputed from the Session's selection and never persisted: the tool
-   * catalog offers the advisor tool exactly when it is present.
+   * One binding per Turn, recomputed from the Session's selection and any per-session
+   * `SessionContextStrategyEntry` overrides (never mutating global `config.yaml`).
    */
   private bindAdvisor(
     input: { readonly session: SessionContext; readonly turnId: string },
     agentConfig: Parameters<typeof readAgentProfile>[0],
   ): ReturnType<typeof readAdvisorSelection>['advisor'] {
+    if (input.session.sessionKind === 'channel') return undefined;
+    const sessionOverride = this.options.sessionContextStrategies?.get(input.session.sessionId);
+    const overrideModelRaw = sessionOverride?.advisorModel?.trim();
+    if (
+      sessionOverride?.advisorMode === 'off' ||
+      overrideModelRaw?.toLowerCase() === 'off'
+    ) {
+      return undefined;
+    }
+
     const stored = input.session.advisor;
-    if (!stored?.enabled || input.session.sessionKind === 'channel') return undefined;
+    const hasExplicitSessionAdvisor =
+      sessionOverride?.advisorMode === 'tool' ||
+      sessionOverride?.advisorMode === 'proactive' ||
+      Boolean(overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off');
+    if (!hasExplicitSessionAdvisor && !stored?.enabled) return undefined;
     if (!isLocalTurnBuiltinToolAllowed(ADVISOR_TOOL_NAME, readAgentProfile(agentConfig))) {
       return undefined;
     }
+
     const config = this.options.configBuilder.readRuntimeConfig();
-    const read = readAdvisorSelection(config, stored);
+    const effectiveModel =
+      (overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off'
+        ? overrideModelRaw
+        : undefined) ??
+      stored?.model ??
+      config.defaultAdvisor?.model;
+    const effectiveEffort =
+      sessionOverride?.advisorEffort?.trim() ||
+      stored?.thinking?.effort ||
+      config.defaultAdvisor?.thinking?.effort;
+    const effectiveSelection: AdvisorModelSelectionInput = {
+      enabled: true,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      ...(effectiveEffort ? { thinking: { effort: effectiveEffort } } : {}),
+      ...(!overrideModelRaw && stored?.contextWindow !== undefined
+        ? { contextWindow: stored.contextWindow }
+        : {}),
+    };
+    const read = hasExplicitSessionAdvisor
+      ? readStoredAdvisorSelection(config, effectiveSelection)
+      : readAdvisorSelection(config, effectiveSelection);
     this.reportAdvisorRead(input, read);
     if (!read.advisor) return undefined;
-    // Proactive mode: the runtime reviews every N steps and the main model gets no tool.
-    const reviewEverySteps = resolveAdvisorReviewEverySteps(config);
-    return reviewEverySteps === undefined ? read.advisor : { ...read.advisor, reviewEverySteps };
+
+    let reviewEverySteps: number | undefined;
+    if (sessionOverride?.advisorMode === 'tool') {
+      reviewEverySteps = undefined;
+    } else if (sessionOverride?.advisorMode === 'proactive') {
+      reviewEverySteps = isAdvisorReviewEverySteps(sessionOverride.advisorEverySteps)
+        ? sessionOverride.advisorEverySteps
+        : (resolveAdvisorReviewEverySteps(config) ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS);
+    } else {
+      const globalEvery = resolveAdvisorReviewEverySteps(config);
+      reviewEverySteps =
+        globalEvery !== undefined && isAdvisorReviewEverySteps(sessionOverride?.advisorEverySteps)
+          ? sessionOverride.advisorEverySteps
+          : globalEvery;
+    }
+
+    const effectiveSource: AdvisorSource | undefined = isAdvisorSource(
+      sessionOverride?.advisorSource,
+    )
+      ? sessionOverride.advisorSource
+      : isAdvisorSource(config.advisor?.source)
+        ? config.advisor.source
+        : undefined;
+
+    return {
+      ...read.advisor,
+      ...(reviewEverySteps !== undefined ? { reviewEverySteps } : {}),
+      ...(effectiveSource !== undefined ? { source: effectiveSource } : {}),
+    };
   }
 
   /** The stored selection was not used as written: say so, since the UI cannot see it. */

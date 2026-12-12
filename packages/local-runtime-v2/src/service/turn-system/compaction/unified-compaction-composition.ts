@@ -113,6 +113,8 @@ export interface UnifiedCompactionCompositionOptions {
   readonly keepRecentTokens?: (sessionId: string) => number | undefined;
   /** Deterministic verbatim user-message retention policy. Default: enabled (`true`). */
   readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+  /** Disables proactive background/blocking compaction for sessions whose strategy is `'off'`. */
+  readonly proactiveDisabled?: (sessionId: string) => boolean;
 }
 
 export interface UnifiedCompactionResolution {
@@ -182,6 +184,9 @@ export function createUnifiedCompactionComposition(
         ...(keepRecent !== undefined ? { keepRecentTokens: keepRecent } : {}),
         ...(options.retainUserMessages !== undefined
           ? { retainUserMessages: options.retainUserMessages }
+          : {}),
+        ...(options.proactiveDisabled
+          ? { proactiveDisabled: () => options.proactiveDisabled!(sessionId) }
           : {}),
         // Wave 3 (item 3.1): the canonical attempt snapshot and (item 3.2)
         // the deterministic fallback producer forward from the binding.

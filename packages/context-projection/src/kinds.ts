@@ -477,6 +477,12 @@ export interface ContextRewritePayload {
 	readonly stageGuidance?: string;
 	/** Explicit out-of-scope guardrails derived from the user's literal request. */
 	readonly outOfScope?: readonly string[];
+	/** Active Worker compaction strategy resolved from the universal registry. */
+	readonly workerCompactionStrategy?: string;
+	/** Active Thinker companion self-compaction strategy resolved from the universal registry. */
+	readonly thinkerCompactionStrategy?: string;
+	/** Companion tool protocol (`unified_f3` or `legacy`). */
+	readonly toolProtocol?: string;
 	readonly createdAtMs?: number;
 }
 
@@ -598,6 +604,18 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		Array.isArray(rec.outOfScope) && rec.outOfScope.every((v) => typeof v === 'string')
 			? [...rec.outOfScope]
 			: undefined;
+	const workerCompactionStrategy =
+		typeof rec.workerCompactionStrategy === 'string' && rec.workerCompactionStrategy.trim()
+			? rec.workerCompactionStrategy.trim()
+			: undefined;
+	const thinkerCompactionStrategy =
+		typeof rec.thinkerCompactionStrategy === 'string' && rec.thinkerCompactionStrategy.trim()
+			? rec.thinkerCompactionStrategy.trim()
+			: undefined;
+	const toolProtocol =
+		typeof rec.toolProtocol === 'string' && rec.toolProtocol.trim()
+			? rec.toolProtocol.trim()
+			: undefined;
 	return {
 		mode: rec.mode as ContextRewriteMode,
 		topology: rec.topology as ContextRewriteTopology,
@@ -621,6 +639,9 @@ export function asContextRewritePayload(payload: unknown, entryId: string): Cont
 		...(flushCount !== undefined ? { flushCount } : {}),
 		...(stageGuidance !== undefined ? { stageGuidance } : {}),
 		...(outOfScope !== undefined ? { outOfScope } : {}),
+		...(workerCompactionStrategy !== undefined ? { workerCompactionStrategy } : {}),
+		...(thinkerCompactionStrategy !== undefined ? { thinkerCompactionStrategy } : {}),
+		...(toolProtocol !== undefined ? { toolProtocol } : {}),
 		...(createdAtMs !== undefined ? { createdAtMs } : {}),
 	};
 }

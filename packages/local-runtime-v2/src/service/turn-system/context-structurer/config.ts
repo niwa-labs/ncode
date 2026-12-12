@@ -1,15 +1,23 @@
+import {
+  isContextCompressionStrategyId,
+  parseContextCompressionStrategyId,
+  type ContextCompressionStrategyId,
+  type ThinkerCompressionStrategyId,
+} from '@mavis/context-compaction';
 import type { ContextRewriteMode, ContextRewriteTopology } from '@mavis/context-projection';
-import type { ContextStrategyPreset, StageTrackingMode } from '@mavis/protocol/local';
+import type {
+  ContextStrategyPreset,
+  SessionContextStrategyPayload,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 
 export type ContextRewriteRetention = 'r2' | 'r0';
 export type StructurerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type StructurerBootstrapMode = 'async' | 'sync' | 'off';
+export type StructurerToolProtocol = 'unified_f3' | 'legacy';
 export type { ContextStrategyPreset, StageTrackingMode };
 
-export interface SessionContextStrategyOverride {
-  readonly contextMode?: ContextStrategyPreset;
-  readonly stages?: StageTrackingMode;
-}
+export type SessionContextStrategyOverride = SessionContextStrategyPayload;
 
 export interface SavedThinkerPreference {
   readonly model?: string;
@@ -25,12 +33,18 @@ export interface ContextStructurerConfig {
   readonly contextPreset: ContextStrategyPreset;
   /** User-facing stage progress mode (`off`, `track` = read-only progress bar, `steer` = progress bar + worker nudges). */
   readonly stages: StageTrackingMode;
+  /** Active Worker compaction strategy (`wire_verbatim`, `structured_graph`, `structured_fold`, `segment`, `off`). */
+  readonly workerCompaction: ContextCompressionStrategyId;
+  /** Active Thinker companion self-compaction strategy (`wire_verbatim` default, `hybrid_rollover`, `off`). */
+  readonly thinkerCompaction: ThinkerCompressionStrategyId;
+  /** Companion tool protocol (`unified_f3` default: stable 2-tool `[patch_work_state, fold_turn]` with real paired tool calls). */
+  readonly toolProtocol: StructurerToolProtocol;
   readonly mode: ContextRewriteMode;
   readonly topology: ContextRewriteTopology;
   readonly retention: ContextRewriteRetention;
   /** Initial stage-plan bootstrap on the first user message (`async` default, `sync`, or `off`). */
   readonly bootstrapMode: StructurerBootstrapMode;
-  /** Reasoning effort for initial stage-plan bootstrap (default: `high`). */
+  /** Reasoning effort for initial stage-plan bootstrap (default: `xhigh`). */
   readonly bootstrapEffort: StructurerEffort;
   /** Lightweight stage-progress update cadence before full context rewrite triggers. */
   readonly stageUpdateTokens: number;
@@ -42,11 +56,13 @@ export interface ContextStructurerConfig {
   readonly shelfMergeEvery: number;
   /** Self-rollover threshold for the companion structurer session (fraction of its context window). */
   readonly selfRolloverRatio: number;
+  /** Present only when `NCODE_CONTEXT_STRUCTURER_ROLLOVER_RATIO` explicitly overrides adaptive window thresholds. */
+  readonly explicitSelfRolloverRatio?: number;
   /** Run flush synchronously at turn barrier (for deterministic benchmarks); false = async background. */
   readonly sync: boolean;
   /** Optional explicit helper model override (`provider/modelId`); undefined = reuse main model. */
   readonly helperModel?: string;
-  /** Reasoning effort for the structurer session (default: `medium`). */
+  /** Reasoning effort for the structurer session (default: `xhigh`). */
   readonly helperEffort: StructurerEffort;
   /** Maximum non-contiguous `must_keep` raw steps preserved in `r2` retention. */
   readonly maxMustKeepSteps: number;
@@ -58,10 +74,13 @@ export interface ContextStructurerConfig {
 
 export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   ContextStructurerConfig,
-  'enabled' | 'rewriteEnabled'
+  'enabled' | 'rewriteEnabled' | 'explicitSelfRolloverRatio'
 > = {
   contextPreset: 'raw',
   stages: 'off',
+  workerCompaction: 'wire_verbatim',
+  thinkerCompaction: 'wire_verbatim',
+  toolProtocol: 'unified_f3',
   mode: 'living',
   /** Blind-verified #1 overall across 104 full live runs (88.8 composite, 44.69/50 judge, 8/8 natural done). */
   topology: 'nested_graph',
@@ -99,6 +118,11 @@ const VALID_EFFORTS = new Set<StructurerEffort>([
   'max',
 ]);
 const VALID_BOOTSTRAPS = new Set<StructurerBootstrapMode>(['async', 'sync', 'off']);
+const VALID_THINKER_COMPACTIONS = new Set<ThinkerCompressionStrategyId>([
+  'wire_verbatim',
+  'hybrid_rollover',
+  'off',
+]);
 
 export function parseContextStrategyPreset(raw: string | undefined): ContextStrategyPreset | undefined {
   if (!raw) return undefined;
@@ -115,6 +139,22 @@ export function parseStageTrackingMode(raw: string | undefined): StageTrackingMo
   if (v === 'off' || v === '0' || v === 'false' || v === 'none') return 'off';
   if (v === 'track' || v === 'observe' || v === 'readonly') return 'track';
   if (v === 'steer' || v === 'on' || v === '1' || v === 'true' || v === 'feedback') return 'steer';
+  return undefined;
+}
+
+function parseThinkerCompaction(raw: unknown): ThinkerCompressionStrategyId | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const parsed = isContextCompressionStrategyId(raw) ? raw : parseContextCompressionStrategyId(raw);
+  return parsed && VALID_THINKER_COMPACTIONS.has(parsed as ThinkerCompressionStrategyId)
+    ? (parsed as ThinkerCompressionStrategyId)
+    : undefined;
+}
+
+function parseToolProtocol(raw: string | undefined): StructurerToolProtocol | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === 'unified_f3' || v === 'unified' || v === 'f3') return 'unified_f3';
+  if (v === 'legacy' || v === 'v1') return 'legacy';
   return undefined;
 }
 
@@ -136,16 +176,17 @@ function parsePosIntEnv(raw: string | undefined, fallback: number, min = 1): num
   return Number.isFinite(parsed) && parsed >= min ? parsed : fallback;
 }
 
-function parseRatioEnv(raw: string | undefined, fallback: number): number {
-  if (!raw) return fallback;
+function parseOptionalRatioEnv(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
   const parsed = Number.parseFloat(raw.trim());
-  return Number.isFinite(parsed) && parsed > 0.1 && parsed <= 0.9 ? parsed : fallback;
+  return Number.isFinite(parsed) && parsed > 0.1 && parsed <= 0.9 ? parsed : undefined;
 }
 
 /**
  * Resolves model-agnostic context-structurer config from environment and session overrides.
  * Disabled (`raw` context + `stages: 'off'`) by default for all models; strictly opt-in via
- * `--context-mode`, `--stages`, `NCODE_CONTEXT_MODE`, `NCODE_STAGES`, or `NCODE_CONTEXT_STRUCTURER=1`.
+ * `--context-mode`, `--stages`, `--worker-compaction`, `NCODE_CONTEXT_MODE`, `NCODE_STAGES`,
+ * or `NCODE_CONTEXT_STRUCTURER=1`.
  */
 export function resolveContextStructurerConfig(
   mainModelId: string | undefined,
@@ -153,18 +194,27 @@ export function resolveContextStructurerConfig(
   savedThinker?: SavedThinkerPreference,
   sessionOverride?: SessionContextStrategyOverride,
 ): ContextStructurerConfig {
+  const presetFromWorkerCompaction: ContextStrategyPreset | undefined =
+    sessionOverride?.workerCompaction === 'structured_graph'
+      ? 'graph'
+      : sessionOverride?.workerCompaction === 'structured_fold'
+        ? 'fold'
+        : sessionOverride?.workerCompaction === 'wire_verbatim' ||
+            sessionOverride?.workerCompaction === 'off'
+          ? 'raw'
+          : undefined;
+  const sessionPreset = sessionOverride?.contextMode ?? presetFromWorkerCompaction;
+
   const explicitEnabled = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER);
-  const effectiveEnabled =
-    sessionOverride?.contextMode !== undefined ? undefined : explicitEnabled;
-  const explicitPreset =
-    sessionOverride?.contextMode ?? parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
+  const effectiveEnabled = sessionPreset !== undefined ? undefined : explicitEnabled;
+  const explicitPreset = sessionPreset ?? parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
   const explicitStages =
     sessionOverride?.stages ?? parseStageTrackingMode(env.NCODE_STAGES);
 
   const defaultActive = isFlashDefaultEligibleModel(mainModelId);
   const rewriteEnabled =
-    sessionOverride?.contextMode !== undefined
-      ? sessionOverride.contextMode !== 'raw'
+    sessionPreset !== undefined
+      ? sessionPreset !== 'raw'
       : effectiveEnabled === false
         ? false
         : explicitPreset !== undefined
@@ -183,6 +233,24 @@ export function resolveContextStructurerConfig(
         : CONTEXT_STRUCTURER_DEFAULTS.stages);
 
   const enabled = rewriteEnabled || stages !== 'off';
+
+  const workerCompaction: ContextCompressionStrategyId =
+    sessionOverride?.workerCompaction && isContextCompressionStrategyId(sessionOverride.workerCompaction)
+      ? sessionOverride.workerCompaction
+      : contextPreset === 'graph'
+        ? 'structured_graph'
+        : contextPreset === 'fold'
+          ? 'structured_fold'
+          : CONTEXT_STRUCTURER_DEFAULTS.workerCompaction;
+
+  const thinkerCompaction: ThinkerCompressionStrategyId =
+    parseThinkerCompaction(sessionOverride?.thinkerCompaction) ??
+    parseThinkerCompaction(env.NCODE_THINKER_COMPACTION) ??
+    CONTEXT_STRUCTURER_DEFAULTS.thinkerCompaction;
+
+  const toolProtocol: StructurerToolProtocol =
+    parseToolProtocol(env.NCODE_CONTEXT_STRUCTURER_PROTOCOL) ??
+    CONTEXT_STRUCTURER_DEFAULTS.toolProtocol;
 
   const rawMode = env.NCODE_CONTEXT_STRUCTURER_MODE?.trim().toLowerCase() as ContextRewriteMode | undefined;
   const presetDefaultMode: ContextRewriteMode = contextPreset === 'fold' ? 'tree_fold' : 'living';
@@ -204,8 +272,10 @@ export function resolveContextStructurerConfig(
     const v = raw?.trim().toLowerCase() as StructurerEffort | undefined;
     return v && VALID_EFFORTS.has(v) ? v : undefined;
   };
+  const sessionEffort = parseEffortValue(sessionOverride?.thinkerEffort);
   const savedEffort = parseEffortValue(savedThinker?.effort);
   const helperEffort =
+    sessionEffort ??
     parseEffortValue(env.NCODE_CONTEXT_STRUCTURER_EFFORT) ??
     savedEffort ??
     CONTEXT_STRUCTURER_DEFAULTS.helperEffort;
@@ -221,19 +291,29 @@ export function resolveContextStructurerConfig(
         : CONTEXT_STRUCTURER_DEFAULTS.bootstrapMode;
 
   const bootstrapEffort =
+    sessionEffort ??
     parseEffortValue(env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP_EFFORT) ??
     savedEffort ??
     CONTEXT_STRUCTURER_DEFAULTS.bootstrapEffort;
 
+  const sessionThinkerModel = sessionOverride?.thinkerModel?.trim();
   const helperModel =
-    env.NCODE_CONTEXT_STRUCTURER_MODEL?.trim() || savedThinker?.model?.trim() || undefined;
+    sessionThinkerModel !== undefined && sessionThinkerModel.length > 0
+      ? sessionThinkerModel.toLowerCase() === 'same'
+        ? undefined
+        : sessionThinkerModel
+      : env.NCODE_CONTEXT_STRUCTURER_MODEL?.trim() || savedThinker?.model?.trim() || undefined;
   const sync = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER_SYNC) ?? CONTEXT_STRUCTURER_DEFAULTS.sync;
+  const explicitSelfRolloverRatio = parseOptionalRatioEnv(env.NCODE_CONTEXT_STRUCTURER_ROLLOVER_RATIO);
 
   return {
     enabled,
     rewriteEnabled,
     contextPreset,
     stages,
+    workerCompaction,
+    thinkerCompaction,
+    toolProtocol,
     mode,
     topology,
     retention,
@@ -259,10 +339,8 @@ export function resolveContextStructurerConfig(
       CONTEXT_STRUCTURER_DEFAULTS.shelfMergeEvery,
       2,
     ),
-    selfRolloverRatio: parseRatioEnv(
-      env.NCODE_CONTEXT_STRUCTURER_ROLLOVER_RATIO,
-      CONTEXT_STRUCTURER_DEFAULTS.selfRolloverRatio,
-    ),
+    selfRolloverRatio: explicitSelfRolloverRatio ?? CONTEXT_STRUCTURER_DEFAULTS.selfRolloverRatio,
+    ...(explicitSelfRolloverRatio !== undefined ? { explicitSelfRolloverRatio } : {}),
     sync,
     ...(helperModel ? { helperModel } : {}),
     helperEffort,

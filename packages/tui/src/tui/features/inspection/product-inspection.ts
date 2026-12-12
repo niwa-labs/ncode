@@ -16,6 +16,7 @@ import {
   isDangerousTuiPermissionMode,
   type TuiPermissionMode,
 } from '../../../application/permission-mode.js';
+import { evaluateAdaptiveCompressionTrigger } from '@mavis/context-compaction';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import { truncateToWidth, visibleWidth } from '../../rendering/text.js';
 import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
@@ -713,6 +714,22 @@ export function createTuiContextInspection(
   const utilization =
     contextWindow === undefined ? undefined : Math.min(1, usage.usedTokens / contextWindow);
   const stale = response.status === 'stale';
+  const compactionOff = response.strategy?.workerCompaction === 'off';
+  const adaptiveTrigger =
+    !compactionOff && positiveFinite(contextWindow)
+      ? evaluateAdaptiveCompressionTrigger({
+          usedTokens: usage.usedTokens,
+          contextWindowTokens: contextWindow,
+        })
+      : undefined;
+  const compactionThresholdTokens =
+    adaptiveTrigger && adaptiveTrigger.blockingThresholdTokens > 0
+      ? adaptiveTrigger.blockingThresholdTokens
+      : null;
+  const backgroundCompactionThresholdTokens =
+    adaptiveTrigger && adaptiveTrigger.backgroundThresholdTokens > 0
+      ? adaptiveTrigger.backgroundThresholdTokens
+      : null;
   const visualization: TranscriptContextVisualization = {
     kind: 'context',
     model: response.model
@@ -726,7 +743,10 @@ export function createTuiContextInspection(
     basis:
       usage.totalCountSource === 'PROVIDER_USAGE_ANCHORED' ? 'provider-usage' : 'runtime-estimate',
     compaction: response.compaction?.state ?? 'never',
-    compactionThresholdTokens: null,
+    compactionThresholdTokens,
+    ...(backgroundCompactionThresholdTokens !== null
+      ? { backgroundCompactionThresholdTokens }
+      : {}),
     components: usage.components,
     ...(response.structurer ? { structurer: response.structurer } : {}),
   };

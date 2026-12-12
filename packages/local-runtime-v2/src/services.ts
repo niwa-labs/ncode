@@ -237,10 +237,13 @@ import {
   BUNNY_TRASH_DIR,
   ComposerSendBehaviorPreference,
   createCoordinatorRoster,
+  createSessionAuxiliaryUsageFileStore,
+  createSessionAuxiliaryUsageRegistry,
   initializeSessionApplicationSystem,
   sessionIsCoordinator,
   type CoordinatorRoster,
   type InitializedSessionApplicationSystem,
+  type SessionAuxiliaryUsageRegistry,
   type SessionLifecycleService,
   type SessionSystemOwner,
 } from "./service/session-system/index.js";
@@ -256,6 +259,7 @@ import {
   createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   type SessionPtcModeRegistry,
+  type ThinkerRawStreamSnapshot,
   contextResetSessions,
   normalizePtcScriptSpecifier,
   report,
@@ -354,6 +358,12 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
    * CliService createSession/sendMessage/set/get, and session deletion.
    */
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
+  /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
+  readonly sessionAuxiliaryUsage: SessionAuxiliaryUsageRegistry;
+  /** Binds Thinker's raw Worker stream reader for Advisor (`A4`) once AgentHost creates the manager. */
+  readonly onThinkerRawStreamReady?: (
+    reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
+  ) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -642,6 +652,13 @@ export async function createRuntimeServices(
   const sessionContextStrategies = createSessionContextStrategyRegistry({
     store: createSessionContextStrategyFileStore(options.dataDir),
   });
+  const sessionAuxiliaryUsage = createSessionAuxiliaryUsageRegistry({
+    store: createSessionAuxiliaryUsageFileStore(options.dataDir),
+    nowMs,
+  });
+  const thinkerRawStreamHolder: {
+    read?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
+  } = {};
   const sessionPtcModes = createSessionPtcModeRegistry({
     store: createSessionPtcModeFileStore(options.dataDir),
   });
@@ -738,6 +755,9 @@ export async function createRuntimeServices(
       promptSnapshots,
       globalInstructions,
       sessionToolPolicy,
+      sessionContextStrategies,
+      sessionAuxiliaryUsage,
+      getThinkerRawStream: (sessionId) => thinkerRawStreamHolder.read?.(sessionId),
       sessionPtcModes,
       ...(durableHistory ? { durableHistory } : {}),
     });
@@ -791,6 +811,10 @@ export async function createRuntimeServices(
     sessionPermissionModes,
     sessionToolPolicy,
     sessionContextStrategies,
+    sessionAuxiliaryUsage,
+    onThinkerRawStreamReady: (reader) => {
+      thinkerRawStreamHolder.read = reader;
+    },
     sessionPtcModes,
     sessionPermissionTurnProbe,
     turnCapabilities,
@@ -973,6 +997,10 @@ export async function createRuntimeServices(
     sessionPermissionModes,
     sessionToolPolicy,
     sessionContextStrategies,
+    sessionAuxiliaryUsage,
+    onThinkerRawStreamReady: (reader) => {
+      thinkerRawStreamHolder.read = reader;
+    },
     sessionPtcModes,
     canvas,
     cron: owners.cron?.service,
@@ -1340,6 +1368,12 @@ interface RuntimeServiceOwnerInitializationInput
    * CliService createSession/sendMessage/set/get, and session deletion.
    */
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
+  /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
+  readonly sessionAuxiliaryUsage: SessionAuxiliaryUsageRegistry;
+  /** Binds Thinker's raw Worker stream reader for Advisor (`A4`) once AgentHost creates the manager. */
+  readonly onThinkerRawStreamReady?: (
+    reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
+  ) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
@@ -1687,6 +1721,10 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
+        sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
+        ...(input.onThinkerRawStreamReady
+          ? { onThinkerRawStreamReady: input.onThinkerRawStreamReady }
+          : {}),
         sessionPtcModes: input.sessionPtcModes,
         ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession
           ? {
@@ -1826,6 +1864,7 @@ async function initializeRuntimeTurnSystem(
         input.sessionPermissionModes.release(sessionId);
         input.sessionToolPolicy.release(sessionId);
         input.sessionContextStrategies.release(sessionId);
+        input.sessionAuxiliaryUsage.release(sessionId);
         input.sessionPtcModes.release(sessionId);
         sessionCacheWarming.disposeSession(sessionId);
         const browserAdapter = input.options.browserUse?.adapter as
@@ -2045,6 +2084,7 @@ async function initializeSessionApplications(
       }
     },
     conversationMutationPort: input.sessionSystem.conversationMutationState,
+    auxiliaryUsage: input.sessionAuxiliaryUsage,
     conversationMutationWorkflow: createProductionConversationMutationWorkflow({
       sessionFork: input.sessionSystem.fork,
       forkState: createForkState({
@@ -2068,6 +2108,7 @@ async function initializeSessionApplications(
       sessionPermissionModes: input.sessionPermissionModes,
       sessionToolPolicy: input.sessionToolPolicy,
       sessionPtcModes: input.sessionPtcModes,
+      sessionContextStrategies: input.sessionContextStrategies,
       worktree: input.options.forkWorktree ?? unavailableForkWorktree,
       attachmentRegistration:
         input.options.compatibility.attachmentRegistration,

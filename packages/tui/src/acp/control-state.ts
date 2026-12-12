@@ -1,8 +1,16 @@
 import type * as acp from '@agentclientprotocol/sdk';
 import {
+  ADVISOR_SESSION_MODES,
+  ADVISOR_STREAM_SOURCES,
   CONTEXT_STRATEGY_PRESETS,
   STAGE_TRACKING_MODES,
+  THINKER_COMPACTION_STRATEGIES,
+  WORKER_COMPACTION_STRATEGIES,
+  type AdvisorSessionMode,
+  type AdvisorStreamSource,
+  type ContextCompressionStrategyId,
   type ContextStrategyPreset,
+  type SessionContextStrategyPayload,
   type StageTrackingMode,
 } from '@mavis/protocol/local';
 
@@ -32,6 +40,22 @@ export const ACP_CONFIG_THINKING_EFFORT = 'thinkingEffort';
 export const ACP_CONFIG_CONTEXT_WINDOW = 'contextWindow';
 export const ACP_CONFIG_CONTEXT_MODE = 'contextMode';
 export const ACP_CONFIG_STAGES = 'stages';
+export const ACP_CONFIG_WORKER_COMPACTION = 'workerCompaction';
+export const ACP_CONFIG_THINKER_COMPACTION = 'thinkerCompaction';
+export const ACP_CONFIG_THINKER_MODEL = 'thinkerModel';
+export const ACP_CONFIG_THINKER_EFFORT = 'thinkerEffort';
+export const ACP_CONFIG_ADVISOR_MODE = 'advisorMode';
+export const ACP_CONFIG_ADVISOR_SOURCE = 'advisorSource';
+export const ACP_CONFIG_ADVISOR_MODEL = 'advisorModel';
+
+export const ACP_THINKER_EFFORT_LEVELS = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
 
 export interface TuiAcpModelInfo {
   readonly modelId: string;
@@ -57,10 +81,7 @@ export interface TuiAcpSessionControlStateOptions {
    * models come from the global roster and the reserved Session carries any buffered choice.
    */
   readonly persisted?: boolean;
-  readonly pendingStrategy?: {
-    readonly contextMode?: ContextStrategyPreset;
-    readonly stages?: StageTrackingMode;
-  };
+  readonly pendingStrategy?: SessionContextStrategyPayload;
 }
 
 export async function getTuiAcpSessionControlState(
@@ -148,10 +169,7 @@ export function configOptions(
   session: TuiSession,
   permissionMode: TuiPermissionMode | undefined,
   models: readonly TuiModel[],
-  strategy?: {
-    readonly contextMode?: ContextStrategyPreset;
-    readonly stages?: StageTrackingMode;
-  },
+  strategy?: SessionContextStrategyPayload,
   entries: readonly AcpModelCatalogEntry[] = buildAcpModelCatalogEntries(models),
 ): acp.SessionConfigOption[] {
   const options: acp.SessionConfigOption[] = [];
@@ -165,6 +183,13 @@ export function configOptions(
   if (windowOption) options.push(windowOption);
   options.push(contextModeOption(strategy?.contextMode));
   options.push(stagesOption(strategy?.stages));
+  options.push(workerCompactionOption(strategy?.workerCompaction, strategy?.contextMode));
+  options.push(thinkerCompactionOption(strategy?.thinkerCompaction));
+  options.push(thinkerModelOption(strategy?.thinkerModel, entries));
+  options.push(thinkerEffortOption(strategy?.thinkerEffort));
+  options.push(advisorModeOption(strategy?.advisorMode));
+  options.push(advisorSourceOption(strategy?.advisorSource));
+  options.push(advisorModelOption(strategy?.advisorModel, entries));
   return options;
 }
 
@@ -188,14 +213,42 @@ export function modelConfigValue(
 ): string {
   return formatAcpModelId(selection, includeVariant);
 }
+export interface AcpUsageMetaPayload {
+  readonly totals?: TuiSessionUsage['summary'];
+  readonly bySource?: TuiSessionUsage['bySource'];
+}
+
+export function buildAcpUsageMeta(
+  usage: TuiSessionUsage | undefined,
+): AcpUsageMetaPayload | undefined {
+  if (!usage) return undefined;
+  const totals = usage.totalWithBuiltins ?? usage.summary;
+  const bySource = usage.bySource;
+  const hasBySource = Boolean(bySource && bySource.length > 0);
+  const hasTotals =
+    totals !== undefined &&
+    ((totals.totalTokens ?? 0) > 0 ||
+      (totals.inputTokens ?? 0) > 0 ||
+      (totals.outputTokens ?? 0) > 0 ||
+      (totals.costUsd ?? 0) > 0 ||
+      (totals.turns ?? 0) > 0);
+  if (!hasBySource && !hasTotals) return undefined;
+  return {
+    ...(totals ? { totals } : {}),
+    ...(bySource ? { bySource } : {}),
+  };
+}
+
 export function usageUpdate(
   snapshot: Awaited<ReturnType<TuiAcpRuntime['getContextSnapshot']>>,
   usage: TuiSessionUsage,
 ): acp.UsageUpdate | undefined {
   const context = snapshot.contextUsage;
   if (!context || context.contextWindowTokens <= 0) return undefined;
-  const costUsd = usage.summary?.costUsd;
+  const costUsd = usage.totalWithBuiltins?.costUsd ?? usage.summary?.costUsd;
+  const usageMeta = buildAcpUsageMeta(usage);
   return {
+    // Strictly Worker's current context occupancy (never overwritten by Thinker/Advisor/Subagent).
     used: context.usedTokens,
     size: context.contextWindowTokens,
     ...(costUsd === undefined
@@ -206,6 +259,14 @@ export function usageUpdate(
             currency: 'USD',
           },
         }),
+    ...(usageMeta
+      ? {
+          _meta: {
+            'minimax-code/usage': usageMeta,
+            'ncode/usage': usageMeta,
+          },
+        }
+      : {}),
   };
 }
 
@@ -263,6 +324,178 @@ function stagesOption(
       { value: 'track', name: 'Track' },
       { value: 'steer', name: 'Steer' },
     ],
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function workerCompactionOption(
+  workerCompaction: ContextCompressionStrategyId | undefined,
+  contextMode: ContextStrategyPreset | undefined,
+): acp.SessionConfigOption {
+  const inferred =
+    contextMode === 'graph'
+      ? 'structured_graph'
+      : contextMode === 'fold'
+        ? 'structured_fold'
+        : 'wire_verbatim';
+  const current =
+    WORKER_COMPACTION_STRATEGIES.find((strategy) => strategy === workerCompaction) ?? inferred;
+  return {
+    type: 'select',
+    id: ACP_CONFIG_WORKER_COMPACTION,
+    name: 'Worker compaction',
+    description: 'Worker context compression strategy for this session',
+    currentValue: current,
+    options: [
+      { value: 'wire_verbatim', name: 'Wire Verbatim' },
+      { value: 'structured_graph', name: 'Structured Graph' },
+      { value: 'structured_fold', name: 'Structured Fold' },
+      { value: 'off', name: 'Off' },
+    ],
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function thinkerCompactionOption(
+  thinkerCompaction: ContextCompressionStrategyId | undefined,
+): acp.SessionConfigOption {
+  const current =
+    THINKER_COMPACTION_STRATEGIES.find((strategy) => strategy === thinkerCompaction) ??
+    'wire_verbatim';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_THINKER_COMPACTION,
+    name: 'Thinker compaction',
+    description: 'Companion Thinker self-compaction strategy for this session',
+    currentValue: current,
+    options: [
+      { value: 'wire_verbatim', name: 'Wire Verbatim' },
+      { value: 'hybrid_rollover', name: 'Hybrid Rollover' },
+      { value: 'off', name: 'Off' },
+    ],
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function uniqueBaseModelOptions(
+  entries: readonly AcpModelCatalogEntry[],
+): Array<{ value: string; name: string }> {
+  const seen = new Set<string>();
+  const options: Array<{ value: string; name: string }> = [];
+  for (const entry of entries) {
+    const ref = `${entry.model.providerId}/${entry.model.modelId}`;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    options.push({
+      value: ref,
+      name: entry.model.displayName?.trim() || ref,
+    });
+  }
+  return options;
+}
+
+function thinkerModelOption(
+  thinkerModel: string | undefined,
+  entries: readonly AcpModelCatalogEntry[],
+): acp.SessionConfigOption {
+  const normalized = thinkerModel?.trim();
+  const current = normalized && normalized.length > 0 ? normalized : 'same';
+  const modelOptions = uniqueBaseModelOptions(entries);
+  const options: Array<{ value: string; name: string }> = [
+    { value: 'same', name: 'Same as Worker' },
+    ...modelOptions,
+  ];
+  if (current !== 'same' && !options.some((opt) => opt.value === current)) {
+    options.push({ value: current, name: current });
+  }
+  return {
+    type: 'select',
+    id: ACP_CONFIG_THINKER_MODEL,
+    name: 'Thinker model',
+    description: 'Model used by the companion Thinker in this session',
+    currentValue: current,
+    options,
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function thinkerEffortOption(thinkerEffort: string | undefined): acp.SessionConfigOption {
+  const normalized = thinkerEffort?.trim().toLowerCase();
+  const current =
+    ACP_THINKER_EFFORT_LEVELS.find((level) => level === normalized) ?? 'xhigh';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_THINKER_EFFORT,
+    name: 'Thinker effort',
+    description: 'Reasoning effort used by the companion Thinker in this session',
+    currentValue: current,
+    options: ACP_THINKER_EFFORT_LEVELS.map((effort) => ({
+      value: effort,
+      name: labelEffort(effort),
+    })),
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function advisorModeOption(
+  advisorMode: AdvisorSessionMode | undefined,
+): acp.SessionConfigOption {
+  const current = ADVISOR_SESSION_MODES.find((mode) => mode === advisorMode) ?? 'off';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_ADVISOR_MODE,
+    name: 'Advisor mode',
+    description: 'Advisor consultation mode for this session: off, tool, or proactive',
+    currentValue: current,
+    options: [
+      { value: 'off', name: 'Off' },
+      { value: 'tool', name: 'Tool (on-demand)' },
+      { value: 'proactive', name: 'Proactive' },
+    ],
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function advisorSourceOption(
+  advisorSource: AdvisorStreamSource | undefined,
+): acp.SessionConfigOption {
+  const current = ADVISOR_STREAM_SOURCES.find((source) => source === advisorSource) ?? 'auto';
+  return {
+    type: 'select',
+    id: ACP_CONFIG_ADVISOR_SOURCE,
+    name: 'Advisor source',
+    description: 'Conversation stream inspected by the Advisor: auto, thinker_raw, or worker',
+    currentValue: current,
+    options: [
+      { value: 'auto', name: 'Auto' },
+      { value: 'thinker_raw', name: 'Thinker raw stream' },
+      { value: 'worker', name: 'Worker stream' },
+    ],
+    _meta: { 'minimax-code/scope': 'session' },
+  };
+}
+
+function advisorModelOption(
+  advisorModel: string | undefined,
+  entries: readonly AcpModelCatalogEntry[],
+): acp.SessionConfigOption {
+  const normalized = advisorModel?.trim();
+  const current = normalized && normalized.length > 0 ? normalized : 'off';
+  const modelOptions = uniqueBaseModelOptions(entries);
+  const options: Array<{ value: string; name: string }> = [
+    { value: 'off', name: 'Off' },
+    ...modelOptions,
+  ];
+  if (current !== 'off' && !options.some((opt) => opt.value === current)) {
+    options.push({ value: current, name: current });
+  }
+  return {
+    type: 'select',
+    id: ACP_CONFIG_ADVISOR_MODEL,
+    name: 'Advisor model',
+    description: 'Model used by the Advisor in this session, or off',
+    currentValue: current,
+    options,
     _meta: { 'minimax-code/scope': 'session' },
   };
 }

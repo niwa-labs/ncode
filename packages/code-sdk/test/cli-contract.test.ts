@@ -21,7 +21,7 @@ import {
   resolveTuiExecInvocation,
   type RawTuiExecOptions,
 } from '../../tui/src/headless/invocation.js';
-import { buildExecArgs } from '../src/args.js';
+import { buildExecArgs, validateThreadOptions } from '../src/args.js';
 import { errorForExit, errorForResult, NCODE_EXEC_EXIT_CODES } from '../src/errors.js';
 import { NcodeAbortError, NcodeRunError } from '../src/index.js';
 import { ItemAccumulator } from '../src/items.js';
@@ -237,5 +237,77 @@ describe('ncode exec contract', () => {
       ),
     ).rejects.toThrow(/timeout/u);
     await expect(parseWithCli(args, '{')).rejects.toThrow(/json/iu);
+  });
+
+  it('round-trips context, thinker, compaction, and advisor ThreadOptions through buildExecArgs and the CLI parser', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'workspace'));
+
+    const thread = {
+      cwd: join(dir, 'workspace'),
+      contextMode: 'graph' as const,
+      stages: 'steer' as const,
+      compaction: 'structured_graph' as const,
+      thinkerCompaction: 'hybrid_rollover' as const,
+      thinkerModel: 'anthropic/claude-opus-4-6',
+      thinkerEffort: 'high' as const,
+      advisor: 'openai/gpt-5',
+      advisorMode: 'proactive' as const,
+      advisorEffort: 'medium' as const,
+      advisorSource: 'thinker_raw' as const,
+      advisorEverySteps: 12,
+    };
+    validateThreadOptions(thread, false);
+
+    const args = buildExecArgs({
+      thread,
+      sessionId: null,
+      run: {},
+    });
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '--context-mode=graph',
+        '--stages=steer',
+        '--compaction=structured_graph',
+        '--thinker-compaction=hybrid_rollover',
+        '--thinker-model=anthropic/claude-opus-4-6',
+        '--thinker-effort=high',
+        '--advisor=openai/gpt-5',
+        '--advisor-mode=proactive',
+        '--advisor-effort=medium',
+        '--advisor-source=thinker_raw',
+        '--advisor-every-steps=12',
+      ]),
+    );
+
+    const invocation = await parseWithCli(args, JSON.stringify({ prompt: 'Inspect stack' }));
+    expect(invocation.contextStrategy).toBe('graph');
+    expect(invocation.stages).toBe('steer');
+    expect(invocation.contextStrategyPayload).toEqual({
+      contextMode: 'graph',
+      stages: 'steer',
+      workerCompaction: 'structured_graph',
+      thinkerCompaction: 'hybrid_rollover',
+      thinkerModel: 'anthropic/claude-opus-4-6',
+      thinkerEffort: 'high',
+      advisorModel: 'openai/gpt-5',
+      advisorMode: 'proactive',
+      advisorEffort: 'medium',
+      advisorSource: 'thinker_raw',
+      advisorEverySteps: 12,
+    });
+
+    expect(() =>
+      validateThreadOptions({ compaction: 'bogus' as never }, false),
+    ).toThrow(/compaction/u);
+    expect(() =>
+      validateThreadOptions({ thinkerCompaction: 'structured_graph' as never }, false),
+    ).toThrow(/thinkerCompaction/u);
+    expect(() =>
+      validateThreadOptions({ advisorSource: 'bad' as never }, false),
+    ).toThrow(/advisorSource/u);
+    expect(() => validateThreadOptions({ advisorEverySteps: 0 }, false)).toThrow(
+      /advisorEverySteps/u,
+    );
   });
 });

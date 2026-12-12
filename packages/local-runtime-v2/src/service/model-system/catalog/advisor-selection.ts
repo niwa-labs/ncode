@@ -1,4 +1,8 @@
-import { isAdvisorReleasedInConfig, resolveAdvisorSwitch } from '@mavis/config';
+import {
+  isAdvisorReleasedInConfig,
+  resolveAdvisorSwitch,
+  type AdvisorSource,
+} from '@mavis/config';
 import type { ConversationModelThinkingSelection } from '@mavis/conversation-contract';
 import { lookupLocalModelLimits } from '../../../infra/config/model-catalog.js';
 import type { LocalConversationRuntimeConfig } from '../contracts.js';
@@ -34,6 +38,8 @@ export interface ResolvedAdvisorModel {
   readonly maxOutputTokens: number;
   /** Proactive mode only: assistant steps between two reviews; the Turn then offers no tool. */
   readonly reviewEverySteps?: number;
+  /** Transcript stream fed into the advisor (`auto` | `worker` | `thinker_raw`). */
+  readonly source?: AdvisorSource;
 }
 
 /** A stored parameter an execution read set aside because the model no longer accepts it. */

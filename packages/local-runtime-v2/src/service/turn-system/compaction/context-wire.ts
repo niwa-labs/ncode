@@ -363,6 +363,12 @@ export interface ContextWireCompaction {
    * the goal without the summarizer that just failed its breaker threshold.
    */
   readonly deterministicSummary?: DeterministicSummaryProducer;
+  /**
+   * When returning `true` (e.g. per-session `workerCompaction: 'off'`), skip
+   * proactive background notifications and blocking trigger evaluations while
+   * keeping `runBlocking` operational for emergency overflow recovery and manual `/compact`.
+   */
+  readonly proactiveDisabled?: () => boolean;
 }
 
 /**
@@ -621,7 +627,9 @@ export class ContextWirePipeline {
     // awaits it before the next request — its `replaceMessages` decision is
     // what feeds the CUT window back into this pipeline (В1, fact 1: nothing
     // on the scheduler's own append path folds into the CURRENT turn here).
-    this.scheduler?.notify();
+    if (!this.compactionSeam?.proactiveDisabled?.()) {
+      this.scheduler?.notify();
+    }
     return this.service.manifest();
   }
 
@@ -651,10 +659,12 @@ export class ContextWirePipeline {
     const checkpointReplacement = seam?.checkpointReplacement;
     if (!scheduler || !checkpointReplacement) return undefined;
     return {
-      evaluate: () => scheduler.evaluate(),
+      evaluate: () =>
+        seam?.proactiveDisabled?.() ? { level: 'none', reasons: [] } : scheduler.evaluate(),
       ...(seam?.undeliveredCheckpoint
         ? {
             undeliveredCheckpoint: () => {
+              if (seam.proactiveDisabled?.()) return undefined;
               const checkpoint = seam.undeliveredCheckpoint!();
               // The same post-commit measure `runBlocking` attaches: the
               // window the triggers evaluate now, which the delivery makes

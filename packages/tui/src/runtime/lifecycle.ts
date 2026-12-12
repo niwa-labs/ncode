@@ -84,7 +84,12 @@ import { TuiDailyCheckinApplication } from '../checkin/application.js';
 import type { TuiPermissionMode } from '../application/permission-mode.js';
 import { TuiDailyCheckinHttpGateway } from '../checkin/http-gateway.js';
 import { createMcodeSharedAuthSession } from './auth-session.js';
-import type { McodeContextMode } from '@mavis/protocol/local';
+import type {
+  ContextStrategyPreset,
+  McodeContextMode,
+  SessionContextStrategyPayload,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 import { resolveTuiManagedBackendLane } from '../cli/environment.js';
 import {
   prepareTuiMcodeToolsIntegration,
@@ -136,8 +141,9 @@ export interface CreateTuiRuntimeOptions {
    */
   permissionModeScope?: 'profile' | 'process';
   contextMode?: McodeContextMode;
-  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
-  stages?: import('@mavis/protocol/local').StageTrackingMode;
+  contextStrategy?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
+  contextStrategyPayload?: SessionContextStrategyPayload;
   lane?: string;
   /**
    * Explicit `--profile <name>` (opus 2026-11-01, правка 4): reaches
@@ -879,6 +885,9 @@ export async function createTuiRuntime(
         ...(options.contextMode ? { contextMode: options.contextMode } : {}),
         ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
         ...(options.stages ? { stages: options.stages } : {}),
+        ...(options.contextStrategyPayload
+          ? { contextStrategyPayload: options.contextStrategyPayload }
+          : {}),
         ...(options.permissionModeScope === 'process'
           ? {
               writeProcessPermissionMode: async (mode: TuiPermissionMode) => {

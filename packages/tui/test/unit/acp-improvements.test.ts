@@ -594,6 +594,13 @@ describe('ACP improvements reproduction & regression suite', () => {
         'contextWindow',
         'contextMode',
         'stages',
+        'workerCompaction',
+        'thinkerCompaction',
+        'thinkerModel',
+        'thinkerEffort',
+        'advisorMode',
+        'advisorSource',
+        'advisorModel',
       ]);
       const ctxOpt = created.configOptions.find((o) => o.id === 'contextWindow');
       expect(ctxOpt).toEqual({

@@ -113,7 +113,10 @@ import {
 import type { TuiDailyCheckinOutcome } from "../checkin/application.js";
 import {
   LIGHTWEIGHT_SESSION_PURPOSE,
+  type ContextStrategyPreset,
   type McodeContextMode,
+  type SessionContextStrategyPayload,
+  type StageTrackingMode,
 } from "@mavis/protocol/local";
 
 export * from "./port.js";
@@ -152,8 +155,9 @@ export interface TuiRuntimeAdapterOptions {
   authLoginEpochGetter?: () => string | undefined;
   observability?: TuiObservability;
   contextMode?: McodeContextMode;
-  contextStrategy?: import('@mavis/protocol/local').ContextStrategyPreset;
-  stages?: import('@mavis/protocol/local').StageTrackingMode;
+  contextStrategy?: ContextStrategyPreset;
+  stages?: StageTrackingMode;
+  contextStrategyPayload?: SessionContextStrategyPayload;
   /** `--ptc` (`true`) or `--no-ptc` (`false`) overrode PTC for this process. */
   ptcLaunchOverride?: boolean;
   /**
@@ -219,8 +223,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly feedback: TuiRuntimeAdapterOptions["feedback"];
   private readonly dailyCheckin: TuiRuntimeAdapterOptions["dailyCheckin"];
   private readonly contextMode: McodeContextMode;
-  private readonly contextStrategy: import('@mavis/protocol/local').ContextStrategyPreset | undefined;
-  private readonly stages: import('@mavis/protocol/local').StageTrackingMode | undefined;
+  private readonly contextStrategy: ContextStrategyPreset | undefined;
+  private readonly stages: StageTrackingMode | undefined;
+  private readonly contextStrategyPayload: SessionContextStrategyPayload | undefined;
   private readonly ptcLaunchOverride: boolean;
   private ptcDefaultOverride: boolean | undefined;
   private readonly ptcSessionOverrides = new Map<string, boolean>();
@@ -242,8 +247,15 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.feedback = options.feedback;
     this.dailyCheckin = options.dailyCheckin;
     this.contextMode = options.contextMode ?? "standard";
-    this.contextStrategy = options.contextStrategy;
-    this.stages = options.stages;
+    this.contextStrategy = options.contextStrategy ?? options.contextStrategyPayload?.contextMode;
+    this.stages = options.stages ?? options.contextStrategyPayload?.stages;
+    const mergedStrategyPayload: SessionContextStrategyPayload = {
+      ...(options.contextStrategyPayload ?? {}),
+      ...(this.contextStrategy !== undefined ? { contextMode: this.contextStrategy } : {}),
+      ...(this.stages !== undefined ? { stages: this.stages } : {}),
+    };
+    this.contextStrategyPayload =
+      Object.keys(mergedStrategyPayload).length > 0 ? mergedStrategyPayload : undefined;
     this.ptcLaunchOverride = options.ptcLaunchOverride !== undefined;
     this.ptcDefaultOverride = options.ptcLaunchOverride;
     this.readSavedPtc = options.readSavedPtc;
@@ -289,16 +301,27 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     signal?: AbortSignal,
     options?: CliSendMessageOptions,
   ): AsyncGenerator<TuiStreamEvent> {
+    const mergedContextStrategy = mergeSessionContextStrategy(
+      this.contextStrategyPayload,
+      req.contextStrategy,
+    );
+    const effectiveContextMode =
+      req.contextMode ?? mergedContextStrategy?.contextMode ?? this.contextStrategy;
+    const effectiveStages = req.stages ?? mergedContextStrategy?.stages ?? this.stages;
     const effectiveReq =
-      (req.contextMode === undefined && this.contextStrategy !== undefined) ||
-      (req.stages === undefined && this.stages !== undefined)
+      (req.contextMode === undefined && effectiveContextMode !== undefined) ||
+      (req.stages === undefined && effectiveStages !== undefined) ||
+      (req.contextStrategy === undefined && mergedContextStrategy !== undefined)
         ? {
             ...req,
-            ...(req.contextMode === undefined && this.contextStrategy !== undefined
-              ? { contextMode: this.contextStrategy }
+            ...(req.contextMode === undefined && effectiveContextMode !== undefined
+              ? { contextMode: effectiveContextMode }
               : {}),
-            ...(req.stages === undefined && this.stages !== undefined
-              ? { stages: this.stages }
+            ...(req.stages === undefined && effectiveStages !== undefined
+              ? { stages: effectiveStages }
+              : {}),
+            ...(mergedContextStrategy !== undefined
+              ? { contextStrategy: mergedContextStrategy }
               : {}),
           }
         : req;
@@ -352,17 +375,21 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       const { mainSessionId } = await this.cliService.getBunnyRoot();
       return this.sessionAccess.getSession(mainSessionId);
     }
+    const mergedContextStrategy = mergeSessionContextStrategy(
+      this.contextStrategyPayload,
+      input.contextStrategy,
+    );
+    const effectiveContextMode =
+      input.contextMode ?? mergedContextStrategy?.contextMode ?? this.contextStrategy;
+    const effectiveStages = input.stages ?? mergedContextStrategy?.stages ?? this.stages;
     const sessionInput: CreateTuiSessionInput = {
       ...input,
       ...(this.contextMode === "lightweight" && !input.parentSessionId && !input.purpose
         ? { purpose: LIGHTWEIGHT_SESSION_PURPOSE }
         : {}),
-      ...(input.contextMode === undefined && this.contextStrategy !== undefined
-        ? { contextMode: this.contextStrategy }
-        : {}),
-      ...(input.stages === undefined && this.stages !== undefined
-        ? { stages: this.stages }
-        : {}),
+      ...(effectiveContextMode !== undefined ? { contextMode: effectiveContextMode } : {}),
+      ...(effectiveStages !== undefined ? { stages: effectiveStages } : {}),
+      ...(mergedContextStrategy !== undefined ? { contextStrategy: mergedContextStrategy } : {}),
     };
     const defaultModel = await this.productAccess
       .listModels()
@@ -761,15 +788,19 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   }
   setSessionContextStrategy(
     sessionId: string,
-    strategy: {
-      readonly contextMode?: import('@mavis/protocol/local').ContextStrategyPreset;
-      readonly stages?: import('@mavis/protocol/local').StageTrackingMode;
-    },
-  ) {
-    return this.cliService.setSessionContextStrategy(sessionId, strategy);
+    strategy: SessionContextStrategyPayload,
+  ): Promise<SessionContextStrategyPayload> {
+    return this.cliService.setSessionContextStrategy(
+      sessionId,
+      strategy as Parameters<CliService["setSessionContextStrategy"]>[1],
+    ) as Promise<SessionContextStrategyPayload>;
   }
-  getSessionContextStrategy(sessionId: string) {
-    return this.cliService.getSessionContextStrategy(sessionId);
+  getSessionContextStrategy(
+    sessionId: string,
+  ): Promise<SessionContextStrategyPayload | undefined> {
+    return this.cliService.getSessionContextStrategy(sessionId) as Promise<
+      SessionContextStrategyPayload | undefined
+    >;
   }
   bindSessionToolPolicy(
     sessionId: string,
@@ -1269,6 +1300,18 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   ): Promise<TuiDelegationStopReceipt> {
     return this.delegationAccess.stop(rootSessionId, options);
   }
+}
+
+function mergeSessionContextStrategy(
+  base: SessionContextStrategyPayload | undefined,
+  override: SessionContextStrategyPayload | undefined,
+): SessionContextStrategyPayload | undefined {
+  if (!base && !override) return undefined;
+  const merged: SessionContextStrategyPayload = {
+    ...(base ?? {}),
+    ...(override ?? {}),
+  };
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 export function createTuiQueueRequestId(): string {

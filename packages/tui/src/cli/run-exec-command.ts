@@ -149,6 +149,9 @@ export async function runTuiExecCommand(
         ...(invocation.contextMode ? { contextMode: invocation.contextMode } : {}),
         ...(invocation.contextStrategy ? { contextStrategy: invocation.contextStrategy } : {}),
         ...(invocation.stages ? { stages: invocation.stages } : {}),
+        ...(invocation.contextStrategyPayload
+          ? { contextStrategyPayload: invocation.contextStrategyPayload }
+          : {}),
         ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
         ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
         ...(hostInProcess ? { noDaemon: true } : {}),
@@ -171,6 +174,9 @@ export async function runTuiExecCommand(
         ...(invocation.model ? { model: invocation.model } : {}),
         ...(invocation.effort ? { effort: invocation.effort } : {}),
         ...(invocation.advisor ? { advisor: invocation.advisor } : {}),
+        ...(invocation.contextStrategyPayload
+          ? { contextStrategy: invocation.contextStrategyPayload }
+          : {}),
         ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
         continueSession: invocation.continueSession,
         permission: invocation.permission,

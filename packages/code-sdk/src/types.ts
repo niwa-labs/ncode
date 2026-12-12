@@ -187,6 +187,17 @@ export interface Turn {
 export type PermissionPolicy = 'smart' | 'full' | 'off';
 export type ContextMode = 'standard' | 'lightweight';
 export type PromptMode = 'tui' | 'coding' | 'work';
+export type ContextStrategyPreset = 'raw' | 'graph' | 'fold';
+export type StageTrackingMode = 'off' | 'track' | 'steer';
+export type WorkerCompactionStrategy =
+  | 'wire_verbatim'
+  | 'structured_graph'
+  | 'structured_fold'
+  | 'off';
+export type ThinkerCompactionStrategy = 'wire_verbatim' | 'hybrid_rollover' | 'off';
+export type StrategyEffortLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type AdvisorSessionMode = 'off' | 'tool' | 'proactive';
+export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw';
 
 export interface NcodeOptions {
   /** Explicit `ncode` executable or JS entry. Skips package and PATH lookup. */
@@ -216,6 +227,28 @@ export interface ThreadOptions {
   /** Context mode for a new Thread. `lightweight` cannot be used with `resumeThread`. */
   readonly mode?: ContextMode;
   readonly promptMode?: PromptMode;
+  /** Context compression strategy (`--context-mode`): `raw`, `graph`, or `fold`. */
+  readonly contextMode?: ContextStrategyPreset;
+  /** Companion stage progress & steering (`--stages`): `off`, `track`, or `steer`. */
+  readonly stages?: StageTrackingMode;
+  /** Worker context compaction strategy (`--compaction`). */
+  readonly compaction?: WorkerCompactionStrategy;
+  /** Companion Thinker self-compaction strategy (`--thinker-compaction`). */
+  readonly thinkerCompaction?: ThinkerCompactionStrategy;
+  /** Companion Thinker model (`--thinker-model`): `provider/model` or `same`. */
+  readonly thinkerModel?: string;
+  /** Companion Thinker reasoning effort (`--thinker-effort`). */
+  readonly thinkerEffort?: StrategyEffortLevel;
+  /** Session advisor model (`--advisor`): `provider/model` or `off`. */
+  readonly advisor?: string;
+  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, or `proactive`. */
+  readonly advisorMode?: AdvisorSessionMode;
+  /** Session advisor reasoning effort (`--advisor-effort`). */
+  readonly advisorEffort?: StrategyEffortLevel;
+  /** Stream inspected by the Advisor (`--advisor-source`): `auto`, `worker`, or `thinker_raw`. */
+  readonly advisorSource?: AdvisorStreamSource;
+  /** Proactive advisor review interval in assistant steps (`--advisor-every-steps`, 1..1000). */
+  readonly advisorEverySteps?: number;
   /** Replaces the main Agent identity prompt for each Turn. */
   readonly systemPrompt?: string;
   /** Appended after the main Agent identity prompt for each Turn. */

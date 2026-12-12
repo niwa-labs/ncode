@@ -51,6 +51,7 @@ import {
   QueueServiceError,
   type CoordinatorRoster,
   type SessionAgentDefinitionBackfillSkip,
+  type SessionAuxiliaryUsageRegistry,
   type SessionBackfillDiagnostics,
   type SessionSystemFactPorts,
   type SessionSystemOwner,
@@ -65,8 +66,10 @@ import {
   type GlobalInstructions,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
+  type SessionContextStrategyRegistry,
   type SessionPtcModeRegistry,
   type SystemPromptOverrides,
+  type ThinkerRawStreamSnapshot,
 } from '../../service/turn-system/index.js';
 import type { AgentSessionPorts } from '../agent/agent-application.js';
 import { createRuntimeAgentProduct } from '../agent/runtime-agent-product.js';
@@ -132,6 +135,9 @@ export interface RuntimeSessionCompositionInput {
   readonly sessionToolPolicy?: {
     get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
   };
+  readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
+  readonly sessionAuxiliaryUsage?: SessionAuxiliaryUsageRegistry;
+  readonly getThinkerRawStream?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
@@ -182,6 +188,26 @@ export function createProductionSessionComposition(
     logger: input.logger,
     nowMs: input.nowMs,
     ...(input.sessionToolPolicy ? { sessionToolPolicy: input.sessionToolPolicy } : {}),
+    ...(input.getThinkerRawStream ? { getThinkerRawStream: input.getThinkerRawStream } : {}),
+    ...(input.sessionAuxiliaryUsage
+      ? {
+          onAdvisorUsage: ({ sessionId, label, model, usage }) => {
+            const reasoning = Reflect.get(usage as unknown as object, 'reasoning');
+            input.sessionAuxiliaryUsage?.record({
+              sessionId,
+              source: 'advisor',
+              label,
+              model,
+              inputTokens: usage.input,
+              outputTokens: usage.output,
+              reasoningTokens: typeof reasoning === 'number' ? reasoning : 0,
+              cacheReadTokens: usage.cacheRead,
+              cacheWriteTokens: usage.cacheWrite,
+              costUsd: usage.cost?.total ?? 0,
+            });
+          },
+        }
+      : {}),
   });
   const modelSystem = initializeModelSystem({
     config: input.modelConfig,
@@ -210,6 +236,9 @@ export function createProductionSessionComposition(
       ptcStoreRequested: createPtcStoreDecision(product.preparation.configBuilder.config()),
     },
     modelResolver: modelSystem.resolver,
+    ...(input.sessionContextStrategies
+      ? { sessionContextStrategies: input.sessionContextStrategies }
+      : {}),
   });
   const bunnyStore = openBunnyStoreLazily({ dataDir: input.dataDir, nowMs: input.nowMs });
   const bunnyDb = bunnyStore.db;

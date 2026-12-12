@@ -30,9 +30,17 @@ export interface AdvisorConfig {
   mode?: AdvisorMode;
   /** Assistant steps between two proactive reviews; read only in `proactive` mode. */
   reviewEverySteps?: number;
+  /**
+   * Transcript stream fed into the advisor:
+   * - `auto` (default): use Thinker's raw chronological Worker transcript when available, else Worker messages.
+   * - `worker`: always use Worker's active (possibly compressed/rewritten) messages.
+   * - `thinker_raw`: prefer Thinker's raw chronological Worker transcript (falling back to Worker if absent).
+   */
+  source?: AdvisorSource;
 }
 
 export type AdvisorMode = 'tool' | 'proactive';
+export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
 export {
@@ -69,11 +77,16 @@ function parseAdvisorConfig(raw: unknown): AdvisorConfig {
     ...(isAdvisorReviewEverySteps(record.reviewEverySteps)
       ? { reviewEverySteps: record.reviewEverySteps }
       : {}),
+    ...(isAdvisorSource(record.source) ? { source: record.source } : {}),
   };
 }
 
 export function isAdvisorMode(value: unknown): value is AdvisorMode {
   return value === 'tool' || value === 'proactive';
+}
+
+export function isAdvisorSource(value: unknown): value is AdvisorSource {
+  return value === 'auto' || value === 'worker' || value === 'thinker_raw';
 }
 
 /**

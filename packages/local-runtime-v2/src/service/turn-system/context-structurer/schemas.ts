@@ -86,6 +86,67 @@ export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
   }),
 };
 
+/**
+ * Lab 2D Winner (`F3_unified_real_tc`): ONE stable companion system prompt paired with
+ * ONE stable 2-tool surface (`[patch_work_state, fold_turn]`) from Call 0 onward so KV-cache
+ * stays hot across planning, progress tracking, and per-turn folding with real tool-call pairs.
+ */
+export const UNIFIED_COMPANION_SYSTEM_PROMPT =
+  'You are the Companion Stage Planner & Context Structurer running alongside the Worker agent. ' +
+  'You always have TWO stable tools: `patch_work_state` and `fold_turn`.\n\n' +
+  '1. `patch_work_state`: Use for initial stage planning, incremental progress tracking, and turn-end stage finalization.\n' +
+  '   - If the user request is a greeting, casual chat, simple one-step lookup, or there is no material state change, call `patch_work_state` with `mode: "noop"` (and `stages: []` on initial planning if no plan is needed) — NEVER invent synthetic meta-stages such as "Respond to greeting" or "Await user instructions".\n' +
+  '   - When the request involves real work, call `patch_work_state` with `mode: "patch"`, decomposing strictly within the literal scope of the user request into sequential top-level `stages` with boolean child `steps`.\n' +
+  '   - CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion ONLY (0..100 in 5% increments; 0 for any unstarted `todo` stage, 100 when done) — NEVER cumulative progress across the whole plan.\n' +
+  '   - Maintain `out_of_scope` guardrails, `verified_facts`, `open_questions`, `do_not_repeat`, and optional `stage_transition` nudge when the Worker completes a stage or drifts out of scope.\n\n' +
+  '2. `fold_turn`: Use when asked to fold/compress a turn or work delta into a self-contained structured working-state block for Worker context rewriting.\n' +
+  '   - Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, test pass/fail counts, decisions/constraints, `do_not_repeat` dead ends, `open_next` actions, and `must_keep_steps` (2-3 step IDs whose raw output holds load-bearing code or errors needed next).\n' +
+  '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, and `stage_transition` alongside the folded block.\n' +
+  '   - Keep titles compact and in the same language as the user request.';
+
+export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
+  toolName: 'patch_work_state',
+  description:
+    'Initialize or update the working stage plan, per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), verified facts, open questions, do_not_repeat traps, out_of_scope guardrails, and optional stage_transition nudge — or return mode: "noop" when no plan or update is warranted.',
+  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object({
+    mode: Type.Union([Type.Literal('noop'), Type.Literal('patch')]),
+    request_summary: Type.Optional(Type.String()),
+    stages: Type.Optional(Type.Array(StageSchema)),
+    out_of_scope: Type.Optional(Type.Array(Type.String())),
+    stage_transition: Type.Optional(Type.String()),
+    verified_facts: Type.Optional(Type.Array(Type.String())),
+    open_questions: Type.Optional(Type.Array(Type.String())),
+    do_not_repeat: Type.Optional(Type.Array(Type.String())),
+  }),
+};
+
+export const UNIFIED_FOLD_TURN_SPEC: StructurerToolSpec = {
+  toolName: 'fold_turn',
+  description:
+    'Fold a turn or work delta into a self-contained per-turn structured working-state block preserving exact file paths, symbols, lines, verified facts, edits applied, decisions/constraints, do_not_repeat dead ends, open_next actions, and must_keep_steps.',
+  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object({
+    turn_index: Type.Number({
+      minimum: 1,
+      description: '1-based chronological user turn index covered by this folded block.',
+    }),
+    title: Type.String(),
+    status: StatusSchema,
+    goal: Type.String(),
+    verified_facts: Type.Array(Type.String()),
+    files_touched: Type.Array(Type.String()),
+    edits_applied: Type.Array(Type.String()),
+    decisions_and_constraints: Type.Array(Type.String()),
+    do_not_repeat: Type.Array(Type.String()),
+    open_next: Type.Array(Type.String()),
+    must_keep_steps: Type.Array(Type.String()),
+    stages: Type.Optional(Type.Array(StageSchema)),
+    out_of_scope: Type.Optional(Type.Array(Type.String())),
+    stage_transition: Type.Optional(Type.String()),
+  }),
+};
+
 const COMMON_GROUNDING_RULES =
   'Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, and test pass/fail counts. ' +
   'Double-check file attribution before citing line numbers; never invent unseen facts. ' +
@@ -885,12 +946,41 @@ const STAGE_STEP_KEYS = new Set(['id', 'title', 'done', 'blocked', 'note']);
 const STAGE_KEYS = new Set(['id', 'title', 'status', 'progress_pct', 'steps']);
 const INIT_STAGE_PLAN_KEYS = new Set(['request_summary', 'stages', 'out_of_scope']);
 const UPDATE_STAGE_PROGRESS_KEYS = new Set(['stages', 'out_of_scope', 'stage_transition']);
+const PATCH_WORK_STATE_KEYS = new Set([
+  'mode',
+  'request_summary',
+  'stages',
+  'out_of_scope',
+  'stage_transition',
+  'verified_facts',
+  'open_questions',
+  'do_not_repeat',
+]);
+const PATCH_WORK_STATE_MODES = new Set(['noop', 'patch']);
+const FOLD_TURN_KEYS = new Set([
+  'turn_index',
+  'title',
+  'status',
+  'goal',
+  'verified_facts',
+  'files_touched',
+  'edits_applied',
+  'decisions_and_constraints',
+  'do_not_repeat',
+  'open_next',
+  'must_keep_steps',
+  'stages',
+  'out_of_scope',
+  'stage_transition',
+]);
 
 function validateStageArray(
   rawStages: unknown,
   path: string,
   v: ValidationCollector,
+  opts: { readonly checkJsonLeak?: boolean } = {},
 ): Record<string, unknown>[] {
+  const checkJsonLeak = opts.checkJsonLeak ?? true;
   if (!Array.isArray(rawStages)) {
     v.add(path, 'array of stage objects', rawStages);
     return [];
@@ -901,8 +991,8 @@ function validateStageArray(
     const sObj = v.requireObject(rawStages[i], sPath);
     if (!sObj) continue;
     v.checkUnknownKeys(sObj, STAGE_KEYS, sPath);
-    const id = v.requireString(sObj.id, `${sPath}.id`);
-    const title = v.requireString(sObj.title, `${sPath}.title`);
+    const id = v.requireString(sObj.id, `${sPath}.id`, { checkJsonLeak });
+    const title = v.requireString(sObj.title, `${sPath}.title`, { checkJsonLeak });
     const status = v.requireStatus(sObj.status, `${sPath}.status`);
     const progressPct = v.requireNumberInRange(sObj.progress_pct, `${sPath}.progress_pct`, 0, 100);
     const steps: Record<string, unknown>[] = [];
@@ -914,11 +1004,11 @@ function validateStageArray(
         const cObj = v.requireObject(sObj.steps[j], cPath);
         if (!cObj) continue;
         v.checkUnknownKeys(cObj, STAGE_STEP_KEYS, cPath);
-        const cid = v.requireString(cObj.id, `${cPath}.id`);
-        const ctitle = v.requireString(cObj.title, `${cPath}.title`);
+        const cid = v.requireString(cObj.id, `${cPath}.id`, { checkJsonLeak });
+        const ctitle = v.requireString(cObj.title, `${cPath}.title`, { checkJsonLeak });
         const done = v.requireBoolean(cObj.done, `${cPath}.done`);
         const blocked = v.optionalBoolean(cObj.blocked, `${cPath}.blocked`);
-        const note = v.optionalString(cObj.note, `${cPath}.note`);
+        const note = v.optionalString(cObj.note, `${cPath}.note`, { checkJsonLeak });
         if (cid !== undefined && ctitle !== undefined && done !== undefined) {
           steps.push({
             id: cid,
@@ -1081,6 +1171,113 @@ export function validateAndNormalizeStructurerPayload(
     normalized = {
       stages,
       ...(outOfScope !== undefined ? { out_of_scope: outOfScope } : {}),
+      ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
+    };
+  } else if (toolName === UNIFIED_PATCH_WORK_STATE_SPEC.toolName) {
+    v.checkUnknownKeys(root, PATCH_WORK_STATE_KEYS, '$');
+    const mode = v.requireEnum(root.mode, '$.mode', PATCH_WORK_STATE_MODES);
+    const requestSummary = v.optionalString(root.request_summary, '$.request_summary', {
+      checkJsonLeak: false,
+    });
+    const stages =
+      root.stages !== undefined && root.stages !== null
+        ? validateStageArray(root.stages, '$.stages', v, { checkJsonLeak: false })
+        : undefined;
+    const outOfScope = v.optionalStringArray(root.out_of_scope, '$.out_of_scope', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition', {
+      checkJsonLeak: false,
+    });
+    const verifiedFacts = v.optionalStringArray(root.verified_facts, '$.verified_facts', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const openQuestions = v.optionalStringArray(root.open_questions, '$.open_questions', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const doNotRepeat = v.optionalStringArray(root.do_not_repeat, '$.do_not_repeat', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    normalized = {
+      ...(mode !== undefined ? { mode } : {}),
+      ...(requestSummary !== undefined ? { request_summary: requestSummary } : {}),
+      ...(stages !== undefined ? { stages } : {}),
+      ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
+      ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
+      ...(verifiedFacts !== undefined
+        ? { verified_facts: verifiedFacts.filter((s) => s.length > 0) }
+        : {}),
+      ...(openQuestions !== undefined
+        ? { open_questions: openQuestions.filter((s) => s.length > 0) }
+        : {}),
+      ...(doNotRepeat !== undefined
+        ? { do_not_repeat: doNotRepeat.filter((s) => s.length > 0) }
+        : {}),
+    };
+  } else if (toolName === UNIFIED_FOLD_TURN_SPEC.toolName) {
+    v.checkUnknownKeys(root, FOLD_TURN_KEYS, '$');
+    const turnIndexRaw = v.requireNumberInRange(root.turn_index, '$.turn_index', 1, 100_000);
+    const title = v.requireString(root.title, '$.title', { checkJsonLeak: false });
+    const status = v.requireStatus(root.status, '$.status');
+    const goal = v.requireString(root.goal, '$.goal', { nonEmpty: false, checkJsonLeak: false });
+    const verifiedFacts = v.requireStringArray(root.verified_facts, '$.verified_facts', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const filesTouched = v.requireStringArray(root.files_touched, '$.files_touched', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const editsApplied = v.requireStringArray(root.edits_applied, '$.edits_applied', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const decisionsAndConstraints = v.requireStringArray(
+      root.decisions_and_constraints,
+      '$.decisions_and_constraints',
+      { nonEmptyItems: false, checkJsonLeak: false },
+    );
+    const doNotRepeat = v.requireStringArray(root.do_not_repeat, '$.do_not_repeat', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const openNext = v.requireStringArray(root.open_next, '$.open_next', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const stages =
+      root.stages !== undefined && root.stages !== null
+        ? validateStageArray(root.stages, '$.stages', v, { checkJsonLeak: false })
+        : undefined;
+    const outOfScope = v.optionalStringArray(root.out_of_scope, '$.out_of_scope', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition', {
+      checkJsonLeak: false,
+    });
+    normalized = {
+      turn_index: turnIndexRaw !== undefined ? Math.max(1, Math.floor(turnIndexRaw)) : 1,
+      title: title ?? '',
+      status: status ?? 'in_progress',
+      goal: goal ?? '',
+      verified_facts: (verifiedFacts ?? []).filter((s) => s.length > 0),
+      files_touched: (filesTouched ?? []).filter((s) => s.length > 0),
+      edits_applied: (editsApplied ?? []).filter((s) => s.length > 0),
+      decisions_and_constraints: (decisionsAndConstraints ?? []).filter((s) => s.length > 0),
+      do_not_repeat: (doNotRepeat ?? []).filter((s) => s.length > 0),
+      open_next: (openNext ?? []).filter((s) => s.length > 0),
+      must_keep_steps: (mustKeepSteps ?? []).filter((s) => s.length > 0),
+      ...(stages !== undefined ? { stages } : {}),
+      ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
       ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
     };
   } else if (toolName === STRUCTURER_TOPOLOGY_SPECS.flat_list.toolName) {

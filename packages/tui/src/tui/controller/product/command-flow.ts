@@ -1690,7 +1690,7 @@ export class TuiCommandFlow {
       },
       logout: () => this.runAuthCommand('logout'),
       doctor: async () => this.options.featureFlow.showConfigurationInspection(false),
-      context: async () => this.options.activeRunFlow.showContext(),
+      context: async ({ args }) => this.options.activeRunFlow.showContext(args),
       stages: async () => this.options.activeRunFlow.showStages(),
       steer: async ({ raw }) => {
         if (this.options.interactionFlow.hasPending()) {

@@ -199,3 +199,29 @@ export {
 } from './scheduler-failures.js';
 
 export type { ReadyCompaction, ReadyCompactionStore, CompactionProgressStage } from './scheduler.js';
+export {
+  BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
+  CONTEXT_COMPRESSION_ROLES,
+  CONTEXT_COMPRESSION_STRATEGIES,
+  DEFAULT_CONTEXT_COMPRESSION_POLICY,
+  THINKER_COMPRESSION_STRATEGIES,
+  WORKER_COMPRESSION_STRATEGIES,
+  createContextCompressorRegistry,
+  createOffContextCompressor,
+  evaluateAdaptiveCompressionTrigger,
+  isContextCompressionStrategyId,
+  parseContextCompressionStrategyId,
+} from './strategy.js';
+export type {
+  ContextCompressionPolicy,
+  ContextCompressionResult,
+  ContextCompressionRole,
+  ContextCompressionStrategyId,
+  ContextCompressionTriggerInput,
+  ContextCompressionTriggerResult,
+  ContextCompressor,
+  ContextCompressorDescriptor,
+  ContextCompressorRegistry,
+  ThinkerCompressionStrategyId,
+  WorkerCompressionStrategyId,
+} from './strategy.js';

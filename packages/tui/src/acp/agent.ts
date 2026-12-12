@@ -1,3 +1,4 @@
+import { isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
 import { subscriptionWaitText } from '@mavis/shared/llm-retry-event';
 import { compactionProgressText } from '@mavis/shared/global-events';
 import type { MavisRegion } from '@mavis/config';
@@ -38,18 +39,34 @@ import {
   TUI_ACP_AVAILABLE_COMMANDS,
 } from './commands.js';
 import {
+  ADVISOR_SESSION_MODES,
+  ADVISOR_STREAM_SOURCES,
   CONTEXT_STRATEGY_PRESETS,
   STAGE_TRACKING_MODES,
+  THINKER_COMPACTION_STRATEGIES,
+  WORKER_COMPACTION_STRATEGIES,
+  type AdvisorSessionMode,
+  type AdvisorStreamSource,
+  type ContextCompressionStrategyId,
   type ContextStrategyPreset,
+  type SessionContextStrategyPayload,
   type StageTrackingMode,
 } from '@mavis/protocol/local';
 import {
+  ACP_CONFIG_ADVISOR_MODE,
+  ACP_CONFIG_ADVISOR_MODEL,
+  ACP_CONFIG_ADVISOR_SOURCE,
   ACP_CONFIG_CONTEXT_MODE,
   ACP_CONFIG_MODEL,
   ACP_CONFIG_PERMISSION_MODE,
   ACP_CONFIG_STAGES,
+  ACP_CONFIG_THINKER_COMPACTION,
+  ACP_CONFIG_THINKER_EFFORT,
+  ACP_CONFIG_THINKER_MODEL,
+  ACP_CONFIG_WORKER_COMPACTION,
   ACP_MODE_DEFAULT,
   ACP_MODE_PLAN,
+  ACP_THINKER_EFFORT_LEVELS,
   getTuiAcpSessionControlState,
   usageUpdate,
   type TuiAcpSessionControlState,
@@ -156,6 +173,37 @@ const ACP_PERMISSION_MODE_VALUES: readonly TuiSessionPermissionMode[] = [
 ];
 const ACP_CONTEXT_MODE_META_KEYS = ['minimax-code/contextMode', 'ncode/contextMode'] as const;
 const ACP_STAGES_META_KEYS = ['minimax-code/stages', 'ncode/stages'] as const;
+const ACP_WORKER_COMPACTION_META_KEYS = [
+  'minimax-code/workerCompaction',
+  'ncode/workerCompaction',
+] as const;
+const ACP_THINKER_COMPACTION_META_KEYS = [
+  'minimax-code/thinkerCompaction',
+  'ncode/thinkerCompaction',
+] as const;
+const ACP_THINKER_MODEL_META_KEYS = [
+  'minimax-code/thinkerModel',
+  'ncode/thinkerModel',
+] as const;
+const ACP_THINKER_EFFORT_META_KEYS = [
+  'minimax-code/thinkerEffort',
+  'ncode/thinkerEffort',
+] as const;
+const ACP_ADVISOR_MODE_META_KEYS = ['minimax-code/advisorMode', 'ncode/advisorMode'] as const;
+const ACP_ADVISOR_MODEL_META_KEYS = ['minimax-code/advisorModel', 'ncode/advisorModel'] as const;
+const ACP_ADVISOR_EFFORT_META_KEYS = [
+  'minimax-code/advisorEffort',
+  'ncode/advisorEffort',
+] as const;
+const ACP_ADVISOR_SOURCE_META_KEYS = [
+  'minimax-code/advisorSource',
+  'ncode/advisorSource',
+] as const;
+const ACP_ADVISOR_EVERY_STEPS_META_KEYS = [
+  'minimax-code/advisorEverySteps',
+  'ncode/advisorEverySteps',
+] as const;
+const ACP_CLOSE_USAGE_FLUSH_TIMEOUT_MS = 250;
 const acpLog = createLogger('mcode:acp');
 const AVAILABLE_COMMANDS_RETRY_DELAY_MS = 100;
 const ACP_HISTORY_PAGE_SIZE = 100;
@@ -179,8 +227,7 @@ const DEFAULT_PROMPT_ADMISSION_POLL_INTERVAL_MS = 25;
 const DEFAULT_PROMPT_ADMISSION_MAX_POLL_INTERVAL_MS = 1_000;
 
 interface AcpPendingSession extends PendingRuntimeSession {
-  contextMode?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
+  contextStrategy?: SessionContextStrategyPayload;
 }
 
 interface AcpSession {
@@ -321,6 +368,8 @@ export interface CreateTuiAcpAgentOptions {
    * with {@link takeAcpAuthApiKeyFromEnvironment} before the Runtime started.
    */
   readonly authApiKey?: string;
+  /** Default per-session context/thinker/compaction/advisor strategy configured by CLI flags. */
+  readonly defaultContextStrategy?: SessionContextStrategyPayload;
 }
 
 export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentApp {
@@ -1001,6 +1050,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           settled: provisionalSettled,
         });
         assertLifecycleActive(context.signal);
+        const initialContextStrategy = mergeContextStrategy(
+          options.defaultContextStrategy,
+          contextStrategyRequest,
+        );
         attachment = {
           session,
           mcpServers,
@@ -1008,20 +1061,12 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           attachmentController: new AbortController(),
           pending: {
             workspaceDir: params.cwd,
-            ...(contextStrategyRequest.contextMode !== undefined
-              ? { contextMode: contextStrategyRequest.contextMode }
-              : {}),
-            ...(contextStrategyRequest.stages !== undefined
-              ? { stages: contextStrategyRequest.stages }
-              : {}),
+            ...(initialContextStrategy ? { contextStrategy: initialContextStrategy } : {}),
           },
         };
         const control = await getTuiAcpSessionControlState(runtime, session, {
           persisted: false,
-          ...(contextStrategyRequest.contextMode !== undefined ||
-          contextStrategyRequest.stages !== undefined
-            ? { pendingStrategy: contextStrategyRequest }
-            : {}),
+          ...(initialContextStrategy ? { pendingStrategy: initialContextStrategy } : {}),
         });
         assertLifecycleActive(context.signal);
         if (sessions.has(session.sessionId)) {
@@ -1364,10 +1409,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               'load-explicit',
               mapClientMcpServers(context.params.mcpServers ?? []).map((server) => server.name),
             );
-            if (
-              contextStrategyRequest.contextMode !== undefined ||
-              contextStrategyRequest.stages !== undefined
-            ) {
+            if (hasStrategyEntries(contextStrategyRequest)) {
               await runtime.setSessionContextStrategy?.(
                 runtimeSessionId,
                 contextStrategyRequest,
@@ -1467,10 +1509,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               'load-explicit',
               mapClientMcpServers(context.params.mcpServers ?? []).map((server) => server.name),
             );
-            if (
-              contextStrategyRequest.contextMode !== undefined ||
-              contextStrategyRequest.stages !== undefined
-            ) {
+            if (hasStrategyEntries(contextStrategyRequest)) {
               await runtime.setSessionContextStrategy?.(
                 runtimeSessionId,
                 contextStrategyRequest,
@@ -1521,6 +1560,14 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
       void runSessionMcpMutation(params.sessionId, async () => {
         await runtime.clearSessionMcpServers(active.session.sessionId);
       }).catch(() => undefined);
+      // Best-effort final usage_update (including full multi-agent _meta breakdown) before close.
+      await notifyFinalUsageUpdateOnClose(
+        runtime,
+        client,
+        params.sessionId,
+        active.session.sessionId,
+        () => !sessions.has(params.sessionId),
+      );
     }
     return {};
   });
@@ -1583,20 +1630,12 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   ): Promise<TuiAcpSessionControlState> => {
     if (!active.pending) active.session = await runtime.getSession(active.session.sessionId);
     assertLifecycleActive(signal);
-    const pendingStrategy = active.pending
-      ? {
-          ...(active.pending.contextMode !== undefined
-            ? { contextMode: active.pending.contextMode }
-            : {}),
-          ...(active.pending.stages !== undefined ? { stages: active.pending.stages } : {}),
-        }
+    const pendingStrategy = hasStrategyEntries(active.pending?.contextStrategy)
+      ? active.pending?.contextStrategy
       : undefined;
     const control = await getTuiAcpSessionControlState(runtime, active.session, {
       persisted: !active.pending,
-      ...(pendingStrategy &&
-      (pendingStrategy.contextMode !== undefined || pendingStrategy.stages !== undefined)
-        ? { pendingStrategy }
-        : {}),
+      ...(pendingStrategy ? { pendingStrategy } : {}),
     });
     assertLifecycleActive(signal);
     if (notifyUpdate) {
@@ -1687,39 +1726,18 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           mutateAcpSessionContextWindow({ runtime, active, rawValue: params.value as string, assertActive }),
         );
         assertLifecycleActive(signal);
-      } else if (params.configId === ACP_CONFIG_CONTEXT_MODE) {
-        const contextMode = parseAcpContextModeValue(params.value);
-        if (!contextMode) {
-          throw acp.RequestError.invalidParams(
-            { allowed: [...CONTEXT_STRATEGY_PRESETS] },
-            `Invalid ${ACP_CONFIG_CONTEXT_MODE}: ${params.value}`,
-          );
-        }
+      } else if (isAcpContextStrategyConfigId(params.configId)) {
+        const patch = parseAcpContextStrategyConfigPatch(params.configId, params.value);
         await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
           assertLifecycleActive(signal);
           assertLifecycleActive(mutationSignal);
           if (active.pending) {
-            active.pending.contextMode = contextMode;
+            active.pending.contextStrategy = mergeContextStrategy(
+              active.pending.contextStrategy,
+              patch,
+            );
           } else {
-            await runtime.setSessionContextStrategy?.(active.session.sessionId, { contextMode });
-          }
-        });
-        assertLifecycleActive(signal);
-      } else if (params.configId === ACP_CONFIG_STAGES) {
-        const stages = parseAcpStagesValue(params.value);
-        if (!stages) {
-          throw acp.RequestError.invalidParams(
-            { allowed: [...STAGE_TRACKING_MODES] },
-            `Invalid ${ACP_CONFIG_STAGES}: ${params.value}`,
-          );
-        }
-        await runSessionConfigMutation(params.sessionId, async (mutationSignal) => {
-          assertLifecycleActive(signal);
-          assertLifecycleActive(mutationSignal);
-          if (active.pending) {
-            active.pending.stages = stages;
-          } else {
-            await runtime.setSessionContextStrategy?.(active.session.sessionId, { stages });
+            await runtime.setSessionContextStrategy?.(active.session.sessionId, patch);
           }
         });
         assertLifecycleActive(signal);
@@ -1782,18 +1800,15 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           );
         }
         if (active.pending) {
-          if (contextStrategyRequest.contextMode !== undefined) {
-            active.pending.contextMode = contextStrategyRequest.contextMode;
-          }
-          if (contextStrategyRequest.stages !== undefined) {
-            active.pending.stages = contextStrategyRequest.stages;
+          if (hasStrategyEntries(contextStrategyRequest)) {
+            active.pending.contextStrategy = mergeContextStrategy(
+              active.pending.contextStrategy,
+              contextStrategyRequest,
+            );
           }
           await materializeSession(active);
           if (isCancelled()) return { cancelled: true as const };
-        } else if (
-          contextStrategyRequest.contextMode !== undefined ||
-          contextStrategyRequest.stages !== undefined
-        ) {
+        } else if (hasStrategyEntries(contextStrategyRequest)) {
           await runtime.setSessionContextStrategy?.(
             active.session.sessionId,
             contextStrategyRequest,
@@ -2459,6 +2474,9 @@ async function notifyPermissionConfigUpdates(
         if (sessions.get(sessionId) !== attached) return;
         const control = await getTuiAcpSessionControlState(runtime, attached.session, {
           persisted: !attached.pending,
+          ...(hasStrategyEntries(attached.pending?.contextStrategy)
+            ? { pendingStrategy: attached.pending?.contextStrategy }
+            : {}),
         });
         if (sessions.get(sessionId) !== attached) return;
         await client.notify(acp.methods.client.session.update, {
@@ -2532,6 +2550,29 @@ async function notifyUsageUpdate(
     sessionId: acpSessionId,
     update: { sessionUpdate: 'usage_update', ...update },
   });
+}
+
+async function notifyFinalUsageUpdateOnClose(
+  runtime: TuiAcpRuntime,
+  client: acp.AgentContext,
+  acpSessionId: string,
+  runtimeSessionId: string,
+  canNotify: () => boolean,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      notifyUsageUpdate(runtime, client, acpSessionId, runtimeSessionId, canNotify),
+      new Promise<void>((done) => {
+        timer = setTimeout(done, ACP_CLOSE_USAGE_FLUSH_TIMEOUT_MS);
+        timer.unref();
+      }),
+    ]);
+  } catch {
+    // Best-effort final usage emission must never block or fail session/close.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function resolveAttachedRuntimeSession(
@@ -2639,6 +2680,23 @@ function assertAcpPermissionModeMetaValid(
   );
 }
 
+function hasStrategyEntries(
+  strategy: SessionContextStrategyPayload | undefined,
+): strategy is SessionContextStrategyPayload {
+  return strategy !== undefined && Object.values(strategy).some((value) => value !== undefined);
+}
+
+function mergeContextStrategy(
+  base: SessionContextStrategyPayload | undefined,
+  override: SessionContextStrategyPayload | undefined,
+): SessionContextStrategyPayload | undefined {
+  if (!hasStrategyEntries(base) && !hasStrategyEntries(override)) return undefined;
+  return {
+    ...base,
+    ...override,
+  };
+}
+
 function parseAcpContextModeValue(raw: unknown): ContextStrategyPreset | undefined {
   return typeof raw === 'string'
     ? CONTEXT_STRATEGY_PRESETS.find((candidate) => candidate === raw)
@@ -2649,6 +2707,151 @@ function parseAcpStagesValue(raw: unknown): StageTrackingMode | undefined {
   return typeof raw === 'string'
     ? STAGE_TRACKING_MODES.find((candidate) => candidate === raw)
     : undefined;
+}
+
+function parseAcpWorkerCompactionValue(raw: unknown): ContextCompressionStrategyId | undefined {
+  return typeof raw === 'string'
+    ? WORKER_COMPACTION_STRATEGIES.find((candidate) => candidate === raw)
+    : undefined;
+}
+
+function parseAcpThinkerCompactionValue(raw: unknown): ContextCompressionStrategyId | undefined {
+  return typeof raw === 'string'
+    ? THINKER_COMPACTION_STRATEGIES.find((candidate) => candidate === raw)
+    : undefined;
+}
+
+function parseAcpEffortValue(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return ACP_THINKER_EFFORT_LEVELS.find((candidate) => candidate === normalized);
+}
+
+function parseAcpAdvisorModeValue(raw: unknown): AdvisorSessionMode | undefined {
+  return typeof raw === 'string'
+    ? ADVISOR_SESSION_MODES.find((candidate) => candidate === raw)
+    : undefined;
+}
+
+function parseAcpAdvisorSourceValue(raw: unknown): AdvisorStreamSource | undefined {
+  return typeof raw === 'string'
+    ? ADVISOR_STREAM_SOURCES.find((candidate) => candidate === raw)
+    : undefined;
+}
+
+function parseAcpModelRefValue(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function isAcpContextStrategyConfigId(configId: string): boolean {
+  return (
+    configId === ACP_CONFIG_CONTEXT_MODE ||
+    configId === ACP_CONFIG_STAGES ||
+    configId === ACP_CONFIG_WORKER_COMPACTION ||
+    configId === ACP_CONFIG_THINKER_COMPACTION ||
+    configId === ACP_CONFIG_THINKER_MODEL ||
+    configId === ACP_CONFIG_THINKER_EFFORT ||
+    configId === ACP_CONFIG_ADVISOR_MODE ||
+    configId === ACP_CONFIG_ADVISOR_SOURCE ||
+    configId === ACP_CONFIG_ADVISOR_MODEL
+  );
+}
+
+function parseAcpContextStrategyConfigPatch(
+  configId: string,
+  value: string,
+): SessionContextStrategyPayload {
+  if (configId === ACP_CONFIG_CONTEXT_MODE) {
+    const contextMode = parseAcpContextModeValue(value);
+    if (!contextMode) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...CONTEXT_STRATEGY_PRESETS] },
+        `Invalid ${ACP_CONFIG_CONTEXT_MODE}: ${value}`,
+      );
+    }
+    return { contextMode };
+  }
+  if (configId === ACP_CONFIG_STAGES) {
+    const stages = parseAcpStagesValue(value);
+    if (!stages) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...STAGE_TRACKING_MODES] },
+        `Invalid ${ACP_CONFIG_STAGES}: ${value}`,
+      );
+    }
+    return { stages };
+  }
+  if (configId === ACP_CONFIG_WORKER_COMPACTION) {
+    const workerCompaction = parseAcpWorkerCompactionValue(value);
+    if (!workerCompaction) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...WORKER_COMPACTION_STRATEGIES] },
+        `Invalid ${ACP_CONFIG_WORKER_COMPACTION}: ${value}`,
+      );
+    }
+    return { workerCompaction };
+  }
+  if (configId === ACP_CONFIG_THINKER_COMPACTION) {
+    const thinkerCompaction = parseAcpThinkerCompactionValue(value);
+    if (!thinkerCompaction) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...THINKER_COMPACTION_STRATEGIES] },
+        `Invalid ${ACP_CONFIG_THINKER_COMPACTION}: ${value}`,
+      );
+    }
+    return { thinkerCompaction };
+  }
+  if (configId === ACP_CONFIG_THINKER_MODEL) {
+    const thinkerModel = parseAcpModelRefValue(value);
+    if (!thinkerModel) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `Invalid ${ACP_CONFIG_THINKER_MODEL}: ${value}`,
+      );
+    }
+    return { thinkerModel };
+  }
+  if (configId === ACP_CONFIG_THINKER_EFFORT) {
+    const thinkerEffort = parseAcpEffortValue(value);
+    if (!thinkerEffort) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ACP_THINKER_EFFORT_LEVELS] },
+        `Invalid ${ACP_CONFIG_THINKER_EFFORT}: ${value}`,
+      );
+    }
+    return { thinkerEffort };
+  }
+  if (configId === ACP_CONFIG_ADVISOR_MODE) {
+    const advisorMode = parseAcpAdvisorModeValue(value);
+    if (!advisorMode) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ADVISOR_SESSION_MODES] },
+        `Invalid ${ACP_CONFIG_ADVISOR_MODE}: ${value}`,
+      );
+    }
+    return { advisorMode };
+  }
+  if (configId === ACP_CONFIG_ADVISOR_SOURCE) {
+    const advisorSource = parseAcpAdvisorSourceValue(value);
+    if (!advisorSource) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ADVISOR_STREAM_SOURCES] },
+        `Invalid ${ACP_CONFIG_ADVISOR_SOURCE}: ${value}`,
+      );
+    }
+    return { advisorSource };
+  }
+  const advisorModel = parseAcpModelRefValue(value);
+  if (!advisorModel) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      `Invalid ${ACP_CONFIG_ADVISOR_MODEL}: ${value}`,
+    );
+  }
+  return { advisorModel };
 }
 
 function readFirstMetaValue(
@@ -2665,37 +2868,154 @@ function readFirstMetaValue(
   return undefined;
 }
 
-/** `_meta["minimax-code/contextMode"]` / `ncode/contextMode` and `stages`. */
-function parseAcpContextStrategyMeta(meta: unknown): {
-  readonly contextMode?: ContextStrategyPreset;
-  readonly stages?: StageTrackingMode;
-} {
+/** Parses all per-session context/thinker/compaction/advisor `_meta` keys (`minimax-code/*` and `ncode/*`). */
+function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPayload {
+  const result: {
+    contextMode?: ContextStrategyPreset;
+    stages?: StageTrackingMode;
+    workerCompaction?: ContextCompressionStrategyId;
+    thinkerCompaction?: ContextCompressionStrategyId;
+    thinkerModel?: string;
+    thinkerEffort?: string;
+    advisorMode?: AdvisorSessionMode;
+    advisorModel?: string;
+    advisorEffort?: string;
+    advisorSource?: AdvisorStreamSource;
+    advisorEverySteps?: number;
+  } = {};
+
   const modeEntry = readFirstMetaValue(meta, ACP_CONTEXT_MODE_META_KEYS);
-  let contextMode: ContextStrategyPreset | undefined;
   if (modeEntry !== undefined) {
-    contextMode = parseAcpContextModeValue(modeEntry.value);
+    const contextMode = parseAcpContextModeValue(modeEntry.value);
     if (!contextMode) {
       throw acp.RequestError.invalidParams(
         { allowed: [...CONTEXT_STRATEGY_PRESETS] },
         `invalid ${modeEntry.key} (expected graph, fold, or raw)`,
       );
     }
+    result.contextMode = contextMode;
   }
+
   const stagesEntry = readFirstMetaValue(meta, ACP_STAGES_META_KEYS);
-  let stages: StageTrackingMode | undefined;
   if (stagesEntry !== undefined) {
-    stages = parseAcpStagesValue(stagesEntry.value);
+    const stages = parseAcpStagesValue(stagesEntry.value);
     if (!stages) {
       throw acp.RequestError.invalidParams(
         { allowed: [...STAGE_TRACKING_MODES] },
         `invalid ${stagesEntry.key} (expected steer, track, or off)`,
       );
     }
+    result.stages = stages;
   }
-  return {
-    ...(contextMode !== undefined ? { contextMode } : {}),
-    ...(stages !== undefined ? { stages } : {}),
-  };
+
+  const workerCompactionEntry = readFirstMetaValue(meta, ACP_WORKER_COMPACTION_META_KEYS);
+  if (workerCompactionEntry !== undefined) {
+    const workerCompaction = parseAcpWorkerCompactionValue(workerCompactionEntry.value);
+    if (!workerCompaction) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...WORKER_COMPACTION_STRATEGIES] },
+        `invalid ${workerCompactionEntry.key} (expected ${WORKER_COMPACTION_STRATEGIES.join(', ')})`,
+      );
+    }
+    result.workerCompaction = workerCompaction;
+  }
+
+  const thinkerCompactionEntry = readFirstMetaValue(meta, ACP_THINKER_COMPACTION_META_KEYS);
+  if (thinkerCompactionEntry !== undefined) {
+    const thinkerCompaction = parseAcpThinkerCompactionValue(thinkerCompactionEntry.value);
+    if (!thinkerCompaction) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...THINKER_COMPACTION_STRATEGIES] },
+        `invalid ${thinkerCompactionEntry.key} (expected ${THINKER_COMPACTION_STRATEGIES.join(', ')})`,
+      );
+    }
+    result.thinkerCompaction = thinkerCompaction;
+  }
+
+  const thinkerModelEntry = readFirstMetaValue(meta, ACP_THINKER_MODEL_META_KEYS);
+  if (thinkerModelEntry !== undefined) {
+    const thinkerModel = parseAcpModelRefValue(thinkerModelEntry.value);
+    if (!thinkerModel) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `invalid ${thinkerModelEntry.key} (expected provider/model or same)`,
+      );
+    }
+    result.thinkerModel = thinkerModel;
+  }
+
+  const thinkerEffortEntry = readFirstMetaValue(meta, ACP_THINKER_EFFORT_META_KEYS);
+  if (thinkerEffortEntry !== undefined) {
+    const thinkerEffort = parseAcpEffortValue(thinkerEffortEntry.value);
+    if (!thinkerEffort) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ACP_THINKER_EFFORT_LEVELS] },
+        `invalid ${thinkerEffortEntry.key} (expected ${ACP_THINKER_EFFORT_LEVELS.join(', ')})`,
+      );
+    }
+    result.thinkerEffort = thinkerEffort;
+  }
+
+  const advisorModeEntry = readFirstMetaValue(meta, ACP_ADVISOR_MODE_META_KEYS);
+  if (advisorModeEntry !== undefined) {
+    const advisorMode = parseAcpAdvisorModeValue(advisorModeEntry.value);
+    if (!advisorMode) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ADVISOR_SESSION_MODES] },
+        `invalid ${advisorModeEntry.key} (expected ${ADVISOR_SESSION_MODES.join(', ')})`,
+      );
+    }
+    result.advisorMode = advisorMode;
+  }
+
+  const advisorModelEntry = readFirstMetaValue(meta, ACP_ADVISOR_MODEL_META_KEYS);
+  if (advisorModelEntry !== undefined) {
+    const advisorModel = parseAcpModelRefValue(advisorModelEntry.value);
+    if (!advisorModel) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `invalid ${advisorModelEntry.key} (expected provider/model or off)`,
+      );
+    }
+    result.advisorModel = advisorModel;
+  }
+
+  const advisorEffortEntry = readFirstMetaValue(meta, ACP_ADVISOR_EFFORT_META_KEYS);
+  if (advisorEffortEntry !== undefined) {
+    const advisorEffort = parseAcpEffortValue(advisorEffortEntry.value);
+    if (!advisorEffort) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ACP_THINKER_EFFORT_LEVELS] },
+        `invalid ${advisorEffortEntry.key} (expected ${ACP_THINKER_EFFORT_LEVELS.join(', ')})`,
+      );
+    }
+    result.advisorEffort = advisorEffort;
+  }
+
+  const advisorSourceEntry = readFirstMetaValue(meta, ACP_ADVISOR_SOURCE_META_KEYS);
+  if (advisorSourceEntry !== undefined) {
+    const advisorSource = parseAcpAdvisorSourceValue(advisorSourceEntry.value);
+    if (!advisorSource) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [...ADVISOR_STREAM_SOURCES] },
+        `invalid ${advisorSourceEntry.key} (expected ${ADVISOR_STREAM_SOURCES.join(', ')})`,
+      );
+    }
+    result.advisorSource = advisorSource;
+  }
+
+  const advisorEveryStepsEntry = readFirstMetaValue(meta, ACP_ADVISOR_EVERY_STEPS_META_KEYS);
+  if (advisorEveryStepsEntry !== undefined) {
+    if (!isAdvisorReviewEverySteps(advisorEveryStepsEntry.value)) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        `invalid ${advisorEveryStepsEntry.key} (expected integer between 1 and 1000)`,
+      );
+    }
+    result.advisorEverySteps = advisorEveryStepsEntry.value;
+  }
+
+  return result;
 }
 
 /** `session/new` without `_meta` snapshots the process mode (§2.2). */
@@ -3535,13 +3855,19 @@ async function materializePendingRuntimeSession(
   if (attachment.attachmentController.signal.aborted) {
     throw acp.RequestError.resourceNotFound(sessionId);
   }
+  const pendingStrategy = hasStrategyEntries(pending.contextStrategy)
+    ? pending.contextStrategy
+    : undefined;
   const created = pending.written
     ? await runtime.getSession(sessionId)
     : await runtime.createSession({
         workspaceDir: pending.workspaceDir,
         sessionId,
-        ...(pending.contextMode !== undefined ? { contextMode: pending.contextMode } : {}),
-        ...(pending.stages !== undefined ? { stages: pending.stages } : {}),
+        ...(pendingStrategy?.contextMode !== undefined
+          ? { contextMode: pendingStrategy.contextMode }
+          : {}),
+        ...(pendingStrategy?.stages !== undefined ? { stages: pendingStrategy.stages } : {}),
+        ...(pendingStrategy ? { contextStrategy: pendingStrategy } : {}),
       });
   if (created.sessionId !== sessionId) {
     throw acp.RequestError.internalError(

@@ -7,6 +7,19 @@ import type { RunOptions, ThreadOptions } from './types.js';
 const PERMISSIONS = new Set(['smart', 'full', 'off']);
 const CONTEXT_MODES = new Set(['standard', 'lightweight']);
 const PROMPT_MODES = new Set(['tui', 'coding', 'work']);
+const CONTEXT_STRATEGY_MODES = new Set(['raw', 'graph', 'fold']);
+const STAGE_MODES = new Set(['off', 'track', 'steer']);
+const WORKER_COMPACTION_STRATEGIES = new Set([
+  'wire_verbatim',
+  'structured_graph',
+  'structured_fold',
+  'off',
+]);
+const THINKER_COMPACTION_STRATEGIES = new Set(['wire_verbatim', 'hybrid_rollover', 'off']);
+const STRATEGY_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const ADVISOR_MODES = new Set(['off', 'tool', 'proactive']);
+const ADVISOR_SOURCES = new Set(['auto', 'worker', 'thinker_raw']);
+const MAX_ADVISOR_EVERY_STEPS = 1_000;
 
 export interface ExecArgsInput {
   readonly configPath?: string;
@@ -39,6 +52,19 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--effort', thread.effort);
   push('--permission', thread.permission);
   push('--prompt-mode', thread.promptMode);
+  push('--context-mode', thread.contextMode);
+  push('--stages', thread.stages);
+  push('--compaction', thread.compaction);
+  push('--thinker-compaction', thread.thinkerCompaction);
+  push('--thinker-model', thread.thinkerModel);
+  push('--thinker-effort', thread.thinkerEffort);
+  push('--advisor', thread.advisor);
+  push('--advisor-mode', thread.advisorMode);
+  push('--advisor-effort', thread.advisorEffort);
+  push('--advisor-source', thread.advisorSource);
+  if (thread.advisorEverySteps !== undefined) {
+    push('--advisor-every-steps', String(thread.advisorEverySteps));
+  }
   push('--config', input.configPath);
   // A continued Session keeps the context mode it was created with.
   if (input.sessionId === null) push('--mode', thread.mode);
@@ -70,6 +96,58 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   if (options.promptMode !== undefined && !PROMPT_MODES.has(options.promptMode)) {
     throw new NcodeInvocationError(
       `promptMode must be tui, coding or work; received ${JSON.stringify(options.promptMode)}.`,
+    );
+  }
+  if (options.contextMode !== undefined && !CONTEXT_STRATEGY_MODES.has(options.contextMode)) {
+    throw new NcodeInvocationError(
+      `contextMode must be raw, graph or fold; received ${JSON.stringify(options.contextMode)}.`,
+    );
+  }
+  if (options.stages !== undefined && !STAGE_MODES.has(options.stages)) {
+    throw new NcodeInvocationError(
+      `stages must be off, track or steer; received ${JSON.stringify(options.stages)}.`,
+    );
+  }
+  if (options.compaction !== undefined && !WORKER_COMPACTION_STRATEGIES.has(options.compaction)) {
+    throw new NcodeInvocationError(
+      `compaction must be wire_verbatim, structured_graph, structured_fold or off; received ${JSON.stringify(options.compaction)}.`,
+    );
+  }
+  if (
+    options.thinkerCompaction !== undefined &&
+    !THINKER_COMPACTION_STRATEGIES.has(options.thinkerCompaction)
+  ) {
+    throw new NcodeInvocationError(
+      `thinkerCompaction must be wire_verbatim, hybrid_rollover or off; received ${JSON.stringify(options.thinkerCompaction)}.`,
+    );
+  }
+  if (options.thinkerEffort !== undefined && !STRATEGY_EFFORTS.has(options.thinkerEffort)) {
+    throw new NcodeInvocationError(
+      `thinkerEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.thinkerEffort)}.`,
+    );
+  }
+  if (options.advisorMode !== undefined && !ADVISOR_MODES.has(options.advisorMode)) {
+    throw new NcodeInvocationError(
+      `advisorMode must be off, tool or proactive; received ${JSON.stringify(options.advisorMode)}.`,
+    );
+  }
+  if (options.advisorEffort !== undefined && !STRATEGY_EFFORTS.has(options.advisorEffort)) {
+    throw new NcodeInvocationError(
+      `advisorEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.advisorEffort)}.`,
+    );
+  }
+  if (options.advisorSource !== undefined && !ADVISOR_SOURCES.has(options.advisorSource)) {
+    throw new NcodeInvocationError(
+      `advisorSource must be auto, worker or thinker_raw; received ${JSON.stringify(options.advisorSource)}.`,
+    );
+  }
+  if (
+    options.advisorEverySteps !== undefined &&
+    (!isPositiveInteger(options.advisorEverySteps) ||
+      options.advisorEverySteps > MAX_ADVISOR_EVERY_STEPS)
+  ) {
+    throw new NcodeInvocationError(
+      `advisorEverySteps must be an integer between 1 and ${String(MAX_ADVISOR_EVERY_STEPS)}.`,
     );
   }
 }

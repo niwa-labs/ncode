@@ -422,9 +422,15 @@ export class TuiProductAccess {
     const response = await this.context
       .service("session.usage")
       .getSessionUsage({ id: sessionId });
+    const extended = response as typeof response & {
+      readonly bySource?: TuiSessionUsage["bySource"];
+      readonly totalWithBuiltins?: TuiSessionUsage["totalWithBuiltins"];
+    };
     return {
       summary: response.summary,
       rows: response.rows,
+      ...(extended.bySource ? { bySource: extended.bySource } : {}),
+      ...(extended.totalWithBuiltins ? { totalWithBuiltins: extended.totalWithBuiltins } : {}),
     } as TuiSessionUsage;
   }
 
@@ -469,10 +475,20 @@ export class TuiProductAccess {
     sessionId: string,
   ): Promise<TuiContextSnapshotResponse> {
     const service = this.context.service("session.context-snapshot");
-    const [sessionResponse, messagesResponse, models] = await Promise.all([
+    const [sessionResponse, messagesResponse, models, strategy, advisorConfig] = await Promise.all([
       service.getSession({ id: sessionId }),
       service.getMessages({ id: sessionId, limit: 80 }),
       service.listModels({ sessionId }) as Promise<readonly TuiModel[]>,
+      typeof service.getSessionContextStrategy === "function"
+        ? (
+            service.getSessionContextStrategy(sessionId) as Promise<
+              TuiContextSnapshotResponse["strategy"]
+            >
+          ).catch(() => undefined)
+        : Promise.resolve(undefined),
+      typeof service.getAdvisor === "function"
+        ? service.getAdvisor({ sessionId }).catch(() => undefined)
+        : Promise.resolve(undefined),
     ]);
     const session = sessionResponse.session;
     if (!session)
@@ -488,6 +504,8 @@ export class TuiProductAccess {
       messages: messagesResponse.messages ?? [],
       active: session.status?.statusType === 1,
       model,
+      ...(strategy ? { strategy } : {}),
+      ...(advisorConfig ? { advisorConfig } : {}),
     });
   }
 

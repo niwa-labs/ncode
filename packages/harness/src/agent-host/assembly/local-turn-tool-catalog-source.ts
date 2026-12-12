@@ -346,9 +346,11 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
  */
 export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undefined {
   if (!isRecord(value)) return undefined;
-  const { providerId, modelId, effort, contextWindow, maxOutputTokens, reviewEverySteps } = value;
+  const { providerId, modelId, effort, contextWindow, maxOutputTokens, reviewEverySteps, source } = value;
   if (!isNonEmptyString(providerId) || !isNonEmptyString(modelId)) return undefined;
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
+  const validSource =
+    source === 'auto' || source === 'worker' || source === 'thinker_raw' ? source : undefined;
   return {
     providerId,
     modelId,
@@ -358,6 +360,7 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
     ...(Number.isSafeInteger(reviewEverySteps) && (reviewEverySteps as number) > 0
       ? { reviewEverySteps: reviewEverySteps as number }
       : {}),
+    ...(validSource ? { source: validSource } : {}),
   };
 }
 

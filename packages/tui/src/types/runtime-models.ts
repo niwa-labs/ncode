@@ -1,3 +1,9 @@
+import type {
+  SessionTokenUsageSourceView,
+  SessionTokenUsageSummaryView,
+  SessionUsageSourceRole,
+} from '@mavis/protocol/local';
+
 export interface TuiAttachmentView {
   meta?: {
     attachmentType?: string;
@@ -224,9 +230,16 @@ export interface TuiSessionUsageRow {
   rawJson?: string;
 }
 
+export type TuiSessionUsageSourceRole = SessionUsageSourceRole;
+export type TuiSessionUsageSource = SessionTokenUsageSourceView;
+
 export interface TuiSessionUsage {
   summary?: TuiSessionUsageSummary;
   rows?: TuiSessionUsageRow[];
+  /** Per-role/model breakdown across Worker and built-in/child agents (Thinker, Advisor, Compaction, Subagents). */
+  bySource?: readonly TuiSessionUsageSource[];
+  /** Grand total combining Worker + all built-in auxiliary agents + delegated subagents. */
+  totalWithBuiltins?: SessionTokenUsageSummaryView;
 }
 
 export interface TuiCompactionResult {

@@ -5,14 +5,18 @@ import type { MavisRegion } from '@mavis/config';
 import { parsePluginSelector } from '@mavis/shared';
 import { TuiContributionRegistry } from '../contributions/index.js';
 import type { RawTuiExecOptions } from '../headless/invocation.js';
+import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
 import {
   applyContextStrategyEnv,
   applyExecCliContract,
   applyExecReviewCliContract,
+  applyExtendedContextStrategyCliOptions,
   applyInteractiveCliContract,
   applyProfileCliOption,
   applyPtcCliOptions,
+  buildContextStrategyPayloadFromCli,
   CONTEXT_MODE_OPTION_DESCRIPTION,
+  hasExtendedContextStrategyFields,
   inheritProfileOption,
   inheritPtcOption,
   parseContextStrategyCliOption,
@@ -21,6 +25,7 @@ import {
   resolveInteractiveLaunchRequest,
   STAGES_OPTION_DESCRIPTION,
   type ContextStrategyCliValue,
+  type RawContextStrategyCliOptions,
   type RawTuiInteractiveOptions,
   type StageTrackingCliValue,
   type TuiInteractiveLaunchRequest,
@@ -75,6 +80,7 @@ export interface CreateTuiProgramOptions {
     sessionMcpOnly?: boolean,
     contextStrategy?: ContextStrategyCliValue,
     stages?: StageTrackingCliValue,
+    contextStrategyPayload?: SessionContextStrategyPayload,
   ) => Promise<void>;
   runLogin: (
     region?: MavisRegion,
@@ -191,10 +197,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const exec = program.command('exec').description('Run one prompt without starting the TUI');
   applyExecCliContract(exec, { exposeAdvisor: options.exposeAdvisor }).action(
     (prompt: string | undefined, commandOptions: RawTuiExecOptions) => {
-      const rootOpts = program.opts<{
-        contextMode?: ContextStrategyCliValue;
-        stages?: StageTrackingCliValue;
-      }>();
+      const rootOpts = program.opts<RawContextStrategyCliOptions>();
       const ptc = inheritPtcOption(exec, commandOptions);
       const resolved = inheritSystemPromptOptions(exec, {
         ...commandOptions,
@@ -207,6 +210,35 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           : {}),
         ...(commandOptions.stages === undefined && rootOpts.stages !== undefined
           ? { stages: rootOpts.stages }
+          : {}),
+        ...(commandOptions.compaction === undefined && rootOpts.compaction !== undefined
+          ? { compaction: rootOpts.compaction }
+          : {}),
+        ...(commandOptions.thinkerCompaction === undefined &&
+        rootOpts.thinkerCompaction !== undefined
+          ? { thinkerCompaction: rootOpts.thinkerCompaction }
+          : {}),
+        ...(commandOptions.thinkerModel === undefined && rootOpts.thinkerModel !== undefined
+          ? { thinkerModel: rootOpts.thinkerModel }
+          : {}),
+        ...(commandOptions.thinkerEffort === undefined && rootOpts.thinkerEffort !== undefined
+          ? { thinkerEffort: rootOpts.thinkerEffort }
+          : {}),
+        ...(commandOptions.advisor === undefined && rootOpts.advisor !== undefined
+          ? { advisor: rootOpts.advisor }
+          : {}),
+        ...(commandOptions.advisorMode === undefined && rootOpts.advisorMode !== undefined
+          ? { advisorMode: rootOpts.advisorMode }
+          : {}),
+        ...(commandOptions.advisorEffort === undefined && rootOpts.advisorEffort !== undefined
+          ? { advisorEffort: rootOpts.advisorEffort }
+          : {}),
+        ...(commandOptions.advisorSource === undefined && rootOpts.advisorSource !== undefined
+          ? { advisorSource: rootOpts.advisorSource }
+          : {}),
+        ...(commandOptions.advisorEverySteps === undefined &&
+        rootOpts.advisorEverySteps !== undefined
+          ? { advisorEverySteps: rootOpts.advisorEverySteps }
           : {}),
       });
       return activeLane
@@ -229,49 +261,48 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const acp = applyProfileCliOption(
     applyPtcCliOptions(
       applySystemPromptCliOptions(
-        program
-          .command('acp')
-          .description('Run NCode as an Agent Client Protocol server over stdio')
-          .option(
-            '--no-daemon',
-            'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
-          )
-          .option(
-            '--no-builtin-tools',
-            'disable every built-in tool; configured MCP servers remain (implies --no-daemon)',
-          )
-          .option(
-            '--session-mcp-only',
-            'connect only the MCP servers the client passes to the session (implies --no-daemon)',
-          )
-          .option(
-            '--context-mode <strategy>',
-            CONTEXT_MODE_OPTION_DESCRIPTION,
-            parseContextStrategyCliOption,
-          )
-          .option('--stages <mode>', STAGES_OPTION_DESCRIPTION, parseStagesCliOption),
+        applyExtendedContextStrategyCliOptions(
+          program
+            .command('acp')
+            .description('Run NCode as an Agent Client Protocol server over stdio')
+            .option(
+              '--no-daemon',
+              'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
+            )
+            .option(
+              '--no-builtin-tools',
+              'disable every built-in tool; configured MCP servers remain (implies --no-daemon)',
+            )
+            .option(
+              '--session-mcp-only',
+              'connect only the MCP servers the client passes to the session (implies --no-daemon)',
+            )
+            .option(
+              '--context-mode <strategy>',
+              CONTEXT_MODE_OPTION_DESCRIPTION,
+              parseContextStrategyCliOption,
+            )
+            .option('--stages <mode>', STAGES_OPTION_DESCRIPTION, parseStagesCliOption),
+          { includeAdvisor: true },
+        ),
       ),
     ),
   )
     .allowExcessArguments(false)
     .action(
       (
-        commandOptions: RawSystemPromptOptions & {
-          profile?: string;
-          daemon?: boolean;
-          builtinTools?: boolean;
-          sessionMcpOnly?: boolean;
-          ptc?: boolean;
-          contextMode?: ContextStrategyCliValue;
-          stages?: StageTrackingCliValue;
-        },
+        commandOptions: RawSystemPromptOptions &
+          RawContextStrategyCliOptions & {
+            profile?: string;
+            daemon?: boolean;
+            builtinTools?: boolean;
+            sessionMcpOnly?: boolean;
+            ptc?: boolean;
+          },
         command: Command,
       ) => {
         const runAcp = requireAcpRunner(options);
-        const rootOpts = program.opts<{
-          contextMode?: ContextStrategyCliValue;
-          stages?: StageTrackingCliValue;
-        }>();
+        const rootOpts = program.opts<RawContextStrategyCliOptions>();
         const systemPromptOverrides = resolveSystemPromptOverrides(
           inheritSystemPromptOptions(command, commandOptions),
         );
@@ -280,8 +311,36 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         const noDaemon = commandOptions.daemon === false;
         const noBuiltinTools = commandOptions.builtinTools === false;
         const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
-        const contextStrategy = commandOptions.contextMode ?? rootOpts.contextMode;
-        const stages = commandOptions.stages ?? rootOpts.stages;
+        const mergedStrategyOptions: RawContextStrategyCliOptions = {
+          contextMode: commandOptions.contextMode ?? rootOpts.contextMode,
+          stages: commandOptions.stages ?? rootOpts.stages,
+          compaction: commandOptions.compaction ?? rootOpts.compaction,
+          thinkerCompaction: commandOptions.thinkerCompaction ?? rootOpts.thinkerCompaction,
+          thinkerModel: commandOptions.thinkerModel ?? rootOpts.thinkerModel,
+          thinkerEffort: commandOptions.thinkerEffort ?? rootOpts.thinkerEffort,
+          advisor: commandOptions.advisor ?? rootOpts.advisor,
+          advisorMode: commandOptions.advisorMode ?? rootOpts.advisorMode,
+          advisorEffort: commandOptions.advisorEffort ?? rootOpts.advisorEffort,
+          advisorSource: commandOptions.advisorSource ?? rootOpts.advisorSource,
+          advisorEverySteps: commandOptions.advisorEverySteps ?? rootOpts.advisorEverySteps,
+        };
+        const contextStrategy = mergedStrategyOptions.contextMode;
+        const stages = mergedStrategyOptions.stages;
+        const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
+        if (hasExtendedContextStrategyFields(contextStrategyPayload)) {
+          return runAcp(
+            activeLane,
+            systemPromptOverrides,
+            ptc,
+            profile,
+            noDaemon,
+            noBuiltinTools,
+            sessionMcpOnly,
+            contextStrategy,
+            stages,
+            contextStrategyPayload,
+          );
+        }
         if (
           noDaemon ||
           noBuiltinTools ||

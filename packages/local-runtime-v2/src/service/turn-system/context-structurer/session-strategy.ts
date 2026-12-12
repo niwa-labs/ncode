@@ -1,13 +1,37 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { ContextStrategyPreset, StageTrackingMode } from '@mavis/protocol/local';
+import {
+  isAdvisorReviewEverySteps,
+  isAdvisorSource,
+} from '@mavis/config';
+import {
+  isContextCompressionStrategyId,
+  type ContextCompressionStrategyId,
+} from '@mavis/context-compaction';
+import type {
+  AdvisorSessionMode,
+  AdvisorStreamSource,
+  ContextStrategyPreset,
+  SessionContextStrategyPayload,
+  StageTrackingMode,
+} from '@mavis/protocol/local';
 
-const STORE_SCHEMA_VERSION = 1;
+const STORE_SCHEMA_VERSION = 2;
+const LEGACY_STORE_SCHEMA_VERSION = 1;
 
-export interface SessionContextStrategyEntry {
+export interface SessionContextStrategyEntry extends SessionContextStrategyPayload {
   readonly contextMode?: ContextStrategyPreset;
   readonly stages?: StageTrackingMode;
+  readonly workerCompaction?: ContextCompressionStrategyId;
+  readonly thinkerCompaction?: ContextCompressionStrategyId;
+  readonly thinkerModel?: string;
+  readonly thinkerEffort?: string;
+  readonly advisorMode?: AdvisorSessionMode;
+  readonly advisorModel?: string;
+  readonly advisorEffort?: string;
+  readonly advisorSource?: AdvisorStreamSource;
+  readonly advisorEverySteps?: number;
 }
 
 export interface SessionContextStrategyStore {
@@ -23,6 +47,7 @@ export interface SessionContextStrategyRegistry {
     entry: SessionContextStrategyEntry,
     options?: { readonly replace?: boolean },
   ): SessionContextStrategyEntry;
+  inherit(childSessionId: string, parentSessionId: string): void;
   release(sessionId: string): void;
 }
 
@@ -34,21 +59,51 @@ function isStageTrackingMode(value: unknown): value is StageTrackingMode {
   return value === 'off' || value === 'track' || value === 'steer';
 }
 
+function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
+  return value === 'off' || value === 'tool' || value === 'proactive';
+}
+
+function nonEmptyTrimmed(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrategyEntry {
+  const thinkerModel = nonEmptyTrimmed(entry.thinkerModel);
+  const thinkerEffort = nonEmptyTrimmed(entry.thinkerEffort);
+  const advisorModel = nonEmptyTrimmed(entry.advisorModel);
+  const advisorEffort = nonEmptyTrimmed(entry.advisorEffort);
   return {
     ...(isContextStrategyPreset(entry.contextMode) ? { contextMode: entry.contextMode } : {}),
     ...(isStageTrackingMode(entry.stages) ? { stages: entry.stages } : {}),
+    ...(isContextCompressionStrategyId(entry.workerCompaction)
+      ? { workerCompaction: entry.workerCompaction }
+      : {}),
+    ...(isContextCompressionStrategyId(entry.thinkerCompaction)
+      ? { thinkerCompaction: entry.thinkerCompaction }
+      : {}),
+    ...(thinkerModel !== undefined ? { thinkerModel } : {}),
+    ...(thinkerEffort !== undefined ? { thinkerEffort } : {}),
+    ...(isAdvisorSessionMode(entry.advisorMode) ? { advisorMode: entry.advisorMode } : {}),
+    ...(advisorModel !== undefined ? { advisorModel } : {}),
+    ...(advisorEffort !== undefined ? { advisorEffort } : {}),
+    ...(isAdvisorSource(entry.advisorSource) ? { advisorSource: entry.advisorSource } : {}),
+    ...(isAdvisorReviewEverySteps(entry.advisorEverySteps)
+      ? { advisorEverySteps: entry.advisorEverySteps }
+      : {}),
   };
 }
 
 function isEmptyEntry(entry: SessionContextStrategyEntry): boolean {
-  return entry.contextMode === undefined && entry.stages === undefined;
+  return Object.keys(entry).length === 0;
 }
 
 /**
- * Per-session context-strategy registry (`contextMode` + `stages`):
+ * Per-session context, compaction, Thinker, and Advisor strategy registry:
  * one in-memory + optional sidecar-backed entry per Session so daemon mode
- * (`ncoded`) honors per-session CLI/ACP flags without mutating `process.env`.
+ * (`ncoded`) honors per-session CLI/ACP/SDK overrides without mutating
+ * `process.env` or global `config.yaml`.
  */
 export function createSessionContextStrategyRegistry(
   options: { readonly store?: SessionContextStrategyStore } = {},
@@ -72,12 +127,10 @@ export function createSessionContextStrategyRegistry(
     set: (sessionId, entry, setOptions) => {
       const normalized = normalizeEntry(entry);
       const current = setOptions?.replace ? undefined : readEntry(sessionId);
-      const merged: SessionContextStrategyEntry = {
-        ...(current?.contextMode !== undefined ? { contextMode: current.contextMode } : {}),
-        ...(current?.stages !== undefined ? { stages: current.stages } : {}),
-        ...(normalized.contextMode !== undefined ? { contextMode: normalized.contextMode } : {}),
-        ...(normalized.stages !== undefined ? { stages: normalized.stages } : {}),
-      };
+      const merged: SessionContextStrategyEntry = normalizeEntry({
+        ...(current ?? {}),
+        ...normalized,
+      });
       if (isEmptyEntry(merged)) {
         entries.delete(sessionId);
         store?.remove(sessionId);
@@ -86,6 +139,13 @@ export function createSessionContextStrategyRegistry(
       entries.set(sessionId, merged);
       store?.write(sessionId, merged);
       return merged;
+    },
+    inherit: (childSessionId, parentSessionId) => {
+      const parent = readEntry(parentSessionId);
+      if (!parent || isEmptyEntry(parent)) return;
+      const cloned: SessionContextStrategyEntry = { ...parent };
+      entries.set(childSessionId, cloned);
+      store?.write(childSessionId, cloned);
     },
     release: (sessionId) => {
       entries.delete(sessionId);
@@ -96,7 +156,8 @@ export function createSessionContextStrategyRegistry(
 
 /**
  * File-backed store: one JSON sidecar per Session under
- * `<dataDir>/v2/session-context-strategy/`. Writes are atomic (tmp + rename).
+ * `<dataDir>/v2/session-context-strategy/`. Backward-compatible with
+ * `schemaVersion: 1` files; writes are atomic (tmp + rename).
  */
 export function createSessionContextStrategyFileStore(
   dataDir: string,
@@ -113,22 +174,21 @@ export function createSessionContextStrategyFileStore(
         return undefined;
       }
       try {
-        const raw = JSON.parse(text) as {
-          schemaVersion?: unknown;
-          contextMode?: unknown;
-          stages?: unknown;
-        };
-        if (raw.schemaVersion !== STORE_SCHEMA_VERSION) return undefined;
-        const entry = normalizeEntry({
-          ...(isContextStrategyPreset(raw.contextMode) ? { contextMode: raw.contextMode } : {}),
-          ...(isStageTrackingMode(raw.stages) ? { stages: raw.stages } : {}),
-        });
+        const raw = JSON.parse(text) as Record<string, unknown>;
+        if (
+          raw.schemaVersion !== STORE_SCHEMA_VERSION &&
+          raw.schemaVersion !== LEGACY_STORE_SCHEMA_VERSION
+        ) {
+          return undefined;
+        }
+        const entry = normalizeEntry(raw as SessionContextStrategyEntry);
         return isEmptyEntry(entry) ? undefined : entry;
       } catch {
         return undefined;
       }
     },
     write: (sessionId, entry) => {
+      const normalized = normalizeEntry(entry);
       const file = fileOf(sessionId);
       mkdirSync(directory, { recursive: true });
       const temporary = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
@@ -136,8 +196,7 @@ export function createSessionContextStrategyFileStore(
         temporary,
         `${JSON.stringify({
           schemaVersion: STORE_SCHEMA_VERSION,
-          ...(entry.contextMode !== undefined ? { contextMode: entry.contextMode } : {}),
-          ...(entry.stages !== undefined ? { stages: entry.stages } : {}),
+          ...normalized,
         })}\n`,
         'utf8',
       );

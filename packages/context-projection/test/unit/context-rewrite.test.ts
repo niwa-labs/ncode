@@ -45,6 +45,9 @@ describe('mcode.context_rewrite projection semantics', () => {
 			structurerUsedTokens: 19_000,
 			structurerContextWindowTokens: 200_000,
 			flushCount: 1,
+			workerCompactionStrategy: 'structured_graph',
+			thinkerCompactionStrategy: 'wire_verbatim',
+			toolProtocol: 'unified_f3',
 			createdAtMs: 6_000,
 		};
 
@@ -66,6 +69,9 @@ describe('mcode.context_rewrite projection semantics', () => {
 		expect(full.contextRewrite?.topology).toBe('nested_graph');
 		expect(full.contextRewrite?.structurerSessionId).toBe('mvs_structurer_01');
 		expect(full.contextRewrite?.subtasks).toHaveLength(2);
+		expect(full.contextRewrite?.workerCompactionStrategy).toBe('structured_graph');
+		expect(full.contextRewrite?.thinkerCompactionStrategy).toBe('wire_verbatim');
+		expect(full.contextRewrite?.toolProtocol).toBe('unified_f3');
 
 		// Incremental service must produce identical manifest to full replay
 		const svc = new ProjectionService();

@@ -64,6 +64,7 @@ export class TuiSessionAccess {
       ...(input.purpose ? { purpose: input.purpose } : {}),
       ...(input.contextMode !== undefined ? { contextMode: input.contextMode } : {}),
       ...(input.stages !== undefined ? { stages: input.stages } : {}),
+      ...(input.contextStrategy ? { contextStrategy: input.contextStrategy } : {}),
       ...(defaultModel
         ? {
             model: {

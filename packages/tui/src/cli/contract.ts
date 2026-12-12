@@ -1,5 +1,16 @@
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import { assertValidProfileName } from '@mavis/config';
+import {
+  ADVISOR_SESSION_MODES,
+  ADVISOR_STREAM_SOURCES,
+  THINKER_COMPACTION_STRATEGIES,
+  WORKER_COMPACTION_STRATEGIES,
+  type AdvisorSessionMode,
+  type AdvisorStreamSource,
+  type ContextCompressionStrategyId,
+  type SessionContextStrategyPayload,
+} from '@mavis/protocol/local';
+import { isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
 import { parseAdvisorOverride, parseHeadlessModelOverride } from '../headless/model-selection.js';
 import type { TuiMode } from '../tui/engine/public.js';
 import { parseTuiProfileName } from '../runtime/profile.js';
@@ -23,12 +34,46 @@ export const PTC_OPTION_DESCRIPTION =
 
 export type ContextStrategyCliValue = 'raw' | 'graph' | 'fold';
 export type StageTrackingCliValue = 'off' | 'track' | 'steer';
+export type StrategyEffortCliValue = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export const STRATEGY_EFFORT_CLI_VALUES: readonly StrategyEffortCliValue[] = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
 
 export const CONTEXT_MODE_OPTION_DESCRIPTION =
   'context compression strategy: raw (default, no structured rewrite), graph (living nested_graph), or fold (fast tree_fold)';
 
 export const STAGES_OPTION_DESCRIPTION =
   'companion stage progress & steering: off (default), track (read-only progress bar), or steer (progress bar + stage nudges)';
+
+export const COMPACTION_OPTION_DESCRIPTION =
+  'worker context compaction strategy: wire_verbatim, structured_graph, structured_fold, or off';
+
+export const THINKER_COMPACTION_OPTION_DESCRIPTION =
+  'companion Thinker self-compaction strategy: wire_verbatim, hybrid_rollover, or off';
+
+export const THINKER_MODEL_OPTION_DESCRIPTION =
+  'model for the companion Thinker in this Session (provider/model or same)';
+
+export const THINKER_EFFORT_OPTION_DESCRIPTION =
+  'reasoning effort for the companion Thinker (minimal, low, medium, high, xhigh, or max)';
+
+export const ADVISOR_MODE_OPTION_DESCRIPTION =
+  'advisor mode for this Session: off, tool, or proactive';
+
+export const ADVISOR_EFFORT_OPTION_DESCRIPTION =
+  'reasoning effort for the Advisor (minimal, low, medium, high, xhigh, or max)';
+
+export const ADVISOR_SOURCE_OPTION_DESCRIPTION =
+  'stream inspected by the Advisor: auto, worker, or thinker_raw';
+
+export const ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION =
+  'proactive advisor review interval in assistant steps (1-1000)';
 
 export function parseContextStrategyCliOption(value: string): ContextStrategyCliValue {
   const v = value.trim().toLowerCase();
@@ -42,6 +87,241 @@ export function parseStagesCliOption(value: string): StageTrackingCliValue {
   const v = value.trim().toLowerCase();
   if (v === 'off' || v === 'track' || v === 'steer') return v;
   throw new InvalidArgumentError('stages must be steer, track, or off');
+}
+
+export function parseWorkerCompactionCliOption(value: string): ContextCompressionStrategyId {
+  const v = value.trim().toLowerCase();
+  const match = WORKER_COMPACTION_STRATEGIES.find((candidate) => candidate === v);
+  if (match) return match;
+  throw new InvalidArgumentError(
+    `compaction must be one of ${WORKER_COMPACTION_STRATEGIES.join(', ')}`,
+  );
+}
+
+export function parseThinkerCompactionCliOption(value: string): ContextCompressionStrategyId {
+  const v = value.trim().toLowerCase();
+  const match = THINKER_COMPACTION_STRATEGIES.find((candidate) => candidate === v);
+  if (match) return match;
+  throw new InvalidArgumentError(
+    `thinker-compaction must be one of ${THINKER_COMPACTION_STRATEGIES.join(', ')}`,
+  );
+}
+
+export function parseThinkerModelCliOption(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.toLowerCase() === 'same') return 'same';
+  const slash = trimmed.indexOf('/');
+  if (slash < 1 || slash === trimmed.length - 1 || /\s/.test(trimmed)) {
+    throw new InvalidArgumentError('--thinker-model must use provider/model or same');
+  }
+  const modelId = trimmed.slice(slash + 1);
+  if (modelId.includes('#')) {
+    throw new InvalidArgumentError('--thinker-model does not take a #variant; use provider/model or same');
+  }
+  return trimmed;
+}
+
+export function parseStrategyEffortCliOption(value: string, flag = 'effort'): StrategyEffortCliValue {
+  const v = value.trim().toLowerCase();
+  const match = STRATEGY_EFFORT_CLI_VALUES.find((candidate) => candidate === v);
+  if (match) return match;
+  throw new InvalidArgumentError(
+    `${flag} must be one of ${STRATEGY_EFFORT_CLI_VALUES.join(', ')}`,
+  );
+}
+
+export function parseAdvisorModeCliOption(value: string): AdvisorSessionMode {
+  const v = value.trim().toLowerCase();
+  const match = ADVISOR_SESSION_MODES.find((candidate) => candidate === v);
+  if (match) return match;
+  throw new InvalidArgumentError(
+    `advisor-mode must be one of ${ADVISOR_SESSION_MODES.join(', ')}`,
+  );
+}
+
+export function parseAdvisorSourceCliOption(value: string): AdvisorStreamSource {
+  const v = value.trim().toLowerCase();
+  const match = ADVISOR_STREAM_SOURCES.find((candidate) => candidate === v);
+  if (match) return match;
+  throw new InvalidArgumentError(
+    `advisor-source must be one of ${ADVISOR_STREAM_SOURCES.join(', ')}`,
+  );
+}
+
+export function parseAdvisorEveryStepsCliOption(value: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new InvalidArgumentError('advisor-every-steps must be an integer between 1 and 1000');
+  }
+  const parsed = Number(trimmed);
+  if (!isAdvisorReviewEverySteps(parsed)) {
+    throw new InvalidArgumentError('advisor-every-steps must be an integer between 1 and 1000');
+  }
+  return parsed;
+}
+
+export interface RawContextStrategyCliOptions {
+  readonly contextMode?: ContextStrategyCliValue;
+  readonly stages?: StageTrackingCliValue;
+  readonly compaction?: ContextCompressionStrategyId | string;
+  readonly thinkerCompaction?: ContextCompressionStrategyId | string;
+  readonly thinkerModel?: string;
+  readonly thinkerEffort?: string;
+  readonly advisor?: string;
+  readonly advisorMode?: AdvisorSessionMode | string;
+  readonly advisorEffort?: string;
+  readonly advisorSource?: AdvisorStreamSource | string;
+  readonly advisorEverySteps?: number | string;
+}
+
+export function applyExtendedContextStrategyCliOptions(
+  command: Command,
+  options: { readonly includeAdvisor?: boolean } = {},
+): Command {
+  command
+    .addOption(
+      new Option('--compaction <strategy>', COMPACTION_OPTION_DESCRIPTION).argParser(
+        parseWorkerCompactionCliOption,
+      ),
+    )
+    .addOption(
+      new Option(
+        '--thinker-compaction <strategy>',
+        THINKER_COMPACTION_OPTION_DESCRIPTION,
+      ).argParser(parseThinkerCompactionCliOption),
+    )
+    .addOption(
+      new Option('--thinker-model <provider/model|same>', THINKER_MODEL_OPTION_DESCRIPTION).argParser(
+        parseThinkerModelCliOption,
+      ),
+    )
+    .addOption(
+      new Option('--thinker-effort <level>', THINKER_EFFORT_OPTION_DESCRIPTION).argParser((value) =>
+        parseStrategyEffortCliOption(value, 'thinker-effort'),
+      ),
+    );
+  if (options.includeAdvisor) {
+    command.addOption(
+      new Option(
+        '--advisor <provider/model|off>',
+        'select the advisor for this Session only, or off; config.yaml is unchanged',
+      ),
+    );
+  }
+  return command
+    .addOption(
+      new Option('--advisor-mode <mode>', ADVISOR_MODE_OPTION_DESCRIPTION).argParser(
+        parseAdvisorModeCliOption,
+      ),
+    )
+    .addOption(
+      new Option('--advisor-effort <level>', ADVISOR_EFFORT_OPTION_DESCRIPTION).argParser((value) =>
+        parseStrategyEffortCliOption(value, 'advisor-effort'),
+      ),
+    )
+    .addOption(
+      new Option('--advisor-source <source>', ADVISOR_SOURCE_OPTION_DESCRIPTION).argParser(
+        parseAdvisorSourceCliOption,
+      ),
+    )
+    .addOption(
+      new Option(
+        '--advisor-every-steps <count>',
+        ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION,
+      ).argParser(parseAdvisorEveryStepsCliOption),
+    );
+}
+
+export function buildContextStrategyPayloadFromCli(
+  raw: RawContextStrategyCliOptions,
+): SessionContextStrategyPayload | undefined {
+  const payload: {
+    contextMode?: ContextStrategyCliValue;
+    stages?: StageTrackingCliValue;
+    workerCompaction?: ContextCompressionStrategyId;
+    thinkerCompaction?: ContextCompressionStrategyId;
+    thinkerModel?: string;
+    thinkerEffort?: string;
+    advisorMode?: AdvisorSessionMode;
+    advisorModel?: string;
+    advisorEffort?: string;
+    advisorSource?: AdvisorStreamSource;
+    advisorEverySteps?: number;
+  } = {};
+
+  if (raw.contextMode !== undefined) {
+    payload.contextMode = parseContextStrategyCliOption(raw.contextMode);
+  }
+  if (raw.stages !== undefined) {
+    payload.stages = parseStagesCliOption(raw.stages);
+  }
+  if (raw.compaction !== undefined) {
+    payload.workerCompaction = parseWorkerCompactionCliOption(String(raw.compaction));
+  }
+  if (raw.thinkerCompaction !== undefined) {
+    payload.thinkerCompaction = parseThinkerCompactionCliOption(String(raw.thinkerCompaction));
+  }
+  if (raw.thinkerModel !== undefined) {
+    payload.thinkerModel = parseThinkerModelCliOption(raw.thinkerModel);
+  }
+  if (raw.thinkerEffort !== undefined) {
+    payload.thinkerEffort = parseStrategyEffortCliOption(raw.thinkerEffort, 'thinker-effort');
+  }
+  if (raw.advisor !== undefined) {
+    const parsedAdvisor = parseAdvisorOverride(raw.advisor);
+    if (parsedAdvisor.enabled) {
+      payload.advisorModel = `${parsedAdvisor.providerId}/${parsedAdvisor.modelId}`;
+      if (raw.advisorMode === undefined) {
+        payload.advisorMode = 'tool';
+      }
+    } else {
+      payload.advisorModel = 'off';
+      if (raw.advisorMode === undefined) {
+        payload.advisorMode = 'off';
+      }
+    }
+  }
+  if (raw.advisorMode !== undefined) {
+    payload.advisorMode = parseAdvisorModeCliOption(String(raw.advisorMode));
+  }
+  if (raw.advisorEffort !== undefined) {
+    payload.advisorEffort = parseStrategyEffortCliOption(raw.advisorEffort, 'advisor-effort');
+  }
+  if (raw.advisorSource !== undefined) {
+    payload.advisorSource = parseAdvisorSourceCliOption(String(raw.advisorSource));
+  }
+  if (raw.advisorEverySteps !== undefined) {
+    payload.advisorEverySteps =
+      typeof raw.advisorEverySteps === 'number'
+        ? (() => {
+            if (!isAdvisorReviewEverySteps(raw.advisorEverySteps)) {
+              throw new InvalidArgumentError(
+                'advisor-every-steps must be an integer between 1 and 1000',
+              );
+            }
+            return raw.advisorEverySteps;
+          })()
+        : parseAdvisorEveryStepsCliOption(raw.advisorEverySteps);
+  }
+
+  return Object.keys(payload).length > 0 ? payload : undefined;
+}
+
+export function hasExtendedContextStrategyFields(
+  payload: SessionContextStrategyPayload | undefined,
+): payload is SessionContextStrategyPayload {
+  if (!payload) return false;
+  return (
+    payload.workerCompaction !== undefined ||
+    payload.thinkerCompaction !== undefined ||
+    payload.thinkerModel !== undefined ||
+    payload.thinkerEffort !== undefined ||
+    payload.advisorMode !== undefined ||
+    payload.advisorModel !== undefined ||
+    payload.advisorEffort !== undefined ||
+    payload.advisorSource !== undefined ||
+    payload.advisorEverySteps !== undefined
+  );
 }
 
 export function applyContextStrategyEnv(options: {
@@ -71,6 +351,7 @@ export interface TuiInteractiveLaunchRequest {
   readonly contextMode?: McodeContextMode;
   readonly contextStrategy?: ContextStrategyCliValue;
   readonly stages?: StageTrackingCliValue;
+  readonly contextStrategyPayload?: SessionContextStrategyPayload;
   /**
    * `--ptc` (true) or `--no-ptc` (false): Programmatic Tool Calling for new Sessions in this
    * process only; absent leaves config.yaml and the surface default in charge.
@@ -88,17 +369,16 @@ export interface TuiInteractiveLaunchRequest {
   readonly systemPromptOverrides?: SystemPromptOverrides;
 }
 
-export interface RawTuiInteractiveOptions extends RawSystemPromptOptions {
+export interface RawTuiInteractiveOptions
+  extends RawSystemPromptOptions,
+    RawContextStrategyCliOptions {
   readonly bunny?: boolean;
   readonly model?: string;
-  readonly advisor?: string;
   readonly session?: string | boolean;
   readonly continue?: boolean;
   readonly resume?: string;
   readonly tuiMode?: TuiMode;
   readonly mode?: string;
-  readonly contextMode?: ContextStrategyCliValue;
-  readonly stages?: StageTrackingCliValue;
   readonly ptc?: boolean;
   readonly lane?: string;
   readonly profile?: string;
@@ -163,7 +443,9 @@ export function applyInteractiveCliContract(
     )
     .addOption(
       new Option('--stages <mode>', STAGES_OPTION_DESCRIPTION).argParser(parseStagesCliOption),
-    )
+    );
+  applyExtendedContextStrategyCliOptions(configured);
+  configured
     .addOption(new Option('--resume <id>').hideHelp())
     .addOption(
       new Option(
@@ -229,6 +511,7 @@ export function resolveInteractiveLaunchRequest(
       );
     }
   }
+  const contextStrategyPayload = buildContextStrategyPayloadFromCli(commandOptions);
   const systemPromptOverrides = resolveSystemPromptOverrides(commandOptions);
   validateBunnyStartup({
     bunny: commandOptions.bunny,
@@ -247,6 +530,7 @@ export function resolveInteractiveLaunchRequest(
     ...(commandOptions.mode === 'lightweight' ? { contextMode: 'lightweight' as const } : {}),
     ...(commandOptions.contextMode ? { contextStrategy: commandOptions.contextMode } : {}),
     ...(commandOptions.stages ? { stages: commandOptions.stages } : {}),
+    ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
     ...(typeof commandOptions.ptc === 'boolean' ? { ptc: commandOptions.ptc } : {}),
     ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
     ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
@@ -292,7 +576,9 @@ export function applyExecCliContract(
     )
     .addOption(
       new Option('--stages <mode>', STAGES_OPTION_DESCRIPTION).argParser(parseStagesCliOption),
-    )
+    );
+  applyExtendedContextStrategyCliOptions(configured);
+  configured
     .addOption(
       new Option('--prompt-mode <mode>', 'Prompt mode: tui, coding, or work')
         .choices(['tui', 'coding', 'work'])

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai';
 import {
@@ -8,7 +10,11 @@ import {
 import type { AgentExtension } from '@mavis/agent-runtime';
 
 import type { ResolvedAdvisorModel } from '../../service/model-system/index.js';
-import { ADVISOR_TOOL_NAME, readAdvisorToolBinding } from '../../service/turn-system/index.js';
+import {
+  ADVISOR_TOOL_NAME,
+  readAdvisorToolBinding,
+  type ThinkerRawStreamSnapshot,
+} from '../../service/turn-system/index.js';
 
 /** The main model's question tool; the advisor is told whether the agent could ask the user. */
 const ASK_USER_TOOL_NAME = 'ask_user';
@@ -54,6 +60,104 @@ export interface AdvisorCallMaterial {
   readonly userInput?: string;
 }
 
+export type ThinkerRawStreamReader = (
+  sessionId: string,
+) => ThinkerRawStreamSnapshot | undefined;
+
+export interface AdvisorSourceMessageResolutionInput {
+  readonly sessionId: string;
+  readonly workerMessages: readonly AgentMessage[];
+  readonly binding: ResolvedAdvisorModel;
+  readonly getThinkerRawStream?: ThinkerRawStreamReader;
+}
+
+function isSyntheticContextRewriteMessage(message: AgentMessage): boolean {
+  const rec = message as unknown as Record<string, unknown>;
+  if (rec.role === 'compactionSummary' || Boolean(rec.archonCompaction)) return true;
+  if (rec.role === 'custom') {
+    const customType = rec.customType;
+    return (
+      customType === 'context_rewrite' ||
+      customType === 'context_stage_plan' ||
+      customType === 'context_stage_guidance'
+    );
+  }
+  return false;
+}
+
+function advisorMessageDedupKey(message: AgentMessage): string {
+  const rec = message as unknown as Record<string, unknown>;
+  for (const key of ['id', 'entryId', 'messageId']) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.length > 0) return `${key}:${val}`;
+  }
+  if (rec.role === 'toolResult' && typeof rec.toolCallId === 'string' && rec.toolCallId.length > 0) {
+    return `toolResult:${rec.toolCallId}`;
+  }
+  const role = typeof rec.role === 'string' ? rec.role : 'unknown';
+  const ts = typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp) ? rec.timestamp : 0;
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(rec.content ?? '').slice(0, 512);
+  } catch {
+    serialized = String(rec.content ?? '').slice(0, 512);
+  }
+  const digest = createHash('sha256')
+    .update(`${role}|${ts}|${serialized}`)
+    .digest('hex')
+    .slice(0, 16);
+  return `hash:${role}:${ts}:${digest}`;
+}
+
+/**
+ * Lab 3 (`A4_m4_med_on_thinker_raw`): selects whether Advisor reads Thinker's raw un-rewritten
+ * chronological Worker stream (plus structured state header and any newest unobserved Worker tail
+ * messages) or Worker's active messages. Falls back seamlessly to Worker messages whenever
+ * Thinker is inactive or has not observed raw messages yet.
+ */
+export function resolveAdvisorSourceMessages(
+  input: AdvisorSourceMessageResolutionInput,
+): readonly AgentMessage[] {
+  const effectiveSource = input.binding.source ?? 'auto';
+  if (effectiveSource === 'worker') {
+    return input.workerMessages;
+  }
+  const thinkerRaw = input.getThinkerRawStream?.(input.sessionId);
+  if (!thinkerRaw || thinkerRaw.messages.length === 0) {
+    return input.workerMessages;
+  }
+
+  const output: AgentMessage[] = [];
+  const header = thinkerRaw.structuredStateHeader?.trim();
+  if (header) {
+    output.push({
+      role: 'user',
+      content: `<system-reminder>\n${header}\n</system-reminder>`,
+      timestamp: Date.now(),
+    } as unknown as AgentMessage);
+  }
+
+  const seenRefs = new Set<AgentMessage>();
+  const seenKeys = new Set<string>();
+  for (const msg of thinkerRaw.messages) {
+    output.push(msg);
+    seenRefs.add(msg);
+    seenKeys.add(advisorMessageDedupKey(msg));
+  }
+
+  for (const msg of input.workerMessages) {
+    if (isSyntheticContextRewriteMessage(msg)) continue;
+    if (seenRefs.has(msg)) continue;
+    const key = advisorMessageDedupKey(msg);
+    if (seenKeys.has(key)) continue;
+    seenRefs.add(msg);
+    seenKeys.add(key);
+    output.push(msg);
+  }
+
+  return output;
+}
+
 /**
  * The material for one consultation from a main request: its messages projected for the main
  * model exactly as that request is, and whether it offered `ask_user`. The `advisor` tool and the
@@ -91,6 +195,10 @@ interface TurnCaptures {
   readonly calls: Map<string, AdvisorCallMaterial>;
 }
 
+export interface AdvisorCaptureStoreOptions {
+  readonly getThinkerRawStream?: ThinkerRawStreamReader;
+}
+
 /**
  * Turn-scoped material for `advisor` calls. The latest prepared main request is kept per Turn;
  * each `advisor` call freezes it with its own assistant message under its tool call id. Every
@@ -98,6 +206,11 @@ interface TurnCaptures {
  */
 export class AdvisorCaptureStore {
   private readonly turns = new Map<string, TurnCaptures>();
+  private readonly getThinkerRawStream?: ThinkerRawStreamReader;
+
+  constructor(options?: AdvisorCaptureStoreOptions) {
+    this.getThinkerRawStream = options?.getThinkerRawStream;
+  }
 
   observeUserInput(sessionId: string, turnId: string, userInput: string): void {
     this.turn(sessionId, turnId).userInput = userInput;
@@ -122,13 +235,20 @@ export class AdvisorCaptureStore {
     const turn = this.turns.get(turnKey(input.sessionId, input.turnId));
     const view = turn?.latest;
     if (!turn || !view) return;
+    const workerMessages = [...view.messages, input.assistantMessage];
+    const sourceMessages = resolveAdvisorSourceMessages({
+      sessionId: input.sessionId,
+      workerMessages,
+      binding: input.binding,
+      ...(this.getThinkerRawStream ? { getThinkerRawStream: this.getThinkerRawStream } : {}),
+    });
     // The same projection the main request went through, so the advisor reads what the
-    // main model's next request would see.
+    // main model's next request would see (or Thinker's raw stream when A4 is active).
     turn.calls.set(
       input.toolCallId,
       buildAdvisorMaterial({
         systemPrompt: view.systemPrompt,
-        messages: [...view.messages, input.assistantMessage],
+        messages: sourceMessages,
         model: view.model,
         tools: view.tools,
         binding: input.binding,

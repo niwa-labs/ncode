@@ -129,6 +129,7 @@ export interface TranscriptContextVisualization {
   readonly basis: 'runtime-estimate' | 'provider-usage';
   readonly compaction: 'never' | 'running' | 'completed' | 'failed';
   readonly compactionThresholdTokens: number | null;
+  readonly backgroundCompactionThresholdTokens?: number | null;
   readonly components: readonly TranscriptContextComponent[];
   readonly structurer?: TranscriptContextStructurerSummary;
 }
