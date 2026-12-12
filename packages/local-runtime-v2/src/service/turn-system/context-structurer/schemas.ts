@@ -90,13 +90,11 @@ export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
  * Lab 2D Winner (`F3_unified_real_tc`): ONE stable companion system prompt paired with
  * ONE stable 2-tool surface (`[patch_work_state, fold_turn]`) from Call 0 onward
  * so KV-cache stays hot across planning, progress tracking, and per-turn folding
- * with real tool-call pairs. Optional extensions (`promote_level` in legacy `thinker_gated`,
- * `belief_ledger` when active) are included strictly when enabled.
+ * with real tool-call pairs. Optional `belief_ledger` field is included strictly when enabled
+ * (`guarded` or `adaptive` advisor modes).
  */
-export type ThinkerPromotionKind = 'stage_gate' | 'dead_end' | 'contradiction';
 export type ClaimBasis = 'observed' | 'inferred';
 export type BeliefHypothesisState = 'open' | 'supported' | 'refuted' | 'committed';
-export type PrepareReviewKind = 'answer_check' | 'plan_check' | 'stuck';
 
 export interface EvidenceQuoteRef {
   readonly step: string;
@@ -114,19 +112,6 @@ export interface BeliefHypothesis {
 export interface BeliefLedger {
   readonly hypotheses: readonly BeliefHypothesis[];
   readonly leading: string | null;
-}
-
-export interface PreparedReviewClaim {
-  readonly statement: string;
-  readonly basis: ClaimBasis;
-  readonly evidence: readonly EvidenceQuoteRef[];
-}
-
-export interface PreparedReviewProjection {
-  readonly kind: PrepareReviewKind;
-  readonly question: string;
-  readonly claims: readonly PreparedReviewClaim[];
-  readonly gaps: readonly string[];
 }
 
 export interface CrystallizedCommitPlan {
@@ -185,9 +170,6 @@ export const UNIFIED_COMPANION_SYSTEM_PROMPT =
   '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, and `stage_transition` alongside the folded block.\n' +
   '   - Keep titles compact and in the same language as the user request.';
 
-const UNIFIED_PROMOTE_LEVEL_PROMPT_SECTION =
-  '\n\n3. `promote_level` (legacy L1 -> L2 escalation): Call ONLY when explicitly offered on a progress pass for a high-stakes `stage_gate`, `dead_end`, or `contradiction`.';
-
 const UNIFIED_BELIEF_LEDGER_PROMPT_SECTION =
   '\n\nBelief Ledger (`belief_ledger`) requirement:\n' +
   '- Populate the top-level `belief_ledger` field preserving immutable hypothesis IDs (`H1`, `H2`, ...) with exact `[E<n>]` verbatim quotes.\n' +
@@ -199,12 +181,8 @@ const UNIFIED_BELIEF_LEDGER_PROMPT_SECTION =
 
 export function buildUnifiedCompanionSystemPrompt(options?: {
   readonly includeBeliefLedger?: boolean;
-  readonly includePromoteLevel?: boolean;
 }): string {
   let prompt = UNIFIED_COMPANION_SYSTEM_PROMPT;
-  if (options?.includePromoteLevel) {
-    prompt += UNIFIED_PROMOTE_LEVEL_PROMPT_SECTION;
-  }
   if (options?.includeBeliefLedger) {
     prompt += UNIFIED_BELIEF_LEDGER_PROMPT_SECTION;
   }
@@ -220,18 +198,6 @@ const UNIFIED_PATCH_WORK_STATE_BASE_PROPERTIES = {
   verified_facts: Type.Optional(Type.Array(Type.String())),
   open_questions: Type.Optional(Type.Array(Type.String())),
   do_not_repeat: Type.Optional(Type.Array(Type.String())),
-  need_advisor: Type.Optional(
-    Type.Boolean({
-      description:
-        'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
-    }),
-  ),
-  advisor_question: Type.Optional(
-    Type.String({
-      description:
-        'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
-    }),
-  ),
 };
 
 export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
@@ -271,18 +237,6 @@ const UNIFIED_FOLD_TURN_BASE_PROPERTIES = {
   stages: Type.Optional(Type.Array(StageSchema)),
   out_of_scope: Type.Optional(Type.Array(Type.String())),
   stage_transition: Type.Optional(Type.String()),
-  need_advisor: Type.Optional(
-    Type.Boolean({
-      description:
-        'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
-    }),
-  ),
-  advisor_question: Type.Optional(
-    Type.String({
-      description:
-        'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
-    }),
-  ),
 };
 
 export const UNIFIED_FOLD_TURN_SPEC: StructurerToolSpec = {
@@ -301,65 +255,6 @@ export const UNIFIED_FOLD_TURN_LEDGER_SPEC: StructurerToolSpec = {
   parameters: Type.Object({
     ...UNIFIED_FOLD_TURN_BASE_PROPERTIES,
     belief_ledger: BeliefLedgerSchema,
-  }),
-};
-
-export const UNIFIED_PROMOTE_LEVEL_SPEC: StructurerToolSpec = {
-  toolName: 'promote_level',
-  description:
-    'Escalate from L1 Thinker to L2 Senior Advisor ONLY at a high-stakes stage_gate (e.g. Diagnosis -> Code Edit or complex verification), dead_end (spinning without progress), or contradiction (evidence conflicts with hypothesis/constraint), atomically updating stages and verified facts.',
-  systemPrompt: buildUnifiedCompanionSystemPrompt({ includePromoteLevel: true }),
-  parameters: Type.Object({
-    promotion_kind: Type.Union([
-      Type.Literal('stage_gate'),
-      Type.Literal('dead_end'),
-      Type.Literal('contradiction'),
-    ]),
-    from_stage: Type.String(),
-    to_stage: Type.Optional(Type.String()),
-    stages: Type.Optional(Type.Array(StageSchema)),
-    out_of_scope: Type.Optional(Type.Array(Type.String())),
-    stage_transition: Type.Optional(Type.String()),
-    hypothesis_or_plan: Type.String(),
-    verified_facts: Type.Array(Type.String()),
-    failed_or_blocked: Type.Optional(Type.Array(Type.String())),
-    advisor_question: Type.String(),
-  }),
-};
-
-export const UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT =
-  'You are a strict evidence-triage reviewer. You have ONLY ONE tool: `prepare_review`.\n' +
-  'Decompose the Worker draft/question into atomic `claims` and concrete `gaps` checked strictly against the recorded `[E1..En]` primary evidence.\n' +
-  '- `kind`: `"answer_check"` (verifying a direct factual finding/answer), `"plan_check"` (checking a planned edit/design), or `"stuck"` (unresolved error/contradiction/loop).\n' +
-  '- `question`: the exact question to resolve.\n' +
-  '- `claims`: up to 8 most load-bearing claims (merge related points concisely). Set `basis: "observed"` ONLY when directly stated in `[E<n>]` and copy a short verbatim `quote` (<=120 chars) from that exact `step: "E<n>"`; set `basis: "inferred"` otherwise.\n' +
-  '- `gaps`: up to 5 concrete unverified assumptions, missing caller/file checks, failing tests, or unresolved edge cases (`[]` ONLY if nothing remains unverified).\n' +
-  'Emit ONLY the 4 top-level keys (`kind`, `question`, `claims`, `gaps`) — no extra keys. Example JSON:\n' +
-  '{\n' +
-  '  "kind": "answer_check", "question": "Confirm MAX_WORKERS default", "gaps": [],\n' +
-  '  "claims": [{ "statement": "MAX_WORKERS is 16 in src/pool.ts", "basis": "observed", "evidence": [{ "step": "E1", "quote": "export const MAX_WORKERS = 16;" }] }]\n' +
-  '}';
-
-export const UNIFIED_PREPARE_REVIEW_SPEC: StructurerToolSpec = {
-  toolName: 'prepare_review',
-  description:
-    'Project the Worker draft/question into verifiable claims grounded by verbatim [E<n>] evidence quotes, claim basis (observed vs inferred), and open gaps so the runtime can triage whether a senior reviewer call is needed.',
-  systemPrompt: UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT,
-  parameters: Type.Object({
-    kind: Type.Union([
-      Type.Literal('answer_check'),
-      Type.Literal('plan_check'),
-      Type.Literal('stuck'),
-    ]),
-    question: Type.String(),
-    claims: Type.Array(
-      Type.Object({
-        statement: Type.String(),
-        basis: ClaimBasisSchema,
-        evidence: Type.Array(EvidenceRefSchema),
-      }),
-    ),
-    gaps: Type.Array(Type.String()),
   }),
 };
 
@@ -939,8 +834,8 @@ export function extractBeliefLedger(parsed: Readonly<Record<string, unknown>>): 
     const id = typeof h.id === 'string' ? h.id.trim() : '';
     const statement = typeof h.statement === 'string' ? h.statement.trim() : '';
     const state =
-      h.state === 'open' || h.state === 'supported' || h.state === 'refuted' || h.state === 'committed'
-        ? h.state
+      typeof h.state === 'string'
+        ? BELIEF_HYPOTHESIS_STATE_ALIASES[h.state.trim().toLowerCase()]
         : undefined;
     const basis = h.basis === 'observed' || h.basis === 'inferred' ? h.basis : undefined;
     if (!id || !statement || !state || !basis) continue;
@@ -1229,6 +1124,7 @@ const UPDATE_STAGE_PROGRESS_KEYS = new Set(['stages', 'out_of_scope', 'stage_tra
 const PATCH_WORK_STATE_KEYS = new Set([
   'belief_ledger',
   'mode',
+  'turn_index',
   'request_summary',
   'stages',
   'out_of_scope',
@@ -1236,8 +1132,6 @@ const PATCH_WORK_STATE_KEYS = new Set([
   'verified_facts',
   'open_questions',
   'do_not_repeat',
-  'need_advisor',
-  'advisor_question',
 ]);
 const PATCH_WORK_STATE_MODES = new Set(['noop', 'patch']);
 const FOLD_TURN_KEYS = new Set([
@@ -1247,6 +1141,10 @@ const FOLD_TURN_KEYS = new Set([
   'title',
   'status',
   'goal',
+  'request_summary',
+  'open_questions',
+  'leading',
+  'hypotheses',
   'verified_facts',
   'files_touched',
   'edits_applied',
@@ -1257,39 +1155,41 @@ const FOLD_TURN_KEYS = new Set([
   'stages',
   'out_of_scope',
   'stage_transition',
-  'need_advisor',
-  'advisor_question',
-]);
-const PROMOTE_LEVEL_KEYS = new Set([
-  'promotion_kind',
-  'from_stage',
-  'to_stage',
-  'stages',
-  'out_of_scope',
-  'stage_transition',
-  'hypothesis_or_plan',
-  'verified_facts',
-  'failed_or_blocked',
-  'advisor_question',
-]);
-const PROMOTE_LEVEL_KINDS = new Set<ThinkerPromotionKind>([
-  'stage_gate',
-  'dead_end',
-  'contradiction',
 ]);
 const EVIDENCE_REF_KEYS = new Set(['step', 'quote']);
 const CLAIM_BASES = new Set<ClaimBasis>(['observed', 'inferred']);
 const BELIEF_LEDGER_KEYS = new Set(['hypotheses', 'leading', 'turn_index', 'mode']);
 const BELIEF_HYPOTHESIS_KEYS = new Set(['id', 'statement', 'state', 'basis', 'evidence']);
-const BELIEF_HYPOTHESIS_STATES = new Set<BeliefHypothesisState>([
-  'open',
-  'supported',
-  'refuted',
-  'committed',
-]);
-const PREPARE_REVIEW_KEYS = new Set(['kind', 'question', 'claims', 'gaps']);
-const PREPARE_REVIEW_KINDS = new Set<PrepareReviewKind>(['answer_check', 'plan_check', 'stuck']);
-const PREPARE_REVIEW_CLAIM_KEYS = new Set(['statement', 'basis', 'evidence']);
+const BELIEF_HYPOTHESIS_STATE_ALIASES: Readonly<Record<string, BeliefHypothesisState>> = {
+  open: 'open',
+  pending: 'open',
+  unverified: 'open',
+  candidate: 'open',
+  investigating: 'open',
+  unknown: 'open',
+  supported: 'supported',
+  confirmed: 'supported',
+  verified: 'supported',
+  validated: 'supported',
+  proven: 'supported',
+  true: 'supported',
+  active: 'supported',
+  refuted: 'refuted',
+  rejected: 'refuted',
+  disproved: 'refuted',
+  disproven: 'refuted',
+  falsified: 'refuted',
+  false: 'refuted',
+  ruled_out: 'refuted',
+  'ruled-out': 'refuted',
+  'ruled out': 'refuted',
+  eliminated: 'refuted',
+  committed: 'committed',
+  final: 'committed',
+  accepted: 'committed',
+  selected: 'committed',
+  concluded: 'committed',
+};
 const CRYSTALLIZE_PLAN_KEYS = new Set([
   'root_cause',
   'affected_symbols',
@@ -1376,11 +1276,13 @@ function validateBeliefLedger(
       const statement = v.requireString(hObj.statement, `${hPath}.statement`, {
         checkJsonLeak: false,
       });
-      const state = v.requireEnum(
-        hObj.state,
-        `${hPath}.state`,
-        BELIEF_HYPOTHESIS_STATES,
-      ) as BeliefHypothesisState | undefined;
+      let state: BeliefHypothesisState | undefined;
+      if (typeof hObj.state === 'string') {
+        state = BELIEF_HYPOTHESIS_STATE_ALIASES[hObj.state.trim().toLowerCase()];
+      }
+      if (!state) {
+        v.add(`${hPath}.state`, '"open" | "supported" | "refuted" | "committed"', hObj.state);
+      }
       const basis =
         hObj.basis === undefined || hObj.basis === null
           ? ('inferred' as ClaimBasis)
@@ -1639,7 +1541,7 @@ export function validateAndNormalizeStructurerPayload(
               '$.belief_ledger',
               '{ hypotheses: [...], leading: string | null }',
               root.belief_ledger,
-              'required when belief_ledger mode is active',
+              'required when belief_ledger is active',
             ),
             undefined)
           : undefined;
@@ -1670,10 +1572,6 @@ export function validateAndNormalizeStructurerPayload(
       nonEmptyItems: false,
       checkJsonLeak: false,
     });
-    const needAdvisor = v.optionalBoolean(root.need_advisor, '$.need_advisor');
-    const advisorQuestion = v.optionalString(root.advisor_question, '$.advisor_question', {
-      checkJsonLeak: false,
-    });
     normalized = {
       ...(beliefLedger !== undefined ? { belief_ledger: beliefLedger } : {}),
       ...(mode !== undefined ? { mode } : {}),
@@ -1690,8 +1588,6 @@ export function validateAndNormalizeStructurerPayload(
       ...(doNotRepeat !== undefined
         ? { do_not_repeat: doNotRepeat.filter((s) => s.length > 0) }
         : {}),
-      ...(needAdvisor !== undefined ? { need_advisor: needAdvisor } : {}),
-      ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
     };
   } else if (toolName === UNIFIED_FOLD_TURN_SPEC.toolName) {
     v.checkUnknownKeys(root, FOLD_TURN_KEYS, '$');
@@ -1703,11 +1599,14 @@ export function validateAndNormalizeStructurerPayload(
               '$.belief_ledger',
               '{ hypotheses: [...], leading: string | null }',
               root.belief_ledger,
-              'required when belief_ledger mode is active',
+              'required when belief_ledger is active',
             ),
             undefined)
           : undefined;
-    const turnIndexRaw = v.requireNumberInRange(root.turn_index, '$.turn_index', 1, 100_000);
+    const turnIndexRaw =
+      root.turn_index === undefined || root.turn_index === null
+        ? 1
+        : v.requireNumberInRange(root.turn_index, '$.turn_index', 1, 100_000);
     const title = v.requireString(root.title, '$.title', { checkJsonLeak: false });
     const status = v.requireStatus(root.status, '$.status');
     const goal = v.requireString(root.goal, '$.goal', { nonEmpty: false, checkJsonLeak: false });
@@ -1768,10 +1667,6 @@ export function validateAndNormalizeStructurerPayload(
     const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition', {
       checkJsonLeak: false,
     });
-    const needAdvisor = v.optionalBoolean(root.need_advisor, '$.need_advisor');
-    const advisorQuestion = v.optionalString(root.advisor_question, '$.advisor_question', {
-      checkJsonLeak: false,
-    });
     normalized = {
       ...(beliefLedger !== undefined ? { belief_ledger: beliefLedger } : {}),
       turn_index: turnIndexRaw !== undefined ? Math.max(1, Math.floor(turnIndexRaw)) : 1,
@@ -1788,96 +1683,6 @@ export function validateAndNormalizeStructurerPayload(
       ...(stages !== undefined ? { stages } : {}),
       ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
       ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
-      ...(needAdvisor !== undefined ? { need_advisor: needAdvisor } : {}),
-      ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
-    };
-  } else if (toolName === UNIFIED_PROMOTE_LEVEL_SPEC.toolName) {
-    v.checkUnknownKeys(root, PROMOTE_LEVEL_KEYS, '$');
-    const promotionKind = v.requireEnum(
-      root.promotion_kind,
-      '$.promotion_kind',
-      PROMOTE_LEVEL_KINDS,
-    );
-    const fromStage = v.requireString(root.from_stage, '$.from_stage', { checkJsonLeak: false });
-    const toStage = v.optionalString(root.to_stage, '$.to_stage', { checkJsonLeak: false });
-    const stages =
-      root.stages !== undefined && root.stages !== null
-        ? validateStageArray(root.stages, '$.stages', v, { checkJsonLeak: false })
-        : undefined;
-    const outOfScope = v.optionalStringArray(root.out_of_scope, '$.out_of_scope', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const stageTransition = v.optionalString(root.stage_transition, '$.stage_transition', {
-      checkJsonLeak: false,
-    });
-    const hypothesisOrPlan = v.requireString(root.hypothesis_or_plan, '$.hypothesis_or_plan', {
-      checkJsonLeak: false,
-    });
-    const verifiedFacts = v.requireStringArray(root.verified_facts, '$.verified_facts', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const failedOrBlocked = v.optionalStringArray(root.failed_or_blocked, '$.failed_or_blocked', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const advisorQuestion = v.requireString(root.advisor_question, '$.advisor_question', {
-      checkJsonLeak: false,
-    });
-    normalized = {
-      ...(promotionKind !== undefined ? { promotion_kind: promotionKind } : {}),
-      ...(fromStage !== undefined ? { from_stage: fromStage } : {}),
-      ...(toStage !== undefined ? { to_stage: toStage } : {}),
-      ...(stages !== undefined ? { stages } : {}),
-      ...(outOfScope !== undefined ? { out_of_scope: outOfScope.filter((s) => s.length > 0) } : {}),
-      ...(stageTransition !== undefined ? { stage_transition: stageTransition } : {}),
-      ...(hypothesisOrPlan !== undefined ? { hypothesis_or_plan: hypothesisOrPlan } : {}),
-      verified_facts: (verifiedFacts ?? []).filter((s) => s.length > 0),
-      ...(failedOrBlocked !== undefined
-        ? { failed_or_blocked: failedOrBlocked.filter((s) => s.length > 0) }
-        : {}),
-      ...(advisorQuestion !== undefined ? { advisor_question: advisorQuestion } : {}),
-    };
-  } else if (toolName === UNIFIED_PREPARE_REVIEW_SPEC.toolName) {
-    v.checkUnknownKeys(root, PREPARE_REVIEW_KEYS, '$');
-    const kind = v.requireEnum(root.kind, '$.kind', PREPARE_REVIEW_KINDS) as
-      | PrepareReviewKind
-      | undefined;
-    const question = v.requireString(root.question, '$.question', {
-      nonEmpty: false,
-      checkJsonLeak: false,
-    });
-    const claims: PreparedReviewClaim[] = [];
-    if (!Array.isArray(root.claims)) {
-      v.add('$.claims', 'array of claim objects', root.claims);
-    } else {
-      for (let i = 0; i < root.claims.length; i += 1) {
-        const cPath = `$.claims[${i}]`;
-        const cObj = v.requireObject(root.claims[i], cPath);
-        if (!cObj) continue;
-        v.checkUnknownKeys(cObj, PREPARE_REVIEW_CLAIM_KEYS, cPath);
-        const statement = v.requireString(cObj.statement, `${cPath}.statement`, {
-          checkJsonLeak: false,
-        });
-        const basis = v.requireEnum(cObj.basis, `${cPath}.basis`, CLAIM_BASES) as
-          | ClaimBasis
-          | undefined;
-        const evidence = validateEvidenceRefArray(cObj.evidence, `${cPath}.evidence`, v);
-        if (statement !== undefined && basis !== undefined) {
-          claims.push({ statement, basis, evidence });
-        }
-      }
-    }
-    const gaps = v.requireStringArray(root.gaps, '$.gaps', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    normalized = {
-      ...(kind !== undefined ? { kind } : {}),
-      question: question ?? '',
-      claims,
-      gaps: (gaps ?? []).filter((s) => s.length > 0),
     };
   } else if (toolName === UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName) {
     v.checkUnknownKeys(root, CRYSTALLIZE_PLAN_KEYS, '$');

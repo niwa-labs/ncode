@@ -35,10 +35,6 @@ import {
   ADVISOR_TOOL_NAME,
   type EvidenceBriefPacketInput,
   type EvidenceBriefPacketResult,
-  type EvidenceQuoteRef,
-  type EvidenceQuoteVerification,
-  type PreparedReviewProjection,
-  type StructurerPrepareReviewResult,
   type ThinkerAdvisorRequestClearer,
 } from '../../service/turn-system/index.js';
 import {
@@ -225,8 +221,8 @@ export interface AdvisorConsultationDependencies {
 export type AdvisorVerdict = 'proceed' | 'revise' | 'wrong_track' | 'unknown';
 
 /**
- * Crisp Answer-Mode Advisor system prompt used whenever `source === 'evidence'` or
- * mode is domain-native (`triage`, `commit_gate`, `belief_ledger`, `dual`).
+ * Crisp Answer-Mode Advisor system prompt used whenever the effective advisor source
+ * resolves to `'evidence'` (default in `guarded` and `adaptive` modes, or explicit `--advisor-source evidence`).
  */
 export const EVIDENCE_ADVISOR_SYSTEM_PROMPT = `You are a senior engineering reviewer auditing a coding agent's reasoning against primary-source evidence snippets. You are NOT the agent: do not write code for the user, do not call tools, do not restate the task, and do not suggest extra process steps (such as creating branches, committing, or writing extra documentation).
 
@@ -255,17 +251,21 @@ export function parseAdvisorVerdict(text: string): AdvisorVerdict {
   return 'unknown';
 }
 
-export function isDomainNativeAdvisorMode(mode: ResolvedAdvisorModel['mode']): boolean {
-  return (
-    mode === 'triage' ||
-    mode === 'commit_gate' ||
-    mode === 'belief_ledger' ||
-    mode === 'dual'
-  );
+export function isEvidenceDefaultAdvisorMode(mode: ResolvedAdvisorModel['mode']): boolean {
+  return mode === 'guarded' || mode === 'adaptive';
+}
+
+export function resolveEffectiveAdvisorSource(
+  binding: ResolvedAdvisorModel,
+): NonNullable<ResolvedAdvisorModel['source']> {
+  if (binding.source && binding.source !== 'auto') {
+    return binding.source;
+  }
+  return isEvidenceDefaultAdvisorMode(binding.mode) ? 'evidence' : (binding.source ?? 'auto');
 }
 
 export function shouldUseEvidenceAdvisorPrompt(binding: ResolvedAdvisorModel): boolean {
-  return binding.source === 'evidence' || isDomainNativeAdvisorMode(binding.mode);
+  return resolveEffectiveAdvisorSource(binding) === 'evidence';
 }
 
 export function writeAdvisorLabStderr(
@@ -286,16 +286,6 @@ export function logAdvisorLabEvent(
   writeAdvisorLabStderr(event, fields);
 }
 
-export type ThinkerPrepareReviewRunner = (input: {
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly workspaceDir?: string;
-  readonly workerMessages?: readonly AgentMessage[];
-  readonly workerDraftText?: string;
-  readonly fallbackModel: Model<Api>;
-  readonly signal?: AbortSignal;
-}) => Promise<StructurerPrepareReviewResult | undefined>;
-
 export interface AdvisorToolDependencies extends AdvisorConsultationDependencies {
   readonly captures: Pick<AdvisorCaptureStore, 'read'>;
   readonly coordinationGuard?: AdvisorCoordinationGuard;
@@ -305,17 +295,10 @@ export interface AdvisorToolDependencies extends AdvisorConsultationDependencies
     messages: readonly AgentMessage[],
   ) => void;
   readonly getMaxEvidenceOrdinal?: (sessionId: string) => number;
-  readonly verifyEvidenceQuote?: (
-    sessionId: string,
-    stepId: string,
-    quote: string,
-    mode?: 'exact' | 'tokens',
-  ) => EvidenceQuoteVerification;
   readonly buildEvidenceBriefPacket?: (
     sessionId: string,
     input: EvidenceBriefPacketInput,
   ) => EvidenceBriefPacketResult | undefined;
-  readonly runThinkerPrepareReview?: ThinkerPrepareReviewRunner;
 }
 
 const ADVISOR_TOOL_SCHEMA = Type.Object({}, { additionalProperties: false });
@@ -360,74 +343,6 @@ function extractWorkerDraftText(messages: readonly Message[]): string | undefine
   return undefined;
 }
 
-function normalizeStepLabel(step: string): string {
-  const m = /^\[?\s*E0*(\d+)\s*\]?$/iu.exec(step.trim());
-  return m ? `E${Number.parseInt(m[1]!, 10)}` : step.trim();
-}
-
-function evaluateTriageProjection(input: {
-  readonly sessionId: string;
-  readonly projection: PreparedReviewProjection;
-  readonly verifyEvidenceQuote?: AdvisorToolDependencies['verifyEvidenceQuote'];
-}): {
-  readonly escalate: boolean;
-  readonly reasons: readonly string[];
-  readonly citedSteps: readonly string[];
-  readonly allRefs: readonly EvidenceQuoteRef[];
-} {
-  const { sessionId, projection, verifyEvidenceQuote } = input;
-  const quoteMode: 'exact' | 'tokens' =
-    process.env.NCODE_ADVISOR_QUOTE_MODE === 'exact' ? 'exact' : 'tokens';
-  const reasons: string[] = [];
-  const citedStepsSet = new Set<string>();
-  const allRefs: EvidenceQuoteRef[] = [];
-
-  if (projection.claims.length === 0) {
-    reasons.push('empty_claims');
-  }
-  if (projection.kind === 'stuck') {
-    reasons.push('kind_stuck');
-  }
-  if (projection.kind === 'plan_check' && process.env.NCODE_ADVISOR_TRIAGE_PLAN_ESCALATE !== '0') {
-    reasons.push('kind_plan_check');
-  }
-  if (projection.gaps.length > 0) {
-    reasons.push('open_gaps');
-  }
-
-  let sawInferred = false;
-  let sawUnverifiedQuote = false;
-  for (const claim of projection.claims) {
-    if (claim.basis === 'inferred') {
-      sawInferred = true;
-    }
-    if (claim.evidence.length === 0) {
-      sawUnverifiedQuote = true;
-    }
-    for (const ref of claim.evidence) {
-      allRefs.push(ref);
-      citedStepsSet.add(normalizeStepLabel(ref.step));
-      if (verifyEvidenceQuote) {
-        const verified = verifyEvidenceQuote(sessionId, ref.step, ref.quote, quoteMode);
-        if (!verified.matched) {
-          sawUnverifiedQuote = true;
-        }
-      } else {
-        sawUnverifiedQuote = true;
-      }
-    }
-  }
-  if (sawInferred) reasons.push('inferred_claim');
-  if (sawUnverifiedQuote) reasons.push('unverified_quote');
-
-  return {
-    escalate: reasons.length > 0,
-    reasons,
-    citedSteps: [...citedStepsSet],
-    allRefs,
-  };
-}
-
 function buildSuppressedToolResult(input: {
   readonly binding: ResolvedAdvisorModel;
   readonly reason: 'in_flight' | 'cooldown' | 'coverage_duplicate';
@@ -459,8 +374,6 @@ async function runAdvisor(
   ctx: LocalRuntimeToolContext,
   signal: AbortSignal | undefined,
 ): Promise<ToolResult> {
-  const nowMs = dependencies.nowMs ?? Date.now;
-  const startedAtMs = nowMs();
   const material = ctx.toolCallId
     ? dependencies.captures.read(ctx.sessionId, ctx.turnId, ctx.toolCallId)
     : undefined;
@@ -474,9 +387,7 @@ async function runAdvisor(
     );
   }
 
-  const mode = material.binding.mode;
-  const isTriageMode = mode === 'triage' || mode === 'dual';
-  const isDual = mode === 'dual';
+  const isAdaptive = material.binding.mode === 'adaptive';
   const useEvidencePrompt = shouldUseEvidenceAdvisorPrompt(material.binding);
 
   if (material.rawWorkerMessages && material.rawWorkerMessages.length > 0) {
@@ -484,106 +395,16 @@ async function runAdvisor(
   }
 
   const workerDraftText = extractWorkerDraftText(material.messages);
-  let triageProjection: PreparedReviewProjection | undefined;
-  let triageReasons: readonly string[] = [];
-  let triageRefs: readonly EvidenceQuoteRef[] = [];
-
-  // Mode A (triage) & Dual: run synchronous forced Thinker `prepare_review` (free Flash) first,
-  // unless fast-triage bypasses the Flash hop and goes directly to the deterministic evidence brief.
-  const skipFlashTriageHop = isDual && process.env.NCODE_ADVISOR_FAST_TRIAGE === '1';
-  if (
-    isTriageMode &&
-    !skipFlashTriageHop &&
-    dependencies.runThinkerPrepareReview &&
-    material.workerModel
-  ) {
-    try {
-      const workspaceDir = ctx.toolEnv?.cwd ?? ctx.workspaceRoots?.[0];
-      const triageResult = await dependencies.runThinkerPrepareReview({
-        sessionId: ctx.sessionId,
-        turnId: ctx.turnId,
-        ...(workspaceDir ? { workspaceDir } : {}),
-        ...(material.rawWorkerMessages ? { workerMessages: material.rawWorkerMessages } : {}),
-        ...(workerDraftText ? { workerDraftText } : {}),
-        fallbackModel: material.workerModel,
-        signal,
-      });
-      if (triageResult?.projection) {
-        triageProjection = triageResult.projection;
-        const evaluation = evaluateTriageProjection({
-          sessionId: ctx.sessionId,
-          projection: triageProjection,
-          verifyEvidenceQuote: dependencies.verifyEvidenceQuote,
-        });
-        triageReasons = evaluation.reasons;
-        triageRefs = evaluation.allRefs;
-        const maxOrdinal = dependencies.getMaxEvidenceOrdinal?.(ctx.sessionId) ?? 0;
-        logAdvisorLabEvent(
-          dependencies.logger,
-          {
-            session_id: ctx.sessionId,
-            turn_id: ctx.turnId,
-            mode,
-            kind: triageProjection.kind,
-            claims_count: triageProjection.claims.length,
-            gaps_count: triageProjection.gaps.length,
-            escalate: evaluation.escalate,
-            reasons: evaluation.reasons,
-            cited_steps: evaluation.citedSteps,
-            evidence_ordinal: maxOrdinal,
-            thinker_input_tokens: triageResult.inputTokens,
-            thinker_output_tokens: triageResult.outputTokens,
-          },
-          'triage_evaluated',
-        );
-        if (!evaluation.escalate) {
-          const receipt = `VERDICT: proceed — All ${triageProjection.claims.length} claims are directly observed and verified against primary evidence (${evaluation.citedSteps.join(', ')}) with zero open gaps. Deliver your answer now.`;
-          return {
-            tool_name: ADVISOR_TOOL_NAME,
-            text: receipt,
-            content: [{ type: 'text', text: receipt }],
-            details: {
-              providerId: material.binding.providerId,
-              modelId: material.binding.modelId,
-              durationMs: Math.max(0, nowMs() - startedAtMs),
-              inputTokens: 0,
-              cacheReadTokens: 0,
-              outputTokens: 0,
-              outcome: 'triage_grounded',
-              kind: triageProjection.kind,
-              claimsCount: triageProjection.claims.length,
-              citedSteps: evaluation.citedSteps,
-            },
-          };
-        }
-      }
-    } catch (error) {
-      logAdvisorLabEvent(
-        dependencies.logger,
-        {
-          session_id: ctx.sessionId,
-          turn_id: ctx.turnId,
-          mode,
-          error: shortReason(error),
-        },
-        'triage_failed_open_to_advisor',
-      );
-    }
-  }
-
   const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(ctx.sessionId);
-  const guardSource = triageProjection ? 'triage_escalation' : 'worker_tool';
-  const decisionKey = triageProjection ? `triage:${triageProjection.kind}` : undefined;
-  const guard = isTriageMode ? dependencies.coordinationGuard : undefined;
+  const guard = isAdaptive ? dependencies.coordinationGuard : undefined;
 
   if (guard) {
     const cooldownSteps =
       material.binding.cooldownSteps ??
-      (isDual && currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
-    const acquired = guard.tryAcquire(ctx.sessionId, guardSource, {
+      (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
+    const acquired = guard.tryAcquire(ctx.sessionId, 'worker_tool', {
       cooldownSteps,
       ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
-      ...(decisionKey !== undefined ? { decisionKey } : {}),
     });
     if (!acquired.allowed) {
       const suppressedFields: Record<string, unknown> = {
@@ -627,18 +448,13 @@ async function runAdvisor(
       });
     }
 
-    // CRITICAL: clear stale pending Thinker escalations ONLY AFTER tryAcquire() succeeds!
-    if (isDual) {
-      dependencies.clearPendingAdvisorRequest?.(ctx.sessionId);
-    }
+    // Clear stale pending Thinker escalations ONLY AFTER tryAcquire() succeeds.
+    dependencies.clearPendingAdvisorRequest?.(ctx.sessionId);
 
     const effectiveMaterial = maybeAttachEvidenceBrief({
       dependencies,
       sessionId: ctx.sessionId,
       material,
-      triageProjection,
-      triageReasons,
-      triageRefs,
       workerDraftText,
       sinceEvidenceOrdinal: guard.getLastConsultationFacts(ctx.sessionId)?.lastEvidenceOrdinal,
     });
@@ -660,26 +476,22 @@ async function runAdvisor(
       }
       return toolResult(settlement, { binding: material.binding, durationMs });
     } finally {
-      guard.complete(ctx.sessionId, guardSource, counted, {
+      guard.complete(ctx.sessionId, 'worker_tool', counted, {
         ...(currentEvidenceOrdinal !== undefined ? { evidenceOrdinal: currentEvidenceOrdinal } : {}),
-        ...(decisionKey !== undefined ? { decisionKey } : {}),
         ...(completionAdvice !== undefined ? { adviceText: completionAdvice } : {}),
         ...(completionVerdict !== undefined ? { verdict: completionVerdict } : {}),
       });
     }
   }
 
-  // No coordination guard (tool mode, or dual/triage invoked without a guard)
-  if (isDual) {
+  // No coordination guard (tool mode, or adaptive invoked without a guard)
+  if (isAdaptive) {
     dependencies.clearPendingAdvisorRequest?.(ctx.sessionId);
   }
   const effectiveMaterial = maybeAttachEvidenceBrief({
     dependencies,
     sessionId: ctx.sessionId,
     material,
-    triageProjection,
-    triageReasons,
-    triageRefs,
     workerDraftText,
   });
   const { settlement, durationMs } = await runAdvisorConsultation(dependencies, {
@@ -695,39 +507,26 @@ function maybeAttachEvidenceBrief(input: {
   readonly dependencies: AdvisorToolDependencies;
   readonly sessionId: string;
   readonly material: AdvisorCallMaterial;
-  readonly triageProjection?: PreparedReviewProjection;
-  readonly triageReasons: readonly string[];
-  readonly triageRefs: readonly EvidenceQuoteRef[];
   readonly workerDraftText?: string;
   readonly sinceEvidenceOrdinal?: number;
 }): AdvisorCallMaterial {
-  const { dependencies, sessionId, material, triageProjection, triageReasons, triageRefs } = input;
+  const { dependencies, sessionId, material } = input;
   if (material.evidencePacketText || !dependencies.buildEvidenceBriefPacket) {
     return material;
   }
-  const source = material.binding.source;
-  const wantsEvidenceForTriage =
-    triageProjection !== undefined &&
-    (source === undefined || source === 'evidence' || source === 'auto' || source === 'brief');
-  const wantsExplicitEvidence = source === 'evidence';
-  if (!wantsEvidenceForTriage && !wantsExplicitEvidence) {
+  if (resolveEffectiveAdvisorSource(material.binding) !== 'evidence') {
     return material;
   }
 
   const packet = dependencies.buildEvidenceBriefPacket(sessionId, {
     ...(material.rawWorkerMessages ? { workerMessages: material.rawWorkerMessages } : {}),
-    artifactTitle: triageProjection
-      ? `Thinker Triage Review Projection (${triageProjection.kind}; escalated: ${triageReasons.join(', ')})`
-      : 'Worker Advisor Consultation Request',
-    artifactBody: triageProjection
-      ? JSON.stringify(triageProjection, null, 2)
-      : input.workerDraftText || 'Worker requested advisor review on the current task state.',
-    ...(triageRefs.length > 0 ? { citedRefs: triageRefs } : {}),
+    artifactTitle: 'Worker Advisor Consultation Request',
+    artifactBody:
+      input.workerDraftText || 'Worker requested advisor review on the current task state.',
     ...(input.sinceEvidenceOrdinal !== undefined
       ? { sinceEvidenceOrdinal: input.sinceEvidenceOrdinal }
       : {}),
     ...(input.workerDraftText ? { workerDraftText: input.workerDraftText } : {}),
-    ...(triageProjection?.question ? { question: triageProjection.question } : {}),
   });
   if (!packet || !packet.packetText.trim()) {
     return material;
@@ -925,7 +724,6 @@ async function consultAdvisor(
         budget: transcriptBudget(resolved.llm.model, systemPrompt),
         ...(consultation.closingNote ? { closingNote: consultation.closingNote } : {}),
         ...(material.compactPayload ? { compactPayload: true } : {}),
-        ...(material.briefPayload ? { briefPayload: true } : {}),
       });
   const settlement = await adviseOn(
     { dependencies, ctx, resolved, signal, systemPrompt },

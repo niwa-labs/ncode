@@ -37,7 +37,7 @@ export interface ContextStructurerConfig {
   readonly workerCompaction: ContextCompressionStrategyId;
   /** Active Thinker companion self-compaction strategy (`wire_verbatim` default, `hybrid_rollover`, `off`). */
   readonly thinkerCompaction: ThinkerCompressionStrategyId;
-  /** Companion tool protocol (`unified_f3` default: stable 3-tool `[patch_work_state, fold_turn, promote_level]` with real paired tool calls). */
+  /** Companion tool protocol (`unified_f3` default: stable 2-tool `[patch_work_state, fold_turn]` with real paired tool calls). */
   readonly toolProtocol: StructurerToolProtocol;
   readonly mode: ContextRewriteMode;
   readonly topology: ContextRewriteTopology;
@@ -235,7 +235,7 @@ export function resolveContextStructurerConfig(
       ? 'off'
       : rewriteEnabled || defaultActive
         ? 'steer'
-        : sessionOverride?.advisorMode === 'belief_ledger'
+        : sessionOverride?.advisorMode === 'guarded' || sessionOverride?.advisorMode === 'adaptive'
           ? 'track'
           : CONTEXT_STRUCTURER_DEFAULTS.stages);
 

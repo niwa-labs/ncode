@@ -4,9 +4,7 @@ export const DEFAULT_ADVISOR_COOLDOWN_STEPS = ADVISOR_DEFAULT_COOLDOWN_STEPS;
 
 export type AdvisorConsultationSource =
   | 'worker_tool'
-  | 'thinker_promotion'
   | 'proactive_review'
-  | 'triage_escalation'
   | 'commit_gate'
   | 'belief_ledger';
 
@@ -58,12 +56,12 @@ interface SessionAdvisorCoordinationState {
 
 /**
  * Shared per-session anti-duplicate guard coordinating Worker `advisor()` tool calls,
- * pull-through triage escalations, synchronous pre-mutation commit gates, belief-ledger
- * escalations, and legacy Thinker promotions.
+ * synchronous pre-mutation commit gates, and belief-ledger escalations across
+ * `guarded` and `adaptive` advisor modes.
  *
  * Guarantees at most one in-flight consultation per session, suppresses coverage duplicates
- * when no new primary `E<n>` evidence has arrived for the same decision frontier, and
- * enforces step cooldown only when explicitly configured (`cooldownSteps > 0`).
+ * across sources on the same primary `E<n>` evidence frontier, and enforces step cooldown
+ * only when explicitly configured (`cooldownSteps > 0`).
  */
 export class AdvisorCoordinationGuard {
   private readonly sessions = new Map<string, SessionAdvisorCoordinationState>();
@@ -100,7 +98,7 @@ export class AdvisorCoordinationGuard {
    * Rejects when:
    * 1. Another consultation is already `in_flight`.
    * 2. Coverage-based semantic dedupe matches: `currentEvidenceOrdinal <= lastEvidenceOrdinal`
-   *    AND (`!decisionKey || decisionKey === lastDecisionKey`).
+   *    AND (`!decisionKey || !lastDecisionKey || decisionKey === lastDecisionKey`).
    * 3. Explicit `cooldownSteps > 0` has not elapsed since the previous counted consultation.
    */
   tryAcquire(
@@ -126,7 +124,7 @@ export class AdvisorCoordinationGuard {
       state.lastEvidenceOrdinal !== undefined &&
       currentEvidenceOrdinal !== undefined &&
       currentEvidenceOrdinal <= state.lastEvidenceOrdinal &&
-      (!decisionKey || decisionKey === state.lastDecisionKey)
+      (!decisionKey || !state.lastDecisionKey || decisionKey === state.lastDecisionKey)
     ) {
       return {
         allowed: false,
@@ -177,15 +175,9 @@ export class AdvisorCoordinationGuard {
       if (facts?.evidenceOrdinal !== undefined) {
         state.lastEvidenceOrdinal = facts.evidenceOrdinal;
       }
-      if (facts?.decisionKey !== undefined) {
-        state.lastDecisionKey = facts.decisionKey;
-      }
-      if (facts?.adviceText !== undefined) {
-        state.lastAdviceText = facts.adviceText;
-      }
-      if (facts?.verdict !== undefined) {
-        state.lastVerdict = facts.verdict;
-      }
+      state.lastDecisionKey = facts?.decisionKey;
+      state.lastAdviceText = facts?.adviceText;
+      state.lastVerdict = facts?.verdict;
     }
   }
 

@@ -64,28 +64,23 @@ const THINKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
 const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
   'off',
   'tool',
-  'thinker_gated',
-  'dual',
   'proactive',
-  'triage',
-  'commit_gate',
-  'belief_ledger',
+  'guarded',
+  'adaptive',
 ];
 const ADVISOR_SOURCE_CYCLE: readonly AdvisorStreamSource[] = [
   'auto',
   'thinker_raw',
   'worker',
-  'brief',
   'evidence',
 ];
 
 const ADVISOR_SOURCE_EXPLANATIONS: Readonly<Record<AdvisorStreamSource, string>> = {
-  auto: 'Uses thinker_raw when Thinker is active; falls back to worker stream otherwise.',
+  auto: 'Uses thinker_raw when Thinker is active (or evidence in guarded/adaptive modes); falls back to worker stream otherwise.',
   thinker_raw: "Inspects Thinker's un-rewritten raw conversation stream before Worker folding.",
   worker: "Inspects Worker's active (possibly folded/compacted) conversation stream.",
-  brief: "Ultra-lean payload: original task + Thinker's structured state + last 6 visible messages.",
   evidence:
-    'Domain-native evidence brief: verbatim user prompt, structured Thinker artifact, cited E<n> spans, and uncited error blind-spot slot.',
+    'Lean grounded evidence brief: verbatim user prompt, structured Thinker artifact, cited E<n> spans, and uncited error blind-spot slot.',
 };
 
 const GRID_FILLED = '⛁';
@@ -866,17 +861,11 @@ export class TuiContextPagePanel implements Component, Focusable {
         'Proactive cadence',
         mode === 'proactive'
           ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}`
-          : mode === 'thinker_gated'
-            ? 'thinker-gated (on promote_level / need_advisor)'
-            : mode === 'triage'
-              ? 'pull-through triage (Thinker prepare_review -> M4 on gaps/inference)'
-              : mode === 'commit_gate'
-                ? 'pre-mutation barrier (crystallize_plan + M4 before first repo edit)'
-                : mode === 'belief_ledger'
-                  ? 'belief ledger (prune-on-refutation / unverified commit)'
-                  : mode === 'dual'
-                    ? 'dual (triage + commit_gate + belief_ledger)'
-                    : `on-demand (${cadenceSteps} steps when proactive)`,
+          : mode === 'guarded'
+            ? 'guarded (hypothesis ledger + pre-mutation commit gate)'
+            : mode === 'adaptive'
+              ? 'adaptive (hypothesis ledger + commit gate + advisor tool)'
+              : `on-demand (${cadenceSteps} steps when proactive)`,
       ),
       keyValueRow(
         'Stream source',

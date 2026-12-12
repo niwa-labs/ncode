@@ -84,19 +84,19 @@ describe('parseAdvisorConfigFields', () => {
         .advisor,
     ).toEqual({ enabled: true, mode: 'proactive', reviewEverySteps: 5 });
     expect(
-      parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'thinker_gated' } }).advisor,
-    ).toEqual({ enabled: true, mode: 'thinker_gated' });
+      parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'guarded' } }).advisor,
+    ).toEqual({ enabled: true, mode: 'guarded' });
     expect(
       parseAdvisorConfigFields({
-        advisor: { enabled: true, mode: 'dual', source: 'brief', cooldownSteps: 5 },
+        advisor: { enabled: true, mode: 'adaptive', source: 'evidence', cooldownSteps: 5 },
       }).advisor,
-    ).toEqual({ enabled: true, mode: 'dual', source: 'brief', cooldownSteps: 5 });
-    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
+    ).toEqual({ enabled: true, mode: 'adaptive', source: 'evidence', cooldownSteps: 5 });
+    for (const removed of ['thinker_gated', 'triage', 'commit_gate', 'belief_ledger', 'dual'] as const) {
       expect(
         parseAdvisorConfigFields({
-          advisor: { enabled: true, mode, source: 'evidence' },
+          advisor: { enabled: true, mode: removed, source: 'brief' },
         }).advisor,
-      ).toEqual({ enabled: true, mode, source: 'evidence' });
+      ).toEqual({ enabled: true });
     }
     expect(
       parseAdvisorConfigFields({ advisor: { enabled: true, cooldownSteps: 0 } }).advisor,
@@ -111,20 +111,15 @@ describe('parseAdvisorConfigFields', () => {
 });
 
 describe('resolveAdvisorReviewEverySteps', () => {
-  it('has no interval in tool or thinker_gated mode, the default one without a valid interval, else the chosen one', () => {
+  it('has no interval in tool, guarded, or adaptive mode, the default one without a valid interval, else the chosen one', () => {
     expect(resolveAdvisorReviewEverySteps({})).toBeUndefined();
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'tool', reviewEverySteps: 3 } })).toBeUndefined();
     expect(
-      resolveAdvisorReviewEverySteps({ advisor: { mode: 'thinker_gated', reviewEverySteps: 3 } }),
+      resolveAdvisorReviewEverySteps({ advisor: { mode: 'guarded', reviewEverySteps: 3 } }),
     ).toBeUndefined();
     expect(
-      resolveAdvisorReviewEverySteps({ advisor: { mode: 'dual', reviewEverySteps: 3 } }),
+      resolveAdvisorReviewEverySteps({ advisor: { mode: 'adaptive', reviewEverySteps: 3 } }),
     ).toBeUndefined();
-    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
-      expect(
-        resolveAdvisorReviewEverySteps({ advisor: { mode, reviewEverySteps: 3 } }),
-      ).toBeUndefined();
-    }
     expect(resolveAdvisorReviewEverySteps({ advisor: { mode: 'proactive' } })).toBe(
       ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
     );
@@ -141,17 +136,12 @@ describe('parseAdvisorRemotePolicy', () => {
       defaultMode: 'proactive',
       defaultReviewEverySteps: 4,
     });
-    expect(parseAdvisorRemotePolicy({ defaultMode: 'thinker_gated' })).toEqual({
-      defaultMode: 'thinker_gated',
+    expect(parseAdvisorRemotePolicy({ defaultMode: 'guarded' })).toEqual({
+      defaultMode: 'guarded',
     });
-    expect(parseAdvisorRemotePolicy({ defaultMode: 'dual' })).toEqual({
-      defaultMode: 'dual',
+    expect(parseAdvisorRemotePolicy({ defaultMode: 'adaptive' })).toEqual({
+      defaultMode: 'adaptive',
     });
-    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
-      expect(parseAdvisorRemotePolicy({ defaultMode: mode })).toEqual({
-        defaultMode: mode,
-      });
-    }
     expect(parseAdvisorRemotePolicy({ defaultMode: 'tool', defaultReviewEverySteps: 20 })).toEqual({
       defaultMode: 'tool',
       defaultReviewEverySteps: 20,
@@ -176,7 +166,7 @@ describe('parseAdvisorRemotePolicy', () => {
     const warn = vi.fn();
     parseAdvisorRemotePolicy({ default_mode: 'Proactive', default_review_every_steps: '5' }, warn);
     expect(warn.mock.calls.map(([message]) => message)).toEqual([
-      'default_mode "Proactive" is not "tool", "proactive", "thinker_gated", "triage", "commit_gate", "belief_ledger", or "dual"; ignoring it',
+      'default_mode "Proactive" is not "tool", "proactive", "guarded", or "adaptive"; ignoring it',
       'default_review_every_steps "5" is not an integer from 1 to 1000; ignoring it',
     ]);
     warn.mockClear();
@@ -217,8 +207,8 @@ describe('resolveAdvisorJoin', () => {
       mode: 'tool',
       reviewEverySteps: 12,
     });
-    expect(resolveAdvisorJoin({ mode: 'thinker_gated' }, remote)).toEqual({
-      mode: 'thinker_gated',
+    expect(resolveAdvisorJoin({ mode: 'guarded' }, remote)).toEqual({
+      mode: 'guarded',
       reviewEverySteps: 4,
     });
   });
@@ -312,7 +302,7 @@ describe('advisor automatic max context window', () => {
     expect(resolveAdvisorMaxContextWindow({})).toBeUndefined();
   });
 
-  it('parses valid advisor.source values (auto, worker, thinker_raw, brief) and drops invalid values', () => {
+  it('parses valid advisor.source values (auto, worker, thinker_raw, evidence) and drops invalid values', () => {
     expect(parseAdvisorConfigFields({ advisor: { enabled: true, source: 'thinker_raw' } }).advisor).toEqual({
       enabled: true,
       source: 'thinker_raw',
@@ -320,8 +310,8 @@ describe('advisor automatic max context window', () => {
     expect(parseAdvisorConfigFields({ advisor: { source: 'worker' } }).advisor).toEqual({
       source: 'worker',
     });
-    expect(parseAdvisorConfigFields({ advisor: { source: 'brief' } }).advisor).toEqual({
-      source: 'brief',
+    expect(parseAdvisorConfigFields({ advisor: { source: 'evidence' } }).advisor).toEqual({
+      source: 'evidence',
     });
     expect(parseAdvisorConfigFields({ advisor: { source: 'auto' } }).advisor).toEqual({
       source: 'auto',

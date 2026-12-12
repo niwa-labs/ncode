@@ -400,24 +400,17 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
-  /** Advisor consultation mode (`tool`, `triage`, and `dual` expose the `advisor` tool; `commit_gate` and `dual` run a pre-mutation barrier; `proactive`, `thinker_gated`, `belief_ledger`, and `dual` use runtime review hooks). */
-  readonly mode?:
-    | 'tool'
-    | 'proactive'
-    | 'thinker_gated'
-    | 'triage'
-    | 'commit_gate'
-    | 'belief_ledger'
-    | 'dual';
+  /** Advisor consultation mode (`tool` and `adaptive` expose the `advisor` tool; `guarded` and `adaptive` run the pre-mutation commit gate; `proactive`, `guarded`, and `adaptive` use runtime review hooks). */
+  readonly mode?: 'tool' | 'proactive' | 'guarded' | 'adaptive';
   /**
    * Proactive mode: assistant steps between two reviews the runtime asks the advisor for. The
    * main model is then not offered the `advisor` tool. Absent is tool mode (unless `mode` is set).
    */
   readonly reviewEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes. */
+  /** Minimum worker steps between advisor consultations in `guarded` and `adaptive` modes. */
   readonly cooldownSteps?: number;
-  /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available; `brief` sends an ultra-lean brief; `evidence` sends a structured cited-evidence packet). */
-  readonly source?: 'auto' | 'worker' | 'thinker_raw' | 'brief' | 'evidence';
+  /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available, or `evidence` in `guarded`/`adaptive`; `evidence` sends a structured cited-evidence packet). */
+  readonly source?: 'auto' | 'worker' | 'thinker_raw' | 'evidence';
 }
 
 /** A preparation after the harness added the credential of its model. */

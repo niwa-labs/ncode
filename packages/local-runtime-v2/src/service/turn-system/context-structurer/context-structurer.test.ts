@@ -17,9 +17,6 @@ import {
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
-  UNIFIED_PREPARE_REVIEW_SPEC,
-  UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT,
-  UNIFIED_PROMOTE_LEVEL_SPEC,
   buildRewrittenMessages,
   buildUnifiedCompanionSystemPrompt,
   createContextStructurerExtension,
@@ -3900,602 +3897,123 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(flushed.state.turnBlocks?.[0]?.title).toBe('Original folded turn');
   });
 
-  it('validates need_advisor & advisor_question on patch_work_state and fold_turn, and tracks single-consume pending advisor requests in ContextStructurerSessionManager', async () => {
-    const patchValidated = validateAndNormalizeStructurerPayload(
-      UNIFIED_PATCH_WORK_STATE_SPEC.toolName,
-      {
-        mode: 'patch',
-        stages: [
-          {
-            id: 'S1',
-            title: 'Fix parser',
-            status: 'in_progress',
-            progress_pct: 50,
-            steps: [{ id: 'S1.1', title: 'Patch regex', done: false }],
-          },
-        ],
-        need_advisor: true,
-        advisor_question: 'Worker failed twice editing {"regex": "^foo$"} in parser.ts:42.',
-      },
-    );
-    expect(patchValidated.ok).toBe(true);
-    if (patchValidated.ok) {
-      expect(patchValidated.value.need_advisor).toBe(true);
-      expect(patchValidated.value.advisor_question).toBe(
-        'Worker failed twice editing {"regex": "^foo$"} in parser.ts:42.',
-      );
-    }
-
-    const foldValidated = validateAndNormalizeStructurerPayload(UNIFIED_FOLD_TURN_SPEC.toolName, {
-      turn_index: 1,
-      title: 'Retry loop',
-      status: 'in_progress',
-      goal: 'Fix retry',
-      verified_facts: ['retry.ts:12 fails'],
-      files_touched: ['retry.ts'],
-      edits_applied: [],
-      decisions_and_constraints: [],
-      do_not_repeat: [],
-      open_next: ['Ask advisor'],
-      must_keep_steps: ['S02'],
-      need_advisor: true,
-      advisor_question: 'Contradictory behavior between mock {"ok": true} and live test.',
-    });
-    expect(foldValidated.ok).toBe(true);
-    if (foldValidated.ok) {
-      expect(foldValidated.value.need_advisor).toBe(true);
-      expect(foldValidated.value.advisor_question).toContain('{"ok": true}');
-    }
-
+  it('persists guarded/adaptive advisor strategies, normalizes belief_ledger state aliases, ignores stray F3 cross-tool bleed keys, and defaults missing fold_turn turn_index to 1', () => {
     const tempDir = createTempDir();
-    const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
-    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
-      NCODE_CONTEXT_MODE: 'graph',
-    });
-
-    let callIdx = 0;
-    const streamFn = (model: Model<Api>) => {
-      callIdx += 1;
-      const toolCall =
-        callIdx === 1
-          ? {
-              type: 'toolCall' as const,
-              id: 'tc_patch_no',
-              name: 'patch_work_state',
-              arguments: {
-                mode: 'patch',
-                stages: [
-                  {
-                    id: 'S1',
-                    title: 'Explore',
-                    status: 'in_progress',
-                    progress_pct: 20,
-                    steps: [{ id: 'S1.1', title: 'Read files', done: false }],
-                  },
-                ],
-                need_advisor: false,
-              },
-            }
-          : callIdx === 2
-            ? {
-                type: 'toolCall' as const,
-                id: 'tc_patch_yes',
-                name: 'patch_work_state',
-                arguments: {
-                  mode: 'patch',
-                  stages: [
-                    {
-                      id: 'S1',
-                      title: 'Explore',
-                      status: 'in_progress',
-                      progress_pct: 40,
-                      steps: [{ id: 'S1.1', title: 'Read files', done: true }],
-                    },
-                  ],
-                  need_advisor: true,
-                  advisor_question: 'Stuck on failing SQL migration after 2 retries.',
-                },
-              }
-            : {
-                type: 'toolCall' as const,
-                id: 'tc_fold_yes',
-                name: 'fold_turn',
-                arguments: {
-                  turn_index: 1,
-                  title: 'Migration debug',
-                  status: 'blocked',
-                  goal: 'Fix migration',
-                  verified_facts: ['err in db.ts'],
-                  files_touched: ['db.ts'],
-                  edits_applied: [],
-                  decisions_and_constraints: [],
-                  do_not_repeat: [],
-                  open_next: ['Consult advisor'],
-                  must_keep_steps: ['S03'],
-                  need_advisor: true,
-                  advisor_question: 'Second question while first still pending.',
-                },
-              };
-      const assistant: AssistantMessage = {
-        role: 'assistant',
-        content: [toolCall],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: {
-          input: 100,
-          output: 40,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 140,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason: 'toolUse',
-        timestamp: Date.now(),
-      };
-      return {
-        async *[Symbol.asyncIterator]() {},
-        result: async () => assistant,
-      } as never;
-    };
-
-    // Call 1: need_advisor=false -> nothing pending
-    await manager.bootstrapStagePlan({
-      mainSessionId: 'sess-tg',
-      config,
-      originalPrompt: 'Fix migration',
-      firstUserEntryId: 'u1',
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-    expect(manager.consumePendingAdvisorRequest('sess-tg')).toBeUndefined();
-
-    // Call 2: need_advisor=true -> recorded!
-    await manager.updateStageProgress({
-      mainSessionId: 'sess-tg',
-      config,
-      originalPrompt: 'Fix migration',
-      deltaText: '### S01 | tool=Bash | err=true\nfailed',
-      deltaStepRange: ['S01', 'S01'],
-      snapshotMessageCount: 3,
-      snapshotEntryId: 'e3',
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-
-    // Call 3: another need_advisor=true while first is unconsumed -> keeps first pending request!
-    await manager.flushDelta({
-      mainSessionId: 'sess-tg',
-      config,
-      originalPrompt: 'Fix migration',
-      turnIndex: 1,
-      deltaText: '### S02 | tool=Bash | err=true\nfailed again',
-      deltaStepRange: ['S02', 'S02'],
-      snapshotMessageCount: 5,
-      snapshotEntryId: 'e5',
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-
-    // First consume returns original question; second consume returns undefined!
-    expect(manager.consumePendingAdvisorRequest('sess-tg')).toEqual({
-      question: 'Stuck on failing SQL migration after 2 retries.',
-    });
-    expect(manager.consumePendingAdvisorRequest('sess-tg')).toBeUndefined();
-
-    // SessionContextStrategyRegistry also persists `advisorMode: 'thinker_gated'`, `'dual'`, `advisorSource: 'brief'`, and `advisorCooldownSteps`
     const reg = createSessionContextStrategyRegistry({
       store: createSessionContextStrategyFileStore(tempDir),
     });
-    reg.set('sess-tg', { advisorMode: 'thinker_gated' });
-    reg.set('sess-dual', {
-      advisorMode: 'dual',
-      advisorSource: 'brief',
+    reg.set('sess-guarded', { advisorMode: 'guarded', advisorSource: 'evidence' });
+    reg.set('sess-adaptive', {
+      advisorMode: 'adaptive',
+      advisorSource: 'evidence',
       advisorCooldownSteps: 7,
     });
     const reloaded = createSessionContextStrategyRegistry({
       store: createSessionContextStrategyFileStore(tempDir),
     });
-    expect(reloaded.get('sess-tg')?.advisorMode).toBe('thinker_gated');
-    expect(reloaded.get('sess-dual')).toEqual({
-      advisorMode: 'dual',
-      advisorSource: 'brief',
+    expect(reloaded.get('sess-guarded')).toEqual({
+      advisorMode: 'guarded',
+      advisorSource: 'evidence',
+    });
+    expect(reloaded.get('sess-adaptive')).toEqual({
+      advisorMode: 'adaptive',
+      advisorSource: 'evidence',
       advisorCooldownSteps: 7,
     });
-  });
 
-  it('validates promote_level schema, supports tool_choice=any selection in updateStageProgress, atomically updates stages + rich pending request, repairs disallowed tool calls, and clears via clearPendingAdvisorRequest', async () => {
-    // 1. Schema validation & normalization (including progress_pct snapping)
-    const validPromote = validateAndNormalizeStructurerPayload(
-      UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
-      {
-        promotion_kind: 'stage_gate',
-        from_stage: 'S1 Diagnosis',
-        to_stage: 'S2 Implement Fix',
-        stages: [
-          {
-            id: 'S1',
-            title: 'Diagnosis',
-            status: 'done',
-            progress_pct: 98,
-            steps: [{ id: 'S1.1', title: 'Locate race', done: true }],
+    // State aliases normalize cleanly without triggering schema repair
+    const aliasChecks: Array<[string, 'open' | 'supported' | 'refuted' | 'committed']> = [
+      ['confirmed', 'supported'],
+      ['verified', 'supported'],
+      ['validated', 'supported'],
+      ['proven', 'supported'],
+      ['true', 'supported'],
+      ['active', 'supported'],
+      ['rejected', 'refuted'],
+      ['disproved', 'refuted'],
+      ['disproven', 'refuted'],
+      ['falsified', 'refuted'],
+      ['false', 'refuted'],
+      ['ruled_out', 'refuted'],
+      ['eliminated', 'refuted'],
+      ['pending', 'open'],
+      ['unverified', 'open'],
+      ['candidate', 'open'],
+      ['investigating', 'open'],
+      ['unknown', 'open'],
+      ['final', 'committed'],
+      ['accepted', 'committed'],
+      ['selected', 'committed'],
+      ['concluded', 'committed'],
+    ];
+    for (const [alias, expected] of aliasChecks) {
+      const res = validateAndNormalizeStructurerPayload(
+        UNIFIED_PATCH_WORK_STATE_SPEC.toolName,
+        {
+          mode: 'patch',
+          turn_index: 2, // stray fold_turn key ignored on patch_work_state
+          belief_ledger: {
+            hypotheses: [
+              { id: 'H1', statement: `Test ${alias}`, state: alias, basis: 'observed', evidence: [] },
+            ],
+            leading: 'H1',
           },
-          {
-            id: 'S2',
-            title: 'Implement Fix',
-            status: 'in_progress',
-            progress_pct: 12,
-            steps: [{ id: 'S2.1', title: 'Patch lock', done: false }],
-          },
-        ],
-        out_of_scope: ['Refactor unrelated modules'],
-        stage_transition: 'Stage 1 complete — verify fix design before editing lock.ts',
-        hypothesis_or_plan: 'Acquire mutex before reading queue cursor in lock.ts:44',
-        verified_facts: ['lock.ts:44 reads cursor without lock', 'tests fail under concurrency'],
-        failed_or_blocked: ['Naive retry loop still flakes 2/5 runs'],
-        advisor_question: 'Does moving mutex acquisition above cursor read risk deadlock with flush()?',
-      },
-    );
-    expect(validPromote.ok).toBe(true);
-    if (validPromote.ok) {
-      expect(validPromote.value.promotion_kind).toBe('stage_gate');
-      expect((validPromote.value.stages as Array<{ progress_pct: number }>)[0]?.progress_pct).toBe(100);
-      expect((validPromote.value.stages as Array<{ progress_pct: number }>)[1]?.progress_pct).toBe(10);
+        },
+        { requireBeliefLedger: true },
+      );
+      expect(res.ok, `alias "${alias}" should validate`).toBe(true);
+      if (res.ok) {
+        const ledger = extractBeliefLedger(res.value);
+        expect(ledger?.hypotheses[0]?.state).toBe(expected);
+        expect('turn_index' in res.value).toBe(false);
+      }
     }
 
-    const badKind = validateAndNormalizeStructurerPayload(UNIFIED_PROMOTE_LEVEL_SPEC.toolName, {
-      promotion_kind: 'random_guess',
-      from_stage: 'S1',
-      hypothesis_or_plan: 'plan',
-      verified_facts: [],
-      advisor_question: 'q?',
-    });
-    expect(badKind.ok).toBe(false);
-
-    const unknownField = validateAndNormalizeStructurerPayload(
-      UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
+    // fold_turn ignores stray bleed keys (request_summary, open_questions, leading, hypotheses) and defaults missing turn_index to 1
+    const foldBleed = validateAndNormalizeStructurerPayload(
+      UNIFIED_FOLD_TURN_SPEC.toolName,
       {
-        promotion_kind: 'dead_end',
-        from_stage: 'S1',
-        hypothesis_or_plan: 'plan',
-        verified_facts: [],
-        advisor_question: 'q?',
-        bogus_key: 123,
+        title: 'Folded without turn_index',
+        status: 'in_progress',
+        goal: 'Fix lock race',
+        verified_facts: ['lock.ts:44 unlocked'],
+        request_summary: 'bleed from patch_work_state',
+        open_questions: ['bleed'],
+        leading: 'H1',
+        hypotheses: [],
+        belief_ledger: {
+          hypotheses: [
+            { id: 'H1', statement: 'Missing lock', state: 'confirmed', basis: 'observed', evidence: [] },
+          ],
+          leading: 'H1',
+        },
       },
+      { requireBeliefLedger: true },
     );
-    expect(unknownField.ok).toBe(false);
-
-    // 2. Live session flow: allowAdvisorEscalation=true -> tool_choice: { type: 'any' }
-    const tempDir = createTempDir();
-    const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
-    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
-      NCODE_CONTEXT_MODE: 'graph',
-    });
-
-    const recordedToolChoices: unknown[] = [];
-    const recordedUserPrompts: string[] = [];
-    let stepIdx = 0;
-
-    const makeAssistant = (toolCall: {
-      id: string;
-      name: string;
-      arguments: Record<string, unknown>;
-    }, model: Model<Api>): AssistantMessage => ({
-      role: 'assistant',
-      content: [{ type: 'toolCall', ...toolCall }],
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      usage: {
-        input: 150,
-        output: 60,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 210,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: 'toolUse',
-      timestamp: Date.now(),
-    });
-
-    const streamFn = (
-      model: Model<Api>,
-      context: { messages: Array<{ role: string; content: unknown }> },
-      opts?: { onPayload?: (payload: unknown, model: Model<Api>) => unknown },
-    ) => {
-      stepIdx += 1;
-      const patched = opts?.onPayload?.({ messages: [] }, model) as
-        | { tool_choice?: unknown }
-        | undefined;
-      recordedToolChoices.push(patched?.tool_choice);
-      const lastUser = [...context.messages].reverse().find((m) => m.role === 'user');
-      recordedUserPrompts.push(typeof lastUser?.content === 'string' ? lastUser.content : '');
-
-      let tc: { id: string; name: string; arguments: Record<string, unknown> };
-      if (stepIdx === 1) {
-        // Call 1: bootstrapStagePlan -> forced patch_work_state
-        tc = {
-          id: 'tc_boot',
-          name: 'patch_work_state',
-          arguments: {
-            mode: 'patch',
-            stages: [
-              {
-                id: 'S1',
-                title: 'Diagnosis',
-                status: 'in_progress',
-                progress_pct: 0,
-                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: false }],
-              },
-              {
-                id: 'S2',
-                title: 'Implement Fix',
-                status: 'todo',
-                progress_pct: 0,
-                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: false }],
-              },
-            ],
-          },
-        };
-      } else if (stepIdx === 2) {
-        // Call 2: updateStageProgress (allowAdvisorEscalation=true) chooses patch_work_state (routine progress)
-        tc = {
-          id: 'tc_patch_routine',
-          name: 'patch_work_state',
-          arguments: {
-            mode: 'patch',
-            stages: [
-              {
-                id: 'S1',
-                title: 'Diagnosis',
-                status: 'in_progress',
-                progress_pct: 50,
-                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: true }],
-              },
-              {
-                id: 'S2',
-                title: 'Implement Fix',
-                status: 'todo',
-                progress_pct: 0,
-                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: false }],
-              },
-            ],
-          },
-        };
-      } else if (stepIdx === 3) {
-        // Call 3 (attempt 1): mistakenly emits fold_turn when only [patch_work_state, promote_level] allowed -> triggers self-repair!
-        tc = {
-          id: 'tc_wrong_fold',
-          name: 'fold_turn',
-          arguments: { turn_index: 1 },
-        };
-      } else if (stepIdx === 4) {
-        // Call 3 (attempt 2): self-repairs and emits promote_level!
-        tc = {
-          id: 'tc_promote',
-          name: 'promote_level',
-          arguments: {
-            promotion_kind: 'stage_gate',
-            from_stage: 'S1 Diagnosis',
-            to_stage: 'S2 Implement Fix',
-            stages: [
-              {
-                id: 'S1',
-                title: 'Diagnosis',
-                status: 'done',
-                progress_pct: 100,
-                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: true }],
-              },
-              {
-                id: 'S2',
-                title: 'Implement Fix',
-                status: 'in_progress',
-                progress_pct: 0,
-                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: false }],
-              },
-            ],
-            out_of_scope: ['Touch billing'],
-            stage_transition: 'Confirm deadlock safety before editing lock.ts',
-            hypothesis_or_plan: 'Move mutex lock before cursor read at lock.ts:44',
-            verified_facts: ['lock.ts:44 reads cursor unlocked'],
-            failed_or_blocked: ['Retry workaround flaked'],
-            advisor_question: 'Could taking mutex before cursor read deadlock with flush()?',
-          },
-        };
-      } else if (stepIdx === 5) {
-        // Call 4: flushDelta (allowAdvisorEscalation=true) -> forced fold_turn with explicit header + escalation note
-        tc = {
-          id: 'tc_fold_ok',
-          name: 'fold_turn',
-          arguments: {
-            turn_index: 1,
-            title: 'Lock diagnosis',
-            status: 'in_progress',
-            goal: 'Fix lock race',
-            verified_facts: ['lock.ts:44 reads cursor unlocked'],
-            files_touched: ['lock.ts'],
-            edits_applied: [],
-            decisions_and_constraints: [],
-            do_not_repeat: [],
-            open_next: ['Patch lock.ts'],
-            must_keep_steps: ['S02'],
-          },
-        };
-      } else {
-        // Call 5: isTurnEnd=true updateStageProgress -> forced patch_work_state even if allowAdvisorEscalation=true!
-        tc = {
-          id: 'tc_end',
-          name: 'patch_work_state',
-          arguments: {
-            mode: 'patch',
-            stages: [
-              {
-                id: 'S1',
-                title: 'Diagnosis',
-                status: 'done',
-                progress_pct: 100,
-                steps: [{ id: 'S1.1', title: 'Read lock.ts', done: true }],
-              },
-              {
-                id: 'S2',
-                title: 'Implement Fix',
-                status: 'done',
-                progress_pct: 100,
-                steps: [{ id: 'S2.1', title: 'Patch lock.ts', done: true }],
-              },
-            ],
-          },
-        };
-      }
-
-      const assistant = makeAssistant(tc, model);
-      return {
-        async *[Symbol.asyncIterator]() {},
-        result: async () => assistant,
-      } as never;
-    };
-
-    // Bootstrap
-    await manager.bootstrapStagePlan({
-      mainSessionId: 'sess-promote',
-      config,
-      originalPrompt: 'Fix concurrency bug in lock.ts',
-      firstUserEntryId: 'u1',
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-    expect(recordedToolChoices[0]).toEqual({ type: 'tool', name: 'patch_work_state' });
-
-    // Routine progress with allowAdvisorEscalation=true chooses patch_work_state
-    await manager.updateStageProgress({
-      mainSessionId: 'sess-promote',
-      config,
-      originalPrompt: 'Fix concurrency bug in lock.ts',
-      deltaText: '### S01 | tool=Read | err=false\nlock.ts contents',
-      deltaStepRange: ['S01', 'S01'],
-      snapshotMessageCount: 3,
-      snapshotEntryId: 'e3',
-      allowAdvisorEscalation: true,
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-    expect(recordedToolChoices[1]).toEqual({ type: 'any' });
-    expect(recordedUserPrompts[1]).toContain('promote_level');
-    expect(manager.consumePendingAdvisorRequest('sess-promote')).toBeUndefined();
-
-    // High-stakes stage_gate: recovers from disallowed fold_turn and emits promote_level!
-    const promoted = await manager.updateStageProgress({
-      mainSessionId: 'sess-promote',
-      config,
-      originalPrompt: 'Fix concurrency bug in lock.ts',
-      deltaText: '### S02 | tool=Bash | err=true\nconcurrency race reproduced',
-      deltaStepRange: ['S02', 'S02'],
-      snapshotMessageCount: 5,
-      snapshotEntryId: 'e5',
-      allowAdvisorEscalation: true,
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-    expect(recordedToolChoices[2]).toEqual({ type: 'any' });
-    expect(recordedToolChoices[3]).toEqual({ type: 'any' });
-    // Atomic stage + verified_facts + out_of_scope + stage_transition update!
-    expect(promoted.state.subtasks.find((s) => s.id === 'S1')?.status).toBe('done');
-    expect(promoted.state.subtasks.find((s) => s.id === 'S1')?.progressPct).toBe(100);
-    expect(promoted.state.subtasks.find((s) => s.id === 'S2')?.status).toBe('in_progress');
-    expect(promoted.state.outOfScope).toEqual(['Touch billing']);
-    expect(promoted.state.stageGuidance).toBe('Confirm deadlock safety before editing lock.ts');
-    expect(promoted.state.verifiedFacts).toContain('lock.ts:44 reads cursor unlocked');
-
-    // Paired assistant(toolCall: promote_level) + toolResult persisted cleanly!
-    const lastTwo = promoted.state.messages.slice(-2);
-    expect((lastTwo[0] as AssistantMessage).content[0]).toMatchObject({
-      type: 'toolCall',
-      id: 'tc_promote',
-      name: 'promote_level',
-    });
-    expect(lastTwo[1]).toMatchObject({
-      role: 'toolResult',
-      toolCallId: 'tc_promote',
-      toolName: 'promote_level',
-      isError: false,
-    });
-
-    // Rich structured pending request consumed once
-    const consumed = manager.consumePendingAdvisorRequest('sess-promote');
-    expect(consumed).toEqual({
-      promotionKind: 'stage_gate',
-      fromStage: 'S1 Diagnosis',
-      toStage: 'S2 Implement Fix',
-      hypothesisOrPlan: 'Move mutex lock before cursor read at lock.ts:44',
-      verifiedFacts: ['lock.ts:44 reads cursor unlocked'],
-      failedOrBlocked: ['Retry workaround flaked'],
-      question: 'Could taking mutex before cursor read deadlock with flush()?',
-    });
-    expect(manager.consumePendingAdvisorRequest('sess-promote')).toBeUndefined();
-
-    // Re-queue via clearPendingAdvisorRequest check
-    (manager as unknown as {
-      recordPendingAdvisorRequestFromPromoteLevel: (
-        id: string,
-        parsed: Record<string, unknown>,
-        flushCount: number,
-      ) => void;
-    }).recordPendingAdvisorRequestFromPromoteLevel(
-      'sess-promote',
-      {
-        promotion_kind: 'dead_end',
-        from_stage: 'S2',
-        hypothesis_or_plan: 'stuck',
-        verified_facts: ['fact'],
-        advisor_question: 'help?',
-      },
-      1,
-    );
-    manager.clearPendingAdvisorRequest('sess-promote');
-    expect(manager.consumePendingAdvisorRequest('sess-promote')).toBeUndefined();
-
-    // flushDelta keeps tool_choice={ type: 'tool', name: 'fold_turn' } and adds explicit header + escalation note
-    await manager.flushDelta({
-      mainSessionId: 'sess-promote',
-      config,
-      originalPrompt: 'Fix concurrency bug in lock.ts',
-      turnIndex: 1,
-      deltaText: '### S03 | tool=Read\nmore context',
-      deltaStepRange: ['S03', 'S03'],
-      snapshotMessageCount: 6,
-      snapshotEntryId: 'e6',
-      allowAdvisorEscalation: true,
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-    expect(recordedToolChoices[4]).toEqual({ type: 'tool', name: 'fold_turn' });
-    expect(recordedUserPrompts[4]).toContain(
-      'REQUIRED TOOL: `fold_turn` (do NOT emit `patch_work_state` arguments)',
-    );
-    expect(recordedUserPrompts[4]).toContain('need_advisor: true');
-
-    // isTurnEnd=true keeps forced patch_work_state even when allowAdvisorEscalation=true
-    await manager.updateStageProgress({
-      mainSessionId: 'sess-promote',
-      config,
-      originalPrompt: 'Fix concurrency bug in lock.ts',
-      deltaText: '### S04 | tool=Bash\nall tests pass',
-      deltaStepRange: ['S04', 'S04'],
-      snapshotMessageCount: 8,
-      snapshotEntryId: 'e8',
-      isTurnEnd: true,
-      allowAdvisorEscalation: true,
-      llm: { model: fakeModel('MiniMax-M3.1-Flash'), streamFn: streamFn as never },
-    });
-    expect(recordedToolChoices[5]).toEqual({ type: 'tool', name: 'patch_work_state' });
+    expect(foldBleed.ok).toBe(true);
+    if (foldBleed.ok) {
+      expect(foldBleed.value.turn_index).toBe(1);
+      expect(extractBeliefLedger(foldBleed.value)?.hypotheses[0]?.state).toBe('supported');
+      expect('request_summary' in foldBleed.value).toBe(false);
+      expect('open_questions' in foldBleed.value).toBe(false);
+      expect('leading' in foldBleed.value).toBe(false);
+      expect('hypotheses' in foldBleed.value).toBe(false);
+    }
   });
 
-  it('rewrite-coordinator enables allowAdvisorEscalation=true ONLY for legacy thinker_gated while dual and tool ALWAYS force patch_work_state', async () => {
+  it('rewrite-coordinator ALWAYS forces patch_work_state across guarded, adaptive, and tool modes', async () => {
     const tempDir = createTempDir();
     const manager = new ContextStructurerSessionManager({ stateDir: tempDir });
     const strategyRegistry = createSessionContextStrategyRegistry();
-    strategyRegistry.set('sess-coord-tg', {
+    strategyRegistry.set('sess-coord-guarded', {
       contextMode: 'graph',
       stages: 'steer',
-      advisorMode: 'thinker_gated',
+      advisorMode: 'guarded',
     });
-    strategyRegistry.set('sess-coord-dual', {
+    strategyRegistry.set('sess-coord-adaptive', {
       contextMode: 'graph',
       stages: 'steer',
-      advisorMode: 'dual',
+      advisorMode: 'adaptive',
     });
     strategyRegistry.set('sess-coord-tool', {
       contextMode: 'graph',
@@ -4518,6 +4036,8 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
         const list = toolChoicesBySession.get(sessionId) ?? [];
         list.push(patched?.tool_choice);
         toolChoicesBySession.set(sessionId, list);
+        const needsLedger =
+          sessionId === 'sess-coord-guarded' || sessionId === 'sess-coord-adaptive';
         const assistant: AssistantMessage = {
           role: 'assistant',
           content: [
@@ -4526,7 +4046,7 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
               id: `tc_${sessionId}_${call}`,
               name: 'patch_work_state',
               arguments: {
-                ...(sessionId === 'sess-coord-dual'
+                ...(needsLedger
                   ? {
                       belief_ledger: {
                         hypotheses: [
@@ -4651,16 +4171,15 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       } as unknown as PiBeforeLlmCallHookInput);
     };
 
-    await runSession('sess-coord-tg');
-    await runSession('sess-coord-dual');
+    await runSession('sess-coord-guarded');
+    await runSession('sess-coord-adaptive');
     await runSession('sess-coord-tool');
 
-    // Legacy thinker_gated keeps `any` on Call 1; domain-native `dual` and `tool` ALWAYS force patch_work_state!
-    expect(toolChoicesBySession.get('sess-coord-tg')).toEqual([
+    expect(toolChoicesBySession.get('sess-coord-guarded')).toEqual([
       { type: 'tool', name: 'patch_work_state' },
-      { type: 'any' },
+      { type: 'tool', name: 'patch_work_state' },
     ]);
-    expect(toolChoicesBySession.get('sess-coord-dual')).toEqual([
+    expect(toolChoicesBySession.get('sess-coord-adaptive')).toEqual([
       { type: 'tool', name: 'patch_work_state' },
       { type: 'tool', name: 'patch_work_state' },
     ]);
@@ -5007,7 +4526,7 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(packet.packetText).toContain('Pending Repository Mutation');
   });
 
-  it('invokes prepare_review and crystallize_plan as isolated 1-shot single-tool calls with fresh 1-message context (NO existing.messages and NO 5-tool list)', async () => {
+  it('invokes crystallize_plan as an isolated 1-shot single-tool call with fresh 1-message context (NO existing.messages)', async () => {
     const dir = createTempDir();
     const manager = new ContextStructurerSessionManager({ stateDir: dir });
     const sessionId = 'sess-forced-tools';
@@ -5168,42 +4687,6 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
         } as never;
       };
 
-    const prepResult = await manager.prepareReviewProjection({
-      mainSessionId: sessionId,
-      config,
-      workerDraftText: 'TOKEN_TTL_SEC is 3600 seconds.',
-      llm: {
-        model: fakeModel(),
-        streamFn: makeForcedStream(UNIFIED_PREPARE_REVIEW_SPEC.toolName, {
-          kind: 'answer_check',
-          question: 'Confirm TOKEN_TTL_SEC value.',
-          claims: [
-            {
-              statement: 'TOKEN_TTL_SEC is set to 3600',
-              basis: 'observed',
-              evidence: [{ step: 'E1', quote: 'export const TOKEN_TTL_SEC = 3600;' }],
-            },
-          ],
-          gaps: [],
-        }) as never,
-      },
-    });
-    expect(prepResult.projection.kind).toBe('answer_check');
-    expect(prepResult.projection.claims).toHaveLength(1);
-    expect(recorded[0]).toMatchObject({
-      toolNames: ['prepare_review'],
-      toolChoice: { type: 'tool', name: 'prepare_review' },
-      systemPrompt: UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT,
-      nonSystemRoles: ['user'],
-    });
-    expect(recorded[0]?.systemPrompt).not.toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
-    expect(recorded[0]?.firstUserText).toContain('## User Request');
-    expect(recorded[0]?.firstUserText).toContain('Verify auth token TTL');
-    expect(recorded[0]?.firstUserText).toContain('## Current Structured Working State');
-    expect(recorded[0]?.firstUserText).toContain('Inspect auth TTL');
-    expect(recorded[0]?.firstUserText).toContain('## Recorded Primary Evidence ([E1..E1])');
-    expect(recorded[0]?.firstUserText).toContain('## Worker Draft / Question');
-
     const planResult = await manager.crystallizeCommitPlan({
       mainSessionId: sessionId,
       config,
@@ -5227,24 +4710,24 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     });
     expect(planResult.plan.affected_symbols).toEqual(['TOKEN_TTL_SEC']);
     expect(planResult.plan.unverified).toEqual(['Session max TTL constant not yet checked']);
-    expect(recorded[1]).toMatchObject({
+    expect(recorded[0]).toMatchObject({
       toolNames: ['crystallize_plan'],
       toolChoice: { type: 'tool', name: 'crystallize_plan' },
       systemPrompt: UNIFIED_CRYSTALLIZE_PLAN_SYSTEM_PROMPT,
       nonSystemRoles: ['user'],
     });
-    expect(recorded[1]?.systemPrompt).not.toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
-    expect(recorded[1]?.firstUserText).toContain('## User Request');
-    expect(recorded[1]?.firstUserText).toContain('## Current Structured Working State');
-    expect(recorded[1]?.firstUserText).toContain('## Recorded Primary Evidence ([E1..E1])');
-    expect(recorded[1]?.firstUserText).toContain('## Pending Repository Mutation');
+    expect(recorded[0]?.systemPrompt).not.toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
+    expect(recorded[0]?.firstUserText).toContain('## User Request');
+    expect(recorded[0]?.firstUserText).toContain('## Current Structured Working State');
+    expect(recorded[0]?.firstUserText).toContain('## Recorded Primary Evidence ([E1..E1])');
+    expect(recorded[0]?.firstUserText).toContain('## Pending Repository Mutation');
 
     // Persisted companion session history MUST stay untouched (6 messages) after read-only 1-shot calls!
     const afterOneShot = await manager.load(sessionId);
     expect(afterOneShot?.messages).toHaveLength(6);
   });
 
-  it('tracks belief_ledger across passes, echoes prior ledger verbatim, detects leading->refuted prune and unverified commit transitions, and honors shadow mode', async () => {
+  it('tracks belief_ledger across passes, echoes prior ledger verbatim, detects leading->refuted prune and unverified commit transitions, and clears pending requests', async () => {
     const dir = createTempDir();
     const manager = new ContextStructurerSessionManager({ stateDir: dir });
     const sessionId = 'sess-belief-ledger';
@@ -5402,42 +4885,35 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(manager.consumePendingAdvisorRequest(sessionId)).toEqual(peeked);
     expect(manager.peekPendingAdvisorRequest(sessionId)).toBeUndefined();
 
-    // Pass 3: Shadow mode suppresses queueing on unverified commit!
-    const prevShadow = process.env.NCODE_ADVISOR_LEDGER_SHADOW;
-    process.env.NCODE_ADVISOR_LEDGER_SHADOW = '1';
-    try {
-      const committedInferredLedger: BeliefLedger = {
-        hypotheses: [
-          refutedLedger.hypotheses[0]!,
-          {
-            id: 'H2',
-            statement: 'Stale cursor index on wrap-around',
-            state: 'committed',
-            basis: 'inferred',
-            evidence: [],
-          },
-        ],
-        leading: 'H2',
-      };
-      await manager.updateStageProgress({
-        mainSessionId: sessionId,
-        config,
-        originalPrompt: 'Fix race condition in queue.ts',
-        deltaText: '### [E1] committing H2 without verification',
-        deltaStepRange: ['E1', 'E1'],
-        snapshotMessageCount: 4,
-        snapshotEntryId: 't2',
-        requireBeliefLedger: true,
-        enableLedgerCommitTrigger: true,
-        llm: { model: fakeModel(), streamFn: makeLedgerStream(committedInferredLedger) as never },
-      });
-      expect(manager.peekPendingAdvisorRequest(sessionId)).toBeUndefined();
-    } finally {
-      if (prevShadow === undefined) delete process.env.NCODE_ADVISOR_LEDGER_SHADOW;
-      else process.env.NCODE_ADVISOR_LEDGER_SHADOW = prevShadow;
-    }
+    // Pass 3: Commit transition is skipped when enableLedgerCommitTrigger=false (adaptive mode)!
+    const committedInferredLedger: BeliefLedger = {
+      hypotheses: [
+        refutedLedger.hypotheses[0]!,
+        {
+          id: 'H2',
+          statement: 'Stale cursor index on wrap-around',
+          state: 'committed',
+          basis: 'inferred',
+          evidence: [],
+        },
+      ],
+      leading: 'H2',
+    };
+    await manager.updateStageProgress({
+      mainSessionId: sessionId,
+      config,
+      originalPrompt: 'Fix race condition in queue.ts',
+      deltaText: '### [E1] committing H2 without verification',
+      deltaStepRange: ['E1', 'E1'],
+      snapshotMessageCount: 4,
+      snapshotEntryId: 't2',
+      requireBeliefLedger: true,
+      enableLedgerCommitTrigger: false,
+      llm: { model: fakeModel(), streamFn: makeLedgerStream(committedInferredLedger) as never },
+    });
+    expect(manager.peekPendingAdvisorRequest(sessionId)).toBeUndefined();
 
-    // Pass 4: Non-shadow commit transition queues belief_commit when enableLedgerCommitTrigger=true!
+    // Pass 4: Commit transition queues belief_commit when enableLedgerCommitTrigger=true (guarded mode), and clearPendingAdvisorRequest drops it!
     const committedH3Ledger: BeliefLedger = {
       hypotheses: [
         refutedLedger.hypotheses[0]!,
@@ -5463,24 +4939,28 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       enableLedgerCommitTrigger: true,
       llm: { model: fakeModel(), streamFn: makeLedgerStream(committedH3Ledger) as never },
     });
-    expect(manager.consumePendingAdvisorRequest(sessionId)).toMatchObject({
+    expect(manager.peekPendingAdvisorRequest(sessionId)).toMatchObject({
       triggerKind: 'belief_commit',
       beliefLedger: { leading: 'H3' },
     });
+    manager.clearPendingAdvisorRequest(sessionId);
+    expect(manager.consumePendingAdvisorRequest(sessionId)).toBeUndefined();
   });
 
-  it('defaults stages to track in resolveContextStructurerConfig when advisorMode is belief_ledger', () => {
-    const resolved = resolveContextStructurerConfig(
-      'MiniMax-M3.1-Flash',
-      {},
-      undefined,
-      { advisorMode: 'belief_ledger' },
-    );
-    expect(resolved.stages).toBe('track');
-    expect(resolved.enabled).toBe(true);
+  it('defaults stages to track in resolveContextStructurerConfig when advisorMode is guarded or adaptive', () => {
+    for (const advisorMode of ['guarded', 'adaptive'] as const) {
+      const resolved = resolveContextStructurerConfig(
+        'MiniMax-M3.1-Flash',
+        {},
+        undefined,
+        { advisorMode },
+      );
+      expect(resolved.stages).toBe('track');
+      expect(resolved.enabled).toBe(true);
+    }
   });
 
-  it('uses clean 2-tool F3 without belief_ledger when inactive, adds belief_ledger only when active, supports NCODE_ADVISOR_DUAL_LEDGER=0 in dual, and adds promote_level only in thinker_gated', async () => {
+  it('uses clean 2-tool F3 without belief_ledger in tool/proactive modes and adds belief_ledger in guarded and adaptive modes', async () => {
     // 1. Base specs exclude belief_ledger; ledger specs include required belief_ledger
     const basePatchProps = Object.keys(
       (UNIFIED_PATCH_WORK_STATE_SPEC.parameters as { properties?: Record<string, unknown> }).properties ?? {},
@@ -5499,16 +4979,14 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(ledgerPatchProps).toContain('belief_ledger');
     expect(ledgerFoldProps).toContain('belief_ledger');
     expect(UNIFIED_COMPANION_SYSTEM_PROMPT).not.toContain('belief_ledger');
-    expect(UNIFIED_COMPANION_SYSTEM_PROMPT).not.toContain('promote_level');
     expect(buildUnifiedCompanionSystemPrompt({ includeBeliefLedger: true })).toContain(
       'NEVER inside `belief_ledger`',
     );
 
-    // 2. Verify rewrite-coordinator wiring across dual (lean NCODE_ADVISOR_DUAL_LEDGER=0), dual (full), and thinker_gated
+    // 2. Verify rewrite-coordinator wiring across guarded, adaptive, tool, and proactive
     const runCoordinatorCheck = async (params: {
       readonly sessionId: string;
-      readonly advisorMode: 'triage' | 'commit_gate' | 'dual' | 'belief_ledger' | 'thinker_gated';
-      readonly env: Readonly<Record<string, string | undefined>>;
+      readonly advisorMode: 'tool' | 'proactive' | 'guarded' | 'adaptive';
       readonly includeLedgerInResponse: boolean;
     }) => {
       const dir = createTempDir();
@@ -5533,7 +5011,6 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
           NCODE_STAGES: 'track',
           NCODE_CONTEXT_STRUCTURER_SYNC: '1',
           NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'sync',
-          ...params.env,
         },
         getSessionStrategyOverride: (id) => strategyRegistry.get(id),
       });
@@ -5666,48 +5143,45 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       return observedTools[0]!;
     };
 
-    // Dual with NCODE_ADVISOR_DUAL_LEDGER=0 -> lean pure 2-tool F3 WITHOUT belief_ledger!
-    const dualLean = await runCoordinatorCheck({
-      sessionId: 'sess-dual-lean',
-      advisorMode: 'dual',
-      env: { NCODE_ADVISOR_DUAL_LEDGER: '0' },
-      includeLedgerInResponse: false,
-    });
-    expect(dualLean.names).toEqual(['patch_work_state', 'fold_turn']);
-    expect(dualLean.hasBeliefLedger).toBe(false);
-    expect(dualLean.systemPrompt).toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
-
-    // Dual default (NCODE_ADVISOR_DUAL_LEDGER unset) -> 2-tool F3 WITH belief_ledger!
-    const dualFull = await runCoordinatorCheck({
-      sessionId: 'sess-dual-full',
-      advisorMode: 'dual',
-      env: { NCODE_ADVISOR_DUAL_LEDGER: undefined },
+    // guarded -> 2-tool F3 WITH belief_ledger
+    const guarded = await runCoordinatorCheck({
+      sessionId: 'sess-guarded-f3',
+      advisorMode: 'guarded',
       includeLedgerInResponse: true,
     });
-    expect(dualFull.names).toEqual(['patch_work_state', 'fold_turn']);
-    expect(dualFull.hasBeliefLedger).toBe(true);
-    expect(dualFull.systemPrompt).toContain('NEVER inside `belief_ledger`');
+    expect(guarded.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(guarded.hasBeliefLedger).toBe(true);
+    expect(guarded.systemPrompt).toContain('NEVER inside `belief_ledger`');
 
-    // commit_gate -> pure 2-tool F3 WITHOUT belief_ledger!
-    const commitGate = await runCoordinatorCheck({
-      sessionId: 'sess-commit-gate-f3',
-      advisorMode: 'commit_gate',
-      env: {},
+    // adaptive -> 2-tool F3 WITH belief_ledger
+    const adaptive = await runCoordinatorCheck({
+      sessionId: 'sess-adaptive-f3',
+      advisorMode: 'adaptive',
+      includeLedgerInResponse: true,
+    });
+    expect(adaptive.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(adaptive.hasBeliefLedger).toBe(true);
+    expect(adaptive.systemPrompt).toContain('NEVER inside `belief_ledger`');
+
+    // tool -> pure 2-tool F3 WITHOUT belief_ledger
+    const toolMode = await runCoordinatorCheck({
+      sessionId: 'sess-tool-f3',
+      advisorMode: 'tool',
       includeLedgerInResponse: false,
     });
-    expect(commitGate.names).toEqual(['patch_work_state', 'fold_turn']);
-    expect(commitGate.hasBeliefLedger).toBe(false);
+    expect(toolMode.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(toolMode.hasBeliefLedger).toBe(false);
+    expect(toolMode.systemPrompt).toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
 
-    // legacy thinker_gated -> 3 tools WITH promote_level, WITHOUT belief_ledger!
-    const thinkerGated = await runCoordinatorCheck({
-      sessionId: 'sess-thinker-gated-f3',
-      advisorMode: 'thinker_gated',
-      env: {},
+    // proactive -> pure 2-tool F3 WITHOUT belief_ledger
+    const proactive = await runCoordinatorCheck({
+      sessionId: 'sess-proactive-f3',
+      advisorMode: 'proactive',
       includeLedgerInResponse: false,
     });
-    expect(thinkerGated.names).toEqual(['patch_work_state', 'fold_turn', 'promote_level']);
-    expect(thinkerGated.hasBeliefLedger).toBe(false);
-    expect(thinkerGated.systemPrompt).toContain('promote_level');
+    expect(proactive.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(proactive.hasBeliefLedger).toBe(false);
+    expect(proactive.systemPrompt).toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
   });
 
   it('EvidenceStore prepends compact [mutation args: ...] snippet to EvidenceRecord.text for edit/write tools (and omits it for read tools)', () => {
@@ -5864,17 +5338,24 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
           }),
         });
 
-      await manager.prepareReviewProjection({
+      await manager.crystallizeCommitPlan({
         mainSessionId: sessionId,
         config,
-        workerDraftText: 'Checking config',
+        pendingToolCall: {
+          toolName: 'edit',
+          pathHint: 'src/config.ts',
+          argsText: '{"file_path":"src/config.ts","old_string":"1","new_string":"2"}',
+        },
         llm: {
           model: fakeModel(),
-          streamFn: makeStream('prepare_review', {
-            kind: 'answer_check',
+          streamFn: makeStream('crystallize_plan', {
+            root_cause: 'Wrong default constant',
+            affected_symbols: ['DEFAULT_LIMIT'],
+            proposed_changes: ['Update DEFAULT_LIMIT from 1 to 2'],
+            invariants: ['Must stay positive'],
+            evidence: [],
+            unverified: ['No evidence yet'],
             question: 'Confirm value',
-            claims: [],
-            gaps: ['No evidence yet'],
           }) as never,
         },
       });
@@ -5885,9 +5366,9 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       expect(labLine?.endsWith('\n')).toBe(true);
       const parsed = JSON.parse(labLine!.slice('[advisor-lab] '.length).trim()) as Record<string, unknown>;
       expect(parsed).toMatchObject({
-        event: 'prepare_review_completed',
+        event: 'crystallize_plan_completed',
         session_id: sessionId,
-        kind: 'answer_check',
+        tool_name: 'edit',
       });
     } finally {
       stderrSpy.mockRestore();

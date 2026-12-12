@@ -29,38 +29,31 @@ export interface AdvisorConfig {
    * How the advisor joins the work. `tool` (the default) offers the main model the `advisor` tool and
    * it decides when to consult. `proactive` offers no tool: every `reviewEverySteps` assistant steps the
    * runtime hands the conversation to the advisor itself and puts the advice into the conversation.
-   * `thinker_gated` offers no tool: the runtime consults the advisor only when the companion Thinker
-   * explicitly escalates (`promote_level` or `need_advisor: true`).
-   * `triage` routes Worker `advisor` tool calls through a forced Thinker `prepare_review` check first.
-   * `commit_gate` runs a synchronous pre-mutation `crystallize_plan` + advisor barrier on the first repo edit.
-   * `belief_ledger` tracks a typed hypothesis ledger in Thinker and escalates deterministically on refutation/unverified commit.
-   * `dual` combines domain-native `triage`, `commit_gate`, and `belief_ledger` under a shared coverage guard.
+   * `guarded` offers no tool: the companion Thinker maintains a typed hypothesis ledger (`belief_prune` /
+   * `belief_commit` escalations) and runs a synchronous pre-mutation `crystallize_plan` + evidence check
+   * before the first repo edit, coordinated by a shared coverage guard.
+   * `adaptive` combines everything in `guarded` (hypothesis ledger + `belief_prune` + pre-mutation commit
+   * gate) PLUS the Worker `advisor` tool backed directly by the deterministic `evidence` brief under the
+   * same shared coverage guard.
    */
   mode?: AdvisorMode;
   /** Assistant steps between two proactive reviews; read only in `proactive` mode. */
   reviewEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes (0 disables). */
+  /** Minimum worker steps between advisor consultations in `guarded` and `adaptive` modes (0 disables). */
   cooldownSteps?: number;
   /**
    * Transcript stream fed into the advisor:
-   * - `auto` (default): use Thinker's raw chronological Worker transcript when available, else Worker messages.
+   * - `auto` (default): use Thinker's raw chronological Worker transcript when available, else Worker messages
+   *   (in `guarded` and `adaptive` modes, defaults to `evidence`).
    * - `worker`: always use Worker's active (possibly compressed/rewritten) messages.
    * - `thinker_raw`: prefer Thinker's raw chronological Worker transcript (falling back to Worker if absent).
-   * - `brief`: ultra-lean payload (original task + Thinker structured state + last 6 visible messages).
    * - `evidence`: lean structured brief backed by verbatim cited `E<n>` evidence spans + blind-spot safety slot.
    */
   source?: AdvisorSource;
 }
 
-export type AdvisorMode =
-  | 'tool'
-  | 'proactive'
-  | 'thinker_gated'
-  | 'triage'
-  | 'commit_gate'
-  | 'belief_ledger'
-  | 'dual';
-export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'brief' | 'evidence';
+export type AdvisorMode = 'tool' | 'proactive' | 'guarded' | 'adaptive';
+export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
 export {
@@ -111,11 +104,8 @@ export function isAdvisorMode(value: unknown): value is AdvisorMode {
   return (
     value === 'tool' ||
     value === 'proactive' ||
-    value === 'thinker_gated' ||
-    value === 'triage' ||
-    value === 'commit_gate' ||
-    value === 'belief_ledger' ||
-    value === 'dual'
+    value === 'guarded' ||
+    value === 'adaptive'
   );
 }
 
@@ -124,7 +114,6 @@ export function isAdvisorSource(value: unknown): value is AdvisorSource {
     value === 'auto' ||
     value === 'worker' ||
     value === 'thinker_raw' ||
-    value === 'brief' ||
     value === 'evidence'
   );
 }
@@ -163,7 +152,7 @@ export function parseAdvisorRemotePolicy(
     record.default_review_every_steps ?? record.defaultReviewEverySteps;
   if (defaultMode !== undefined && !isAdvisorMode(defaultMode)) {
     warn(
-      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", "thinker_gated", "triage", "commit_gate", "belief_ledger", or "dual"; ignoring it`,
+      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", "guarded", or "adaptive"; ignoring it`,
     );
   }
   if (

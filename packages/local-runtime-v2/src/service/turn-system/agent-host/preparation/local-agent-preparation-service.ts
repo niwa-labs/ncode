@@ -260,16 +260,22 @@ export class LocalAgentPreparationService
     }
 
     const config = this.options.configBuilder.readRuntimeConfig();
+    const effectiveMode: AdvisorMode = isAdvisorMode(overrideMode)
+      ? overrideMode
+      : resolveAdvisorJoin(config.advisor, undefined).mode;
+    const isGuardedOrAdaptive = effectiveMode === 'guarded' || effectiveMode === 'adaptive';
+
     const effectiveModel =
       (overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off'
         ? overrideModelRaw
         : undefined) ??
       stored?.model ??
       config.defaultAdvisor?.model;
-    const effectiveEffort =
+    const explicitEffort =
       sessionOverride?.advisorEffort?.trim() ||
       stored?.thinking?.effort ||
       config.defaultAdvisor?.thinking?.effort;
+    const effectiveEffort = explicitEffort || (isGuardedOrAdaptive ? 'low' : undefined);
     const effectiveSelection: AdvisorModelSelectionInput = {
       enabled: true,
       ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -283,10 +289,6 @@ export class LocalAgentPreparationService
       : readAdvisorSelection(config, effectiveSelection);
     this.reportAdvisorRead(input, read);
     if (!read.advisor) return undefined;
-
-    const effectiveMode: AdvisorMode = isAdvisorMode(overrideMode)
-      ? overrideMode
-      : resolveAdvisorJoin(config.advisor, undefined).mode;
 
     let reviewEverySteps: number | undefined;
     if (effectiveMode === 'proactive') {
@@ -303,13 +305,17 @@ export class LocalAgentPreparationService
         ? config.advisor.cooldownSteps
         : undefined;
 
-    const effectiveSource: AdvisorSource | undefined = isAdvisorSource(
+    const rawSource: AdvisorSource | undefined = isAdvisorSource(
       sessionOverride?.advisorSource,
     )
       ? sessionOverride.advisorSource
       : isAdvisorSource(config.advisor?.source)
         ? config.advisor.source
         : undefined;
+    const effectiveSource: AdvisorSource | undefined =
+      isGuardedOrAdaptive && (rawSource === undefined || rawSource === 'auto')
+        ? 'evidence'
+        : rawSource;
 
     return {
       ...read.advisor,

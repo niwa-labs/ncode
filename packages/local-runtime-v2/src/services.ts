@@ -367,9 +367,9 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
-  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` / `dual` mode) once AgentHost creates the manager. */
+  /** Binds Thinker's pending advisor-request consumer (`guarded` / `adaptive` mode) once AgentHost creates the manager. */
   readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
-  /** Binds Thinker's pending advisor-request clearer (`dual` mode) once AgentHost creates the manager. */
+  /** Binds Thinker's pending advisor-request clearer (`adaptive` mode) once AgentHost creates the manager. */
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
   readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
@@ -1413,9 +1413,9 @@ interface RuntimeServiceOwnerInitializationInput
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
-  /** Binds Thinker's pending advisor-request consumer (`thinker_gated` / `dual` mode) once AgentHost creates the manager. */
+  /** Binds Thinker's pending advisor-request consumer (`guarded` / `adaptive` mode) once AgentHost creates the manager. */
   readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
-  /** Binds Thinker's pending advisor-request clearer (`dual` mode) once AgentHost creates the manager. */
+  /** Binds Thinker's pending advisor-request clearer (`adaptive` mode) once AgentHost creates the manager. */
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
   readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;

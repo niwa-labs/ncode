@@ -13,7 +13,6 @@ import {
   type EvidenceBriefPacketInput,
   type EvidenceBriefPacketResult,
   type EvidenceBriefPendingToolCall,
-  type EvidenceQuoteVerification,
   type StructurerCrystallizePlanResult,
 } from '../../service/turn-system/index.js';
 import { buildAdvisorMaterial, resolveAdvisorSourceMessages, type ThinkerRawStreamReader } from './advisor-capture.js';
@@ -22,6 +21,7 @@ import {
   EVIDENCE_ADVISOR_SYSTEM_PROMPT,
   logAdvisorLabEvent,
   parseAdvisorVerdict,
+  resolveEffectiveAdvisorSource,
   runAdvisorConsultation,
   shortReason,
   type AdvisorConsultationDependencies,
@@ -65,12 +65,6 @@ export interface AdvisorCommitGateDependencies extends AdvisorConsultationDepend
     messages: readonly AgentMessage[],
   ) => void;
   readonly getMaxEvidenceOrdinal?: (sessionId: string) => number;
-  readonly verifyEvidenceQuote?: (
-    sessionId: string,
-    stepId: string,
-    quote: string,
-    mode?: 'exact' | 'tokens',
-  ) => EvidenceQuoteVerification;
   readonly buildEvidenceBriefPacket?: (
     sessionId: string,
     input: EvidenceBriefPacketInput,
@@ -207,14 +201,7 @@ function turnKey(sessionId: string, turnId: string): string {
 
 function isCommitGateActiveBinding(binding: ResolvedAdvisorModel | undefined): binding is ResolvedAdvisorModel {
   if (!binding) return false;
-  if (binding.mode === 'commit_gate' || binding.mode === 'dual') return true;
-  if (
-    binding.mode === 'belief_ledger' &&
-    process.env.NCODE_ADVISOR_LEDGER_COMMIT_GATE === '1'
-  ) {
-    return true;
-  }
-  return false;
+  return binding.mode === 'guarded' || binding.mode === 'adaptive';
 }
 
 function formatCommitGateBlockReason(verdict: 'revise' | 'wrong_track', adviceText: string): string {
@@ -226,13 +213,13 @@ function formatCommitGateBlockReason(verdict: 'revise' | 'wrong_track', adviceTe
 }
 
 /**
- * Mode B (`commit_gate`) and `dual` synchronous pre-mutation crystallization barrier.
+ * Synchronous pre-mutation crystallization barrier for `guarded` and `adaptive` advisor modes.
  *
  * Fires before the first eligible workspace mutation (`edit`, `write`, `multi_edit`, `apply_patch`, etc.)
  * in a turn (ignoring scratch writes outside the workspace like `/tmp/...`):
- * 1. Checks `AdvisorCoordinationGuard` coverage dedupe (skips at 0 tokens if `triage` just reviewed `E<max>`).
- * 2. Calls Thinker's forced `crystallize_plan` tool (free Flash).
- * 3. Calls M4 with a lean `evidence` brief packet (including pending edit diff + blind-spot error slot)
+ * 1. Checks `AdvisorCoordinationGuard` coverage dedupe (skips at 0 tokens if another advisor path already reviewed `E<max>`).
+ * 2. Calls Thinker's forced `crystallize_plan` tool.
+ * 3. Calls Advisor with a lean `evidence` brief packet (including pending edit diff + blind-spot error slot)
  *    under `EVIDENCE_ADVISOR_SYSTEM_PROMPT`.
  * 4. Blocks this tool call once when `verdict === 'revise' | 'wrong_track'`, or allows it immediately on `proceed`.
  */
@@ -255,7 +242,7 @@ export function createAdvisorCommitGateExtension(
   return {
     id: 'advisor-commit-gate',
     description:
-      'Synchronous pre-mutation crystallization barrier (`crystallize_plan` + lean M4 evidence check) in commit_gate and dual advisor modes.',
+      'Synchronous pre-mutation crystallization barrier (`crystallize_plan` + lean evidence check) in guarded and adaptive advisor modes.',
     init(api) {
       api.on('on_llm_call_prepared', (input, ctx) => {
         if (!isEnabled(ctx.sessionId)) return;
@@ -392,50 +379,24 @@ export function createAdvisorCommitGateExtension(
             }
           }
 
-          if (plan && process.env.NCODE_ADVISOR_COMMIT_GATE_SKIP_OBSERVED === '1') {
-            const quoteMode: 'exact' | 'tokens' =
-              process.env.NCODE_ADVISOR_QUOTE_MODE === 'exact' ? 'exact' : 'tokens';
-            const allVerified =
-              plan.unverified.length === 0 &&
-              plan.evidence.length > 0 &&
-              Boolean(dependencies.verifyEvidenceQuote) &&
-              plan.evidence.every(
-                (ref) =>
-                  dependencies.verifyEvidenceQuote!(ctx.sessionId, ref.step, ref.quote, quoteMode)
-                    .matched,
-              );
-            if (allVerified) {
-              turnState.checksRun += 1;
-              logAdvisorLabEvent(
-                dependencies.logger,
-                {
-                  session_id: ctx.sessionId,
-                  turn_id: ctx.turnId,
-                  tool_name: toolName,
-                  target_paths: targetPaths,
-                  evidence_ordinal: currentEvidenceOrdinal ?? 0,
-                },
-                'commit_gate_skipped_observed',
-              );
-              return undefined;
-            }
-          }
-
-          const evidencePacket = dependencies.buildEvidenceBriefPacket?.(ctx.sessionId, {
-            workerMessages,
-            artifactTitle: plan
-              ? 'Pre-Mutation Crystallized Plan (crystallize_plan)'
-              : 'Pre-Mutation Repository Edit Review',
-            artifactBody: plan
-              ? JSON.stringify(plan, null, 2)
-              : `Worker is about to mutate ${targetPaths.join(', ') || toolName}.`,
-            ...(plan?.evidence && plan.evidence.length > 0 ? { citedRefs: plan.evidence } : {}),
-            ...(priorFacts?.lastEvidenceOrdinal !== undefined
-              ? { sinceEvidenceOrdinal: priorFacts.lastEvidenceOrdinal }
-              : {}),
-            pendingToolCall,
-            ...(plan?.question ? { question: plan.question } : {}),
-          });
+          const useEvidenceBrief = resolveEffectiveAdvisorSource(binding) === 'evidence';
+          const evidencePacket = useEvidenceBrief
+            ? dependencies.buildEvidenceBriefPacket?.(ctx.sessionId, {
+                workerMessages,
+                artifactTitle: plan
+                  ? 'Pre-Mutation Crystallized Plan (crystallize_plan)'
+                  : 'Pre-Mutation Repository Edit Review',
+                artifactBody: plan
+                  ? JSON.stringify(plan, null, 2)
+                  : `Worker is about to mutate ${targetPaths.join(', ') || toolName}.`,
+                ...(plan?.evidence && plan.evidence.length > 0 ? { citedRefs: plan.evidence } : {}),
+                ...(priorFacts?.lastEvidenceOrdinal !== undefined
+                  ? { sinceEvidenceOrdinal: priorFacts.lastEvidenceOrdinal }
+                  : {}),
+                pendingToolCall,
+                ...(plan?.question ? { question: plan.question } : {}),
+              })
+            : undefined;
 
           const fallbackModel: Model<Api> =
             latest?.model ??

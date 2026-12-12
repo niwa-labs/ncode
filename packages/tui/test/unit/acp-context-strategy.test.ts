@@ -376,16 +376,16 @@ describe('ACP contextMode & stages wiring', () => {
           }),
         ).rejects.toMatchObject({ code: -32602 });
 
-        const afterAdvisorSourceBrief = await connection.request(
+        const afterAdvisorSourceEvidence = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
             sessionId: created.sessionId,
             configId: 'advisorSource',
-            value: 'brief',
+            value: 'evidence',
           },
         );
-        expect(findConfigOption(afterAdvisorSourceBrief, 'advisorSource')?.currentValue).toBe(
-          'brief',
+        expect(findConfigOption(afterAdvisorSourceEvidence, 'advisorSource')?.currentValue).toBe(
+          'evidence',
         );
         const afterAdvisorSource = await connection.request(
           acp.methods.agent.session.setConfigOption,
@@ -397,26 +397,26 @@ describe('ACP contextMode & stages wiring', () => {
         );
         expect(findConfigOption(afterAdvisorSource, 'advisorSource')?.currentValue).toBe('worker');
 
-        const afterAdvisorMode = await connection.request(
+        const afterAdvisorGuarded = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
             sessionId: created.sessionId,
             configId: 'advisorMode',
-            value: 'thinker_gated',
+            value: 'guarded',
           },
         );
-        expect(findConfigOption(afterAdvisorMode, 'advisorMode')?.currentValue).toBe(
-          'thinker_gated',
+        expect(findConfigOption(afterAdvisorGuarded, 'advisorMode')?.currentValue).toBe(
+          'guarded',
         );
-        const afterAdvisorDual = await connection.request(
+        const afterAdvisorAdaptive = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
             sessionId: created.sessionId,
             configId: 'advisorMode',
-            value: 'dual',
+            value: 'adaptive',
           },
         );
-        expect(findConfigOption(afterAdvisorDual, 'advisorMode')?.currentValue).toBe('dual');
+        expect(findConfigOption(afterAdvisorAdaptive, 'advisorMode')?.currentValue).toBe('adaptive');
         const restoredAdvisorMode = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
@@ -688,7 +688,7 @@ describe('ACP contextMode & stages wiring', () => {
     );
   });
 
-  it('accepts domain-native advisorMode values (triage, commit_gate, belief_ledger, dual) and advisorSource=evidence via ACP _meta and set_config_option', async () => {
+  it('accepts guarded and adaptive advisorMode values and advisorSource=evidence via ACP _meta and set_config_option', async () => {
     const harness = createHarness();
     const client = acp.client({ name: 'test-client' });
 
@@ -702,14 +702,14 @@ describe('ACP contextMode & stages wiring', () => {
         cwd: '/workspace',
         mcpServers: [],
         _meta: {
-          'ncode/advisorMode': 'triage',
+          'ncode/advisorMode': 'guarded',
           'ncode/advisorSource': 'evidence',
         },
       });
-      expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('triage');
+      expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('guarded');
       expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('evidence');
 
-      for (const mode of ['commit_gate', 'belief_ledger', 'dual'] as const) {
+      for (const mode of ['adaptive', 'tool', 'proactive', 'off'] as const) {
         const updated = await connection.request(acp.methods.agent.session.setConfigOption, {
           sessionId: created.sessionId,
           configId: 'advisorMode',

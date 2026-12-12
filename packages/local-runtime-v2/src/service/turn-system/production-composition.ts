@@ -184,7 +184,6 @@ import {
   type SessionContextStrategyRegistry,
   type StructurerCrystallizePlanResult,
   type StructurerLlmCallEnv,
-  type StructurerPrepareReviewResult,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
   type ThinkerAdvisorRequestPeeker,
@@ -365,7 +364,7 @@ export interface ProductionSessionTitleProductCapabilities<
 
 /**
  * Unified runtime bridge between the ContextStructurerSessionManager (Thinker) and
- * the Advisor product layer (`triage`, `commit_gate`, `belief_ledger`, `dual`).
+ * the Advisor product layer (`guarded`, `adaptive`).
  */
 export interface ThinkerAdvisorBridge {
   readonly observeRawWorkerMessages: (
@@ -388,15 +387,6 @@ export interface ThinkerAdvisorBridge {
   readonly peekPendingAdvisorRequest: ThinkerAdvisorRequestPeeker;
   readonly consumePendingAdvisorRequest: ThinkerAdvisorRequestConsumer;
   readonly clearPendingAdvisorRequest: ThinkerAdvisorRequestClearer;
-  readonly runPrepareReview: (input: {
-    readonly sessionId: string;
-    readonly turnId: string;
-    readonly workspaceDir?: string;
-    readonly workerMessages?: readonly AgentMessage[];
-    readonly workerDraftText?: string;
-    readonly fallbackModel: Model<Api>;
-    readonly signal?: AbortSignal;
-  }) => Promise<StructurerPrepareReviewResult | undefined>;
   readonly runCrystallizePlan: (input: {
     readonly sessionId: string;
     readonly turnId: string;
@@ -451,9 +441,9 @@ export interface CreateLocalAgentHostOptions<
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
   ) => void;
-  /** Exposes Thinker's pending advisor-request consumer (`thinker_gated` / `dual` mode) once the host initializes. */
+  /** Exposes Thinker's pending advisor-request consumer (`guarded` / `adaptive` mode) once the host initializes. */
   readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
-  /** Exposes Thinker's pending advisor-request clearer (`dual` mode) once the host initializes. */
+  /** Exposes Thinker's pending advisor-request clearer (`adaptive` mode) once the host initializes. */
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Exposes the unified Thinker <-> Advisor bridge (`E<n>` evidence store, forced Thinker tools, belief ledger requests). */
   readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
@@ -884,35 +874,6 @@ export async function createLocalAgentHost<
         contextStructurerManager.consumePendingAdvisorRequest(sessionId),
       clearPendingAdvisorRequest: (sessionId) =>
         contextStructurerManager.clearPendingAdvisorRequest(sessionId),
-      runPrepareReview: async (input) => {
-        try {
-          const config = resolveSessionThinkerConfig(input.sessionId, input.fallbackModel.id);
-          const llm = await resolveBridgeThinkerLlm(options, bridgeFileApi, {
-            sessionId: input.sessionId,
-            ...(config.helperModel ? { modelSpec: config.helperModel } : {}),
-            ...(input.signal ? { signal: input.signal } : {}),
-          });
-          if (!llm) return undefined;
-          return await contextStructurerManager.prepareReviewProjection({
-            mainSessionId: input.sessionId,
-            ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
-            config,
-            ...(input.workerMessages ? { workerMessages: input.workerMessages } : {}),
-            ...(input.workerDraftText ? { workerDraftText: input.workerDraftText } : {}),
-            llm,
-          });
-        } catch (error) {
-          options.product.runner.logger?.warn?.(
-            {
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              error: describeError(error),
-            },
-            'context-structurer prepare_review bridge call failed',
-          );
-          return undefined;
-        }
-      },
       runCrystallizePlan: async (input) => {
         try {
           const config = resolveSessionThinkerConfig(input.sessionId, input.fallbackModel.id);

@@ -76,7 +76,7 @@ export function isAdvisorReviewEverySteps(value: unknown): value is number {
   );
 }
 
-/** Default minimum worker steps between advisor consultations in `dual` and `thinker_gated` modes. */
+/** Default minimum worker steps between advisor consultations in `guarded` and `adaptive` modes. */
 export const ADVISOR_DEFAULT_COOLDOWN_STEPS = 5;
 
 /** Upper bound of `advisor.cooldownSteps`. */

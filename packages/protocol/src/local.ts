@@ -142,11 +142,8 @@ export const ADVISOR_SESSION_MODES = [
   'off',
   'tool',
   'proactive',
-  'thinker_gated',
-  'triage',
-  'commit_gate',
-  'belief_ledger',
-  'dual',
+  'guarded',
+  'adaptive',
 ] as const;
 export type AdvisorSessionMode = (typeof ADVISOR_SESSION_MODES)[number];
 
@@ -154,7 +151,6 @@ export const ADVISOR_STREAM_SOURCES = [
   'auto',
   'worker',
   'thinker_raw',
-  'brief',
   'evidence',
 ] as const;
 export type AdvisorStreamSource = (typeof ADVISOR_STREAM_SOURCES)[number];

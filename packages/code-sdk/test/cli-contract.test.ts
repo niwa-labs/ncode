@@ -319,57 +319,45 @@ describe('ncode exec contract', () => {
       validateThreadOptions({ thinkerAdvisorEffort: 'ultra' as never }, false),
     ).toThrow(/thinkerAdvisorEffort/u);
 
-    const thinkerGatedThread = {
+    const guardedThread = {
       cwd: join(dir, 'workspace'),
       advisor: 'minimax/MiniMax-M4',
-      advisorMode: 'thinker_gated' as const,
+      advisorMode: 'guarded' as const,
+      advisorSource: 'evidence' as const,
     };
-    validateThreadOptions(thinkerGatedThread, false);
-    const tgArgs = buildExecArgs({ thread: thinkerGatedThread, sessionId: null, run: {} });
-    expect(tgArgs).toContain('--advisor-mode=thinker_gated');
-    const tgInvocation = await parseWithCli(tgArgs, JSON.stringify({ prompt: 'Inspect' }));
-    expect(tgInvocation.contextStrategyPayload?.advisorMode).toBe('thinker_gated');
+    validateThreadOptions(guardedThread, false);
+    const guardedArgs = buildExecArgs({ thread: guardedThread, sessionId: null, run: {} });
+    expect(guardedArgs).toEqual(
+      expect.arrayContaining(['--advisor-mode=guarded', '--advisor-source=evidence']),
+    );
+    const guardedInvocation = await parseWithCli(guardedArgs, JSON.stringify({ prompt: 'Inspect' }));
+    expect(guardedInvocation.contextStrategyPayload).toMatchObject({
+      advisorMode: 'guarded',
+      advisorSource: 'evidence',
+    });
 
-    const dualBriefThread = {
+    const adaptiveThread = {
       cwd: join(dir, 'workspace'),
       advisor: 'minimax/MiniMax-M4',
-      advisorMode: 'dual' as const,
-      advisorSource: 'brief' as const,
+      advisorMode: 'adaptive' as const,
+      advisorSource: 'evidence' as const,
       advisorCooldownSteps: 7,
     };
-    validateThreadOptions(dualBriefThread, false);
-    const dualArgs = buildExecArgs({ thread: dualBriefThread, sessionId: null, run: {} });
-    expect(dualArgs).toEqual(
+    validateThreadOptions(adaptiveThread, false);
+    const adaptiveArgs = buildExecArgs({ thread: adaptiveThread, sessionId: null, run: {} });
+    expect(adaptiveArgs).toEqual(
       expect.arrayContaining([
-        '--advisor-mode=dual',
-        '--advisor-source=brief',
+        '--advisor-mode=adaptive',
+        '--advisor-source=evidence',
         '--advisor-cooldown-steps=7',
       ]),
     );
-    const dualInvocation = await parseWithCli(dualArgs, JSON.stringify({ prompt: 'Inspect' }));
-    expect(dualInvocation.contextStrategyPayload).toMatchObject({
-      advisorMode: 'dual',
-      advisorSource: 'brief',
+    const adaptiveInvocation = await parseWithCli(adaptiveArgs, JSON.stringify({ prompt: 'Inspect' }));
+    expect(adaptiveInvocation.contextStrategyPayload).toMatchObject({
+      advisorMode: 'adaptive',
+      advisorSource: 'evidence',
       advisorCooldownSteps: 7,
     });
-    for (const mode of ['triage', 'commit_gate', 'belief_ledger'] as const) {
-      const domainThread = {
-        cwd: join(dir, 'workspace'),
-        advisor: 'minimax/MiniMax-M4',
-        advisorMode: mode,
-        advisorSource: 'evidence' as const,
-      };
-      validateThreadOptions(domainThread, false);
-      const domainArgs = buildExecArgs({ thread: domainThread, sessionId: null, run: {} });
-      expect(domainArgs).toEqual(
-        expect.arrayContaining([`--advisor-mode=${mode}`, '--advisor-source=evidence']),
-      );
-      const domainInvocation = await parseWithCli(domainArgs, JSON.stringify({ prompt: 'Inspect' }));
-      expect(domainInvocation.contextStrategyPayload).toMatchObject({
-        advisorMode: mode,
-        advisorSource: 'evidence',
-      });
-    }
     validateThreadOptions({ advisorCooldownSteps: 0 }, false);
     expect(() => validateThreadOptions({ advisorCooldownSteps: -1 }, false)).toThrow(
       /advisorCooldownSteps/u,

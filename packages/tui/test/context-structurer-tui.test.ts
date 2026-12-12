@@ -942,13 +942,13 @@ describe('context-structurer TUI surface', () => {
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'tool' });
     panel.handleInput('a');
     await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'thinker_gated' });
-    panel.handleInput('a');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'dual' });
-    panel.handleInput('a');
-    await Promise.resolve();
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'proactive' });
+    panel.handleInput('a');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'guarded' });
+    panel.handleInput('a');
+    await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'adaptive' });
     panel.handleInput('r');
     await Promise.resolve();
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'thinker_raw' });
@@ -957,7 +957,7 @@ describe('context-structurer TUI surface', () => {
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'worker' });
     panel.handleInput('r');
     await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'brief' });
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'evidence' });
     panel.handleInput('e');
     expect(onOpenAdvisorPicker).toHaveBeenCalledOnce();
 

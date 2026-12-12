@@ -68,11 +68,8 @@ function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
     value === 'off' ||
     value === 'tool' ||
     value === 'proactive' ||
-    value === 'thinker_gated' ||
-    value === 'triage' ||
-    value === 'commit_gate' ||
-    value === 'belief_ledger' ||
-    value === 'dual'
+    value === 'guarded' ||
+    value === 'adaptive'
   );
 }
 

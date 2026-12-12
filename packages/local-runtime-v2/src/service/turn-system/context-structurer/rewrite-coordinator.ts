@@ -724,29 +724,13 @@ function summarizeSubtasksCounts(subtasks: readonly ContextRewriteSubtask[]): st
   return `${subtasks.length} subtasks (${parts.join(', ')})`;
 }
 
-function isDualLedgerDisabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const raw =
-    env && 'NCODE_ADVISOR_DUAL_LEDGER' in env
-      ? env.NCODE_ADVISOR_DUAL_LEDGER
-      : process.env.NCODE_ADVISOR_DUAL_LEDGER;
-  return raw?.trim() === '0';
-}
-
-function resolveAdvisorThinkerFlags(
-  activeAdvisorMode: string | undefined,
-  env?: Readonly<Record<string, string | undefined>>,
-): {
-  readonly allowAdvisorEscalation: boolean;
+function resolveAdvisorThinkerFlags(activeAdvisorMode: string | undefined): {
   readonly requireBeliefLedger: boolean;
   readonly enableLedgerCommitTrigger: boolean;
 } {
-  const allowAdvisorEscalation = activeAdvisorMode === 'thinker_gated';
-  const requireBeliefLedger =
-    activeAdvisorMode === 'belief_ledger' ||
-    (activeAdvisorMode === 'dual' && !isDualLedgerDisabled(env));
-  const enableLedgerCommitTrigger = activeAdvisorMode === 'belief_ledger';
+  const requireBeliefLedger = activeAdvisorMode === 'guarded' || activeAdvisorMode === 'adaptive';
+  const enableLedgerCommitTrigger = activeAdvisorMode === 'guarded';
   return {
-    allowAdvisorEscalation,
     requireBeliefLedger,
     enableLedgerCommitTrigger,
   };
@@ -1129,18 +1113,20 @@ export function createContextStructurerExtension(
         const sessionOverride = deps.getSessionStrategyOverride?.(hookInput.sessionId);
         const boundAdvisor = ctx ? readAdvisorBinding(ctx.agentConfig?.advisor) : undefined;
         const activeAdvisorMode = boundAdvisor?.mode ?? sessionOverride?.advisorMode;
-        const {
-          allowAdvisorEscalation,
-          requireBeliefLedger,
-          enableLedgerCommitTrigger,
-        } = resolveAdvisorThinkerFlags(activeAdvisorMode, deps.env);
+        const { requireBeliefLedger, enableLedgerCommitTrigger } =
+          resolveAdvisorThinkerFlags(activeAdvisorMode);
+        const effectiveSessionOverride =
+          sessionOverride?.advisorMode === undefined &&
+          (activeAdvisorMode === 'guarded' || activeAdvisorMode === 'adaptive')
+            ? { ...sessionOverride, advisorMode: activeAdvisorMode as 'guarded' | 'adaptive' }
+            : sessionOverride;
         const resolveEvidenceId = (toolCallId: string) =>
           deps.sessionManager.getEvidenceIdForToolCall(hookInput.sessionId, toolCallId);
         const baseConfig = resolveContextStructurerConfig(
           hookInput.model.id,
           deps.env,
           undefined,
-          sessionOverride,
+          effectiveSessionOverride,
         );
         if (!baseConfig.enabled) {
           if (activeAdvisorMode && activeAdvisorMode !== 'off') {
@@ -1159,7 +1145,7 @@ export function createContextStructurerExtension(
               hookInput.model.id,
               deps.env,
               savedThinker,
-              sessionOverride,
+              effectiveSessionOverride,
             )
           : baseConfig;
         sessionConfigBySession.set(hookInput.sessionId, config);
@@ -1397,7 +1383,6 @@ export function createContextStructurerExtension(
                 ...(currentTurnDeltaText ? { currentTurnDeltaText } : {}),
                 snapshotEntryId: bootstrapSnapshotEntryId,
                 snapshotMessageCount: bootstrapEndIdx,
-                ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
                 ...(requireBeliefLedger
                   ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
                   : {}),
@@ -1553,7 +1538,6 @@ export function createContextStructurerExtension(
                 deltaStepRange: stepRange,
                 snapshotMessageCount: endIdx,
                 snapshotEntryId,
-                ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
                 ...(requireBeliefLedger
                   ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
                   : {}),
@@ -1633,7 +1617,6 @@ export function createContextStructurerExtension(
               deltaStepRange: stepRange,
               snapshotMessageCount: targetEndIdx,
               snapshotEntryId,
-              ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
               ...(requireBeliefLedger
                 ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
                 : {}),
@@ -1822,16 +1805,18 @@ export function createContextStructurerExtension(
 
           const sessionOverride = deps.getSessionStrategyOverride?.(event.sessionId);
           const activeAdvisorMode = lastCtx.activeAdvisorMode ?? sessionOverride?.advisorMode;
-          const {
-            allowAdvisorEscalation,
-            requireBeliefLedger,
-            enableLedgerCommitTrigger,
-          } = resolveAdvisorThinkerFlags(activeAdvisorMode, deps.env);
+          const { requireBeliefLedger, enableLedgerCommitTrigger } =
+            resolveAdvisorThinkerFlags(activeAdvisorMode);
+          const effectiveSessionOverride =
+            sessionOverride?.advisorMode === undefined &&
+            (activeAdvisorMode === 'guarded' || activeAdvisorMode === 'adaptive')
+              ? { ...sessionOverride, advisorMode: activeAdvisorMode as 'guarded' | 'adaptive' }
+              : sessionOverride;
           const baseFreshConfig = resolveContextStructurerConfig(
             lastCtx.hookInput.model.id,
             deps.env,
             undefined,
-            sessionOverride,
+            effectiveSessionOverride,
           );
           if (!baseFreshConfig.enabled || baseFreshConfig.stages === 'off') return;
           const savedThinker = await deps.getSavedThinkerConfig?.();
@@ -1840,7 +1825,7 @@ export function createContextStructurerExtension(
                 lastCtx.hookInput.model.id,
                 deps.env,
                 savedThinker,
-                sessionOverride,
+                effectiveSessionOverride,
               )
             : baseFreshConfig;
           if (!freshConfig.enabled || freshConfig.stages === 'off') return;
@@ -1881,7 +1866,6 @@ export function createContextStructurerExtension(
               snapshotMessageCount: endIdx,
               snapshotEntryId,
               isTurnEnd: true,
-              ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
               ...(requireBeliefLedger
                 ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
                 : {}),

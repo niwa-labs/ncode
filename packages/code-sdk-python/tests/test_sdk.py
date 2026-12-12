@@ -113,30 +113,30 @@ async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
     with pytest.raises(MCodeInvocationError, match="thinker_advisor_effort"):
         client.start_thread(ThreadOptions(thinker_advisor_effort="ultra"))  # type: ignore[arg-type]
 
-    tg_thread = client.start_thread(
+    guarded_thread = client.start_thread(
         ThreadOptions(
             cwd=str(tmp_path),
             advisor="minimax/MiniMax-M4",
-            advisor_mode="thinker_gated",
+            advisor_mode="guarded",
         )
     )
-    await tg_thread.run("hi")
-    assert "--advisor-mode=thinker_gated" in calls(fake_env)[1]["args"]
+    await guarded_thread.run("hi")
+    assert "--advisor-mode=guarded" in calls(fake_env)[1]["args"]
 
-    dual_thread = client.start_thread(
+    adaptive_thread = client.start_thread(
         ThreadOptions(
             cwd=str(tmp_path),
             advisor="minimax/MiniMax-M4",
-            advisor_mode="dual",
-            advisor_source="brief",
+            advisor_mode="adaptive",
+            advisor_source="evidence",
             advisor_cooldown_steps=7,
         )
     )
-    await dual_thread.run("hi")
-    dual_args = calls(fake_env)[2]["args"]
-    assert "--advisor-mode=dual" in dual_args
-    assert "--advisor-source=brief" in dual_args
-    assert "--advisor-cooldown-steps=7" in dual_args
+    await adaptive_thread.run("hi")
+    adaptive_args = calls(fake_env)[2]["args"]
+    assert "--advisor-mode=adaptive" in adaptive_args
+    assert "--advisor-source=evidence" in adaptive_args
+    assert "--advisor-cooldown-steps=7" in adaptive_args
 
     client.start_thread(ThreadOptions(advisor_cooldown_steps=0))
     with pytest.raises(MCodeInvocationError, match="advisor_cooldown_steps"):
@@ -476,9 +476,9 @@ async def test_sync_client_inside_running_loop_raises_once(fake_env: dict[str, s
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
-async def test_domain_native_advisor_modes_and_evidence_source(fake_env: dict[str, str]) -> None:
+async def test_guarded_and_adaptive_advisor_modes_and_evidence_source(fake_env: dict[str, str]) -> None:
     client = MCode(MCodeOptions(env=fake_env))
-    for mode in ("triage", "commit_gate", "belief_ledger", "dual"):
+    for mode in ("guarded", "adaptive"):
         thread = client.start_thread(
             ThreadOptions(
                 advisor="minimax/MiniMax-M4",

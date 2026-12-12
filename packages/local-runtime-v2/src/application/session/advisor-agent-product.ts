@@ -54,9 +54,9 @@ export interface AdvisorAgentProductDependencies {
   };
   /** Reads Thinker's accumulated un-rewritten Worker stream for Lab 3 (`A4`) Advisor reviews. */
   readonly getThinkerRawStream?: ThinkerRawStreamReader;
-  /** Consumes Thinker's pending advisor escalation (`promote_level` / `need_advisor: true`) for `thinker_gated` / `dual` mode. */
+  /** Consumes Thinker's pending advisor escalation (`belief_prune` / `belief_commit`) for `guarded` / `adaptive` mode. */
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
-  /** Clears any queued Thinker advisor escalation when Worker calls `advisor()` directly in `dual` mode. */
+  /** Clears any queued Thinker advisor escalation when Worker calls `advisor()` directly in `adaptive` mode. */
   readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
   /** Unified Thinker <-> Advisor bridge (`E<n>` evidence store, forced Thinker tools, belief ledger requests). */
   readonly getThinkerAdvisorBridge?: () => ThinkerAdvisorBridge | undefined;
@@ -143,17 +143,8 @@ export function withAdvisorAgentProduct(
           observeRawWorkerMessages: (sessionId, messages) =>
             readBridge()?.observeRawWorkerMessages(sessionId, messages),
           getMaxEvidenceOrdinal: (sessionId) => readBridge()?.getMaxEvidenceOrdinal(sessionId) ?? 0,
-          verifyEvidenceQuote: (sessionId, stepId, quote, mode) =>
-            readBridge()?.verifyEvidenceQuote(sessionId, stepId, quote, mode) ?? {
-              found: false,
-              matched: false,
-            },
           buildEvidenceBriefPacket: (sessionId, input) =>
             readBridge()?.buildEvidenceBriefPacket(sessionId, input),
-          runThinkerPrepareReview: async (input) => {
-            const bridge = readBridge();
-            return bridge ? await bridge.runPrepareReview(input) : undefined;
-          },
         }
       : {}),
   });
@@ -213,11 +204,6 @@ export function withAdvisorAgentProduct(
                 readBridge()?.observeRawWorkerMessages(sessionId, messages),
               getMaxEvidenceOrdinal: (sessionId) =>
                 readBridge()?.getMaxEvidenceOrdinal(sessionId) ?? 0,
-              verifyEvidenceQuote: (sessionId, stepId, quote, mode) =>
-                readBridge()?.verifyEvidenceQuote(sessionId, stepId, quote, mode) ?? {
-                  found: false,
-                  matched: false,
-                },
               buildEvidenceBriefPacket: (sessionId, input) =>
                 readBridge()?.buildEvidenceBriefPacket(sessionId, input),
               runThinkerCrystallizePlan: async (input) => {

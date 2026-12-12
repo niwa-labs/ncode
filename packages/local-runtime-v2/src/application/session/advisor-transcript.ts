@@ -47,17 +47,11 @@ export interface AdvisorTranscriptOptions {
    */
   readonly closingNote?: string;
   /**
-   * Lean payload hygiene for compressed-Worker / thinker-gated consultations:
+   * Lean payload hygiene for compressed-Worker consultations:
    * omits the bulky Worker tool-boilerplate `<system_prompt>` block and caps
    * individual oversized `toolResult` text blocks while preserving head + tail.
    */
   readonly compactPayload?: boolean;
-  /**
-   * Ultra-lean brief payload (`--advisor-source brief`):
-   * omits `<system_prompt>`, caps `toolResult` text at 3K chars (1600 head + 1100 tail),
-   * and omits `<prev_model_think>` blocks on all assistant messages except the last one.
-   */
-  readonly briefPayload?: boolean;
 }
 
 export interface AdvisorTranscript {
@@ -83,9 +77,6 @@ const CANNOT_ASK_USER_NOTE =
 const COMPACT_TOOL_RESULT_MAX_CHARS = 4_000;
 const COMPACT_TOOL_RESULT_HEAD_CHARS = 2_000;
 const COMPACT_TOOL_RESULT_TAIL_CHARS = 1_500;
-const BRIEF_TOOL_RESULT_MAX_CHARS = 3_000;
-const BRIEF_TOOL_RESULT_HEAD_CHARS = 1_600;
-const BRIEF_TOOL_RESULT_TAIL_CHARS = 1_100;
 
 interface ToolResultCapPolicy {
   readonly maxChars: number;
@@ -97,12 +88,6 @@ const COMPACT_TOOL_RESULT_CAP: ToolResultCapPolicy = {
   maxChars: COMPACT_TOOL_RESULT_MAX_CHARS,
   headChars: COMPACT_TOOL_RESULT_HEAD_CHARS,
   tailChars: COMPACT_TOOL_RESULT_TAIL_CHARS,
-};
-
-const BRIEF_TOOL_RESULT_CAP: ToolResultCapPolicy = {
-  maxChars: BRIEF_TOOL_RESULT_MAX_CHARS,
-  headChars: BRIEF_TOOL_RESULT_HEAD_CHARS,
-  tailChars: BRIEF_TOOL_RESULT_TAIL_CHARS,
 };
 /**
  * Wrapper tags this transcript writes. A literal closing tag inside quoted content is escaped,
@@ -147,17 +132,11 @@ export function serializeAdvisorTranscript(
   input: AdvisorTranscriptInput,
   options: AdvisorTranscriptOptions,
 ): AdvisorTranscript {
-  const briefPayload = options.briefPayload === true;
-  const compactPayload = options.compactPayload === true || briefPayload;
-  const toolResultCap = briefPayload
-    ? BRIEF_TOOL_RESULT_CAP
-    : compactPayload
-      ? COMPACT_TOOL_RESULT_CAP
-      : undefined;
-  const lastAssistantIndex = findLastAssistantIndex(input.messages);
+  const compactPayload = options.compactPayload === true;
+  const toolResultCap = compactPayload ? COMPACT_TOOL_RESULT_CAP : undefined;
   const count = input.messages.length;
   const kept = options.budget
-    ? keepWithinBudget(input, options, options.budget, lastAssistantIndex)
+    ? keepWithinBudget(input, options, options.budget)
     : { headStart: 0, headEnd: count, tailStart: count };
   const omittedMessages = kept.headStart + kept.tailStart - kept.headEnd;
   // One marker: in the gap after the task, or at the start when only leading reminders went.
@@ -172,22 +151,12 @@ export function serializeAdvisorTranscript(
     if (index < kept.headStart || (index >= kept.headEnd && index < kept.tailStart)) return;
     if (isAdvisorReview(message)) writer.endBlock();
     writer.line('');
-    writeMessage(writer, message, {
-      toolResultCap,
-      omitThinking: briefPayload && index !== lastAssistantIndex,
-    });
+    writeMessage(writer, message, { toolResultCap });
     if (callsAdvisor(message)) writer.endBlock();
   });
   writer.endBlock();
   writeClosing(writer, input, options.closingNote, compactPayload);
   return { content: writer.finish(), omittedMessages };
-}
-
-function findLastAssistantIndex(messages: readonly Message[]): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.role === 'assistant') return i;
-  }
-  return -1;
 }
 
 function writeOpening(writer: TranscriptWriter): void {
@@ -284,36 +253,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Estimates every part once; keeps everything when it fits. */
 function keepWithinBudget(
   input: AdvisorTranscriptInput,
-  options: Pick<
-    AdvisorTranscriptOptions,
-    'supportsImages' | 'closingNote' | 'compactPayload' | 'briefPayload'
-  >,
+  options: Pick<AdvisorTranscriptOptions, 'supportsImages' | 'closingNote' | 'compactPayload'>,
   budget: NonNullable<AdvisorTranscriptOptions['budget']>,
-  lastAssistantIndex: number,
 ): KeptMessages {
   const { counter } = budget;
   const { supportsImages } = options;
-  const briefPayload = options.briefPayload === true;
-  const compactPayload = options.compactPayload === true || briefPayload;
-  const toolResultCap = briefPayload
-    ? BRIEF_TOOL_RESULT_CAP
-    : compactPayload
-      ? COMPACT_TOOL_RESULT_CAP
-      : undefined;
+  const compactPayload = options.compactPayload === true;
+  const toolResultCap = compactPayload ? COMPACT_TOOL_RESULT_CAP : undefined;
   const frame = new TranscriptWriter(supportsImages);
   writeOpening(frame);
   writeClosing(frame, input, options.closingNote, compactPayload);
   const fixed = contentTokens(frame.finish(), counter);
-  const costs = input.messages.map((message, index) =>
-    messageTokens(
-      message,
-      supportsImages,
-      {
-        toolResultCap,
-        omitThinking: briefPayload && index !== lastAssistantIndex,
-      },
-      counter,
-    ),
+  const costs = input.messages.map((message) =>
+    messageTokens(message, supportsImages, { toolResultCap }, counter),
   );
   const total = costs.reduce((sum, cost) => sum + cost, fixed);
   if (total <= budget.maxTokens) {
@@ -398,7 +350,6 @@ function pickHead(
 
 interface MessageWriteOptions {
   readonly toolResultCap?: ToolResultCapPolicy;
-  readonly omitThinking: boolean;
 }
 
 function messageTokens(
@@ -433,7 +384,7 @@ function writeMessage(
   writeOpts: MessageWriteOptions,
 ): void {
   if (message.role === 'user') writeUser(writer, message);
-  else if (message.role === 'assistant') writeAssistant(writer, message, writeOpts.omitThinking);
+  else if (message.role === 'assistant') writeAssistant(writer, message);
   else if (message.role === 'toolResult') writeToolResult(writer, message, writeOpts.toolResultCap);
 }
 
@@ -444,15 +395,10 @@ function writeUser(writer: TranscriptWriter, message: UserMessage): void {
   writer.line('</user>');
 }
 
-function writeAssistant(
-  writer: TranscriptWriter,
-  message: AssistantMessage,
-  omitThinking: boolean,
-): void {
+function writeAssistant(writer: TranscriptWriter, message: AssistantMessage): void {
   writer.line('<assistant>');
   for (const block of message.content) {
     if (block.type === 'thinking') {
-      if (omitThinking) continue;
       // Encrypted, redacted or signature-only reasoning has no readable text: keep its place.
       const text = block.redacted === true ? '' : block.thinking.trim();
       if (text) {

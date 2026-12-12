@@ -52,8 +52,6 @@ import {
   UNIFIED_FOLD_TURN_SPEC,
   UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
-  UNIFIED_PREPARE_REVIEW_SPEC,
-  UNIFIED_PROMOTE_LEVEL_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
   buildUnifiedCompanionSystemPrompt,
@@ -68,8 +66,6 @@ import {
   type BeliefLedger,
   type CrystallizedCommitPlan,
   type EvidenceQuoteRef,
-  type PreparedReviewProjection,
-  type ThinkerPromotionKind,
 } from './schemas.js';
 
 const log = createLogger('ncode:context-structurer');
@@ -78,7 +74,6 @@ export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
 const MAX_SCHEMA_REPAIR_RETRIES = 2;
 const UNIFIED_PATCH_MAX_TOKENS = 8_000;
 const UNIFIED_FOLD_MAX_TOKENS = 16_000;
-const UNIFIED_TRIAGE_MAX_TOKENS = 4_096;
 const UNIFIED_CRYSTALLIZE_MAX_TOKENS = 4_096;
 const LEGACY_STAGE_MAX_TOKENS = 6_000;
 const LEGACY_FLUSH_MAX_TOKENS = 12_000;
@@ -149,28 +144,7 @@ export interface EvidenceBriefPacketResult {
   readonly estimatedTokens: number;
 }
 
-export type ThinkerAdvisorTriggerKind =
-  | 'promote_level'
-  | 'need_advisor'
-  | 'belief_prune'
-  | 'belief_commit';
-
-export interface StructurerPrepareReviewInput {
-  readonly mainSessionId: string;
-  readonly workspaceDir?: string;
-  readonly config: ContextStructurerConfig;
-  readonly originalPrompt?: string;
-  readonly workerDraftText?: string;
-  readonly workerMessages?: readonly AgentMessage[];
-  readonly llm: StructurerLlmCallEnv;
-}
-
-export interface StructurerPrepareReviewResult {
-  readonly projection: PreparedReviewProjection;
-  readonly latencyMs: number;
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-}
+export type ThinkerAdvisorTriggerKind = 'belief_prune' | 'belief_commit';
 
 export interface StructurerCrystallizePlanInput {
   readonly mainSessionId: string;
@@ -227,9 +201,6 @@ export interface PendingThinkerAdvisorRequest {
   readonly requestedAtMs: number;
   readonly flushCount: number;
   readonly triggerKind?: ThinkerAdvisorTriggerKind;
-  readonly promotionKind?: ThinkerPromotionKind;
-  readonly fromStage?: string;
-  readonly toStage?: string;
   readonly hypothesisOrPlan?: string;
   readonly verifiedFacts?: readonly string[];
   readonly failedOrBlocked?: readonly string[];
@@ -244,9 +215,6 @@ export interface PendingThinkerAdvisorRequest {
 
 export interface ThinkerAdvisorRequest {
   readonly triggerKind?: ThinkerAdvisorTriggerKind;
-  readonly promotionKind?: ThinkerPromotionKind;
-  readonly fromStage?: string;
-  readonly toStage?: string;
   readonly hypothesisOrPlan?: string;
   readonly verifiedFacts?: readonly string[];
   readonly failedOrBlocked?: readonly string[];
@@ -343,7 +311,7 @@ export interface StructurerPersistedState {
   readonly openQuestions?: readonly string[];
   /** Dead ends / traps accumulated via unified `patch_work_state` / `fold_turn`. */
   readonly doNotRepeat?: readonly string[];
-  /** Persisted typed belief ledger for `belief_ledger` and `dual` advisor modes. */
+  /** Persisted typed belief ledger for `guarded` and `adaptive` advisor modes. */
   readonly beliefLedger?: BeliefLedger;
   /** Genuine user prompts observed across turns for verbatim Thinker self-compaction. */
   readonly userPrompts?: readonly string[];
@@ -399,7 +367,6 @@ export interface StructurerBootstrapInput {
   readonly currentTurnDeltaText?: string;
   readonly snapshotEntryId?: string;
   readonly snapshotMessageCount?: number;
-  readonly allowAdvisorEscalation?: boolean;
   readonly requireBeliefLedger?: boolean;
   readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
@@ -418,7 +385,6 @@ export interface StructurerStageUpdateInput {
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
-  readonly allowAdvisorEscalation?: boolean;
   readonly requireBeliefLedger?: boolean;
   readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
@@ -436,7 +402,6 @@ export interface StructurerFlushInput {
   readonly snapshotMessageCount: number;
   readonly snapshotEntryId: string;
   readonly isTurnEnd?: boolean;
-  readonly allowAdvisorEscalation?: boolean;
   readonly requireBeliefLedger?: boolean;
   readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
@@ -1232,17 +1197,7 @@ function extractQuotedVerbatimSpan(
 }
 
 function resolveEvidenceBudgetTokens(explicitBudgetTokens?: number): number {
-  let target = explicitBudgetTokens;
-  if (target === undefined) {
-    const envRaw = process.env.NCODE_ADVISOR_EVIDENCE_BUDGET_TOKENS?.trim();
-    if (envRaw) {
-      const parsed = Number.parseInt(envRaw, 10);
-      if (Number.isFinite(parsed) && parsed >= 1_000) {
-        target = parsed;
-      }
-    }
-  }
-  const chosen = target ?? DEFAULT_EVIDENCE_BUDGET_TOKENS;
+  const chosen = explicitBudgetTokens ?? DEFAULT_EVIDENCE_BUDGET_TOKENS;
   return Math.max(1_000, Math.min(HARD_CAP_EVIDENCE_BUDGET_TOKENS, Math.floor(chosen)));
 }
 
@@ -1282,9 +1237,6 @@ function pendingToRequest(pending: PendingThinkerAdvisorRequest): ThinkerAdvisor
     pending.triggerKind === 'belief_prune' || pending.triggerKind === 'belief_commit';
   return {
     ...(isBeliefTrigger ? { triggerKind: pending.triggerKind } : {}),
-    ...(pending.promotionKind !== undefined ? { promotionKind: pending.promotionKind } : {}),
-    ...(pending.fromStage !== undefined ? { fromStage: pending.fromStage } : {}),
-    ...(pending.toStage !== undefined ? { toStage: pending.toStage } : {}),
     ...(pending.hypothesisOrPlan !== undefined
       ? { hypothesisOrPlan: pending.hypothesisOrPlan }
       : {}),
@@ -1535,8 +1487,8 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Builds a lean, high-signal evidence packet for M4 within a tunable token budget
-   * (`NCODE_ADVISOR_EVIDENCE_BUDGET_TOKENS`, default 8,000, hard cap 12,000):
+   * Builds a lean, high-signal evidence packet for M4 within a bounded token budget
+   * (default 8,000, hard cap 12,000):
    * - Verbatim genuine user prompt(s)
    * - Thinker's structured domain artifact (plan / claims / belief ledger / question)
    * - Pending tool-call arguments/diff (when invoked at a commit barrier)
@@ -1738,81 +1690,12 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Records a pending Thinker advisor escalation when `patch_work_state` or `fold_turn`
-   * explicitly sets `need_advisor: true` (skipped if an unconsumed request is already pending).
-   */
-  private recordPendingAdvisorRequestFromParsed(
-    mainSessionId: string,
-    parsed: Readonly<Record<string, unknown>>,
-    flushCount: number,
-  ): void {
-    if (parsed.need_advisor !== true) return;
-    const existing = this.pendingAdvisorRequests.get(mainSessionId);
-    if (existing && !existing.consumed) return;
-    const rawQuestion =
-      typeof parsed.advisor_question === 'string' ? parsed.advisor_question.trim() : '';
-    this.pendingAdvisorRequests.set(mainSessionId, {
-      requestedAtMs: Date.now(),
-      flushCount,
-      triggerKind: 'need_advisor',
-      ...(rawQuestion.length > 0 ? { question: rawQuestion } : {}),
-      consumed: false,
-    });
-  }
-
-  /**
-   * Records a rich structured pending Thinker advisor escalation when `promote_level` is called.
-   */
-  private recordPendingAdvisorRequestFromPromoteLevel(
-    mainSessionId: string,
-    parsed: Readonly<Record<string, unknown>>,
-    flushCount: number,
-  ): void {
-    const rawKind = parsed.promotion_kind;
-    const promotionKind: ThinkerPromotionKind | undefined =
-      rawKind === 'stage_gate' || rawKind === 'dead_end' || rawKind === 'contradiction'
-        ? rawKind
-        : undefined;
-    const fromStage =
-      typeof parsed.from_stage === 'string' && parsed.from_stage.trim().length > 0
-        ? parsed.from_stage.trim()
-        : undefined;
-    const toStage =
-      typeof parsed.to_stage === 'string' && parsed.to_stage.trim().length > 0
-        ? parsed.to_stage.trim()
-        : undefined;
-    const hypothesisOrPlan =
-      typeof parsed.hypothesis_or_plan === 'string' && parsed.hypothesis_or_plan.trim().length > 0
-        ? parsed.hypothesis_or_plan.trim()
-        : undefined;
-    const verifiedFacts = asNonEmptyStrings(parsed.verified_facts);
-    const failedOrBlocked = asNonEmptyStrings(parsed.failed_or_blocked);
-    const question =
-      typeof parsed.advisor_question === 'string' && parsed.advisor_question.trim().length > 0
-        ? parsed.advisor_question.trim()
-        : undefined;
-    this.pendingAdvisorRequests.set(mainSessionId, {
-      requestedAtMs: Date.now(),
-      flushCount,
-      triggerKind: 'promote_level',
-      ...(promotionKind !== undefined ? { promotionKind } : {}),
-      ...(fromStage !== undefined ? { fromStage } : {}),
-      ...(toStage !== undefined ? { toStage } : {}),
-      ...(hypothesisOrPlan !== undefined ? { hypothesisOrPlan } : {}),
-      ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
-      ...(failedOrBlocked.length > 0 ? { failedOrBlocked } : {}),
-      ...(question !== undefined ? { question } : {}),
-      consumed: false,
-    });
-  }
-
-  /**
    * Computes deterministic state transitions across immutable hypothesis IDs in `belief_ledger`:
    * - Prune transition: prior `leading` existed AND now has `state === 'refuted'`
-   *   (and in strict mode `NCODE_ADVISOR_LEDGER_PRUNE_STRICT !== '0'`, no hypothesis is `'supported'`).
+   *   with no `'supported'` alternative.
    * - Commit transition (when enabled): a hypothesis newly entered `state === 'committed'` with
    *   `basis === 'inferred'`, failed/missing quote verification, or competing `'open'` hypotheses.
-   * Logs `[advisor-lab]` diagnostics and queues a `PendingThinkerAdvisorRequest` unless shadow mode is enabled.
+   * Logs `[advisor-lab]` diagnostics and queues a `PendingThinkerAdvisorRequest`.
    */
   private evaluateAndQueueBeliefLedgerTrigger(input: {
     readonly mainSessionId: string;
@@ -1833,20 +1716,13 @@ export class ContextStructurerSessionManager {
       nextById.set(h.id, h);
     }
     const maxEvidenceOrdinal = this.getMaxEvidenceOrdinal(mainSessionId);
-    const quoteMode: 'exact' | 'tokens' =
-      process.env.NCODE_ADVISOR_QUOTE_MODE === 'exact' ? 'exact' : 'tokens';
-    const strictPrune = process.env.NCODE_ADVISOR_LEDGER_PRUNE_STRICT !== '0';
-    const shadowMode = process.env.NCODE_ADVISOR_LEDGER_SHADOW === '1';
 
     // 1. Prune transition on prior leading hypothesis refutation
     const priorLeadingId = priorLedger?.leading ?? null;
     if (priorLeadingId) {
       const updatedLeading = nextById.get(priorLeadingId);
       const hasSupportedAlternative = nextLedger.hypotheses.some((h) => h.state === 'supported');
-      if (
-        updatedLeading?.state === 'refuted' &&
-        (!strictPrune || !hasSupportedAlternative)
-      ) {
+      if (updatedLeading?.state === 'refuted' && !hasSupportedAlternative) {
         const evidenceRefs: EvidenceQuoteRef[] = [
           ...updatedLeading.evidence,
           ...nextLedger.hypotheses
@@ -1860,38 +1736,30 @@ export class ContextStructurerSessionManager {
             trigger: 'belief_prune',
             prior_leading: priorLeadingId,
             refuted_statement: updatedLeading.statement,
-            strict_prune: strictPrune,
             has_supported_alternative: hasSupportedAlternative,
             evidence_ordinal: maxEvidenceOrdinal,
-            would_fire: shadowMode,
-            shadow: shadowMode,
           },
-          shadowMode ? 'belief_ledger_shadow_would_fire' : 'belief_ledger_prune_triggered',
+          'belief_ledger_prune_triggered',
         );
-        if (!shadowMode) {
-          this.pendingAdvisorRequests.set(mainSessionId, {
-            requestedAtMs: Date.now(),
-            flushCount,
-            triggerKind: 'belief_prune',
-            priorLeadingId,
-            beliefLedger: nextLedger,
-            evidenceRefs,
-            evidenceOrdinal: maxEvidenceOrdinal,
-            decisionKey,
-            hypothesisOrPlan: `Prior leading hypothesis ${priorLeadingId} was refuted: ${updatedLeading.statement}`,
-            question: `Leading hypothesis ${priorLeadingId} ("${updatedLeading.statement}") was refuted by primary evidence. Which remaining root-cause direction or verification check should the agent pursue next?`,
-            consumed: false,
-          });
-        }
+        this.pendingAdvisorRequests.set(mainSessionId, {
+          requestedAtMs: Date.now(),
+          flushCount,
+          triggerKind: 'belief_prune',
+          priorLeadingId,
+          beliefLedger: nextLedger,
+          evidenceRefs,
+          evidenceOrdinal: maxEvidenceOrdinal,
+          decisionKey,
+          hypothesisOrPlan: `Prior leading hypothesis ${priorLeadingId} was refuted: ${updatedLeading.statement}`,
+          question: `Leading hypothesis ${priorLeadingId} ("${updatedLeading.statement}") was refuted by primary evidence. Which remaining root-cause direction or verification check should the agent pursue next?`,
+          consumed: false,
+        });
         return;
       }
     }
 
     // 2. Commit transition on newly committed hypothesis with inference, unverified quote, or open competitors
-    const commitEnv = process.env.NCODE_ADVISOR_LEDGER_COMMIT_TRIGGER;
-    const commitTriggerActive =
-      commitEnv === '1' ? true : commitEnv === '0' ? false : enableCommitTrigger;
-    if (!commitTriggerActive) return;
+    if (!enableCommitTrigger) return;
 
     for (const h of nextLedger.hypotheses) {
       if (h.state !== 'committed') continue;
@@ -1903,7 +1771,7 @@ export class ContextStructurerSessionManager {
       const quoteFailed =
         h.evidence.length === 0 ||
         h.evidence.some(
-          (ref) => !this.verifyEvidenceQuote(mainSessionId, ref.step, ref.quote, quoteMode).matched,
+          (ref) => !this.verifyEvidenceQuote(mainSessionId, ref.step, ref.quote, 'tokens').matched,
         );
       const reasons: string[] = [];
       if (h.basis === 'inferred') reasons.push('inferred_basis');
@@ -1920,25 +1788,21 @@ export class ContextStructurerSessionManager {
           statement: h.statement,
           reasons,
           evidence_ordinal: maxEvidenceOrdinal,
-          would_fire: shadowMode,
-          shadow: shadowMode,
         },
-        shadowMode ? 'belief_ledger_shadow_would_fire' : 'belief_ledger_commit_triggered',
+        'belief_ledger_commit_triggered',
       );
-      if (!shadowMode) {
-        this.pendingAdvisorRequests.set(mainSessionId, {
-          requestedAtMs: Date.now(),
-          flushCount,
-          triggerKind: 'belief_commit',
-          beliefLedger: nextLedger,
-          evidenceRefs: h.evidence,
-          evidenceOrdinal: maxEvidenceOrdinal,
-          decisionKey,
-          hypothesisOrPlan: `Committed hypothesis ${h.id}: ${h.statement}`,
-          question: `Hypothesis ${h.id} ("${h.statement}") entered committed state (${reasons.join(', ')}). Verify whether the primary evidence supports committing to this explanation or if a counterexample/open hypothesis rules it out.`,
-          consumed: false,
-        });
-      }
+      this.pendingAdvisorRequests.set(mainSessionId, {
+        requestedAtMs: Date.now(),
+        flushCount,
+        triggerKind: 'belief_commit',
+        beliefLedger: nextLedger,
+        evidenceRefs: h.evidence,
+        evidenceOrdinal: maxEvidenceOrdinal,
+        decisionKey,
+        hypothesisOrPlan: `Committed hypothesis ${h.id}: ${h.statement}`,
+        question: `Hypothesis ${h.id} ("${h.statement}") entered committed state (${reasons.join(', ')}). Verify whether the primary evidence supports committing to this explanation or if a counterexample/open hypothesis rules it out.`,
+        consumed: false,
+      });
       return;
     }
   }
@@ -1953,8 +1817,8 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Returns and marks consumed the latest pending Thinker advisor request (`promote_level`,
-   * `need_advisor: true`, or `belief_ledger` trigger) for `mainSessionId`, or `undefined` if none is pending.
+   * Returns and marks consumed the latest pending Thinker advisor request (`belief_prune`
+   * or `belief_commit`) for `mainSessionId`, or `undefined` if none is pending.
    */
   consumePendingAdvisorRequest(mainSessionId: string): ThinkerAdvisorRequest | undefined {
     const pending = this.pendingAdvisorRequests.get(mainSessionId);
@@ -1968,7 +1832,7 @@ export class ContextStructurerSessionManager {
 
   /**
    * Clears any queued Thinker advisor escalation (e.g. when Worker consults `advisor()`
-   * directly in `dual` mode so a stale escalation does not double-fire).
+   * directly in `adaptive` mode so a stale escalation does not double-fire).
    */
   clearPendingAdvisorRequest(mainSessionId: string): void {
     this.pendingAdvisorRequests.delete(mainSessionId);
@@ -2092,7 +1956,6 @@ export class ContextStructurerSessionManager {
 
   private buildUnifiedCompanionTools(options?: {
     readonly includeBeliefLedger?: boolean;
-    readonly includePromoteLevel?: boolean;
   }): readonly Tool[] {
     const patchSpec = options?.includeBeliefLedger
       ? UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC
@@ -2100,7 +1963,7 @@ export class ContextStructurerSessionManager {
     const foldSpec = options?.includeBeliefLedger
       ? UNIFIED_FOLD_TURN_LEDGER_SPEC
       : UNIFIED_FOLD_TURN_SPEC;
-    const tools: Tool[] = [
+    return [
       {
         name: patchSpec.toolName,
         description: patchSpec.description,
@@ -2112,14 +1975,6 @@ export class ContextStructurerSessionManager {
         parameters: foldSpec.parameters,
       },
     ];
-    if (options?.includePromoteLevel === true) {
-      tools.push({
-        name: UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
-        description: UNIFIED_PROMOTE_LEVEL_SPEC.description,
-        parameters: UNIFIED_PROMOTE_LEVEL_SPEC.parameters,
-      });
-    }
-    return tools;
   }
 
   private buildLegacyCompanionTools(topology: ContextRewriteTopology): readonly Tool[] {
@@ -2788,9 +2643,8 @@ export class ContextStructurerSessionManager {
     const messagesForCall = [...historyMessages, userMsg];
 
     const includeBeliefLedger = isUnified && input.requireBeliefLedger === true;
-    const includePromoteLevel = isUnified && input.allowAdvisorEscalation === true;
     const tools: Tool[] = isUnified
-      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger, includePromoteLevel })]
+      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger })]
       : [
           {
             name: INIT_STAGE_PLAN_SPEC.toolName,
@@ -2800,7 +2654,7 @@ export class ContextStructurerSessionManager {
         ];
 
     const bootstrapSystemPrompt = isUnified
-      ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger, includePromoteLevel })
+      ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger })
       : INIT_STAGE_PLAN_SPEC.systemPrompt;
     const bootstrapExpectedToolName = isUnified
       ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
@@ -2940,8 +2794,6 @@ export class ContextStructurerSessionManager {
         flushCount: nextState.flushCount,
         enableCommitTrigger: input.enableLedgerCommitTrigger !== false,
       });
-    } else {
-      this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     }
     return {
       state: nextState,
@@ -3021,19 +2873,12 @@ export class ContextStructurerSessionManager {
     }
 
     const includeBeliefLedger = isUnified && input.requireBeliefLedger === true;
-    const includePromoteLevel = isUnified && input.allowAdvisorEscalation === true;
     const tools: Tool[] = isUnified
-      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger, includePromoteLevel })]
+      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger })]
       : [...this.buildLegacyCompanionTools(input.config.topology)];
-    const canPromoteLevel =
-      isUnified && !input.isTurnEnd && input.allowAdvisorEscalation === true;
-    const allowedToolNames = canPromoteLevel
-      ? [UNIFIED_PATCH_WORK_STATE_SPEC.toolName, UNIFIED_PROMOTE_LEVEL_SPEC.toolName]
-      : [
-          isUnified
-            ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
-            : UPDATE_STAGE_PROGRESS_SPEC.toolName,
-        ];
+    const allowedToolNames = [
+      isUnified ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName : UPDATE_STAGE_PROGRESS_SPEC.toolName,
+    ];
 
     const deltaMsg: Message = {
       role: 'user',
@@ -3046,11 +2891,9 @@ export class ContextStructurerSessionManager {
           ? isUnified
             ? 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `patch_work_state` (`mode: "patch"`) to mark all completed stages (`100%`, `status: "done"`), child `done` flags, and verified facts accurately.'
             : 'The Worker just finished its turn. Evaluate the complete activity and final response below and call `update_stage_progress` to mark all completed stages (`100%`, `status: "done"`) and child `done` flags accurately.'
-          : canPromoteLevel
-            ? 'Choose `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged) for normal stage progress, verified facts, open questions, do_not_repeat, and optional `stage_transition` — OR choose `promote_level` to escalate to the Senior Advisor ONLY for a high-stakes `stage_gate` (e.g. Diagnosis -> Code Edit or complex verification), `dead_end`, or `contradiction` (NEVER for routine read-only exploration).'
-            : isUnified
-              ? 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, verified facts, open questions, do_not_repeat, and optional `stage_transition` via `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged).'
-              : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
+          : isUnified
+            ? 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, verified facts, open questions, do_not_repeat, and optional `stage_transition` via `patch_work_state` (`mode: "patch"` or `"noop"` if unchanged).'
+            : 'Update stage progress (`progress_pct` in 5% steps), boolean child `done` flags, and optional `stage_transition` nudge via `update_stage_progress`.',
         input.deltaText,
       ].join('\n\n'),
       timestamp: Date.now(),
@@ -3062,7 +2905,7 @@ export class ContextStructurerSessionManager {
       structurerSessionId,
       llm: input.llm,
       systemPrompt: isUnified
-        ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger, includePromoteLevel })
+        ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger })
         : this.buildLegacyCompanionSystemPrompt(input.config.topology),
       initialMessages: messagesForCall,
       tools,
@@ -3076,7 +2919,6 @@ export class ContextStructurerSessionManager {
       ...(isUnified && input.requireBeliefLedger ? { requireBeliefLedger: true } : {}),
     });
     const {
-      calledToolName,
       parsed,
       nextMessages: nextHistory,
       inputTokens,
@@ -3148,13 +2990,7 @@ export class ContextStructurerSessionManager {
     };
 
     await this.save(nextState);
-    if (calledToolName === UNIFIED_PROMOTE_LEVEL_SPEC.toolName) {
-      this.recordPendingAdvisorRequestFromPromoteLevel(
-        input.mainSessionId,
-        parsed,
-        nextState.flushCount,
-      );
-    } else if (input.requireBeliefLedger) {
+    if (input.requireBeliefLedger) {
       this.evaluateAndQueueBeliefLedgerTrigger({
         mainSessionId: input.mainSessionId,
         priorLedger: existing?.beliefLedger,
@@ -3162,8 +2998,6 @@ export class ContextStructurerSessionManager {
         flushCount: nextState.flushCount,
         enableCommitTrigger: input.enableLedgerCommitTrigger !== false,
       });
-    } else {
-      this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     }
     return {
       state: nextState,
@@ -3245,12 +3079,11 @@ export class ContextStructurerSessionManager {
     }
 
     const includeBeliefLedger = isUnified && input.requireBeliefLedger === true;
-    const includePromoteLevel = isUnified && input.allowAdvisorEscalation === true;
     const tools: Tool[] = isUnified
-      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger, includePromoteLevel })]
+      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger })]
       : [...this.buildLegacyCompanionTools(input.config.topology)];
     const companionSystemPrompt = isUnified
-      ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger, includePromoteLevel })
+      ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger })
       : this.buildLegacyCompanionSystemPrompt(input.config.topology);
     const expectedToolName = isUnified ? UNIFIED_FOLD_TURN_SPEC.toolName : spec.toolName;
     const maxTokens = isUnified ? UNIFIED_FOLD_MAX_TOKENS : LEGACY_FLUSH_MAX_TOKENS;
@@ -3329,14 +3162,7 @@ export class ContextStructurerSessionManager {
       ? 'The Worker just finished its turn. Incorporate the complete final response and all completed work into the structured working state, marking all finished stages/epics as `done` (`100%`).'
       : undefined;
     const unifiedFoldHint = isUnified
-      ? [
-          `REQUIRED TOOL: \`fold_turn\` (do NOT emit \`patch_work_state\` arguments). Call \`fold_turn\` now with \`turn_index: ${effectiveTurnIndex}\`, preserving exact file paths, symbols, line numbers, verified_facts, edits_applied, decisions_and_constraints, do_not_repeat, open_next, and must_keep_steps.`,
-          ...(input.allowAdvisorEscalation === true
-            ? [
-                'You may set `need_advisor: true` with a concise `advisor_question` ONLY if Worker is stuck without progress or at a critical stage gate.',
-              ]
-            : []),
-        ].join(' ')
+      ? `REQUIRED TOOL: \`fold_turn\` (do NOT emit \`patch_work_state\` arguments). Call \`fold_turn\` now with \`turn_index: ${effectiveTurnIndex}\`, preserving exact file paths, symbols, line numbers, verified_facts, edits_applied, decisions_and_constraints, do_not_repeat, open_next, and must_keep_steps.`
       : undefined;
     const userTurnText =
       historyMessages.length === 0
@@ -3570,8 +3396,6 @@ export class ContextStructurerSessionManager {
         flushCount: nextState.flushCount,
         enableCommitTrigger: input.enableLedgerCommitTrigger !== false,
       });
-    } else {
-      this.recordPendingAdvisorRequestFromParsed(input.mainSessionId, parsed, nextState.flushCount);
     }
     return {
       state: nextState,
@@ -3584,9 +3408,9 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Builds a compact evidence index of recorded `[E<n>]` tool observations so synchronous
-   * forced Thinker calls (`prepare_review` and `crystallize_plan`) can cite exact `E<n>` IDs
-   * and verbatim quotes even when called before a full background Thinker delta sync.
+   * Builds a compact evidence index of recorded `[E<n>]` tool observations so the synchronous
+   * forced Thinker call (`crystallize_plan`) can cite exact `E<n>` IDs and verbatim quotes
+   * even when called before a full background Thinker delta sync.
    */
   private formatEvidenceLedgerForThinker(mainSessionId: string, maxTotalChars = 28_000): string {
     const records = this.getEvidenceStore(mainSessionId);
@@ -3608,100 +3432,7 @@ export class ContextStructurerSessionManager {
   }
 
   /**
-   * Synchronous forced Thinker tool call (`prepare_review`) for Pull-Through Triage (`triage` / `dual`).
-   * Runs as a clean, isolated 1-shot single-tool call (fresh 1-message context + dedicated system prompt
-   * + ONLY `[prepare_review]` + forced `{ type: 'tool', name: 'prepare_review' }`) so prior `fold_turn`
-   * history never pollutes schema adherence.
-   */
-  async prepareReviewProjection(
-    input: StructurerPrepareReviewInput,
-  ): Promise<StructurerPrepareReviewResult> {
-    const startedAt = Date.now();
-    if (input.workerMessages && input.workerMessages.length > 0) {
-      this.observeRawWorkerMessages(input.mainSessionId, input.workerMessages);
-    }
-    const existing = await this.load(input.mainSessionId);
-    const structurerSessionId = await this.resolveStructurerSessionId(
-      existing,
-      input.mainSessionId,
-      input.workspaceDir,
-      input.llm.model,
-    );
-    const userPrompts = this.collectVerbatimUserPrompts(
-      input.mainSessionId,
-      existing,
-      input.originalPrompt ?? '',
-    );
-
-    const sections: string[] = [];
-    if (userPrompts.length > 0) {
-      sections.push(`## User Request\n${userPrompts.join('\n\n')}`);
-    }
-    const workingState = formatStructuredWorkingStateForOneShot(
-      existing,
-      ONE_SHOT_WORKING_STATE_MAX_CHARS,
-    );
-    if (workingState) {
-      sections.push(`## Current Structured Working State\n${workingState}`);
-    }
-    sections.push(
-      `## Recorded Primary Evidence ([E1..E${this.getMaxEvidenceOrdinal(input.mainSessionId)}])\n${this.formatEvidenceLedgerForThinker(input.mainSessionId)}`,
-    );
-    if (input.workerDraftText?.trim()) {
-      sections.push(
-        `## Worker Draft / Question\n${capVerbatimSnippet(input.workerDraftText.trim(), 4_000)}`,
-      );
-    }
-    sections.push(
-      'Call `prepare_review` NOW using ONLY the 4 top-level keys (`kind`, `question`, `claims`, `gaps`) grounded strictly in the `[E1..En]` evidence above.',
-    );
-
-    const callResult = await this.callStructurerWithSchemaRepair({
-      mainSessionId: input.mainSessionId,
-      structurerSessionId,
-      llm: input.llm,
-      systemPrompt: UNIFIED_PREPARE_REVIEW_SPEC.systemPrompt,
-      initialMessages: [
-        { role: 'user', content: sections.join('\n\n'), timestamp: Date.now() },
-      ],
-      tools: [
-        {
-          name: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
-          description: UNIFIED_PREPARE_REVIEW_SPEC.description,
-          parameters: UNIFIED_PREPARE_REVIEW_SPEC.parameters,
-        },
-      ],
-      expectedToolName: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
-      allowedToolNames: [UNIFIED_PREPARE_REVIEW_SPEC.toolName],
-      maxTokens: UNIFIED_TRIAGE_MAX_TOKENS,
-      effort: 'low',
-      persistPairedToolCalls: true,
-    });
-
-    const projection = callResult.parsed as unknown as PreparedReviewProjection;
-    const latencyMs = Date.now() - startedAt;
-    emitAdvisorLabLog(
-      {
-        session_id: input.mainSessionId,
-        kind: projection.kind,
-        claims_count: projection.claims.length,
-        gaps_count: projection.gaps.length,
-        latency_ms: latencyMs,
-        input_tokens: callResult.inputTokens,
-        output_tokens: callResult.outputTokens,
-      },
-      'prepare_review_completed',
-    );
-    return {
-      projection,
-      latencyMs,
-      inputTokens: callResult.inputTokens,
-      outputTokens: callResult.outputTokens,
-    };
-  }
-
-  /**
-   * Synchronous forced Thinker tool call (`crystallize_plan`) for Pre-Mutation Commit Gate (`commit_gate` / `dual`).
+   * Synchronous forced Thinker tool call (`crystallize_plan`) for Pre-Mutation Commit Gate (`guarded` / `adaptive`).
    * Runs as a clean, isolated 1-shot single-tool call (fresh 1-message context + dedicated system prompt
    * + ONLY `[crystallize_plan]` + forced `{ type: 'tool', name: 'crystallize_plan' }`) so prior `fold_turn`
    * history never pollutes schema adherence.

@@ -70,13 +70,13 @@ export const THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Thinker Advisor (minimal, low, medium, high, xhigh, or max)';
 
 export const ADVISOR_MODE_OPTION_DESCRIPTION =
-  'advisor mode for this Session: off, tool, triage, commit_gate, belief_ledger, dual, thinker_gated, or proactive';
+  'advisor mode for this Session: off, tool, proactive, guarded, or adaptive';
 
 export const ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Advisor (minimal, low, medium, high, xhigh, or max)';
 
 export const ADVISOR_SOURCE_OPTION_DESCRIPTION =
-  'stream inspected by the Advisor: auto, worker, thinker_raw, brief, or evidence';
+  'stream inspected by the Advisor: auto, worker, thinker_raw, or evidence';
 
 export const ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION =
   'proactive advisor review interval in assistant steps (1-1000)';

@@ -45,8 +45,8 @@ import {
   EVIDENCE_ADVISOR_SYSTEM_PROMPT,
   logAdvisorLabEvent,
   parseAdvisorVerdict,
+  resolveEffectiveAdvisorSource,
   runAdvisorConsultation,
-  shouldUseEvidenceAdvisorPrompt,
   writeAdvisorLabStderr,
   type AdvisorConsultationDependencies,
   type AdvisorOutcome,
@@ -172,19 +172,18 @@ interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly coordinationGuard?: AdvisorCoordinationGuard;
 }
 
-type RuntimeAdvisorReviewMode = 'proactive' | 'thinker_gated' | 'belief_ledger' | 'dual';
+type RuntimeAdvisorReviewMode = 'proactive' | 'guarded' | 'adaptive';
 
 /**
- * Runtime-triggered advisor review hooks for `proactive`, `thinker_gated`, `belief_ledger`, and `dual` modes:
+ * Runtime-triggered advisor review hooks for `proactive`, `guarded`, and `adaptive` modes:
  * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
  *   step counter (immune to Thinker `replaceMessages` dropping older messages) plus at most one
  *   pre-delivery final review per turn.
- * - `thinker_gated`: consults the advisor ONLY when the companion Thinker explicitly escalates
- *   (`promote_level` or `need_advisor: true`), forwarding Thinker's structured brief/question.
- * - `belief_ledger`: delivers deterministic prune-on-refutation / unverified-commit escalations
- *   with a lean `evidence` brief packet and Answer-Mode prompt.
- * - `dual`: coordinates Worker `advisor()` triage, `commit_gate`, and `belief_ledger` escalations
- *   through a shared per-session `AdvisorCoordinationGuard`.
+ * - `guarded`: delivers deterministic `belief_prune` / `belief_commit` escalations from the
+ *   companion Thinker hypothesis ledger with a lean `evidence` brief packet and Answer-Mode prompt,
+ *   coordinated with the pre-mutation commit gate via `AdvisorCoordinationGuard`.
+ * - `adaptive`: delivers deterministic `belief_prune` escalations coordinated with the pre-mutation
+ *   commit gate and Worker `advisor()` tool through the same `AdvisorCoordinationGuard`.
  */
 export function createAdvisorReviewHooks(
   dependencies: AdvisorReviewDependencies,
@@ -193,7 +192,7 @@ export function createAdvisorReviewHooks(
     const binding = turn.advisor;
     if (!binding) return {};
     const mode = binding.mode ?? (binding.reviewEverySteps !== undefined ? 'proactive' : 'tool');
-    if (mode === 'tool' || mode === 'triage' || mode === 'commit_gate') return {};
+    if (mode === 'tool') return {};
     const every =
       mode === 'proactive'
         ? (binding.reviewEverySteps ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)
@@ -285,20 +284,12 @@ function createAdvisorReviewHook(
     dependencies.observeRawWorkerMessages?.(turn.sessionId, input.canonicalMessages);
     const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
     const guardSource: AdvisorConsultationSource =
-      mode === 'proactive'
-        ? 'proactive_review'
-        : thinkerRequest?.triggerKind === 'belief_prune' ||
-            thinkerRequest?.triggerKind === 'belief_commit' ||
-            mode === 'belief_ledger'
-          ? 'belief_ledger'
-          : 'thinker_promotion';
+      mode === 'proactive' ? 'proactive_review' : 'belief_ledger';
     const cooldownSteps =
       mode === 'proactive'
         ? 0
         : binding.cooldownSteps ??
-          (mode === 'thinker_gated' || currentEvidenceOrdinal === undefined
-            ? DEFAULT_ADVISOR_COOLDOWN_STEPS
-            : 0);
+          (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
     const guard = dependencies.coordinationGuard;
     const priorFacts = guard?.getLastConsultationFacts(turn.sessionId);
     if (guard) {
@@ -411,7 +402,7 @@ function createAdvisorReviewHook(
 /**
  * The review before the final delivery: capped at most once per turn (`finalReviews < 1`).
  * - In `proactive` mode: runs when there is unreviewed work in this turn.
- * - In `thinker_gated` mode: runs ONLY when Thinker explicitly raised `need_advisor: true`.
+ * - In `guarded` / `adaptive` mode: runs ONLY when Thinker queued a hypothesis-ledger escalation.
  */
 function createFinalReviewHook(
   dependencies: AdvisorReviewDependencies,
@@ -458,20 +449,12 @@ function createFinalReviewHook(
     dependencies.observeRawWorkerMessages?.(turn.sessionId, messages);
     const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
     const guardSource: AdvisorConsultationSource =
-      mode === 'proactive'
-        ? 'proactive_review'
-        : thinkerRequest?.triggerKind === 'belief_prune' ||
-            thinkerRequest?.triggerKind === 'belief_commit' ||
-            mode === 'belief_ledger'
-          ? 'belief_ledger'
-          : 'thinker_promotion';
+      mode === 'proactive' ? 'proactive_review' : 'belief_ledger';
     const cooldownSteps =
       mode === 'proactive'
         ? 0
         : binding.cooldownSteps ??
-          (mode === 'thinker_gated' || currentEvidenceOrdinal === undefined
-            ? DEFAULT_ADVISOR_COOLDOWN_STEPS
-            : 0);
+          (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
     const guard = dependencies.coordinationGuard;
     const priorFacts = guard?.getLastConsultationFacts(turn.sessionId);
     if (guard) {
@@ -684,30 +667,24 @@ function shouldUseEvidenceReviewPrompt(
   binding: ResolvedAdvisorModel,
   thinkerRequest?: ThinkerAdvisorRequest,
 ): boolean {
-  if (binding.source === 'evidence') return true;
-  if (binding.mode === 'belief_ledger') return true;
-  if (
+  if (binding.source === 'worker' || binding.source === 'thinker_raw') return false;
+  if (resolveEffectiveAdvisorSource(binding) === 'evidence') return true;
+  return (
     thinkerRequest?.triggerKind === 'belief_prune' ||
     thinkerRequest?.triggerKind === 'belief_commit'
-  ) {
-    return true;
-  }
-  return shouldUseEvidenceAdvisorPrompt(binding);
+  );
 }
 
 function shouldBuildEvidenceBriefForReview(
   binding: ResolvedAdvisorModel,
   thinkerRequest?: ThinkerAdvisorRequest,
 ): boolean {
-  if (binding.source === 'evidence') return true;
-  if (binding.mode === 'belief_ledger') return true;
-  if (
+  if (binding.source === 'worker' || binding.source === 'thinker_raw') return false;
+  if (resolveEffectiveAdvisorSource(binding) === 'evidence') return true;
+  return (
     thinkerRequest?.triggerKind === 'belief_prune' ||
     thinkerRequest?.triggerKind === 'belief_commit'
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 /** What the advisor reads: lean evidence brief packet, Thinker's raw stream under A4, or Worker's active messages. */
@@ -798,23 +775,15 @@ function buildReviewClosingNote(
 ): string {
   if (!thinkerRequest) return REVIEW_NOTES[kind];
   const lines: string[] = [];
-  const hasStructuredPromotion = Boolean(
-    thinkerRequest.promotionKind ||
-      thinkerRequest.fromStage ||
-      thinkerRequest.toStage ||
+  const hasStructuredContext = Boolean(
+    thinkerRequest.triggerKind ||
       thinkerRequest.hypothesisOrPlan ||
       (thinkerRequest.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) ||
       (thinkerRequest.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0),
   );
-  if (hasStructuredPromotion) {
-    const kindLabel = thinkerRequest.promotionKind ?? 'escalation';
-    const stageSpan =
-      thinkerRequest.fromStage && thinkerRequest.toStage
-        ? `${thinkerRequest.fromStage} -> ${thinkerRequest.toStage}`
-        : thinkerRequest.fromStage ?? thinkerRequest.toStage;
-    lines.push(
-      `The companion Thinker promoted this turn to Senior Advisor (${kindLabel}${stageSpan ? `: ${stageSpan}` : ''}):`,
-    );
+  if (hasStructuredContext) {
+    const kindLabel = thinkerRequest.triggerKind ?? 'escalation';
+    lines.push(`The companion Thinker escalated this turn to Senior Advisor (${kindLabel}):`);
     if (thinkerRequest.hypothesisOrPlan?.trim()) {
       lines.push(`- Hypothesis / plan: ${thinkerRequest.hypothesisOrPlan.trim()}`);
     }

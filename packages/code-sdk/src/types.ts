@@ -196,16 +196,8 @@ export type WorkerCompactionStrategy =
   | 'off';
 export type ThinkerCompactionStrategy = 'wire_verbatim' | 'hybrid_rollover' | 'off';
 export type StrategyEffortLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AdvisorSessionMode =
-  | 'off'
-  | 'tool'
-  | 'proactive'
-  | 'thinker_gated'
-  | 'triage'
-  | 'commit_gate'
-  | 'belief_ledger'
-  | 'dual';
-export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw' | 'brief' | 'evidence';
+export type AdvisorSessionMode = 'off' | 'tool' | 'proactive' | 'guarded' | 'adaptive';
+export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
 
 export interface NcodeOptions {
   /** Explicit `ncode` executable or JS entry. Skips package and PATH lookup. */
@@ -253,15 +245,15 @@ export interface ThreadOptions {
   readonly thinkerAdvisorEffort?: StrategyEffortLevel;
   /** Session advisor model (`--advisor`): `provider/model` or `off`. */
   readonly advisor?: string;
-  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, `triage`, `commit_gate`, `belief_ledger`, `dual`, `thinker_gated`, or `proactive`. */
+  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, `proactive`, `guarded`, or `adaptive`. */
   readonly advisorMode?: AdvisorSessionMode;
   /** Session advisor reasoning effort (`--advisor-effort`). */
   readonly advisorEffort?: StrategyEffortLevel;
-  /** Stream inspected by the Advisor (`--advisor-source`): `auto`, `worker`, `thinker_raw`, `brief`, or `evidence`. */
+  /** Stream inspected by the Advisor (`--advisor-source`): `auto`, `worker`, `thinker_raw`, or `evidence`. */
   readonly advisorSource?: AdvisorStreamSource;
   /** Proactive advisor review interval in assistant steps (`--advisor-every-steps`, 1..1000). */
   readonly advisorEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `dual`/`thinker_gated` modes (`--advisor-cooldown-steps`, 0..1000). */
+  /** Minimum worker steps between advisor consultations in `guarded`/`adaptive` modes (`--advisor-cooldown-steps`, 0..1000). */
   readonly advisorCooldownSteps?: number;
   /** Replaces the main Agent identity prompt for each Turn. */
   readonly systemPrompt?: string;
