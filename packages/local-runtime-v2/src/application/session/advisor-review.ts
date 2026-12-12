@@ -47,6 +47,7 @@ import {
   parseAdvisorVerdict,
   runAdvisorConsultation,
   shouldUseEvidenceAdvisorPrompt,
+  writeAdvisorLabStderr,
   type AdvisorConsultationDependencies,
   type AdvisorOutcome,
   type AdvisorSettlement,
@@ -313,20 +314,22 @@ function createAdvisorReviewHook(
           // Consume only when suppressed as a true coverage duplicate so stale frontier duplicates do not retry.
           dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
         }
+        const suppressedFields: Record<string, unknown> = {
+          session_id: turn.sessionId,
+          turn_id: turn.turnId,
+          steps,
+          mode,
+          reason: acquired.reason,
+          ...(acquired.stepsSinceLast !== undefined
+            ? { steps_since_last: acquired.stepsSinceLast }
+            : {}),
+          ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
+        };
         dependencies.logger?.info?.(
-          {
-            session_id: turn.sessionId,
-            turn_id: turn.turnId,
-            steps,
-            mode,
-            reason: acquired.reason,
-            ...(acquired.stepsSinceLast !== undefined
-              ? { steps_since_last: acquired.stepsSinceLast }
-              : {}),
-            ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
-          },
+          suppressedFields,
           '[advisor] runtime review suppressed by coordination guard',
         );
+        writeAdvisorLabStderr('runtime_review_suppressed_by_guard', suppressedFields);
         return undefined;
       }
     }
@@ -483,20 +486,22 @@ function createFinalReviewHook(
         if (hasPeeker && acquired.reason === 'coverage_duplicate') {
           dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
         }
+        const suppressedFields: Record<string, unknown> = {
+          session_id: turn.sessionId,
+          turn_id: turn.turnId,
+          steps,
+          mode,
+          reason: acquired.reason,
+          ...(acquired.stepsSinceLast !== undefined
+            ? { steps_since_last: acquired.stepsSinceLast }
+            : {}),
+          ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
+        };
         dependencies.logger?.info?.(
-          {
-            session_id: turn.sessionId,
-            turn_id: turn.turnId,
-            steps,
-            mode,
-            reason: acquired.reason,
-            ...(acquired.stepsSinceLast !== undefined
-              ? { steps_since_last: acquired.stepsSinceLast }
-              : {}),
-            ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
-          },
+          suppressedFields,
           '[advisor] final review suppressed by coordination guard',
         );
+        writeAdvisorLabStderr('final_review_suppressed_by_guard', suppressedFields);
         return undefined;
       }
     }
@@ -535,6 +540,19 @@ function createFinalReviewHook(
       finalSettlement = settlement;
       if (useEvidencePrompt && isAdvice(settlement)) {
         verdict = parseAdvisorVerdict(settlement.text);
+        logAdvisorLabEvent(
+          dependencies.logger,
+          {
+            session_id: turn.sessionId,
+            turn_id: turn.turnId,
+            mode,
+            trigger_kind: thinkerRequest?.triggerKind ?? 'final_review',
+            verdict,
+            outcome: settlement.outcome,
+            evidence_ordinal: currentEvidenceOrdinal ?? 0,
+          },
+          'final_review_settled',
+        );
       }
       const view = isStopped(settlement)
         ? stoppedView(settlement.outcome)

@@ -1943,4 +1943,267 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     expect(finalDecision).toBeUndefined();
     expect(m4Calls).toHaveLength(2);
   });
+
+  it('emits [advisor-lab] JSON lines directly via process.stderr.write across advisor-tool, advisor-commit-gate, and advisor-review when NCODE_ADVISOR_LAB_LOG=1 (even without info logger)', async () => {
+    const prevLab = process.env.NCODE_ADVISOR_LAB_LOG;
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const parseLabEvents = () =>
+      stderrSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((line) => line.startsWith('[advisor-lab] '))
+        .map((line) => {
+          expect(line.endsWith('\n')).toBe(true);
+          return JSON.parse(line.slice('[advisor-lab] '.length).trim()) as Record<string, unknown>;
+        });
+
+    const resolveModel = async () => ({
+      agentConfig: {},
+      llm: {
+        model: fakeModel('MiniMax-M4'),
+        streamFn: (() => ({
+          async *[Symbol.asyncIterator]() {},
+          result: async (): Promise<AssistantMessage> => ({
+            role: 'assistant',
+            content: [{ type: 'text', text: 'VERDICT: proceed\nLooks good.' }],
+            api: 'anthropic-messages',
+            provider: 'minimax',
+            model: 'MiniMax-M4',
+            usage: {
+              input: 120,
+              output: 20,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 140,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'stop',
+            timestamp: Date.now(),
+          }),
+        })) as never,
+      } as never,
+    });
+
+    const u1 = { id: 'u1', role: 'user', content: 'Check config', timestamp: 1 } as unknown as AgentMessage;
+    const a1 = {
+      id: 'a1',
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      stopReason: 'toolUse',
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { file_path: 'src/cfg.ts' } }],
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    const t1 = {
+      id: 't1',
+      role: 'toolResult',
+      toolCallId: 'tc1',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'export const X = 1;' }],
+      timestamp: 3,
+    } as unknown as AgentMessage;
+
+    try {
+      // 0. Silent when NCODE_ADVISOR_LAB_LOG is unset
+      delete process.env.NCODE_ADVISOR_LAB_LOG;
+      const captures = new AdvisorCaptureStore();
+      const toolNoLog = createAdvisorTool({
+        captures,
+        resolveModel,
+        buildPayloadTransform: () => undefined,
+        // Intentionally omit info logger (simulating LOG_LEVEL=warn)
+        logger: { warn: vi.fn() },
+      });
+      captures.observePrepared({
+        sessionId: 'sess-lab-silent',
+        turnId: 'turn-1',
+        systemPrompt: 'sys',
+        messages: [u1, a1, t1],
+        model: fakeModel(),
+        tools: [],
+      } as never);
+      captures.captureCall({
+        sessionId: 'sess-lab-silent',
+        turnId: 'turn-1',
+        toolCallId: 'c0',
+        assistantMessage: a1 as unknown as AssistantMessage,
+        binding: {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M4',
+          contextWindow: 200_000,
+          maxOutputTokens: 16_384,
+          mode: 'tool',
+        },
+      });
+      await toolNoLog.impl.execute({ sessionId: 'sess-lab-silent', turnId: 'turn-1', toolCallId: 'c0' } as never, {});
+      expect(parseLabEvents()).toHaveLength(0);
+
+      // 1. Enabled: NCODE_ADVISOR_LAB_LOG=1 emits directly to process.stderr.write across all 3 paths!
+      process.env.NCODE_ADVISOR_LAB_LOG = '1';
+      stderrSpy.mockClear();
+
+      // 1a. advisor-tool (triage_evaluated)
+      const structurer = new ContextStructurerSessionManager({ stateDir: '/tmp/nonexistent-lab-stderr' });
+      structurer.recordRawWorkerMessages('sess-lab-all', [u1, a1, t1]);
+      const tool = createAdvisorTool({
+        captures,
+        coordinationGuard: new AdvisorCoordinationGuard(),
+        observeRawWorkerMessages: (id, msgs) => structurer.recordRawWorkerMessages(id, msgs),
+        getMaxEvidenceOrdinal: (id) => structurer.getMaxEvidenceOrdinal(id),
+        verifyEvidenceQuote: (id, step, quote, mode) => structurer.verifyEvidenceQuote(id, step, quote, mode),
+        buildEvidenceBriefPacket: (id, input) => structurer.buildEvidenceBriefPacket(id, input),
+        runThinkerPrepareReview: async () => ({
+          projection: {
+            kind: 'answer_check',
+            question: 'Confirm X',
+            claims: [{ statement: 'X is 1', basis: 'observed', evidence: [{ step: 'E1', quote: 'export const X = 1;' }] }],
+            gaps: [],
+          },
+          latencyMs: 5,
+          inputTokens: 40,
+          outputTokens: 15,
+        }),
+        resolveModel,
+        buildPayloadTransform: () => undefined,
+        logger: { warn: vi.fn() },
+      });
+      captures.observePrepared({
+        sessionId: 'sess-lab-all',
+        turnId: 'turn-1',
+        systemPrompt: 'sys',
+        messages: [u1, a1, t1],
+        model: fakeModel(),
+        tools: [],
+      } as never);
+      captures.captureCall({
+        sessionId: 'sess-lab-all',
+        turnId: 'turn-1',
+        toolCallId: 'c-triage',
+        assistantMessage: a1 as unknown as AssistantMessage,
+        binding: {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M4',
+          contextWindow: 200_000,
+          maxOutputTokens: 16_384,
+          mode: 'triage',
+          source: 'evidence',
+        },
+      });
+      await tool.impl.execute({ sessionId: 'sess-lab-all', turnId: 'turn-1', toolCallId: 'c-triage' } as never, {});
+
+      // 1b. advisor-commit-gate (commit_gate_settled + advisor_tool_settled)
+      const gateExt = createAdvisorCommitGateExtension({
+        coordinationGuard: new AdvisorCoordinationGuard(),
+        observeRawWorkerMessages: (id, msgs) => structurer.recordRawWorkerMessages(id, msgs),
+        getMaxEvidenceOrdinal: (id) => structurer.getMaxEvidenceOrdinal(id),
+        buildEvidenceBriefPacket: (id, input) => structurer.buildEvidenceBriefPacket(id, input),
+        resolveModel,
+        buildPayloadTransform: () => undefined,
+        logger: { warn: vi.fn() },
+      });
+      const gateHooks = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>();
+      await gateExt.init({
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown> | unknown) => {
+          gateHooks.set(ev, fn);
+        },
+      } as never);
+      const gateCtx = {
+        sessionId: 'sess-lab-all',
+        turnId: 'turn-1',
+        workspaceDir: '/tmp/ws-lab',
+        agentConfig: {
+          advisor: {
+            providerId: 'minimax',
+            modelId: 'MiniMax-M4',
+            contextWindow: 200_000,
+            maxOutputTokens: 16_384,
+            mode: 'commit_gate',
+            source: 'evidence',
+          },
+        },
+      };
+      await gateHooks.get('on_llm_call_prepared')?.(
+        {
+          sessionId: 'sess-lab-all',
+          turnId: 'turn-1',
+          systemPrompt: 'sys',
+          messages: [u1, a1, t1],
+          model: fakeModel(),
+          tools: [],
+        },
+        gateCtx,
+      );
+      await gateHooks.get('before_tool_call')?.(
+        { toolCall: { id: 'c-edit', name: 'edit', arguments: { file_path: '/tmp/ws-lab/src/cfg.ts', old_string: '1', new_string: '2' } } },
+        undefined,
+        gateCtx,
+      );
+
+      // 1c. advisor-review (runtime_review_settled + proactive_review_settled)
+      let pendingReq:
+        | {
+            readonly triggerKind: 'belief_prune';
+            readonly question: string;
+            readonly priorLeadingId: string;
+            readonly evidenceRefs: readonly { readonly step: string; readonly quote: string }[];
+          }
+        | undefined = {
+        triggerKind: 'belief_prune',
+        question: 'Next hypothesis?',
+        priorLeadingId: 'H1',
+        evidenceRefs: [{ step: 'E1', quote: 'export const X = 1;' }],
+      };
+      const revHooks = createAdvisorReviewHooks({
+        coordinationGuard: new AdvisorCoordinationGuard(),
+        peekPendingAdvisorRequest: () => pendingReq,
+        consumePendingAdvisorRequest: () => {
+          const cur = pendingReq;
+          pendingReq = undefined;
+          return cur;
+        },
+        observeRawWorkerMessages: (id, msgs) => structurer.recordRawWorkerMessages(id, msgs),
+        getMaxEvidenceOrdinal: (id) => structurer.getMaxEvidenceOrdinal(id),
+        buildEvidenceBriefPacket: (id, input) => structurer.buildEvidenceBriefPacket(id, input),
+        resolveModel,
+        buildPayloadTransform: () => undefined,
+        logger: { warn: vi.fn() },
+      });
+      const turnRev = revHooks({
+        sessionId: 'sess-lab-all',
+        turnId: 'turn-1',
+        advisor: {
+          providerId: 'minimax',
+          modelId: 'MiniMax-M4',
+          contextWindow: 200_000,
+          maxOutputTokens: 16_384,
+          mode: 'belief_ledger',
+          source: 'evidence',
+          cooldownSteps: 0,
+        },
+        canAppend: () => true,
+      } as never);
+      await turnRev.beforeLlmCall?.[0]?.({
+        sessionId: 'sess-lab-all',
+        turnId: 'turn-1',
+        phase: 'iteration',
+        model: fakeModel(),
+        systemPrompt: 'sys',
+        tools: [],
+        messages: [u1, a1, t1],
+        canonicalMessages: [u1, a1, t1],
+      } as unknown as PiBeforeLlmCallHookInput);
+
+      const events = parseLabEvents().map((e) => e.event);
+      expect(events).toContain('triage_evaluated');
+      expect(events).toContain('commit_gate_settled');
+      expect(events).toContain('advisor_tool_settled');
+      expect(events).toContain('runtime_review_settled');
+      expect(events).toContain('proactive_review_settled');
+    } finally {
+      stderrSpy.mockRestore();
+      if (prevLab === undefined) delete process.env.NCODE_ADVISOR_LAB_LOG;
+      else process.env.NCODE_ADVISOR_LAB_LOG = prevLab;
+    }
+  });
 });

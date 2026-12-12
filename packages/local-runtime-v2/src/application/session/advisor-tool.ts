@@ -268,15 +268,22 @@ export function shouldUseEvidenceAdvisorPrompt(binding: ResolvedAdvisorModel): b
   return binding.source === 'evidence' || isDomainNativeAdvisorMode(binding.mode);
 }
 
+export function writeAdvisorLabStderr(
+  event: string,
+  fields: Record<string, unknown>,
+): void {
+  if (process.env.NCODE_ADVISOR_LAB_LOG === '1') {
+    process.stderr.write(`[advisor-lab] ${JSON.stringify({ event, ...fields })}\n`);
+  }
+}
+
 export function logAdvisorLabEvent(
   logger: AdvisorConsultationDependencies['logger'] | undefined,
   fields: Record<string, unknown>,
   event: string,
 ): void {
   logger?.info?.(fields, `[advisor-lab] ${event}`);
-  if (process.env.NCODE_ADVISOR_LAB_LOG === '1') {
-    console.error(`[advisor-lab] ${JSON.stringify({ event, ...fields })}`);
-  }
+  writeAdvisorLabStderr(event, fields);
 }
 
 export type ThinkerPrepareReviewRunner = (input: {
@@ -572,22 +579,24 @@ async function runAdvisor(
       ...(decisionKey !== undefined ? { decisionKey } : {}),
     });
     if (!acquired.allowed) {
+      const suppressedFields: Record<string, unknown> = {
+        session_id: ctx.sessionId,
+        turn_id: ctx.turnId,
+        advisor_model: formatModelKey(material.binding.providerId, material.binding.modelId),
+        reason: acquired.reason,
+        ...(acquired.stepsSinceLast !== undefined
+          ? { steps_since_last: acquired.stepsSinceLast }
+          : {}),
+        ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
+        ...(acquired.lastEvidenceOrdinal !== undefined
+          ? { last_evidence_ordinal: acquired.lastEvidenceOrdinal }
+          : {}),
+      };
       dependencies.logger?.info?.(
-        {
-          session_id: ctx.sessionId,
-          turn_id: ctx.turnId,
-          advisor_model: formatModelKey(material.binding.providerId, material.binding.modelId),
-          reason: acquired.reason,
-          ...(acquired.stepsSinceLast !== undefined
-            ? { steps_since_last: acquired.stepsSinceLast }
-            : {}),
-          ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
-          ...(acquired.lastEvidenceOrdinal !== undefined
-            ? { last_evidence_ordinal: acquired.lastEvidenceOrdinal }
-            : {}),
-        },
+        suppressedFields,
         '[advisor] worker tool consultation suppressed by coordination guard',
       );
+      writeAdvisorLabStderr('worker_tool_suppressed_by_guard', suppressedFields);
       if (acquired.reason === 'coverage_duplicate' && acquired.cachedAdvice) {
         return buildSuppressedToolResult({
           binding: material.binding,
@@ -796,24 +805,29 @@ function logSettled(
 ): void {
   const { scope, binding, settlement, durationMs, review } = facts;
   const usage = settlement.final?.usage;
+  const fields: Record<string, unknown> = {
+    session_id: scope.sessionId,
+    turn_id: scope.turnId,
+    advisor_model: formatModelKey(binding.providerId, binding.modelId),
+    ...(review ? { steps: review.steps } : {}),
+    outcome: settlement.outcome,
+    duration_ms: durationMs,
+    ...(usage
+      ? {
+          input_tokens: count(usage.input),
+          cache_read_tokens: count(usage.cacheRead),
+          cache_write_tokens: count(usage.cacheWrite),
+          output_tokens: count(usage.output),
+        }
+      : {}),
+  };
   dependencies.logger?.info?.(
-    {
-      session_id: scope.sessionId,
-      turn_id: scope.turnId,
-      advisor_model: formatModelKey(binding.providerId, binding.modelId),
-      ...(review ? { steps: review.steps } : {}),
-      outcome: settlement.outcome,
-      duration_ms: durationMs,
-      ...(usage
-        ? {
-            input_tokens: count(usage.input),
-            cache_read_tokens: count(usage.cacheRead),
-            cache_write_tokens: count(usage.cacheWrite),
-            output_tokens: count(usage.output),
-          }
-        : {}),
-    },
+    fields,
     review ? `[advisor] ${review.kind} review settled` : '[advisor] tool consultation settled',
+  );
+  writeAdvisorLabStderr(
+    review ? `${review.kind}_review_settled` : 'advisor_tool_settled',
+    fields,
   );
 }
 

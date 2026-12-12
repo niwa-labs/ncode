@@ -47,14 +47,16 @@ import {
 import {
   INIT_STAGE_PLAN_SPEC,
   STRUCTURER_TOPOLOGY_SPECS,
-  UNIFIED_COMPANION_SYSTEM_PROMPT,
   UNIFIED_CRYSTALLIZE_PLAN_SPEC,
+  UNIFIED_FOLD_TURN_LEDGER_SPEC,
   UNIFIED_FOLD_TURN_SPEC,
+  UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
   UNIFIED_PREPARE_REVIEW_SPEC,
   UNIFIED_PROMOTE_LEVEL_SPEC,
   UPDATE_STAGE_PROGRESS_SPEC,
   buildStructurerModeInstruction,
+  buildUnifiedCompanionSystemPrompt,
   extractBeliefLedger,
   extractMustKeepSteps,
   extractOutOfScope,
@@ -86,7 +88,21 @@ const HARD_CAP_EVIDENCE_BUDGET_TOKENS = 12_000;
 const CITED_SNIPPET_MAX_CHARS = 2_200;
 const CITED_QUOTE_WINDOW_LINES = 30;
 const BLIND_SPOT_SNIPPET_MAX_CHARS = 1_800;
+const EVIDENCE_MUTATION_ARGS_MAX_CHARS = 1_800;
+const ONE_SHOT_WORKING_STATE_MAX_CHARS = 3_500;
 const EVIDENCE_EXCLUDED_TOOLS = new Set(['advisor', 'advisor_review']);
+const EVIDENCE_MUTATION_TOOLS = new Set([
+  'edit',
+  'write',
+  'multi_edit',
+  'apply_patch',
+  'str_replace_editor',
+  'create_file',
+  'patch_file',
+  'write_file',
+  'edit_file',
+  'patch',
+]);
 
 export interface EvidenceRecord {
   readonly id: string;
@@ -383,6 +399,7 @@ export interface StructurerBootstrapInput {
   readonly currentTurnDeltaText?: string;
   readonly snapshotEntryId?: string;
   readonly snapshotMessageCount?: number;
+  readonly allowAdvisorEscalation?: boolean;
   readonly requireBeliefLedger?: boolean;
   readonly enableLedgerCommitTrigger?: boolean;
   readonly llm: StructurerLlmCallEnv;
@@ -873,6 +890,67 @@ function formatStructuredStateHeaderForAdvisor(state: StructurerPersistedState |
   return `<thinker-structured-state>\n${lines.join('\n')}\n</thinker-structured-state>`;
 }
 
+function formatStructuredWorkingStateForOneShot(
+  state: StructurerPersistedState | undefined,
+  maxChars = ONE_SHOT_WORKING_STATE_MAX_CHARS,
+): string | undefined {
+  if (!state) return undefined;
+  const lines: string[] = [];
+  if (state.subtasks.length > 0) {
+    const stages = state.subtasks.filter((s) => s.isStage || !s.parentId);
+    const items = stages.length > 0 ? stages : state.subtasks;
+    lines.push(
+      'Stages: ' +
+        items
+          .map(
+            (s) =>
+              `${s.id} ${s.title} (${s.status}${s.progressPct !== undefined ? ` ${s.progressPct}%` : ''})`,
+          )
+          .join(' | '),
+    );
+  }
+  if (state.turnBlocks && state.turnBlocks.length > 0) {
+    for (const tb of state.turnBlocks) {
+      const bits: string[] = [`Turn ${tb.turnIndex} [${tb.status}] ${tb.title}`];
+      if (tb.goal.trim()) bits.push(`goal: ${tb.goal.trim()}`);
+      if (tb.filesTouched.length > 0) bits.push(`files: ${tb.filesTouched.slice(0, 6).join(', ')}`);
+      if (tb.verifiedFacts.length > 0) bits.push(`facts: ${tb.verifiedFacts.slice(0, 6).join('; ')}`);
+      if (tb.editsApplied.length > 0) bits.push(`edits: ${tb.editsApplied.slice(0, 6).join('; ')}`);
+      if (tb.doNotRepeat.length > 0) bits.push(`do_not_repeat: ${tb.doNotRepeat.slice(0, 4).join('; ')}`);
+      if (tb.openNext.length > 0) bits.push(`open_next: ${tb.openNext.slice(0, 4).join('; ')}`);
+      lines.push(`- ${bits.join(' | ')}`);
+    }
+  } else if (state.blocks.length > 0) {
+    const latest = state.blocks[state.blocks.length - 1]!;
+    const clipped = capVerbatimSnippet(latest.content, 1_400);
+    lines.push(
+      `Latest block (${state.mode}/${state.topology}, flush #${state.flushCount}):\n${clipped}`,
+    );
+  }
+  if (state.verifiedFacts && state.verifiedFacts.length > 0) {
+    lines.push(`Verified facts: ${state.verifiedFacts.slice(0, 10).join('; ')}`);
+  }
+  if (state.openQuestions && state.openQuestions.length > 0) {
+    lines.push(`Open questions: ${state.openQuestions.slice(0, 6).join('; ')}`);
+  }
+  if (state.doNotRepeat && state.doNotRepeat.length > 0) {
+    lines.push(`Do not repeat: ${state.doNotRepeat.slice(0, 6).join('; ')}`);
+  }
+  if (state.outOfScope && state.outOfScope.length > 0) {
+    lines.push(`Out of scope: ${state.outOfScope.join('; ')}`);
+  }
+  if (state.beliefLedger && state.beliefLedger.hypotheses.length > 0) {
+    const ledgerSummary = state.beliefLedger.hypotheses
+      .map((h) => `${h.id} [${h.state}/${h.basis}]: ${h.statement}`)
+      .join(' | ');
+    lines.push(
+      `Belief ledger (leading=${state.beliefLedger.leading ?? 'null'}): ${ledgerSummary}`,
+    );
+  }
+  if (lines.length === 0) return undefined;
+  return capVerbatimSnippet(lines.join('\n'), maxChars);
+}
+
 function readUsageCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
@@ -922,6 +1000,7 @@ interface SessionEvidenceStore {
   readonly byToolCallId: Map<string, EvidenceRecord>;
   readonly byId: Map<string, EvidenceRecord>;
   readonly toolCallArgsById: Map<string, Record<string, unknown>>;
+  readonly toolCallNameById: Map<string, string>;
 }
 
 function normalizeEvidenceStepId(raw: string): string | undefined {
@@ -966,6 +1045,109 @@ function extractPathHintFromToolArgs(args: Readonly<Record<string, unknown>> | u
     return `pattern:${args.pattern.trim().slice(0, 80)}`;
   }
   return undefined;
+}
+
+function asRawString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function asTrimmedNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isEvidenceMutationTool(toolName: string, precedingCallName?: string): boolean {
+  if (EVIDENCE_MUTATION_TOOLS.has(toolName.trim().toLowerCase())) {
+    return true;
+  }
+  return Boolean(
+    precedingCallName && EVIDENCE_MUTATION_TOOLS.has(precedingCallName.trim().toLowerCase()),
+  );
+}
+
+function formatMutationArgsForEvidence(
+  args: Readonly<Record<string, unknown>>,
+  maxChars = EVIDENCE_MUTATION_ARGS_MAX_CHARS,
+): string | undefined {
+  const pathVal =
+    asTrimmedNonEmptyString(args.file_path) ??
+    asTrimmedNonEmptyString(args.path) ??
+    asTrimmedNonEmptyString(args.target_file) ??
+    asTrimmedNonEmptyString(args.filePath);
+  const headerParts: string[] = [];
+  if (pathVal) headerParts.push(`path=${pathVal}`);
+  const commandVal = asTrimmedNonEmptyString(args.command);
+  if (commandVal) headerParts.push(`command=${commandVal}`);
+  if (args.replace_all === true) headerParts.push('replace_all=true');
+
+  const innerCap = Math.max(80, maxChars - '[mutation args: ]'.length);
+  const bodyBlocks: string[] = [];
+
+  const oldText =
+    asRawString(args.old_string) ?? asRawString(args.old_str) ?? asRawString(args.oldText);
+  const newText =
+    asRawString(args.new_string) ?? asRawString(args.new_str) ?? asRawString(args.newText);
+  if (oldText !== undefined || newText !== undefined) {
+    const budget = Math.max(120, innerCap - headerParts.join(' | ').length - 48);
+    if (oldText !== undefined && newText !== undefined && oldText.length + newText.length > budget) {
+      const oldCap = Math.max(60, Math.floor(budget * 0.45));
+      const newCap = Math.max(80, budget - oldCap);
+      bodyBlocks.push(`--- old ---\n${capVerbatimSnippet(oldText, oldCap)}`);
+      bodyBlocks.push(`+++ new +++\n${capVerbatimSnippet(newText, newCap)}`);
+    } else {
+      if (oldText !== undefined) bodyBlocks.push(`--- old ---\n${oldText}`);
+      if (newText !== undefined) bodyBlocks.push(`+++ new +++\n${newText}`);
+    }
+  }
+
+  if (Array.isArray(args.edits) && args.edits.length > 0) {
+    for (let i = 0; i < args.edits.length; i += 1) {
+      const item = args.edits[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      const ePath =
+        asTrimmedNonEmptyString(entry.file_path) ??
+        asTrimmedNonEmptyString(entry.path) ??
+        asTrimmedNonEmptyString(entry.target_file);
+      const eOld =
+        asRawString(entry.old_string) ?? asRawString(entry.old_str) ?? asRawString(entry.oldText);
+      const eNew =
+        asRawString(entry.new_string) ?? asRawString(entry.new_str) ?? asRawString(entry.newText);
+      const sub: string[] = [`edit[${i}]${ePath ? ` (${ePath})` : ''}:`];
+      if (eOld !== undefined) sub.push(`--- old ---\n${eOld}`);
+      if (eNew !== undefined) sub.push(`+++ new +++\n${eNew}`);
+      bodyBlocks.push(sub.join('\n'));
+    }
+  }
+
+  const contentText = asRawString(args.content) ?? asRawString(args.file_text);
+  if (contentText !== undefined) {
+    bodyBlocks.push(`+++ content +++\n${contentText}`);
+  }
+
+  const patchText =
+    asRawString(args.patch) ?? asRawString(args.diff) ?? asRawString(args.input);
+  if (patchText !== undefined) {
+    bodyBlocks.push(`+++ patch +++\n${patchText}`);
+  }
+
+  if (bodyBlocks.length === 0) {
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(args);
+    } catch {
+      serialized = '';
+    }
+    if (!serialized || serialized === '{}') {
+      return headerParts.length > 0 ? `[mutation args: ${headerParts.join(' | ')}]` : undefined;
+    }
+    bodyBlocks.push(serialized);
+  }
+
+  const header = headerParts.length > 0 ? `${headerParts.join(' | ')}\n` : '';
+  const inner = capVerbatimSnippet(`${header}${bodyBlocks.join('\n')}`, innerCap);
+  return `[mutation args: ${inner}]`;
 }
 
 function normalizeWhitespaceLower(text: string): string {
@@ -1065,25 +1247,33 @@ function resolveEvidenceBudgetTokens(explicitBudgetTokens?: number): number {
 }
 
 function formatBeliefLedgerEchoSection(priorLedger: BeliefLedger | undefined): string {
+  const shapeReminder =
+    'Schema rule: `belief_ledger` ONLY has `{ "hypotheses": [...], "leading": "H1" | null }`. ' +
+    'Put `mode`, `stages`, `turn_index`, `title`, `status`, `goal`, `verified_facts`, etc. at TOP LEVEL — NEVER inside `belief_ledger`!\n' +
+    '```json\n' +
+    '{"hypotheses": [{"id": "H1", "statement": "...", "state": "open", "basis": "observed", "evidence": [{"step": "E1", "quote": "..."}]}], "leading": "H1"}\n' +
+    '```';
   if (!priorLedger || priorLedger.hypotheses.length === 0) {
     return (
       '## Belief Ledger Requirement (REQUIRED)\n' +
-      'Populate `belief_ledger` with immutable hypothesis IDs (`H1`, `H2`, ...), exact `state` ' +
+      'Populate top-level `belief_ledger` with immutable hypothesis IDs (`H1`, `H2`, ...), exact `state` ' +
       '(`open` | `supported` | `refuted` | `committed`), `basis` (`observed` ONLY when directly ' +
       'supported by verbatim `[E<n>]` quotes; `inferred` otherwise), verbatim `evidence: [{ step: "E<n>", quote }]`, ' +
-      'and `leading` (the ID of the current leading hypothesis, or `null`).'
+      'and `leading` (the ID of the current leading hypothesis, or `null`).\n' +
+      shapeReminder
     );
   }
   return (
     '## Prior Belief Ledger (PRESERVE immutable hypothesis IDs; update states/evidence ONLY from observed `[E<n>]` facts)\n' +
-    `\`\`\`json\n${JSON.stringify(priorLedger, null, 2)}\n\`\`\``
+    `\`\`\`json\n${JSON.stringify(priorLedger, null, 2)}\n\`\`\`\n` +
+    shapeReminder
   );
 }
 
 function emitAdvisorLabLog(fields: Record<string, unknown>, event: string): void {
   log.info(`[advisor-lab] ${event}`, fields);
   if (process.env.NCODE_ADVISOR_LAB_LOG === '1') {
-    console.error(`[advisor-lab] ${JSON.stringify({ event, ...fields })}`);
+    process.stderr.write(`[advisor-lab] ${JSON.stringify({ event, ...fields })}\n`);
   }
 }
 
@@ -1185,6 +1375,7 @@ export class ContextStructurerSessionManager {
         byToolCallId: new Map<string, EvidenceRecord>(),
         byId: new Map<string, EvidenceRecord>(),
         toolCallArgsById: new Map<string, Record<string, unknown>>(),
+        toolCallNameById: new Map<string, string>(),
       };
       this.evidenceStores.set(mainSessionId, store);
     }
@@ -1205,7 +1396,7 @@ export class ContextStructurerSessionManager {
     }
     const evidence = this.ensureEvidenceStore(mainSessionId);
 
-    // First pass: register assistant toolCall arguments so preceding calls supply pathHint.
+    // First pass: register assistant toolCall names & arguments so preceding calls supply pathHint and mutation diffs.
     for (const msg of messages) {
       if (!msg || typeof msg !== 'object') continue;
       if (isSyntheticStructurerMessage(msg)) continue;
@@ -1214,15 +1405,13 @@ export class ContextStructurerSessionManager {
         for (const part of rec.content) {
           if (!part || typeof part !== 'object') continue;
           const p = part as Record<string, unknown>;
-          if (
-            p.type === 'toolCall' &&
-            typeof p.id === 'string' &&
-            p.id.length > 0 &&
-            p.arguments &&
-            typeof p.arguments === 'object' &&
-            !Array.isArray(p.arguments)
-          ) {
-            evidence.toolCallArgsById.set(p.id, p.arguments as Record<string, unknown>);
+          if (p.type === 'toolCall' && typeof p.id === 'string' && p.id.length > 0) {
+            if (typeof p.name === 'string' && p.name.trim().length > 0) {
+              evidence.toolCallNameById.set(p.id, p.name.trim());
+            }
+            if (p.arguments && typeof p.arguments === 'object' && !Array.isArray(p.arguments)) {
+              evidence.toolCallArgsById.set(p.id, p.arguments as Record<string, unknown>);
+            }
           }
         }
       }
@@ -1251,8 +1440,18 @@ export class ContextStructurerSessionManager {
         const ordinal = evidence.records.length + 1;
         const id = `E${ordinal}`;
         const args = evidence.toolCallArgsById.get(toolCallId);
+        const precedingCallName = evidence.toolCallNameById.get(toolCallId);
         const pathHint = extractPathHintFromToolArgs(args);
-        const text = extractToolResultText(msg);
+        const rawText = extractToolResultText(msg);
+        const mutationPrefix =
+          args && isEvidenceMutationTool(toolName, precedingCallName)
+            ? formatMutationArgsForEvidence(args, EVIDENCE_MUTATION_ARGS_MAX_CHARS)
+            : undefined;
+        const text = mutationPrefix
+          ? rawText.length > 0
+            ? `${mutationPrefix}\n${rawText}`
+            : mutationPrefix
+          : rawText;
         const timestampMs =
           typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)
             ? rec.timestamp
@@ -1891,34 +2090,36 @@ export class ContextStructurerSessionManager {
     );
   }
 
-  private buildUnifiedCompanionTools(): readonly Tool[] {
-    return [
+  private buildUnifiedCompanionTools(options?: {
+    readonly includeBeliefLedger?: boolean;
+    readonly includePromoteLevel?: boolean;
+  }): readonly Tool[] {
+    const patchSpec = options?.includeBeliefLedger
+      ? UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC
+      : UNIFIED_PATCH_WORK_STATE_SPEC;
+    const foldSpec = options?.includeBeliefLedger
+      ? UNIFIED_FOLD_TURN_LEDGER_SPEC
+      : UNIFIED_FOLD_TURN_SPEC;
+    const tools: Tool[] = [
       {
-        name: UNIFIED_PATCH_WORK_STATE_SPEC.toolName,
-        description: UNIFIED_PATCH_WORK_STATE_SPEC.description,
-        parameters: UNIFIED_PATCH_WORK_STATE_SPEC.parameters,
+        name: patchSpec.toolName,
+        description: patchSpec.description,
+        parameters: patchSpec.parameters,
       },
       {
-        name: UNIFIED_FOLD_TURN_SPEC.toolName,
-        description: UNIFIED_FOLD_TURN_SPEC.description,
-        parameters: UNIFIED_FOLD_TURN_SPEC.parameters,
+        name: foldSpec.toolName,
+        description: foldSpec.description,
+        parameters: foldSpec.parameters,
       },
-      {
+    ];
+    if (options?.includePromoteLevel === true) {
+      tools.push({
         name: UNIFIED_PROMOTE_LEVEL_SPEC.toolName,
         description: UNIFIED_PROMOTE_LEVEL_SPEC.description,
         parameters: UNIFIED_PROMOTE_LEVEL_SPEC.parameters,
-      },
-      {
-        name: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
-        description: UNIFIED_PREPARE_REVIEW_SPEC.description,
-        parameters: UNIFIED_PREPARE_REVIEW_SPEC.parameters,
-      },
-      {
-        name: UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName,
-        description: UNIFIED_CRYSTALLIZE_PLAN_SPEC.description,
-        parameters: UNIFIED_CRYSTALLIZE_PLAN_SPEC.parameters,
-      },
-    ];
+      });
+    }
+    return tools;
   }
 
   private buildLegacyCompanionTools(topology: ContextRewriteTopology): readonly Tool[] {
@@ -2212,6 +2413,7 @@ export class ContextStructurerSessionManager {
     readonly expectedToolName: string;
     readonly maxTokens: number;
     readonly persistPairedToolCalls: boolean;
+    readonly requireBeliefLedger?: boolean;
     readonly originalPrompt: string;
     readonly userPrompts?: readonly string[];
     readonly rawEvidenceText?: string;
@@ -2332,6 +2534,7 @@ export class ContextStructurerSessionManager {
         maxTokens: params.maxTokens,
         effort: params.thinkerEffort,
         persistPairedToolCalls: params.persistPairedToolCalls,
+        ...(params.requireBeliefLedger ? { requireBeliefLedger: true } : {}),
       });
       return {
         ...refined,
@@ -2584,8 +2787,10 @@ export class ContextStructurerSessionManager {
     };
     const messagesForCall = [...historyMessages, userMsg];
 
+    const includeBeliefLedger = isUnified && input.requireBeliefLedger === true;
+    const includePromoteLevel = isUnified && input.allowAdvisorEscalation === true;
     const tools: Tool[] = isUnified
-      ? [...this.buildUnifiedCompanionTools()]
+      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger, includePromoteLevel })]
       : [
           {
             name: INIT_STAGE_PLAN_SPEC.toolName,
@@ -2595,7 +2800,7 @@ export class ContextStructurerSessionManager {
         ];
 
     const bootstrapSystemPrompt = isUnified
-      ? UNIFIED_COMPANION_SYSTEM_PROMPT
+      ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger, includePromoteLevel })
       : INIT_STAGE_PLAN_SPEC.systemPrompt;
     const bootstrapExpectedToolName = isUnified
       ? UNIFIED_PATCH_WORK_STATE_SPEC.toolName
@@ -2645,6 +2850,7 @@ export class ContextStructurerSessionManager {
         expectedToolName: bootstrapExpectedToolName,
         maxTokens: bootstrapMaxTokens,
         persistPairedToolCalls: isUnified,
+        ...(includeBeliefLedger ? { requireBeliefLedger: true } : {}),
         originalPrompt: input.originalPrompt,
         userPrompts,
         ...(rawEvidenceParts.length > 0 ? { rawEvidenceText: rawEvidenceParts.join('\n\n') } : {}),
@@ -2814,8 +3020,10 @@ export class ContextStructurerSessionManager {
       }
     }
 
+    const includeBeliefLedger = isUnified && input.requireBeliefLedger === true;
+    const includePromoteLevel = isUnified && input.allowAdvisorEscalation === true;
     const tools: Tool[] = isUnified
-      ? [...this.buildUnifiedCompanionTools()]
+      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger, includePromoteLevel })]
       : [...this.buildLegacyCompanionTools(input.config.topology)];
     const canPromoteLevel =
       isUnified && !input.isTurnEnd && input.allowAdvisorEscalation === true;
@@ -2854,7 +3062,7 @@ export class ContextStructurerSessionManager {
       structurerSessionId,
       llm: input.llm,
       systemPrompt: isUnified
-        ? UNIFIED_COMPANION_SYSTEM_PROMPT
+        ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger, includePromoteLevel })
         : this.buildLegacyCompanionSystemPrompt(input.config.topology),
       initialMessages: messagesForCall,
       tools,
@@ -3036,11 +3244,13 @@ export class ContextStructurerSessionManager {
       }
     }
 
+    const includeBeliefLedger = isUnified && input.requireBeliefLedger === true;
+    const includePromoteLevel = isUnified && input.allowAdvisorEscalation === true;
     const tools: Tool[] = isUnified
-      ? [...this.buildUnifiedCompanionTools()]
+      ? [...this.buildUnifiedCompanionTools({ includeBeliefLedger, includePromoteLevel })]
       : [...this.buildLegacyCompanionTools(input.config.topology)];
     const companionSystemPrompt = isUnified
-      ? UNIFIED_COMPANION_SYSTEM_PROMPT
+      ? buildUnifiedCompanionSystemPrompt({ includeBeliefLedger, includePromoteLevel })
       : this.buildLegacyCompanionSystemPrompt(input.config.topology);
     const expectedToolName = isUnified ? UNIFIED_FOLD_TURN_SPEC.toolName : spec.toolName;
     const maxTokens = isUnified ? UNIFIED_FOLD_MAX_TOKENS : LEGACY_FLUSH_MAX_TOKENS;
@@ -3174,6 +3384,7 @@ export class ContextStructurerSessionManager {
         expectedToolName,
         maxTokens,
         persistPairedToolCalls: isUnified,
+        ...(includeBeliefLedger ? { requireBeliefLedger: true } : {}),
         originalPrompt: input.originalPrompt,
         userPrompts,
         rawEvidenceText: `### Raw Worker Delta (${input.deltaStepRange[0]}..${input.deltaStepRange[1]})\n${input.deltaText}`,
@@ -3398,8 +3609,9 @@ export class ContextStructurerSessionManager {
 
   /**
    * Synchronous forced Thinker tool call (`prepare_review`) for Pull-Through Triage (`triage` / `dual`).
-   * Uses the immutable 5-tool companion prefix + warm read-only history prefix (zero disk race)
-   * and ALWAYS forces `{ type: 'tool', name: 'prepare_review' }`.
+   * Runs as a clean, isolated 1-shot single-tool call (fresh 1-message context + dedicated system prompt
+   * + ONLY `[prepare_review]` + forced `{ type: 'tool', name: 'prepare_review' }`) so prior `fold_turn`
+   * history never pollutes schema adherence.
    */
   async prepareReviewProjection(
     input: StructurerPrepareReviewInput,
@@ -3415,7 +3627,6 @@ export class ContextStructurerSessionManager {
       input.workspaceDir,
       input.llm.model,
     );
-    const historyPrefix: Message[] = existing ? [...existing.messages] : [];
     const userPrompts = this.collectVerbatimUserPrompts(
       input.mainSessionId,
       existing,
@@ -3423,38 +3634,43 @@ export class ContextStructurerSessionManager {
     );
 
     const sections: string[] = [];
-    if (historyPrefix.length === 0 && userPrompts.length > 0) {
+    if (userPrompts.length > 0) {
       sections.push(`## User Request\n${userPrompts.join('\n\n')}`);
     }
-    if (existing?.beliefLedger) {
-      sections.push(formatBeliefLedgerEchoSection(existing.beliefLedger));
+    const workingState = formatStructuredWorkingStateForOneShot(
+      existing,
+      ONE_SHOT_WORKING_STATE_MAX_CHARS,
+    );
+    if (workingState) {
+      sections.push(`## Current Structured Working State\n${workingState}`);
     }
     sections.push(
       `## Recorded Primary Evidence ([E1..E${this.getMaxEvidenceOrdinal(input.mainSessionId)}])\n${this.formatEvidenceLedgerForThinker(input.mainSessionId)}`,
     );
     if (input.workerDraftText?.trim()) {
       sections.push(
-        `## Worker Draft / Question Before Consulting Advisor\n${capVerbatimSnippet(input.workerDraftText.trim(), 4_000)}`,
+        `## Worker Draft / Question\n${capVerbatimSnippet(input.workerDraftText.trim(), 4_000)}`,
       );
     }
     sections.push(
-      'The Worker invoked `advisor()` for review. Call `prepare_review` NOW with:\n' +
-        '- `kind`: `"answer_check"` (verifying a direct factual finding/answer), `"plan_check"` (checking a planned edit/architecture before coding), or `"stuck"` (unresolved error/contradiction/loop).\n' +
-        '- `question`: the exact question to resolve.\n' +
-        '- `claims`: every load-bearing factual claim in the Worker draft/plan. Mark `basis: "observed"` ONLY when directly stated in a primary `[E<n>]` output above and copy a verbatim `quote` from that exact `step: "E<n>"`. Mark `basis: "inferred"` for any extrapolation, assumption, or unverified claim.\n' +
-        '- `gaps`: any unverified edge case, missing file/caller check, failing command, or unresolved requirement (empty array ONLY if nothing remains unverified).',
+      'Call `prepare_review` NOW using ONLY the 4 top-level keys (`kind`, `question`, `claims`, `gaps`) grounded strictly in the `[E1..En]` evidence above.',
     );
 
     const callResult = await this.callStructurerWithSchemaRepair({
       mainSessionId: input.mainSessionId,
       structurerSessionId,
       llm: input.llm,
-      systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+      systemPrompt: UNIFIED_PREPARE_REVIEW_SPEC.systemPrompt,
       initialMessages: [
-        ...historyPrefix,
         { role: 'user', content: sections.join('\n\n'), timestamp: Date.now() },
       ],
-      tools: [...this.buildUnifiedCompanionTools()],
+      tools: [
+        {
+          name: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
+          description: UNIFIED_PREPARE_REVIEW_SPEC.description,
+          parameters: UNIFIED_PREPARE_REVIEW_SPEC.parameters,
+        },
+      ],
       expectedToolName: UNIFIED_PREPARE_REVIEW_SPEC.toolName,
       allowedToolNames: [UNIFIED_PREPARE_REVIEW_SPEC.toolName],
       maxTokens: UNIFIED_TRIAGE_MAX_TOKENS,
@@ -3463,9 +3679,22 @@ export class ContextStructurerSessionManager {
     });
 
     const projection = callResult.parsed as unknown as PreparedReviewProjection;
+    const latencyMs = Date.now() - startedAt;
+    emitAdvisorLabLog(
+      {
+        session_id: input.mainSessionId,
+        kind: projection.kind,
+        claims_count: projection.claims.length,
+        gaps_count: projection.gaps.length,
+        latency_ms: latencyMs,
+        input_tokens: callResult.inputTokens,
+        output_tokens: callResult.outputTokens,
+      },
+      'prepare_review_completed',
+    );
     return {
       projection,
-      latencyMs: Date.now() - startedAt,
+      latencyMs,
       inputTokens: callResult.inputTokens,
       outputTokens: callResult.outputTokens,
     };
@@ -3473,8 +3702,9 @@ export class ContextStructurerSessionManager {
 
   /**
    * Synchronous forced Thinker tool call (`crystallize_plan`) for Pre-Mutation Commit Gate (`commit_gate` / `dual`).
-   * Uses the immutable 5-tool companion prefix + warm read-only history prefix (zero disk race)
-   * and ALWAYS forces `{ type: 'tool', name: 'crystallize_plan' }`.
+   * Runs as a clean, isolated 1-shot single-tool call (fresh 1-message context + dedicated system prompt
+   * + ONLY `[crystallize_plan]` + forced `{ type: 'tool', name: 'crystallize_plan' }`) so prior `fold_turn`
+   * history never pollutes schema adherence.
    */
   async crystallizeCommitPlan(
     input: StructurerCrystallizePlanInput,
@@ -3490,7 +3720,6 @@ export class ContextStructurerSessionManager {
       input.workspaceDir,
       input.llm.model,
     );
-    const historyPrefix: Message[] = existing ? [...existing.messages] : [];
     const userPrompts = this.collectVerbatimUserPrompts(
       input.mainSessionId,
       existing,
@@ -3501,11 +3730,15 @@ export class ContextStructurerSessionManager {
       ? ` | path=${input.pendingToolCall.pathHint}`
       : '';
     const sections: string[] = [];
-    if (historyPrefix.length === 0 && userPrompts.length > 0) {
+    if (userPrompts.length > 0) {
       sections.push(`## User Request\n${userPrompts.join('\n\n')}`);
     }
-    if (existing?.beliefLedger) {
-      sections.push(formatBeliefLedgerEchoSection(existing.beliefLedger));
+    const workingState = formatStructuredWorkingStateForOneShot(
+      existing,
+      ONE_SHOT_WORKING_STATE_MAX_CHARS,
+    );
+    if (workingState) {
+      sections.push(`## Current Structured Working State\n${workingState}`);
     }
     sections.push(
       `## Recorded Primary Evidence ([E1..E${this.getMaxEvidenceOrdinal(input.mainSessionId)}])\n${this.formatEvidenceLedgerForThinker(input.mainSessionId)}`,
@@ -3514,26 +3747,24 @@ export class ContextStructurerSessionManager {
       `## Pending Repository Mutation (${input.pendingToolCall.toolName}${pathLine})\n\`\`\`\n${capVerbatimSnippet(input.pendingToolCall.argsText, 5_000)}\n\`\`\``,
     );
     sections.push(
-      'The Worker is about to execute its first repository mutation in this turn. Call `crystallize_plan` NOW with:\n' +
-        '- `root_cause`: concise diagnosis of the root cause or target requirement.\n' +
-        '- `affected_symbols`: exact files, functions, classes, or config keys impacted.\n' +
-        '- `proposed_changes`: concrete edits about to be applied.\n' +
-        '- `invariants`: correctness invariants and edge cases this change must preserve.\n' +
-        '- `evidence`: array of `{ step: "E<n>", quote }` citing verbatim supporting spans from primary evidence above.\n' +
-        '- `unverified`: callers, edge cases, tests, or assumptions NOT yet verified.\n' +
-        '- `question`: one sharp engineering sanity-check question for the senior reviewer.',
+      'Call `crystallize_plan` NOW using ALL 7 top-level keys (`root_cause`, `affected_symbols`, `proposed_changes`, `invariants`, `evidence`, `unverified`, `question`) grounded strictly in the `[E1..En]` evidence above.',
     );
 
     const callResult = await this.callStructurerWithSchemaRepair({
       mainSessionId: input.mainSessionId,
       structurerSessionId,
       llm: input.llm,
-      systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+      systemPrompt: UNIFIED_CRYSTALLIZE_PLAN_SPEC.systemPrompt,
       initialMessages: [
-        ...historyPrefix,
         { role: 'user', content: sections.join('\n\n'), timestamp: Date.now() },
       ],
-      tools: [...this.buildUnifiedCompanionTools()],
+      tools: [
+        {
+          name: UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName,
+          description: UNIFIED_CRYSTALLIZE_PLAN_SPEC.description,
+          parameters: UNIFIED_CRYSTALLIZE_PLAN_SPEC.parameters,
+        },
+      ],
       expectedToolName: UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName,
       allowedToolNames: [UNIFIED_CRYSTALLIZE_PLAN_SPEC.toolName],
       maxTokens: UNIFIED_CRYSTALLIZE_MAX_TOKENS,
@@ -3542,9 +3773,24 @@ export class ContextStructurerSessionManager {
     });
 
     const plan = callResult.parsed as unknown as CrystallizedCommitPlan;
+    const latencyMs = Date.now() - startedAt;
+    emitAdvisorLabLog(
+      {
+        session_id: input.mainSessionId,
+        tool_name: input.pendingToolCall.toolName,
+        ...(input.pendingToolCall.pathHint ? { path_hint: input.pendingToolCall.pathHint } : {}),
+        affected_symbols_count: plan.affected_symbols.length,
+        invariants_count: plan.invariants.length,
+        unverified_count: plan.unverified.length,
+        latency_ms: latencyMs,
+        input_tokens: callResult.inputTokens,
+        output_tokens: callResult.outputTokens,
+      },
+      'crystallize_plan_completed',
+    );
     return {
       plan,
-      latencyMs: Date.now() - startedAt,
+      latencyMs,
       inputTokens: callResult.inputTokens,
       outputTokens: callResult.outputTokens,
     };

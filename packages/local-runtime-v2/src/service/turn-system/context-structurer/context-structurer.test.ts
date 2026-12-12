@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai/compat';
 import type { PiBeforeLlmCallHook, PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner';
@@ -12,11 +12,16 @@ import {
   THINKER_ADVISOR_SYSTEM_PROMPT,
   UNIFIED_COMPANION_SYSTEM_PROMPT,
   UNIFIED_CRYSTALLIZE_PLAN_SPEC,
+  UNIFIED_CRYSTALLIZE_PLAN_SYSTEM_PROMPT,
+  UNIFIED_FOLD_TURN_LEDGER_SPEC,
   UNIFIED_FOLD_TURN_SPEC,
+  UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC,
   UNIFIED_PATCH_WORK_STATE_SPEC,
   UNIFIED_PREPARE_REVIEW_SPEC,
+  UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT,
   UNIFIED_PROMOTE_LEVEL_SPEC,
   buildRewrittenMessages,
+  buildUnifiedCompanionSystemPrompt,
   createContextStructurerExtension,
   createSessionContextStrategyFileStore,
   createSessionContextStrategyRegistry,
@@ -3005,16 +3010,13 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       llm: { model: fakeModel(), streamFn: streamFn as never },
     });
 
-    // Call 0 has ALL FIVE unified tools (immutable KV-cache prefix) and 8_000 patch output budget!
+    // Call 0 has clean 2-tool F3 ([patch_work_state, fold_turn]) and 8_000 patch output budget!
     expect(recordedCalls[0]?.toolNames).toEqual([
       'patch_work_state',
       'fold_turn',
-      'promote_level',
-      'prepare_review',
-      'crystallize_plan',
     ]);
     expect(recordedCalls[0]?.maxTokens).toBe(8_000);
-    expect(recordedCalls[0]?.systemPrompt).toContain(UNIFIED_COMPANION_SYSTEM_PROMPT.slice(0, 40));
+    expect(recordedCalls[0]?.systemPrompt).toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
 
     // Real paired assistant(toolCall) + toolResult persisted (NOT text-imitation JSON!)
     const bootRoles = boot.state.messages.map((m) => m.role);
@@ -3045,9 +3047,6 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(recordedCalls[1]?.toolNames).toEqual([
       'patch_work_state',
       'fold_turn',
-      'promote_level',
-      'prepare_review',
-      'crystallize_plan',
     ]);
     expect(recordedCalls[1]?.systemPrompt).toBe(recordedCalls[0]?.systemPrompt);
     expect(recordedCalls[1]?.maxTokens).toBe(16_000);
@@ -5008,10 +5007,94 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     expect(packet.packetText).toContain('Pending Repository Mutation');
   });
 
-  it('invokes prepare_review and crystallize_plan with forced tool_choice and all 5 Call-0 unified tools', async () => {
+  it('invokes prepare_review and crystallize_plan as isolated 1-shot single-tool calls with fresh 1-message context (NO existing.messages and NO 5-tool list)', async () => {
     const dir = createTempDir();
     const manager = new ContextStructurerSessionManager({ stateDir: dir });
     const sessionId = 'sess-forced-tools';
+    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', {
+      NCODE_CONTEXT_MODE: 'graph',
+      NCODE_STAGES: 'track',
+    });
+
+    // Seed prior bootstrap + fold_turn turns so existing.messages has 6 messages + turnBlocks + subtasks + verifiedFacts!
+    const seedStream = (toolName: string, args: Record<string, unknown>) =>
+      (model: Model<Api>) => {
+        const assistant: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: `seed_${toolName}`, name: toolName, arguments: args }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 100,
+            output: 30,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 130,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        };
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => assistant,
+        } as never;
+      };
+
+    await manager.bootstrapStagePlan({
+      mainSessionId: sessionId,
+      config,
+      originalPrompt: 'Verify auth token TTL',
+      userPrompts: ['Verify auth token TTL'],
+      firstUserEntryId: 'u1',
+      llm: {
+        model: fakeModel(),
+        streamFn: seedStream('patch_work_state', {
+          mode: 'patch',
+          stages: [
+            {
+              id: 'S1',
+              title: 'Inspect auth TTL',
+              status: 'in_progress',
+              progress_pct: 50,
+              steps: [{ id: 'S1.1', title: 'Read src/auth.ts', done: true }],
+            },
+          ],
+          verified_facts: ['src/auth.ts defines TOKEN_TTL_SEC = 3600'],
+        }) as never,
+      },
+    });
+    await manager.flushDelta({
+      mainSessionId: sessionId,
+      config,
+      originalPrompt: 'Verify auth token TTL',
+      userPrompts: ['Verify auth token TTL'],
+      turnIndex: 1,
+      deltaText: '### [E1] tool=read\nexport const TOKEN_TTL_SEC = 3600;',
+      deltaStepRange: ['E1', 'E1'],
+      snapshotMessageCount: 3,
+      snapshotEntryId: 't1',
+      llm: {
+        model: fakeModel(),
+        streamFn: seedStream('fold_turn', {
+          turn_index: 1,
+          title: 'Read auth TTL',
+          status: 'in_progress',
+          goal: 'Verify auth token TTL',
+          verified_facts: ['TOKEN_TTL_SEC = 3600 in src/auth.ts'],
+          files_touched: ['src/auth.ts'],
+          edits_applied: [],
+          decisions_and_constraints: ['Must stay <= session max TTL'],
+          do_not_repeat: [],
+          open_next: ['Confirm TTL with reviewer'],
+          must_keep_steps: ['E1'],
+        }) as never,
+      },
+    });
+    const beforeOneShot = await manager.load(sessionId);
+    expect(beforeOneShot?.messages).toHaveLength(6);
+
     manager.recordRawWorkerMessages(sessionId, [
       { id: 'u1', role: 'user', content: 'Verify auth token TTL', timestamp: 1 } as unknown as AgentMessage,
       {
@@ -5030,18 +5113,37 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       } as unknown as AgentMessage,
     ]);
 
-    const recorded: Array<{ toolNames: string[]; toolChoice: unknown }> = [];
+    const recorded: Array<{
+      toolNames: string[];
+      toolChoice: unknown;
+      systemPrompt: string;
+      nonSystemRoles: string[];
+      firstUserText: string;
+    }> = [];
     const makeForcedStream = (toolName: string, args: Record<string, unknown>) =>
       (
         model: Model<Api>,
-        context: { tools?: Array<{ name: string }>; messages: Array<{ toolsAdded?: Array<{ name: string }> }> },
+        context: {
+          systemPrompt?: string;
+          tools?: Array<{ name: string }>;
+          messages: Array<{ role?: string; content?: unknown; toolsAdded?: Array<{ name: string }> }>;
+        },
         opts?: { onPayload?: (payload: unknown, model: Model<Api>) => unknown },
       ) => {
         const tools = context.tools ?? context.messages[0]?.toolsAdded ?? [];
         const patched = opts?.onPayload?.({ messages: [] }, model) as { tool_choice?: unknown } | undefined;
+        const systemMsg = context.messages.find((m) => m.role === 'system');
+        const resolvedSystemPrompt =
+          context.systemPrompt ??
+          (typeof systemMsg?.content === 'string' ? systemMsg.content : '');
+        const nonSystemMessages = context.messages.filter((m) => m.role !== 'system');
+        const firstUser = nonSystemMessages.find((m) => m.role === 'user');
         recorded.push({
           toolNames: tools.map((t) => t.name),
           toolChoice: patched?.tool_choice,
+          systemPrompt: resolvedSystemPrompt,
+          nonSystemRoles: nonSystemMessages.map((m) => String(m.role)),
+          firstUserText: typeof firstUser?.content === 'string' ? firstUser.content : '',
         });
         const assistant: AssistantMessage = {
           role: 'assistant',
@@ -5066,7 +5168,6 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
         } as never;
       };
 
-    const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', { NCODE_STAGES: 'track' });
     const prepResult = await manager.prepareReviewProjection({
       mainSessionId: sessionId,
       config,
@@ -5089,10 +5190,19 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     });
     expect(prepResult.projection.kind).toBe('answer_check');
     expect(prepResult.projection.claims).toHaveLength(1);
-    expect(recorded[0]).toEqual({
-      toolNames: ['patch_work_state', 'fold_turn', 'promote_level', 'prepare_review', 'crystallize_plan'],
+    expect(recorded[0]).toMatchObject({
+      toolNames: ['prepare_review'],
       toolChoice: { type: 'tool', name: 'prepare_review' },
+      systemPrompt: UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT,
+      nonSystemRoles: ['user'],
     });
+    expect(recorded[0]?.systemPrompt).not.toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
+    expect(recorded[0]?.firstUserText).toContain('## User Request');
+    expect(recorded[0]?.firstUserText).toContain('Verify auth token TTL');
+    expect(recorded[0]?.firstUserText).toContain('## Current Structured Working State');
+    expect(recorded[0]?.firstUserText).toContain('Inspect auth TTL');
+    expect(recorded[0]?.firstUserText).toContain('## Recorded Primary Evidence ([E1..E1])');
+    expect(recorded[0]?.firstUserText).toContain('## Worker Draft / Question');
 
     const planResult = await manager.crystallizeCommitPlan({
       mainSessionId: sessionId,
@@ -5117,10 +5227,21 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     });
     expect(planResult.plan.affected_symbols).toEqual(['TOKEN_TTL_SEC']);
     expect(planResult.plan.unverified).toEqual(['Session max TTL constant not yet checked']);
-    expect(recorded[1]).toEqual({
-      toolNames: ['patch_work_state', 'fold_turn', 'promote_level', 'prepare_review', 'crystallize_plan'],
+    expect(recorded[1]).toMatchObject({
+      toolNames: ['crystallize_plan'],
       toolChoice: { type: 'tool', name: 'crystallize_plan' },
+      systemPrompt: UNIFIED_CRYSTALLIZE_PLAN_SYSTEM_PROMPT,
+      nonSystemRoles: ['user'],
     });
+    expect(recorded[1]?.systemPrompt).not.toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
+    expect(recorded[1]?.firstUserText).toContain('## User Request');
+    expect(recorded[1]?.firstUserText).toContain('## Current Structured Working State');
+    expect(recorded[1]?.firstUserText).toContain('## Recorded Primary Evidence ([E1..E1])');
+    expect(recorded[1]?.firstUserText).toContain('## Pending Repository Mutation');
+
+    // Persisted companion session history MUST stay untouched (6 messages) after read-only 1-shot calls!
+    const afterOneShot = await manager.load(sessionId);
+    expect(afterOneShot?.messages).toHaveLength(6);
   });
 
   it('tracks belief_ledger across passes, echoes prior ledger verbatim, detects leading->refuted prune and unverified commit transitions, and honors shadow mode', async () => {
@@ -5357,5 +5478,421 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
     );
     expect(resolved.stages).toBe('track');
     expect(resolved.enabled).toBe(true);
+  });
+
+  it('uses clean 2-tool F3 without belief_ledger when inactive, adds belief_ledger only when active, supports NCODE_ADVISOR_DUAL_LEDGER=0 in dual, and adds promote_level only in thinker_gated', async () => {
+    // 1. Base specs exclude belief_ledger; ledger specs include required belief_ledger
+    const basePatchProps = Object.keys(
+      (UNIFIED_PATCH_WORK_STATE_SPEC.parameters as { properties?: Record<string, unknown> }).properties ?? {},
+    );
+    const baseFoldProps = Object.keys(
+      (UNIFIED_FOLD_TURN_SPEC.parameters as { properties?: Record<string, unknown> }).properties ?? {},
+    );
+    const ledgerPatchProps = Object.keys(
+      (UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC.parameters as { properties?: Record<string, unknown> }).properties ?? {},
+    );
+    const ledgerFoldProps = Object.keys(
+      (UNIFIED_FOLD_TURN_LEDGER_SPEC.parameters as { properties?: Record<string, unknown> }).properties ?? {},
+    );
+    expect(basePatchProps).not.toContain('belief_ledger');
+    expect(baseFoldProps).not.toContain('belief_ledger');
+    expect(ledgerPatchProps).toContain('belief_ledger');
+    expect(ledgerFoldProps).toContain('belief_ledger');
+    expect(UNIFIED_COMPANION_SYSTEM_PROMPT).not.toContain('belief_ledger');
+    expect(UNIFIED_COMPANION_SYSTEM_PROMPT).not.toContain('promote_level');
+    expect(buildUnifiedCompanionSystemPrompt({ includeBeliefLedger: true })).toContain(
+      'NEVER inside `belief_ledger`',
+    );
+
+    // 2. Verify rewrite-coordinator wiring across dual (lean NCODE_ADVISOR_DUAL_LEDGER=0), dual (full), and thinker_gated
+    const runCoordinatorCheck = async (params: {
+      readonly sessionId: string;
+      readonly advisorMode: 'triage' | 'commit_gate' | 'dual' | 'belief_ledger' | 'thinker_gated';
+      readonly env: Readonly<Record<string, string | undefined>>;
+      readonly includeLedgerInResponse: boolean;
+    }) => {
+      const dir = createTempDir();
+      const manager = new ContextStructurerSessionManager({ stateDir: dir });
+      const strategyRegistry = createSessionContextStrategyRegistry();
+      strategyRegistry.set(params.sessionId, {
+        contextMode: 'graph',
+        stages: 'track',
+        advisorMode: params.advisorMode,
+      });
+
+      const observedTools: Array<{
+        names: string[];
+        hasBeliefLedger: boolean;
+        systemPrompt: string;
+      }> = [];
+
+      const ext = createContextStructurerExtension({
+        sessionManager: manager,
+        env: {
+          NCODE_CONTEXT_MODE: 'graph',
+          NCODE_STAGES: 'track',
+          NCODE_CONTEXT_STRUCTURER_SYNC: '1',
+          NCODE_CONTEXT_STRUCTURER_BOOTSTRAP: 'sync',
+          ...params.env,
+        },
+        getSessionStrategyOverride: (id) => strategyRegistry.get(id),
+      });
+
+      let beforeLlmHook: PiBeforeLlmCallHook | undefined;
+      await ext.init({
+        on: (event: string, fn: unknown) => {
+          if (event === 'before_llm_call') {
+            beforeLlmHook = fn as PiBeforeLlmCallHook;
+          }
+        },
+      } as never);
+
+      const streamFn = (
+        model: Model<Api>,
+        context: {
+          systemPrompt?: string;
+          tools?: Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }>;
+          messages: Array<{
+            role?: string;
+            content?: unknown;
+            toolsAdded?: Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }>;
+          }>;
+        },
+      ) => {
+        const tools = context.tools ?? context.messages[0]?.toolsAdded ?? [];
+        const systemMsg = context.messages.find((m) => m.role === 'system');
+        const resolvedSystemPrompt =
+          context.systemPrompt ??
+          (typeof systemMsg?.content === 'string' ? systemMsg.content : '');
+        const hasBeliefLedger = tools.some((t) =>
+          Boolean(t.parameters?.properties && 'belief_ledger' in t.parameters.properties),
+        );
+        observedTools.push({
+          names: tools.map((t) => t.name),
+          hasBeliefLedger,
+          systemPrompt: resolvedSystemPrompt,
+        });
+        const assistant: AssistantMessage = {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: `tc_${params.sessionId}`,
+              name: 'patch_work_state',
+              arguments: {
+                mode: 'patch',
+                stages: [
+                  {
+                    id: 'S1',
+                    title: 'Inspect',
+                    status: 'in_progress',
+                    progress_pct: 0,
+                    steps: [{ id: 'S1.1', title: 'Read code', done: false }],
+                  },
+                ],
+                ...(params.includeLedgerInResponse
+                  ? {
+                      belief_ledger: {
+                        hypotheses: [
+                          {
+                            id: 'H1',
+                            statement: 'Config mismatch',
+                            state: 'open',
+                            basis: 'inferred',
+                            evidence: [],
+                          },
+                        ],
+                        leading: 'H1',
+                      },
+                    }
+                  : {}),
+              },
+            },
+          ],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 80,
+            output: 25,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 105,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        };
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => assistant,
+        } as never;
+      };
+
+      const u1 = { id: 'u1', role: 'user', content: 'Fix retry loop in client.ts', timestamp: 1 } as unknown as AgentMessage;
+      const a1 = {
+        id: 'a1',
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { file_path: 'src/client.ts' } }],
+        timestamp: 2,
+      } as unknown as AgentMessage;
+      const t1 = {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'c1',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'export const MAX_RETRIES = 3;' }],
+        timestamp: 3,
+      } as unknown as AgentMessage;
+
+      await beforeLlmHook!(
+        {
+          sessionId: params.sessionId,
+          turnId: 'turn-1',
+          phase: 'iteration',
+          model: fakeModel('MiniMax-M3.1-Flash'),
+          systemPrompt: 'sys',
+          tools: [],
+          streamFn: streamFn as never,
+          canonicalMessages: [u1, a1, t1],
+          messages: [u1, a1, t1],
+        } as unknown as PiBeforeLlmCallHookInput,
+        {
+          sessionId: params.sessionId,
+          turnId: 'turn-1',
+          agentConfig: { advisor: { mode: params.advisorMode } },
+        } as never,
+      );
+      return observedTools[0]!;
+    };
+
+    // Dual with NCODE_ADVISOR_DUAL_LEDGER=0 -> lean pure 2-tool F3 WITHOUT belief_ledger!
+    const dualLean = await runCoordinatorCheck({
+      sessionId: 'sess-dual-lean',
+      advisorMode: 'dual',
+      env: { NCODE_ADVISOR_DUAL_LEDGER: '0' },
+      includeLedgerInResponse: false,
+    });
+    expect(dualLean.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(dualLean.hasBeliefLedger).toBe(false);
+    expect(dualLean.systemPrompt).toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
+
+    // Dual default (NCODE_ADVISOR_DUAL_LEDGER unset) -> 2-tool F3 WITH belief_ledger!
+    const dualFull = await runCoordinatorCheck({
+      sessionId: 'sess-dual-full',
+      advisorMode: 'dual',
+      env: { NCODE_ADVISOR_DUAL_LEDGER: undefined },
+      includeLedgerInResponse: true,
+    });
+    expect(dualFull.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(dualFull.hasBeliefLedger).toBe(true);
+    expect(dualFull.systemPrompt).toContain('NEVER inside `belief_ledger`');
+
+    // commit_gate -> pure 2-tool F3 WITHOUT belief_ledger!
+    const commitGate = await runCoordinatorCheck({
+      sessionId: 'sess-commit-gate-f3',
+      advisorMode: 'commit_gate',
+      env: {},
+      includeLedgerInResponse: false,
+    });
+    expect(commitGate.names).toEqual(['patch_work_state', 'fold_turn']);
+    expect(commitGate.hasBeliefLedger).toBe(false);
+
+    // legacy thinker_gated -> 3 tools WITH promote_level, WITHOUT belief_ledger!
+    const thinkerGated = await runCoordinatorCheck({
+      sessionId: 'sess-thinker-gated-f3',
+      advisorMode: 'thinker_gated',
+      env: {},
+      includeLedgerInResponse: false,
+    });
+    expect(thinkerGated.names).toEqual(['patch_work_state', 'fold_turn', 'promote_level']);
+    expect(thinkerGated.hasBeliefLedger).toBe(false);
+    expect(thinkerGated.systemPrompt).toContain('promote_level');
+  });
+
+  it('EvidenceStore prepends compact [mutation args: ...] snippet to EvidenceRecord.text for edit/write tools (and omits it for read tools)', () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const sessionId = 'sess-mutation-evidence';
+
+    manager.observeRawWorkerMessages(sessionId, [
+      { id: 'u1', role: 'user', content: 'Fix approval check', timestamp: 1 } as unknown as AgentMessage,
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'tc-edit-1',
+            name: 'edit',
+            arguments: {
+              file_path: 'src/agents/util/_approvals.py',
+              old_string: 'def is_approved(ctx):\n    return False',
+              new_string: 'def is_approved(ctx):\n    return bool(ctx.allow_all)',
+            },
+          },
+          {
+            type: 'toolCall',
+            id: 'tc-write-1',
+            name: 'write',
+            arguments: {
+              file_path: 'src/agents/util/_new_helper.py',
+              content: 'def helper():\n    return 42\n',
+            },
+          },
+          {
+            type: 'toolCall',
+            id: 'tc-read-1',
+            name: 'read',
+            arguments: { file_path: 'src/agents/util/_approvals.py' },
+          },
+        ],
+        timestamp: 2,
+      } as unknown as AgentMessage,
+      {
+        id: 't1',
+        role: 'toolResult',
+        toolCallId: 'tc-edit-1',
+        toolName: 'edit',
+        content: [{ type: 'text', text: 'Successfully edited src/agents/util/_approvals.py' }],
+        timestamp: 3,
+      } as unknown as AgentMessage,
+      {
+        id: 't2',
+        role: 'toolResult',
+        toolCallId: 'tc-write-1',
+        toolName: 'write',
+        content: [{ type: 'text', text: 'Wrote 28 bytes to src/agents/util/_new_helper.py' }],
+        timestamp: 4,
+      } as unknown as AgentMessage,
+      {
+        id: 't3',
+        role: 'toolResult',
+        toolCallId: 'tc-read-1',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'def is_approved(ctx):\n    return bool(ctx.allow_all)' }],
+        timestamp: 5,
+      } as unknown as AgentMessage,
+    ]);
+
+    const records = manager.getEvidenceStore(sessionId);
+    expect(records).toHaveLength(3);
+
+    // E1 (edit): prepends [mutation args: ...] showing path + old/new diff BEFORE tool result text!
+    expect(records[0]?.text.startsWith('[mutation args: ')).toBe(true);
+    expect(records[0]?.text).toContain('path=src/agents/util/_approvals.py');
+    expect(records[0]?.text).toContain('return bool(ctx.allow_all)');
+    expect(records[0]?.text).toContain('Successfully edited src/agents/util/_approvals.py');
+    expect(
+      manager.verifyEvidenceQuote(sessionId, 'E1', 'return bool(ctx.allow_all)', 'exact').matched,
+    ).toBe(true);
+
+    // E2 (write): prepends [mutation args: ...] showing path + written content BEFORE tool result text!
+    expect(records[1]?.text.startsWith('[mutation args: ')).toBe(true);
+    expect(records[1]?.text).toContain('path=src/agents/util/_new_helper.py');
+    expect(records[1]?.text).toContain('return 42');
+    expect(records[1]?.text).toContain('Wrote 28 bytes');
+
+    // E3 (read): non-mutation tool MUST NOT have [mutation args: ...] prefix!
+    expect(records[2]?.text.startsWith('[mutation args:')).toBe(false);
+
+    // Oversized edit args are cleanly capped around 1,800 chars while preserving the new content!
+    const hugeOld = 'x = 1\n'.repeat(600);
+    const hugeNew = 'y = 2\n'.repeat(50) + 'SENTINEL_NEW_END = True\n';
+    manager.observeRawWorkerMessages(sessionId, [
+      {
+        id: 'a2',
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'tc-edit-huge',
+            name: 'edit_file',
+            arguments: {
+              file_path: 'src/big.py',
+              old_string: hugeOld,
+              new_string: hugeNew,
+            },
+          },
+        ],
+        timestamp: 6,
+      } as unknown as AgentMessage,
+      {
+        id: 't4',
+        role: 'toolResult',
+        toolCallId: 'tc-edit-huge',
+        toolName: 'edit_file',
+        content: [{ type: 'text', text: 'OK' }],
+        timestamp: 7,
+      } as unknown as AgentMessage,
+    ]);
+    const e4 = manager.getEvidenceStore(sessionId)[3]!;
+    expect(e4.text.startsWith('[mutation args: ')).toBe(true);
+    expect(e4.text.length).toBeLessThanOrEqual(1_820);
+    expect(e4.text).toContain('path=src/big.py');
+    expect(e4.text).toContain('SENTINEL_NEW_END = True');
+  });
+
+  it('emits [advisor-lab] JSON lines directly to process.stderr.write when NCODE_ADVISOR_LAB_LOG=1', async () => {
+    const dir = createTempDir();
+    const manager = new ContextStructurerSessionManager({ stateDir: dir });
+    const sessionId = 'sess-lab-stderr';
+    const prevLab = process.env.NCODE_ADVISOR_LAB_LOG;
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      process.env.NCODE_ADVISOR_LAB_LOG = '1';
+      const config = resolveContextStructurerConfig('MiniMax-M3.1-Flash', { NCODE_STAGES: 'track' });
+      const makeStream = (toolName: string, args: Record<string, unknown>) =>
+        (model: Model<Api>) => ({
+          async *[Symbol.asyncIterator]() {},
+          result: async (): Promise<AssistantMessage> => ({
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: 'tc_lab', name: toolName, arguments: args }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: {
+              input: 50,
+              output: 20,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 70,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'toolUse',
+            timestamp: Date.now(),
+          }),
+        });
+
+      await manager.prepareReviewProjection({
+        mainSessionId: sessionId,
+        config,
+        workerDraftText: 'Checking config',
+        llm: {
+          model: fakeModel(),
+          streamFn: makeStream('prepare_review', {
+            kind: 'answer_check',
+            question: 'Confirm value',
+            claims: [],
+            gaps: ['No evidence yet'],
+          }) as never,
+        },
+      });
+
+      const written = stderrSpy.mock.calls.map((c) => String(c[0]));
+      const labLine = written.find((line) => line.startsWith('[advisor-lab] '));
+      expect(labLine).toBeDefined();
+      expect(labLine?.endsWith('\n')).toBe(true);
+      const parsed = JSON.parse(labLine!.slice('[advisor-lab] '.length).trim()) as Record<string, unknown>;
+      expect(parsed).toMatchObject({
+        event: 'prepare_review_completed',
+        session_id: sessionId,
+        kind: 'answer_check',
+      });
+    } finally {
+      stderrSpy.mockRestore();
+      if (prevLab === undefined) delete process.env.NCODE_ADVISOR_LAB_LOG;
+      else process.env.NCODE_ADVISOR_LAB_LOG = prevLab;
+    }
   });
 });

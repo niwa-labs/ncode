@@ -88,9 +88,10 @@ export const UPDATE_STAGE_PROGRESS_SPEC: StructurerToolSpec = {
 
 /**
  * Lab 2D Winner (`F3_unified_real_tc`): ONE stable companion system prompt paired with
- * ONE stable 3-tool surface (`[patch_work_state, fold_turn, promote_level]`) from Call 0 onward
- * so KV-cache stays hot across planning, progress tracking, per-turn folding, and L1->L2 escalation
- * with real tool-call pairs.
+ * ONE stable 2-tool surface (`[patch_work_state, fold_turn]`) from Call 0 onward
+ * so KV-cache stays hot across planning, progress tracking, and per-turn folding
+ * with real tool-call pairs. Optional extensions (`promote_level` in legacy `thinker_gated`,
+ * `belief_ledger` when active) are included strictly when enabled.
  */
 export type ThinkerPromotionKind = 'stage_gate' | 'dead_end' | 'contradiction';
 export type ClaimBasis = 'observed' | 'inferred';
@@ -173,86 +174,133 @@ export const BeliefLedgerSchema = Type.Object({
 
 export const UNIFIED_COMPANION_SYSTEM_PROMPT =
   'You are the Companion Stage Planner & Context Structurer (L1) running alongside the Worker agent. ' +
-  'You always have FIVE stable tools registered from Call 0: `patch_work_state`, `fold_turn`, `promote_level`, `prepare_review`, and `crystallize_plan`.\n\n' +
+  'You have TWO stable tools registered from Call 0: `patch_work_state` and `fold_turn`.\n\n' +
   '1. `patch_work_state` (L1 routine planning & progress updates): Use for initial stage planning, incremental progress tracking, and turn-end stage finalization.\n' +
   '   - If the user request is a greeting, casual chat, simple one-step lookup, or there is no material state change, call `patch_work_state` with `mode: "noop"` (and `stages: []` on initial planning if no plan is needed) — NEVER invent synthetic meta-stages such as "Respond to greeting" or "Await user instructions".\n' +
   '   - When the request involves real work, call `patch_work_state` with `mode: "patch"`, decomposing strictly within the literal scope of the user request into sequential top-level `stages` with boolean child `steps`.\n' +
   '   - CRITICAL: `progress_pct` is THIS INDIVIDUAL STAGE completion ONLY (0..100 in 5% increments; 0 for any unstarted `todo` stage, 100 when done) — NEVER cumulative progress across the whole plan.\n' +
-  '   - Maintain `out_of_scope` guardrails, `verified_facts`, `open_questions`, `do_not_repeat`, optional `stage_transition` nudge, and (when requested) `belief_ledger` preserving immutable hypothesis IDs with exact `[E<n>]` evidence quotes.\n\n' +
+  '   - Maintain `out_of_scope` guardrails, `verified_facts`, `open_questions`, `do_not_repeat`, and optional `stage_transition` nudge.\n\n' +
   '2. `fold_turn` (L1 context folding/compression): Use when asked to fold/compress a turn or work delta into a self-contained structured working-state block for Worker context rewriting.\n' +
   '   - Preserve EXACT file paths, symbol names, line numbers, code conditions/regexes, edits applied, test pass/fail counts, decisions/constraints, `do_not_repeat` dead ends, `open_next` actions, and `must_keep_steps` (2-3 step IDs whose raw output holds load-bearing code or errors needed next).\n' +
-  '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, `stage_transition`, and `belief_ledger` alongside the folded block.\n' +
-  '   - Keep titles compact and in the same language as the user request.\n\n' +
-  '3. `promote_level` (legacy L1 -> L2 escalation): Call ONLY when explicitly offered on a progress pass for a high-stakes `stage_gate`, `dead_end`, or `contradiction`.\n\n' +
-  '4. `prepare_review` (synchronous triage projection): When invoked, decompose the Worker\'s draft/question into atomic `claims` grounded by exact `[E<n>]` step IDs and verbatim `quote`s (`basis: "observed"` ONLY when directly stated in primary evidence; `"inferred"` otherwise) plus concrete `gaps`.\n\n' +
-  '5. `crystallize_plan` (synchronous pre-mutation plan): When invoked before a repository write/edit, crystallize the `root_cause`, `affected_symbols`, `proposed_changes`, `invariants`, verbatim `[E<n>]` `evidence` quotes, `unverified` assumptions/callers/edge cases, and a sharp `question` for the senior reviewer.';
+  '   - Double-check file attribution before citing line numbers; never invent unseen facts. Optionally update `stages`, `out_of_scope`, and `stage_transition` alongside the folded block.\n' +
+  '   - Keep titles compact and in the same language as the user request.';
+
+const UNIFIED_PROMOTE_LEVEL_PROMPT_SECTION =
+  '\n\n3. `promote_level` (legacy L1 -> L2 escalation): Call ONLY when explicitly offered on a progress pass for a high-stakes `stage_gate`, `dead_end`, or `contradiction`.';
+
+const UNIFIED_BELIEF_LEDGER_PROMPT_SECTION =
+  '\n\nBelief Ledger (`belief_ledger`) requirement:\n' +
+  '- Populate the top-level `belief_ledger` field preserving immutable hypothesis IDs (`H1`, `H2`, ...) with exact `[E<n>]` verbatim quotes.\n' +
+  '- CRITICAL: `belief_ledger` ONLY has TWO keys: `hypotheses` and `leading` (`"H1"` or `null`). Put `mode`, `stages`, `turn_index`, `title`, `status`, `goal`, `verified_facts`, etc. at TOP LEVEL — NEVER inside `belief_ledger`!\n' +
+  '{\n' +
+  '  "hypotheses": [{ "id": "H1", "statement": "Root cause ...", "state": "open", "basis": "observed", "evidence": [{ "step": "E1", "quote": "exact snippet" }] }],\n' +
+  '  "leading": "H1"\n' +
+  '}';
+
+export function buildUnifiedCompanionSystemPrompt(options?: {
+  readonly includeBeliefLedger?: boolean;
+  readonly includePromoteLevel?: boolean;
+}): string {
+  let prompt = UNIFIED_COMPANION_SYSTEM_PROMPT;
+  if (options?.includePromoteLevel) {
+    prompt += UNIFIED_PROMOTE_LEVEL_PROMPT_SECTION;
+  }
+  if (options?.includeBeliefLedger) {
+    prompt += UNIFIED_BELIEF_LEDGER_PROMPT_SECTION;
+  }
+  return prompt;
+}
+
+const UNIFIED_PATCH_WORK_STATE_BASE_PROPERTIES = {
+  mode: Type.Union([Type.Literal('noop'), Type.Literal('patch')]),
+  request_summary: Type.Optional(Type.String()),
+  stages: Type.Optional(Type.Array(StageSchema)),
+  out_of_scope: Type.Optional(Type.Array(Type.String())),
+  stage_transition: Type.Optional(Type.String()),
+  verified_facts: Type.Optional(Type.Array(Type.String())),
+  open_questions: Type.Optional(Type.Array(Type.String())),
+  do_not_repeat: Type.Optional(Type.Array(Type.String())),
+  need_advisor: Type.Optional(
+    Type.Boolean({
+      description:
+        'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
+    }),
+  ),
+  advisor_question: Type.Optional(
+    Type.String({
+      description:
+        'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
+    }),
+  ),
+};
 
 export const UNIFIED_PATCH_WORK_STATE_SPEC: StructurerToolSpec = {
   toolName: 'patch_work_state',
   description:
-    'Initialize or update the working stage plan, per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), verified facts, open questions, do_not_repeat traps, out_of_scope guardrails, optional belief_ledger, and optional stage_transition nudge — or return mode: "noop" when no plan or update is warranted.',
+    'Initialize or update the working stage plan, per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), verified facts, open questions, do_not_repeat traps, out_of_scope guardrails, and optional stage_transition nudge — or return mode: "noop" when no plan or update is warranted.',
   systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object(UNIFIED_PATCH_WORK_STATE_BASE_PROPERTIES),
+};
+
+export const UNIFIED_PATCH_WORK_STATE_LEDGER_SPEC: StructurerToolSpec = {
+  toolName: 'patch_work_state',
+  description:
+    'Initialize or update the working stage plan, per-stage completion percentages (0..100 in 5% steps, 0 for unstarted stages), verified facts, open questions, do_not_repeat traps, out_of_scope guardrails, optional stage_transition nudge, and required top-level belief_ledger ({ hypotheses, leading }) — or return mode: "noop" with belief_ledger when no plan update is warranted.',
+  systemPrompt: buildUnifiedCompanionSystemPrompt({ includeBeliefLedger: true }),
   parameters: Type.Object({
-    belief_ledger: Type.Optional(BeliefLedgerSchema),
-    mode: Type.Union([Type.Literal('noop'), Type.Literal('patch')]),
-    request_summary: Type.Optional(Type.String()),
-    stages: Type.Optional(Type.Array(StageSchema)),
-    out_of_scope: Type.Optional(Type.Array(Type.String())),
-    stage_transition: Type.Optional(Type.String()),
-    verified_facts: Type.Optional(Type.Array(Type.String())),
-    open_questions: Type.Optional(Type.Array(Type.String())),
-    do_not_repeat: Type.Optional(Type.Array(Type.String())),
-    need_advisor: Type.Optional(
-      Type.Boolean({
-        description:
-          'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
-      }),
-    ),
-    advisor_question: Type.Optional(
-      Type.String({
-        description:
-          'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
-      }),
-    ),
+    ...UNIFIED_PATCH_WORK_STATE_BASE_PROPERTIES,
+    belief_ledger: BeliefLedgerSchema,
   }),
+};
+
+const UNIFIED_FOLD_TURN_BASE_PROPERTIES = {
+  turn_index: Type.Number({
+    minimum: 1,
+    description: '1-based chronological user turn index covered by this folded block.',
+  }),
+  title: Type.String(),
+  status: StatusSchema,
+  goal: Type.String(),
+  verified_facts: Type.Array(Type.String()),
+  files_touched: Type.Array(Type.String()),
+  edits_applied: Type.Array(Type.String()),
+  decisions_and_constraints: Type.Array(Type.String()),
+  do_not_repeat: Type.Array(Type.String()),
+  open_next: Type.Array(Type.String()),
+  must_keep_steps: Type.Array(Type.String()),
+  stages: Type.Optional(Type.Array(StageSchema)),
+  out_of_scope: Type.Optional(Type.Array(Type.String())),
+  stage_transition: Type.Optional(Type.String()),
+  need_advisor: Type.Optional(
+    Type.Boolean({
+      description:
+        'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
+    }),
+  ),
+  advisor_question: Type.Optional(
+    Type.String({
+      description:
+        'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
+    }),
+  ),
 };
 
 export const UNIFIED_FOLD_TURN_SPEC: StructurerToolSpec = {
   toolName: 'fold_turn',
   description:
-    'Fold a turn or work delta into a self-contained per-turn structured working-state block preserving exact file paths, symbols, lines, verified facts, edits applied, decisions/constraints, do_not_repeat dead ends, open_next actions, optional belief_ledger, and must_keep_steps.',
+    'Fold a turn or work delta into a self-contained per-turn structured working-state block preserving exact file paths, symbols, lines, verified facts, edits applied, decisions/constraints, do_not_repeat dead ends, open_next actions, and must_keep_steps.',
   systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  parameters: Type.Object(UNIFIED_FOLD_TURN_BASE_PROPERTIES),
+};
+
+export const UNIFIED_FOLD_TURN_LEDGER_SPEC: StructurerToolSpec = {
+  toolName: 'fold_turn',
+  description:
+    'Fold a turn or work delta into a self-contained per-turn structured working-state block preserving exact file paths, symbols, lines, verified facts, edits applied, decisions/constraints, do_not_repeat dead ends, open_next actions, must_keep_steps, and required top-level belief_ledger ({ hypotheses, leading }).',
+  systemPrompt: buildUnifiedCompanionSystemPrompt({ includeBeliefLedger: true }),
   parameters: Type.Object({
-    belief_ledger: Type.Optional(BeliefLedgerSchema),
-    turn_index: Type.Number({
-      minimum: 1,
-      description: '1-based chronological user turn index covered by this folded block.',
-    }),
-    title: Type.String(),
-    status: StatusSchema,
-    goal: Type.String(),
-    verified_facts: Type.Array(Type.String()),
-    files_touched: Type.Array(Type.String()),
-    edits_applied: Type.Array(Type.String()),
-    decisions_and_constraints: Type.Array(Type.String()),
-    do_not_repeat: Type.Array(Type.String()),
-    open_next: Type.Array(Type.String()),
-    must_keep_steps: Type.Array(Type.String()),
-    stages: Type.Optional(Type.Array(StageSchema)),
-    out_of_scope: Type.Optional(Type.Array(Type.String())),
-    stage_transition: Type.Optional(Type.String()),
-    need_advisor: Type.Optional(
-      Type.Boolean({
-        description:
-          'Set true ONLY when Worker is genuinely stuck/looping (e.g. 2+ failed edits/tests without progress), hit a contradictory root cause, or has an unverified risky code edit. Default false — NEVER set true during normal exploration or steady progress.',
-      }),
-    ),
-    advisor_question: Type.Optional(
-      Type.String({
-        description:
-          'When need_advisor is true, a sharp 1-3 sentence brief naming the exact stuck point, contradiction, or risk for the stronger advisor.',
-      }),
-    ),
+    ...UNIFIED_FOLD_TURN_BASE_PROPERTIES,
+    belief_ledger: BeliefLedgerSchema,
   }),
 };
 
@@ -260,7 +308,7 @@ export const UNIFIED_PROMOTE_LEVEL_SPEC: StructurerToolSpec = {
   toolName: 'promote_level',
   description:
     'Escalate from L1 Thinker to L2 Senior Advisor ONLY at a high-stakes stage_gate (e.g. Diagnosis -> Code Edit or complex verification), dead_end (spinning without progress), or contradiction (evidence conflicts with hypothesis/constraint), atomically updating stages and verified facts.',
-  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  systemPrompt: buildUnifiedCompanionSystemPrompt({ includePromoteLevel: true }),
   parameters: Type.Object({
     promotion_kind: Type.Union([
       Type.Literal('stage_gate'),
@@ -279,11 +327,24 @@ export const UNIFIED_PROMOTE_LEVEL_SPEC: StructurerToolSpec = {
   }),
 };
 
+export const UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT =
+  'You are a strict evidence-triage reviewer. You have ONLY ONE tool: `prepare_review`.\n' +
+  'Decompose the Worker draft/question into atomic `claims` and concrete `gaps` checked strictly against the recorded `[E1..En]` primary evidence.\n' +
+  '- `kind`: `"answer_check"` (verifying a direct factual finding/answer), `"plan_check"` (checking a planned edit/design), or `"stuck"` (unresolved error/contradiction/loop).\n' +
+  '- `question`: the exact question to resolve.\n' +
+  '- `claims`: every load-bearing claim. Set `basis: "observed"` ONLY when directly stated in `[E<n>]` and copy a short verbatim `quote` from that exact `step: "E<n>"`; set `basis: "inferred"` otherwise.\n' +
+  '- `gaps`: every unverified assumption, missing caller/file check, failing test, or unresolved edge case (`[]` ONLY if nothing remains unverified).\n' +
+  'Emit ONLY the 4 top-level keys (`kind`, `question`, `claims`, `gaps`) — no extra keys. Example JSON:\n' +
+  '{\n' +
+  '  "kind": "answer_check", "question": "Confirm MAX_WORKERS default", "gaps": [],\n' +
+  '  "claims": [{ "statement": "MAX_WORKERS is 16 in src/pool.ts", "basis": "observed", "evidence": [{ "step": "E1", "quote": "export const MAX_WORKERS = 16;" }] }]\n' +
+  '}';
+
 export const UNIFIED_PREPARE_REVIEW_SPEC: StructurerToolSpec = {
   toolName: 'prepare_review',
   description:
     'Project the Worker draft/question into verifiable claims grounded by verbatim [E<n>] evidence quotes, claim basis (observed vs inferred), and open gaps so the runtime can triage whether a senior reviewer call is needed.',
-  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  systemPrompt: UNIFIED_PREPARE_REVIEW_SYSTEM_PROMPT,
   parameters: Type.Object({
     kind: Type.Union([
       Type.Literal('answer_check'),
@@ -302,11 +363,25 @@ export const UNIFIED_PREPARE_REVIEW_SPEC: StructurerToolSpec = {
   }),
 };
 
+export const UNIFIED_CRYSTALLIZE_PLAN_SYSTEM_PROMPT =
+  'You are a strict pre-mutation engineering reviewer. You have ONLY ONE tool: `crystallize_plan`.\n' +
+  'Inspect the pending repository mutation against the user request and recorded `[E1..En]` primary evidence, then emit ALL 7 required keys.\n' +
+  '- `root_cause`: concise diagnosis of the bug or target requirement.\n' +
+  '- `affected_symbols`: exact files, functions, classes, or config keys impacted.\n' +
+  '- `proposed_changes`: concrete edits about to be applied.\n' +
+  '- `invariants`: correctness invariants and edge cases this change must preserve.\n' +
+  '- `evidence`: array of `{ "step": "E<n>", "quote": "..." }` copied verbatim from `[E<n>]` above; `unverified`: unchecked callers/edge cases/tests; `question`: one sharp review question.\n' +
+  'Emit ONLY those 7 top-level keys — no extra keys. Example JSON:\n' +
+  '{\n' +
+  '  "root_cause": "Missing null guard", "affected_symbols": ["src/a.ts:fn"], "proposed_changes": ["Add null check"], "invariants": ["Preserve return type"],\n' +
+  '  "evidence": [{ "step": "E1", "quote": "return x.id;" }], "unverified": ["Callers passing null"], "question": "Can fn receive null?"\n' +
+  '}';
+
 export const UNIFIED_CRYSTALLIZE_PLAN_SPEC: StructurerToolSpec = {
   toolName: 'crystallize_plan',
   description:
     'Crystallize the root cause, affected symbols, proposed changes, invariants, verbatim [E<n>] evidence quotes, unverified assumptions, and a sharp review question immediately before a repository mutation.',
-  systemPrompt: UNIFIED_COMPANION_SYSTEM_PROMPT,
+  systemPrompt: UNIFIED_CRYSTALLIZE_PLAN_SYSTEM_PROMPT,
   parameters: Type.Object({
     root_cause: Type.String(),
     affected_symbols: Type.Array(Type.String()),

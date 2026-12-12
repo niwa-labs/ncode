@@ -711,6 +711,34 @@ function summarizeSubtasksCounts(subtasks: readonly ContextRewriteSubtask[]): st
   return `${subtasks.length} subtasks (${parts.join(', ')})`;
 }
 
+function isDualLedgerDisabled(env?: Readonly<Record<string, string | undefined>>): boolean {
+  const raw =
+    env && 'NCODE_ADVISOR_DUAL_LEDGER' in env
+      ? env.NCODE_ADVISOR_DUAL_LEDGER
+      : process.env.NCODE_ADVISOR_DUAL_LEDGER;
+  return raw?.trim() === '0';
+}
+
+function resolveAdvisorThinkerFlags(
+  activeAdvisorMode: string | undefined,
+  env?: Readonly<Record<string, string | undefined>>,
+): {
+  readonly allowAdvisorEscalation: boolean;
+  readonly requireBeliefLedger: boolean;
+  readonly enableLedgerCommitTrigger: boolean;
+} {
+  const allowAdvisorEscalation = activeAdvisorMode === 'thinker_gated';
+  const requireBeliefLedger =
+    activeAdvisorMode === 'belief_ledger' ||
+    (activeAdvisorMode === 'dual' && !isDualLedgerDisabled(env));
+  const enableLedgerCommitTrigger = activeAdvisorMode === 'belief_ledger';
+  return {
+    allowAdvisorEscalation,
+    requireBeliefLedger,
+    enableLedgerCommitTrigger,
+  };
+}
+
 /**
  * Creates the native `AgentExtension` coordinating durable background context structuring
  * (`mcode.context_rewrite`) via a persistent hidden companion session.
@@ -728,6 +756,7 @@ export function createContextStructurerExtension(
       readonly hookInput: PiBeforeLlmCallHookInput;
       readonly config: ContextStructurerConfig;
       readonly originalPrompt: string;
+      readonly activeAdvisorMode?: string;
     }
   >();
   const latestMessagesBySession = new Map<string, readonly AgentMessage[]>();
@@ -1087,10 +1116,11 @@ export function createContextStructurerExtension(
         const sessionOverride = deps.getSessionStrategyOverride?.(hookInput.sessionId);
         const boundAdvisor = ctx ? readAdvisorBinding(ctx.agentConfig?.advisor) : undefined;
         const activeAdvisorMode = boundAdvisor?.mode ?? sessionOverride?.advisorMode;
-        const allowAdvisorEscalation = activeAdvisorMode === 'thinker_gated';
-        const requireBeliefLedger =
-          activeAdvisorMode === 'belief_ledger' || activeAdvisorMode === 'dual';
-        const enableLedgerCommitTrigger = activeAdvisorMode === 'belief_ledger';
+        const {
+          allowAdvisorEscalation,
+          requireBeliefLedger,
+          enableLedgerCommitTrigger,
+        } = resolveAdvisorThinkerFlags(activeAdvisorMode, deps.env);
         const resolveEvidenceId = (toolCallId: string) =>
           deps.sessionManager.getEvidenceIdForToolCall(hookInput.sessionId, toolCallId);
         const baseConfig = resolveContextStructurerConfig(
@@ -1141,6 +1171,7 @@ export function createContextStructurerExtension(
           hookInput,
           config,
           originalPrompt,
+          ...(activeAdvisorMode ? { activeAdvisorMode } : {}),
         });
         latestMessagesBySession.set(hookInput.sessionId, [...hookInput.canonicalMessages]);
         // Capture un-rewritten Worker messages into Thinker's raw stream before any rewrite occurs,
@@ -1353,6 +1384,7 @@ export function createContextStructurerExtension(
                 ...(currentTurnDeltaText ? { currentTurnDeltaText } : {}),
                 snapshotEntryId: bootstrapSnapshotEntryId,
                 snapshotMessageCount: bootstrapEndIdx,
+                ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
                 ...(requireBeliefLedger
                   ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
                   : {}),
@@ -1776,10 +1808,12 @@ export function createContextStructurerExtension(
           if (!formatted.text.trim()) return;
 
           const sessionOverride = deps.getSessionStrategyOverride?.(event.sessionId);
-          const requireBeliefLedger =
-            sessionOverride?.advisorMode === 'belief_ledger' ||
-            sessionOverride?.advisorMode === 'dual';
-          const enableLedgerCommitTrigger = sessionOverride?.advisorMode === 'belief_ledger';
+          const activeAdvisorMode = lastCtx.activeAdvisorMode ?? sessionOverride?.advisorMode;
+          const {
+            allowAdvisorEscalation,
+            requireBeliefLedger,
+            enableLedgerCommitTrigger,
+          } = resolveAdvisorThinkerFlags(activeAdvisorMode, deps.env);
           const baseFreshConfig = resolveContextStructurerConfig(
             lastCtx.hookInput.model.id,
             deps.env,
@@ -1834,6 +1868,7 @@ export function createContextStructurerExtension(
               snapshotMessageCount: endIdx,
               snapshotEntryId,
               isTurnEnd: true,
+              ...(allowAdvisorEscalation ? { allowAdvisorEscalation: true } : {}),
               ...(requireBeliefLedger
                 ? { requireBeliefLedger: true, enableLedgerCommitTrigger }
                 : {}),
