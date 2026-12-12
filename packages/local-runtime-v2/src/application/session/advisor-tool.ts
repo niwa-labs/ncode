@@ -488,8 +488,15 @@ async function runAdvisor(
   let triageReasons: readonly string[] = [];
   let triageRefs: readonly EvidenceQuoteRef[] = [];
 
-  // Mode A (triage) & Dual: run synchronous forced Thinker `prepare_review` (free Flash) first!
-  if (isTriageMode && dependencies.runThinkerPrepareReview && material.workerModel) {
+  // Mode A (triage) & Dual: run synchronous forced Thinker `prepare_review` (free Flash) first,
+  // unless fast-triage bypasses the Flash hop and goes directly to the deterministic evidence brief.
+  const skipFlashTriageHop = isDual && process.env.NCODE_ADVISOR_FAST_TRIAGE === '1';
+  if (
+    isTriageMode &&
+    !skipFlashTriageHop &&
+    dependencies.runThinkerPrepareReview &&
+    material.workerModel
+  ) {
     try {
       const workspaceDir = ctx.toolEnv?.cwd ?? ctx.workspaceRoots?.[0];
       const triageResult = await dependencies.runThinkerPrepareReview({

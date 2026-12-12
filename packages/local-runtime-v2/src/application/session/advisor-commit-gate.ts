@@ -206,7 +206,15 @@ function turnKey(sessionId: string, turnId: string): string {
 }
 
 function isCommitGateActiveBinding(binding: ResolvedAdvisorModel | undefined): binding is ResolvedAdvisorModel {
-  return Boolean(binding && (binding.mode === 'commit_gate' || binding.mode === 'dual'));
+  if (!binding) return false;
+  if (binding.mode === 'commit_gate' || binding.mode === 'dual') return true;
+  if (
+    binding.mode === 'belief_ledger' &&
+    process.env.NCODE_ADVISOR_LEDGER_COMMIT_GATE === '1'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function formatCommitGateBlockReason(verdict: 'revise' | 'wrong_track', adviceText: string): string {

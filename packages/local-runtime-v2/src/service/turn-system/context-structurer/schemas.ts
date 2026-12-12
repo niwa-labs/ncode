@@ -1222,8 +1222,8 @@ class ValidationCollector {
   }
 }
 
-const STAGE_STEP_KEYS = new Set(['id', 'title', 'done', 'blocked', 'note']);
-const STAGE_KEYS = new Set(['id', 'title', 'status', 'progress_pct', 'steps']);
+const STAGE_STEP_KEYS = new Set(['id', 'title', 'name', 'label', 'description', 'done', 'blocked', 'note']);
+const STAGE_KEYS = new Set(['id', 'title', 'name', 'label', 'status', 'progress_pct', 'steps']);
 const INIT_STAGE_PLAN_KEYS = new Set(['request_summary', 'stages', 'out_of_scope']);
 const UPDATE_STAGE_PROGRESS_KEYS = new Set(['stages', 'out_of_scope', 'stage_transition']);
 const PATCH_WORK_STATE_KEYS = new Set([
@@ -1242,6 +1242,7 @@ const PATCH_WORK_STATE_KEYS = new Set([
 const PATCH_WORK_STATE_MODES = new Set(['noop', 'patch']);
 const FOLD_TURN_KEYS = new Set([
   'belief_ledger',
+  'mode',
   'turn_index',
   'title',
   'status',
@@ -1278,7 +1279,7 @@ const PROMOTE_LEVEL_KINDS = new Set<ThinkerPromotionKind>([
 ]);
 const EVIDENCE_REF_KEYS = new Set(['step', 'quote']);
 const CLAIM_BASES = new Set<ClaimBasis>(['observed', 'inferred']);
-const BELIEF_LEDGER_KEYS = new Set(['hypotheses', 'leading']);
+const BELIEF_LEDGER_KEYS = new Set(['hypotheses', 'leading', 'turn_index', 'mode']);
 const BELIEF_HYPOTHESIS_KEYS = new Set(['id', 'statement', 'state', 'basis', 'evidence']);
 const BELIEF_HYPOTHESIS_STATES = new Set<BeliefHypothesisState>([
   'open',
@@ -1299,11 +1300,31 @@ const CRYSTALLIZE_PLAN_KEYS = new Set([
   'question',
 ]);
 
+function parseStringEvidenceRef(raw: string): EvidenceQuoteRef | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const bracketMatch = /^\[?(E\d+|S\d+)\]?[\s:;\-—]+(.+)$/iu.exec(trimmed);
+  if (bracketMatch) {
+    const step = bracketMatch[1]!.toUpperCase();
+    const quote = bracketMatch[2]!.trim().replace(/^["']|["']$/gu, '').trim();
+    if (quote.length > 0) return { step, quote };
+  }
+  const bareId = /^\[?(E\d+|S\d+)\]?$/iu.exec(trimmed);
+  if (bareId) {
+    return { step: bareId[1]!.toUpperCase(), quote: '' };
+  }
+  return undefined;
+}
+
 function validateEvidenceRefArray(
   rawRefs: unknown,
   path: string,
   v: ValidationCollector,
+  opts: { readonly optional?: boolean } = {},
 ): EvidenceQuoteRef[] {
+  if (opts.optional && (rawRefs === undefined || rawRefs === null)) {
+    return [];
+  }
   if (!Array.isArray(rawRefs)) {
     v.add(path, 'array of { step, quote } evidence references', rawRefs);
     return [];
@@ -1311,11 +1332,22 @@ function validateEvidenceRefArray(
   const refs: EvidenceQuoteRef[] = [];
   for (let i = 0; i < rawRefs.length; i += 1) {
     const rPath = `${path}[${i}]`;
-    const rObj = v.requireObject(rawRefs[i], rPath);
+    const entry = rawRefs[i];
+    if (typeof entry === 'string') {
+      const parsed = parseStringEvidenceRef(entry);
+      if (parsed) {
+        refs.push(parsed);
+        continue;
+      }
+    }
+    const rObj = v.requireObject(entry, rPath);
     if (!rObj) continue;
     v.checkUnknownKeys(rObj, EVIDENCE_REF_KEYS, rPath);
     const step = v.requireString(rObj.step, `${rPath}.step`, { checkJsonLeak: false });
-    const quote = v.requireString(rObj.quote, `${rPath}.quote`, { checkJsonLeak: false });
+    const quote = v.requireString(rObj.quote, `${rPath}.quote`, {
+      nonEmpty: false,
+      checkJsonLeak: false,
+    });
     if (step !== undefined && quote !== undefined) {
       refs.push({ step, quote });
     }
@@ -1349,10 +1381,13 @@ function validateBeliefLedger(
         `${hPath}.state`,
         BELIEF_HYPOTHESIS_STATES,
       ) as BeliefHypothesisState | undefined;
-      const basis = v.requireEnum(hObj.basis, `${hPath}.basis`, CLAIM_BASES) as
-        | ClaimBasis
-        | undefined;
-      const evidence = validateEvidenceRefArray(hObj.evidence, `${hPath}.evidence`, v);
+      const basis =
+        hObj.basis === undefined || hObj.basis === null
+          ? ('inferred' as ClaimBasis)
+          : (v.requireEnum(hObj.basis, `${hPath}.basis`, CLAIM_BASES) as ClaimBasis | undefined);
+      const evidence = validateEvidenceRefArray(hObj.evidence, `${hPath}.evidence`, v, {
+        optional: true,
+      });
       if (id !== undefined && statement !== undefined && state !== undefined && basis !== undefined) {
         hypotheses.push({ id, statement, state, basis, evidence });
       }
@@ -1388,31 +1423,51 @@ function validateStageArray(
     if (!sObj) continue;
     v.checkUnknownKeys(sObj, STAGE_KEYS, sPath);
     const id = v.requireString(sObj.id, `${sPath}.id`, { checkJsonLeak });
-    const title = v.requireString(sObj.title, `${sPath}.title`, { checkJsonLeak });
+    const rawStageTitle =
+      sObj.title ?? sObj.name ?? sObj.label ?? (typeof id === 'string' ? id : undefined);
+    const title = v.requireString(rawStageTitle, `${sPath}.title`, { checkJsonLeak });
     const status = v.requireStatus(sObj.status, `${sPath}.status`);
-    const progressPct = v.requireNumberInRange(sObj.progress_pct, `${sPath}.progress_pct`, 0, 100);
+    const rawPct =
+      sObj.progress_pct === undefined || sObj.progress_pct === null
+        ? status === 'done'
+          ? 100
+          : 0
+        : sObj.progress_pct;
+    const progressPct = v.requireNumberInRange(rawPct, `${sPath}.progress_pct`, 0, 100);
     const steps: Record<string, unknown>[] = [];
-    if (!Array.isArray(sObj.steps)) {
-      v.add(`${sPath}.steps`, 'array of step objects', sObj.steps);
-    } else {
-      for (let j = 0; j < sObj.steps.length; j += 1) {
-        const cPath = `${sPath}.steps[${j}]`;
-        const cObj = v.requireObject(sObj.steps[j], cPath);
-        if (!cObj) continue;
-        v.checkUnknownKeys(cObj, STAGE_STEP_KEYS, cPath);
-        const cid = v.requireString(cObj.id, `${cPath}.id`, { checkJsonLeak });
-        const ctitle = v.requireString(cObj.title, `${cPath}.title`, { checkJsonLeak });
-        const done = v.requireBoolean(cObj.done, `${cPath}.done`);
-        const blocked = v.optionalBoolean(cObj.blocked, `${cPath}.blocked`);
-        const note = v.optionalString(cObj.note, `${cPath}.note`, { checkJsonLeak });
-        if (cid !== undefined && ctitle !== undefined && done !== undefined) {
-          steps.push({
-            id: cid,
-            title: ctitle,
-            done,
-            ...(blocked !== undefined ? { blocked } : {}),
-            ...(note !== undefined ? { note } : {}),
-          });
+    if (sObj.steps !== undefined && sObj.steps !== null) {
+      if (!Array.isArray(sObj.steps)) {
+        v.add(`${sPath}.steps`, 'array of step objects', sObj.steps);
+      } else {
+        for (let j = 0; j < sObj.steps.length; j += 1) {
+          const cPath = `${sPath}.steps[${j}]`;
+          const cObj = v.requireObject(sObj.steps[j], cPath);
+          if (!cObj) continue;
+          v.checkUnknownKeys(cObj, STAGE_STEP_KEYS, cPath);
+          const cid = v.requireString(cObj.id, `${cPath}.id`, { checkJsonLeak });
+          const rawStepTitle =
+            cObj.title ??
+            cObj.name ??
+            cObj.label ??
+            cObj.description ??
+            cObj.note ??
+            (typeof cid === 'string' ? cid : undefined);
+          const ctitle = v.requireString(rawStepTitle, `${cPath}.title`, { checkJsonLeak });
+          const done =
+            cObj.done === undefined || cObj.done === null
+              ? status === 'done'
+              : v.requireBoolean(cObj.done, `${cPath}.done`);
+          const blocked = v.optionalBoolean(cObj.blocked, `${cPath}.blocked`);
+          const note = v.optionalString(cObj.note, `${cPath}.note`, { checkJsonLeak });
+          if (cid !== undefined && ctitle !== undefined && done !== undefined) {
+            steps.push({
+              id: cid,
+              title: ctitle,
+              done,
+              ...(blocked !== undefined ? { blocked } : {}),
+              ...(note !== undefined ? { note } : {}),
+            });
+          }
         }
       }
     }
@@ -1660,31 +1715,48 @@ export function validateAndNormalizeStructurerPayload(
       nonEmptyItems: false,
       checkJsonLeak: false,
     });
-    const filesTouched = v.requireStringArray(root.files_touched, '$.files_touched', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const editsApplied = v.requireStringArray(root.edits_applied, '$.edits_applied', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const decisionsAndConstraints = v.requireStringArray(
-      root.decisions_and_constraints,
-      '$.decisions_and_constraints',
-      { nonEmptyItems: false, checkJsonLeak: false },
-    );
-    const doNotRepeat = v.requireStringArray(root.do_not_repeat, '$.do_not_repeat', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const openNext = v.requireStringArray(root.open_next, '$.open_next', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
-    const mustKeepSteps = v.requireStringArray(root.must_keep_steps, '$.must_keep_steps', {
-      nonEmptyItems: false,
-      checkJsonLeak: false,
-    });
+    const filesTouched =
+      root.files_touched === undefined || root.files_touched === null
+        ? []
+        : v.requireStringArray(root.files_touched, '$.files_touched', {
+            nonEmptyItems: false,
+            checkJsonLeak: false,
+          });
+    const editsApplied =
+      root.edits_applied === undefined || root.edits_applied === null
+        ? []
+        : v.requireStringArray(root.edits_applied, '$.edits_applied', {
+            nonEmptyItems: false,
+            checkJsonLeak: false,
+          });
+    const decisionsAndConstraints =
+      root.decisions_and_constraints === undefined || root.decisions_and_constraints === null
+        ? []
+        : v.requireStringArray(root.decisions_and_constraints, '$.decisions_and_constraints', {
+            nonEmptyItems: false,
+            checkJsonLeak: false,
+          });
+    const doNotRepeat =
+      root.do_not_repeat === undefined || root.do_not_repeat === null
+        ? []
+        : v.requireStringArray(root.do_not_repeat, '$.do_not_repeat', {
+            nonEmptyItems: false,
+            checkJsonLeak: false,
+          });
+    const openNext =
+      root.open_next === undefined || root.open_next === null
+        ? []
+        : v.requireStringArray(root.open_next, '$.open_next', {
+            nonEmptyItems: false,
+            checkJsonLeak: false,
+          });
+    const mustKeepSteps =
+      root.must_keep_steps === undefined || root.must_keep_steps === null
+        ? []
+        : v.requireStringArray(root.must_keep_steps, '$.must_keep_steps', {
+            nonEmptyItems: false,
+            checkJsonLeak: false,
+          });
     const stages =
       root.stages !== undefined && root.stages !== null
         ? validateStageArray(root.stages, '$.stages', v, { checkJsonLeak: false })
