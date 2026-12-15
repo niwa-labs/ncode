@@ -1,5 +1,11 @@
 # Ncode 更新日志
 
+## 0.4.16 · 2026-12-15
+
+- 将 0.4.15 的全部新能力与修复（带推荐 `1M`/`400K` 上下文窗口的任务预设、`coder`/`mini` 上下文模式、智能 PTC 默认抑制、KV 缓存保护与暖缓存分叉子代理、上下文压缩/工具输出准入、扩展的 Advisor 与 Thinker 工作流、统一断流恢复与技能目录打包）作为 0.4.16 发布；v0.4.15 因 Linux CI 上两项测试失败（`structural-guards.test.ts` 硬编码了 macOS `/tmp` -> `/private/tmp` 软链路径，且 `ptc-codemode-parity.test.ts` 在 CI 负载下的 150 ms QuickJS 启动超时过紧）未能发布至 npm。
+- 将 `structural-guards.test.ts` 的软链工作区测试改为跨平台实现，放宽 `ptc-codemode-parity.test.ts` 的 QuickJS 启动超时余量，修复 Python SDK 中 5 处超 100 字符的 `ruff` 行宽告警，并优化 README 与包描述。
+- 基于 MCode 0.8.5（含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.4.15 · 2026-12-15
 
 - 新增专注上下文模式与一键任务预设：引入 `--mode coder`（面向日常开发的精简工程提示词与核心读写/终端/子代理/待办/提问工具，不含 MCP 与 Skills 开销）和 `--mode mini`（极简提示词与核心直调文件/Shell 工具，适合快速代码库浏览与审计）；新增内置 MiniMax 任务路由预设（`pr`、`coder`、`deep`、`explore`、`fast`）并配置推荐上下文窗口（编码与探索预设默认 `1M`，`fast` 使用紧凑 `400K`），同时支持在 `config.yaml` 中通过 `presets:` 自定义或覆盖预设；提供交互式 `/preset` 面板、空闲快捷键 `Alt+P`、状态栏预设与上下文模式标识，并在 TUI、`ncode exec` 与 `ncode acp` 中统一支持 `--preset`（同时支持 ACP 的 `--mode` 及预设驱动的默认模型、推理强度、上下文窗口、顾问与 PTC 启动覆盖）；默认在 `minimax/DeepSeek-Flash` 的 `high` 及以上强度下自动关闭默认 PTC（`run_code`），除非显式启用（`presets.smartPtcDefault`）。

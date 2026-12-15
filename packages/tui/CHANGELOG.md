@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.4.16 · 2026-12-15
+
+- Publish all 0.4.15 features and fixes (task presets with recommended `1M`/`400K` context windows, `coder`/`mini` context modes, smart PTC default suppression, KV-cache guards and warm-cache forked subagents, compaction/compression/tool-output admission, expanded Advisor and Thinker workflows, unified stream recovery, and skill catalog packing) as 0.4.16; v0.4.15 did not reach npm after two Linux CI test failures (`structural-guards.test.ts` assumed macOS `/tmp` -> `/private/tmp` symlink layout and `ptc-codemode-parity.test.ts` used a tight 150 ms QuickJS startup timeout under CI load).
+- Make the symlinked-workspace test in `structural-guards.test.ts` cross-platform, give QuickJS startup adequate headroom in `ptc-codemode-parity.test.ts`, wrap five >100-character lines in the Python SDK for `ruff`, and sharpen the README and package description.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.4.15 · 2026-12-15
 
 - Add focused context modes and one-step task presets: introduce `--mode coder` (focused engineering prompt and core coding, subagent, todo, and question tools without MCP or Skills overhead) and `--mode mini` (minimal prompt with direct file/shell tools for fast codebase exploration and auditing); add built-in MiniMax task-routing presets (`pr`, `coder`, `deep`, `explore`, `fast`) with recommended context windows (`1M` for long coding/exploration presets, `400K` for `fast`) alongside custom `presets:` definitions and overrides in `config.yaml`; add the interactive `/preset` picker, `Alt+P` idle hotkey, status bar preset and context-mode badges, and `--preset` across the TUI, `ncode exec`, and `ncode acp` (together with `--mode` and preset-driven default model, effort, context window, advisor, and PTC launch overrides in ACP); and suppress default PTC (`run_code`) automatically for `minimax/DeepSeek-Flash` at `high`+ effort unless explicitly enabled (`presets.smartPtcDefault`).
