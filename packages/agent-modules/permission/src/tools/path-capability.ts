@@ -20,12 +20,11 @@ import { splitCommand, findHeredocBodyRanges } from './bash-split.js';
 import { extractSourceTarget } from './bash-permission.js';
 import { isDiscardSinkTarget } from './bash-write-target.js';
 import {
+  CRITICAL_FS_SAFETY_CATEGORIES,
   FS_UMBRELLA_TOOL_NAME,
-  READ_ONLY_TOOLS,
   containsPathTraversal,
   isDangerousRemovalPath,
   isPathAllowed,
-  isPublicKeyFile,
   isTempDirectory,
   matchPathRule,
 } from './fs-permission.js';
@@ -254,22 +253,21 @@ export function evaluatePathCapability(
   }
 
   if (result.reason.type === 'safetyCheck') {
-    const isReadOnlyTool = READ_ONLY_TOOLS.has(effectiveToolName);
-    const bypassAllowed =
-      context.mode === 'bypassPermissions' ||
-      (isReadOnlyTool &&
-        (result.reason.category === 'gitDirectory' ||
-          (result.reason.category === 'protectedDirectory' && isPublicKeyFile(filePath))));
-
-    // A BYPASS_IMMUNE_SAFETY_CATEGORIES category (privateRuntimeData is the
-    // only one reaching here with classifierApprovable:false) is immune at the
-    // checker level too, so a compound bash line cannot let an earlier
-    // ordinary path ASK mask it (pendingAsk keeps the first non-immune ask).
+    const category = result.reason.category;
+    // Critical secret categories (`criticalSafetyReason`) and
+    // `BYPASS_IMMUNE_SAFETY_CATEGORIES` (`privateRuntimeData`) stay immune at
+    // the checker level so a compound bash line cannot let an earlier ordinary
+    // path ASK mask them and `bypassPermissions` cannot silently waive them.
+    // General config/directory categories (`protectedFile`,
+    // `protectedDirectory`, `gitDirectory`) stay bypass-waivable even though
+    // `classifierApprovable: true` lets auto mode classify them.
+    const isCriticalSafetyCategory =
+      category !== undefined &&
+      (CRITICAL_FS_SAFETY_CATEGORIES.has(category) ||
+        BYPASS_IMMUNE_SAFETY_CATEGORIES.has(category));
     const wouldBeBypassImmune =
-      result.reason.classifierApprovable === true ||
-      !bypassAllowed ||
-      (result.reason.category !== undefined &&
-        BYPASS_IMMUNE_SAFETY_CATEGORIES.has(result.reason.category));
+      isCriticalSafetyCategory ||
+      (result.reason.classifierApprovable === false && context.mode !== 'bypassPermissions');
 
     // Honor a rule the user persisted under the ORIGINATING wrapper tool's
     // namespace (bash / apply_patch / unknown). A safetyCheck ASK on a sensitive
@@ -294,7 +292,7 @@ export function evaluatePathCapability(
       return { behavior: 'allow', reason: result.reason };
     }
 
-    if (wouldBeBypassImmune) {
+    if (wouldBeBypassImmune || result.reason.classifierApprovable === true) {
       const allowRules = getContentRulesForTool(context, effectiveToolName, 'allow');
       // Same round-19 rule on the sensitive/protected-path branch: the `fs`
       // umbrella ALLOW must not authorize EXECUTE (`source ~/.ssh/agent.sh`

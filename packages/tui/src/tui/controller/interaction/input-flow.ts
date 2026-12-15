@@ -296,8 +296,12 @@ export class TuiInputFlow {
       hasAmbiguousBareLineFeedGuidance(keybindingRegistry)
         ? undefined
         : resolvedKeyAction;
+    const isPermissionCtrlC =
+      interactionActive &&
+      matchesKey(data, 'ctrl+c') &&
+      this.options.interactionFlow.agentReadback?.()?.kind === 'permission';
     if (keyAction !== 'resume-codex') this.options.dismissRecentCodexSession?.();
-    if (keyAction !== 'clear') this.ctrlCExitArmed = false;
+    if (keyAction !== 'clear' && !isPermissionCtrlC) this.ctrlCExitArmed = false;
     if (keyAction !== 'interrupt') this.lastEscapeAtMs = 0;
     if (keyAction === 'suspend' && this.options.requestProcessSuspend) {
       this.options.requestProcessSuspend();
@@ -322,6 +326,15 @@ export class TuiInputFlow {
     }
     if (interactionActive) {
       this.lastEscapeAtMs = 0;
+      if (isPermissionCtrlC) {
+        if (this.ctrlCExitArmed) {
+          this.ctrlCExitArmed = false;
+          void this.options.leaveUi();
+          return { consume: true };
+        }
+        this.ctrlCExitArmed = true;
+        return undefined;
+      }
       if (keyAction === 'view-plan') {
         if (!this.options.interaction.toggleFullView()) return undefined;
         this.options.tui.requestRender();

@@ -29,7 +29,15 @@ export class TuiToolProjection {
       if (!isVisibleTool(toolCall.name)) return;
       const id = toolCellId(turnId, toolCall, index);
       const existing = this.transcript.get(id);
-      const status = toTranscriptToolStatus(toolCall.status, toolCall.error);
+      const outputText =
+        toolCall.output !== undefined ? formatToolResultValue(toolCall.output) : '';
+      const errorText = toolCall.error !== undefined ? formatToolResultValue(toolCall.error) : '';
+      const { status, detailText } = resolveTranscriptToolOutcome(
+        toolCall.status,
+        toolCall.error,
+        outputText,
+        errorText,
+      );
       const structuredPreview = resolveStructuredPreview(
         toolCall.structuredPreview,
         existing?.structuredPreview,
@@ -44,11 +52,13 @@ export class TuiToolProjection {
           : boundToolText(formatToolValue(toolCall.input));
       const detail = mergeToolDetail(
         retainedToolText(existing?.detail ?? '', existing?.toolPayloadBudget?.detailOriginalBytes),
-        formatToolResultValue(toolCall.output ?? toolCall.error),
+        detailText,
         status,
       );
       const toolErrorCode =
-        extractToolErrorCode(toolCall.output ?? toolCall.error) ?? existing?.toolErrorCode;
+        status === 'cancelled'
+          ? undefined
+          : (extractToolErrorCode(toolCall.output ?? toolCall.error) ?? existing?.toolErrorCode);
       const toolSummary = resolveToolSummary(toolCall);
       const toolPayloadBudget =
         existing?.toolPayloadBudget || content.truncated || detail.truncated
@@ -149,10 +159,54 @@ function toolCellId(turnId: string, toolCall: TuiToolCall, index: number): strin
   return `tool:${turnId}:${toolCall.id ?? `${toolCall.name}:${index}`}`;
 }
 
+const HARNESS_ABORT_BLOCK_PATTERN =
+  /(?:^|\r?\n)<harness>\r?\n\[error\]\s+Tool\s+\S+\s+was\s+aborted\r?\n<\/harness>\s*$/iu;
+const PLAIN_TOOL_ABORT_PATTERN =
+  /^(?:(?:cancelled:\s*)?(?:(?:This|The)\s+)?operation\s+(?:was\s+)?aborted\.?|Tool\s+\S+\s+was\s+aborted\.?)$/iu;
+
+function resolveTranscriptToolOutcome(
+  rawStatus: string | number | undefined,
+  error: unknown,
+  outputText: string,
+  errorText: string,
+): { readonly status: TranscriptCellStatus; readonly detailText: string } {
+  const baseStatus = toTranscriptToolStatus(rawStatus, error);
+  const combinedResultText = outputText || errorText;
+  if (baseStatus === 'cancelled') {
+    return { status: 'cancelled', detailText: stripAbortedToolNoise(combinedResultText) };
+  }
+  if (baseStatus === 'failed') {
+    const outputAborted = isAbortedToolPayload(outputText);
+    const errorAborted = isAbortedToolPayload(errorText);
+    if (outputAborted || errorAborted) {
+      return {
+        status: 'cancelled',
+        detailText: outputText
+          ? stripAbortedToolNoise(outputText)
+          : stripAbortedToolNoise(errorText),
+      };
+    }
+  }
+  return { status: baseStatus, detailText: combinedResultText };
+}
+
+function isAbortedToolPayload(text: string): boolean {
+  if (!text) return false;
+  return HARNESS_ABORT_BLOCK_PATTERN.test(text) || PLAIN_TOOL_ABORT_PATTERN.test(text.trim());
+}
+
+function stripAbortedToolNoise(text: string): string {
+  const stripped = text.replace(HARNESS_ABORT_BLOCK_PATTERN, '').trim();
+  return PLAIN_TOOL_ABORT_PATTERN.test(stripped) ? '' : stripped;
+}
+
 function toTranscriptToolStatus(
   status: string | number | undefined,
   error: unknown,
 ): TranscriptCellStatus {
+  if (status === 'cancelled' || status === 'aborted' || status === 'interrupted') {
+    return 'cancelled';
+  }
   if (error !== undefined && error !== null && error !== '') return 'failed';
   if (
     status === 2 ||

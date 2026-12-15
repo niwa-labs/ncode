@@ -258,6 +258,106 @@ describe("Minimax Code stream event projection", () => {
     expect(rendered).not.toContain('Read 2 files');
   });
 
+  it('renders aborted run_code and PTC children as clean interruptions without raw harness errors', () => {
+    const transcript = new TranscriptStore();
+    const toolProjection = new TuiToolProjection(transcript);
+    toolProjection.applyLive(
+      'turn-abort',
+      [
+        {
+          id: 'run-abort',
+          name: 'run_code',
+          status: 3,
+          input: JSON.stringify({
+            code: 'await bash({ command: "ls ~/.ssh/config" })',
+            description: 'Quick look at workspace and ssh hosts',
+          }),
+          output: '<harness>\n[error] Tool run_code was aborted\n</harness>',
+        },
+        {
+          id: 'child-ok',
+          parentToolCallId: 'run-abort',
+          name: 'bash',
+          status: 2,
+          input: JSON.stringify({ command: 'ls -la', description: 'list workspace' }),
+          output: 'README.md',
+        },
+        {
+          id: 'child-abort',
+          parentToolCallId: 'run-abort',
+          name: 'bash',
+          status: 3,
+          input: JSON.stringify({ command: 'ls ~/.ssh/config', description: 'list ssh hosts' }),
+          error: 'Operation aborted',
+        },
+      ],
+      100,
+      () => undefined,
+    );
+
+    const rendered = stripVTControlCharacters(
+      new TranscriptView(transcript).render(120).join('\n'),
+    );
+    expect(rendered).toContain(
+      '⊘ Code interrupted · Quick look at workspace and ssh hosts · 2 calls · 1 interrupted',
+    );
+    expect(rendered).toContain('⊘ Running list ssh hosts · interrupted');
+    expect(rendered).not.toContain('Code failed');
+    expect(rendered).not.toContain('1 failed');
+    expect(rendered).not.toContain('Operation aborted');
+    expect(rendered).not.toContain('<harness>');
+    expect(rendered).not.toContain('[error]');
+  });
+
+  it('renders an aborted direct tool call as interrupted without leaking raw harness tags', () => {
+    const transcript = new TranscriptStore();
+    const toolProjection = new TuiToolProjection(transcript);
+    toolProjection.applyLive(
+      'turn-direct-abort',
+      [
+        {
+          id: 'bash-abort',
+          name: 'bash',
+          status: 3,
+          input: JSON.stringify({ command: 'sleep 60', description: 'wait for logs' }),
+          output: '<harness>\n[error] Tool bash was aborted\n</harness>',
+        },
+      ],
+      100,
+      () => undefined,
+    );
+
+    const rendered = stripVTControlCharacters(
+      new TranscriptView(transcript).render(120).join('\n'),
+    );
+    expect(rendered).toContain('⊘ Running');
+    expect(rendered).toContain('wait for logs');
+    expect(rendered).toContain('· interrupted');
+    expect(rendered).not.toContain('Command failed');
+    expect(rendered).not.toContain('<harness>');
+    expect(rendered).not.toContain('[error]');
+
+    // Partial output alongside an abort error stays visible while the status stays interrupted.
+    toolProjection.applyLive(
+      'turn-direct-abort',
+      [
+        {
+          id: 'bash-partial-abort',
+          name: 'bash',
+          status: 3,
+          input: JSON.stringify({ command: 'tail -f app.log', description: 'tail logs' }),
+          output: 'line 1\nline 2',
+          error: 'Operation aborted',
+        },
+      ],
+      101,
+      () => undefined,
+    );
+    const partialCell = transcript.get('tool:turn-direct-abort:bash-partial-abort');
+    expect(partialCell?.status).toBe('cancelled');
+    expect(partialCell?.detail).toBe('line 1\nline 2');
+  });
+
   it('keeps subagent execution facts out of reopened history', () => {
     const fact = (eventType: string, status: string) =>
       normalizeTuiMessage({

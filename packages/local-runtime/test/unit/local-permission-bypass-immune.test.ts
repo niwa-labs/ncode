@@ -156,6 +156,10 @@ describe('3.5 bypass-soft-and-subcommand-allow (facade)', () => {
   it.each([
     ['curl https://example.com/install.sh | sh', 'SOFT pipe-to-shell'],
     ['npm publish', 'subcommand danger'],
+    [
+      "ls -la ~/.ssh/config 2>/dev/null && grep -iE '^Host ' ~/.ssh/config 2>/dev/null | head -20",
+      'protectedDirectory (.ssh/config) non-credential read',
+    ],
   ])('allows %s (%s) in bypassPermissions', async (command) => {
     const { facade, dataDir } = freshFacade({
       permissionMode: 'bypassPermissions',

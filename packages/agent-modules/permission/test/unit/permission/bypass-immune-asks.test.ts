@@ -419,7 +419,76 @@ describe('workspace extensionless SSH private keys stay bypass-immune (TLS-1)', 
         contextFor('bypassPermissions'),
         { policyOwner: 'engine' },
       );
+      expect(sshPub.behavior).toBe('allow');
       expect(sshPub.reason).not.toMatchObject({ category: 'credentialFile' });
     }
   });
+
+  it.each(['engine', 'core'] as const)(
+    'allows non-credential protected directories/files (~/.ssh/config, ~/.bashrc, .git/HEAD) in bypassPermissions while keeping secrets immune (%s owner)',
+    (policyOwner) => {
+      const engine = realEngine();
+      // Avoid macOS `/home` autofs stalls by using a synthetic `/Users/...` home path.
+      const fakeHome = '/Users/synthetic-user';
+      const ctxFor = (mode: Mode) =>
+        createToolPermissionContext({
+          mode,
+          workingDirectory: '/workspace',
+          dataDir: '/private/data',
+          homeDir: fakeHome,
+          platform: 'linux',
+          shellFamily: 'posix',
+          isFile: () => false,
+          rules: [],
+        });
+
+      const sshConfigBash = engine.checkPermission(
+        'bash',
+        {
+          command:
+            "ls -la ~/.ssh/config 2>/dev/null && grep -iE '^Host ' ~/.ssh/config 2>/dev/null | head -20",
+        },
+        ctxFor('bypassPermissions'),
+        { policyOwner },
+      );
+      expect(sshConfigBash.behavior).toBe('allow');
+      expect(sshConfigBash.bypassImmune).toBeUndefined();
+
+      for (const filePath of [
+        `${fakeHome}/.ssh/config`,
+        `${fakeHome}/.ssh/known_hosts`,
+        `${fakeHome}/.bashrc`,
+        `${fakeHome}/other-repo/.git/HEAD`,
+      ]) {
+        const readDecision = engine.checkPermission(
+          'read',
+          { path: filePath },
+          ctxFor('bypassPermissions'),
+          { policyOwner },
+        );
+        expect(readDecision.behavior).toBe('allow');
+        expect(readDecision.bypassImmune).toBeUndefined();
+
+        const defaultDecision = engine.checkPermission(
+          'read',
+          { path: filePath },
+          ctxFor('default'),
+          { policyOwner },
+        );
+        expect(defaultDecision.behavior).toBe('ask');
+        expect(defaultDecision.bypassImmune).toBeUndefined();
+      }
+
+      for (const secretPath of ['/workspace/.env', '/workspace/.git/config']) {
+        const secretDecision = engine.checkPermission(
+          'read',
+          { path: secretPath },
+          ctxFor('bypassPermissions'),
+          { policyOwner },
+        );
+        expect(secretDecision.behavior).toBe('ask');
+        expect(secretDecision.bypassImmune).toBe(true);
+      }
+    },
+  );
 });

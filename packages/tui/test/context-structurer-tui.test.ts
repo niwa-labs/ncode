@@ -1032,9 +1032,41 @@ describe('context-structurer TUI surface', () => {
     expect(singleModel).toBeDefined();
     expect(singleModel).toContain('MiniMax-M3.1-Flash');
     expect(singleModel).not.toContain('(worker)');
-    expect(singleModel).toContain('60% cached');
-    expect(singleModel).not.toContain('Cost');
+    const singleHeader = singleModel?.split('\n').find((line) => line.includes('Model')) ?? '';
+    expect(singleHeader).toContain('Input');
+    expect(singleHeader).toContain('Cache');
+    expect(singleHeader).toContain('Output');
+    expect(singleHeader).not.toContain('Total');
+    expect(singleHeader).not.toContain('Cost');
+    expect(singleModel).toContain('4,000');
+    expect(singleModel).toContain('6,000 (60%)');
+    expect(singleModel).toContain('800');
+    expect(singleModel).not.toContain('10,800');
     expect(singleModel).toContain('Total');
+
+    // Zero-cache sessions still show the dedicated Cache column with 0 instead of omitting it.
+    const zeroCache = formatTuiExitUsageSummary({
+      bySource: [
+        {
+          source: 'worker',
+          label: 'Worker',
+          model: 'minimax/DeepSeek-Flash',
+          requests: 1,
+          inputTokens: 19_852,
+          outputTokens: 314,
+          reasoningTokens: 147,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 20_313,
+          costUsd: 0,
+        },
+      ],
+    });
+    expect(zeroCache).toBeDefined();
+    expect(zeroCache).toContain('Cache');
+    expect(zeroCache).toContain('19,852');
+    expect(zeroCache).toContain('314');
+    expect(zeroCache).not.toContain('20,313');
 
     // Multi-agent shows role suffix across worker, thinker, advisor, compaction, and subagent.
     const multiAgentUsage = {
@@ -1121,7 +1153,10 @@ describe('context-structurer TUI surface', () => {
     expect(exitMessage).toContain('gpt-5 (advisor)');
     expect(exitMessage).toContain('MiniMax-M3.1-Flash (compaction)');
     expect(exitMessage).toContain('MiniMax-M3.1-Flash (subagent)');
-    expect(exitMessage).toContain('43,000');
+    expect(exitMessage).toContain('28,000');
+    expect(exitMessage).toContain('10,000 (26%)');
+    expect(exitMessage).toContain('5,000');
+    expect(exitMessage).not.toContain('43,000');
     expect(exitMessage).toContain('$0.1000');
     expect(exitMessage).toContain('ncode --session mvs_demo123');
   });

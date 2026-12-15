@@ -1399,9 +1399,11 @@ function renderCell(
     const marker =
       cell.status === 'failed'
         ? chalk.hex(colors.error)('×')
-        : chalk.hex(cell.status === 'succeeded' ? colors.success : colors.accent)(
-            cell.status === 'succeeded' && definition?.succeededMarker === 'check' ? '✓' : '•',
-          );
+        : cell.status === 'cancelled'
+          ? chalk.hex(colors.muted)('⊘')
+          : chalk.hex(cell.status === 'succeeded' ? colors.success : colors.accent)(
+              cell.status === 'succeeded' && definition?.succeededMarker === 'check' ? '✓' : '•',
+            );
     const displayMode = resolveDisplayMode(cell);
     const detailPrefix = connectedToNext ? '│   ' : '    ';
     const evidence = presentTranscriptToolEvidence(cell, definition, {
@@ -1434,7 +1436,9 @@ function renderCell(
             definition?.summaryStyle === 'dot' ? ` · ${toolSummary}` : ` (${toolSummary})`,
           )
       : '';
-    const summary = `${marker} ${title}${target}`;
+    const interruptedSuffix =
+      cell.status === 'cancelled' ? chalk.hex(colors.muted)(' · interrupted') : '';
+    const summary = `${marker} ${title}${target}${interruptedSuffix}`;
     const lines = renderToolRow(connectedToNext ? '├' : '└', summary, width);
     if (displayMode !== 'collapsed' && cell.structuredPreview) {
       lines.push(
@@ -2052,7 +2056,7 @@ function formatToolAction(
   toolErrorCode?: string,
 ): string {
   const normalized = normalizeToolName(title);
-  const running = status === 'pending' || status === 'running';
+  const running = status === 'pending' || status === 'running' || status === 'cancelled';
   const definition = resolveTranscriptToolDefinition(normalized);
   if (definition) {
     if (definition.family === 'read' && isImageReadContent(content)) {
@@ -2091,7 +2095,9 @@ function isImageReadContent(content: string | undefined): boolean {
 
 function formatBackgroundBashAction(status: TranscriptCell['status']): string {
   if (status === 'failed') return 'Background task failed';
-  if (status === 'pending' || status === 'running') return 'Starting background task';
+  if (status === 'pending' || status === 'running' || status === 'cancelled') {
+    return 'Starting background task';
+  }
   return 'Started background task';
 }
 
@@ -2101,6 +2107,7 @@ function styleToolAction(
   status: TranscriptCell['status'],
 ): string {
   if (status === 'failed') return chalk.bold.hex(colors.error)(action);
+  if (status === 'cancelled') return chalk.bold.hex(colors.muted)(action);
   if (!accentLabel) return chalk.bold.hex(colors.text)(action);
   const accentStart = action.indexOf(accentLabel);
   if (accentStart < 0) return chalk.bold.hex(colors.text)(action);

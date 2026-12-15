@@ -24,6 +24,7 @@ function createHarness(
   },
   inSideSession = false,
   cancelCompaction: () => boolean = () => false,
+  permissionInteractionActive = false,
 ) {
   let inputListener: ((data: string) => unknown) | undefined;
   let currentInput = input;
@@ -151,7 +152,12 @@ function createHarness(
       scrollByPage,
     } as never,
     interactionSurface: {} as never,
-    interactionFlow: {} as never,
+    interactionFlow: {
+      agentReadback: () =>
+        permissionInteractionActive
+          ? { kind: "permission" as const, requestId: "perm-1", submitting: false }
+          : undefined,
+    } as never,
     featureFlow: {
       isFeatureScreenActive: vi.fn(() => featureScreenActive),
       toggleTranscriptDetails,
@@ -891,6 +897,32 @@ describe("TuiInputFlow steer Draft handling", () => {
 
     // Second Ctrl+C while the interrupt is still settling exits the UI;
     // leaveUi performs its own final abort as part of shutdown.
+    expect(harness.inputListener?.("\x03")).toEqual({ consume: true });
+    expect(harness.leaveUi).toHaveBeenCalledOnce();
+  });
+
+  it("arms Ctrl+C exit on a pending permission prompt so first Ctrl+C stops and second exits", () => {
+    const harness = createHarness(
+      "",
+      { attachments: [] },
+      false,
+      false,
+      true,
+      "consumed",
+      true,
+      vi.fn(() => false),
+      undefined,
+      false,
+      () => false,
+      true,
+    );
+
+    // First Ctrl+C passes through to the permission picker (which calls stopTurn)
+    // and arms the exit latch.
+    expect(harness.inputListener?.("\x03")).toBeUndefined();
+    expect(harness.leaveUi).not.toHaveBeenCalled();
+
+    // Second Ctrl+C exits cleanly instead of leaving the user stuck on the prompt.
     expect(harness.inputListener?.("\x03")).toEqual({ consume: true });
     expect(harness.leaveUi).toHaveBeenCalledOnce();
   });

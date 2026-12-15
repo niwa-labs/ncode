@@ -1,3 +1,4 @@
+import { resolveTuiSessionCacheMetrics } from '../application/session-cache-metrics.js';
 import type {
   TuiSessionUsage,
   TuiSessionUsageSource,
@@ -20,17 +21,19 @@ function formatInteger(value: number): string {
   return Math.max(0, Math.round(value)).toLocaleString('en-US');
 }
 
-function formatInputWithCache(
+function formatCache(
   inputTokens: number,
   cacheReadTokens: number,
   cacheWriteTokens: number,
 ): string {
-  const formattedInput = formatInteger(inputTokens);
-  if (cacheReadTokens <= 0) return formattedInput;
-  const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
-  const cacheHitPct =
-    promptTotal > 0 ? Math.min(100, Math.round((cacheReadTokens / promptTotal) * 100)) : 0;
-  return `${formattedInput} (${cacheHitPct}% cached)`;
+  if (cacheReadTokens <= 0) return '0';
+  const metrics = resolveTuiSessionCacheMetrics({
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+  });
+  const cacheHitPct = metrics ? Math.min(100, Math.round(metrics.cacheReadRatio * 100)) : 0;
+  return `${formatInteger(cacheReadTokens)} (${cacheHitPct}%)`;
 }
 
 function formatCost(costUsd: number): string {
@@ -136,8 +139,8 @@ export function formatTuiExitUsageSummary(
   const showCost = totalCostUsd > 0 || rows.some((row) => row.costUsd > 0);
 
   const headers = showCost
-    ? ['Model', 'Reqs', 'Input', 'Output', 'Total', 'Cost']
-    : ['Model', 'Reqs', 'Input', 'Output', 'Total'];
+    ? ['Model', 'Reqs', 'Input', 'Cache', 'Output', 'Cost']
+    : ['Model', 'Reqs', 'Input', 'Cache', 'Output'];
 
   const totalReqs = rows.reduce((sum, entry) => sum + entry.requests, 0);
   const totalInput =
@@ -154,9 +157,9 @@ export function formatTuiExitUsageSummary(
     const base = [
       label,
       formatInteger(row.requests),
-      formatInputWithCache(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens),
+      formatInteger(row.inputTokens),
+      formatCache(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens),
       formatInteger(row.outputTokens),
-      formatInteger(row.totalTokens),
     ];
     return showCost ? [...base, formatCost(row.costUsd)] : base;
   });
@@ -164,9 +167,9 @@ export function formatTuiExitUsageSummary(
   const footerBase = [
     'Total',
     formatInteger(totalReqs),
-    formatInputWithCache(totalInput, totalCacheRead, totalCacheWrite),
+    formatInteger(totalInput),
+    formatCache(totalInput, totalCacheRead, totalCacheWrite),
     formatInteger(totalOutput),
-    formatInteger(grandTotalTokens),
   ];
   formattedRows.push(showCost ? [...footerBase, formatCost(totalCostUsd)] : footerBase);
 

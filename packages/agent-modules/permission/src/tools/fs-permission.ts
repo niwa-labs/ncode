@@ -1202,6 +1202,19 @@ function matchDenyRule(
 }
 
 /**
+ * Safety-check categories returned by {@link criticalSafetyReason}. These guard
+ * secrets/credentials regardless of working directory or permission mode,
+ * unlike general config/directory categories (`protectedFile`,
+ * `protectedDirectory`, `gitDirectory`) which `bypassPermissions` waives.
+ */
+export const CRITICAL_FS_SAFETY_CATEGORIES: ReadonlySet<string> = new Set([
+  'systemSensitivePath',
+  'credentialFile',
+  'envFile',
+  'gitSensitiveFile',
+]);
+
+/**
  * Checks that are never skipped, whatever the boundary: system secrets,
  * credential / private-key files, `.env` files (excluding `.env.example`
  * etc.) and sensitive git metadata. `.git/config` can carry an HTTPS bearer
