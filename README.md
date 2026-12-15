@@ -1,4 +1,12 @@
-<h1 align="center"><img src="docs/assets/ncode-emblem.png" width="44" align="middle" alt="" /> Ncode</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ncode-emblem.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/ncode-emblem-light.png" />
+    <img src="docs/assets/ncode-emblem-light.png" height="84" alt="Ncode emblem" />
+  </picture>
+</p>
+
+<h1 align="center">Ncode</h1>
 
 <p align="center">
   <strong>A multi-model coding agent that keeps working when you close the terminal.</strong><br>
@@ -178,7 +186,14 @@ Ncode extends the **Agent Client Protocol (ACP)** with a control plane for multi
       <p><strong>Ncode-chan</strong> holds the three-color Pi core. She represents the worker that edits files, runs tests and follows a task through to completion.</p>
       <p><strong>Scholar Fox Advisor</strong> sits on her shoulder, tablet in hand — a second pair of eyes for <code>/advisor</code> reviews.</p>
       <p><strong>Space Bunny</strong> flies alongside her, a nod to the parallel coordinator and Ncode’s MiniMax Code roots.</p>
-      <p><img src="docs/assets/ncode-emblem.png" width="56" align="middle" alt="Ncode emblem" /> &nbsp; <sub>Bunny’s visor · a white gear · a golden π</sub></p>
+      <p>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ncode-emblem.png" />
+          <source media="(prefers-color-scheme: light)" srcset="docs/assets/ncode-emblem-light.png" />
+          <img src="docs/assets/ncode-emblem-light.png" height="48" alt="Ncode emblem" />
+        </picture><br />
+        <sub>Ncode emblem — bunny visor · white gear · golden π</sub>
+      </p>
     </td>
   </tr>
 </table>

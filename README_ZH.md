@@ -1,4 +1,12 @@
-<h1 align="center"><img src="docs/assets/ncode-emblem.png" width="44" align="middle" alt="" /> Ncode</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ncode-emblem.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/ncode-emblem-light.png" />
+    <img src="docs/assets/ncode-emblem-light.png" height="84" alt="Ncode 徽标" />
+  </picture>
+</p>
+
+<h1 align="center">Ncode</h1>
 
 <p align="center">
   <strong>关掉终端也能继续工作的多模型编程代理。</strong><br>
@@ -178,7 +186,14 @@ Ncode 扩展了 **Agent Client Protocol（ACP）**，让编排器在断线重连
       <p><strong>Ncode-chan</strong> 手托三色 Pi 核心。她代表主力代理，负责编辑文件、运行测试，跟进任务直到完成。</p>
       <p><strong>学者狐（Scholar Fox Advisor）</strong> 坐在她的肩头，手拿平板 — 用 <code>/advisor</code> 请它帮忙复核方案。</p>
       <p><strong>太空兔（Space Bunny）</strong> 伴飞在她身旁，既呼应并行协调器 Bunny，也致敬 Ncode 与 MiniMax Code 的渊源。</p>
-      <p><img src="docs/assets/ncode-emblem.png" width="56" align="middle" alt="Ncode 徽标" /> &nbsp; <sub>太空兔面罩 · 白色齿轮 · 金色 π</sub></p>
+      <p>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ncode-emblem.png" />
+          <source media="(prefers-color-scheme: light)" srcset="docs/assets/ncode-emblem-light.png" />
+          <img src="docs/assets/ncode-emblem-light.png" height="48" alt="Ncode 徽标" />
+        </picture><br />
+        <sub>Ncode 徽标 — 太空兔面罩 · 白色齿轮 · 金色 π</sub>
+      </p>
     </td>
   </tr>
 </table>

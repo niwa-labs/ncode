@@ -99,13 +99,21 @@ export function renderPackageReadme(markdown, ref = 'main') {
         ? match
         : `![${alt}](${REPO_RAW_BASE}/${ref}/${normalizePath(target)})`,
   );
-  const withImages = withMarkdownImages.replace(
-    /(<img\b[^>]*?\bsrc=["'])([^"']+)(["'])/gi,
-    (match, prefix, target, suffix) =>
-      isExternalOrAnchor(target)
-        ? match
-        : `${prefix}${REPO_RAW_BASE}/${ref}/${normalizePath(target)}${suffix}`,
-  );
+  const withImages = withMarkdownImages
+    .replace(
+      /(<img\b[^>]*?\bsrc=["'])([^"']+)(["'])/gi,
+      (match, prefix, target, suffix) =>
+        isExternalOrAnchor(target)
+          ? match
+          : `${prefix}${REPO_RAW_BASE}/${ref}/${normalizePath(target)}${suffix}`,
+    )
+    .replace(
+      /(<source\b[^>]*?\bsrcset=["'])([^"']+)(["'])/gi,
+      (match, prefix, target, suffix) =>
+        isExternalOrAnchor(target)
+          ? match
+          : `${prefix}${REPO_RAW_BASE}/${ref}/${normalizePath(target)}${suffix}`,
+    );
   // Rewrite nested image links (`[![alt](img)](relative/path)`), plain links (`[text](relative/path)`),
   // and HTML `<a ... href="relative/path">` links so all navigation works on npmjs.com.
   const withMarkdownLinks = withImages.replace(
