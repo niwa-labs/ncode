@@ -5,6 +5,13 @@ import {
   type PiOnLlmCallPreparedHook,
 } from '@mavis/agent-core/pi-turn-runner';
 import { createLogger, isFlightRecorderEnabled, recordFlightEvent, traffic } from '@mavis/logging';
+import {
+  SessionCacheBreakTracker,
+  isCacheBreakTelemetryEnvEnabled,
+  type CacheBreakDiagnosticEvent,
+} from './cache-break-telemetry.js';
+
+const sharedCacheBreakTracker = new SessionCacheBreakTracker();
 
 /**
  * mcode:llm seam (spec §4): request, first token, completion and failure
@@ -39,14 +46,30 @@ interface CallTimingState {
 export function createTurnLlmCallObservation(input: {
   readonly sessionId: string;
   readonly turnId: string;
+  readonly cacheBreakTelemetry?: boolean;
+  readonly cacheBreakTracker?: SessionCacheBreakTracker;
+  readonly onCacheBreakDetected?: (event: CacheBreakDiagnosticEvent) => void;
 }): TurnLlmCallObservation {
   const state: CallTimingState = { awaitingFirstToken: false };
+  const trackCacheBreaks =
+    input.cacheBreakTelemetry === true ||
+    (input.cacheBreakTelemetry !== false && isCacheBreakTelemetryEnvEnabled());
+  const cacheBreakTracker = input.cacheBreakTracker ?? sharedCacheBreakTracker;
 
   const onLlmCallPrepared: PiOnLlmCallPreparedHook = (prepared) => {
     const startedAtMs = performance.now();
     state.preparedAtMs = startedAtMs;
     state.awaitingFirstToken = true;
     state.firstTokenAtMs = undefined;
+    if (trackCacheBreaks && prepared.scope === 'agent') {
+      cacheBreakTracker.prepareRequest(input.sessionId, {
+        systemPrompt: prepared.systemPrompt,
+        tools: prepared.tools,
+        effort: prepared.thinkingLevel,
+        model: `${prepared.model.provider}/${prepared.model.id}`,
+        messages: prepared.messages,
+      });
+    }
     const messages = prepared.messages.length;
     const tools = prepared.tools.length;
     // The byte scan is O(content); guard it so the default info level pays
@@ -134,6 +157,48 @@ export function createTurnLlmCallObservation(input: {
       log.error('llm call failed', { ...fields, err: errorMessageAsError(message.errorMessage) });
     } else {
       log.debug('llm call settled', fields);
+    }
+    if (trackCacheBreaks) {
+      const cacheBreak = cacheBreakTracker.settleResponse({
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        isError: message.stopReason === 'error',
+        ...(usage
+          ? {
+              usage: {
+                inputTokens: usage.input,
+                cacheReadTokens: usage.cacheRead,
+              },
+            }
+          : {}),
+      });
+      if (cacheBreak) {
+        log.warn('cache_break_detected', cacheBreak as unknown as Record<string, unknown>);
+        input.onCacheBreakDetected?.(cacheBreak);
+        if (
+          process.env.NCODE_CACHE_BREAK_LOG === '1' ||
+          process.env.NCODE_ADVISOR_LAB_LOG === '1'
+        ) {
+          process.stderr.write(`[cache-break] ${JSON.stringify(cacheBreak)}\n`);
+        }
+        if (isFlightRecorderEnabled()) {
+          recordFlightEvent(
+            'llm.cache_break',
+            {
+              callNumber: cacheBreak.callNumber,
+              primaryCause: cacheBreak.primaryCause,
+              changedPieces: [...cacheBreak.changedPieces],
+              inputTokens: cacheBreak.inputTokens,
+              cacheReadTokens: cacheBreak.cacheReadTokens,
+              cacheHitRatio: cacheBreak.cacheHitRatio,
+              ...(cacheBreak.firstDivergingIndex !== undefined
+                ? { firstDivergingIndex: cacheBreak.firstDivergingIndex }
+                : {}),
+            },
+            { sessionId: input.sessionId, turnId: input.turnId },
+          );
+        }
+      }
     }
     traffic('llm.response', {
       sessionId: input.sessionId,

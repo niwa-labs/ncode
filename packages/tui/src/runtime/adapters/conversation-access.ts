@@ -14,7 +14,10 @@ import type { TuiConversationPort } from '../port.js';
 import { projectTuiSessionStreamFrame, type TuiStreamEvent } from '../stream-events.js';
 
 export class TuiConversationAccess implements TuiConversationPort {
-  constructor(private readonly service: CliService) {}
+  constructor(
+    private readonly service: CliService,
+    private readonly interactiveSurface = true,
+  ) {}
 
   async *sendMessage(
     req: CliSendMessageReq,
@@ -23,9 +26,11 @@ export class TuiConversationAccess implements TuiConversationPort {
   ): AsyncGenerator<TuiStreamEvent> {
     signal?.throwIfAborted();
     const context = signal ? { signal } : {};
-    // The TUI owns a composer: the turn may serve optional UI-only work
-    // (next-message suggestion). Headless callers never send this marker.
-    const marked = { ...req, interactiveSurface: true };
+    // Only interactive TUI windows own a composer and may trigger optional UI-only
+    // work (next-message suggestion); headless exec/ACP clients never stamp this.
+    const marked = this.interactiveSurface
+      ? { ...req, interactiveSurface: true }
+      : req;
     const opened = options
       ? await this.service.sendMessage(marked, context, options)
       : await this.service.sendMessage(marked, context);

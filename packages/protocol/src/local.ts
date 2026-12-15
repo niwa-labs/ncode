@@ -104,10 +104,10 @@ export const SessionInteractionModeView = {
 export type SessionInteractionModeView =
   (typeof SessionInteractionModeView)[keyof typeof SessionInteractionModeView];
 
-export const MCODE_CONTEXT_MODES = ['standard', 'lightweight'] as const;
+export const MCODE_CONTEXT_MODES = ['standard', 'coder', 'mini', 'lightweight'] as const;
 export type McodeContextMode = (typeof MCODE_CONTEXT_MODES)[number];
 
-export const CONTEXT_STRATEGY_PRESETS = ['raw', 'graph', 'fold'] as const;
+export const CONTEXT_STRATEGY_PRESETS = ['raw', 'graph', 'fold', 'tail'] as const;
 export type ContextStrategyPreset = (typeof CONTEXT_STRATEGY_PRESETS)[number];
 
 export const STAGE_TRACKING_MODES = ['off', 'track', 'steer'] as const;
@@ -117,6 +117,7 @@ export const CONTEXT_COMPRESSION_STRATEGY_IDS = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
+  'structured_tail',
   'hybrid_rollover',
   'segment',
   'off',
@@ -127,6 +128,7 @@ export const WORKER_COMPACTION_STRATEGIES = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
+  'structured_tail',
   'off',
 ] as const;
 export type WorkerCompactionStrategy = (typeof WORKER_COMPACTION_STRATEGIES)[number];
@@ -155,6 +157,12 @@ export const ADVISOR_STREAM_SOURCES = [
 ] as const;
 export type AdvisorStreamSource = (typeof ADVISOR_STREAM_SOURCES)[number];
 
+export const ADVISOR_PLAN_STYLES = ['standard', 'conditional'] as const;
+export type AdvisorPlanStyle = (typeof ADVISOR_PLAN_STYLES)[number];
+
+export const TOOL_OUTPUT_ADMISSION_MODES = ['raw', 'stub', 'filter'] as const;
+export type ToolOutputAdmissionMode = (typeof TOOL_OUTPUT_ADMISSION_MODES)[number];
+
 /**
  * Per-session context, Thinker, compaction, and Advisor strategy overrides.
  * Flows across CLI, ACP, daemon RPC, and SDKs without mutating global config.
@@ -174,15 +182,58 @@ export interface SessionContextStrategyPayload {
   readonly advisorSource?: AdvisorStreamSource;
   readonly advisorEverySteps?: number;
   readonly advisorCooldownSteps?: number;
+  readonly advisorHorizonSteps?: number;
+  readonly advisorPlanStyle?: AdvisorPlanStyle;
+  readonly advisorMaxCalls?: number;
+  readonly structuralGuards?: boolean;
+  readonly toolOutputMode?: ToolOutputAdmissionMode;
+  readonly toolOutputMinBytes?: number;
+  readonly toolOutputFilterModel?: string;
+  readonly toolOutputFilterEffort?: string;
+  readonly maxSteps?: number;
 }
 
 /**
- * Immutable marker for an explicitly created lightweight root Session.
+ * Immutable markers for explicitly created non-standard root Sessions.
  *
  * Purpose is already persisted with Sessions and intentionally does not flow
  * into child Sessions, which have their own task/side-session purpose.
  */
+export const CODER_SESSION_PURPOSE = 'context-mode:coder';
+export const MINI_SESSION_PURPOSE = 'context-mode:mini';
 export const LIGHTWEIGHT_SESSION_PURPOSE = 'context-mode:lightweight';
+
+export function isMcodeContextMode(value: unknown): value is McodeContextMode {
+  return (
+    typeof value === 'string' && (MCODE_CONTEXT_MODES as readonly string[]).includes(value)
+  );
+}
+
+export function sessionPurposeForContextMode(mode: McodeContextMode): string | undefined {
+  switch (mode) {
+    case 'coder':
+      return CODER_SESSION_PURPOSE;
+    case 'mini':
+      return MINI_SESSION_PURPOSE;
+    case 'lightweight':
+      return LIGHTWEIGHT_SESSION_PURPOSE;
+    case 'standard':
+      return undefined;
+  }
+}
+
+export function contextModeFromSessionPurpose(purpose: string | undefined): McodeContextMode {
+  switch (purpose) {
+    case CODER_SESSION_PURPOSE:
+      return 'coder';
+    case MINI_SESSION_PURPOSE:
+      return 'mini';
+    case LIGHTWEIGHT_SESSION_PURPOSE:
+      return 'lightweight';
+    default:
+      return 'standard';
+  }
+}
 
 export const SessionKind = {
   Unknown: 0,

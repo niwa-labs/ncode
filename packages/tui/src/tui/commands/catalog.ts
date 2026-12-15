@@ -330,6 +330,13 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ]),
   },
   {
+    ...TUI_COMMAND_DESCRIPTORS.preset,
+    aliases: ['presets'],
+    category: 'Runtime',
+    argumentHint: '[name]',
+    shortcut: 'Alt+P',
+  },
+  {
     name: 'tasks',
     description: 'Inspect background agents and Runtime tasks',
     category: 'Runtime',

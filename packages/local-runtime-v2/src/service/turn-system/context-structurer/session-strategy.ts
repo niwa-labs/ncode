@@ -6,37 +6,20 @@ import {
   isAdvisorReviewEverySteps,
   isAdvisorSource,
 } from '@mavis/config';
-import {
-  isContextCompressionStrategyId,
-  type ContextCompressionStrategyId,
-} from '@mavis/context-compaction';
+import { isContextCompressionStrategyId } from '@mavis/context-compaction';
 import type {
+  AdvisorPlanStyle,
   AdvisorSessionMode,
-  AdvisorStreamSource,
   ContextStrategyPreset,
   SessionContextStrategyPayload,
   StageTrackingMode,
+  ToolOutputAdmissionMode,
 } from '@mavis/protocol/local';
 
 const STORE_SCHEMA_VERSION = 2;
 const LEGACY_STORE_SCHEMA_VERSION = 1;
 
-export interface SessionContextStrategyEntry extends SessionContextStrategyPayload {
-  readonly contextMode?: ContextStrategyPreset;
-  readonly stages?: StageTrackingMode;
-  readonly workerCompaction?: ContextCompressionStrategyId;
-  readonly thinkerCompaction?: ContextCompressionStrategyId;
-  readonly thinkerModel?: string;
-  readonly thinkerEffort?: string;
-  readonly thinkerAdvisorModel?: string;
-  readonly thinkerAdvisorEffort?: string;
-  readonly advisorMode?: AdvisorSessionMode;
-  readonly advisorModel?: string;
-  readonly advisorEffort?: string;
-  readonly advisorSource?: AdvisorStreamSource;
-  readonly advisorEverySteps?: number;
-  readonly advisorCooldownSteps?: number;
-}
+export type SessionContextStrategyEntry = SessionContextStrategyPayload;
 
 export interface SessionContextStrategyStore {
   read(sessionId: string): SessionContextStrategyEntry | undefined;
@@ -56,7 +39,23 @@ export interface SessionContextStrategyRegistry {
 }
 
 function isContextStrategyPreset(value: unknown): value is ContextStrategyPreset {
-  return value === 'raw' || value === 'graph' || value === 'fold';
+  return value === 'raw' || value === 'graph' || value === 'fold' || value === 'tail';
+}
+
+function isAdvisorPlanStyle(value: unknown): value is AdvisorPlanStyle {
+  return value === 'standard' || value === 'conditional';
+}
+
+function isToolOutputAdmissionMode(value: unknown): value is ToolOutputAdmissionMode {
+  return value === 'raw' || value === 'stub' || value === 'filter';
+}
+
+function isNonNegativeBoundedInt(value: unknown, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+function isPositiveBoundedInt(value: unknown, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
 
 function isStageTrackingMode(value: unknown): value is StageTrackingMode {
@@ -86,6 +85,8 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
   const thinkerAdvisorEffort = nonEmptyTrimmed(entry.thinkerAdvisorEffort);
   const advisorModel = nonEmptyTrimmed(entry.advisorModel);
   const advisorEffort = nonEmptyTrimmed(entry.advisorEffort);
+  const toolOutputFilterModel = nonEmptyTrimmed(entry.toolOutputFilterModel);
+  const toolOutputFilterEffort = nonEmptyTrimmed(entry.toolOutputFilterEffort);
   return {
     ...(isContextStrategyPreset(entry.contextMode) ? { contextMode: entry.contextMode } : {}),
     ...(isStageTrackingMode(entry.stages) ? { stages: entry.stages } : {}),
@@ -108,6 +109,29 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
       : {}),
     ...(isAdvisorCooldownSteps(entry.advisorCooldownSteps)
       ? { advisorCooldownSteps: entry.advisorCooldownSteps }
+      : {}),
+    ...(isNonNegativeBoundedInt(entry.advisorHorizonSteps, 1_000)
+      ? { advisorHorizonSteps: entry.advisorHorizonSteps }
+      : {}),
+    ...(isAdvisorPlanStyle(entry.advisorPlanStyle)
+      ? { advisorPlanStyle: entry.advisorPlanStyle }
+      : {}),
+    ...(isPositiveBoundedInt(entry.advisorMaxCalls, 100)
+      ? { advisorMaxCalls: entry.advisorMaxCalls }
+      : {}),
+    ...(typeof entry.structuralGuards === 'boolean'
+      ? { structuralGuards: entry.structuralGuards }
+      : {}),
+    ...(isToolOutputAdmissionMode(entry.toolOutputMode)
+      ? { toolOutputMode: entry.toolOutputMode }
+      : {}),
+    ...(isPositiveBoundedInt(entry.toolOutputMinBytes, 10_485_760)
+      ? { toolOutputMinBytes: entry.toolOutputMinBytes }
+      : {}),
+    ...(toolOutputFilterModel !== undefined ? { toolOutputFilterModel } : {}),
+    ...(toolOutputFilterEffort !== undefined ? { toolOutputFilterEffort } : {}),
+    ...(isPositiveBoundedInt(entry.maxSteps, 10_000)
+      ? { maxSteps: entry.maxSteps }
       : {}),
   };
 }

@@ -17,9 +17,11 @@ import { logger } from '../common/logger.js';
 import type { LocalSessionRecord } from '../sessions/controller.js';
 import { runInjectedConversationTaskTurn } from './injected-conversation-task-turn.js';
 import type { LocalTaskRunnerHostWithSessionLookup } from './local-task-host.js';
-import { requireTaskConversation } from './local-task-host.js';
-import { normalizeLocalTaskInput, taskModelSelectionFor } from './local-task-input.js';
-import { resolveLocalTaskAgentTarget } from './local-task-subagents.js';
+import {
+  buildTaskChildPrompt,
+  createLocalTaskChildSession,
+  prepareLocalTaskExecution,
+} from './local-task-fork.js';
 import { nativeTaskWaitId } from './native-task-wait.js';
 import { resolveV2SessionArtifactPathsSync } from '../persistence/layout/v2-session-artifacts.js';
 
@@ -54,24 +56,24 @@ export async function runForegroundLocalTask(input: {
   signal?: AbortSignal;
 }): Promise<LocalTaskRunResult> {
   if (input.signal?.aborted) throw new Error('Operation aborted');
-  const taskInput = normalizeLocalTaskInput(input.taskInput);
-  const conversation = requireTaskConversation(input.host);
-  const target = await resolveLocalTaskAgentTarget(
-    input.host,
-    taskInput.agent_name,
-    input.toolCtx.pluginAgents,
-  );
-  if (!target) {
+  const prepared = await prepareLocalTaskExecution({
+    host: input.host,
+    parentSession: input.parentSession,
+    toolCtx: input.toolCtx,
+    taskInput: input.taskInput,
+  });
+  if (!prepared.ok) {
     // No runnable target, so there is nothing to track: the failure carries no
     // task handle because no task row was ever created.
     return {
       status: 'failed',
-      requestedAgentName: taskInput.agent_name,
-      errorMessage: `Unknown agent: ${taskInput.agent_name}`,
+      requestedAgentName: prepared.requestedAgentName,
+      ...(prepared.errorCode ? { errorCode: prepared.errorCode } : {}),
+      errorMessage: prepared.errorMessage,
     };
   }
+  const { taskInput, conversation, target, taskModelSelection } = prepared;
   const agentName = target.resolvedAgentName;
-  const taskModelSelection = taskModelSelectionFor(taskInput);
 
   // A foreground run uses the same task state machine as a background one, so
   // an exception anywhere below still leaves a terminal row with an output the
@@ -91,31 +93,16 @@ export async function runForegroundLocalTask(input: {
 
   let childSession: LocalSessionRecord | undefined;
   try {
-    childSession = await input.host.agentRoutes.createSession({
-      // Upstream runs plugin-declared delegates under the builtin `worker`
-      // role; the declaration itself rides into the binding capture.
-      agentName: target.pluginAgent ? 'worker' : agentName,
-      ...(target.pluginAgent ? { taskPluginAgent: target.pluginAgent } : {}),
-      workspaceDir: input.parentSession.workspaceDir || input.host.resolveDefaultWorkspaceDir(),
-      sessionType: 'branch',
-      sessionKind: 'task',
-      parentSessionId: input.parentSession.sessionId,
-      title: taskInput.description,
-      visibility: 'hidden',
-      purpose: `local-task:${input.toolCtx.turnId}:${input.toolCtx.toolCallId ?? 'tool'}`,
-      runLocation: input.parentSession.runLocation,
-      appMode: input.parentSession.appMode,
-      isDefaultWorkspace: input.parentSession.isDefaultWorkspace,
-      ...(taskModelSelection ? { taskModelSelection } : {}),
+    childSession = await createLocalTaskChildSession({
+      host: input.host,
+      parentSession: input.parentSession,
+      toolCtx: input.toolCtx,
+      taskId,
+      taskInput,
+      target,
+      taskModelSelection,
+      freshPurpose: `local-task:${input.toolCtx.turnId}:${input.toolCtx.toolCallId ?? 'tool'}`,
     });
-    input.host.sessionPermissionModes?.inherit(
-      childSession.sessionId,
-      input.parentSession.sessionId,
-    );
-    input.host.sessionPtcModes?.inherit(
-      childSession.sessionId,
-      input.parentSession.sessionId,
-    );
     await input.host.backgroundTaskService.patch(taskId, {
       status: 'running',
       startedAt: input.host.nowMs(),
@@ -144,7 +131,7 @@ export async function runForegroundLocalTask(input: {
       conversation,
       childSession,
       turnId,
-      prompt: appendPluginHookContext(taskInput.prompt, pluginStartContext),
+      prompt: buildTaskChildPrompt(taskInput, pluginStartContext),
       source: 'task',
       ...(input.origin === undefined ? {} : { origin: input.origin }),
       requestedAgentName: target.requestedName,
@@ -178,12 +165,6 @@ export async function runForegroundLocalTask(input: {
     await finalizeForegroundTask(input.host, taskId, failure, turnId);
     return failure;
   }
-}
-
-function appendPluginHookContext(prompt: string, context: string | undefined): string {
-  return context?.trim()
-    ? `${prompt}\n\n<plugin-hook-context>\n${context.trim()}\n</plugin-hook-context>`
-    : prompt;
 }
 
 /**
@@ -221,25 +202,25 @@ export async function runReactiveForegroundLocalTask(input: {
     return { kind: 'completed', result: await runForegroundLocalTask(input) };
   }
   if (input.signal?.aborted) throw new Error('Operation aborted');
-  const taskInput = normalizeLocalTaskInput(input.taskInput);
-  const conversation = requireTaskConversation(input.host);
-  const target = await resolveLocalTaskAgentTarget(
-    input.host,
-    taskInput.agent_name,
-    input.toolCtx.pluginAgents,
-  );
-  if (!target) {
+  const prepared = await prepareLocalTaskExecution({
+    host: input.host,
+    parentSession: input.parentSession,
+    toolCtx: input.toolCtx,
+    taskInput: input.taskInput,
+  });
+  if (!prepared.ok) {
     return {
       kind: 'completed',
       result: {
         status: 'failed',
-        requestedAgentName: taskInput.agent_name,
-        errorMessage: `Unknown agent: ${taskInput.agent_name}`,
+        requestedAgentName: prepared.requestedAgentName,
+        ...(prepared.errorCode ? { errorCode: prepared.errorCode } : {}),
+        errorMessage: prepared.errorMessage,
       },
     };
   }
+  const { taskInput, conversation, target, taskModelSelection } = prepared;
   const agentName = target.resolvedAgentName;
-  const taskModelSelection = taskModelSelectionFor(taskInput);
   const ownerSessionId = input.parentSession.sessionId;
   const ownerTurnId = input.toolCtx.turnId;
   const toolCallId = input.toolCtx.toolCallId;
@@ -280,23 +261,16 @@ export async function runReactiveForegroundLocalTask(input: {
     if (waitHandle?.isForeground()) executionController.abort(input.signal?.reason);
   };
   try {
-    childSession = await input.host.agentRoutes.createSession({
-      agentName: target.pluginAgent ? 'worker' : agentName,
-      ...(target.pluginAgent ? { taskPluginAgent: target.pluginAgent } : {}),
-      workspaceDir: input.parentSession.workspaceDir || input.host.resolveDefaultWorkspaceDir(),
-      sessionType: 'branch',
-      sessionKind: 'task',
-      parentSessionId: ownerSessionId,
-      title: taskInput.description,
-      visibility: 'hidden',
-      purpose: `local-task:${ownerTurnId}:${toolCallId}`,
-      runLocation: input.parentSession.runLocation,
-      appMode: input.parentSession.appMode,
-      isDefaultWorkspace: input.parentSession.isDefaultWorkspace,
-      ...(taskModelSelection ? { taskModelSelection } : {}),
+    childSession = await createLocalTaskChildSession({
+      host: input.host,
+      parentSession: input.parentSession,
+      toolCtx: input.toolCtx,
+      taskId,
+      taskInput,
+      target,
+      taskModelSelection,
+      freshPurpose: `local-task:${ownerTurnId}:${toolCallId}`,
     });
-    input.host.sessionPermissionModes?.inherit(childSession.sessionId, ownerSessionId);
-    input.host.sessionPtcModes?.inherit(childSession.sessionId, ownerSessionId);
     await input.host.backgroundTaskService.patch(taskId, {
       status: 'running',
       startedAt: input.host.nowMs(),
@@ -338,7 +312,7 @@ export async function runReactiveForegroundLocalTask(input: {
       conversation,
       childSession,
       turnId,
-      prompt: appendPluginHookContext(taskInput.prompt, pluginStartContext),
+      prompt: buildTaskChildPrompt(taskInput, pluginStartContext),
       source: 'task',
       requestedAgentName: target.requestedName,
       resolvedAgentName: agentName,

@@ -183,6 +183,14 @@ describe('sqlite-zstd adapter replay safety', () => {
     // The worker re-runs the SAME batch (identical content-addressed ids).
     const replay = await adapter.appendBatch([entry('full-adopt', 1)]);
     expect(replay).toEqual({ batchId: '7', seq: 7, head: '7' });
+
+    // Rollback re-adopt: same content-addressed id & payload, but a newer parentId
+    // (mutable link metadata). Must still resolve as an idempotent no-op, not quarantine!
+    const rollbackReplay = await adapter.appendBatch([
+      { ...entry('full-adopt', 1), parentId: 'msg-newer-parent-999999' },
+    ]);
+    expect(rollbackReplay).toEqual({ batchId: '7', seq: 7, head: '7' });
+
     // And keeps working: a fresh id still appends normally.
     const next = await adapter.appendBatch([entry('after-replay', 1)]);
     expect(next.seq).toBe(7);

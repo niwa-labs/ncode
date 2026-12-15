@@ -83,6 +83,14 @@ describe('TuiStatusLine default items', () => {
     expect(lightweight).toContain('Lightweight');
     expect(lightweight).toContain(stripAnsi(standard).trim());
     expect(stripAnsi(render({ ...BASE_STATE, lightweightMode: true }, 12))).toContain('Lite');
+
+    const mini = stripAnsi(render({ ...BASE_STATE, contextMode: 'mini' }));
+    expect(mini).toContain('Mini');
+    expect(mini).toContain(stripAnsi(standard).trim());
+
+    const coder = stripAnsi(render({ ...BASE_STATE, contextMode: 'coder' }));
+    expect(coder).toContain('Coder');
+    expect(coder).toContain(stripAnsi(standard).trim());
   });
 
   it('localizes the lightweight indicator for a Chinese runtime locale', () => {

@@ -18,7 +18,7 @@ import {
   formatSideConversationLabel,
   type TuiSideConversationPresentation,
 } from '../../commands/side-session.js';
-import { LIGHTWEIGHT_SESSION_PURPOSE } from '@mavis/protocol/local';
+import { contextModeFromSessionPurpose, type McodeContextMode } from '@mavis/protocol/local';
 import { ADVISOR_CALL_TIMEOUT_MS, ADVISOR_LIMIT_HINT_MS } from '@mavis/shared/advisor-call';
 import {
   TUI_ADVISOR_REVIEW_TOOL_NAME,
@@ -53,6 +53,10 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly selectedEffort?: string;
   /** The current Session's advisor, or the new-conversation default on welcome. */
   readonly selectedAdvisor?: TuiAdvisor;
+  /** Default context mode before the first Session exists (set via --mode/--preset or /preset). */
+  readonly pendingContextMode?: McodeContextMode;
+  /** Active task-routing preset id when chosen via --preset or /preset. */
+  readonly activePreset?: string;
   /** True only when Thinker / structured-context mode is explicitly enabled. */
   readonly thinkerEnabled?: boolean;
   /** Selected Thinker (2nd context) model and effort override, when known. */
@@ -388,6 +392,9 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
       )
     : undefined;
   const sessionCacheMetrics = resolveTuiSessionCacheMetrics(input.snapshot.sessionUsage);
+  const sessionContextMode = session
+    ? contextModeFromSessionPurpose(session.purpose)
+    : (input.pendingContextMode ?? 'standard');
   return {
     version: input.version,
     workspace: session?.workspaceDir ?? input.workspace,
@@ -399,7 +406,9 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
           ? 'offline'
           : 'ready',
     sessionTitle: session?.title ?? 'New session',
-    ...(session?.purpose === LIGHTWEIGHT_SESSION_PURPOSE ? { lightweightMode: true } : {}),
+    ...(sessionContextMode === 'lightweight' ? { lightweightMode: true } : {}),
+    ...(sessionContextMode !== 'standard' ? { contextMode: sessionContextMode } : {}),
+    ...(input.activePreset ? { activePreset: input.activePreset } : {}),
     sessionRole: delegatedSession ? 'subagent' : 'root',
     sessionAgentName: delegatedSession?.agentName,
     parentSessionTitle: delegatedSession

@@ -1,5 +1,11 @@
 import type { PiBeforeToolCallHook, PiTurnRunnerLogger } from '@mavis/agent-core/pi-turn-runner';
 import { isRuntimeToolInputValid } from '@mavis/agent-core/tools';
+import {
+  historyContainsForkBoilerplate,
+  isForkedTaskFirstTurn,
+  isForkedTaskSession,
+  textContainsForkBoilerplate,
+} from '@mavis/shared';
 
 import { isComputerUseDefaultEligible } from '../assembly-context.js';
 import type { AgentExecutionSnapshot } from '../preparation/contracts.js';
@@ -99,6 +105,13 @@ export class NativeLocalTurnExecutionPreparationSource<
     const receiverIsCoordinator = isTrustedCoordinator(
       readTrustedBuiltinAgentProfileIdentity(input.execution.preparation.agentConfig.agent_profile),
     );
+    const historyMessages =
+      (input.execution.runnerHistory ?? input.execution.history)?.messages ?? [];
+    const isForkedChildFirstTurn = isForkedTaskFirstTurn(
+      input.execution.session,
+      input.execution.request.executionMode,
+      historyMessages,
+    );
     const prepared = await this.inputPreparer.prepare({
       lease: input.execution.lease,
       session: input.execution.session,
@@ -114,20 +127,19 @@ export class NativeLocalTurnExecutionPreparationSource<
       ...(input.execution.desktopCapabilities
         ? { desktopCapabilities: input.execution.desktopCapabilities }
         : {}),
-      history: (input.execution.runnerHistory ?? input.execution.history)?.messages ?? [],
+      history: historyMessages,
       ...coordinatorInput(receiverIsCoordinator),
     });
-    const askUserReminder = await resolveAskUserReminder(
-      input.execution,
-      this.askUserPolicy,
-      this.logger,
-    );
+    const askUserReminder = isForkedChildFirstTurn
+      ? undefined
+      : await resolveAskUserReminder(input.execution, this.askUserPolicy, this.logger);
     const browserAssets = [...(prepared.browserAssets ?? [])];
     const context: LocalRuntimeTurnToolContext = {
       ...createToolContext(
         input.execution,
         input.eventWriter,
         browserAssets,
+        historyMessages,
         prepared.channelContext,
         this.resolveSessionToolEnv?.(input.execution.lease.sessionId),
       ),
@@ -452,6 +464,7 @@ function createToolContext(
     >['prepare']
   >[0]['eventWriter'],
   browserAssets: LocalRuntimeTurnToolContext['browserAssets'],
+  historyMessages: readonly unknown[],
   channelContext?: LocalRuntimeTurnToolContext['channelContext'],
   toolEnv?: SessionToolEnvSnapshot,
 ): LocalRuntimeTurnToolContext {
@@ -460,6 +473,10 @@ function createToolContext(
   );
   const forceReadOnlyFilesystem =
     identity.trustedBuiltin && identity.canonicalViewName === 'explore';
+  const isForkChild = isForkedTaskSession(execution.session);
+  const forkBoilerplateInHistory =
+    historyContainsForkBoilerplate(historyMessages) ||
+    textContainsForkBoilerplate(execution.canonicalUserInput.text);
   return {
     sessionId: execution.lease.sessionId,
     turnId: execution.lease.turnId,
@@ -486,6 +503,8 @@ function createToolContext(
     ...computerUseGrantContext(execution, isTrustedCoordinator(identity)),
     ...(channelContext ? { channelContext } : {}),
     ...(toolEnv ? { toolEnv } : {}),
+    ...(isForkChild ? { isForkChild: true } : {}),
+    ...(forkBoilerplateInHistory ? { forkBoilerplateInHistory: true } : {}),
     ...reportReplyChannel(execution.request),
   };
 }

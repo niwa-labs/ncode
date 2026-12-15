@@ -67,6 +67,7 @@ import {
   ContextWireImageBudgetExceeded,
   type ContextWireProjection,
   type ContextWireRecord,
+  type ContextWireRecordThinking,
 } from '@mavis/agent-core/pi-turn-runner';
 import type { CanonicalHistoryMessage } from '@mavis/harness/compaction';
 import { resolveHistoryProviderMode } from '../../session-system/messages/history/durable-canonical-history-provider.js';
@@ -1365,6 +1366,7 @@ export function createTurnContextWire(options?: TurnContextWireOptions): TurnCon
       keyCounts: new Map(),
       timestamps: new Map(),
       sourceIndexes: new Map(),
+      assistantThinking: new Map(),
       messageIndex: 0,
       stale: false,
     };
@@ -1411,7 +1413,12 @@ export function createTurnContextWire(options?: TurnContextWireOptions): TurnCon
         try {
           const startedAtMs = performance.now();
           const prepared = state.pipeline.prepare();
-          const records = mappedRecords(prepared.records, state.timestamps, state.sourceIndexes);
+          const records = mappedRecords(
+            prepared.records,
+            state.timestamps,
+            state.sourceIndexes,
+            state.assistantThinking,
+          );
           const durationMs = Math.max(0, performance.now() - startedAtMs);
           wireLog.debug('context-wire payload prepared', {
             sessionId,
@@ -1539,6 +1546,8 @@ interface SessionWireState {
   /** Source wall-clock per entry id (merged/derived records have none). */
   readonly timestamps: Map<string, number | undefined>;
   readonly sourceIndexes: Map<string, number>;
+  /** Canonical assistant thinking blocks (with provenance) keyed by content-addressed entryId. */
+  readonly assistantThinking: Map<string, readonly ContextWireRecordThinking[]>;
   messageIndex: number;
   stale: boolean;
 }
@@ -1573,6 +1582,8 @@ function entryOf(
     seen === 0 ? `session.message#${digest}` : `session.message#${digest}#${seen + 1}`;
   state.timestamps.set(entryId, readTimestamp(message));
   state.sourceIndexes.set(entryId, state.messageIndex);
+  const thinkingBlocks = extractCanonicalThinkingBlocks(message);
+  if (thinkingBlocks !== undefined) state.assistantThinking.set(entryId, thinkingBlocks);
   // The canonical message is a persisted JSON shape; the projection only
   // decodes it locally (this synthesized commit is never stored), so the
   // backend's strict JSON narrowing is satisfied by construction.
@@ -1676,17 +1687,61 @@ function readTimestamp(message: unknown): number | undefined {
   return typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : undefined;
 }
 
+function extractCanonicalThinkingBlocks(
+  message: CanonicalHistoryMessage,
+): readonly ContextWireRecordThinking[] | undefined {
+  if (typeof message !== 'object' || message === null) return undefined;
+  if (Reflect.get(message, 'role') !== 'assistant') return undefined;
+  const content = Reflect.get(message, 'content');
+  if (!Array.isArray(content)) return undefined;
+  const srcApi = Reflect.get(message, 'api');
+  const srcProvider = Reflect.get(message, 'provider');
+  const srcModel = Reflect.get(message, 'model');
+  const provenance = {
+    ...(typeof srcApi === 'string' && srcApi.length > 0 ? { sourceApi: srcApi } : {}),
+    ...(typeof srcProvider === 'string' && srcProvider.length > 0
+      ? { sourceProvider: srcProvider }
+      : {}),
+    ...(typeof srcModel === 'string' && srcModel.length > 0 ? { sourceModel: srcModel } : {}),
+  };
+  const blocks: ContextWireRecordThinking[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue;
+    if (Reflect.get(block, 'type') !== 'thinking') continue;
+    const thinking = Reflect.get(block, 'thinking');
+    if (typeof thinking !== 'string') continue;
+    const thinkingSignature = Reflect.get(block, 'thinkingSignature');
+    const redacted = Reflect.get(block, 'redacted');
+    if (
+      thinking.length === 0 &&
+      redacted !== true &&
+      typeof thinkingSignature !== 'string'
+    ) {
+      continue;
+    }
+    blocks.push({
+      thinking,
+      ...(typeof thinkingSignature === 'string' ? { thinkingSignature } : {}),
+      ...(redacted === true ? { redacted: true } : {}),
+      ...provenance,
+    });
+  }
+  return blocks.length > 0 ? blocks : undefined;
+}
+
 /** Maps the compiled wire records onto the runner's structural record port. */
 function mappedRecords(
   entries: readonly WireEntry[],
   timestamps: ReadonlyMap<string, number | undefined>,
   sourceIndexes: ReadonlyMap<string, number>,
+  assistantThinking: ReadonlyMap<string, readonly ContextWireRecordThinking[]>,
 ): ContextWireRecord[] {
   const records: ContextWireRecord[] = [];
   for (const entry of entries) {
     const text = recordText(entry.content);
     const timestamp = timestamps.get(entry.entryId);
-    const indexes = (entry.sourceEntryIds ?? [entry.entryId]).map((id) => sourceIndexes.get(id));
+    const entryIds = entry.sourceEntryIds ?? [entry.entryId];
+    const indexes = entryIds.map((id) => sourceIndexes.get(id));
     const stamp = {
       ...(timestamp === undefined ? {} : { timestamp }),
       ...(indexes.every((index) => index !== undefined)
@@ -1711,6 +1766,7 @@ function mappedRecords(
     }
     const role = entry.role ?? 'user';
     if (role === 'assistant') {
+      const thinkingBlocks = entryIds.flatMap((id) => assistantThinking.get(id) ?? []);
       const toolCalls = (Array.isArray(entry.content) ? entry.content : [])
         .filter((block) => block.type === 'toolCall')
         .map((block) => ({
@@ -1721,6 +1777,7 @@ function mappedRecords(
       records.push({
         role: 'assistant',
         text,
+        ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
         ...stamp,
       });

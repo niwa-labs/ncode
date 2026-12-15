@@ -43,6 +43,7 @@ export interface TuiInputFlowOptions {
   readonly commandFlow: TuiCommandFlow;
   readonly permissionModeFlow: TuiPermissionModeFlow;
   readonly planModeFlow?: TuiPlanModeFlow;
+  readonly openPresetPicker?: () => void | Promise<void>;
   readonly composerDraft: TuiComposerDraft;
   readonly liveRunId: () => string | undefined;
   readonly hasWaitingMessage: () => boolean;
@@ -467,6 +468,10 @@ export class TuiInputFlow {
     }
     if (keyAction === 'cycle-permission') {
       void this.options.permissionModeFlow.cycle();
+      return { consume: true };
+    }
+    if (keyAction === 'open-preset-picker') {
+      void this.options.openPresetPicker?.();
       return { consume: true };
     }
     if (keyAction === 'toggle-plan') {

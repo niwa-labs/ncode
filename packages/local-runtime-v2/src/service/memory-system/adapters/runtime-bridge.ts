@@ -48,14 +48,23 @@ export function createMemoryAgentExtension(
     return created;
   };
 
+  const isNonStandardContextMode = (context: ModelContextAssemblyCtx): boolean => {
+    const mode = context.agentConfig.rootContextMode;
+    return typeof mode === 'string' && mode !== 'standard';
+  };
+
   return {
     id: 'memory-v2',
     description: 'Turn-scoped Memory V2 summary injection and layered read tools.',
     init(api) {
       api.contributeSystemPrompt(async (context) =>
-        (await prepare(context)).developerBlocks.join('\n\n'),
+        isNonStandardContextMode(context)
+          ? undefined
+          : (await prepare(context)).developerBlocks.join('\n\n'),
       );
-      api.registerTool(async (context) => (await prepare(context)).tools.map(toRuntimeTool));
+      api.registerTool(async (context) =>
+        isNonStandardContextMode(context) ? [] : (await prepare(context)).tools.map(toRuntimeTool),
+      );
       api.on('turn_start', async (event) => {
         // best-effort：记忆链路的失败不得影响 Turn 执行（§5.10）。
         try {

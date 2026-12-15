@@ -278,3 +278,309 @@ it('keeps native section updates in chronological position and excludes them fro
   expect(messages[2]).toBe(update);
   expect(JSON.stringify(messages.filter((message) => message.role === 'user'))).not.toContain('memory');
 });
+
+describe('contextWire reasoning/thinking preservation audit', () => {
+  it('hydrates explicit thinkingBlocks ahead of text and toolCalls with signature metadata', () => {
+    const messages = contextWireMessages(
+      {
+        totalBytes: 128,
+        records: [
+          {
+            role: 'assistant',
+            text: 'Checking file',
+            thinkingBlocks: [
+              { thinking: 'Need to inspect parser', thinkingSignature: 'sig-abc' },
+            ],
+            toolCalls: [{ id: 'tc_1', name: 'read', arguments: '{"path":"a.ts"}' }],
+            timestamp: 10,
+          },
+        ],
+      },
+      model,
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.role).toBe('assistant');
+    expect(messages[0]!.content).toEqual([
+      { type: 'thinking', thinking: 'Need to inspect parser', thinkingSignature: 'sig-abc' },
+      { type: 'text', text: 'Checking file' },
+      { type: 'toolCall', id: 'tc_1', name: 'read', arguments: { path: 'a.ts' } },
+    ]);
+  });
+
+  it('preserves signed canonical thinking blocks for prefix-bound models without altering non-prefix-bound models', () => {
+    const prefixBoundModel = {
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      id: 'claude-sonnet-4-6',
+      thinkingPrefixBinding: true,
+    } as unknown as Model<Api>;
+
+    const transcript: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'Fix bug' }], timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Step-by-step analysis', thinkingSignature: 'sig-xyz' },
+          { type: 'text', text: 'Inspecting now' },
+        ],
+        api: 'anthropic-messages',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: 2,
+      } as unknown as AgentMessage,
+    ];
+
+    const wireReq: ContextWireRequest = {
+      totalBytes: 64,
+      records: [
+        { role: 'user', text: 'Fix bug', sourceIndexes: [0], timestamp: 1 },
+        { role: 'assistant', text: 'Inspecting now', sourceIndexes: [1], timestamp: 2 },
+      ],
+    };
+
+    // Prefix-bound model retains signed canonical thinking block.
+    const hydratedPrefixBound = contextWireRequestMessages(transcript, wireReq, prefixBoundModel);
+    expect(hydratedPrefixBound[1]!.content).toEqual([
+      { type: 'thinking', thinking: 'Step-by-step analysis', thinkingSignature: 'sig-xyz' },
+      { type: 'text', text: 'Inspecting now' },
+    ]);
+
+    // Non-prefix-bound, non-reasoning model keeps exact baseline projection.
+    const hydratedPlain = contextWireRequestMessages(transcript, wireReq, model);
+    expect(hydratedPlain[1]!.content).toEqual([{ type: 'text', text: 'Inspecting now' }]);
+
+    // Anthropic-Messages interleaved-thinking model (e.g. MiniMax-M4) retains same-model thinking blocks
+    // and skips foreign-model thinking blocks on model switch.
+    const minimaxModel = {
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      id: 'MiniMax-M4',
+      reasoning: true,
+    } as unknown as Model<Api>;
+    const minimaxTranscript: AgentMessage[] = [
+      transcript[0]!,
+      {
+        ...transcript[1]!,
+        provider: 'minimax',
+        model: 'MiniMax-M4',
+      } as unknown as AgentMessage,
+    ];
+    const hydratedMiniMax = contextWireRequestMessages(minimaxTranscript, wireReq, minimaxModel);
+    expect(hydratedMiniMax[1]!.content).toEqual([
+      { type: 'thinking', thinking: 'Step-by-step analysis', thinkingSignature: 'sig-xyz' },
+      { type: 'text', text: 'Inspecting now' },
+    ]);
+    // Foreign assistant turn (claude) must NOT leak thinking blocks into MiniMax-M4 request.
+    const hydratedCrossModel = contextWireRequestMessages(transcript, wireReq, minimaxModel);
+    expect(hydratedCrossModel[1]!.content).toEqual([{ type: 'text', text: 'Inspecting now' }]);
+  });
+
+  it('skips canonical thinking blocks when source api differs from active model api on same provider/model', () => {
+    const minimaxAnthropicModel = {
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      id: 'MiniMax-M4',
+      reasoning: true,
+    } as unknown as Model<Api>;
+
+    const transcript: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'Inspect' }], timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Reasoning over OpenAI API', thinkingSignature: 'sig-oai' },
+          { type: 'text', text: 'Done' },
+        ],
+        api: 'openai-completions',
+        provider: 'minimax',
+        model: 'MiniMax-M4',
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: 2,
+      } as unknown as AgentMessage,
+    ];
+
+    const wireReq: ContextWireRequest = {
+      totalBytes: 64,
+      records: [
+        { role: 'user', text: 'Inspect', sourceIndexes: [0], timestamp: 1 },
+        { role: 'assistant', text: 'Done', sourceIndexes: [1], timestamp: 2 },
+      ],
+    };
+
+    const hydrated = contextWireRequestMessages(transcript, wireReq, minimaxAnthropicModel);
+    expect(hydrated[1]!.content).toEqual([{ type: 'text', text: 'Done' }]);
+  });
+
+  it('skips empty unsigned non-redacted thinking blocks while retaining signed, redacted, and non-empty blocks', () => {
+    const minimaxModel = {
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      id: 'MiniMax-M4',
+      reasoning: true,
+    } as unknown as Model<Api>;
+
+    const transcript: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'Analyze' }], timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '' },
+          { type: 'thinking', thinking: '', redacted: false },
+          { type: 'thinking', thinking: '', redacted: true },
+          { type: 'thinking', thinking: '', thinkingSignature: 'sig-empty' },
+          { type: 'thinking', thinking: 'Actual reasoning' },
+          { type: 'text', text: 'Summary' },
+        ],
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M4',
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: 2,
+      } as unknown as AgentMessage,
+    ];
+
+    const wireReq: ContextWireRequest = {
+      totalBytes: 64,
+      records: [
+        { role: 'user', text: 'Analyze', sourceIndexes: [0], timestamp: 1 },
+        { role: 'assistant', text: 'Summary', sourceIndexes: [1], timestamp: 2 },
+      ],
+    };
+
+    const hydrated = contextWireRequestMessages(transcript, wireReq, minimaxModel);
+    expect(hydrated[1]!.content).toEqual([
+      { type: 'thinking', thinking: '', redacted: true },
+      { type: 'thinking', thinking: '', thinkingSignature: 'sig-empty' },
+      { type: 'thinking', thinking: 'Actual reasoning' },
+      { type: 'text', text: 'Summary' },
+    ]);
+  });
+
+  it('preserves record-embedded thinkingBlocks with matching provenance even when transcript indices shift from request-only messages, and strips them for non-reasoning or mismatched models', () => {
+    const minimaxModel = {
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      id: 'MiniMax-M4',
+      reasoning: true,
+    } as unknown as Model<Api>;
+
+    // Simulate request-only beforeLlmCall injection shifting canonical indices by +1!
+    const shiftedTranscript: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: '<request-only-tool-catalog>' }], timestamp: 0 },
+      { role: 'user', content: [{ type: 'text', text: 'Read file' }], timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Checking file first', thinkingSignature: 'sig-shift-1' },
+          { type: 'toolCall', id: 'tc_shift_1', name: 'read', arguments: { path: 'a.txt' } },
+        ],
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'MiniMax-M4',
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse',
+        timestamp: 2,
+      } as unknown as AgentMessage,
+    ];
+
+    // 1) Content-addressed record-embedded thinkingBlocks survive shifted sourceIndexes verbatim.
+    const wireReqEmbedded: ContextWireRequest = {
+      totalBytes: 64,
+      records: [
+        { role: 'user', text: 'Read file', sourceIndexes: [0], timestamp: 1 },
+        {
+          role: 'assistant',
+          text: '',
+          thinkingBlocks: [
+            {
+              thinking: 'Checking file first',
+              thinkingSignature: 'sig-shift-1',
+              sourceApi: 'anthropic-messages',
+              sourceProvider: 'minimax',
+              sourceModel: 'MiniMax-M4',
+            },
+          ],
+          toolCalls: [{ id: 'tc_shift_1', name: 'read', arguments: '{"path":"a.txt"}' }],
+          sourceIndexes: [1], // Points to user message in shiftedTranscript!
+          timestamp: 2,
+        },
+      ],
+    };
+
+    const hydratedSameModel = contextWireRequestMessages(shiftedTranscript, wireReqEmbedded, minimaxModel);
+    expect(hydratedSameModel[1]!.content).toEqual([
+      { type: 'thinking', thinking: 'Checking file first', thinkingSignature: 'sig-shift-1' },
+      { type: 'toolCall', id: 'tc_shift_1', name: 'read', arguments: { path: 'a.txt' } },
+    ]);
+
+    // Non-reasoning model strips record-embedded thinkingBlocks cleanly.
+    const hydratedPlain = contextWireRequestMessages(shiftedTranscript, wireReqEmbedded, model);
+    expect(hydratedPlain[1]!.content).toEqual([
+      { type: 'toolCall', id: 'tc_shift_1', name: 'read', arguments: { path: 'a.txt' } },
+    ]);
+
+    // Different model on same API strips foreign-provenance thinkingBlocks.
+    const otherModel = {
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      id: 'MiniMax-M3.1-Flash',
+      reasoning: true,
+    } as unknown as Model<Api>;
+    const hydratedOtherModel = contextWireRequestMessages(shiftedTranscript, wireReqEmbedded, otherModel);
+    expect(hydratedOtherModel[1]!.content).toEqual([
+      { type: 'toolCall', id: 'tc_shift_1', name: 'read', arguments: { path: 'a.txt' } },
+    ]);
+
+    // 2) Fallback path without record-embedded thinkingBlocks still recovers via toolCallId match!
+    const wireReqFallback: ContextWireRequest = {
+      totalBytes: 64,
+      records: [
+        { role: 'user', text: 'Read file', sourceIndexes: [0], timestamp: 1 },
+        {
+          role: 'assistant',
+          text: '',
+          toolCalls: [{ id: 'tc_shift_1', name: 'read', arguments: '{"path":"a.txt"}' }],
+          sourceIndexes: [1], // Shifted!
+          timestamp: 2,
+        },
+      ],
+    };
+    const hydratedFallback = contextWireRequestMessages(shiftedTranscript, wireReqFallback, minimaxModel);
+    expect(hydratedFallback[1]!.content).toEqual([
+      { type: 'thinking', thinking: 'Checking file first', thinkingSignature: 'sig-shift-1' },
+      { type: 'toolCall', id: 'tc_shift_1', name: 'read', arguments: { path: 'a.txt' } },
+    ]);
+  });
+});

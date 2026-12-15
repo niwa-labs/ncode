@@ -122,10 +122,18 @@ export interface OpenToolRoundTail {
   readonly unclosed: readonly { readonly callId: string; readonly toolName: string }[];
 }
 
-export function openToolRoundTail(
+export interface LocatedOpenToolRound extends OpenToolRoundTail {
+  /** Index of the owning assistant envelope in `active`. */
+  readonly assistantIndex: number;
+  readonly assistantEnvelope: CanonicalHistoryEnvelope;
+  /** Every accepted toolCall block in the owning assistant message, in exact order. */
+  readonly calls: readonly { readonly callId: string; readonly toolName: string }[];
+}
+
+export function locateOpenToolRound(
   active: readonly CanonicalHistoryEnvelope[],
   ownerTurnId?: string,
-): OpenToolRoundTail | undefined {
+): LocatedOpenToolRound | undefined {
   const seenResults = new Set<string>();
   let index = active.length;
   while (index > 0) {
@@ -142,11 +150,27 @@ export function openToolRoundTail(
       const calls = acceptedToolCalls(message['content']);
       if (calls.length === 0) return undefined;
       const unclosed = calls.filter((call) => !seenResults.has(call.callId));
-      return unclosed.length > 0 ? { turnId: envelope.turn_id, unclosed } : undefined;
+      return unclosed.length > 0
+        ? {
+            turnId: envelope.turn_id,
+            assistantIndex: index - 1,
+            assistantEnvelope: envelope,
+            calls,
+            unclosed,
+          }
+        : undefined;
     }
     return undefined;
   }
   return undefined;
+}
+
+export function openToolRoundTail(
+  active: readonly CanonicalHistoryEnvelope[],
+  ownerTurnId?: string,
+): OpenToolRoundTail | undefined {
+  const located = locateOpenToolRound(active, ownerTurnId);
+  return located ? { turnId: located.turnId, unclosed: located.unclosed } : undefined;
 }
 
 /**

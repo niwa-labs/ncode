@@ -39,13 +39,22 @@ import {
 } from '@mavis/agent-core/pi-turn-runner';
 import { createLogger } from '@mavis/logging';
 import { type RuntimeTool, type ToolExecutionContext } from '@mavis/agent-core/tools';
-import { readTrustedAgentCoordination } from '../assembly/local-turn-tool-catalog-source.js';
+import {
+  historyContainsForkBoilerplate,
+  isForkedTaskFirstTurn,
+  isForkedTaskSession,
+  textContainsForkBoilerplate,
+} from '@mavis/shared';
+import {
+  readAdvisorToolBinding,
+  readTrustedAgentCoordination,
+} from '../assembly/local-turn-tool-catalog-source.js';
 import { createHostSkillContractsDedupHook } from '../assembly/host-capability/skill-disclosure.js';
 import { restoreSkillPreloadReceiptsFromHistory } from '../assembly/skill-preload-receipts.js';
 import { buildCompletedTerminalStatusEvent } from '@mavis/agent-core/event-bridge';
 import type { SavedPtcScriptSink } from './ptc/saved-script-record.js';
 import type { PtcTurnObserver } from '../runner/ptc/ptc-observability.js';
-import { readAuthorizedTurnTools } from './ptc/catalog.js';
+import { isNativeTaskOutputTool, readAuthorizedTurnTools } from './ptc/catalog.js';
 import {
   createPtcTurnCompactionReminder,
   observePtcTurnAdmission,
@@ -71,6 +80,7 @@ import type {
   TurnOutputContract,
 } from '../preparation/contracts.js';
 import { coordinatorSteeringOptions, resolveTurnPrefix } from './turn-state-layer/turn-state.js';
+import { fingerprintTurnPrefix } from './turn-state-layer/active-turn-prefix-registry.js';
 import type { SessionContext } from '../../contracts/session.js';
 import type {
   AgentHostSavedPtcScript,
@@ -106,12 +116,13 @@ import type {
   PreparedSteeringUserMessage,
 } from './contracts.js';
 import {
+  filterToolsForContextMode,
   joinUserPrompt,
-  isLightweightRootSession,
   readPreparedSystemPrompt,
   readPreparedSystemPromptSections,
   renderAgentRuntimeReminders,
   resolveProviderContextMode,
+  rootSessionContextMode,
   sentSystemPrompt,
   turnUserPromptPrefix,
 } from './prompt.js';
@@ -308,6 +319,7 @@ export class LocalRuntimeTurnExecutor<
       );
       throw error;
     } finally {
+      this.options.activeTurnPrefixes?.unregister(input.lease.sessionId, input.lease.turnId);
       await cleanupPluginHookTranscriptBestEffort(unboundPluginHookTranscriptCleanup);
       this.pluginHooks.coordinator.resumeIdleCountdown(input.lease.sessionId);
     }
@@ -450,9 +462,11 @@ export class LocalRuntimeTurnExecutor<
     outputContract: TurnOutputContract | undefined,
   ): Promise<SettledRuntimeTurn<TContext>> {
     const runtimeStartedAtMs = performance.now();
+    const cacheBreakTelemetry = this.options.isCacheBreakTelemetryEnabled?.(input.lease.sessionId);
     const llmObservation = createTurnLlmCallObservation({
       sessionId: input.lease.sessionId,
       turnId: input.lease.turnId,
+      ...(cacheBreakTelemetry !== undefined ? { cacheBreakTelemetry } : {}),
     });
     input.control.setComputerUseAvailable?.(
       readAuthorizedTurnTools(prepared.tools).some((tool) => tool.def.name.startsWith('computer_')),
@@ -508,14 +522,8 @@ export class LocalRuntimeTurnExecutor<
         workspaceDir: input.session.workspaceDir,
         ...(evalSessionFields ? { evalSessionFields } : {}),
         systemPrompt: prepared.systemPrompt,
-        systemPromptSections: readPreparedSystemPromptSections(
-          input.preparation.agentConfig,
-          input.assembly.systemPromptPrefix,
-          prepared.systemPrompt,
-        ),
-        promptMetadata: (
-          input.preparation.agentConfig as { prompt_metadata?: Readonly<Record<string, unknown>> }
-        ).prompt_metadata,
+        systemPromptSections: prepared.systemPromptSections,
+        promptMetadata: prepared.promptMetadata,
         userMessage: prepared.userMessage,
         replyOrigin: replies?.current,
         ...(prepared.beforeUserMessages.length > 0
@@ -766,7 +774,15 @@ export class LocalRuntimeTurnExecutor<
   ): Promise<PreparedRunnerInput<TContext>> {
     const llm = toRunnerLlmConfig(input.preparation.llm);
     const baseSystemPrompt = readPreparedSystemPrompt(input.preparation.agentConfig);
-    const lightweightMode = isLightweightRootSession(input.session);
+    const contextMode = rootSessionContextMode(input.session);
+    const lightweightMode = contextMode === 'lightweight';
+    const leanCodingMode = contextMode === 'mini' || contextMode === 'coder';
+    const advisorToolActive = Boolean(
+      readAdvisorToolBinding(input.preparation.advisor ?? input.preparation.agentConfig.advisor),
+    );
+    const ptcActive =
+      input.preparation.agentConfig.ptc_enabled === true || input.session.toolCallMode === 'ptc';
+    const toolFilterOptions = { advisorActive: advisorToolActive, ptcActive };
     const preparedExecution = await this.options.executionPreparation.prepare({
       execution: input,
       eventWriter,
@@ -776,12 +792,27 @@ export class LocalRuntimeTurnExecutor<
     const terminalTaskOutputReadIds = new Set<string>();
     const savedPtcScripts: SavedPtcScriptSink = new Map();
     const toolResolution = preparedExecution.toolResolution;
-    const admittedTools = applyProcessLocalToolResultPolicy(
+    const rawAdmittedTools = applyProcessLocalToolResultPolicy(
       validateRoutedTurnTools(input.assembly.tools),
       this.options.cliProductPolicy === true,
     );
-    const ptc = preparePtcExecution(input.assembly.tools, admittedTools, this.options, input);
-    const canConsumeNativeTaskOutput = ptc.canConsumeNativeTaskOutput;
+    const admittedTools = filterToolsForContextMode(
+      contextMode,
+      rawAdmittedTools,
+      toolFilterOptions,
+    );
+    const ptc = preparePtcExecution(
+      admittedTools.some((tool) => tool.def.name === 'run_code') ? input.assembly.tools : [],
+      admittedTools,
+      this.options,
+      input,
+    );
+    const filteredPtcTools = ptc.ptcTools
+      ? filterToolsForContextMode(contextMode, ptc.ptcTools, toolFilterOptions)
+      : undefined;
+    const canConsumeNativeTaskOutput = (filteredPtcTools ?? admittedTools).some(
+      isNativeTaskOutputTool,
+    );
     const preparedStandardTools = this.prepareBashTools(
       admittedTools,
       canConsumeNativeTaskOutput,
@@ -798,10 +829,10 @@ export class LocalRuntimeTurnExecutor<
         : {}),
     };
     const standardTools = withCheckpointPolicy(preparedStandardTools, checkpointPolicyOptions);
-    const preparedPtcTools = ptc.ptcTools
+    const preparedPtcTools = filteredPtcTools
       ? withCheckpointPolicy(
           this.prepareBashTools(
-            ptc.ptcTools,
+            filteredPtcTools,
             canConsumeNativeTaskOutput,
             this.options.nativeDelete?.() === true,
             input.preparation.agentShell,
@@ -809,6 +840,11 @@ export class LocalRuntimeTurnExecutor<
           checkpointPolicyOptions,
         )
       : undefined;
+    const isForkChild = isForkedTaskSession(input.session);
+    const rawHistory = providerHistory(input);
+    const forkBoilerplateInHistory =
+      historyContainsForkBoilerplate(rawHistory) ||
+      textContainsForkBoilerplate(preparedExecution.promptText ?? input.canonicalUserInput.text);
     const toolContext = {
       ...toolResolution.context,
       ...pluginToolContext(input, this.pluginHooks.coordinator),
@@ -818,30 +854,96 @@ export class LocalRuntimeTurnExecutor<
       allowBashAutoPromotion: canConsumeNativeTaskOutput,
       canConsumeBackgroundBashOutput: canConsumeNativeTaskOutput,
       canConsumeBackgroundTaskOutput: canConsumeNativeTaskOutput,
+      ...(isForkChild ? { isForkChild: true } : {}),
+      ...(forkBoilerplateInHistory ? { forkBoilerplateInHistory: true } : {}),
       ...ptc.context,
     } as TContext;
     const caller = preparedExecution.caller;
-    const providerContext = resolveProviderContextMode(input.session, {
-      ...sentSystemPrompt(
-        input.preparation.agentConfig,
-        input.assembly.systemPromptPrefix,
-        baseSystemPrompt,
-      ),
-      tools: standardTools,
-    });
+    const providerContext = resolveProviderContextMode(
+      input.session,
+      {
+        ...sentSystemPrompt(
+          input.preparation.agentConfig,
+          input.assembly.systemPromptPrefix,
+          baseSystemPrompt,
+        ),
+        tools: standardTools,
+      },
+      'turn',
+      {
+        agentConfig: input.preparation.agentConfig,
+        systemPromptPrefix: input.assembly.systemPromptPrefix,
+        advisorActive: advisorToolActive,
+        ptcActive,
+      },
+    );
     const genuineUserQueryText = resolveCoordinatorGenuineUserQueryText(
       input,
       preparedExecution.genuineUserQueryText ?? input.request.genuineUserQueryText,
     );
     // A coordinator's main conversation (spec 8, 9): a frozen prefix and a delta block.
-    const { systemPrompt, tools, contextUsagePromptRanges, deltaBlocks } = await resolveTurnPrefix(
+    // A forked task child pins its parent's exact rendered prefix from `activeTurnPrefixes`.
+    const {
+      systemPrompt,
+      tools,
+      contextUsagePromptRanges,
+      deltaBlocks,
+      pinnedParentPrefix,
+    } = await resolveTurnPrefix(
       input,
       this.options,
       providerContext,
       genuineUserQueryText,
     );
+    const systemPromptSections = pinnedParentPrefix
+      ? pinnedParentPrefix.systemPromptSections
+      : readPreparedSystemPromptSections(
+          input.preparation.agentConfig,
+          input.assembly.systemPromptPrefix,
+          systemPrompt,
+        );
+    const promptMetadata = pinnedParentPrefix
+      ? pinnedParentPrefix.promptMetadata
+      : (
+          input.preparation.agentConfig as {
+            prompt_metadata?: Readonly<Record<string, unknown>>;
+          }
+        ).prompt_metadata;
+    if (!isForkChild && this.options.activeTurnPrefixes) {
+      const toolDefs = tools.map((tool) => tool.def);
+      const agentModel = input.preparation.agentConfig.model as
+        | {
+            readonly thinking_effort?: string;
+            readonly capabilities?: { readonly selected_thinking_effort?: string };
+          }
+        | undefined;
+      const parentThinkingEffort =
+        agentModel?.thinking_effort ?? agentModel?.capabilities?.selected_thinking_effort;
+      this.options.activeTurnPrefixes.register({
+        sessionId: input.lease.sessionId,
+        turnId: input.lease.turnId,
+        systemPrompt,
+        ...(systemPromptSections ? { systemPromptSections } : {}),
+        ...(promptMetadata ? { promptMetadata } : {}),
+        ...(contextUsagePromptRanges ? { contextUsagePromptRanges } : {}),
+        toolDefs,
+        llm: {
+          provider: llm.model.provider,
+          modelId: llm.model.id,
+          ...(llm.thinkingLevel ? { thinkingLevel: llm.thinkingLevel } : {}),
+          ...(typeof parentThinkingEffort === 'string' && parentThinkingEffort.trim().length > 0
+            ? { thinkingEffort: parentThinkingEffort.trim() }
+            : {}),
+        },
+        ...(input.session.toolCallMode ? { toolCallMode: input.session.toolCallMode } : {}),
+        fingerprint: fingerprintTurnPrefix(systemPrompt, toolDefs),
+      });
+    }
     const ptcObservation = { ...this.options, prefixBaselines: this.ptcPrefixBaselines };
-    observePtcTurnAdmission(input, ptc, ptcObservation, { systemPrompt, tools });
+    observePtcTurnAdmission(input, { ptcTools: filteredPtcTools }, ptcObservation, {
+      systemPrompt,
+      tools,
+    });
     observePromptSectionChange(
       {
         sessionId: input.lease.sessionId,
@@ -853,10 +955,49 @@ export class LocalRuntimeTurnExecutor<
     );
     input.onContextUsagePromptRangesResolved?.(contextUsagePromptRanges);
     const history = piCompatibleTurnHistory(
-      providerHistory(input),
+      rawHistory,
       this.options.piCompatibleHistorySnapshots === true,
     );
+    const isForkedChildFirstTurn = isForkedTaskFirstTurn(
+      input.session,
+      input.request.executionMode,
+      history,
+    );
+    if (isForkedChildFirstTurn && pinnedParentPrefix) {
+      const childFingerprint = fingerprintTurnPrefix(
+        systemPrompt,
+        tools.map((tool) => tool.def),
+      );
+      try {
+        this.options.logger?.info?.(
+          {
+            event: 'forked_task_prefix_parity',
+            session_id: input.lease.sessionId,
+            turn_id: input.lease.turnId,
+            parent_session_id: pinnedParentPrefix.sessionId,
+            parent_turn_id: pinnedParentPrefix.turnId,
+            parent_system_prompt_sha: pinnedParentPrefix.fingerprint.systemPrompt,
+            child_system_prompt_sha: childFingerprint.systemPrompt,
+            parent_tools_sha: pinnedParentPrefix.fingerprint.tools,
+            child_tools_sha: childFingerprint.tools,
+            system_prompt_match:
+              childFingerprint.systemPrompt === pinnedParentPrefix.fingerprint.systemPrompt,
+            tools_match: childFingerprint.tools === pinnedParentPrefix.fingerprint.tools,
+            model_match:
+              llm.model.provider === pinnedParentPrefix.llm.provider &&
+              llm.model.id === pinnedParentPrefix.llm.modelId,
+            thinking_level_match:
+              (llm.thinkingLevel ?? undefined) === (pinnedParentPrefix.llm.thinkingLevel ?? undefined),
+          },
+          '[local-runtime-v2] forked task Turn 1 prefix parity',
+        );
+      } catch {
+        // Diagnostics must not affect the Turn.
+      }
+    }
     const emitStaticFirstMessage =
+      !isForkedChildFirstTurn &&
+      !leanCodingMode &&
       Boolean(preparedExecution.staticReminderBlock) &&
       this.options.useStaticFirstMessage !== false &&
       history.length === 0 &&
@@ -865,11 +1006,14 @@ export class LocalRuntimeTurnExecutor<
       emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [toPiUserMessage({ text: preparedExecution.staticReminderBlock })]
         : [];
-    const effectiveReminderBlocks =
-      !emitStaticFirstMessage && preparedExecution.staticReminderBlock
+    const effectiveReminderBlocks = leanCodingMode
+      ? preparedExecution.reminderBlocks
+      : !emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
         : preparedExecution.reminderBlocks;
-    const userPromptPrefix = turnUserPromptPrefix(input, effectiveReminderBlocks);
+    const userPromptPrefix = isForkedChildFirstTurn
+      ? ''
+      : turnUserPromptPrefix(input, effectiveReminderBlocks, { finalTools: tools });
     // A round may only be marked announced once its block really reached this
     // Turn's user message, so an unplaced block yields no confirmation candidates.
     const resumedTaskReminderIds = userPromptPrefix.includes(RESUMED_TASKS_REMINDER_TAG)
@@ -896,7 +1040,7 @@ export class LocalRuntimeTurnExecutor<
     }
     this.options.contextWire?.seed({
       sessionId: input.lease.sessionId,
-      messages: providerHistory(input) as readonly CanonicalHistoryMessage[],
+      messages: rawHistory as readonly CanonicalHistoryMessage[],
       ...turnWireModelContext(
         input.preparation.llm.model,
         input.preparation.llm.thinkingLevel,
@@ -932,41 +1076,54 @@ export class LocalRuntimeTurnExecutor<
       eventWriter,
     });
     const suppressExecutionReminders =
+      isForkedChildFirstTurn ||
+      contextMode === 'mini' ||
       this.options.suppressExecutionReminders?.(input.session, input.preparation.agentConfig) ===
-      true;
-    const reminders = await prepareTurnReminders({
-      options: this.options,
-      background: {
-        hookInput: initialHookInput,
-        loadFacts: preparedExecution.loadBackgroundReminder,
-        hasSuccessfulTaskOutputRead: () => readTaskOutputTaskIds.size > 0,
-        readTaskIds: () => terminalTaskOutputReadIds,
-      },
-      lightweightMode,
-      suppressed: suppressExecutionReminders,
-      executionDeadlineAtMs: input.request.executionDeadlineAtMs,
-    });
+        true;
+    const reminders = isForkedChildFirstTurn
+      ? { beforeUserMessages: [], hooks: [] }
+      : await prepareTurnReminders({
+          options: this.options,
+          background: {
+            hookInput: initialHookInput,
+            loadFacts: preparedExecution.loadBackgroundReminder,
+            hasSuccessfulTaskOutputRead: () => readTaskOutputTaskIds.size > 0,
+            readTaskIds: () => terminalTaskOutputReadIds,
+          },
+          lightweightMode,
+          contextMode,
+          suppressed: suppressExecutionReminders,
+          executionDeadlineAtMs: input.request.executionDeadlineAtMs,
+        });
     // Request-only; its initial-phase hook runs after every placing reminder (see
     // ToolSearchContextHooks); the shared-prefix checkpoint repeats it
-    // (`projectTurnRequestContext`). Lightweight: no tools, no catalog.
-    const toolSearchContext = toolSearchContextHooks(
-      createToolSearchContextHook({
-        tools: lightweightMode ? [] : input.assembly.tools,
-        sessionId: input.lease.sessionId,
-        logger: this.options.logger,
-        canAppend: this.options.canAppendExecutionBudgetReminder,
-      }),
-    );
+    // (`projectTurnRequestContext`). Non-standard modes emit no MCP/deferred catalog.
+    const toolSearchContext = isForkedChildFirstTurn
+      ? undefined
+      : toolSearchContextHooks(
+          createToolSearchContextHook({
+            tools: contextMode === 'standard' ? input.assembly.tools : [],
+            sessionId: input.lease.sessionId,
+            logger: this.options.logger,
+            canAppend: this.options.canAppendExecutionBudgetReminder,
+          }),
+        );
     const { beforeLlmCallHooks, productResponseHooks } = await this.resolveBeforeLlmCallHooks(
       input,
       // Tool Search's iteration hook only rewrites the request and goes first.
-      [
-        toolSearchContext.iteration,
-        createSkillCatalogContextHook({ sessionId: input.lease.sessionId }),
-        ...reminders.hooks,
-      ],
+      isForkedChildFirstTurn
+        ? []
+        : [
+            toolSearchContext!.iteration,
+            ...(contextMode === 'standard'
+              ? [createSkillCatalogContextHook({ sessionId: input.lease.sessionId })]
+              : []),
+            ...reminders.hooks,
+          ],
       suppressExecutionReminders,
-      toolSearchContext.initial,
+      toolSearchContext?.initial,
+      isForkedChildFirstTurn || leanCodingMode,
+      tools,
     );
     validateResolvedInput({
       input,
@@ -980,6 +1137,8 @@ export class LocalRuntimeTurnExecutor<
     return {
       llm,
       systemPrompt,
+      ...(systemPromptSections ? { systemPromptSections } : {}),
+      ...(promptMetadata ? { promptMetadata } : {}),
       userMessage,
       history,
       ...(contextWireProjection ? { contextWire: contextWireProjection } : {}),
@@ -996,10 +1155,13 @@ export class LocalRuntimeTurnExecutor<
       toolContext,
       beforeLlmCallHooks,
       // The windows and notices the Turn planned take effect once a request is answered.
-      afterLlmCallHooks: [
-        createToolSearchResponseHook({ sessionId: input.lease.sessionId }),
-        createSkillCatalogResponseHook({ sessionId: input.lease.sessionId }),
-      ],
+      afterLlmCallHooks:
+        contextMode === 'standard'
+          ? [
+              createToolSearchResponseHook({ sessionId: input.lease.sessionId }),
+              createSkillCatalogResponseHook({ sessionId: input.lease.sessionId }),
+            ]
+          : [],
       productResponseHooks,
       caller,
       ...agentKindField(preparedExecution.agentKind),
@@ -1044,6 +1206,8 @@ export class LocalRuntimeTurnExecutor<
     afterCompactionHooks: readonly PiBeforeLlmCallHook[],
     suppressExecutionReminders: boolean,
     lastHook: PiBeforeLlmCallHook | undefined,
+    suppressRequestOnlyReminders = false,
+    activeTools: readonly RuntimeTool[] = input.assembly.tools,
   ): Promise<{
     readonly beforeLlmCallHooks: readonly PiBeforeLlmCallHook[];
     readonly productResponseHooks: readonly PiAfterLlmCallHook[];
@@ -1057,8 +1221,10 @@ export class LocalRuntimeTurnExecutor<
       this.options,
       productRequestTurn(input, isWorkClosed),
     );
-    const ptcCompactionReminder = createPtcTurnCompactionReminder(input, this.options);
-    const hasCuScreenshotTool = input.assembly.tools.some(
+    const ptcCompactionReminder = activeTools.some((tool) => tool.def.name === 'run_code')
+      ? createPtcTurnCompactionReminder(input, this.options)
+      : undefined;
+    const hasCuScreenshotTool = activeTools.some(
       (tool) =>
         tool.def.name === 'desktop_screenshot' ||
         tool.def.name === 'desktop_screenshot_region' ||
@@ -1082,7 +1248,8 @@ export class LocalRuntimeTurnExecutor<
       ...(suppressExecutionReminders ? [] : (this.options.genericExecutionReminderHooks ?? [])),
       ...(ptcCompactionReminder ? [ptcCompactionReminder.afterCompaction] : []),
       ...product.beforeLlmCall,
-      ...(input.assembly.reminders.some(({ reminder }) => reminder.requestOnly)
+      ...(!suppressRequestOnlyReminders &&
+      input.assembly.reminders.some(({ reminder }) => reminder.requestOnly)
         ? [
             createRequestOnlyReminderHook(
               renderAgentRuntimeReminders(
@@ -1166,6 +1333,8 @@ export class LocalRuntimeTurnExecutor<
 interface PreparedRunnerInput<TContext extends ToolExecutionContext> {
   readonly llm: LLMModelConfig;
   readonly systemPrompt: string;
+  readonly systemPromptSections?: Readonly<Record<string, string>>;
+  readonly promptMetadata?: Readonly<Record<string, unknown>>;
   readonly userMessage: UserMessageInput;
   readonly history: PiAgentMessage[];
   /** Context-wire projection of this turn; absent keeps the legacy conversion. */

@@ -1,29 +1,29 @@
 import { resolve } from 'node:path';
 import { formatComponentVersions } from '../application/build-marker.js';
-import { Command, InvalidArgumentError, type Option } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import type { MavisRegion } from '@mavis/config';
 import { parsePluginSelector } from '@mavis/shared';
 import { TuiContributionRegistry } from '../contributions/index.js';
 import type { RawTuiExecOptions } from '../headless/invocation.js';
-import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
+import type { McodeContextMode, SessionContextStrategyPayload } from '@mavis/protocol/local';
 import {
+  addContextStrategyCliOptions,
   applyContextStrategyEnv,
   applyExecCliContract,
   applyExecReviewCliContract,
-  applyExtendedContextStrategyCliOptions,
   applyInteractiveCliContract,
   applyProfileCliOption,
   applyPtcCliOptions,
   buildContextStrategyPayloadFromCli,
-  CONTEXT_MODE_OPTION_DESCRIPTION,
   hasExtendedContextStrategyFields,
   inheritProfileOption,
   inheritPtcOption,
-  parseContextStrategyCliOption,
-  parseStagesCliOption,
+  mergeContextStrategyCliOptions,
+  parseContextMode,
   rejectUnsupportedProfileOption,
+  resolveCliTaskPreset,
   resolveInteractiveLaunchRequest,
-  STAGES_OPTION_DESCRIPTION,
+  TASK_PRESET_OPTION_DESCRIPTION,
   type ContextStrategyCliValue,
   type RawContextStrategyCliOptions,
   type RawTuiInteractiveOptions,
@@ -62,6 +62,13 @@ export interface TuiCliCommandContribution {
   readonly register: (program: Command, options: CreateTuiProgramOptions) => void;
 }
 
+export interface AcpLaunchOverrides {
+  readonly preset?: string;
+  readonly contextMode?: McodeContextMode;
+  readonly defaultModel?: string;
+  readonly defaultEffort?: string;
+}
+
 export interface CreateTuiProgramOptions {
   version: string;
   launchTui: (request: TuiInteractiveLaunchRequest) => Promise<void>;
@@ -81,6 +88,7 @@ export interface CreateTuiProgramOptions {
     contextStrategy?: ContextStrategyCliValue,
     stages?: StageTrackingCliValue,
     contextStrategyPayload?: SessionContextStrategyPayload,
+    acpLaunchOverrides?: AcpLaunchOverrides,
   ) => Promise<void>;
   runLogin: (
     region?: MavisRegion,
@@ -197,59 +205,17 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const exec = program.command('exec').description('Run one prompt without starting the TUI');
   applyExecCliContract(exec, { exposeAdvisor: options.exposeAdvisor }).action(
     (prompt: string | undefined, commandOptions: RawTuiExecOptions) => {
-      const rootOpts = program.opts<RawContextStrategyCliOptions>();
+      const rootOpts = program.opts<RawContextStrategyCliOptions & { readonly preset?: string }>();
       const ptc = inheritPtcOption(exec, commandOptions);
       const resolved = inheritSystemPromptOptions(exec, {
         ...commandOptions,
+        ...mergeContextStrategyCliOptions(commandOptions, rootOpts),
+        ...(commandOptions.preset === undefined && rootOpts.preset !== undefined
+          ? { preset: rootOpts.preset }
+          : {}),
         ...(ptc !== undefined ? { ptc } : {}),
         ...(commandOptions.profile === undefined && activeProfile !== undefined
           ? { profile: activeProfile }
-          : {}),
-        ...(commandOptions.contextMode === undefined && rootOpts.contextMode !== undefined
-          ? { contextMode: rootOpts.contextMode }
-          : {}),
-        ...(commandOptions.stages === undefined && rootOpts.stages !== undefined
-          ? { stages: rootOpts.stages }
-          : {}),
-        ...(commandOptions.compaction === undefined && rootOpts.compaction !== undefined
-          ? { compaction: rootOpts.compaction }
-          : {}),
-        ...(commandOptions.thinkerCompaction === undefined &&
-        rootOpts.thinkerCompaction !== undefined
-          ? { thinkerCompaction: rootOpts.thinkerCompaction }
-          : {}),
-        ...(commandOptions.thinkerModel === undefined && rootOpts.thinkerModel !== undefined
-          ? { thinkerModel: rootOpts.thinkerModel }
-          : {}),
-        ...(commandOptions.thinkerEffort === undefined && rootOpts.thinkerEffort !== undefined
-          ? { thinkerEffort: rootOpts.thinkerEffort }
-          : {}),
-        ...(commandOptions.thinkerAdvisor === undefined && rootOpts.thinkerAdvisor !== undefined
-          ? { thinkerAdvisor: rootOpts.thinkerAdvisor }
-          : {}),
-        ...(commandOptions.thinkerAdvisorEffort === undefined &&
-        rootOpts.thinkerAdvisorEffort !== undefined
-          ? { thinkerAdvisorEffort: rootOpts.thinkerAdvisorEffort }
-          : {}),
-        ...(commandOptions.advisor === undefined && rootOpts.advisor !== undefined
-          ? { advisor: rootOpts.advisor }
-          : {}),
-        ...(commandOptions.advisorMode === undefined && rootOpts.advisorMode !== undefined
-          ? { advisorMode: rootOpts.advisorMode }
-          : {}),
-        ...(commandOptions.advisorEffort === undefined && rootOpts.advisorEffort !== undefined
-          ? { advisorEffort: rootOpts.advisorEffort }
-          : {}),
-        ...(commandOptions.advisorSource === undefined && rootOpts.advisorSource !== undefined
-          ? { advisorSource: rootOpts.advisorSource }
-          : {}),
-        ...(commandOptions.advisorEverySteps === undefined &&
-        rootOpts.advisorEverySteps !== undefined
-          ? { advisorEverySteps: rootOpts.advisorEverySteps }
-          : {}),
-        ...(commandOptions.advisorCooldownSteps === undefined &&
-        rootOpts.advisorCooldownSteps !== undefined
-          ? { advisorCooldownSteps: rootOpts.advisorCooldownSteps }
           : {}),
       });
       return activeLane
@@ -272,10 +238,17 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const acp = applyProfileCliOption(
     applyPtcCliOptions(
       applySystemPromptCliOptions(
-        applyExtendedContextStrategyCliOptions(
+        addContextStrategyCliOptions(
           program
             .command('acp')
             .description('Run NCode as an Agent Client Protocol server over stdio')
+            .addOption(new Option('--preset <name>', TASK_PRESET_OPTION_DESCRIPTION))
+            .addOption(
+              new Option(
+                '--mode <mode>',
+                'Context mode: standard (default), coder, mini, or lightweight',
+              ).argParser(parseContextMode),
+            )
             .option(
               '--no-daemon',
               'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
@@ -287,13 +260,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             .option(
               '--session-mcp-only',
               'connect only the MCP servers the client passes to the session (implies --no-daemon)',
-            )
-            .option(
-              '--context-mode <strategy>',
-              CONTEXT_MODE_OPTION_DESCRIPTION,
-              parseContextStrategyCliOption,
-            )
-            .option('--stages <mode>', STAGES_OPTION_DESCRIPTION, parseStagesCliOption),
+            ),
           { includeAdvisor: true },
         ),
       ),
@@ -304,6 +271,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       (
         commandOptions: RawSystemPromptOptions &
           RawContextStrategyCliOptions & {
+            preset?: string;
+            mode?: McodeContextMode;
             profile?: string;
             daemon?: boolean;
             builtinTools?: boolean;
@@ -313,36 +282,66 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         command: Command,
       ) => {
         const runAcp = requireAcpRunner(options);
-        const rootOpts = program.opts<RawContextStrategyCliOptions>();
+        const rootOpts = program.opts<
+          RawContextStrategyCliOptions & { readonly preset?: string; readonly mode?: McodeContextMode }
+        >();
         const systemPromptOverrides = resolveSystemPromptOverrides(
           inheritSystemPromptOptions(command, commandOptions),
         );
-        const ptc = inheritPtcOption(command, commandOptions);
+        const rawPreset = commandOptions.preset ?? rootOpts.preset;
+        const resolvedPreset =
+          rawPreset !== undefined ? resolveCliTaskPreset(rawPreset) : undefined;
+        const explicitPtc = inheritPtcOption(command, commandOptions);
+        const ptc = explicitPtc !== undefined ? explicitPtc : resolvedPreset?.ptc;
+        const explicitMode = commandOptions.mode ?? rootOpts.mode;
+        const effectiveContextMode =
+          explicitMode ??
+          (resolvedPreset?.mode !== undefined && resolvedPreset.mode !== 'standard'
+            ? resolvedPreset.mode
+            : undefined);
         const profile = activeProfile ?? commandOptions.profile;
         const noDaemon = commandOptions.daemon === false;
         const noBuiltinTools = commandOptions.builtinTools === false;
         const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
+        const mergedStrategyBase = mergeContextStrategyCliOptions(commandOptions, rootOpts);
         const mergedStrategyOptions: RawContextStrategyCliOptions = {
-          contextMode: commandOptions.contextMode ?? rootOpts.contextMode,
-          stages: commandOptions.stages ?? rootOpts.stages,
-          compaction: commandOptions.compaction ?? rootOpts.compaction,
-          thinkerCompaction: commandOptions.thinkerCompaction ?? rootOpts.thinkerCompaction,
-          thinkerModel: commandOptions.thinkerModel ?? rootOpts.thinkerModel,
-          thinkerEffort: commandOptions.thinkerEffort ?? rootOpts.thinkerEffort,
-          thinkerAdvisor: commandOptions.thinkerAdvisor ?? rootOpts.thinkerAdvisor,
-          thinkerAdvisorEffort:
-            commandOptions.thinkerAdvisorEffort ?? rootOpts.thinkerAdvisorEffort,
-          advisor: commandOptions.advisor ?? rootOpts.advisor,
-          advisorMode: commandOptions.advisorMode ?? rootOpts.advisorMode,
-          advisorEffort: commandOptions.advisorEffort ?? rootOpts.advisorEffort,
-          advisorSource: commandOptions.advisorSource ?? rootOpts.advisorSource,
-          advisorEverySteps: commandOptions.advisorEverySteps ?? rootOpts.advisorEverySteps,
-          advisorCooldownSteps:
-            commandOptions.advisorCooldownSteps ?? rootOpts.advisorCooldownSteps,
+          ...mergedStrategyBase,
+          ...(mergedStrategyBase.advisor === undefined && resolvedPreset?.advisor !== undefined
+            ? { advisor: resolvedPreset.advisor }
+            : {}),
+          ...(mergedStrategyBase.advisorEffort === undefined &&
+          mergedStrategyBase.advisor === undefined &&
+          resolvedPreset?.advisorEffort !== undefined
+            ? { advisorEffort: resolvedPreset.advisorEffort }
+            : {}),
         };
-        const contextStrategy = mergedStrategyOptions.contextMode;
-        const stages = mergedStrategyOptions.stages;
         const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
+        const contextStrategy = contextStrategyPayload?.contextMode;
+        const stages = contextStrategyPayload?.stages;
+        const acpLaunchOverrides: AcpLaunchOverrides | undefined =
+          resolvedPreset !== undefined || effectiveContextMode !== undefined
+            ? {
+                ...(resolvedPreset !== undefined ? { preset: resolvedPreset.id } : {}),
+                ...(effectiveContextMode !== undefined ? { contextMode: effectiveContextMode } : {}),
+                ...(resolvedPreset?.model ? { defaultModel: resolvedPreset.model } : {}),
+                ...(resolvedPreset?.effort ? { defaultEffort: resolvedPreset.effort } : {}),
+              }
+            : undefined;
+        if (acpLaunchOverrides !== undefined) {
+          return runAcp(
+            activeLane,
+            systemPromptOverrides,
+            ptc,
+            profile,
+            noDaemon,
+            noBuiltinTools,
+            sessionMcpOnly,
+            contextStrategy,
+            stages,
+            contextStrategyPayload,
+            acpLaunchOverrides,
+          );
+        }
         if (hasExtendedContextStrategyFields(contextStrategyPayload)) {
           return runAcp(
             activeLane,

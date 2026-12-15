@@ -114,6 +114,19 @@ export function entryDraftSizeBytes(draft: SqliteZstdEntryDraft): number {
 	return Buffer.byteLength(JSON.stringify(draft), 'utf8');
 }
 
+/**
+ * Content-only serialized size used for idempotent replay conflict detection.
+ * Excludes mutable `parentId`, because a content-addressed full-state rollback
+ * (`adopt`) can legitimately re-emit an already-committed `entryId` with a newer
+ * `parentId` while carrying identical payload bytes.
+ */
+function entryPayloadSizeBytes(draft: SqliteZstdEntryDraft): number {
+	return Buffer.byteLength(
+		JSON.stringify({ id: draft.id, kind: draft.kind, payload: draft.payload }),
+		'utf8',
+	);
+}
+
 /** Maps the backend's branded numeric commit onto the worker's string commit. */
 export function commitFromSqliteZstd(commit: SqliteZstdCommitLike): Commit {
 	return {
@@ -165,9 +178,10 @@ export function sqliteZstdStorageBackend(
 					// id with a DIFFERENT payload size is not a replay — it is a
 					// same-id-different-content conflict and must stay loud.
 					const known = committedBytes.get(draft.id);
-					if (known !== undefined && known !== entryDraftSizeBytes(draft)) {
+					const payloadSize = entryPayloadSizeBytes(draft);
+					if (known !== undefined && known !== payloadSize) {
 						throw new SqliteZstdAdapterStateError(
-							`entry ${draft.id} replayed with a different payload size (${entryDraftSizeBytes(draft)} vs committed ${known}); refusing the idempotent no-op`,
+							`entry ${draft.id} replayed with a different payload size (${payloadSize} vs committed ${known}); refusing the idempotent no-op`,
 						);
 					}
 					return !committedIds.has(draft.id);
@@ -309,7 +323,7 @@ async function appendRange(
 			// unmarked so the retry re-appends exactly it.
 			for (const draft of slice) {
 					committedIds.add(draft.id);
-					committedBytes.set(draft.id, entryDraftSizeBytes(draft));
+					committedBytes.set(draft.id, entryPayloadSizeBytes(draft));
 				}
 			return commit;
 		} catch (error) {
@@ -320,7 +334,7 @@ async function appendRange(
 				// success, not a wedge (SW-04).
 				log.warn('duplicate insert consumed as idempotent success', { entryId: drafts[start]!.id });
 				committedIds.add(drafts[start]!.id);
-				committedBytes.set(drafts[start]!.id, sizes[start]!);
+				committedBytes.set(drafts[start]!.id, entryPayloadSizeBytes(drafts[start]!));
 				return null;
 			}
 			// Some entries of this range are already durable: bisect further to

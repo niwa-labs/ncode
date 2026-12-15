@@ -1,3 +1,4 @@
+import type { McodeContextMode } from '@mavis/protocol/local';
 import type { TuiAdvisor, TuiModel } from '../../../runtime/port.js';
 import type { TuiLlmRetryEvent } from '../../../types/runtime-events.js';
 import type { TuiChatSnapshot } from '../chat-controller.js';
@@ -78,6 +79,8 @@ export class TuiChromeFlow {
       readonly selectedModel: () => TuiModel | undefined;
       readonly selectedEffort?: () => string | undefined;
       readonly selectedAdvisor?: () => TuiAdvisor | undefined;
+      readonly pendingContextMode?: () => McodeContextMode | undefined;
+      readonly activePreset?: () => string | undefined;
       readonly thinkerEnabled?: boolean;
       readonly selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
@@ -218,6 +221,10 @@ export class TuiChromeFlow {
       selectedModel: this.options.selectedModel(),
       selectedEffort: this.options.selectedEffort?.(),
       selectedAdvisor: this.options.selectedAdvisor?.(),
+      ...(this.options.pendingContextMode?.()
+        ? { pendingContextMode: this.options.pendingContextMode() }
+        : {}),
+      ...(this.options.activePreset?.() ? { activePreset: this.options.activePreset() } : {}),
       ...(this.options.thinkerEnabled === true
         ? {
             thinkerEnabled: true,

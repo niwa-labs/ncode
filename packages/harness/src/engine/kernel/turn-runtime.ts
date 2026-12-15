@@ -80,10 +80,12 @@ function createToolCatalogSource(options: ToolCatalogOptions): LocalTurnToolCata
   return {
     build: async (input, history) => {
       const contribution = await options.tools.contribute(toolSourceRequest(input));
+      const nonStandardContextMode =
+        input.rootContextMode !== undefined && input.rootContextMode !== 'standard';
       // Resolved before the catalog so a PTC Turn can name them: run_code answers
       // `tools.working_state` with "只能直接调用" instead of QuickJS's "not a
       // function", which is what a tool appended after the catalog used to get.
-      const memoryTools = coordinatorMemoryTools(options, input);
+      const memoryTools = nonStandardContextMode ? [] : coordinatorMemoryTools(options, input);
       const built = buildLocalTurnToolCatalog({
         sessionId: input.sessionId,
         turnId: input.turnId,
@@ -105,6 +107,7 @@ function createToolCatalogSource(options: ToolCatalogOptions): LocalTurnToolCata
         ...(options.ptc?.scripts ? { ptcScripts: options.ptc.scripts } : {}),
         ...(contribution.promptBlocks ? { promptBlocks: contribution.promptBlocks } : {}),
         ...(input.commitWindow === false ? { commitWindow: false } : {}),
+        ...(input.rootContextMode ? { rootContextMode: input.rootContextMode } : {}),
         ...turnHistoryOption(history),
         ...toolCatalogBuildOptions(options, input),
         ...(options.policy.resolveSessionPolicy?.(input.sessionId) ?? {}),
@@ -118,13 +121,16 @@ function createToolCatalogSource(options: ToolCatalogOptions): LocalTurnToolCata
       };
       // Rendered into the first user message, which history then keeps; a trusted
       // coordinator re-injects once its namespace receipts are gone.
-      const preload = await renderTurnSkillPreload({
-        input,
-        tools: built.gatedNativeTools,
-        receipts: options.policy.skillReceipts,
-        ...(contribution.tools.readSkill ? { readSkill: contribution.tools.readSkill } : {}),
-        ...(options.logger ? { logger: options.logger } : {}),
-      });
+      // Non-standard root context modes (mini, coder, lightweight) omit Skills entirely.
+      const preload = nonStandardContextMode
+        ? undefined
+        : await renderTurnSkillPreload({
+            input,
+            tools: built.gatedNativeTools,
+            receipts: options.policy.skillReceipts,
+            ...(contribution.tools.readSkill ? { readSkill: contribution.tools.readSkill } : {}),
+            ...(options.logger ? { logger: options.logger } : {}),
+          });
       if (!preload) return catalog;
       return {
         ...catalog,

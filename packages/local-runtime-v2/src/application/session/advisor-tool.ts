@@ -33,6 +33,7 @@ import {
 } from '../../service/model-system/index.js';
 import {
   ADVISOR_TOOL_NAME,
+  emitLabTelemetry,
   type EvidenceBriefPacketInput,
   type EvidenceBriefPacketResult,
   type ThinkerAdvisorRequestClearer,
@@ -235,6 +236,32 @@ Follow this exact output contract:
 - If VERDICT: revise or VERDICT: wrong_track: write at most 150 words of concrete engineering diagnosis naming exact files, symbols, lines, and counterexamples grounded strictly in the provided primary evidence (or explicitly naming what remains unverified). End with a single final line:
   CHECK: <exact file, grep, or test command>`;
 
+/**
+ * Off-thread Conditional Multi-Branch Plan Advisor prompt (`--advisor-plan-style conditional` /
+ * `NCODE_ADVISOR_PLAN_STYLE=conditional`): produces a compact, bounded conditional decision tree
+ * grounded in exact `E<n>` evidence handles so one off-thread high-effort consultation guides
+ * the next 2-4 worker steps without touching the worker's prefix cache.
+ */
+export const CONDITIONAL_PLAN_ADVISOR_SYSTEM_PROMPT = `You are a senior engineering planner advising a coding agent off-thread from primary-source evidence snippets ([E1..En]). You are NOT the agent: you have NO tools, do not call tools, do not write code for the user, do not restate the task, and do not suggest extra process steps (such as creating branches, committing, or writing extra documentation).
+
+Follow this exact output contract:
+- Line 1 MUST be exactly one of:
+  VERDICT: proceed
+  VERDICT: revise
+  VERDICT: wrong_track
+- Then output a compact, bounded multi-branch conditional decision tree (<= 220 words total) grounded strictly in the provided [E<n>] evidence handles:
+  DIAGNOSIS: <primary diagnosis or exact ambiguity to resolve, citing [E<n>]>
+  CHECK: <exact single discriminating command, grep, test, or file read to run next>
+  IF <observable outcome A> -> <concrete next edit/action A naming exact file and symbol>
+  IF <observable outcome B> -> <concrete next edit/action B naming exact file and symbol>
+  ELSE -> uncovered (stop and re-evaluate)`;
+
+export function resolveEvidenceAdvisorSystemPrompt(binding: ResolvedAdvisorModel): string {
+  return binding.planStyle === 'conditional'
+    ? CONDITIONAL_PLAN_ADVISOR_SYSTEM_PROMPT
+    : EVIDENCE_ADVISOR_SYSTEM_PROMPT;
+}
+
 export function parseAdvisorVerdict(text: string): AdvisorVerdict {
   const firstNonEmptyLine = text
     .split(/\r?\n/u)
@@ -272,9 +299,7 @@ export function writeAdvisorLabStderr(
   event: string,
   fields: Record<string, unknown>,
 ): void {
-  if (process.env.NCODE_ADVISOR_LAB_LOG === '1') {
-    process.stderr.write(`[advisor-lab] ${JSON.stringify({ event, ...fields })}\n`);
-  }
+  emitLabTelemetry(event, fields);
 }
 
 export function logAdvisorLabEvent(
@@ -345,7 +370,7 @@ function extractWorkerDraftText(messages: readonly Message[]): string | undefine
 
 function buildSuppressedToolResult(input: {
   readonly binding: ResolvedAdvisorModel;
-  readonly reason: 'in_flight' | 'cooldown' | 'coverage_duplicate';
+  readonly reason: 'in_flight' | 'cooldown' | 'coverage_duplicate' | 'budget_exhausted';
   readonly text: string;
   readonly stepsSinceLast?: number;
   readonly lastSource?: string;
@@ -405,6 +430,7 @@ async function runAdvisor(
     const acquired = guard.tryAcquire(ctx.sessionId, 'worker_tool', {
       cooldownSteps,
       ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
+      ...(material.binding.maxCalls !== undefined ? { maxCalls: material.binding.maxCalls } : {}),
     });
     if (!acquired.allowed) {
       const suppressedFields: Record<string, unknown> = {
@@ -436,9 +462,11 @@ async function runAdvisor(
       const suppressedText =
         acquired.reason === 'in_flight'
           ? 'An advisor review is already in progress for this session. Act on that guidance and gather fresh evidence before calling advisor again.'
-          : acquired.reason === 'coverage_duplicate'
-            ? 'The advisor already reviewed this exact evidence frontier. Act on that guidance and gather fresh primary evidence before calling advisor again.'
-            : `The advisor already reviewed your work recently (${acquired.stepsSinceLast ?? 0} step${acquired.stepsSinceLast === 1 ? '' : 's'} ago; cooldown is ${cooldownSteps} steps). Act on that guidance and gather fresh evidence before consulting the advisor again.`;
+          : acquired.reason === 'budget_exhausted'
+            ? `Advisor consultation budget for this session is reached (${acquired.totalCalls ?? 0}/${acquired.maxCalls ?? 0}). Proceed directly using existing evidence.`
+            : acquired.reason === 'coverage_duplicate'
+              ? 'The advisor already reviewed this exact evidence frontier. Act on that guidance and gather fresh primary evidence before calling advisor again.'
+              : `The advisor already reviewed your work recently (${acquired.stepsSinceLast ?? 0} step${acquired.stepsSinceLast === 1 ? '' : 's'} ago; cooldown is ${cooldownSteps} steps). Act on that guidance and gather fresh evidence before consulting the advisor again.`;
       return buildSuppressedToolResult({
         binding: material.binding,
         reason: acquired.reason,
@@ -467,7 +495,9 @@ async function runAdvisor(
         scope: ctx,
         material: effectiveMaterial,
         signal,
-        ...(useEvidencePrompt ? { systemPrompt: EVIDENCE_ADVISOR_SYSTEM_PROMPT } : {}),
+        ...(useEvidencePrompt
+          ? { systemPrompt: resolveEvidenceAdvisorSystemPrompt(material.binding) }
+          : {}),
       });
       counted = settlement.outcome !== 'steered' && settlement.outcome !== 'cancelled';
       if (isAdvisorAnsweredOutcome(settlement.outcome)) {
@@ -498,7 +528,9 @@ async function runAdvisor(
     scope: ctx,
     material: effectiveMaterial,
     signal,
-    ...(useEvidencePrompt ? { systemPrompt: EVIDENCE_ADVISOR_SYSTEM_PROMPT } : {}),
+    ...(useEvidencePrompt
+      ? { systemPrompt: resolveEvidenceAdvisorSystemPrompt(material.binding) }
+      : {}),
   });
   return toolResult(settlement, { binding: material.binding, durationMs });
 }

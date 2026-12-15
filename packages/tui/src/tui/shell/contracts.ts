@@ -1,3 +1,4 @@
+import type { McodeContextMode } from '@mavis/protocol/local';
 import type { TuiPermissionMode } from '../../application/permission-mode.js';
 import type {
   TuiContextStructurerSnapshot,
@@ -55,6 +56,10 @@ export interface TuiShellState {
   sessionTitle?: string;
   /** Visible only when the active Session carries the exact lightweight purpose marker. */
   lightweightMode?: boolean;
+  /** Visible only when the active Session carries an exact non-standard context-mode purpose marker. */
+  contextMode?: Exclude<McodeContextMode, 'standard'>;
+  /** Active task-routing preset id when chosen via `--preset` or `/preset`. */
+  activePreset?: string;
   sessionRole?: 'root' | 'subagent';
   sessionAgentName?: string;
   parentSessionTitle?: string;

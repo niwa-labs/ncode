@@ -63,6 +63,7 @@ import {
   createProductionRootArchiveTitleModel,
   createProductionSessionTitleModel,
   createSessionModelRepair,
+  recordAssistantUsageToAuxLedger,
   type GlobalInstructions,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
@@ -144,6 +145,7 @@ export interface RuntimeSessionCompositionInput {
   readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
   readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
   readonly getThinkerAdvisorBridge?: () => ThinkerAdvisorBridge | undefined;
+  readonly advisorCoordinationGuard?: import('./advisor-coordination.js').AdvisorCoordinationGuard;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
 
@@ -204,21 +206,18 @@ export function createProductionSessionComposition(
     ...(input.getThinkerAdvisorBridge
       ? { getThinkerAdvisorBridge: input.getThinkerAdvisorBridge }
       : {}),
+    ...(input.advisorCoordinationGuard
+      ? { coordinationGuard: input.advisorCoordinationGuard }
+      : {}),
     ...(input.sessionAuxiliaryUsage
       ? {
           onAdvisorUsage: ({ sessionId, label, model, usage }) => {
-            const reasoning = Reflect.get(usage as unknown as object, 'reasoning');
-            input.sessionAuxiliaryUsage?.record({
+            recordAssistantUsageToAuxLedger(input.sessionAuxiliaryUsage, {
               sessionId,
               source: 'advisor',
               label,
               model,
-              inputTokens: usage.input,
-              outputTokens: usage.output,
-              reasoningTokens: typeof reasoning === 'number' ? reasoning : 0,
-              cacheReadTokens: usage.cacheRead,
-              cacheWriteTokens: usage.cacheWrite,
-              costUsd: usage.cost?.total ?? 0,
+              usage,
             });
           },
         }

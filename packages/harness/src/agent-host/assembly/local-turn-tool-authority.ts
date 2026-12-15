@@ -17,6 +17,8 @@ interface CoordinationProfile {
 interface AuthorityProfile extends CoordinationProfile {
   readonly surface: LocalAgentExecutionProfile['surface'];
   readonly canonicalRole?: string;
+  /** True for warm-cache forked task children that keep parent tool declarations. */
+  readonly isForkedTask?: boolean;
 }
 
 const SEND_TO_USER_TOOL = 'send_to_user';
@@ -112,7 +114,9 @@ export function isAgentAuthorityToolAllowed(
  */
 function isAuthoritativeMainProfile(profile: AuthorityProfile | undefined): boolean {
   return (
-    (profile?.surface === 'interactive' || profile?.surface === 'cli') &&
+    (profile?.surface === 'interactive' ||
+      profile?.surface === 'cli' ||
+      profile?.isForkedTask === true) &&
     profile.trustedBuiltin === true &&
     (profile.canonicalRole === 'mavis' || isTrustedCoordinator(profile))
   );

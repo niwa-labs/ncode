@@ -12,6 +12,15 @@ import type { LocalSessionRecord } from '../sessions/controller.js';
 import type { LocalRuntimeApiHostOptions } from './host-helpers.js';
 import type { LocalNativeTaskWaits } from './native-task-wait.js';
 
+export interface LocalForkTaskSessionInput {
+  readonly operationId: string;
+  readonly parentSessionId: string;
+  readonly parentTurnId: string;
+  readonly toolCallId?: string;
+  readonly title: string;
+  readonly purpose?: string;
+}
+
 /** Product capabilities used by Task and background Bash adapters. */
 export interface LocalTaskRunnerHost extends SubagentTelemetryHost {
   readonly agentResolver: AgentReferenceResolver;
@@ -35,6 +44,13 @@ export interface LocalTaskRunnerHost extends SubagentTelemetryHost {
   readonly sessionPtcModes?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /**
+   * Warm-cache mid-tool-round fork entry point (`task` with `fork: true`),
+   * late-bound by the V2 runtime once its conversation-mutation workflow exists.
+   */
+  readonly forkTaskSession?: (
+    input: LocalForkTaskSessionInput,
+  ) => Promise<{ readonly child: LocalSessionRecord; readonly historyRevision: string }>;
   readonly agentRoutes: {
     createSession(input: {
       agentName?: string;

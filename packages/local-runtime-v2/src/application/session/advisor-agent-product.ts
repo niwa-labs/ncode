@@ -11,6 +11,7 @@ import {
   ADVISOR_TOOL_NAME,
   buildLocalRequestPayloadTransform,
   readSessionAgentExecutionSnapshot,
+  resolveMaxModelContextWindow,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
   type ThinkerAdvisorBridge,
@@ -23,7 +24,10 @@ import {
   type ThinkerRawStreamReader,
 } from './advisor-capture.js';
 import { createAdvisorCommitGateExtension } from './advisor-commit-gate.js';
-import { AdvisorCoordinationGuard } from './advisor-coordination.js';
+import {
+  AdvisorCoordinationGuard,
+  type PendingStructuralStall,
+} from './advisor-coordination.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
 import {
   createAdvisorTool,
@@ -262,7 +266,7 @@ async function resolveAdvisorRequestModel(
     const modelConfig = runtimeConfig
       ? modelConfigForRef(runtimeConfig, binding.providerId, binding.modelId)
       : undefined;
-    const contextLimit = resolveAutoMaxAdvisorContextWindow(modelConfig, binding.contextWindow);
+    const contextLimit = resolveMaxModelContextWindow(modelConfig, binding.contextWindow);
     const agentConfig = await preparation.buildAgentConfig({
       session,
       agent,
@@ -297,27 +301,4 @@ function isSelectedModel(model: unknown, binding: ResolvedAdvisorModel): boolean
 /** The advisor request's own identity for model resolution. */
 function advisorTurnId(turnId: string): string {
   return `${turnId}:advisor`;
-}
-
-/** Picks the largest supported context window option for the advisor model automatically. */
-function resolveAutoMaxAdvisorContextWindow(
-  modelConfig:
-    | {
-        readonly contextWindowOptions?: readonly number[];
-        readonly limit?: { readonly context?: number };
-      }
-    | undefined,
-  fallbackContextWindow: number,
-): number {
-  const validOptions = (modelConfig?.contextWindowOptions ?? []).filter(
-    (value): value is number => Number.isSafeInteger(value) && value > 0,
-  );
-  if (validOptions.length > 0) {
-    return Math.max(...validOptions);
-  }
-  const fixedLimit = modelConfig?.limit?.context;
-  if (typeof fixedLimit === 'number' && Number.isSafeInteger(fixedLimit) && fixedLimit > 0) {
-    return Math.max(fixedLimit, fallbackContextWindow);
-  }
-  return fallbackContextWindow;
 }

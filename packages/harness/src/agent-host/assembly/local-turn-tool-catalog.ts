@@ -1,4 +1,5 @@
 import type { AgentCoordinationConfig } from '@mavis/shared/agent-coordination';
+import type { McodeContextMode } from '@mavis/shared/mcode-context-mode';
 import {
   restoreManagedSkillReceiptsFromHistory,
   type ManagedSkillReceiptStore,
@@ -65,6 +66,10 @@ import type { LocalTurnPtcScriptHost } from './local-turn-tool-ptc/local-turn-to
 import { isPtcTurnEnabled, resolvedTurnCatalog } from './local-turn-tool-ptc/index.js';
 import type { PtcReturnArtifactWriter } from '../execution/ptc/return-spill.js';
 import type { PtcSessionStore } from '../execution/ptc/session-store/index.js';
+import {
+  filterToolsForContextMode,
+  isToolAllowedInContextMode,
+} from '../execution/context-mode-policy.js';
 
 export { PTC_MCP_INVOKE_REFUSAL_MESSAGE };
 import type {
@@ -75,6 +80,9 @@ import type {
 
 /** The zero-parameter tool that forwards the conversation to the Session's advisor model. */
 export const ADVISOR_TOOL_NAME = 'advisor';
+
+/** Opt-in read-only tool registered only when `--context-stubs` is enabled for the Session. */
+export const EXPAND_EVIDENCE_TOOL_NAME = 'expand_evidence';
 
 export interface LocalTurnRawToolSources {
   readonly nativeTools: readonly RuntimeTool[];
@@ -206,6 +214,8 @@ export interface LocalTurnAgentProfileFacts {
    */
   readonly coordination?: AgentCoordinationConfig;
   readonly surface: LocalAgentExecutionProfile['surface'];
+  /** True for warm-cache forked task children that retain parent tool declarations. */
+  readonly isForkedTask?: boolean;
   /** Explicitly false disables all agent-scoped Memory operations for this Turn. */
   readonly agentMemoryEnabled?: boolean;
   /** Canonical-first Runtime Memory aliases, valid only when agent Memory is enabled. */
@@ -333,6 +343,8 @@ export interface BuildLocalTurnToolCatalogInput {
    * run_code names them as direct-only, like the catalog's own direct tools.
    */
   readonly appendedDirectToolNames?: readonly string[];
+  /** Non-standard root Session context mode (`lightweight`, `mini`, or `coder`). */
+  readonly rootContextMode?: McodeContextMode;
 }
 
 /** The MetricsClient methods Turn assembly reports through. */
@@ -586,8 +598,26 @@ function restoreTurnSkillReceipts(
 }
 
 export function buildLocalTurnToolCatalog(
-  input: BuildLocalTurnToolCatalogInput,
+  rawInput: BuildLocalTurnToolCatalogInput,
 ): LocalTurnToolCatalog {
+  const rootContextMode = rawInput.rootContextMode ?? 'standard';
+  const leanCodingMode = rootContextMode === 'mini' || rootContextMode === 'coder';
+  const input: BuildLocalTurnToolCatalogInput = leanCodingMode
+    ? {
+        ...rawInput,
+        sources: {
+          ...rawInput.sources,
+          nativeTools: filterToolsForContextMode(rootContextMode, rawInput.sources.nativeTools),
+          mcpEntries: [],
+          threadGoalTools: [],
+        },
+        desktopCapabilities: undefined,
+        hostCapabilityRegistry: undefined,
+        effectivePluginSkills: [],
+        promptBlocks: undefined,
+        commitWindow: false,
+      }
+    : rawInput;
   const options = withoutOverriddenCatalog(
     resolveLocalMcpDisclosureOptions(input.config, input.env),
     input.remindersOff,
@@ -598,7 +628,9 @@ export function buildLocalTurnToolCatalog(
   const ptc =
     !externalOnly &&
     sessionPolicyAllows(input.builtinToolAllowlist, 'run_code') &&
-    (isPtcTurnEnabled(input.ptcEnabled === true) || isRunCodeEnabled(input.beta));
+    (rootContextMode === 'mini'
+      ? isPtcTurnEnabled(input.ptcEnabled === true)
+      : isPtcTurnEnabled(input.ptcEnabled === true) || isRunCodeEnabled(input.beta));
   const skillReceipts = input.skillReceipts ?? createSkillReceiptStore();
   const excludedNames = getSuppressedToolNamesForModelCapabilities(input.modelCapabilities);
   const inventory = filterLocalTurnCapabilityInventory(input);
@@ -650,6 +682,7 @@ export function buildLocalTurnToolCatalog(
         }
       : options;
   const alwaysExposeToolSearch =
+    !leanCodingMode &&
     !externalOnly &&
     input.builtinToolAllowlist === undefined &&
     effectiveOptions.enabled &&
@@ -704,6 +737,7 @@ export function buildLocalTurnToolCatalog(
     rules,
     gates: {
       isSaveScriptAllowedByTurn: (candidate) =>
+        isToolAllowedInContextMode(rootContextMode, candidate) &&
         sessionPolicyAllows(input.builtinToolAllowlist, candidate.def.name) &&
         isReadyTurnToolAllowed({
           tool: candidate,
@@ -966,7 +1000,20 @@ function isUserSelectedBuiltinTool(
   name: string,
   source: RuntimeToolSource,
 ): boolean {
-  return name === ADVISOR_TOOL_NAME && source === 'builtin' && profile?.surface !== 'task-child';
+  return (
+    name === ADVISOR_TOOL_NAME &&
+    source === 'builtin' &&
+    (profile?.surface !== 'task-child' || profile?.isForkedTask === true)
+  );
+}
+
+/**
+ * Session-scoped feature tools added to `nativeTools` only when the feature is explicitly enabled
+ * for that Session (`--context-stubs` -> `expand_evidence`). Exempt from native `tools` allowlists
+ * while still honoring `disallowedTools` and session tool policy.
+ */
+function isSessionFeatureBuiltinTool(name: string, source: RuntimeToolSource): boolean {
+  return name === EXPAND_EVIDENCE_TOOL_NAME && source === 'builtin';
 }
 
 /** Tools an Agent's `tools` allowlist cannot name away; only `disallowedTools` applies to them. */
@@ -977,7 +1024,8 @@ function isAllowlistExempt(
 ): boolean {
   return (
     isFeatureOwnedBuiltinTool(profile, name, source) ||
-    isUserSelectedBuiltinTool(profile, name, source)
+    isUserSelectedBuiltinTool(profile, name, source) ||
+    isSessionFeatureBuiltinTool(name, source)
   );
 }
 
@@ -1003,11 +1051,12 @@ function isProfileToolAllowed(
   tool: RuntimeTool,
   source: RuntimeToolSource,
 ): boolean {
-  if (profile.surface === 'task-child' && TASK_CHILD_BLOCKED_TOOL_NAMES.has(tool.def.name)) {
+  const restrictedTaskChild = profile.surface === 'task-child' && profile.isForkedTask !== true;
+  if (restrictedTaskChild && TASK_CHILD_BLOCKED_TOOL_NAMES.has(tool.def.name)) {
     return false;
   }
   if (
-    profile.surface === 'task-child' &&
+    restrictedTaskChild &&
     TASK_CHILD_EXPLICIT_TOOL_NAMES.has(tool.def.name) &&
     !selectsToolExplicitly(profile.configSelection, tool.def.name)
   ) {
@@ -1017,6 +1066,7 @@ function isProfileToolAllowed(
     return false;
   if (keepsCoordinatorCliTool(profile, tool.def.name)) return true;
   if (isUserSelectedBuiltinTool(profile, tool.def.name, source)) return true;
+  if (isSessionFeatureBuiltinTool(tool.def.name, source)) return true;
   return isProfileCapabilityEnabled(profile.capabilityCeiling, tool.def.name, source);
 }
 
@@ -1209,6 +1259,7 @@ function sessionPolicyServerAllows(
 function isBuiltinSubagentTaskChild(profile: LocalTurnAgentProfileFacts): boolean {
   return (
     profile.surface === 'task-child' &&
+    profile.isForkedTask !== true &&
     isCanonicalBuiltinTurn(profile.canonicalRole, profile.trustedBuiltin)
   );
 }
@@ -1218,7 +1269,7 @@ function resolveThreadGoalTools(
   profile: LocalTurnAgentProfileFacts | undefined,
   threadGoalTools: readonly RuntimeTool[],
 ): readonly RuntimeTool[] {
-  if (profile?.surface === 'task-child') return [];
+  if (profile?.surface === 'task-child' && profile?.isForkedTask !== true) return [];
   if (isCanonicalBuiltinTurn(profile?.canonicalRole, profile?.trustedBuiltin)) return [];
   return threadGoalTools;
 }

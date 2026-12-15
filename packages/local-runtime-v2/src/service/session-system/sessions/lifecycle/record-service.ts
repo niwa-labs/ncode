@@ -1,5 +1,6 @@
 import type { AgentShellCapture } from '../../../agent-shell/index.js';
 import { randomUUID } from 'node:crypto';
+import { MINI_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
 import {
   hasConversationTaskModelSelection,
   type ConversationModelSelection,
@@ -536,6 +537,7 @@ export class SessionRecordService
           input.input.visibility,
           input.parent?.visibility,
         ) ?? 'visible',
+      ...(input.input.purpose ? { purpose: input.input.purpose } : {}),
       appMode: input.appMode,
       effectiveModel: input.input.effectiveModel,
       effectiveModelVariant: input.input.effectiveModelVariant,
@@ -855,7 +857,12 @@ export class SessionRecordService
 
   private async createRecord(input: SessionMetadataCreateInput): Promise<SessionRecord> {
     const capture = await this.captureAgentShell?.(input.parentSessionId);
-    const toolCallMode = decideToolCallMode(this.deps.toolCallMode, input.toolCallMode);
+    // `mini` root Sessions default to direct tool calls (`native`) unless PTC is
+    // explicitly enabled per-Session via `--ptc`.
+    const effectiveToolCallMode =
+      input.toolCallMode ??
+      (input.purpose === MINI_SESSION_PURPOSE && !input.parentSessionId ? 'native' : undefined);
+    const toolCallMode = decideToolCallMode(this.deps.toolCallMode, effectiveToolCallMode);
     const created = await this.deps.metadata.create({
       ...input,
       ...(capture?.agentShell ? { agentShell: capture.agentShell } : {}),

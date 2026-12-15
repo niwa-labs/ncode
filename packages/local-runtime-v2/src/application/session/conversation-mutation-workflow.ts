@@ -12,6 +12,7 @@ import type {
   RewindSessionResult as RewindSessionResp,
 } from "@mavis/protocol/local";
 
+import type { ActiveTurnPrefixRegistry } from "@mavis/harness";
 import type {
   PendingSessionOperationIntent,
   SessionOperationIntentRepository,
@@ -168,6 +169,18 @@ export interface ConversationMutationWorkflowDependencies {
   readonly sessionContextStrategies?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /** Forked Sessions inherit immutable tool-output stub handles (`S1, S2, ...`). */
+  readonly contextStubStore?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+    clearSession?(sessionId: string): void;
+  };
+  /** Forked Sessions inherit learned adaptive tool-output thresholds & stub traces. */
+  readonly toolAdmissionController?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+    clearSession?(sessionId: string): void;
+  };
+  /** In-flight parent turn prefix registry for warm-cache `task(fork: true)` children. */
+  readonly activeTurnPrefixes?: ActiveTurnPrefixRegistry;
   readonly worktree: ForkWorktreePort;
   readonly attachmentRegistration: LocalAttachmentRegistrationPort;
   readonly publishGlobalEvent: GlobalEventPublisher;
@@ -192,6 +205,7 @@ export function createProductionConversationMutationWorkflow(
         fork,
       ),
     createSideSession: (request) => fork.forkSideSession(request),
+    forkTaskSession: (request) => fork.forkTaskSession(request),
     forkSession: (_ctx, request) => mapFork(request, fork, input),
     getSessionRewindPreview: (_ctx, request) => mapRewindPreview(request, input),
     rewindSession: (_ctx, request) => mapRewind(request, rewindEdit, input.sessionFork, input),
@@ -253,6 +267,11 @@ function createForkService(
     sessionToolPolicy: input.sessionToolPolicy,
     sessionPtcModes: input.sessionPtcModes,
     sessionContextStrategies: input.sessionContextStrategies,
+    ...(input.contextStubStore ? { contextStubStore: input.contextStubStore } : {}),
+    ...(input.toolAdmissionController
+      ? { toolAdmissionController: input.toolAdmissionController }
+      : {}),
+    ...(input.activeTurnPrefixes ? { activeTurnPrefixes: input.activeTurnPrefixes } : {}),
     worktree: input.worktree,
     sessionDataVersion: input.sessionFork.sessionDataVersion,
     history: {

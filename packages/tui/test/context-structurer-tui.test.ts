@@ -1125,4 +1125,24 @@ describe('context-structurer TUI surface', () => {
     expect(exitMessage).toContain('$0.1000');
     expect(exitMessage).toContain('ncode --session mvs_demo123');
   });
+
+  it('defaults stages to track in tail mode and reflects active toolOutputMode / structuralGuards', () => {
+    const panel = new TuiContextPagePanel({
+      maxRows: 40,
+      requestRender: vi.fn(),
+      onCancel: vi.fn(),
+    });
+    panel.setSnapshot({
+      status: 'live',
+      modelLabel: 'minimax/MiniMax-M3.1-Flash',
+      strategy: {
+        contextMode: 'tail',
+        toolOutputMode: 'stub',
+        structuralGuards: true,
+      },
+    });
+    const overviewText = panel.render(100).map(stripAnsi).join('\n');
+    expect(overviewText).toContain('tail / stages:track');
+    expect(overviewText).toContain('tool-output:stub · guards:on');
+  });
 });

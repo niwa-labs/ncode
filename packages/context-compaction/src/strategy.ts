@@ -10,6 +10,8 @@ import { resolveDefaultCompactionThresholds } from './thresholds.js';
  * - `structured_graph`: Unified 2-tool Thinker (`patch_work_state` + `fold_turn`) projecting
  *   per-turn folded blocks with explicit trust headers into Worker history (`living/nested_graph`).
  * - `structured_fold`: Unified 2-tool Thinker in hierarchical `tree_fold` mode.
+ * - `structured_tail`: Append-Only Structured State Tail (AOSST) — Thinker observes Worker
+ *   stream and emits compact RFC-7386 deltas at the tail without ever rewriting Worker history.
  * - `hybrid_rollover`: Legacy Thinker companion rollover (native checkpoint summary + blocks).
  * - `segment`: Segment-profile compaction adapter (e.g. Bunny multi-segment sessions).
  * - `off`: Pass-through (no proactive compaction; emergency overflow safety net only).
@@ -18,6 +20,7 @@ export const CONTEXT_COMPRESSION_STRATEGIES = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
+  'structured_tail',
   'hybrid_rollover',
   'segment',
   'off',
@@ -29,6 +32,7 @@ export const WORKER_COMPRESSION_STRATEGIES = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
+  'structured_tail',
   'off',
 ] as const;
 
@@ -139,6 +143,13 @@ export const BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS: Readonly<
       'Unified 2-tool Thinker with hierarchical tree_fold Worker compression and per-turn trust headers.',
     supportedRoles: ['worker'],
   },
+  structured_tail: {
+    id: 'structured_tail',
+    name: 'Structured Tail',
+    description:
+      'Append-Only Structured State Tail (AOSST): Thinker observes Worker stream and appends compact state deltas without rewriting Worker history.',
+    supportedRoles: ['worker'],
+  },
   hybrid_rollover: {
     id: 'hybrid_rollover',
     name: 'Hybrid Rollover',
@@ -182,6 +193,9 @@ export function parseContextCompressionStrategyId(
   }
   if (v === 'structured_fold' || v === 'fold' || v === 'tree_fold') {
     return 'structured_fold';
+  }
+  if (v === 'structured_tail' || v === 'tail' || v === 'aosst') {
+    return 'structured_tail';
   }
   if (v === 'hybrid_rollover' || v === 'hybrid' || v === 'rollover') {
     return 'hybrid_rollover';

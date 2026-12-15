@@ -46,4 +46,49 @@ describe('local task input model override', () => {
     });
     expect(taskModelSelectionFor(normalizeLocalTaskInput({ ...baseInput }))).toBeUndefined();
   });
+
+  it('supports fork: true with omitted agent_name and rejects invalid combinations', () => {
+    const forked = normalizeLocalTaskInput({
+      description: 'Forked investigation',
+      prompt: 'Inspect parser edge cases and report findings.',
+      fork: true,
+    });
+    expect(forked.fork).toBe(true);
+    expect(forked.agent_name).toBeUndefined();
+    expect(taskModelSelectionFor(forked)).toBeUndefined();
+
+    expect(() =>
+      normalizeLocalTaskInput({
+        description: 'Invalid fork with model',
+        prompt: 'Inspect',
+        fork: true,
+        model: 'minimax/MiniMax-M3',
+      }),
+    ).toThrow('model or effort');
+
+    expect(() =>
+      normalizeLocalTaskInput({
+        description: 'Invalid fork with effort',
+        prompt: 'Inspect',
+        fork: true,
+        effort: 'high',
+      }),
+    ).toThrow('model or effort');
+
+    expect(() =>
+      normalizeLocalTaskInput({
+        description: 'Invalid fork with agent_name',
+        prompt: 'Inspect',
+        fork: true,
+        agent_name: 'explore',
+      }),
+    ).toThrow('cannot be combined with agent_name');
+
+    expect(() =>
+      normalizeLocalTaskInput({
+        description: 'Missing agent_name without fork',
+        prompt: 'Inspect',
+      }),
+    ).toThrow('agent_name is required');
+  });
 });

@@ -19,8 +19,11 @@ import {
   type LocalTaskRunnerHostWithSessionLookup,
   requireTaskConversation,
 } from '../api/local-task-host.js';
-import { normalizeLocalTaskInput, taskModelSelectionFor } from '../api/local-task-input.js';
-import { resolveLocalTaskAgentTarget } from '../api/local-task-subagents.js';
+import {
+  buildTaskChildPrompt,
+  createLocalTaskChildSession,
+  prepareLocalTaskExecution,
+} from '../api/local-task-fork.js';
 import { admitBackgroundTask, drainBackgroundTasks } from './lifecycle.js';
 
 export async function startBackgroundLocalTask(input: {
@@ -43,22 +46,22 @@ async function startAdmittedBackgroundLocalTask(
   admission: ReturnType<typeof admitBackgroundTask>,
   shutdownSignal: AbortSignal,
 ): Promise<LocalTaskBackgroundStartResult> {
-  const taskInput = normalizeLocalTaskInput(input.taskInput);
-  requireTaskConversation(input.host);
-  const target = await resolveLocalTaskAgentTarget(
-    input.host,
-    taskInput.agent_name,
-    input.toolCtx.pluginAgents,
-  );
-  throwIfShuttingDown(shutdownSignal);
-  if (!target) {
+  const prepared = await prepareLocalTaskExecution({
+    host: input.host,
+    parentSession: input.parentSession,
+    toolCtx: input.toolCtx,
+    taskInput: input.taskInput,
+    checkAborted: () => throwIfShuttingDown(shutdownSignal),
+  });
+  if (!prepared.ok) {
     return {
       status: 'failed',
-      errorMessage: `Unknown agent: ${taskInput.agent_name}`,
+      ...(prepared.errorCode ? { errorCode: prepared.errorCode } : {}),
+      errorMessage: prepared.errorMessage,
     };
   }
+  const { taskInput, target, taskModelSelection } = prepared;
   const agentName = target.resolvedAgentName;
-  const taskModelSelection = taskModelSelectionFor(taskInput);
 
   const taskId = createBackgroundTaskId();
   // Claim the row for this process before it exists durably, so a Session stop
@@ -81,29 +84,16 @@ async function startAdmittedBackgroundLocalTask(
 
   let childSession: LocalSessionRecord | undefined;
   try {
-    childSession = await input.host.agentRoutes.createSession({
-      agentName: target.pluginAgent ? 'worker' : agentName,
-      ...(target.pluginAgent ? { taskPluginAgent: target.pluginAgent } : {}),
-      workspaceDir: input.parentSession.workspaceDir || input.host.resolveDefaultWorkspaceDir(),
-      sessionType: 'branch',
-      sessionKind: 'task',
-      parentSessionId: input.parentSession.sessionId,
-      title: taskInput.description,
-      visibility: 'hidden',
-      purpose: `local-background-task:${taskId}`,
-      runLocation: input.parentSession.runLocation,
-      appMode: input.parentSession.appMode,
-      isDefaultWorkspace: input.parentSession.isDefaultWorkspace,
-      ...(taskModelSelection ? { taskModelSelection } : {}),
+    childSession = await createLocalTaskChildSession({
+      host: input.host,
+      parentSession: input.parentSession,
+      toolCtx: input.toolCtx,
+      taskId,
+      taskInput,
+      target,
+      taskModelSelection,
+      freshPurpose: `local-background-task:${taskId}`,
     });
-    input.host.sessionPermissionModes?.inherit(
-      childSession.sessionId,
-      input.parentSession.sessionId,
-    );
-    input.host.sessionPtcModes?.inherit(
-      childSession.sessionId,
-      input.parentSession.sessionId,
-    );
     if (shutdownSignal.aborted) {
       return cancelAdmittedTaskSetup({
         input,
@@ -164,7 +154,7 @@ async function startAdmittedBackgroundLocalTask(
     taskId,
     childSession: startedChildSession,
     turnId,
-    prompt: taskInput.prompt,
+    taskInput,
     target,
     requestedAgentName: target.requestedName,
     toolCtx: input.toolCtx,
@@ -237,7 +227,7 @@ async function runBackgroundLocalTaskTurn(input: {
   taskId: string;
   childSession: LocalSessionRecord;
   turnId: string;
-  prompt: string;
+  taskInput: LocalTaskToolInput;
   target: LocalTaskTargetFacts;
   requestedAgentName: string;
   toolCtx: LocalRuntimeToolContext;
@@ -267,7 +257,7 @@ async function runBackgroundLocalTaskTurn(input: {
       conversation,
       childSession: input.childSession,
       turnId: input.turnId,
-      prompt: appendPluginHookContext(input.prompt, pluginStartContext),
+      prompt: buildTaskChildPrompt(input.taskInput, pluginStartContext),
       source: 'background-task',
       signal: input.signal,
       requestedAgentName: input.requestedAgentName,
@@ -320,10 +310,4 @@ async function runBackgroundLocalTaskTurn(input: {
     result,
     delivery: 'schedule',
   });
-}
-
-function appendPluginHookContext(prompt: string, context: string | undefined): string {
-  return context?.trim()
-    ? `${prompt}\n\n<plugin-hook-context>\n${context.trim()}\n</plugin-hook-context>`
-    : prompt;
 }

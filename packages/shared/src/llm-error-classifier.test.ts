@@ -8,6 +8,7 @@ import {
   isLLMImageLimitMessage,
   isLLMMediaRejectionMessage,
   isLLMProviderRefusalMessage,
+  isLLMRecoverableStreamInterruption,
   isLLMRequestTooLargeMessage,
   normalizeLLMError,
   parseLLMMediaCountLimit,
@@ -331,5 +332,25 @@ describe('llm-error-classifier media rejection, count limit, size, and overflow 
     ]) {
       expect(isLLMContextOverflowMessage(msg), msg).toBe(true);
     }
+  });
+});
+
+describe('llm-error-classifier mid-stream server/api_error recovery', () => {
+  it('treats mid-stream Anthropic/MiniMax api_error (unknown error, 100 (1000)) as retryable and recoverable', () => {
+    const normalized = normalize({
+      errorMessage: '{"type":"error","error":{"type":"api_error","message":"unknown error, 100 (1000)"}}',
+    });
+    expect(toLLMRetryDecision(normalized)).toMatchObject({ retryable: true, reason: 'server_error' });
+    expect(isLLMRecoverableStreamInterruption(normalized)).toBe(true);
+  });
+
+  it('keeps deterministic refusals and opaque 50113 non-recoverable mid-stream', () => {
+    const deterministic = normalize({
+      statusCode: 500,
+      errorMessage: '{"type":"error","error":{"type":"api_error","message":"invalid_argument: bad field"}}',
+    });
+    expect(isLLMRecoverableStreamInterruption(deterministic)).toBe(false);
+    const opaque = normalize({ raw: { errorCode: 50113, message: 'unknown upstream failure' } });
+    expect(isLLMRecoverableStreamInterruption(opaque)).toBe(false);
   });
 });

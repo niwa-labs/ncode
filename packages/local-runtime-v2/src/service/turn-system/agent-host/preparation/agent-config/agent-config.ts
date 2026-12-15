@@ -12,6 +12,7 @@ import {
   type LocalPromptSkillReader,
   type SessionContext,
   type SystemPromptMemoryFacts,
+  type SystemPromptOverrides,
 } from '@mavis/harness';
 import type { ResolvedAgentCapabilities } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
@@ -88,6 +89,8 @@ export function createAgentConfig(scope: {
   readonly profile?: LocalAgentExecutionProfile;
   /** Recorded in prompt metadata and read by the Turn's reminder owners. */
   readonly promptOverride?: SystemPromptOverrideFacts;
+  /** Merged launch + file prompt overrides preserved cleanly for lean context modes (`mini` / `coder`). */
+  readonly systemPromptOverrides?: SystemPromptOverrides;
 }): IAgentConfig {
   const {
     input,
@@ -101,6 +104,7 @@ export function createAgentConfig(scope: {
     runtimeFacts,
     profile,
     promptOverride,
+    systemPromptOverrides,
   } = scope;
   const agentConfig: IAgentConfig & {
     contextUsagePromptRanges: readonly ContextUsagePromptRange[];
@@ -126,6 +130,12 @@ export function createAgentConfig(scope: {
     promptOverrideMemoryOff?: boolean;
     /** The development override leaves the extension prompts out of this Turn's requests. */
     promptOverrideExtensionPromptsOff?: boolean;
+    /** Preserved raw/custom/append overrides for lean context modes (`mini` / `coder`). */
+    promptOverrideRawSystemPrompt?: string;
+    promptOverrideCustomPrompt?: string;
+    promptOverrideAppendSystemPrompt?: string;
+    /** Workspace project instructions (`AGENTS.md` / `CLAUDE.md`) for `coder` mode. */
+    projectInstructions?: string;
     agent_profile?: {
       readonly exclude_agent_resources?: boolean;
       readonly skip_agent_resolution?: boolean;
@@ -151,6 +161,18 @@ export function createAgentConfig(scope: {
     ...(input.isSessionFirstTurn ? { isSessionFirstTurn: true } : {}),
     ...profilePromptMetadata(profile, promptOverride),
     ...overrideTurnFields(promptOverride),
+    ...(systemPromptOverrides?.rawSystemPrompt?.trim()
+      ? { promptOverrideRawSystemPrompt: systemPromptOverrides.rawSystemPrompt.trim() }
+      : {}),
+    ...(systemPromptOverrides?.customPrompt?.trim()
+      ? { promptOverrideCustomPrompt: systemPromptOverrides.customPrompt.trim() }
+      : {}),
+    ...(systemPromptOverrides?.appendSystemPrompt?.trim()
+      ? { promptOverrideAppendSystemPrompt: systemPromptOverrides.appendSystemPrompt.trim() }
+      : {}),
+    ...(layers.projectInstructions.trim()
+      ? { projectInstructions: layers.projectInstructions.trim() }
+      : {}),
     contextUsagePromptRanges,
     model,
     tools: [],

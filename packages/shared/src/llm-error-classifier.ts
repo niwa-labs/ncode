@@ -402,6 +402,7 @@ const RECOVERABLE_STREAM_INTERRUPTION_SIGNALS = [
   'network',
   'incomplete_stream',
   'overloaded',
+  'server_error',
 ] as const satisfies readonly LLMErrorSignal[];
 
 /** 出现任一即视为确定性拒绝，断流恢复必须让位（额度/参数/大小/上下文/安全）。 */

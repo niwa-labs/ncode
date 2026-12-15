@@ -28,6 +28,7 @@ import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { writeTuiRegionPreference } from '../auth/region-preference.js';
 import { prepareTuiDataDir, resolveActiveTuiProfile } from '../runtime/data-dir.js';
 import { createDeferredTuiRuntime } from '../runtime/deferred.js';
+import type { AcpLaunchOverrides } from './program.js';
 import type { SystemPromptOverrides } from './system-prompt-options.js';
 import type {
   CreatedTuiRuntime,
@@ -80,6 +81,7 @@ export async function runTuiAcpCommand(
   contextStrategy?: ContextStrategyPreset,
   stages?: StageTrackingMode,
   contextStrategyPayload?: SessionContextStrategyPayload,
+  acpLaunchOverrides?: AcpLaunchOverrides,
 ): Promise<void> {
   const processRef = dependencies.processRef ?? process;
   const controller = new AbortController();
@@ -130,8 +132,22 @@ export async function runTuiAcpCommand(
       sessionMcpOnly === true ||
       noBuiltinToolsFromEnv(process.env) ||
       sessionMcpOnlyFromEnv(process.env);
+    const contextMode = acpLaunchOverrides?.contextMode;
+    const defaultModelOverride =
+      acpLaunchOverrides?.defaultModel !== undefined
+        ? {
+            model: acpLaunchOverrides.defaultModel,
+            ...(acpLaunchOverrides.defaultEffort !== undefined
+              ? { effort: acpLaunchOverrides.defaultEffort }
+              : {}),
+          }
+        : undefined;
     const hostInProcess =
-      noDaemon === true || externalToolsOnly || systemPromptOverrides !== undefined;
+      noDaemon === true ||
+      externalToolsOnly ||
+      systemPromptOverrides !== undefined ||
+      (contextMode !== undefined && contextMode !== 'standard') ||
+      defaultModelOverride !== undefined;
     const mergedContextStrategyPayload: SessionContextStrategyPayload | undefined =
       contextStrategy !== undefined || stages !== undefined || contextStrategyPayload !== undefined
         ? {
@@ -145,7 +161,7 @@ export async function runTuiAcpCommand(
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
       version,
       surface: 'acp' as const,
-      ptcDefaultOn: true,
+      ...(contextMode === 'mini' ? {} : { ptcDefaultOn: true }),
       ...(ptc !== undefined ? { ptcLaunchOverride: ptc } : {}),
       // ACP clients choose a mode per process; it must not change Desktop or other
       // Runtimes that share this profile's config.yaml.
@@ -153,6 +169,8 @@ export async function runTuiAcpCommand(
       ...(lane ? { lane } : {}),
       ...(profile ? { profile } : {}),
       ...(hostInProcess ? { noDaemon: true } : {}),
+      ...(contextMode ? { contextMode } : {}),
+      ...(defaultModelOverride ? { defaultModelOverride } : {}),
       ...(contextStrategy ? { contextStrategy } : {}),
       ...(stages ? { stages } : {}),
       ...(mergedContextStrategyPayload

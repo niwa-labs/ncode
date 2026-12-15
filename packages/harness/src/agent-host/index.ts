@@ -56,6 +56,7 @@ export {
 } from './history/durable-canonical-history-store.js';
 export {
   ADVISOR_TOOL_NAME,
+  EXPAND_EVIDENCE_TOOL_NAME,
   PTC_MCP_INVOKE_REFUSAL_MESSAGE,
   buildLocalTurnToolCatalog,
   createLocalAgentCapabilitySelector,
@@ -236,6 +237,14 @@ export {
   resolvePromptCacheTtlMs,
   type PrefixRefreshReason,
 } from './execution/turn-state-layer/prefix-freeze.js';
+export {
+  ActiveTurnPrefixRegistry,
+  ForkedTaskPrefixUnavailableError,
+  createForkedChildToolStub,
+  fingerprintTurnPrefix,
+  type ActiveTurnPrefixLlmIdentity,
+  type ActiveTurnPrefixSnapshot,
+} from './execution/turn-state-layer/active-turn-prefix-registry.js';
 export type {
   TurnStateLayerInput,
   TurnStateLayerPort,

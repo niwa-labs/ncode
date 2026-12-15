@@ -177,6 +177,7 @@ export type HarnessProductPolicy<TAgent extends AgentExecutionSnapshot = AgentEx
     | 'checkpointAllowAfterUnknownOutcome'
     | 'onTurnCommitted'
     | 'skillReceipts'
+    | 'activeTurnPrefixes'
   > &
     Pick<LocalTurnInputPreparerOptions, 'getImageEncoding'> & {
       /** Config + Goal facts for the Turn-start AskUser policy reminder. */
@@ -573,7 +574,11 @@ export type HostTurnProjection<TAgent extends AgentExecutionSnapshot = AgentExec
 export type HostTurnAccounting<TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot> =
   Pick<
     ExecutorOptions<TAgent>,
-    'outputTokenCap' | 'resolveLlmRetry' | 'resolveTurnRequestControl' | 'resolveTurnUsageRecorder'
+    | 'outputTokenCap'
+    | 'resolveLlmRetry'
+    | 'resolveTurnRequestControl'
+    | 'resolveTurnUsageRecorder'
+    | 'isCacheBreakTelemetryEnabled'
   >;
 
 export interface PluginHookSource<TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot> {

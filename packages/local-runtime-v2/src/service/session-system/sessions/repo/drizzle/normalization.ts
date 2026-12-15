@@ -1,3 +1,5 @@
+import { LOCAL_FORK_TASK_PURPOSE_PREFIX } from '@mavis/shared';
+
 import type {
   LegacySessionStatus,
   SessionKind,
@@ -232,6 +234,11 @@ function pickOwnedUpdateFields(fields: SessionUpdateFields): Partial<SessionReco
   );
 }
 
-const TASK_PURPOSE_PREFIXES = ['local-task:', 'local-background-task:', 'team-plan:'] as const;
+const TASK_PURPOSE_PREFIXES = [
+  'local-task:',
+  'local-background-task:',
+  LOCAL_FORK_TASK_PURPOSE_PREFIX,
+  'team-plan:',
+] as const;
 const PEEK_PURPOSE_PREFIXES = ['peek_', 'peek:'] as const;
 const CHANNEL_PURPOSE_PREFIXES = ['channel:', 'im:'] as const;

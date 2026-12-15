@@ -1280,7 +1280,7 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
     const session = await options.sessions.get(sessionId);
     if (!session) return;
     const paths = await locations.ensure(session);
-    const published = await files.readStrict(paths.messages);
+    const published = await files.readEnvelopesStrict(paths.messages);
     const records = repairCanonicalHistory(published, { allowPendingToolCallTail: true }).records;
     // R1 guard (W0 F5, review round 1): only for callers that did NOT go
     // through the wrapper's pre-mutation publish (`freshBaseline`). The
@@ -1368,7 +1368,7 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
     if (!session) return;
     const paths = await locations.ensure(session);
     const durable = await ensureState(sessionId, 'resolve');
-    const published = await files.readStrict(paths.messages);
+    const published = await files.readEnvelopesStrict(paths.messages);
     const publishedRecords = repairCanonicalHistory(published ?? [], {
       allowPendingToolCallTail: true,
     }).records;
@@ -1442,7 +1442,7 @@ export function createDurableSessionSystemCanonicalHistoryProvider(
         // migrated or pre-existing sessions). The seed entry is written for
         // EMPTY sessions too — every session's log must open with a full-state
         // base, or the first append would have nothing to fold from.
-        const published = await files.readStrict(paths.messages);
+        const published = await files.readEnvelopesStrict(paths.messages);
         // R5: an unfinished seed import (a crashed provider seed or a crashed
         // history-import CLI run) may already hold durable chunks. When the
         // chunks carry exactly the published records, finish the import by

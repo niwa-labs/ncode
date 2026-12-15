@@ -1,3 +1,5 @@
+import type { ActiveTurnPrefixRegistry } from '@mavis/harness';
+import { createForkTaskPurpose, isForkedTaskSession } from '@mavis/shared';
 import {
   isConversationMutationEligibleSession,
   type DisplayMessageRecord,
@@ -12,6 +14,8 @@ import {
   type ForkOperationManifest,
   type ForkOperationPort,
   type ForkRequest,
+  type ForkTaskSessionRequest,
+  type ForkTaskSessionResult,
   type ResolvedForkRequest,
   type ForkResult,
   type ForkResumeResult,
@@ -80,6 +84,18 @@ interface ForkServiceDependencies {
   readonly sessionContextStrategies?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /** Forked Sessions inherit immutable tool-output stub handles (`S1, S2, ...`) so `expand_evidence` works on parent handles. */
+  readonly contextStubStore?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+    clearSession?(sessionId: string): void;
+  };
+  /** Forked Sessions inherit learned adaptive tool-output thresholds & stub traces from parent. */
+  readonly toolAdmissionController?: {
+    inherit(childSessionId: string, parentSessionId: string): void;
+    clearSession?(sessionId: string): void;
+  };
+  /** In-flight parent turn prefix registry for warm-cache `task(fork: true)` children. */
+  readonly activeTurnPrefixes?: ActiveTurnPrefixRegistry;
   readonly worktree?: Pick<ForkWorktreePort, 'prepare' | 'probe' | 'cleanup'>;
   readonly sessionDataVersion: number;
 }
@@ -525,6 +541,126 @@ export class ForkService {
     return result.child;
   }
 
+  /**
+   * Warm-cache mid-tool-round fork entry point for `task(fork: true)`.
+   * Creates a hidden branch task child copying the parent's model/mode/policy,
+   * forks canonical history through the parent's open tool round with
+   * deterministic sibling placeholder `toolResult`s, and pins the parent's
+   * exact in-flight turn prefix snapshot onto the child session.
+   */
+  async forkTaskSession(input: ForkTaskSessionRequest): Promise<ForkTaskSessionResult> {
+    const prefixSnapshot = this.deps.activeTurnPrefixes?.get(
+      input.parentSessionId,
+      input.parentTurnId,
+    );
+    if (!prefixSnapshot) {
+      throw new ForkServiceError(
+        'fork-failed',
+        `Cannot fork task session: no active parent turn prefix snapshot is available for session ${input.parentSessionId} turn ${input.parentTurnId} (for example after a daemon restart). Start a fresh fork from an active turn.`,
+      );
+    }
+    const source = await this.deps.sessions.get(input.parentSessionId);
+    if (!source) {
+      throw new ForkServiceError('source-not-found', 'Fork task source session is missing');
+    }
+    if (source.runtime !== 'pi-agent') {
+      throw new ForkServiceError(
+        'unsupported-session',
+        'Fork task requires a supported local pi-agent session',
+      );
+    }
+    if (isForkedTaskSession(source)) {
+      throw new ForkServiceError(
+        'unsupported-session',
+        'Fork task cannot recursively fork from another forked worker session',
+      );
+    }
+    const purpose =
+      input.purpose ??
+      createForkTaskPurpose({
+        parentTurnId: input.parentTurnId,
+        identifier: input.toolCallId ?? input.operationId,
+      });
+    const effectiveModelFromParentTurn =
+      prefixSnapshot.llm.provider && prefixSnapshot.llm.modelId
+        ? `${prefixSnapshot.llm.provider}/${prefixSnapshot.llm.modelId}`
+        : undefined;
+    const effectiveModel = effectiveModelFromParentTurn ?? source.effectiveModel;
+    const inheritedEffort =
+      prefixSnapshot.llm.thinkingEffort ?? prefixSnapshot.llm.thinkingLevel;
+    const effectiveModelThinking = inheritedEffort
+      ? { ...(source.effectiveModelThinking ?? {}), effort: inheritedEffort }
+      : source.effectiveModelThinking;
+    const child = await this.deps.sessions.create({
+      sourceSessionId: source.sessionId,
+      agentName: source.agentName,
+      workspaceDir: source.workspaceDir,
+      ...(source.isDefaultWorkspace !== undefined
+        ? { isDefaultWorkspace: source.isDefaultWorkspace }
+        : {}),
+      title: input.title,
+      ...(source.appMode ? { appMode: source.appMode } : {}),
+      toolCallMode: source.toolCallMode ?? 'native',
+      ...(source.runLocation ? { runLocation: source.runLocation } : {}),
+      ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+      ...(source.effectiveModelVariant !== undefined
+        ? { effectiveModelVariant: source.effectiveModelVariant }
+        : {}),
+      effectiveModelThinking,
+      effectiveModelContextWindow: source.effectiveModelContextWindow,
+      effectiveModelMaxOutputTokens: source.effectiveModelMaxOutputTokens,
+      advisor: source.advisor,
+      parentSessionId: source.sessionId,
+      visibility: 'hidden',
+      purpose,
+      sessionKind: 'task',
+    });
+    try {
+      const history = await this.deps.history.fork({
+        operationId: input.operationId,
+        sourceSessionId: source.sessionId,
+        targetSessionId: child.sessionId,
+        targetWorkspaceDir: child.workspaceDir,
+        openToolRound: {
+          parentTurnId: input.parentTurnId,
+          ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+        },
+      });
+      await this.deps.state?.copy({
+        operationId: input.operationId,
+        sourceSessionId: source.sessionId,
+        targetSessionId: child.sessionId,
+        latestBoundary: false,
+      });
+      this.deps.sessionPermissionModes?.inherit(child.sessionId, source.sessionId);
+      this.deps.sessionToolPolicy?.inherit(child.sessionId, source.sessionId);
+      this.deps.sessionPtcModes?.inherit(child.sessionId, source.sessionId);
+      this.deps.sessionContextStrategies?.inherit(child.sessionId, source.sessionId);
+      this.deps.contextStubStore?.inherit(child.sessionId, source.sessionId);
+      this.deps.toolAdmissionController?.inherit(child.sessionId, source.sessionId);
+      this.deps.activeTurnPrefixes?.pinForChild(child.sessionId, prefixSnapshot);
+      return {
+        child,
+        historyRevision: history.historyRevision,
+      };
+    } catch (error) {
+      this.deps.activeTurnPrefixes?.releaseChild(child.sessionId);
+      this.deps.contextStubStore?.clearSession?.(child.sessionId);
+      this.deps.toolAdmissionController?.clearSession?.(child.sessionId);
+      await ignoreFailure(() => this.deps.display.deleteSession(child.sessionId));
+      const state = this.deps.state;
+      if (state) {
+        await ignoreFailure(() => state.compensate({ targetSessionId: child.sessionId }));
+      }
+      await ignoreFailure(() => this.deps.sessions.delete(child.sessionId));
+      if (error instanceof ForkServiceError) throw error;
+      const detail = error instanceof Error && error.message ? `: ${error.message}` : '';
+      throw new ForkServiceError('fork-failed', `Fork task session failed${detail}`, {
+        cause: error,
+      });
+    }
+  }
+
   async fork(input: ForkRequest): Promise<ForkResult> {
     const result = await this.forkOnce(input);
     // Forked and side Sessions inherit the source's bound permission mode
@@ -533,6 +669,8 @@ export class ForkService {
     this.deps.sessionToolPolicy?.inherit(result.child.sessionId, input.sourceSessionId);
     this.deps.sessionPtcModes?.inherit(result.child.sessionId, input.sourceSessionId);
     this.deps.sessionContextStrategies?.inherit(result.child.sessionId, input.sourceSessionId);
+    this.deps.contextStubStore?.inherit(result.child.sessionId, input.sourceSessionId);
+    this.deps.toolAdmissionController?.inherit(result.child.sessionId, input.sourceSessionId);
     return result;
   }
 

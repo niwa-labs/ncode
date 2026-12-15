@@ -11,8 +11,15 @@ import type {
   StageTrackingMode,
 } from '@mavis/protocol/local';
 
+import {
+  normalizeEffort,
+  parseOptionalBoolEnv,
+  parsePositiveIntEnv,
+  type ReasoningEffort,
+} from '../env-parsing.js';
+
 export type ContextRewriteRetention = 'r2' | 'r0';
-export type StructurerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type StructurerEffort = ReasoningEffort;
 export type StructurerBootstrapMode = 'async' | 'sync' | 'off';
 export type StructurerToolProtocol = 'unified_f3' | 'legacy';
 export type { ContextStrategyPreset, StageTrackingMode };
@@ -25,15 +32,17 @@ export interface SavedThinkerPreference {
 }
 
 export interface ContextStructurerConfig {
-  /** True when either context rewriting or stage tracking is active for this session. */
+  /** True when context rewriting, append-only structured tail, or stage tracking is active for this session. */
   readonly enabled: boolean;
-  /** True when the companion may compact/rewrite Worker #1 history (`graph` / `fold`). */
+  /** True when the companion may compact/rewrite Worker #1 history (`graph` / `fold`). Never true for `raw` or `tail`. */
   readonly rewriteEnabled: boolean;
-  /** User-facing context strategy preset (`raw` = untouched, `graph` = living+nested_graph, `fold` = fast tree_fold). */
+  /** True when Append-Only Structured State Tail (AOSST, `--context-mode tail`) is active: zero Worker history rewrites. */
+  readonly tailEnabled: boolean;
+  /** User-facing context strategy preset (`raw` = untouched, `graph` = living+nested_graph, `fold` = fast tree_fold, `tail` = append-only structured tail). */
   readonly contextPreset: ContextStrategyPreset;
   /** User-facing stage progress mode (`off`, `track` = read-only progress bar, `steer` = progress bar + worker nudges). */
   readonly stages: StageTrackingMode;
-  /** Active Worker compaction strategy (`wire_verbatim`, `structured_graph`, `structured_fold`, `segment`, `off`). */
+  /** Active Worker compaction strategy (`wire_verbatim`, `structured_graph`, `structured_fold`, `structured_tail`, `segment`, `off`). */
   readonly workerCompaction: ContextCompressionStrategyId;
   /** Active Thinker companion self-compaction strategy (`wire_verbatim` default, `hybrid_rollover`, `off`). */
   readonly thinkerCompaction: ThinkerCompressionStrategyId;
@@ -48,6 +57,8 @@ export interface ContextStructurerConfig {
   readonly bootstrapEffort: StructurerEffort;
   /** Lightweight stage-progress update cadence before full context rewrite triggers. */
   readonly stageUpdateTokens: number;
+  /** Append-only structured state tail update cadence (raw tokens between tail delta emissions). */
+  readonly tailUpdateTokens: number;
   /** First full context-rewrite threshold (raw tokens in main session before shrinking). */
   readonly triggerTokens: number;
   /** Subsequent incremental flush cadence (new raw tokens since last watermark). */
@@ -78,7 +89,7 @@ export interface ContextStructurerConfig {
 
 export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   ContextStructurerConfig,
-  'enabled' | 'rewriteEnabled' | 'explicitSelfRolloverRatio'
+  'enabled' | 'rewriteEnabled' | 'tailEnabled' | 'explicitSelfRolloverRatio'
 > = {
   contextPreset: 'raw',
   stages: 'off',
@@ -93,6 +104,7 @@ export const CONTEXT_STRUCTURER_DEFAULTS: Omit<
   bootstrapEffort: 'xhigh',
   /** Calibrated for responsive live progress (~2 tool calls / ~3.5k msg tok) and timely first context rewrite (~32k msg tok) while keeping >= 12k raw tail verbatim. */
   stageUpdateTokens: 3_500,
+  tailUpdateTokens: 18_000,
   triggerTokens: 32_000,
   flushTokens: 18_000,
   shelfMergeEvery: 4,
@@ -114,14 +126,6 @@ const VALID_TOPOLOGIES = new Set<ContextRewriteTopology>([
   'file_map',
 ]);
 const VALID_RETENTIONS = new Set<ContextRewriteRetention>(['r2', 'r0']);
-const VALID_EFFORTS = new Set<StructurerEffort>([
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
 const VALID_BOOTSTRAPS = new Set<StructurerBootstrapMode>(['async', 'sync', 'off']);
 const VALID_THINKER_COMPACTIONS = new Set<ThinkerCompressionStrategyId>([
   'wire_verbatim',
@@ -135,6 +139,7 @@ export function parseContextStrategyPreset(raw: string | undefined): ContextStra
   if (v === 'raw' || v === 'default' || v === 'off') return 'raw';
   if (v === 'graph' || v === 'structured' || v === 'living') return 'graph';
   if (v === 'fold' || v === 'fast' || v === 'tree_fold') return 'fold';
+  if (v === 'tail' || v === 'structured_tail' || v === 'aosst') return 'tail';
   return undefined;
 }
 
@@ -167,20 +172,6 @@ export function isFlashDefaultEligibleModel(_modelId: string | undefined): boole
   return false;
 }
 
-function parseBoolEnv(raw: string | undefined): boolean | undefined {
-  if (raw === undefined) return undefined;
-  const v = raw.trim().toLowerCase();
-  if (v === '1' || v === 'true' || v === 'on' || v === 'yes') return true;
-  if (v === '0' || v === 'false' || v === 'off' || v === 'no') return false;
-  return undefined;
-}
-
-function parsePosIntEnv(raw: string | undefined, fallback: number, min = 1): number {
-  if (!raw) return fallback;
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isFinite(parsed) && parsed >= min ? parsed : fallback;
-}
-
 function parseOptionalRatioEnv(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const parsed = Number.parseFloat(raw.trim());
@@ -204,27 +195,32 @@ export function resolveContextStructurerConfig(
       ? 'graph'
       : sessionOverride?.workerCompaction === 'structured_fold'
         ? 'fold'
-        : sessionOverride?.workerCompaction === 'wire_verbatim' ||
-            sessionOverride?.workerCompaction === 'off'
-          ? 'raw'
-          : undefined;
+        : sessionOverride?.workerCompaction === 'structured_tail'
+          ? 'tail'
+          : sessionOverride?.workerCompaction === 'wire_verbatim' ||
+              sessionOverride?.workerCompaction === 'off'
+            ? 'raw'
+            : undefined;
   const sessionPreset = sessionOverride?.contextMode ?? presetFromWorkerCompaction;
 
-  const explicitEnabled = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER);
+  const explicitEnabled = parseOptionalBoolEnv(env.NCODE_CONTEXT_STRUCTURER);
   const effectiveEnabled = sessionPreset !== undefined ? undefined : explicitEnabled;
   const explicitPreset = sessionPreset ?? parseContextStrategyPreset(env.NCODE_CONTEXT_MODE);
   const explicitStages =
     sessionOverride?.stages ?? parseStageTrackingMode(env.NCODE_STAGES);
 
   const defaultActive = isFlashDefaultEligibleModel(mainModelId);
+  const tailEnabled = explicitPreset === 'tail';
   const rewriteEnabled =
-    sessionPreset !== undefined
-      ? sessionPreset !== 'raw'
-      : effectiveEnabled === false
-        ? false
-        : explicitPreset !== undefined
-          ? explicitPreset !== 'raw'
-          : effectiveEnabled ?? defaultActive;
+    tailEnabled
+      ? false
+      : sessionPreset !== undefined
+        ? sessionPreset !== 'raw'
+        : effectiveEnabled === false
+          ? false
+          : explicitPreset !== undefined
+            ? explicitPreset !== 'raw'
+            : effectiveEnabled ?? defaultActive;
 
   const contextPreset: ContextStrategyPreset =
     explicitPreset ?? (rewriteEnabled ? 'graph' : CONTEXT_STRUCTURER_DEFAULTS.contextPreset);
@@ -235,11 +231,13 @@ export function resolveContextStructurerConfig(
       ? 'off'
       : rewriteEnabled || defaultActive
         ? 'steer'
-        : sessionOverride?.advisorMode === 'guarded' || sessionOverride?.advisorMode === 'adaptive'
+        : tailEnabled ||
+            sessionOverride?.advisorMode === 'guarded' ||
+            sessionOverride?.advisorMode === 'adaptive'
           ? 'track'
           : CONTEXT_STRUCTURER_DEFAULTS.stages);
 
-  const enabled = rewriteEnabled || stages !== 'off';
+  const enabled = rewriteEnabled || tailEnabled || stages !== 'off';
 
   const workerCompaction: ContextCompressionStrategyId =
     sessionOverride?.workerCompaction && isContextCompressionStrategyId(sessionOverride.workerCompaction)
@@ -248,7 +246,9 @@ export function resolveContextStructurerConfig(
         ? 'structured_graph'
         : contextPreset === 'fold'
           ? 'structured_fold'
-          : CONTEXT_STRUCTURER_DEFAULTS.workerCompaction;
+          : contextPreset === 'tail'
+            ? 'structured_tail'
+            : CONTEXT_STRUCTURER_DEFAULTS.workerCompaction;
 
   const thinkerCompaction: ThinkerCompressionStrategyId =
     parseThinkerCompaction(sessionOverride?.thinkerCompaction) ??
@@ -275,15 +275,11 @@ export function resolveContextStructurerConfig(
   const retention =
     rawRet && VALID_RETENTIONS.has(rawRet) ? rawRet : CONTEXT_STRUCTURER_DEFAULTS.retention;
 
-  const parseEffortValue = (raw: string | undefined): StructurerEffort | undefined => {
-    const v = raw?.trim().toLowerCase() as StructurerEffort | undefined;
-    return v && VALID_EFFORTS.has(v) ? v : undefined;
-  };
-  const sessionEffort = parseEffortValue(sessionOverride?.thinkerEffort);
-  const savedEffort = parseEffortValue(savedThinker?.effort);
+  const sessionEffort = normalizeEffort(sessionOverride?.thinkerEffort);
+  const savedEffort = normalizeEffort(savedThinker?.effort);
   const helperEffort =
     sessionEffort ??
-    parseEffortValue(env.NCODE_CONTEXT_STRUCTURER_EFFORT) ??
+    normalizeEffort(env.NCODE_CONTEXT_STRUCTURER_EFFORT) ??
     savedEffort ??
     CONTEXT_STRUCTURER_DEFAULTS.helperEffort;
 
@@ -299,7 +295,7 @@ export function resolveContextStructurerConfig(
 
   const bootstrapEffort =
     sessionEffort ??
-    parseEffortValue(env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP_EFFORT) ??
+    normalizeEffort(env.NCODE_CONTEXT_STRUCTURER_BOOTSTRAP_EFFORT) ??
     savedEffort ??
     CONTEXT_STRUCTURER_DEFAULTS.bootstrapEffort;
 
@@ -323,15 +319,17 @@ export function resolveContextStructurerConfig(
       ? parseOptionalAdvisorModel(sessionThinkerAdvisorModel)
       : parseOptionalAdvisorModel(env.NCODE_THINKER_ADVISOR_MODEL);
   const thinkerAdvisorEffort =
-    parseEffortValue(sessionOverride?.thinkerAdvisorEffort) ??
-    parseEffortValue(env.NCODE_THINKER_ADVISOR_EFFORT) ??
+    normalizeEffort(sessionOverride?.thinkerAdvisorEffort) ??
+    normalizeEffort(env.NCODE_THINKER_ADVISOR_EFFORT) ??
     CONTEXT_STRUCTURER_DEFAULTS.thinkerAdvisorEffort;
-  const sync = parseBoolEnv(env.NCODE_CONTEXT_STRUCTURER_SYNC) ?? CONTEXT_STRUCTURER_DEFAULTS.sync;
+  const sync =
+    parseOptionalBoolEnv(env.NCODE_CONTEXT_STRUCTURER_SYNC) ?? CONTEXT_STRUCTURER_DEFAULTS.sync;
   const explicitSelfRolloverRatio = parseOptionalRatioEnv(env.NCODE_CONTEXT_STRUCTURER_ROLLOVER_RATIO);
 
   return {
     enabled,
     rewriteEnabled,
+    tailEnabled,
     contextPreset,
     stages,
     workerCompaction,
@@ -342,26 +340,21 @@ export function resolveContextStructurerConfig(
     retention,
     bootstrapMode,
     bootstrapEffort,
-    stageUpdateTokens: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS,
+    stageUpdateTokens:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_STAGE_TOKENS, { min: 500 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.stageUpdateTokens,
-      500,
-    ),
-    triggerTokens: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS,
+    tailUpdateTokens:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_TAIL_UPDATE_TOKENS, { min: 1_000 }) ??
+      CONTEXT_STRUCTURER_DEFAULTS.tailUpdateTokens,
+    triggerTokens:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_TRIGGER_TOKENS, { min: 1_000 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.triggerTokens,
-      1_000,
-    ),
-    flushTokens: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS,
+    flushTokens:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_FLUSH_TOKENS, { min: 1_000 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.flushTokens,
-      1_000,
-    ),
-    shelfMergeEvery: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_SHELF_MERGE_EVERY,
+    shelfMergeEvery:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_SHELF_MERGE_EVERY, { min: 2 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.shelfMergeEvery,
-      2,
-    ),
     selfRolloverRatio: explicitSelfRolloverRatio ?? CONTEXT_STRUCTURER_DEFAULTS.selfRolloverRatio,
     ...(explicitSelfRolloverRatio !== undefined ? { explicitSelfRolloverRatio } : {}),
     sync,
@@ -369,20 +362,14 @@ export function resolveContextStructurerConfig(
     helperEffort,
     ...(thinkerAdvisorModel ? { thinkerAdvisorModel } : {}),
     thinkerAdvisorEffort,
-    maxMustKeepSteps: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_MAX_MUST_KEEP,
+    maxMustKeepSteps:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_MAX_MUST_KEEP, { min: 0 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.maxMustKeepSteps,
-      0,
-    ),
-    minTailSteps: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_TAIL_STEPS,
+    minTailSteps:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_TAIL_STEPS, { min: 1 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.minTailSteps,
-      1,
-    ),
-    minTailTokens: parsePosIntEnv(
-      env.NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS,
+    minTailTokens:
+      parsePositiveIntEnv(env.NCODE_CONTEXT_STRUCTURER_TAIL_TOKENS, { min: 0 }) ??
       CONTEXT_STRUCTURER_DEFAULTS.minTailTokens,
-      0,
-    ),
   };
 }

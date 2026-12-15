@@ -8,6 +8,10 @@ import {
   type AgentCoordinationConfig,
 } from '@mavis/shared/agent-coordination';
 
+import {
+  isMcodeContextMode,
+  type McodeContextMode,
+} from '@mavis/shared/mcode-context-mode';
 import type { ResolvedAdvisorModel } from '../preparation/contracts.js';
 import { readPromptOverrideTurnFacts } from '../preparation/prompt-override-turn-fields.js';
 import type { LocalTurnAgentProfileFacts } from './local-turn-tool-catalog.js';
@@ -77,6 +81,8 @@ export interface LocalTurnToolCatalogBuildInput {
   readonly sendsUserMessage?: boolean;
   /** False: no notice of this catalog reaches the model (`BuildLocalTurnToolCatalogInput.commitWindow`). */
   readonly commitWindow?: boolean;
+  /** Non-standard root Session context mode (`lightweight`, `mini`, or `coder`). */
+  readonly rootContextMode?: McodeContextMode;
 }
 
 export function createLocalTurnToolCatalogInput(
@@ -128,9 +134,10 @@ function readTurnBindings(
   agentConfig: Readonly<Record<string, unknown>>,
 ): Pick<
   LocalTurnToolCatalogBuildInput,
-  'ptcEnabled' | 'advisorBound' | 'commitWindow' | 'isDefaultWorkspace' | 'remindersOff'
+  'ptcEnabled' | 'advisorBound' | 'commitWindow' | 'isDefaultWorkspace' | 'remindersOff' | 'rootContextMode'
 > {
   const remindersOff = [...readPromptOverrideTurnFacts(agentConfig).remindersOff];
+  const rootContextMode = readRootContextMode(agentConfig);
   return {
     // The Session mode alone: the prompt prefix must not change with what started the Turn.
     ...(agentConfig.ptc_enabled === true ? { ptcEnabled: true } : {}),
@@ -139,11 +146,23 @@ function readTurnBindings(
     readAdvisorToolBinding(agentConfig.advisor)
       ? { advisorBound: true }
       : {}),
-    // A lightweight root sends no tools, so no Tool Search notice has anything to explain.
-    ...(agentConfig.lightweightRoot === true ? { commitWindow: false } : {}),
+    // Non-standard root context modes (lightweight, mini, coder) emit no
+    // <available_skills> or deferred-tool catalog, so no Tool Search window
+    // should start or commit.
+    ...(rootContextMode !== undefined && rootContextMode !== 'standard'
+      ? { commitWindow: false, rootContextMode }
+      : {}),
     ...(agentConfig.isDefaultWorkspace === true ? { isDefaultWorkspace: true } : {}),
     ...(remindersOff.length > 0 ? { remindersOff } : {}),
   };
+}
+
+function readRootContextMode(
+  agentConfig: Readonly<Record<string, unknown>>,
+): McodeContextMode | undefined {
+  if (isMcodeContextMode(agentConfig.rootContextMode)) return agentConfig.rootContextMode;
+  if (agentConfig.lightweightRoot === true) return 'lightweight';
+  return undefined;
 }
 
 function readEffectivePluginSkills(
@@ -356,6 +375,9 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
     reviewEverySteps,
     cooldownSteps,
     source,
+    horizonSteps,
+    planStyle,
+    maxCalls,
   } = value;
   if (!isNonEmptyString(providerId) || !isNonEmptyString(modelId)) return undefined;
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
@@ -373,6 +395,8 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
     source === 'evidence'
       ? source
       : undefined;
+  const validPlanStyle =
+    planStyle === 'standard' || planStyle === 'conditional' ? planStyle : undefined;
   return {
     providerId,
     modelId,
@@ -387,6 +411,13 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
       ? { cooldownSteps: cooldownSteps as number }
       : {}),
     ...(validSource ? { source: validSource } : {}),
+    ...(Number.isSafeInteger(horizonSteps) && (horizonSteps as number) >= 0
+      ? { horizonSteps: horizonSteps as number }
+      : {}),
+    ...(validPlanStyle ? { planStyle: validPlanStyle } : {}),
+    ...(Number.isSafeInteger(maxCalls) && (maxCalls as number) >= 1
+      ? { maxCalls: maxCalls as number }
+      : {}),
   };
 }
 

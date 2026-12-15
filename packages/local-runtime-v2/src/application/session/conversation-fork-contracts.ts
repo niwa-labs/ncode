@@ -73,6 +73,20 @@ export interface ForkResult {
   readonly historyRevision?: string;
 }
 
+export interface ForkTaskSessionRequest {
+  readonly operationId: string;
+  readonly parentSessionId: string;
+  readonly parentTurnId: string;
+  readonly toolCallId?: string;
+  readonly title: string;
+  readonly purpose?: string;
+}
+
+export interface ForkTaskSessionResult {
+  readonly child: SessionRecord;
+  readonly historyRevision: string;
+}
+
 export interface ForkResumeResult {
   readonly result: ForkResult;
   readonly manifest: ForkOperationManifest;
@@ -188,6 +202,10 @@ export interface ForkHistoryPort {
     readonly hiddenContextBoundary?: {
       readonly kind: string;
       readonly content: string;
+    };
+    readonly openToolRound?: {
+      readonly parentTurnId: string;
+      readonly toolCallId?: string;
     };
   }): Promise<{ readonly historyRevision: string }>;
 }

@@ -196,6 +196,10 @@ const UNIFIED_PATCH_WORK_STATE_BASE_PROPERTIES = {
   out_of_scope: Type.Optional(Type.Array(Type.String())),
   stage_transition: Type.Optional(Type.String()),
   verified_facts: Type.Optional(Type.Array(Type.String())),
+  files_touched: Type.Optional(Type.Array(Type.String())),
+  edits_applied: Type.Optional(Type.Array(Type.String())),
+  decisions_and_constraints: Type.Optional(Type.Array(Type.String())),
+  open_next: Type.Optional(Type.Array(Type.String())),
   open_questions: Type.Optional(Type.Array(Type.String())),
   do_not_repeat: Type.Optional(Type.Array(Type.String())),
 };
@@ -1130,6 +1134,10 @@ const PATCH_WORK_STATE_KEYS = new Set([
   'out_of_scope',
   'stage_transition',
   'verified_facts',
+  'files_touched',
+  'edits_applied',
+  'decisions_and_constraints',
+  'open_next',
   'open_questions',
   'do_not_repeat',
 ]);
@@ -1536,7 +1544,7 @@ export function validateAndNormalizeStructurerPayload(
     const beliefLedger =
       root.belief_ledger !== undefined && root.belief_ledger !== null
         ? validateBeliefLedger(root.belief_ledger, '$.belief_ledger', v)
-        : options?.requireBeliefLedger
+        : options?.requireBeliefLedger && root.mode !== 'noop'
           ? (v.add(
               '$.belief_ledger',
               '{ hypotheses: [...], leading: string | null }',
@@ -1564,6 +1572,26 @@ export function validateAndNormalizeStructurerPayload(
       nonEmptyItems: false,
       checkJsonLeak: false,
     });
+    const filesTouched = v.optionalStringArray(root.files_touched, '$.files_touched', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const editsApplied = v.optionalStringArray(root.edits_applied, '$.edits_applied', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
+    const decisionsAndConstraints = v.optionalStringArray(
+      root.decisions_and_constraints,
+      '$.decisions_and_constraints',
+      {
+        nonEmptyItems: false,
+        checkJsonLeak: false,
+      },
+    );
+    const openNext = v.optionalStringArray(root.open_next, '$.open_next', {
+      nonEmptyItems: false,
+      checkJsonLeak: false,
+    });
     const openQuestions = v.optionalStringArray(root.open_questions, '$.open_questions', {
       nonEmptyItems: false,
       checkJsonLeak: false,
@@ -1582,6 +1610,16 @@ export function validateAndNormalizeStructurerPayload(
       ...(verifiedFacts !== undefined
         ? { verified_facts: verifiedFacts.filter((s) => s.length > 0) }
         : {}),
+      ...(filesTouched !== undefined
+        ? { files_touched: filesTouched.filter((s) => s.length > 0) }
+        : {}),
+      ...(editsApplied !== undefined
+        ? { edits_applied: editsApplied.filter((s) => s.length > 0) }
+        : {}),
+      ...(decisionsAndConstraints !== undefined
+        ? { decisions_and_constraints: decisionsAndConstraints.filter((s) => s.length > 0) }
+        : {}),
+      ...(openNext !== undefined ? { open_next: openNext.filter((s) => s.length > 0) } : {}),
       ...(openQuestions !== undefined
         ? { open_questions: openQuestions.filter((s) => s.length > 0) }
         : {}),
@@ -1594,7 +1632,7 @@ export function validateAndNormalizeStructurerPayload(
     const beliefLedger =
       root.belief_ledger !== undefined && root.belief_ledger !== null
         ? validateBeliefLedger(root.belief_ledger, '$.belief_ledger', v)
-        : options?.requireBeliefLedger
+        : options?.requireBeliefLedger && root.mode !== 'noop'
           ? (v.add(
               '$.belief_ledger',
               '{ hypotheses: [...], leading: string | null }',

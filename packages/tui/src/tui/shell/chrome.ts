@@ -27,7 +27,7 @@ import { renderCustomStatusLines } from './custom-status-text.js';
 export { type TuiRuntimeStatus, type TuiShellState } from './contracts.js';
 export { TuiWelcome } from './welcome/component.js';
 
-type ResolvedStatusLineItem = TuiStatusLineItem | 'lightweight-mode' | 'non-master';
+type ResolvedStatusLineItem = TuiStatusLineItem | 'active-preset' | 'context-mode' | 'non-master';
 
 export class TuiUpdateNotice implements Component {
   private availableVersion: string | undefined;
@@ -217,7 +217,8 @@ function resolveStatusLineItems(state: TuiShellState): readonly ResolvedStatusLi
             : item !== 'context-window',
         );
   const resolved: ResolvedStatusLineItem[] = [...visibleItems];
-  if (state.lightweightMode) resolved.unshift('lightweight-mode');
+  if (resolveShellContextMode(state)) resolved.unshift('context-mode');
+  if (state.activePreset?.trim()) resolved.unshift('active-preset');
   if (resolved.length > 0 && state.sessionOwnership?.isMaster === false) {
     resolved.unshift('non-master');
   }
@@ -244,11 +245,22 @@ function buildStatusSegment(
         ),
         { shrinkPriority: 80, preserveWhenNarrow: true },
       );
-    case 'lightweight-mode':
+    case 'active-preset': {
+      const preset = sanitizeTerminalText(state.activePreset?.trim() ?? '');
+      if (!preset) return undefined;
       return createStatusSegment(
-        lightweightModeLabels().map((label) => chalk.bold.hex(colors.signal)(label)),
+        [`Preset ${preset}`, preset].map((label) => chalk.bold.hex(colors.accent)(label)),
+        { shrinkPriority: 74, preserveWhenNarrow: true },
+      );
+    }
+    case 'context-mode': {
+      const mode = resolveShellContextMode(state);
+      if (!mode) return undefined;
+      return createStatusSegment(
+        contextModeLabels(mode).map((label) => chalk.bold.hex(colors.signal)(label)),
         { shrinkPriority: 75, preserveWhenNarrow: true },
       );
+    }
     case 'build-mode':
       return createStatusSegment([renderBuildMode(state)], {
         shrinkPriority: 70,
@@ -472,10 +484,26 @@ function fitStatusSegments(segments: readonly StatusSegment[], width: number): s
   return fitLine(render(), width);
 }
 
-function lightweightModeLabels(locale = Intl.DateTimeFormat().resolvedOptions().locale): string[] {
-  return getRuntimeLocaleLanguage(locale) === 'zh'
-    ? ['轻量模式', '轻量', '轻']
-    : ['Lightweight', 'Light', 'Lite'];
+function resolveShellContextMode(
+  state: Pick<TuiShellState, 'contextMode' | 'lightweightMode'>,
+): Exclude<NonNullable<TuiShellState['contextMode']>, never> | undefined {
+  if (state.contextMode) return state.contextMode;
+  return state.lightweightMode ? 'lightweight' : undefined;
+}
+
+function contextModeLabels(
+  mode: NonNullable<TuiShellState['contextMode']>,
+  locale = Intl.DateTimeFormat().resolvedOptions().locale,
+): string[] {
+  const isZh = getRuntimeLocaleLanguage(locale) === 'zh';
+  switch (mode) {
+    case 'lightweight':
+      return isZh ? ['轻量模式', '轻量', '轻'] : ['Lightweight', 'Light', 'Lite'];
+    case 'coder':
+      return isZh ? ['编码模式', '编码', '编'] : ['Coder', 'Code', 'Cod'];
+    case 'mini':
+      return isZh ? ['极简模式', '极简', '简'] : ['Mini', 'Min'];
+  }
 }
 
 function nonMasterLabels(

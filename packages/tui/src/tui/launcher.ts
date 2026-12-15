@@ -75,6 +75,7 @@ import {
 import {
   resolveTuiManagedBackendLane,
   resolveTuiStartupEnvironmentOption,
+  ROOT_OPTIONS_WITH_REQUIRED_VALUES,
 } from '../cli/environment.js';
 import {
   resolveMcodeStartupUpdateNotice,
@@ -84,11 +85,13 @@ import type { McodeUpdateApplication } from '../update/application.js';
 import { tuiErrorDiagnostic } from '../user-facing-failure.js';
 import {
   acknowledgeConfigIssues,
+  getConfig,
   inspectConfigIssues,
   isValidProfileName,
   PROFILE_ENV_VAR,
   readTelemetryConsent,
   resetConfig,
+  shouldSuppressDefaultPtcForModel,
   writeTuiStatusLineSetting,
   type MavisRegion,
 } from '@mavis/config';
@@ -126,7 +129,9 @@ export interface LaunchTuiOptions {
   version: string;
   initialPrompt?: string;
   bunny?: boolean;
+  preset?: string;
   model?: string;
+  effort?: string;
   /**
    * `--advisor`: provider/model or off for the startup Session only; the default is unchanged. A
    * model also turns the global advisor switch on when it is off.
@@ -179,7 +184,7 @@ interface RuntimeLifecycleModule {
       version: string;
       surface: 'tui';
       defaultAgentName: string;
-      ptcDefaultOn: true;
+      ptcDefaultOn?: boolean;
       ptcLaunchOverride?: boolean;
       observability: TuiObservability;
       contextMode?: McodeContextMode;
@@ -445,6 +450,35 @@ export async function launchTui(
     incidentReporter.breadcrumb('cli.runtime.initialize.started');
     observability.recordStartup({ phase: 'runtime.initialize', outcome: 'started' });
     const effectiveContextStrategyPayload = resolveLaunchContextStrategyPayload(options);
+    let activeContextMode: McodeContextMode = options.contextMode ?? 'standard';
+    const smartPtcSuppress = (() => {
+      if (
+        options.ptc !== undefined ||
+        options.sessionId ||
+        options.continueLatestSession ||
+        !options.model
+      ) {
+        return false;
+      }
+      try {
+        const cfg = getConfig();
+        if (cfg.explicitPtc !== undefined) return false;
+        const slash = options.model.indexOf('/');
+        if (slash < 1) return false;
+        const providerId = options.model.slice(0, slash);
+        const modelId = options.model.slice(slash + 1).split('#')[0] ?? '';
+        return shouldSuppressDefaultPtcForModel({
+          providerId,
+          modelId,
+          effort: options.effort,
+          smartPtcDefault: cfg.presets?.smartPtcDefault,
+        });
+      } catch {
+        return false;
+      }
+    })();
+    const effectivePtcLaunchOverride =
+      options.ptc !== undefined ? options.ptc : smartPtcSuppress ? false : undefined;
     try {
       lifecycle = await (
         dependencies.loadRuntimeLifecycle ?? (() => import('../runtime/lifecycle.js'))
@@ -456,8 +490,10 @@ export async function launchTui(
           version: options.version,
           surface: 'tui',
           defaultAgentName,
-          ptcDefaultOn: true,
-          ...(options.ptc !== undefined ? { ptcLaunchOverride: options.ptc } : {}),
+          ...(options.contextMode === 'mini' || smartPtcSuppress ? {} : { ptcDefaultOn: true }),
+          ...(effectivePtcLaunchOverride !== undefined
+            ? { ptcLaunchOverride: effectivePtcLaunchOverride }
+            : {}),
           observability,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
           ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
@@ -525,7 +561,9 @@ export async function launchTui(
                 ? 'graph'
                 : effectiveContextStrategyPayload?.workerCompaction === 'structured_fold'
                   ? 'fold'
-                  : undefined),
+                  : effectiveContextStrategyPayload?.workerCompaction === 'structured_tail'
+                    ? 'tail'
+                    : undefined),
             stages: options.stages ?? effectiveContextStrategyPayload?.stages,
             env: process.env,
           }),
@@ -637,6 +675,14 @@ export async function launchTui(
           const created = await initializingRuntime;
           return created.setPtcMode?.(enabled, sessionId);
         },
+        getContextMode: () => activeContextMode,
+        setContextMode: (mode: McodeContextMode) => {
+          activeContextMode = mode;
+          void initializingRuntime
+            .then((created) => created.setContextMode?.(mode))
+            .catch(() => undefined);
+        },
+        ...(options.preset ? { initialPresetId: options.preset } : {}),
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),
         checkForUpdate: async () =>
           shouldCheckMcodeUpdateOnStartup()
@@ -1109,29 +1155,8 @@ export function resolveRestartEnvironment(
 }
 
 const RESTART_OPTIONS_WITH_REQUIRED_VALUES = new Set([
+  ...ROOT_OPTIONS_WITH_REQUIRED_VALUES,
   '--env',
-  '--lane',
-  '--profile',
-  '--resume',
-  '--tui-mode',
-  '--mode',
-  '--context-mode',
-  '--stages',
-  '--compaction',
-  '--thinker-compaction',
-  '--thinker-model',
-  '--thinker-effort',
-  '-m',
-  '--model',
-  '--advisor',
-  '--advisor-mode',
-  '--advisor-effort',
-  '--advisor-source',
-  '--advisor-every-steps',
-  '--system-prompt',
-  '--system-prompt-file',
-  '--append-system-prompt',
-  '--append-system-prompt-file',
 ]);
 
 function bunnyRestartArguments(argv: readonly string[]): string[] {
@@ -1235,30 +1260,8 @@ function resolveExplicitProfileArgs(argv: readonly string[]): string[] {
 }
 
 const VALUE_TAKING_ROOT_FLAGS = new Set([
-  '-m',
-  '--model',
-  '--advisor',
-  '--advisor-mode',
-  '--advisor-effort',
-  '--advisor-source',
-  '--advisor-every-steps',
+  ...RESTART_OPTIONS_WITH_REQUIRED_VALUES,
   '--session',
-  '--resume',
-  '--tui-mode',
-  '--mode',
-  '--context-mode',
-  '--stages',
-  '--compaction',
-  '--thinker-compaction',
-  '--thinker-model',
-  '--thinker-effort',
-  '--profile',
-  '--lane',
-  '--env',
-  '--system-prompt',
-  '--system-prompt-file',
-  '--append-system-prompt',
-  '--append-system-prompt-file',
 ]);
 
 function resolveExplicitPtcArgs(argv: readonly string[]): string[] {
@@ -1301,20 +1304,7 @@ function resolveLaunchContextStrategyPayload(
   options: LaunchTuiOptions,
 ): SessionContextStrategyPayload | undefined {
   const payload: {
-    contextMode?: ContextStrategyPreset;
-    stages?: StageTrackingMode;
-    workerCompaction?: SessionContextStrategyPayload['workerCompaction'];
-    thinkerCompaction?: SessionContextStrategyPayload['thinkerCompaction'];
-    thinkerModel?: string;
-    thinkerEffort?: string;
-    thinkerAdvisorModel?: string;
-    thinkerAdvisorEffort?: string;
-    advisorMode?: SessionContextStrategyPayload['advisorMode'];
-    advisorModel?: string;
-    advisorEffort?: string;
-    advisorSource?: SessionContextStrategyPayload['advisorSource'];
-    advisorEverySteps?: number;
-    advisorCooldownSteps?: number;
+    -readonly [K in keyof SessionContextStrategyPayload]: SessionContextStrategyPayload[K];
   } = {
     ...options.contextStrategyPayload,
   };
@@ -1425,10 +1415,19 @@ async function prepareInitialTuiState(
     }
   }
   if (options.model !== undefined || options.advisor !== undefined) {
-    const model =
+    const parsedModel =
       options.model === undefined ? undefined : parseHeadlessModelOverride(options.model.trim());
-    const advisor =
+    const model =
+      parsedModel && options.effort
+        ? { ...parsedModel, thinking: { effort: options.effort } }
+        : parsedModel;
+    const parsedAdvisor =
       options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
+    const advisorEffort = options.contextStrategyPayload?.advisorEffort;
+    const advisor =
+      parsedAdvisor && parsedAdvisor.enabled && advisorEffort
+        ? { ...parsedAdvisor, thinking: { effort: advisorEffort } }
+        : parsedAdvisor;
     if (!app.controller?.ensureSession || !app.openSession) {
       throw new Error('TUI Session model selection is unavailable.');
     }

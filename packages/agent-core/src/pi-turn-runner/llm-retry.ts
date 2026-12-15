@@ -200,6 +200,8 @@ export interface LLMReplyGuardPolicy {
   loopGuard: boolean;
   /** Retries of a reply whose held reasoning looped before anything was released. */
   loopRetries: number;
+  /** Opt-in logprob-free zlib stream repetition breaker (`--structural-guards`). */
+  zlibRepetitionBreaker?: boolean;
 }
 
 /** A third empty reply is accepted as the model's answer. */
@@ -213,6 +215,7 @@ export const DEFAULT_LLM_REPLY_GUARD_POLICY: Readonly<LLMReplyGuardPolicy> = {
   holdReasoningMaxChars: 1 << 20,
   loopGuard: true,
   loopRetries: 1,
+  zlibRepetitionBreaker: false,
 };
 
 /** A hold never runs into the call's own deadline: it is released this long before it. */
@@ -1419,7 +1422,10 @@ async function preflightAttempt(
   const callerOnResponse = options?.onResponse;
   // A reply cut for looping must also stop the provider request (it would otherwise run to its
   // output limit): this attempt's own signal, linked to the caller's.
-  const stopController = guard.policy.loopGuard ? new AbortController() : undefined;
+  const stopController =
+    guard.policy.loopGuard || guard.policy.zlibRepetitionBreaker === true
+      ? new AbortController()
+      : undefined;
   const callerOnProviderError = options?.onProviderError;
   const attemptOptions: SimpleStreamOptions = {
     ...(options ?? {}),
@@ -1484,7 +1490,12 @@ async function preflightAttempt(
   }
 
   const buffered: AssistantMessageEvent[] = [];
-  const loop = guard.policy.loopGuard ? new LLMReplyLoopGuard() : undefined;
+  const loop =
+    guard.policy.loopGuard || guard.policy.zlibRepetitionBreaker === true
+      ? new LLMReplyLoopGuard({
+          zlibRepetitionBreaker: guard.policy.zlibRepetitionBreaker === true,
+        })
+      : undefined;
   const hold = guard.policy.holdReasoning
     ? new ReasoningHold(guard.policy, guard.deadlineAt)
     : undefined;
@@ -1499,7 +1510,18 @@ async function preflightAttempt(
       detachedPartial(lastPartial, model),
       'llm_reply_loop',
       llmReplyLoopMessage(trip),
-      { channel: llmReplyLoopChannel(trip), window: trip.window, runOn: trip.runOn },
+      {
+        channel: llmReplyLoopChannel(trip),
+        window: trip.window,
+        runOn: trip.runOn,
+        ...(trip.zlibBreaker === true
+          ? {
+              zlibBreaker: true,
+              ...(trip.zlibRatio !== undefined ? { zlibRatio: trip.zlibRatio } : {}),
+              errorName: 'ModelRepetitionLoopError',
+            }
+          : {}),
+      },
     );
   const commit = (pending?: Promise<IteratorResult<AssistantMessageEvent>>): PreflightResult => {
     budget?.stop();
@@ -1626,7 +1648,7 @@ async function preflightAttempt(
       const final = cutFinal(trip);
       stopProvider();
       notifyRequestSettled(onRequestSettled, requestAttempt, final, undefined, options?.signal);
-      const retry = guard.loopRetry && trip.reasoning && !loop!.spoke;
+      const retry = guard.loopRetry && (trip.reasoning || trip.zlibBreaker === true) && !loop!.spoke;
       return ownedFailure({
         kind: 'llm_reply_loop',
         final,
@@ -2673,6 +2695,7 @@ function resolveReplyGuardPolicy(
     holdReasoningMaxChars: count(merged.holdReasoningMaxChars, d.holdReasoningMaxChars),
     loopGuard: merged.loopGuard !== false,
     loopRetries: count(merged.loopRetries, d.loopRetries),
+    zlibRepetitionBreaker: merged.zlibRepetitionBreaker === true,
   };
 }
 

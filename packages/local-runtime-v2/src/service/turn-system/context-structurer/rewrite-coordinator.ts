@@ -22,6 +22,14 @@ import {
   type SessionContextStrategyOverride,
 } from './config.js';
 import {
+  WORK_STATE_DELTA_CUSTOM_TYPE,
+  buildStructuredTailSnapshot,
+  computeStructuredTailDiff,
+  hasStageOrBeliefTransition,
+  isStructuredTailSnapshotEmpty,
+  type StructuredTailSnapshot,
+} from './state-tail.js';
+import {
   ContextStructurerSessionManager,
   estimateMessageTokens,
   hashNormalizedPrompt,
@@ -115,7 +123,9 @@ function isStageMessage(message: AgentMessage): boolean {
   const rec = message as unknown as Record<string, unknown>;
   return (
     rec.role === 'custom' &&
-    (rec.customType === STAGE_PLAN_CUSTOM_TYPE || rec.customType === STAGE_GUIDANCE_CUSTOM_TYPE)
+    (rec.customType === STAGE_PLAN_CUSTOM_TYPE ||
+      rec.customType === STAGE_GUIDANCE_CUSTOM_TYPE ||
+      rec.customType === WORK_STATE_DELTA_CUSTOM_TYPE)
   );
 }
 
@@ -374,6 +384,32 @@ function selectPrimaryUserIndices(messages: readonly AgentMessage[]): readonly n
 function findLatestUserMessageIndex(messages: readonly AgentMessage[]): number {
   const indices = selectPrimaryUserIndices(messages);
   return indices.length > 0 ? indices[indices.length - 1]! : -1;
+}
+
+function isAdvisorReviewInjectionText(text: string): boolean {
+  return text.trimStart().startsWith('<advisor-review');
+}
+
+/**
+ * Extracts the original genuine user prompt from conversation history via the canonical
+ * `selectPrimaryUserIndices` + `extractUserPromptText` selectors while skipping `<advisor-review`
+ * runtime injections.
+ */
+export function extractOriginalUserPrompt(messages: readonly AgentMessage[]): string {
+  for (const idx of selectPrimaryUserIndices(messages)) {
+    const text = extractUserPromptText(messages[idx]!);
+    if (text.length > 0 && !isAdvisorReviewInjectionText(text)) {
+      return text;
+    }
+  }
+  for (const msg of messages) {
+    if (!isCandidateUserMessage(msg) || hasExplicitEmptyGenuineQuery(msg)) continue;
+    const text = extractUserPromptText(msg);
+    if (text.length > 0 && !isAdvisorReviewInjectionText(text)) {
+      return text;
+    }
+  }
+  return '';
 }
 
 function collectGenuineUserPrompts(messages: readonly AgentMessage[]): readonly string[] {
@@ -747,6 +783,14 @@ export function createContextStructurerExtension(
   const sessionConfigBySession = new Map<string, ContextStructurerConfig>();
   const lastDeliveredGuidance = new Map<string, string>();
   const deliveredStagePlan = new Set<string>();
+  const lastEmittedTailBySession = new Map<
+    string,
+    {
+      readonly snapshot: StructuredTailSnapshot;
+      readonly version: number;
+      readonly entryId: string;
+    }
+  >();
   const lastTurnContextBySession = new Map<
     string,
     {
@@ -874,6 +918,63 @@ export function createContextStructurerExtension(
     const { kind, hookInput, config, flush, snapshotEntryId, tokensBefore, skipTelemetry } = input;
     if (!skipTelemetry) {
       emitStageTelemetryNow({ kind, hookInput, flush, snapshotEntryId, tokensBefore });
+    }
+
+    // AOSST (`--context-mode tail`): ZERO Worker history rewrites!
+    // Emit a compact RFC-7386 structural delta at the Worker tail ONLY when cadence or
+    // typed stage/belief transition fires AND the structural diff is non-empty.
+    if (config.tailEnabled) {
+      const currentSnapshot = buildStructuredTailSnapshot(flush.state);
+      if (isStructuredTailSnapshotEmpty(currentSnapshot)) {
+        return { type: 'continue' };
+      }
+      const inMemoryPrev = lastEmittedTailBySession.get(hookInput.sessionId);
+      const prevSnapshot = inMemoryPrev?.snapshot ?? flush.state.lastEmittedTailSnapshot;
+      const prevVersion = inMemoryPrev?.version ?? flush.state.tailDeltaVersion ?? 0;
+      const prevEntryId = inMemoryPrev?.entryId ?? flush.state.lastTailEmittedEntryId ?? null;
+
+      const tailStartIdx = resolveDeltaStartIndex(hookInput.canonicalMessages, prevEntryId);
+      const tokensSinceLastTail = estimateTokens(hookInput.canonicalMessages.slice(tailStartIdx));
+      const cadenceReached = tokensSinceLastTail >= config.tailUpdateTokens;
+      const typedTransition = hasStageOrBeliefTransition(prevSnapshot, currentSnapshot);
+      const isFirstEmission = prevSnapshot === undefined;
+
+      if (!cadenceReached && !typedTransition && !isFirstEmission) {
+        return { type: 'continue' };
+      }
+
+      const diff = computeStructuredTailDiff({
+        previous: prevSnapshot,
+        current: currentSnapshot,
+        nextVersion: prevVersion + 1,
+      });
+      // Demand-driven silence: nothing material changed -> emit 0 tokens to Worker!
+      if (!diff) {
+        return { type: 'continue' };
+      }
+
+      lastEmittedTailBySession.set(hookInput.sessionId, {
+        snapshot: currentSnapshot,
+        version: diff.version,
+        entryId: snapshotEntryId,
+      });
+      deps.sessionManager.recordTailDeltaEmitted(hookInput.sessionId, {
+        snapshot: currentSnapshot,
+        version: diff.version,
+        entryId: snapshotEntryId,
+      });
+
+      return {
+        type: 'appendMessage',
+        message: {
+          role: 'custom',
+          customType: WORK_STATE_DELTA_CUSTOM_TYPE,
+          content: diff.rendered,
+          display: false,
+          timestamp: Date.now(),
+        },
+        reason: 'work_state_delta',
+      };
     }
 
     if (config.stages !== 'steer' || flush.state.subtasks.length === 0) {
@@ -1474,12 +1575,22 @@ export function createContextStructurerExtension(
         const hasActiveStagePlan = Boolean(persisted && persisted.subtasks.length > 0);
         const ingestDeltaMessages = hookInput.canonicalMessages.slice(ingestStartIdx, endIdx);
         const ingestDeltaTokens = estimateTokens(ingestDeltaMessages);
-        const shouldRunStageUpdate =
+        const shouldRunTailUpdate =
           !shouldRunFullRewrite &&
-          config.stages !== 'off' &&
-          hasActiveStagePlan &&
+          config.tailEnabled &&
           endIdx > ingestStartIdx + 1 &&
-          (ingestDeltaTokens >= config.stageUpdateTokens || deltaContainsTodoWrite(ingestDeltaMessages));
+          (ingestDeltaTokens >= config.tailUpdateTokens ||
+            (config.stages !== 'off' &&
+              hasActiveStagePlan &&
+              (ingestDeltaTokens >= config.stageUpdateTokens ||
+                deltaContainsTodoWrite(ingestDeltaMessages))));
+        const shouldRunStageUpdate =
+          shouldRunTailUpdate ||
+          (!shouldRunFullRewrite &&
+            config.stages !== 'off' &&
+            hasActiveStagePlan &&
+            endIdx > ingestStartIdx + 1 &&
+            (ingestDeltaTokens >= config.stageUpdateTokens || deltaContainsTodoWrite(ingestDeltaMessages)));
 
         if (!shouldRunFullRewrite && !shouldRunStageUpdate) {
           return { type: 'continue' };

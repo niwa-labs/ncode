@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { CliService } from '@mavis/local-runtime-v2/cli-service';
 
+import {
+  CONTEXT_STRATEGY_CLI_KEYS,
+  mergeContextStrategyCliOptions,
+} from '../../src/cli/contract.js';
 import { createTuiProgram } from '../../src/cli/program.js';
+import { resolveTuiExecInvocation, type RawTuiExecOptions } from '../../src/headless/invocation.js';
 import { TuiRuntimeAdapter } from '../../src/runtime/adapter.js';
 
 describe('CLI & daemon forwarding for --context-mode and --stages', () => {
@@ -343,5 +348,357 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
         advisorCooldownSteps: 7,
       }),
     );
+  });
+
+  it('forwards tail mode, structural guards, unified tool-output admission, and hidden advisor tunables', async () => {
+    const makeProgram = () => {
+      const launchTui = vi.fn(async () => {});
+      const runExec = vi.fn(async (_prompt: string | undefined, _opts: RawTuiExecOptions) => {});
+      const runAcp = vi.fn(async () => {});
+      const program = createTuiProgram({
+        version: '0.4.14',
+        launchTui,
+        runExec,
+        runAcp,
+        runLogin: async () => {},
+        runLogout: async () => {},
+        runUpdate: async () => {},
+      });
+      program.exitOverride();
+      program.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      return { program, launchTui, runExec, runAcp };
+    };
+
+    const p1 = makeProgram();
+    await p1.program.parseAsync([
+      'node',
+      'ncode',
+      'exec',
+      '--context-mode',
+      'tail',
+      '--structural-guards',
+      '--tool-output-mode',
+      'filter',
+      '--tool-output-min-bytes',
+      '16384',
+      '--tool-output-filter-model',
+      'minimax/DeepSeek-Flash',
+      '--tool-output-filter-effort',
+      'low',
+      '--advisor',
+      'minimax/MiniMax-M4',
+      '--advisor-mode',
+      'guarded',
+      '--advisor-effort',
+      'max',
+      '--advisor-horizon-steps',
+      '25',
+      '--advisor-plan-style',
+      'conditional',
+      '--advisor-max-calls',
+      '4',
+      'diagnose failure',
+    ]);
+    expect(p1.runExec).toHaveBeenCalledWith(
+      'diagnose failure',
+      expect.objectContaining({
+        contextMode: 'tail',
+        structuralGuards: true,
+        toolOutputMode: 'filter',
+        toolOutputMinBytes: 16_384,
+        toolOutputFilterModel: 'minimax/DeepSeek-Flash',
+        toolOutputFilterEffort: 'low',
+        advisor: 'minimax/MiniMax-M4',
+        advisorMode: 'guarded',
+        advisorEffort: 'max',
+        advisorHorizonSteps: 25,
+        advisorPlanStyle: 'conditional',
+        advisorMaxCalls: 4,
+      }),
+    );
+
+    const p2 = makeProgram();
+    await p2.program.parseAsync([
+      'node',
+      'ncode',
+      '--tool-output-mode',
+      'stub',
+      '--tool-output-min-bytes',
+      '4096',
+      '--structural-guards',
+      'interactive stub task',
+    ]);
+    expect(p2.launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextStrategyPayload: {
+          toolOutputMode: 'stub',
+          toolOutputMinBytes: 4096,
+          structuralGuards: true,
+        },
+      }),
+    );
+
+    const p3 = makeProgram();
+    await p3.program.parseAsync([
+      'node',
+      'ncode',
+      'acp',
+      '--tool-output-mode',
+      'filter',
+      '--tool-output-filter-model',
+      'minimax/DeepSeek-Flash',
+      '--tool-output-filter-effort',
+      'medium',
+      '--tool-output-min-bytes',
+      '12288',
+      '--structural-guards',
+    ]);
+    expect(p3.runAcp).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      false,
+      undefined,
+      undefined,
+      {
+        toolOutputMode: 'filter',
+        toolOutputFilterModel: 'minimax/DeepSeek-Flash',
+        toolOutputFilterEffort: 'medium',
+        toolOutputMinBytes: 12_288,
+        structuralGuards: true,
+      },
+    );
+  });
+
+  it('expands --context-preset (standard, guarded, distilled) and lets explicit flags override cleanly', async () => {
+    const makeProgram = () => {
+      const launchTui = vi.fn(async () => {});
+      const runExec = vi.fn(async (_prompt: string | undefined, _opts: RawTuiExecOptions) => {});
+      const runAcp = vi.fn(async () => {});
+      const program = createTuiProgram({
+        version: '0.4.14',
+        launchTui,
+        runExec,
+        runAcp,
+        runLogin: async () => {},
+        runLogout: async () => {},
+        runUpdate: async () => {},
+      });
+      program.exitOverride();
+      program.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      return { program, launchTui, runExec, runAcp };
+    };
+
+    const pStandard = makeProgram();
+    await pStandard.program.parseAsync(['node', 'ncode', '--context-preset', 'standard', 'run']);
+    expect(pStandard.launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextStrategy: 'raw',
+        contextStrategyPayload: {
+          contextMode: 'raw',
+          toolOutputMode: 'raw',
+          structuralGuards: false,
+        },
+      }),
+    );
+
+    const pGuarded = makeProgram();
+    await pGuarded.program.parseAsync(['node', 'ncode', '--context-preset', 'guarded', 'run']);
+    expect(pGuarded.launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextStrategyPayload: {
+          toolOutputMode: 'stub',
+          structuralGuards: true,
+        },
+      }),
+    );
+
+    const pDistilled = makeProgram();
+    await pDistilled.program.parseAsync(['node', 'ncode', '--context-preset', 'distilled', 'run']);
+    expect(pDistilled.launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextStrategyPayload: {
+          toolOutputMode: 'filter',
+          structuralGuards: true,
+        },
+      }),
+    );
+
+    // Explicit flags override preset defaults on interactive, exec, and acp.
+    const pOverrideInteractive = makeProgram();
+    await pOverrideInteractive.program.parseAsync([
+      'node',
+      'ncode',
+      '--context-preset',
+      'guarded',
+      '--tool-output-mode',
+      'filter',
+      '--no-structural-guards',
+      '--context-mode',
+      'tail',
+      'run',
+    ]);
+    expect(pOverrideInteractive.launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextStrategy: 'tail',
+        contextStrategyPayload: {
+          contextMode: 'tail',
+          toolOutputMode: 'filter',
+          structuralGuards: false,
+        },
+      }),
+    );
+
+    const pOverrideStandard = makeProgram();
+    await pOverrideStandard.program.parseAsync([
+      'node',
+      'ncode',
+      '--context-preset',
+      'standard',
+      '--structural-guards',
+      '--tool-output-mode',
+      'stub',
+      'run',
+    ]);
+    expect(pOverrideStandard.launchTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextStrategyPayload: {
+          contextMode: 'raw',
+          toolOutputMode: 'stub',
+          structuralGuards: true,
+        },
+      }),
+    );
+
+    const pAcpPreset = makeProgram();
+    await pAcpPreset.program.parseAsync([
+      'node',
+      'ncode',
+      'acp',
+      '--context-preset',
+      'distilled',
+      '--tool-output-min-bytes',
+      '8192',
+    ]);
+    expect(pAcpPreset.runAcp).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      false,
+      undefined,
+      undefined,
+      {
+        toolOutputMode: 'filter',
+        structuralGuards: true,
+        toolOutputMinBytes: 8_192,
+      },
+    );
+  });
+
+  it('inherits root strategy options into exec and acp via mergeContextStrategyCliOptions', async () => {
+    expect(CONTEXT_STRATEGY_CLI_KEYS).toContain('contextPreset');
+    expect(CONTEXT_STRATEGY_CLI_KEYS).toContain('toolOutputMode');
+    expect(CONTEXT_STRATEGY_CLI_KEYS).toContain('structuralGuards');
+
+    expect(
+      mergeContextStrategyCliOptions(
+        { structuralGuards: false, toolOutputMinBytes: 4096 },
+        { contextPreset: 'guarded', structuralGuards: true, contextMode: 'tail' },
+      ),
+    ).toEqual({
+      contextPreset: 'guarded',
+      contextMode: 'tail',
+      structuralGuards: false,
+      toolOutputMinBytes: 4096,
+    });
+
+    const runExec = vi.fn(async (_prompt: string | undefined, _opts: RawTuiExecOptions) => {});
+    const program = createTuiProgram({
+      version: '0.4.14',
+      launchTui: async () => {},
+      runExec,
+      runAcp: async () => {},
+      runLogin: async () => {},
+      runLogout: async () => {},
+      runUpdate: async () => {},
+    });
+    await program.parseAsync([
+      'node',
+      'ncode',
+      '--context-preset',
+      'guarded',
+      '--tool-output-min-bytes',
+      '4096',
+      'exec',
+      '--no-structural-guards',
+      'inherit check',
+    ]);
+    expect(runExec).toHaveBeenCalledTimes(1);
+    const [prompt, execOpts] = runExec.mock.calls[0]!;
+    const invocation = await resolveTuiExecInvocation(prompt, execOpts, async () => '');
+    expect(invocation.contextStrategyPayload).toEqual({
+      toolOutputMode: 'stub',
+      toolOutputMinBytes: 4096,
+      structuralGuards: false,
+    });
+  });
+
+  it('keeps --help lean (hides advanced tunables) and rejects pruned flags', async () => {
+    const makeProgram = () => {
+      const program = createTuiProgram({
+        version: '0.4.14',
+        launchTui: async () => {},
+        runExec: async () => {},
+        runAcp: async () => {},
+        runLogin: async () => {},
+        runLogout: async () => {},
+        runUpdate: async () => {},
+      });
+      program.exitOverride();
+      program.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      return program;
+    };
+
+    const program = makeProgram();
+    const execCommand = program.commands.find((cmd) => cmd.name() === 'exec')!;
+    for (const help of [program.helpInformation(), execCommand.helpInformation()]) {
+      expect(help).toContain('--context-preset');
+      expect(help).toContain('--tool-output-mode');
+      expect(help).toContain('--structural-guards');
+      expect(help).not.toContain('--no-structural-guards');
+      expect(help).not.toContain('--tool-output-min-bytes');
+      expect(help).not.toContain('--tool-output-filter-model');
+      expect(help).not.toContain('--tool-output-filter-effort');
+      expect(help).not.toContain('--advisor-horizon-steps');
+      expect(help).not.toContain('--advisor-plan-style');
+      expect(help).not.toContain('--advisor-max-calls');
+    }
+
+    const prunedFlags = [
+      '--skeptic-review',
+      '--skeptic-model',
+      '--skeptic-effort',
+      '--skeptic-max-rounds',
+      '--cache-break-telemetry',
+      '--advisor-conditional-plan',
+      '--context-stubs',
+      '--context-stubs-min-bytes',
+      '--input-filter',
+      '--input-filter-model',
+      '--input-filter-effort',
+      '--input-filter-min-bytes',
+    ];
+    for (const flag of prunedFlags) {
+      await expect(makeProgram().parseAsync(['node', 'ncode', flag, 'task'])).rejects.toThrow();
+      await expect(
+        makeProgram().parseAsync(['node', 'ncode', 'exec', flag, 'task']),
+      ).rejects.toThrow();
+    }
   });
 });

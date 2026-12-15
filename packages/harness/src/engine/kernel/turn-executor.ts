@@ -66,6 +66,7 @@ export function createTurnExecutor<TAgent extends AgentExecutionSnapshot>(
       : {}),
     ...(policy.onTurnCommitted ? { onTurnCommitted: policy.onTurnCommitted } : {}),
     ...(policy.skillReceipts ? { skillReceipts: policy.skillReceipts } : {}),
+    ...(policy.activeTurnPrefixes ? { activeTurnPrefixes: policy.activeTurnPrefixes } : {}),
     toolContentReview: createToolContentReview({
       check: (input, signal) => host.safety.check(input, signal),
       safety: policy.safety,

@@ -21,6 +21,7 @@ import {
   type LocalResolvedModelConfig,
 } from '../../../model-system/index.js';
 import type { SessionContextStrategyRegistry } from '../../context-structurer/index.js';
+import { parsePositiveIntEnv } from '../../env-parsing.js';
 import {
   ADVISOR_TOOL_NAME,
   isLocalTurnBuiltinToolAllowed,
@@ -317,12 +318,52 @@ export class LocalAgentPreparationService
         ? 'evidence'
         : rawSource;
 
+    const envHorizonParsed = parsePositiveIntEnv(process.env.NCODE_ADVISOR_HORIZON_STEPS, {
+      min: 0,
+    });
+    const effectiveHorizonSteps: number | undefined =
+      typeof sessionOverride?.advisorHorizonSteps === 'number' &&
+      Number.isSafeInteger(sessionOverride.advisorHorizonSteps) &&
+      sessionOverride.advisorHorizonSteps >= 0
+        ? sessionOverride.advisorHorizonSteps
+        : envHorizonParsed !== undefined
+          ? envHorizonParsed
+          : isGuardedOrAdaptive &&
+              typeof sessionOverride?.maxSteps === 'number' &&
+              sessionOverride.maxSteps > 0
+            ? Math.max(1, Math.floor(0.35 * sessionOverride.maxSteps))
+            : undefined;
+
+    const envPlanStyleRaw = process.env.NCODE_ADVISOR_PLAN_STYLE?.trim().toLowerCase();
+    const effectivePlanStyle: 'standard' | 'conditional' | undefined =
+      sessionOverride?.advisorPlanStyle === 'conditional' ||
+      sessionOverride?.advisorPlanStyle === 'standard'
+        ? sessionOverride.advisorPlanStyle
+        : envPlanStyleRaw === 'conditional'
+          ? 'conditional'
+          : envPlanStyleRaw === 'standard'
+            ? 'standard'
+            : undefined;
+
+    const envMaxCallsParsed = parsePositiveIntEnv(process.env.NCODE_ADVISOR_MAX_CALLS, {
+      min: 1,
+    });
+    const effectiveMaxCalls: number | undefined =
+      typeof sessionOverride?.advisorMaxCalls === 'number' &&
+      Number.isSafeInteger(sessionOverride.advisorMaxCalls) &&
+      sessionOverride.advisorMaxCalls >= 1
+        ? sessionOverride.advisorMaxCalls
+        : envMaxCallsParsed;
+
     return {
       ...read.advisor,
       mode: effectiveMode,
       ...(reviewEverySteps !== undefined ? { reviewEverySteps } : {}),
       ...(effectiveCooldownSteps !== undefined ? { cooldownSteps: effectiveCooldownSteps } : {}),
       ...(effectiveSource !== undefined ? { source: effectiveSource } : {}),
+      ...(effectiveHorizonSteps !== undefined ? { horizonSteps: effectiveHorizonSteps } : {}),
+      ...(effectivePlanStyle !== undefined ? { planStyle: effectivePlanStyle } : {}),
+      ...(effectiveMaxCalls !== undefined ? { maxCalls: effectiveMaxCalls } : {}),
     };
   }
 

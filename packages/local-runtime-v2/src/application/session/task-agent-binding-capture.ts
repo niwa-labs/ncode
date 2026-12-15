@@ -70,6 +70,7 @@ import {
   type LocalTurnRawToolSources,
 } from '../../service/turn-system/index.js';
 import { SAVE_PTC_SCRIPT_NAME } from '@mavis/agent-tools';
+import { isForkedTaskSession } from '@mavis/shared';
 
 /** One atomic-create payload for every Task Session, owned by Session record creation. */
 export interface TaskAgentBindingCaptureCoordinator {
@@ -215,7 +216,9 @@ async function captureDefinition(
     ruleTrace,
     decisionSink,
     ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
-    ...(options.subagentModelRules ? { subagentModelRules: options.subagentModelRules } : {}),
+    ...(!isForkedTaskSession(session) && options.subagentModelRules
+      ? { subagentModelRules: options.subagentModelRules }
+      : {}),
     ...(options.subagentTelemetry ? { subagentTelemetry: options.subagentTelemetry } : {}),
   });
   logTaskModelDiagnostics(options.diagnostics, selection.diagnostics);

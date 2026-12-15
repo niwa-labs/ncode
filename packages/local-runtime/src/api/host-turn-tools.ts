@@ -1,5 +1,6 @@
 import type { LocalSessionRecord } from '../sessions/controller.js';
 import type { AgentBuiltinSkillId, ResolvedAgentCapabilities } from '@mavis/config';
+import { isForkedTaskSession } from '@mavis/shared';
 import { buildLocalBashAdapter } from '../background-task/bash-runner.js';
 import type {
   LocalMavisAgentAdapter,
@@ -78,8 +79,9 @@ export async function buildLocalTurnToolSourcesForHost(
   },
 ): Promise<OwnerTurnToolSources> {
   const runtimeConfig = input.host.configGetter();
+  const forkedTask = isForkedTaskSession(input.session);
   const memoryAgentScopeEnabled =
-    input.excludeAgentResources || input.session.sessionKind === 'task'
+    input.excludeAgentResources || (input.session.sessionKind === 'task' && !forkedTask)
       ? false
       : input.memoryAgentScopeEnabled;
   return buildLocalTurnToolSources({
@@ -91,7 +93,7 @@ export async function buildLocalTurnToolSourcesForHost(
     agentName: input.resourceAgentName,
     // Same task-Session signal the memory scope above uses: it decides whether
     // this Turn's bash keeps the recoverable-delete `rm` shim.
-    sessionKind: input.session.sessionKind,
+    sessionKind: forkedTask ? 'conversation' : input.session.sessionKind,
     ...(input.excludeAgentResources ? { excludeAgentResources: true } : {}),
     ...(input.expectedAgentInstanceId
       ? { expectedAgentInstanceId: input.expectedAgentInstanceId }

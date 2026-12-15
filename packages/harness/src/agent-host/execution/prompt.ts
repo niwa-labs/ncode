@@ -1,3 +1,4 @@
+import type { RuntimeTool } from '@mavis/agent-core/tools';
 import type { ReminderEmission } from '@mavis/agent-runtime';
 
 import {
@@ -5,11 +6,20 @@ import {
   type AgentExecutionSnapshot,
 } from '../preparation/contracts.js';
 import type { LocalTurnExecutionInput } from '../runner/contracts.js';
-import { isLightweightRootSession } from '../preparation/session-read.js';
+import { isLightweightRootSession, rootSessionContextMode } from '../preparation/session-read.js';
 import { readPromptOverrideTurnFacts } from '../preparation/prompt-override-turn-fields.js';
+import { readAdvisorToolBinding } from '../assembly/local-turn-tool-catalog-source.js';
 import type { SessionContext } from '../../contracts/session.js';
+import {
+  CODER_ALLOWED_TOOL_NAMES,
+  MINI_ALLOWED_TOOL_NAMES,
+  filterToolsForContextMode,
+  isToolAllowedInContextMode,
+  readToolName,
+} from './context-mode-policy.js';
 import type { LocalContextUsagePromptRange } from './contracts.js';
 import { isCompleteSystemReminderBlock } from './model-hooks/system-reminder-tags.js';
+import { readPtcTurnReminder } from './ptc/catalog.js';
 
 /** @internal Exported for the provider-context regression test. */
 export const LIGHTWEIGHT_SYSTEM_PROMPT = [
@@ -24,7 +34,43 @@ export const LIGHTWEIGHT_SYSTEM_PROMPT = [
 export const LIGHTWEIGHT_TOOL_CALL_FALLBACK =
   'This request needs tools, which are unavailable in lightweight mode. Start a new standard Session with `mcode --mode standard`; standard is also the default when `--mode` is omitted.';
 
-export { isLightweightRootSession };
+/** Ultra-minimal pure-prior coding prompt (DS-mini style, ~12 tokens) for `--mode mini`. */
+export const MINI_SYSTEM_PROMPT = 'You are a helpful software engineer assistant.';
+
+/** Focused daily software-engineering system prompt (~500 tokens) for `--mode coder`. */
+export const CODER_SYSTEM_PROMPT = [
+  'You are Ncode in coder mode — a focused software engineering assistant for daily development.',
+  "Solve the user's engineering task end-to-end with high accuracy, clean code, and thorough verification.",
+  '',
+  'Core workflow:',
+  '- Inspect the codebase before editing: locate relevant files with `glob` and `grep`, read the surrounding code with `read`, and understand existing conventions, types, and tests.',
+  '- Use `edit` for targeted updates and `write` for new files; reserve `bash` for builds, tests, linters, git, and runtime checks.',
+  "- Keep changes minimal, idiomatic, and tightly scoped to the user's request (including their tests). Do not introduce unrelated refactors, dead code, or unrequested abstractions.",
+  '- Add or update focused unit/regression tests covering new behavior, edge cases, and bug fixes whenever the repository has test infrastructure, matching existing test patterns.',
+  '- Verify every non-trivial change by running targeted tests, typechecks, or linters and inspecting real output. Never claim tests pass without running them.',
+  '- When debugging failures, isolate the root cause from real evidence instead of patching symptoms blindly.',
+  '- Preserve unrelated workspace changes; never run destructive git commands or commit/push unless explicitly requested.',
+  '',
+  'Coordination & focus:',
+  '- Use `todowrite` to track multi-step work when helpful, updating progress as steps complete.',
+  '- Use subagents (`task`, `task_append`, `task_query`, `task_output`, `task_stop`) for parallel exploration, independent investigations, or long-running background commands when delegation clearly saves time or protects context.',
+  '- Use `ask_user` only when a genuine ambiguity or high-impact product decision blocks safe execution; otherwise proceed with sensible engineering defaults.',
+  '',
+  'Communication:',
+  '- Be direct, concise, and factual. Cite exact files, commands, and observed results without filler.',
+  '- Follow explicit user language and formatting preferences. State clearly if anything failed, was skipped, remains blocked, or could not be verified.',
+].join('\n');
+
+const ADVISOR_GUIDANCE_BLOCK_RE = /<advisor>[\s\S]*?<\/advisor>/gu;
+
+export {
+  CODER_ALLOWED_TOOL_NAMES,
+  MINI_ALLOWED_TOOL_NAMES,
+  filterToolsForContextMode,
+  isLightweightRootSession,
+  isToolAllowedInContextMode,
+  rootSessionContextMode,
+};
 
 export interface ProviderContext<TTool> {
   readonly systemPrompt: string;
@@ -32,16 +78,100 @@ export interface ProviderContext<TTool> {
   readonly contextUsagePromptRanges?: readonly LocalContextUsagePromptRange[];
 }
 
+export interface ResolveProviderContextModeOptions {
+  readonly agentConfig?: Readonly<Record<string, unknown>>;
+  readonly systemPromptPrefix?: string;
+  readonly advisorActive?: boolean;
+  readonly ptcActive?: boolean;
+}
+
 export function resolveProviderContextMode<TTool>(
   session: SessionContext,
   context: ProviderContext<TTool>,
   operation: 'turn' | 'compaction' = 'turn',
+  options?: ResolveProviderContextModeOptions,
 ): ProviderContext<TTool> {
-  if (operation === 'compaction' || !isLightweightRootSession(session)) return context;
+  if (operation === 'compaction') return context;
+  const mode = rootSessionContextMode(session);
+  if (mode === 'standard') return context;
+  if (mode === 'lightweight') {
+    return {
+      systemPrompt: LIGHTWEIGHT_SYSTEM_PROMPT,
+      tools: [],
+    };
+  }
+  const tools = filterToolsForContextMode(mode, context.tools, {
+    ...(options?.advisorActive === undefined ? {} : { advisorActive: options.advisorActive }),
+    ...(options?.ptcActive === undefined ? {} : { ptcActive: options.ptcActive }),
+  });
+  const agentConfig = options?.agentConfig;
+  const extensionPromptsOff = agentConfig
+    ? readPromptOverrideTurnFacts(agentConfig).extensionPromptsOff
+    : false;
+  const advisorActive =
+    options?.advisorActive ??
+    (tools.some((tool) => readToolName(tool) === 'advisor') ||
+      Boolean(agentConfig && readAdvisorToolBinding(agentConfig.advisor)));
+  const advisorGuidance =
+    !extensionPromptsOff && advisorActive
+      ? extractAdvisorGuidance(options?.systemPromptPrefix ?? '')
+      : '';
+  const rawSystemPrompt =
+    readNonEmptyString(agentConfig?.promptOverrideRawSystemPrompt) ??
+    readSystemPromptSection(agentConfig, 'raw');
+  if (rawSystemPrompt) {
+    return {
+      systemPrompt: joinPrompt(advisorGuidance, rawSystemPrompt),
+      tools,
+    };
+  }
+  const customPrompt = readNonEmptyString(agentConfig?.promptOverrideCustomPrompt);
+  const appendSystemPrompt =
+    readNonEmptyString(agentConfig?.promptOverrideAppendSystemPrompt) ??
+    readSystemPromptSection(agentConfig, 'append') ??
+    '';
+  const identity = customPrompt ?? (mode === 'mini' ? MINI_SYSTEM_PROMPT : CODER_SYSTEM_PROMPT);
+  const workspaceDir = typeof session.workspaceDir === 'string' ? session.workspaceDir.trim() : '';
+  const workspaceLine = workspaceDir ? `Working directory: ${workspaceDir}` : '';
+  const projectInstructions =
+    mode === 'coder' ? readNonEmptyString(agentConfig?.projectInstructions) : undefined;
+  const projectInstructionsBlock = projectInstructions
+    ? `# Project Instructions\n\n${projectInstructions}`
+    : '';
   return {
-    systemPrompt: LIGHTWEIGHT_SYSTEM_PROMPT,
-    tools: [],
+    systemPrompt: joinPrompt(
+      advisorGuidance,
+      identity,
+      workspaceLine,
+      projectInstructionsBlock,
+      appendSystemPrompt,
+    ),
+    tools,
   };
+}
+
+function extractAdvisorGuidance(systemPromptPrefix: string): string {
+  const matches = systemPromptPrefix.match(ADVISOR_GUIDANCE_BLOCK_RE);
+  if (!matches || matches.length === 0) return '';
+  return matches
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readSystemPromptSection(
+  agentConfig: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): string | undefined {
+  const sections = agentConfig?.system_prompt_sections;
+  if (!sections || typeof sections !== 'object' || Array.isArray(sections)) return undefined;
+  return readNonEmptyString(Reflect.get(sections, key));
 }
 
 export function renderAgentRuntimeReminders(reminders: readonly ReminderEmission[]): string {
@@ -182,7 +312,15 @@ function isValidPromptRange(
 export function turnUserPromptPrefix<TAgent extends AgentExecutionSnapshot>(
   input: LocalTurnExecutionInput<TAgent>,
   reminderBlocks: readonly string[],
+  options?: { readonly finalTools?: readonly RuntimeTool[] },
 ): string {
+  const mode = rootSessionContextMode(input.session);
+  if (mode === 'mini' || mode === 'coder') {
+    const activeTools = options?.finalTools ?? input.assembly.tools;
+    const hasRunCode = activeTools.some((tool) => tool.def.name === 'run_code');
+    const ptcReminder = hasRunCode ? (readPtcTurnReminder(input.assembly.tools) ?? '') : '';
+    return joinUserPrompt(ptcReminder, '', reminderBlocks.join('\n\n'), '');
+  }
   return joinUserPrompt(
     input.assembly.userPromptPrefix,
     renderAgentRuntimeReminders(
@@ -196,9 +334,7 @@ export function turnUserPromptPrefix<TAgent extends AgentExecutionSnapshot>(
           : '',
       ),
       // A lightweight root sends no <available_skills>, so an update about it has nothing to amend.
-      isLightweightRootSession(input.session)
-        ? ''
-        : (input.preparation.skillAvailabilityNotice ?? ''),
+      mode === 'lightweight' ? '' : (input.preparation.skillAvailabilityNotice ?? ''),
     ),
     '',
   );

@@ -326,6 +326,8 @@ export class LocalRuntimeApiHost {
   public sessionPtcModes?: {
     inherit(childSessionId: string, parentSessionId: string): void;
   };
+  /** Warm-cache mid-tool-round fork entry point (`task` with `fork: true`), late-bound by V2. */
+  public forkTaskSession?: import('./local-task-host.js').LocalTaskRunnerHost['forkTaskSession'];
   /** Read-only projection from the V2 Pin owner for legacy Session responses. */
   public readSessionPinned?: (sessionId: string) => Promise<boolean>;
   /**

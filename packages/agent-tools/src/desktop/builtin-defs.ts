@@ -379,13 +379,26 @@ or verifier. Use worker for changes, or have the child return findings or conten
 for the parent to persist.
 
 ## Context and results
-- The child has no parent conversation history. Provide a self-contained prompt;
+- By default (\`fork: false\` or omitted, \`agent_name\` required), the child starts
+  fresh with no parent conversation history. Provide a self-contained prompt;
   its Agent contract, scoped context, applicable project instructions and exposed
   tools still apply. Never say "continue the work above".
 - The parent owns task interpretation, scope, decisions and final delivery.
   Review the child's status, evidence and changes, then integrate the result.
 - If execution is incomplete, inspect the returned status, final text and error
   details to identify the blocker before deciding how to continue.
+
+## Forked context (fork: true)
+- Set \`fork: true\` (omitting \`agent_name\`, \`model\`, and \`effort\`) when
+  intermediate investigation or verbose tool output is not worth keeping in the
+  main conversation, or to fan out parallel subtasks that reuse the parent
+  conversation's warm KV prompt cache.
+- A forked child inherits the full parent conversation history, exact system
+  prompt, model/effort, and tool set up to this step. Write \`prompt\` as a direct
+  task directive (what to do and what to return), not a background summary.
+- Contrast with default \`fork: false\` (\`agent_name\` required), which launches a
+  fresh role-based worker with zero parent history and can select a role, custom
+  agent, or different model/effort.
 
 ${taskExecutionSection(LOCAL_TASK_REACTIVE_RELEASE_CONTRACT)}`;
 
@@ -414,11 +427,19 @@ const LocalTaskSchema = Type.Object(
     }),
     prompt: Type.String({
       description:
-        'Self-contained first user message: objective and why, relevant facts and ruled-out paths, scope and file ownership, constraints and out-of-scope actions, deliverable, acceptance criteria, and desired response format and length.',
+        'First user message for the child. With fork: false (default), write a self-contained briefing: objective and why, relevant facts and ruled-out paths, scope and file ownership, constraints, deliverable, acceptance criteria, and desired response format. With fork: true, the child inherits the full parent conversation context, so write a direct task directive stating what to do and return rather than summarizing prior context.',
     }),
-    agent_name: Type.String({
-      description: agentNameDescription(),
-    }),
+    fork: Type.Optional(
+      Type.Boolean({
+        description:
+          'Optional; defaults to false. When true, clones the parent conversation context, exact system prompt, tools, and model/effort so the child shares the parent warm prompt cache. Omit agent_name, model, and effort when fork is true.',
+      }),
+    ),
+    agent_name: Type.Optional(
+      Type.String({
+        description: `${agentNameDescription()} Required when fork is false or omitted; must be omitted when fork is true.`,
+      }),
+    ),
     model: Type.Optional(
       Type.String({
         minLength: 1,

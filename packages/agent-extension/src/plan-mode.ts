@@ -116,11 +116,15 @@ export function planModeExtension(options: PlanModeExtensionOptions): AgentExten
     id: 'plan-mode',
     description: 'Provides Desktop Plan Mode guidance, lifecycle tools, and per-turn reminder.',
     init(pi): void {
+      const isLeanContextMode = (ctx: { readonly agentConfig?: Readonly<Record<string, unknown>> }) => {
+        const mode = ctx.agentConfig?.rootContextMode;
+        return typeof mode === 'string' && mode !== 'standard';
+      };
       // Entry guidance is Default-turn material: while Plan Mode is active the
       // per-turn reminder owns conduct, so both guidance variants are
       // suppressed instead of spending context on entry rules.
       pi.contributeSystemPrompt(async (ctx) => {
-        if (ctx.plan) return null;
+        if (ctx.plan || isLeanContextMode(ctx)) return null;
         return options.agentEntryEnabled()
           ? readPlanModeGuidance(ctx, PLAN_MODE_GUIDANCE_KEY, PLAN_MODE_GUIDANCE)
           : null;
@@ -130,12 +134,14 @@ export function planModeExtension(options: PlanModeExtensionOptions): AgentExten
       // EnterPlanMode only exists where entering is possible (Default turn,
       // rollback switch on); ExitPlanMode only where exiting is possible (Plan
       // turn, regardless of switches so pre-existing Plan Sessions can exit).
-      pi.registerTool((ctx) => (!ctx.plan && options.agentEntryEnabled() ? enterTool : null));
-      pi.registerTool((ctx) => (ctx.plan ? exitTool : null));
+      pi.registerTool((ctx) =>
+        !ctx.plan && !isLeanContextMode(ctx) && options.agentEntryEnabled() ? enterTool : null,
+      );
+      pi.registerTool((ctx) => (ctx.plan && !isLeanContextMode(ctx) ? exitTool : null));
       pi.registerReminderProvider({
         name: 'plan-mode',
         compute: (ctx) =>
-          ctx.plan
+          ctx.plan && !isLeanContextMode(ctx)
             ? {
                 content: renderPlanModeReminder(ctx.plan.canonicalPath),
                 priority: 1_000,

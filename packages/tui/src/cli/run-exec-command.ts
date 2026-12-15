@@ -3,10 +3,12 @@ import path from 'node:path';
 import {
   acknowledgeConfigIssues,
   formatConfigIssueNotice,
+  getConfig,
   inspectConfigIssues,
   NO_BUILTIN_TOOLS_ENV,
   noBuiltinToolsFromEnv,
   sessionMcpOnlyFromEnv,
+  shouldSuppressDefaultPtcForModel,
   type ConfigIssue,
 } from '@mavis/config';
 
@@ -131,6 +133,35 @@ export async function runTuiExecCommand(
       (invocation.promptMode !== undefined && invocation.promptMode !== 'tui') ||
       explicitConfig !== undefined ||
       Boolean(invocation.configPath);
+    const smartPtcSuppress = (() => {
+      if (
+        invocation.ptc !== undefined ||
+        invocation.reviewRequest ||
+        invocation.sessionId ||
+        invocation.continueSession ||
+        !invocation.model
+      ) {
+        return false;
+      }
+      try {
+        const cfg = explicitConfig ?? getConfig();
+        if (cfg.explicitPtc !== undefined) return false;
+        const slash = invocation.model.indexOf('/');
+        if (slash < 1) return false;
+        const providerId = invocation.model.slice(0, slash);
+        const modelId = invocation.model.slice(slash + 1).split('#')[0] ?? '';
+        return shouldSuppressDefaultPtcForModel({
+          providerId,
+          modelId,
+          effort: invocation.effort,
+          smartPtcDefault: cfg.presets?.smartPtcDefault,
+        });
+      } catch {
+        return false;
+      }
+    })();
+    const effectivePtcLaunchOverride =
+      invocation.ptc !== undefined ? invocation.ptc : smartPtcSuppress ? false : undefined;
     const runtime = await createRuntime(
       {
         dataDir,
@@ -138,9 +169,13 @@ export async function runTuiExecCommand(
         version,
         ...(invocation.configPath ? { configPath: invocation.configPath } : {}),
         surface: 'headless',
-        // `mcode exec review` keeps the build default; only ordinary exec Runs default PTC on.
-        ...(invocation.reviewRequest ? {} : { ptcDefaultOn: true }),
-        ...(invocation.ptc !== undefined ? { ptcLaunchOverride: invocation.ptc } : {}),
+        // `mcode exec review` keeps the build default; `mini` and smart-suppressed models default to direct tools unless `--ptc` is passed.
+        ...(invocation.reviewRequest || invocation.contextMode === 'mini' || smartPtcSuppress
+          ? {}
+          : { ptcDefaultOn: true }),
+        ...(effectivePtcLaunchOverride !== undefined
+          ? { ptcLaunchOverride: effectivePtcLaunchOverride }
+          : {}),
         promptMode: invocation.promptMode ?? 'tui',
         ...(invocation.systemPromptOverrides
           ? { systemPromptOverrides: invocation.systemPromptOverrides }

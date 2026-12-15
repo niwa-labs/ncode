@@ -11,6 +11,10 @@ import type {
   RewindSessionResult as RewindSessionResp,
 } from "@mavis/protocol/local";
 import type { SessionRecord } from "../../service/session-system/index.js";
+import type {
+  ForkTaskSessionRequest,
+  ForkTaskSessionResult,
+} from "./conversation-fork-contracts.js";
 import type { ApplicationContext } from "../context.js";
 import { ApplicationError } from "../conversation/errors.js";
 import { CONVERSATION_MUTATION_NOT_SUPPORTED } from "./conversation-mutation-errors.js";
@@ -51,6 +55,8 @@ export type ConversationMutationWorkflow = {
     readonly purpose: string;
     readonly title?: string;
   }): Promise<SessionRecord>;
+  /** Internal warm-cache mid-tool-round fork for `task(fork: true)`. */
+  forkTaskSession?(input: ForkTaskSessionRequest): Promise<ForkTaskSessionResult>;
   getSessionRewindPreview(
     ctx: ApplicationContext,
     req: GetSessionRewindPreviewReq,
@@ -87,6 +93,13 @@ export class SessionConversationMutationApplication {
     return (
       this.workflow?.forkSession(ctx, req) ?? this.unsupported("forkSession")
     );
+  }
+
+  async forkTaskSession(req: ForkTaskSessionRequest): Promise<ForkTaskSessionResult> {
+    if (!this.workflow?.forkTaskSession) {
+      this.unsupported("forkTaskSession");
+    }
+    return this.workflow.forkTaskSession(req);
   }
 
   async getSessionRewindPreview(

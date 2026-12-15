@@ -87,12 +87,27 @@ export {
   type ThinkerSelfCompactionInput,
 } from './structurer-session.js';
 export {
+  WORK_STATE_DELTA_CUSTOM_TYPE,
+  WORK_STATE_DELTA_TAG,
+  buildStructuredTailSnapshot,
+  computeStructuredTailDiff,
+  hasStageOrBeliefTransition,
+  isStructuredTailSnapshotEmpty,
+  type StructuredTailDiffResult,
+  type StructuredTailSnapshot,
+  type StructuredTailSnapshotSource,
+  type TailBeliefHypothesisSnapshot,
+  type TailBeliefLedgerSnapshot,
+  type TailStageSnapshot,
+} from './state-tail.js';
+export {
   CONTEXT_REWRITE_TAG,
   STAGE_GUIDANCE_CUSTOM_TYPE,
   STAGE_PLAN_CUSTOM_TYPE,
   buildRewrittenMessages,
   createContextStructurerExtension,
   estimateTokens,
+  extractOriginalUserPrompt,
   formatTrustHeader,
   type ContextRewriteEventKind,
   type ContextRewriteTelemetryEvent,

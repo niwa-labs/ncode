@@ -23,6 +23,7 @@ export class TuiInteractionAccess {
   constructor(
     private readonly createQueueRequestId: () => string,
     private readonly cliService: CliService,
+    private readonly interactiveSurface = true,
   ) {}
 
   async listQueuedMessages(sessionId: string): Promise<TuiQueuedMessage[]> {
@@ -82,8 +83,8 @@ export class TuiInteractionAccess {
       id: sessionId,
       content,
       clientRequestId: this.createQueueRequestId(),
-      // Composer-owned input: the drained turn may serve optional UI-only work.
-      interactiveSurface: true,
+      // Composer-owned input: only interactive TUI turns may serve optional UI-only work.
+      ...(this.interactiveSurface ? { interactiveSurface: true } : {}),
       ...(options.clientIntent ? { clientIntent: options.clientIntent } : {}),
       ...(options.reviewRequest ? { reviewRequest: options.reviewRequest } : {}),
       ...(options.model

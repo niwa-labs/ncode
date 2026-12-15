@@ -7,6 +7,19 @@ export {
 } from './telemetry-policy.js';
 export { isLocalSourceProvenanceEnabled } from './source-provenance.js';
 export { isPtcTurnEnabled, type PtcTurnFacts } from './ptc-turn.js';
+export {
+  findTaskPreset,
+  MINIMAX_BUILTIN_TASK_PRESETS,
+  parseTaskPresetsConfig,
+  resolveAvailableTaskPresets,
+  shouldSuppressDefaultPtcForModel,
+  TASK_PRESETS_CONFIG_DEFAULTS,
+  type ResolveTaskPresetsOptions,
+  type TaskPresetDefinition,
+  type TaskPresetEffort,
+  type TaskPresetOverride,
+  type TaskPresetsConfig,
+} from './presets-config.js';
 export { resolveEffectivePtc, type PtcConfigView } from './effective-ptc.js';
 export {
   describePtcDefaultFieldIssues,

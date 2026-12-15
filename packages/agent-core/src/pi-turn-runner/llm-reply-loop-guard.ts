@@ -1,3 +1,4 @@
+import { deflateSync } from 'node:zlib';
 import type { AssistantMessageEvent } from '@earendil-works/pi-ai';
 
 // Ported in part from an MIT-licensed project; see THIRD_PARTY_NOTICES.md.
@@ -45,7 +46,195 @@ const TOOL_CALL_MULTI_CHAR_CHUNKS = 16;
 /** 64 × 4 KiB = 256 KiB consecutive periodic chunks for single-character repetition (padding/spaces/zeros). */
 const TOOL_CALL_SINGLE_CHAR_CHUNKS = 64;
 
+/** Minimum block length before the opt-in zlib repetition breaker samples compression ratio. */
+export const ZLIB_BREAKER_MIN_CHARS = 4_000;
+/** Character stride between consecutive zlib compression ratio checks once past the minimum. */
+export const ZLIB_BREAKER_CHECK_STRIDE_CHARS = 512;
+/** Rolling tail window length fed to zlib.deflateSync for O(1) bounded checks. */
+export const ZLIB_BREAKER_MAX_WINDOW_CHARS = 8_192;
+/** Compression ratio ceiling (`compressed.length / window.length`) signaling a degenerate loop. */
+export const ZLIB_BREAKER_RATIO_THRESHOLD = 0.08;
+
 export type LLMReplyLoopChannel = 'reasoning' | 'text' | 'toolcall';
+
+/**
+ * Retryable typed error thrown/attached when the opt-in logprob-free `zlib.deflateSync`
+ * stream breaker detects extreme degenerate repetition (`ratio < 0.08`) on a streaming block.
+ */
+export class ModelRepetitionLoopError extends Error {
+  readonly code = 'llm_reply_loop' as const;
+  readonly llmStreamFailure = true as const;
+  readonly retryable = true as const;
+  readonly channel: LLMReplyLoopChannel;
+  readonly compressionRatio: number;
+  readonly windowBytes: number;
+  readonly compressedBytes: number;
+
+  constructor(input: {
+    readonly channel: LLMReplyLoopChannel;
+    readonly compressionRatio: number;
+    readonly windowBytes: number;
+    readonly compressedBytes: number;
+  }) {
+    const what =
+      input.channel === 'toolcall'
+        ? 'tool call arguments'
+        : input.channel === 'reasoning'
+          ? 'reasoning'
+          : 'text';
+    super(
+      `ModelRepetitionLoopError: degenerate repetition loop detected in ${what} stream ` +
+        `(zlib ratio=${input.compressionRatio.toFixed(4)} < ${ZLIB_BREAKER_RATIO_THRESHOLD}, ` +
+        `compressed=${input.compressedBytes}B / window=${input.windowBytes}B).`,
+    );
+    this.name = 'ModelRepetitionLoopError';
+    this.channel = input.channel;
+    this.compressionRatio = input.compressionRatio;
+    this.windowBytes = input.windowBytes;
+    this.compressedBytes = input.compressedBytes;
+  }
+}
+
+export interface ZlibStreamRepetitionTrip {
+  readonly channel: LLMReplyLoopChannel;
+  readonly ratio: number;
+  readonly windowBytes: number;
+  readonly compressedBytes: number;
+  readonly error: ModelRepetitionLoopError;
+}
+
+class ZlibBlockMonitor {
+  private totalChars = 0;
+  private charsSinceLastCheck = 0;
+  private window = '';
+
+  constructor(
+    private readonly channel: LLMReplyLoopChannel,
+    private readonly minChars: number,
+    private readonly strideChars: number,
+    private readonly maxWindowChars: number,
+    private readonly ratioThreshold: number,
+  ) {}
+
+  feed(delta: string): ZlibStreamRepetitionTrip | undefined {
+    if (delta.length === 0) return undefined;
+    this.totalChars += delta.length;
+    this.charsSinceLastCheck += delta.length;
+    this.window += delta;
+    if (this.window.length > this.maxWindowChars) {
+      this.window = this.window.slice(this.window.length - this.maxWindowChars);
+    }
+    if (this.totalChars < this.minChars) return undefined;
+    if (this.charsSinceLastCheck < this.strideChars && this.totalChars - delta.length >= this.minChars) {
+      return undefined;
+    }
+    this.charsSinceLastCheck = 0;
+    const rawBuf = Buffer.from(this.window, 'utf8');
+    if (rawBuf.length === 0) return undefined;
+    const compressed = deflateSync(rawBuf, { level: 6 });
+    const ratio = compressed.length / rawBuf.length;
+    if (ratio < this.ratioThreshold) {
+      const error = new ModelRepetitionLoopError({
+        channel: this.channel,
+        compressionRatio: ratio,
+        windowBytes: rawBuf.length,
+        compressedBytes: compressed.length,
+      });
+      return {
+        channel: this.channel,
+        ratio,
+        windowBytes: rawBuf.length,
+        compressedBytes: compressed.length,
+        error,
+      };
+    }
+    return undefined;
+  }
+}
+
+export interface ZlibStreamRepetitionBreakerOptions {
+  readonly minChars?: number;
+  readonly strideChars?: number;
+  readonly maxWindowChars?: number;
+  readonly ratioThreshold?: number;
+}
+
+/**
+ * Logprob-free streaming repetition breaker using `zlib.deflateSync(..., { level: 6 })`.
+ * Monitors `thinking_delta`, `text_delta`, and `toolcall_delta` independently and trips
+ * with `ModelRepetitionLoopError` when `compressed.length / window.length < 0.08`.
+ */
+export class ZlibStreamRepetitionBreaker {
+  private readonly minChars: number;
+  private readonly strideChars: number;
+  private readonly maxWindowChars: number;
+  private readonly ratioThreshold: number;
+  private readonly reasoning: ZlibBlockMonitor;
+  private readonly text: ZlibBlockMonitor;
+  private readonly toolCalls = new Map<number, ZlibBlockMonitor>();
+
+  constructor(options: ZlibStreamRepetitionBreakerOptions = {}) {
+    this.minChars = options.minChars ?? ZLIB_BREAKER_MIN_CHARS;
+    this.strideChars = options.strideChars ?? ZLIB_BREAKER_CHECK_STRIDE_CHARS;
+    this.maxWindowChars = options.maxWindowChars ?? ZLIB_BREAKER_MAX_WINDOW_CHARS;
+    this.ratioThreshold = options.ratioThreshold ?? ZLIB_BREAKER_RATIO_THRESHOLD;
+    this.reasoning = new ZlibBlockMonitor(
+      'reasoning',
+      this.minChars,
+      this.strideChars,
+      this.maxWindowChars,
+      this.ratioThreshold,
+    );
+    this.text = new ZlibBlockMonitor(
+      'text',
+      this.minChars,
+      this.strideChars,
+      this.maxWindowChars,
+      this.ratioThreshold,
+    );
+  }
+
+  feed(event: AssistantMessageEvent): ZlibStreamRepetitionTrip | undefined {
+    if (event.type === 'thinking_delta') {
+      return this.reasoning.feed(event.delta);
+    }
+    if (event.type === 'text_delta') {
+      return this.text.feed(event.delta);
+    }
+    if (event.type === 'toolcall_start') {
+      this.toolCalls.set(
+        event.contentIndex,
+        new ZlibBlockMonitor(
+          'toolcall',
+          this.minChars,
+          this.strideChars,
+          this.maxWindowChars,
+          this.ratioThreshold,
+        ),
+      );
+      return undefined;
+    }
+    if (event.type === 'toolcall_delta') {
+      let mon = this.toolCalls.get(event.contentIndex);
+      if (!mon) {
+        mon = new ZlibBlockMonitor(
+          'toolcall',
+          this.minChars,
+          this.strideChars,
+          this.maxWindowChars,
+          this.ratioThreshold,
+        );
+        this.toolCalls.set(event.contentIndex, mon);
+      }
+      return mon.feed(event.delta);
+    }
+    if (event.type === 'toolcall_end') {
+      this.toolCalls.delete(event.contentIndex);
+      return undefined;
+    }
+    return undefined;
+  }
+}
 
 export interface LLMReplyLoopTrip {
   readonly reasoning: boolean;
@@ -55,6 +244,11 @@ export interface LLMReplyLoopTrip {
   readonly window: number;
   /** The loop had no break: `units` are its words and `window` its length in characters. */
   readonly runOn: boolean;
+  /** Present when tripped by the opt-in `zlib.deflateSync` repetition stream breaker. */
+  readonly zlibBreaker?: boolean;
+  readonly zlibRatio?: number;
+  readonly zlibCompressedBytes?: number;
+  readonly error?: ModelRepetitionLoopError;
 }
 
 export function llmReplyLoopChannel(trip: LLMReplyLoopTrip): LLMReplyLoopChannel {
@@ -63,6 +257,9 @@ export function llmReplyLoopChannel(trip: LLMReplyLoopTrip): LLMReplyLoopChannel
 
 /** What the agent and the logs are told of a loop. Never carries more than a few short quotes. */
 export function llmReplyLoopMessage(trip: LLMReplyLoopTrip): string {
+  if (trip.zlibBreaker && trip.error) {
+    return trip.error.message;
+  }
   const channel = llmReplyLoopChannel(trip);
   const what =
     channel === 'toolcall' ? 'tool call arguments' : channel === 'reasoning' ? 'reasoning' : 'text';
@@ -75,15 +272,43 @@ export function llmReplyLoopMessage(trip: LLMReplyLoopTrip): string {
         `sentences all among the same ${trip.units.length} (${quoted.join(' ')}), and would have run on to its output limit. Ask again.`;
 }
 
+export interface LLMReplyLoopGuardOptions {
+  /** Strictly opt-in logprob-free zlib stream repetition breaker (`--structural-guards`). */
+  readonly zlibRepetitionBreaker?: boolean;
+}
+
 /** Reads one reply's stream events; one guard per physical attempt. */
 export class LLMReplyLoopGuard {
   private readonly think = new UnitRun();
   private readonly text = new UnitRun();
   private readonly toolCalls = new Map<number, ToolCallLoopRun>();
+  private readonly zlibBreaker?: ZlibStreamRepetitionBreaker;
   /** The reply has said something the agent acts on: text or a tool call. */
   spoke = false;
 
+  constructor(options: LLMReplyLoopGuardOptions = {}) {
+    if (options.zlibRepetitionBreaker === true) {
+      this.zlibBreaker = new ZlibStreamRepetitionBreaker();
+    }
+  }
+
   feed(event: AssistantMessageEvent): LLMReplyLoopTrip | undefined {
+    if (this.zlibBreaker) {
+      const zlibTrip = this.zlibBreaker.feed(event);
+      if (zlibTrip) {
+        return {
+          reasoning: zlibTrip.channel === 'reasoning',
+          channel: zlibTrip.channel,
+          units: [`zlib:${zlibTrip.ratio.toFixed(4)}`],
+          window: zlibTrip.windowBytes,
+          runOn: true,
+          zlibBreaker: true,
+          zlibRatio: zlibTrip.ratio,
+          zlibCompressedBytes: zlibTrip.compressedBytes,
+          error: zlibTrip.error,
+        };
+      }
+    }
     if (event.type === 'thinking_delta') {
       const trip = this.think.add(event.delta);
       return trip ? { ...trip, reasoning: true } : undefined;

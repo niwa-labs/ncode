@@ -1,3 +1,4 @@
+import { isForkedTaskSession } from '@mavis/shared';
 import {
   projectAgentReferencesForModel,
   type AgentMentionSurface,
@@ -21,6 +22,12 @@ export function resolveAgentPromptSurface(
   },
   runtimeOwnerKind: string | undefined,
 ): 'interactive' | 'task-child' | 'cli' {
+  // Forked task workers clone the parent session's exact prompt surface and tool
+  // declarations to share the parent's warm KV prompt cache; recursive delegation
+  // is enforced at call time instead of altering the declared tool catalog.
+  if (isForkedTaskSession(session)) {
+    return runtimeOwnerKind === 'cli' || runtimeOwnerKind === 'tui' ? 'cli' : 'interactive';
+  }
   const taskChild =
     session.sessionKind === 'task' ||
     (session.sessionType === 'branch' &&

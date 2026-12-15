@@ -206,6 +206,20 @@ describe('ncode exec contract', () => {
     });
     expect(invocation.attachments.map((file) => file.fileName)).toEqual(['ci.log']);
 
+    for (const leanMode of ['mini', 'coder'] as const) {
+      const leanArgs = buildExecArgs({
+        thread: {
+          cwd: join(dir, 'workspace'),
+          mode: leanMode,
+        },
+        sessionId: null,
+        run: {},
+      });
+      expect(leanArgs).toContain(`--mode=${leanMode}`);
+      const leanInvocation = await parseWithCli(leanArgs, stdin);
+      expect(leanInvocation.contextMode).toBe(leanMode);
+    }
+
     const resumed = buildExecArgs({
       thread: { cwd: join(dir, 'workspace') },
       sessionId: 'mvs_contract',
@@ -366,5 +380,174 @@ describe('ncode exec contract', () => {
     expect(() =>
       validateThreadOptions({ advisorMode: 'bogus' as never }, false),
     ).toThrow(/advisorMode/u);
+
+    const wave2Thread = {
+      cwd: join(dir, 'workspace'),
+      contextMode: 'tail' as const,
+      structuralGuards: true,
+      advisor: 'minimax/MiniMax-M4',
+      advisorMode: 'guarded' as const,
+      advisorEffort: 'max' as const,
+      advisorHorizonSteps: 25,
+      advisorPlanStyle: 'conditional' as const,
+      advisorMaxCalls: 4,
+    };
+    validateThreadOptions(wave2Thread, false);
+    const wave2Args = buildExecArgs({
+      thread: wave2Thread,
+      sessionId: null,
+      run: { maxSteps: 80 },
+    });
+    expect(wave2Args).toEqual(
+      expect.arrayContaining([
+        '--context-mode=tail',
+        '--structural-guards',
+        '--advisor-horizon-steps=25',
+        '--advisor-plan-style=conditional',
+        '--advisor-max-calls=4',
+        '--max-steps=80',
+      ]),
+    );
+    const wave2Invocation = await parseWithCli(wave2Args, JSON.stringify({ prompt: 'Inspect' }));
+    expect(wave2Invocation.contextStrategyPayload).toMatchObject({
+      contextMode: 'tail',
+      structuralGuards: true,
+      advisorMode: 'guarded',
+      advisorEffort: 'max',
+      advisorHorizonSteps: 25,
+      advisorPlanStyle: 'conditional',
+      advisorMaxCalls: 4,
+      maxSteps: 80,
+    });
+
+    const guardedPresetThread = {
+      cwd: join(dir, 'workspace'),
+      contextPreset: 'guarded' as const,
+    };
+    validateThreadOptions(guardedPresetThread, false);
+    const guardedPresetArgs = buildExecArgs({
+      thread: guardedPresetThread,
+      sessionId: null,
+      run: { maxSteps: 50 },
+    });
+    expect(guardedPresetArgs).toEqual(
+      expect.arrayContaining(['--context-preset=guarded', '--max-steps=50']),
+    );
+    const guardedPresetInvocation = await parseWithCli(
+      guardedPresetArgs,
+      JSON.stringify({ prompt: 'Verify preset' }),
+    );
+    expect(guardedPresetInvocation.contextStrategyPayload).toEqual({
+      toolOutputMode: 'stub',
+      structuralGuards: true,
+      maxSteps: 50,
+    });
+
+    const overriddenPresetThread = {
+      cwd: join(dir, 'workspace'),
+      contextPreset: 'guarded' as const,
+      structuralGuards: false,
+      toolOutputMode: 'filter' as const,
+      toolOutputMinBytes: 8_192,
+      toolOutputFilterModel: 'minimax/DeepSeek-Flash',
+      toolOutputFilterEffort: 'low' as const,
+    };
+    validateThreadOptions(overriddenPresetThread, false);
+    const overriddenPresetArgs = buildExecArgs({
+      thread: overriddenPresetThread,
+      sessionId: null,
+      run: {},
+    });
+    expect(overriddenPresetArgs).toEqual(
+      expect.arrayContaining([
+        '--context-preset=guarded',
+        '--no-structural-guards',
+        '--tool-output-mode=filter',
+        '--tool-output-min-bytes=8192',
+        '--tool-output-filter-model=minimax/DeepSeek-Flash',
+        '--tool-output-filter-effort=low',
+      ]),
+    );
+    const overriddenPresetInvocation = await parseWithCli(
+      overriddenPresetArgs,
+      JSON.stringify({ prompt: 'Filter outputs' }),
+    );
+    expect(overriddenPresetInvocation.contextStrategyPayload).toEqual({
+      toolOutputMode: 'filter',
+      structuralGuards: false,
+      toolOutputMinBytes: 8_192,
+      toolOutputFilterModel: 'minimax/DeepSeek-Flash',
+      toolOutputFilterEffort: 'low',
+    });
+
+    const distilledPresetInvocation = await parseWithCli(
+      buildExecArgs({
+        thread: { cwd: join(dir, 'workspace'), contextPreset: 'distilled' as const },
+        sessionId: null,
+        run: {},
+      }),
+      JSON.stringify({ prompt: 'Distill outputs' }),
+    );
+    expect(distilledPresetInvocation.contextStrategyPayload).toEqual({
+      toolOutputMode: 'filter',
+      structuralGuards: true,
+    });
+
+    const standardPresetInvocation = await parseWithCli(
+      buildExecArgs({
+        thread: { cwd: join(dir, 'workspace'), contextPreset: 'standard' as const },
+        sessionId: null,
+        run: {},
+      }),
+      JSON.stringify({ prompt: 'Standard run' }),
+    );
+    expect(standardPresetInvocation.contextStrategyPayload).toEqual({
+      contextMode: 'raw',
+      toolOutputMode: 'raw',
+      structuralGuards: false,
+    });
+
+    expect(() =>
+      validateThreadOptions({ contextPreset: 'turbo' as never }, false),
+    ).toThrow(/contextPreset/u);
+    expect(() =>
+      validateThreadOptions({ toolOutputMode: 'compress' as never }, false),
+    ).toThrow(/toolOutputMode/u);
+    expect(() => validateThreadOptions({ toolOutputMinBytes: 128 }, false)).toThrow(
+      /toolOutputMinBytes/u,
+    );
+    expect(() => validateThreadOptions({ toolOutputMinBytes: 2_000_000 }, false)).toThrow(
+      /toolOutputMinBytes/u,
+    );
+    expect(() => validateThreadOptions({ toolOutputFilterModel: 'badmodel' }, false)).toThrow(
+      /toolOutputFilterModel/u,
+    );
+    expect(() =>
+      validateThreadOptions({ toolOutputFilterModel: 'minimax/DeepSeek-Flash#fast' }, false),
+    ).toThrow(/toolOutputFilterModel/u);
+    expect(() =>
+      validateThreadOptions({ toolOutputFilterEffort: 'turbo' as never }, false),
+    ).toThrow(/toolOutputFilterEffort/u);
+    expect(() => validateThreadOptions({ structuralGuards: 'yes' as never }, false)).toThrow(
+      /structuralGuards/u,
+    );
+    expect(() => validateThreadOptions({ advisorMaxCalls: 0 }, false)).toThrow(
+      /advisorMaxCalls/u,
+    );
+    expect(() =>
+      validateThreadOptions({ advisorPlanStyle: 'custom' as never }, false),
+    ).toThrow(/advisorPlanStyle/u);
+
+    for (const prunedFlag of [
+      '--skeptic-review',
+      '--cache-break-telemetry',
+      '--context-stubs',
+      '--input-filter',
+      '--advisor-conditional-plan',
+    ]) {
+      await expect(
+        parseWithCli(['exec', prunedFlag, 'check pruned'], ''),
+      ).rejects.toThrow(new RegExp(prunedFlag.replace(/^--/u, ''), 'u'));
+    }
   });
 });

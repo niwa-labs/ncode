@@ -4,6 +4,7 @@ import {
   type ConversationTaskModelSelection,
   type ConversationTaskToolEntry,
 } from '@mavis/conversation-contract';
+import { isForkedTaskSession } from '@mavis/shared';
 import { type AgentExecutionProfile } from '../../service/agent/index.js';
 import {
   subagentSubstitutionSource,
@@ -75,6 +76,12 @@ export function modelSources(input: ModelSourcesInput): readonly AgentModelSelec
       }
     : undefined;
   const sources: AgentModelSelectionSource[] = [];
+  if (isForkedTaskSession(input.session) && session) {
+    // Warm-cache forked task children pin the parent's active turn model & thinking effort
+    // (which may come from per-run --model/--effort overrides not persisted on the parent row).
+    // Never clobber them with stale parent session defaults or subagent substitution rules.
+    return [{ source: 'session-requested-model', selection: session, requireCatalog: false }];
+  }
   if (input.legacyTaskCapture || input.session.sessionKind === 'task') {
     return taskModelSources(input, targetSource, parent);
   }

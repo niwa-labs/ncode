@@ -1,6 +1,11 @@
+import { LOCAL_FORK_TASK_PURPOSE_PREFIX } from '@mavis/shared';
 import type { LocalSessionRecord } from './controller.js';
 
-const LOCAL_DIRECT_TASK_PURPOSE_PREFIXES = ['local-task:', 'local-background-task:'] as const;
+const LOCAL_DIRECT_TASK_PURPOSE_PREFIXES = [
+  'local-task:',
+  'local-background-task:',
+  LOCAL_FORK_TASK_PURPOSE_PREFIX,
+] as const;
 
 export function isLocalDirectTaskPurpose(purpose: string | undefined): boolean {
   return LOCAL_DIRECT_TASK_PURPOSE_PREFIXES.some((prefix) => purpose?.startsWith(prefix));

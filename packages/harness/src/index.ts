@@ -169,6 +169,27 @@ export {
   type PromptOverrideTurnFields,
 } from './agent-host/preparation/prompt-override-turn-fields.js';
 export {
+  isLightweightRootSession,
+  rootSessionContextMode,
+} from './agent-host/preparation/session-read.js';
+export {
+  CODER_ALLOWED_TOOL_NAMES,
+  CODER_CORE_TOOL_NAMES,
+  CODER_OPT_IN_TOOL_NAMES,
+  MINI_ALLOWED_TOOL_NAMES,
+  MINI_CORE_TOOL_NAMES,
+  MINI_OPT_IN_TOOL_NAMES,
+  filterToolsForContextMode,
+  isToolAllowedInContextMode,
+  type ContextModeToolFilterOptions,
+} from './agent-host/execution/context-mode-policy.js';
+export {
+  CODER_SYSTEM_PROMPT,
+  LIGHTWEIGHT_SYSTEM_PROMPT,
+  LIGHTWEIGHT_TOOL_CALL_FALLBACK,
+  MINI_SYSTEM_PROMPT,
+} from './agent-host/execution/prompt.js';
+export {
   exportSkillCatalogSession,
   messagesHaveSkillAvailabilityNotice,
   planPromptSkillCatalog,
@@ -252,6 +273,19 @@ export {
   resolveSessionCodemodeBeta,
   type CodemodeBetaFlags,
 } from './agent-host/codemode-gate.js';
+export {
+  CACHE_BREAK_HIT_RATIO_THRESHOLD,
+  CACHE_BREAK_MIN_INPUT_TOKENS,
+  SessionCacheBreakTracker,
+  computeLlmRequestCacheFingerprint,
+  evaluateCacheBreakDiagnostic,
+  isCacheBreakTelemetryEnvEnabled,
+  type CacheBreakDiagnosticEvent,
+  type CacheBreakPiece,
+  type CacheBreakPrepareInput,
+  type CacheBreakUsageInput,
+  type LlmRequestCacheFingerprint,
+} from './agent-host/execution/cache-break-telemetry.js';
 export {
   createTurnLlmCallObservation,
   logLlmRequestFailure,

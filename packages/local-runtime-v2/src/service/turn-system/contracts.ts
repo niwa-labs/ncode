@@ -573,6 +573,18 @@ export interface HistoryForkInput {
     readonly kind: string;
     readonly content: string;
   };
+  /**
+   * Mid-tool-round warm-cache fork for `task(fork: true)`. Preserves ancestor
+   * envelopes byte-for-byte through the open assistant message of
+   * `parentTurnId`, discards any already-committed trailing `toolResult`s of
+   * that round, and appends deterministic placeholder `toolResult`s for every
+   * `toolCall` in the open assistant message so parallel siblings share a
+   * byte-identical wire prefix.
+   */
+  readonly openToolRound?: {
+    readonly parentTurnId: string;
+    readonly toolCallId?: string;
+  };
 }
 
 /** Boundary fields that decide which canonical prefix a Fork would copy. */

@@ -138,24 +138,26 @@ describe('headless invocation', () => {
     expect(readStdin).not.toHaveBeenCalled();
   });
 
-  it('opts only new exec Sessions into lightweight mode', async () => {
+  it('opts only new exec Sessions into non-standard context modes (lightweight, mini, coder)', async () => {
     const cwd = await workspace();
     const readStdin = vi.fn(async () => 'ignored');
 
-    await expect(
-      resolveTuiExecInvocation('hi', { cwd, mode: 'lightweight' }, readStdin),
-    ).resolves.toMatchObject({ contextMode: 'lightweight' });
+    for (const mode of ['lightweight', 'mini', 'coder'] as const) {
+      await expect(
+        resolveTuiExecInvocation('hi', { cwd, mode }, readStdin),
+      ).resolves.toMatchObject({ contextMode: mode });
+      for (const options of [
+        { cwd, mode, session: 'existing' },
+        { cwd, mode, continue: true },
+      ]) {
+        await expect(resolveTuiExecInvocation('hi', options, readStdin)).rejects.toThrow(
+          'requires a new Session',
+        );
+      }
+    }
     await expect(
       resolveTuiExecInvocation('hi', { cwd, mode: 'standard' }, readStdin),
     ).resolves.not.toHaveProperty('contextMode');
-    for (const options of [
-      { cwd, mode: 'lightweight', session: 'existing' },
-      { cwd, mode: 'lightweight', continue: true },
-    ]) {
-      await expect(resolveTuiExecInvocation('hi', options, readStdin)).rejects.toThrow(
-        'requires a new Session',
-      );
-    }
   });
 
   it('carries --ptc and --no-ptc as a per-Run tool call mode', async () => {

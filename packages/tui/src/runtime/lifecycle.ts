@@ -141,6 +141,7 @@ export interface CreateTuiRuntimeOptions {
    */
   permissionModeScope?: 'profile' | 'process';
   contextMode?: McodeContextMode;
+  defaultModelOverride?: { readonly model: string; readonly effort?: string };
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
@@ -227,6 +228,9 @@ export interface CreatedTuiRuntime {
     | { readonly enabled: boolean; readonly launchOverride: boolean }
     | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
   setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
+  /** Current default context mode (`standard` / `coder` / `mini`) applied to newly created Sessions. */
+  getContextMode?: () => McodeContextMode;
+  setContextMode?: (mode: McodeContextMode) => void;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;
   shutdownAuth(): Promise<void>;
   shutdownLogging(): Promise<void>;
@@ -793,7 +797,8 @@ export async function createTuiRuntime(
       ? { startupExecutionPolicy: 'quarantined' as const }
       : {}),
     promptSuggestionSurface: options.surface === 'tui',
-    partialStreamRecoverySurface: options.surface === 'tui',
+    partialStreamRecoverySurface:
+      options.surface === 'tui' || options.surface === 'headless' || options.surface === 'acp',
   };
   const startupStartedAt = performance.now();
   if (ownsObservability) {
@@ -883,6 +888,10 @@ export async function createTuiRuntime(
             }
           : {}),
         ...(options.contextMode ? { contextMode: options.contextMode } : {}),
+        ...(options.defaultModelOverride
+          ? { defaultModelOverride: options.defaultModelOverride }
+          : {}),
+        interactiveSurface: options.surface === 'tui',
         ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
         ...(options.stages ? { stages: options.stages } : {}),
         ...(options.contextStrategyPayload
@@ -959,19 +968,25 @@ export async function createTuiRuntime(
     return {
       host,
       adapter,
+      getContextMode: () => adapter.getContextMode(),
+      setContextMode: (mode: McodeContextMode) => adapter.setContextMode(mode),
       ...(browserProvider ? { browserProvider } : {}),
       ...(serverMode === 'off'
         ? {
-            getPtcMode: () => ({
-              enabled:
-                ptcProcessOverride ??
-                (getConfig().beta?.runCode === true || getConfig().beta?.ptc === true),
-              launchOverride: options.ptcLaunchOverride !== undefined,
-            }),
+            getPtcMode: (sessionId?: string) =>
+              sessionId !== undefined
+                ? adapter.getPtcMode(sessionId)
+                : {
+                    enabled:
+                      ptcProcessOverride ??
+                      (getConfig().beta?.runCode === true || getConfig().beta?.ptc === true),
+                    launchOverride: options.ptcLaunchOverride !== undefined,
+                  },
             setPtcMode: (enabled: boolean, sessionId?: string) => {
               ptcProcessOverride = enabled;
               adapter.setLocalPtcOverride(enabled);
               if (sessionId !== undefined) {
+                adapter.setLocalPtcOverride(enabled, sessionId);
                 void host.cliService.setSessionPtcMode?.(sessionId, enabled)?.catch(() => undefined);
               }
               return enabled;

@@ -283,10 +283,21 @@ export function splitSkillCatalogDescriptionBlocks(description: string): string[
 }
 
 /**
+ * When whole-block packing stops early and BOTH code-point and token usage remain
+ * below this fraction of the ceiling, pack the next oversized block along
+ * delimiter-safe clause boundaries (`,`, `;`, `，`, `；`, `、`) instead of
+ * discarding it and leaving most of the description budget unused.
+ */
+const OVERFLOW_CLAUSE_PACK_THRESHOLD = 0.65;
+const OVERFLOW_CLAUSE_MIN_EXTENSION_CODE_POINTS = 16;
+
+/**
  * Greedily packs complete logical blocks from `description` within both
  * `maxCodePoints` (default 480) and `maxTokens` (default 128). Stops cleanly on
- * a block boundary without ellipsis once `i > 0` overflows. Only if even block 0
- * exceeds the ceiling, trims cleanly at a word/clause boundary with `…`.
+ * a block boundary without ellipsis once enough of the ceiling is filled. When
+ * an oversized next block would otherwise leave most of both budgets empty,
+ * extends cleanly along delimiter-safe clause boundaries with `…`. If even
+ * block 0 exceeds the ceiling, trims cleanly at a word/clause boundary with `…`.
  */
 export function packSkillCatalogDescriptionResult(
   description: string,
@@ -318,6 +329,7 @@ export function packSkillCatalogDescriptionResult(
   let packed = '';
   let packedCodePoints = 0;
   let blocksTaken = 0;
+  let overflowBlock: string | undefined;
   for (const block of blocks) {
     const separator = packed.length === 0 ? '' : blockJoinSeparator(packed, block);
     const candidate = packed + separator + block;
@@ -330,10 +342,30 @@ export function packSkillCatalogDescriptionResult(
       packedCodePoints = candidateCodePoints;
       blocksTaken += 1;
     } else {
+      overflowBlock = block;
       break;
     }
   }
   if (blocksTaken > 0) {
+    if (overflowBlock !== undefined) {
+      const packedTokens = estimator.estimateTextTokens(packed);
+      if (
+        packedCodePoints < maxCodePoints * OVERFLOW_CLAUSE_PACK_THRESHOLD &&
+        packedTokens < maxTokens * OVERFLOW_CLAUSE_PACK_THRESHOLD
+      ) {
+        const extended = appendOverflowBlockClauses(
+          packed,
+          blockJoinSeparator(packed, overflowBlock),
+          overflowBlock,
+          maxCodePoints,
+          maxTokens,
+          estimator,
+        );
+        if (extended !== undefined) {
+          return { description: extended, truncated: true };
+        }
+      }
+    }
     return { description: packed, truncated: blocksTaken < blocks.length };
   }
   return {
@@ -874,6 +906,100 @@ function blockJoinSeparator(previous: string, next: string): string {
     next,
   );
   return prevEndsCjkPunct && nextStartsCjk ? '' : ' ';
+}
+
+function appendOverflowBlockClauses(
+  packed: string,
+  separator: string,
+  overflowBlock: string,
+  maxCodePoints: number,
+  maxTokens: number,
+  estimator: LocalSkillCatalogTokenEstimator,
+): string | undefined {
+  const base = packed + separator;
+  const baseCp = codePointLength(base);
+  const remainingCp = maxCodePoints - baseCp;
+  if (remainingCp <= OVERFLOW_CLAUSE_MIN_EXTENSION_CODE_POINTS + 1) return undefined;
+
+  const clauseEnds = collectClauseBoundaries(overflowBlock);
+  let bestCandidate: string | undefined;
+  let bestPrefixCp = 0;
+
+  for (const endIdx of clauseEnds) {
+    const rawPrefix = overflowBlock.slice(0, endIdx).replace(/[\s,;；、，:\-—–(/]+$/u, '');
+    if (!rawPrefix) continue;
+    const prefixCp = codePointLength(rawPrefix);
+    if (baseCp + prefixCp + 1 > maxCodePoints) break;
+    const candidate = `${base}${rawPrefix}…`;
+    if (estimator.estimateTextTokens(candidate) <= maxTokens) {
+      bestCandidate = candidate;
+      bestPrefixCp = prefixCp;
+    } else {
+      break;
+    }
+  }
+
+  if (bestCandidate && bestPrefixCp >= OVERFLOW_CLAUSE_MIN_EXTENSION_CODE_POINTS) {
+    return bestCandidate;
+  }
+  return undefined;
+}
+
+/**
+ * Returns end indices right before delimiter-safe clause separators (`,`, `;`,
+ * `，`, `；`, `、`, `—`, `–`) outside inline code spans, brackets, and matched
+ * quotes. Ignores digit-grouping commas like `1,000`.
+ */
+function collectClauseBoundaries(text: string): number[] {
+  const baseMask = buildProtectedSpanMask(text);
+  const length = text.length;
+  const quoteMask = new Uint8Array(length);
+
+  // Protect matched double/CJK quotes outside code/bracket spans so clause cuts never strand a quote.
+  const quotePairs: ReadonlyArray<readonly [string, string]> = [
+    ['"', '"'],
+    ['「', '」'],
+    ['『', '』'],
+    ['“', '”'],
+  ];
+  for (const [open, close] of quotePairs) {
+    if (open === close) {
+      let openPos = -1;
+      for (let i = 0; i < length; i += 1) {
+        if (baseMask[i] || text[i] !== open) continue;
+        if (openPos === -1) {
+          openPos = i;
+        } else {
+          quoteMask.fill(1, openPos, i + 1);
+          openPos = -1;
+        }
+      }
+    } else {
+      const stack: number[] = [];
+      for (let i = 0; i < length; i += 1) {
+        if (baseMask[i]) continue;
+        if (text[i] === open) {
+          stack.push(i);
+        } else if (text[i] === close && stack.length > 0) {
+          const start = stack.pop()!;
+          quoteMask.fill(1, start, i + 1);
+        }
+      }
+    }
+  }
+
+  const ends: number[] = [];
+  for (let i = 0; i < length; i += 1) {
+    if (baseMask[i] || quoteMask[i]) continue;
+    const ch = text[i]!;
+    if (ch === ',' && i > 0 && i + 1 < length && /\d/u.test(text[i - 1]!) && /\d/u.test(text[i + 1]!)) {
+      continue;
+    }
+    if (ch === ';' || ch === '；' || ch === ',' || ch === '，' || ch === '、' || ch === '—' || ch === '–') {
+      ends.push(i);
+    }
+  }
+  return ends;
 }
 
 function trimOversizedBlock(

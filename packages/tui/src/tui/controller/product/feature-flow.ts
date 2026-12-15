@@ -1,4 +1,8 @@
-import { readDefaultThinkerFromDisk, updateLocalDefaultThinker } from '@mavis/config';
+import {
+  getConfig,
+  readDefaultThinkerFromDisk,
+  updateLocalDefaultThinker,
+} from '@mavis/config';
 import { markAutoCheckinDone } from '../../../checkin/auto-daily.js';
 import { formatContextWindow } from '../../features/model/context-window.js';
 import type {
@@ -32,6 +36,7 @@ import {
 import { isSshSession } from '../../platform/terminal-capabilities.js';
 import { TuiReportInspectionPanel } from '../../features/inspection/report-panel.js';
 import { TuiModelPicker } from '../../features/model/picker.js';
+import { resolveTuiEffortChoice } from '../../features/model/effort.js';
 import { TuiCodexLogin } from '../../features/auth/codex-login.js';
 import { TuiProviderManager } from '../../features/provider/manager.js';
 import {
@@ -283,6 +288,20 @@ export class TuiFeatureFlow {
       this.advisorFlow.refresh(sessionId),
     ]);
     return model;
+  }
+
+  async selectModelSelection(
+    model: TuiModel,
+    sessionId: string | undefined,
+  ): Promise<boolean> {
+    const result = await this.modelState.select(model, sessionId);
+    return result.status === 'selected';
+  }
+
+  setPendingWelcomeModel(model: TuiModel, effort: string | undefined): void {
+    this.pendingSessionModelSelection = effort?.trim()
+      ? { model, effort: effort.trim() }
+      : undefined;
   }
 
   refreshAdvisor(sessionId?: string): Promise<void> {
@@ -761,6 +780,8 @@ export class TuiFeatureFlow {
     }
     if (!this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)) return;
     const normalizedQuery = query.trim();
+    const previousModel = models.find((candidate) => candidate.selected);
+    const previousEffort = this.modelState.selectedEffort();
     const picker = new TuiModelPicker(
       models,
       (model, effort) => {
@@ -812,8 +833,10 @@ export class TuiFeatureFlow {
               }.${parked ? ' Think effort applies before the first message is sent.' : ''}`,
             );
             this.warnModelCacheImpact(
-              models.find((candidate) => candidate.selected),
+              previousModel,
+              previousEffort,
               result.model,
+              chosenEffort,
               sessionId,
             );
             this.options.controller.refreshStatusMetricsNow();
@@ -905,6 +928,14 @@ export class TuiFeatureFlow {
           this.options.controller.refreshStatusMetricsNow();
           await this.showModelPicker('');
         },
+        describeCacheBreak: (candidate, candidateEffort) =>
+          this.describeModelCacheBreak(
+            previousModel,
+            previousEffort,
+            candidate,
+            candidateEffort,
+            sessionId,
+          ),
         requestRender: this.options.onChanged,
         ...(!managedTokenPresent && models.some((model) => model.providerKind === 'minimax-managed')
           ? { unavailableHint: OFFICIAL_MODEL_LOGIN_HINT }
@@ -1171,7 +1202,15 @@ export class TuiFeatureFlow {
     this.options.append(
       `Provider ${result.reused ? 'updated' : 'added'}: ${providerName} · ${modelRef}.`,
     );
-    if (selectedModel) this.warnModelCacheImpact(previousModel, selectedModel, sessionId);
+    if (selectedModel) {
+      this.warnModelCacheImpact(
+        previousModel,
+        this.modelState.selectedEffort(),
+        selectedModel,
+        undefined,
+        sessionId,
+      );
+    }
     if (!selected) {
       this.options.append(
         'The provider was saved, but the active Session did not switch models. Select it in /model.',
@@ -1181,24 +1220,87 @@ export class TuiFeatureFlow {
     await this.showModelPicker('');
   }
 
-  private warnModelCacheImpact(
-    previous: TuiModel | undefined,
-    selected: TuiModel,
-    sessionId: string | undefined,
-  ): void {
-    if (!sessionId || !previous) return;
-    if (previous.providerId === selected.providerId && previous.modelId === selected.modelId)
-      return;
+  private sessionHasConversationTurns(): boolean {
     // Local command receipts alone do not imply reusable conversation context.
     for (let index = 0; index < this.options.transcript.length; index += 1) {
       const cell = this.options.transcript.cellAt(index);
-      if (cell?.kind !== 'user' && cell?.kind !== 'assistant') continue;
-      this.options.append(
-        'Switching models may prevent reuse of the existing prompt cache and incur additional costs.',
-        'warning',
-      );
-      return;
+      if (cell?.kind === 'user' || cell?.kind === 'assistant') return true;
     }
+    return false;
+  }
+
+  private describeModelCacheBreak(
+    previous: TuiModel | undefined,
+    previousEffort: string | undefined,
+    selected: TuiModel,
+    selectedEffort: string | undefined,
+    sessionId: string | undefined,
+    respectConfigGate = true,
+  ): string | undefined {
+    if (!sessionId || !previous) return undefined;
+    if (!this.sessionHasConversationTurns()) return undefined;
+    if (respectConfigGate) {
+      try {
+        if (getConfig().presets.cacheBreakConfirm === false) return undefined;
+      } catch {
+        // Default to protecting cache when config is unavailable in isolated tests.
+      }
+    }
+    const reasons: string[] = [];
+    const modelChanged =
+      previous.providerId !== selected.providerId || previous.modelId !== selected.modelId;
+    if (modelChanged) reasons.push('model');
+
+    const prevEffort = resolveTuiEffortChoice(previous, previousEffort)?.trim();
+    const nextEffort = resolveTuiEffortChoice(selected, selectedEffort)?.trim();
+    if (!modelChanged && prevEffort && nextEffort && prevEffort !== nextEffort) {
+      reasons.push(`effort ${prevEffort} → ${nextEffort}`);
+    } else if (modelChanged && nextEffort && prevEffort && prevEffort !== nextEffort) {
+      reasons.push(`effort ${nextEffort}`);
+    }
+
+    const prevCtx = previous.contextLimit ?? previous.defaultContextLimit;
+    const nextCtx = selected.contextLimit ?? selected.defaultContextLimit;
+    if (prevCtx !== undefined && nextCtx !== undefined && prevCtx !== nextCtx) {
+      reasons.push(`context ${formatContextWindow(prevCtx)} → ${formatContextWindow(nextCtx)}`);
+    }
+
+    const prevThinking = resolveTuiThinkingChoice(previous);
+    const nextThinking = resolveTuiThinkingChoice(selected);
+    if (!modelChanged && prevThinking && nextThinking && prevThinking !== nextThinking) {
+      reasons.push(`thinking ${prevThinking} → ${nextThinking}`);
+    } else if (
+      !modelChanged &&
+      !prevEffort &&
+      !nextEffort &&
+      previous.variant !== selected.variant
+    ) {
+      reasons.push('thinking variant');
+    }
+
+    return reasons.length > 0 ? reasons.join(', ') : undefined;
+  }
+
+  private warnModelCacheImpact(
+    previous: TuiModel | undefined,
+    previousEffort: string | undefined,
+    selected: TuiModel,
+    selectedEffort: string | undefined,
+    sessionId: string | undefined,
+  ): void {
+    const reason = this.describeModelCacheBreak(
+      previous,
+      previousEffort,
+      selected,
+      selectedEffort,
+      sessionId,
+      false,
+    );
+    if (!reason) return;
+    this.options.append(
+      `Changing ${reason} in an active session invalidates the prompt KV cache and may incur additional token costs on the next turn.`,
+      'warning',
+    );
   }
 
   async showProviderManager(): Promise<void> {

@@ -49,6 +49,7 @@ export function createLocalSubagentTaskRow(input: {
       trustedBuiltin: input.target.trustedBuiltin,
       subTurnId: input.turnId,
       executionMode: input.executionMode,
+      ...(input.taskInput.fork === true ? { fork: true } : {}),
       ...(input.nativeWaitId ? { nativeWaitId: input.nativeWaitId } : {}),
       ...(input.target.canonicalRole ? { canonicalRole: input.target.canonicalRole } : {}),
     },

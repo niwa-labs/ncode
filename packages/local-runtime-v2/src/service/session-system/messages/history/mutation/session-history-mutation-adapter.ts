@@ -64,6 +64,12 @@ import {
 } from './session-turn-history-mutation.js';
 
 export type { CanonicalHistorySnapshotEntry } from './canonical-history-scanner.js';
+export {
+  locateOpenToolRound,
+  openToolRoundTail,
+  type LocatedOpenToolRound,
+  type OpenToolRoundTail,
+} from './session-turn-history-mutation.js';
 export type {
   CloseReleasedToolRoundInput,
   RetractTurnInput,

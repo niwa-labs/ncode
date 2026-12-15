@@ -123,6 +123,23 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
   readonly reporter?: TurnEventReporter;
   readonly agentName?: string;
   /**
+   * Primary (compaction-resistant) guard flag set from session metadata when
+   * executing inside a forked task worker (`isForkedTaskSession`). Used to
+   * enforce call-time recursion blocking while keeping `task` in the child's
+   * tool declarations for warm prompt cache parity.
+   */
+  readonly isForkChild?: boolean;
+  /**
+   * Fallback exact-string recursion guard computed from canonical user history
+   * (`<fork-boilerplate>`). Checked alongside `isForkChild` at tool call time.
+   */
+  readonly forkBoilerplateInHistory?: boolean;
+  /**
+   * Optional canonical history entries available for fallback `<fork-boilerplate>`
+   * detection when `forkBoilerplateInHistory` was not precomputed by the caller.
+   */
+  readonly canonicalHistory?: readonly unknown[];
+  /**
    * Frozen at Turn assembly from the session interaction mode, the same fact
    * the `<ask-user-policy>` reminder uses. ask_user reads it to pick the Plan
    * policy; entering or leaving Plan always ends the Turn.

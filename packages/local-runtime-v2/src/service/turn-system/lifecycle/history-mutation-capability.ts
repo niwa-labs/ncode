@@ -18,6 +18,7 @@ import type {
 import {
   canonicalActiveHistoryRevision,
   inspectCanonicalHistorySequence,
+  locateOpenToolRound,
   createSideChatModeMessage,
   isSideChatModeMessage,
   type CanonicalHistoryEnvelope,
@@ -27,6 +28,7 @@ import {
   type SessionHistorySnapshotFile,
   type StagedSessionHistoryRewind,
 } from '../../session-system/index.js';
+import { FORK_PLACEHOLDER_RESULT } from '@mavis/shared';
 import { forgetToolSearchAnnouncements } from '@mavis/agent-tools/mcp-disclosure';
 import { forgetSkillCatalogAnnouncements } from '@mavis/agent-tools/skill-catalog-window';
 import {
@@ -172,6 +174,9 @@ async function fork(
   options: HistoryMutationCapabilityOptions,
   input: HistoryForkInput,
 ): Promise<HistoryForkResult> {
+  if (input.openToolRound) {
+    return forkOpenToolRound(options, input, input.openToolRound);
+  }
   const { source, sourceArtifact, prefix } = await selectForkPrefix(options, input);
   const active = createForkActiveHistory(prefix, input);
   // Ancestor snapshots are immutable, revision-linked archives, not live context; they are
@@ -200,6 +205,111 @@ async function fork(
   return {
     generation: sourceArtifact.generation,
     historyRevision: canonicalActiveHistoryRevision(active),
+  };
+}
+
+export interface PlannedOpenToolRoundFork {
+  readonly active: readonly CanonicalHistoryEnvelope[];
+  readonly retainedPrefix: readonly CanonicalHistoryEnvelope[];
+  readonly assistantEnvelope: CanonicalHistoryEnvelope;
+  readonly placeholders: readonly CanonicalHistoryEnvelope[];
+}
+
+/**
+ * Pure mid-tool-round fork planner: locates the open assistant round for
+ * `parentTurnId`, preserves ancestor envelopes `[0..assistantIndex]`
+ * byte-for-byte, discards any already-committed trailing `toolResult`s of that
+ * open round, and synthesizes one deterministic placeholder `toolResult` per
+ * `toolCall` in the open assistant message.
+ */
+export function planOpenToolRoundFork(
+  active: readonly CanonicalHistoryEnvelope[],
+  openToolRound: NonNullable<HistoryForkInput['openToolRound']>,
+): PlannedOpenToolRoundFork {
+  const located = locateOpenToolRound(active, openToolRound.parentTurnId);
+  if (!located) {
+    throw new HistoryMutationError(
+      'boundary-not-found',
+      `Open tool round for parent turn ${openToolRound.parentTurnId} was not found in canonical history`,
+    );
+  }
+  if (
+    openToolRound.toolCallId &&
+    !located.calls.some((call) => call.callId === openToolRound.toolCallId)
+  ) {
+    throw new HistoryMutationError(
+      'boundary-invalid',
+      `Tool call ${openToolRound.toolCallId} does not belong to open assistant round for parent turn ${openToolRound.parentTurnId}`,
+    );
+  }
+  const retainedPrefix = active.slice(0, located.assistantIndex + 1);
+  const rawTimestamp = Reflect.get(located.assistantEnvelope.message, 'timestamp');
+  const fixedTimestamp =
+    typeof rawTimestamp === 'number' && Number.isFinite(rawTimestamp) ? rawTimestamp : 0;
+  const placeholders: CanonicalHistoryEnvelope[] = located.calls.map((call) => ({
+    message_id: `msg-fork-${createHash('sha256')
+      .update(`${located.assistantEnvelope.message_id}:${call.callId}`)
+      .digest('hex')}`,
+    turn_id: located.turnId,
+    message: {
+      role: 'toolResult',
+      toolCallId: call.callId,
+      toolName: call.toolName,
+      content: [{ type: 'text', text: FORK_PLACEHOLDER_RESULT }],
+      isError: false,
+      timestamp: fixedTimestamp,
+    },
+  }));
+  const nextActive = [...retainedPrefix, ...placeholders];
+  if (inspectCanonicalHistorySequence(nextActive).status !== 'settled') {
+    throw new HistoryMutationError(
+      'boundary-invalid',
+      'Open tool round fork did not produce settled canonical history',
+    );
+  }
+  return {
+    active: nextActive,
+    retainedPrefix,
+    assistantEnvelope: located.assistantEnvelope,
+    placeholders,
+  };
+}
+
+async function forkOpenToolRound(
+  options: HistoryMutationCapabilityOptions,
+  input: HistoryForkInput,
+  openToolRound: NonNullable<HistoryForkInput['openToolRound']>,
+): Promise<HistoryForkResult> {
+  const frozen = await options.sessions.readFrozen(input.sourceSessionId, async (source) => {
+    const plan = planOpenToolRoundFork(source.active, openToolRound);
+    return {
+      generation: source.activeGeneration,
+      snapshots: source.snapshots,
+      active: plan.active,
+      retainedPrefix: plan.retainedPrefix,
+    };
+  });
+  const staged = await options.sessions.stageFork({
+    ...input,
+    generation: frozen.generation,
+    active: frozen.active,
+    snapshots: frozen.snapshots,
+  });
+  await staged.publish();
+  await options.forkProjections.forkPrefix({
+    operationId: input.operationId,
+    sourceSessionId: input.sourceSessionId,
+    targetSessionId: input.targetSessionId,
+    targetWorkspaceDir: input.targetWorkspaceDir,
+    ...(input.rewindTargetWorkspace ? { rewindTargetWorkspace: true } : {}),
+    retainedTurnIds: unique([
+      ...frozen.snapshots.flatMap((snapshot) => snapshot.entries.map((entry) => entry.turnId)),
+      ...frozen.retainedPrefix.map((envelope) => envelope.turn_id),
+    ]),
+  });
+  return {
+    generation: frozen.generation,
+    historyRevision: canonicalActiveHistoryRevision(frozen.active),
   };
 }
 

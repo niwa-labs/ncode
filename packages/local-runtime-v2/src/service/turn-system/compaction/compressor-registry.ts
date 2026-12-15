@@ -29,7 +29,7 @@ export interface WorkerWireCompressionInput {
 export interface StructuredWorkerCompressionInput {
   readonly role: 'worker';
   readonly sessionId: string;
-  readonly strategyId?: 'structured_graph' | 'structured_fold';
+  readonly strategyId?: 'structured_graph' | 'structured_fold' | 'structured_tail';
   readonly tokensBefore?: number;
 }
 
@@ -53,6 +53,9 @@ export interface RuntimeContextCompressorAdapters {
     input: StructuredWorkerCompressionInput,
   ) => Promise<ContextCompressionResult>;
   readonly structuredFold?: (
+    input: StructuredWorkerCompressionInput,
+  ) => Promise<ContextCompressionResult>;
+  readonly structuredTail?: (
     input: StructuredWorkerCompressionInput,
   ) => Promise<ContextCompressionResult>;
   readonly hybridRolloverThinker?: (
@@ -85,6 +88,8 @@ export function resolveSessionCompressionPolicy(
     worker = 'structured_graph';
   } else if (sessionStrategy?.contextMode === 'fold') {
     worker = 'structured_fold';
+  } else if (sessionStrategy?.contextMode === 'tail') {
+    worker = 'structured_tail';
   } else if (sessionStrategy?.contextMode === 'raw') {
     worker = 'wire_verbatim';
   }
@@ -234,6 +239,28 @@ export function createRuntimeContextCompressorRegistry(
         changed: false,
         strategyId: 'structured_fold',
         method: 'structured_fold_extension_managed',
+        tokensBefore,
+        tokensAfter: tokensBefore,
+        metadata: {
+          sessionId: input.sessionId,
+          managedByExtension: 'context-structurer',
+        },
+      };
+    },
+  });
+
+  registry.register<StructuredWorkerCompressionInput, unknown>({
+    ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.structured_tail,
+    evaluate: evaluateAdaptiveCompressionTrigger,
+    compress: async (input) => {
+      if (adapters.structuredTail) {
+        return adapters.structuredTail({ ...input, strategyId: 'structured_tail' });
+      }
+      const tokensBefore = input.tokensBefore ?? 0;
+      return {
+        changed: false,
+        strategyId: 'structured_tail',
+        method: 'structured_tail_append_only',
         tokensBefore,
         tokensAfter: tokensBefore,
         metadata: {

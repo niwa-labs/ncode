@@ -99,6 +99,7 @@ export class HarnessInstanceState<TAgent extends AgentExecutionSnapshot = AgentE
     this.ptcPrefixBaselines.reset(sessionId);
     this.usageAnchor.reset(sessionId);
     resetPromptSectionBaseline(sessionId);
+    this.dependencies.policy.activeTurnPrefixes?.releaseChild(sessionId);
     // Process-wide Session state of Tool Search, the skill catalog window and the PTC compaction reminder.
     disposeToolSearchSession(sessionId);
     disposeSkillCatalogSession(sessionId);

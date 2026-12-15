@@ -241,4 +241,57 @@ describe('createTurnContextWire (Ш4 turn-path bridge)', () => {
     const prepared = wire.projection(sessionId)!.project();
     expect(prepared!.records[0]).toMatchObject({ role: 'user', text: 'было длинное диалоговое окно' });
   });
+
+  it('preserves canonical assistant thinkingBlocks + provenance keyed by entryId across seed and observeCommit', () => {
+    const wire = createTurnContextWire();
+    const seededAssistant = {
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M4',
+      content: [
+        { type: 'thinking', thinking: 'First thought', thinkingSignature: 'sig-1' },
+        { type: 'thinking', thinking: '' }, // Empty unsigned block skipped
+        { type: 'toolCall', id: 'call_1', name: 'bash', arguments: { command: 'ls' } },
+      ],
+      timestamp: 2,
+    } as unknown as CanonicalHistoryMessage;
+    const deltaAssistant = {
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model: 'MiniMax-M4',
+      content: [
+        { type: 'thinking', thinking: 'Second thought', thinkingSignature: 'sig-2' },
+        { type: 'text', text: 'Done' },
+      ],
+      timestamp: 4,
+    } as unknown as CanonicalHistoryMessage;
+
+    wire.seed({
+      sessionId,
+      messages: [userMessage('start', 1), seededAssistant, toolResultMessage(3)],
+    });
+    wire.observeCommit(delta(sessionId, [deltaAssistant]));
+
+    const records = wire.projection(sessionId)!.project()!.records;
+    expect(records[1]?.thinkingBlocks).toEqual([
+      {
+        thinking: 'First thought',
+        thinkingSignature: 'sig-1',
+        sourceApi: 'anthropic-messages',
+        sourceProvider: 'minimax',
+        sourceModel: 'MiniMax-M4',
+      },
+    ]);
+    expect(records[3]?.thinkingBlocks).toEqual([
+      {
+        thinking: 'Second thought',
+        thinkingSignature: 'sig-2',
+        sourceApi: 'anthropic-messages',
+        sourceProvider: 'minimax',
+        sourceModel: 'MiniMax-M4',
+      },
+    ]);
+  });
 });

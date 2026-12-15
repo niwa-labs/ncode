@@ -25,6 +25,7 @@ export type TuiShellKeyAction =
   | 'toggle-plan'
   | 'toggle-side-session'
   | 'cycle-permission'
+  | 'open-preset-picker'
   | 'scroll-up'
   | 'scroll-down'
   | 'view-plan'
@@ -425,6 +426,14 @@ const DEFAULT_TUI_KEYBINDINGS: readonly TuiKeybindingDefinition[] = [
     when: 'composer',
     description: 'Permission mode: Ask, Auto, Full access',
     helpOrder: 11,
+  },
+  {
+    id: 'composer.open-preset-picker',
+    key: 'alt+p',
+    action: 'open-preset-picker',
+    when: 'idle',
+    description: 'Choose a task routing preset (mode, model, advisor, PTC)',
+    helpOrder: 12,
   },
   {
     id: 'composer.restore-draft',

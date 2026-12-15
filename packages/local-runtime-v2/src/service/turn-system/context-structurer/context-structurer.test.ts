@@ -3012,7 +3012,7 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       'patch_work_state',
       'fold_turn',
     ]);
-    expect(recordedCalls[0]?.maxTokens).toBe(8_000);
+    expect(recordedCalls[0]?.maxTokens).toBe(16_000);
     expect(recordedCalls[0]?.systemPrompt).toBe(UNIFIED_COMPANION_SYSTEM_PROMPT);
 
     // Real paired assistant(toolCall) + toolResult persisted (NOT text-imitation JSON!)

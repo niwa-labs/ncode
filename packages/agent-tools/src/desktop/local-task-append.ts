@@ -4,8 +4,10 @@ import {
   type ToolImpl,
   type ToolResult,
 } from '@mavis/agent-core/tools';
+import { FORK_RECURSION_BLOCKED_CODE, FORK_RECURSION_BLOCKED_MESSAGE } from '@mavis/shared';
 
 import { LocalTaskAppendToolDef, type LocalTaskAppendToolInput } from './builtin-defs.js';
+import { isForkChildContext } from './local-task.js';
 import type { LocalRuntimeToolContext, LocalTaskAppendAdapter } from './types.js';
 
 interface TaskAppendFailure {
@@ -27,6 +29,13 @@ export class LocalTaskAppendTool implements ToolImpl<
     signal?: AbortSignal,
   ): Promise<ToolResult> {
     const taskId = input.task_id?.trim() ?? '';
+    if (isForkChildContext(ctx)) {
+      return failure(taskId, {
+        code: FORK_RECURSION_BLOCKED_CODE,
+        status: 403,
+        message: FORK_RECURSION_BLOCKED_MESSAGE,
+      });
+    }
     const content = input.content?.trim() ?? '';
     if (!taskId) {
       return failure(taskId, {
@@ -102,7 +111,9 @@ function failure(taskId: string, error: TaskAppendFailure): ToolResult {
     },
     isError: true,
   };
-  if (error.code === 'SUBAGENT_CONCURRENCY_LIMIT') return markToolRejection(result, 'business');
+  if (error.code === 'SUBAGENT_CONCURRENCY_LIMIT' || error.code === FORK_RECURSION_BLOCKED_CODE) {
+    return markToolRejection(result, 'business');
+  }
   if (error.code === 'INVALID_ARGUMENT') return markToolRejection(result, 'validation');
   return result;
 }

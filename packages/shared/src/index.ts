@@ -447,3 +447,24 @@ export { createMemoryContextBudget, memoryContextCharsUsed } from './memory-cont
 export { CHANNEL_STEER_PRODUCER_ID } from './channel-route.js';
 
 export { MEMORY_CONTEXT_CAP_CHARS, MEMORY_TOOL_OUTPUT_MAX_BYTES } from './memory-limits.js';
+
+export {
+  LOCAL_FORK_TASK_PURPOSE_PREFIX,
+  FORK_PLACEHOLDER_RESULT,
+  FORK_BOILERPLATE_OPEN_TAG,
+  FORK_BOILERPLATE_CLOSE_TAG,
+  FORK_RECURSION_BLOCKED_CODE,
+  FORK_RECURSION_BLOCKED_MESSAGE,
+  FORK_SYNTHETIC_AGENT_NAME,
+  createForkTaskPurpose,
+  parseForkTaskPurpose,
+  isForkedTaskPurpose,
+  isForkedTaskSession,
+  isForkedTaskFirstTurn,
+  buildForkedChildDirectivePrompt,
+  textContainsForkBoilerplate,
+  historyContainsForkBoilerplate,
+  type ParsedForkTaskPurpose,
+} from './fork-task.js';
+
+export { stableJson, type StableJsonOptions } from './stable-json.js';

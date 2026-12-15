@@ -48,12 +48,13 @@ const TAB_LABELS: Readonly<Record<TuiContextPageTab, string>> = {
   advisor: '4 Advisor',
 };
 
-const CONTEXT_MODE_CYCLE: readonly ContextStrategyPreset[] = ['raw', 'graph', 'fold'];
+const CONTEXT_MODE_CYCLE: readonly ContextStrategyPreset[] = ['raw', 'graph', 'fold', 'tail'];
 const STAGES_CYCLE: readonly StageTrackingMode[] = ['off', 'track', 'steer'];
 const WORKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
+  'structured_tail',
   'off',
 ];
 const THINKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
@@ -400,6 +401,7 @@ export class TuiContextPagePanel implements Component, Focusable {
     if (strategy.contextMode) return strategy.contextMode;
     if (strategy.workerCompaction === 'structured_graph') return 'graph';
     if (strategy.workerCompaction === 'structured_fold') return 'fold';
+    if (strategy.workerCompaction === 'structured_tail') return 'tail';
     const structMode = this.state.kind === 'ready' ? this.state.snapshot.structurer?.mode : undefined;
     if (structMode === 'tree_fold') return 'fold';
     if (structMode === 'living' || structMode === 'shelf') return 'graph';
@@ -412,7 +414,8 @@ export class TuiContextPagePanel implements Component, Focusable {
     const snap = this.state.kind === 'ready' ? this.state.snapshot : undefined;
     if (snap?.structurer?.stageGuidance) return 'steer';
     if (snap?.structurer && snap.structurer.subtasks.length > 0) return 'track';
-    return this.effectiveContextMode() !== 'raw' ? 'steer' : 'off';
+    const mode = this.effectiveContextMode();
+    return mode === 'tail' ? 'track' : mode !== 'raw' ? 'steer' : 'off';
   }
 
   private effectiveWorkerCompaction(): ContextCompressionStrategyId {
@@ -426,6 +429,7 @@ export class TuiContextPagePanel implements Component, Focusable {
     const mode = this.effectiveContextMode();
     if (mode === 'graph') return 'structured_graph';
     if (mode === 'fold') return 'structured_fold';
+    if (mode === 'tail') return 'structured_tail';
     return 'wire_verbatim';
   }
 
@@ -605,7 +609,16 @@ export class TuiContextPagePanel implements Component, Focusable {
     const advisorSource = this.effectiveAdvisorSource();
     const reviewCount = snapshot.advisor?.reviewCount ?? 0;
 
-    return [
+    const strategy = this.effectiveStrategy();
+    const runtimeBits: string[] = [];
+    if (strategy.toolOutputMode && strategy.toolOutputMode !== 'raw') {
+      runtimeBits.push(`tool-output:${strategy.toolOutputMode}`);
+    }
+    if (strategy.structuralGuards) {
+      runtimeBits.push('guards:on');
+    }
+
+    const rows = [
       chalk.bold.hex(colors.text)('3-Layer Context Stack'),
       truncateToWidth(
         `${chalk.hex(colors.signal)('● Worker ')}  ${chalk.hex(colors.text)(workerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.accent)(workerStrategy)} ${chalk.hex(colors.dim)(`· ${workerUsage}`)}`,
@@ -623,6 +636,16 @@ export class TuiContextPagePanel implements Component, Focusable {
         '…',
       ),
     ];
+    if (runtimeBits.length > 0) {
+      rows.push(
+        truncateToWidth(
+          `${chalk.hex(colors.accent)('◇ Runtime')}  ${chalk.hex(colors.text)(runtimeBits.join(' · '))}`,
+          width,
+          '…',
+        ),
+      );
+    }
+    return rows;
   }
 
   private renderThinkerTab(snapshot: TuiContextSnapshotResponse, width: number): string[] {
@@ -820,7 +843,7 @@ export class TuiContextPagePanel implements Component, Focusable {
         `${marker} ${chalk.bold.hex(colors.text)(descriptor.id)} ${chalk.hex(colors.muted)(`(${descriptor.name} · roles: ${rolesText})`)}${activeBadge}`,
       );
       lines.push(
-        ...wrapMultiline(`  ${chalk.hex(colors.dim)(descriptor.description)}`, width),
+        ...wrapIndented(chalk.hex(colors.dim)(descriptor.description), width, '  '),
       );
     }
 
@@ -872,9 +895,10 @@ export class TuiContextPagePanel implements Component, Focusable {
         source,
         source === 'thinker_raw' || source === 'evidence' ? COLOR_THINKER : colors.signal,
       ),
-      ...wrapMultiline(
-        `  ${chalk.hex(colors.dim)(ADVISOR_SOURCE_EXPLANATIONS[source])}`,
+      ...wrapIndented(
+        chalk.hex(colors.dim)(ADVISOR_SOURCE_EXPLANATIONS[source]),
         width,
+        '  ',
       ),
       '',
       chalk.bold.hex(colors.text)('Review Telemetry'),
@@ -1040,6 +1064,11 @@ function wrapMultiline(value: string, width: number): string[] {
   return value
     .split('\n')
     .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : ['']));
+}
+
+function wrapIndented(value: string, width: number, indent: string): string[] {
+  const innerWidth = Math.max(1, width - indent.length);
+  return wrapMultiline(value, innerWidth).map((line) => (line ? `${indent}${line}` : ''));
 }
 
 function cleanText(value: string): string {

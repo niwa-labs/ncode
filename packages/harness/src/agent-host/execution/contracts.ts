@@ -69,6 +69,7 @@ import type { InputReviewResolvedObserver } from '../runner/policy/input-review-
 import type { BackgroundReminderFacts } from '../assembly/local-turn-input-preparation.js';
 import type { ToolContentReview } from '../safety/tool-stage-review.js';
 import type { PtcSessionStore } from './ptc/session-store/index.js';
+import type { ActiveTurnPrefixRegistry } from './turn-state-layer/active-turn-prefix-registry.js';
 import type { TurnStateLayerPort } from './turn-state-layer/turn-state-port.js';
 import type { TurnContextWire } from '../../compaction/context-wire-contracts.js';
 import type { SkillPreloadReceipts } from '../assembly/skill-preload-receipts.js';
@@ -245,6 +246,10 @@ export interface LocalRuntimeTurnToolContext extends ToolExecutionContext {
   readonly ptcChildDisplayStats?: (parentToolCallId: string) => PtcChildDisplayStats;
   /** Per-session attach tool-env snapshot overlaid by daemon hosts before sanitization. */
   readonly toolEnv?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> };
+  /** Primary (compaction-resistant) guard flag set for warm-cache forked task workers. */
+  readonly isForkChild?: boolean;
+  /** Fallback exact-string recursion guard computed from canonical user history (`<fork-boilerplate>`). */
+  readonly forkBoilerplateInHistory?: boolean;
 }
 
 export type LocalRuntimeTurnReconcileSignal =
@@ -777,6 +782,8 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly resolveTurnRequestControl?: TurnRequestControlResolver;
   /** Counting-only usage observation for Turns whose requests an owner charges. */
   readonly resolveTurnUsageRecorder?: TurnUsageRecorderResolver;
+  /** Optional opt-in predicate enabling two-phase structural cache-break piece-diff telemetry per session. */
+  readonly isCacheBreakTelemetryEnabled?: (sessionId: string) => boolean | undefined;
   /**
    * The coordinator's main-conversation state (spec 8, 9): the delta block written before
    * the Turn's input and the frozen system prompt and tools. Read once per Turn, since the
@@ -784,6 +791,12 @@ export interface LocalRuntimeTurnExecutorOptions<
    * Session that is not a coordinator's main conversation gets undefined from its `prepare`.
    */
   readonly turnStateLayer?: () => TurnStateLayerPort | undefined;
+  /**
+   * Process-local registry capturing each in-flight turn's exact rendered prefix
+   * (`systemPrompt`, ordered `toolDefs`, model/effort) so warm-cache forked task
+   * children (`task` with `fork: true`) pin the parent's exact prefix bytes.
+   */
+  readonly activeTurnPrefixes?: ActiveTurnPrefixRegistry;
   /**
    * How many records at the head of a Session's active history the last
    * segment checkpoint wrote (handoff header and retained text), for the

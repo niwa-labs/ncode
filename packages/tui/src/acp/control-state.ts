@@ -302,12 +302,14 @@ function contextModeOption(
     type: 'select',
     id: ACP_CONFIG_CONTEXT_MODE,
     name: 'Context mode',
-    description: 'Context compression strategy: graph (living nested_graph), fold (tree_fold), or raw',
+    description:
+      'Context compression strategy: graph (living nested_graph), fold (tree_fold), tail (append-only state tail), or raw',
     currentValue: current,
     options: [
       { value: 'raw', name: 'Raw' },
       { value: 'graph', name: 'Graph' },
       { value: 'fold', name: 'Fold' },
+      { value: 'tail', name: 'Tail' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };
@@ -341,7 +343,9 @@ function workerCompactionOption(
       ? 'structured_graph'
       : contextMode === 'fold'
         ? 'structured_fold'
-        : 'wire_verbatim';
+        : contextMode === 'tail'
+          ? 'structured_tail'
+          : 'wire_verbatim';
   const current =
     WORKER_COMPACTION_STRATEGIES.find((strategy) => strategy === workerCompaction) ?? inferred;
   return {
@@ -354,6 +358,7 @@ function workerCompactionOption(
       { value: 'wire_verbatim', name: 'Wire Verbatim' },
       { value: 'structured_graph', name: 'Structured Graph' },
       { value: 'structured_fold', name: 'Structured Fold' },
+      { value: 'structured_tail', name: 'Structured Tail' },
       { value: 'off', name: 'Off' },
     ],
     _meta: { 'minimax-code/scope': 'session' },

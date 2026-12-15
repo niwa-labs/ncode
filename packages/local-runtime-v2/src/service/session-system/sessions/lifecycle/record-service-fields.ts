@@ -330,6 +330,7 @@ export function sessionCaptureCandidate(input: {
   readonly sessionKind: SessionKind;
   readonly parentSessionId: string | null;
   readonly visibility: NonNullable<SessionRecord['visibility']>;
+  readonly purpose?: string;
   readonly appMode?: SessionRecord['appMode'];
   readonly effectiveModel?: string | null;
   readonly effectiveModelVariant?: string | null;
@@ -348,6 +349,7 @@ export function sessionCaptureCandidate(input: {
     archived: false,
     parentSessionId: input.parentSessionId,
     visibility: input.visibility,
+    ...(input.purpose ? { purpose: input.purpose } : {}),
     status: 'idle',
     ...(input.appMode ? { appMode: input.appMode } : {}),
     ...(input.effectiveModel ? { effectiveModel: input.effectiveModel } : {}),

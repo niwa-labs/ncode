@@ -63,6 +63,12 @@ export class TuiModelPicker implements Component, Focusable {
   private deleteArmedFor?: string;
   /** Last delete rejection text (for example the selected-provider guard). */
   private deleteStatus?: string;
+  /** Mid-session KV-cache break confirmation armed on Enter. */
+  private cacheBreakArmed?: {
+    readonly summary: string;
+    readonly model: TuiModel;
+    readonly effort?: string;
+  };
   private favoriteKeys: ModelKey[];
   private favoriteStatus: string | undefined;
   private _focused = false;
@@ -104,6 +110,12 @@ export class TuiModelPicker implements Component, Focusable {
         model: TuiModel,
         favorite: boolean,
       ) => Promise<boolean | void> | boolean | void;
+      /**
+       * Optional mid-session KV prompt-cache guard. When it returns a short summary
+       * (e.g. "effort low → high"), pressing Enter arms an explicit warning banner
+       * and requires a second Enter to confirm.
+       */
+      describeCacheBreak?: (model: TuiModel, effort?: string) => string | undefined;
       requestRender?: () => void;
     } = {},
     /** Think effort already stored for the current Session, when known. */
@@ -137,6 +149,22 @@ export class TuiModelPicker implements Component, Focusable {
 
   handleInput(data: string): void {
     const keybindings = getKeybindings();
+    if (this.cacheBreakArmed !== undefined && keybindings.matches(data, 'tui.select.cancel')) {
+      this.cacheBreakArmed = undefined;
+      this.availability.requestRender?.();
+      return;
+    }
+    if (this.cacheBreakArmed !== undefined && keybindings.matches(data, 'tui.select.confirm')) {
+      const armed = this.cacheBreakArmed;
+      this.cacheBreakArmed = undefined;
+      if (armed.effort) this.onSelectModel(armed.model, armed.effort);
+      else this.onSelectModel(armed.model);
+      return;
+    }
+    if (this.cacheBreakArmed !== undefined) {
+      // Any navigation, draft edit, or search key disarms the pending confirmation.
+      this.cacheBreakArmed = undefined;
+    }
     if (this.deleteArmedFor !== undefined && keybindings.matches(data, 'tui.select.cancel')) {
       this.deleteArmedFor = undefined;
       this.deleteStatus = undefined;
@@ -248,6 +276,13 @@ export class TuiModelPicker implements Component, Focusable {
         : []),
       ...(layout.bodyHeight >= 3 && this.favoriteStatus
         ? [chalk.hex(colors.warning)(this.favoriteStatus)]
+        : []),
+      ...(layout.bodyHeight >= 3 && this.cacheBreakArmed !== undefined
+        ? [
+            chalk.bold.hex(colors.warning)(
+              `⚠ Cache reset (${sanitizeTerminalText(this.cacheBreakArmed.summary)}): breaks KV prompt cache. Press Enter again to confirm, Esc to cancel`,
+            ),
+          ]
         : []),
       ...(layout.bodyHeight >= 3 && this.deleteArmedFor !== undefined
         ? [chalk.hex(colors.warning)('Delete provider? Press Enter to confirm, Esc to cancel')]
@@ -504,6 +539,12 @@ export class TuiModelPicker implements Component, Focusable {
               ...(contextLimit === undefined ? {} : { contextLimit }),
             };
       const applied = choice ? applyTuiThinkingChoice(withContext, choice) : withContext;
+      const breakSummary = this.availability.describeCacheBreak?.(applied, effort);
+      if (breakSummary) {
+        this.cacheBreakArmed = { summary: breakSummary, model: applied, effort };
+        this.availability.requestRender?.();
+        return;
+      }
       // Models without effort levels keep the single-argument contract.
       if (effort) this.onSelectModel(applied, effort);
       else this.onSelectModel(applied);
@@ -545,6 +586,9 @@ export class TuiModelPicker implements Component, Focusable {
   }
 
   private renderHint(): string {
+    if (this.cacheBreakArmed !== undefined) {
+      return 'enter confirm cache reset · esc cancel';
+    }
     if (this.list.getSelectedItem()?.value === CONNECT_CODEX_ITEM_VALUE) {
       return '↑↓ select · type to search · enter connect Codex · esc cancel';
     }

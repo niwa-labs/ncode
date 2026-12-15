@@ -5,6 +5,7 @@ import {
   DEFAULT_RETRY_CONTINUATION_PROMPT,
   readOutputRevisionInstruction,
   RETRY_CONTINUATION_PROMPT_KEY,
+  rootSessionContextMode,
   type AgentExecutionSnapshot,
   type LocalAgentExecutionProfile,
   type LocalPromptSkillReader,
@@ -423,21 +424,26 @@ export class LocalAgentConfigBuilder {
       ...(shell ? { agentShell: shell } : {}),
       agentShellDiscovery: this.resolveAgentShell !== undefined,
     });
+    const mergedOverrides = mergePromptOverrides(
+      this.options.systemPromptOverrides,
+      promptOverride,
+    );
     const promptFacts = systemPromptFacts({
       agent: turnInput.agent,
       sessionType: turnInput.session.sessionType,
       layers,
       profile,
       environment,
-      overrides: mergePromptOverrides(this.options.systemPromptOverrides, promptOverride),
+      overrides: mergedOverrides,
     });
+    const sessionContextMode = rootSessionContextMode(turnInput.session);
     const skillCatalog = await this.planSkillCatalog({
       input,
       config,
       catalogEntries: layers.catalogEntries,
       contextWindowTokens: model.context_window,
       promptFacts,
-      skillsOff: promptOverride?.layers.skills === false,
+      skillsOff: promptOverride?.layers.skills === false || sessionContextMode !== 'standard',
     });
     const composeFacts = { ...promptFacts, skillsCatalog: skillCatalog.catalog };
     const systemPrompt = composeSystemPromptSections(composeFacts);
@@ -456,6 +462,7 @@ export class LocalAgentConfigBuilder {
         runtimeFacts,
         profile,
         promptOverride,
+        ...(mergedOverrides ? { systemPromptOverrides: mergedOverrides } : {}),
       }),
       composeFacts,
       skillCatalogScope: {

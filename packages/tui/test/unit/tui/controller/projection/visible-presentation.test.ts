@@ -11,7 +11,11 @@ import {
   MCODE_BASE_VERSION,
   PI_VENDOR_VERSION,
 } from "../../../../../src/application/build-marker.js";
-import { LIGHTWEIGHT_SESSION_PURPOSE } from "@mavis/protocol/local";
+import {
+  CODER_SESSION_PURPOSE,
+  LIGHTWEIGHT_SESSION_PURPOSE,
+  MINI_SESSION_PURPOSE,
+} from "@mavis/protocol/local";
 
 const defaultQueueLabel = `${formatTuiShortcut("alt+enter")} queue`;
 
@@ -125,7 +129,7 @@ describe("visible presentation selector", () => {
     ).toBe("/other/workspace");
   });
 
-  it("projects lightweight mode only for the exact persisted Session purpose", () => {
+  it("projects context modes only for exact persisted Session purpose markers", () => {
     const shellForPurpose = (purpose: string | undefined) =>
       resolve({
         snapshot: {
@@ -137,13 +141,25 @@ describe("visible presentation selector", () => {
         },
       }).shell;
 
-    expect(shellForPurpose(LIGHTWEIGHT_SESSION_PURPOSE).lightweightMode).toBe(true);
+    expect(shellForPurpose(LIGHTWEIGHT_SESSION_PURPOSE)).toMatchObject({
+      lightweightMode: true,
+      contextMode: "lightweight",
+    });
+    expect(shellForPurpose(MINI_SESSION_PURPOSE).contextMode).toBe("mini");
+    expect(shellForPurpose(MINI_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
+    expect(shellForPurpose(CODER_SESSION_PURPOSE).contextMode).toBe("coder");
+    expect(shellForPurpose(CODER_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
+
     for (const purpose of [
       undefined,
       "code-review:context-mode:lightweight",
       "context-mode:lightweight:im",
+      "code-review:context-mode:mini",
+      "context-mode:coder:im",
     ]) {
-      expect(shellForPurpose(purpose)).not.toHaveProperty("lightweightMode");
+      const shell = shellForPurpose(purpose);
+      expect(shell).not.toHaveProperty("lightweightMode");
+      expect(shell).not.toHaveProperty("contextMode");
     }
   });
 

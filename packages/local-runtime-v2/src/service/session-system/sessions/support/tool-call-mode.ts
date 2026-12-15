@@ -1,4 +1,5 @@
 import type { PtcSource } from '@mavis/config';
+import { MINI_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
 
 import type { SessionRepository, SessionToolCallMode } from '../repo/contract.js';
 
@@ -94,6 +95,8 @@ export async function refreshToolCallModeAfterCompaction(
   try {
     const session = await sessions.get(sessionId);
     if (!session) return;
+    // `mini` root Sessions stay on direct tools (`native`) across compactions unless `--ptc` is explicitly set.
+    if (session.purpose === MINI_SESSION_PURPOSE && !session.parentSessionId) return;
     const from = session.toolCallMode ?? 'native';
     const decision = policy.current();
     const { mode: to, source } = decision;

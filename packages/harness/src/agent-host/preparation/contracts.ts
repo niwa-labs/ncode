@@ -411,6 +411,12 @@ export interface ResolvedAdvisorModel {
   readonly cooldownSteps?: number;
   /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available, or `evidence` in `guarded`/`adaptive`; `evidence` sends a structured cited-evidence packet). */
   readonly source?: 'auto' | 'worker' | 'thinker_raw' | 'evidence';
+  /** Commit-horizon step threshold: fires an off-thread evidence advisor check if `steps >= horizonSteps` and zero workspace edits occurred (0 disables). */
+  readonly horizonSteps?: number;
+  /** Output style for evidence-mode advisor prompts (`standard` default, or `conditional` multi-branch decision tree). */
+  readonly planStyle?: 'standard' | 'conditional';
+  /** Maximum counted off-thread advisor consultations per session (default 4 for horizon/stall triggers). */
+  readonly maxCalls?: number;
 }
 
 /** A preparation after the harness added the credential of its model. */

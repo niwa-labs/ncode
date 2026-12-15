@@ -395,3 +395,76 @@ test('exec --model and --effort parity across daemon and --no-daemon', async (t)
     },
   );
 });
+
+test('exec --context-preset, --tool-output-mode, and --structural-guards parity across daemon and --no-daemon', async (t) => {
+  const toolNamesFromRequest = (req) =>
+    (req?.body?.tools ?? [])
+      .map((entry) => entry?.function?.name ?? entry?.name)
+      .filter((name) => typeof name === 'string');
+
+  await runInBothRoutes(
+    t,
+    'exec-context-preset-and-tool-output-parity',
+    {},
+    async (route, world) => {
+      world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_CONTEXT_PRESET' }));
+
+      const beforePreset = chatRequests(world.server).length;
+      const presetRes = await runCli(world, [
+        'exec',
+        '--context-preset',
+        'guarded',
+        'check guarded preset',
+        '--max-steps',
+        '1',
+      ]);
+      assert.equal(presetRes.code, 0, `${route} guarded preset failed: ${presetRes.stderr}`);
+      const presetTools = toolNamesFromRequest(chatRequests(world.server).slice(beforePreset).at(-1));
+      assert.ok(
+        presetTools.includes('expand_evidence'),
+        `${route}: expected expand_evidence under --context-preset guarded, got [${presetTools.join(', ')}]`,
+      );
+
+      const beforeExplicit = chatRequests(world.server).length;
+      const explicitRes = await runCli(world, [
+        'exec',
+        '--tool-output-mode',
+        'stub',
+        '--structural-guards',
+        'check explicit stub mode',
+        '--max-steps',
+        '1',
+      ]);
+      assert.equal(explicitRes.code, 0, `${route} explicit stub failed: ${explicitRes.stderr}`);
+      const explicitTools = toolNamesFromRequest(
+        chatRequests(world.server).slice(beforeExplicit).at(-1),
+      );
+      assert.ok(
+        explicitTools.includes('expand_evidence'),
+        `${route}: expected expand_evidence under --tool-output-mode stub`,
+      );
+
+      const beforeRaw = chatRequests(world.server).length;
+      const rawRes = await runCli(world, [
+        'exec',
+        '--context-preset',
+        'standard',
+        'check standard preset',
+        '--max-steps',
+        '1',
+      ]);
+      assert.equal(rawRes.code, 0, `${route} standard preset failed: ${rawRes.stderr}`);
+      const rawTools = toolNamesFromRequest(chatRequests(world.server).slice(beforeRaw).at(-1));
+      assert.ok(
+        !rawTools.includes('expand_evidence'),
+        `${route}: expand_evidence must NOT leak into --context-preset standard`,
+      );
+
+      return {
+        presetHasExpand: presetTools.includes('expand_evidence'),
+        explicitHasExpand: explicitTools.includes('expand_evidence'),
+        rawHasExpand: rawTools.includes('expand_evidence'),
+      };
+    },
+  );
+});

@@ -302,6 +302,18 @@ describe('refreshToolCallModeAfterCompaction', () => {
     );
   });
 
+  it('keeps a mini root Session on native tool calls across compaction even when policy prefers ptc', async () => {
+    const { refresh, update, logger } = harness(
+      session({ toolCallMode: 'native', purpose: 'context-mode:mini' }),
+      'ptc',
+    );
+
+    await refreshToolCallModeAfterCompaction(refresh, 'session-1', 'llm_checkpoint');
+
+    expect(update).not.toHaveBeenCalled();
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
   it('swallows a throwing logger', async () => {
     const { refresh, update, logger } = harness(session({ toolCallMode: 'native' }), 'ptc');
     logger.info.mockImplementation(() => {

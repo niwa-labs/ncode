@@ -1,4 +1,7 @@
-import { LIGHTWEIGHT_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
+import {
+  contextModeFromSessionPurpose,
+  type McodeContextMode,
+} from '@mavis/shared/mcode-context-mode';
 
 import type { SessionContext } from '../../contracts/session.js';
 
@@ -40,16 +43,17 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && Boolean(value.trim());
 }
 
-export function isLightweightRootSession(session: SessionContext): boolean {
+export function rootSessionContextMode(session: SessionContext): McodeContextMode {
   // An unreadable Session record keeps the standard provider context; Turn
   // execution stays fail-open for SessionContext projection failures.
   try {
-    return (
-      session.purpose === LIGHTWEIGHT_SESSION_PURPOSE &&
-      session.sessionKind === 'conversation' &&
-      !session.parentSessionId
-    );
+    if (session.sessionKind !== 'conversation' || session.parentSessionId) return 'standard';
+    return contextModeFromSessionPurpose(session.purpose);
   } catch {
-    return false;
+    return 'standard';
   }
+}
+
+export function isLightweightRootSession(session: SessionContext): boolean {
+  return rootSessionContextMode(session) === 'lightweight';
 }

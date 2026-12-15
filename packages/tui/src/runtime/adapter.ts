@@ -111,8 +111,9 @@ import {
   type TuiTokenPlanAccountStatus,
 } from "../account/matrix-account-client.js";
 import type { TuiDailyCheckinOutcome } from "../checkin/application.js";
+import { getConfig, shouldSuppressDefaultPtcForModel } from "@mavis/config";
 import {
-  LIGHTWEIGHT_SESSION_PURPOSE,
+  sessionPurposeForContextMode,
   type ContextStrategyPreset,
   type McodeContextMode,
   type SessionContextStrategyPayload,
@@ -154,7 +155,14 @@ export interface TuiRuntimeAdapterOptions {
    */
   authLoginEpochGetter?: () => string | undefined;
   observability?: TuiObservability;
+  /**
+   * Whether this adapter serves an interactive TUI composer. Only interactive
+   * TUI turns stamp `interactiveSurface: true` (enabling optional UI-only work
+   * like prompt suggestions on shared daemons); headless `exec`/`acp` set false.
+   */
+  interactiveSurface?: boolean;
   contextMode?: McodeContextMode;
+  defaultModelOverride?: { readonly model: string; readonly effort?: string };
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
@@ -222,7 +230,10 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly authLoginEpochGetter: TuiRuntimeAdapterOptions["authLoginEpochGetter"];
   private readonly feedback: TuiRuntimeAdapterOptions["feedback"];
   private readonly dailyCheckin: TuiRuntimeAdapterOptions["dailyCheckin"];
-  private readonly contextMode: McodeContextMode;
+  private contextMode: McodeContextMode;
+  private readonly defaultModelOverride:
+    | { readonly model: string; readonly effort?: string }
+    | undefined;
   private readonly contextStrategy: ContextStrategyPreset | undefined;
   private readonly stages: StageTrackingMode | undefined;
   private readonly contextStrategyPayload: SessionContextStrategyPayload | undefined;
@@ -247,6 +258,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.feedback = options.feedback;
     this.dailyCheckin = options.dailyCheckin;
     this.contextMode = options.contextMode ?? "standard";
+    this.defaultModelOverride = options.defaultModelOverride;
     this.contextStrategy = options.contextStrategy ?? options.contextStrategyPayload?.contextMode;
     this.stages = options.stages ?? options.contextStrategyPayload?.stages;
     const mergedStrategyPayload: SessionContextStrategyPayload = {
@@ -260,7 +272,10 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.ptcDefaultOverride = options.ptcLaunchOverride;
     this.readSavedPtc = options.readSavedPtc;
     this.writeProcessPermissionMode = options.writeProcessPermissionMode;
-    this.conversationAccess = new TuiConversationAccess(cliService);
+    this.conversationAccess = new TuiConversationAccess(
+      cliService,
+      options.interactiveSurface !== false,
+    );
     this.pluginAccess = new TuiPluginAccess(cliService);
     this.context = new TuiRuntimeAccessContext({
       cliService,
@@ -283,6 +298,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.interactionAccess = new TuiInteractionAccess(
       options.createQueueRequestId ?? createTuiQueueRequestId,
       cliService,
+      options.interactiveSurface !== false,
     );
     this.eventAccess = new TuiEventAccess(cliService, options.observability);
     this.delegationAccess = new TuiDelegationAccess({
@@ -382,26 +398,57 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     const effectiveContextMode =
       input.contextMode ?? mergedContextStrategy?.contextMode ?? this.contextStrategy;
     const effectiveStages = input.stages ?? mergedContextStrategy?.stages ?? this.stages;
+    const contextModePurpose = sessionPurposeForContextMode(this.contextMode);
     const sessionInput: CreateTuiSessionInput = {
       ...input,
-      ...(this.contextMode === "lightweight" && !input.parentSessionId && !input.purpose
-        ? { purpose: LIGHTWEIGHT_SESSION_PURPOSE }
+      ...(contextModePurpose && !input.parentSessionId && !input.purpose
+        ? { purpose: contextModePurpose }
         : {}),
       ...(effectiveContextMode !== undefined ? { contextMode: effectiveContextMode } : {}),
       ...(effectiveStages !== undefined ? { stages: effectiveStages } : {}),
       ...(mergedContextStrategy !== undefined ? { contextStrategy: mergedContextStrategy } : {}),
     };
-    const defaultModel = await this.productAccess
-      .listModels()
-      .then((models) => models.find((model) => model.selected === true))
-      .catch(() => undefined);
+    const explicitDefaultModel = (() => {
+      const raw = this.defaultModelOverride?.model?.trim();
+      if (!raw) return undefined;
+      const slash = raw.indexOf('/');
+      if (slash < 1 || slash >= raw.length - 1) return undefined;
+      return {
+        providerId: raw.slice(0, slash),
+        modelId: raw.slice(slash + 1),
+        effort: this.defaultModelOverride?.effort?.trim() || undefined,
+      };
+    })();
+    const defaultModel = explicitDefaultModel
+      ? undefined
+      : await this.productAccess
+          .listModels()
+          .then((models) => models.find((model) => model.selected === true))
+          .catch(() => undefined);
     let session: TuiSession;
-    if (!defaultModel) {
+    let effectiveDefaultProviderId: string | undefined;
+    let effectiveDefaultModelId: string | undefined;
+    let effectiveDefaultEffort: string | undefined;
+    if (explicitDefaultModel) {
+      effectiveDefaultProviderId = explicitDefaultModel.providerId;
+      effectiveDefaultModelId = explicitDefaultModel.modelId;
+      effectiveDefaultEffort = explicitDefaultModel.effort;
+      session = await this.sessionAccess.createSession(sessionInput, {
+        providerId: explicitDefaultModel.providerId,
+        modelId: explicitDefaultModel.modelId,
+        ...(explicitDefaultModel.effort
+          ? { thinking: { effort: explicitDefaultModel.effort } }
+          : {}),
+      });
+    } else if (!defaultModel) {
       session = await this.sessionAccess.createSession(sessionInput);
     } else {
       // Inherit Runtime's saved global selection before catalog defaults, using
       // the same rule as the status line and without changing existing Sessions.
       const effort = resolveTuiEffortChoice(defaultModel)?.trim();
+      effectiveDefaultProviderId = defaultModel.providerId;
+      effectiveDefaultModelId = defaultModel.modelId;
+      effectiveDefaultEffort = effort;
       session = await this.sessionAccess.createSession(sessionInput, {
         providerId: defaultModel.providerId,
         modelId: defaultModel.modelId,
@@ -417,6 +464,20 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     if (this.ptcDefaultOverride !== undefined) {
       this.ptcSessionOverrides.set(session.sessionId, this.ptcDefaultOverride);
       await this.cliService.setSessionPtcMode?.(session.sessionId, this.ptcDefaultOverride);
+    } else if (!this.ptcLaunchOverride && effectiveDefaultProviderId && effectiveDefaultModelId) {
+      const cfg = getConfig();
+      if (
+        cfg.explicitPtc === undefined &&
+        shouldSuppressDefaultPtcForModel({
+          providerId: effectiveDefaultProviderId,
+          modelId: effectiveDefaultModelId,
+          effort: effectiveDefaultEffort,
+          smartPtcDefault: cfg.presets.smartPtcDefault,
+        })
+      ) {
+        this.ptcSessionOverrides.set(session.sessionId, false);
+        await this.cliService.setSessionPtcMode?.(session.sessionId, false);
+      }
     }
     return session;
   }
@@ -845,6 +906,12 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   }
   setPromptSuggestionEnabled(enabled: boolean): Promise<boolean | undefined> {
     return this.productAccess.setPromptSuggestionEnabled(enabled);
+  }
+  getContextMode(): McodeContextMode {
+    return this.contextMode;
+  }
+  setContextMode(mode: McodeContextMode): void {
+    this.contextMode = mode;
   }
   setLocalPtcOverride(enabled: boolean, sessionId?: string): void {
     if (sessionId !== undefined) {

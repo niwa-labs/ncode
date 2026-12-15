@@ -45,6 +45,12 @@ export interface ResolvedAdvisorModel {
   readonly cooldownSteps?: number;
   /** Transcript stream fed into the advisor (`auto` | `worker` | `thinker_raw` | `evidence`). */
   readonly source?: AdvisorSource;
+  /** Commit-horizon step threshold to fire an off-thread evidence advisor when zero repo edits occurred (0 disables). */
+  readonly horizonSteps?: number;
+  /** Evidence-mode advisor output style (`standard` default, or `conditional` multi-branch decision tree). */
+  readonly planStyle?: 'standard' | 'conditional';
+  /** Maximum counted off-thread advisor consultations per Session (default 4 for horizon/stall triggers). */
+  readonly maxCalls?: number;
 }
 
 /** A stored parameter an execution read set aside because the model no longer accepts it. */

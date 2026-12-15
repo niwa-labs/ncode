@@ -32,9 +32,9 @@ afterEach(() => {
 describe('skill-catalog-window consistency with logical packing, titles, and grouping', () => {
   it('suppresses spurious deltas when edits occur past the packed blocks or only change a redundant title', () => {
     const block1 =
-      'Primary workflow summary explaining the core capability and supported file formats in clear terms for routing.';
+      'Primary workflow summary explaining the core capability, deterministic build pipelines, and supported file formats in clear terms for routing.';
     const block2 =
-      'Use when automating repeatable checks across packages, inspecting configuration schemas, or validating build manifests in a workspace.';
+      'Use when automating repeatable checks across workspace packages, inspecting configuration schemas, auditing release artifacts, verifying dependency lockfiles, or validating build manifests in a monorepo.';
     const overflowA =
       'Extended background notes about legacy command aliases, historical migration flags, optional verbose logging profiles, and rare edge-case recovery sequences that exceed the per-skill catalog budget by a wide margin so they are omitted from the compact listing.';
     const overflowB =

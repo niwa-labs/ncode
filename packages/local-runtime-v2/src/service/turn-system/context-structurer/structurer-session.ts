@@ -38,6 +38,7 @@ import { CHECKPOINT_SYSTEM_PROMPT, readGenuineUserQueryText } from '@mavis/harne
 import { createLogger } from '@mavis/logging';
 
 import { replaceFileAtomically } from '../../../infra/file/jsonl.js';
+import { emitLabTelemetry } from '../aux-llm.js';
 import {
   CONTEXT_STRUCTURER_DEFAULTS,
   type ContextStructurerConfig,
@@ -67,14 +68,15 @@ import {
   type CrystallizedCommitPlan,
   type EvidenceQuoteRef,
 } from './schemas.js';
+import type { StructuredTailSnapshot } from './state-tail.js';
 
 const log = createLogger('ncode:context-structurer');
 
 export const STRUCTURER_SESSION_PURPOSE = 'context-structurer';
 const MAX_SCHEMA_REPAIR_RETRIES = 2;
-const UNIFIED_PATCH_MAX_TOKENS = 8_000;
+const UNIFIED_PATCH_MAX_TOKENS = 16_000;
 const UNIFIED_FOLD_MAX_TOKENS = 16_000;
-const UNIFIED_CRYSTALLIZE_MAX_TOKENS = 4_096;
+const UNIFIED_CRYSTALLIZE_MAX_TOKENS = 12_000;
 const LEGACY_STAGE_MAX_TOKENS = 6_000;
 const LEGACY_FLUSH_MAX_TOKENS = 12_000;
 const THINKER_ADVISOR_MAX_TOKENS = 4_096;
@@ -144,7 +146,11 @@ export interface EvidenceBriefPacketResult {
   readonly estimatedTokens: number;
 }
 
-export type ThinkerAdvisorTriggerKind = 'belief_prune' | 'belief_commit';
+export type ThinkerAdvisorTriggerKind =
+  | 'belief_prune'
+  | 'belief_commit'
+  | 'commit_horizon'
+  | 'structural_stall';
 
 export interface StructurerCrystallizePlanInput {
   readonly mainSessionId: string;
@@ -307,12 +313,26 @@ export interface StructurerPersistedState {
   readonly stageGuidance?: string;
   /** Verified facts accumulated via unified `patch_work_state` / `fold_turn`. */
   readonly verifiedFacts?: readonly string[];
+  /** Files inspected or touched accumulated via `patch_work_state` / `fold_turn`. */
+  readonly filesTouched?: readonly string[];
+  /** Edits applied accumulated via `patch_work_state` / `fold_turn`. */
+  readonly editsApplied?: readonly string[];
+  /** Decisions and constraints accumulated via `patch_work_state` / `fold_turn`. */
+  readonly decisionsAndConstraints?: readonly string[];
+  /** Open next actions accumulated via `patch_work_state` / `fold_turn`. */
+  readonly openNext?: readonly string[];
   /** Open questions accumulated via unified `patch_work_state`. */
   readonly openQuestions?: readonly string[];
   /** Dead ends / traps accumulated via unified `patch_work_state` / `fold_turn`. */
   readonly doNotRepeat?: readonly string[];
   /** Persisted typed belief ledger for `guarded` and `adaptive` advisor modes. */
   readonly beliefLedger?: BeliefLedger;
+  /** Last emitted AOSST (`--context-mode tail`) snapshot for RFC-7386 structural diffing. */
+  readonly lastEmittedTailSnapshot?: StructuredTailSnapshot;
+  /** Monotonic version counter of emitted `<work-state-delta>` messages. */
+  readonly tailDeltaVersion?: number;
+  /** Entry ID watermark when the last `<work-state-delta>` was appended to the Worker wire. */
+  readonly lastTailEmittedEntryId?: string | null;
   /** Genuine user prompts observed across turns for verbatim Thinker self-compaction. */
   readonly userPrompts?: readonly string[];
   /** Per-turn folded blocks (keyed and sorted by 1-based `turnIndex`) for L2a layout. */
@@ -1227,9 +1247,26 @@ function formatBeliefLedgerEchoSection(priorLedger: BeliefLedger | undefined): s
 
 function emitAdvisorLabLog(fields: Record<string, unknown>, event: string): void {
   log.info(`[advisor-lab] ${event}`, fields);
-  if (process.env.NCODE_ADVISOR_LAB_LOG === '1') {
-    process.stderr.write(`[advisor-lab] ${JSON.stringify({ event, ...fields })}\n`);
-  }
+  emitLabTelemetry(event, fields);
+}
+
+function preserveTailWatermark(
+  existing: StructurerPersistedState | undefined,
+): Pick<
+  StructurerPersistedState,
+  'lastEmittedTailSnapshot' | 'tailDeltaVersion' | 'lastTailEmittedEntryId'
+> {
+  return {
+    ...(existing?.lastEmittedTailSnapshot
+      ? { lastEmittedTailSnapshot: existing.lastEmittedTailSnapshot }
+      : {}),
+    ...(existing?.tailDeltaVersion !== undefined
+      ? { tailDeltaVersion: existing.tailDeltaVersion }
+      : {}),
+    ...(existing?.lastTailEmittedEntryId !== undefined
+      ? { lastTailEmittedEntryId: existing.lastTailEmittedEntryId }
+      : {}),
+  };
 }
 
 function pendingToRequest(pending: PendingThinkerAdvisorRequest): ThinkerAdvisorRequest {
@@ -2731,6 +2768,21 @@ export class ContextStructurerSessionManager {
       existing?.verifiedFacts,
       asNonEmptyStrings(parsed.verified_facts),
     );
+    const filesTouched = mergeDistinctStrings(
+      existing?.filesTouched,
+      asNonEmptyStrings(parsed.files_touched),
+    );
+    const editsApplied = mergeDistinctStrings(
+      existing?.editsApplied,
+      asNonEmptyStrings(parsed.edits_applied),
+    );
+    const decisionsAndConstraints = mergeDistinctStrings(
+      existing?.decisionsAndConstraints,
+      asNonEmptyStrings(parsed.decisions_and_constraints),
+    );
+    const openNext = Array.isArray(parsed.open_next)
+      ? asNonEmptyStrings(parsed.open_next)
+      : existing?.openNext;
     const openQuestions = Array.isArray(parsed.open_questions)
       ? asNonEmptyStrings(parsed.open_questions)
       : existing?.openQuestions;
@@ -2763,6 +2815,11 @@ export class ContextStructurerSessionManager {
       outOfScope: subtasks.length > 0 ? outOfScope : [],
       ...(stageGuidance ? { stageGuidance } : {}),
       ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(filesTouched.length > 0 ? { filesTouched } : {}),
+      ...(editsApplied.length > 0 ? { editsApplied } : {}),
+      ...(decisionsAndConstraints.length > 0 ? { decisionsAndConstraints } : {}),
+      ...(openNext && openNext.length > 0 ? { openNext } : {}),
+      ...preserveTailWatermark(existing),
       ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
       ...(doNotRepeat.length > 0 ? { doNotRepeat } : {}),
       ...(nextBeliefLedger ? { beliefLedger: nextBeliefLedger } : {}),
@@ -2933,6 +2990,21 @@ export class ContextStructurerSessionManager {
       existing?.verifiedFacts,
       asNonEmptyStrings(parsed.verified_facts),
     );
+    const filesTouched = mergeDistinctStrings(
+      existing?.filesTouched,
+      asNonEmptyStrings(parsed.files_touched),
+    );
+    const editsApplied = mergeDistinctStrings(
+      existing?.editsApplied,
+      asNonEmptyStrings(parsed.edits_applied),
+    );
+    const decisionsAndConstraints = mergeDistinctStrings(
+      existing?.decisionsAndConstraints,
+      asNonEmptyStrings(parsed.decisions_and_constraints),
+    );
+    const openNext = Array.isArray(parsed.open_next)
+      ? asNonEmptyStrings(parsed.open_next)
+      : existing?.openNext;
     const openQuestions = Array.isArray(parsed.open_questions)
       ? asNonEmptyStrings(parsed.open_questions)
       : existing?.openQuestions;
@@ -2967,9 +3039,14 @@ export class ContextStructurerSessionManager {
       outOfScope: outOfScope.length > 0 ? outOfScope : existing?.outOfScope,
       ...(stageGuidance ? { stageGuidance } : {}),
       ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(filesTouched.length > 0 ? { filesTouched } : {}),
+      ...(editsApplied.length > 0 ? { editsApplied } : {}),
+      ...(decisionsAndConstraints.length > 0 ? { decisionsAndConstraints } : {}),
+      ...(openNext && openNext.length > 0 ? { openNext } : {}),
       ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
       ...(doNotRepeat.length > 0 ? { doNotRepeat } : {}),
       ...(nextBeliefLedger ? { beliefLedger: nextBeliefLedger } : {}),
+      ...preserveTailWatermark(existing),
       ...(userPrompts.length > 0 ? { userPrompts } : {}),
       ...(existing?.turnBlocks && existing.turnBlocks.length > 0
         ? { turnBlocks: existing.turnBlocks }
@@ -3294,6 +3371,19 @@ export class ContextStructurerSessionManager {
     const verifiedFacts = foldedTurnBlock
       ? mergeDistinctStrings(existing?.verifiedFacts, foldedTurnBlock.verifiedFacts)
       : existing?.verifiedFacts;
+    const filesTouched = foldedTurnBlock
+      ? mergeDistinctStrings(existing?.filesTouched, foldedTurnBlock.filesTouched)
+      : existing?.filesTouched;
+    const editsApplied = foldedTurnBlock
+      ? mergeDistinctStrings(existing?.editsApplied, foldedTurnBlock.editsApplied)
+      : existing?.editsApplied;
+    const decisionsAndConstraints = foldedTurnBlock
+      ? mergeDistinctStrings(
+          existing?.decisionsAndConstraints,
+          foldedTurnBlock.decisionsAndConstraints,
+        )
+      : existing?.decisionsAndConstraints;
+    const openNext = foldedTurnBlock ? foldedTurnBlock.openNext : existing?.openNext;
     const doNotRepeat = foldedTurnBlock
       ? mergeDistinctStrings(existing?.doNotRepeat, foldedTurnBlock.doNotRepeat)
       : existing?.doNotRepeat;
@@ -3365,11 +3455,18 @@ export class ContextStructurerSessionManager {
       ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
       ...(stageGuidance ? { stageGuidance } : {}),
       ...(verifiedFacts && verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+      ...(filesTouched && filesTouched.length > 0 ? { filesTouched } : {}),
+      ...(editsApplied && editsApplied.length > 0 ? { editsApplied } : {}),
+      ...(decisionsAndConstraints && decisionsAndConstraints.length > 0
+        ? { decisionsAndConstraints }
+        : {}),
+      ...(openNext && openNext.length > 0 ? { openNext } : {}),
       ...(existing?.openQuestions && existing.openQuestions.length > 0
         ? { openQuestions: existing.openQuestions }
         : {}),
       ...(doNotRepeat && doNotRepeat.length > 0 ? { doNotRepeat } : {}),
       ...(nextBeliefLedger ? { beliefLedger: nextBeliefLedger } : {}),
+      ...preserveTailWatermark(existing),
       ...(userPrompts.length > 0 ? { userPrompts } : {}),
       ...(nextTurnBlocks && nextTurnBlocks.length > 0 ? { turnBlocks: nextTurnBlocks } : {}),
       blocks: nextBlocks,
@@ -3405,6 +3502,33 @@ export class ContextStructurerSessionManager {
       outputTokens,
       rolledOver,
     };
+  }
+
+  /**
+   * Records the latest AOSST (`--context-mode tail`) snapshot emitted to the Worker wire so
+   * subsequent passes compute exact RFC-7386 structural diffs and stay silent when unchanged.
+   */
+  recordTailDeltaEmitted(
+    mainSessionId: string,
+    input: {
+      readonly snapshot: StructuredTailSnapshot;
+      readonly version: number;
+      readonly entryId: string;
+    },
+  ): void {
+    const existing = this.cache.get(mainSessionId);
+    if (!existing) return;
+    const updated: StructurerPersistedState = {
+      ...existing,
+      lastEmittedTailSnapshot: input.snapshot,
+      tailDeltaVersion: input.version,
+      lastTailEmittedEntryId: input.entryId,
+      updatedAtMs: Date.now(),
+    };
+    this.cache.set(mainSessionId, updated);
+    void this.save(updated).catch(() => {
+      // Best-effort durable sync; in-memory watermark already prevents duplicate emissions.
+    });
   }
 
   /**

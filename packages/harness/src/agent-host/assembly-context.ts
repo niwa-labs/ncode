@@ -7,7 +7,7 @@ import type {
 import type { SessionContext } from '../contracts/session.js';
 import type { AgentHostRunInput } from './contracts.js';
 import { PROMPT_OVERRIDE_REMINDERS_OFF_KEY } from './preparation/prompt-override-turn-fields.js';
-import { isLightweightRootSession } from './preparation/session-read.js';
+import { rootSessionContextMode } from './preparation/session-read.js';
 import type {
   AgentExecutionSnapshot,
   AgentHostCanonicalUserInput,
@@ -137,6 +137,7 @@ export function createSecretFreeModelContextAssemblyContext<
 }): ModelContextAssemblyCtx {
   const { sessionId, turnId, session, agent, preparation, history } = scope;
   const model = projectResolvedModel(preparation);
+  const contextMode = rootSessionContextMode(session);
   return {
     sessionId,
     turnId,
@@ -148,7 +149,8 @@ export function createSecretFreeModelContextAssemblyContext<
       // Secret-free advisor binding: the tool catalog offers the advisor tool only with it,
       // and the advisor tool reads its model group from it.
       ...(preparation.advisor ? { advisor: { ...preparation.advisor } } : {}),
-      ...(isLightweightRootSession(session) ? { lightweightRoot: true } : {}),
+      ...(contextMode === 'lightweight' ? { lightweightRoot: true } : {}),
+      ...(contextMode !== 'standard' ? { rootContextMode: contextMode } : {}),
     },
     model,
     history,
@@ -376,6 +378,7 @@ function nextStepContext(
  * catalog, so tool lists cannot remove it.
  */
 function isNextStepSession(session: SessionContext, sideChat: boolean): boolean {
+  if (rootSessionContextMode(session) !== 'standard') return false;
   return (
     (session.sessionKind === 'conversation' || session.sessionKind === 'cron') &&
     (session.visibility !== 'hidden' || sideChat) &&

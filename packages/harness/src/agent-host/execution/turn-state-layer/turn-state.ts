@@ -1,4 +1,5 @@
 import type { RuntimeTool } from '@mavis/agent-core/tools';
+import { isForkedTaskSession, parseForkTaskPurpose } from '@mavis/shared';
 
 import type {
   AgentExecutionSnapshot,
@@ -10,6 +11,12 @@ import {
   declaresAssignmentSnapshotReminder,
   isTrustedCoordinatorTurn,
 } from '../../assembly/payload/local-turn-payload-transform.js';
+import {
+  createForkedChildToolStub,
+  ForkedTaskPrefixUnavailableError,
+  type ActiveTurnPrefixRegistry,
+  type ActiveTurnPrefixSnapshot,
+} from './active-turn-prefix-registry.js';
 import { createStateDeltaMessage, type StateDeltaMessage } from './state-delta-message.js';
 import { isHandoffHeader, splitTurnStateLayers } from './turn-layers.js';
 import { resolvePromptCacheTtlMs } from './prefix-freeze.js';
@@ -33,11 +40,17 @@ interface LiveTurnPrefix<TTool> {
 /** The prefix a Turn is sent with, and the hidden messages before its user message. */
 export interface TurnPrefix<TTool> extends LiveTurnPrefix<TTool> {
   readonly deltaBlocks: readonly StateDeltaMessage[];
+  /** Present when a forked task child pinned its exact parent turn prefix snapshot. */
+  readonly pinnedParentPrefix?: ActiveTurnPrefixSnapshot;
 }
 
 /**
- * Bunny's main conversation gets its frozen prefix and a delta block (spec 8,
- * 9); every other Turn keeps the live prefix and gets no delta block.
+ * Resolves the exact prefix a Turn is sent with:
+ * - Warm-cache forked task children (`isForkedTaskSession`) pin their parent's
+ *   exact rendered `systemPrompt` and ordered `toolDefs` from
+ *   `activeTurnPrefixes` so provider requests stay byte-identical to the parent.
+ * - Bunny's main conversation gets its frozen prefix and a delta block (spec 8,
+ *   9); every other Turn keeps the live prefix and gets no delta block.
  */
 export async function resolveTurnPrefix<
   TAgent extends AgentExecutionSnapshot,
@@ -46,12 +59,16 @@ export async function resolveTurnPrefix<
   input: LocalTurnExecutionInput<TAgent>,
   options: {
     readonly turnStateLayer?: () => TurnStateLayerPort | undefined;
+    readonly activeTurnPrefixes?: ActiveTurnPrefixRegistry;
     readonly nowMs?: () => number;
     readonly segmentPrefixLength?: (sessionId: string) => number | undefined;
   },
   live: LiveTurnPrefix<TTool>,
   userText: string,
 ): Promise<TurnPrefix<TTool>> {
+  if (isForkedTaskSession(input.session)) {
+    return resolveForkedChildTurnPrefix(input, options.activeTurnPrefixes, live);
+  }
   const state = await prepareTurnStateLayer(input, options.turnStateLayer?.(), live, {
     nowMs: (options.nowMs ?? Date.now)(),
     userText,
@@ -60,6 +77,39 @@ export async function resolveTurnPrefix<
   if (!state) return { ...live, deltaBlocks: [] };
   const { deltaBlock, ...prefix } = state;
   return { ...prefix, deltaBlocks: [deltaBlock] };
+}
+
+function resolveForkedChildTurnPrefix<
+  TAgent extends AgentExecutionSnapshot,
+  TTool extends Pick<RuntimeTool, 'def'>,
+>(
+  input: LocalTurnExecutionInput<TAgent>,
+  registry: ActiveTurnPrefixRegistry | undefined,
+  live: LiveTurnPrefix<TTool>,
+): TurnPrefix<TTool> {
+  const parentSessionId = input.session.parentSessionId ?? undefined;
+  const parentTurnId = parseForkTaskPurpose(input.session.purpose)?.parentTurnId;
+  const snapshot = registry?.getForChild(input.lease.sessionId, parentSessionId, parentTurnId);
+  if (!snapshot) {
+    throw new ForkedTaskPrefixUnavailableError(input.lease.sessionId, parentSessionId);
+  }
+  const liveByName = new Map(live.tools.map((tool) => [tool.def.name, tool]));
+  const pinnedTools: TTool[] = snapshot.toolDefs.map((parentDef) => {
+    const liveTool = liveByName.get(parentDef.name);
+    if (liveTool) {
+      return { ...liveTool, def: parentDef };
+    }
+    return createForkedChildToolStub(parentDef) as unknown as TTool;
+  });
+  return {
+    systemPrompt: snapshot.systemPrompt,
+    ...(snapshot.contextUsagePromptRanges
+      ? { contextUsagePromptRanges: snapshot.contextUsagePromptRanges }
+      : {}),
+    tools: pinnedTools,
+    deltaBlocks: [],
+    pinnedParentPrefix: snapshot,
+  };
 }
 
 /**

@@ -22,10 +22,11 @@
  */
 
 import { projectAgentMessagesForModel } from './outbound-message-normalizer.js';
+import { hasThinkingPrefixBinding } from './thinking-prefix-binding.js';
 import type { SystemMessage } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Api, AssistantMessage, ImageContent, JsonObject, JsonValue, Message, Model, TextContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, ImageContent, JsonObject, JsonValue, Message, Model, TextContent, ThinkingContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai';
 // The convert-to-llm marker contract (wave-0 item 0.5): the projection marks
 // a structured image's position in the record text; hydration splits here.
 import { imageBlockMarker, splitImageBlockMarkers } from '../../../convert-to-llm/src/index.js';
@@ -36,6 +37,17 @@ export interface ContextWireRecordToolCall {
   readonly name: string;
   /** JSON-encoded arguments; byte-stable for identical stored payloads. */
   readonly arguments: string;
+}
+
+/** Assistant thinking/reasoning block of a projected record (optional). */
+export interface ContextWireRecordThinking {
+  readonly thinking: string;
+  readonly thinkingSignature?: string;
+  readonly redacted?: boolean;
+  /** Optional source model provenance for cross-model/cross-API carryover checks. */
+  readonly sourceApi?: string;
+  readonly sourceProvider?: string;
+  readonly sourceModel?: string;
 }
 
 /**
@@ -61,6 +73,8 @@ export interface ContextWireRecord {
    * the all-placeholder baseline.
    */
   readonly images?: readonly { readonly data: string; readonly mimeType: string }[];
+  /** Assistant reasoning/thinking blocks with optional provider signature metadata. */
+  readonly thinkingBlocks?: readonly ContextWireRecordThinking[];
   /** Assistant tool-call deltas (assistant records only). */
   readonly toolCalls?: readonly ContextWireRecordToolCall[];
   /** Tool-result correlation (`toolResult` records only). */
@@ -190,16 +204,25 @@ export function contextWireRequestMessages(
 ): Message[] {
   const runtimeSystems = transcript.filter((message): message is SystemMessage => message.role === 'system' && message.sections === undefined);
   const canonical = transcript.filter((message) => message.role !== 'system' || message.sections !== undefined);
+  const preserveThinking =
+    hasThinkingPrefixBinding(model) ||
+    (model.reasoning === true && model.api === 'anthropic-messages');
+  const effectiveRequest: ContextWireRequest = {
+    ...request,
+    records: request.records.map((record) =>
+      reconcileRecordThinkingBlocks(record, canonical, model, preserveThinking),
+    ),
+  };
   const patches = canonical.flatMap((message, index) =>
     message.role === 'system' && message.sections !== undefined ? [{ message, index }] : []);
-  if (patches.length === 0) return [...runtimeSystems, ...contextWireMessages(request, model)];
+  if (patches.length === 0) return [...runtimeSystems, ...contextWireMessages(effectiveRequest, model)];
   // Never guess a chronological position for a projection without source anchors.
-  if (request.records.some((record) => !record.sourceIndexes?.length)) {
+  if (effectiveRequest.records.some((record) => !record.sourceIndexes?.length)) {
     return projectAgentMessagesForModel(transcript, model).messages;
   }
   const result: Message[] = [...runtimeSystems];
   let next = 0;
-  for (const record of request.records) {
+  for (const record of effectiveRequest.records) {
     const start = Math.min(...record.sourceIndexes!);
     while (next < patches.length && patches[next]!.index <= start) {
       result.push(patches[next++]!.message);
@@ -208,6 +231,153 @@ export function contextWireRequestMessages(
   }
   result.push(...patches.slice(next).map(({ message }) => message));
   return result;
+}
+
+function isUsableThinkingBlock(block: {
+  readonly thinking: string;
+  readonly thinkingSignature?: string;
+  readonly redacted?: boolean;
+}): boolean {
+  return (
+    block.thinking.length > 0 ||
+    block.redacted === true ||
+    typeof block.thinkingSignature === 'string'
+  );
+}
+
+function isCompatibleThinkingProvenance(
+  provenance: {
+    readonly api?: unknown;
+    readonly provider?: unknown;
+    readonly model?: unknown;
+  },
+  model: Model<Api>,
+): boolean {
+  if (typeof provenance.api === 'string' && provenance.api !== model.api) {
+    return false;
+  }
+  if (
+    typeof provenance.provider === 'string' &&
+    typeof provenance.model === 'string' &&
+    (provenance.provider !== model.provider || provenance.model !== model.id)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function reconcileRecordThinkingBlocks(
+  record: ContextWireRecord,
+  canonical: readonly AgentMessage[],
+  model: Model<Api>,
+  preserveThinking: boolean,
+): ContextWireRecord {
+  if (record.role !== 'assistant') return record;
+  if (!preserveThinking) {
+    if (!record.thinkingBlocks?.length) return record;
+    const { thinkingBlocks: _omitted, ...rest } = record;
+    return rest;
+  }
+  if (record.thinkingBlocks && record.thinkingBlocks.length > 0) {
+    const filtered = record.thinkingBlocks.filter(
+      (block) =>
+        isUsableThinkingBlock(block) &&
+        isCompatibleThinkingProvenance(
+          {
+            api: block.sourceApi,
+            provider: block.sourceProvider,
+            model: block.sourceModel,
+          },
+          model,
+        ),
+    );
+    if (filtered.length === record.thinkingBlocks.length) return record;
+    if (filtered.length > 0) return { ...record, thinkingBlocks: filtered };
+    const { thinkingBlocks: _omitted, ...rest } = record;
+    return rest;
+  }
+  return attachCanonicalThinkingBlocks(record, canonical, model);
+}
+
+function extractThinkingFromAssistantMessage(
+  source: AgentMessage,
+  model: Model<Api>,
+): ContextWireRecordThinking[] {
+  if (source.role !== 'assistant' || !Array.isArray(source.content)) return [];
+  if (
+    !isCompatibleThinkingProvenance(
+      {
+        api: Reflect.get(source, 'api'),
+        provider: Reflect.get(source, 'provider'),
+        model: Reflect.get(source, 'model'),
+      },
+      model,
+    )
+  ) {
+    return [];
+  }
+  const thinkingBlocks: ContextWireRecordThinking[] = [];
+  for (const block of source.content) {
+    if (!block || typeof block !== 'object') continue;
+    const typed = block as Partial<ThinkingContent> & { readonly type?: unknown };
+    if (typed.type !== 'thinking' || typeof typed.thinking !== 'string') continue;
+    const candidate: ContextWireRecordThinking = {
+      thinking: typed.thinking,
+      ...(typeof typed.thinkingSignature === 'string'
+        ? { thinkingSignature: typed.thinkingSignature }
+        : {}),
+      ...(typed.redacted === true ? { redacted: true } : {}),
+    };
+    if (!isUsableThinkingBlock(candidate)) continue;
+    thinkingBlocks.push(candidate);
+  }
+  return thinkingBlocks;
+}
+
+/**
+ * Fallback canonical thinking attachment when a wire producer did not carry
+ * content-addressed `thinkingBlocks` directly on the record. Prefers direct
+ * `sourceIndexes` lookup and falls back to `toolCallId` matching if
+ * request-only `beforeLlmCall` injections shifted transcript indices.
+ */
+function attachCanonicalThinkingBlocks(
+  record: ContextWireRecord,
+  canonical: readonly AgentMessage[],
+  model: Model<Api>,
+): ContextWireRecord {
+  if (record.role !== 'assistant' || (record.thinkingBlocks && record.thinkingBlocks.length > 0)) {
+    return record;
+  }
+  const thinkingBlocks: ContextWireRecordThinking[] = [];
+  let matchedAssistant = false;
+  if (record.sourceIndexes?.length) {
+    for (const idx of record.sourceIndexes) {
+      const source = canonical[idx];
+      if (!source || source.role !== 'assistant') continue;
+      matchedAssistant = true;
+      thinkingBlocks.push(...extractThinkingFromAssistantMessage(source, model));
+    }
+  }
+  if (!matchedAssistant && record.toolCalls?.length) {
+    const wantedIds = new Set(record.toolCalls.map((call) => call.id).filter(Boolean));
+    if (wantedIds.size > 0) {
+      for (const source of canonical) {
+        if (source.role !== 'assistant' || !Array.isArray(source.content)) continue;
+        const hasMatch = source.content.some(
+          (block) =>
+            block &&
+            typeof block === 'object' &&
+            Reflect.get(block, 'type') === 'toolCall' &&
+            typeof Reflect.get(block, 'id') === 'string' &&
+            wantedIds.has(String(Reflect.get(block, 'id'))),
+        );
+        if (!hasMatch) continue;
+        thinkingBlocks.push(...extractThinkingFromAssistantMessage(source, model));
+        break;
+      }
+    }
+  }
+  return thinkingBlocks.length > 0 ? { ...record, thinkingBlocks } : record;
 }
 
 function userRecordMessage(record: ContextWireRecord): UserMessage {
@@ -220,6 +390,16 @@ function userRecordMessage(record: ContextWireRecord): UserMessage {
 
 function assistantRecordMessage(record: ContextWireRecord, model: Model<Api>): AssistantMessage {
   const content: AssistantMessage['content'] = [];
+  for (const thought of record.thinkingBlocks ?? []) {
+    content.push({
+      type: 'thinking',
+      thinking: thought.thinking,
+      ...(thought.thinkingSignature !== undefined
+        ? { thinkingSignature: thought.thinkingSignature }
+        : {}),
+      ...(thought.redacted === true ? { redacted: true } : {}),
+    });
+  }
   if (record.text.length > 0) content.push({ type: 'text', text: record.text });
   for (const call of record.toolCalls ?? []) {
     content.push({ type: 'toolCall', id: call.id, name: call.name, arguments: decodeArguments(call.arguments) });

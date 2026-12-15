@@ -4,6 +4,11 @@ import {
   type ToolImpl,
   type ToolResult,
 } from '@mavis/agent-core/tools';
+import {
+  FORK_RECURSION_BLOCKED_CODE,
+  FORK_RECURSION_BLOCKED_MESSAGE,
+  historyContainsForkBoilerplate,
+} from '@mavis/shared';
 import type { AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
 
 import { LocalTaskToolDef, type LocalTaskToolInput } from './builtin-defs.js';
@@ -16,6 +21,61 @@ import type {
   LocalTaskRunResult,
 } from './types.js';
 import { withPluginHookCompatibleToolResponse } from '../plugin-hooks/vendor-tool-response.js';
+
+export interface LocalTaskInputValidationError {
+  readonly code: 'INVALID_ARGUMENT';
+  readonly message: string;
+}
+
+/**
+ * Two-layer call-time guard detecting execution inside a forked subagent:
+ * 1. Primary (compaction-resistant): `ctx.isForkChild === true` from session metadata.
+ * 2. Fallback: exact string check for `<fork-boilerplate>` in canonical user history.
+ */
+export function isForkChildContext(ctx: LocalRuntimeToolContext): boolean {
+  if (ctx.isForkChild === true) return true;
+  if (ctx.forkBoilerplateInHistory === true) return true;
+  return historyContainsForkBoilerplate(ctx.canonicalHistory);
+}
+
+/**
+ * Validates `fork` / `agent_name` / `model` / `effort` parameter combinations
+ * for the `task` tool.
+ */
+export function validateLocalTaskInput(
+  input: LocalTaskToolInput,
+): LocalTaskInputValidationError | undefined {
+  const agentName = typeof input.agent_name === 'string' ? input.agent_name.trim() : '';
+  const model = typeof input.model === 'string' ? input.model.trim() : '';
+  const effort = typeof input.effort === 'string' ? input.effort.trim() : '';
+
+  if (input.fork === true) {
+    if (agentName.length > 0) {
+      return {
+        code: 'INVALID_ARGUMENT',
+        message:
+          "fork: true cannot be combined with agent_name. Forked subagents clone the parent session's exact system prompt and tools instead of launching a fresh named role. Omit agent_name to fork, or set fork: false for a fresh named agent.",
+      };
+    }
+    if (model.length > 0 || effort.length > 0) {
+      return {
+        code: 'INVALID_ARGUMENT',
+        message:
+          'fork: true cannot be combined with model or effort. Forked subagents inherit the parent session exact model and effort to share the warm prompt cache; omit model and effort, or set fork: false for a fresh child with a different model or effort.',
+      };
+    }
+    return undefined;
+  }
+
+  if (agentName.length === 0) {
+    return {
+      code: 'INVALID_ARGUMENT',
+      message:
+        'agent_name is required when fork is false or omitted. Pass an agent_name for a fresh role-based worker, or set fork: true to fork the current session.',
+    };
+  }
+  return undefined;
+}
 
 @bindTool(LocalTaskToolDef)
 export class LocalTaskTool implements ToolImpl<
@@ -31,6 +91,47 @@ export class LocalTaskTool implements ToolImpl<
     onUpdate?: AgentToolUpdateCallback<Record<string, unknown>>,
   ): Promise<ToolResult> {
     if (signal?.aborted) throw new Error('Operation aborted');
+    if (isForkChildContext(ctx)) {
+      const text = `<task_error code="${FORK_RECURSION_BLOCKED_CODE}">${FORK_RECURSION_BLOCKED_MESSAGE}</task_error>`;
+      return markToolRejection(
+        {
+          tool_name: LocalTaskToolDef.name,
+          text,
+          content: [{ type: 'text', text }],
+          details: {
+            ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+            ...(input.fork === true ? { fork: true } : {}),
+            status: 'rejected',
+            error_code: FORK_RECURSION_BLOCKED_CODE,
+            error_message: FORK_RECURSION_BLOCKED_MESSAGE,
+          },
+          isError: true,
+        },
+        'business',
+      );
+    }
+
+    const validationError = validateLocalTaskInput(input);
+    if (validationError) {
+      const text = `<task_error code="${validationError.code}">${validationError.message}</task_error>`;
+      return markToolRejection(
+        {
+          tool_name: LocalTaskToolDef.name,
+          text,
+          content: [{ type: 'text', text }],
+          details: {
+            ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+            ...(input.fork === true ? { fork: true } : {}),
+            status: 'invalid_argument',
+            error_code: validationError.code,
+            error_message: validationError.message,
+          },
+          isError: true,
+        },
+        'validation',
+      );
+    }
+
     if (input.run_in_background === true && ctx.canConsumeBackgroundTaskOutput !== true) {
       const text =
         '<task_error>Background task execution requires native task_output. This Turn is missing task_output, so asynchronous task execution cannot be started. Set run_in_background=false to run the task in the foreground.</task_error>';
@@ -39,7 +140,8 @@ export class LocalTaskTool implements ToolImpl<
         text,
         content: [{ type: 'text', text }],
         details: {
-          agent_name: input.agent_name,
+          ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+          ...(input.fork === true ? { fork: true } : {}),
           status: 'background_output_unavailable',
           error_code: 'TASK_BACKGROUND_OUTPUT_UNAVAILABLE',
         },
@@ -61,7 +163,8 @@ export class LocalTaskTool implements ToolImpl<
           text,
           content: [{ type: 'text', text }],
           details: {
-            agent_name: input.agent_name,
+            ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+            ...(input.fork === true ? { fork: true } : {}),
             ...(started.agentDisplayName ? { agent_display_name: started.agentDisplayName } : {}),
             status: started.status,
             ...(started.taskId ? { task_id: started.taskId } : {}),
@@ -71,7 +174,8 @@ export class LocalTaskTool implements ToolImpl<
           },
           isError: true,
         };
-        return started.errorCode === 'SUBAGENT_CONCURRENCY_LIMIT'
+        return started.errorCode === 'SUBAGENT_CONCURRENCY_LIMIT' ||
+          started.errorCode === FORK_RECURSION_BLOCKED_CODE
           ? markToolRejection(failedStart, 'business')
           : failedStart;
       }
@@ -86,7 +190,8 @@ export class LocalTaskTool implements ToolImpl<
         text,
         content: [{ type: 'text', text }],
         details: {
-          agent_name: input.agent_name,
+          ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+          ...(input.fork === true ? { fork: true } : {}),
           ...(started.agentDisplayName ? { agent_display_name: started.agentDisplayName } : {}),
           status: 'started',
           task_id: started.taskId,
@@ -119,10 +224,12 @@ export class LocalTaskTool implements ToolImpl<
     }
 
     const run = await this.adapter.runForeground(ctx, input, signal, (child) => {
+      const label = input.agent_name ?? (input.fork === true ? 'forked worker' : 'worker');
       onUpdate?.({
-        content: [{ type: 'text', text: `Started task for ${input.agent_name}.` }],
+        content: [{ type: 'text', text: `Started task for ${label}.` }],
         details: {
-          agent_name: input.agent_name,
+          ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+          ...(input.fork === true ? { fork: true } : {}),
           ...(child.agentDisplayName ? { agent_display_name: child.agentDisplayName } : {}),
           status: 'started',
           sub_session_id: child.subSessionId,
@@ -143,7 +250,8 @@ export class LocalTaskTool implements ToolImpl<
       text,
       content: [{ type: 'text', text }],
       details: {
-        agent_name: input.agent_name,
+        ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+        ...(input.fork === true ? { fork: true } : {}),
         status: 'backgrounded',
         task_id: wait.taskId,
         execution_mode: 'background',
@@ -178,7 +286,8 @@ export class LocalTaskTool implements ToolImpl<
         text,
         content: [{ type: 'text', text }],
         details: {
-          agent_name: input.agent_name,
+          ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+          ...(input.fork === true ? { fork: true } : {}),
           ...(run.agentDisplayName ? { agent_display_name: run.agentDisplayName } : {}),
           status: run.status,
           ...(run.taskId ? { task_id: run.taskId } : {}),
@@ -195,7 +304,8 @@ export class LocalTaskTool implements ToolImpl<
         },
         isError: true,
       };
-      return run.errorCode === 'SUBAGENT_CONCURRENCY_LIMIT'
+      return run.errorCode === 'SUBAGENT_CONCURRENCY_LIMIT' ||
+        run.errorCode === FORK_RECURSION_BLOCKED_CODE
         ? markToolRejection(failedRun, 'business')
         : failedRun;
     }
@@ -206,7 +316,8 @@ export class LocalTaskTool implements ToolImpl<
       text,
       content: [{ type: 'text', text }],
       details: {
-        agent_name: input.agent_name,
+        ...(input.agent_name !== undefined ? { agent_name: input.agent_name } : {}),
+        ...(input.fork === true ? { fork: true } : {}),
         ...(run.agentDisplayName ? { agent_display_name: run.agentDisplayName } : {}),
         status: 'succeeded',
         ...(run.taskId ? { task_id: run.taskId } : {}),

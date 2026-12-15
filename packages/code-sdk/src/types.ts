@@ -185,19 +185,23 @@ export interface Turn {
 }
 
 export type PermissionPolicy = 'smart' | 'full' | 'off';
-export type ContextMode = 'standard' | 'lightweight';
+export type ContextMode = 'standard' | 'coder' | 'mini' | 'lightweight';
 export type PromptMode = 'tui' | 'coding' | 'work';
-export type ContextStrategyPreset = 'raw' | 'graph' | 'fold';
+export type ContextPreset = 'standard' | 'guarded' | 'distilled';
+export type ContextStrategyPreset = 'raw' | 'graph' | 'fold' | 'tail';
 export type StageTrackingMode = 'off' | 'track' | 'steer';
+export type ToolOutputAdmissionMode = 'raw' | 'stub' | 'filter';
 export type WorkerCompactionStrategy =
   | 'wire_verbatim'
   | 'structured_graph'
   | 'structured_fold'
+  | 'structured_tail'
   | 'off';
 export type ThinkerCompactionStrategy = 'wire_verbatim' | 'hybrid_rollover' | 'off';
 export type StrategyEffortLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type AdvisorSessionMode = 'off' | 'tool' | 'proactive' | 'guarded' | 'adaptive';
 export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
+export type AdvisorPlanStyle = 'standard' | 'conditional';
 
 export interface NcodeOptions {
   /** Explicit `ncode` executable or JS entry. Skips package and PATH lookup. */
@@ -224,10 +228,12 @@ export interface ThreadOptions {
   readonly model?: string;
   readonly effort?: string;
   readonly permission?: PermissionPolicy;
-  /** Context mode for a new Thread. `lightweight` cannot be used with `resumeThread`. */
+  /** Context mode for a new Thread. Non-standard modes (`coder`, `mini`, `lightweight`) cannot be used with `resumeThread`. */
   readonly mode?: ContextMode;
   readonly promptMode?: PromptMode;
-  /** Context compression strategy (`--context-mode`): `raw`, `graph`, or `fold`. */
+  /** High-level context & runtime safety preset (`--context-preset`): `standard`, `guarded`, or `distilled`. Explicit flags override preset defaults. */
+  readonly contextPreset?: ContextPreset;
+  /** Context compression strategy (`--context-mode`): `raw`, `graph`, `fold`, or `tail`. */
   readonly contextMode?: ContextStrategyPreset;
   /** Companion stage progress & steering (`--stages`): `off`, `track`, or `steer`. */
   readonly stages?: StageTrackingMode;
@@ -255,6 +261,22 @@ export interface ThreadOptions {
   readonly advisorEverySteps?: number;
   /** Minimum worker steps between advisor consultations in `guarded`/`adaptive` modes (`--advisor-cooldown-steps`, 0..1000). */
   readonly advisorCooldownSteps?: number;
+  /** Commit-horizon step threshold for off-thread evidence advisor (`--advisor-horizon-steps`, 0..1000). */
+  readonly advisorHorizonSteps?: number;
+  /** Evidence advisor output style (`--advisor-plan-style`): `standard` or `conditional`. */
+  readonly advisorPlanStyle?: AdvisorPlanStyle;
+  /** Maximum counted off-thread advisor consultations per Session (`--advisor-max-calls`, 1..100). */
+  readonly advisorMaxCalls?: number;
+  /** Enable structural repeat/oscillation guard, zlib stream breaker, and [budget] footer (`--structural-guards`, or `--no-structural-guards` when `false`). */
+  readonly structuralGuards?: boolean;
+  /** Tool-result admission policy (`--tool-output-mode`): `raw`, `stub`, or `filter`. */
+  readonly toolOutputMode?: ToolOutputAdmissionMode;
+  /** Minimum tool-result text bytes before admitting a stub or semantic filter (`--tool-output-min-bytes`, 256..1048576). */
+  readonly toolOutputMinBytes?: number;
+  /** Model for semantic tool-output filtering when `toolOutputMode` is `filter` (`--tool-output-filter-model`, `provider/model`). */
+  readonly toolOutputFilterModel?: string;
+  /** Reasoning effort for semantic tool-output filtering (`--tool-output-filter-effort`). */
+  readonly toolOutputFilterEffort?: StrategyEffortLevel;
   /** Replaces the main Agent identity prompt for each Turn. */
   readonly systemPrompt?: string;
   /** Appended after the main Agent identity prompt for each Turn. */

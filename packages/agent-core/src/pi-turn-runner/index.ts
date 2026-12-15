@@ -230,6 +230,22 @@ export {
   parseLLMMediaCountLimit,
   parseLLMMediaCountLimitMessage,
 } from '@mavis/shared/llm-error-classifier';
+export {
+  LLMReplyLoopGuard,
+  ModelRepetitionLoopError,
+  ZlibStreamRepetitionBreaker,
+  ZLIB_BREAKER_CHECK_STRIDE_CHARS,
+  ZLIB_BREAKER_MAX_WINDOW_CHARS,
+  ZLIB_BREAKER_MIN_CHARS,
+  ZLIB_BREAKER_RATIO_THRESHOLD,
+  llmReplyLoopChannel,
+  llmReplyLoopMessage,
+  type LLMReplyLoopChannel,
+  type LLMReplyLoopGuardOptions,
+  type LLMReplyLoopTrip,
+  type ZlibStreamRepetitionBreakerOptions,
+  type ZlibStreamRepetitionTrip,
+} from './llm-reply-loop-guard.js';
 export { toPiUserMessage } from './agent.js';
 export {
   contextWireMessages,
@@ -237,6 +253,7 @@ export {
   ContextWireImageBudgetExceeded,
   type ContextWireProjection,
   type ContextWireRecord,
+  type ContextWireRecordThinking,
   type ContextWireRecordToolCall,
   type ContextWireRequest,
 } from './context-wire.js';
@@ -305,3 +322,8 @@ export type {
 
 export { createRequestFork, RequestForkIneligibleError } from './request-fork.js';
 export { hasThinkingPrefixBinding as keepsRequestImages } from './thinking-prefix-binding.js';
+export {
+  fingerprintAssembly,
+  type AssemblyFingerprint,
+  type AssemblyFingerprintContext,
+} from './assembly-fingerprint.js';

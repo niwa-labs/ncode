@@ -3,12 +3,19 @@ import {
   normalizeConversationSessionTitle,
   type ConversationTaskModelSelection,
 } from '@mavis/conversation-contract';
-import type { LocalTaskToolInput } from '@mavis/agent-tools/desktop';
+import {
+  validateLocalTaskInput,
+  type LocalTaskToolInput,
+} from '@mavis/agent-tools/desktop';
 
 /** Shared Task boundary for foreground and background child creation. */
 export function normalizeLocalTaskInput(input: LocalTaskToolInput): LocalTaskToolInput {
   if (Object.hasOwn(input, 'model_config_id')) {
     throw new Error('Task model_config_id is not supported. Use model and effort.');
+  }
+  const validationError = validateLocalTaskInput(input);
+  if (validationError) {
+    throw new Error(validationError.message);
   }
   const description = normalizeConversationSessionTitle(input.description);
   if (!description) {
@@ -16,9 +23,12 @@ export function normalizeLocalTaskInput(input: LocalTaskToolInput): LocalTaskToo
   }
   const model = normalizeTaskModel(input.model);
   const effort = normalizeTaskOverride(input.effort, 'effort');
+  const agentName = typeof input.agent_name === 'string' ? input.agent_name.trim() : undefined;
   return {
     ...input,
     description,
+    ...(input.fork === true ? { fork: true } : {}),
+    ...(agentName ? { agent_name: agentName } : { agent_name: undefined }),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
   };

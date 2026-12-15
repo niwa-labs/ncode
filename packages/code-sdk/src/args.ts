@@ -4,23 +4,32 @@ import { processTimings } from './exec-process.js';
 import { NcodeInvocationError } from './errors.js';
 import type { RunOptions, ThreadOptions } from './types.js';
 
-const PERMISSIONS = new Set(['smart', 'full', 'off']);
-const CONTEXT_MODES = new Set(['standard', 'lightweight']);
-const PROMPT_MODES = new Set(['tui', 'coding', 'work']);
-const CONTEXT_STRATEGY_MODES = new Set(['raw', 'graph', 'fold']);
-const STAGE_MODES = new Set(['off', 'track', 'steer']);
-const WORKER_COMPACTION_STRATEGIES = new Set([
+const PERMISSIONS = ['smart', 'full', 'off'] as const;
+const CONTEXT_MODES = ['standard', 'coder', 'mini', 'lightweight'] as const;
+const PROMPT_MODES = ['tui', 'coding', 'work'] as const;
+const CONTEXT_PRESETS = ['standard', 'guarded', 'distilled'] as const;
+const CONTEXT_STRATEGY_MODES = ['raw', 'graph', 'fold', 'tail'] as const;
+const STAGE_MODES = ['off', 'track', 'steer'] as const;
+const WORKER_COMPACTION_STRATEGIES = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
+  'structured_tail',
   'off',
-]);
-const THINKER_COMPACTION_STRATEGIES = new Set(['wire_verbatim', 'hybrid_rollover', 'off']);
-const STRATEGY_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const ADVISOR_MODES = new Set(['off', 'tool', 'proactive', 'guarded', 'adaptive']);
-const ADVISOR_SOURCES = new Set(['auto', 'worker', 'thinker_raw', 'evidence']);
+] as const;
+const THINKER_COMPACTION_STRATEGIES = ['wire_verbatim', 'hybrid_rollover', 'off'] as const;
+const STRATEGY_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const ADVISOR_MODES = ['off', 'tool', 'proactive', 'guarded', 'adaptive'] as const;
+const ADVISOR_SOURCES = ['auto', 'worker', 'thinker_raw', 'evidence'] as const;
+const ADVISOR_PLAN_STYLES = ['standard', 'conditional'] as const;
+const TOOL_OUTPUT_MODES = ['raw', 'stub', 'filter'] as const;
+
 const MAX_ADVISOR_EVERY_STEPS = 1_000;
 const MAX_ADVISOR_COOLDOWN_STEPS = 1_000;
+const MAX_ADVISOR_HORIZON_STEPS = 1_000;
+const MAX_ADVISOR_MAX_CALLS = 100;
+const MIN_TOOL_OUTPUT_MIN_BYTES = 256;
+const MAX_TOOL_OUTPUT_MIN_BYTES = 1_048_576;
 
 export interface ExecArgsInput {
   readonly configPath?: string;
@@ -49,10 +58,14 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   const push = (flag: string, value: string | undefined): void => {
     if (value !== undefined) args.push(`${flag}=${value}`);
   };
+  const pushInt = (flag: string, value: number | undefined): void => {
+    if (value !== undefined) args.push(`${flag}=${String(value)}`);
+  };
   push('--model', thread.model);
   push('--effort', thread.effort);
   push('--permission', thread.permission);
   push('--prompt-mode', thread.promptMode);
+  push('--context-preset', thread.contextPreset);
   push('--context-mode', thread.contextMode);
   push('--stages', thread.stages);
   push('--compaction', thread.compaction);
@@ -65,12 +78,20 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--advisor-mode', thread.advisorMode);
   push('--advisor-effort', thread.advisorEffort);
   push('--advisor-source', thread.advisorSource);
-  if (thread.advisorEverySteps !== undefined) {
-    push('--advisor-every-steps', String(thread.advisorEverySteps));
+  pushInt('--advisor-every-steps', thread.advisorEverySteps);
+  pushInt('--advisor-cooldown-steps', thread.advisorCooldownSteps);
+  pushInt('--advisor-horizon-steps', thread.advisorHorizonSteps);
+  push('--advisor-plan-style', thread.advisorPlanStyle);
+  pushInt('--advisor-max-calls', thread.advisorMaxCalls);
+  if (thread.structuralGuards === true) {
+    args.push('--structural-guards');
+  } else if (thread.structuralGuards === false) {
+    args.push('--no-structural-guards');
   }
-  if (thread.advisorCooldownSteps !== undefined) {
-    push('--advisor-cooldown-steps', String(thread.advisorCooldownSteps));
-  }
+  push('--tool-output-mode', thread.toolOutputMode);
+  pushInt('--tool-output-min-bytes', thread.toolOutputMinBytes);
+  push('--tool-output-filter-model', thread.toolOutputFilterModel);
+  push('--tool-output-filter-effort', thread.toolOutputFilterEffort);
   push('--config', input.configPath);
   // A continued Session keeps the context mode it was created with.
   if (input.sessionId === null) push('--mode', thread.mode);
@@ -79,100 +100,54 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--append-system-prompt-file', input.appendSystemPromptFile);
   for (const file of run.files ?? []) push('--file', file);
   if (run.timeoutMs !== undefined) push('--timeout', `${String(run.timeoutMs)}ms`);
-  if (run.maxSteps !== undefined) push('--max-steps', String(run.maxSteps));
+  pushInt('--max-steps', run.maxSteps);
   return args;
 }
 
 export function validateThreadOptions(options: ThreadOptions, resuming: boolean): void {
-  if (options.permission !== undefined && !PERMISSIONS.has(options.permission)) {
+  assertEnum(options.permission, 'permission', PERMISSIONS);
+  assertEnum(options.mode, 'mode', CONTEXT_MODES);
+  if (resuming && options.mode !== undefined && options.mode !== 'standard') {
     throw new NcodeInvocationError(
-      `permission must be smart, full or off; received ${JSON.stringify(options.permission)}.`,
+      `mode "${options.mode}" requires a new Thread; it cannot be resumed.`,
     );
   }
-  if (options.mode !== undefined && !CONTEXT_MODES.has(options.mode)) {
-    throw new NcodeInvocationError(
-      `mode must be standard or lightweight; received ${JSON.stringify(options.mode)}.`,
-    );
-  }
-  if (resuming && options.mode === 'lightweight') {
-    throw new NcodeInvocationError(
-      'mode "lightweight" requires a new Thread; it cannot be resumed.',
-    );
-  }
-  if (options.promptMode !== undefined && !PROMPT_MODES.has(options.promptMode)) {
-    throw new NcodeInvocationError(
-      `promptMode must be tui, coding or work; received ${JSON.stringify(options.promptMode)}.`,
-    );
-  }
-  if (options.contextMode !== undefined && !CONTEXT_STRATEGY_MODES.has(options.contextMode)) {
-    throw new NcodeInvocationError(
-      `contextMode must be raw, graph or fold; received ${JSON.stringify(options.contextMode)}.`,
-    );
-  }
-  if (options.stages !== undefined && !STAGE_MODES.has(options.stages)) {
-    throw new NcodeInvocationError(
-      `stages must be off, track or steer; received ${JSON.stringify(options.stages)}.`,
-    );
-  }
-  if (options.compaction !== undefined && !WORKER_COMPACTION_STRATEGIES.has(options.compaction)) {
-    throw new NcodeInvocationError(
-      `compaction must be wire_verbatim, structured_graph, structured_fold or off; received ${JSON.stringify(options.compaction)}.`,
-    );
-  }
-  if (
-    options.thinkerCompaction !== undefined &&
-    !THINKER_COMPACTION_STRATEGIES.has(options.thinkerCompaction)
-  ) {
-    throw new NcodeInvocationError(
-      `thinkerCompaction must be wire_verbatim, hybrid_rollover or off; received ${JSON.stringify(options.thinkerCompaction)}.`,
-    );
-  }
-  if (options.thinkerEffort !== undefined && !STRATEGY_EFFORTS.has(options.thinkerEffort)) {
-    throw new NcodeInvocationError(
-      `thinkerEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.thinkerEffort)}.`,
-    );
-  }
-  if (
-    options.thinkerAdvisorEffort !== undefined &&
-    !STRATEGY_EFFORTS.has(options.thinkerAdvisorEffort)
-  ) {
-    throw new NcodeInvocationError(
-      `thinkerAdvisorEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.thinkerAdvisorEffort)}.`,
-    );
-  }
-  if (options.advisorMode !== undefined && !ADVISOR_MODES.has(options.advisorMode)) {
-    throw new NcodeInvocationError(
-      `advisorMode must be off, tool, proactive, guarded or adaptive; received ${JSON.stringify(options.advisorMode)}.`,
-    );
-  }
-  if (options.advisorEffort !== undefined && !STRATEGY_EFFORTS.has(options.advisorEffort)) {
-    throw new NcodeInvocationError(
-      `advisorEffort must be minimal, low, medium, high, xhigh or max; received ${JSON.stringify(options.advisorEffort)}.`,
-    );
-  }
-  if (options.advisorSource !== undefined && !ADVISOR_SOURCES.has(options.advisorSource)) {
-    throw new NcodeInvocationError(
-      `advisorSource must be auto, worker, thinker_raw or evidence; received ${JSON.stringify(options.advisorSource)}.`,
-    );
-  }
-  if (
-    options.advisorEverySteps !== undefined &&
-    (!isPositiveInteger(options.advisorEverySteps) ||
-      options.advisorEverySteps > MAX_ADVISOR_EVERY_STEPS)
-  ) {
-    throw new NcodeInvocationError(
-      `advisorEverySteps must be an integer between 1 and ${String(MAX_ADVISOR_EVERY_STEPS)}.`,
-    );
-  }
-  if (
-    options.advisorCooldownSteps !== undefined &&
-    (!isNonNegativeInteger(options.advisorCooldownSteps) ||
-      options.advisorCooldownSteps > MAX_ADVISOR_COOLDOWN_STEPS)
-  ) {
-    throw new NcodeInvocationError(
-      `advisorCooldownSteps must be an integer between 0 and ${String(MAX_ADVISOR_COOLDOWN_STEPS)}.`,
-    );
-  }
+  assertEnum(options.promptMode, 'promptMode', PROMPT_MODES);
+  assertEnum(options.contextPreset, 'contextPreset', CONTEXT_PRESETS);
+  assertEnum(options.contextMode, 'contextMode', CONTEXT_STRATEGY_MODES);
+  assertEnum(options.stages, 'stages', STAGE_MODES);
+  assertEnum(options.compaction, 'compaction', WORKER_COMPACTION_STRATEGIES);
+  assertEnum(options.thinkerCompaction, 'thinkerCompaction', THINKER_COMPACTION_STRATEGIES);
+  assertEnum(options.thinkerEffort, 'thinkerEffort', STRATEGY_EFFORTS);
+  assertEnum(options.thinkerAdvisorEffort, 'thinkerAdvisorEffort', STRATEGY_EFFORTS);
+  assertEnum(options.advisorMode, 'advisorMode', ADVISOR_MODES);
+  assertEnum(options.advisorEffort, 'advisorEffort', STRATEGY_EFFORTS);
+  assertEnum(options.advisorSource, 'advisorSource', ADVISOR_SOURCES);
+  assertBoundedInt(options.advisorEverySteps, 'advisorEverySteps', 1, MAX_ADVISOR_EVERY_STEPS);
+  assertBoundedInt(
+    options.advisorCooldownSteps,
+    'advisorCooldownSteps',
+    0,
+    MAX_ADVISOR_COOLDOWN_STEPS,
+  );
+  assertBoundedInt(
+    options.advisorHorizonSteps,
+    'advisorHorizonSteps',
+    0,
+    MAX_ADVISOR_HORIZON_STEPS,
+  );
+  assertEnum(options.advisorPlanStyle, 'advisorPlanStyle', ADVISOR_PLAN_STYLES);
+  assertBoundedInt(options.advisorMaxCalls, 'advisorMaxCalls', 1, MAX_ADVISOR_MAX_CALLS);
+  assertBoolean(options.structuralGuards, 'structuralGuards');
+  assertEnum(options.toolOutputMode, 'toolOutputMode', TOOL_OUTPUT_MODES);
+  assertBoundedInt(
+    options.toolOutputMinBytes,
+    'toolOutputMinBytes',
+    MIN_TOOL_OUTPUT_MIN_BYTES,
+    MAX_TOOL_OUTPUT_MIN_BYTES,
+  );
+  assertProviderModel(options.toolOutputFilterModel, 'toolOutputFilterModel');
+  assertEnum(options.toolOutputFilterEffort, 'toolOutputFilterEffort', STRATEGY_EFFORTS);
 }
 
 /**
@@ -195,10 +170,53 @@ export function validateRunOptions(options: RunOptions): void {
   }
 }
 
-function isPositiveInteger(value: number): boolean {
-  return Number.isSafeInteger(value) && value > 0;
+function assertEnum(value: unknown, field: string, allowed: readonly string[]): void {
+  if (value === undefined) return;
+  if (typeof value === 'string' && allowed.includes(value)) return;
+  throw new NcodeInvocationError(
+    `${field} must be ${formatChoiceList(allowed)}; received ${JSON.stringify(value)}.`,
+  );
 }
 
-function isNonNegativeInteger(value: number): boolean {
-  return Number.isSafeInteger(value) && value >= 0;
+function assertBoundedInt(value: unknown, field: string, min: number, max: number): void {
+  if (value === undefined) return;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max) {
+    return;
+  }
+  throw new NcodeInvocationError(
+    `${field} must be an integer between ${String(min)} and ${String(max)}.`,
+  );
+}
+
+function assertProviderModel(value: unknown, field: string): void {
+  if (value === undefined) return;
+  if (typeof value !== 'string') {
+    throw new NcodeInvocationError(`${field} must use provider/model.`);
+  }
+  const trimmed = value.trim();
+  const slash = trimmed.indexOf('/');
+  const hasWhitespace = /\s/u.test(trimmed);
+  if (
+    slash < 1 ||
+    slash === trimmed.length - 1 ||
+    hasWhitespace ||
+    trimmed.slice(slash + 1).includes('#')
+  ) {
+    throw new NcodeInvocationError(`${field} must use provider/model.`);
+  }
+}
+
+function assertBoolean(value: unknown, field: string): void {
+  if (value === undefined) return;
+  if (typeof value === 'boolean') return;
+  throw new NcodeInvocationError(`${field} must be a boolean.`);
+}
+
+function formatChoiceList(choices: readonly string[]): string {
+  if (choices.length <= 1) return choices[0] ?? '';
+  return `${choices.slice(0, -1).join(', ')} or ${choices.at(-1)}`;
+}
+
+function isPositiveInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0;
 }

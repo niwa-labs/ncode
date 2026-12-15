@@ -3,6 +3,7 @@ import type {
   RunTurnCaller,
   UserMessageInput,
 } from '@mavis/agent-core/pi-turn-runner';
+import { isForkedTaskFirstTurn } from '@mavis/shared';
 
 import type { SessionContext } from '../../contracts/session.js';
 import type { AcceptedTurnLease } from '../runner/contracts.js';
@@ -32,6 +33,7 @@ import {
 } from '../canonical-user-input.js';
 import { createBackgroundTaskHostMetadata } from '../history/background/host-metadata.js';
 import { assertAgentHostCapabilityAvailable } from '../empty-dependencies.js';
+import { rootSessionContextMode } from '../preparation/session-read.js';
 import { messagesCarrySessionId } from '../compaction/session-identity.js';
 import { escapeXmlAttribute } from '../xml-attribute.js';
 import {
@@ -306,19 +308,31 @@ export class LocalTurnInputPreparer {
       this.options.getImageEncoding?.(),
       this.options.inlineMediaFs ?? this.options.fs,
     );
+    const isForkedChildFirstTurn = isForkedTaskFirstTurn(
+      input.session,
+      input.executionMode,
+      input.history,
+    );
+    const contextMode = rootSessionContextMode(input.session);
+    const omitSystemReminder =
+      isForkedChildFirstTurn || contextMode === 'mini' || contextMode === 'coder';
     const splitStatic =
+      !omitSystemReminder &&
       this.options.useStaticFirstMessage === true &&
       input.executionMode !== 'continuation' &&
       (input.history?.length ?? 0) === 0;
-    const system = validateSystemReminder(
-      await this.options.reminders.buildSystem(
-        systemReminderInput(input, promptText, splitStatic),
-      ),
-    );
-    const systemBlock = optionalReminderBlock('system', system.content);
-    const staticReminderBlock = system.staticContent
-      ? optionalReminderBlock('system-static', system.staticContent)
-      : '';
+    const system = omitSystemReminder
+      ? { content: '', staticContent: undefined, diagnostic: undefined, finalizeTelemetry: undefined }
+      : validateSystemReminder(
+          await this.options.reminders.buildSystem(
+            systemReminderInput(input, promptText, splitStatic),
+          ),
+        );
+    const systemBlock = omitSystemReminder ? '' : optionalReminderBlock('system', system.content);
+    const staticReminderBlock =
+      !omitSystemReminder && system.staticContent
+        ? optionalReminderBlock('system-static', system.staticContent)
+        : '';
     system.finalizeTelemetry?.({
       content: systemBlock,
       ...(system.diagnostic !== undefined ? { diagnostic: system.diagnostic } : {}),
@@ -329,8 +343,14 @@ export class LocalTurnInputPreparer {
       capabilities,
       selectedMedia,
     );
-    const skillBlock = buildSlashSkillReminder(canonicalUserInput, input.preparation.agentConfig);
-    const resumed = await this.prepareResumedTasksReminder(input);
+    const skillBlock =
+      contextMode === 'mini' || contextMode === 'coder'
+        ? ''
+        : buildSlashSkillReminder(canonicalUserInput, input.preparation.agentConfig);
+    const resumed =
+      isForkedChildFirstTurn || contextMode === 'mini'
+        ? { block: '', taskIds: [] as string[] }
+        : await this.prepareResumedTasksReminder(input);
     const channelContext = canonicalUserInput.messages.find(
       (message) => message.channelContext,
     )?.channelContext;

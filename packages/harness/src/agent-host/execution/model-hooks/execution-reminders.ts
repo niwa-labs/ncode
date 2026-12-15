@@ -3,6 +3,7 @@ import type {
   PiTurnRunnerLogger,
   RunTurnInput,
 } from '@mavis/agent-core/pi-turn-runner';
+import type { McodeContextMode } from '@mavis/shared/mcode-context-mode';
 import { createExecutionBudgetReminder } from '../../runner/reminder/execution-budget-reminder.js';
 import type {
   BackgroundCadenceReminder,
@@ -22,7 +23,9 @@ export interface TurnReminderInput {
   };
   readonly background: Parameters<BackgroundCadenceReminder['prepare']>[0];
   /** Lightweight mode drops memory from the provider context entirely. */
-  readonly lightweightMode: boolean;
+  readonly lightweightMode?: boolean;
+  /** Root Session context mode; non-standard modes drop memory, and `mini`/`lightweight` drop PTC scripts. */
+  readonly contextMode?: McodeContextMode;
   /**
    * Sessions that opt out of execution reminders get neither the budget nor the
    * background marker. The Memory summary is context, not an execution reminder,
@@ -50,14 +53,18 @@ export async function prepareTurnReminders(
   input: TurnReminderInput,
 ): Promise<PreparedTurnReminders> {
   const { options } = input;
+  const contextMode: McodeContextMode =
+    input.contextMode ?? (input.lightweightMode ? 'lightweight' : 'standard');
+  const omitMemorySummary = contextMode !== 'standard';
+  const omitPtcScriptCatalog = contextMode === 'lightweight' || contextMode === 'mini';
   const memorySummary =
-    input.lightweightMode || !options.memorySummaryReminder
+    omitMemorySummary || !options.memorySummaryReminder
       ? { beforeUserMessages: [], hooks: [] }
       : await options.memorySummaryReminder.prepare({ hookInput: input.background.hookInput });
-  // Lightweight mode drops it entirely, like the Memory summary; a Turn without
-  // PTC has no run_code, so its loader withdraws the copies instead.
+  // Lightweight and mini modes drop it entirely; a Turn without PTC has no
+  // run_code, so its loader withdraws the copies instead.
   const ptcScripts =
-    input.lightweightMode || !options.ptcScriptCatalogReminder
+    omitPtcScriptCatalog || !options.ptcScriptCatalogReminder
       ? { beforeUserMessages: [], hooks: [] }
       : await options.ptcScriptCatalogReminder.prepare({ hookInput: input.background.hookInput });
   const context = {

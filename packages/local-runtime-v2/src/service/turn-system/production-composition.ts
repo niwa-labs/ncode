@@ -1,7 +1,7 @@
 import { randomUUID as compactionProgressId } from 'node:crypto';
 import path, { dirname } from 'node:path';
 
-import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 // pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry; streamFns
 // take the normalized TranscriptContext (system prompt folded into the leading
@@ -37,7 +37,7 @@ import {
   type ToolOutputArtifact,
   type ToolOutputArtifactInput,
 } from '@mavis/agent-extension';
-import { composeStreamFn, withLLMRetry } from '@mavis/agent-core/pi-turn-runner';
+import { withLLMRetry } from '@mavis/agent-core/pi-turn-runner';
 import type { IAgentConfig } from '@mavis/protocol';
 import { adaptCanonicalHistory } from './lifecycle/canonical-history.adapter.js';
 import { createHostPtcWiring } from './lifecycle/ptc-session-store-composition.js';
@@ -125,11 +125,12 @@ import {
   type PluginHookSource,
   type MessagesFileApiPatcherLogger,
   type MemorySummaryContextLoader,
-  buildLocalRequestPayloadTransform,
+  ActiveTurnPrefixRegistry,
   combineAgentEventObservers,
   createAssetsUploadSyncRecorder,
   createLlmContextOverflowRecovery,
   hasComputerUseHistory,
+  isCacheBreakTelemetryEnvEnabled,
   isComputerUseInvocation,
   projectTurnRequestContext,
   readSessionAgentExecutionSnapshot,
@@ -189,6 +190,28 @@ import {
   type ThinkerAdvisorRequestPeeker,
   type ThinkerRawStreamSnapshot,
 } from './context-structurer/index.js';
+import {
+  recordAssistantUsageToAuxLedger,
+  resolveAuxModel,
+  type AuxModelResolutionDeps,
+} from './aux-llm.js';
+import {
+  ContextStubStore,
+  EXPAND_EVIDENCE_TOOL_NAME,
+  INPUT_FILTER_REASON,
+  ToolAdmissionController,
+  appendExpandEvidenceToolIfEnabled,
+  createToolOutputAdmissionExtension,
+  formatStructurerStageFocus,
+  shouldRegisterExpandEvidenceTool,
+  type SessionKind,
+} from './tool-output-admission/index.js';
+import {
+  StructuralGuardTracker,
+  createStructuralGuardsExtension,
+  isStructuralGuardsEnabled,
+  type StructuralStallEvent,
+} from './structural-guards.js';
 import { createHostCapabilityRegistry } from './product-tools/host-capability-adapters.js';
 import { desktopPromptBlocks } from './product-tools/desktop-catalog-rules.js';
 import { prepareDesktopBashTools } from './product-tools/desktop-bash-tools.js';
@@ -447,8 +470,16 @@ export interface CreateLocalAgentHostOptions<
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Exposes the unified Thinker <-> Advisor bridge (`E<n>` evidence store, forced Thinker tools, belief ledger requests). */
   readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
+  /** Optional structural-stall observer wiring Upgrade 2a repeat/oscillation detections into AdvisorCoordinationGuard. */
+  readonly onStructuralStall?: (event: StructuralStallEvent) => void;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
+  /** Shared immutable CAS store for admission-time tool-output stubs & warm-cache fork inheritance. */
+  readonly contextStubStore?: ContextStubStore;
+  /** Shared per-session adaptive tool-output admission controller (fork-inherited & cleared on disposal). */
+  readonly toolAdmissionController?: ToolAdmissionController;
+  /** In-flight parent turn prefix registry shared with `ForkService.forkTaskSession`. */
+  readonly activeTurnPrefixes?: ActiveTurnPrefixRegistry;
   /** Lists background/managed-foreground task IDs owned by one Session for exact `output.log` read grants. */
   readonly listBackgroundTaskIds?: (ownerSessionId: string) => Promise<readonly string[]>;
   /** Config + Goal facts for the Turn-start AskUser policy reminder. */
@@ -772,6 +803,55 @@ export async function createLocalAgentHost<
       readToolResultCompactionOverride(options.getToolResultCompactionConfig),
     ...(runnerSinks.metricsClient ? { metricsClient: runnerSinks.metricsClient } : {}),
   });
+  const fileApi = createFileApiRuntime({
+    db: options.db,
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+    product: options.product.fileApi,
+  });
+  const auxModelDeps: AuxModelResolutionDeps<TAgent> = {
+    getSession: (sessionId) => options.sessions.sessions.execution.getExecutionSnapshot(sessionId),
+    agents: options.product.agents,
+    preparation: options.preparation,
+    readRuntimeConfig: () => options.product.preparation.configBuilder.config(),
+    fileApi,
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+    ...(options.product.runner.logger ? { logger: options.product.runner.logger } : {}),
+  };
+  const structuralGuardTracker = new StructuralGuardTracker(
+    options.onStructuralStall ? { onStructuralStall: options.onStructuralStall } : {},
+  );
+  const contextStubStore =
+    options.contextStubStore ??
+    new ContextStubStore({
+      stateDir: path.join(
+        options.product.preparation.configBuilder.config().dataDir,
+        'v2',
+        'context-stubs',
+      ),
+      ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+    });
+  const toolAdmissionController =
+    options.toolAdmissionController ?? new ToolAdmissionController();
+  const admissionSessionKinds = new Map<string, SessionKind>();
+  const resolveAdmissionSessionKind = async (sessionId: string): Promise<SessionKind> => {
+    const cached = admissionSessionKinds.get(sessionId);
+    if (cached) return cached;
+    try {
+      const record = await options.sessions.repositories.sessions.get(sessionId);
+      const isSubagent =
+        record !== undefined &&
+        (record.sessionKind === 'task' ||
+          (record.sessionType === 'branch' &&
+            record.parentSessionId !== null &&
+            record.visibility === 'hidden' &&
+            record.purpose === 'task'));
+      const kind: SessionKind = isSubagent ? 'subagent' : 'main';
+      admissionSessionKinds.set(sessionId, kind);
+      return kind;
+    } catch {
+      return 'main';
+    }
+  };
   const contextStructurerManager = new ContextStructurerSessionManager({
     stateDir: path.join(
       options.product.preparation.configBuilder.config().dataDir,
@@ -837,11 +917,6 @@ export async function createLocalAgentHost<
     contextStructurerManager.clearPendingAdvisorRequest(sessionId),
   );
   if (options.onThinkerAdvisorBridgeReady) {
-    const bridgeFileApi = createFileApiRuntime({
-      db: options.db,
-      nowMs: options.nowMs ?? Date.now,
-      product: options.product.fileApi,
-    });
     const resolveSessionThinkerConfig = (sessionId: string, fallbackModelId: string) => {
       const saved = readDefaultThinkerFromDisk();
       const savedThinker = saved
@@ -877,7 +952,7 @@ export async function createLocalAgentHost<
       runCrystallizePlan: async (input) => {
         try {
           const config = resolveSessionThinkerConfig(input.sessionId, input.fallbackModel.id);
-          const llm = await resolveBridgeThinkerLlm(options, bridgeFileApi, {
+          const llm = await resolveBridgeThinkerLlm(auxModelDeps, {
             sessionId: input.sessionId,
             ...(config.helperModel ? { modelSpec: config.helperModel } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
@@ -935,17 +1010,12 @@ export async function createLocalAgentHost<
         ...(options.sessionAuxiliaryUsage
           ? {
               onCompactionUsage: ({ sessionId, model, usage }) => {
-                options.sessionAuxiliaryUsage?.record({
+                recordAssistantUsageToAuxLedger(options.sessionAuxiliaryUsage, {
                   sessionId,
                   source: 'compaction',
                   label: 'compaction',
                   model,
-                  inputTokens: usage.input ?? 0,
-                  outputTokens: usage.output ?? 0,
-                  cacheReadTokens: usage.cacheRead ?? 0,
-                  cacheWriteTokens: usage.cacheWrite ?? 0,
-                  ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
-                  costUsd: usage.cost?.total ?? 0,
+                  usage,
                 });
               },
             }
@@ -1004,7 +1074,17 @@ export async function createLocalAgentHost<
       unifiedCompaction,
     }),
     extensions: (runs) =>
-      createHostNormalExtensions(options, runs, toolOutputArtifacts, contextStructurerManager),
+      createHostNormalExtensions(
+        options,
+        runs,
+        toolOutputArtifacts,
+        contextStructurerManager,
+        contextStubStore,
+        toolAdmissionController,
+        resolveAdmissionSessionKind,
+        structuralGuardTracker,
+        auxModelDeps,
+      ),
     compaction: {
       compactionTriggerAt: () =>
         options.product.preparation.configBuilder.config().contextManagement?.compactionTriggerAt,
@@ -1017,6 +1097,10 @@ export async function createLocalAgentHost<
     pools: {
       disposeSession: async (sessionId) => {
         contextStructurerManager.clearSession(sessionId);
+        contextStubStore.clearSession(sessionId);
+        toolAdmissionController.clearSession(sessionId);
+        admissionSessionKinds.delete(sessionId);
+        structuralGuardTracker.clearSession(sessionId);
         await options.product.permission.mutations?.clearSession(sessionId);
       },
     },
@@ -1074,6 +1158,8 @@ export async function createLocalAgentHost<
     host: createHostBinding(
       options,
       toolOutputArtifacts,
+      contextStubStore,
+      fileApi,
       contextUsage,
       createHostCompactionBinding(
         options,
@@ -1180,6 +1266,7 @@ function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
       ? { resolveOwnerInputGeneration: options.resolveOwnerInputGeneration }
       : {}),
     ...(options.onTurnCommitted ? { onTurnCommitted: options.onTurnCommitted } : {}),
+    ...(options.activeTurnPrefixes ? { activeTurnPrefixes: options.activeTurnPrefixes } : {}),
     toolCatalog: {
       config: config().mcpToolSearch,
       env: process.env,
@@ -1216,6 +1303,8 @@ function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
 function createHostBinding<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
   toolOutputArtifacts: ToolOutputArtifactRepository,
+  contextStubStore: ContextStubStore,
+  fileApi: ReturnType<typeof createFileApiRuntime>,
   contextUsage: LocalAgentTurnRunnerOptions['contextUsage'],
   compaction: HostCompactionBinding,
 ): Omit<HostBinding<TAgent>, 'control'> {
@@ -1234,7 +1323,7 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
     input: options.product.inputPreparation,
     tools: {
       contribute: async (input) => ({
-        tools: await resolveHostToolSources(options, input),
+        tools: await resolveHostToolSources(options, input, contextStubStore),
         promptBlocks: desktopPromptBlocks,
       }),
       capabilities: createHostCapabilityRegistry(options.cliProductPolicy),
@@ -1269,12 +1358,19 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
       resolveLlmRetry: options.resolveLlmRetry,
       resolveTurnRequestControl: options.product.turnRequestControl,
       resolveTurnUsageRecorder: options.product.turnUsageRecorder,
+      isCacheBreakTelemetryEnabled: (sessionId) => {
+        const strategy = options.sessionContextStrategies?.get(sessionId);
+        if (
+          isStructuralGuardsEnabled(strategy) ||
+          strategy?.contextMode === 'tail' ||
+          isCacheBreakTelemetryEnvEnabled()
+        ) {
+          return true;
+        }
+        return undefined;
+      },
     },
-    fileApi: createFileApiRuntime({
-      db: options.db,
-      nowMs: options.nowMs,
-      product: options.product.fileApi,
-    }),
+    fileApi,
     hooks: createHostPluginHooks(options),
     backgroundTasks: {
       confirm: async (input) =>
@@ -1494,9 +1590,12 @@ function createHostPluginHooks<TAgent extends AgentExecutionSnapshot>(
 async function resolveHostToolSources<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
   input: HostToolSourceRequest,
+  contextStubStore: ContextStubStore,
 ): Promise<LocalTurnRawToolSources> {
   const session = await requireExecutionSession(options.sessions, input);
-  return options.product.toolSources.resolve({
+  const toolsDisabled = process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1';
+  const noBuiltinTools = noBuiltinToolsFromEnv(process.env);
+  const sources = await options.product.toolSources.resolve({
     session,
     turnId: input.turnId,
     resourceAgentName: input.resourceAgentName,
@@ -1506,8 +1605,8 @@ async function resolveHostToolSources<TAgent extends AgentExecutionSnapshot>(
       ? { expectedAgentInstanceId: input.expectedAgentInstanceId }
       : {}),
     ...(input.builtinCapabilities ? { builtinCapabilities: input.builtinCapabilities } : {}),
-    toolsDisabled: process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1',
-    noBuiltinTools: noBuiltinToolsFromEnv(process.env),
+    toolsDisabled,
+    noBuiltinTools,
     computerUseActive: input.computerUseActive,
     ...(input.agentMemoryEnabled === undefined
       ? {}
@@ -1517,6 +1616,29 @@ async function resolveHostToolSources<TAgent extends AgentExecutionSnapshot>(
       : { agentMemoryReadNames: input.agentMemoryReadNames }),
     ...optionalTurnCapabilitySources(input),
   });
+  const sessionStrategy = options.sessionContextStrategies?.get(session.sessionId);
+  if (
+    !toolsDisabled &&
+    !noBuiltinTools &&
+    sources.externalToolsOnly !== true &&
+    shouldRegisterExpandEvidenceTool(sessionStrategy)
+  ) {
+    const policy = options.sessionToolPolicy?.get(session.sessionId);
+    if (!policy || policy.allow.has(EXPAND_EVIDENCE_TOOL_NAME)) {
+      const nativeTools = appendExpandEvidenceToolIfEnabled(
+        sources.nativeTools,
+        contextStubStore,
+        sessionStrategy,
+      );
+      if (nativeTools !== sources.nativeTools) {
+        return {
+          ...sources,
+          nativeTools,
+        };
+      }
+    }
+  }
+  return sources;
 }
 
 /**
@@ -1528,6 +1650,11 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
   runs: HarnessActiveRuns<TAgent>,
   toolOutputArtifacts: ToolOutputArtifactRepository,
   contextStructurerManager: ContextStructurerSessionManager,
+  contextStubStore: ContextStubStore,
+  toolAdmissionController: ToolAdmissionController,
+  resolveAdmissionSessionKind: (sessionId: string) => Promise<SessionKind>,
+  structuralGuardTracker: StructuralGuardTracker,
+  auxModelDeps: AuxModelResolutionDeps<TAgent>,
 ): readonly AgentExtension[] {
   return mergeNormalExtensions(
     [
@@ -1536,7 +1663,20 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
         reportFailure: options.product.executor.reportFailure,
       }),
       createHostRunawayGuardExtension(options, runs),
-      createHostContextStructurerExtension(options, contextStructurerManager),
+      createHostToolOutputAdmissionExtension(
+        options,
+        auxModelDeps,
+        contextStubStore,
+        toolAdmissionController,
+        resolveAdmissionSessionKind,
+        contextStructurerManager,
+      ),
+      createStructuralGuardsExtension({
+        tracker: structuralGuardTracker,
+        getSessionStrategyOverride: (sessionId) =>
+          options.sessionContextStrategies?.get(sessionId),
+      }),
+      createHostContextStructurerExtension(options, contextStructurerManager, auxModelDeps),
       // Revision 11 F1: an empty assistant response after a successful tool
       // batch gets one bounded retry; a second empty response fails the turn
       // with `terminal_empty` instead of reporting a blank success.
@@ -1575,10 +1715,79 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
   );
 }
 
+function createHostToolOutputAdmissionExtension<TAgent extends AgentExecutionSnapshot>(
+  options: CreateLocalAgentHostOptions<TAgent>,
+  auxModelDeps: AuxModelResolutionDeps<TAgent>,
+  contextStubStore: ContextStubStore,
+  toolAdmissionController: ToolAdmissionController,
+  resolveAdmissionSessionKind: (sessionId: string) => Promise<SessionKind>,
+  contextStructurerManager: ContextStructurerSessionManager,
+): AgentExtension {
+  return createToolOutputAdmissionExtension({
+    store: contextStubStore,
+    controller: toolAdmissionController,
+    resolveSessionKind: resolveAdmissionSessionKind,
+    getSessionStrategyOverride: (sessionId) => options.sessionContextStrategies?.get(sessionId),
+    getStageFocusSnapshot: (sessionId) =>
+      formatStructurerStageFocus(contextStructurerManager.getCached(sessionId)),
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+    usageRecorder: (turn) => options.product.turnUsageRecorder?.(turn),
+    ...(options.sessionAuxiliaryUsage
+      ? {
+          onFilterUsage: (event) => {
+            recordAssistantUsageToAuxLedger(options.sessionAuxiliaryUsage, {
+              sessionId: event.sessionId,
+              source: 'advisor',
+              label: event.label,
+              model: event.model,
+              usage: event.usage,
+            });
+          },
+        }
+      : {}),
+    resolveFilterModel: (input) =>
+      resolveAuxModel(auxModelDeps, {
+        sessionId: input.sessionId,
+        turnId: `${input.turnId}:${INPUT_FILTER_REASON}`,
+        modelSpec: input.modelSpec,
+        effort: input.effort,
+        maximizeContextWindow: true,
+        includePayloadTransform: true,
+        signal: input.signal,
+        logContext: { reason: INPUT_FILTER_REASON },
+        errorMessage: `${INPUT_FILTER_REASON} failed to resolve model; failing open`,
+      }),
+  });
+}
+
 function createHostContextStructurerExtension<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
   sessionManager: ContextStructurerSessionManager,
+  auxModelDeps: AuxModelResolutionDeps<TAgent>,
 ): AgentExtension {
+  const resolveStructurerModel = async (
+    sessionId: string,
+    modelSpec: string,
+    purpose: 'context-structurer' | 'thinker-advisor',
+  ) => {
+    const resolved = await resolveAuxModel(auxModelDeps, {
+      sessionId,
+      turnId: `${sessionId}:${purpose}`,
+      modelSpec,
+      logContext: { purpose },
+      errorMessage:
+        purpose === 'thinker-advisor'
+          ? 'thinker-advisor failed to resolve model override; skipping review'
+          : 'context-structurer failed to resolve helper model override; falling back to main model',
+    });
+    if (!resolved) return undefined;
+    return {
+      model: resolved.model,
+      ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+      ...(resolved.headers ? { headers: resolved.headers } : {}),
+      ...(resolved.rawStreamFn ? { streamFn: resolved.rawStreamFn } : {}),
+    };
+  };
   return createContextStructurerExtension({
     sessionManager,
     getSavedThinkerConfig: () => {
@@ -1592,10 +1801,10 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
     },
     getSessionStrategyOverride: (sessionId) =>
       options.sessionContextStrategies?.get(sessionId),
-    resolveHelperModel: async ({ sessionId, modelSpec }) =>
-      resolveStructurerHelperModel(options, { sessionId, modelSpec, purpose: 'context-structurer' }),
-    resolveThinkerAdvisorModel: async ({ sessionId, modelSpec }) =>
-      resolveStructurerHelperModel(options, { sessionId, modelSpec, purpose: 'thinker-advisor' }),
+    resolveHelperModel: ({ sessionId, modelSpec }) =>
+      resolveStructurerModel(sessionId, modelSpec, 'context-structurer'),
+    resolveThinkerAdvisorModel: ({ sessionId, modelSpec }) =>
+      resolveStructurerModel(sessionId, modelSpec, 'thinker-advisor'),
     onActivityChange: (event) => {
       const timestamp = (options.nowMs ?? Date.now)();
       options.sessions.stream.write({
@@ -1684,155 +1893,44 @@ function createHostContextStructurerExtension<TAgent extends AgentExecutionSnaps
   });
 }
 
-async function resolveStructurerHelperModel<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-  input: {
-    readonly sessionId: string;
-    readonly modelSpec: string;
-    readonly purpose?: 'context-structurer' | 'thinker-advisor';
-  },
-): Promise<
-  | {
-      readonly model: Model<Api>;
-      readonly apiKey?: string;
-      readonly headers?: Record<string, string>;
-      readonly streamFn?: StreamFn;
-    }
-  | undefined
-> {
-  const purpose = input.purpose ?? 'context-structurer';
-  try {
-    const session = await options.sessions.sessions.execution.getExecutionSnapshot(input.sessionId);
-    if (!session) return undefined;
-    const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
-    if (!agent) return undefined;
-    const trimmed = input.modelSpec.trim();
-    const slashIdx = trimmed.indexOf('/');
-    const providerId = slashIdx > 0 ? trimmed.slice(0, slashIdx) : undefined;
-    const modelId = slashIdx > 0 ? trimmed.slice(slashIdx + 1) : trimmed;
-    const agentConfig = await options.preparation.buildAgentConfig({
-      session,
-      agent,
-      model: {
-        ...(providerId ? { provider_id: providerId } : {}),
-        model_id: modelId,
-        frozen: true,
-      },
-      isSessionFirstTurn: false,
-    });
-    const llm = await options.preparation.resolveModel({
-      sessionId: input.sessionId,
-      turnId: `${input.sessionId}:${purpose}`,
-      agentConfig,
-    });
-    return {
-      model: llm.model,
-      ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
-      ...(llm.headers ? { headers: llm.headers } : {}),
-      ...(llm.streamFn ? { streamFn: llm.streamFn } : {}),
-    };
-  } catch (error) {
-    options.product.runner.logger?.warn?.(
-      {
-        sessionId: input.sessionId,
-        modelSpec: input.modelSpec,
-        purpose,
-        error: describeError(error),
-      },
-      purpose === 'thinker-advisor'
-        ? 'thinker-advisor failed to resolve model override; skipping review'
-        : 'context-structurer failed to resolve helper model override; falling back to main model',
-    );
-    return undefined;
-  }
-}
-
 async function resolveBridgeThinkerLlm<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-  fileApi: ReturnType<typeof createFileApiRuntime>,
+  auxModelDeps: AuxModelResolutionDeps<TAgent>,
   input: {
     readonly sessionId: string;
     readonly modelSpec?: string;
     readonly signal?: AbortSignal;
   },
 ): Promise<StructurerLlmCallEnv | undefined> {
-  try {
-    const session = await options.sessions.sessions.execution.getExecutionSnapshot(input.sessionId);
-    if (!session) return undefined;
-    const agent = await readSessionAgentExecutionSnapshot(options.product.agents, session);
-    if (!agent) return undefined;
+  const toCallEnv = (resolved: NonNullable<Awaited<ReturnType<typeof resolveAuxModel>>>): StructurerLlmCallEnv => ({
+    model: resolved.model,
+    ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+    ...(resolved.headers ? { headers: resolved.headers } : {}),
+    streamFn: resolved.streamFn,
+    ...(resolved.onPayload ? { auxiliaryPayloadTransform: resolved.onPayload } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
 
-    const resolveWithSpec = async (modelSpec?: string): Promise<StructurerLlmCallEnv> => {
-      let modelOverride:
-        | { readonly provider_id?: string; readonly model_id: string; readonly frozen: true }
-        | undefined;
-      if (modelSpec && modelSpec.trim()) {
-        const trimmed = modelSpec.trim();
-        const slashIdx = trimmed.indexOf('/');
-        const providerId = slashIdx > 0 ? trimmed.slice(0, slashIdx) : undefined;
-        const modelId = slashIdx > 0 ? trimmed.slice(slashIdx + 1) : trimmed;
-        modelOverride = {
-          ...(providerId ? { provider_id: providerId } : {}),
-          model_id: modelId,
-          frozen: true,
-        };
-      }
-      const agentConfig = await options.preparation.buildAgentConfig({
-        session,
-        agent,
-        ...(modelOverride ? { model: modelOverride } : {}),
-        isSessionFirstTurn: false,
-      });
-      const llm = await options.preparation.resolveModel({
-        sessionId: input.sessionId,
-        turnId: `${input.sessionId}:context-structurer`,
-        agentConfig,
-      });
-      const auxiliaryPayloadTransform = buildLocalRequestPayloadTransform(
-        {
-          agentConfig: { ...agentConfig },
-          llm,
-          sessionId: input.sessionId,
-          signal: input.signal ?? new AbortController().signal,
-        },
-        { fileApi, ...(options.nowMs ? { nowMs: options.nowMs } : {}) },
-      );
-      return {
-        model: llm.model,
-        ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
-        ...(llm.headers ? { headers: llm.headers } : {}),
-        streamFn: composeStreamFn(llm),
-        auxiliaryPayloadTransform,
-        ...(input.signal ? { signal: input.signal } : {}),
-      };
-    };
-
-    if (input.modelSpec && input.modelSpec.trim()) {
-      try {
-        return await resolveWithSpec(input.modelSpec);
-      } catch (error) {
-        options.product.runner.logger?.warn?.(
-          {
-            sessionId: input.sessionId,
-            modelSpec: input.modelSpec,
-            error: describeError(error),
-          },
-          'context-structurer failed to resolve helper model for advisor bridge; falling back to worker model',
-        );
-      }
-    }
-    return await resolveWithSpec(undefined);
-  } catch (error) {
-    options.product.runner.logger?.warn?.(
-      {
-        sessionId: input.sessionId,
-        modelSpec: input.modelSpec,
-        error: describeError(error),
-      },
-      'context-structurer failed to resolve thinker model for advisor bridge',
-    );
-    return undefined;
+  if (input.modelSpec && input.modelSpec.trim()) {
+    const resolvedHelper = await resolveAuxModel(auxModelDeps, {
+      sessionId: input.sessionId,
+      turnId: `${input.sessionId}:context-structurer`,
+      modelSpec: input.modelSpec,
+      includePayloadTransform: true,
+      ...(input.signal ? { signal: input.signal } : {}),
+      errorMessage:
+        'context-structurer failed to resolve helper model for advisor bridge; falling back to worker model',
+    });
+    if (resolvedHelper) return toCallEnv(resolvedHelper);
   }
+
+  const resolvedDefault = await resolveAuxModel(auxModelDeps, {
+    sessionId: input.sessionId,
+    turnId: `${input.sessionId}:context-structurer`,
+    includePayloadTransform: true,
+    ...(input.signal ? { signal: input.signal } : {}),
+    errorMessage: 'context-structurer failed to resolve thinker model for advisor bridge',
+  });
+  return resolvedDefault ? toCallEnv(resolvedDefault) : undefined;
 }
 
 function createHostRunawayGuardExtension<TAgent extends AgentExecutionSnapshot>(

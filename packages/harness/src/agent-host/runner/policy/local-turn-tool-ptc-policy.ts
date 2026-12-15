@@ -50,6 +50,8 @@ export const PTC_DIRECT_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'code_review',
   // Forwards the whole conversation to another model; a program has nothing to pass it.
   'advisor',
+  // Opt-in context stub reader (`--context-stubs`); stays directly callable top-level.
+  'expand_evidence',
   'run_code',
   // Ends the Turn through ToolResult.terminate, which a run_code child cannot pass on.
   'wrap_up',

@@ -1,16 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import { TuiRuntimeAdapter } from "../../src/runtime/adapter.js";
-import { LIGHTWEIGHT_SESSION_PURPOSE, PermissionReply } from "@mavis/protocol/local";
+import {
+  CODER_SESSION_PURPOSE,
+  LIGHTWEIGHT_SESSION_PURPOSE,
+  MINI_SESSION_PURPOSE,
+  PermissionReply,
+} from "@mavis/protocol/local";
 
 describe("TuiRuntimeAdapter process-local facades", () => {
-  it("marks only newly created root Sessions as lightweight", async () => {
+  it.each([
+    ["lightweight", LIGHTWEIGHT_SESSION_PURPOSE],
+    ["mini", MINI_SESSION_PURPOSE],
+    ["coder", CODER_SESSION_PURPOSE],
+  ] as const)("marks only newly created root Sessions with %s purpose", async (contextMode, expectedPurpose) => {
     const createSession = vi.fn(async () => ({ sessionId: "created" }));
     const adapter = new TuiRuntimeAdapter(
       {
         listModels: vi.fn(async () => []),
         createSession,
       } as never,
-      { contextMode: "lightweight" },
+      { contextMode },
     );
 
     await adapter.createSession({ workspaceDir: "/workspace" });
@@ -23,7 +32,7 @@ describe("TuiRuntimeAdapter process-local facades", () => {
     expect(createSession).toHaveBeenNthCalledWith(1, {
       name: "mavis",
       workspaceDir: "/workspace",
-      purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+      purpose: expectedPurpose,
     });
     expect(createSession).toHaveBeenNthCalledWith(2, {
       name: "mavis",

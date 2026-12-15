@@ -99,6 +99,7 @@ import {
   type RuntimeApplications,
   type RuntimeSkillApplication,
 } from "./application/index.js";
+import { AdvisorCoordinationGuard } from "./application/session/advisor-coordination.js";
 import { createRuntimeQueueSelection } from "./application/session/runtime-queue-selection.js";
 import { createForkState } from "./application/session/conversation-fork-state.js";
 import {
@@ -250,6 +251,8 @@ import {
 import {
   AgentHostTurnCapabilityLifecycle,
   CliSunsetNotice,
+  ContextStubStore,
+  ToolAdmissionController,
   combineAgentEventObservers,
   composeTurnAdmissionPolicies,
   composeTurnSubmissionPreparations,
@@ -258,7 +261,9 @@ import {
   createSessionLLMRetryEventObserver,
   createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
+  isStructuralGuardsEnabled,
   type SessionPtcModeRegistry,
+  type StructuralStallEvent,
   type ThinkerAdvisorBridge,
   type ThinkerAdvisorRequestClearer,
   type ThinkerAdvisorRequestConsumer,
@@ -304,6 +309,7 @@ import {
 import { createSessionToolPolicyGuard } from "./application/agent/session-tool-policy-guard.js";
 import { resolvePromptSuggestionEnabled } from "@mavis/config";
 import { createLogger } from "@mavis/logging";
+import { ActiveTurnPrefixRegistry } from "@mavis/harness";
 
 const promptSuggestionLog = createLogger("mcode:prompt-suggestion");
 const servicesLog = createLogger("mcode:runtime");
@@ -363,6 +369,12 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
   /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
   readonly sessionAuxiliaryUsage: SessionAuxiliaryUsageRegistry;
+  /** Shared per-session anti-duplicate guard for Advisor consultations; cleared on session disposal. */
+  readonly advisorCoordinationGuard: AdvisorCoordinationGuard;
+  /** Shared immutable CAS store for admission-time tool-output stubs & warm-cache fork inheritance. */
+  readonly contextStubStore: ContextStubStore;
+  /** Shared per-session adaptive tool-output admission controller (fork-inherited & cleared on disposal). */
+  readonly toolAdmissionController: ToolAdmissionController;
   /** Binds Thinker's raw Worker stream reader for Advisor (`A4`) once AgentHost creates the manager. */
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
@@ -373,12 +385,16 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
   readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
+  /** Routes Upgrade 2a structural stall detections into the shared AdvisorCoordinationGuard. */
+  readonly onStructuralStall?: (event: StructuralStallEvent) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
    * CliService get/set, child/fork inheritance, and session deletion.
    */
   readonly sessionPtcModes: SessionPtcModeRegistry;
+  /** In-flight parent turn prefix registry for warm-cache `task(fork: true)` children. */
+  readonly activeTurnPrefixes: ActiveTurnPrefixRegistry;
   readonly canvas: CanvasService;
   /** Electron-only scheduled execution capability; absent on embedded CLI. */
   readonly cron?: CronService;
@@ -675,9 +691,16 @@ export async function createRuntimeServices(
   const thinkerAdvisorBridgeHolder: {
     bridge?: ThinkerAdvisorBridge;
   } = {};
+  const advisorCoordinationGuard = new AdvisorCoordinationGuard();
+  const contextStubStore = new ContextStubStore({
+    stateDir: path.join(options.dataDir, "v2", "context-stubs"),
+    nowMs,
+  });
+  const toolAdmissionController = new ToolAdmissionController();
   const sessionPtcModes = createSessionPtcModeRegistry({
     store: createSessionPtcModeFileStore(options.dataDir),
   });
+  const activeTurnPrefixes = new ActiveTurnPrefixRegistry();
   // W10: the durable orchestration composition (the ONE pi scheduler over the
   // gated SYSTEM storage + the goal/background/cron/roster bridges), with the
   // fail-closed session→conversation resolver minting one pi conversation per
@@ -779,6 +802,7 @@ export async function createRuntimeServices(
       clearPendingAdvisorRequest: (sessionId) =>
         thinkerAdvisorRequestHolder.clear?.(sessionId),
       getThinkerAdvisorBridge: () => thinkerAdvisorBridgeHolder.bridge,
+      advisorCoordinationGuard,
       sessionPtcModes,
       ...(durableHistory ? { durableHistory } : {}),
     });
@@ -833,6 +857,10 @@ export async function createRuntimeServices(
     sessionToolPolicy,
     sessionContextStrategies,
     sessionAuxiliaryUsage,
+    advisorCoordinationGuard,
+    contextStubStore,
+    toolAdmissionController,
+    activeTurnPrefixes,
     onThinkerRawStreamReady: (reader) => {
       thinkerRawStreamHolder.read = reader;
     },
@@ -844,6 +872,9 @@ export async function createRuntimeServices(
     },
     onThinkerAdvisorBridgeReady: (bridge) => {
       thinkerAdvisorBridgeHolder.bridge = bridge;
+    },
+    onStructuralStall: (event) => {
+      advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
     },
     sessionPtcModes,
     sessionPermissionTurnProbe,
@@ -1040,7 +1071,11 @@ export async function createRuntimeServices(
     onThinkerAdvisorBridgeReady: (bridge) => {
       thinkerAdvisorBridgeHolder.bridge = bridge;
     },
+    onStructuralStall: (event) => {
+      advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
+    },
     sessionPtcModes,
+    activeTurnPrefixes,
     canvas,
     cron: owners.cron?.service,
     ...(cronDelivery ? { cronDelivery } : {}),
@@ -1409,6 +1444,12 @@ interface RuntimeServiceOwnerInitializationInput
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
   /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
   readonly sessionAuxiliaryUsage: SessionAuxiliaryUsageRegistry;
+  /** Shared per-session anti-duplicate guard for Advisor consultations; cleared on session disposal. */
+  readonly advisorCoordinationGuard: AdvisorCoordinationGuard;
+  /** Shared immutable CAS store for admission-time tool-output stubs & warm-cache fork inheritance. */
+  readonly contextStubStore: ContextStubStore;
+  /** Shared per-session adaptive tool-output admission controller (fork-inherited & cleared on disposal). */
+  readonly toolAdmissionController: ToolAdmissionController;
   /** Binds Thinker's raw Worker stream reader for Advisor (`A4`) once AgentHost creates the manager. */
   readonly onThinkerRawStreamReady?: (
     reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
@@ -1419,12 +1460,16 @@ interface RuntimeServiceOwnerInitializationInput
   readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
   /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
   readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
+  /** Routes Upgrade 2a structural stall detections into the shared AdvisorCoordinationGuard. */
+  readonly onStructuralStall?: (event: StructuralStallEvent) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
    * ONE in-memory instance per runtime process, shared across turn PTC gates,
    * CliService get/set, child/fork inheritance, and session deletion.
    */
   readonly sessionPtcModes: SessionPtcModeRegistry;
+  /** In-flight parent turn prefix registry for warm-cache `task(fork: true)` children. */
+  readonly activeTurnPrefixes: ActiveTurnPrefixRegistry;
   /** Late-bound Turn probe feeding the registry's `turn_active` refusal. */
   readonly sessionPermissionTurnProbe: { read?: (sessionId: string) => boolean };
   readonly safety: ContentSafetyService;
@@ -1564,7 +1609,9 @@ async function initializeRuntimeTurnSystem(
   const recoverPartialStream =
     input.options.partialStreamRecoverySurface !== undefined
       ? input.options.partialStreamRecoverySurface
-      : input.options.runtimeOwnerKind === "electron";
+      : input.options.runtimeOwnerKind === "electron" ||
+        input.options.runtimeOwnerKind === "tui" ||
+        input.options.runtimeOwnerKind === "cli";
   const ptcScriptsEnabled = resolveBetaFeature(
     "ptcScripts",
     input.product.preparation.configBuilder.config().beta?.ptcScripts,
@@ -1676,6 +1723,7 @@ async function initializeRuntimeTurnSystem(
       // rollout policy in this build, so absent = on for TUI turns.
       const promptSuggestionService = createPromptSuggestionService({
         enabled: () => {
+          if (input.options.promptSuggestionSurface === false) return false;
           const config = input.product.preparation.configBuilder.config();
           return resolvePromptSuggestionEnabled(config.promptSuggestion?.enabled, undefined);
         },
@@ -1779,7 +1827,11 @@ async function initializeRuntimeTurnSystem(
         ...(input.onThinkerAdvisorBridgeReady
           ? { onThinkerAdvisorBridgeReady: input.onThinkerAdvisorBridgeReady }
           : {}),
+        ...(input.onStructuralStall ? { onStructuralStall: input.onStructuralStall } : {}),
         sessionPtcModes: input.sessionPtcModes,
+        contextStubStore: input.contextStubStore,
+        toolAdmissionController: input.toolAdmissionController,
+        activeTurnPrefixes: input.activeTurnPrefixes,
         ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession
           ? {
               listBackgroundTaskIds:
@@ -1787,12 +1839,18 @@ async function initializeRuntimeTurnSystem(
             }
           : {}),
         outputTokenCap: goalVerifierOutputTokenCap,
-        resolveLlmRetry: () => ({
-          observer: llmRetryObserver,
-          subscriptionQuota: input.options.subscriptionQuota,
-          networkRecovery,
-          ...(recoverPartialStream ? { recoverPartialStream: true } : {}),
-        }),
+        resolveLlmRetry: (turnInput) => {
+          const structuralGuards = isStructuralGuardsEnabled(
+            input.sessionContextStrategies?.get(turnInput.lease.sessionId),
+          );
+          return {
+            observer: llmRetryObserver,
+            subscriptionQuota: input.options.subscriptionQuota,
+            networkRecovery,
+            ...(recoverPartialStream ? { recoverPartialStream: true } : {}),
+            ...(structuralGuards ? { replyGuard: { zlibRepetitionBreaker: true } } : {}),
+          };
+        },
         compactionLlmRetry: { observer: llmRetryObserver },
         // Reactive subagents §1.7 (wave 3): the sequential executor's
         // yield-to-owner-input probe over the steering composition's native
@@ -1920,6 +1978,10 @@ async function initializeRuntimeTurnSystem(
         input.sessionContextStrategies.release(sessionId);
         input.sessionAuxiliaryUsage.release(sessionId);
         input.sessionPtcModes.release(sessionId);
+        input.activeTurnPrefixes.releaseChild(sessionId);
+        input.advisorCoordinationGuard.clearSession(sessionId);
+        input.contextStubStore.clearSession(sessionId);
+        input.toolAdmissionController.clearSession(sessionId);
         sessionCacheWarming.disposeSession(sessionId);
         const browserAdapter = input.options.browserUse?.adapter as
           | { disposeSession?(sessionId: string): Promise<unknown> }
@@ -2163,6 +2225,9 @@ async function initializeSessionApplications(
       sessionToolPolicy: input.sessionToolPolicy,
       sessionPtcModes: input.sessionPtcModes,
       sessionContextStrategies: input.sessionContextStrategies,
+      contextStubStore: input.contextStubStore,
+      toolAdmissionController: input.toolAdmissionController,
+      activeTurnPrefixes: input.activeTurnPrefixes,
       worktree: input.options.forkWorktree ?? unavailableForkWorktree,
       attachmentRegistration:
         input.options.compatibility.attachmentRegistration,

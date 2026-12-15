@@ -523,6 +523,8 @@ async function createLocalRuntimeHostV2Internal(
       // binds. V1-only hosts keep it unset (process mode everywhere).
       v1.apiHost.sessionPermissionModes = ownerRuntime.services.sessionPermissionModes;
       v1.apiHost.sessionPtcModes = ownerRuntime.services.sessionPtcModes;
+      const forkMutation = ownerRuntime.services.applications.session.conversationMutation;
+      v1.apiHost.forkTaskSession = async (input) => forkMutation.forkTaskSession(input);
     }
     const cliService = ownerRuntime
       ? createCliService({

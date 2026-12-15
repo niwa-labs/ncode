@@ -16230,29 +16230,33 @@ describe("interactive model argument contract", () => {
     expect(launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
   });
 
-  it("opts a new Session into lightweight mode without changing the standard contract", async () => {
-    const lightweight = program();
-    await lightweight.command.parseAsync(["hello", "--mode", "lightweight"], { from: "user" });
-    expect(lightweight.launch).toHaveBeenCalledWith({
-      initialPrompt: "hello",
-      contextMode: "lightweight",
-    });
+  it("opts a new Session into lightweight, mini, or coder mode without changing the standard contract", async () => {
+    for (const mode of ["lightweight", "mini", "coder"] as const) {
+      const parsed = program();
+      await parsed.command.parseAsync(["hello", "--mode", mode], { from: "user" });
+      expect(parsed.launch).toHaveBeenCalledWith({
+        initialPrompt: "hello",
+        contextMode: mode,
+      });
+    }
 
     const standard = program();
     await standard.command.parseAsync(["hello", "--mode", "standard"], { from: "user" });
     expect(standard.launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
   });
 
-  it("rejects lightweight mode for resumed or selected Sessions", async () => {
-    for (const args of [
-      ["--continue", "--mode", "lightweight"],
-      ["--session", "existing", "--mode", "lightweight"],
-    ]) {
-      const { command, launch } = program();
-      await expect(command.parseAsync(args, { from: "user" })).rejects.toThrow(
-        "requires a new Session",
-      );
-      expect(launch).not.toHaveBeenCalled();
+  it("rejects non-standard context modes for resumed or selected Sessions", async () => {
+    for (const mode of ["lightweight", "mini", "coder"] as const) {
+      for (const args of [
+        ["--continue", "--mode", mode],
+        ["--session", "existing", "--mode", mode],
+      ]) {
+        const { command, launch } = program();
+        await expect(command.parseAsync(args, { from: "user" })).rejects.toThrow(
+          "requires a new Session",
+        );
+        expect(launch).not.toHaveBeenCalled();
+      }
     }
   });
 

@@ -1,17 +1,33 @@
 import { ADVISOR_DEFAULT_COOLDOWN_STEPS } from '@mavis/shared/advisor-call';
 
 export const DEFAULT_ADVISOR_COOLDOWN_STEPS = ADVISOR_DEFAULT_COOLDOWN_STEPS;
+export const DEFAULT_ADVISOR_MAX_CALLS = 4;
+export const COMMIT_HORIZON_LADDER_MULTIPLIER = 1.6;
 
 export type AdvisorConsultationSource =
   | 'worker_tool'
   | 'proactive_review'
   | 'commit_gate'
-  | 'belief_ledger';
+  | 'belief_ledger'
+  | 'commit_horizon'
+  | 'structural_stall';
+
+export interface PendingStructuralStall {
+  readonly kind: 'repeat_notice' | 'repeat_blocked' | 'batch_repeat' | 'oscillation';
+  readonly toolName?: string;
+  readonly stepCount: number;
+  readonly repeatHits: number;
+  readonly steps: readonly number[];
+  readonly decisionKey: string;
+  readonly notice: string;
+}
 
 export interface AdvisorAcquireOptions {
   readonly cooldownSteps?: number;
   readonly currentEvidenceOrdinal?: number;
   readonly decisionKey?: string;
+  readonly maxCalls?: number;
+  readonly skipCoverageDedupe?: boolean;
 }
 
 export interface AdvisorCompletionFacts {
@@ -33,17 +49,21 @@ export type AdvisorAcquireResult =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: 'in_flight' | 'cooldown' | 'coverage_duplicate';
+      readonly reason: 'in_flight' | 'cooldown' | 'coverage_duplicate' | 'budget_exhausted';
       readonly stepsSinceLast?: number;
       readonly lastSource?: AdvisorConsultationSource;
       readonly lastEvidenceOrdinal?: number;
       readonly lastDecisionKey?: string;
       readonly cachedAdvice?: string;
       readonly lastVerdict?: string;
+      readonly totalCalls?: number;
+      readonly maxCalls?: number;
     };
 
 interface SessionAdvisorCoordinationState {
   stepCount: number;
+  repoMutationCount: number;
+  totalCountedConsultations: number;
   inFlight: boolean;
   inFlightSource?: AdvisorConsultationSource;
   lastConsultationStep?: number;
@@ -52,6 +72,9 @@ interface SessionAdvisorCoordinationState {
   lastDecisionKey?: string;
   lastAdviceText?: string;
   lastVerdict?: string;
+  readonly firedHorizonRungs: Set<number>;
+  maxFiredHorizonRung: number;
+  pendingStructuralStall?: PendingStructuralStall;
 }
 
 /**
@@ -75,6 +98,71 @@ export class AdvisorCoordinationGuard {
 
   getStepCount(sessionId: string): number {
     return this.sessions.get(sessionId)?.stepCount ?? 0;
+  }
+
+  /** Records one non-scratch repository mutation tool call in this session. */
+  recordRepoMutation(sessionId: string): number {
+    const state = this.ensureSession(sessionId);
+    state.repoMutationCount += 1;
+    return state.repoMutationCount;
+  }
+
+  getRepoMutationCount(sessionId: string): number {
+    return this.sessions.get(sessionId)?.repoMutationCount ?? 0;
+  }
+
+  getTotalConsultations(sessionId: string): number {
+    return this.sessions.get(sessionId)?.totalCountedConsultations ?? 0;
+  }
+
+  /**
+   * Computes the Commit-Horizon ladder rungs (`horizon`, `round(horizon * 1.6)`, ...)
+   * and returns the next unfired rung due when `repoMutationCount === 0` and `step >= rung`.
+   */
+  nextDueHorizonRung(
+    sessionId: string,
+    horizonSteps: number,
+    currentStepOverride?: number,
+  ): number | undefined {
+    if (!Number.isFinite(horizonSteps) || horizonSteps < 1) return undefined;
+    const state = this.ensureSession(sessionId);
+    if (state.repoMutationCount > 0) return undefined;
+    const currentStep = currentStepOverride ?? state.stepCount;
+    const base = Math.max(1, Math.floor(horizonSteps));
+    let rung = base;
+    for (let i = 0; i < 12; i += 1) {
+      if (rung > currentStep) return undefined;
+      if (rung > state.maxFiredHorizonRung && !state.firedHorizonRungs.has(rung)) {
+        return rung;
+      }
+      rung = Math.max(rung + 1, Math.round(rung * COMMIT_HORIZON_LADDER_MULTIPLIER));
+    }
+    return undefined;
+  }
+
+  markHorizonRungFired(sessionId: string, rung: number): void {
+    const state = this.ensureSession(sessionId);
+    state.firedHorizonRungs.add(rung);
+    if (rung > state.maxFiredHorizonRung) {
+      state.maxFiredHorizonRung = rung;
+    }
+  }
+
+  recordStructuralStall(sessionId: string, stall: PendingStructuralStall): void {
+    const state = this.ensureSession(sessionId);
+    state.pendingStructuralStall = stall;
+  }
+
+  peekStructuralStall(sessionId: string): PendingStructuralStall | undefined {
+    return this.sessions.get(sessionId)?.pendingStructuralStall;
+  }
+
+  consumeStructuralStall(sessionId: string): PendingStructuralStall | undefined {
+    const state = this.sessions.get(sessionId);
+    if (!state || !state.pendingStructuralStall) return undefined;
+    const stall = state.pendingStructuralStall;
+    state.pendingStructuralStall = undefined;
+    return stall;
   }
 
   getLastConsultationFacts(sessionId: string): AdvisorLastConsultationFacts | undefined {
@@ -119,8 +207,24 @@ export class AdvisorCoordinationGuard {
       };
     }
 
-    const { currentEvidenceOrdinal, decisionKey } = options;
     if (
+      options.maxCalls !== undefined &&
+      Number.isFinite(options.maxCalls) &&
+      options.maxCalls >= 1 &&
+      state.totalCountedConsultations >= Math.floor(options.maxCalls)
+    ) {
+      return {
+        allowed: false,
+        reason: 'budget_exhausted',
+        totalCalls: state.totalCountedConsultations,
+        maxCalls: Math.floor(options.maxCalls),
+        ...(state.lastConsultationSource ? { lastSource: state.lastConsultationSource } : {}),
+      };
+    }
+
+    const { currentEvidenceOrdinal, decisionKey, skipCoverageDedupe } = options;
+    if (
+      !skipCoverageDedupe &&
       state.lastEvidenceOrdinal !== undefined &&
       currentEvidenceOrdinal !== undefined &&
       currentEvidenceOrdinal <= state.lastEvidenceOrdinal &&
@@ -170,6 +274,7 @@ export class AdvisorCoordinationGuard {
     state.inFlight = false;
     state.inFlightSource = undefined;
     if (counted) {
+      state.totalCountedConsultations += 1;
       state.lastConsultationStep = state.stepCount;
       state.lastConsultationSource = source;
       if (facts?.evidenceOrdinal !== undefined) {
@@ -188,7 +293,14 @@ export class AdvisorCoordinationGuard {
   private ensureSession(sessionId: string): SessionAdvisorCoordinationState {
     let state = this.sessions.get(sessionId);
     if (!state) {
-      state = { stepCount: 0, inFlight: false };
+      state = {
+        stepCount: 0,
+        repoMutationCount: 0,
+        totalCountedConsultations: 0,
+        inFlight: false,
+        firedHorizonRungs: new Set(),
+        maxFiredHorizonRung: 0,
+      };
       this.sessions.set(sessionId, state);
     }
     return state;

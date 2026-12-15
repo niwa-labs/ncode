@@ -36,6 +36,7 @@ import type { TuiActiveRunFlow } from '../run/active-run-flow.js';
 import type { TuiChatController } from '../chat-controller.js';
 import type { TuiFeatureFlow } from './feature-flow.js';
 import type { TuiAdvisorFlow } from './advisor-flow.js';
+import type { TuiPresetFlow } from './preset-flow.js';
 import type { FeedbackFlow } from './feedback-flow.js';
 import type { TuiSessionMutationFlow } from './session-mutation-flow.js';
 import type { TuiInteractionFlow } from '../interaction/interaction-flow.js';
@@ -94,6 +95,7 @@ export interface TuiCommandFlowOptions {
   readonly activeRunFlow: TuiActiveRunFlow;
   readonly featureFlow: TuiFeatureFlow;
   readonly advisorFlow?: Pick<TuiAdvisorFlow, 'show'>;
+  readonly presetFlow?: Pick<TuiPresetFlow, 'show'>;
   readonly feedbackFlow: FeedbackFlow;
   readonly sessionMutationFlow: Pick<
     TuiSessionMutationFlow,
@@ -1752,6 +1754,13 @@ export class TuiCommandFlow {
           return;
         }
         await this.options.featureFlow.showAdvisorPicker(args);
+      },
+      preset: async ({ args }) => {
+        if (!this.options.presetFlow) {
+          this.options.append('Task presets are unavailable in this host.', 'warning');
+          return;
+        }
+        await this.options.presetFlow.show(args);
       },
       ptc: async ({ args }) => {
         const normalized = args.trim().toLowerCase();

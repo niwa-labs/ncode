@@ -128,6 +128,10 @@ describe('CLI argument mapping', () => {
     expect(() => ncode.resumeThread('mvs_1', { mode: 'lightweight' })).toThrow(
       NcodeInvocationError,
     );
+    expect(() => ncode.resumeThread('mvs_1', { mode: 'mini' })).toThrow(NcodeInvocationError);
+    expect(() => ncode.resumeThread('mvs_1', { mode: 'coder' })).toThrow(NcodeInvocationError);
+    expect(() => ncode.startThread({ mode: 'mini' })).not.toThrow();
+    expect(() => ncode.startThread({ mode: 'coder' })).not.toThrow();
     expect(() => ncode.resumeThread('  ')).toThrow(NcodeInvocationError);
     expect(() => ncode.startThread({ permission: 'ask' as unknown as 'smart' })).toThrow(
       NcodeInvocationError,

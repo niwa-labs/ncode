@@ -18,6 +18,7 @@ import { parseAdvisorOverride } from './model-selection.js';
 import type { TuiAdvisorSelection } from '../runtime/port.js';
 import {
   buildContextStrategyPayloadFromCli,
+  resolveCliTaskPreset,
   type RawContextStrategyCliOptions,
 } from '../cli/contract.js';
 import {
@@ -26,11 +27,12 @@ import {
   type SystemPromptOverrides,
 } from '../cli/system-prompt-options.js';
 import type { TuiExecFormat } from './output.js';
-import type {
-  ContextStrategyPreset,
-  McodeContextMode,
-  SessionContextStrategyPayload,
-  StageTrackingMode,
+import {
+  MCODE_CONTEXT_MODES,
+  type ContextStrategyPreset,
+  type McodeContextMode,
+  type SessionContextStrategyPayload,
+  type StageTrackingMode,
 } from '@mavis/protocol/local';
 
 export type TuiInputFormat = 'text' | 'json';
@@ -58,6 +60,7 @@ export interface RawTuiExecOptions
   inputFormat?: string;
   cwd?: string;
   file?: string[];
+  preset?: string;
   model?: string;
   effort?: string;
   mode?: string;
@@ -86,6 +89,7 @@ export interface ResolvedTuiExecInvocation {
   prompt: string;
   workspaceDir: string;
   attachments: TuiAttachment[];
+  preset?: string;
   model?: string;
   effort?: string;
   /** `--advisor`: written to the Run's Session before its first Turn, never to the default. */
@@ -162,12 +166,20 @@ export async function resolveTuiExecInvocation(
   if (options.session && options.continue) {
     throw invocationError('--session and --continue are mutually exclusive.');
   }
-  const contextMode = readEnum('--mode', options.mode ?? 'standard', [
-    'standard',
-    'lightweight',
-  ] as const);
-  if (contextMode === 'lightweight' && (options.session || options.continue)) {
-    throw invocationError('--mode lightweight requires a new Session.');
+  const resolvedPreset =
+    options.preset === undefined
+      ? undefined
+      : (() => {
+          try {
+            return resolveCliTaskPreset(options.preset);
+          } catch (error) {
+            throw invocationError(errorMessage(error), error);
+          }
+        })();
+  const effectiveMode = options.mode ?? resolvedPreset?.mode ?? 'standard';
+  const contextMode = readEnum('--mode', effectiveMode, MCODE_CONTEXT_MODES);
+  if (contextMode !== 'standard' && (options.session || options.continue)) {
+    throw invocationError(`--mode ${contextMode} requires a new Session.`);
   }
   const promptMode = readEnum('--prompt-mode', options.promptMode ?? 'tui', [
     'tui',
@@ -195,9 +207,26 @@ export async function resolveTuiExecInvocation(
     );
   }
   const permission: TuiPermissionPolicy = requestedPermission;
-  const effort = readEffortOption(options);
-  const advisor = options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
-  const contextStrategyPayload = readContextStrategyPayload(options);
+  const effectiveModel = options.model ?? resolvedPreset?.model;
+  const effort =
+    readEffortOption(options) ?? (options.model === undefined ? resolvedPreset?.effort : undefined);
+  const effectiveAdvisorRaw = options.advisor ?? resolvedPreset?.advisor;
+  const effectiveAdvisorEffort =
+    options.advisorEffort ??
+    (options.advisor === undefined ? resolvedPreset?.advisorEffort : undefined);
+  const parsedAdvisor =
+    effectiveAdvisorRaw === undefined ? undefined : parseAdvisorOverride(effectiveAdvisorRaw);
+  const advisor: TuiAdvisorSelection | undefined =
+    parsedAdvisor && parsedAdvisor.enabled && effectiveAdvisorEffort
+      ? { ...parsedAdvisor, thinking: { effort: effectiveAdvisorEffort } }
+      : parsedAdvisor;
+  const effectiveStrategyOptions: RawTuiExecOptions = {
+    ...options,
+    ...(effectiveAdvisorRaw !== undefined ? { advisor: effectiveAdvisorRaw } : {}),
+    ...(effectiveAdvisorEffort !== undefined ? { advisorEffort: effectiveAdvisorEffort } : {}),
+  };
+  const baseContextStrategyPayload = readContextStrategyPayload(effectiveStrategyOptions);
+  const effectivePtc = typeof options.ptc === 'boolean' ? options.ptc : resolvedPreset?.ptc;
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -226,6 +255,21 @@ export async function resolveTuiExecInvocation(
     options.maxSteps === undefined
       ? undefined
       : parsePositiveInteger(options.maxSteps, '--max-steps');
+  const needsStepBudgetInStrategy =
+    maxSteps !== undefined &&
+    Boolean(
+      baseContextStrategyPayload?.structuralGuards === true ||
+        baseContextStrategyPayload?.advisorMode === 'guarded' ||
+        baseContextStrategyPayload?.advisorMode === 'adaptive' ||
+        baseContextStrategyPayload?.advisorHorizonSteps !== undefined ||
+        (baseContextStrategyPayload?.structuralGuards !== false &&
+          process.env.NCODE_STRUCTURAL_GUARDS === '1') ||
+        process.env.NCODE_ADVISOR_HORIZON_STEPS !== undefined,
+    );
+  const contextStrategyPayload: SessionContextStrategyPayload | undefined =
+    needsStepBudgetInStrategy
+      ? { ...(baseContextStrategyPayload ?? {}), maxSteps }
+      : baseContextStrategyPayload;
   const configPath =
     options.config === undefined
       ? undefined
@@ -253,14 +297,17 @@ export async function resolveTuiExecInvocation(
     promptMode,
     workspaceDir,
     attachments,
-    ...(options.model?.trim() ? { model: options.model.trim() } : {}),
+    ...(resolvedPreset ? { preset: resolvedPreset.id } : {}),
+    ...(effectiveModel?.trim() ? { model: effectiveModel.trim() } : {}),
     ...(effort === undefined ? {} : { effort }),
     ...(advisor ? { advisor } : {}),
-    ...(contextMode === 'lightweight' ? { contextMode } : {}),
-    ...(options.contextMode ? { contextStrategy: options.contextMode } : {}),
-    ...(options.stages ? { stages: options.stages } : {}),
+    ...(contextMode !== 'standard' ? { contextMode } : {}),
+    ...(contextStrategyPayload?.contextMode
+      ? { contextStrategy: contextStrategyPayload.contextMode }
+      : {}),
+    ...(contextStrategyPayload?.stages ? { stages: contextStrategyPayload.stages } : {}),
     ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
-    ...(typeof options.ptc === 'boolean' ? { ptc: options.ptc } : {}),
+    ...(typeof effectivePtc === 'boolean' ? { ptc: effectivePtc } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
     continueSession: options.continue === true,
     ...(configPath ? { configPath } : {}),
@@ -307,7 +354,6 @@ async function resolveTuiExecReviewInvocation(
   }
   const effort = readEffortOption(options);
   const advisor = options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
-  const contextStrategyPayload = readContextStrategyPayload(options);
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);

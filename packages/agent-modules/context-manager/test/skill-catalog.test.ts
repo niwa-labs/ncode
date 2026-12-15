@@ -174,6 +174,43 @@ describe('skill-catalog logical-block splitting & greedy packing', () => {
       longProtectedDesc.trim(),
     );
   });
+
+  it('packs an oversized next block along delimiter-safe clauses when earlier blocks leave most of the budget unused', () => {
+    const lead = 'Full-stack backend architecture and frontend-backend integration guide.';
+    const longList =
+      'TRIGGER when: building a full-stack app, creating REST API with frontend, scaffolding backend service, building CRUD app, building real-time app, building chat app, Express + React, Next.js API, Node.js backend, Python backend, Go backend, designing service layers, implementing error handling, managing auth flows, handling file uploads, deploying containers, tuning connection pools, configuring CORS headers, setting up WebSockets, and monitoring latency metrics.';
+
+    const packed = packSkillCatalogDescriptionResult(`${lead} ${longList}`);
+
+    expect(packed.truncated).toBe(true);
+    expect(packed.description.startsWith(`${lead} TRIGGER when:`)).toBe(true);
+    expect(packed.description.endsWith('…')).toBe(true);
+    expect(Array.from(packed.description).length).toBeGreaterThan(350);
+    expect(Array.from(packed.description).length).toBeLessThanOrEqual(
+      SKILL_DESCRIPTION_MAX_CODE_POINTS,
+    );
+    expect(estimator.estimateTextTokens(packed.description)).toBeLessThanOrEqual(
+      SKILL_DESCRIPTION_MAX_TOKENS,
+    );
+  });
+
+  it('never splits inside backticks, brackets, or quotes when clause-packing an overflow block', () => {
+    const lead = 'Short summary sentence.';
+    const overflow =
+      'Covers `run_task(a, b, c)`, quoted phrase "alpha, beta, gamma", grouped items (one, two, three), and trailing clauses, extra details, additional scenarios, more examples, further options, final edge cases.';
+
+    const packed = packSkillCatalogDescriptionResult(`${lead} ${overflow}`, {
+      maxCodePoints: 135,
+      maxTokens: 128,
+    });
+
+    expect(packed.truncated).toBe(true);
+    expect(packed.description.endsWith('…')).toBe(true);
+    expect((packed.description.match(/`/g) ?? []).length % 2).toBe(0);
+    expect((packed.description.match(/"/g) ?? []).length % 2).toBe(0);
+    expect(packed.description).toContain('`run_task(a, b, c)`');
+    expect(packed.description).toContain('"alpha, beta, gamma"');
+  });
 });
 
 describe('skill-catalog title deduplication & sanitization', () => {
