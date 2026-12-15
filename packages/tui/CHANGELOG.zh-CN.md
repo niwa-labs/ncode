@@ -1,5 +1,12 @@
 # Ncode 更新日志
 
+## 0.5.1 · 2026-12-16
+
+- 修复 Full access（`bypassPermissions`）模式下访问 `~/.ssh/config`、`~/.ssh/known_hosts`、`~/.bashrc`、`.git/HEAD` 等非凭据配置路径时仍意外弹出确认框的问题（同时保持私钥、`.env`、`.git/config`、系统机密与运行时私有数据不可绕过），并恢复默认/自动模式下对这些路径的「始终允许」选项。
+- 优化权限确认界面与工具中止时的 `Ctrl+C` 体验：首次按 `Ctrl+C` 干净中止当前回合且直接进入二次 `Ctrl+C` 退出状态；被中止的普通工具及 PTC（`run_code`）子调用不再显示为红色失败或泄露原始 `<harness>` 中止标记，而是以柔和的中断状态呈现。
+- 将退出时 Token 用量汇总表中的 `Total` 列替换为独立的 `Cache` 列，清晰展示缓存命中 Token 数与命中率（无命中时显示 `0`）。
+- 基于 MCode 0.8.5（含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.0 · 2026-12-15
 
 - 破坏性变更：将任务路由统一为 **Modes（模式）**（`/mode`、`--mode <name>`、`config.yaml` 中的 `modes:`），并将系统提示词档位重命名为 **`--prompt full|core|mini`**（全面替换交互式 TUI、`ncode exec`、`ncode acp` 及 TypeScript / Python SDK 中的 `/preset`、`--preset`、`presets:` 与 `--mode standard|coder|mini`，不保留旧别名）。

@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.5.1 · 2026-12-16
+
+- Fix Full access (`bypassPermissions`) unexpectedly prompting for non-credential config paths such as `~/.ssh/config`, `~/.ssh/known_hosts`, `~/.bashrc`, and `.git/HEAD` (while keeping private keys, `.env`, `.git/config`, system secrets, and private runtime data bypass-immune), and restore "Always allow" for those paths in normal Ask/Auto modes.
+- Clean up `Ctrl+C` interruption on permission prompts and aborted tools: first `Ctrl+C` stops the active turn without answering and arms exit on the second `Ctrl+C`; aborted direct tools and PTC (`run_code`) children now render cleanly as muted interruptions instead of red failures leaking raw `<harness>` abort diagnostics.
+- Replace the `Total` column in the post-exit token usage table with a dedicated `Cache` column showing cached token counts and prompt-cache hit rate (including `0` when no cache hits occurred).
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.5.0 · 2026-12-15
 
 - Breaking: unify task routing around **Modes** (`/mode`, `--mode <name>`, `modes:` in `config.yaml`) and rename system-prompt tiers to **`--prompt full|core|mini`** (replacing `/preset`, `--preset`, `presets:`, and `--mode standard|coder|mini` across interactive TUI, `ncode exec`, `ncode acp`, and both TypeScript and Python SDKs with zero legacy aliases).
