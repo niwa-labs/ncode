@@ -694,6 +694,14 @@ describe("TuiFeatureFlow", () => {
       await harness.flow.showModelPicker("provider/model-b");
       const picker = harness.shown[0] as { handleInput(data: string): void };
       picker.handleInput("\r");
+      if (
+        active &&
+        history &&
+        (previous.providerId !== "provider" || previous.modelId !== "model-b")
+      ) {
+        // First Enter arms the mid-session KV-cache reset confirmation; second Enter confirms.
+        picker.handleInput("\r");
+      }
 
       await vi.waitFor(() => expect(harness.append).toHaveBeenCalled());
       const warnings = harness.append.mock.calls.filter(
@@ -701,9 +709,7 @@ describe("TuiFeatureFlow", () => {
       );
       expect(warnings).toHaveLength(warn ? 1 : 0);
       if (warn) {
-        expect(warnings[0]?.[0]).toContain(
-          "Switching models may prevent reuse of the existing prompt cache",
-        );
+        expect(warnings[0]?.[0]).toContain("invalidates the prompt KV cache");
         expect(harness.append.mock.calls[0]?.[0]).toContain("Model selected:");
       }
     },
@@ -731,6 +737,8 @@ describe("TuiFeatureFlow", () => {
     );
     await harness.flow.showModelPicker("model-b");
     const picker = harness.shown[0] as { handleInput(data: string): void };
+    picker.handleInput("\r");
+    // Second Enter confirms the armed mid-session KV-cache reset warning.
     picker.handleInput("\r");
     await vi.waitFor(() => expect(finishSelection).toBeTypeOf("function"));
     harness.switchSession("session-b");
@@ -1019,9 +1027,7 @@ describe("TuiFeatureFlow", () => {
       "Provider added: DeepSeek · custom_provider:deepseek/deepseek-chat.",
     );
     expect(harness.append).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "Switching models may prevent reuse of the existing prompt cache",
-      ),
+      expect.stringContaining("invalidates the prompt KV cache"),
       "warning",
     );
   });
@@ -1466,6 +1472,9 @@ describe("TuiFeatureFlow", () => {
     picker.handleInput("\u001b[D");
     expect(harness.runtime.selectModel).not.toHaveBeenCalled();
     picker.handleInput("\r");
+    // Changing thinking + context window mid-session arms KV-cache confirmation first.
+    expect(harness.runtime.selectModel).not.toHaveBeenCalled();
+    picker.handleInput("\r");
 
     await vi.waitFor(() =>
       expect(harness.runtime.selectModel).toHaveBeenCalledWith(
@@ -1483,7 +1492,7 @@ describe("TuiFeatureFlow", () => {
     );
     expect(
       harness.append.mock.calls.filter(([, kind]) => kind === "warning"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
   it("blocks deleting a custom provider in /provider while one of its models is active, and deletes otherwise", async () => {

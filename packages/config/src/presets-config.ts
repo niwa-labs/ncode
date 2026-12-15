@@ -22,6 +22,8 @@ export interface TaskPresetDefinition {
   readonly mode: McodeContextMode;
   readonly model: string;
   readonly effort?: TaskPresetEffort;
+  /** Preferred context window in tokens (e.g. `400_000` or `1_000_000`). */
+  readonly contextLimit?: number;
   /** `provider/model` or `'off'`. */
   readonly advisor: string;
   readonly advisorEffort?: TaskPresetEffort;
@@ -38,6 +40,7 @@ export interface TaskPresetOverride {
   readonly mode?: McodeContextMode;
   readonly model?: string;
   readonly effort?: TaskPresetEffort;
+  readonly contextLimit?: number;
   readonly advisor?: string;
   readonly advisorEffort?: TaskPresetEffort;
   readonly ptc?: boolean;
@@ -69,6 +72,7 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
     mode: 'standard',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
+    contextLimit: 1_000_000,
     advisor: 'minimax/MiniMax-M4',
     advisorEffort: 'max',
     ptc: false,
@@ -82,6 +86,7 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
     mode: 'coder',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
+    contextLimit: 1_000_000,
     advisor: 'minimax/MiniMax-M4',
     advisorEffort: 'max',
     ptc: false,
@@ -95,6 +100,7 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
     mode: 'coder',
     model: 'minimax/MiniMax-M4',
     effort: 'max',
+    contextLimit: 1_000_000,
     advisor: 'off',
     ptc: false,
     requiresMinimaxSubscription: true,
@@ -107,6 +113,7 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
     mode: 'mini',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
+    contextLimit: 1_000_000,
     advisor: 'off',
     ptc: false,
     requiresMinimaxSubscription: true,
@@ -115,10 +122,11 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
   {
     id: 'fast',
     label: 'Fast (routine + PTC)',
-    description: 'Quick edits, log triage & batch checks · low effort with scripted run_code batching',
+    description: 'Quick edits, log triage & batch checks · compact 400K window, low effort & run_code batching',
     mode: 'standard',
     model: 'minimax/DeepSeek-Flash',
     effort: 'low',
+    contextLimit: 400_000,
     advisor: 'off',
     ptc: true,
     requiresMinimaxSubscription: true,
@@ -158,6 +166,21 @@ function normalizePresetId(rawId: string): string {
 
 const RESERVED_PRESET_KEYS = new Set(['smartptcdefault', 'cachebreakconfirm', 'items']);
 
+function parseContextLimit(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase().replace(/_/g, '');
+  const match = /^(\d+(?:\.\d+)?)\s*(k|m)?$/u.exec(trimmed);
+  if (!match) return undefined;
+  const base = Number(match[1]);
+  if (!Number.isFinite(base) || base <= 0) return undefined;
+  const mult = match[2] === 'm' ? 1_000_000 : match[2] === 'k' ? 1_000 : 1;
+  const tokens = Math.round(base * mult);
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
+
 function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
   if (!isRecord(raw)) return undefined;
   const trimmedMode = typeof raw.mode === 'string' ? raw.mode.trim() : undefined;
@@ -165,6 +188,7 @@ function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
     trimmedMode && isMcodeContextMode(trimmedMode) ? trimmedMode : undefined;
   const model = parseModelRef(raw.model);
   const effort = parseEffort(raw.effort);
+  const contextLimit = parseContextLimit(raw.contextLimit ?? raw.contextWindow);
   const advisor = parseAdvisorRef(raw.advisor);
   const advisorEffort = parseEffort(raw.advisorEffort);
   const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : undefined;
@@ -181,6 +205,7 @@ function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
     mode === undefined &&
     model === undefined &&
     effort === undefined &&
+    contextLimit === undefined &&
     advisor === undefined &&
     advisorEffort === undefined &&
     ptc === undefined
@@ -194,6 +219,7 @@ function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
     ...(mode !== undefined ? { mode } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
+    ...(contextLimit !== undefined ? { contextLimit } : {}),
     ...(advisor !== undefined ? { advisor } : {}),
     ...(advisorEffort !== undefined ? { advisorEffort } : {}),
     ...(ptc !== undefined ? { ptc } : {}),
@@ -280,6 +306,11 @@ export function resolveAvailableTaskPresets(
         : builtin.effort !== undefined
           ? { effort: builtin.effort }
           : {}),
+      ...(override?.contextLimit !== undefined
+        ? { contextLimit: override.contextLimit }
+        : builtin.contextLimit !== undefined
+          ? { contextLimit: builtin.contextLimit }
+          : {}),
       advisor: mergedAdvisor,
       ...(mergedAdvisor === 'off'
         ? {}
@@ -309,6 +340,7 @@ export function resolveAvailableTaskPresets(
       mode: override.mode ?? 'standard',
       model: override.model,
       ...(override.effort ? { effort: override.effort } : {}),
+      ...(override.contextLimit !== undefined ? { contextLimit: override.contextLimit } : {}),
       advisor,
       ...(advisor !== 'off' && override.advisorEffort
         ? { advisorEffort: override.advisorEffort }

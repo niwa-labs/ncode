@@ -132,6 +132,7 @@ export interface LaunchTuiOptions {
   preset?: string;
   model?: string;
   effort?: string;
+  contextLimit?: number;
   /**
    * `--advisor`: provider/model or off for the startup Session only; the default is unchanged. A
    * model also turns the global advisor switch on when it is off.
@@ -1417,10 +1418,13 @@ async function prepareInitialTuiState(
   if (options.model !== undefined || options.advisor !== undefined) {
     const parsedModel =
       options.model === undefined ? undefined : parseHeadlessModelOverride(options.model.trim());
-    const model =
-      parsedModel && options.effort
-        ? { ...parsedModel, thinking: { effort: options.effort } }
-        : parsedModel;
+    const model = parsedModel
+      ? {
+          ...parsedModel,
+          ...(options.effort ? { thinking: { effort: options.effort } } : {}),
+          ...(options.contextLimit !== undefined ? { contextLimit: options.contextLimit } : {}),
+        }
+      : undefined;
     const parsedAdvisor =
       options.advisor === undefined ? undefined : parseAdvisorOverride(options.advisor);
     const advisorEffort = options.contextStrategyPayload?.advisorEffort;

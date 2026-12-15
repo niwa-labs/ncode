@@ -37,6 +37,8 @@ export interface HeadlessModelSelectionInput {
   readonly model?: string;
   /** Raw `--effort` value, already trimmed and rejected when blank. */
   readonly effort?: string;
+  /** Optional context window override (for example from `--preset`). */
+  readonly contextLimit?: number;
   readonly session: TuiSession;
   readonly runtime: HeadlessModelCatalogReader;
 }
@@ -104,7 +106,14 @@ export async function resolveHeadlessModelSelection(
    * so it is left intact rather than turned into a startup failure. `--effort`
    * is the explicit path that is checked and never downgraded.
    */
-  if (effort === undefined) return requested ? { ...requested } : undefined;
+  if (effort === undefined) {
+    return requested
+      ? {
+          ...requested,
+          ...(input.contextLimit !== undefined ? { contextLimit: input.contextLimit } : {}),
+        }
+      : undefined;
+  }
 
   const catalog = await readModelCatalog(input, effort);
   const base = requested ?? defaultModelReference(input.session, catalog);
@@ -149,6 +158,7 @@ export async function resolveHeadlessModelSelection(
     providerId: base.providerId,
     modelId: base.modelId,
     ...(base.variant === undefined ? {} : { variant: base.variant }),
+    ...(input.contextLimit !== undefined ? { contextLimit: input.contextLimit } : {}),
     thinking: { effort },
   };
 }

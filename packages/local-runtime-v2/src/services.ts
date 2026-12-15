@@ -1840,8 +1840,9 @@ async function initializeRuntimeTurnSystem(
           : {}),
         outputTokenCap: goalVerifierOutputTokenCap,
         resolveLlmRetry: (turnInput) => {
+          const sessionId = turnInput?.lease?.sessionId;
           const structuralGuards = isStructuralGuardsEnabled(
-            input.sessionContextStrategies?.get(turnInput.lease.sessionId),
+            sessionId ? input.sessionContextStrategies?.get(sessionId) : undefined,
           );
           return {
             observer: llmRetryObserver,

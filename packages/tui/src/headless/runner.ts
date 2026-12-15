@@ -91,6 +91,7 @@ export interface TuiExecInput {
   format?: TuiExecFormat;
   model?: string;
   effort?: string;
+  contextLimit?: number;
   advisor?: string | TuiAdvisorSelection;
   contextStrategy?: SessionContextStrategyPayload;
   sessionId?: string;
@@ -266,6 +267,7 @@ export async function runTuiExec(
     const model = await resolveHeadlessModelSelection({
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.contextLimit !== undefined ? { contextLimit: input.contextLimit } : {}),
       session,
       runtime: dependencies.runtime,
     });

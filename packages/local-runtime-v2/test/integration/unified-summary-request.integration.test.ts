@@ -245,9 +245,9 @@ describe("the cold summary request of the unified compaction", () => {
           usage: {
             input: 100,
             output: 10,
-            cacheRead: 159_990,
+            cacheRead: 185_000,
             cacheWrite: 0,
-            totalTokens: 160_100,
+            totalTokens: 185_110,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
         },

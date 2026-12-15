@@ -14,6 +14,7 @@ import {
   TuiPresetPicker,
   type PresetApplyTarget,
 } from '../../features/presets/picker.js';
+import { formatContextWindow } from '../../features/model/context-window.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
 export interface TuiPresetFlowOptions {
@@ -221,12 +222,14 @@ export class TuiPresetFlow {
         !shouldResetSession && !hasTurns ? activeSessionId : undefined,
       );
 
-      // 3. Apply worker model + effort (globally and to active session when applying in place).
+      // 3. Apply worker model + effort + context window (globally and to active session when applying in place).
+      const resolvedModelSelection: TuiModel = {
+        ...modelSelection,
+        ...(preset.contextLimit !== undefined ? { contextLimit: preset.contextLimit } : {}),
+        ...(preset.effort ? { thinking: { effort: preset.effort } } : {}),
+      };
       const modelSelected = await this.options.selectModel(
-        {
-          ...modelSelection,
-          ...(preset.effort ? { thinking: { effort: preset.effort } } : {}),
-        },
+        resolvedModelSelection,
         shouldResetSession ? undefined : activeSessionId,
       );
       if (!modelSelected) {
@@ -248,7 +251,7 @@ export class TuiPresetFlow {
         await this.options.startNewSession();
       }
       if (shouldResetSession || !activeSessionId) {
-        this.options.setPendingWelcomeModel?.(modelSelection, preset.effort);
+        this.options.setPendingWelcomeModel?.(resolvedModelSelection, preset.effort);
       }
 
       await this.options.refreshModelAndAdvisor(this.options.currentSessionId());
@@ -315,6 +318,15 @@ export class TuiPresetFlow {
     const currentEffort = this.options.currentEffort();
     if (preset.effort && currentEffort && currentEffort !== preset.effort) {
       reasons.push(`effort (${currentEffort} → ${preset.effort})`);
+    }
+    if (
+      preset.contextLimit !== undefined &&
+      currentModel?.contextLimit !== undefined &&
+      currentModel.contextLimit !== preset.contextLimit
+    ) {
+      reasons.push(
+        `context (${formatContextWindow(currentModel.contextLimit)} → ${formatContextWindow(preset.contextLimit)})`,
+      );
     }
     const currentMode = this.options.getContextMode?.() ?? 'standard';
     if (currentMode !== preset.mode) {

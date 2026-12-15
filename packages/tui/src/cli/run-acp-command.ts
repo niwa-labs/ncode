@@ -140,6 +140,9 @@ export async function runTuiAcpCommand(
             ...(acpLaunchOverrides.defaultEffort !== undefined
               ? { effort: acpLaunchOverrides.defaultEffort }
               : {}),
+            ...(acpLaunchOverrides.defaultContextLimit !== undefined
+              ? { contextLimit: acpLaunchOverrides.defaultContextLimit }
+              : {}),
           }
         : undefined;
     const hostInProcess =

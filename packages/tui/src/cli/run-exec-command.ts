@@ -208,6 +208,7 @@ export async function runTuiExecCommand(
         format: invocation.format,
         ...(invocation.model ? { model: invocation.model } : {}),
         ...(invocation.effort ? { effort: invocation.effort } : {}),
+        ...(invocation.contextLimit !== undefined ? { contextLimit: invocation.contextLimit } : {}),
         ...(invocation.advisor ? { advisor: invocation.advisor } : {}),
         ...(invocation.contextStrategyPayload
           ? { contextStrategy: invocation.contextStrategyPayload }

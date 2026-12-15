@@ -40,6 +40,7 @@ describe('CLI --preset flag parsing & routing', () => {
           preset: 'pr',
           model: 'minimax/DeepSeek-Flash',
           effort: 'high',
+          contextLimit: 1_000_000,
           advisor: 'minimax/MiniMax-M4',
           ptc: false,
           contextMode: undefined,
@@ -52,6 +53,7 @@ describe('CLI --preset flag parsing & routing', () => {
           preset: 'coder',
           model: 'minimax/DeepSeek-Flash',
           effort: 'high',
+          contextLimit: 1_000_000,
           advisor: 'minimax/MiniMax-M4',
           ptc: false,
           contextMode: 'coder',
@@ -64,6 +66,7 @@ describe('CLI --preset flag parsing & routing', () => {
           preset: 'deep',
           model: 'minimax/MiniMax-M4',
           effort: 'max',
+          contextLimit: 1_000_000,
           advisor: 'off',
           ptc: false,
           contextMode: 'coder',
@@ -76,6 +79,7 @@ describe('CLI --preset flag parsing & routing', () => {
           preset: 'explore',
           model: 'minimax/DeepSeek-Flash',
           effort: 'high',
+          contextLimit: 1_000_000,
           advisor: 'off',
           ptc: false,
           contextMode: 'mini',
@@ -88,6 +92,7 @@ describe('CLI --preset flag parsing & routing', () => {
           preset: 'fast',
           model: 'minimax/DeepSeek-Flash',
           effort: 'low',
+          contextLimit: 400_000,
           advisor: 'off',
           ptc: true,
           contextMode: undefined,
@@ -105,6 +110,7 @@ describe('CLI --preset flag parsing & routing', () => {
       expect(req?.preset).toBe(testCase.expected.preset);
       expect(req?.model).toBe(testCase.expected.model);
       expect(req?.effort).toBe(testCase.expected.effort);
+      expect(req?.contextLimit).toBe(testCase.expected.contextLimit);
       expect(req?.advisor).toBe(testCase.expected.advisor);
       expect(req?.ptc).toBe(testCase.expected.ptc);
       expect(req?.contextMode).toBe(testCase.expected.contextMode);
@@ -169,6 +175,7 @@ describe('CLI --preset flag parsing & routing', () => {
     expect(resolved.contextMode).toBe('coder');
     expect(resolved.model).toBe('minimax/DeepSeek-Flash');
     expect(resolved.effort).toBe('high');
+    expect(resolved.contextLimit).toBe(1_000_000);
     expect(resolved.advisor).toEqual({
       enabled: true,
       providerId: 'minimax',
@@ -219,6 +226,7 @@ describe('CLI --preset flag parsing & routing', () => {
       contextMode: 'coder',
       defaultModel: 'minimax/DeepSeek-Flash',
       defaultEffort: 'high',
+      defaultContextLimit: 1_000_000,
     });
 
     acpCall = undefined;
@@ -233,6 +241,7 @@ describe('CLI --preset flag parsing & routing', () => {
       contextMode: 'mini',
       defaultModel: 'minimax/DeepSeek-Flash',
       defaultEffort: 'high',
+      defaultContextLimit: 1_000_000,
     });
   });
 

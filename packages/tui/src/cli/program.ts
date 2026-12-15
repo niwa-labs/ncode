@@ -67,6 +67,7 @@ export interface AcpLaunchOverrides {
   readonly contextMode?: McodeContextMode;
   readonly defaultModel?: string;
   readonly defaultEffort?: string;
+  readonly defaultContextLimit?: number;
 }
 
 export interface CreateTuiProgramOptions {
@@ -325,6 +326,9 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
                 ...(effectiveContextMode !== undefined ? { contextMode: effectiveContextMode } : {}),
                 ...(resolvedPreset?.model ? { defaultModel: resolvedPreset.model } : {}),
                 ...(resolvedPreset?.effort ? { defaultEffort: resolvedPreset.effort } : {}),
+                ...(resolvedPreset?.contextLimit !== undefined
+                  ? { defaultContextLimit: resolvedPreset.contextLimit }
+                  : {}),
               }
             : undefined;
         if (acpLaunchOverrides !== undefined) {

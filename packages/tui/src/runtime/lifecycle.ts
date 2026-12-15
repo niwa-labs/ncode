@@ -141,7 +141,11 @@ export interface CreateTuiRuntimeOptions {
    */
   permissionModeScope?: 'profile' | 'process';
   contextMode?: McodeContextMode;
-  defaultModelOverride?: { readonly model: string; readonly effort?: string };
+  defaultModelOverride?: {
+    readonly model: string;
+    readonly effort?: string;
+    readonly contextLimit?: number;
+  };
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;

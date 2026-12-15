@@ -162,7 +162,11 @@ export interface TuiRuntimeAdapterOptions {
    */
   interactiveSurface?: boolean;
   contextMode?: McodeContextMode;
-  defaultModelOverride?: { readonly model: string; readonly effort?: string };
+  defaultModelOverride?: {
+    readonly model: string;
+    readonly effort?: string;
+    readonly contextLimit?: number;
+  };
   contextStrategy?: ContextStrategyPreset;
   stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
@@ -232,7 +236,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly dailyCheckin: TuiRuntimeAdapterOptions["dailyCheckin"];
   private contextMode: McodeContextMode;
   private readonly defaultModelOverride:
-    | { readonly model: string; readonly effort?: string }
+    | { readonly model: string; readonly effort?: string; readonly contextLimit?: number }
     | undefined;
   private readonly contextStrategy: ContextStrategyPreset | undefined;
   private readonly stages: StageTrackingMode | undefined;
@@ -417,6 +421,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         providerId: raw.slice(0, slash),
         modelId: raw.slice(slash + 1),
         effort: this.defaultModelOverride?.effort?.trim() || undefined,
+        contextLimit: this.defaultModelOverride?.contextLimit,
       };
     })();
     const defaultModel = explicitDefaultModel
@@ -436,6 +441,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       session = await this.sessionAccess.createSession(sessionInput, {
         providerId: explicitDefaultModel.providerId,
         modelId: explicitDefaultModel.modelId,
+        ...(explicitDefaultModel.contextLimit !== undefined
+          ? { contextLimit: explicitDefaultModel.contextLimit }
+          : {}),
         ...(explicitDefaultModel.effort
           ? { thinking: { effort: explicitDefaultModel.effort } }
           : {}),

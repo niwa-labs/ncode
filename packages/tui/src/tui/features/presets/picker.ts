@@ -4,6 +4,7 @@ import type { Component } from '../../rendering/component.js';
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from '../../rendering/text.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
+import { formatContextWindow } from '../model/context-window.js';
 import {
   questionnaireFrameContentWidth,
   renderQuestionnaireFrame,
@@ -234,12 +235,14 @@ export class TuiPresetPicker implements Component {
 export function formatPresetSpec(preset: TaskPresetDefinition): string {
   const shortModel = shortModelRef(preset.model);
   const eff = preset.effort ? ` ${preset.effort}` : '';
+  const ctx =
+    preset.contextLimit !== undefined ? ` (${formatContextWindow(preset.contextLimit)})` : '';
   const adv =
     preset.advisor && preset.advisor !== 'off'
       ? ` + adv ${shortModelRef(preset.advisor)}${preset.advisorEffort ? ` ${preset.advisorEffort}` : ''}`
       : ' solo';
   const ptc = preset.ptc ? 'PTC on' : 'PTC off';
-  return `${preset.mode} · ${shortModel}${eff}${adv} · ${ptc}`;
+  return `${preset.mode} · ${shortModel}${eff}${ctx}${adv} · ${ptc}`;
 }
 
 function shortModelRef(value: string): string {
@@ -302,7 +305,7 @@ function renderPresetRow(
   return { lines: [paint(line)], specTruncated };
 }
 
-/** Compact, colored one-line summary: mode · model + effort · advisor · PTC. */
+/** Compact, colored one-line summary: mode · model + effort · context · advisor · PTC. */
 function renderPresetRowSpec(preset: TaskPresetDefinition): string {
   const sep = chalk.hex(colors.dim)(' · ');
   const model = `${shortModelRef(preset.model)}${preset.effort ? ` ${preset.effort}` : ''}`;
@@ -310,6 +313,9 @@ function renderPresetRowSpec(preset: TaskPresetDefinition): string {
     chalk.hex(colors.orbit)(preset.mode),
     chalk.hex(colors.text)(model),
   ];
+  if (preset.contextLimit !== undefined) {
+    parts.push(chalk.hex(colors.muted)(formatContextWindow(preset.contextLimit)));
+  }
   if (preset.advisor && preset.advisor !== 'off') {
     const advisor = `${shortModelRef(preset.advisor)}${preset.advisorEffort ? ` ${preset.advisorEffort}` : ''}`;
     parts.push(chalk.hex(colors.muted)(`+ advisor ${advisor}`));
@@ -346,6 +352,13 @@ function renderPresetDetail(
     metaParts = [
       `${chalk.hex(colors.dim)('mode')} ${chalk.hex(colors.orbit)(preset.mode)}`,
       `${chalk.hex(colors.dim)('model')} ${chalk.hex(colors.text)(model)}`,
+      ...(preset.contextLimit !== undefined
+        ? [
+            `${chalk.hex(colors.dim)('context')} ${chalk.hex(colors.text)(
+              formatContextWindow(preset.contextLimit),
+            )}`,
+          ]
+        : []),
       `${chalk.hex(colors.dim)('advisor')} ${advisor}`,
       `${chalk.hex(colors.dim)('PTC')} ${
         preset.ptc ? chalk.hex(colors.success)('on') : chalk.hex(colors.muted)('off')

@@ -26,6 +26,8 @@ describe('TuiPresetPicker', () => {
     expect(rendered).toContain('Deep (M4 max solo)');
     expect(rendered).toContain('Explore (repo audit)');
     expect(rendered).toContain('Fast (routine + PTC)');
+    expect(rendered).toContain('1M');
+    expect(rendered).toContain('400K');
     // Only the focused preset expands its description below the list without duplicating the full route on wide screens.
     expect(rendered).toContain('Full tools, skills & MCP');
     expect(rendered).toContain('id pr · PTC off');
@@ -131,13 +133,13 @@ describe('TuiPresetPicker', () => {
 
   it('formats concise preset spec strings', () => {
     expect(formatPresetSpec(MINIMAX_BUILTIN_TASK_PRESETS[0]!)).toBe(
-      'standard · DeepSeek-Flash high + adv MiniMax-M4 max · PTC off',
+      'standard · DeepSeek-Flash high (1M) + adv MiniMax-M4 max · PTC off',
     );
     expect(formatPresetSpec(MINIMAX_BUILTIN_TASK_PRESETS[2]!)).toBe(
-      'coder · MiniMax-M4 max solo · PTC off',
+      'coder · MiniMax-M4 max (1M) solo · PTC off',
     );
     expect(formatPresetSpec(MINIMAX_BUILTIN_TASK_PRESETS[4]!)).toBe(
-      'standard · DeepSeek-Flash low solo · PTC on',
+      'standard · DeepSeek-Flash low (400K) solo · PTC on',
     );
   });
 });

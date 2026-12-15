@@ -816,16 +816,23 @@ describe('createContextStructurerExtension', () => {
     for (let i = 0; i < 100 && calls.length < 2; i += 1) {
       await new Promise((r) => setTimeout(r, 10));
     }
-    await new Promise((r) => setTimeout(r, 20));
-
     expect(calls[1]?.toolNames).toEqual(['update_stage_progress', 'emit_context_nested_graph']);
 
-    const d3 = await beforeLlm!({
+    let d3 = await beforeLlm!({
       ...baseInput,
       phase: 'iteration',
       messages: streamMsgs,
       canonicalMessages: streamMsgs,
     });
+    for (let i = 0; i < 40 && d3?.type !== 'appendMessage'; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+      d3 = await beforeLlm!({
+        ...baseInput,
+        phase: 'iteration',
+        messages: streamMsgs,
+        canonicalMessages: streamMsgs,
+      });
+    }
     expect(d3?.type).toBe('appendMessage');
     if (d3?.type === 'appendMessage') {
       expect(d3.message.customType).toBe('context_stage_guidance');

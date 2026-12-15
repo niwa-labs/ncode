@@ -92,6 +92,7 @@ export interface ResolvedTuiExecInvocation {
   preset?: string;
   model?: string;
   effort?: string;
+  contextLimit?: number;
   /** `--advisor`: written to the Run's Session before its first Turn, never to the default. */
   advisor?: TuiAdvisorSelection;
   contextMode?: McodeContextMode;
@@ -210,6 +211,7 @@ export async function resolveTuiExecInvocation(
   const effectiveModel = options.model ?? resolvedPreset?.model;
   const effort =
     readEffortOption(options) ?? (options.model === undefined ? resolvedPreset?.effort : undefined);
+  const contextLimit = options.model === undefined ? resolvedPreset?.contextLimit : undefined;
   const effectiveAdvisorRaw = options.advisor ?? resolvedPreset?.advisor;
   const effectiveAdvisorEffort =
     options.advisorEffort ??
@@ -300,6 +302,7 @@ export async function resolveTuiExecInvocation(
     ...(resolvedPreset ? { preset: resolvedPreset.id } : {}),
     ...(effectiveModel?.trim() ? { model: effectiveModel.trim() } : {}),
     ...(effort === undefined ? {} : { effort }),
+    ...(contextLimit === undefined ? {} : { contextLimit }),
     ...(advisor ? { advisor } : {}),
     ...(contextMode !== 'standard' ? { contextMode } : {}),
     ...(contextStrategyPayload?.contextMode

@@ -673,6 +673,7 @@ export interface TuiInteractiveLaunchRequest {
   readonly preset?: string;
   readonly model?: string;
   readonly effort?: string;
+  readonly contextLimit?: number;
   /** `--advisor`: provider/model or off for the startup Session only; the default is unchanged. */
   readonly advisor?: string;
   readonly sessionId?: string;
@@ -875,6 +876,8 @@ export function resolveInteractiveLaunchRequest(
     showSessionPicker,
     contextMode: requestedContextMode,
   });
+  const effectiveContextLimit =
+    commandOptions.model === undefined ? resolvedPreset?.contextLimit : undefined;
   const effectivePtc =
     typeof commandOptions.ptc === 'boolean' ? commandOptions.ptc : resolvedPreset?.ptc;
   return {
@@ -883,6 +886,7 @@ export function resolveInteractiveLaunchRequest(
     ...(resolvedPreset ? { preset: resolvedPreset.id } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(effectiveContextLimit !== undefined ? { contextLimit: effectiveContextLimit } : {}),
     ...(advisor ? { advisor } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(showSessionPicker ? { showSessionPicker: true } : {}),

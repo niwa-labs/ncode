@@ -15,6 +15,7 @@ describe('presets-config', () => {
       mode: 'standard',
       model: 'minimax/DeepSeek-Flash',
       effort: 'high',
+      contextLimit: 1_000_000,
       advisor: 'minimax/MiniMax-M4',
       advisorEffort: 'max',
       ptc: false,
@@ -23,6 +24,7 @@ describe('presets-config', () => {
       mode: 'coder',
       model: 'minimax/DeepSeek-Flash',
       effort: 'high',
+      contextLimit: 1_000_000,
       advisor: 'minimax/MiniMax-M4',
       advisorEffort: 'max',
       ptc: false,
@@ -31,6 +33,7 @@ describe('presets-config', () => {
       mode: 'coder',
       model: 'minimax/MiniMax-M4',
       effort: 'max',
+      contextLimit: 1_000_000,
       advisor: 'off',
       ptc: false,
     });
@@ -38,6 +41,7 @@ describe('presets-config', () => {
       mode: 'standard',
       model: 'minimax/DeepSeek-Flash',
       effort: 'low',
+      contextLimit: 400_000,
       advisor: 'off',
       ptc: true,
     });
@@ -45,6 +49,7 @@ describe('presets-config', () => {
       mode: 'mini',
       model: 'minimax/DeepSeek-Flash',
       effort: 'high',
+      contextLimit: 1_000_000,
       advisor: 'off',
       ptc: false,
     });
@@ -83,7 +88,7 @@ describe('presets-config', () => {
       smartPtcDefault: false,
       cacheBreakConfirm: false,
       fast: { enabled: false },
-      pr: { effort: 'medium', advisorEffort: 'medium', ptc: false },
+      pr: { effort: 'medium', contextLimit: '400k', advisorEffort: 'medium', ptc: false },
     });
     expect(parsed.smartPtcDefault).toBe(false);
     expect(parsed.cacheBreakConfirm).toBe(false);
@@ -92,6 +97,7 @@ describe('presets-config', () => {
     expect(findTaskPreset('PR', parsed, { minimaxSubscribed: true })).toMatchObject({
       id: 'pr',
       effort: 'medium',
+      contextLimit: 400_000,
       advisorEffort: 'medium',
     });
   });
