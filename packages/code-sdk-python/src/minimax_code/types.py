@@ -207,21 +207,21 @@ class ThreadOptions:
     thinker_effort: StrategyEffortLevel | None = None
     """Companion Thinker reasoning effort (``--thinker-effort``)."""
     thinker_advisor: str | None = None
-    """Optional advisor model reviewing companion Thinker plans and turn folds (``--thinker-advisor``): ``provider/model`` or ``off``."""
+    """Advisor model reviewing Thinker plans and folds (``--thinker-advisor``)."""
     thinker_advisor_effort: StrategyEffortLevel | None = None
     """Reasoning effort for the Thinker Advisor (``--thinker-advisor-effort``)."""
     advisor: str | None = None
     """Session advisor model (``--advisor``): ``provider/model`` or ``off``."""
     advisor_mode: AdvisorSessionMode | None = None
-    """Session advisor mode (``--advisor-mode``): ``off``, ``tool``, ``proactive``, ``guarded``, or ``adaptive``."""
+    """Session advisor mode (``--advisor-mode``): off/tool/proactive/guarded/adaptive."""
     advisor_effort: StrategyEffortLevel | None = None
     """Session advisor reasoning effort (``--advisor-effort``)."""
     advisor_source: AdvisorStreamSource | None = None
-    """Advisor stream source (``--advisor-source``): ``auto``, ``worker``, ``thinker_raw``, or ``evidence``."""
+    """Advisor stream source (``--advisor-source``): auto/worker/thinker_raw/evidence."""
     advisor_every_steps: int | None = None
     """Proactive advisor review interval in assistant steps (``--advisor-every-steps``, 1..1000)."""
     advisor_cooldown_steps: int | None = None
-    """Minimum worker steps between advisor consultations in guarded/adaptive modes (``--advisor-cooldown-steps``, 0..1000)."""
+    """Min worker steps between guarded/adaptive consultations (``--advisor-cooldown-steps``)."""
     system_prompt: str | None = None
     append_system_prompt: str | None = None
 

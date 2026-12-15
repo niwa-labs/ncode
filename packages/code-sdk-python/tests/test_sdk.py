@@ -476,7 +476,9 @@ async def test_sync_client_inside_running_loop_raises_once(fake_env: dict[str, s
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
-async def test_guarded_and_adaptive_advisor_modes_and_evidence_source(fake_env: dict[str, str]) -> None:
+async def test_guarded_and_adaptive_advisor_modes_and_evidence_source(
+    fake_env: dict[str, str],
+) -> None:
     client = MCode(MCodeOptions(env=fake_env))
     for mode in ("guarded", "adaptive"):
         thread = client.start_thread(

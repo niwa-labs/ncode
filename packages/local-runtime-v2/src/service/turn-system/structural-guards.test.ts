@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -265,16 +269,26 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
     expect(oscDecision.message?.content).toContain('A->B->A->B');
   });
 
-  it('recognizes edits inside symlinked macOS /tmp workspaces as repo mutations (not scratch)', () => {
-    const tracker = new StructuralGuardTracker();
-    tracker.recordAssistantStep('s-sym');
-    tracker.afterToolCall('s-sym', {
-      toolName: 'edit',
-      args: { path: '/tmp/ncode-symlink-workspace/src/add.mjs' },
-      result: { content: [{ type: 'text', text: 'updated' }] },
-      isError: false,
-      workspaceDir: '/private/tmp/ncode-symlink-workspace',
-    });
-    expect(tracker.getSessionSnapshot('s-sym').repoMutationCount).toBe(1);
+  it('recognizes edits inside symlinked workspaces as repo mutations (not scratch)', () => {
+    const base = mkdtempSync(join(tmpdir(), 'ncode-symlink-ws-'));
+    try {
+      const realWorkspace = join(base, 'real-workspace');
+      const linkWorkspace = join(base, 'link-workspace');
+      mkdirSync(realWorkspace, { recursive: true });
+      symlinkSync(realWorkspace, linkWorkspace, 'dir');
+
+      const tracker = new StructuralGuardTracker();
+      tracker.recordAssistantStep('s-sym');
+      tracker.afterToolCall('s-sym', {
+        toolName: 'edit',
+        args: { path: join(linkWorkspace, 'src', 'add.mjs') },
+        result: { content: [{ type: 'text', text: 'updated' }] },
+        isError: false,
+        workspaceDir: realWorkspace,
+      });
+      expect(tracker.getSessionSnapshot('s-sym').repoMutationCount).toBe(1);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

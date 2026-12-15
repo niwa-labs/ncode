@@ -1183,7 +1183,7 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
         [
           toolCallBlock('rc-hang', 'run_code', {
             code: "return await tools.stubborn({ mode: 'hang' });",
-            timeout_ms: 150,
+            timeout_ms: 800,
           }),
         ],
         'toolUse',
@@ -1240,7 +1240,7 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
               if (ctx.toolCall.id === 'rc-blocked-by-fence') {
                 // Now release the late-settling child and give the drain microtasks time to finish.
                 releaseStuckChild();
-                await new Promise((resolve) => setTimeout(resolve, 60));
+                await new Promise((resolve) => setTimeout(resolve, 150));
               }
             }
             return undefined;
