@@ -4,7 +4,7 @@
 
 **English** · [简体中文](README_ZH.md)
 
-[ACP & orchestration](#niwa-and-ncode) · [Quick start](#quick-start) · [Architecture](docs/architecture.md) · [Examples](docs/examples.md) · [Documentation](docs/README.md) · [Changelog](packages/tui/CHANGELOG.md)
+[Task routing & context](#task-routing-and-context) · [ACP & orchestration](#niwa-and-ncode) · [Quick start](#quick-start) · [Architecture](docs/architecture.md) · [Examples](docs/examples.md) · [Documentation](docs/README.md) · [Changelog](packages/tui/CHANGELOG.md)
 
 ![Compatibility: Node.js 22.19+, 24.2+, 25, and 26](docs/assets/node.svg) [![First-party default license: MIT](docs/assets/license.svg)](LICENSE-STATUS.md)
 
@@ -12,9 +12,20 @@
 
 Ncode is an independent fork of MiniMax Code that evolved into a self-contained runtime for long-running local sessions and multi-agent orchestration. It combines three layers of engineering:
 
-- **Strongest foundations from MiniMax Code:** sandboxed programmatic tool execution that batches multi-step operations outside the prompt window, **Bunny** coordinator mode for parallel worklines, `/advisor` second-opinion review, and layered local safety.
-- **Latest-generation Pi core:** a modern multi-provider model engine paired with unified durable turn execution, persistent event logs, and crash-resilient task scheduling.
-- **Ncode's own runtime and control-plane work:** a deeply extended ACP surface built for orchestrators like [Niwa](https://github.com/niwa-labs/niwa), stall-free background auto-compaction with selectable context compression strategies (while keeping full history browsable), a shared per-profile daemon with unified `--no-daemon` execution, strict multi-profile isolation, and multi-provider BYOK with multi-key rotation.
+- **Foundations from MiniMax Code:** sandboxed programmatic tool execution (`run_code`) for batching multi-step operations outside the prompt window, **Bunny** coordinator mode for parallel worklines, `/advisor` second-opinion review, and layered local safety.
+- **Latest-generation Pi core:** a multi-provider model engine paired with unified durable turn execution, persistent event logs, and crash-resilient task scheduling.
+- **Ncode's runtime and control-plane engineering:** advisor-backed task presets and right-sized context modes, explicit KV-cache hygiene with warm-cache subagents, stall-free compaction and bounded tool-output admission, a deeply extended ACP surface for orchestrators like [Niwa](https://github.com/niwa-labs/niwa), a shared per-profile daemon with unified `--no-daemon` execution, strict multi-profile isolation, and multi-provider BYOK with key rotation.
+
+<a id="task-routing-and-context"></a>
+
+## Task routing, context modes & KV-cache control
+
+Most coding agents push every job through the same heavyweight prompt, tool catalog, and model tier, silently invalidating prompt caches and bloating context as sessions grow. Ncode gives developers direct control over model routing, prompt surface, and long-session state:
+
+- **Advisor-backed routing & task presets (`/preset`, `--preset`, `/advisor`).** Pair a fast everyday worker with a heavyweight advisor (`tool`, `proactive`, `guarded`, or `adaptive` modes) for high-leverage second-opinion review at lower overall cost. Switch in one step via `/preset`, `Alt+P`, or `--preset` between full-featured work (`pr`), lean test-focused coding (`coder`), solo deep reasoning (`deep`), minimal-prompt exploration (`explore`), and low-effort scripted batching (`fast`)—or define custom presets for any provider under `presets:` in `config.yaml`.
+- **Right-sized context modes & smart PTC.** Match the system prompt and tool surface to the job: full tools, MCP servers, and Skills (`standard`), focused coding without MCP/Skills overhead (`coder`), ultra-minimal repository exploration (`mini`), or tool-free conversation (`lightweight`). Programmatic Tool Calling (`run_code`) stays active where multi-step batching helps and steps aside automatically when direct tool calls serve high-effort reasoning better (always overridable with `--ptc` / `--no-ptc`).
+- **KV-cache discipline & warm-cache subagents.** `/model` and `/preset` ask for explicit confirmation before mid-session switches that invalidate prompt KV cache (offering a clean-session vs. in-place choice on preset switches), deterministic wire serialization keeps prompt prefixes stable across turns, and forked subagents (`fork: true`) inherit the parent's exact prompt prefix so parallel investigations reuse a warm cache instead of cold-prefilling.
+- **Long-session compaction, compression & tool-output admission.** Stall-free background auto-compaction keeps verbatim head-and-tail user instructions ahead of summaries while leaving the full original transcript browsable on disk, backed by progressive overflow recovery. Opt into selectable compression strategies (`--context-mode raw|graph|fold|tail`), bounded tool-output admission with content-addressed stubs or semantic filtering (`--tool-output-mode raw|stub|filter`, `--context-preset guarded|distilled`), structural repeat/oscillation guards, and live visibility in the 4-tab `/context` inspector.
 
 <a id="niwa-and-ncode"></a>
 
@@ -27,24 +38,23 @@ Most coding agents expose only a thin prompt-and-stream wrapper over ACP. Ncode 
 - **Live mid-turn steering, full queue control, and side questions.** Clients can steer an in-flight turn immediately, manage the durable follow-up queue end to end (list, enqueue, update, delete, or promote a queued item into a live steer), and ask concurrent read-only side questions against live session context without polluting the main thread.
 - **Subagent delegation control and session goal lifecycle.** Hosts can inspect active and finished subagents, read delegated transcripts, send follow-up instructions to or stop running children, and create, update, or clear long-running session goals with live status notifications.
 - **Strict per-session tool ceilings and session-only MCP isolation.** A host can lock any session to an explicit allowlist of built-in tools—or disable built-in tools and ambient workspace/profile MCP servers altogether so the session can reach only client-supplied MCP servers. Tool ceilings persist across restarts, inherit on session fork, and can only ever shrink.
-- **Per-session model, reasoning, approvals, and questionnaires.** Configure model, reasoning effort, context compression strategy, plan/default mode, and permission policy independently per session; handle human-in-the-loop tool approvals (including *Always deny*); and drive two-way interactive questionnaires with structured responses.
+- **Per-session presets, model, reasoning, approvals, and questionnaires.** Launch ACP with `--preset` or `--mode`; configure model, reasoning effort, context compression strategy, plan/default mode, and permission policy independently per session; handle human-in-the-loop tool approvals (including *Always deny*); and drive two-way interactive questionnaires with structured responses.
 
 See the [architecture guide](docs/architecture.md) for ACP extension details and session-isolation modes.
 
-## Durable runtime, context & safety
+## Durable runtime, providers & safety
 
-- **Shared per-profile daemon with unified `--no-daemon` mode.** By default, one background daemon per profile owns active turns and subagents—close your terminal or detach a client and work keeps running until you reconnect. When scripts, wrappers, or CI jobs need an isolated single-process tree, `--no-daemon` executes on the exact same durable turn engine.
-- **Background auto-compaction without turn stalls.** Long sessions begin summarizing older turns in the background while you continue working, avoiding sudden mid-task compaction pauses while keeping the full original transcript stored and browsable. Selectable context compression strategies let tool-heavy sessions stay lean without discarding history.
+- **Shared per-profile daemon, `--no-daemon`, and unified stream recovery.** By default, one background daemon per profile owns active turns and subagents—close your terminal or detach a client and work keeps running until you reconnect. When scripts, wrappers, or CI jobs need an isolated single-process tree, `--no-daemon` executes on the exact same durable turn engine, with unified mid-stream error recovery across interactive TUI, `ncode exec`, `ncode acp`, and `ncoded`.
 - **Multi-provider BYOK, key rotation, and strict profiles.** Bring your own API keys for Anthropic, OpenAI, Google Gemini, MiniMax, or compatible self-hosted servers—with multi-key rotation and an optional `/advisor` model—or sign in with a managed account. Passing `--profile <name>` isolates credentials, sessions, daemon state, MCP servers, plugins, and skills completely on one machine.
-- **Interactive flow control and layered safety.** In the terminal, press `Enter` to steer an active turn, `Alt+Enter` to queue the next task, `Esc` to interrupt cleanly without losing completed tool outputs, or `/btw` for a concurrent side question; launch `ncode --bunny` to coordinate parallel worklines. Independent permission modes (`Ask`, `Auto`, `Full access`), filesystem sandboxing (`/sandbox`), and trash-routed recoverable deletes (`/delete-guard`) keep autonomous runs bounded by default.
+- **Interactive flow control and layered safety.** In the terminal, press `Enter` to steer an active turn, `Alt+Enter` to queue the next task, `Esc` to interrupt cleanly without losing completed tool outputs, `Alt+P` for task presets, or `/btw` for a concurrent side question; launch `ncode --bunny` to coordinate parallel worklines. Independent permission modes (`Ask`, `Auto`, `Full access`), filesystem sandboxing (`/sandbox`), and trash-routed recoverable deletes (`/delete-guard`) keep autonomous runs bounded by default.
 
 ## Four surfaces, one runtime
 
 | Surface | Best for |
 | --- | --- |
 | **ACP server (`ncode acp`)** | Orchestrators and host clients such as [Niwa](https://github.com/niwa-labs/niwa) needing history paging, strict tool ceilings, live steering, queue control, delegation visibility, and disconnect recovery. |
-| **Interactive terminal (`ncode`)** | Everyday coding with live diffs, plan mode (`Shift+Tab`), mid-turn steering (`Enter`), queuing (`Alt+Enter`), `/btw` side questions, `/advisor` reviews, `/skills`, and `--bunny` coordination. |
-| **Headless CLI (`ncode exec`)** | Shell automation and CI pipelines, local diff reviews (`ncode exec review`), and structured JSON event or schema-validated outputs. |
+| **Interactive terminal (`ncode`)** | Everyday coding with live diffs, `/preset` (`Alt+P`), `/context` inspection, plan mode (`Shift+Tab`), mid-turn steering (`Enter`), queuing (`Alt+Enter`), `/btw` side questions, `/advisor` reviews, `/skills`, and `--bunny` coordination. |
+| **Headless CLI (`ncode exec`)** | Shell automation and CI pipelines with `--preset` and `--mode`, local diff reviews (`ncode exec review`), and structured JSON event or schema-validated outputs. |
 | **[TypeScript SDK](packages/code-sdk/README.md)** | Embedding multi-turn headless sessions directly inside Node.js applications and services. |
 
 ## Quick start
@@ -78,10 +88,12 @@ You can also sign in to a managed account with `ncode login` (`--region global` 
 ### 3. Run
 
 ```bash
-ncode                                         # interactive terminal
+ncode                                         # interactive terminal (/preset or Alt+P for presets)
+ncode --preset coder                          # lean coding preset (fast worker + advisor)
+ncode --mode mini                             # minimal-prompt repo exploration & auditing
 ncode --continue                              # resume the latest session here
 ncode --bunny                                 # Bunny parallel coordinator mode
-ncode exec "Run tests and fix failures"       # headless run for scripts & CI
+ncode exec "Run tests and fix failures"       # headless run for scripts & CI (accepts --preset/--mode)
 ncode acp                                     # ACP server over stdio for Niwa & orchestrators
 ```
 
