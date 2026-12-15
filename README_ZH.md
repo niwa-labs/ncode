@@ -1,20 +1,20 @@
 # Ncode
 
-**Ncode** 是由 [Niwa Labs](https://github.com/niwa-labs) 打造的本地优先、持久运行的编程代理与深度扩展 **Agent Client Protocol (ACP)** 运行时——既面向日常交互式终端开发，也专为 [Niwa](https://github.com/niwa-labs/niwa) 等多代理编排器与宿主客户端构建。
+**Ncode** 是由 [Niwa Labs](https://github.com/niwa-labs) 打造的持久化、多模型编程代理 —— 面向日常深度终端开发、智能模型与顾问协作路由、显式 KV 缓存与上下文控制，以及基于深度扩展 **Agent Client Protocol (ACP)** 运行时的多代理编排。
 
 [English](README.md) · **简体中文**
 
-[任务路由与上下文](#task-routing-and-context) · [ACP 与编排控制](#niwa-and-ncode) · [快速开始](#快速开始) · [架构设计](docs/architecture.md) · [使用示例](docs/examples.md) · [文档目录](docs/README.md) · [更新日志](packages/tui/CHANGELOG.zh-CN.md)
+[任务路由与上下文](#task-routing-and-context) · [运行时与安全](#runtime-and-safety) · [ACP 与编排控制](#niwa-and-ncode) · [快速开始](#快速开始) · [架构设计](docs/architecture.md) · [使用示例](docs/examples.md) · [文档目录](docs/README.md) · [更新日志](packages/tui/CHANGELOG.zh-CN.md)
 
 ![Compatibility: Node.js 22.19+, 24.2+, 25, and 26](docs/assets/node.svg) [![First-party default license: MIT](docs/assets/license.svg)](LICENSE-STATUS.md)
 
 ## Ncode 是什么
 
-Ncode 起步于 MiniMax Code 的独立分支，并演进为面向长周期本地会话与多代理编排的自包含运行时。它汇聚了三层工程能力：
+Ncode 起步于 MiniMax Code 的独立分支，并演进为同时胜任日常终端开发与长周期多代理编排的自包含编程运行时。它构建在三层工程能力之上：
 
-- **源自 MiniMax Code 的坚实基础：** 在隔离沙盒中批处理多步操作的编程式工具执行（`run_code`）、统筹多条并行工作线的 **Bunny** 协调器模式、`/advisor` 顾问模型复核，以及默认开启的分层安全边界。
+- **Ncode 自研的路由、上下文与编排层：** 结合顾问模型的任务预设与按需裁剪的上下文模式、显式 KV 缓存保护与暖缓存分叉子代理、无回合卡顿的后台自动压缩与有界工具输出准入、按配置档共享且与 `--no-daemon` 引擎一致的后台守护进程、严格多配置档隔离、支持多 Key 轮询的多提供方 BYOK，以及面向 [Niwa](https://github.com/niwa-labs/niwa) 等编排器深度扩展的 ACP 控制平面。
 - **最新一代 Pi 核心：** 现代化的多模型提供方引擎，结合统一的持久化回合执行、事件日志与崩溃可恢复调度。
-- **Ncode 自研的运行时与控制平面：** 结合顾问模型的任务预设与按需裁剪的上下文模式、显式 KV 缓存保护与暖缓存子代理、无回合卡顿的后台自动压缩与有界工具输出准入、面向 [Niwa](https://github.com/niwa-labs/niwa) 等编排器深度扩展的 ACP 能力、按配置档共享且与 `--no-daemon` 引擎一致的本地守护进程、严格多配置档隔离，以及支持多 Key 轮询的多提供方 BYOK。
+- **源自 MiniMax Code 的坚实基础：** 在隔离沙盒中批处理多步操作的编程式工具执行（`run_code`）、统筹多条并行工作线的 **Bunny** 协调器模式、`/advisor` 顾问模型复核，以及默认开启的分层安全边界。
 
 <a id="task-routing-and-context"></a>
 
@@ -26,6 +26,14 @@ Ncode 起步于 MiniMax Code 的独立分支，并演进为面向长周期本地
 - **按需裁剪的上下文模式与智能 PTC。** 让系统提示词与工具面贴合当前任务：完整工具、MCP 服务器与 Skills（`standard`）、去掉 MCP/Skills 开销的专注编码模式（`coder`）、极简代码库探索审计模式（`mini`）或无工具纯对话（`lightweight`）。程序化工具调用（`run_code`）在适合多步批处理的场景保持开启，而在高推理强度直调工具表现更稳健时自动退让（随时可通过 `--ptc` / `--no-ptc` 显式覆盖）。
 - **KV 缓存纪律与暖缓存分叉子代理。** `/model` 与 `/preset` 在执行会破坏中途 KV 提示词缓存的切换前都会请求显式确认（切换预设时提供「开启干净新会话」与「原地应用」双选项）；确定性传输层 JSON 序列化保持跨回合前缀稳定；分叉子代理（`fork: true`）直接继承父会话完整提示词前缀，让并行调研复用暖缓存而非重新冷预填。
 - **长会话压缩、可选压缩策略与工具输出准入。** 无卡顿后台自动压缩会在摘要之前确定性保留首尾原始用户指令，同时将完整历史保留在磁盘随时可查，并配套渐进式上下文溢出恢复。可按需启用多种上下文压缩策略（`--context-mode raw|graph|fold|tail`）、基于内容寻址存根或语义过滤的有界工具输出准入（`--tool-output-mode raw|stub|filter`、`--context-preset guarded|distilled`）、重复/震荡调用防护，并通过四标签页 `/context` 面板实时观测预算占用。
+
+<a id="runtime-and-safety"></a>
+
+## 持久化运行时、提供方与安全
+
+- **按配置档共享的守护进程、`--no-daemon` 与统一断流恢复。** 默认情况下，每个配置档由独立的后台守护进程托管活跃回合与子代理任务——关闭终端或客户端断开后任务仍继续推进，重连即可恢复。当脚本、封装器或 CI 需要单进程隔离树时，`--no-daemon` 运行完全一致的持久化回合引擎，并在交互式 TUI、`ncode exec`、`ncode acp` 与 `ncoded` 之间统一流中错误重试与恢复。
+- **多提供方 BYOK、多 Key 轮询与严格配置档隔离。** 支持自带 API Key 接入 Anthropic、OpenAI、Google Gemini、MiniMax 或自托管兼容服务（支持多 Key 自动轮询与可选 `/advisor` 顾问模型），也支持登录托管账号。通过 `--profile <name>` 可在同一台机器上彻底隔离凭证、会话、守护进程状态、MCP 服务器、插件与 Skills。
+- **顺滑的回合中控制与分层安全。** 终端内按 `Enter` 实时干预当前回合、`Alt+Enter` 排入下一条任务、`Esc` 干净中断并保留已完成的工具输出、`Alt+P` 切换任务预设、`/btw` 发起并发旁路提问，或通过 `ncode --bunny` 启动并行工作线协调。独立的权限模式（`Ask`、`Auto`、`Full access`）、文件系统沙箱（`/sandbox`）以及路由至系统回收站的可恢复删除保护（`/delete-guard`）共同保障自主执行安全可控。
 
 <a id="niwa-and-ncode"></a>
 
@@ -42,19 +50,13 @@ Ncode 起步于 MiniMax Code 的独立分支，并演进为面向长周期本地
 
 ACP 扩展协议与会话隔离模式详见[架构指南](docs/architecture.md)。
 
-## 持久化运行时、提供方与安全
-
-- **按配置档共享的守护进程、`--no-daemon` 与统一断流恢复。** 默认情况下，每个配置档由独立的本地后台守护进程托管活跃回合与子代理任务——关闭终端或客户端断开后任务仍继续推进，重连即可恢复。当脚本、封装器或 CI 需要单进程隔离树时，`--no-daemon` 运行完全一致的持久化回合引擎，并在交互式 TUI、`ncode exec`、`ncode acp` 与 `ncoded` 之间统一流中错误重试与恢复。
-- **多提供方 BYOK、多 Key 轮询与严格配置档隔离。** 支持自带 API Key 接入 Anthropic、OpenAI、Google Gemini、MiniMax 或自托管兼容服务（支持多 Key 自动轮询与可选 `/advisor` 顾问模型），也支持登录托管账号。通过 `--profile <name>` 可在同一台机器上彻底隔离凭证、会话、守护进程状态、MCP 服务器、插件与 Skills。
-- **顺滑的回合中控制与分层安全。** 终端内按 `Enter` 实时干预当前回合、`Alt+Enter` 排入下一条任务、`Esc` 干净中断并保留已完成的工具输出、`Alt+P` 切换任务预设、`/btw` 发起并发旁路提问，或通过 `ncode --bunny` 启动并行工作线协调。独立的权限模式（`Ask`、`Auto`、`Full access`）、文件系统沙箱（`/sandbox`）以及路由至系统回收站的可恢复删除保护（`/delete-guard`）共同保障自主执行安全可控。
-
 ## 一个运行时，四种接入方式
 
 | 接入方式 | 适用场景 |
 | --- | --- |
-| **ACP 服务（`ncode acp`）** | 接入 [Niwa](https://github.com/niwa-labs/niwa) 等多代理编排器与宿主客户端，提供分页历史、严格工具上限、实时干预、队列控制、委派观测与断连恢复。 |
 | **交互式终端（`ncode`）** | 日常编码开发，提供实时 diff、`/preset`（`Alt+P`）、`/context` 实时视图、规划模式（`Shift+Tab`）、回合中干预（`Enter`）、排队（`Alt+Enter`）、`/btw` 旁路提问、`/advisor` 复核、`/skills` 与 `--bunny` 协调。 |
-| **无界面 CLI（`ncode exec`）** | 支持 `--preset` 与 `--mode` 的 Shell 自动化和 CI 流水线、本地变更审查（`ncode exec review`），以及结构化 JSON 事件流或 Schema 校验输出。 |
+| **无界面 CLI（`ncode exec`）** | 支持 `--preset` 与 `--mode` 的 Shell 自动化和 CI 流水线、变更审查（`ncode exec review`），以及结构化 JSON 事件流或 Schema 校验输出。 |
+| **ACP 服务（`ncode acp`）** | 接入 [Niwa](https://github.com/niwa-labs/niwa) 等多代理编排器与宿主客户端，提供分页历史、严格工具上限、实时干预、队列控制、委派观测与断连恢复。 |
 | **[TypeScript SDK](packages/code-sdk/README.md)** | 在 Node.js 应用与后端服务中直接以编程方式嵌入多轮无界面会话。 |
 
 ## 快速开始
