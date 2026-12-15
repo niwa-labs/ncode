@@ -138,17 +138,17 @@ describe('headless invocation', () => {
     expect(readStdin).not.toHaveBeenCalled();
   });
 
-  it('opts only new exec Sessions into non-standard context modes (lightweight, mini, coder)', async () => {
+  it('opts only new exec Sessions into non-full prompt tiers (lightweight, mini, core)', async () => {
     const cwd = await workspace();
     const readStdin = vi.fn(async () => 'ignored');
 
-    for (const mode of ['lightweight', 'mini', 'coder'] as const) {
+    for (const prompt of ['lightweight', 'mini', 'core'] as const) {
       await expect(
-        resolveTuiExecInvocation('hi', { cwd, mode }, readStdin),
-      ).resolves.toMatchObject({ contextMode: mode });
+        resolveTuiExecInvocation('hi', { cwd, prompt }, readStdin),
+      ).resolves.toMatchObject({ contextMode: prompt });
       for (const options of [
-        { cwd, mode, session: 'existing' },
-        { cwd, mode, continue: true },
+        { cwd, prompt, session: 'existing' },
+        { cwd, prompt, continue: true },
       ]) {
         await expect(resolveTuiExecInvocation('hi', options, readStdin)).rejects.toThrow(
           'requires a new Session',
@@ -156,7 +156,7 @@ describe('headless invocation', () => {
       }
     }
     await expect(
-      resolveTuiExecInvocation('hi', { cwd, mode: 'standard' }, readStdin),
+      resolveTuiExecInvocation('hi', { cwd, prompt: 'full' }, readStdin),
     ).resolves.not.toHaveProperty('contextMode');
   });
 

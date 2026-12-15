@@ -80,7 +80,7 @@ export class TuiChromeFlow {
       readonly selectedEffort?: () => string | undefined;
       readonly selectedAdvisor?: () => TuiAdvisor | undefined;
       readonly pendingContextMode?: () => McodeContextMode | undefined;
-      readonly activePreset?: () => string | undefined;
+      readonly activeMode?: () => string | undefined;
       readonly thinkerEnabled?: boolean;
       readonly selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
@@ -224,7 +224,7 @@ export class TuiChromeFlow {
       ...(this.options.pendingContextMode?.()
         ? { pendingContextMode: this.options.pendingContextMode() }
         : {}),
-      ...(this.options.activePreset?.() ? { activePreset: this.options.activePreset() } : {}),
+      ...(this.options.activeMode?.() ? { activeMode: this.options.activeMode() } : {}),
       ...(this.options.thinkerEnabled === true
         ? {
             thinkerEnabled: true,

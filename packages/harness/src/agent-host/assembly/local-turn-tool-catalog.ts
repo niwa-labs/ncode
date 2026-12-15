@@ -343,7 +343,7 @@ export interface BuildLocalTurnToolCatalogInput {
    * run_code names them as direct-only, like the catalog's own direct tools.
    */
   readonly appendedDirectToolNames?: readonly string[];
-  /** Non-standard root Session context mode (`lightweight`, `mini`, or `coder`). */
+  /** Non-full root Session context mode (`lightweight`, `mini`, or `core`). */
   readonly rootContextMode?: McodeContextMode;
 }
 
@@ -600,8 +600,8 @@ function restoreTurnSkillReceipts(
 export function buildLocalTurnToolCatalog(
   rawInput: BuildLocalTurnToolCatalogInput,
 ): LocalTurnToolCatalog {
-  const rootContextMode = rawInput.rootContextMode ?? 'standard';
-  const leanCodingMode = rootContextMode === 'mini' || rootContextMode === 'coder';
+  const rootContextMode = rawInput.rootContextMode ?? 'full';
+  const leanCodingMode = rootContextMode === 'mini' || rootContextMode === 'core';
   const input: BuildLocalTurnToolCatalogInput = leanCodingMode
     ? {
         ...rawInput,

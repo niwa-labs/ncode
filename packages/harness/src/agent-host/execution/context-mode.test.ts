@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RuntimeTool, ToolExecutionContext } from '@mavis/agent-core/tools';
 import type { AssemblyResult } from '@mavis/agent-runtime';
 import {
-  CODER_SESSION_PURPOSE,
+  CORE_SESSION_PURPOSE,
   LIGHTWEIGHT_SESSION_PURPOSE,
   MCODE_CONTEXT_MODES,
   MINI_SESSION_PURPOSE,
@@ -28,8 +28,8 @@ import type { LocalTurnExecutionInput } from '../runner/contracts.js';
 import type { LocalRuntimeTurnExecutorOptions, LocalRuntimeTurnRunnerInput } from './contracts.js';
 import { LocalRuntimeTurnExecutor } from './executor.js';
 import {
-  CODER_ALLOWED_TOOL_NAMES,
-  CODER_SYSTEM_PROMPT,
+  CORE_ALLOWED_TOOL_NAMES,
+  CORE_SYSTEM_PROMPT,
   LIGHTWEIGHT_SYSTEM_PROMPT,
   MINI_ALLOWED_TOOL_NAMES,
   MINI_SYSTEM_PROMPT,
@@ -37,7 +37,7 @@ import {
   resolveProviderContextMode,
   rootSessionContextMode,
 } from './prompt.js';
-import { readPtcChildTools } from './ptc/catalog.js';
+import { readPtcChildTools, registerPtcTurnReminder } from './ptc/catalog.js';
 
 const ADVISOR_GUIDANCE = '<advisor>\nCall advisor before substantive work.\n</advisor>';
 const SAMPLE_ADVISOR_BINDING = {
@@ -276,31 +276,31 @@ function makeExecutorOptions(
 }
 
 describe('mcode context modes contract', () => {
-  it('supports standard, coder, mini, and lightweight with exact immutable purposes', () => {
-    expect(MCODE_CONTEXT_MODES).toEqual(['standard', 'coder', 'mini', 'lightweight']);
-    expect(sessionPurposeForContextMode('standard')).toBeUndefined();
-    expect(sessionPurposeForContextMode('coder')).toBe(CODER_SESSION_PURPOSE);
+  it('supports full, core, mini, and lightweight with exact immutable purposes', () => {
+    expect(MCODE_CONTEXT_MODES).toEqual(['full', 'core', 'mini', 'lightweight']);
+    expect(sessionPurposeForContextMode('full')).toBeUndefined();
+    expect(sessionPurposeForContextMode('core')).toBe(CORE_SESSION_PURPOSE);
     expect(sessionPurposeForContextMode('mini')).toBe(MINI_SESSION_PURPOSE);
     expect(sessionPurposeForContextMode('lightweight')).toBe(LIGHTWEIGHT_SESSION_PURPOSE);
 
-    expect(contextModeFromSessionPurpose(undefined)).toBe('standard');
-    expect(contextModeFromSessionPurpose(CODER_SESSION_PURPOSE)).toBe('coder');
+    expect(contextModeFromSessionPurpose(undefined)).toBe('full');
+    expect(contextModeFromSessionPurpose(CORE_SESSION_PURPOSE)).toBe('core');
     expect(contextModeFromSessionPurpose(MINI_SESSION_PURPOSE)).toBe('mini');
     expect(contextModeFromSessionPurpose(LIGHTWEIGHT_SESSION_PURPOSE)).toBe('lightweight');
 
     for (const mixed of [
       'code-review:context-mode:mini',
-      'context-mode:coder:im',
+      'context-mode:core:im',
       ' context-mode:mini',
       'context-mode:lightweight:suffix',
     ]) {
-      expect(contextModeFromSessionPurpose(mixed)).toBe('standard');
-      expect(rootSessionContextMode(makeSession({ purpose: mixed }))).toBe('standard');
+      expect(contextModeFromSessionPurpose(mixed)).toBe('full');
+      expect(rootSessionContextMode(makeSession({ purpose: mixed }))).toBe('full');
     }
   });
 
-  it('does not propagate mini or coder mode to task or branch child Sessions', () => {
-    for (const purpose of [MINI_SESSION_PURPOSE, CODER_SESSION_PURPOSE]) {
+  it('does not propagate mini or core mode to task or branch child Sessions', () => {
+    for (const purpose of [MINI_SESSION_PURPOSE, CORE_SESSION_PURPOSE]) {
       expect(
         rootSessionContextMode(
           makeSession({
@@ -310,7 +310,7 @@ describe('mcode context modes contract', () => {
             parentSessionId: 'parent-1',
           }),
         ),
-      ).toBe('standard');
+      ).toBe('full');
       expect(
         rootSessionContextMode(
           makeSession({
@@ -319,13 +319,13 @@ describe('mcode context modes contract', () => {
             parentSessionId: 'parent-1',
           }),
         ),
-      ).toBe('standard');
+      ).toBe('full');
     }
   });
 
-  it('keeps compaction on the standard provider context for mini and coder Sessions', () => {
+  it('keeps compaction on the full provider context for mini and core Sessions', () => {
     const context = { systemPrompt: 'compaction system prompt', tools: [makeTool('read')] };
-    for (const purpose of [MINI_SESSION_PURPOSE, CODER_SESSION_PURPOSE]) {
+    for (const purpose of [MINI_SESSION_PURPOSE, CORE_SESSION_PURPOSE]) {
       expect(resolveProviderContextMode(makeSession({ purpose }), context, 'compaction')).toBe(
         context,
       );
@@ -333,7 +333,7 @@ describe('mcode context modes contract', () => {
   });
 });
 
-describe('mini and coder tool allowlists', () => {
+describe('mini and core tool allowlists', () => {
   it('filters mini strictly to core 6 tools plus active opt-ins and strips MCP/skills/subagents/planning', () => {
     const allTools = makeFullToolSuite();
 
@@ -377,14 +377,14 @@ describe('mini and coder tool allowlists', () => {
     expect(MINI_ALLOWED_TOOL_NAMES.has('save_run_code_script')).toBe(false);
   });
 
-  it('filters coder to core 6 + task_* + todowrite + ask_user + active opt-ins, stripping plan mode, MCP, skills, web, and plugins', () => {
+  it('filters core to base 6 + task_* + todowrite + ask_user + active opt-ins, stripping plan mode, MCP, skills, web, and plugins', () => {
     const allTools = makeFullToolSuite();
 
-    const plainCoder = filterToolsForContextMode('coder', allTools, {
+    const plainCore = filterToolsForContextMode('core', allTools, {
       advisorActive: false,
       ptcActive: false,
     });
-    expect(plainCoder.map((t) => t.def.name)).toEqual([
+    expect(plainCore.map((t) => t.def.name)).toEqual([
       'read',
       'write',
       'edit',
@@ -401,11 +401,11 @@ describe('mini and coder tool allowlists', () => {
       'expand_evidence',
     ]);
 
-    const optInCoder = filterToolsForContextMode('coder', allTools, {
+    const optInCore = filterToolsForContextMode('core', allTools, {
       advisorActive: true,
       ptcActive: true,
     });
-    expect(optInCoder.map((t) => t.def.name)).toEqual([
+    expect(optInCore.map((t) => t.def.name)).toEqual([
       'read',
       'write',
       'edit',
@@ -424,15 +424,15 @@ describe('mini and coder tool allowlists', () => {
       'run_code',
       'save_run_code_script',
     ]);
-    expect(CODER_ALLOWED_TOOL_NAMES.has('EnterPlanMode')).toBe(false);
-    expect(CODER_ALLOWED_TOOL_NAMES.has('ExitPlanMode')).toBe(false);
-    expect(CODER_ALLOWED_TOOL_NAMES.has('skill')).toBe(false);
-    expect(CODER_ALLOWED_TOOL_NAMES.has('web_search')).toBe(false);
-    expect(CODER_ALLOWED_TOOL_NAMES.has('web_fetch')).toBe(false);
+    expect(CORE_ALLOWED_TOOL_NAMES.has('EnterPlanMode')).toBe(false);
+    expect(CORE_ALLOWED_TOOL_NAMES.has('ExitPlanMode')).toBe(false);
+    expect(CORE_ALLOWED_TOOL_NAMES.has('skill')).toBe(false);
+    expect(CORE_ALLOWED_TOOL_NAMES.has('web_search')).toBe(false);
+    expect(CORE_ALLOWED_TOOL_NAMES.has('web_fetch')).toBe(false);
   });
 });
 
-describe('LocalRuntimeTurnExecutor mini and coder context modes', () => {
+describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
   it('enforces mini prompt, tool allowlist, canConsumeNativeTaskOutput=false, advisor guidance, --append-system-prompt, and zero bloat reminders', async () => {
     let captured: LocalRuntimeTurnRunnerInput | undefined;
     const memoryPrepare = vi.fn(async () => ({
@@ -663,7 +663,55 @@ describe('LocalRuntimeTurnExecutor mini and coder context modes', () => {
     );
   });
 
-  it('enforces coder prompt (with workspace AGENTS.md), coder tool allowlist (with todowrite & task_* but without plan mode/MCP/skills), and suppresses memory & skill notices', async () => {
+  it('keeps run_code and PTC reminder active in mini prompt tier when ptc_enabled is true (fast mode)', async () => {
+    let captured: LocalRuntimeTurnRunnerInput | undefined;
+    const executor = new LocalRuntimeTurnExecutor(
+      makeExecutorOptions(async (runInput) => {
+        captured = runInput;
+        await runInput.eventWriter.pushRuntime(terminalCompletedEvent());
+      }),
+    );
+
+    const ptcReminder = 'PTC is enabled for this turn. Use run_code with await tools.<name>(args).';
+    const runCodeTool = registerPtcTurnReminder(makeTool('run_code'), ptcReminder);
+
+    await executor.execute(
+      makeExecutionInput({
+        session: makeSession({
+          purpose: MINI_SESSION_PURPOSE,
+          toolCallMode: 'native',
+          workspaceDir: '/repo/fast-app',
+        }),
+        assembly: makeAssembly({
+          tools: [runCodeTool, makeTool('advisor'), makeTool('EnterPlanMode')],
+        }),
+        preparation: {
+          agentConfig: {
+            system_prompt: 'huge full prompt',
+            ptc_enabled: true,
+          },
+          llm: {
+            model: {
+              provider: 'minimax',
+              id: 'DeepSeek-Flash',
+              api: 'anthropic-messages',
+              contextWindow: 400_000,
+              maxTokens: 8_192,
+            } as never,
+          },
+        },
+      }),
+    );
+
+    expect(captured).toBeDefined();
+    expect(captured!.tools?.map((t) => t.def.name)).toEqual(['run_code']);
+    expect(captured!.systemPrompt).toContain(MINI_SYSTEM_PROMPT);
+    expect(captured!.systemPrompt).toContain('Working directory: /repo/fast-app');
+    expect(captured!.userMessage.text).toContain(ptcReminder);
+    expect(captured!.userMessage.text).toContain('Fix the bug');
+  });
+
+  it('enforces core prompt (with workspace AGENTS.md), core tool allowlist (with todowrite & task_* but without plan mode/MCP/skills), and suppresses memory & skill notices', async () => {
     let captured: LocalRuntimeTurnRunnerInput | undefined;
     const memoryPrepare = vi.fn(async () => ({
       beforeUserMessages: [{ role: 'user' as const, content: 'memory summary', timestamp: 1 }],
@@ -683,7 +731,7 @@ describe('LocalRuntimeTurnExecutor mini and coder context modes', () => {
 
     await executor.execute(
       makeExecutionInput({
-        session: makeSession({ purpose: CODER_SESSION_PURPOSE, workspaceDir: '/repo/coder-app' }),
+        session: makeSession({ purpose: CORE_SESSION_PURPOSE, workspaceDir: '/repo/core-app' }),
         assembly: makeAssembly({
           tools: [
             makeTool('read'),
@@ -750,15 +798,15 @@ describe('LocalRuntimeTurnExecutor mini and coder context modes', () => {
       'advisor',
       'expand_evidence',
     ]);
-    // task_output IS present in coder mode, so background bash promotion stays enabled.
+    // task_output IS present in core mode, so background bash promotion stays enabled.
     expect(captured!.toolContext).toMatchObject({
       allowBashAutoPromotion: true,
       canConsumeBackgroundBashOutput: true,
       canConsumeBackgroundTaskOutput: true,
     });
     expect(captured!.systemPrompt).toContain(ADVISOR_GUIDANCE);
-    expect(captured!.systemPrompt).toContain(CODER_SYSTEM_PROMPT);
-    expect(captured!.systemPrompt).toContain('Working directory: /repo/coder-app');
+    expect(captured!.systemPrompt).toContain(CORE_SYSTEM_PROMPT);
+    expect(captured!.systemPrompt).toContain('Working directory: /repo/core-app');
     expect(captured!.systemPrompt).toContain(
       '# Project Instructions\n\nAlways run pnpm test before finishing.',
     );
@@ -781,11 +829,11 @@ describe('LocalRuntimeTurnExecutor mini and coder context modes', () => {
   });
 });
 
-describe('assembly context, tool catalog, and input preparation in mini and coder modes', () => {
-  it('sets commitWindow=false, rootContextMode, and nextStepSessionEligible=false for mini, coder, and lightweight', () => {
+describe('assembly context, tool catalog, and input preparation in mini and core modes', () => {
+  it('sets commitWindow=false, rootContextMode, and nextStepSessionEligible=false for mini, core, and lightweight', () => {
     for (const [purpose, expectedMode] of [
       [MINI_SESSION_PURPOSE, 'mini'],
-      [CODER_SESSION_PURPOSE, 'coder'],
+      [CORE_SESSION_PURPOSE, 'core'],
       [LIGHTWEIGHT_SESSION_PURPOSE, 'lightweight'],
     ] as const) {
       const session = makeSession({ purpose });
@@ -909,9 +957,9 @@ describe('assembly context, tool catalog, and input preparation in mini and code
       'glob',
     ]);
 
-    const coderDirect = buildLocalTurnToolCatalog({
-      sessionId: 'sess-coder-direct',
-      rootContextMode: 'coder',
+    const coreDirect = buildLocalTurnToolCatalog({
+      sessionId: 'sess-core-direct',
+      rootContextMode: 'core',
       llmModel: { provider: 'minimax', id: 'MiniMax-M2.5', contextWindow: 128_000 },
       sources: {
         nativeTools,
@@ -922,7 +970,7 @@ describe('assembly context, tool catalog, and input preparation in mini and code
       },
       advisorBound: false,
     });
-    expect(coderDirect.tools.map((t) => t.def.name)).toEqual([
+    expect(coreDirect.tools.map((t) => t.def.name)).toEqual([
       'read',
       'write',
       'edit',
@@ -935,11 +983,11 @@ describe('assembly context, tool catalog, and input preparation in mini and code
       'ask_user',
       'expand_evidence',
     ]);
-    expect(coderDirect.userPromptPrefix).toBe('');
+    expect(coreDirect.userPromptPrefix).toBe('');
 
-    const coderPtc = buildLocalTurnToolCatalog({
-      sessionId: 'sess-coder-ptc',
-      rootContextMode: 'coder',
+    const corePtc = buildLocalTurnToolCatalog({
+      sessionId: 'sess-core-ptc',
+      rootContextMode: 'core',
       ptcEnabled: true,
       llmModel: { provider: 'minimax', id: 'MiniMax-M2.5', contextWindow: 128_000 },
       sources: {
@@ -951,14 +999,14 @@ describe('assembly context, tool catalog, and input preparation in mini and code
       },
       advisorBound: true,
     });
-    expect(coderPtc.tools.map((t) => t.def.name)).toEqual([
+    expect(corePtc.tools.map((t) => t.def.name)).toEqual([
       'run_code',
       'task',
       'ask_user',
       'advisor',
       'expand_evidence',
     ]);
-    expect(readPtcChildTools(coderPtc.tools)?.map((t) => t.def.name)).toEqual([
+    expect(readPtcChildTools(corePtc.tools)?.map((t) => t.def.name)).toEqual([
       'read',
       'write',
       'edit',
@@ -970,7 +1018,7 @@ describe('assembly context, tool catalog, and input preparation in mini and code
     ]);
   });
 
-  it('omits <agent-context> system reminders in mini and coder during input preparation', async () => {
+  it('omits <agent-context> system reminders in mini and core during input preparation', async () => {
     const buildSystem = vi.fn(async () => ({
       content: '<agent-context>bloated</agent-context>',
       staticContent: '<agent-context>static bloated</agent-context>',
@@ -1028,13 +1076,13 @@ describe('assembly context, tool catalog, and input preparation in mini and code
     expect(miniPrepared.staticReminderBlock).toBeUndefined();
     expect(miniPrepared.reminderBlocks).toEqual([]);
 
-    const coderPrepared = await preparer.prepare({
+    const corePrepared = await preparer.prepare({
       ...baseRequest,
-      session: makeSession({ purpose: CODER_SESSION_PURPOSE }),
+      session: makeSession({ purpose: CORE_SESSION_PURPOSE }),
     });
     expect(buildSystem).not.toHaveBeenCalled();
     expect(buildResumedTasks).toHaveBeenCalledOnce();
-    expect(coderPrepared.staticReminderBlock).toBeUndefined();
-    expect(coderPrepared.reminderBlocks.join('\n')).toContain('<background-task-resumed>');
+    expect(corePrepared.staticReminderBlock).toBeUndefined();
+    expect(corePrepared.reminderBlocks.join('\n')).toContain('<background-task-resumed>');
   });
 });

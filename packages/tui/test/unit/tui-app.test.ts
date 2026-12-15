@@ -15745,7 +15745,7 @@ describe("createTuiApp", () => {
       expect(restored.editor.getText()).toBe("");
       expect(restored.getSurface()).toBe("welcome");
       expect(restored.tui.render(80).join("\n")).toContain(
-        "Tips for getting started",
+        "Ncode by Niwa Labs",
       );
       await restored.stop();
     } finally {
@@ -16230,26 +16230,26 @@ describe("interactive model argument contract", () => {
     expect(launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
   });
 
-  it("opts a new Session into lightweight, mini, or coder mode without changing the standard contract", async () => {
-    for (const mode of ["lightweight", "mini", "coder"] as const) {
+  it("opts a new Session into lightweight, mini, or core prompt tier without changing the full contract", async () => {
+    for (const prompt of ["lightweight", "mini", "core"] as const) {
       const parsed = program();
-      await parsed.command.parseAsync(["hello", "--mode", mode], { from: "user" });
+      await parsed.command.parseAsync(["hello", "--prompt", prompt], { from: "user" });
       expect(parsed.launch).toHaveBeenCalledWith({
         initialPrompt: "hello",
-        contextMode: mode,
+        contextMode: prompt,
       });
     }
 
-    const standard = program();
-    await standard.command.parseAsync(["hello", "--mode", "standard"], { from: "user" });
-    expect(standard.launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
+    const full = program();
+    await full.command.parseAsync(["hello", "--prompt", "full"], { from: "user" });
+    expect(full.launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
   });
 
-  it("rejects non-standard context modes for resumed or selected Sessions", async () => {
-    for (const mode of ["lightweight", "mini", "coder"] as const) {
+  it("rejects non-full prompt tiers for resumed or selected Sessions", async () => {
+    for (const prompt of ["lightweight", "mini", "core"] as const) {
       for (const args of [
-        ["--continue", "--mode", mode],
-        ["--session", "existing", "--mode", mode],
+        ["--continue", "--prompt", prompt],
+        ["--session", "existing", "--prompt", prompt],
       ]) {
         const { command, launch } = program();
         await expect(command.parseAsync(args, { from: "user" })).rejects.toThrow(

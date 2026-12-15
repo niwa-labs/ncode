@@ -469,16 +469,16 @@ test('exec --context-preset, --tool-output-mode, and --structural-guards parity 
   );
 });
 
-test('exec --preset parity across daemon and --no-daemon', async (t) => {
+test('exec --mode parity across daemon and --no-daemon', async (t) => {
   await runInBothRoutes(
     t,
-    'exec-preset-parity',
+    'exec-mode-parity',
     {
       extraProviders: {
-        presetprov: {
-          name: 'PresetProvider',
+        modeprov: {
+          name: 'ModeProvider',
           models: {
-            'preset-model': {
+            'mode-model': {
               reasoning: true,
               thinking: { effortOptions: ['low', 'high'] },
               limit: { context: 65536, output: 4096 },
@@ -487,11 +487,11 @@ test('exec --preset parity across daemon and --no-daemon', async (t) => {
         },
       },
       config: {
-        presets: {
-          'custom-coder': {
-            label: 'Custom Coder',
-            mode: 'coder',
-            model: 'custom_provider:presetprov/preset-model',
+        modes: {
+          'custom-core': {
+            label: 'Custom Core',
+            prompt: 'core',
+            model: 'custom_provider:modeprov/mode-model',
             effort: 'high',
             advisor: 'off',
             ptc: false,
@@ -500,20 +500,20 @@ test('exec --preset parity across daemon and --no-daemon', async (t) => {
       },
     },
     async (route, world) => {
-      world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_PRESET' }));
+      world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_MODE' }));
       const before = chatRequests(world.server).length;
       const res = await runCli(world, [
         'exec',
-        '--preset',
-        'custom-coder',
-        'check preset parity',
+        '--mode',
+        'custom-core',
+        'check mode parity',
         '--max-steps',
         '1',
       ]);
-      assert.equal(res.code, 0, `${route} exec --preset failed: ${res.stderr}`);
+      assert.equal(res.code, 0, `${route} exec --mode failed: ${res.stderr}`);
       const req = chatRequests(world.server).slice(before).at(-1);
-      assert.ok(req, `${route}: expected LLM request under --preset`);
-      assert.equal(req.body.model, 'preset-model', `${route}: expected preset-model, got ${req.body.model}`);
+      assert.ok(req, `${route}: expected LLM request under --mode`);
+      assert.equal(req.body.model, 'mode-model', `${route}: expected mode-model, got ${req.body.model}`);
       const sysPrompt = normalizeIds(systemMessageOf(req), { sandboxRoots: [world.root] });
       return {
         code: res.code,

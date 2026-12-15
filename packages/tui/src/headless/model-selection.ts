@@ -37,7 +37,7 @@ export interface HeadlessModelSelectionInput {
   readonly model?: string;
   /** Raw `--effort` value, already trimmed and rejected when blank. */
   readonly effort?: string;
-  /** Optional context window override (for example from `--preset`). */
+  /** Optional context window override (for example from `--mode`). */
   readonly contextLimit?: number;
   readonly session: TuiSession;
   readonly runtime: HeadlessModelCatalogReader;

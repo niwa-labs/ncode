@@ -80,12 +80,12 @@ function createToolCatalogSource(options: ToolCatalogOptions): LocalTurnToolCata
   return {
     build: async (input, history) => {
       const contribution = await options.tools.contribute(toolSourceRequest(input));
-      const nonStandardContextMode =
-        input.rootContextMode !== undefined && input.rootContextMode !== 'standard';
+      const nonFullContextMode =
+        input.rootContextMode !== undefined && input.rootContextMode !== 'full';
       // Resolved before the catalog so a PTC Turn can name them: run_code answers
       // `tools.working_state` with "只能直接调用" instead of QuickJS's "not a
       // function", which is what a tool appended after the catalog used to get.
-      const memoryTools = nonStandardContextMode ? [] : coordinatorMemoryTools(options, input);
+      const memoryTools = nonFullContextMode ? [] : coordinatorMemoryTools(options, input);
       const built = buildLocalTurnToolCatalog({
         sessionId: input.sessionId,
         turnId: input.turnId,
@@ -121,8 +121,8 @@ function createToolCatalogSource(options: ToolCatalogOptions): LocalTurnToolCata
       };
       // Rendered into the first user message, which history then keeps; a trusted
       // coordinator re-injects once its namespace receipts are gone.
-      // Non-standard root context modes (mini, coder, lightweight) omit Skills entirely.
-      const preload = nonStandardContextMode
+      // Non-full root prompt tiers (mini, core, lightweight) omit Skills entirely.
+      const preload = nonFullContextMode
         ? undefined
         : await renderTurnSkillPreload({
             input,

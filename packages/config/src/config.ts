@@ -87,10 +87,10 @@ import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 import { parseTuiConfig, type TuiConfig } from "./tui-config.js";
 import {
-  parseTaskPresetsConfig,
-  TASK_PRESETS_CONFIG_DEFAULTS,
-  type TaskPresetsConfig,
-} from "./presets-config.js";
+  parseTaskModesConfig,
+  TASK_MODES_CONFIG_DEFAULTS,
+  type TaskModesConfig,
+} from "./modes-config.js";
 import {
   CUSTOM_PROVIDER_ID_PREFIX,
   MANAGED_MINIMAX_PROVIDER_ID,
@@ -203,18 +203,19 @@ export {
 } from "./advisor-switch.js";
 export type { TuiConfig, TuiCustomStatusLineConfig } from "./tui-config.js";
 export {
-  findTaskPreset,
-  MINIMAX_BUILTIN_TASK_PRESETS,
-  parseTaskPresetsConfig,
-  resolveAvailableTaskPresets,
+  findTaskMode,
+  MINIMAX_BUILTIN_TASK_MODES,
+  parseTaskModesConfig,
+  resolveAvailableTaskModes,
   shouldSuppressDefaultPtcForModel,
-  TASK_PRESETS_CONFIG_DEFAULTS,
-  type ResolveTaskPresetsOptions,
-  type TaskPresetDefinition,
-  type TaskPresetEffort,
-  type TaskPresetOverride,
-  type TaskPresetsConfig,
-} from "./presets-config.js";
+  TASK_MODES_CONFIG_DEFAULTS,
+  type ResolveTaskModesOptions,
+  type TaskModeDefinition,
+  type TaskModeEffort,
+  type TaskModeOverride,
+  type TaskModePromptTier,
+  type TaskModesConfig,
+} from "./modes-config.js";
 export type { StorageRetentionConfig } from "./storage-retention-config.js";
 
 /** Set to `true` by esbuild during `pnpm build:npm`; undefined in dev (tsx). */
@@ -1193,8 +1194,8 @@ export interface Config extends WorktreeConfig, PtcConfigFields, AdvisorConfigFi
   browser: BrowserConfig;
   /** TUI presentation options, such as the status line item order. */
   tui: TuiConfig;
-  /** Task-routing presets, smart PTC defaults, and cache-break confirmation settings. */
-  presets: TaskPresetsConfig;
+  /** Task modes, smart PTC defaults, and cache-break confirmation settings. */
+  modes: TaskModesConfig;
   /** Anonymous TUI business telemetry. */
   telemetry: TelemetryConfig;
   /** Legacy OpenCode framework adapter tunables. */
@@ -2033,7 +2034,7 @@ const DEFAULTS: Omit<
   // No status line items by default: the TUI picks its build-specific default
   // when `tui.statusLine` is absent.
   tui: {},
-  presets: { ...TASK_PRESETS_CONFIG_DEFAULTS, items: {} },
+  modes: { ...TASK_MODES_CONFIG_DEFAULTS, items: {} },
   telemetry: { enabled: false, metrics: false, diagnostics: false },
   opencode: {
     xdg: {
@@ -2458,7 +2459,7 @@ export function resolveConfigFromRaw(
     cli: section("cli", (source) => parseCliConfig(source)),
     browser: section("browser", (source) => parseBrowserConfig(source.browser)),
     tui: section("tui", (source) => parseTuiConfig(source)),
-    presets: section("presets", (source) => parseTaskPresetsConfig(source.presets)),
+    modes: section("modes", (source) => parseTaskModesConfig(source.modes)),
     telemetry: section("telemetry", (source) => parseTelemetryConfig(source.telemetry)),
     opencode: section("opencode", (source) =>
       parseOpenCodeAdapterConfig(source, DEFAULTS.opencode),

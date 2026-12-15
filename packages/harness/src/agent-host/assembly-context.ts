@@ -150,7 +150,7 @@ export function createSecretFreeModelContextAssemblyContext<
       // and the advisor tool reads its model group from it.
       ...(preparation.advisor ? { advisor: { ...preparation.advisor } } : {}),
       ...(contextMode === 'lightweight' ? { lightweightRoot: true } : {}),
-      ...(contextMode !== 'standard' ? { rootContextMode: contextMode } : {}),
+      ...(contextMode !== 'full' ? { rootContextMode: contextMode } : {}),
     },
     model,
     history,
@@ -378,7 +378,7 @@ function nextStepContext(
  * catalog, so tool lists cannot remove it.
  */
 function isNextStepSession(session: SessionContext, sideChat: boolean): boolean {
-  if (rootSessionContextMode(session) !== 'standard') return false;
+  if (rootSessionContextMode(session) !== 'full') return false;
   return (
     (session.sessionKind === 'conversation' || session.sessionKind === 'cron') &&
     (session.visibility !== 'hidden' || sideChat) &&

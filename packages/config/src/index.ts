@@ -8,18 +8,19 @@ export {
 export { isLocalSourceProvenanceEnabled } from './source-provenance.js';
 export { isPtcTurnEnabled, type PtcTurnFacts } from './ptc-turn.js';
 export {
-  findTaskPreset,
-  MINIMAX_BUILTIN_TASK_PRESETS,
-  parseTaskPresetsConfig,
-  resolveAvailableTaskPresets,
+  findTaskMode,
+  MINIMAX_BUILTIN_TASK_MODES,
+  parseTaskModesConfig,
+  resolveAvailableTaskModes,
   shouldSuppressDefaultPtcForModel,
-  TASK_PRESETS_CONFIG_DEFAULTS,
-  type ResolveTaskPresetsOptions,
-  type TaskPresetDefinition,
-  type TaskPresetEffort,
-  type TaskPresetOverride,
-  type TaskPresetsConfig,
-} from './presets-config.js';
+  TASK_MODES_CONFIG_DEFAULTS,
+  type ResolveTaskModesOptions,
+  type TaskModeDefinition,
+  type TaskModeEffort,
+  type TaskModeOverride,
+  type TaskModePromptTier,
+  type TaskModesConfig,
+} from './modes-config.js';
 export { resolveEffectivePtc, type PtcConfigView } from './effective-ptc.js';
 export {
   describePtcDefaultFieldIssues,

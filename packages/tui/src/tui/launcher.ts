@@ -129,7 +129,7 @@ export interface LaunchTuiOptions {
   version: string;
   initialPrompt?: string;
   bunny?: boolean;
-  preset?: string;
+  mode?: string;
   model?: string;
   effort?: string;
   contextLimit?: number;
@@ -451,7 +451,7 @@ export async function launchTui(
     incidentReporter.breadcrumb('cli.runtime.initialize.started');
     observability.recordStartup({ phase: 'runtime.initialize', outcome: 'started' });
     const effectiveContextStrategyPayload = resolveLaunchContextStrategyPayload(options);
-    let activeContextMode: McodeContextMode = options.contextMode ?? 'standard';
+    let activeContextMode: McodeContextMode = options.contextMode ?? 'full';
     const smartPtcSuppress = (() => {
       if (
         options.ptc !== undefined ||
@@ -472,7 +472,7 @@ export async function launchTui(
           providerId,
           modelId,
           effort: options.effort,
-          smartPtcDefault: cfg.presets?.smartPtcDefault,
+          smartPtcDefault: cfg.modes?.smartPtcDefault,
         });
       } catch {
         return false;
@@ -491,7 +491,10 @@ export async function launchTui(
           version: options.version,
           surface: 'tui',
           defaultAgentName,
-          ...(options.contextMode === 'mini' || smartPtcSuppress ? {} : { ptcDefaultOn: true }),
+          ...((options.contextMode === 'mini' && effectivePtcLaunchOverride !== true) ||
+          smartPtcSuppress
+            ? {}
+            : { ptcDefaultOn: true }),
           ...(effectivePtcLaunchOverride !== undefined
             ? { ptcLaunchOverride: effectivePtcLaunchOverride }
             : {}),
@@ -679,11 +682,15 @@ export async function launchTui(
         getContextMode: () => activeContextMode,
         setContextMode: (mode: McodeContextMode) => {
           activeContextMode = mode;
-          void initializingRuntime
-            .then((created) => created.setContextMode?.(mode))
-            .catch(() => undefined);
+          if (runtime) {
+            runtime.setContextMode?.(mode);
+          } else {
+            void initializingRuntime
+              .then((created) => created.setContextMode?.(mode))
+              .catch(() => undefined);
+          }
         },
-        ...(options.preset ? { initialPresetId: options.preset } : {}),
+        ...(options.mode ? { initialModeId: options.mode } : {}),
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),
         checkForUpdate: async () =>
           shouldCheckMcodeUpdateOnStartup()

@@ -776,7 +776,7 @@ export class LocalRuntimeTurnExecutor<
     const baseSystemPrompt = readPreparedSystemPrompt(input.preparation.agentConfig);
     const contextMode = rootSessionContextMode(input.session);
     const lightweightMode = contextMode === 'lightweight';
-    const leanCodingMode = contextMode === 'mini' || contextMode === 'coder';
+    const leanCodingMode = contextMode === 'mini' || contextMode === 'core';
     const advisorToolActive = Boolean(
       readAdvisorToolBinding(input.preparation.advisor ?? input.preparation.agentConfig.advisor),
     );
@@ -1102,7 +1102,7 @@ export class LocalRuntimeTurnExecutor<
       ? undefined
       : toolSearchContextHooks(
           createToolSearchContextHook({
-            tools: contextMode === 'standard' ? input.assembly.tools : [],
+            tools: contextMode === 'full' ? input.assembly.tools : [],
             sessionId: input.lease.sessionId,
             logger: this.options.logger,
             canAppend: this.options.canAppendExecutionBudgetReminder,
@@ -1115,7 +1115,7 @@ export class LocalRuntimeTurnExecutor<
         ? []
         : [
             toolSearchContext!.iteration,
-            ...(contextMode === 'standard'
+            ...(contextMode === 'full'
               ? [createSkillCatalogContextHook({ sessionId: input.lease.sessionId })]
               : []),
             ...reminders.hooks,
@@ -1156,7 +1156,7 @@ export class LocalRuntimeTurnExecutor<
       beforeLlmCallHooks,
       // The windows and notices the Turn planned take effect once a request is answered.
       afterLlmCallHooks:
-        contextMode === 'standard'
+        contextMode === 'full'
           ? [
               createToolSearchResponseHook({ sessionId: input.lease.sessionId }),
               createSkillCatalogResponseHook({ sessionId: input.lease.sessionId }),

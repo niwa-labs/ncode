@@ -1,8 +1,8 @@
 import {
-  findTaskPreset,
+  findTaskMode,
   getConfig,
-  resolveAvailableTaskPresets,
-  type TaskPresetDefinition,
+  resolveAvailableTaskModes,
+  type TaskModeDefinition,
 } from '@mavis/config';
 import type { McodeContextMode } from '@mavis/protocol/local';
 import type { TuiAdvisorSelection, TuiModel, TuiRuntime } from '../../../runtime/port.js';
@@ -10,14 +10,14 @@ import type { Component } from '../../rendering/component.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
 import type { TranscriptStore } from '../../transcript/store.js';
 import {
-  formatPresetSpec,
-  TuiPresetPicker,
-  type PresetApplyTarget,
-} from '../../features/presets/picker.js';
+  formatModeSpec,
+  TuiModePicker,
+  type ModeApplyTarget,
+} from '../../features/modes/picker.js';
 import { formatContextWindow } from '../../features/model/context-window.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
-export interface TuiPresetFlowOptions {
+export interface TuiModeFlowOptions {
   readonly runtime: Pick<
     TuiRuntime,
     | 'listModels'
@@ -45,39 +45,39 @@ export interface TuiPresetFlowOptions {
   readonly append: (content: string, kind?: 'warning' | 'error') => void;
   readonly onChanged: () => void;
   readonly isStopped: () => boolean;
-  readonly initialPresetId?: string;
+  readonly initialModeId?: string;
 }
 
-export class TuiPresetFlow {
+export class TuiModeFlow {
   private picker: Component | undefined;
-  private activePresetValue: TaskPresetDefinition | undefined;
-  private activePresetIdValue: string | undefined;
+  private activeModeValue: TaskModeDefinition | undefined;
+  private activeModeIdValue: string | undefined;
   private stopped = false;
 
-  constructor(private readonly options: TuiPresetFlowOptions) {
-    if (options.initialPresetId?.trim()) {
-      this.activePresetIdValue = options.initialPresetId.trim().toLowerCase();
+  constructor(private readonly options: TuiModeFlowOptions) {
+    if (options.initialModeId?.trim()) {
+      this.activeModeIdValue = options.initialModeId.trim().toLowerCase();
       try {
-        this.activePresetValue = findTaskPreset(this.activePresetIdValue, getConfig().presets, {
+        this.activeModeValue = findTaskMode(this.activeModeIdValue, getConfig().modes, {
           minimaxSubscribed: true,
         });
       } catch {
-        // Preset details will resolve lazily when /preset opens.
+        // Mode details will resolve lazily when /mode opens.
       }
     }
   }
 
-  activePresetId(): string | undefined {
-    return this.activePresetIdValue;
+  activeModeId(): string | undefined {
+    return this.activeModeIdValue;
   }
 
-  activePreset(): TaskPresetDefinition | undefined {
-    return this.activePresetValue;
+  activeMode(): TaskModeDefinition | undefined {
+    return this.activeModeValue;
   }
 
-  clearActivePreset(): void {
-    this.activePresetIdValue = undefined;
-    this.activePresetValue = undefined;
+  clearActiveMode(): void {
+    this.activeModeIdValue = undefined;
+    this.activeModeValue = undefined;
   }
 
   closePicker(): void {
@@ -110,45 +110,45 @@ export class TuiPresetFlow {
       models = catalog;
       managedTokenPresent = account?.managedTokenPresent === true;
     } catch {
-      // Fall back to empty catalog; config-defined presets still resolve.
+      // Fall back to empty catalog; config-defined modes still resolve.
     }
     if (this.stopped || this.options.isStopped()) return;
 
-    const presetsConfig = readPresetsConfigSafe();
+    const modesConfig = readModesConfigSafe();
     const minimaxSubscribed =
       managedTokenPresent ||
       models.some((model) => model.providerId === 'minimax' && model.selected === true);
-    const presets = resolveAvailableTaskPresets(presetsConfig, { minimaxSubscribed });
+    const modes = resolveAvailableTaskModes(modesConfig, { minimaxSubscribed });
     const hasTurns = this.sessionHasConversationTurns(sessionId);
 
     const requested = args.trim().toLowerCase();
     if (requested) {
-      const match = presets.find((preset) => preset.id === requested);
+      const match = modes.find((mode) => mode.id === requested);
       if (!match) {
         const availableList =
-          presets.length > 0
-            ? `Available presets: ${presets.map((p) => p.id).join(', ')}.`
-            : 'No presets available (sign in to MiniMax or configure "presets:" in config.yaml).';
-        this.options.append(`Unknown preset "${args.trim()}". ${availableList}`, 'warning');
+          modes.length > 0
+            ? `Available modes: ${modes.map((m) => m.id).join(', ')}.`
+            : 'No modes available (sign in to MiniMax or configure "modes:" in config.yaml).';
+        this.options.append(`Unknown mode "${args.trim()}". ${availableList}`, 'warning');
         return;
       }
       if (!hasTurns) {
         await this.apply(match, 'current', models);
         return;
       }
-      // Mid-session direct `/preset <name>` still requires explicit confirmation.
+      // Mid-session direct `/mode <name>` still requires explicit confirmation.
       this.openPicker({
-        presets,
+        modes,
         minimaxSubscribed,
         hasTurns,
         models,
-        initialConfirmPreset: match,
+        initialConfirmMode: match,
       });
       return;
     }
 
     this.openPicker({
-      presets,
+      modes,
       minimaxSubscribed,
       hasTurns,
       models,
@@ -156,22 +156,22 @@ export class TuiPresetFlow {
   }
 
   private openPicker(input: {
-    readonly presets: readonly TaskPresetDefinition[];
+    readonly modes: readonly TaskModeDefinition[];
     readonly minimaxSubscribed: boolean;
     readonly hasTurns: boolean;
     readonly models: readonly TuiModel[];
-    readonly initialConfirmPreset?: TaskPresetDefinition;
+    readonly initialConfirmMode?: TaskModeDefinition;
   }): void {
-    const picker = new TuiPresetPicker({
-      presets: input.presets,
-      activePresetId: this.activePresetIdValue,
+    const picker = new TuiModePicker({
+      modes: input.modes,
+      activeModeId: this.activeModeIdValue,
       hasConversationTurns: input.hasTurns,
       minimaxSubscribed: input.minimaxSubscribed,
-      ...(input.initialConfirmPreset ? { initialConfirmPreset: input.initialConfirmPreset } : {}),
-      describeCacheImpact: (preset) => this.describeCacheImpact(preset),
-      onApply: (preset, target) => {
+      ...(input.initialConfirmMode ? { initialConfirmMode: input.initialConfirmMode } : {}),
+      describeCacheImpact: (mode) => this.describeCacheImpact(mode),
+      onApply: (mode, target) => {
         if (this.picker === picker) this.closePicker();
-        void this.apply(preset, target, input.models);
+        void this.apply(mode, target, input.models);
       },
       onClose: () => {
         if (this.picker === picker) this.closePicker();
@@ -182,8 +182,8 @@ export class TuiPresetFlow {
   }
 
   private async apply(
-    preset: TaskPresetDefinition,
-    target: PresetApplyTarget,
+    mode: TaskModeDefinition,
+    target: ModeApplyTarget,
     cachedModels: readonly TuiModel[],
   ): Promise<void> {
     if (this.stopped || this.options.isStopped()) return;
@@ -197,36 +197,36 @@ export class TuiPresetFlow {
           ? cachedModels
           : await this.options.runtime.listModels(targetSessionId).catch(() => [] as TuiModel[]);
 
-      const [providerId, ...restModel] = preset.model.split('/');
+      const [providerId, ...restModel] = mode.model.split('/');
       const modelId = restModel.join('/');
       const catalogModel = models.find(
         (candidate) => candidate.providerId === providerId && candidate.modelId === modelId,
       );
       const modelSelection: TuiModel = catalogModel ?? {
         providerId: providerId ?? 'minimax',
-        modelId: modelId || preset.model,
-        displayName: modelId || preset.model,
+        modelId: modelId || mode.model,
+        displayName: modelId || mode.model,
       };
 
-      const previousMode = this.options.getContextMode?.() ?? 'standard';
+      const previousPrompt = this.options.getContextMode?.() ?? 'full';
       const shouldResetSession =
         target === 'new-session' ||
-        (Boolean(activeSessionId) && !hasTurns && previousMode !== preset.mode);
+        (Boolean(activeSessionId) && !hasTurns && previousPrompt !== mode.prompt);
 
-      // 1. Update next-session prompt/context mode (`standard` | `coder` | `mini`).
-      this.options.setContextMode?.(preset.mode);
+      // 1. Update next-session prompt tier (`full` | `core` | `mini`).
+      this.options.setContextMode?.(mode.prompt);
 
-      // 2. Update PTC default (and apply to an empty session immediately, never mid-conversation).
-      await this.options.setPtcMode?.(
-        preset.ptc,
-        !shouldResetSession && !hasTurns ? activeSessionId : undefined,
-      );
+      // 2. Update process/adapter PTC default (and apply to an empty session immediately, never mid-conversation).
+      await this.options.setPtcMode?.(mode.ptc);
+      if (!shouldResetSession && !hasTurns && activeSessionId) {
+        await this.options.setPtcMode?.(mode.ptc, activeSessionId);
+      }
 
       // 3. Apply worker model + effort + context window (globally and to active session when applying in place).
       const resolvedModelSelection: TuiModel = {
         ...modelSelection,
-        ...(preset.contextLimit !== undefined ? { contextLimit: preset.contextLimit } : {}),
-        ...(preset.effort ? { thinking: { effort: preset.effort } } : {}),
+        ...(mode.contextLimit !== undefined ? { contextLimit: mode.contextLimit } : {}),
+        ...(mode.effort ? { thinking: { effort: mode.effort } } : {}),
       };
       const modelSelected = await this.options.selectModel(
         resolvedModelSelection,
@@ -234,24 +234,24 @@ export class TuiPresetFlow {
       );
       if (!modelSelected) {
         this.options.append(
-          `Couldn't select model ${preset.model} for preset "${preset.id}". Check your provider login or config.yaml.`,
+          `Couldn't select model ${mode.model} for mode "${mode.id}". Check your provider login or config.yaml.`,
           'error',
         );
         return;
       }
 
       // 4. Apply advisor configuration.
-      await this.applyAdvisor(preset, shouldResetSession ? undefined : activeSessionId);
+      await this.applyAdvisor(mode, shouldResetSession ? undefined : activeSessionId);
 
-      this.activePresetIdValue = preset.id;
-      this.activePresetValue = preset;
+      this.activeModeIdValue = mode.id;
+      this.activeModeValue = mode;
 
-      // 5. When starting fresh mid-session (or changing mode on an empty session), open a clean session.
+      // 5. When starting fresh mid-session (or changing prompt tier on an empty session), open a clean session.
       if (shouldResetSession) {
         await this.options.startNewSession();
       }
       if (shouldResetSession || !activeSessionId) {
-        this.options.setPendingWelcomeModel?.(resolvedModelSelection, preset.effort);
+        this.options.setPendingWelcomeModel?.(resolvedModelSelection, mode.effort);
       }
 
       await this.options.refreshModelAndAdvisor(this.options.currentSessionId());
@@ -259,16 +259,16 @@ export class TuiPresetFlow {
 
       const suffix =
         target === 'new-session'
-          ? 'Started a fresh session with full preset settings.'
+          ? 'Started a fresh session with full mode settings.'
           : hasTurns
-            ? 'Applied model & advisor to this session (KV cache will re-prefill; mode & PTC apply on next /new).'
+            ? 'Applied model & advisor to this session (KV cache will re-prefill; prompt tier & PTC apply on next /new).'
             : 'Ready for the next turn.';
-      this.options.append(`Preset "${preset.id}" active: ${formatPresetSpec(preset)}. ${suffix}`);
+      this.options.append(`Mode "${mode.id}" active: ${formatModeSpec(mode)}. ${suffix}`);
     } catch (error) {
       this.options.append(
         formatTuiActionFailure(error, {
-          summary: `Couldn't apply preset "${preset.id}".`,
-          nextStep: 'Check provider credentials and retry /preset.',
+          summary: `Couldn't apply mode "${mode.id}".`,
+          nextStep: 'Check provider credentials and retry /mode.',
         }),
         'error',
       );
@@ -276,12 +276,12 @@ export class TuiPresetFlow {
   }
 
   private async applyAdvisor(
-    preset: TaskPresetDefinition,
+    mode: TaskModeDefinition,
     sessionId: string | undefined,
   ): Promise<void> {
     const runtime = this.options.runtime;
     if (!runtime.selectAdvisor) return;
-    if (!preset.advisor || preset.advisor === 'off') {
+    if (!mode.advisor || mode.advisor === 'off') {
       const offSelection: TuiAdvisorSelection = { enabled: false };
       await runtime.selectAdvisor(offSelection);
       if (sessionId && runtime.selectSessionAdvisor) {
@@ -290,7 +290,7 @@ export class TuiPresetFlow {
       return;
     }
 
-    const [providerId, ...rest] = preset.advisor.split('/');
+    const [providerId, ...rest] = mode.advisor.split('/');
     const modelId = rest.join('/');
     if (!providerId || !modelId) return;
     if (runtime.setAdvisorEnabled) {
@@ -300,7 +300,7 @@ export class TuiPresetFlow {
       enabled: true,
       providerId,
       modelId,
-      ...(preset.advisorEffort ? { thinking: { effort: preset.advisorEffort } } : {}),
+      ...(mode.advisorEffort ? { thinking: { effort: mode.advisorEffort } } : {}),
     };
     await runtime.selectAdvisor(selection);
     if (sessionId && runtime.selectSessionAdvisor) {
@@ -308,29 +308,29 @@ export class TuiPresetFlow {
     }
   }
 
-  private describeCacheImpact(preset: TaskPresetDefinition): string | undefined {
+  private describeCacheImpact(mode: TaskModeDefinition): string | undefined {
     const reasons: string[] = [];
     const currentModel = this.options.currentModel();
     const currentRef = currentModel ? `${currentModel.providerId}/${currentModel.modelId}` : undefined;
-    if (currentRef && currentRef !== preset.model) {
-      reasons.push(`model (${currentModel?.modelId} → ${preset.model.split('/').pop()})`);
+    if (currentRef && currentRef !== mode.model) {
+      reasons.push(`model (${currentModel?.modelId} → ${mode.model.split('/').pop()})`);
     }
     const currentEffort = this.options.currentEffort();
-    if (preset.effort && currentEffort && currentEffort !== preset.effort) {
-      reasons.push(`effort (${currentEffort} → ${preset.effort})`);
+    if (mode.effort && currentEffort && currentEffort !== mode.effort) {
+      reasons.push(`effort (${currentEffort} → ${mode.effort})`);
     }
     if (
-      preset.contextLimit !== undefined &&
+      mode.contextLimit !== undefined &&
       currentModel?.contextLimit !== undefined &&
-      currentModel.contextLimit !== preset.contextLimit
+      currentModel.contextLimit !== mode.contextLimit
     ) {
       reasons.push(
-        `context (${formatContextWindow(currentModel.contextLimit)} → ${formatContextWindow(preset.contextLimit)})`,
+        `context (${formatContextWindow(currentModel.contextLimit)} → ${formatContextWindow(mode.contextLimit)})`,
       );
     }
-    const currentMode = this.options.getContextMode?.() ?? 'standard';
-    if (currentMode !== preset.mode) {
-      reasons.push(`mode (${currentMode} → ${preset.mode})`);
+    const currentPrompt = this.options.getContextMode?.() ?? 'full';
+    if (currentPrompt !== mode.prompt) {
+      reasons.push(`prompt (${currentPrompt} → ${mode.prompt})`);
     }
     return reasons.length > 0 ? reasons.join(', ') : undefined;
   }
@@ -345,9 +345,9 @@ export class TuiPresetFlow {
   }
 }
 
-function readPresetsConfigSafe() {
+function readModesConfigSafe() {
   try {
-    return getConfig().presets;
+    return getConfig().modes;
   } catch {
     return undefined;
   }

@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { consumeTuiWelcomeCollapsed } from "../../../../../src/tui/features/changelog/content.js";
 import { resolveTuiVisiblePresentation } from "../../../../../src/tui/controller/projection/visible-presentation.js";
 import { createTranscriptCell } from "../../../../../src/tui/transcript/model.js";
 import { TranscriptStore } from "../../../../../src/tui/transcript/store.js";
@@ -12,7 +16,7 @@ import {
   PI_VENDOR_VERSION,
 } from "../../../../../src/application/build-marker.js";
 import {
-  CODER_SESSION_PURPOSE,
+  CORE_SESSION_PURPOSE,
   LIGHTWEIGHT_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
 } from "@mavis/protocol/local";
@@ -147,15 +151,15 @@ describe("visible presentation selector", () => {
     });
     expect(shellForPurpose(MINI_SESSION_PURPOSE).contextMode).toBe("mini");
     expect(shellForPurpose(MINI_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
-    expect(shellForPurpose(CODER_SESSION_PURPOSE).contextMode).toBe("coder");
-    expect(shellForPurpose(CODER_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
+    expect(shellForPurpose(CORE_SESSION_PURPOSE).contextMode).toBe("core");
+    expect(shellForPurpose(CORE_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
 
     for (const purpose of [
       undefined,
       "code-review:context-mode:lightweight",
       "context-mode:lightweight:im",
       "code-review:context-mode:mini",
-      "context-mode:coder:im",
+      "context-mode:core:im",
     ]) {
       const shell = shellForPurpose(purpose);
       expect(shell).not.toHaveProperty("lightweightMode");
@@ -770,6 +774,28 @@ describe("visible presentation selector", () => {
     expect(rows.length).toBeLessThanOrEqual(18);
     expect(rows.find((line) => line.trim().length > 0)).toContain("███╗   ██╗");
     expect(rows.join("\n")).toContain("Tips for getting started");
+  });
+
+  it("collapses Tips and What's new cleanly when the user has already seen the current version", () => {
+    const { shell } = resolve({});
+    const rendered = stripAnsi(
+      new TuiWelcome(shell, undefined, { collapsed: true }).render(80).join("\n"),
+    );
+    expect(rendered).toContain("Ncode by Niwa Labs");
+    expect(rendered).toContain(`Independent fork of MiniMax Code (MCode) ${MCODE_BASE_VERSION}`);
+    expect(rendered).toContain(`Built with Pi ${PI_VENDOR_VERSION}`);
+    expect(rendered).not.toContain("Tips for getting started");
+    expect(rendered).not.toContain("What's new");
+
+    const dir = mkdtempSync(path.join(tmpdir(), "ncode-welcome-seen-"));
+    try {
+      expect(consumeTuiWelcomeCollapsed(dir, "0.4.16")).toBe(false);
+      expect(consumeTuiWelcomeCollapsed(dir, "0.4.16")).toBe(true);
+      expect(consumeTuiWelcomeCollapsed(dir, "0.4.17")).toBe(false);
+      expect(consumeTuiWelcomeCollapsed(dir, "0.4.17")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("projects the selected model and Token Plan quota without live activity details", () => {

@@ -722,7 +722,7 @@ test(
         cli,
         "exec",
         "Edit a local file.",
-        "--mode",
+        "--prompt",
         "lightweight",
         "--permission",
         "off",
@@ -765,7 +765,7 @@ test(
     const [code] = await once(child, "close");
     assert.equal(code, 0, `${stdout}\n${stderr}`);
     assert.match(stdout, /tools, which are unavailable in lightweight mode/u);
-    assert.match(stdout, /mcode --mode standard/u);
+    assert.match(stdout, /ncode --prompt full/u);
     assert.equal(streamRequests, 1, "The rejected tool call must not trigger another model step");
     assert.equal(existsSync(marker), false, "An unoffered tool call must never execute");
     assert.equal(existsSync(networkAudit), false, "No external requests are allowed");

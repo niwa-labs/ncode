@@ -89,7 +89,7 @@ export function createAgentConfig(scope: {
   readonly profile?: LocalAgentExecutionProfile;
   /** Recorded in prompt metadata and read by the Turn's reminder owners. */
   readonly promptOverride?: SystemPromptOverrideFacts;
-  /** Merged launch + file prompt overrides preserved cleanly for lean context modes (`mini` / `coder`). */
+  /** Merged launch + file prompt overrides preserved cleanly for lean prompt tiers (`mini` / `core`). */
   readonly systemPromptOverrides?: SystemPromptOverrides;
 }): IAgentConfig {
   const {
@@ -130,11 +130,11 @@ export function createAgentConfig(scope: {
     promptOverrideMemoryOff?: boolean;
     /** The development override leaves the extension prompts out of this Turn's requests. */
     promptOverrideExtensionPromptsOff?: boolean;
-    /** Preserved raw/custom/append overrides for lean context modes (`mini` / `coder`). */
+    /** Preserved raw/custom/append overrides for lean prompt tiers (`mini` / `core`). */
     promptOverrideRawSystemPrompt?: string;
     promptOverrideCustomPrompt?: string;
     promptOverrideAppendSystemPrompt?: string;
-    /** Workspace project instructions (`AGENTS.md` / `CLAUDE.md`) for `coder` mode. */
+    /** Workspace project instructions (`AGENTS.md` / `CLAUDE.md`) for `core` prompt tier. */
     projectInstructions?: string;
     agent_profile?: {
       readonly exclude_agent_resources?: boolean;

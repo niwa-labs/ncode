@@ -24,9 +24,9 @@ export const TUI_COMMAND_DESCRIPTORS = {
     name: 'advisor',
     description: 'Choose an advisor model the agent can consult',
   },
-  preset: {
-    name: 'preset',
-    description: 'Switch task routing preset (mode, model, effort, advisor, PTC)',
+  mode: {
+    name: 'mode',
+    description: 'Switch task mode (prompt tier, model, effort, advisor, PTC)',
   },
   status: {
     name: 'status',

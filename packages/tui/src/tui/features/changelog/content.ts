@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { getRuntimeLocaleLanguage } from '@mavis/shared/runtime-i18n';
 
 declare const __IS_NPM_BUILD__: boolean | undefined;
@@ -131,4 +132,56 @@ function resolveSystemLocale(): string {
   } catch {
     return 'en';
   }
+}
+
+const WELCOME_SEEN_DIRECTORY = 'preferences';
+const WELCOME_SEEN_FILE = 'welcome-seen.json';
+
+interface TuiWelcomeSeenRecord {
+  readonly version: 1;
+  readonly lastSeenVersion: string;
+  readonly updatedAtMs: number;
+}
+
+function resolveWelcomeSeenPath(dataDir: string): string {
+  return path.join(dataDir, WELCOME_SEEN_DIRECTORY, WELCOME_SEEN_FILE);
+}
+
+/**
+ * Returns `true` when this user profile has already seen the full welcome card
+ * for `version` (collapsing Tips / What's new on repeat launches). On the first
+ * launch of a new version, records `version` and returns `false`.
+ */
+export function consumeTuiWelcomeCollapsed(
+  dataDir: string | undefined,
+  version: string,
+): boolean {
+  const normalized = version.trim();
+  if (!dataDir || !normalized) return false;
+  const filePath = resolveWelcomeSeenPath(dataDir);
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<TuiWelcomeSeenRecord>;
+    if (parsed.version === 1 && parsed.lastSeenVersion === normalized) {
+      return true;
+    }
+  } catch {
+    // Missing or unreadable marker means this version has not been seen yet.
+  }
+  try {
+    mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    const record: TuiWelcomeSeenRecord = {
+      version: 1,
+      lastSeenVersion: normalized,
+      updatedAtMs: Date.now(),
+    };
+    const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(temporaryPath, `${JSON.stringify(record, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    renameSync(temporaryPath, filePath);
+  } catch {
+    // Persistence is best-effort; never block TUI startup on read-only dirs.
+  }
+  return false;
 }

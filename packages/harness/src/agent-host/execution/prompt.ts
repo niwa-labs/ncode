@@ -11,7 +11,7 @@ import { readPromptOverrideTurnFacts } from '../preparation/prompt-override-turn
 import { readAdvisorToolBinding } from '../assembly/local-turn-tool-catalog-source.js';
 import type { SessionContext } from '../../contracts/session.js';
 import {
-  CODER_ALLOWED_TOOL_NAMES,
+  CORE_ALLOWED_TOOL_NAMES,
   MINI_ALLOWED_TOOL_NAMES,
   filterToolsForContextMode,
   isToolAllowedInContextMode,
@@ -28,18 +28,18 @@ export const LIGHTWEIGHT_SYSTEM_PROMPT = [
   'Answer directly and concisely. Follow explicit user language and formatting requests.',
   '',
   'This mode exposes no tools and omits the full coding prompt, workspace and project instructions, Skills catalog, memory blocks, MCP schemas, and full environment block from provider context.',
-  'Do not claim to inspect or change local files. If a request needs coding or tools, explain that the user must start a new standard session with `mcode --mode standard` or `mcode exec --mode standard`; standard is also the default when `--mode` is omitted.',
+  'Do not claim to inspect or change local files. If a request needs coding or tools, explain that the user must start a new full session with `ncode --prompt full` or `ncode exec --prompt full`; full is also the default when `--prompt` is omitted.',
 ].join('\n');
 
 export const LIGHTWEIGHT_TOOL_CALL_FALLBACK =
-  'This request needs tools, which are unavailable in lightweight mode. Start a new standard Session with `mcode --mode standard`; standard is also the default when `--mode` is omitted.';
+  'This request needs tools, which are unavailable in lightweight mode. Start a new full Session with `ncode --prompt full`; full is also the default when `--prompt` is omitted.';
 
-/** Ultra-minimal pure-prior coding prompt (DS-mini style, ~12 tokens) for `--mode mini`. */
+/** Ultra-minimal pure-prior coding prompt (DS-mini style, ~12 tokens) for `--prompt mini`. */
 export const MINI_SYSTEM_PROMPT = 'You are a helpful software engineer assistant.';
 
-/** Focused daily software-engineering system prompt (~500 tokens) for `--mode coder`. */
-export const CODER_SYSTEM_PROMPT = [
-  'You are Ncode in coder mode — a focused software engineering assistant for daily development.',
+/** Focused daily software-engineering system prompt (~500 tokens) for `--prompt core`. */
+export const CORE_SYSTEM_PROMPT = [
+  'You are Ncode in core mode — a focused software engineering assistant for daily development.',
   "Solve the user's engineering task end-to-end with high accuracy, clean code, and thorough verification.",
   '',
   'Core workflow:',
@@ -64,7 +64,7 @@ export const CODER_SYSTEM_PROMPT = [
 const ADVISOR_GUIDANCE_BLOCK_RE = /<advisor>[\s\S]*?<\/advisor>/gu;
 
 export {
-  CODER_ALLOWED_TOOL_NAMES,
+  CORE_ALLOWED_TOOL_NAMES,
   MINI_ALLOWED_TOOL_NAMES,
   filterToolsForContextMode,
   isLightweightRootSession,
@@ -93,7 +93,7 @@ export function resolveProviderContextMode<TTool>(
 ): ProviderContext<TTool> {
   if (operation === 'compaction') return context;
   const mode = rootSessionContextMode(session);
-  if (mode === 'standard') return context;
+  if (mode === 'full') return context;
   if (mode === 'lightweight') {
     return {
       systemPrompt: LIGHTWEIGHT_SYSTEM_PROMPT,
@@ -130,11 +130,11 @@ export function resolveProviderContextMode<TTool>(
     readNonEmptyString(agentConfig?.promptOverrideAppendSystemPrompt) ??
     readSystemPromptSection(agentConfig, 'append') ??
     '';
-  const identity = customPrompt ?? (mode === 'mini' ? MINI_SYSTEM_PROMPT : CODER_SYSTEM_PROMPT);
+  const identity = customPrompt ?? (mode === 'mini' ? MINI_SYSTEM_PROMPT : CORE_SYSTEM_PROMPT);
   const workspaceDir = typeof session.workspaceDir === 'string' ? session.workspaceDir.trim() : '';
   const workspaceLine = workspaceDir ? `Working directory: ${workspaceDir}` : '';
   const projectInstructions =
-    mode === 'coder' ? readNonEmptyString(agentConfig?.projectInstructions) : undefined;
+    mode === 'core' ? readNonEmptyString(agentConfig?.projectInstructions) : undefined;
   const projectInstructionsBlock = projectInstructions
     ? `# Project Instructions\n\n${projectInstructions}`
     : '';
@@ -315,7 +315,7 @@ export function turnUserPromptPrefix<TAgent extends AgentExecutionSnapshot>(
   options?: { readonly finalTools?: readonly RuntimeTool[] },
 ): string {
   const mode = rootSessionContextMode(input.session);
-  if (mode === 'mini' || mode === 'coder') {
+  if (mode === 'mini' || mode === 'core') {
     const activeTools = options?.finalTools ?? input.assembly.tools;
     const hasRunCode = activeTools.some((tool) => tool.def.name === 'run_code');
     const ptcReminder = hasRunCode ? (readPtcTurnReminder(input.assembly.tools) ?? '') : '';

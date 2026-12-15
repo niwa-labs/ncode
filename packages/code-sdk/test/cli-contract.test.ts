@@ -180,7 +180,7 @@ describe('ncode exec contract', () => {
         model: 'minimax/MiniMax-M3',
         effort: 'high',
         permission: 'full',
-        mode: 'lightweight',
+        prompt: 'lightweight',
         promptMode: 'coding',
       },
       sessionId: null,
@@ -206,19 +206,35 @@ describe('ncode exec contract', () => {
     });
     expect(invocation.attachments.map((file) => file.fileName)).toEqual(['ci.log']);
 
-    for (const leanMode of ['mini', 'coder'] as const) {
+    for (const leanPrompt of ['mini', 'core'] as const) {
       const leanArgs = buildExecArgs({
         thread: {
           cwd: join(dir, 'workspace'),
-          mode: leanMode,
+          prompt: leanPrompt,
         },
         sessionId: null,
         run: {},
       });
-      expect(leanArgs).toContain(`--mode=${leanMode}`);
+      expect(leanArgs).toContain(`--prompt=${leanPrompt}`);
       const leanInvocation = await parseWithCli(leanArgs, stdin);
-      expect(leanInvocation.contextMode).toBe(leanMode);
+      expect(leanInvocation.contextMode).toBe(leanPrompt);
     }
+
+    const fastArgs = buildExecArgs({
+      thread: {
+        cwd: join(dir, 'workspace'),
+        mode: 'fast',
+      },
+      sessionId: null,
+      run: {},
+    });
+    expect(fastArgs).toContain('--mode=fast');
+    const fastInvocation = await parseWithCli(fastArgs, stdin);
+    expect(fastInvocation.mode).toBe('fast');
+    expect(fastInvocation.contextMode).toBe('mini');
+    expect(fastInvocation.effort).toBe('low');
+    expect(fastInvocation.contextLimit).toBe(400_000);
+    expect(fastInvocation.ptc).toBe(true);
 
     const resumed = buildExecArgs({
       thread: { cwd: join(dir, 'workspace') },

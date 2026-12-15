@@ -355,9 +355,34 @@ def test_option_validation() -> None:
     with pytest.raises(MCodeInvocationError):
         client.start_thread(ThreadOptions(permission="ask"))  # type: ignore[arg-type]
     with pytest.raises(MCodeInvocationError):
-        client.resume_thread("s", ThreadOptions(mode="lightweight"))
+        client.start_thread(ThreadOptions(mode="   "))
+    with pytest.raises(MCodeInvocationError):
+        client.start_thread(ThreadOptions(prompt="standard"))  # type: ignore[arg-type]
+    with pytest.raises(MCodeInvocationError):
+        client.resume_thread("s", ThreadOptions(mode="fast"))
+    with pytest.raises(MCodeInvocationError):
+        client.resume_thread("s", ThreadOptions(prompt="lightweight"))
+    with pytest.raises(MCodeInvocationError):
+        client.resume_thread("s", ThreadOptions(prompt="core"))
+    with pytest.raises(MCodeInvocationError):
+        client.resume_thread("s", ThreadOptions(prompt="mini"))
     with pytest.raises(MCodeInvocationError):
         client.resume_thread("  ")
+
+
+async def test_mode_and_prompt_flags_apply_to_new_threads_only(
+    fake_env: dict[str, str],
+) -> None:
+    client = MCode(MCodeOptions(env=fake_env))
+    thread = client.start_thread(ThreadOptions(mode="fast", prompt="mini"))
+    await thread.run("first")
+    await thread.run("second")
+    recorded = [c["args"] for c in calls(fake_env)]
+    assert "--mode=fast" in recorded[0]
+    assert "--prompt=mini" in recorded[0]
+    assert "--session=sess-new" in recorded[1]
+    assert not any(a.startswith("--mode=") for a in recorded[1])
+    assert not any(a.startswith("--prompt=") for a in recorded[1])
 
 
 def test_sync_client(fake_env: dict[str, str]) -> None:

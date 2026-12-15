@@ -232,7 +232,7 @@ export interface CreatedTuiRuntime {
     | { readonly enabled: boolean; readonly launchOverride: boolean }
     | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
   setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
-  /** Current default context mode (`standard` / `coder` / `mini`) applied to newly created Sessions. */
+  /** Current default prompt tier (`full` / `core` / `mini`) applied to newly created Sessions. */
   getContextMode?: () => McodeContextMode;
   setContextMode?: (mode: McodeContextMode) => void;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;
@@ -991,7 +991,10 @@ export async function createTuiRuntime(
               adapter.setLocalPtcOverride(enabled);
               if (sessionId !== undefined) {
                 adapter.setLocalPtcOverride(enabled, sessionId);
-                void host.cliService.setSessionPtcMode?.(sessionId, enabled)?.catch(() => undefined);
+                const pending = host.cliService.setSessionPtcMode?.(sessionId, enabled);
+                if (pending) {
+                  return pending.catch(() => undefined).then(() => enabled);
+                }
               }
               return enabled;
             },

@@ -50,6 +50,7 @@ import {
 } from './features/composer/workspace-roots.js';
 import { TuiGoalBanner } from './features/goal/banner.js';
 import {
+  consumeTuiWelcomeCollapsed,
   extractTuiVersionChangelogEntries,
   readPackagedTuiChangelog,
   selectRandomTuiItems,
@@ -339,7 +340,8 @@ export function createTuiApplicationWidgets(options: {
   readonly editor: Editor;
   readonly requestRender: () => void;
 }) {
-  const changelog = readPackagedTuiChangelog();
+  const welcomeCollapsed = consumeTuiWelcomeCollapsed(options.app.dataDir, options.app.version);
+  const changelog = welcomeCollapsed ? undefined : readPackagedTuiChangelog();
   const welcome = new TuiWelcome(
     {
       version: options.app.version,
@@ -349,7 +351,8 @@ export function createTuiApplicationWidgets(options: {
     },
     options.app.keybindings,
     {
-      tips: selectRandomTuiItems(MINIMAX_CODE_WELCOME_DESIGN.tipPool, 3),
+      collapsed: welcomeCollapsed,
+      tips: welcomeCollapsed ? [] : selectRandomTuiItems(MINIMAX_CODE_WELCOME_DESIGN.tipPool, 3),
       ...(changelog
         ? {
             changelogEntries: selectRandomTuiItems(

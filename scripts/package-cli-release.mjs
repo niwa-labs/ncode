@@ -91,21 +91,36 @@ export function renderPackageReadme(markdown, ref = 'main') {
   const isExternalOrAnchor = (target) =>
     /^(?:https?:|mailto:|#)/i.test(target.trim());
   const normalizePath = (target) => target.trim().replace(/^\.\//, '');
-  // Rewrite image targets first (`![alt](relative/path)` -> raw GitHub URL).
-  const withImages = markdown.replace(
+  // Rewrite image targets first (`![alt](relative/path)` and `<img ... src="relative/path">` -> raw GitHub URL).
+  const withMarkdownImages = markdown.replace(
     /!\[([^\]]*)\]\(([^)\s]+)\)/g,
     (match, alt, target) =>
       isExternalOrAnchor(target)
         ? match
         : `![${alt}](${REPO_RAW_BASE}/${ref}/${normalizePath(target)})`,
   );
-  // Rewrite nested image links (`[![alt](img)](relative/path)`) and plain links (`[text](relative/path)`).
-  return withImages.replace(
+  const withImages = withMarkdownImages.replace(
+    /(<img\b[^>]*?\bsrc=["'])([^"']+)(["'])/gi,
+    (match, prefix, target, suffix) =>
+      isExternalOrAnchor(target)
+        ? match
+        : `${prefix}${REPO_RAW_BASE}/${ref}/${normalizePath(target)}${suffix}`,
+  );
+  // Rewrite nested image links (`[![alt](img)](relative/path)`), plain links (`[text](relative/path)`),
+  // and HTML `<a ... href="relative/path">` links so all navigation works on npmjs.com.
+  const withMarkdownLinks = withImages.replace(
     /(?<!!)\[((?:!\[[^\]]*\]\([^)\s]+\)|[^\]])+)\]\(([^)\s]+)\)/g,
     (match, label, target) =>
       isExternalOrAnchor(target)
         ? match
         : `[${label}](${REPO_WEB_BASE}/blob/${ref}/${normalizePath(target)})`,
+  );
+  return withMarkdownLinks.replace(
+    /(<a\b[^>]*?\bhref=["'])([^"']+)(["'])/gi,
+    (match, prefix, target, suffix) =>
+      isExternalOrAnchor(target)
+        ? match
+        : `${prefix}${REPO_WEB_BASE}/blob/${ref}/${normalizePath(target)}${suffix}`,
   );
 }
 

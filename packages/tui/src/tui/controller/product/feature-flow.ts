@@ -1241,7 +1241,7 @@ export class TuiFeatureFlow {
     if (!this.sessionHasConversationTurns()) return undefined;
     if (respectConfigGate) {
       try {
-        if (getConfig().presets.cacheBreakConfirm === false) return undefined;
+        if (getConfig().modes.cacheBreakConfirm === false) return undefined;
       } catch {
         // Default to protecting cache when config is unavailable in isolated tests.
       }

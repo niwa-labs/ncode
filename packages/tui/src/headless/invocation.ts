@@ -18,7 +18,7 @@ import { parseAdvisorOverride } from './model-selection.js';
 import type { TuiAdvisorSelection } from '../runtime/port.js';
 import {
   buildContextStrategyPayloadFromCli,
-  resolveCliTaskPreset,
+  resolveCliTaskMode,
   type RawContextStrategyCliOptions,
 } from '../cli/contract.js';
 import {
@@ -60,10 +60,10 @@ export interface RawTuiExecOptions
   inputFormat?: string;
   cwd?: string;
   file?: string[];
-  preset?: string;
+  mode?: string;
   model?: string;
   effort?: string;
-  mode?: string;
+  prompt?: string;
   promptMode?: string;
   session?: string;
   continue?: boolean;
@@ -89,7 +89,7 @@ export interface ResolvedTuiExecInvocation {
   prompt: string;
   workspaceDir: string;
   attachments: TuiAttachment[];
-  preset?: string;
+  mode?: string;
   model?: string;
   effort?: string;
   contextLimit?: number;
@@ -167,20 +167,20 @@ export async function resolveTuiExecInvocation(
   if (options.session && options.continue) {
     throw invocationError('--session and --continue are mutually exclusive.');
   }
-  const resolvedPreset =
-    options.preset === undefined
+  const resolvedMode =
+    options.mode === undefined
       ? undefined
       : (() => {
           try {
-            return resolveCliTaskPreset(options.preset);
+            return resolveCliTaskMode(options.mode);
           } catch (error) {
             throw invocationError(errorMessage(error), error);
           }
         })();
-  const effectiveMode = options.mode ?? resolvedPreset?.mode ?? 'standard';
-  const contextMode = readEnum('--mode', effectiveMode, MCODE_CONTEXT_MODES);
-  if (contextMode !== 'standard' && (options.session || options.continue)) {
-    throw invocationError(`--mode ${contextMode} requires a new Session.`);
+  const effectivePromptTier = options.prompt ?? resolvedMode?.prompt ?? 'full';
+  const contextMode = readEnum('--prompt', effectivePromptTier, MCODE_CONTEXT_MODES);
+  if (contextMode !== 'full' && (options.session || options.continue)) {
+    throw invocationError(`--prompt ${contextMode} requires a new Session.`);
   }
   const promptMode = readEnum('--prompt-mode', options.promptMode ?? 'tui', [
     'tui',
@@ -208,14 +208,14 @@ export async function resolveTuiExecInvocation(
     );
   }
   const permission: TuiPermissionPolicy = requestedPermission;
-  const effectiveModel = options.model ?? resolvedPreset?.model;
+  const effectiveModel = options.model ?? resolvedMode?.model;
   const effort =
-    readEffortOption(options) ?? (options.model === undefined ? resolvedPreset?.effort : undefined);
-  const contextLimit = options.model === undefined ? resolvedPreset?.contextLimit : undefined;
-  const effectiveAdvisorRaw = options.advisor ?? resolvedPreset?.advisor;
+    readEffortOption(options) ?? (options.model === undefined ? resolvedMode?.effort : undefined);
+  const contextLimit = options.model === undefined ? resolvedMode?.contextLimit : undefined;
+  const effectiveAdvisorRaw = options.advisor ?? resolvedMode?.advisor;
   const effectiveAdvisorEffort =
     options.advisorEffort ??
-    (options.advisor === undefined ? resolvedPreset?.advisorEffort : undefined);
+    (options.advisor === undefined ? resolvedMode?.advisorEffort : undefined);
   const parsedAdvisor =
     effectiveAdvisorRaw === undefined ? undefined : parseAdvisorOverride(effectiveAdvisorRaw);
   const advisor: TuiAdvisorSelection | undefined =
@@ -228,7 +228,7 @@ export async function resolveTuiExecInvocation(
     ...(effectiveAdvisorEffort !== undefined ? { advisorEffort: effectiveAdvisorEffort } : {}),
   };
   const baseContextStrategyPayload = readContextStrategyPayload(effectiveStrategyOptions);
-  const effectivePtc = typeof options.ptc === 'boolean' ? options.ptc : resolvedPreset?.ptc;
+  const effectivePtc = typeof options.ptc === 'boolean' ? options.ptc : resolvedMode?.ptc;
   const systemPromptOverrides = readSystemPromptOverrides(options);
   const workspaceDir = await resolveDirectory(options.cwd ?? process.cwd(), '--cwd');
   throwIfAborted(signal);
@@ -299,12 +299,12 @@ export async function resolveTuiExecInvocation(
     promptMode,
     workspaceDir,
     attachments,
-    ...(resolvedPreset ? { preset: resolvedPreset.id } : {}),
+    ...(resolvedMode ? { mode: resolvedMode.id } : {}),
     ...(effectiveModel?.trim() ? { model: effectiveModel.trim() } : {}),
     ...(effort === undefined ? {} : { effort }),
     ...(contextLimit === undefined ? {} : { contextLimit }),
     ...(advisor ? { advisor } : {}),
-    ...(contextMode !== 'standard' ? { contextMode } : {}),
+    ...(contextMode !== 'full' ? { contextMode } : {}),
     ...(contextStrategyPayload?.contextMode
       ? { contextStrategy: contextStrategyPayload.contextMode }
       : {}),

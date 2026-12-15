@@ -25,7 +25,7 @@ export const ROOT_OPTIONS_WITH_REQUIRED_VALUES: ReadonlySet<string> = new Set([
   '--resume',
   '--tui-mode',
   '--mode',
-  '--preset',
+  '--prompt',
   '--effort',
   '--context-preset',
   '--context-mode',

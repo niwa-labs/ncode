@@ -56,10 +56,10 @@ export interface TuiShellState {
   sessionTitle?: string;
   /** Visible only when the active Session carries the exact lightweight purpose marker. */
   lightweightMode?: boolean;
-  /** Visible only when the active Session carries an exact non-standard context-mode purpose marker. */
-  contextMode?: Exclude<McodeContextMode, 'standard'>;
-  /** Active task-routing preset id when chosen via `--preset` or `/preset`. */
-  activePreset?: string;
+  /** Visible only when the active Session carries an exact non-full prompt-tier purpose marker. */
+  contextMode?: Exclude<McodeContextMode, 'full'>;
+  /** Active task mode id when chosen via `--mode` or `/mode`. */
+  activeMode?: string;
   sessionRole?: 'root' | 'subagent';
   sessionAgentName?: string;
   parentSessionTitle?: string;

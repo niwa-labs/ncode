@@ -16,7 +16,8 @@ ExecErrorCategory = Literal["config", "runtime", "internal"]
 UsageSource = Literal["completed_responses", "analytics_fallback", "unavailable"]
 ExecItemType = Literal["agent_message", "reasoning", "tool_call"]
 PermissionPolicy = Literal["smart", "full", "off"]
-ContextMode = Literal["standard", "lightweight"]
+ContextMode = Literal["full", "core", "mini", "lightweight"]
+PromptTier = ContextMode
 PromptMode = Literal["tui", "coding", "work"]
 ContextStrategyPreset = Literal["raw", "graph", "fold"]
 StageTrackingMode = Literal["off", "track", "steer"]
@@ -191,8 +192,10 @@ class ThreadOptions:
     """Model as ``provider/model``, for example ``minimax/MiniMax-M3``."""
     effort: str | None = None
     permission: PermissionPolicy | None = None
-    mode: ContextMode | None = None
-    """Context mode for a new Thread. ``lightweight`` cannot be resumed."""
+    mode: str | None = None
+    """Task mode (``--mode``) for a new Thread, e.g. ``default``, ``build``, or ``fast``."""
+    prompt: PromptTier | None = None
+    """System prompt tier (``--prompt``) for a new Thread. Non-``full`` tiers cannot be resumed."""
     prompt_mode: PromptMode | None = None
     context_mode: ContextStrategyPreset | None = None
     """Context compression strategy (``--context-mode``): ``raw``, ``graph``, or ``fold``."""

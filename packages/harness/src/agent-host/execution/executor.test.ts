@@ -1175,7 +1175,7 @@ describe('LocalRuntimeTurnExecutor Bash output capability', () => {
   );
 });
 
-describe.each(['standard', 'lightweight'] as const)(
+describe.each(['full', 'lightweight'] as const)(
   'LocalRuntimeTurnExecutor Session shell in %s mode',
   (mode) => {
     it.each([

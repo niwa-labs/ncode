@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { TuiRuntimeAdapter } from "../../src/runtime/adapter.js";
 import {
-  CODER_SESSION_PURPOSE,
+  CORE_SESSION_PURPOSE,
   LIGHTWEIGHT_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
   PermissionReply,
@@ -11,7 +11,7 @@ describe("TuiRuntimeAdapter process-local facades", () => {
   it.each([
     ["lightweight", LIGHTWEIGHT_SESSION_PURPOSE],
     ["mini", MINI_SESSION_PURPOSE],
-    ["coder", CODER_SESSION_PURPOSE],
+    ["core", CORE_SESSION_PURPOSE],
   ] as const)("marks only newly created root Sessions with %s purpose", async (contextMode, expectedPurpose) => {
     const createSession = vi.fn(async () => ({ sessionId: "created" }));
     const adapter = new TuiRuntimeAdapter(
@@ -54,6 +54,29 @@ describe("TuiRuntimeAdapter process-local facades", () => {
     expect(JSON.stringify(createSession.mock.calls[0]?.[0])).toBe(
       '{"name":"mavis","workspaceDir":"/workspace","title":"hello"}',
     );
+  });
+
+  it("explicitly enables PTC for a mini root Session when ptcLaunchOverride is true (fast mode)", async () => {
+    const createSession = vi.fn(async () => ({ sessionId: "fast-session" }));
+    const setSessionPtcMode = vi.fn(async (_sessionId: string, enabled: boolean) => enabled);
+    const adapter = new TuiRuntimeAdapter(
+      {
+        listModels: vi.fn(async () => []),
+        createSession,
+        setSessionPtcMode,
+      } as never,
+      { contextMode: "mini", ptcLaunchOverride: true },
+    );
+
+    const session = await adapter.createSession({ workspaceDir: "/workspace" });
+
+    expect(session.sessionId).toBe("fast-session");
+    expect(createSession).toHaveBeenCalledWith({
+      name: "mavis",
+      workspaceDir: "/workspace",
+      purpose: MINI_SESSION_PURPOSE,
+    });
+    expect(setSessionPtcMode).toHaveBeenCalledWith("fast-session", true);
   });
 
   it("preserves the persisted mode when reopening Sessions regardless of launch mode", async () => {

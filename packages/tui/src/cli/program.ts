@@ -20,10 +20,11 @@ import {
   inheritPtcOption,
   mergeContextStrategyCliOptions,
   parseContextMode,
+  PROMPT_TIER_OPTION_DESCRIPTION,
   rejectUnsupportedProfileOption,
-  resolveCliTaskPreset,
+  resolveCliTaskMode,
   resolveInteractiveLaunchRequest,
-  TASK_PRESET_OPTION_DESCRIPTION,
+  TASK_MODE_OPTION_DESCRIPTION,
   type ContextStrategyCliValue,
   type RawContextStrategyCliOptions,
   type RawTuiInteractiveOptions,
@@ -63,8 +64,8 @@ export interface TuiCliCommandContribution {
 }
 
 export interface AcpLaunchOverrides {
-  readonly preset?: string;
-  readonly contextMode?: McodeContextMode;
+  readonly mode?: string;
+  readonly prompt?: McodeContextMode;
   readonly defaultModel?: string;
   readonly defaultEffort?: string;
   readonly defaultContextLimit?: number;
@@ -206,13 +207,18 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const exec = program.command('exec').description('Run one prompt without starting the TUI');
   applyExecCliContract(exec, { exposeAdvisor: options.exposeAdvisor }).action(
     (prompt: string | undefined, commandOptions: RawTuiExecOptions) => {
-      const rootOpts = program.opts<RawContextStrategyCliOptions & { readonly preset?: string }>();
+      const rootOpts = program.opts<
+        RawContextStrategyCliOptions & { readonly mode?: string; readonly prompt?: string }
+      >();
       const ptc = inheritPtcOption(exec, commandOptions);
       const resolved = inheritSystemPromptOptions(exec, {
         ...commandOptions,
         ...mergeContextStrategyCliOptions(commandOptions, rootOpts),
-        ...(commandOptions.preset === undefined && rootOpts.preset !== undefined
-          ? { preset: rootOpts.preset }
+        ...(commandOptions.mode === undefined && rootOpts.mode !== undefined
+          ? { mode: rootOpts.mode }
+          : {}),
+        ...(commandOptions.prompt === undefined && rootOpts.prompt !== undefined
+          ? { prompt: rootOpts.prompt }
           : {}),
         ...(ptc !== undefined ? { ptc } : {}),
         ...(commandOptions.profile === undefined && activeProfile !== undefined
@@ -243,12 +249,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           program
             .command('acp')
             .description('Run NCode as an Agent Client Protocol server over stdio')
-            .addOption(new Option('--preset <name>', TASK_PRESET_OPTION_DESCRIPTION))
+            .addOption(new Option('--mode <name>', TASK_MODE_OPTION_DESCRIPTION))
             .addOption(
-              new Option(
-                '--mode <mode>',
-                'Context mode: standard (default), coder, mini, or lightweight',
-              ).argParser(parseContextMode),
+              new Option('--prompt <tier>', PROMPT_TIER_OPTION_DESCRIPTION).argParser(
+                parseContextMode,
+              ),
             )
             .option(
               '--no-daemon',
@@ -272,8 +277,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       (
         commandOptions: RawSystemPromptOptions &
           RawContextStrategyCliOptions & {
-            preset?: string;
-            mode?: McodeContextMode;
+            mode?: string;
+            prompt?: McodeContextMode;
             profile?: string;
             daemon?: boolean;
             builtinTools?: boolean;
@@ -284,21 +289,20 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       ) => {
         const runAcp = requireAcpRunner(options);
         const rootOpts = program.opts<
-          RawContextStrategyCliOptions & { readonly preset?: string; readonly mode?: McodeContextMode }
+          RawContextStrategyCliOptions & { readonly mode?: string; readonly prompt?: McodeContextMode }
         >();
         const systemPromptOverrides = resolveSystemPromptOverrides(
           inheritSystemPromptOptions(command, commandOptions),
         );
-        const rawPreset = commandOptions.preset ?? rootOpts.preset;
-        const resolvedPreset =
-          rawPreset !== undefined ? resolveCliTaskPreset(rawPreset) : undefined;
+        const rawMode = commandOptions.mode ?? rootOpts.mode;
+        const resolvedMode = rawMode !== undefined ? resolveCliTaskMode(rawMode) : undefined;
         const explicitPtc = inheritPtcOption(command, commandOptions);
-        const ptc = explicitPtc !== undefined ? explicitPtc : resolvedPreset?.ptc;
-        const explicitMode = commandOptions.mode ?? rootOpts.mode;
-        const effectiveContextMode =
-          explicitMode ??
-          (resolvedPreset?.mode !== undefined && resolvedPreset.mode !== 'standard'
-            ? resolvedPreset.mode
+        const ptc = explicitPtc !== undefined ? explicitPtc : resolvedMode?.ptc;
+        const explicitPrompt = commandOptions.prompt ?? rootOpts.prompt;
+        const effectivePrompt =
+          explicitPrompt ??
+          (resolvedMode?.prompt !== undefined && resolvedMode.prompt !== 'full'
+            ? resolvedMode.prompt
             : undefined);
         const profile = activeProfile ?? commandOptions.profile;
         const noDaemon = commandOptions.daemon === false;
@@ -307,27 +311,27 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         const mergedStrategyBase = mergeContextStrategyCliOptions(commandOptions, rootOpts);
         const mergedStrategyOptions: RawContextStrategyCliOptions = {
           ...mergedStrategyBase,
-          ...(mergedStrategyBase.advisor === undefined && resolvedPreset?.advisor !== undefined
-            ? { advisor: resolvedPreset.advisor }
+          ...(mergedStrategyBase.advisor === undefined && resolvedMode?.advisor !== undefined
+            ? { advisor: resolvedMode.advisor }
             : {}),
           ...(mergedStrategyBase.advisorEffort === undefined &&
           mergedStrategyBase.advisor === undefined &&
-          resolvedPreset?.advisorEffort !== undefined
-            ? { advisorEffort: resolvedPreset.advisorEffort }
+          resolvedMode?.advisorEffort !== undefined
+            ? { advisorEffort: resolvedMode.advisorEffort }
             : {}),
         };
         const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
         const contextStrategy = contextStrategyPayload?.contextMode;
         const stages = contextStrategyPayload?.stages;
         const acpLaunchOverrides: AcpLaunchOverrides | undefined =
-          resolvedPreset !== undefined || effectiveContextMode !== undefined
+          resolvedMode !== undefined || effectivePrompt !== undefined
             ? {
-                ...(resolvedPreset !== undefined ? { preset: resolvedPreset.id } : {}),
-                ...(effectiveContextMode !== undefined ? { contextMode: effectiveContextMode } : {}),
-                ...(resolvedPreset?.model ? { defaultModel: resolvedPreset.model } : {}),
-                ...(resolvedPreset?.effort ? { defaultEffort: resolvedPreset.effort } : {}),
-                ...(resolvedPreset?.contextLimit !== undefined
-                  ? { defaultContextLimit: resolvedPreset.contextLimit }
+                ...(resolvedMode !== undefined ? { mode: resolvedMode.id } : {}),
+                ...(effectivePrompt !== undefined ? { prompt: effectivePrompt } : {}),
+                ...(resolvedMode?.model ? { defaultModel: resolvedMode.model } : {}),
+                ...(resolvedMode?.effort ? { defaultEffort: resolvedMode.effort } : {}),
+                ...(resolvedMode?.contextLimit !== undefined
+                  ? { defaultContextLimit: resolvedMode.contextLimit }
                   : {}),
               }
             : undefined;

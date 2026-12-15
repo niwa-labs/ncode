@@ -54,8 +54,8 @@ export async function prepareTurnReminders(
 ): Promise<PreparedTurnReminders> {
   const { options } = input;
   const contextMode: McodeContextMode =
-    input.contextMode ?? (input.lightweightMode ? 'lightweight' : 'standard');
-  const omitMemorySummary = contextMode !== 'standard';
+    input.contextMode ?? (input.lightweightMode ? 'lightweight' : 'full');
+  const omitMemorySummary = contextMode !== 'full';
   const omitPtcScriptCatalog = contextMode === 'lightweight' || contextMode === 'mini';
   const memorySummary =
     omitMemorySummary || !options.memorySummaryReminder

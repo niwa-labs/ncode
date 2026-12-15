@@ -28,7 +28,8 @@ describe('CLI argument mapping', () => {
       model: 'minimax/MiniMax-M3',
       effort: 'high',
       permission: 'full',
-      mode: 'standard',
+      mode: 'build',
+      prompt: 'full',
       promptMode: 'coding',
       systemPrompt: 'You are a release bot.',
       appendSystemPrompt: '--- keep answers short',
@@ -53,7 +54,8 @@ describe('CLI argument mapping', () => {
         '--model=minimax/MiniMax-M3',
         '--effort=high',
         '--permission=full',
-        '--mode=standard',
+        '--mode=build',
+        '--prompt=full',
         '--prompt-mode=coding',
         `--config=${resolve(dir, 'config.yaml')}`,
         '--file=./ci.log',
@@ -125,13 +127,19 @@ describe('CLI argument mapping', () => {
     const record = `${tempDir()}/record.json`;
     const ncode = fakeClient({ FAKE_NCODE_RECORD: record });
 
-    expect(() => ncode.resumeThread('mvs_1', { mode: 'lightweight' })).toThrow(
+    expect(() => ncode.resumeThread('mvs_1', { prompt: 'lightweight' })).toThrow(
       NcodeInvocationError,
     );
-    expect(() => ncode.resumeThread('mvs_1', { mode: 'mini' })).toThrow(NcodeInvocationError);
-    expect(() => ncode.resumeThread('mvs_1', { mode: 'coder' })).toThrow(NcodeInvocationError);
-    expect(() => ncode.startThread({ mode: 'mini' })).not.toThrow();
-    expect(() => ncode.startThread({ mode: 'coder' })).not.toThrow();
+    expect(() => ncode.resumeThread('mvs_1', { prompt: 'mini' })).toThrow(NcodeInvocationError);
+    expect(() => ncode.resumeThread('mvs_1', { prompt: 'core' })).toThrow(NcodeInvocationError);
+    expect(() => ncode.resumeThread('mvs_1', { mode: 'fast' })).toThrow(NcodeInvocationError);
+    expect(() => ncode.startThread({ mode: '  ' })).toThrow(NcodeInvocationError);
+    expect(() => ncode.startThread({ mode: 'fast' })).not.toThrow();
+    expect(() => ncode.startThread({ prompt: 'mini' })).not.toThrow();
+    expect(() => ncode.startThread({ prompt: 'core' })).not.toThrow();
+    expect(() => ncode.startThread({ prompt: 'standard' as unknown as 'full' })).toThrow(
+      NcodeInvocationError,
+    );
     expect(() => ncode.resumeThread('  ')).toThrow(NcodeInvocationError);
     expect(() => ncode.startThread({ permission: 'ask' as unknown as 'smart' })).toThrow(
       NcodeInvocationError,

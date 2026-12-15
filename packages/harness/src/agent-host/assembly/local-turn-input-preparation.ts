@@ -315,7 +315,7 @@ export class LocalTurnInputPreparer {
     );
     const contextMode = rootSessionContextMode(input.session);
     const omitSystemReminder =
-      isForkedChildFirstTurn || contextMode === 'mini' || contextMode === 'coder';
+      isForkedChildFirstTurn || contextMode === 'mini' || contextMode === 'core';
     const splitStatic =
       !omitSystemReminder &&
       this.options.useStaticFirstMessage === true &&
@@ -344,7 +344,7 @@ export class LocalTurnInputPreparer {
       selectedMedia,
     );
     const skillBlock =
-      contextMode === 'mini' || contextMode === 'coder'
+      contextMode === 'mini' || contextMode === 'core'
         ? ''
         : buildSlashSkillReminder(canonicalUserInput, input.preparation.agentConfig);
     const resumed =

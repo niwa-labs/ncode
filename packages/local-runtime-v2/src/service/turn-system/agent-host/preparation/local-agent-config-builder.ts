@@ -443,7 +443,7 @@ export class LocalAgentConfigBuilder {
       catalogEntries: layers.catalogEntries,
       contextWindowTokens: model.context_window,
       promptFacts,
-      skillsOff: promptOverride?.layers.skills === false || sessionContextMode !== 'standard',
+      skillsOff: promptOverride?.layers.skills === false || sessionContextMode !== 'full',
     });
     const composeFacts = { ...promptFacts, skillsCatalog: skillCatalog.catalog };
     const systemPrompt = composeSystemPromptSections(composeFacts);

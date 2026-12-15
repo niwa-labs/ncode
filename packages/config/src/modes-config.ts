@@ -1,10 +1,10 @@
-import type { McodeContextMode } from '@mavis/shared/mcode-context-mode';
-import { isMcodeContextMode } from '@mavis/shared/mcode-context-mode';
 import { MANAGED_MINIMAX_PROVIDER_ID } from './model-availability.js';
 
-export type TaskPresetEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type TaskModeEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-const VALID_PRESET_EFFORTS: ReadonlySet<string> = new Set([
+export type TaskModePromptTier = 'full' | 'core' | 'mini';
+
+const VALID_MODE_EFFORTS: ReadonlySet<string> = new Set([
   'minimal',
   'low',
   'medium',
@@ -13,63 +13,66 @@ const VALID_PRESET_EFFORTS: ReadonlySet<string> = new Set([
   'max',
 ]);
 
+const VALID_MODE_PROMPT_TIERS: ReadonlySet<string> = new Set(['full', 'core', 'mini']);
+
 const HIGH_EFFORTS_FOR_DS_PTC_GUARD: ReadonlySet<string> = new Set(['high', 'xhigh', 'max']);
 
-export interface TaskPresetDefinition {
+export interface TaskModeDefinition {
   readonly id: string;
   readonly label: string;
   readonly description: string;
-  readonly mode: McodeContextMode;
+  readonly prompt: TaskModePromptTier;
   readonly model: string;
-  readonly effort?: TaskPresetEffort;
+  readonly effort?: TaskModeEffort;
   /** Preferred context window in tokens (e.g. `400_000` or `1_000_000`). */
   readonly contextLimit?: number;
   /** `provider/model` or `'off'`. */
   readonly advisor: string;
-  readonly advisorEffort?: TaskPresetEffort;
+  readonly advisorEffort?: TaskModeEffort;
   readonly ptc: boolean;
-  /** Built-in MiniMax presets only surface when a MiniMax subscription is active. */
+  /** Built-in MiniMax modes only surface when a MiniMax subscription is active. */
   readonly requiresMinimaxSubscription?: boolean;
   readonly source: 'builtin' | 'user';
 }
 
-export interface TaskPresetOverride {
+export interface TaskModeOverride {
   readonly enabled?: boolean;
   readonly label?: string;
   readonly description?: string;
-  readonly mode?: McodeContextMode;
+  readonly prompt?: TaskModePromptTier;
   readonly model?: string;
-  readonly effort?: TaskPresetEffort;
+  readonly effort?: TaskModeEffort;
   readonly contextLimit?: number;
   readonly advisor?: string;
-  readonly advisorEffort?: TaskPresetEffort;
+  readonly advisorEffort?: TaskModeEffort;
   readonly ptc?: boolean;
 }
 
-export interface TaskPresetsConfig {
+export interface TaskModesConfig {
   /** Automatically disable default PTC for `minimax/DeepSeek-Flash` at high/xhigh/max effort. */
   readonly smartPtcDefault: boolean;
   /** Require explicit Enter confirmation in TUI before cache-breaking mid-session switches. */
   readonly cacheBreakConfirm: boolean;
-  /** Per-preset overrides and custom presets keyed by normalized preset id. */
-  readonly items: Readonly<Record<string, TaskPresetOverride>>;
+  /** Per-mode overrides and custom modes keyed by normalized mode id. */
+  readonly items: Readonly<Record<string, TaskModeOverride>>;
 }
 
-export const TASK_PRESETS_CONFIG_DEFAULTS: TaskPresetsConfig = {
+export const TASK_MODES_CONFIG_DEFAULTS: TaskModesConfig = {
   smartPtcDefault: true,
   cacheBreakConfirm: true,
   items: {},
 };
 
 /**
- * Built-in task-routing presets for MiniMax Token Plan subscriptions.
+ * Built-in task modes for MiniMax Token Plan subscriptions.
  */
-export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
+export const MINIMAX_BUILTIN_TASK_MODES: readonly TaskModeDefinition[] = [
   {
-    id: 'pr',
-    label: 'PR (balanced)',
-    description: 'Full tools, skills & MCP · fast worker backed by M4 max advisor for everyday PRs',
-    mode: 'standard',
+    id: 'default',
+    label: 'Default',
+    description:
+      'Full tools, skills & MCP · fast worker backed by M4 max advisor for everyday work',
+    prompt: 'full',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
     contextLimit: 1_000_000,
@@ -80,10 +83,11 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
     source: 'builtin',
   },
   {
-    id: 'coder',
-    label: 'Coder (lean + tests)',
-    description: 'Focused coding prompt with stronger test discipline · lower cost, no MCP/skills overhead',
-    mode: 'coder',
+    id: 'build',
+    label: 'Build',
+    description:
+      'Focused coding prompt with stronger test discipline · lower cost, no MCP/skills overhead',
+    prompt: 'core',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
     contextLimit: 1_000_000,
@@ -95,9 +99,10 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
   },
   {
     id: 'deep',
-    label: 'Deep (M4 max solo)',
-    description: 'Hard architecture, algorithms & tricky debugging · full M4 max reasoning without an advisor',
-    mode: 'coder',
+    label: 'Deep',
+    description:
+      'Hard architecture, algorithms & tricky debugging · full M4 max reasoning solo',
+    prompt: 'core',
     model: 'minimax/MiniMax-M4',
     effort: 'max',
     contextLimit: 1_000_000,
@@ -108,9 +113,10 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
   },
   {
     id: 'explore',
-    label: 'Explore (repo audit)',
-    description: 'Minimal prompt for fast codebase reading & audits · lowest cost, no advisor or extra tools',
-    mode: 'mini',
+    label: 'Explore',
+    description:
+      'Minimal prompt for fast codebase reading & audits · lowest cost, direct tools only',
+    prompt: 'mini',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
     contextLimit: 1_000_000,
@@ -121,9 +127,10 @@ export const MINIMAX_BUILTIN_TASK_PRESETS: readonly TaskPresetDefinition[] = [
   },
   {
     id: 'fast',
-    label: 'Fast (routine + PTC)',
-    description: 'Quick edits, log triage & batch checks · compact 400K window, low effort & run_code batching',
-    mode: 'standard',
+    label: 'Fast',
+    description:
+      'Quick edits, log triage & batch checks · minimal prompt, 400K window, low effort & PTC',
+    prompt: 'mini',
     model: 'minimax/DeepSeek-Flash',
     effort: 'low',
     contextLimit: 400_000,
@@ -138,10 +145,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function parseEffort(value: unknown): TaskPresetEffort | undefined {
+function parseEffort(value: unknown): TaskModeEffort | undefined {
   if (typeof value !== 'string') return undefined;
   const normalized = value.trim().toLowerCase();
-  return VALID_PRESET_EFFORTS.has(normalized) ? (normalized as TaskPresetEffort) : undefined;
+  return VALID_MODE_EFFORTS.has(normalized) ? (normalized as TaskModeEffort) : undefined;
+}
+
+function parsePromptTier(value: unknown): TaskModePromptTier | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return VALID_MODE_PROMPT_TIERS.has(normalized)
+    ? (normalized as TaskModePromptTier)
+    : undefined;
 }
 
 function parseModelRef(value: unknown): string | undefined {
@@ -160,11 +175,11 @@ function parseAdvisorRef(value: unknown): string | undefined {
   return parseModelRef(trimmed);
 }
 
-function normalizePresetId(rawId: string): string {
+function normalizeModeId(rawId: string): string {
   return rawId.trim().toLowerCase();
 }
 
-const RESERVED_PRESET_KEYS = new Set(['smartptcdefault', 'cachebreakconfirm', 'items']);
+const RESERVED_MODE_KEYS = new Set(['smartptcdefault', 'cachebreakconfirm', 'items']);
 
 function parseContextLimit(value: unknown): number | undefined {
   if (typeof value === 'number') {
@@ -181,11 +196,9 @@ function parseContextLimit(value: unknown): number | undefined {
   return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
 }
 
-function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
+function parseModeOverride(raw: unknown): TaskModeOverride | undefined {
   if (!isRecord(raw)) return undefined;
-  const trimmedMode = typeof raw.mode === 'string' ? raw.mode.trim() : undefined;
-  const mode: McodeContextMode | undefined =
-    trimmedMode && isMcodeContextMode(trimmedMode) ? trimmedMode : undefined;
+  const prompt = parsePromptTier(raw.prompt);
   const model = parseModelRef(raw.model);
   const effort = parseEffort(raw.effort);
   const contextLimit = parseContextLimit(raw.contextLimit ?? raw.contextWindow);
@@ -202,7 +215,7 @@ function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
     enabled === undefined &&
     label === undefined &&
     description === undefined &&
-    mode === undefined &&
+    prompt === undefined &&
     model === undefined &&
     effort === undefined &&
     contextLimit === undefined &&
@@ -216,7 +229,7 @@ function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
     ...(enabled !== undefined ? { enabled } : {}),
     ...(label !== undefined ? { label } : {}),
     ...(description !== undefined ? { description } : {}),
-    ...(mode !== undefined ? { mode } : {}),
+    ...(prompt !== undefined ? { prompt } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(contextLimit !== undefined ? { contextLimit } : {}),
@@ -227,30 +240,30 @@ function parsePresetOverride(raw: unknown): TaskPresetOverride | undefined {
 }
 
 /**
- * Parses the optional top-level `presets:` block from `config.yaml`.
+ * Parses the optional top-level `modes:` block from `config.yaml`.
  *
- * Users can either put preset entries directly under `presets:` (e.g. `presets.pr`,
- * `presets.my-review`) or under `presets.items:`. Reserved boolean flags
- * (`smartPtcDefault`, `cacheBreakConfirm`) live at the top of `presets:`.
+ * Users can either put mode entries directly under `modes:` (e.g. `modes.default`,
+ * `modes.my-review`) or under `modes.items:`. Reserved boolean flags
+ * (`smartPtcDefault`, `cacheBreakConfirm`) live at the top of `modes:`.
  */
-export function parseTaskPresetsConfig(raw: unknown): TaskPresetsConfig {
-  if (!isRecord(raw)) return { ...TASK_PRESETS_CONFIG_DEFAULTS, items: {} };
+export function parseTaskModesConfig(raw: unknown): TaskModesConfig {
+  if (!isRecord(raw)) return { ...TASK_MODES_CONFIG_DEFAULTS, items: {} };
   const smartPtcDefault =
     typeof raw.smartPtcDefault === 'boolean'
       ? raw.smartPtcDefault
-      : TASK_PRESETS_CONFIG_DEFAULTS.smartPtcDefault;
+      : TASK_MODES_CONFIG_DEFAULTS.smartPtcDefault;
   const cacheBreakConfirm =
     typeof raw.cacheBreakConfirm === 'boolean'
       ? raw.cacheBreakConfirm
-      : TASK_PRESETS_CONFIG_DEFAULTS.cacheBreakConfirm;
+      : TASK_MODES_CONFIG_DEFAULTS.cacheBreakConfirm;
 
-  const items: Record<string, TaskPresetOverride> = {};
+  const items: Record<string, TaskModeOverride> = {};
   const collectEntries = (source: Record<string, unknown>, skipReserved: boolean): void => {
     for (const [key, value] of Object.entries(source)) {
-      const id = normalizePresetId(key);
+      const id = normalizeModeId(key);
       if (!id) continue;
-      if (skipReserved && RESERVED_PRESET_KEYS.has(id)) continue;
-      const parsed = parsePresetOverride(value);
+      if (skipReserved && RESERVED_MODE_KEYS.has(id)) continue;
+      const parsed = parseModeOverride(value);
       if (parsed) items[id] = { ...(items[id] ?? {}), ...parsed };
     }
   };
@@ -260,28 +273,28 @@ export function parseTaskPresetsConfig(raw: unknown): TaskPresetsConfig {
   return { smartPtcDefault, cacheBreakConfirm, items };
 }
 
-export interface ResolveTaskPresetsOptions {
+export interface ResolveTaskModesOptions {
   /** True when the managed MiniMax subscription (`minimax` provider) is signed in / active. */
   readonly minimaxSubscribed: boolean;
 }
 
 /**
- * Resolves the ordered list of active task-routing presets.
+ * Resolves the ordered list of active task modes.
  *
- * - Built-in MiniMax presets are exposed when `minimaxSubscribed` is true (and can be tweaked or
- *   disabled via `presets.<id>` in `config.yaml`).
- * - User-defined custom presets in `config.yaml` (requiring at least `model`) are always exposed,
+ * - Built-in MiniMax modes are exposed when `minimaxSubscribed` is true (and can be tweaked or
+ *   disabled via `modes.<id>` in `config.yaml`).
+ * - User-defined custom modes in `config.yaml` (requiring at least `model`) are always exposed,
  *   regardless of MiniMax subscription state.
  */
-export function resolveAvailableTaskPresets(
-  config: TaskPresetsConfig | undefined,
-  options: ResolveTaskPresetsOptions,
-): readonly TaskPresetDefinition[] {
-  const effective = config ?? TASK_PRESETS_CONFIG_DEFAULTS;
-  const resolved: TaskPresetDefinition[] = [];
+export function resolveAvailableTaskModes(
+  config: TaskModesConfig | undefined,
+  options: ResolveTaskModesOptions,
+): readonly TaskModeDefinition[] {
+  const effective = config ?? TASK_MODES_CONFIG_DEFAULTS;
+  const resolved: TaskModeDefinition[] = [];
   const builtinIds = new Set<string>();
 
-  for (const builtin of MINIMAX_BUILTIN_TASK_PRESETS) {
+  for (const builtin of MINIMAX_BUILTIN_TASK_MODES) {
     builtinIds.add(builtin.id);
     const override = effective.items[builtin.id];
     if (override?.enabled === false) continue;
@@ -299,7 +312,7 @@ export function resolveAvailableTaskPresets(
       id: builtin.id,
       label: override?.label ?? builtin.label,
       description: override?.description ?? builtin.description,
-      mode: override?.mode ?? builtin.mode,
+      prompt: override?.prompt ?? builtin.prompt,
       model: mergedModel,
       ...(override?.effort !== undefined
         ? { effort: override.effort }
@@ -336,8 +349,8 @@ export function resolveAvailableTaskPresets(
     resolved.push({
       id,
       label: override.label ?? id,
-      description: override.description ?? `Custom preset (${override.model})`,
-      mode: override.mode ?? 'standard',
+      description: override.description ?? `Custom mode (${override.model})`,
+      prompt: override.prompt ?? 'full',
       model: override.model,
       ...(override.effort ? { effort: override.effort } : {}),
       ...(override.contextLimit !== undefined ? { contextLimit: override.contextLimit } : {}),
@@ -354,14 +367,14 @@ export function resolveAvailableTaskPresets(
   return resolved;
 }
 
-export function findTaskPreset(
+export function findTaskMode(
   name: string,
-  config: TaskPresetsConfig | undefined,
-  options: ResolveTaskPresetsOptions = { minimaxSubscribed: true },
-): TaskPresetDefinition | undefined {
-  const normalized = normalizePresetId(name);
+  config: TaskModesConfig | undefined,
+  options: ResolveTaskModesOptions = { minimaxSubscribed: true },
+): TaskModeDefinition | undefined {
+  const normalized = normalizeModeId(name);
   if (!normalized) return undefined;
-  return resolveAvailableTaskPresets(config, options).find((preset) => preset.id === normalized);
+  return resolveAvailableTaskModes(config, options).find((mode) => mode.id === normalized);
 }
 
 /**

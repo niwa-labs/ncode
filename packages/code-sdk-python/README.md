@@ -117,7 +117,7 @@ such as a Jupyter notebook or an `async def` function. Use the async API with `a
 | Object | Fields |
 | --- | --- |
 | `MCodeOptions` | `bin`, `data_dir` (`MINIMAX_DATA_DIR`), `env` (replaces `os.environ`; values hidden in `repr()`), `config_path` |
-| `ThreadOptions` | `cwd`, `model` (`provider/model`), `effort`, `permission` (`smart`/`full`/`off`), `mode`, `prompt_mode`, `system_prompt`, `append_system_prompt` |
+| `ThreadOptions` | `cwd`, `model` (`provider/model`), `effort`, `permission` (`smart`/`full`/`off`), `mode`, `prompt` (`full`/`core`/`mini`/`lightweight`), `prompt_mode`, `system_prompt`, `append_system_prompt` |
 | `RunOptions` | `files`, `timeout_ms`, `max_steps` |
 
 ## Errors

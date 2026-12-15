@@ -261,7 +261,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.authLoginEpochGetter = options.authLoginEpochGetter;
     this.feedback = options.feedback;
     this.dailyCheckin = options.dailyCheckin;
-    this.contextMode = options.contextMode ?? "standard";
+    this.contextMode = options.contextMode ?? "full";
     this.defaultModelOverride = options.defaultModelOverride;
     this.contextStrategy = options.contextStrategy ?? options.contextStrategyPayload?.contextMode;
     this.stages = options.stages ?? options.contextStrategyPayload?.stages;
@@ -480,7 +480,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
           providerId: effectiveDefaultProviderId,
           modelId: effectiveDefaultModelId,
           effort: effectiveDefaultEffort,
-          smartPtcDefault: cfg.presets.smartPtcDefault,
+          smartPtcDefault: cfg.modes.smartPtcDefault,
         })
       ) {
         this.ptcSessionOverrides.set(session.sessionId, false);

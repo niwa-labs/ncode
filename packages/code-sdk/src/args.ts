@@ -5,7 +5,7 @@ import { NcodeInvocationError } from './errors.js';
 import type { RunOptions, ThreadOptions } from './types.js';
 
 const PERMISSIONS = ['smart', 'full', 'off'] as const;
-const CONTEXT_MODES = ['standard', 'coder', 'mini', 'lightweight'] as const;
+const PROMPT_TIERS = ['full', 'core', 'mini', 'lightweight'] as const;
 const PROMPT_MODES = ['tui', 'coding', 'work'] as const;
 const CONTEXT_PRESETS = ['standard', 'guarded', 'distilled'] as const;
 const CONTEXT_STRATEGY_MODES = ['raw', 'graph', 'fold', 'tail'] as const;
@@ -93,9 +93,13 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--tool-output-filter-model', thread.toolOutputFilterModel);
   push('--tool-output-filter-effort', thread.toolOutputFilterEffort);
   push('--config', input.configPath);
-  // A continued Session keeps the context mode it was created with.
-  if (input.sessionId === null) push('--mode', thread.mode);
-  else push('--session', input.sessionId);
+  // A continued Session keeps the task mode and prompt tier it was created with.
+  if (input.sessionId === null) {
+    push('--mode', thread.mode);
+    push('--prompt', thread.prompt);
+  } else {
+    push('--session', input.sessionId);
+  }
   push('--system-prompt-file', input.systemPromptFile);
   push('--append-system-prompt-file', input.appendSystemPromptFile);
   for (const file of run.files ?? []) push('--file', file);
@@ -106,10 +110,16 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
 
 export function validateThreadOptions(options: ThreadOptions, resuming: boolean): void {
   assertEnum(options.permission, 'permission', PERMISSIONS);
-  assertEnum(options.mode, 'mode', CONTEXT_MODES);
-  if (resuming && options.mode !== undefined && options.mode !== 'standard') {
+  assertNonEmptyString(options.mode, 'mode');
+  if (resuming && options.mode !== undefined) {
     throw new NcodeInvocationError(
       `mode "${options.mode}" requires a new Thread; it cannot be resumed.`,
+    );
+  }
+  assertEnum(options.prompt, 'prompt', PROMPT_TIERS);
+  if (resuming && options.prompt !== undefined && options.prompt !== 'full') {
+    throw new NcodeInvocationError(
+      `prompt "${options.prompt}" requires a new Thread; it cannot be resumed.`,
     );
   }
   assertEnum(options.promptMode, 'promptMode', PROMPT_MODES);
@@ -168,6 +178,12 @@ export function validateRunOptions(options: RunOptions): void {
   if (options.maxSteps !== undefined && !isPositiveInteger(options.maxSteps)) {
     throw new NcodeInvocationError('maxSteps must be a positive integer.');
   }
+}
+
+function assertNonEmptyString(value: unknown, field: string): void {
+  if (value === undefined) return;
+  if (typeof value === 'string' && value.trim().length > 0) return;
+  throw new NcodeInvocationError(`${field} must be a non-empty string.`);
 }
 
 function assertEnum(value: unknown, field: string, allowed: readonly string[]): void {

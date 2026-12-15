@@ -43,7 +43,7 @@ import { TuiPromptSuggestionStore } from './features/composer/prompt-suggestion.
 import { TuiSessionFlow } from './controller/session-flow.js';
 import { TuiCommandFlow } from './controller/product/command-flow.js';
 import { TuiAdvisorFlow } from './controller/product/advisor-flow.js';
-import { TuiPresetFlow } from './controller/product/preset-flow.js';
+import { TuiModeFlow } from './controller/product/mode-flow.js';
 import { TuiInputFlow } from './controller/interaction/input-flow.js';
 import { TuiPermissionModeFlow } from './controller/interaction/permission-mode-flow.js';
 import { TuiSandboxPolicyFlow } from './controller/interaction/sandbox-policy-flow.js';
@@ -759,7 +759,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       tui.requestRender();
     },
   });
-  const presetFlow = new TuiPresetFlow({
+  const modeFlow = new TuiModeFlow({
     runtime: options.runtime,
     surface: interactionSurface,
     transcript,
@@ -793,7 +793,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       tui.requestRender();
     },
     isStopped: () => stopped,
-    ...(options.initialPresetId ? { initialPresetId: options.initialPresetId } : {}),
+    ...(options.initialModeId ? { initialModeId: options.initialModeId } : {}),
   });
   const readAdvisorEnabled = options.runtime.getAdvisorEnabled?.bind(options.runtime);
   const writeAdvisorEnabled = options.runtime.setAdvisorEnabled?.bind(options.runtime);
@@ -827,7 +827,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     activeRunFlow,
     featureFlow,
     advisorFlow,
-    presetFlow,
+    modeFlow,
     feedbackFlow,
     sessionMutationFlow,
     updateFlow,
@@ -1008,7 +1008,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     commandFlow,
     permissionModeFlow,
     planModeFlow,
-    openPresetPicker: () => presetFlow.show(''),
+    openModePicker: () => modeFlow.show(''),
     composerDraft,
     liveRunId,
     hasWaitingMessage: () => runProjection.snapshot().queuedCount > 0,
@@ -1114,7 +1114,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     selectedThinker: productFeatures.thinker ? () => featureFlow.selectedThinker() : undefined,
     selectedAdvisor: () => featureFlow.selectedAdvisor(),
     pendingContextMode: () => options.getContextMode?.(),
-    activePreset: () => presetFlow.activePresetId(),
+    activeMode: () => modeFlow.activeModeId(),
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),
     // W4 (§4.6): the daemon state read at EVERY projection update; the
@@ -1202,7 +1202,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     unsubscribeDaemonConnection?.();
     options.daemonConnection?.dispose();
     advisorFlow.stop();
-    presetFlow.stop();
+    modeFlow.stop();
     activity.dispose();
     widgets.imagePreview.dispose();
     renderer.prepareTranscriptExit();

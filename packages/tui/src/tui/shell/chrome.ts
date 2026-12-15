@@ -27,7 +27,7 @@ import { renderCustomStatusLines } from './custom-status-text.js';
 export { type TuiRuntimeStatus, type TuiShellState } from './contracts.js';
 export { TuiWelcome } from './welcome/component.js';
 
-type ResolvedStatusLineItem = TuiStatusLineItem | 'active-preset' | 'context-mode' | 'non-master';
+type ResolvedStatusLineItem = TuiStatusLineItem | 'active-mode' | 'context-mode' | 'non-master';
 
 export class TuiUpdateNotice implements Component {
   private availableVersion: string | undefined;
@@ -218,7 +218,7 @@ function resolveStatusLineItems(state: TuiShellState): readonly ResolvedStatusLi
         );
   const resolved: ResolvedStatusLineItem[] = [...visibleItems];
   if (resolveShellContextMode(state)) resolved.unshift('context-mode');
-  if (state.activePreset?.trim()) resolved.unshift('active-preset');
+  if (state.activeMode?.trim()) resolved.unshift('active-mode');
   if (resolved.length > 0 && state.sessionOwnership?.isMaster === false) {
     resolved.unshift('non-master');
   }
@@ -245,11 +245,11 @@ function buildStatusSegment(
         ),
         { shrinkPriority: 80, preserveWhenNarrow: true },
       );
-    case 'active-preset': {
-      const preset = sanitizeTerminalText(state.activePreset?.trim() ?? '');
-      if (!preset) return undefined;
+    case 'active-mode': {
+      const mode = sanitizeTerminalText(state.activeMode?.trim() ?? '');
+      if (!mode) return undefined;
       return createStatusSegment(
-        [`Preset ${preset}`, preset].map((label) => chalk.bold.hex(colors.accent)(label)),
+        [`Mode ${mode}`, mode].map((label) => chalk.bold.hex(colors.accent)(label)),
         { shrinkPriority: 74, preserveWhenNarrow: true },
       );
     }
@@ -499,8 +499,8 @@ function contextModeLabels(
   switch (mode) {
     case 'lightweight':
       return isZh ? ['轻量模式', '轻量', '轻'] : ['Lightweight', 'Light', 'Lite'];
-    case 'coder':
-      return isZh ? ['编码模式', '编码', '编'] : ['Coder', 'Code', 'Cod'];
+    case 'core':
+      return isZh ? ['核心模式', '核心', '核'] : ['Core', 'Cor'];
     case 'mini':
       return isZh ? ['极简模式', '极简', '简'] : ['Mini', 'Min'];
   }

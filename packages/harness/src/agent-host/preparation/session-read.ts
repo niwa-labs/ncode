@@ -44,13 +44,13 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 export function rootSessionContextMode(session: SessionContext): McodeContextMode {
-  // An unreadable Session record keeps the standard provider context; Turn
+  // An unreadable Session record keeps the full provider context; Turn
   // execution stays fail-open for SessionContext projection failures.
   try {
-    if (session.sessionKind !== 'conversation' || session.parentSessionId) return 'standard';
+    if (session.sessionKind !== 'conversation' || session.parentSessionId) return 'full';
     return contextModeFromSessionPurpose(session.purpose);
   } catch {
-    return 'standard';
+    return 'full';
   }
 }
 

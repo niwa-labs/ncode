@@ -53,10 +53,10 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly selectedEffort?: string;
   /** The current Session's advisor, or the new-conversation default on welcome. */
   readonly selectedAdvisor?: TuiAdvisor;
-  /** Default context mode before the first Session exists (set via --mode/--preset or /preset). */
+  /** Default prompt tier before the first Session exists (set via --prompt/--mode or /mode). */
   readonly pendingContextMode?: McodeContextMode;
-  /** Active task-routing preset id when chosen via --preset or /preset. */
-  readonly activePreset?: string;
+  /** Active task mode id when chosen via --mode or /mode. */
+  readonly activeMode?: string;
   /** True only when Thinker / structured-context mode is explicitly enabled. */
   readonly thinkerEnabled?: boolean;
   /** Selected Thinker (2nd context) model and effort override, when known. */
@@ -394,7 +394,7 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
   const sessionCacheMetrics = resolveTuiSessionCacheMetrics(input.snapshot.sessionUsage);
   const sessionContextMode = session
     ? contextModeFromSessionPurpose(session.purpose)
-    : (input.pendingContextMode ?? 'standard');
+    : (input.pendingContextMode ?? 'full');
   return {
     version: input.version,
     workspace: session?.workspaceDir ?? input.workspace,
@@ -407,8 +407,8 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
           : 'ready',
     sessionTitle: session?.title ?? 'New session',
     ...(sessionContextMode === 'lightweight' ? { lightweightMode: true } : {}),
-    ...(sessionContextMode !== 'standard' ? { contextMode: sessionContextMode } : {}),
-    ...(input.activePreset ? { activePreset: input.activePreset } : {}),
+    ...(sessionContextMode !== 'full' ? { contextMode: sessionContextMode } : {}),
+    ...(input.activeMode ? { activeMode: input.activeMode } : {}),
     sessionRole: delegatedSession ? 'subagent' : 'root',
     sessionAgentName: delegatedSession?.agentName,
     parentSessionTitle: delegatedSession

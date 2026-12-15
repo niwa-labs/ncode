@@ -330,8 +330,8 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ]),
   },
   {
-    ...TUI_COMMAND_DESCRIPTORS.preset,
-    aliases: ['presets'],
+    ...TUI_COMMAND_DESCRIPTORS.mode,
+    aliases: ['modes'],
     category: 'Runtime',
     argumentHint: '[name]',
     shortcut: 'Alt+P',

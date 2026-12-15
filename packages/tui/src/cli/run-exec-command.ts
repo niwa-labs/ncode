@@ -154,7 +154,7 @@ export async function runTuiExecCommand(
           providerId,
           modelId,
           effort: invocation.effort,
-          smartPtcDefault: cfg.presets?.smartPtcDefault,
+          smartPtcDefault: cfg.modes?.smartPtcDefault,
         });
       } catch {
         return false;
@@ -169,8 +169,10 @@ export async function runTuiExecCommand(
         version,
         ...(invocation.configPath ? { configPath: invocation.configPath } : {}),
         surface: 'headless',
-        // `mcode exec review` keeps the build default; `mini` and smart-suppressed models default to direct tools unless `--ptc` is passed.
-        ...(invocation.reviewRequest || invocation.contextMode === 'mini' || smartPtcSuppress
+        // `mcode exec review` keeps the build default; `mini` and smart-suppressed models default to direct tools unless `--ptc` (or a PTC-enabled mode like `fast`) is active.
+        ...(invocation.reviewRequest ||
+        (invocation.contextMode === 'mini' && effectivePtcLaunchOverride !== true) ||
+        smartPtcSuppress
           ? {}
           : { ptcDefaultOn: true }),
         ...(effectivePtcLaunchOverride !== undefined

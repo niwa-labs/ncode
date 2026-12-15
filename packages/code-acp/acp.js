@@ -754,10 +754,13 @@ const BOOTSTRAP_WINDOWS_RESERVED_DEVICE_PATTERN =
 const BOOTSTRAP_ACP_BOOLEAN_FLAGS = new Set(['--ptc', '--no-ptc']);
 const BOOTSTRAP_ACP_VALUE_FLAGS = new Set([
   '--profile',
+  '--mode',
+  '--prompt',
   '--system-prompt',
   '--system-prompt-file',
   '--append-system-prompt',
   '--append-system-prompt-file',
+  '--context-preset',
   '--context-mode',
   '--stages',
   '--compaction',

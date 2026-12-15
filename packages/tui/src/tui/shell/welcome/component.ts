@@ -22,6 +22,8 @@ import { renderTuiWelcomeHero } from './hero.js';
 export interface TuiWelcomeContent {
   readonly tips?: readonly string[];
   readonly changelogEntries?: readonly string[];
+  /** Collapse Tips and What's new once the user has already seen this version. */
+  readonly collapsed?: boolean;
 }
 
 export class TuiWelcome implements Component {
@@ -69,14 +71,15 @@ export class TuiWelcome implements Component {
 
     const policy = resolveTuiLayoutPolicy(safeWidth);
     const options = { keybindings: this.keybindings, content: this.content, staticBanner };
-    let frame =
-      policy.welcome === 'compact'
+    let frame = this.content.collapsed
+      ? renderCollapsedWelcome(this.state, safeWidth, staticBanner)
+      : policy.welcome === 'compact'
         ? renderCompactWelcome(this.state, safeWidth, options)
         : policy.welcome === 'stacked'
           ? renderStackedWelcome(this.state, safeWidth, options)
           : renderWideWelcome(this.state, safeWidth, options);
     const contentRows = frame.filter((line) => line.length > 0).length;
-    if (contentRows > height && policy.welcome !== 'compact') {
+    if (!this.content.collapsed && contentRows > height && policy.welcome !== 'compact') {
       frame = renderCompactWelcome(this.state, safeWidth, options);
     }
     return fitWelcomeHeight(['', ...frame, ''], height);
@@ -99,6 +102,20 @@ function fitWelcomeHeight(lines: string[], height: number): string[] {
     fitted.splice(blankIndex, 1);
   }
   return fitted.slice(0, maxRows);
+}
+
+function renderCollapsedWelcome(
+  state: TuiShellState,
+  width: number,
+  staticBanner: boolean,
+): string[] {
+  return [
+    ...renderTuiWelcomeHero(width),
+    '',
+    ...renderWelcomeHeader(state, width, staticBanner),
+    ...(staticBanner ? [] : renderWelcomeAccountNoticeRows(state, width)),
+    renderFrameBottom(width),
+  ];
 }
 
 function renderWideWelcome(

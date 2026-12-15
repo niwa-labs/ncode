@@ -173,9 +173,9 @@ export {
   rootSessionContextMode,
 } from './agent-host/preparation/session-read.js';
 export {
-  CODER_ALLOWED_TOOL_NAMES,
-  CODER_CORE_TOOL_NAMES,
-  CODER_OPT_IN_TOOL_NAMES,
+  CORE_ALLOWED_TOOL_NAMES,
+  CORE_OPT_IN_TOOL_NAMES,
+  CORE_TOOL_NAMES,
   MINI_ALLOWED_TOOL_NAMES,
   MINI_CORE_TOOL_NAMES,
   MINI_OPT_IN_TOOL_NAMES,
@@ -184,7 +184,7 @@ export {
   type ContextModeToolFilterOptions,
 } from './agent-host/execution/context-mode-policy.js';
 export {
-  CODER_SYSTEM_PROMPT,
+  CORE_SYSTEM_PROMPT,
   LIGHTWEIGHT_SYSTEM_PROMPT,
   LIGHTWEIGHT_TOOL_CALL_FALLBACK,
   MINI_SYSTEM_PROMPT,

@@ -1,5 +1,13 @@
 # Ncode 更新日志
 
+## 0.5.0 · 2026-12-15
+
+- 破坏性变更：将任务路由统一为 **Modes（模式）**（`/mode`、`--mode <name>`、`config.yaml` 中的 `modes:`），并将系统提示词档位重命名为 **`--prompt full|core|mini`**（全面替换交互式 TUI、`ncode exec`、`ncode acp` 及 TypeScript / Python SDK 中的 `/preset`、`--preset`、`presets:` 与 `--mode standard|coder|mini`，不保留旧别名）。
+- 精炼五个内置 MiniMax 模式（`default`、`build`、`deep`、`explore`、`fast`），重绘带固定列对齐及顾问/PTC 高亮的 `/mode` 面板（`MODE`、`PROMPT`、`MODEL`、`CTX`、`EXTRAS`），并端到端修复 `fast`（`mini` + `ptc: true`）与交互式 CLI 启动覆盖在 TUI、`exec` 和 ACP 中的传递。
+- 启动欢迎横幅改为按版本首次展示后自动折叠（状态持久化于 `preferences/welcome-seen.json`），后续启动仅保留精简的 `NCODE` 徽标与版本头，完整更新说明随时可通过 `/changelog` 查阅。
+- 在仓库 README 中上线 Ncode 全新视觉标识（主视觉横幅、Ncode-chan 吉祥物、扁平矢量徽标以及实拍 `v0.5.0` 终端界面展示）。
+- 基于 MCode 0.8.5（含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.4.16 · 2026-12-15
 
 - 将 0.4.15 的全部新能力与修复（带推荐 `1M`/`400K` 上下文窗口的任务预设、`coder`/`mini` 上下文模式、智能 PTC 默认抑制、KV 缓存保护与暖缓存分叉子代理、上下文压缩/工具输出准入、扩展的 Advisor 与 Thinker 工作流、统一断流恢复与技能目录打包）作为 0.4.16 发布；v0.4.15 因 Linux CI 上两项测试失败（`structural-guards.test.ts` 硬编码了 macOS `/tmp` -> `/private/tmp` 软链路径，且 `ptc-codemode-parity.test.ts` 在 CI 负载下的 150 ms QuickJS 启动超时过紧）未能发布至 npm。

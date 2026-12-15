@@ -1,10 +1,10 @@
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import {
   assertValidProfileName,
-  findTaskPreset,
+  findTaskMode,
   getConfig,
-  resolveAvailableTaskPresets,
-  type TaskPresetDefinition,
+  resolveAvailableTaskModes,
+  type TaskModeDefinition,
 } from '@mavis/config';
 import {
   ADVISOR_PLAN_STYLES,
@@ -49,25 +49,28 @@ const PROFILE_OPTION_DESCRIPTION =
 export const PTC_OPTION_DESCRIPTION =
   'use Programmatic Tool Calling (run_code) for Sessions this process creates or compacts; config.yaml is unchanged';
 
-export const TASK_PRESET_OPTION_DESCRIPTION =
-  'task routing preset: pr, coder, deep, explore, fast, or a custom preset from config.yaml; explicit flags override preset defaults';
+export const TASK_MODE_OPTION_DESCRIPTION =
+  'task mode: default, build, deep, explore, fast, or a custom mode from config.yaml; explicit flags override mode defaults';
 
-export function resolveCliTaskPreset(rawPreset: string): TaskPresetDefinition {
-  const requested = rawPreset.trim();
+export const PROMPT_TIER_OPTION_DESCRIPTION =
+  'system prompt tier: full (default), core, mini, or lightweight';
+
+export function resolveCliTaskMode(rawMode: string): TaskModeDefinition {
+  const requested = rawMode.trim();
   if (!requested) {
-    throw new Error('--preset cannot be empty.');
+    throw new Error('--mode cannot be empty.');
   }
-  let presetsConfig;
+  let modesConfig;
   try {
-    presetsConfig = getConfig().presets;
+    modesConfig = getConfig().modes;
   } catch {
-    presetsConfig = undefined;
+    modesConfig = undefined;
   }
-  const match = findTaskPreset(requested, presetsConfig, { minimaxSubscribed: true });
+  const match = findTaskMode(requested, modesConfig, { minimaxSubscribed: true });
   if (match) return match;
-  const available = resolveAvailableTaskPresets(presetsConfig, { minimaxSubscribed: true });
-  const list = available.length > 0 ? available.map((preset) => preset.id).join(', ') : 'none';
-  throw new Error(`Unknown --preset "${requested}". Available presets: ${list}.`);
+  const available = resolveAvailableTaskModes(modesConfig, { minimaxSubscribed: true });
+  const list = available.length > 0 ? available.map((mode) => mode.id).join(', ') : 'none';
+  throw new Error(`Unknown --mode "${requested}". Available modes: ${list}.`);
 }
 
 const CONTEXT_PRESETS = ['standard', 'guarded', 'distilled'] as const;
@@ -670,7 +673,7 @@ export function applyContextStrategyEnv(options: {
 export interface TuiInteractiveLaunchRequest {
   readonly initialPrompt?: string;
   readonly bunny?: boolean;
-  readonly preset?: string;
+  readonly mode?: string;
   readonly model?: string;
   readonly effort?: string;
   readonly contextLimit?: number;
@@ -707,14 +710,14 @@ export interface RawTuiInteractiveOptions
   extends RawSystemPromptOptions,
     RawContextStrategyCliOptions {
   readonly bunny?: boolean;
-  readonly preset?: string;
+  readonly mode?: string;
   readonly model?: string;
   readonly effort?: string;
   readonly session?: string | boolean;
   readonly continue?: boolean;
   readonly resume?: string;
   readonly tuiMode?: TuiMode;
-  readonly mode?: string;
+  readonly prompt?: string;
   readonly ptc?: boolean;
   readonly lane?: string;
   readonly profile?: string;
@@ -746,7 +749,7 @@ export function applyInteractiveCliContract(
     command.addOption(new Option('--bunny', 'open Bunny mode in the interactive TUI'));
   }
   const configured = command
-    .addOption(new Option('--preset <name>', TASK_PRESET_OPTION_DESCRIPTION))
+    .addOption(new Option('--mode <name>', TASK_MODE_OPTION_DESCRIPTION))
     .addOption(
       new Option('-m, --model <provider/model>', 'select the model for this Session only'),
     )
@@ -772,10 +775,7 @@ export function applyInteractiveCliContract(
       ),
     )
     .addOption(
-      new Option(
-        '--mode <mode>',
-        'Context mode: standard (default), coder, mini, or lightweight',
-      ).argParser(parseContextMode),
+      new Option('--prompt <tier>', PROMPT_TIER_OPTION_DESCRIPTION).argParser(parseContextMode),
     );
   addContextStrategyCliOptions(configured);
   configured
@@ -819,18 +819,18 @@ export function resolveInteractiveLaunchRequest(
   if (requestedModes > 1) {
     throw new Error('--session, --continue, and --resume cannot be combined');
   }
-  const resolvedPreset =
-    commandOptions.preset !== undefined ? resolveCliTaskPreset(commandOptions.preset) : undefined;
-  const requestedContextMode = commandOptions.mode ?? resolvedPreset?.mode;
+  const resolvedMode =
+    commandOptions.mode !== undefined ? resolveCliTaskMode(commandOptions.mode) : undefined;
+  const requestedContextMode = commandOptions.prompt ?? resolvedMode?.prompt;
   if (
     requestedContextMode !== undefined &&
-    requestedContextMode !== 'standard' &&
+    requestedContextMode !== 'full' &&
     (explicitSessionId || compatibilitySessionId || showSessionPicker || commandOptions.continue)
   ) {
-    throw new Error(`--mode ${requestedContextMode} requires a new Session`);
+    throw new Error(`--prompt ${requestedContextMode} requires a new Session`);
   }
   const sessionId = explicitSessionId || compatibilitySessionId;
-  const rawModel = commandOptions.model ?? resolvedPreset?.model;
+  const rawModel = commandOptions.model ?? resolvedMode?.model;
   const model = rawModel?.trim();
   if (rawModel !== undefined) {
     parseHeadlessModelOverride(model ?? '');
@@ -844,13 +844,13 @@ export function resolveInteractiveLaunchRequest(
     commandOptions.effort !== undefined
       ? commandOptions.effort
       : commandOptions.model === undefined
-        ? resolvedPreset?.effort
+        ? resolvedMode?.effort
         : undefined;
   const effort = rawEffort?.trim();
   if (commandOptions.effort !== undefined && !effort) {
     throw new Error('--effort cannot be empty.');
   }
-  const rawAdvisor = commandOptions.advisor ?? resolvedPreset?.advisor;
+  const rawAdvisor = commandOptions.advisor ?? resolvedMode?.advisor;
   const advisor = rawAdvisor?.trim();
   if (rawAdvisor !== undefined) {
     parseAdvisorOverride(advisor ?? '');
@@ -865,8 +865,8 @@ export function resolveInteractiveLaunchRequest(
     ...(advisor !== undefined ? { advisor } : {}),
     ...(commandOptions.advisorEffort === undefined &&
     commandOptions.advisor === undefined &&
-    resolvedPreset?.advisorEffort !== undefined
-      ? { advisorEffort: resolvedPreset.advisorEffort }
+    resolvedMode?.advisorEffort !== undefined
+      ? { advisorEffort: resolvedMode.advisorEffort }
       : {}),
   };
   const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
@@ -877,13 +877,13 @@ export function resolveInteractiveLaunchRequest(
     contextMode: requestedContextMode,
   });
   const effectiveContextLimit =
-    commandOptions.model === undefined ? resolvedPreset?.contextLimit : undefined;
+    commandOptions.model === undefined ? resolvedMode?.contextLimit : undefined;
   const effectivePtc =
-    typeof commandOptions.ptc === 'boolean' ? commandOptions.ptc : resolvedPreset?.ptc;
+    typeof commandOptions.ptc === 'boolean' ? commandOptions.ptc : resolvedMode?.ptc;
   return {
     ...(prompt ? { initialPrompt: prompt } : {}),
     ...(commandOptions.bunny ? { bunny: true } : {}),
-    ...(resolvedPreset ? { preset: resolvedPreset.id } : {}),
+    ...(resolvedMode ? { mode: resolvedMode.id } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(effectiveContextLimit !== undefined ? { contextLimit: effectiveContextLimit } : {}),
@@ -893,7 +893,7 @@ export function resolveInteractiveLaunchRequest(
     ...(commandOptions.continue ? { continueLatestSession: true } : {}),
     ...(commandOptions.tuiMode ? { tuiMode: commandOptions.tuiMode } : {}),
     ...(requestedContextMode &&
-    requestedContextMode !== 'standard' &&
+    requestedContextMode !== 'full' &&
     isMcodeContextMode(requestedContextMode)
       ? { contextMode: requestedContextMode }
       : {}),
@@ -924,7 +924,7 @@ export function applyExecCliContract(
         .argParser(collectOptionValue)
         .default([]),
     )
-    .addOption(new Option('--preset <name>', TASK_PRESET_OPTION_DESCRIPTION))
+    .addOption(new Option('--mode <name>', TASK_MODE_OPTION_DESCRIPTION))
     .addOption(new Option('-m, --model <provider/model>', 'override the model for this Run only'))
     .addOption(new Option('--effort <level>', 'override the reasoning effort for this Run only'));
   if (options.exposeAdvisor !== false) {
@@ -936,10 +936,7 @@ export function applyExecCliContract(
     );
   }
   configured.addOption(
-    new Option(
-      '--mode <mode>',
-      'Context mode: standard (default), coder, mini, or lightweight',
-    ).argParser(parseContextMode),
+    new Option('--prompt <tier>', PROMPT_TIER_OPTION_DESCRIPTION).argParser(parseContextMode),
   );
   addContextStrategyCliOptions(configured);
   configured
@@ -1101,7 +1098,7 @@ function parseTuiMode(value: string): TuiMode {
 
 export function parseContextMode(value: string): McodeContextMode {
   if (isMcodeContextMode(value)) return value;
-  throw new InvalidArgumentError('mode must be standard, coder, mini, or lightweight');
+  throw new InvalidArgumentError('prompt must be full, core, mini, or lightweight');
 }
 
 function parseProfileCliOption(value: string): string {
@@ -1132,8 +1129,8 @@ export function validateBunnyStartup(options: {
       '--bunny cannot be combined with the Session picker; omit --session or pass --session <id>.',
     );
   }
-  if (options.contextMode !== undefined && options.contextMode !== 'standard') {
-    throw new Error('--bunny requires standard context mode.');
+  if (options.contextMode !== undefined && options.contextMode !== 'full') {
+    throw new Error('--bunny requires full prompt tier.');
   }
 }
 

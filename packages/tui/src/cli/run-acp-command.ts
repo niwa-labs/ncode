@@ -132,7 +132,7 @@ export async function runTuiAcpCommand(
       sessionMcpOnly === true ||
       noBuiltinToolsFromEnv(process.env) ||
       sessionMcpOnlyFromEnv(process.env);
-    const contextMode = acpLaunchOverrides?.contextMode;
+    const contextMode = acpLaunchOverrides?.prompt;
     const defaultModelOverride =
       acpLaunchOverrides?.defaultModel !== undefined
         ? {
@@ -149,7 +149,7 @@ export async function runTuiAcpCommand(
       noDaemon === true ||
       externalToolsOnly ||
       systemPromptOverrides !== undefined ||
-      (contextMode !== undefined && contextMode !== 'standard') ||
+      (contextMode !== undefined && contextMode !== 'full') ||
       defaultModelOverride !== undefined;
     const mergedContextStrategyPayload: SessionContextStrategyPayload | undefined =
       contextStrategy !== undefined || stages !== undefined || contextStrategyPayload !== undefined
@@ -164,7 +164,7 @@ export async function runTuiAcpCommand(
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
       version,
       surface: 'acp' as const,
-      ...(contextMode === 'mini' ? {} : { ptcDefaultOn: true }),
+      ...(contextMode === 'mini' && ptc !== true ? {} : { ptcDefaultOn: true }),
       ...(ptc !== undefined ? { ptcLaunchOverride: ptc } : {}),
       // ACP clients choose a mode per process; it must not change Desktop or other
       // Runtimes that share this profile's config.yaml.

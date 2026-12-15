@@ -103,7 +103,7 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
   setPtcMode?: (enabled: boolean, sessionId?: string) => Promise<boolean | undefined>;
   getContextMode?: () => McodeContextMode;
   setContextMode?: (mode: McodeContextMode) => void;
-  initialPresetId?: string;
+  initialModeId?: string;
   requestRestart?: (region?: MavisRegion, initialPrompt?: string) => void;
   notifyAuthContextChanged?: (authState: 'authenticated' | 'logged_out') => void | Promise<void>;
   resumeDraftAfterLogin?: boolean;

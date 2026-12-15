@@ -81,7 +81,7 @@ export interface LocalTurnToolCatalogBuildInput {
   readonly sendsUserMessage?: boolean;
   /** False: no notice of this catalog reaches the model (`BuildLocalTurnToolCatalogInput.commitWindow`). */
   readonly commitWindow?: boolean;
-  /** Non-standard root Session context mode (`lightweight`, `mini`, or `coder`). */
+  /** Non-full root Session context mode (`lightweight`, `mini`, or `core`). */
   readonly rootContextMode?: McodeContextMode;
 }
 
@@ -146,10 +146,10 @@ function readTurnBindings(
     readAdvisorToolBinding(agentConfig.advisor)
       ? { advisorBound: true }
       : {}),
-    // Non-standard root context modes (lightweight, mini, coder) emit no
+    // Non-full root prompt tiers (lightweight, mini, core) emit no
     // <available_skills> or deferred-tool catalog, so no Tool Search window
     // should start or commit.
-    ...(rootContextMode !== undefined && rootContextMode !== 'standard'
+    ...(rootContextMode !== undefined && rootContextMode !== 'full'
       ? { commitWindow: false, rootContextMode }
       : {}),
     ...(agentConfig.isDefaultWorkspace === true ? { isDefaultWorkspace: true } : {}),

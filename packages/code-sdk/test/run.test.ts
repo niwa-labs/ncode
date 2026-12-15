@@ -94,23 +94,25 @@ describe('thread.run', () => {
     expect(argv).toContain('--model=minimax/MiniMax-M3');
   });
 
-  it('continues its own Session on the next Turn and keeps the creation-only mode off it', async () => {
+  it('continues its own Session on the next Turn and keeps creation-only mode/prompt off it', async () => {
     const record = `${tempDir()}/record.json`;
     const ncode = fakeClient({
       FAKE_NCODE_FIXTURE: fixture('success-tools'),
       FAKE_NCODE_RECORD: record,
     });
-    const thread = ncode.startThread({ mode: 'lightweight' });
+    const thread = ncode.startThread({ mode: 'fast', prompt: 'lightweight' });
 
     await thread.run('first');
     const first = readRecord(record).argv;
-    expect(first).toContain('--mode=lightweight');
+    expect(first).toContain('--mode=fast');
+    expect(first).toContain('--prompt=lightweight');
     expect(first.some((arg) => arg.startsWith('--session'))).toBe(false);
 
     await thread.run('second');
     const second = readRecord(record).argv;
     expect(second).toContain(`--session=${SUCCESS_SESSION}`);
     expect(second.some((arg) => arg.startsWith('--mode'))).toBe(false);
+    expect(second.some((arg) => arg.startsWith('--prompt='))).toBe(false);
   });
 
   posixOnly('cancels with SIGTERM and rejects with an AbortError', async () => {

@@ -5,7 +5,7 @@ const OPTIONS_WITH_REQUIRED_VALUES = new Set([
   '--resume',
   '--tui-mode',
   '--mode',
-  '--preset',
+  '--prompt',
   '--effort',
   '-m',
   '--model',

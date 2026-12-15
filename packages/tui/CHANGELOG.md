@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.5.0 · 2026-12-15
+
+- Breaking: unify task routing around **Modes** (`/mode`, `--mode <name>`, `modes:` in `config.yaml`) and rename system-prompt tiers to **`--prompt full|core|mini`** (replacing `/preset`, `--preset`, `presets:`, and `--mode standard|coder|mini` across interactive TUI, `ncode exec`, `ncode acp`, and both TypeScript and Python SDKs with zero legacy aliases).
+- Refine the five built-in MiniMax modes (`default`, `build`, `deep`, `explore`, `fast`) with aligned column rendering and highlighted advisor/PTC tags in the redesigned `/mode` picker (`MODE`, `PROMPT`, `MODEL`, `CTX`, `EXTRAS`), and fix `fast` (`mini` + `ptc: true`) and interactive CLI launch overrides end-to-end across TUI, `exec`, and ACP.
+- Auto-collapse the startup welcome banner after the first view per version (remembered in `preferences/welcome-seen.json`) so repeat launches start cleanly with the compact `NCODE` wordmark and version header while keeping full release notes accessible via `/changelog`.
+- Introduce Ncode's visual identity (hero banner, Ncode-chan mascot, flat-vector emblem, and live `v0.5.0` terminal showcase) across the repository README.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.4.16 · 2026-12-15
 
 - Publish all 0.4.15 features and fixes (task presets with recommended `1M`/`400K` context windows, `coder`/`mini` context modes, smart PTC default suppression, KV-cache guards and warm-cache forked subagents, compaction/compression/tool-output admission, expanded Advisor and Thinker workflows, unified stream recovery, and skill catalog packing) as 0.4.16; v0.4.15 did not reach npm after two Linux CI test failures (`structural-guards.test.ts` assumed macOS `/tmp` -> `/private/tmp` symlink layout and `ptc-codemode-parity.test.ts` used a tight 150 ms QuickJS startup timeout under CI load).

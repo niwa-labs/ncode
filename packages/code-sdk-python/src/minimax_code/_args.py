@@ -8,7 +8,7 @@ from .errors import MCodeInvocationError
 from .types import RunOptions, ThreadOptions
 
 _PERMISSIONS = {"smart", "full", "off"}
-_MODES = {"standard", "lightweight"}
+_PROMPT_TIERS = {"full", "core", "mini", "lightweight"}
 _PROMPT_MODES = {"tui", "coding", "work"}
 _CONTEXT_STRATEGY_MODES = {"raw", "graph", "fold"}
 _STAGE_MODES = {"off", "track", "steer"}
@@ -27,13 +27,19 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         raise MCodeInvocationError(
             f"permission must be smart, full or off; received {options.permission!r}."
         )
-    if options.mode is not None and options.mode not in _MODES:
+    if options.mode is not None and (not isinstance(options.mode, str) or not options.mode.strip()):
+        raise MCodeInvocationError("mode must be a non-empty string.")
+    if resuming and options.mode is not None:
         raise MCodeInvocationError(
-            f"mode must be standard or lightweight; received {options.mode!r}."
+            f'mode "{options.mode}" requires a new Thread; it cannot be resumed.'
         )
-    if resuming and options.mode == "lightweight":
+    if options.prompt is not None and options.prompt not in _PROMPT_TIERS:
         raise MCodeInvocationError(
-            'mode "lightweight" requires a new Thread; it cannot be resumed.'
+            f"prompt must be full, core, mini or lightweight; received {options.prompt!r}."
+        )
+    if resuming and options.prompt is not None and options.prompt != "full":
+        raise MCodeInvocationError(
+            f'prompt "{options.prompt}" requires a new Thread; it cannot be resumed.'
         )
     if options.prompt_mode is not None and options.prompt_mode not in _PROMPT_MODES:
         raise MCodeInvocationError(
@@ -47,10 +53,7 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         raise MCodeInvocationError(
             f"stages must be off, track or steer; received {options.stages!r}."
         )
-    if (
-        options.compaction is not None
-        and options.compaction not in _WORKER_COMPACTION_STRATEGIES
-    ):
+    if options.compaction is not None and options.compaction not in _WORKER_COMPACTION_STRATEGIES:
         raise MCodeInvocationError(
             "compaction must be wire_verbatim, structured_graph, structured_fold or off; "
             f"received {options.compaction!r}."
@@ -172,6 +175,7 @@ def build_exec_args(
     push("--config", config_path)
     if session_id is None:
         push("--mode", thread.mode)
+        push("--prompt", thread.prompt)
     else:
         push("--session", session_id)
     push("--system-prompt-file", system_prompt_file)
