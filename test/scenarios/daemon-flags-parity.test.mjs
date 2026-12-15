@@ -468,3 +468,58 @@ test('exec --context-preset, --tool-output-mode, and --structural-guards parity 
     },
   );
 });
+
+test('exec --preset parity across daemon and --no-daemon', async (t) => {
+  await runInBothRoutes(
+    t,
+    'exec-preset-parity',
+    {
+      extraProviders: {
+        presetprov: {
+          name: 'PresetProvider',
+          models: {
+            'preset-model': {
+              reasoning: true,
+              thinking: { effortOptions: ['low', 'high'] },
+              limit: { context: 65536, output: 4096 },
+            },
+          },
+        },
+      },
+      config: {
+        presets: {
+          'custom-coder': {
+            label: 'Custom Coder',
+            mode: 'coder',
+            model: 'custom_provider:presetprov/preset-model',
+            effort: 'high',
+            advisor: 'off',
+            ptc: false,
+          },
+        },
+      },
+    },
+    async (route, world) => {
+      world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_PRESET' }));
+      const before = chatRequests(world.server).length;
+      const res = await runCli(world, [
+        'exec',
+        '--preset',
+        'custom-coder',
+        'check preset parity',
+        '--max-steps',
+        '1',
+      ]);
+      assert.equal(res.code, 0, `${route} exec --preset failed: ${res.stderr}`);
+      const req = chatRequests(world.server).slice(before).at(-1);
+      assert.ok(req, `${route}: expected LLM request under --preset`);
+      assert.equal(req.body.model, 'preset-model', `${route}: expected preset-model, got ${req.body.model}`);
+      const sysPrompt = normalizeIds(systemMessageOf(req), { sandboxRoots: [world.root] });
+      return {
+        code: res.code,
+        model: req.body.model,
+        systemPrompt: sysPrompt,
+      };
+    },
+  );
+});

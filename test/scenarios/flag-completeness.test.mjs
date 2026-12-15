@@ -64,6 +64,7 @@ const FLAG_CLASSIFICATION = {
   '--model': 'daemonParityRequired',
   '--effort': 'daemonParityRequired',
   '--advisor': 'daemonParityRequired',
+  '--preset': 'daemonParityRequired',
   '--context-preset': 'daemonParityRequired',
   '--tool-output-mode': 'daemonParityRequired',
   '--structural-guards': 'daemonParityRequired',
