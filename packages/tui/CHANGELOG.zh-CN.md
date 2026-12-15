@@ -1,5 +1,14 @@
 # Ncode 更新日志
 
+## 0.4.15 · 2026-12-15
+
+- 新增专注上下文模式与一键任务预设：引入 `--mode coder`（面向日常开发的精简工程提示词与核心读写/终端/子代理/待办/提问工具，不含 MCP 与 Skills 开销）和 `--mode mini`（极简提示词与核心直调文件/Shell 工具，适合快速代码库浏览与审计）；新增内置 MiniMax 任务路由预设（`pr`、`coder`、`deep`、`explore`、`fast`）并配置推荐上下文窗口（编码与探索预设默认 `1M`，`fast` 使用紧凑 `400K`），同时支持在 `config.yaml` 中通过 `presets:` 自定义或覆盖预设；提供交互式 `/preset` 面板、空闲快捷键 `Alt+P`、状态栏预设与上下文模式标识，并在 TUI、`ncode exec` 与 `ncode acp` 中统一支持 `--preset`（同时支持 ACP 的 `--mode` 及预设驱动的默认模型、推理强度、上下文窗口、顾问与 PTC 启动覆盖）；默认在 `minimax/DeepSeek-Flash` 的 `high` 及以上强度下自动关闭默认 PTC（`run_code`），除非显式启用（`presets.smartPtcDefault`）。
+- 强化 KV 提示词缓存保护并新增暖缓存分叉子代理：在 `/model` 与 `/preset` 中为会破坏中途 KV 缓存的切换增加显式确认提示（`/model` 覆盖模型、推理强度、上下文窗口与思考变体变更，`/preset` 提供「新建干净会话」与「原地应用」双选项，可通过 `presets.cacheBreakConfirm` 配置）；新增暖缓存分叉子代理（`task` 工具支持 `fork: true`），完整复用父会话对话前缀、系统提示词、工具声明与模型/强度并内置调用期递归防护；在传输层启用递归键排序的确定性 JSON 序列化（`stableJson`），并新增可选的缓存失效诊断遥测（`NCODE_CACHE_BREAK_TELEMETRY`），在不留存提示词原文的前提下精确定位前缀分叉原因。
+- 升级上下文压缩、通用压缩策略与工具输出准入：在上下文压缩时确定性保留首尾原始用户消息并置于摘要之前（跨包传输口径一致），引入自适应窗口阈值与渐进式三阶段溢出恢复；新增通用上下文压缩注册表（`--context-mode raw|graph|fold|tail`、`--compaction`、`--thinker-compaction`）、四标签页 `/context` 检查器（`overview`、`thinker`、`compaction`、`advisor`）以及高层 `--context-preset` 档位（`standard`、`guarded`、`distilled`）；新增基于内容寻址存根与轻量模型语义过滤的工具输出准入机制（`--tool-output-mode raw|stub|filter`，配合 `expand_evidence` 按需展开），并新增结构化重复/震荡调用防护（`--structural-guards`）与可选的 zlib 流式重复熔断器。
+- 扩展顾问（Advisor）与伴生 Thinker 工作流：为 `/advisor` 扩展 `tool`、`proactive`、`guarded`、`adaptive` 会话模式、尾部锚定的顾问 KV 缓存前缀、可选审阅输入流（`--advisor-source auto|worker|thinker_raw|evidence`）以及证据/信念账本与提交门控选项（`--advisor-effort`、`--advisor-every-steps`、`--advisor-cooldown-steps`、`--advisor-horizon-steps`、`--advisor-plan-style`、`--advisor-max-calls`）；同步支持可选的伴生 Thinker 阶段跟踪与引导（`--stages off|track|steer`、`--thinker-model`、`--thinker-effort`）及针对规划与回合折叠的 Thinker Advisor 审阅（`--thinker-advisor`、`--thinker-advisor-effort`）。
+- 增强流式恢复与技能目录打包可靠性：在无界面 `ncode exec`、`ncode acp` 与 `ncoded` 守护进程间统一流中 `api_error` / `server_error` 断流重试与恢复逻辑（对齐交互式 TUI 韧性，同时保持确定性错误拒绝不重试）；重构 `<available_skills>` 目录渲染，按缓存稳定的来源分组（`Built-in`、`User`、`Agent`、`Project`、`Plugin`）并在双字节/Token 上限内按完整逻辑块与安全子句边界贪心打包，避免接近预算上限时丢失技能触发说明。
+- 基于 MCode 0.8.5（含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.4.14 · 2026-12-11
 
 - 将 0.4.13 的全部修复与新能力（同模型 `--model`/`-m` 保持提示词缓存、Pi 1.9 下 PTC 完整生命周期与预算、跨源 MCP 重定向敏感头剥离、macOS 软链数据目录 OAuth 规范化、TUI 启动回车排队与退出/横幅修复、飞行记录器诊断及端到端漂移体检工具）作为 0.4.14 发布；v0.4.13 因 `pnpm-lock.yaml` 缺少新增的 `@mavis/logging` 工作区依赖而在 CI `--frozen-lockfile` 校验中未发布至 npm。
