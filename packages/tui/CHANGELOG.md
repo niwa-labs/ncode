@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.5.3 · 2026-12-16
+
+- Wire `ncode update`, `/update`, and startup update notices in published npm builds to `@niwa-labs/ncode` on npmjs.org across `npm`, `pnpm` (including `.pnpm` store symlinks), `yarn`, `bun`, and versioned prefix installs, while keeping private repository source checkouts on the safe source-build instruction.
+- Support Ncode's `ncode` launcher name and multiline `--version` output (`Ncode X.Y.Z`) in prefix update validation, and follow the `@next` dist-tag for prerelease tags.
+- Add a top-level `npm install -g @niwa-labs/ncode` block to `README.md` / `README_ZH.md` and document `ncode update` / `/update`.
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.5.2 · 2026-12-16
 
 - Remove the legacy background tool-result text archiver that mutated historical tool outputs in place and invalidated prompt KV cache between turns (matching upstream MCode 0.8.5+).

@@ -1,5 +1,12 @@
 # Ncode 更新日志
 
+## 0.5.3 · 2026-12-16
+
+- 将 npm 发布版中的 `ncode update`、TUI `/update` 与启动更新提示完整切换至 npmjs.org 上的 `@niwa-labs/ncode`，支持 `npm`、`pnpm`（含 `.pnpm` 符号链接）、`yarn`、`bun` 及版本化前缀安装；本地源码构建则继续保持安全的源码更新提示。
+- 适配前缀更新校验对 `ncode` 启动器及多行 `--version` 输出（`Ncode X.Y.Z`）的识别，并支持预发布版本自动跟随 `@next` 标签。
+- 在 `README.md` 与 `README_ZH.md` 顶部增加 `npm install -g @niwa-labs/ncode` 安装代码块，并补充 `ncode update` / `/update` 更新说明。
+- 基于 MCode 0.8.5（含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.2 · 2026-12-16
 
 - 移除旧版后台工具输出文本归档器，避免在回合间原地改写历史工具输出导致提示词 KV 缓存失效（与上游 MCode 0.8.5+ 保持一致）。
