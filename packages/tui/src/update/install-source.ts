@@ -562,8 +562,14 @@ export function resolveMcodeNpmPrefixInstall(
   }
 
   const prefixBase = platformPath.basename(packagePrefix).toLocaleLowerCase();
-  if (prefixBase !== '.ncode' && prefixBase !== 'install' && prefixBase !== '.minimax-code')
-    return undefined;
+  const prefixParent = platformPath
+    .basename(platformPath.dirname(packagePrefix))
+    .toLocaleLowerCase();
+  const isDefaultPrefixDir =
+    prefixBase === '.ncode' ||
+    prefixBase === '.minimax-code' ||
+    (prefixBase === 'install' && prefixParent === '.ncode');
+  if (!isDefaultPrefixDir) return undefined;
   const adjacentNpm = platformPath.join(
     platformPath.dirname(nodeExecutable),
     platform === 'win32' ? 'npm.cmd' : 'npm',

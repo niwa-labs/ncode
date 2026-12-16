@@ -439,6 +439,56 @@ fs.writeFileSync(path.join(pkg, 'node_modules/better-sqlite3/index.js'), 'module
       expect(readdirSync(path.join(prefix, 'bin'))).toContain('ncode');
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'recognizes receiptless ~/.ncode/install as a prefix install but rejects unrelated /install prefixes',
+    () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-prefix-detect-'));
+      roots.push(root);
+      const nodeBin = path.join(root, 'node-bin', 'node');
+      const npmBin = path.join(root, 'node-bin', 'npm');
+      placeNodeBinaryAt(nodeBin);
+      writeFileSync(npmBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+      const unrelatedEntry = path.join(
+        root,
+        'install',
+        'lib',
+        'node_modules',
+        '@niwa-labs',
+        'ncode',
+        'cli.js',
+      );
+      mkdirSync(path.dirname(unrelatedEntry), { recursive: true });
+      writeFileSync(
+        path.join(path.dirname(unrelatedEntry), 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.6' }),
+      );
+      writeFileSync(unrelatedEntry, '// cli\n');
+      expect(resolveMcodeNpmPrefixInstall(unrelatedEntry, process.platform, nodeBin)).toBeUndefined();
+
+      const ncodeInstallEntry = path.join(
+        root,
+        '.ncode',
+        'install',
+        'lib',
+        'node_modules',
+        '@niwa-labs',
+        'ncode',
+        'cli.js',
+      );
+      mkdirSync(path.dirname(ncodeInstallEntry), { recursive: true });
+      writeFileSync(
+        path.join(path.dirname(ncodeInstallEntry), 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.6' }),
+      );
+      writeFileSync(ncodeInstallEntry, '// cli\n');
+      expect(resolveMcodeNpmPrefixInstall(ncodeInstallEntry, process.platform, nodeBin)).toMatchObject({
+        packageName: '@niwa-labs/ncode',
+        prefix: realpathSync(path.join(root, '.ncode', 'install')),
+      });
+    },
+  );
 });
 
 // Receipt healing compares realpaths only; a symlink keg runs the host Node without copying
