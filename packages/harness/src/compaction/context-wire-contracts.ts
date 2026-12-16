@@ -59,6 +59,8 @@ export interface WireCompactionCheckpoint {
   readonly replacement: readonly CanonicalHistoryMessage[];
   readonly tokensBefore: number;
   readonly tokensAfter: number;
+  readonly summaryTokens?: number;
+  readonly durationMs?: number;
   readonly messagesBefore: number;
   readonly messagesAfter: number;
   readonly stepsBefore?: number;

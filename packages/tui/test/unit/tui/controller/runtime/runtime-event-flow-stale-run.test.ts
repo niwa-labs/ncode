@@ -758,6 +758,8 @@ it('projects automatic compaction indicator and live transcript cell while a tur
     stepsAfter: 4,
     tokensBefore: 312_000,
     tokensAfter: 48_000,
+    summaryTokens: 4_500,
+    durationMs: 42_000,
   });
   expect(fixture.onCompactingChanged).toHaveBeenLastCalledWith(false);
   expect(fixture.transcript.get('compaction:live:cmp-auto-1')).toMatchObject({
@@ -766,6 +768,8 @@ it('projects automatic compaction indicator and live transcript cell while a tur
     title: 'Context compacted',
     tokensBefore: 312_000,
     tokensAfter: 48_000,
+    summaryTokens: 4_500,
+    durationMs: 42_000,
     messagesBefore: 48,
     messagesAfter: 12,
     stepsBefore: 22,

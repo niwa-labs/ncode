@@ -222,6 +222,7 @@ export interface TranscriptCell {
   outputTokensPerSecondEstimated?: boolean;
   tokensBefore?: number;
   tokensAfter?: number;
+  summaryTokens?: number;
   messagesBefore?: number;
   messagesAfter?: number;
   stepsBefore?: number;
@@ -270,6 +271,7 @@ export interface CreateTranscriptCellInput {
   outputTokensPerSecondEstimated?: boolean;
   tokensBefore?: number;
   tokensAfter?: number;
+  summaryTokens?: number;
   messagesBefore?: number;
   messagesAfter?: number;
   stepsBefore?: number;

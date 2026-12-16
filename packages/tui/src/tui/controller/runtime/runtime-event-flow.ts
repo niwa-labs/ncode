@@ -1119,6 +1119,11 @@ export class TuiRuntimeEventFlow {
     const timestamp = event.timestampMs;
     const cellId = `compaction:live:${event.compactionId}`;
     const existing = this.options.transcript.get(cellId);
+    const durationMs =
+      event.durationMs ??
+      (status === 'succeeded' && existing !== undefined && timestamp > existing.createdAtMs
+        ? timestamp - existing.createdAtMs
+        : undefined);
     this.options.transcript.upsert({
       id: cellId,
       kind: 'compaction',
@@ -1127,6 +1132,8 @@ export class TuiRuntimeEventFlow {
       content: '',
       ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
       ...(event.tokensAfter !== undefined ? { tokensAfter: event.tokensAfter } : {}),
+      ...(event.summaryTokens !== undefined ? { summaryTokens: event.summaryTokens } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
       ...(event.messagesBefore !== undefined ? { messagesBefore: event.messagesBefore } : {}),
       ...(event.messagesAfter !== undefined ? { messagesAfter: event.messagesAfter } : {}),
       ...(event.stepsBefore !== undefined ? { stepsBefore: event.stepsBefore } : {}),

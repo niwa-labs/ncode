@@ -27,6 +27,7 @@ import type {
 import {
   createDeterministicSummaryProducer,
   dedupeRetainedUserMessagesAgainstKept,
+  estimateMessageTokens,
   readSavedRetainedUserMessages,
 } from '@mavis/context-compaction';
 import type { SchedulerAppendAttempt, SchedulerAttemptSnapshot } from '@mavis/context-compaction';
@@ -104,6 +105,8 @@ interface LastCompactionCheckpoint {
   readonly summary: string;
   readonly tokensBefore: number;
   readonly tokensAfter: number;
+  readonly summaryTokens?: number;
+  readonly durationMs?: number;
   readonly messagesBefore: number;
   readonly stepsBefore: number;
   /**
@@ -294,6 +297,8 @@ interface SessionCompactionLog {
    * signal must never kill a later background summary.
    */
   summarySignal?: AbortSignal;
+  /** Elapsed wall-clock time of the most recent completed summary transport call. */
+  lastSummaryDurationMs?: number;
 }
 
 /**
@@ -568,6 +573,8 @@ function readLastCheckpoint(sessionLog: SessionCompactionLog): WireCompactionChe
     replacement: checkpoint.replacement as readonly CanonicalHistoryMessage[],
     tokensBefore: checkpoint.tokensBefore,
     tokensAfter: checkpoint.tokensAfter,
+    ...(checkpoint.summaryTokens !== undefined ? { summaryTokens: checkpoint.summaryTokens } : {}),
+    ...(checkpoint.durationMs !== undefined ? { durationMs: checkpoint.durationMs } : {}),
     messagesBefore: checkpoint.messagesBefore,
     // The list a delivery carries: the cut as committed, then every delta since.
     messagesAfter: checkpoint.replacement.length,
@@ -1001,12 +1008,20 @@ async function appendCompactionDrafts(
   // into the CURRENT turn's wire projection).
   notifyCompactionProgress(options, sessionId, 'installed');
   await options.operations?.commitSummaries(sessionId);
+  const summaryTokens =
+    payload.summary.length > 0
+      ? estimateMessageTokens({ role: 'user', content: payload.summary })
+      : undefined;
+  const durationMs = deterministic ? undefined : sessionLog.lastSummaryDurationMs;
+  sessionLog.lastSummaryDurationMs = undefined;
   sessionLog.lastCheckpoint = {
     compactionId,
     summary: payload.summary,
     tokensBefore: typeof payload.tokensBefore === 'number' ? payload.tokensBefore : 0,
     tokensAfter:
       typeof payload.estimatedTokensAfter === 'number' ? payload.estimatedTokensAfter : 0,
+    ...(summaryTokens !== undefined ? { summaryTokens } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
     messagesBefore: sessionLog.entries.length,
     stepsBefore: countModelSteps(canonical.messages),
     replacement: committedReplacement,
@@ -1107,6 +1122,7 @@ function createPreparationSummaryTransport(
       log.info('background compaction waits for the main request anchor', { session_id: sessionId });
       await waitForRequestAnchor(sessionLog, request.fork.anchorWaitSignal, request.signal ?? sessionLog.summarySignal);
     }
+    const summaryStartedAtMs = nowMs();
     const candidate = sessionLog.requestFork;
     if (request.fork && candidate && candidate.generation === sessionLog.generation &&
         candidate.modelKey === summarizerIdentityOf(sessionLog.model)) {
@@ -1126,6 +1142,7 @@ function createPreparationSummaryTransport(
           const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
           const stream = await candidate.request.stream(prefixLength, instruction, request.signal ?? sessionLog.summarySignal, request.maxOutputTokens);
           const message = await stream.result();
+          sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
           const usage = mapUsage(message.usage);
           if (usage) {
             options.onCompactionUsage?.({
@@ -1231,6 +1248,7 @@ function createPreparationSummaryTransport(
       streamOptions as never,
     );
     const message = await stream.result();
+    sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
     const usage = mapUsage(Reflect.get(message, 'usage'));
     if (usage) {
       options.onCompactionUsage?.({

@@ -420,11 +420,11 @@ describe('TranscriptView', () => {
   });
 
   it.each([
-    ['running', 'Compacting context', '•'],
-    ['succeeded', 'Context compacted', '•'],
+    ['running', 'Compacting context', '◇'],
+    ['succeeded', 'Context compacted', '◆'],
     ['failed', 'Context compaction failed', '×'],
   ] as const)(
-    'renders Runtime-owned compaction %s as a title-only state row',
+    'renders Runtime-owned compaction %s as a centered divider banner',
     (status, title, marker) => {
       const view = new TranscriptView(() => [
         createTranscriptCell({
@@ -438,13 +438,14 @@ describe('TranscriptView', () => {
       ]);
 
       const rendered = view.render(60).join('\n');
+      expect(rendered).toContain('─');
       expect(rendered).toContain(marker);
       expect(rendered).toContain(title);
       expect(rendered).not.toContain('summary must stay hidden');
     },
   );
 
-  it('renders a completed compaction as one compact token-delta row', () => {
+  it('renders a completed compaction banner with centered token-delta subtitle', () => {
     const view = new TranscriptView(() => [
       createTranscriptCell({
         id: 'compaction-1',
@@ -457,29 +458,46 @@ describe('TranscriptView', () => {
       }),
     ]);
 
-    const rendered = view.render(60).join('\n');
-    expect(rendered).toContain('• Context compacted · 14.2k → 5.1k tokens (−9.1k, −64%)');
+    const lines = view.render(60);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('◆ Context compacted');
+    expect(lines[0]).toMatch(/^─+ .* ─+$/u);
+    expect(lines[1]?.trim()).toBe('context 14.2k → ~5.1k (−64%)');
   });
 
-  it('renders model step counts and message fallback on a completed compaction row', () => {
+  it('renders steps summarized, summary footprint, duration, and message fallback on a completed compaction banner', () => {
     const withSteps = new TranscriptView(() => [
       createTranscriptCell({
         id: 'compaction-steps',
         kind: 'compaction',
         status: 'succeeded',
         content: '',
-        tokensBefore: 312_000,
-        tokensAfter: 48_000,
-        stepsBefore: 42,
-        stepsAfter: 6,
+        tokensBefore: 366_400,
+        tokensAfter: 48_100,
+        summaryTokens: 4_500,
+        durationMs: 42_000,
+        stepsBefore: 294,
+        stepsAfter: 12,
         messagesBefore: 90,
         messagesAfter: 14,
         createdAtMs: 1,
       }),
     ]);
-    expect(withSteps.render(120).join('\n')).toContain(
-      '• Context compacted · 312k → 48k tokens (−264k, −85%) · 42 → 6 steps (36 compacted)',
+    const wideLines = withSteps.render(120);
+    expect(wideLines).toHaveLength(2);
+    expect(wideLines[0]).toContain('◆ Context compacted');
+    expect(wideLines[1]?.trim()).toBe(
+      '282 steps summarized (294 → 12) · context 366.4k → ~48.1k (4.5k summary, −87%) · took 42s',
     );
+    expect(wideLines[1]?.startsWith(' ')).toBe(true);
+
+    // Narrow terminals wrap cleanly at segment boundaries and center each line.
+    const narrowLines = withSteps.render(60);
+    expect(narrowLines).toHaveLength(3);
+    expect(narrowLines.slice(1).map((line) => line.trim())).toEqual([
+      '282 steps summarized (294 → 12)',
+      'context 366.4k → ~48.1k (4.5k summary, −87%) · took 42s',
+    ]);
 
     const withMsgsOnly = new TranscriptView(() => [
       createTranscriptCell({
@@ -491,11 +509,14 @@ describe('TranscriptView', () => {
         tokensAfter: 50_000,
         messagesBefore: 48,
         messagesAfter: 12,
+        durationMs: 650,
         createdAtMs: 1,
       }),
     ]);
-    expect(withMsgsOnly.render(120).join('\n')).toContain(
-      '• Context compacted · 200k → 50k tokens (−150k, −75%) · 48 → 12 msgs (36 compacted)',
+    const msgLines = withMsgsOnly.render(120);
+    expect(msgLines).toHaveLength(2);
+    expect(msgLines[1]?.trim()).toBe(
+      '36 msgs summarized (48 → 12) · context 200k → ~50k (−75%) · took <1s',
     );
   });
 

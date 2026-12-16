@@ -1323,6 +1323,8 @@ async function runWireCompactionBarrier(
       ...(checkpoint.stepsAfter !== undefined ? { stepsAfter: checkpoint.stepsAfter } : {}),
       tokensBefore: checkpoint.tokensBefore,
       tokensAfter: checkpoint.tokensAfter,
+      ...(checkpoint.summaryTokens !== undefined ? { summaryTokens: checkpoint.summaryTokens } : {}),
+      ...(checkpoint.durationMs !== undefined ? { durationMs: checkpoint.durationMs } : {}),
     });
     if (checkpoint.deterministic === true) {
       const evaluation = barrier.evaluate();

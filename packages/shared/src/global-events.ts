@@ -358,6 +358,8 @@ export type GlobalEventPayloadMap = {
     stepsAfter?: number;
     tokensBefore: number;
     tokensAfter: number;
+    summaryTokens?: number;
+    durationMs?: number;
     tokenUsage?: CompactionTokenUsage;
   } & CompactionEventDisplay;
   "session.compaction.failed": {

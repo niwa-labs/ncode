@@ -123,6 +123,8 @@ export interface TuiMessage {
   stepsAfter?: number;
   tokensBefore?: number;
   tokensAfter?: number;
+  summaryTokens?: number;
+  durationMs?: number;
   /** Structured context rewrite metadata attached when emitted by the companion structurer. */
   contextRewrite?: {
     readonly mode?: string;
@@ -486,6 +488,12 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
     readNumber(message, keys) ??
     (nestedMetadata ? readNumber(nestedMetadata, keys) : undefined) ??
     readNumber(rawMetadata, keys);
+  const compactionSummaryText = isCompactionSummary ? readString(message, ['summary']) : undefined;
+  const summaryTokens =
+    readCompactionNumber(['summaryTokens', 'summary_tokens']) ??
+    (compactionSummaryText && compactionSummaryText.length > 0
+      ? Math.ceil(compactionSummaryText.length / 4)
+      : undefined);
   return compact({
     id: readString(message, ['msg_id', 'msgId', 'id']),
     turnId: readString(message, ['turn_id', 'turnId']) ?? fallbackTurnId,
@@ -505,10 +513,10 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
     tokensAfter:
       readCompactionNumber(['tokensAfter', 'tokens_after']) ??
       readContextRewriteNumber(message, 'tokensAfter'),
+    summaryTokens,
+    durationMs: readCompactionNumber(['durationMs', 'duration_ms']),
     contextRewrite: normalizeContextRewriteMeta(message),
-    content:
-      readString(message, ['msg_content', 'msgContent', 'content']) ??
-      (isCompactionSummary ? readString(message, ['summary']) : undefined),
+    content: readString(message, ['msg_content', 'msgContent', 'content']) ?? compactionSummaryText,
     editContent: readString(message, ['editContent']) ?? readString(rawMetadata, ['editContent']),
     thinking: readString(message, ['thinking_content', 'thinkingContent', 'thinking']),
     thinkingDurationMs: readNumber(message, ['thinking_duration_ms', 'thinkingDurationMs']),

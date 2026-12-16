@@ -109,6 +109,8 @@ export type TuiCompactionEvent = TuiRuntimeEventBase & {
   stepsAfter?: number;
   tokensBefore?: number;
   tokensAfter?: number;
+  summaryTokens?: number;
+  durationMs?: number;
   tokenUsage?: CompactionTokenUsage;
 };
 

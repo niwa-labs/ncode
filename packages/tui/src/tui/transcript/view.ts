@@ -692,6 +692,13 @@ function renderUnitSignature(
         cell.contentFormat,
         cell.detail,
         cell.durationMs,
+        cell.tokensBefore,
+        cell.tokensAfter,
+        cell.summaryTokens,
+        cell.messagesBefore,
+        cell.messagesAfter,
+        cell.stepsBefore,
+        cell.stepsAfter,
         cell.updatedAtMs,
         cell.turnId,
         cell.toolCallId,
@@ -1321,63 +1328,7 @@ function renderCell(
 
   if (cell.kind === 'context-reset') return renderContextResetDivider(cell, width);
 
-  if (cell.kind === 'compaction') {
-    const running = cell.status === 'pending' || cell.status === 'running';
-    const failed = cell.status === 'failed';
-    const marker = failed ? chalk.hex(colors.error)('×') : chalk.hex(colors.accent)('•');
-    const label = chalk.bold.hex(failed ? colors.error : colors.muted)(
-      cell.title ??
-        (running
-          ? 'Compacting context'
-          : failed
-            ? 'Context compaction failed'
-            : 'Context compacted'),
-    );
-    const details: string[] = [];
-    if (cell.status === 'succeeded') {
-      if (isNonNegativeFinite(cell.tokensBefore) && isNonNegativeFinite(cell.tokensAfter)) {
-        const base = `${formatCompactTokenCount(cell.tokensBefore)} → ${formatCompactTokenCount(
-          cell.tokensAfter,
-        )} tokens`;
-        if (cell.tokensBefore > cell.tokensAfter && cell.tokensBefore > 0) {
-          const saved = cell.tokensBefore - cell.tokensAfter;
-          const savedPct = Math.round((saved / cell.tokensBefore) * 100);
-          details.push(`${base} (−${formatCompactTokenCount(saved)}, −${savedPct}%)`);
-        } else {
-          details.push(base);
-        }
-      }
-      if (
-        isNonNegativeFinite(cell.stepsBefore) &&
-        isNonNegativeFinite(cell.stepsAfter) &&
-        cell.stepsBefore > 0
-      ) {
-        const before = Math.round(cell.stepsBefore);
-        const after = Math.round(cell.stepsAfter);
-        const compacted = Math.max(0, before - after);
-        details.push(
-          compacted > 0
-            ? `${before} → ${after} steps (${compacted} compacted)`
-            : `${before} → ${after} steps`,
-        );
-      } else if (
-        isNonNegativeFinite(cell.messagesBefore) &&
-        isNonNegativeFinite(cell.messagesAfter) &&
-        cell.messagesBefore > 0
-      ) {
-        const before = Math.round(cell.messagesBefore);
-        const after = Math.round(cell.messagesAfter);
-        const compacted = Math.max(0, before - after);
-        details.push(
-          compacted > 0
-            ? `${before} → ${after} msgs (${compacted} compacted)`
-            : `${before} → ${after} msgs`,
-        );
-      }
-    }
-    const suffix = details.length > 0 ? chalk.hex(colors.muted)(` · ${details.join(' · ')}`) : '';
-    return renderToolRow(connectedToNext ? '├' : '└', `${marker} ${label}${suffix}`, width);
-  }
+  if (cell.kind === 'compaction') return renderCompactionBanner(cell, width);
 
   if (cell.kind === 'turn-duration') {
     const label = cell.status === 'cancelled' ? 'Interrupted after' : 'Completed in';
@@ -1570,6 +1521,151 @@ function renderContextResetDivider(cell: TranscriptCell, width: number): string[
   const left = '─'.repeat(Math.floor(rule / 2));
   const right = '─'.repeat(rule - left.length);
   return [chalk.hex(colors.muted)(`${left} ${label} ${right}`)];
+}
+
+/**
+ * Full-width centered compaction divider with Ncode's orbit diamond icon and a
+ * centered metrics subtitle underneath (`steps summarized · context before → ~after · took Xs`).
+ */
+function renderCompactionBanner(cell: TranscriptCell, width: number): string[] {
+  const normalizedWidth = Math.max(0, Math.floor(width));
+  if (normalizedWidth === 0) return [];
+  const running = cell.status === 'pending' || cell.status === 'running';
+  const failed = cell.status === 'failed';
+  const rawTitle = sanitizeTerminalText(
+    cell.title ??
+      (running
+        ? 'Compacting context'
+        : failed
+          ? 'Context compaction failed'
+          : 'Context compacted'),
+  ).trim();
+  const icon = failed
+    ? chalk.hex(colors.error)('×')
+    : running
+      ? chalk.hex(colors.orbit)('◇')
+      : chalk.hex(colors.orbit)('◆');
+  const styledTitle = failed
+    ? chalk.bold.hex(colors.error)(rawTitle)
+    : running
+      ? chalk.bold.hex(colors.muted)(rawTitle)
+      : chalk.bold.hex(colors.text)(rawTitle);
+  const badge = `${icon} ${styledTitle}`;
+  const badgeWidth = visibleWidth(badge);
+  const headerLine =
+    badgeWidth + 4 <= normalizedWidth
+      ? (() => {
+          const rule = normalizedWidth - badgeWidth - 2;
+          const left = '─'.repeat(Math.floor(rule / 2));
+          const right = '─'.repeat(rule - left.length);
+          return `${chalk.hex(colors.dim)(left)} ${badge} ${chalk.hex(colors.dim)(right)}`;
+        })()
+      : truncateToWidth(badge, normalizedWidth, chalk.hex(colors.muted)('…'));
+
+  const lines: string[] = [headerLine];
+  if (cell.status === 'succeeded') {
+    const segments = buildCompactionBannerSegments(cell);
+    if (segments.length > 0) {
+      lines.push(...renderCenteredSegments(segments, normalizedWidth));
+    }
+  } else if (failed && cell.detail?.trim()) {
+    const reason = firstVisibleLine(cell.detail);
+    if (reason) {
+      lines.push(...renderCenteredSegments([chalk.hex(colors.muted)(reason)], normalizedWidth));
+    }
+  }
+  return lines;
+}
+
+function buildCompactionBannerSegments(cell: TranscriptCell): string[] {
+  const segments: string[] = [];
+  if (
+    isNonNegativeFinite(cell.stepsBefore) &&
+    isNonNegativeFinite(cell.stepsAfter) &&
+    cell.stepsBefore > 0
+  ) {
+    const before = Math.round(cell.stepsBefore);
+    const after = Math.round(cell.stepsAfter);
+    const summarized = Math.max(0, before - after);
+    segments.push(
+      summarized > 0
+        ? `${chalk.hex(colors.muted)(`${summarized} ${summarized === 1 ? 'step' : 'steps'} summarized`)}${chalk.hex(colors.dim)(` (${before} → ${after})`)}`
+        : chalk.hex(colors.muted)(`${before} → ${after} ${after === 1 ? 'step' : 'steps'}`),
+    );
+  } else if (
+    isNonNegativeFinite(cell.messagesBefore) &&
+    isNonNegativeFinite(cell.messagesAfter) &&
+    cell.messagesBefore > 0
+  ) {
+    const before = Math.round(cell.messagesBefore);
+    const after = Math.round(cell.messagesAfter);
+    const summarized = Math.max(0, before - after);
+    segments.push(
+      summarized > 0
+        ? `${chalk.hex(colors.muted)(`${summarized} ${summarized === 1 ? 'msg' : 'msgs'} summarized`)}${chalk.hex(colors.dim)(` (${before} → ${after})`)}`
+        : chalk.hex(colors.muted)(`${before} → ${after} ${after === 1 ? 'msg' : 'msgs'}`),
+    );
+  }
+  if (isNonNegativeFinite(cell.tokensBefore) && isNonNegativeFinite(cell.tokensAfter)) {
+    const beforeText = formatCompactTokenCount(cell.tokensBefore);
+    const afterText = formatCompactTokenCount(cell.tokensAfter);
+    const parenParts: string[] = [];
+    if (isPositiveFinite(cell.summaryTokens)) {
+      parenParts.push(`${formatCompactTokenCount(cell.summaryTokens)} summary`);
+    }
+    if (cell.tokensBefore > cell.tokensAfter && cell.tokensBefore > 0) {
+      const savedPct = Math.round(
+        ((cell.tokensBefore - cell.tokensAfter) / cell.tokensBefore) * 100,
+      );
+      parenParts.push(`−${savedPct}%`);
+    }
+    const paren = parenParts.length > 0 ? chalk.hex(colors.dim)(` (${parenParts.join(', ')})`) : '';
+    segments.push(
+      `${chalk.hex(colors.muted)('context ')}${chalk.hex(colors.text)(`${beforeText} → ~${afterText}`)}${paren}`,
+    );
+  }
+  if (isPositiveFinite(cell.durationMs)) {
+    segments.push(chalk.hex(colors.muted)(`took ${formatCompactionDuration(cell.durationMs)}`));
+  }
+  return segments;
+}
+
+function formatCompactionDuration(durationMs: number): string {
+  if (durationMs < 1_000) return '<1s';
+  return formatTuiDuration(Math.round(durationMs / 1_000));
+}
+
+function renderCenteredSegments(segments: readonly string[], width: number): string[] {
+  const separator = chalk.hex(colors.dim)(' · ');
+  const sepWidth = visibleWidth(separator);
+  const packed: string[] = [];
+  let current = '';
+  let currentWidth = 0;
+  for (const segment of segments) {
+    const segWidth = visibleWidth(segment);
+    if (current.length === 0) {
+      current = segment;
+      currentWidth = segWidth;
+    } else if (currentWidth + sepWidth + segWidth <= width) {
+      current = `${current}${separator}${segment}`;
+      currentWidth += sepWidth + segWidth;
+    } else {
+      packed.push(current);
+      current = segment;
+      currentWidth = segWidth;
+    }
+  }
+  if (current.length > 0) packed.push(current);
+
+  const centered: string[] = [];
+  for (const rawLine of packed) {
+    const wrapped = visibleWidth(rawLine) <= width ? [rawLine] : wrapTextWithAnsi(rawLine, width);
+    for (const line of wrapped) {
+      const pad = Math.max(0, Math.floor((width - visibleWidth(line)) / 2));
+      centered.push(`${' '.repeat(pad)}${line}`);
+    }
+  }
+  return centered;
 }
 
 function wrapSemanticMessageZone(lines: string[]): string[] {

@@ -73,6 +73,8 @@ export function publishSessionCompactionFact(
         ...(fact.stepsAfter === undefined ? {} : { stepsAfter: fact.stepsAfter }),
         tokensBefore: fact.tokensBefore,
         tokensAfter: fact.tokensAfter,
+        ...(fact.summaryTokens === undefined ? {} : { summaryTokens: fact.summaryTokens }),
+        ...(fact.durationMs === undefined ? {} : { durationMs: fact.durationMs }),
         ...(fact.tokenUsage === undefined ? {} : { tokenUsage: fact.tokenUsage }),
       },
     });

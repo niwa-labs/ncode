@@ -395,6 +395,8 @@ export type SessionCompactionFact = (
       readonly stepsAfter?: number;
       readonly tokensBefore: number;
       readonly tokensAfter: number;
+      readonly summaryTokens?: number;
+      readonly durationMs?: number;
       readonly contextUsage?: SessionPostCompactionContextUsage;
       readonly tokenUsage?: CompactionTokenUsage;
     }
@@ -429,6 +431,8 @@ export type SessionCompactionObservation = {
       readonly stepsAfter?: number;
       readonly tokensBefore: number;
       readonly tokensAfter: number;
+      readonly summaryTokens?: number;
+      readonly durationMs?: number;
       readonly contextUsage?: SessionPostCompactionContextUsage;
       readonly tokenUsage?: CompactionTokenUsage;
     }
@@ -629,10 +633,16 @@ async function projectCompactionObservation(
   const hidden = attempts.hidden.delete(input.attemptId);
   const display = hidden ? { display: false as const } : {};
   if (input.status === 'completed') {
+    const started = startedCompactions.get(input.attemptId);
+    const durationMs =
+      input.durationMs ??
+      (started !== undefined
+        ? Math.max(0, (options.nowMs ?? Date.now)() - started.startedAtMs)
+        : undefined);
     // Unified checkpoints commit canonical context directly, without the
     // legacy committed-history callback. Settle their saved running row
     // before publishing completion so reconnect/history reads see it too.
-    if (!hidden && !startedCompactions.get(input.attemptId)?.displayCommitted) {
+    if (!hidden && !started?.displayCommitted) {
       await writeCompactionFact(options, {
         context: input.context,
         attemptId: input.attemptId,
@@ -644,6 +654,8 @@ async function projectCompactionObservation(
           ...(input.stepsAfter !== undefined ? { stepsAfter: input.stepsAfter } : {}),
           tokensBefore: input.tokensBefore,
           tokensAfter: input.tokensAfter,
+          ...(input.summaryTokens !== undefined ? { summaryTokens: input.summaryTokens } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
           ...(input.contextUsage ? { contextUsage: input.contextUsage } : {}),
           ...compactionTokenUsageMetadata(input.tokenUsage),
         },
@@ -662,6 +674,8 @@ async function projectCompactionObservation(
       ...(input.stepsAfter !== undefined ? { stepsAfter: input.stepsAfter } : {}),
       tokensBefore: input.tokensBefore,
       tokensAfter: input.tokensAfter,
+      ...(input.summaryTokens !== undefined ? { summaryTokens: input.summaryTokens } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
       ...(input.contextUsage === undefined ? {} : { contextUsage: input.contextUsage }),
       ...compactionTokenUsageMetadata(input.tokenUsage),
     });

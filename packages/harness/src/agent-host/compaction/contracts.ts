@@ -261,6 +261,8 @@ export type ContextCompactionObservation = ContextCompactionObservationBase &
         /** Where `tokensBefore` came from; absent when the attempt predates the field. */
         readonly tokensBeforeSource?: ContextFootprintSource;
         readonly tokensAfter: number;
+        readonly summaryTokens?: number;
+        readonly durationMs?: number;
         readonly contextUsage?: PostCompactionContextUsage;
         readonly tokenUsage?: CompactionTokenUsage;
       }

@@ -35,7 +35,13 @@ describe('compaction display completion', () => {
   it('settles the saved running row after a unified checkpoint commits', async () => {
     const { projection, upsert, handle, base, completed } = setup();
     await projection.compactionObserver.observe({ ...base, status: 'started', reason: 'manual' });
-    await projection.compactionObserver.observe(completed);
+    await projection.compactionObserver.observe({
+      ...completed,
+      stepsBefore: 24,
+      stepsAfter: 4,
+      summaryTokens: 4_500,
+      durationMs: 42_000,
+    });
     expect(upsert.mock.calls.map(([input]) => input.message.kind)).toEqual([
       'compaction_start',
       'compaction',
@@ -44,10 +50,25 @@ describe('compaction display completion', () => {
       message: {
         msg_id: 'compaction-attempt-1',
         kind: 'compaction',
-        metadata: { tokensBefore: 152, tokensAfter: 23 },
+        metadata: {
+          tokensBefore: 152,
+          tokensAfter: 23,
+          stepsBefore: 24,
+          stepsAfter: 4,
+          summaryTokens: 4_500,
+          durationMs: 42_000,
+        },
       },
     });
-    expect(handle).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'completed' }));
+    expect(handle).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'completed',
+        stepsBefore: 24,
+        stepsAfter: 4,
+        summaryTokens: 4_500,
+        durationMs: 42_000,
+      }),
+    );
   });
 
   it('preserves the richer display fact already written by legacy committed-history completion', async () => {

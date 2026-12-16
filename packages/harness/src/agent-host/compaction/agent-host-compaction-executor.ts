@@ -1021,6 +1021,8 @@ export class AgentHostCompactionExecutor<
         ...(checkpoint.stepsAfter !== undefined ? { stepsAfter: checkpoint.stepsAfter } : {}),
         tokensBefore: checkpoint.tokensBefore,
         tokensAfter: checkpoint.tokensAfter,
+        ...(checkpoint.summaryTokens !== undefined ? { summaryTokens: checkpoint.summaryTokens } : {}),
+        ...(checkpoint.durationMs !== undefined ? { durationMs: checkpoint.durationMs } : {}),
         ...(checkpoint.contextUsage ? { contextUsage: checkpoint.contextUsage } : {}),
       });
       return {

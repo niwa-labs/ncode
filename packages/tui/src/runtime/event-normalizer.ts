@@ -220,6 +220,8 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
         stepsAfter: readNumber(payload, ['stepsAfter', 'steps_after']),
         tokensBefore: readNumber(payload, ['tokensBefore', 'tokens_before']),
         tokensAfter: readNumber(payload, ['tokensAfter', 'tokens_after']),
+        summaryTokens: readNumber(payload, ['summaryTokens', 'summary_tokens']),
+        durationMs: readNumber(payload, ['durationMs', 'duration_ms']),
         tokenUsage: readCompactionTokenUsage(payload.tokenUsage ?? payload.token_usage),
       });
     }
