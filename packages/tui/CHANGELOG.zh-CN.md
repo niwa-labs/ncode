@@ -1,5 +1,13 @@
 # Ncode 更新日志
 
+## 0.5.5 · 2026-12-16
+
+- 将 Ncode 全部运行时状态迁移至独立的 `~/.ncode` 目录（可通过 `NCODE_HOME` 覆盖），以互不重叠的兄弟目录管理配置档案（`~/.ncode/profiles/default`、`~/.ncode/profiles/<name>`），并统一收口各档案的持久化与守护进程根目录（`<profileDir>/durable`）、自定义数据目录控制根（`~/.ncode/durable/dd-<hash>`）、OAuth 代理套接字目录（`~/.ncode/run`）及 ACP/安装缓存目录（`~/.ncode/acp-releases`、`~/.ncode/install`）；移除旧版 `.mavis*` 自动迁移逻辑，并保持 `~/.minimax*` 只读不改动。
+- 在 CLI、守护进程、ACP、SDK、日志、上下文压缩、权限、浏览器及运行时配置中全面新增 `NCODE_*` 与 `NCODED_*` 主环境变量（如 `NCODE_HOME`、`NCODE_DATA_DIR`、`NCODE_PROFILE`、`NCODE_SERVER_MODE`、`NCODE_LOG`、`NCODE_PROVIDER_API_KEY` 等），同时完整保留对旧版 `MINIMAX_*`、`MCODE_*`、`MCODED_*`、`MAVIS_*` 与 `ARCHON_*` 变量的回退兼容。
+- 同步更新服务目录写保护、`glob`/`grep` 私有运行时目录排除及技能搜索优先级（`.ncode/skills` 优先于 `.minimax/skills`），确保 `~/.ncode` 下各兄弟档案严格隔离。
+- 在 `docs/brand/README.md` 新增 Ncode 品牌视觉符号、吉祥物设定与上游联动说明。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.4 · 2026-12-16
 
 - 将 TUI 历史记录中的上下文压缩提示重构为全宽居中分隔横幅（`─── ◆ Context compacted ───`），并在下方居中展示压缩的模型步数、压缩前后上下文 Token、摘要体量、压缩比例与耗时（`took Xs`），同时支持进行中（`◇ Compacting context`）与失败原因展示。

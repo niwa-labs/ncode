@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.5.5 · 2026-12-16
+
+- Isolate all Ncode state under `~/.ncode` (configurable via `NCODE_HOME`), organizing profiles as disjoint siblings (`~/.ncode/profiles/default`, `~/.ncode/profiles/<name>`) with per-profile daemon/durable roots (`<profileDir>/durable`), foreign data-dir control roots (`~/.ncode/durable/dd-<hash>`), broker sockets (`~/.ncode/run`), and ACP/install caches (`~/.ncode/acp-releases`, `~/.ncode/install`). Drop legacy `.mavis*` auto-migration and keep `~/.minimax*` untouched and write-protected.
+- Add primary `NCODE_*` and `NCODED_*` environment variables across CLI, daemon, ACP, SDKs, logging, compaction, permissions, browser, and runtime settings (`NCODE_HOME`, `NCODE_DATA_DIR`, `NCODE_PROFILE`, `NCODE_SERVER_MODE`, `NCODE_LOG`, `NCODE_PROVIDER_API_KEY`, etc.) while keeping full fallback compatibility with legacy `MINIMAX_*`, `MCODE_*`, `MCODED_*`, `MAVIS_*`, and `ARCHON_*` variables.
+- Update protected service roots, private runtime exclusions in `glob`/`grep`, and skill root precedence (`.ncode/skills` ahead of `.minimax/skills`) for strict sibling-profile isolation under `~/.ncode`.
+- Add Ncode brand symbols, mascot descriptions, and upstream cameo guidance in `docs/brand/README.md`.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.5.4 · 2026-12-16
 
 - Redesign context compaction rows in the TUI transcript as a centered full-width divider banner (`─── ◆ Context compacted ───`) with a centered metrics subtitle showing summarized model steps, before→after context tokens, summary token footprint, reduction percentage, and elapsed duration (`took Xs`), plus live `◇ Compacting context` and failure-detail states.
