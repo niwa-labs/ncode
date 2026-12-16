@@ -9,7 +9,7 @@ installers and registry packages.
 | --- | --- |
 | Ncode CLI and workspace | 0.5.3 |
 | Upstream MCode | 0.8.5 |
-| Git fork base | `328e8f73de9aa993a94533d7f387b953cd0d0456` |
+| Git fork base | `787f87af8420e55fb7f3c51e254db696e6eb3ab2` |
 | Earlier upstream source extraction | `9b9885e42a3cf1a3df1cfa52a46e4fdb034cfcee` in `release/extraction.json` |
 | Pi, Pi Durable and Chord | Pi v1.9.0 (`1a6ac0bd`), with fork changes noted under `third_party/` |
 | Embedded mcode-tools | 0.0.6, extracted from the pinned public npm archive (`@minimax-ai/code@0.8.3`) |

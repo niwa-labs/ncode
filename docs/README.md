@@ -17,7 +17,7 @@
 
 - [Contributing](../CONTRIBUTING.md) · [Maintainers and review](maintainers.md) · [Security reporting](../SECURITY.md)
 - [Architecture](architecture.md) · [Verification](verification.md)
-- [Upstream MiniMax Code technical report (PDF)](MiniMax_Code_Technical_Report.pdf): background paper from the upstream MiniMax Code project.
+- [Upstream MiniMax Code technical report (arXiv:2612.13801)](https://arxiv.org/abs/2612.13801) ([English PDF](MiniMax_Code_Technical_Report.pdf) · [简体中文 PDF](MiniMax_Code_Technical_Report_ZH.pdf)): background paper from the upstream MiniMax Code project.
 
 ## Maintain and release
 
