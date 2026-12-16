@@ -1,5 +1,11 @@
 # Ncode 更新日志
 
+## 0.5.6 · 2026-12-16
+
+- 修复 `ncode update` 在无安装清单时对前缀安装目录的判定逻辑，仅将 `~/.ncode/install`、`~/.ncode` 与旧版 `~/.minimax-code` 识别为前缀安装，避免误判其它名为 `install` 的 npm 前缀目录。
+- 包含 `0.5.5` 中的 `~/.ncode/profiles/` 目录隔离、`NCODE_*` 环境变量及品牌文档更新。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.5 · 2026-12-16
 
 - 将 Ncode 全部运行时状态迁移至独立的 `~/.ncode` 目录（可通过 `NCODE_HOME` 覆盖），以互不重叠的兄弟目录管理配置档案（`~/.ncode/profiles/default`、`~/.ncode/profiles/<name>`），并统一收口各档案的持久化与守护进程根目录（`<profileDir>/durable`）、自定义数据目录控制根（`~/.ncode/durable/dd-<hash>`）、OAuth 代理套接字目录（`~/.ncode/run`）及 ACP/安装缓存目录（`~/.ncode/acp-releases`、`~/.ncode/install`）；移除旧版 `.mavis*` 自动迁移逻辑，并保持 `~/.minimax*` 只读不改动。

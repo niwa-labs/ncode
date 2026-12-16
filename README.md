@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">Runtime</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="packages/tui/CHANGELOG.md">v0.5.5</a>
+  <a href="packages/tui/CHANGELOG.md">v0.5.6</a>
 </p>
 
 ![Ncode-chan, the Scholar Fox and Space Bunny beside a golden astrolabe framing the Pi core](docs/assets/ncode-hero.jpg)

@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.5.6 · 2026-12-16
+
+- Fix receiptless npm prefix-install detection in `ncode update` so only `~/.ncode/install`, `~/.ncode`, and legacy `~/.minimax-code` qualify, preventing unrelated `.../install` npm prefixes from being misclassified as managed prefix installs.
+- Includes all `~/.ncode/profiles/` isolation, `NCODE_*` environment variables, and brand documentation changes from `0.5.5`.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.5.5 · 2026-12-16
 
 - Isolate all Ncode state under `~/.ncode` (configurable via `NCODE_HOME`), organizing profiles as disjoint siblings (`~/.ncode/profiles/default`, `~/.ncode/profiles/<name>`) with per-profile daemon/durable roots (`<profileDir>/durable`), foreign data-dir control roots (`~/.ncode/durable/dd-<hash>`), broker sockets (`~/.ncode/run`), and ACP/install caches (`~/.ncode/acp-releases`, `~/.ncode/install`). Drop legacy `.mavis*` auto-migration and keep `~/.minimax*` untouched and write-protected.
