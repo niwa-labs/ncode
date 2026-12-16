@@ -11,7 +11,11 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { stableHomebrewNodeToolchainPath } from './homebrew-node-path.js';
-import type { McodeNpmDistTag, McodeNpmPackageName } from './install-source.js';
+import {
+  NCODE_PUBLIC_PACKAGE_NAME,
+  type McodeNpmDistTag,
+  type McodeNpmPackageName,
+} from './install-source.js';
 import {
   readMcodePrefixPackageMetadata,
   type McodePrefixPackageMetadata,
@@ -127,8 +131,8 @@ export function activateMcodeVersionedPrefixInstall(
   assertVersionedRelease(releasePrefix, activation, platform);
 
   writeVersionedInstallReceipt(activation, platform);
-  if (!versionedRootLaunchersAreValid(activation.activePrefix, platform)) {
-    writeVersionedRootLaunchers(activation.activePrefix, platform);
+  if (!versionedRootLaunchersAreValid(activation.activePrefix, platform, activation.packageName)) {
+    writeVersionedRootLaunchers(activation.activePrefix, platform, activation.packageName);
   }
   // The pointer is the commit point and is written only after the selected release and root
   // launchers are complete.
@@ -158,8 +162,8 @@ export function activateMcodeVersionedPrefixRelease(
   if (!installReceiptMatches(activation, platform)) {
     writeVersionedInstallReceipt(activation, platform);
   }
-  if (!versionedRootLaunchersAreValid(owner.activePrefix, platform)) {
-    writeVersionedRootLaunchers(owner.activePrefix, platform);
+  if (!versionedRootLaunchersAreValid(owner.activePrefix, platform, owner.packageName)) {
+    writeVersionedRootLaunchers(owner.activePrefix, platform, owner.packageName);
   }
   writeAtomicText(platformPath.join(owner.activePrefix, CURRENT_FILE), `${releaseKey}\n`, 0o600);
   return releasePrefix;
@@ -306,15 +310,31 @@ function versionedReleaseLauncherContents(
   return launchers;
 }
 
-function writeVersionedRootLaunchers(activePrefix: string, platform: NodeJS.Platform): void {
-  for (const [file, contents] of versionedRootLauncherContents(activePrefix, platform)) {
+function writeVersionedRootLaunchers(
+  activePrefix: string,
+  platform: NodeJS.Platform,
+  packageName?: McodeNpmPackageName,
+): void {
+  for (const [file, contents] of versionedRootLauncherContents(
+    activePrefix,
+    platform,
+    packageName,
+  )) {
     writeAtomicText(file, contents, 0o700);
   }
 }
 
-function versionedRootLaunchersAreValid(activePrefix: string, platform: NodeJS.Platform): boolean {
+function versionedRootLaunchersAreValid(
+  activePrefix: string,
+  platform: NodeJS.Platform,
+  packageName?: McodeNpmPackageName,
+): boolean {
   try {
-    for (const [file, contents] of versionedRootLauncherContents(activePrefix, platform)) {
+    for (const [file, contents] of versionedRootLauncherContents(
+      activePrefix,
+      platform,
+      packageName,
+    )) {
       if (readFileSync(file, 'utf8') !== contents) return false;
     }
     return true;
@@ -326,11 +346,12 @@ function versionedRootLaunchersAreValid(activePrefix: string, platform: NodeJS.P
 function versionedRootLauncherContents(
   activePrefix: string,
   platform: NodeJS.Platform,
+  packageName?: McodeNpmPackageName,
 ): ReadonlyMap<string, string> {
   const platformPath = platformPathFor(platform);
   const launchers = new Map<string, string>();
   if (platform === 'win32') {
-    for (const command of versionedCommands()) {
+    for (const command of versionedCommands(undefined, packageName)) {
       launchers.set(
         platformPath.join(activePrefix, `${command.name}.cmd`),
         `@ECHO off\r\nSETLOCAL\r\nSET /P MCODE_RELEASE=<"%~dp0current"\r\nECHO(%MCODE_RELEASE%| %SystemRoot%\\System32\\findstr.exe /R /X "[0-9A-Za-z][0-9A-Za-z._-]*" >NUL || EXIT /B 1\r\nCALL "%~dp0releases\\%MCODE_RELEASE%\\${command.releaseLauncher}.cmd" %*\r\nEXIT /B %ERRORLEVEL%\r\n`,
@@ -342,7 +363,7 @@ function versionedRootLauncherContents(
     }
     return launchers;
   }
-  for (const command of versionedCommands()) {
+  for (const command of versionedCommands(undefined, packageName)) {
     launchers.set(
       platformPath.join(activePrefix, 'bin', command.name),
       `#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)\nrelease=$(tr -d "\\r\\n" < "$root/current")\ncase "$release" in ""|*[!0-9A-Za-z._-]*) echo "Invalid NCode current release pointer." >&2; exit 1;; esac\nexec "$root/releases/$release/${command.releaseLauncher}" "$@"\n`,
@@ -352,17 +373,19 @@ function versionedRootLauncherContents(
 }
 
 interface McodeVersionedCommand {
-  readonly name: 'mcode' | 'mcode-tools';
+  readonly name: 'ncode' | 'mcode' | 'mcode-tools';
   readonly releaseLauncher: '.mcode-launcher' | '.mcode-tools-launcher';
   readonly binEntry?: string;
 }
 
 function versionedCommands(
   metadata?: McodePrefixPackageMetadata,
+  packageName?: McodeNpmPackageName,
 ): readonly McodeVersionedCommand[] {
+  const primaryName = packageName === NCODE_PUBLIC_PACKAGE_NAME ? 'ncode' : 'mcode';
   return [
     {
-      name: 'mcode',
+      name: primaryName,
       releaseLauncher: '.mcode-launcher',
       ...(metadata ? { binEntry: metadata.binEntry } : {}),
     },
@@ -386,7 +409,7 @@ function installReceiptMatches(
     ) as Record<string, unknown>;
     return (
       receipt.schemaVersion === 2 &&
-      receipt.product === 'minimax-code' &&
+      (receipt.product === 'minimax-code' || receipt.product === 'ncode') &&
       receipt.packageName === activation.packageName &&
       receipt.registry === new URL(activation.registry).href &&
       receipt.distTag === (activation.distTag ?? 'latest') &&
@@ -406,7 +429,7 @@ function writeVersionedInstallReceipt(
   const platformPath = platformPathFor(platform);
   const receipt = {
     schemaVersion: 2,
-    product: 'minimax-code',
+    product: activation.packageName === NCODE_PUBLIC_PACKAGE_NAME ? 'ncode' : 'minimax-code',
     updateOwner: 'npm-prefix',
     packageManager: 'npm',
     packageName: activation.packageName,

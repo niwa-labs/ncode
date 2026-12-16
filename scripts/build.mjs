@@ -48,6 +48,8 @@ const sourcePlugin = {
 };
 const version = cliBuildVersion(root);
 const componentVersions = cliComponentVersions(root);
+const releaseTag = process.env.MCODE_RELEASE_TAG;
+const npmDistTag = releaseTag?.includes("-") ? "next" : "latest";
 const result = await build({
   absWorkingDir: root,
   entryPoints: {
@@ -88,13 +90,13 @@ const result = await build({
     __CLI_VERSION__: JSON.stringify(version),
     __MCODE_BASE_VERSION__: JSON.stringify(componentVersions.mcodeBaseVersion),
     __PI_VENDOR_VERSION__: JSON.stringify(componentVersions.piVendorVersion),
-    __CLI_CHANNEL__: '"source"',
+    __CLI_CHANNEL__: JSON.stringify(releaseTag ? "npm" : "source"),
     __IS_NPM_BUILD__: "true",
-    __NIWA_LABS_SOURCE_BUILD__: "true",
+    __NIWA_LABS_SOURCE_BUILD__: "false",
     __BUILD_PROFILE__: '"tui"',
     __TUI_BUILD_ENV__: '"prod"',
     __TUI_BUILD_VARIANT__: '"standard"',
-    __TUI_NPM_DIST_TAG__: '"latest"',
+    __TUI_NPM_DIST_TAG__: JSON.stringify(npmDistTag),
   },
   logLevel: "info",
 });

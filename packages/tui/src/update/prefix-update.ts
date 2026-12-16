@@ -13,7 +13,9 @@ import path from 'node:path';
 import spawn from 'cross-spawn';
 import { stableProcessNodeExecutable } from './homebrew-node-path.js';
 import {
+  NCODE_PUBLIC_PACKAGE_NAME,
   isNiwaLabsSourceBuild,
+  parseMcodePackageName,
   resolveMcodeNpmPrefixInstall,
   type McodeNpmPackageName,
 } from './install-source.js';
@@ -83,6 +85,7 @@ export function resolveMcodePrefixModulesRoot(
   );
   for (const candidate of candidates) {
     if (
+      existsSync(platformPath.join(candidate, '@niwa-labs', 'ncode')) ||
       existsSync(platformPath.join(candidate, '@minimax-ai', 'code')) ||
       existsSync(platformPath.join(candidate, '@minimax', 'code'))
     ) {
@@ -113,9 +116,11 @@ export function resolveMcodePrefixLauncherPairs(
   activePrefix: string,
   stagingPrefix: string,
   platform: NodeJS.Platform = process.platform,
+  packageName?: McodeNpmPackageName,
 ): readonly McodePrefixLauncherPair[] {
   const platformPath = platformPathFor(platform);
-  const names = platform === 'win32' ? ['mcode.cmd', 'mcode.ps1'] : ['mcode'];
+  const command = packageName === NCODE_PUBLIC_PACKAGE_NAME ? 'ncode' : 'mcode';
+  const names = platform === 'win32' ? [`${command}.cmd`, `${command}.ps1`] : [command];
   const directory = platform === 'win32' ? '' : 'bin';
   return names.map((name) => {
     const activePath = platformPath.join(activePrefix, directory, name);
@@ -161,8 +166,15 @@ export function readMcodePrefixPackageMetadata(
     version?: unknown;
     bin?: unknown;
   };
-  const binEntry = readMcodeBinEntry(manifest.bin, 'mcode');
-  const mcodeToolsBinEntry = readMcodeBinEntry(manifest.bin, 'mcode-tools');
+  const isNcodePackage = packageName === NCODE_PUBLIC_PACKAGE_NAME;
+  const binEntry = isNcodePackage
+    ? (readMcodeBinEntry(manifest.bin, 'ncode') ?? readMcodeBinEntry(manifest.bin, 'mcode'))
+    : readMcodeBinEntry(manifest.bin, 'mcode');
+  const mcodeToolsBinEntry =
+    readMcodeBinEntry(manifest.bin, 'mcode-tools') ??
+    (isNcodePackage && existsSync(path.join(packageRoot, 'mcode-tools.js'))
+      ? 'mcode-tools.js'
+      : undefined);
   if (
     manifest.name !== packageName ||
     typeof manifest.version !== 'string' ||
@@ -185,7 +197,11 @@ export async function validateMcodePrefixPackage(
     runtimeExecutable,
     [path.join(metadata.packageRoot, ...metadata.binEntry.split('/')), '--version'],
     'NCode',
-    (output) => output === expectedVersion,
+    (output) => {
+      if (output === expectedVersion) return true;
+      const firstLine = output.split(/\r?\n/u, 1)[0]?.trim();
+      return firstLine === `Ncode ${expectedVersion}` || firstLine === `NCode ${expectedVersion}`;
+    },
   );
   await validateMcodePrefixEntry(
     prefix,
@@ -327,7 +343,7 @@ export async function schedulePendingMcodePrefixUpdate(
   restartArgs: readonly string[] = [],
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  if (isNiwaLabsSourceBuild()) return false;
+  if (isNiwaLabsSourceBuild(entryFile)) return false;
   const prefix = resolvePrefixFromEntryFile(entryFile);
   if (!prefix) return false;
   const pendingFile = path.join(prefix, PENDING_UPDATE_FILE);
@@ -659,7 +675,7 @@ function readPendingUpdateFile(file: string): {
     typeof value.activeModulesRoot !== 'string' ||
     typeof value.stagedModulesRoot !== 'string' ||
     typeof value.backupModulesRoot !== 'string' ||
-    (value.packageName !== '@minimax/code' && value.packageName !== '@minimax-ai/code') ||
+    !parseMcodePackageName(value.packageName) ||
     typeof value.expectedVersion !== 'string' ||
     !Array.isArray(value.launchers) ||
     !value.launchers.every(
@@ -685,6 +701,7 @@ function readPendingUpdateFile(file: string): {
     pending.activePrefix,
     pending.stagingPrefix,
     process.platform,
+    pending.packageName,
   );
   if (
     path.resolve(pending.activePrefix) === path.resolve(pending.stagingPrefix) ||
@@ -750,9 +767,12 @@ function platformPathFor(platform: NodeJS.Platform): McodePlatformPath {
   return platform === 'win32' ? path.win32 : path.posix;
 }
 
-export function readMcodeBinEntry(value: unknown, name: 'mcode' | 'mcode-tools'): string | undefined {
+export function readMcodeBinEntry(
+  value: unknown,
+  name: 'ncode' | 'mcode' | 'mcode-tools',
+): string | undefined {
   const entry =
-    typeof value === 'string' && name === 'mcode'
+    typeof value === 'string' && (name === 'mcode' || name === 'ncode')
       ? value
       : value && typeof value === 'object' && name in value
         ? (value as Record<string, unknown>)[name]

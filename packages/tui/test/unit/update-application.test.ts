@@ -313,12 +313,12 @@ describe('McodeUpdateApplication', () => {
         args: [
           'add',
           '--global',
-          '@minimax-ai/code@1.2.4',
+          '@niwa-labs/ncode@1.2.4',
           '--registry',
           'https://registry.npmjs.org/',
         ],
         display:
-          'pnpm add --global @minimax-ai/code@1.2.4 --registry https://registry.npmjs.org/',
+          'pnpm add --global @niwa-labs/ncode@1.2.4 --registry https://registry.npmjs.org/',
       },
     });
     const onOutput = vi.fn();
@@ -396,16 +396,16 @@ describe('McodeUpdateApplication', () => {
         args: [
           'install',
           '--global',
-          '@minimax-ai/code@0.0.1-beta.1786162945.e3fdada2',
+          '@niwa-labs/ncode@0.0.1-beta.1786162945.e3fdada2',
           '--ignore-scripts=false',
           '--include=optional',
-          '--allow-scripts=@minimax-ai/code,better-sqlite3',
+          '--allow-scripts=@niwa-labs/ncode,better-sqlite3',
           '--registry',
           'https://registry.npmjs.org/',
         ],
         display:
-          'npm install --global @minimax-ai/code@0.0.1-beta.1786162945.e3fdada2 ' +
-          '--ignore-scripts=false --include=optional --allow-scripts=@minimax-ai/code,better-sqlite3 ' +
+          'npm install --global @niwa-labs/ncode@0.0.1-beta.1786162945.e3fdada2 ' +
+          '--ignore-scripts=false --include=optional --allow-scripts=@niwa-labs/ncode,better-sqlite3 ' +
           '--registry https://registry.npmjs.org/',
       },
     });
@@ -447,8 +447,8 @@ describe('McodeUpdateApplication', () => {
       kind: 'manual',
       source: 'unsupported',
       command:
-        'npm install --global @minimax-ai/code@latest ' +
-        '--ignore-scripts=false --include=optional --allow-scripts=@minimax-ai/code,better-sqlite3 ' +
+        'npm install --global @niwa-labs/ncode@latest ' +
+        '--ignore-scripts=false --include=optional --allow-scripts=@niwa-labs/ncode,better-sqlite3 ' +
         '--registry https://registry.npmjs.org/',
     });
     await expect(application.apply(plan)).rejects.toThrow(/cannot be applied automatically/i);
@@ -582,10 +582,100 @@ describe('McodeUpdateApplication', () => {
       'NCode update installed 1.2.3; expected 1.2.4.',
     );
   });
+
+  it('treats a private @niwa-labs/ncode checkout as a source build without querying npm', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-source-build-'));
+    const resolveLatestPackageVersion = vi.fn(async () => '9.9.9');
+    try {
+      const distDir = path.join(root, 'dist');
+      mkdirSync(distDir, { recursive: true });
+      const entryFile = path.join(distDir, 'cli.js');
+      writeFileSync(entryFile, '');
+      writeFileSync(
+        path.join(distDir, 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.3', private: true }),
+      );
+      const application = new McodeUpdateApplication(
+        { currentVersion: '0.5.3', entryFile },
+        { resolveLatestPackageVersion },
+      );
+
+      await expect(application.inspect()).resolves.toEqual({ kind: 'source-build' });
+      expect(resolveLatestPackageVersion).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('inspects and updates a published @niwa-labs/ncode global npm install', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-npm-global-'));
+    try {
+      const packageDir = path.join(root, 'lib', 'node_modules', '@niwa-labs', 'ncode');
+      mkdirSync(packageDir, { recursive: true });
+      const entryFile = path.join(packageDir, 'cli.js');
+      writeFileSync(entryFile, '');
+      writeFileSync(
+        path.join(packageDir, 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.3', bin: { ncode: 'cli.js' } }),
+      );
+      const resolveLatestPackageVersion = vi.fn(async () => '0.5.4');
+      const runPackageManager = vi.fn(async () => {
+        writeFileSync(
+          path.join(packageDir, 'package.json'),
+          JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.4', bin: { ncode: 'cli.js' } }),
+        );
+      });
+      const application = new McodeUpdateApplication(
+        { currentVersion: '0.5.3', entryFile, platform: 'darwin' },
+        { resolveLatestPackageVersion, runPackageManager },
+      );
+
+      const plan = await application.inspect();
+      expect(plan).toEqual({
+        kind: 'package-manager',
+        source: 'npm-global',
+        currentVersion: '0.5.3',
+        latestVersion: '0.5.4',
+        packageTag: 'latest',
+        command: {
+          executable: 'npm',
+          args: [
+            'install',
+            '--global',
+            '@niwa-labs/ncode@0.5.4',
+            '--ignore-scripts=false',
+            '--include=optional',
+            '--allow-scripts=@niwa-labs/ncode,better-sqlite3',
+            '--registry',
+            'https://registry.npmjs.org/',
+          ],
+          display:
+            'npm install --global @niwa-labs/ncode@0.5.4 --ignore-scripts=false --include=optional ' +
+            '--allow-scripts=@niwa-labs/ncode,better-sqlite3 --registry https://registry.npmjs.org/',
+        },
+      });
+      await expect(application.apply(plan)).resolves.toMatchObject({
+        applied: true,
+        message: 'NCode 0.5.4 was installed through npm. Restart NCode to use the installed version.',
+      });
+      expect(runPackageManager).toHaveBeenCalledWith(plan.command, {});
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('MCode update install-source commands', () => {
   it.each([
+    ['/opt/homebrew/lib/node_modules/@niwa-labs/ncode', 'npm-global'],
+    ['C:\\Users\\demo\\AppData\\Roaming\\npm\\node_modules\\@niwa-labs\\ncode', 'npm-global'],
+    ['/Users/demo/.local/share/pnpm/global/5/node_modules/@niwa-labs/ncode', 'pnpm-global'],
+    [
+      '/Users/demo/.local/share/pnpm/global/5/.pnpm/@niwa-labs+ncode@0.5.3/node_modules/@niwa-labs/ncode',
+      'pnpm-global',
+    ],
+    ['/Users/demo/.config/yarn/global/node_modules/@niwa-labs/ncode', 'yarn-global'],
+    ['/Users/demo/.bun/install/global/node_modules/@niwa-labs/ncode', 'bun-global'],
     ['/opt/homebrew/lib/node_modules/@minimax-ai/code', 'npm-global'],
     ['C:\\Users\\demo\\AppData\\Roaming\\npm\\node_modules\\@minimax\\code', 'npm-global'],
     ['/usr/local/lib/node_modules/@minimax-ai/code', 'npm-global'],
@@ -622,28 +712,28 @@ describe('MCode update install-source commands', () => {
       args: [
         'install',
         '--global',
-        '@minimax-ai/code@1.2.4',
+        '@niwa-labs/ncode@1.2.4',
         '--ignore-scripts=false',
         '--include=optional',
-        '--allow-scripts=@minimax-ai/code,better-sqlite3',
+        '--allow-scripts=@niwa-labs/ncode,better-sqlite3',
         '--registry',
         'https://registry.npmjs.org/',
       ],
       display:
-        'npm install --global @minimax-ai/code@1.2.4 --ignore-scripts=false --include=optional ' +
-        '--allow-scripts=@minimax-ai/code,better-sqlite3 --registry https://registry.npmjs.org/',
+        'npm install --global @niwa-labs/ncode@1.2.4 --ignore-scripts=false --include=optional ' +
+        '--allow-scripts=@niwa-labs/ncode,better-sqlite3 --registry https://registry.npmjs.org/',
     });
     expect(buildMcodePackageManagerCommand('bun-global', '1.2.4', 'win32')).toEqual({
       executable: 'bun.exe',
       args: [
         'add',
         '--global',
-        '@minimax-ai/code@1.2.4',
+        '@niwa-labs/ncode@1.2.4',
         '--registry',
         'https://registry.npmjs.org/',
       ],
       display:
-        'bun add --global @minimax-ai/code@1.2.4 --registry https://registry.npmjs.org/',
+        'bun add --global @niwa-labs/ncode@1.2.4 --registry https://registry.npmjs.org/',
     });
   });
 
@@ -1224,11 +1314,11 @@ describe('MCode update install-source commands', () => {
     ['pnpm-global', 'pnpm add --global'],
     ['yarn-global', 'yarn global add'],
     ['bun-global', 'bun add --global'],
-  ] as const)('pins %s updates to the internal registry', (source, prefix) => {
+  ] as const)('pins %s updates to the public npm registry', (source, prefix) => {
     const command = buildMcodePackageManagerCommand(source, '1.2.4', 'linux');
     const scriptOptions =
       source === 'npm-global'
-        ? ' --ignore-scripts=false --include=optional --allow-scripts=@minimax-ai/code,better-sqlite3'
+        ? ' --ignore-scripts=false --include=optional --allow-scripts=@niwa-labs/ncode,better-sqlite3'
         : '';
 
     expect(command.args.slice(-2)).toEqual([
@@ -1236,11 +1326,11 @@ describe('MCode update install-source commands', () => {
       'https://registry.npmjs.org/',
     ]);
     expect(command.display).toBe(
-      `${prefix} @minimax-ai/code@1.2.4${scriptOptions} --registry https://registry.npmjs.org/`,
+      `${prefix} @niwa-labs/ncode@1.2.4${scriptOptions} --registry https://registry.npmjs.org/`,
     );
   });
 
-  it('resolves the target version from the internal registry with npm shipped by Node', async () => {
+  it('resolves the target version from the public npm registry with npm shipped by Node', async () => {
     const run = vi.fn(async () => '"1.2.4"');
 
     await expect(
@@ -1248,7 +1338,7 @@ describe('MCode update install-source commands', () => {
     ).resolves.toBe('1.2.4');
     expect(run).toHaveBeenCalledWith('npm', [
       'view',
-      '@minimax-ai/code@test',
+      '@niwa-labs/ncode@test',
       'version',
       '--json',
       '--registry',

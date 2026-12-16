@@ -22,15 +22,16 @@ export const MCODE_INTERNAL_NPM_REGISTRY = 'https://npmmirror.example.invalid/';
 export const MCODE_PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org/';
 export const MCODE_PUBLIC_NPM_MIRROR_REGISTRY = 'https://registry.npmmirror.com/';
 const REGISTRY_FETCH_TIMEOUT_MS = 30_000;
+export const NCODE_PUBLIC_PACKAGE_NAME = '@niwa-labs/ncode';
 const MCODE_PACKAGE_BASENAME = 'code';
 const MCODE_INTERNAL_SCOPE = '@minimax';
 const MCODE_PUBLIC_SCOPE = '@minimax-ai';
-// Public packaging rewrites this marker together with the bundled package identity.
-const MCODE_EMBEDDED_PACKAGE_NAME = '@minimax-ai/code' as McodeNpmPackageName;
+// Public packaging ships `@niwa-labs/ncode`; legacy `@minimax*` names stay supported for tests/receipts.
+const MCODE_EMBEDDED_PACKAGE_NAME = NCODE_PUBLIC_PACKAGE_NAME as McodeNpmPackageName;
 
 /** An internal test build published from one branch; it keeps the test backend. */
 export type McodeNpmBranchDistTag = `branch-${string}`;
-export type McodeNpmDistTag = 'latest' | 'test' | 'preview' | McodeNpmBranchDistTag;
+export type McodeNpmDistTag = 'latest' | 'next' | 'test' | 'preview' | McodeNpmBranchDistTag;
 // Same shape the publish step accepts, so an installed tag can always be resolved again.
 const MCODE_NPM_BRANCH_DIST_TAG_PATTERN = /^branch-[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
@@ -40,18 +41,25 @@ export function isMcodeNpmBranchDistTag(value: unknown): value is McodeNpmBranch
 
 export function isMcodeNpmDistTag(value: unknown): value is McodeNpmDistTag {
   return (
-    value === 'latest' || value === 'test' || value === 'preview' || isMcodeNpmBranchDistTag(value)
+    value === 'latest' ||
+    value === 'next' ||
+    value === 'test' ||
+    value === 'preview' ||
+    isMcodeNpmBranchDistTag(value)
   );
 }
-export type McodeNpmPackageName = '@minimax/code' | '@minimax-ai/code';
+export type McodeNpmPackageName = '@niwa-labs/ncode' | '@minimax/code' | '@minimax-ai/code';
 type TuiBuildEnvironment = 'test' | 'staging' | 'prod';
 
 declare const __TUI_BUILD_ENV__: TuiBuildEnvironment | undefined;
 declare const __TUI_NPM_DIST_TAG__: McodeNpmDistTag | undefined;
 declare const __NIWA_LABS_SOURCE_BUILD__: boolean | undefined;
 
-export function isNiwaLabsSourceBuild(): boolean {
-  return typeof __NIWA_LABS_SOURCE_BUILD__ !== 'undefined' && __NIWA_LABS_SOURCE_BUILD__;
+export function isNiwaLabsSourceBuild(entryFile = process.argv[1]): boolean {
+  if (typeof __NIWA_LABS_SOURCE_BUILD__ !== 'undefined' && __NIWA_LABS_SOURCE_BUILD__) {
+    return true;
+  }
+  return resolveMcodePackageIdentity(entryFile)?.isPrivateSource === true;
 }
 
 export type McodePackageManagerInstallSource =
@@ -132,21 +140,29 @@ export function classifyMcodeInstallPath(
 ): McodePackageManagerInstallSource | undefined {
   const normalized = packageRoot.replaceAll('\\', '/').toLocaleLowerCase();
   if (
-    /\/pnpm\/global\/(?:v11\/[^/]+|[^/]+)\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized)
+    /\/pnpm\/global\/(?:v11\/[^/]+|[^/]+)(?:\/\.pnpm\/[^/]+)?\/node_modules\/(?:@niwa-labs\/ncode|@minimax(?:-ai)?\/code)$/u.test(
+      normalized,
+    )
   ) {
     return 'pnpm-global';
   }
   if (
-    /\/(?:\.config\/yarn|\.yarn)\/global\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized)
+    /\/(?:\.config\/yarn|\.yarn)\/global\/node_modules\/(?:@niwa-labs\/ncode|@minimax(?:-ai)?\/code)$/u.test(
+      normalized,
+    )
   ) {
     return 'yarn-global';
   }
-  if (/\/\.bun\/install\/global\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized)) {
+  if (
+    /\/\.bun\/install\/global\/node_modules\/(?:@niwa-labs\/ncode|@minimax(?:-ai)?\/code)$/u.test(
+      normalized,
+    )
+  ) {
     return 'bun-global';
   }
   if (
-    /\/lib(?:64)?\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized) ||
-    /\/npm\/node_modules\/@minimax(?:-ai)?\/code$/u.test(normalized)
+    /\/lib(?:64)?\/node_modules\/(?:@niwa-labs\/ncode|@minimax(?:-ai)?\/code)$/u.test(normalized) ||
+    /\/npm\/node_modules\/(?:@niwa-labs\/ncode|@minimax(?:-ai)?\/code)$/u.test(normalized)
   ) {
     return 'npm-global';
   }
@@ -164,7 +180,10 @@ export function resolveMcodeNpmDistribution(
     }
     throw new Error(`Unsupported NCode npm registry: ${resolvedRegistry}`);
   }
-  if (packageName === mcodePackageName(MCODE_PUBLIC_SCOPE)) {
+  if (
+    packageName === NCODE_PUBLIC_PACKAGE_NAME ||
+    packageName === mcodePackageName(MCODE_PUBLIC_SCOPE)
+  ) {
     const resolvedRegistry = registry ? new URL(registry).href : MCODE_PUBLIC_NPM_REGISTRY;
     if (
       resolvedRegistry === MCODE_PUBLIC_NPM_REGISTRY ||
@@ -195,7 +214,7 @@ export function classifyNpmGlobalInstall(
   const normalizedRoot = normalizeResolvedPath(packageRoot, platform);
   const platformPath = platform === 'win32' ? path.win32 : path.posix;
   const packageName =
-    mcodePackageNameFromPath(packageRoot) ?? mcodePackageName(MCODE_INTERNAL_SCOPE);
+    mcodePackageNameFromPath(packageRoot) ?? NCODE_PUBLIC_PACKAGE_NAME;
   const candidates =
     platform === 'win32'
       ? [platformPath.join(globalPrefix, 'node_modules', packageName)]
@@ -558,13 +577,20 @@ export function resolveMcodeNpmPrefixInstall(
   };
 }
 
-function resolveMcodePackageRoot(entryFile = process.argv[1]): string | undefined {
+export function resolveMcodePackageRoot(entryFile = process.argv[1]): string | undefined {
   return resolveMcodePackageIdentity(entryFile)?.packageRoot;
 }
 
 function resolveMcodePackageIdentity(
   entryFile: string | undefined,
-): { packageName: McodeNpmPackageName; packageRoot: string; version?: string } | undefined {
+):
+  | {
+      packageName: McodeNpmPackageName;
+      packageRoot: string;
+      version?: string;
+      isPrivateSource?: boolean;
+    }
+  | undefined {
   if (!entryFile) return undefined;
   let current: string;
   try {
@@ -581,6 +607,7 @@ function resolveMcodePackageIdentity(
         const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as {
           name?: unknown;
           version?: unknown;
+          private?: unknown;
         };
         const packageName = parseMcodePackageName(manifest.name);
         if (packageName) {
@@ -588,7 +615,15 @@ function resolveMcodePackageIdentity(
             packageName,
             packageRoot: current,
             ...(typeof manifest.version === 'string' ? { version: manifest.version } : {}),
+            ...(packageName === NCODE_PUBLIC_PACKAGE_NAME && manifest.private === true
+              ? { isPrivateSource: true }
+              : {}),
           };
+        }
+        // Stop at the nearest named package manifest so an unrelated tool inside
+        // node_modules (such as a test runner) never inherits an enclosing workspace root.
+        if (typeof manifest.name === 'string' && manifest.name.length > 0) {
+          return undefined;
         }
       } catch {
         return undefined;
@@ -659,7 +694,7 @@ function readNpmPrefixReceipt(
       value.currentFile === 'current';
     if (
       (!legacyLayout && !versionedLayout) ||
-      value.product !== 'minimax-code' ||
+      (value.product !== 'minimax-code' && value.product !== 'ncode') ||
       value.updateOwner !== 'npm-prefix' ||
       value.packageManager !== 'npm' ||
       !packageName ||
@@ -759,7 +794,8 @@ function isResolvedPathInside(
   return relative !== '' && !relative.startsWith('..') && !platformPath.isAbsolute(relative);
 }
 
-function parseMcodePackageName(value: unknown): McodeNpmPackageName | undefined {
+export function parseMcodePackageName(value: unknown): McodeNpmPackageName | undefined {
+  if (value === NCODE_PUBLIC_PACKAGE_NAME) return NCODE_PUBLIC_PACKAGE_NAME;
   if (value === mcodePackageName(MCODE_INTERNAL_SCOPE)) return value as McodeNpmPackageName;
   if (value === mcodePackageName(MCODE_PUBLIC_SCOPE)) return value as McodeNpmPackageName;
   return undefined;
@@ -772,8 +808,10 @@ function mcodePackageName(scope: string): McodeNpmPackageName {
 function mcodePackageNameFromPath(packageRoot: string): McodeNpmPackageName | undefined {
   const normalized = packageRoot.replaceAll('\\', '/');
   const segments = normalized.split('/');
-  if (segments.at(-1) !== MCODE_PACKAGE_BASENAME) return undefined;
-  return parseMcodePackageName(`${segments.at(-2)}/${MCODE_PACKAGE_BASENAME}`);
+  const scope = segments.at(-2);
+  const name = segments.at(-1);
+  if (!scope || !name) return undefined;
+  return parseMcodePackageName(`${scope}/${name}`);
 }
 
 function normalizeResolvedPath(value: string, platform: NodeJS.Platform): string {

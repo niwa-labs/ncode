@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">运行时</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#文档">文档</a> ·
-  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.0</a>
+  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.3</a>
 </p>
 
 ![Ncode-chan、学者狐和太空兔身旁，金色星盘环绕着 Pi 核心](docs/assets/ncode-hero.jpg)
@@ -29,6 +29,10 @@
   <a href="docs/installation.md"><img src="docs/assets/node.svg" alt="支持 Node.js 22.19+、24.2+、25 或 26" /></a>
   <a href="LICENSE-STATUS.md"><img src="docs/assets/license.svg" alt="第一方代码默认许可 — MIT" /></a>
 </p>
+
+```bash
+npm install -g @niwa-labs/ncode
+```
 
 <a id="task-routing-and-context"></a>
 
@@ -80,7 +84,7 @@ npm install -g @niwa-labs/ncode
 ncode --version
 ```
 
-支持 Node.js 22.x（22.19 起）、24.x（24.2 起）、25 或 26。再次执行安装命令即可更新。平台要求和源码构建步骤见[安装指南](docs/installation.md)。
+支持 Node.js 22.x（22.19 起）、24.x（24.2 起）、25 或 26。运行 `ncode update`（或在 TUI 中输入 `/update`）即可更新。平台要求和源码构建步骤见[安装指南](docs/installation.md)。
 
 ### 2. 连接模型
 

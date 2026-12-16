@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">Runtime</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="packages/tui/CHANGELOG.md">v0.5.0</a>
+  <a href="packages/tui/CHANGELOG.md">v0.5.3</a>
 </p>
 
 ![Ncode-chan, the Scholar Fox and Space Bunny beside a golden astrolabe framing the Pi core](docs/assets/ncode-hero.jpg)
@@ -29,6 +29,10 @@
   <a href="docs/installation.md"><img src="docs/assets/node.svg" alt="Node.js 22.19+, 24.2+, 25 or 26" /></a>
   <a href="LICENSE-STATUS.md"><img src="docs/assets/license.svg" alt="First-party default license — MIT" /></a>
 </p>
+
+```bash
+npm install -g @niwa-labs/ncode
+```
 
 <a id="task-routing-and-context"></a>
 
@@ -80,7 +84,7 @@ npm install -g @niwa-labs/ncode
 ncode --version
 ```
 
-Use Node.js 22.19+ on 22.x, 24.2+ on 24.x, 25 or 26. Repeat the install command to update. See the [installation guide](docs/installation.md) for platform requirements and source builds.
+Use Node.js 22.19+ on 22.x, 24.2+ on 24.x, 25 or 26. Run `ncode update` (or `/update` in the TUI) to update. See the [installation guide](docs/installation.md) for platform requirements and source builds.
 
 ### 2. Connect a model
 

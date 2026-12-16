@@ -368,6 +368,77 @@ fs.writeFileSync(path.join(root, 'node_modules/better-sqlite3/index.js'), 'modul
       path.join(optLink, 'bin', 'node'),
     );
   });
+  it.skipIf(process.platform === 'win32')(
+    'validates and activates a @niwa-labs/ncode prefix update with multiline --version output',
+    async () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-update-runtime-'));
+      roots.push(root);
+      const prefix = path.join(root, 'install');
+      const npm = path.join(root, 'npm');
+      const npmCli = path.join(root, 'node_modules/npm/bin/npm-cli.js');
+      mkdirSync(path.dirname(npmCli), { recursive: true });
+      writeFileSync(npm, '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+      const packageRoot = path.join(prefix, 'releases', '0.5.3', 'lib', 'node_modules', '@niwa-labs', 'ncode');
+      mkdirSync(packageRoot, { recursive: true });
+      writeFileSync(
+        path.join(packageRoot, 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.3', bin: { ncode: 'cli.js' } }),
+      );
+      writeFileSync(path.join(packageRoot, 'cli.js'), 'console.log("Ncode 0.5.3\\nMCode 0.8.5\\nPi 1.9.0");');
+      writeFileSync(path.join(packageRoot, 'mcode-tools.js'), 'console.log("0.0.6");');
+      writeFileSync(path.join(prefix, 'current'), '0.5.3\n');
+      writeFileSync(
+        path.join(prefix, 'install.json'),
+        JSON.stringify({
+          schemaVersion: 2,
+          product: 'ncode',
+          updateOwner: 'npm-prefix',
+          packageManager: 'npm',
+          packageName: '@niwa-labs/ncode',
+          registry: 'https://registry.npmjs.org/',
+          distTag: 'latest',
+          npmExecutable: npm,
+          nodeExecutable: process.execPath,
+          prefix,
+          layoutVersion: 2,
+          releasesDirectory: 'releases',
+          currentFile: 'current',
+        }),
+      );
+      writeFileSync(
+        npmCli,
+        `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+if (process.argv.includes('view')) {
+  if (!process.argv.includes('@niwa-labs/ncode@latest')) throw new Error('Wrong package');
+  console.log(JSON.stringify('0.5.4'));
+  process.exit(0);
+}
+const targetPrefix = process.argv[process.argv.indexOf('--prefix') + 1];
+const pkg = path.join(targetPrefix, 'lib/node_modules/@niwa-labs/ncode');
+fs.mkdirSync(path.join(pkg, 'node_modules/better-sqlite3'), { recursive: true });
+fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({name:'@niwa-labs/ncode',version:'0.5.4',bin:{ncode:'cli.js'}}));
+fs.writeFileSync(path.join(pkg, 'cli.js'), 'console.log("Ncode 0.5.4\\\\nMCode 0.8.5\\\\nPi 1.9.0");');
+fs.writeFileSync(path.join(pkg, 'mcode-tools.js'), 'console.log("0.0.6");');
+fs.writeFileSync(path.join(pkg, 'node_modules/better-sqlite3/index.js'), 'module.exports = class { constructor() {} prepare() { return { get: () => ({ value: 1 }) }; } close() {} };');
+`,
+        { mode: 0o755 },
+      );
+
+      const application = new McodeUpdateApplication({
+        currentVersion: '0.5.3',
+        entryFile: path.join(packageRoot, 'cli.js'),
+        environment: { ...process.env },
+      });
+      const plan = await application.inspect();
+      expect(plan).toMatchObject({ kind: 'package-manager', source: 'npm-prefix', latestVersion: '0.5.4' });
+      const outcome = await application.apply(plan);
+      expect(outcome.applied).toBe(true);
+      expect(readFileSync(path.join(prefix, 'current'), 'utf8')).toBe('0.5.4\n');
+      expect(readdirSync(path.join(prefix, 'bin'))).toContain('ncode');
+    },
+  );
 });
 
 // Receipt healing compares realpaths only; a symlink keg runs the host Node without copying

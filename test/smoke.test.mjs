@@ -56,12 +56,15 @@ function fixture(t, environment = process.env) {
 }
 test("CLI version and command help work outside the source directory", (t) => {
   const options = fixture(t);
-  for (const [args, expected] of [
+  const checks = [
     [["--version"], `Ncode ${version}\nMCode ${mcodeBaseVersion}\nPi ${piVendorVersion}`],
     [["--help"], "Ncode — terminal coding agent for MiniMax"],
     [["exec", "--help"], "prompt"],
-    [["update"], "npm install --global @niwa-labs/ncode"],
-  ]) {
+  ];
+  if (!process.env.MCODE_TEST_CLI) {
+    checks.push([["update"], "npm install --global @niwa-labs/ncode"]);
+  }
+  for (const [args, expected] of checks) {
     const result = spawnSync(process.execPath, [cli, ...args], {
       ...options,
       encoding: "utf8",
@@ -70,6 +73,56 @@ test("CLI version and command help work outside the source directory", (t) => {
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(expected), result.stdout);
   }
+});
+test("installed npm CLI queries @niwa-labs/ncode during ncode update", {
+  skip: !process.env.MCODE_TEST_CLI || process.platform === "win32",
+}, (t) => {
+  const options = fixture(t);
+  const fakeBin = path.join(options.cwd, "fake-bin");
+  mkdirSync(fakeBin, { recursive: true });
+  const npmShim = path.join(fakeBin, "npm");
+  const argsLog = path.join(options.cwd, "npm-args.json");
+  writeFileSync(
+    npmShim,
+    `#!/bin/sh
+exec ${JSON.stringify(process.execPath)} -e '
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(argsLog)}, JSON.stringify(process.argv.slice(1)));
+console.log(JSON.stringify(process.env.NCODE_TEST_FAKE_NPM_VERSION));
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    ...options.env,
+    PATH: `${fakeBin}${path.delimiter}${options.env.PATH ?? ""}`,
+  };
+
+  const currentResult = spawnSync(process.execPath, [cli, "update"], {
+    cwd: options.cwd,
+    env: { ...env, NCODE_TEST_FAKE_NPM_VERSION: version },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assertSuccessfulChild(currentResult);
+  assert.ok(currentResult.stdout.includes(`NCode ${version} is current on @`), currentResult.stdout);
+  const recordedArgs = JSON.parse(readFileSync(argsLog, "utf8"));
+  assert.equal(recordedArgs[0], "view");
+  assert.match(recordedArgs[1], /^@niwa-labs\/ncode@/);
+  assert.ok(recordedArgs.includes("https://registry.npmjs.org/"), JSON.stringify(recordedArgs));
+
+  const availableResult = spawnSync(process.execPath, [cli, "update"], {
+    cwd: options.cwd,
+    env: { ...env, NCODE_TEST_FAKE_NPM_VERSION: "99.0.0" },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assertSuccessfulChild(availableResult);
+  assert.ok(availableResult.stdout.includes("NCode 99.0.0 is available on @"), availableResult.stdout);
+  assert.ok(
+    availableResult.stdout.includes("npm install --global @niwa-labs/ncode@99.0.0"),
+    availableResult.stdout,
+  );
 });
 test("CLI defaults to the shared user config without migrating the old source directory", (t) => {
   const options = fixture(t);

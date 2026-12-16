@@ -8,6 +8,8 @@ import {
   resolveMcodeNpmDistribution,
   resolveMcodeNpmDistTag,
   resolveMcodeNpmPrefixInstall,
+  resolveMcodePackageName,
+  resolveMcodePackageRoot,
   resolveInstalledMcodePackageVersion,
   resolveLatestMcodeRegistryVersion,
   runMcodePackageManagerCommand,
@@ -157,7 +159,9 @@ export class McodeUpdateApplication {
       : environment;
     this.packageTag = options.packageTag ?? resolveMcodeNpmDistTag();
     this.distribution = resolveMcodeNpmDistribution(
-      options.packageName,
+      options.packageName ??
+        this.prefixInstall?.packageName ??
+        resolveMcodePackageName(this.entryFile),
       this.prefixInstall?.registry,
     );
     this.dependencies = {
@@ -166,6 +170,7 @@ export class McodeUpdateApplication {
         (() =>
           detectMcodeInstallSource({
             platform,
+            packageRoot: () => resolveMcodePackageRoot(this.entryFile),
             prefixInstall: () => this.prefixInstall,
           })),
       resolveLatestPackageVersion:
@@ -193,7 +198,8 @@ export class McodeUpdateApplication {
             progress,
           )),
       readInstalledPackageVersion:
-        dependencies.readInstalledPackageVersion ?? resolveInstalledMcodePackageVersion,
+        dependencies.readInstalledPackageVersion ??
+        (() => resolveInstalledMcodePackageVersion(this.entryFile)),
       readPrefixPackageMetadata:
         dependencies.readPrefixPackageMetadata ??
         ((prefix, packageName) => readMcodePrefixPackageMetadata(prefix, packageName, platform)),
@@ -218,7 +224,7 @@ export class McodeUpdateApplication {
   }
 
   async inspect(): Promise<McodeUpdatePlan> {
-    if (isNiwaLabsSourceBuild()) return { kind: 'source-build' };
+    if (isNiwaLabsSourceBuild(this.entryFile)) return { kind: 'source-build' };
     const source = await this.dependencies.detectInstallSource();
     if (source === 'unsupported') {
       return {
@@ -293,8 +299,13 @@ export class McodeUpdateApplication {
     plan: McodeUpdatePlan,
     options: McodeUpdateApplyOptions = {},
   ): Promise<McodeUpdateOutcome> {
-    if (isNiwaLabsSourceBuild() || plan.kind === 'source-build' || plan.kind === 'manual' ||
-        plan.kind === 'current' || plan.kind === 'ahead') {
+    if (
+      isNiwaLabsSourceBuild(this.entryFile) ||
+      plan.kind === 'source-build' ||
+      plan.kind === 'manual' ||
+      plan.kind === 'current' ||
+      plan.kind === 'ahead'
+    ) {
       throw new Error(`NCode update plan ${plan.kind} cannot be applied automatically.`);
     }
 

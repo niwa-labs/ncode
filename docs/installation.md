@@ -2,7 +2,7 @@
 
 ## Install Ncode from npm
 
-Run `npm install --global @niwa-labs/ncode`, then open `ncode`. Run the same install command to update.
+Run `npm install --global @niwa-labs/ncode`, then open `ncode`. Run `ncode update` (or `/update` inside the TUI) to check for and install newer npm releases.
 
 ## Install Ncode from source
 
