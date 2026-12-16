@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.5.2 · 2026-12-16
+
+- Remove the legacy background tool-result text archiver that mutated historical tool outputs in place and invalidated prompt KV cache between turns (matching upstream MCode 0.8.5+).
+- Fix Full access (`bypassPermissions`) false-positive delete blocks on quoted shell arguments such as `git log --grep='disable\|remove.*tool'` by making the delete-verb guard quote-aware while still catching real compound commands, command substitutions, wrapper payloads, and `find -exec`.
+- Drain abortable PTC (`run_code`) sibling calls cleanly before finalizing failed scripts, avoid marking cancelled read-only siblings as `outcome_unknown`, and clarify non-zero `tools.bash` / `Promise.allSettled` guidance.
+- Surface automatic context compaction live during active turns (spinner plus transcript row), preserve compaction metrics on history reload, and show before→after token savings and compacted model steps (`stepsBefore → stepsAfter`).
+- Based on MCode 0.8.5 (with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.5.1 · 2026-12-16
 
 - Fix Full access (`bypassPermissions`) unexpectedly prompting for non-credential config paths such as `~/.ssh/config`, `~/.ssh/known_hosts`, `~/.bashrc`, and `.git/HEAD` (while keeping private keys, `.env`, `.git/config`, system secrets, and private runtime data bypass-immune), and restore "Always allow" for those paths in normal Ask/Auto modes.
