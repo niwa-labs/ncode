@@ -304,6 +304,7 @@ describe('ACP contextMode & stages wiring', () => {
             'minimax-code/advisorEffort': 'medium',
             'ncode/advisorSource': 'thinker_raw',
             'minimax-code/advisorEverySteps': 12,
+            'ncode/proactiveCompaction': true,
           },
         });
 
@@ -463,6 +464,7 @@ describe('ACP contextMode & stages wiring', () => {
           contextMode: 'graph',
           workerCompaction: 'structured_fold',
           thinkerCompaction: 'hybrid_rollover',
+          proactiveCompaction: true,
           thinkerModel: 'same',
           thinkerEffort: 'high',
           thinkerAdvisorModel: 'openai/gpt-5',

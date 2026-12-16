@@ -158,6 +158,7 @@ import { readSessionToolEnv } from './session-tool-env.js';
 import {
   createRuntimeContextCompressorRegistry,
   createWireBarrierCompressorAdapter,
+  isProactiveBackgroundCompactionEnabled,
   resolveSessionCompressionPolicy,
 } from './compaction/compressor-registry.js';
 import { ContextOperationStore } from './compaction/context-operation-store.js';
@@ -995,11 +996,18 @@ export async function createLocalAgentHost<
     },
   });
   contextStructurerManager.setCompressorRegistry(compressorRegistry);
+  const sessionInteractiveSurfaces = new Map<string, boolean>();
   const isProactiveCompactionDisabled = (sessionId: string): boolean =>
     resolveSessionCompressionPolicy(
       options.sessionContextStrategies?.get(sessionId),
       compressorRegistry,
     ).worker === 'off';
+  const isBackgroundCompactionDisabled = (sessionId: string): boolean =>
+    !isProactiveBackgroundCompactionEnabled({
+      sessionOverride: options.sessionContextStrategies?.get(sessionId)?.proactiveCompaction,
+      configProactive: options.product.preparation.configBuilder.config().compaction?.proactive,
+      interactiveSurface: sessionInteractiveSurfaces.get(sessionId),
+    });
   bindCoordinatorMemoryPrompt(options);
   const checkpointStorageWorker =
     options.checkpointStorageWorker ?? options.product.checkpointStorageWorker;
@@ -1009,6 +1017,7 @@ export async function createLocalAgentHost<
     ? createProductUnifiedCompaction({
         requestFork: true,
         proactiveDisabled: isProactiveCompactionDisabled,
+        backgroundDisabled: isBackgroundCompactionDisabled,
         ...(options.sessionAuxiliaryUsage
           ? {
               onCompactionUsage: ({ sessionId, model, usage }) => {
@@ -1065,6 +1074,7 @@ export async function createLocalAgentHost<
           ...(unifiedCompaction ? { compactionFor: unifiedCompaction.compactionFor } : {}),
         }),
         unifiedCompaction,
+        sessionInteractiveSurfaces,
       )
     : undefined;
   contextWireRef = contextWire;
@@ -1102,6 +1112,7 @@ export async function createLocalAgentHost<
         contextStubStore.clearSession(sessionId);
         toolAdmissionController.clearSession(sessionId);
         admissionSessionKinds.delete(sessionId);
+        sessionInteractiveSurfaces.delete(sessionId);
         structuralGuardTracker.clearSession(sessionId);
         await options.product.permission.mutations?.clearSession(sessionId);
       },
@@ -1525,6 +1536,7 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
 function feedUnifiedCompactionLog(
   contextWire: TurnContextWire,
   unifiedCompaction: ProductUnifiedCompaction | undefined,
+  sessionInteractiveSurfaces: Map<string, boolean>,
 ): TurnContextWire {
   if (!unifiedCompaction) return contextWire;
   return {
@@ -1534,6 +1546,9 @@ function feedUnifiedCompactionLog(
       return projection ? unifiedCompaction.bindRequestFork(sessionId, projection) : undefined;
     },
     seed: (input) => {
+      if (input.interactiveSurface !== undefined) {
+        sessionInteractiveSurfaces.set(input.sessionId, input.interactiveSurface);
+      }
       unifiedCompaction.observeSeed(input);
       contextWire.seed(input);
     },

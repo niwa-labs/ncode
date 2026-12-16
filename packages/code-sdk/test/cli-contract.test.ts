@@ -463,6 +463,7 @@ describe('ncode exec contract', () => {
       cwd: join(dir, 'workspace'),
       contextPreset: 'guarded' as const,
       structuralGuards: false,
+      proactiveCompaction: true,
       toolOutputMode: 'filter' as const,
       toolOutputMinBytes: 8_192,
       toolOutputFilterModel: 'minimax/DeepSeek-Flash',
@@ -478,6 +479,7 @@ describe('ncode exec contract', () => {
       expect.arrayContaining([
         '--context-preset=guarded',
         '--no-structural-guards',
+        '--proactive-compaction',
         '--tool-output-mode=filter',
         '--tool-output-min-bytes=8192',
         '--tool-output-filter-model=minimax/DeepSeek-Flash',
@@ -491,6 +493,7 @@ describe('ncode exec contract', () => {
     expect(overriddenPresetInvocation.contextStrategyPayload).toEqual({
       toolOutputMode: 'filter',
       structuralGuards: false,
+      proactiveCompaction: true,
       toolOutputMinBytes: 8_192,
       toolOutputFilterModel: 'minimax/DeepSeek-Flash',
       toolOutputFilterEffort: 'low',

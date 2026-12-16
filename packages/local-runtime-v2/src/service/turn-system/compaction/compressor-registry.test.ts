@@ -4,6 +4,7 @@ import type { LogEntry, Summarizer } from '@mavis/context-compaction';
 import {
   createRuntimeContextCompressorRegistry,
   createWireBarrierCompressorAdapter,
+  isProactiveBackgroundCompactionEnabled,
   resolveSessionCompressionPolicy,
 } from './compressor-registry.js';
 import { ContextWirePipeline } from './context-wire.js';
@@ -236,5 +237,170 @@ describe('createRuntimeContextCompressorRegistry', () => {
     // When proactiveDisabled flips to false, evaluate reflects the scheduler normally.
     proactiveDisabled = false;
     expect(barrier!.evaluate()).toBeDefined();
+  });
+
+  it('defaults proactive background compaction ON only for interactive TUI and OFF for ACP/exec/non-interactive unless explicitly overridden', () => {
+    // Interactive human TUI: ON by default.
+    expect(
+      isProactiveBackgroundCompactionEnabled({ interactiveSurface: true, env: {} }),
+    ).toBe(true);
+    // ACP, headless exec, SDK, subagents, non-TTY: OFF by default.
+    expect(
+      isProactiveBackgroundCompactionEnabled({ interactiveSurface: false, env: {} }),
+    ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({ interactiveSurface: undefined, env: {} }),
+    ).toBe(false);
+
+    // Explicit per-session override beats everything (interactive surface, config, env).
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        sessionOverride: true,
+        configProactive: false,
+        env: { NCODE_COMPACTION_PROACTIVE: '0' },
+        interactiveSurface: false,
+      }),
+    ).toBe(true);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        sessionOverride: false,
+        configProactive: true,
+        env: { NCODE_COMPACTION_PROACTIVE: '1' },
+        interactiveSurface: true,
+      }),
+    ).toBe(false);
+
+    // Explicit config.yaml `compaction.proactive` beats env and surface default.
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        configProactive: true,
+        env: { NCODE_COMPACTION_PROACTIVE: '0' },
+        interactiveSurface: false,
+      }),
+    ).toBe(true);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        configProactive: false,
+        env: { NCODE_COMPACTION_PROACTIVE: '1' },
+        interactiveSurface: true,
+      }),
+    ).toBe(false);
+
+    // Explicit env knobs override the surface default.
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_PROACTIVE: 'true' },
+        interactiveSurface: false,
+      }),
+    ).toBe(true);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_PROACTIVE: 'off' },
+        interactiveSurface: true,
+      }),
+    ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_BG_THRESHOLD: '65' },
+        interactiveSurface: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('ContextWirePipeline with backgroundDisabled suppresses proactive background compaction while still compacting at the blocking threshold', async () => {
+    const summarizer = vi.fn<Summarizer>(async () => ({
+      text: 'Blocking threshold summary',
+      stopReason: 'stop',
+    }));
+    // 10_000 token budget, 50% background (5_000), 90% blocking (9_000).
+    // Start in the background band (~6_000 tokens = 24_000 chars): must NOT trigger!
+    const entries: LogEntry[] = [
+      {
+        id: 'e1',
+        kind: 'mcode.message',
+        payload: { role: 'user', content: 'A'.repeat(12_000), timestamp: 1 },
+      },
+      {
+        id: 'e2',
+        kind: 'mcode.message',
+        payload: { role: 'assistant', content: [{ type: 'text', text: 'B'.repeat(12_000) }], timestamp: 2 },
+      },
+    ];
+    let committed = false;
+
+    const pipeline = new ContextWirePipeline({
+      maxBytes: 1024 * 1024,
+      compaction: {
+        summarizer,
+        entries: () => entries,
+        append: async () => {
+          committed = true;
+        },
+        budgets: {
+          tokenBudget: 10_000,
+          backgroundThresholdRatio: 0.5,
+          blockingThresholdRatio: 0.9,
+        },
+        keepRecentTokens: 1_500,
+        backgroundDisabled: () => true,
+        checkpointReplacement: () =>
+          committed
+            ? {
+                compactionId: 'cmp-blocking',
+                summary: 'Blocking threshold summary',
+                replacement: [{ role: 'user', content: 'kept', timestamp: 3 }] as never,
+                tokensBefore: 10_000,
+                tokensAfter: 1_500,
+                messagesBefore: 3,
+                messagesAfter: 1,
+              }
+            : undefined,
+      },
+    });
+
+    // Commit in the 50%..89% background band (~60%): zero proactive background compaction!
+    pipeline.applyCommit({
+      seq: 1,
+      head: 1,
+      entryCount: 1,
+      batchId: 'b-bg',
+      codec: 'none',
+      compressedBytes: 10,
+      uncompressedBytes: 10,
+      entries: [{ ...entries[0]!, seq: 1, ordinal: 0 } as never],
+    });
+    await pipeline.whenCompactionIdle();
+    expect(summarizer).not.toHaveBeenCalled();
+
+    const barrier = pipeline.compactionBarrier();
+    expect(barrier).toBeDefined();
+    expect(barrier!.evaluate().level).toBe('none');
+
+    // Grow past the 90% blocking threshold (~95% = 38_000 chars):
+    // applyCommit still skips eager background work (in case the turn ended),
+    // while before-LLM barrier evaluate() reports 'blocking' and compacts cleanly.
+    const bigTurn: LogEntry = {
+      id: 'e3',
+      kind: 'mcode.message',
+      payload: { role: 'user', content: 'C'.repeat(14_000), timestamp: 3 },
+    };
+    entries.push(bigTurn);
+    pipeline.applyCommit({
+      seq: 2,
+      head: 2,
+      entryCount: 1,
+      batchId: 'b-block',
+      codec: 'none',
+      compressedBytes: 10,
+      uncompressedBytes: 10,
+      entries: [{ ...bigTurn, seq: 2, ordinal: 0 } as never],
+    });
+    await pipeline.whenCompactionIdle();
+    expect(summarizer).not.toHaveBeenCalled();
+    expect(barrier!.evaluate().level).toBe('blocking');
+
+    const result = await barrier!.runBlocking();
+    expect(summarizer).toHaveBeenCalledTimes(1);
+    expect(result?.compactionId).toBe('cmp-blocking');
   });
 });

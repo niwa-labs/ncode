@@ -195,6 +195,8 @@ export interface ProductUnifiedCompactionOptions<
   readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
   /** Disables proactive background/blocking compaction for sessions with `workerCompaction: 'off'`. */
   readonly proactiveDisabled?: (sessionId: string) => boolean;
+  /** Disables proactive background pre-compaction while keeping blocking threshold compaction active. */
+  readonly backgroundDisabled?: (sessionId: string) => boolean;
   /** Captures compaction summary LLM usage into the per-session auxiliary usage ledger. */
   readonly onCompactionUsage?: (event: {
     readonly sessionId: string;
@@ -332,6 +334,9 @@ export function createProductUnifiedCompaction<
       : {}),
     ...(options.proactiveDisabled
       ? { proactiveDisabled: options.proactiveDisabled }
+      : {}),
+    ...(options.backgroundDisabled
+      ? { backgroundDisabled: options.backgroundDisabled }
       : {}),
     resolveSessionModel: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);

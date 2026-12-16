@@ -88,6 +88,11 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   } else if (thread.structuralGuards === false) {
     args.push('--no-structural-guards');
   }
+  if (thread.proactiveCompaction === true) {
+    args.push('--proactive-compaction');
+  } else if (thread.proactiveCompaction === false) {
+    args.push('--no-proactive-compaction');
+  }
   push('--tool-output-mode', thread.toolOutputMode);
   pushInt('--tool-output-min-bytes', thread.toolOutputMinBytes);
   push('--tool-output-filter-model', thread.toolOutputFilterModel);
@@ -149,6 +154,7 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   assertEnum(options.advisorPlanStyle, 'advisorPlanStyle', ADVISOR_PLAN_STYLES);
   assertBoundedInt(options.advisorMaxCalls, 'advisorMaxCalls', 1, MAX_ADVISOR_MAX_CALLS);
   assertBoolean(options.structuralGuards, 'structuralGuards');
+  assertBoolean(options.proactiveCompaction, 'proactiveCompaction');
   assertEnum(options.toolOutputMode, 'toolOutputMode', TOOL_OUTPUT_MODES);
   assertBoundedInt(
     options.toolOutputMinBytes,

@@ -370,6 +370,13 @@ export interface ContextWireCompaction {
    * keeping `runBlocking` operational for emergency overflow recovery and manual `/compact`.
    */
   readonly proactiveDisabled?: () => boolean;
+  /**
+   * When returning `true` (default outside interactive TUI sessions: ACP,
+   * headless `exec`, SDK, subagents, non-TTY console runs), suppress proactive
+   * background compaction notifications and background trigger evaluations
+   * while STILL running synchronous blocking compaction at the hard threshold.
+   */
+  readonly backgroundDisabled?: () => boolean;
 }
 
 /**
@@ -632,7 +639,7 @@ export class ContextWirePipeline {
     // awaits it before the next request — its `replaceMessages` decision is
     // what feeds the CUT window back into this pipeline (В1, fact 1: nothing
     // on the scheduler's own append path folds into the CURRENT turn here).
-    if (!this.compactionSeam?.proactiveDisabled?.()) {
+    if (!this.compactionSeam?.proactiveDisabled?.() && !this.compactionSeam?.backgroundDisabled?.()) {
       this.scheduler?.notify();
     }
     return this.service.manifest();
@@ -664,8 +671,14 @@ export class ContextWirePipeline {
     const checkpointReplacement = seam?.checkpointReplacement;
     if (!scheduler || !checkpointReplacement) return undefined;
     return {
-      evaluate: () =>
-        seam?.proactiveDisabled?.() ? { level: 'none', reasons: [] } : scheduler.evaluate(),
+      evaluate: () => {
+        if (seam?.proactiveDisabled?.()) return { level: 'none', reasons: [] };
+        const evaluation = scheduler.evaluate();
+        if (seam?.backgroundDisabled?.() && evaluation.level === 'background') {
+          return { level: 'none', reasons: [] };
+        }
+        return evaluation;
+      },
       ...(seam?.undeliveredCheckpoint
         ? {
             undeliveredCheckpoint: () => {
@@ -1243,6 +1256,8 @@ export interface TurnContextWire {
     readonly sessionId: string;
     readonly messages: readonly CanonicalHistoryMessage[];
     readonly model?: TurnWireModelContext;
+    /** `true` when the active turn originates from an interactive human TUI surface. */
+    readonly interactiveSurface?: boolean;
   }): void;
   /**
    * В1 overflow recovery: rebuilds the session's wire state from the

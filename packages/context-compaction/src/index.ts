@@ -58,10 +58,16 @@ export {
   ADAPTIVE_SMALL_WINDOW_TOKENS,
   COMPACTION_BG_THRESHOLD_ENV,
   COMPACTION_BLOCKING_THRESHOLD_ENV,
+  COMPACTION_PROACTIVE_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,
   DEFAULT_BLOCKING_THRESHOLD_PERCENT,
+  NCODE_COMPACTION_BG_THRESHOLD_ENV,
+  NCODE_COMPACTION_BLOCKING_THRESHOLD_ENV,
+  NCODE_COMPACTION_PROACTIVE_ENV,
+  hasExplicitCompactionBackgroundThresholdEnv,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
+  resolveCompactionProactiveOverride,
   resolveDefaultCompactionThresholds,
 } from './thresholds.js';
 export type { CompactionThresholdRatios } from './thresholds.js';

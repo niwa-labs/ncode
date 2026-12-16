@@ -96,6 +96,9 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
     ...(isContextCompressionStrategyId(entry.thinkerCompaction)
       ? { thinkerCompaction: entry.thinkerCompaction }
       : {}),
+    ...(typeof entry.proactiveCompaction === 'boolean'
+      ? { proactiveCompaction: entry.proactiveCompaction }
+      : {}),
     ...(thinkerModel !== undefined ? { thinkerModel } : {}),
     ...(thinkerEffort !== undefined ? { thinkerEffort } : {}),
     ...(thinkerAdvisorModel !== undefined ? { thinkerAdvisorModel } : {}),

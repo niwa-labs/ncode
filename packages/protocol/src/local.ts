@@ -172,6 +172,7 @@ export interface SessionContextStrategyPayload {
   readonly stages?: StageTrackingMode;
   readonly workerCompaction?: ContextCompressionStrategyId;
   readonly thinkerCompaction?: ContextCompressionStrategyId;
+  readonly proactiveCompaction?: boolean;
   readonly thinkerModel?: string;
   readonly thinkerEffort?: string;
   readonly thinkerAdvisorModel?: string;

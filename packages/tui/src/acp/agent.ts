@@ -184,6 +184,10 @@ const ACP_THINKER_COMPACTION_META_KEYS = [
   'minimax-code/thinkerCompaction',
   'ncode/thinkerCompaction',
 ] as const;
+const ACP_PROACTIVE_COMPACTION_META_KEYS = [
+  'minimax-code/proactiveCompaction',
+  'ncode/proactiveCompaction',
+] as const;
 const ACP_THINKER_MODEL_META_KEYS = [
   'minimax-code/thinkerModel',
   'ncode/thinkerModel',
@@ -2736,6 +2740,19 @@ function parseAcpThinkerCompactionValue(raw: unknown): ContextCompressionStrateg
     : undefined;
 }
 
+function parseAcpBooleanValue(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1' || normalized === 'on' || normalized === 'yes') {
+    return true;
+  }
+  if (normalized === 'false' || normalized === '0' || normalized === 'off' || normalized === 'no') {
+    return false;
+  }
+  return undefined;
+}
+
 function parseAcpEffortValue(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const normalized = raw.trim().toLowerCase();
@@ -2912,6 +2929,7 @@ function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPaylo
     stages?: StageTrackingMode;
     workerCompaction?: ContextCompressionStrategyId;
     thinkerCompaction?: ContextCompressionStrategyId;
+    proactiveCompaction?: boolean;
     thinkerModel?: string;
     thinkerEffort?: string;
     thinkerAdvisorModel?: string;
@@ -2970,6 +2988,18 @@ function parseAcpContextStrategyMeta(meta: unknown): SessionContextStrategyPaylo
       );
     }
     result.thinkerCompaction = thinkerCompaction;
+  }
+
+  const proactiveCompactionEntry = readFirstMetaValue(meta, ACP_PROACTIVE_COMPACTION_META_KEYS);
+  if (proactiveCompactionEntry !== undefined) {
+    const proactiveCompaction = parseAcpBooleanValue(proactiveCompactionEntry.value);
+    if (proactiveCompaction === undefined) {
+      throw acp.RequestError.invalidParams(
+        { allowed: [true, false] },
+        `invalid ${proactiveCompactionEntry.key} (expected boolean true/false)`,
+      );
+    }
+    result.proactiveCompaction = proactiveCompaction;
   }
 
   const thinkerModelEntry = readFirstMetaValue(meta, ACP_THINKER_MODEL_META_KEYS);

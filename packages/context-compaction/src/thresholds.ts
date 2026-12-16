@@ -8,20 +8,25 @@
  *   - `<= 400K`: **92%** (squeezes small/medium windows hard while preserving
  *     ~32K output+thinking room on 400K and respecting `reserveTokens` on
  *     smaller windows like 128K/200K);
- *   - `400K..1M`: linear taper from **92%** down to **75%** (~88.8% on 512K);
- *   - `>= 1M`: **75%** (750K on 1M — avoids long-context attention rot and
- *     oversized cache costs while leaving generous working room).
- * - The BACKGROUND threshold starts non-blocking summarization ahead of the
- *   blocking edge by a fixed token lead (`60K`, capped at `15%` of the window
- *   on windows below 400K):
+ *   - `400K..1M`: linear taper from **92%** down to **90%** (~91.6% on 512K);
+ *   - `>= 1M`: **90%** (900K on 1M — matches upstream MCode's 90% large-window
+ *     trigger while leaving 100K output+thinking headroom).
+ * - The BACKGROUND (proactive) threshold starts non-blocking summarization ahead
+ *   of the blocking edge by a fixed token lead (`60K`, capped at `15%` of the
+ *   window on windows below 400K). By default, proactive background compaction
+ *   is active only for interactive terminal sessions; ACP, headless `exec`,
+ *   SDK, and non-interactive runs wait until the blocking threshold unless
+ *   explicitly opted in:
  *   - `200K`: 77% (154K) -> 91.8% (183.6K with 16K reserve)
  *   - `400K`: 77% (308K) -> 92% (368K) — 60K lead, 32K headroom
- *   - `512K`: 77.1% (395K) -> 88.8% (455K) — 60K lead, 57K headroom
- *   - `1M`: 69% (690K) -> 75% (750K) — 60K lead, 250K headroom
+ *   - `512K`: 79.9% (409K) -> 91.6% (469K) — 60K lead, 43K headroom
+ *   - `1M`: 84% (840K) -> 90% (900K) — 60K lead, 100K headroom
  *
- * Explicit env knobs (`MCODE_COMPACTION_BG_THRESHOLD`,
- * `MCODE_COMPACTION_BLOCKING_THRESHOLD`) override the adaptive curve when set;
- * invalid values fail closed with a clear error.
+ * Explicit env knobs (`NCODE_COMPACTION_BG_THRESHOLD` /
+ * `MCODE_COMPACTION_BG_THRESHOLD`, `NCODE_COMPACTION_BLOCKING_THRESHOLD` /
+ * `MCODE_COMPACTION_BLOCKING_THRESHOLD`, `NCODE_COMPACTION_PROACTIVE` /
+ * `MCODE_COMPACTION_PROACTIVE`) override the defaults when set; invalid values
+ * fail closed with a clear error.
  *
  * @module
  */
@@ -37,8 +42,8 @@ export const ADAPTIVE_LARGE_WINDOW_TOKENS = 1_000_000;
 /** Default blocking ratio on small/medium windows (`<= 400K`, before `reserveTokens` clamp). */
 export const ADAPTIVE_SMALL_BLOCKING_RATIO = 0.92;
 
-/** Default blocking ratio on large windows (`>= 1M`). */
-export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.75;
+/** Default blocking ratio on large windows (`>= 1M`), matching upstream MCode's 90% ceiling. */
+export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.9;
 
 /** Fixed token lead for background preparation ahead of blocking admission (matches ~30-60s burst growth). */
 export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
@@ -64,6 +69,12 @@ export const NCODE_COMPACTION_BLOCKING_THRESHOLD_ENV = 'NCODE_COMPACTION_BLOCKIN
 /** Legacy env knob: the blocking trigger, percent of the window. */
 export const COMPACTION_BLOCKING_THRESHOLD_ENV = 'MCODE_COMPACTION_BLOCKING_THRESHOLD';
 
+/** Primary env knob: explicitly enable (`1`/`true`/`on`) or disable (`0`/`false`/`off`) proactive background compaction. */
+export const NCODE_COMPACTION_PROACTIVE_ENV = 'NCODE_COMPACTION_PROACTIVE';
+
+/** Legacy env knob: explicitly enable or disable proactive background compaction. */
+export const COMPACTION_PROACTIVE_ENV = 'MCODE_COMPACTION_PROACTIVE';
+
 export interface CompactionThresholdRatios {
   readonly backgroundThresholdRatio: number;
   readonly blockingThresholdRatio: number;
@@ -75,7 +86,7 @@ function roundRatio(ratio: number): number {
 
 /**
  * Computes the window-aware default `(background, blocking)` threshold ratios:
- * 92% blocking at `<= 400K` tapering linearly to 75% at `>= 1M`, with a fixed
+ * 92% blocking at `<= 400K` tapering linearly to 90% at `>= 1M`, with a fixed
  * 60K-token background lead (capped at 15% of the window below 400K).
  */
 export function resolveDefaultCompactionThresholds(
@@ -157,6 +168,53 @@ function parseExplicitThresholdRatio(
     );
   }
   return value / 100;
+}
+
+function parseExplicitBooleanEnv(
+  envName: string,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean | undefined {
+  const raw = env[envName]?.trim();
+  if (raw === undefined || raw === '') return undefined;
+  const normalized = raw.toLowerCase();
+  if (normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on') {
+    return true;
+  }
+  if (normalized === '0' || normalized === 'false' || normalized === 'no' || normalized === 'off') {
+    return false;
+  }
+  throw new Error(
+    `Unsupported ${envName} value '${raw}' (expected 1/true/on or 0/false/off)`,
+  );
+}
+
+/**
+ * Resolves an explicit proactive background compaction override from env
+ * (`NCODE_COMPACTION_PROACTIVE` or legacy `MCODE_COMPACTION_PROACTIVE`).
+ * Returns `undefined` when unset so the runtime applies its surface-aware
+ * default (on for interactive TUI, off for ACP/exec/headless).
+ */
+export function resolveCompactionProactiveOverride(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean | undefined {
+  return (
+    parseExplicitBooleanEnv(NCODE_COMPACTION_PROACTIVE_ENV, env) ??
+    parseExplicitBooleanEnv(COMPACTION_PROACTIVE_ENV, env)
+  );
+}
+
+/**
+ * Returns `true` when an operator or test explicitly configured a background
+ * compaction threshold percentage in env (`NCODE_COMPACTION_BG_THRESHOLD` or
+ * `MCODE_COMPACTION_BG_THRESHOLD`).
+ */
+export function hasExplicitCompactionBackgroundThresholdEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const primary = env[NCODE_COMPACTION_BG_THRESHOLD_ENV]?.trim();
+  if (primary !== undefined && primary !== '') return true;
+  const legacy = env[COMPACTION_BG_THRESHOLD_ENV]?.trim();
+  return legacy !== undefined && legacy !== '';
 }
 
 export { DEFAULT_BACKGROUND_THRESHOLD_RATIO, DEFAULT_BLOCKING_THRESHOLD_RATIO };

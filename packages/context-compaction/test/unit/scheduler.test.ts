@@ -194,10 +194,10 @@ describe('BackgroundCompactionScheduler triggers', () => {
   it('byte axis alone triggers: huge manifest with tiny token usage', async () => {
     const summarizer = new RecordingSummarizer('S');
     // ~40k tokens across 200 entries (~172KB bytes): the byte budget trips in
-    // the 69%..75% background band (1M token window) long before tokens do.
+    // the 84%..90% background band (1M token window) long before tokens do.
     const bigText = 'x'.repeat(800);
     const entries: LogEntry[] = Array.from({ length: 200 }, (_, i) => messageEntry(userMessage(`${bigText} ${i}`)));
-    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 1_000_000, byteBudget: 235_000 });
+    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 1_000_000, byteBudget: 195_000 });
     const notification = scheduler.notify();
     expect(notification.level).toBe('background');
     expect(notification.evaluation.reasons[0]).toMatchObject({ axis: 'bytes' });

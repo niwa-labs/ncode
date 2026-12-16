@@ -746,6 +746,30 @@ describe('context-structurer TUI surface', () => {
       expect(disabledInspection.visualization.compactionThresholdTokens).toBeNull();
       expect(disabledInspection.visualization.backgroundCompactionThresholdTokens).toBeUndefined();
     }
+
+    const blockingOnlyInspection = createTuiContextInspection({
+      status: 'live',
+      modelLabel: 'minimax/MiniMax-M3.1-Flash',
+      contextUsage: {
+        contextWindowTokens: 200_000,
+        usedTokens: 50_000,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [{ kind: 'MESSAGES', tokens: 50_000 }],
+      },
+      strategy: {
+        workerCompaction: 'wire_verbatim',
+        proactiveCompaction: false,
+      },
+    });
+    expect(blockingOnlyInspection?.visualization?.kind).toBe('context');
+    if (blockingOnlyInspection?.visualization?.kind === 'context') {
+      expect(blockingOnlyInspection.visualization.compactionThresholdTokens).toBe(
+        expectedTrigger.blockingThresholdTokens,
+      );
+      expect(
+        blockingOnlyInspection.visualization.backgroundCompactionThresholdTokens,
+      ).toBeUndefined();
+    }
   });
 
   it('renders 4-tab TuiContextPagePanel with tab navigation, adaptive thresholds, bySource breakdown, and interactive session strategy controls', async () => {

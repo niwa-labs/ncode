@@ -1041,6 +1041,7 @@ export class LocalRuntimeTurnExecutor<
     this.options.contextWire?.seed({
       sessionId: input.lease.sessionId,
       messages: rawHistory as readonly CanonicalHistoryMessage[],
+      interactiveSurface: input.request.provenance.sourceContext?.surface === 'interactive',
       ...turnWireModelContext(
         input.preparation.llm.model,
         input.preparation.llm.thinkingLevel,

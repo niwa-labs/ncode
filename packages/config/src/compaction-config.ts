@@ -21,6 +21,12 @@ export interface CompactionConfig {
   /** Cache lifetime assumed for routes whose real one is unknown, in seconds. */
   readonly defaultCacheTtlSeconds: number;
   readonly requestShape: CompactionRequestShape;
+  /**
+   * Optional explicit toggle for proactive background compaction ahead of the
+   * hard blocking threshold. Omitted (`undefined`): enabled by default only
+   * for interactive human TUI sessions, disabled for ACP/exec/headless runs.
+   */
+  readonly proactive?: boolean;
 }
 
 export const COMPACTION_CONFIG_DEFAULTS = {
@@ -28,7 +34,7 @@ export const COMPACTION_CONFIG_DEFAULTS = {
   requestShape: 'shared_prefix',
 } as const satisfies Omit<
   CompactionConfig,
-  'model' | 'modelVariant' | 'modelThinking' | 'modelMode'
+  'model' | 'modelVariant' | 'modelThinking' | 'modelMode' | 'proactive'
 >;
 
 const MODEL_MODES = new Set<string>(['off', 'cache_expired', 'always']);
@@ -56,6 +62,7 @@ export function parseCompactionConfig(
     requestShape: REQUEST_SHAPES.has(value.requestShape as string)
       ? (value.requestShape as CompactionRequestShape)
       : COMPACTION_CONFIG_DEFAULTS.requestShape,
+    ...(typeof value.proactive === 'boolean' ? { proactive: value.proactive } : {}),
   };
 }
 

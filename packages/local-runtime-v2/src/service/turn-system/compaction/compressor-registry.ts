@@ -5,7 +5,9 @@ import {
   createContextCompressorRegistry,
   createOffContextCompressor,
   evaluateAdaptiveCompressionTrigger,
+  hasExplicitCompactionBackgroundThresholdEnv,
   parseContextCompressionStrategyId,
+  resolveCompactionProactiveOverride,
   type ContextCompressionPolicy,
   type ContextCompressionResult,
   type ContextCompressionStrategyId,
@@ -70,6 +72,33 @@ export interface RuntimeContextCompressorAdapters {
 
 function isThinkerInput(input: RuntimeWireVerbatimInput): input is ThinkerSelfCompactionInput {
   return input.role === 'thinker';
+}
+
+/**
+ * Resolves whether proactive background compaction (ahead of the blocking threshold)
+ * is enabled for a session:
+ * 1. Explicit per-session override (`--proactive-compaction` / `--no-proactive-compaction`,
+ *    ACP `_meta`, SDK, `/context`) always wins.
+ * 2. Explicit `config.yaml` `compaction.proactive` wins over ambient defaults.
+ * 3. Explicit environment override (`NCODE_COMPACTION_PROACTIVE` / `MCODE_COMPACTION_PROACTIVE`,
+ *    or explicit `NCODE_COMPACTION_BG_THRESHOLD` / `MCODE_COMPACTION_BG_THRESHOLD`).
+ * 4. Default: enabled only for interactive human TUI turns (`interactiveSurface === true`),
+ *    disabled for ACP, headless `exec`, SDK, subagents, cron, and non-interactive console runs
+ *    (which still compact automatically once the hard blocking threshold is reached).
+ */
+export function isProactiveBackgroundCompactionEnabled(input: {
+  readonly sessionOverride?: boolean | undefined;
+  readonly configProactive?: boolean | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly interactiveSurface?: boolean | undefined;
+}): boolean {
+  if (typeof input.sessionOverride === 'boolean') return input.sessionOverride;
+  if (typeof input.configProactive === 'boolean') return input.configProactive;
+  const env = input.env ?? process.env;
+  const envOverride = resolveCompactionProactiveOverride(env);
+  if (envOverride !== undefined) return envOverride;
+  if (hasExplicitCompactionBackgroundThresholdEnv(env)) return true;
+  return input.interactiveSurface === true;
 }
 
 /**

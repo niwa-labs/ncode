@@ -145,8 +145,9 @@ export interface CompactionModelWindow {
  * - `tokenBudget` = the resolved model's context window (per-model budgets:
  *   a different model never reuses the previous model's budget);
  * - the BLOCKING threshold of the token axis is the resolved knob
- *   (`MCODE_COMPACTION_BLOCKING_THRESHOLD` when set, otherwise the window-aware
- *   adaptive default: 92% at `<= 400K` tapering linearly to 75% at `>= 1M`)
+ *   (`NCODE_COMPACTION_BLOCKING_THRESHOLD` / `MCODE_COMPACTION_BLOCKING_THRESHOLD`
+ *   when set, otherwise the window-aware adaptive default: 92% at `<= 400K`
+ *   tapering linearly to 90% at `>= 1M`)
  *   capped by the pi reserve boundary — never above
  *   `(contextWindow - reserveTokens) / contextWindow`;
  * - the background threshold is the resolved knob
@@ -203,6 +204,12 @@ export {
   resolveDefaultCompactionThresholds,
   COMPACTION_BG_THRESHOLD_ENV,
   COMPACTION_BLOCKING_THRESHOLD_ENV,
+  COMPACTION_PROACTIVE_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,
   DEFAULT_BLOCKING_THRESHOLD_PERCENT,
+  NCODE_COMPACTION_BG_THRESHOLD_ENV,
+  NCODE_COMPACTION_BLOCKING_THRESHOLD_ENV,
+  NCODE_COMPACTION_PROACTIVE_ENV,
+  hasExplicitCompactionBackgroundThresholdEnv,
+  resolveCompactionProactiveOverride,
 } from './thresholds.js';

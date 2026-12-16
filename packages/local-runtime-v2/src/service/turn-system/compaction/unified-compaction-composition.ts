@@ -115,6 +115,8 @@ export interface UnifiedCompactionCompositionOptions {
   readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
   /** Disables proactive background/blocking compaction for sessions whose strategy is `'off'`. */
   readonly proactiveDisabled?: (sessionId: string) => boolean;
+  /** Disables proactive background pre-compaction while keeping blocking threshold compaction active. */
+  readonly backgroundDisabled?: (sessionId: string) => boolean;
 }
 
 export interface UnifiedCompactionResolution {
@@ -187,6 +189,9 @@ export function createUnifiedCompactionComposition(
           : {}),
         ...(options.proactiveDisabled
           ? { proactiveDisabled: () => options.proactiveDisabled!(sessionId) }
+          : {}),
+        ...(options.backgroundDisabled
+          ? { backgroundDisabled: () => options.backgroundDisabled!(sessionId) }
           : {}),
         // Wave 3 (item 3.1): the canonical attempt snapshot and (item 3.2)
         // the deterministic fallback producer forward from the binding.

@@ -788,6 +788,7 @@ export class TuiContextPagePanel implements Component, Focusable {
       const bgPct = Math.round(workerTrigger.backgroundRatio * 100);
       const blockPct = Math.round(workerTrigger.blockingRatio * 100);
       const distanceBg = Math.max(0, workerTrigger.backgroundThresholdTokens - workerUsed);
+      const proactiveOff = snapshot.strategy?.proactiveCompaction === false;
       lines.push(
         keyValueRow(
           'Worker window',
@@ -797,14 +798,16 @@ export class TuiContextPagePanel implements Component, Focusable {
           'Background trigger',
           workerStrat === 'off'
             ? 'disabled (strategy off)'
-            : `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) · ${formatCompact(distanceBg)} away`,
-          workerTrigger.level === 'background' ? colors.warning : colors.text,
+            : proactiveOff
+              ? `disabled (blocking only at ${blockPct}%)`
+              : `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) · ${formatCompact(distanceBg)} away`,
+          !proactiveOff && workerTrigger.level === 'background' ? colors.warning : colors.text,
         ),
         keyValueRow(
           'Blocking swap',
           workerStrat === 'off'
             ? 'emergency overflow safety net only'
-            : `${formatCompact(workerTrigger.blockingThresholdTokens)} (${blockPct}%) · level: ${workerTrigger.level}`,
+            : `${formatCompact(workerTrigger.blockingThresholdTokens)} (${blockPct}%) · level: ${proactiveOff && workerTrigger.level === 'background' ? 'none' : workerTrigger.level}`,
           workerTrigger.level === 'blocking' ? colors.error : colors.text,
         ),
       );

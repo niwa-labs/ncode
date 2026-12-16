@@ -602,7 +602,7 @@ describe('scheduler byte axis resets after a byte-triggered compaction', () => {
       entries.push(auditEntry());
     }
     log.entries.push(...entries);
-    const byteBudget = 140_000;
+    const byteBudget = 115_000;
     const scheduler = createBackgroundCompactionScheduler({
       budgets: { tokenBudget: 1_000_000_000, byteBudget },
       session: { entries: log.entries, append: async (drafts) => { await log.append(drafts); } },

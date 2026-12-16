@@ -205,6 +205,8 @@ class ThreadOptions:
     """Worker context compaction strategy (``--compaction``)."""
     thinker_compaction: ThinkerCompactionStrategy | None = None
     """Companion Thinker self-compaction strategy (``--thinker-compaction``)."""
+    proactive_compaction: bool | None = None
+    """Enable/disable proactive background compaction (``--proactive-compaction``)."""
     thinker_model: str | None = None
     """Companion Thinker model (``--thinker-model``): ``provider/model`` or ``same``."""
     thinker_effort: StrategyEffortLevel | None = None

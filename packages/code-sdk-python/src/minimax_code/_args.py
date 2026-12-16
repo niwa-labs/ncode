@@ -101,6 +101,10 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         raise MCodeInvocationError(
             f"advisor_every_steps must be an integer between 1 and {MAX_ADVISOR_EVERY_STEPS}."
         )
+    if options.proactive_compaction is not None and not isinstance(
+        options.proactive_compaction, bool
+    ):
+        raise MCodeInvocationError("proactive_compaction must be a boolean.")
     if options.advisor_cooldown_steps is not None and (
         not _non_negative_int(options.advisor_cooldown_steps)
         or options.advisor_cooldown_steps > MAX_ADVISOR_COOLDOWN_STEPS
@@ -160,6 +164,10 @@ def build_exec_args(
     push("--stages", thread.stages)
     push("--compaction", thread.compaction)
     push("--thinker-compaction", thread.thinker_compaction)
+    if thread.proactive_compaction is True:
+        args.append("--proactive-compaction")
+    elif thread.proactive_compaction is False:
+        args.append("--no-proactive-compaction")
     push("--thinker-model", thread.thinker_model)
     push("--thinker-effort", thread.thinker_effort)
     push("--thinker-advisor", thread.thinker_advisor)

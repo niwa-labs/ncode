@@ -92,6 +92,7 @@ const FLAG_CLASSIFICATION = {
   '--context-mode': 'exempt',
   '--stages': 'exempt',
   '--compaction': 'exempt',
+  '--proactive-compaction': 'exempt',
   '--thinker-compaction': 'exempt',
   '--thinker-model': 'exempt',
   '--thinker-effort': 'exempt',

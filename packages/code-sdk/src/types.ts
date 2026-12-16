@@ -272,6 +272,8 @@ export interface ThreadOptions {
   readonly advisorMaxCalls?: number;
   /** Enable structural repeat/oscillation guard, zlib stream breaker, and [budget] footer (`--structural-guards`, or `--no-structural-guards` when `false`). */
   readonly structuralGuards?: boolean;
+  /** Enable or disable proactive background compaction ahead of the hard threshold (`--proactive-compaction` / `--no-proactive-compaction`). Defaults off in headless/SDK runs. */
+  readonly proactiveCompaction?: boolean;
   /** Tool-result admission policy (`--tool-output-mode`): `raw`, `stub`, or `filter`. */
   readonly toolOutputMode?: ToolOutputAdmissionMode;
   /** Minimum tool-result text bytes before admitting a stub or semantic filter (`--tool-output-min-bytes`, 256..1048576). */

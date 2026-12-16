@@ -123,6 +123,12 @@ const NO_STRUCTURAL_GUARDS_OPTION_DESCRIPTION =
 const COMPACTION_OPTION_DESCRIPTION =
   'worker context compaction strategy: wire_verbatim, structured_graph, structured_fold, structured_tail, or off';
 
+const PROACTIVE_COMPACTION_OPTION_DESCRIPTION =
+  'enable proactive background compaction ahead of the hard threshold (default: on in interactive TUI, off in ACP/exec)';
+
+const NO_PROACTIVE_COMPACTION_OPTION_DESCRIPTION =
+  'disable proactive background compaction (still compacts at the hard blocking threshold)';
+
 const THINKER_COMPACTION_OPTION_DESCRIPTION =
   'companion Thinker self-compaction strategy: wire_verbatim, hybrid_rollover, or off';
 
@@ -293,6 +299,7 @@ export interface RawContextStrategyCliOptions {
   readonly stages?: StageTrackingCliValue;
   readonly compaction?: ContextCompressionStrategyId | string;
   readonly thinkerCompaction?: ContextCompressionStrategyId | string;
+  readonly proactiveCompaction?: boolean;
   readonly thinkerModel?: string;
   readonly thinkerEffort?: string;
   readonly thinkerAdvisor?: string;
@@ -319,6 +326,7 @@ export const CONTEXT_STRATEGY_CLI_KEYS = [
   'stages',
   'compaction',
   'thinkerCompaction',
+  'proactiveCompaction',
   'thinkerModel',
   'thinkerEffort',
   'thinkerAdvisor',
@@ -409,6 +417,12 @@ export function addContextStrategyCliOptions(
       new Option('--compaction <strategy>', COMPACTION_OPTION_DESCRIPTION).argParser(
         parseWorkerCompactionCliOption,
       ),
+    )
+    .addOption(
+      new Option('--proactive-compaction', PROACTIVE_COMPACTION_OPTION_DESCRIPTION),
+    )
+    .addOption(
+      new Option('--no-proactive-compaction', NO_PROACTIVE_COMPACTION_OPTION_DESCRIPTION).hideHelp(),
     )
     .addOption(
       new Option(
@@ -539,6 +553,9 @@ export function buildContextStrategyPayloadFromCli(
   }
   if (raw.thinkerCompaction !== undefined) {
     payload.thinkerCompaction = parseThinkerCompactionCliOption(String(raw.thinkerCompaction));
+  }
+  if (raw.proactiveCompaction !== undefined) {
+    payload.proactiveCompaction = raw.proactiveCompaction;
   }
   if (raw.thinkerModel !== undefined) {
     payload.thinkerModel = parseProviderModelOption(raw.thinkerModel, '--thinker-model', {

@@ -715,6 +715,7 @@ export function createTuiContextInspection(
     contextWindow === undefined ? undefined : Math.min(1, usage.usedTokens / contextWindow);
   const stale = response.status === 'stale';
   const compactionOff = response.strategy?.workerCompaction === 'off';
+  const proactiveCompactionOff = response.strategy?.proactiveCompaction === false;
   const adaptiveTrigger =
     !compactionOff && positiveFinite(contextWindow)
       ? evaluateAdaptiveCompressionTrigger({
@@ -727,7 +728,7 @@ export function createTuiContextInspection(
       ? adaptiveTrigger.blockingThresholdTokens
       : null;
   const backgroundCompactionThresholdTokens =
-    adaptiveTrigger && adaptiveTrigger.backgroundThresholdTokens > 0
+    !proactiveCompactionOff && adaptiveTrigger && adaptiveTrigger.backgroundThresholdTokens > 0
       ? adaptiveTrigger.backgroundThresholdTokens
       : null;
   const visualization: TranscriptContextVisualization = {

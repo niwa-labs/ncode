@@ -101,6 +101,8 @@ export interface TurnContextWire {
     readonly sessionId: string;
     readonly messages: readonly CanonicalHistoryMessage[];
     readonly model?: TurnWireModelContext;
+    /** `true` when the active turn originates from an interactive human TUI surface. */
+    readonly interactiveSurface?: boolean;
   }): void;
   reseed(sessionId: string, messages: readonly CanonicalHistoryMessage[]): void;
   observeCommit(change: ContextWireCommitInput): void;

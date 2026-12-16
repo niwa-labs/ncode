@@ -672,6 +672,8 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       expect(help).toContain('--tool-output-mode');
       expect(help).toContain('--structural-guards');
       expect(help).not.toContain('--no-structural-guards');
+      expect(help).toContain('--proactive-compaction');
+      expect(help).not.toContain('--no-proactive-compaction');
       expect(help).not.toContain('--tool-output-min-bytes');
       expect(help).not.toContain('--tool-output-filter-model');
       expect(help).not.toContain('--tool-output-filter-effort');
