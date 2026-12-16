@@ -18,7 +18,7 @@ mcode TUI 的底部状态栏支持通过 `/statusline` 面板或配置文件自�
 - 普通与全屏模式都会按可用终端高度收缩面板；小窗口优先保留搜索、当前选项和保存/取消提示。
 - 有待处理的权限 / 问题交互时不能打开，侧会话中也不可用；普通运行中可打开，不发起模型请求。
 
-面板只管理普通展示项。自动化需要在当前 profile 的 `config.yaml`（默认 `~/.minimax/config.yaml`）配置：
+面板只管理普通展示项。自动化需要在当前 profile 的 `config.yaml`（默认 `~/.ncode/profiles/default/config.yaml`）配置：
 
 ```yaml
 tui:
@@ -31,7 +31,7 @@ tui:
 
 ## 配置落点
 
-- 文件：`~/.minimax/config.yaml`（即运行时数据目录下的 `config.yaml`）。
+- 文件：`~/.ncode/profiles/default/config.yaml`（即运行时数据目录下的 `config.yaml`）。
 - 键：`tui.statusLine`，值是一个**字符串数组**，每个元素是一个 item id。
 - 顺序即渲染顺序（从左到右）。
 - 列表里出现的项才渲染；没列的项不显示。
@@ -293,7 +293,7 @@ stdout，后续刷新也不会一直等待 `close` 事件。POSIX 使用独立�
 - 每个 30 秒时间桶确定性选择一条；Composer 随已有重绘事件更新，不为 Tips 单独创建定时器。因此终端静止时不会只为切换文案而刷新，下一次正常重绘会直接选中当前时间桶对应的 Tip。
 - 左侧 Composer 模式和操作提示保持稳定；右侧优先显示完整 Tip，空间不足时使用短版，再不足则整段隐藏。
 - Welcome、运行中、Follow-up、Goal、权限 / 问题交互、附件、非空 Draft 和临时提示都优先于 Tip，此时不展示。
-- Tips 默认开启。要关闭它，在 `~/.minimax/config.yaml` 设置：
+- Tips 默认开启。要关闭它，在 `~/.ncode/profiles/default/config.yaml` 设置：
 
 ```yaml
 tui:
@@ -308,7 +308,7 @@ tui:
 [V] seq=<base36> state=<state> session=<session-id|none> turn=<turn-id|none> request=<ref|none> agents=<active>/<total> background=<count>
 ```
 
-`waiting=<count>` 是 opt-in 扩展字段，仅当 `MCODE_TUI_STATUS_WAITING_FIELD=1` 时插在 `agents=` 与
+`waiting=<count>` 是 opt-in 扩展字段，仅当 `NCODE_TUI_STATUS_WAITING_FIELD=1`（兼容 `MCODE_TUI_STATUS_WAITING_FIELD=1`）时插在 `agents=` 与
 `background=` 之间；默认不输出，以兼容线上已部署的旧解析器。
 
 - **键顺序固定，整行无 ANSI**：解析器必须按键读取而非按位置猜测；未知状态或缺字段应 fail closed。

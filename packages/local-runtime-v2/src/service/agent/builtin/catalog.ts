@@ -726,7 +726,10 @@ export class BuiltinAgentCatalog {
   }
 
   private ensureAssetCacheScope(): string | undefined {
-    const configured = process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim() || this.assetsDirOverride;
+    const configured =
+      process.env.NCODE_BUILTIN_AGENTS_V2_DIR?.trim() ||
+      process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim() ||
+      this.assetsDirOverride;
     const key = configured ?? '';
     if (this.cachedAssetsKey !== key) {
       this.cachedAssetsKey = key;

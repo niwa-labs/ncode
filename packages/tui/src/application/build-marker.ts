@@ -45,7 +45,8 @@ const FORK_BUILD_CHANNEL = 'chimera';
 export function resolveBuildChannel(
   environment: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const channel = environment['MCODE_BUILD_CHANNEL']?.trim();
+  const channel =
+    environment['NCODE_BUILD_CHANNEL']?.trim() || environment['MCODE_BUILD_CHANNEL']?.trim();
   return channel === FORK_BUILD_CHANNEL ? FORK_BUILD_CHANNEL : undefined;
 }
 

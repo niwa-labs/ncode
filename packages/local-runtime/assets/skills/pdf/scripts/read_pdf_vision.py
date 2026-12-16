@@ -90,12 +90,19 @@ def _runtime_port() -> int:
             return int(env)
         except ValueError:
             pass
-    data_dir = Path(
+    explicit_dir = (
         os.environ.get("__MAVIS_RUNTIME_DATA_DIR")
         or os.environ.get("__MAVIS_PARENT_DATA_DIR")
+        or os.environ.get("NCODE_DATA_DIR")
         or os.environ.get("MINIMAX_DATA_DIR")
-        or str(Path.home() / ".minimax")
+        or os.environ.get("MAVIS_DATA_DIR")
     )
+    if explicit_dir:
+        data_dir = Path(explicit_dir)
+    else:
+        ncode_home = os.environ.get("NCODE_HOME")
+        root = Path(ncode_home) if ncode_home else (Path.home() / ".ncode")
+        data_dir = root / "profiles" / "default"
     port_file = data_dir / "daemon.port"
     if port_file.is_file():
         try:

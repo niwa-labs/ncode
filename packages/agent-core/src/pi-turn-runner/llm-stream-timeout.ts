@@ -14,6 +14,8 @@ import {
   LLM_FIRST_EVENT_TIMEOUT_ENV,
   LLM_STREAM_IDLE_TIMEOUT_ENV,
   LLM_STREAM_IDLE_TIMEOUT_MS,
+  NCODE_LLM_FIRST_EVENT_TIMEOUT_ENV,
+  NCODE_LLM_STREAM_IDLE_TIMEOUT_ENV,
 } from './defaults.js';
 import { withLLMStreamFailure, type LLMStreamFailureKind } from './llm-stream-failure.js';
 
@@ -78,10 +80,12 @@ export function resolveLLMStreamTimeouts(
   return {
     firstEventTimeoutMs:
       validTimeout(config.firstEventTimeoutMs) ??
+      parseTimeout(env[NCODE_LLM_FIRST_EVENT_TIMEOUT_ENV]) ??
       parseTimeout(env[LLM_FIRST_EVENT_TIMEOUT_ENV]) ??
       LLM_FIRST_EVENT_TIMEOUT_MS,
     idleTimeoutMs:
       validTimeout(config.streamIdleTimeoutMs) ??
+      parseTimeout(env[NCODE_LLM_STREAM_IDLE_TIMEOUT_ENV]) ??
       parseTimeout(env[LLM_STREAM_IDLE_TIMEOUT_ENV]) ??
       LLM_STREAM_IDLE_TIMEOUT_MS,
   };

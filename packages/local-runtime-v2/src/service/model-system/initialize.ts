@@ -72,7 +72,7 @@ export function initializeModelSystem(options: InitializeModelSystemOptions): Mo
   const providerPresets = new ProviderPresetCatalog({
     dataDir: options.config.read().dataDir,
     previewSecret: process.env.PREVIEW_SECRET,
-    lane: process.env.MAVIS_PLUGIN_CLOUD_LANE,
+    lane: process.env.NCODE_PLUGIN_CLOUD_LANE ?? process.env.MAVIS_PLUGIN_CLOUD_LANE,
   });
   const byokKeyPool = options.resolverOptions?.byokKeyPool ?? defaultByokKeyPool();
   const resolver = new LocalModelResolver({

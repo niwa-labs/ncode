@@ -24,9 +24,7 @@
  * @module
  */
 
-import os from 'node:os';
-import { join } from 'node:path';
-
+import { resolveDurableRoot } from '@mavis/config';
 import { createLogger } from '@mavis/logging';
 
 // The `cas://` reference format and the fatal store-error classification are
@@ -90,7 +88,7 @@ export interface CasStoreLike {
  * {@link resolveDefaultCasRoot} when `$HOME` may have been overridden after
  * this module was imported.
  */
-export const DEFAULT_CAS_ROOT = join(os.homedir(), '.ncode-durable');
+export const DEFAULT_CAS_ROOT = resolveDurableRoot(null);
 
 /** Explicit import option: a store, a CAS root directory, or `null` to keep images inline. */
 export type CasImageOption = CasStoreLike | string | null;
@@ -254,10 +252,9 @@ export function createCasImageHook(store: CasStoreLike, onIssue?: CasIssueListen
 /** Resolves the durable CAS root for the default profile. */
 export function resolveDefaultCasRoot(): string {
 	// Resolved per call, not from the DEFAULT_CAS_ROOT snapshot: os.homedir()
-	// reads $HOME dynamically, so a harness that overrides HOME after this
-	// module loaded still resolves its own durable root (the same caveat
-	// @mavis/config documents for LEGACY_ROOT).
-	return join(os.homedir(), '.ncode-durable');
+	// and NCODE_HOME are read dynamically so a harness overriding either after
+	// module load still resolves its own durable root.
+	return resolveDurableRoot(null);
 }
 
 /** Policy for a CAS that cannot be opened at all. */

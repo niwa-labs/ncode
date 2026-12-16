@@ -116,12 +116,14 @@ export async function runTuiAcpCommand(
       // Ignore a failing reader or writer.
     }
     if (noBuiltinTools) {
-      // The runtime reads the mode from the environment (NO_BUILTIN_TOOLS_ENV),
+      // The runtime reads the mode from the environment (NCODE_NO_BUILTIN_TOOLS / NO_BUILTIN_TOOLS_ENV),
       // so the flag's whole job is to publish it before the runtime exists.
+      process.env.NCODE_NO_BUILTIN_TOOLS = '1';
       process.env[NO_BUILTIN_TOOLS_ENV] = '1';
     }
     if (sessionMcpOnly) {
-      // Same arrangement for the harness MCP scope (SESSION_MCP_ONLY_ENV).
+      // Same arrangement for the harness MCP scope (NCODE_SESSION_MCP_ONLY / SESSION_MCP_ONLY_ENV).
+      process.env.NCODE_SESSION_MCP_ONLY = '1';
       process.env[SESSION_MCP_ONLY_ENV] = '1';
     }
     // The environment counts too: an env-only invocation must stay in this
@@ -224,7 +226,9 @@ export async function runTuiAcpCommand(
     // Serialized after initial startup so concurrent authenticate requests cannot stop or start a Runtime twice.
     const switchRegion = (region: MavisRegion): Promise<TuiAcpRuntime> => {
       const next = pendingRegionSwitch.then(async () => {
-        if (runtime && process.env.MAVIS_REGION === region) return runtime.adapter;
+        if (runtime && (process.env.NCODE_REGION ?? process.env.MAVIS_REGION) === region) {
+          return runtime.adapter;
+        }
         const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
         const stopRuntime = shutdownRuntime ?? lifecycle.shutdownTuiRuntime;
         shutdownRuntime ??= stopRuntime;
@@ -232,6 +236,7 @@ export async function runTuiAcpCommand(
         // A failed rebuild must not leave the stopped Runtime for a retry or the final shutdown.
         runtime = undefined;
         if (previousRuntime) await stopRuntime(previousRuntime);
+        process.env.NCODE_REGION = region;
         process.env.MAVIS_REGION = region;
         // Config caches region-derived defaults such as the managed MiniMax gateway.
         resetRuntimeConfig();

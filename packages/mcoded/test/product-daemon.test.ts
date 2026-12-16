@@ -53,7 +53,17 @@ function currentHome(): string {
 	return fs.realpathSync(tempHomes.at(-1) as string);
 }
 const savedEnv: Record<string, string | undefined> = {};
-const envKeys = ['MAVIS_REGION', 'MAVIS_BUILD_ENV', 'MINIMAX_PROFILE', 'MINIMAX_DATA_DIR'];
+const envKeys = [
+	'NCODE_HOME',
+	'NCODE_REGION',
+	'NCODE_BUILD_ENV',
+	'NCODE_PROFILE',
+	'NCODE_DATA_DIR',
+	'MAVIS_REGION',
+	'MAVIS_BUILD_ENV',
+	'MINIMAX_PROFILE',
+	'MINIMAX_DATA_DIR',
+];
 
 beforeEach(() => {
 	tempHomes.push(fs.mkdtempSync(path.join(os.tmpdir(), 'mcoded-product-')));
@@ -124,7 +134,7 @@ describe('SERVER_MODE gate (arch §4.8)', () => {
 			ServerModeOffError,
 		);
 		// Nothing was created: no durable root, no manifest, no token.
-		expect(fs.existsSync(path.join(home, '.ncode-durable'))).toBe(false);
+		expect(fs.existsSync(path.join(home, '.ncode'))).toBe(false);
 		expect(fs.existsSync(path.join(home, '.minimax'))).toBe(false);
 	});
 
@@ -164,7 +174,7 @@ describe('control/data split (arch §2.2 — the W2 headline)', () => {
 		handles.push(handle);
 
 		const controlRoot = resolveDurableRoot(null, home);
-		const dataDir = path.join(home, '.minimax');
+		const dataDir = path.join(home, '.ncode', 'profiles', 'default');
 		expect(handle.controlRoot).toBe(controlRoot);
 		expect(handle.dataDir).toBe(dataDir);
 		// The RUNTIME opens the data plane — never the control root.
@@ -251,8 +261,8 @@ describe('control/data split (arch §2.2 — the W2 headline)', () => {
 		});
 		handles.push(handle);
 
-		const defaultRoot = resolveDurableRoot(null, home);
-		expect(handle.controlRoot.startsWith(path.join(defaultRoot, 'dd-'))).toBe(true);
+		const foreignBase = path.join(home, '.ncode', 'durable');
+		expect(handle.controlRoot.startsWith(path.join(foreignBase, 'dd-'))).toBe(true);
 		expect(handle.dataDir).toBe(fs.realpathSync(foreign));
 		expect(calls[0]?.dataDir).toBe(fs.realpathSync(foreign));
 		const manifest = JSON.parse(fs.readFileSync(handle.manifestPath, 'utf8')) as Record<
@@ -290,15 +300,16 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 		const home = currentHome();
 		const targets = resolveDaemonTargets({ profile: 'cedar', homeDir: home, env: {} });
 		expect(targets.profile).toBe('cedar');
-		expect(targets.dataDir).toBe(path.join(home, '.minimax-cedar'));
+		expect(targets.dataDir).toBe(path.join(home, '.ncode', 'profiles', 'cedar'));
 		expect(targets.controlRoot).toBe(resolveDurableRoot('cedar', home));
 	});
 
 	it('null + the cedar dataDir infers the cedar profile onto the SAME root', () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax-cedar'), { recursive: true });
+		const cedarDir = path.join(home, '.ncode', 'profiles', 'cedar');
+		fs.mkdirSync(cedarDir, { recursive: true });
 		const inferred = resolveDaemonTargets({
-			dataDir: path.join(home, '.minimax-cedar'),
+			dataDir: cedarDir,
 			homeDir: home,
 			env: {},
 		});
@@ -308,11 +319,12 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 		expect(inferred.dataDir).toBe(flagged.dataDir);
 	});
 
-	it('null + ~/.minimax is the default profile on the unsuffixed root', () => {
+	it('null + ~/.ncode/profiles/default is the default profile on the default durable root', () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax'), { recursive: true });
+		const defaultDir = path.join(home, '.ncode', 'profiles', 'default');
+		fs.mkdirSync(defaultDir, { recursive: true });
 		const targets = resolveDaemonTargets({
-			dataDir: path.join(home, '.minimax'),
+			dataDir: defaultDir,
 			homeDir: home,
 			env: {},
 		});
@@ -322,11 +334,12 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 
 	it('explicit cedar + the default dataDir fails closed with PROFILE_DATA_DIR_MISMATCH', () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax'), { recursive: true });
+		const defaultDir = path.join(home, '.ncode', 'profiles', 'default');
+		fs.mkdirSync(defaultDir, { recursive: true });
 		try {
 			resolveDaemonTargets({
 				profile: 'cedar',
-				dataDir: path.join(home, '.minimax'),
+				dataDir: defaultDir,
 				homeDir: home,
 				env: {},
 			});
@@ -339,13 +352,14 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 		}
 	});
 
-	it('explicit cedar + another profile\'s dataDir fails closed naming that profile', () => {
+	it("explicit cedar + another profile's dataDir fails closed naming that profile", () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax-work'), { recursive: true });
+		const workDir = path.join(home, '.ncode', 'profiles', 'work');
+		fs.mkdirSync(workDir, { recursive: true });
 		expect(() =>
 			resolveDaemonTargets({
 				profile: 'cedar',
-				dataDir: path.join(home, '.minimax-work'),
+				dataDir: workDir,
 				homeDir: home,
 				env: {},
 			}),
@@ -353,7 +367,7 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 		try {
 			resolveDaemonTargets({
 				profile: 'cedar',
-				dataDir: path.join(home, '.minimax-work'),
+				dataDir: workDir,
 				homeDir: home,
 				env: {},
 			});
@@ -367,7 +381,7 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 		const foreign = fs.mkdtempSync(path.join(home, 'project-data-'));
 		const targets = resolveDaemonTargets({ dataDir: foreign, homeDir: home, env: {} });
 		expect(targets.profile).toBeNull();
-		expect(targets.controlRoot.startsWith(path.join(resolveDurableRoot(null, home), 'dd-'))).toBe(
+		expect(targets.controlRoot.startsWith(path.join(home, '.ncode', 'durable', 'dd-'))).toBe(
 			true,
 		);
 	});
@@ -376,9 +390,11 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 		const home = currentHome();
 		const real = path.join(home, 'real-cedar-data');
 		fs.mkdirSync(real, { recursive: true });
-		fs.symlinkSync(real, path.join(home, '.minimax-cedar'));
+		fs.mkdirSync(path.join(home, '.ncode', 'profiles'), { recursive: true });
+		const cedarLink = path.join(home, '.ncode', 'profiles', 'cedar');
+		fs.symlinkSync(real, cedarLink);
 		const targets = resolveDaemonTargets({
-			dataDir: path.join(home, '.minimax-cedar'),
+			dataDir: cedarLink,
 			homeDir: home,
 			env: {},
 		});
@@ -413,30 +429,32 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 			env: {},
 		});
 		expect(targets.profile).toBe('cedar');
-		expect(targets.controlRoot.startsWith(path.join(resolveDurableRoot(null, home), 'dd-'))).toBe(
+		expect(targets.controlRoot.startsWith(path.join(home, '.ncode', 'durable', 'dd-'))).toBe(
 			true,
 		);
 	});
 
 	// login wave 2026-11-02: the raw 'default' selector must survive into this
 	// resolver and normalize HERE — the implicit profile under whatever env the
-	// wrapper carries, never a second `~/.minimax-default` identity.
+	// wrapper carries.
 	it("'default' under MINIMAX_PROFILE=cedar resolves to the implicit profile (env not read)", () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax'), { recursive: true });
+		const defaultDir = path.join(home, '.ncode', 'profiles', 'default');
+		fs.mkdirSync(defaultDir, { recursive: true });
 		const targets = resolveDaemonTargets({
 			profile: 'default',
 			homeDir: home,
 			env: { MINIMAX_PROFILE: 'cedar' },
 		});
 		expect(targets.profile).toBeNull();
-		expect(targets.dataDir).toBe(path.join(home, '.minimax'));
+		expect(targets.dataDir).toBe(defaultDir);
 		expect(targets.controlRoot).toBe(resolveDurableRoot(null, home));
 	});
 
 	it("'DEFAULT' and ' default ' normalize to the implicit profile the same way", () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax'), { recursive: true });
+		const defaultDir = path.join(home, '.ncode', 'profiles', 'default');
+		fs.mkdirSync(defaultDir, { recursive: true });
 		for (const selector of ['DEFAULT', ' default ']) {
 			const targets = resolveDaemonTargets({
 				profile: selector,
@@ -444,18 +462,19 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 				env: { MINIMAX_PROFILE: 'cedar' },
 			});
 			expect(targets.profile, selector).toBeNull();
-			expect(targets.dataDir, selector).toBe(path.join(home, '.minimax'));
+			expect(targets.dataDir, selector).toBe(defaultDir);
 			expect(targets.controlRoot, selector).toBe(resolveDurableRoot(null, home));
 		}
 	});
 
 	it("'default' + another profile's dataDir fails closed (the operator named the profile)", () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax-cedar'), { recursive: true });
+		const cedarDir = path.join(home, '.ncode', 'profiles', 'cedar');
+		fs.mkdirSync(cedarDir, { recursive: true });
 		try {
 			resolveDaemonTargets({
 				profile: 'default',
-				dataDir: path.join(home, '.minimax-cedar'),
+				dataDir: cedarDir,
 				homeDir: home,
 				env: {},
 			});
@@ -475,7 +494,7 @@ describe('resolveDaemonTargets (profile ↔ dataDir resolution, opus 2026-11-01)
 			env: { MINIMAX_PROFILE: 'cedar' },
 		});
 		expect(targets.profile).toBe('cedar');
-		expect(targets.dataDir).toBe(path.join(home, '.minimax-cedar'));
+		expect(targets.dataDir).toBe(path.join(home, '.ncode', 'profiles', 'cedar'));
 		expect(targets.controlRoot).toBe(resolveDurableRoot('cedar', home));
 	});
 });
@@ -506,7 +525,8 @@ describe('default window under a wrapper env (login wave 2026-11-02 integration)
 		});
 		handles.push(handle);
 		// The daemon on the socket is the implicit-profile one.
-		expect(handle.dataDir).toBe(path.join(home, '.minimax'));
+		const defaultDir = path.join(home, '.ncode', 'profiles', 'default');
+		expect(handle.dataDir).toBe(defaultDir);
 		expect(handle.controlRoot).toBe(resolveDurableRoot(null, home));
 
 		// The window: lifecycle.ts passes the selector AS THE OPERATOR TYPED IT
@@ -532,7 +552,7 @@ describe('default window under a wrapper env (login wave 2026-11-02 integration)
 			>;
 			expect(manifest).toMatchObject({
 				profile: null,
-				dataDir: path.join(home, '.minimax'),
+				dataDir: defaultDir,
 				state: 'ready',
 			});
 			expect(fs.existsSync(resolveDurableRoot('cedar', home))).toBe(false);
@@ -565,7 +585,7 @@ describe('default window under a wrapper env (login wave 2026-11-02 integration)
 					spawnDaemon: (options) => {
 						spawns.push({ argv: [...options.argv], env: { ...options.env } });
 						expect(parseMcodedArgs(options.argv.slice(2))).toEqual({
-							dataDir: path.join(home, '.minimax'),
+							dataDir: path.join(home, '.ncode', 'profiles', 'default'),
 							profile: 'default',
 						});
 						boots.push(
@@ -598,7 +618,7 @@ describe('default window under a wrapper env (login wave 2026-11-02 integration)
 			expect(host.connectionState()).toBe('ready');
 
 			// Exactly one spawn, with the resolved identity spelled out in argv.
-			const dataDir = path.join(home, '.minimax');
+			const dataDir = path.join(home, '.ncode', 'profiles', 'default');
 			expect(spawns).toHaveLength(1);
 			expect(spawns[0]?.argv.slice(2)).toEqual([
 				'daemon',
@@ -645,10 +665,11 @@ describe('default window under a wrapper env (login wave 2026-11-02 integration)
 describe('startProductDaemon fail-closed on a profile/dataDir mismatch (opus 2026-11-01)', () => {
 	it('refuses the mismatched pair before touching any control plane', async () => {
 		const home = currentHome();
-		fs.mkdirSync(path.join(home, '.minimax'), { recursive: true });
+		const defaultDir = path.join(home, '.ncode', 'profiles', 'default');
+		fs.mkdirSync(defaultDir, { recursive: true });
 		await expect(
 			startProductDaemon({
-				argv: ['--profile', 'cedar', '--data-dir', path.join(home, '.minimax')],
+				argv: ['--profile', 'cedar', '--data-dir', defaultDir],
 				env: { HOME: home, [MCODE_SERVER_MODE_ENV]: 'auto' },
 				homeDir: home,
 				createHost: stubHostFactory().factory,

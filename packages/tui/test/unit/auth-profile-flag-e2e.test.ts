@@ -29,6 +29,11 @@ const savedEnv: Record<string, string | undefined> = {};
 // profile selectors these tests set themselves — restored so nothing leaks to
 // the next file on this worker.
 const envKeys = [
+  'NCODE_HOME',
+  'NCODE_REGION',
+  'NCODE_BUILD_ENV',
+  'NCODE_DATA_DIR',
+  'NCODE_PROFILE',
   'MAVIS_REGION',
   'MAVIS_BUILD_ENV',
   'MINIMAX_DATA_DIR',
@@ -70,9 +75,7 @@ function currentHome(): string {
 }
 
 function profileDir(profile: 'default' | 'cedar'): string {
-  return profile === 'default'
-    ? path.join(currentHome(), '.minimax')
-    : path.join(currentHome(), '.minimax-cedar');
+  return path.join(currentHome(), '.ncode', 'profiles', profile);
 }
 
 function namespaceState(profile: 'default' | 'cedar'): string {

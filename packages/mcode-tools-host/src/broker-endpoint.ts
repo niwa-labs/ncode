@@ -1,6 +1,8 @@
 import { rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import * as os from 'node:os';
 import path from 'node:path';
+
+import { resolveNcodeHome } from '@mavis/shared/ncode-paths';
 
 import { resolveAuthLeaseEndpoint, type AuthLeaseEndpoint } from '@mavis/oauth-lease-protocol';
 
@@ -36,9 +38,9 @@ export async function allocateBrokerEndpoint(
     original.transport === 'pipe' ||
     Buffer.byteLength(paths.join(root, 'mt-XXXXXX', socketName), 'utf8') <= limit;
   let root = paths.dirname(original.capabilityFile);
-  if (!fits(root)) root = path.join(homedir(), '.minimax', 'run');
+  if (!fits(root)) root = paths.join(resolveNcodeHome(os.homedir(), process.env), 'run');
   if (!paths.isAbsolute(root) || !fits(root)) {
-    throw new Error('The MCode home directory is too long for an OAuth lease socket.');
+    throw new Error('The Ncode home directory is too long for an OAuth lease socket.');
   }
 
   // Exclusive creation isolates instances; a separate random capability

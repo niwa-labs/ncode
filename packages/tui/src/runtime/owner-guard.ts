@@ -10,6 +10,7 @@ const OWNER_LEASE_DIRECTORY = join('v2', 'runtime-owner-leases');
 const OWNER_LEASE_SUFFIX = '.owner';
 const OWNER_LOCK_SUFFIX = '.lock';
 
+export const NCODE_TUI_RUNTIME_OWNER_GUARD_ENV = 'NCODE_TUI_RUNTIME_OWNER_GUARD';
 export const TUI_RUNTIME_OWNER_GUARD_ENV = 'MCODE_TUI_RUNTIME_OWNER_GUARD';
 export const TUI_RUNTIME_OWNER_CONFLICT_CODE = 'MCODE_TUI_RUNTIME_OWNER_CONFLICT';
 
@@ -52,13 +53,15 @@ export function resetTuiRuntimeOwnerConflict(): void {
 export function resolveTuiRuntimeOwnerGuardMode(
   environment: NodeJS.ProcessEnv = process.env,
 ): TuiRuntimeOwnerGuardMode | undefined {
-  const raw = environment[TUI_RUNTIME_OWNER_GUARD_ENV];
+  const hasPrimary =
+    environment[NCODE_TUI_RUNTIME_OWNER_GUARD_ENV] !== undefined &&
+    environment[NCODE_TUI_RUNTIME_OWNER_GUARD_ENV].trim().length > 0;
+  const envKey = hasPrimary ? NCODE_TUI_RUNTIME_OWNER_GUARD_ENV : TUI_RUNTIME_OWNER_GUARD_ENV;
+  const raw = environment[envKey];
   if (raw === undefined || raw.trim().length === 0) return undefined;
   const mode = raw.trim();
   if (mode !== 'warn' && mode !== 'strict') {
-    throw new Error(
-      `${TUI_RUNTIME_OWNER_GUARD_ENV} must be warn or strict. Unset it to disable the guard.`,
-    );
+    throw new Error(`${envKey} must be warn or strict. Unset it to disable the guard.`);
   }
   return mode;
 }

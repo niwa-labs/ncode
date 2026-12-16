@@ -130,6 +130,7 @@ export async function callSafetyApi(input: {
   // entirely when there is no token so an anonymous request stays explicit.
   const accessToken =
     input.authContext?.accessToken?.trim() ||
+    process.env.NCODE_ACCESS_TOKEN?.trim() ||
     process.env.MAVIS_ACCESS_TOKEN?.trim();
   const reportFailure = createSafetyFailureReporter(url, "v1", input.scene);
   let response: Response;
@@ -315,6 +316,7 @@ export function createContentSafetyChecker(deps: {
       const authContext = deps.authContextGetter?.();
       const rejectedToken =
         authContext?.accessToken?.trim() ||
+        process.env.NCODE_ACCESS_TOKEN?.trim() ||
         process.env.MAVIS_ACCESS_TOKEN?.trim();
       const request = {
         content,
@@ -341,6 +343,7 @@ export function createContentSafetyChecker(deps: {
         const freshAuth = deps.authContextGetter?.();
         const freshToken =
           freshAuth?.accessToken?.trim() ||
+          process.env.NCODE_ACCESS_TOKEN?.trim() ||
           process.env.MAVIS_ACCESS_TOKEN?.trim();
         if (!freshToken || freshToken === rejectedToken) return result;
         // A failed V2 output stream retries as its V2 full-reply scene after auth refresh.

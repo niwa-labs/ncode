@@ -58,7 +58,9 @@ function prepareRequest(input: SafetyApiInput) {
   // scheme, matching the managed model and File API paths. Omit the header
   // entirely when there is no token so an anonymous request stays explicit.
   const accessToken =
-    input.authContext?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+    input.authContext?.accessToken?.trim() ||
+    process.env.NCODE_ACCESS_TOKEN?.trim() ||
+    process.env.MAVIS_ACCESS_TOKEN?.trim();
   return { region, url, accessToken, resolvedBuildEnv };
 }
 
@@ -73,7 +75,7 @@ function requestHeaders(
     ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     ...managedBackendRoutingHeaders(
       input.routingContext,
-      input.buildEnv ? buildEnv : process.env.MAVIS_BUILD_ENV,
+      input.buildEnv ? buildEnv : (process.env.NCODE_BUILD_ENV ?? process.env.MAVIS_BUILD_ENV),
     ),
   };
 }

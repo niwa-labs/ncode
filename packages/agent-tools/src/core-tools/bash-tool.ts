@@ -72,7 +72,7 @@ export interface CoreBashContext extends ToolExecutionContext {
  * daemon's process env, `cwd` only when the snapshot carries one. Daemon-
  * reserved prefixes are stripped HERE too (defense in depth).
  */
-const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['MCODE_', 'MINIMAX_'];
+const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['NCODE_', 'NCODED_', 'MCODE_', 'MCODED_', 'MINIMAX_'];
 
 function overlaySessionToolEnv<T extends { cwd: string; env: NodeJS.ProcessEnv }>(
   ctx: T,

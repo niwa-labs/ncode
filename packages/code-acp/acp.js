@@ -27,7 +27,21 @@ const BOOTSTRAP_INIT_ID = '__mcode_acp_bootstrap_init__';
 const DEFAULT_PUBLIC_REGISTRY = 'https://registry.npmjs.org/';
 const DEFAULT_LOCK_STALE_MS = 30 * 60 * 1000;
 const DEFAULT_LOCK_WAIT_TIMEOUT_MS = DEFAULT_LOCK_STALE_MS;
-const AUTH_API_KEY_ENV = 'MCODE_PROVIDER_API_KEY';
+const AUTH_API_KEY_ENV = 'NCODE_PROVIDER_API_KEY';
+
+function resolveNcodeHomeDir(env = process.env, homeDir = os.homedir()) {
+  const explicit = env.NCODE_HOME?.trim();
+  if (explicit) return resolve(explicit);
+  return join(homeDir, '.ncode');
+}
+
+function readEnvFirst(env, ...keys) {
+  for (const key of keys) {
+    const raw = env[key]?.trim();
+    if (raw) return raw;
+  }
+  return undefined;
+}
 
 export const BOOTSTRAP_AUTH_METHODS = [
   {
@@ -88,12 +102,20 @@ export const BASE_EXTENSION_NOTIFICATIONS = [
 const selfPath = fileURLToPath(import.meta.url);
 const selfRealPath = safeRealpath(selfPath);
 const ownPkg = JSON.parse(readFileSync(join(dirname(selfPath), 'package.json'), 'utf8'));
-const targetPackage = process.env.MCODE_ACP_PACKAGE_NAME?.trim() || '@minimax-ai/code';
-const targetVersion = process.env.MCODE_ACP_TARGET_VERSION?.trim() || ownPkg.version;
-const exactVersion = process.env.MCODE_ACP_EXACT_VERSION === '1';
-const nodeAbi = process.env.MCODE_ACP_NODE_ABI?.trim() || process.versions.modules || 'unknown';
+const targetPackage =
+  readEnvFirst(process.env, 'NCODE_ACP_PACKAGE_NAME', 'MCODE_ACP_PACKAGE_NAME') || '@niwa-labs/ncode';
+const targetVersion =
+  readEnvFirst(process.env, 'NCODE_ACP_TARGET_VERSION', 'MCODE_ACP_TARGET_VERSION') ||
+  ownPkg.version;
+const exactVersion =
+  (readEnvFirst(process.env, 'NCODE_ACP_EXACT_VERSION', 'MCODE_ACP_EXACT_VERSION') ?? '') === '1';
+const nodeAbi =
+  readEnvFirst(process.env, 'NCODE_ACP_NODE_ABI', 'MCODE_ACP_NODE_ABI') ||
+  process.versions.modules ||
+  'unknown';
 const cacheRoot =
-  process.env.MCODE_ACP_CACHE_DIR?.trim() || join(os.homedir(), '.minimax-code', 'acp-releases');
+  readEnvFirst(process.env, 'NCODE_ACP_CACHE_DIR', 'MCODE_ACP_CACHE_DIR') ||
+  join(resolveNcodeHomeDir(), 'acp-releases');
 const args = process.argv.slice(2);
 
 function safeRealpath(target) {
@@ -250,7 +272,9 @@ function readInstallerNodeExecutable(installDir) {
 }
 
 function resolveOfficialInstallerRelease() {
-  const installDir = process.env.MCODE_INSTALL_DIR?.trim() || join(os.homedir(), '.minimax-code');
+  const installDir =
+    readEnvFirst(process.env, 'NCODE_INSTALL_DIR', 'MCODE_INSTALL_DIR') ||
+    join(resolveNcodeHomeDir(), 'install');
   const currentPointer = join(installDir, 'current');
   if (!existsSync(currentPointer)) return null;
   let releaseKey = '';
@@ -288,8 +312,17 @@ function resolveOfficialInstallerRelease() {
 
   const launcherCandidates =
     process.platform === 'win32'
-      ? [join(installDir, 'mcode.cmd'), join(releaseRoot, 'mcode.cmd')]
-      : [join(installDir, 'bin', 'mcode'), join(releaseRoot, '.mcode-launcher')];
+      ? [
+          join(installDir, 'ncode.cmd'),
+          join(releaseRoot, 'ncode.cmd'),
+          join(installDir, 'mcode.cmd'),
+          join(releaseRoot, 'mcode.cmd'),
+        ]
+      : [
+          join(installDir, 'bin', 'ncode'),
+          join(installDir, 'bin', 'mcode'),
+          join(releaseRoot, '.mcode-launcher'),
+        ];
   for (const launcher of launcherCandidates) {
     if (existsSync(launcher)) {
       return { command: launcher, prefixArgs: [] };
@@ -304,7 +337,8 @@ function resolvePathMcode() {
   const pathDirs = rawPath ? rawPath.split(delimiter).filter(Boolean) : [];
   if (rawPath !== '' && process.platform !== 'win32') {
     for (const extra of [
-      join(os.homedir(), '.minimax-code', 'bin'),
+      join(resolveNcodeHomeDir(), 'bin'),
+      join(resolveNcodeHomeDir(), 'install', 'bin'),
       '/opt/homebrew/bin',
       '/usr/local/bin',
       join(os.homedir(), '.local', 'bin'),
@@ -312,7 +346,10 @@ function resolvePathMcode() {
       if (!pathDirs.includes(extra)) pathDirs.push(extra);
     }
   }
-  const names = process.platform === 'win32' ? ['mcode.cmd', 'mcode.exe', 'mcode'] : ['mcode'];
+  const names =
+    process.platform === 'win32'
+      ? ['ncode.cmd', 'ncode.exe', 'ncode', 'mcode.cmd', 'mcode.exe', 'mcode']
+      : ['ncode', 'mcode'];
 
   for (const dir of pathDirs) {
     for (const name of names) {
@@ -348,7 +385,11 @@ function resolveExistingMcode() {
   if (cached) return cached;
   const adjacent = resolveAdjacentDependency();
   if (adjacent) return adjacent;
-  if (process.env.MCODE_ACP_SKIP_LOCAL_MCODE === '1') return null;
+  if (
+    readEnvFirst(process.env, 'NCODE_ACP_SKIP_LOCAL_NCODE', 'MCODE_ACP_SKIP_LOCAL_MCODE') === '1'
+  ) {
+    return null;
+  }
   const official = resolveOfficialInstallerRelease();
   if (official) return official;
   return resolvePathMcode();
@@ -364,9 +405,13 @@ function isProcessAlive(pid) {
   }
 }
 
-function positiveMillisecondsFromEnv(name, fallback) {
-  const raw = Number(process.env[name]);
-  return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+function positiveMillisecondsFromEnv(names, fallback) {
+  const list = Array.isArray(names) ? names : [names];
+  for (const name of list) {
+    const raw = Number(process.env[name]);
+    if (Number.isFinite(raw) && raw > 0) return raw;
+  }
+  return fallback;
 }
 
 function sweepStaleStagingDirectories(rootDir, keyPrefix, staleMs) {
@@ -398,9 +443,12 @@ function sweepStaleStagingDirectories(rootDir, keyPrefix, staleMs) {
 }
 
 async function acquireBootstrapLock(lockDir, signal) {
-  const staleMs = positiveMillisecondsFromEnv('MCODE_ACP_LOCK_STALE_MS', DEFAULT_LOCK_STALE_MS);
+  const staleMs = positiveMillisecondsFromEnv(
+    ['NCODE_ACP_LOCK_STALE_MS', 'MCODE_ACP_LOCK_STALE_MS'],
+    DEFAULT_LOCK_STALE_MS,
+  );
   const waitTimeoutMs = positiveMillisecondsFromEnv(
-    'MCODE_ACP_LOCK_TIMEOUT_MS',
+    ['NCODE_ACP_LOCK_TIMEOUT_MS', 'MCODE_ACP_LOCK_TIMEOUT_MS'],
     DEFAULT_LOCK_WAIT_TIMEOUT_MS,
   );
   const deadline = Date.now() + waitTimeoutMs;
@@ -472,7 +520,9 @@ export function extractAllowedProxyNpmrc(rawContent) {
 }
 
 function readAllowedUserProxyNpmrc() {
-  const userNpmrcPath = process.env.MCODE_ACP_USER_NPMRC?.trim() || join(os.homedir(), '.npmrc');
+  const userNpmrcPath =
+    readEnvFirst(process.env, 'NCODE_ACP_USER_NPMRC', 'MCODE_ACP_USER_NPMRC') ||
+    join(os.homedir(), '.npmrc');
   try {
     if (!existsSync(userNpmrcPath)) return '';
     return extractAllowedProxyNpmrc(readFileSync(userNpmrcPath, 'utf8'));
@@ -534,7 +584,7 @@ function buildBootstrapNpmArgs(cacheFlag, isolatedNpmrc, registry) {
 }
 
 function resolveNpmSpawnInvocation(npmArgs) {
-  const explicitNpm = process.env.MCODE_ACP_NPM_BIN?.trim();
+  const explicitNpm = readEnvFirst(process.env, 'NCODE_ACP_NPM_BIN', 'MCODE_ACP_NPM_BIN');
   if (explicitNpm) {
     return buildSpawnInvocation(explicitNpm, npmArgs);
   }
@@ -680,7 +730,9 @@ async function bootstrapMcodeIntoCache(signal) {
     writeFileSync(isolatedNpmrc, readAllowedUserProxyNpmrc());
     writeFileSync(join(stagingDir, 'package.json'), JSON.stringify({ private: true }));
 
-    const registry = process.env.MCODE_ACP_NPM_REGISTRY?.trim() || DEFAULT_PUBLIC_REGISTRY;
+    const registry =
+      readEnvFirst(process.env, 'NCODE_ACP_NPM_REGISTRY', 'MCODE_ACP_NPM_REGISTRY') ||
+      DEFAULT_PUBLIC_REGISTRY;
     const isolatedEnv = buildIsolatedNpmEnvironment();
     const runAttempt = (cacheFlag) =>
       runNpmInstall(buildBootstrapNpmArgs(cacheFlag, isolatedNpmrc, registry), {
@@ -735,7 +787,8 @@ async function bootstrapMcodeIntoCache(signal) {
 }
 
 export function readThreadGoalEnabledFromConfig(
-  dataDir = process.env.MINIMAX_DATA_DIR?.trim() || join(os.homedir(), '.minimax'),
+  dataDir = readEnvFirst(process.env, 'NCODE_DATA_DIR', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR') ||
+    join(resolveNcodeHomeDir(), 'profiles', 'default'),
 ) {
   // `threadGoal` has defaultVisibility 'online' in @mavis/config, so it is enabled unless
   // `config.yaml` explicitly sets `threadGoal: false`.
@@ -809,7 +862,7 @@ function resolveBootstrapProfileSelection(cliArgs = args, env = process.env) {
     }
   }
   const hasExplicitUserDataDir =
-    Boolean(env.MINIMAX_DATA_DIR?.trim() || env.MAVIS_DATA_DIR?.trim()) &&
+    Boolean(readEnvFirst(env, 'NCODE_DATA_DIR', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR')) &&
     !(cliProfile !== undefined && env.__MAVIS_RUNTIME_MANAGED === '1');
   if (cliProfile !== undefined) {
     if (hasExplicitUserDataDir) {
@@ -820,10 +873,17 @@ function resolveBootstrapProfileSelection(cliArgs = args, env = process.env) {
       normalizedProfile: cliProfile === 'default' ? null : cliProfile,
     };
   }
-  const envProfile =
-    env.MINIMAX_PROFILE !== undefined && env.MINIMAX_PROFILE !== ''
-      ? validateBootstrapProfileName(env.MINIMAX_PROFILE, 'MINIMAX_PROFILE')
+  const ncodeProfile = env.NCODE_PROFILE !== undefined && env.NCODE_PROFILE !== '' ? env.NCODE_PROFILE : undefined;
+  const minimaxProfile =
+    ncodeProfile === undefined && env.MINIMAX_PROFILE !== undefined && env.MINIMAX_PROFILE !== ''
+      ? env.MINIMAX_PROFILE
       : undefined;
+  const envProfile =
+    ncodeProfile !== undefined
+      ? validateBootstrapProfileName(ncodeProfile, 'NCODE_PROFILE')
+      : minimaxProfile !== undefined
+        ? validateBootstrapProfileName(minimaxProfile, 'MINIMAX_PROFILE')
+        : undefined;
   if (hasExplicitUserDataDir) {
     return { explicitProfile: null, normalizedProfile: null };
   }
@@ -839,14 +899,13 @@ export function resolveBootstrapProfile(cliArgs = args, env = process.env) {
 
 export function resolveBootstrapDataDir(cliArgs = args, env = process.env, homeDir = os.homedir()) {
   const hasExplicitCli = cliArgs.some((a) => a === '--profile' || a?.startsWith('--profile='));
-  const override = env.MINIMAX_DATA_DIR?.trim() || env.MAVIS_DATA_DIR?.trim();
+  const override = readEnvFirst(env, 'NCODE_DATA_DIR', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR');
   if (override && !(hasExplicitCli && env.__MAVIS_RUNTIME_MANAGED === '1')) {
     return override;
   }
   const selection = resolveBootstrapProfileSelection(cliArgs, env);
-  return selection.normalizedProfile
-    ? join(homeDir, `.minimax-${selection.normalizedProfile}`)
-    : join(homeDir, '.minimax');
+  const ncodeHome = env.NCODE_HOME?.trim() ? resolve(env.NCODE_HOME.trim()) : join(homeDir, '.ncode');
+  return join(ncodeHome, 'profiles', selection.normalizedProfile || 'default');
 }
 
 export function isBootstrapAcpServerArgs(cliArgs = args) {

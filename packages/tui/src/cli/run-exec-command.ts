@@ -112,8 +112,9 @@ export async function runTuiExecCommand(
     }
     assertNotCancelled();
     if (invocation.noBuiltinTools) {
-      // The runtime reads the mode from the environment (NO_BUILTIN_TOOLS_ENV),
+      // The runtime reads the mode from the environment (NCODE_NO_BUILTIN_TOOLS / NO_BUILTIN_TOOLS_ENV),
       // so the flag's whole job is to publish it before the runtime exists.
+      process.env.NCODE_NO_BUILTIN_TOOLS = '1';
       process.env[NO_BUILTIN_TOOLS_ENV] = '1';
     }
     // The environment counts too: an env-only invocation must stay in this

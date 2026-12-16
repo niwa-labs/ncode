@@ -36,9 +36,13 @@ import process from 'node:process';
 
 import { createLogger } from '@mavis/logging';
 
+import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import {
   DEFAULT_PROFILE_NAME,
+  LEGACY_MINIMAX_PROFILE_ENV_VAR,
   LEGACY_PROFILE_ENV_VAR,
+  MCODE_SERVER_MODE_ENV,
+  NCODE_SERVER_MODE_ENV,
   PROFILE_ENV_VAR,
   ensureControlRootLayout,
   getRuntimeBuildEnv,
@@ -158,7 +162,12 @@ export interface DaemonAutoSpawnOptions {
  */
 function isDaemonOwnedEnvName(name: string): boolean {
   return (
-    name.startsWith('MCODE_') || name.startsWith('MINIMAX_') || name.startsWith('__MAVIS_')
+    name.startsWith('NCODE_') ||
+    name.startsWith('NCODED_') ||
+    name.startsWith('MCODE_') ||
+    name.startsWith('MCODED_') ||
+    name.startsWith('MINIMAX_') ||
+    name.startsWith('__MAVIS_')
   );
 }
 
@@ -294,20 +303,31 @@ export function createDaemonAutoSpawnHook(
       // profile, BOTH of them stripped for the implicit one — the child must
       // resolve its identity from the flag, exactly as the window did.
       const profile = options.targets.profile || null;
+      const region = getRuntimeRegion();
+      const buildEnv = getRuntimeBuildEnv();
       const childEnv: NodeJS.ProcessEnv = {
         ...env,
+        NCODE_DATA_DIR: options.targets.dataDir,
         MINIMAX_DATA_DIR: options.targets.dataDir,
-        MAVIS_REGION: getRuntimeRegion(),
-        MAVIS_BUILD_ENV: getRuntimeBuildEnv(),
+        NCODE_REGION: region,
+        MAVIS_REGION: region,
+        NCODE_BUILD_ENV: buildEnv,
+        MAVIS_BUILD_ENV: buildEnv,
         ...(profile !== null ? { [PROFILE_ENV_VAR]: profile } : {}),
       };
+      delete childEnv[LEGACY_MINIMAX_PROFILE_ENV_VAR];
       if (profile === null) {
         delete childEnv[PROFILE_ENV_VAR];
         delete childEnv[LEGACY_PROFILE_ENV_VAR];
       }
-      const mode = childEnv['MCODE_SERVER_MODE']?.trim().toLowerCase();
+      const mode = readTrimmedNcodeEnv(
+        childEnv,
+        NCODE_SERVER_MODE_ENV,
+        MCODE_SERVER_MODE_ENV,
+      )?.toLowerCase();
       if (mode === undefined || mode === '' || mode === 'off') {
-        childEnv['MCODE_SERVER_MODE'] = 'auto';
+        childEnv[NCODE_SERVER_MODE_ENV] = 'auto';
+        childEnv[MCODE_SERVER_MODE_ENV] = 'auto';
       }
       // The control root must exist at 0700 before any child writes into it.
       ensureControlRootLayout(options.targets.controlRoot);
@@ -1358,7 +1378,10 @@ export async function createRemoteRuntimeHost(
     client: {
       kind: options.clientKind ?? 'tui',
       pid: process.pid,
-      ...(process.env['MCODE_BUILD_ID'] ? { buildId: process.env['MCODE_BUILD_ID'] } : {}),
+      ...(() => {
+        const buildId = readTrimmedNcodeEnv(process.env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID');
+        return buildId ? { buildId } : {};
+      })(),
       cwd: process.cwd(),
     },
   };

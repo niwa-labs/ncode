@@ -868,7 +868,7 @@ describe('ACP improvements reproduction & regression suite', () => {
           return { region: 'cn', buildEnv: 'prod' };
         },
       } as never);
-      expect(workDir).toBe(join(fakeHome, '.minimax-work'));
+      expect(workDir).toBe(join(fakeHome, '.ncode', 'profiles', 'work'));
 
       const defaultEnv: Record<string, string | undefined> = {};
       const defaultDir = await prepareTuiDataDir({
@@ -880,7 +880,7 @@ describe('ACP improvements reproduction & regression suite', () => {
           return { region: 'cn', buildEnv: 'prod' };
         },
       } as never);
-      expect(defaultDir).toBe(join(fakeHome, '.minimax'));
+      expect(defaultDir).toBe(join(fakeHome, '.ncode', 'profiles', 'default'));
 
       await expect(
         prepareTuiDataDir({
@@ -902,12 +902,12 @@ describe('ACP improvements reproduction & regression suite', () => {
         profile: 'work',
         homeDir: fakeHome,
         environment: {
-          MINIMAX_DATA_DIR: join(fakeHome, '.minimax'),
+          MINIMAX_DATA_DIR: join(fakeHome, '.ncode', 'profiles', 'default'),
           __MAVIS_RUNTIME_MANAGED: '1',
         },
         configureRuntimeEnvironment: () => ({ region: 'cn', buildEnv: 'prod' }),
       });
-      expect(nestedDir).toBe(join(fakeHome, '.minimax-work'));
+      expect(nestedDir).toBe(join(fakeHome, '.ncode', 'profiles', 'work'));
     } finally {
       rmSync(fakeHome, { recursive: true, force: true });
     }
@@ -965,8 +965,8 @@ describe('ACP improvements reproduction & regression suite', () => {
       expect(seenEnvMavisProfiles).toEqual([undefined, undefined]);
       expect(seenAcpProfiles).toEqual(['work', 'team-2']);
       expect(seenResolvedDirs).toEqual([
-        join('/Users', 'example', '.minimax-work'),
-        join('/Users', 'example', '.minimax-team-2'),
+        join('/Users', 'example', '.ncode', 'profiles', 'work'),
+        join('/Users', 'example', '.ncode', 'profiles', 'team-2'),
       ]);
     } finally {
       if (prevMavisProfile === undefined) delete process.env.MAVIS_PROFILE;
@@ -1192,11 +1192,17 @@ describe('ACP improvements reproduction & regression suite', () => {
   });
 
   it('11. preserves git auto-detected branch profile across startup configureTuiRuntimeEnvironment + prepareTuiDataDir and forwards profile through runTuiCli', async () => {
+    const prevNcodeDir = process.env.NCODE_DATA_DIR;
+    const prevNcodeProfile = process.env.NCODE_PROFILE;
+    const prevNcodeRegion = process.env.NCODE_REGION;
     const prevMinimaxDir = process.env.MINIMAX_DATA_DIR;
     const prevMavisDir = process.env.MAVIS_DATA_DIR;
     const prevMinimaxProfile = process.env.MINIMAX_PROFILE;
     const prevRegion = process.env.MAVIS_REGION;
     try {
+      delete process.env.NCODE_DATA_DIR;
+      delete process.env.NCODE_PROFILE;
+      delete process.env.NCODE_REGION;
       delete process.env.MINIMAX_DATA_DIR;
       delete process.env.MAVIS_DATA_DIR;
       delete process.env.MINIMAX_PROFILE;
@@ -1206,15 +1212,17 @@ describe('ACP improvements reproduction & regression suite', () => {
         'fix-rc-ask-user-questionnaire-recovery-after-desktop-runtime-restart-extra-long';
       expect(longAutoBranch.length).toBeGreaterThan(64);
 
-      // Simulate @mavis/config getProfile(): returns >64-char git branch profile only while MINIMAX_DATA_DIR is unset
+      // Simulate @mavis/config getProfile(): returns >64-char git branch profile only while NCODE_DATA_DIR / MINIMAX_DATA_DIR is unset
       const simulatedGetProfile = () =>
-        process.env.MINIMAX_DATA_DIR?.trim() ? null : longAutoBranch;
+        process.env.NCODE_DATA_DIR?.trim() || process.env.MINIMAX_DATA_DIR?.trim()
+          ? null
+          : longAutoBranch;
       const startupDir = getTuiDataDirPath(
         process.env,
         () => resolveDefaultTuiDataDir('dev', undefined, simulatedGetProfile, devHome),
         ['acp'],
       );
-      expect(startupDir).toBe(join(devHome, `.minimax-${longAutoBranch}`));
+      expect(startupDir).toBe(join(devHome, '.ncode', 'profiles', longAutoBranch));
       configureTuiRuntimeEnvironment({ dataDir: startupDir });
 
       // Subsequent prepareTuiDataDir() with no explicit profile must keep the startup branch dir
@@ -1224,7 +1232,7 @@ describe('ACP improvements reproduction & regression suite', () => {
           resolveDefaultTuiDataDir('dev', undefined, simulatedGetProfile, devHome),
         configureRuntimeEnvironment: () => ({ region: 'cn', buildEnv: 'dev' }),
       });
-      expect(preparedAutoDir).toBe(join(devHome, `.minimax-${longAutoBranch}`));
+      expect(preparedAutoDir).toBe(join(devHome, '.ncode', 'profiles', longAutoBranch));
 
       // Explicit --profile work still overrides the managed startup dir
       const preparedWorkDir = await prepareTuiDataDir({
@@ -1233,8 +1241,14 @@ describe('ACP improvements reproduction & regression suite', () => {
         getBuildEnv: () => 'dev',
         configureRuntimeEnvironment: () => ({ region: 'cn', buildEnv: 'dev' }),
       });
-      expect(preparedWorkDir).toBe(join(devHome, '.minimax-work'));
+      expect(preparedWorkDir).toBe(join(devHome, '.ncode', 'profiles', 'work'));
     } finally {
+      if (prevNcodeDir === undefined) delete process.env.NCODE_DATA_DIR;
+      else process.env.NCODE_DATA_DIR = prevNcodeDir;
+      if (prevNcodeProfile === undefined) delete process.env.NCODE_PROFILE;
+      else process.env.NCODE_PROFILE = prevNcodeProfile;
+      if (prevNcodeRegion === undefined) delete process.env.NCODE_REGION;
+      else process.env.NCODE_REGION = prevNcodeRegion;
       if (prevMinimaxDir === undefined) delete process.env.MINIMAX_DATA_DIR;
       else process.env.MINIMAX_DATA_DIR = prevMinimaxDir;
       if (prevMavisDir === undefined) delete process.env.MAVIS_DATA_DIR;

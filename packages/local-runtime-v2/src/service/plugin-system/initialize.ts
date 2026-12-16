@@ -87,7 +87,7 @@ export function initializePluginService(
       : {}),
     appVersion: compatibility.appVersion,
     previewSecret: process.env.PREVIEW_SECRET,
-    lane: process.env.MAVIS_PLUGIN_CLOUD_LANE,
+    lane: process.env.NCODE_PLUGIN_CLOUD_LANE ?? process.env.MAVIS_PLUGIN_CLOUD_LANE,
   });
   const registryClient = new PluginRegistryClient(cloudTransport);
   const githubImporter = new GithubPluginImporter({

@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 /** Resolves the packaged built-in Agent prompt asset directory used by BuiltinAgentCatalog. */
 export async function resolveBuiltinPromptAssetsDir(): Promise<string> {
-  const configured = process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim();
+  const configured =
+    process.env.NCODE_BUILTIN_AGENTS_V2_DIR?.trim() ||
+    process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim();
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = configured
     ? [configured]

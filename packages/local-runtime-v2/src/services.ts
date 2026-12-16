@@ -710,7 +710,8 @@ export async function createRuntimeServices(
   // without the hub features, loudly.
   const nativeForegroundEnabled =
     isCommandLineRuntimeOwner(options.runtimeOwnerKind) &&
-    process.env.MCODE_FOREGROUND_EXECUTOR !== "agent-loop";
+    (process.env.NCODE_FOREGROUND_EXECUTOR ?? process.env.MCODE_FOREGROUND_EXECUTOR) !==
+      "agent-loop";
   const orchestration = durableHistory?.system
     ? await openDurableRuntimeOrchestration({
         durableSystem: durableHistory.system,

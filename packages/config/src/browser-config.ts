@@ -37,7 +37,11 @@ export function resolveBrowserReadV2(
   betaValue: boolean | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return readEnvBoolean(env, 'ARCHON_BETA_BROWSER_READ_V2') ?? betaValue === true;
+  return (
+    readEnvBoolean(env, 'NCODE_BETA_BROWSER_READ_V2') ??
+    readEnvBoolean(env, 'ARCHON_BETA_BROWSER_READ_V2') ??
+    betaValue === true
+  );
 }
 
 export function resolveBrowserScreenshotPtcAuto(
@@ -50,7 +54,11 @@ export function resolveCompactInspect(
   compactInspect: boolean | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return readEnvBoolean(env, 'ARCHON_BROWSER_COMPACT_INSPECT') ?? compactInspect !== false;
+  return (
+    readEnvBoolean(env, 'NCODE_BROWSER_COMPACT_INSPECT') ??
+    readEnvBoolean(env, 'ARCHON_BROWSER_COMPACT_INSPECT') ??
+    compactInspect !== false
+  );
 }
 
 export function parseBrowserConfig(raw: unknown): BrowserConfig {
@@ -87,5 +95,9 @@ export function resolveBrowserCompactInspect(
   configured: boolean | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return readEnvSwitch(env, 'ARCHON_BROWSER_COMPACT_INSPECT') ?? configured !== false;
+  return (
+    readEnvSwitch(env, 'NCODE_BROWSER_COMPACT_INSPECT') ??
+    readEnvSwitch(env, 'ARCHON_BROWSER_COMPACT_INSPECT') ??
+    configured !== false
+  );
 }

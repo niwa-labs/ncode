@@ -49,8 +49,8 @@ export function getDesktopMatrixEndpoint(
 }
 
 export function getManagedDesktopMatrixBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return MANAGED_MATRIX_BASE_URLS[normalizeRegion(env.MAVIS_REGION)][
-    normalizeBuildEnv(env.MAVIS_BUILD_ENV)
+  return MANAGED_MATRIX_BASE_URLS[normalizeRegion(env.NCODE_REGION ?? env.MAVIS_REGION)][
+    normalizeBuildEnv(env.NCODE_BUILD_ENV ?? env.MAVIS_BUILD_ENV)
   ];
 }
 

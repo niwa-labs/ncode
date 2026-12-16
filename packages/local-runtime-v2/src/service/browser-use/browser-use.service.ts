@@ -117,8 +117,10 @@ export class LocalBrowserUseService implements BrowserUseService {
 
   resolveTurnCapability(input: BrowserUseTurnCapabilityInput): BrowserUseTurnCapability {
     // PTC on = Browser programs (the provider must declare programOps).
-    // ARCHON_BROWSER_PROGRAM=0 is an internal evaluation control only.
-    const wantPrograms = input.ptc === true && process.env.ARCHON_BROWSER_PROGRAM !== '0';
+    // NCODE_BROWSER_PROGRAM=0 / ARCHON_BROWSER_PROGRAM=0 is an internal evaluation control only.
+    const wantPrograms =
+      input.ptc === true &&
+      (process.env.NCODE_BROWSER_PROGRAM ?? process.env.ARCHON_BROWSER_PROGRAM) !== '0';
     const short = this.usesShortTexts();
     const { skill: requiredSkill, programs } = this.turnSkill(
       this.resolveRequiredSkill(

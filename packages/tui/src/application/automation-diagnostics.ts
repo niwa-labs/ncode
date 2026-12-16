@@ -5,12 +5,14 @@ import path from 'node:path';
  * Explicit sink for automation forensics. Takes precedence over every derived
  * location so a harness can put the lines wherever it collects them.
  */
+export const NCODE_TUI_DIAGNOSTIC_PATH_ENV = 'NCODE_TUI_DIAGNOSTIC_PATH';
 export const MCODE_TUI_DIAGNOSTIC_PATH_ENV = 'MCODE_TUI_DIAGNOSTIC_PATH';
 
 /**
  * Public result-channel contract (see `packages/tui/docs/distribution.md`). Read
  * as a plain name so this module stays inside the application layer.
  */
+const NCODE_RESULT_PATH_ENV = 'NCODE_TUI_RESULT_PATH';
 const RESULT_PATH_ENV = 'MCODE_TUI_RESULT_PATH';
 
 const DIAGNOSTIC_SUFFIX = '.diagnostics.log';
@@ -58,9 +60,12 @@ export function writeTuiAutomationDiagnostic(line: string): void {
  * container log.
  */
 function diagnosticPath(): string | undefined {
-  const explicit = process.env[MCODE_TUI_DIAGNOSTIC_PATH_ENV]?.trim();
+  const explicit =
+    process.env[NCODE_TUI_DIAGNOSTIC_PATH_ENV]?.trim() ||
+    process.env[MCODE_TUI_DIAGNOSTIC_PATH_ENV]?.trim();
   if (explicit) return explicit;
-  const resultPath = process.env[RESULT_PATH_ENV]?.trim();
+  const resultPath =
+    process.env[NCODE_RESULT_PATH_ENV]?.trim() || process.env[RESULT_PATH_ENV]?.trim();
   if (!resultPath) return undefined;
   return path.join(path.dirname(resultPath), path.basename(resultPath) + DIAGNOSTIC_SUFFIX);
 }

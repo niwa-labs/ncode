@@ -31,6 +31,7 @@ export const RESIDENT_IMAGE_TURNS = 1;
 const CHARS_PER_TOKEN = 4;
 
 /** Env knob: the resident-image token budget. */
+const NCODE_RESIDENT_IMAGE_BUDGET_ENV = 'NCODE_RESIDENT_IMAGE_BUDGET_TOKENS';
 const RESIDENT_IMAGE_BUDGET_ENV = 'MCODE_RESIDENT_IMAGE_BUDGET_TOKENS';
 
 /**
@@ -42,12 +43,14 @@ const RESIDENT_IMAGE_BUDGET_ENV = 'MCODE_RESIDENT_IMAGE_BUDGET_TOKENS';
 export function resolveResidentImageBudgetTokens(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): number {
-  const raw = env[RESIDENT_IMAGE_BUDGET_ENV]?.trim();
+  const hasPrimary = Boolean(env[NCODE_RESIDENT_IMAGE_BUDGET_ENV]?.trim());
+  const envKey = hasPrimary ? NCODE_RESIDENT_IMAGE_BUDGET_ENV : RESIDENT_IMAGE_BUDGET_ENV;
+  const raw = env[envKey]?.trim();
   if (raw === undefined || raw === '') return DEFAULT_RESIDENT_IMAGE_BUDGET_TOKENS;
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new Error(
-      `Unsupported ${RESIDENT_IMAGE_BUDGET_ENV} value '${raw}' (a non-negative integer is expected; 0 disables image residency)`,
+      `Unsupported ${envKey} value '${raw}' (a non-negative integer is expected; 0 disables image residency)`,
     );
   }
   return value;

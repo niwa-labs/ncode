@@ -18,7 +18,10 @@ export function currentBetaResolutionContext(): BetaFeatureResolutionContext {
     internalBuild: isInternalBuild(),
     insideBuild: isInsideBuild(),
     mcodeToolsDevMode:
-      process.env.MAVIS_DEV_MCODE_TOOLS_MODE === 'published' ? 'published' : undefined,
+      (process.env.NCODE_DEV_MCODE_TOOLS_MODE ?? process.env.MAVIS_DEV_MCODE_TOOLS_MODE) ===
+      'published'
+        ? 'published'
+        : undefined,
   };
 }
 

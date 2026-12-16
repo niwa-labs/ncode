@@ -1,18 +1,20 @@
 /**
  * The durable data root and its on-disk layout.
  *
- * The durable runtime owns a data root separate from the legacy mcode data
- * directory: the default profile uses `~/.ncode-durable`, and `--profile work`
- * uses `~/.ncode-durable-work`, following the same profile rule as
- * `auth-profile.ts`. Everything the runtime persists lives under that root —
- * the canonical session databases (`sessions.g<N>.db`, one file per format
- * generation), the content-addressed blob store (`cas/`), the service tables
- * (`runtime.db`), and the daemon socket (`ncoded.sock`).
+ * Every Ncode profile owns a single self-contained directory under
+ * `<NCODE_HOME || ~/.ncode>/profiles/<name|default>`, and its durable/daemon
+ * state lives inside `<profileDir>/durable/` (CAS blobs, daemon socket,
+ * writer lock, daemon manifest, event log, and checkpoint). Foreign
+ * `--data-dir` / `NCODE_DATA_DIR` overrides outside `profiles/` keep their
+ * daemon control root under `<NCODE_HOME>/durable/dd-<hash>/`.
  *
- * The legacy `~/.minimax` tree is a read-only source during migration: nothing
- * in the durable runtime may open a path inside it for writing. The rule is
- * stated once here ({@link assertNoLegacyWrite}) so filesystem gates can share
- * a single definition of "legacy" instead of restating it per call site.
+ * Keeping each profile's durable state inside its own profile directory lets
+ * capability sandboxes (such as `nono`) grant a single directory per profile
+ * with complete cross-profile isolation.
+ *
+ * The legacy `~/.minimax` tree remains strictly write-protected: nothing in
+ * the durable runtime may open a path inside `~/.minimax*` for writing
+ * ({@link assertNoLegacyWrite}).
  *
  * @module
  */
@@ -22,11 +24,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { normalizeProfileSelector } from './auth-profile.js';
-import { getPrimaryDataDirPath, NEW_DATA_DIR_BASENAME } from './data-dir.js';
+import { readNcodeEnvWithKey, type EnvRecord } from '@mavis/shared/env';
+import {
+  LEGACY_MINIMAX_DIR_BASENAME,
+  NCODE_DURABLE_DIR_BASENAME,
+  resolveNcodeHome,
+  resolveNcodeProfilesDir,
+} from '@mavis/shared/ncode-paths';
 
-/** Directory name of the durable root under the home directory. */
-export const DURABLE_ROOT_BASENAME = '.ncode-durable';
+import { normalizeProfileSelector } from './auth-profile.js';
+import { getPrimaryDataDirPath } from './data-dir.js';
+
+/** Subdirectory name of the durable store inside a profile dir (or under `<NCODE_HOME>` for foreign data dirs). */
+export const DURABLE_ROOT_BASENAME = NCODE_DURABLE_DIR_BASENAME;
 
 /** Content-addressed blob store directory inside the durable root. */
 export const DURABLE_CAS_DIR_BASENAME = 'cas';
@@ -34,7 +44,7 @@ export const DURABLE_CAS_DIR_BASENAME = 'cas';
 /** Service-table SQLite database inside the durable root (agents, cron, queues, memory). */
 export const DURABLE_RUNTIME_DB_BASENAME = 'runtime.db';
 
-/** Unix socket the mcoded daemon listens on, inside the durable root. */
+/** Unix socket the ncoded daemon listens on, inside the durable root. */
 export const DURABLE_SOCKET_BASENAME = 'ncoded.sock';
 
 /** Base name of the canonical session database; the generation is inserted before `.db`. */
@@ -44,19 +54,15 @@ export const DURABLE_SESSIONS_DB_BASENAME = 'sessions';
 export const DEFAULT_SESSIONS_GENERATION = 1;
 
 /**
- * Absolute path of the legacy data root the durable runtime must never write.
- *
- * `~/.minimax` is `NEW_DATA_DIR_BASENAME` in `data-dir.ts` — "new" only
- * relative to the pre-MiniMax `.mavis` layout; the durable runtime supersedes
- * both and treats this root as read-only.
+ * Absolute path of the legacy MiniMax data root the durable runtime must never write.
  *
  * The path is captured when this module is first imported. A process that
  * overrides `HOME`/`os.homedir()` afterwards (a test harness, for example)
  * must pass the matching root explicitly rather than rely on this default.
  */
-export const LEGACY_ROOT = path.join(os.homedir(), NEW_DATA_DIR_BASENAME);
+export const LEGACY_ROOT = path.join(os.homedir(), LEGACY_MINIMAX_DIR_BASENAME);
 
-/** Thrown when an operation attempts to write inside the legacy data root. */
+/** Thrown when an operation attempts to write inside the legacy MiniMax data root. */
 export class LegacyWriteError extends Error {
   readonly code = 'LEGACY_WRITE_FORBIDDEN';
   readonly targetPath: string;
@@ -74,22 +80,40 @@ export class LegacyWriteError extends Error {
 }
 
 /**
- * Resolve the durable data root a profile points at, without touching the disk.
- *
- * Profile selection follows {@link normalizeProfileSelector}: an absent, blank,
- * or `default` selector resolves the unsuffixed root, and any other value must
- * pass the profile-name allowlist so the generated directory segment cannot
- * escape the home directory.
+ * Resolve the durable data root a profile points at, without touching the disk:
+ * `<NCODE_HOME || ~/.ncode>/profiles/<profile || default>/durable`.
  *
  * @throws {InvalidProfileNameError} when a non-blank profile is not a valid name.
  */
 export function resolveDurableRoot(
   profile?: string | null,
-  homeDir: string = os.homedir(),
+  homeDir?: string,
+  env?: EnvRecord,
 ): string {
   const selected = normalizeProfileSelector(profile);
-  const home = path.resolve(homeDir);
-  return path.join(home, selected ? `${DURABLE_ROOT_BASENAME}-${selected}` : DURABLE_ROOT_BASENAME);
+  return path.join(getPrimaryDataDirPath(homeDir, selected, env), DURABLE_ROOT_BASENAME);
+}
+
+/**
+ * Resolve the CAS root for a given `dataDir`.
+ *
+ * Uses `<dataDir>/durable` directly so CAS stays inside the active profile (or
+ * sandboxed temp `dataDir`) without leaking into the home directory. When
+ * `dataDir` points inside the write-protected legacy `~/.minimax*` tree, CAS
+ * is routed into `<NCODE_HOME>/durable/legacy` so legacy data stays read-only.
+ */
+export function resolveCasRootForDataDir(
+  dataDir?: string | null,
+  options: { readonly profile?: string | null; readonly homeDir?: string; readonly env?: EnvRecord } = {},
+): string {
+  const trimmed = dataDir?.trim();
+  if (!trimmed) return resolveDurableRoot(options.profile ?? null, options.homeDir, options.env);
+  const resolved = path.resolve(trimmed);
+  const legacyRoot = path.join(path.resolve(options.homeDir ?? os.homedir()), LEGACY_MINIMAX_DIR_BASENAME);
+  if (isLegacyFamilyPath(resolved, legacyRoot)) {
+    return path.join(resolveNcodeHome(options.homeDir, options.env), DURABLE_ROOT_BASENAME, 'legacy');
+  }
+  return path.join(resolved, DURABLE_ROOT_BASENAME);
 }
 
 /**
@@ -161,7 +185,7 @@ export function resolveFallbackMcodedSocketDir(root: string): string {
 }
 
 /**
- * The three server modes of the `MCODE_SERVER_MODE` switch.
+ * The three server modes of the `NCODE_SERVER_MODE` / `MCODE_SERVER_MODE` switch.
  *
  * - `off` — the in-process runtime; the daemon refuses to start.
  * - `auto` — the daemon may be started on demand.
@@ -169,17 +193,20 @@ export function resolveFallbackMcodedSocketDir(root: string): string {
  */
 export type ServerMode = 'off' | 'auto' | 'required';
 
-/** Environment variable that selects the server mode. */
+/** Primary environment variable that selects the server mode. */
+export const NCODE_SERVER_MODE_ENV = 'NCODE_SERVER_MODE';
+
+/** Legacy environment variable that selects the server mode. */
 export const MCODE_SERVER_MODE_ENV = 'MCODE_SERVER_MODE';
 
-/** Thrown when `MCODE_SERVER_MODE` holds a value the daemon does not know. */
+/** Thrown when `NCODE_SERVER_MODE` / `MCODE_SERVER_MODE` holds an unknown value. */
 export class ServerModeConfigError extends Error {
   readonly code = 'SERVER_MODE_INVALID';
   readonly value: string;
 
-  constructor(value: string) {
+  constructor(value: string, envName: string = NCODE_SERVER_MODE_ENV) {
     super(
-      `Invalid ${MCODE_SERVER_MODE_ENV} value ${JSON.stringify(value)}. ` +
+      `Invalid ${envName} value ${JSON.stringify(value)}. ` +
         'Expected one of: off, auto, required.',
     );
     this.name = 'ServerModeConfigError';
@@ -188,22 +215,20 @@ export class ServerModeConfigError extends Error {
 }
 
 /**
- * Resolve the server mode from the environment.
+ * Resolve the server mode from the environment (`NCODE_SERVER_MODE` falling
+ * back to `MCODE_SERVER_MODE`).
  *
  * The default is `auto`: every entry (TUI/exec/ACP) runs as a thin client of
- * the mcoded daemon, auto-spawning it on demand — the single-writer durable
- * store has exactly one writer and multi-window simply works.
- * An unknown value fails closed —
- * the caller must not silently fall back to a mode the user did not ask for.
+ * the daemon, auto-spawning it on demand. An unknown value fails closed.
  *
  * @throws {ServerModeConfigError} when the variable holds an unknown value.
  */
-export function resolveServerMode(env: NodeJS.ProcessEnv = process.env): ServerMode {
-  const raw = env[MCODE_SERVER_MODE_ENV];
-  if (raw === undefined || raw.trim() === '') return 'auto';
-  const value = raw.trim().toLowerCase();
+export function resolveServerMode(env: EnvRecord = process.env): ServerMode {
+  const match = readNcodeEnvWithKey(env, NCODE_SERVER_MODE_ENV, MCODE_SERVER_MODE_ENV);
+  if (!match) return 'auto';
+  const value = match.value.trim().toLowerCase();
   if (value === 'off' || value === 'auto' || value === 'required') return value;
-  throw new ServerModeConfigError(raw);
+  throw new ServerModeConfigError(match.value, match.key);
 }
 
 /** Thrown when a daemon entry point is asked to start while the mode is `off`. */
@@ -212,31 +237,27 @@ export class ServerModeOffError extends Error {
 
   constructor() {
     super(
-      `Refusing to start the daemon: ${MCODE_SERVER_MODE_ENV} is 'off'. ` +
-        `Set ${MCODE_SERVER_MODE_ENV}=auto or =required, or use the in-process runtime.`,
+      `Refusing to start the daemon: ${NCODE_SERVER_MODE_ENV} is 'off'. ` +
+        `Set ${NCODE_SERVER_MODE_ENV}=auto or =required, or use the in-process runtime.`,
     );
     this.name = 'ServerModeOffError';
   }
 }
 
 /**
- * The start gate of every daemon entry point (`mcode daemon run`, the
- * standalone `mcoded` entry): resolve the mode and refuse `off`.
- *
- * `off` means the in-process runtime is the whole product; a resident daemon
- * behind it would surprise the operator (arch §4.8). `auto` and `required`
- * pass through unchanged.
+ * The start gate of every daemon entry point (`ncode daemon run`, the
+ * standalone `ncoded` entry): resolve the mode and refuse `off`.
  *
  * @throws {ServerModeOffError} when the resolved mode is `off`.
  * @throws {ServerModeConfigError} when the variable holds an unknown value.
  */
-export function assertDaemonStartAllowed(env: NodeJS.ProcessEnv = process.env): ServerMode {
+export function assertDaemonStartAllowed(env: EnvRecord = process.env): ServerMode {
   const mode = resolveServerMode(env);
   if (mode === 'off') throw new ServerModeOffError();
   return mode;
 }
 
-/** Basename of the per-data-dir control root inside the default durable root. */
+/** Basename prefix of the per-data-dir control root under `<NCODE_HOME>/durable/`. */
 export const DAEMON_CONTROL_ROOT_DIR_PREFIX = 'dd-';
 
 /** Options of {@link resolveDaemonControlRoot}. */
@@ -246,21 +267,20 @@ export interface DaemonControlRootOptions {
   /**
    * Data directory the daemon serves. When it differs from the profile's
    * default data directory, the control root moves into a per-data-dir
-   * subdirectory of the default durable root.
+   * subdirectory of `<NCODE_HOME>/durable/`.
    */
   readonly dataDir?: string | null;
-  /** Home directory used to resolve the durable root (tests override this). */
+  /** Home directory used to resolve the Ncode home root (tests override this). */
   readonly homeDir?: string;
+  /** Optional environment record (checked for `NCODE_HOME`). */
+  readonly env?: EnvRecord;
 }
 
 /**
- * Which profile a data directory belongs to, inferred from its path (opus
- * decision 2026-11-01: the daemon's identity IS `realpath(dataDir)`; the
- * profile is a derived label, never an independent input).
+ * Which profile a data directory belongs to, inferred from its path:
  *
- * - `profile` — the directory is the primary data directory `~/.minimax-<name>`
- *   of a valid profile name.
- * - `default` — the directory is the unsuffixed `~/.minimax`.
+ * - `profile` — `<NCODE_HOME>/profiles/<name>` of a valid profile name.
+ * - `default` — `<NCODE_HOME>/profiles/default`.
  * - `foreign` — everything else: a genuinely foreign directory the `dd-<hash>`
  *   control-root branch exists for.
  */
@@ -275,33 +295,30 @@ export type DataDirProfileInference =
  * Both sides of the comparison are realpath'd ({@link resolveRealPath}), so a
  * symlinked spelling of a profile directory resolves to that profile and a
  * not-yet-created profile directory still infers its name through the same
- * fallback rule the daemon pins the data plane with. Candidate names come from
- * the dataDir's own basename AND the `.minimax-*` entries of the home
- * directory — the first covers the not-yet-created directory, the second a
- * symlinked spelling whose realpath basename is the REAL directory's name. A
- * name outside the profile allowlist (`normalizeProfileSelector`) is never a
- * match; a path that is no candidate's primary data directory reports
- * `foreign` rather than guessing.
+ * fallback rule the daemon pins the data plane with.
  */
-export function profileOfDataDir(homeDir: string, dataDir: string): DataDirProfileInference {
-  const home = path.resolve(homeDir);
+export function profileOfDataDir(
+  homeDir: string | undefined,
+  dataDir: string,
+  env?: EnvRecord,
+): DataDirProfileInference {
   const resolvedDataDir = resolveRealPath(dataDir);
-  if (resolvedDataDir === resolveRealPath(getPrimaryDataDirPath(home, null))) {
+  if (resolvedDataDir === resolveRealPath(getPrimaryDataDirPath(homeDir, null, env))) {
     return { kind: 'default' };
   }
 
-  const prefix = `${NEW_DATA_DIR_BASENAME}-`;
+  const profilesDir = resolveNcodeProfilesDir(homeDir, env);
   const candidates = new Set<string>();
   const base = path.basename(resolvedDataDir);
-  if (base.startsWith(prefix)) candidates.add(base.slice(prefix.length));
+  if (base) candidates.add(base);
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(home, { withFileTypes: true });
+    entries = fs.readdirSync(profilesDir, { withFileTypes: true });
   } catch {
     entries = [];
   }
   for (const entry of entries) {
-    if (entry.name.startsWith(prefix)) candidates.add(entry.name.slice(prefix.length));
+    candidates.add(entry.name);
   }
 
   for (const candidate of candidates) {
@@ -309,14 +326,10 @@ export function profileOfDataDir(homeDir: string, dataDir: string): DataDirProfi
     try {
       profile = normalizeProfileSelector(candidate);
     } catch {
-      continue; // not a usable profile name — not a profile directory
+      continue;
     }
     if (profile === null) continue;
-    // The name alone is not enough: the FULL path must be this home's
-    // primary data directory of that profile (another home's ~/.minimax-work
-    // is not a profile directory of this home). The realpath comparison is
-    // the symlink-proof identity check.
-    if (resolvedDataDir === resolveRealPath(getPrimaryDataDirPath(home, profile))) {
+    if (resolvedDataDir === resolveRealPath(getPrimaryDataDirPath(homeDir, profile, env))) {
       return { kind: 'profile', profile };
     }
   }
@@ -327,38 +340,33 @@ export function profileOfDataDir(homeDir: string, dataDir: string): DataDirProfi
  * Resolve the control root of the daemon: the directory that holds the socket,
  * the writer lock, the daemon manifest, the event log and the handshake token.
  *
- * The control plane is separate from the data plane. The data plane is the
- * profile's data directory; the control plane is `~/.ncode-durable[-profile]`.
- * A data-directory override moves the control root to
- * `~/.ncode-durable/dd-<hash>/` so two windows with different data directories
- * never share one daemon.
- *
- * When no profile was selected, the dataDir itself decides (opus 2026-11-01):
- * a directory that IS some profile's primary data directory keeps that
- * profile's plain durable root, so a profile-less request for a profile
- * directory can no longer land in a `dd-<hash>` root; the `dd-<hash>` branch
- * is reserved for genuinely foreign data directories.
+ * For a profile's own data directory (`<NCODE_HOME>/profiles/<name|default>`),
+ * the control root lives at `<profileDir>/durable`. A foreign data-directory
+ * override moves the control root to `<NCODE_HOME>/durable/dd-<hash>/` so two
+ * windows with different data directories never share one daemon.
  */
 export function resolveDaemonControlRoot(options: DaemonControlRootOptions = {}): string {
-  const homeDir = options.homeDir ?? os.homedir();
+  const homeDir = options.homeDir;
+  const env = options.env;
   const profile = options.profile ?? null;
-  const defaultDurableRoot = resolveDurableRoot(profile, homeDir);
+  const defaultDurableRoot = resolveDurableRoot(profile, homeDir, env);
   const dataDir = options.dataDir?.trim();
   if (!dataDir) return defaultDurableRoot;
 
   const resolvedDataDir = resolveRealPath(dataDir);
-  const profileDataDir = resolveRealPath(getPrimaryDataDirPath(homeDir, profile));
+  const profileDataDir = resolveRealPath(getPrimaryDataDirPath(homeDir, profile, env));
   if (resolvedDataDir === profileDataDir) return defaultDurableRoot;
 
   if (profile === null) {
-    const inference = profileOfDataDir(homeDir, resolvedDataDir);
-    if (inference.kind === 'profile') return resolveDurableRoot(inference.profile, homeDir);
-    if (inference.kind === 'default') return resolveDurableRoot(null, homeDir);
+    const inference = profileOfDataDir(homeDir, resolvedDataDir, env);
+    if (inference.kind === 'profile') return resolveDurableRoot(inference.profile, homeDir, env);
+    if (inference.kind === 'default') return resolveDurableRoot(null, homeDir, env);
   }
 
   const digest = createHash('sha256').update(resolvedDataDir).digest('hex').slice(0, 16);
   return path.join(
-    resolveDurableRoot(null, homeDir),
+    resolveNcodeHome(homeDir, env),
+    DURABLE_ROOT_BASENAME,
     `${DAEMON_CONTROL_ROOT_DIR_PREFIX}${digest}`,
   );
 }
@@ -419,17 +427,6 @@ export function assertSecureControlRoot(root: string): string {
 
 /**
  * Create the control root and the fallback socket directory, then verify both.
- *
- * Both directories are created with `0700`. An existing directory that is
- * writable by group or other fails closed instead of being silently tightened
- * (chmod'ing behind the operator's back would hide a misconfiguration, and
- * `mkdir` with `recursive` would silently accept a foreign directory);
- * read-looser modes such as `0755` pass — the fail-closed rule is the
- * group/other WRITE bits plus the owner check (arch §4.6.1). The fallback
- * socket directory gets the same verification: it sits under the shared temp
- * dir, so a pre-existing directory we did not create must not weaken the
- * control-root trust boundary (arch §4.6.1: "каталог 0700, владелец
- * проверяется").
  */
 export function ensureControlRootLayout(root: string): string {
   assertNoLegacyWrite(root);
@@ -455,12 +452,8 @@ function normalizePathForCompare(targetPath: string): string {
 }
 
 /**
- * Report whether `target` falls inside the write-protected legacy family.
- *
- * The family is the legacy root itself plus its profile-suffixed siblings
- * (`~/.minimax`, `~/.minimax-work`), matched at the home-directory level the
- * same way the profile resolver names them. Paths elsewhere under the home
- * directory, and absolute paths outside it entirely, are not legacy.
+ * Report whether `target` falls inside the write-protected legacy MiniMax family
+ * (`~/.minimax`, `~/.minimax-work`, ...).
  */
 function isLegacyFamilyPath(target: string, legacyRoot: string): boolean {
   const resolvedRoot = normalizePathForCompare(legacyRoot);
@@ -483,14 +476,8 @@ function isLegacyFamilyPath(target: string, legacyRoot: string): boolean {
 /**
  * Assert that a path may be written under the durable architecture.
  *
- * The legacy tree is read-only: the durable runtime streams data out of it but
- * never opens anything inside it for writing. Call this before any filesystem
- * mutation whose target is derived from configuration or a profile;
- * {@link ensureDurableLayout} applies the same guard to its own writes.
- *
- * Filesystem gates that cannot trust the process environment (see
- * {@link LEGACY_ROOT}) should pass `legacyRoot` explicitly instead of relying
- * on the default.
+ * The legacy MiniMax tree (`~/.minimax*`) is read-only: the durable runtime
+ * streams data out of it but never opens anything inside it for writing.
  *
  * @returns The validated path, unchanged.
  * @throws {LegacyWriteError} when `target` is inside the legacy family.
@@ -502,10 +489,6 @@ export function assertNoLegacyWrite(target: string, legacyRoot: string = LEGACY_
 
 /**
  * Create the durable directory layout under `root`.
- *
- * Only directories are created: the SQLite databases and the daemon socket are
- * opened by their owners on demand. Existing directories are left untouched,
- * so the call is idempotent and safe at every startup.
  *
  * @throws {LegacyWriteError} when `root` is inside the legacy family.
  */

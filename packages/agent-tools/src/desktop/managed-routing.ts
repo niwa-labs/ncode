@@ -7,7 +7,10 @@ const LANE_PATTERN = /^[A-Za-z0-9._-]+$/u;
 /** Managed routing only applies to the internal build environments. */
 const MANAGED_ROUTING_BUILD_ENVS = new Set(['dev', 'test', 'staging']);
 
-/** Environment variable that supplies the managed backend lane when no explicit lane is given. */
+/** Primary environment variable that supplies the managed backend lane when no explicit lane is given. */
+export const NCODE_MANAGED_BACKEND_LANE_ENV_VAR = 'NCODE_MANAGED_BACKEND_LANE';
+
+/** Legacy environment variable that supplies the managed backend lane when no explicit lane is given. */
 export const MANAGED_BACKEND_LANE_ENV_VAR = 'MAVIS_MANAGED_BACKEND_LANE';
 
 export function normalizeManagedBackendRoutingContext(
@@ -38,8 +41,10 @@ export function resolveManagedBackendLaneFromEnv(
   env: Record<string, string | undefined>,
   buildEnv?: string,
 ): string | undefined {
-  return normalizeManagedBackendRoutingContext(env[MANAGED_BACKEND_LANE_ENV_VAR], buildEnv)
-    ?.bedrockLane;
+  return normalizeManagedBackendRoutingContext(
+    env[NCODE_MANAGED_BACKEND_LANE_ENV_VAR]?.trim() || env[MANAGED_BACKEND_LANE_ENV_VAR],
+    buildEnv,
+  )?.bedrockLane;
 }
 
 export function isManagedRoutingBuildEnv(buildEnv: string | undefined): boolean {

@@ -147,9 +147,13 @@ export function createTrafficSink(opts: TrafficSinkOptions): TrafficSink {
 }
 
 function createSinkFromEnv(env: Record<string, string | undefined>): TrafficSink {
-  const rawPath = env.MCODE_TRAFFIC_LOG;
+  const rawPath =
+    typeof env.NCODE_TRAFFIC_LOG === 'string' && env.NCODE_TRAFFIC_LOG.trim().length > 0
+      ? env.NCODE_TRAFFIC_LOG
+      : env.MCODE_TRAFFIC_LOG;
   const path = typeof rawPath === 'string' && rawPath.trim().length > 0 ? rawPath : undefined;
-  return createTrafficSink({ path, full: env.MCODE_TRAFFIC_LOG_FULL === '1' });
+  const fullFlag = env.NCODE_TRAFFIC_LOG_FULL ?? env.MCODE_TRAFFIC_LOG_FULL;
+  return createTrafficSink({ path, full: fullFlag === '1' });
 }
 
 // Without MCODE_TRAFFIC_LOG the singleton is a no-op (spec §2).

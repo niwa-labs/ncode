@@ -51,7 +51,7 @@ export function runMcodeTelemetryCommand(
       diagnostics: channel(telemetryConfig.diagnostics),
     },
     optInSetting: { telemetry: { enabled: true, metrics: true, diagnostics: true } },
-    optOutEnvironment: ['MCODE_DISABLE_TELEMETRY=1', 'DO_NOT_TRACK=1'],
+    optOutEnvironment: ['NCODE_DISABLE_TELEMETRY=1', 'MCODE_DISABLE_TELEMETRY=1', 'DO_NOT_TRACK=1'],
   };
   if (action === 'status') return `${JSON.stringify(status, null, 2)}\n`;
   if (!policy.enabled) {
@@ -88,6 +88,7 @@ export function runMcodeTelemetryCommand(
 
 function defaultResolveEnvironment(environment: NodeJS.ProcessEnv): McodeAuthEnvironment {
   return resolveMcodeAuthEnvironment({
-    runtimeRegion: readRuntimeRegion(environment.MAVIS_REGION),
+    runtimeRegion:
+      readRuntimeRegion(environment.NCODE_REGION) ?? readRuntimeRegion(environment.MAVIS_REGION),
   });
 }

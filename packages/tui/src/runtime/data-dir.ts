@@ -1,4 +1,5 @@
 import { getPrimaryDataDirPath, getProfile } from '@mavis/config';
+import { readNcodeEnvWithKey, readTrimmedNcodeEnv, type EnvRecord } from '@mavis/shared/env';
 import { resolveMcodeDataEnvironment, type McodeDataEnvironment } from '../auth/environment.js';
 import {
   configureTuiRuntimeEnvironment,
@@ -16,6 +17,9 @@ import {
 export type TuiDefaultDataDirResolver = () => string;
 
 export interface TuiDataDirEnvironment {
+  NCODE_HOME?: string;
+  NCODE_DATA_DIR?: string;
+  NCODE_PROFILE?: string;
   MINIMAX_DATA_DIR?: string;
   MAVIS_DATA_DIR?: string;
   MINIMAX_PROFILE?: string;
@@ -26,8 +30,9 @@ export interface PrepareTuiDataDirOptions {
   environment?: TuiDataDirEnvironment;
   /**
    * Explicit `--profile` selector. When set — including the string 'default' —
-   * it alone picks the default data directory and the MINIMAX_PROFILE
-   * environment is not read (flag beats env). Absent keeps the env behavior.
+   * it alone picks the default data directory and the NCODE_PROFILE /
+   * MINIMAX_PROFILE environment is not read (flag beats env). Absent keeps the
+   * env behavior.
    */
   profile?: string | null;
   homeDir?: string;
@@ -46,9 +51,13 @@ export function setSelectedTuiCliProfile(profile: string | undefined): void {
 export function readEnvironmentProfile(
   environment: TuiDataDirEnvironment = process.env,
 ): string | undefined {
-  const minimaxProfile = environment.MINIMAX_PROFILE;
-  if (minimaxProfile !== undefined && minimaxProfile !== '') {
-    return parseTuiProfileName(minimaxProfile, 'MINIMAX_PROFILE');
+  const match = readNcodeEnvWithKey(
+    environment as EnvRecord,
+    'NCODE_PROFILE',
+    'MINIMAX_PROFILE',
+  );
+  if (match) {
+    return parseTuiProfileName(match.value, match.key);
   }
   return undefined;
 }
@@ -58,14 +67,15 @@ function readDataDirOverride(
   hasExplicitCliProfile = false,
 ): string | undefined {
   if (isTuiManagedProcessDataDir(environment)) return undefined;
-  // A child CLI spawned inside a parent MCode Runtime's Bash inherits __MAVIS_RUNTIME_MANAGED=1
-  // at process startup alongside the parent's MINIMAX_DATA_DIR; an explicit --profile on that child wins.
+  // A child CLI spawned inside a parent Ncode Runtime's Bash inherits __MAVIS_RUNTIME_MANAGED=1
+  // at process startup alongside the parent's data-dir env; an explicit --profile on that child wins.
   if (hasExplicitCliProfile && isInheritedParentRuntimeManaged(environment)) return undefined;
-  const minimaxDataDir = environment.MINIMAX_DATA_DIR?.trim();
-  if (minimaxDataDir) return minimaxDataDir;
-
-  const mavisDataDir = environment.MAVIS_DATA_DIR?.trim();
-  return mavisDataDir || undefined;
+  return readTrimmedNcodeEnv(
+    environment as EnvRecord,
+    'NCODE_DATA_DIR',
+    'MINIMAX_DATA_DIR',
+    'MAVIS_DATA_DIR',
+  );
 }
 
 export function resolveActiveTuiProfile(
@@ -85,11 +95,13 @@ export function resolveDefaultTuiDataDir(
   getPrimaryDataDir: typeof getPrimaryDataDirPath = getPrimaryDataDirPath,
   getCurrentProfile: typeof getProfile = getProfile,
   homeDir?: string,
+  environment?: TuiDataDirEnvironment,
 ): string {
   const currentProfile = getCurrentProfile();
   return getPrimaryDataDir(
     homeDir,
     currentProfile === DEFAULT_TUI_PROFILE_NAME ? null : currentProfile,
+    environment as EnvRecord | undefined,
   );
 }
 
@@ -106,14 +118,23 @@ function resolveEffectiveTuiDataDir(options: {
 }): string {
   const { environment, explicitProfile, homeDir, allowManagedStartupDir, fallbackDataDir } =
     options;
+  const envRecord = environment as EnvRecord;
   const override = readDataDirOverride(environment, explicitProfile !== undefined);
   if (override) return override;
   if (explicitProfile !== undefined) {
-    return getPrimaryDataDirPath(homeDir, normalizeTuiProfile(explicitProfile, '--profile'));
+    return getPrimaryDataDirPath(
+      homeDir,
+      normalizeTuiProfile(explicitProfile, '--profile'),
+      envRecord,
+    );
   }
-  const envProfile = readEnvironmentProfile(environment);
-  if (envProfile !== undefined) {
-    return getPrimaryDataDirPath(homeDir, normalizeTuiProfile(envProfile, 'MINIMAX_PROFILE'));
+  const envProfileMatch = readNcodeEnvWithKey(envRecord, 'NCODE_PROFILE', 'MINIMAX_PROFILE');
+  if (envProfileMatch !== undefined) {
+    return getPrimaryDataDirPath(
+      homeDir,
+      normalizeTuiProfile(envProfileMatch.value, envProfileMatch.key),
+      envRecord,
+    );
   }
   if (allowManagedStartupDir) {
     const managed = getTuiManagedProcessDataDir(environment);
@@ -138,7 +159,17 @@ export function getTuiDataDirPath(
     environment,
     explicitProfile: cliProfile,
     allowManagedStartupDir: getDefaultDataDir === defaultTuiDataDir,
-    fallbackDataDir: getDefaultDataDir,
+    fallbackDataDir:
+      getDefaultDataDir === defaultTuiDataDir
+        ? () =>
+            resolveDefaultTuiDataDir(
+              resolveMcodeDataEnvironment(),
+              getPrimaryDataDirPath,
+              getProfile,
+              undefined,
+              environment,
+            )
+        : getDefaultDataDir,
   });
 }
 
@@ -161,7 +192,13 @@ export async function prepareTuiDataDir(options: PrepareTuiDataDirOptions = {}):
     fallbackDataDir:
       options.getDefaultDataDir ??
       (() =>
-        resolveDefaultTuiDataDir(buildEnv, getPrimaryDataDirPath, getProfile, options.homeDir)),
+        resolveDefaultTuiDataDir(
+          buildEnv,
+          getPrimaryDataDirPath,
+          getProfile,
+          options.homeDir,
+          environment,
+        )),
   });
   (options.configureRuntimeEnvironment ?? configureTuiRuntimeEnvironment)({
     dataDir,

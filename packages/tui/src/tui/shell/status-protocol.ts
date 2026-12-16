@@ -54,7 +54,10 @@ export function resolveTuiAgentRef(id: string | undefined): string {
 
 /** `waiting=` is opt-in via `MCODE_TUI_STATUS_WAITING_FIELD=1` so existing line-matching pollers remain compatible. */
 export function tuiStatusWaitingFieldEnabled(): boolean {
-  return process.env.MCODE_TUI_STATUS_WAITING_FIELD === '1';
+  return (
+    (process.env.NCODE_TUI_STATUS_WAITING_FIELD ?? process.env.MCODE_TUI_STATUS_WAITING_FIELD) ===
+    '1'
+  );
 }
 
 export function formatTuiAgentStatusLine(input: TuiAgentStatusLineInput): string {

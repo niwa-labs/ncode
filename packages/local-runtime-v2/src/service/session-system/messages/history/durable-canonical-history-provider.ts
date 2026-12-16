@@ -196,6 +196,7 @@ const storageLog = createLogger('mcode:storage');
 
 /** Env flag selecting the canonical-history provider; W10 default is `durable`, `jsonl` is the explicit compatibility mode. */
 export type HistoryProviderMode = 'durable' | 'jsonl';
+const NCODE_HISTORY_PROVIDER_ENV = 'NCODE_HISTORY_PROVIDER';
 const HISTORY_PROVIDER_ENV = 'MCODE_HISTORY_PROVIDER';
 
 /**
@@ -207,11 +208,13 @@ const HISTORY_PROVIDER_ENV = 'MCODE_HISTORY_PROVIDER';
 export function resolveHistoryProviderMode(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): HistoryProviderMode {
-  const raw = env[HISTORY_PROVIDER_ENV]?.trim().toLowerCase();
+  const hasPrimary = Boolean(env[NCODE_HISTORY_PROVIDER_ENV]?.trim());
+  const envKey = hasPrimary ? NCODE_HISTORY_PROVIDER_ENV : HISTORY_PROVIDER_ENV;
+  const raw = env[envKey]?.trim().toLowerCase();
   if (!raw || raw === 'durable') return 'durable';
   if (raw === 'jsonl') return 'jsonl';
   throw new Error(
-    `Unsupported ${HISTORY_PROVIDER_ENV} value '${raw}' (supported: 'durable' (default), 'jsonl' (legacy compatibility)); refusing to silently downgrade the canonical-history provider`,
+    `Unsupported ${envKey} value '${raw}' (supported: 'durable' (default), 'jsonl' (legacy compatibility)); refusing to silently downgrade the canonical-history provider`,
   );
 }
 
@@ -219,7 +222,10 @@ export function resolveHistoryProviderMode(
 export function isExplicitDurableHistoryProviderMode(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  return env[HISTORY_PROVIDER_ENV]?.trim().toLowerCase() === 'durable';
+  const raw = (
+    env[NCODE_HISTORY_PROVIDER_ENV]?.trim() || env[HISTORY_PROVIDER_ENV]?.trim()
+  )?.toLowerCase();
+  return raw === 'durable';
 }
 
 /**

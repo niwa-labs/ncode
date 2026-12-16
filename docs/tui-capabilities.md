@@ -94,7 +94,7 @@ The evidence column summarizes the historical TUI 0.3.11 restoration record from
 | Updates | Update entry points and npm/package-manager install-source detection restored; public packages use public npm | Update application and runtime tests; no real installation / upgrade on the development machine |
 | Feedback and diagnostic uploads | Reviewed feedback text and minimized diagnostic summaries | Synthetic fixtures exercise session collection and capture/decode the final ZIP upload; no live uploads or real content |
 | Automatic LLM error reports | Disabled by default; requires `telemetry.diagnostics` opt-in; bounded diagnostic facts minimized before encryption | Synthetic provider errors and native Headers; final HTTP batches captured and decrypted locally |
-| Telemetry | Usage, metrics, and diagnostics each disabled by default with separate opt-ins; `MCODE_DISABLE_TELEMETRY` / `DO_NOT_TRACK` override all channels; usage-event identifiers removed | Privacy regression tests intercept and decode requests locally; no live upload |
+| Telemetry | Usage, metrics, and diagnostics each disabled by default with separate opt-ins; `NCODE_DISABLE_TELEMETRY` / `MCODE_DISABLE_TELEMETRY` / `DO_NOT_TRACK` override all channels; usage-event identifiers removed | Privacy regression tests intercept and decode requests locally; no live upload |
 | Auto permissions | Cloud classifier restored; local rules and confirmation on failure retained | Classifier client, permission facade, and sandbox tests |
 | Model catalog | Online catalog and bundled snapshot fallback restored | Actual build boundary checks and offline startup; online catalog contents not accepted |
 | Files, shell, subagents, sessions, headless, ACP | Actual runtime retained | BYOK, file reads, session resume, ACP, sandbox, and status protocol tests |
@@ -109,8 +109,8 @@ instead of waiting for the 20-minute overall request limit. 300 seconds matches
 the transport's previous effective wait for response headers. After the first
 response event, a stream that stays silent for 300 seconds is failed the same
 way; once visible output has started, the turn fails rather than retrying.
-Override the bounds in milliseconds with `MCODE_LLM_FIRST_EVENT_TIMEOUT_MS` and
-`MCODE_LLM_STREAM_IDLE_TIMEOUT_MS`; `0` disables a bound. Embedding hosts can
+Override the bounds in milliseconds with `NCODE_LLM_FIRST_EVENT_TIMEOUT_MS` and
+`NCODE_LLM_STREAM_IDLE_TIMEOUT_MS` (legacy `MCODE_LLM_*` names also work); `0` disables a bound. Embedding hosts can
 also set `firstEventTimeoutMs` and `streamIdleTimeoutMs` per model. The timeout error names
 the setting that fired. The 20-minute overall request limit still applies.
 
@@ -187,7 +187,7 @@ they do not establish live-model or cross-platform acceptance.
 
 ## Skill directory links
 
-Workspace `.agents/skills`, `.claude/skills`, and `.minimax/skills` support
+Workspace `.ncode/skills`, `.agents/skills`, `.claude/skills`, and `.minimax/skills` support
 directory symlinks, both for the entire skill root and for individual skill
 directories. Targets may live outside the workspace. Existing external-source
 enable settings and duplicate-name priority still apply. Linked directories are

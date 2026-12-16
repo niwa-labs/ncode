@@ -561,7 +561,8 @@ export function resolveMcodeNpmPrefixInstall(
     return receipt;
   }
 
-  if (platformPath.basename(packagePrefix).toLocaleLowerCase() !== '.minimax-code')
+  const prefixBase = platformPath.basename(packagePrefix).toLocaleLowerCase();
+  if (prefixBase !== '.ncode' && prefixBase !== 'install' && prefixBase !== '.minimax-code')
     return undefined;
   const adjacentNpm = platformPath.join(
     platformPath.dirname(nodeExecutable),

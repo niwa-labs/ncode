@@ -15,10 +15,15 @@ export function resolveBundledMcodeToolsResourceDir(
 	entryUrl: string,
 	environment: ProcessEnvironment = process.env,
 ): string {
-	if (environment.MAVIS_DEV_MCODE_TOOLS_MODE === 'published') {
-		const override = environment.MAVIS_DEV_MCODE_TOOLS_RESOURCE_DIR?.trim();
+	const devMode = environment.NCODE_DEV_MCODE_TOOLS_MODE ?? environment.MAVIS_DEV_MCODE_TOOLS_MODE;
+	if (devMode === 'published') {
+		const override =
+			environment.NCODE_DEV_MCODE_TOOLS_RESOURCE_DIR?.trim() ||
+			environment.MAVIS_DEV_MCODE_TOOLS_RESOURCE_DIR?.trim();
 		if (!override || !path.isAbsolute(override)) {
-			throw new Error('MAVIS_DEV_MCODE_TOOLS_RESOURCE_DIR must be an absolute path');
+			throw new Error(
+				'NCODE_DEV_MCODE_TOOLS_RESOURCE_DIR (or MAVIS_DEV_MCODE_TOOLS_RESOURCE_DIR) must be an absolute path',
+			);
 		}
 		return path.normalize(override);
 	}

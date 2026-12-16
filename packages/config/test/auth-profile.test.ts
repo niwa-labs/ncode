@@ -184,6 +184,11 @@ describe("profile selection from argv", () => {
 });
 
 describe("profile environment variable", () => {
+  it("reads NCODE_PROFILE ahead of legacy MINIMAX_PROFILE", () => {
+    expect(readProfileEnv({ NCODE_PROFILE: "work", MINIMAX_PROFILE: "legacy" })).toBe("work");
+    expect(readProfileEnv({ MINIMAX_PROFILE: "legacy" })).toBe("legacy");
+  });
+
   it(`reads ${PROFILE_ENV_VAR}`, () => {
     expect(readProfileEnv({ [PROFILE_ENV_VAR]: "work" })).toBe("work");
   });
@@ -205,19 +210,25 @@ describe("profile environment variable", () => {
 });
 
 describe("profile data directories", () => {
-  it("keeps the unsuffixed directory for the default profile", () => {
+  it("puts the default profile under ~/.ncode/profiles/default", () => {
     expect(resolveProfileDataDirPaths(null, "/home/dev").dataDir).toBe(
-      join("/home/dev", ".minimax"),
+      join("/home/dev", ".ncode", "profiles", "default"),
     );
   });
 
-  it("suffixes a named profile", () => {
+  it("puts a named profile under ~/.ncode/profiles/<name>", () => {
     expect(resolveProfileDataDirPaths("work", "/home/dev").dataDir).toBe(
-      join("/home/dev", ".minimax-work"),
+      join("/home/dev", ".ncode", "profiles", "work"),
     );
   });
 
-  it("scopes the legacy compat directory the same way", () => {
+  it("honors NCODE_HOME when resolving profile directories", () => {
+    expect(
+      resolveProfileDataDirPaths("work", "/home/dev", { NCODE_HOME: "/srv/ncode-root" }).dataDir,
+    ).toBe(join("/srv/ncode-root", "profiles", "work"));
+  });
+
+  it("scopes the legacy compat directory path helper without creating it", () => {
     expect(resolveProfileDataDirPaths("work", "/home/dev").legacyDataDir).toBe(
       join("/home/dev", ".mavis-work"),
     );
@@ -302,24 +313,25 @@ describe("profile discovery", () => {
     expect(work).toMatchObject({ pendingAuthorization: false, authenticated: false });
   });
 
-  // `~/.mavis-work` is a compat symlink to `~/.minimax-work`; both must collapse
-  // onto one profile rather than appearing twice.
-  it("collapses the legacy compat directory onto the same profile", () => {
-    const dataDir = writeAuth("work", "authenticated", true);
-    fs.symlinkSync(dataDir, join(home, ".mavis-work"), "dir");
+  it("ignores legacy ~/.minimax-* and ~/.mavis-* directories", () => {
+    writeAuth("work", "authenticated", true);
+    fs.mkdirSync(join(home, ".minimax-legacy"), { recursive: true });
+    fs.mkdirSync(join(home, ".mavis-old"), { recursive: true });
     const profiles = listProfiles(home);
     expect(profiles.map((profile) => profile.name)).toEqual([DEFAULT_PROFILE_NAME, "work"]);
   });
 
-  it("ignores directories that are not valid profile names", () => {
-    fs.mkdirSync(join(home, ".minimax-.."), { recursive: true });
-    fs.mkdirSync(join(home, ".minimax-not a profile"), { recursive: true });
+  it("ignores directories under ~/.ncode/profiles that are not valid profile names", () => {
+    const profilesDir = join(home, ".ncode", "profiles");
+    fs.mkdirSync(join(profilesDir, ".hidden"), { recursive: true });
+    fs.mkdirSync(join(profilesDir, "not a profile"), { recursive: true });
     expect(listProfiles(home).map((profile) => profile.name)).toEqual([DEFAULT_PROFILE_NAME]);
   });
 
   it("sorts the default profile ahead of named profiles", () => {
-    fs.mkdirSync(join(home, ".minimax-alpha"), { recursive: true });
-    fs.mkdirSync(join(home, ".minimax-zeta"), { recursive: true });
+    const profilesDir = join(home, ".ncode", "profiles");
+    fs.mkdirSync(join(profilesDir, "alpha"), { recursive: true });
+    fs.mkdirSync(join(profilesDir, "zeta"), { recursive: true });
     expect(listProfiles(home).map((profile) => profile.name)).toEqual([
       DEFAULT_PROFILE_NAME,
       "alpha",
@@ -330,16 +342,14 @@ describe("profile discovery", () => {
   // A profile name is preserved verbatim, but macOS and Windows data
   // directories are case-insensitive, so these are one account, not two.
   it("collapses case variants onto a single profile", () => {
-    fs.mkdirSync(join(home, ".minimax-Work"), { recursive: true });
+    fs.mkdirSync(join(home, ".ncode", "profiles", "Work"), { recursive: true });
     const names = listProfiles(home)
       .map((profile) => profile.name.toLowerCase())
       .filter((name) => name === "work");
     expect(names).toEqual(["work"]);
   });
 
-  it("surfaces a profile that still lives only in the legacy directory", () => {
-    // After an upgrade from the `~/.mavis-<name>` layout, the current directory
-    // may be gone. Reporting it as absent would hide stored credentials.
+  it("does not surface profiles that live only in legacy ~/.mavis-<name> directories", () => {
     const legacy = join(home, ".mavis-old");
     const namespace = posix.join(legacy, "auth", "prod", "cn", "mcode-public");
     fs.mkdirSync(namespace, { recursive: true });
@@ -348,8 +358,7 @@ describe("profile discovery", () => {
       posix.join(namespace, "auth-state.json"),
       JSON.stringify({ status: "authenticated" }),
     );
-    const discovered = listProfiles(home).find((profile) => profile.name === "old");
-    expect(discovered).toMatchObject({ exists: true, authenticated: true });
+    expect(listProfiles(home).find((profile) => profile.name === "old")).toBeUndefined();
   });
 
   it("reports empty records after logout as signed out", () => {

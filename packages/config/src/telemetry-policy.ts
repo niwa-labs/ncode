@@ -10,8 +10,13 @@ export interface TelemetryConsent {
   readonly diagnosticUploadsEnabled: boolean;
 }
 
-const TELEMETRY_OPT_OUT_ENV = ['MCODE_DISABLE_TELEMETRY', 'DO_NOT_TRACK'] as const;
+const TELEMETRY_OPT_OUT_ENV = [
+  'NCODE_DISABLE_TELEMETRY',
+  'MCODE_DISABLE_TELEMETRY',
+  'DO_NOT_TRACK',
+] as const;
 const BACKGROUND_NETWORK_OPT_OUT_ENV = [
+  'NCODE_OFFLINE',
   'MCODE_OFFLINE',
   ...TELEMETRY_OPT_OUT_ENV,
 ] as const;

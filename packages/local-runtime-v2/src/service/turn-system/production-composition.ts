@@ -42,13 +42,14 @@ import type { IAgentConfig } from '@mavis/protocol';
 import { adaptCanonicalHistory } from './lifecycle/canonical-history.adapter.js';
 import { createHostPtcWiring } from './lifecycle/ptc-session-store-composition.js';
 import type { HostPtcOptions } from './lifecycle/ptc-session-store-composition.js';
+import { readNcodeEnvWithKey, readTrimmedNcodeEnv } from '@mavis/shared/env';
 import {
   noBuiltinToolsFromEnv,
   parseRequestMediaConfig,
   parseToolResultCompactionConfig,
   readDefaultThinkerFromDisk,
   readProfileEnv,
-  resolveDurableRoot,
+  resolveCasRootForDataDir,
   type RequestImageSettings,
   type RequestMediaSettings,
   type ResolvedAgentCapabilities,
@@ -787,7 +788,10 @@ export async function createLocalAgentHost<
   });
   const writeToolOutputArtifact =
     resolveToolSpillMode() === 'cas'
-      ? createCasToolOutputArtifactSpill(toolOutputArtifacts)
+      ? createCasToolOutputArtifactSpill(
+          toolOutputArtifacts,
+          () => options.product.preparation.configBuilder.config().dataDir,
+        )
       : (input: ToolOutputArtifactWriteInput) => toolOutputArtifacts.write(input);
   const getToolResultCompactionConfig = createToolResultCompactionConfigGetter(options);
   const getRequestMediaConfig = createRequestMediaConfigGetter(options);
@@ -1567,7 +1571,12 @@ async function resolveHostToolSources<TAgent extends AgentExecutionSnapshot>(
   contextStubStore: ContextStubStore,
 ): Promise<LocalTurnRawToolSources> {
   const session = await requireExecutionSession(options.sessions, input);
-  const toolsDisabled = process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1';
+  const toolsDisabled =
+    readTrimmedNcodeEnv(
+      process.env,
+      'NCODE_LOCAL_RUNTIME_DISABLE_TOOLS',
+      'MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS',
+    ) === '1';
   const noBuiltinTools = noBuiltinToolsFromEnv(process.env);
   const sources = await options.product.toolSources.resolve({
     session,
@@ -1955,7 +1964,9 @@ function createHostRunawayGuardExtension<TAgent extends AgentExecutionSnapshot>(
   };
 }
 
-/** Env flag selecting the tool-output spill backend; default (legacy) is `file`. */
+/** Primary env flag selecting the tool-output spill backend; default (legacy) is `file`. */
+const NCODE_TOOL_SPILL_ENV = 'NCODE_TOOL_SPILL';
+/** Legacy env flag kept as fallback. */
 const TOOL_SPILL_ENV = 'MCODE_TOOL_SPILL';
 
 /** Spec §4 registry: `mcode:turn` is local-runtime-v2's namespace. */
@@ -1967,25 +1978,31 @@ type ToolSpillMode = 'cas' | 'file';
 function resolveToolSpillMode(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ToolSpillMode {
-  const raw = env[TOOL_SPILL_ENV]?.trim().toLowerCase();
+  const match = readNcodeEnvWithKey(env, NCODE_TOOL_SPILL_ENV, TOOL_SPILL_ENV);
+  const raw = match?.value.trim().toLowerCase();
   if (!raw || raw === 'file') return 'file';
   if (raw === 'cas') return 'cas';
-  spillLog.warn('unknown MCODE_TOOL_SPILL value; using the file spill backend', { value: raw });
+  spillLog.warn(`unknown ${match?.key ?? NCODE_TOOL_SPILL_ENV} value; using the file spill backend`, {
+    value: raw,
+  });
   return 'file';
 }
 
 /**
- * The CAS-backed artifact writer (`MCODE_TOOL_SPILL=cas`). The store is opened
- * lazily on the first spill and shared for the host's lifetime; a non-fatal
- * store failure degrades to `undefined` and recovers through the legacy file
- * repository.
+ * The CAS-backed artifact writer (`NCODE_TOOL_SPILL=cas` / `MCODE_TOOL_SPILL=cas`).
+ * The store is opened lazily on the first spill and shared for the host's lifetime;
+ * a non-fatal store failure degrades to `undefined` and recovers through the legacy
+ * file repository.
  */
 function createCasToolOutputArtifactSpill(
   toolOutputArtifacts: ToolOutputArtifactRepository,
+  getDataDir?: () => string | undefined,
 ): (input: ToolOutputArtifactWriteInput) => Promise<ToolOutputArtifact> {
   let storePromise: Promise<CasStore> | undefined;
   const store = (): Promise<CasStore> => {
-    storePromise ??= openCas(resolveDurableRoot(readProfileEnv()));
+    storePromise ??= openCas(
+      resolveCasRootForDataDir(getDataDir?.(), { profile: readProfileEnv() }),
+    );
     return storePromise;
   };
   const spill = createCasToolOutputSpill(
@@ -2020,7 +2037,9 @@ function createCasToolOutputArtifactSpill(
   };
 }
 
-/** Env knob re-enabling the legacy tool_archive AUTO axis in wire mode. */
+/** Primary env knob re-enabling the legacy tool_archive AUTO axis in wire mode. */
+const NCODE_TOOL_ARCHIVE_TRIGGER_ENV = 'NCODE_TOOL_ARCHIVE_TRIGGER';
+/** Legacy env knob kept as fallback. */
 const TOOL_ARCHIVE_TRIGGER_ENV = 'MCODE_TOOL_ARCHIVE_TRIGGER';
 
 /**
@@ -2030,11 +2049,12 @@ const TOOL_ARCHIVE_TRIGGER_ENV = 'MCODE_TOOL_ARCHIVE_TRIGGER';
 export function resolveToolArchiveTriggerEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const raw = env[TOOL_ARCHIVE_TRIGGER_ENV]?.trim().toLowerCase();
+  const match = readNcodeEnvWithKey(env, NCODE_TOOL_ARCHIVE_TRIGGER_ENV, TOOL_ARCHIVE_TRIGGER_ENV);
+  const raw = match?.value.trim().toLowerCase();
   if (!raw || raw === '0' || raw === 'false' || raw === 'off') return false;
   if (raw === '1' || raw === 'true' || raw === 'on') return true;
   throw new Error(
-    `Unsupported ${TOOL_ARCHIVE_TRIGGER_ENV} value '${raw}' (supported: '1'/'true'/'on', '0'/'false'/'off', or unset for the wire-mode default: off)`,
+    `Unsupported ${match?.key ?? NCODE_TOOL_ARCHIVE_TRIGGER_ENV} value '${raw}' (supported: '1'/'true'/'on', '0'/'false'/'off', or unset for the wire-mode default: off)`,
   );
 }
 

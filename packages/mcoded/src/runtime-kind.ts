@@ -15,22 +15,27 @@
 
 import process from 'node:process';
 
+import { readNcodeEnvWithKey } from '@mavis/shared/env';
+
 /** Which runtime adapter the daemon entry boots. */
 export type McodedRuntimeKind = 'local-v2' | 'echo';
 
-/** Env switch selecting the runtime adapter; absence resolves to the hybrid default. */
+/** Primary env switch selecting the runtime adapter; absence resolves to the hybrid default. */
+export const NCODED_RUNTIME_ENV = 'NCODED_RUNTIME';
+
+/** Legacy env switch kept as a fallback. */
 export const MCODED_RUNTIME_ENV = 'MCODED_RUNTIME';
 
 /**
- * Typed refusal of an unknown `MCODED_RUNTIME` value: startup fails instead
+ * Typed refusal of an unknown `NCODED_RUNTIME` / `MCODED_RUNTIME` value: startup fails instead
  * of silently downgrading to the echo skeleton.
  */
 export class McodedRuntimeConfigError extends Error {
 	readonly code = 'MCODED_RUNTIME_UNSUPPORTED';
 
-	constructor(readonly value: string) {
+	constructor(readonly value: string, envName: string = NCODED_RUNTIME_ENV) {
 		super(
-			`unsupported ${MCODED_RUNTIME_ENV} value ${JSON.stringify(value)}; ` +
+			`unsupported ${envName} value ${JSON.stringify(value)}; ` +
 				`supported values: "local-v2" (default), "echo" (legacy skeleton)`,
 		);
 		this.name = 'McodedRuntimeConfigError';
@@ -44,8 +49,8 @@ export class McodedRuntimeConfigError extends Error {
  * (fail-closed — never a silent downgrade to the stub).
  */
 export function resolveMcodedRuntimeKind(env: NodeJS.ProcessEnv = process.env): McodedRuntimeKind {
-	const raw = env[MCODED_RUNTIME_ENV];
-	if (raw === undefined || raw === '') return 'local-v2';
-	if (raw === 'local-v2' || raw === 'echo') return raw;
-	throw new McodedRuntimeConfigError(raw);
+	const match = readNcodeEnvWithKey(env, NCODED_RUNTIME_ENV, MCODED_RUNTIME_ENV);
+	if (!match) return 'local-v2';
+	if (match.value === 'local-v2' || match.value === 'echo') return match.value;
+	throw new McodedRuntimeConfigError(match.value, match.key);
 }

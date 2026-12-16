@@ -344,13 +344,13 @@ describe('mcode profile command', () => {
   it('reports the current profile and its data directory', async () => {
     const output = await run({ action: 'current' }, 'work');
     expect(output).toContain('Current profile: work');
-    expect(output).toContain(path.join(home, '.minimax-work'));
+    expect(output).toContain(path.join(home, '.ncode', 'profiles', 'work'));
   });
 
   it('reports the default profile name when nothing is selected', async () => {
     const output = await run({ action: 'current' }, null);
     expect(output).toContain('Current profile: default');
-    expect(output).toContain(path.join(home, '.minimax'));
+    expect(output).toContain(path.join(home, '.ncode', 'profiles', 'default'));
   });
 
   it('removes a named profile after confirmation', async () => {
@@ -361,12 +361,15 @@ describe('mcode profile command', () => {
     expect(fs.existsSync(dataDir)).toBe(false);
   });
 
-  it('removes the legacy compat directory alongside it', async () => {
+  it('leaves legacy ~/.mavis-<name> and ~/.minimax-<name> directories untouched when removing a profile', async () => {
     seedProfile('work');
-    const legacy = path.join(home, '.mavis-work');
-    fs.mkdirSync(legacy, { recursive: true });
+    const legacyMavis = path.join(home, '.mavis-work');
+    const legacyMinimax = path.join(home, '.minimax-work');
+    fs.mkdirSync(legacyMavis, { recursive: true });
+    fs.mkdirSync(legacyMinimax, { recursive: true });
     await run({ action: 'remove', name: 'work', confirmed: true });
-    expect(fs.existsSync(legacy)).toBe(false);
+    expect(fs.existsSync(legacyMavis)).toBe(true);
+    expect(fs.existsSync(legacyMinimax)).toBe(true);
   });
 
   it('refuses to remove the default profile', async () => {
@@ -374,7 +377,7 @@ describe('mcode profile command', () => {
     await expect(run({ action: 'remove', name: 'default', confirmed: true })).rejects.toThrow(
       /Refusing to remove the default profile/,
     );
-    expect(fs.existsSync(path.join(home, '.minimax'))).toBe(true);
+    expect(fs.existsSync(path.join(home, '.ncode', 'profiles', 'default'))).toBe(true);
   });
 
   it('refuses to remove without explicit confirmation', async () => {
@@ -412,7 +415,7 @@ describe('mcode profile command', () => {
     const target = seedProfile('work');
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'mcode-profile-target-'));
     fs.writeFileSync(path.join(elsewhere, 'keep.txt'), 'keep');
-    const link = path.join(home, '.minimax-work');
+    const link = path.join(home, '.ncode', 'profiles', 'work');
     fs.rmSync(target, { recursive: true, force: true });
     fs.symlinkSync(elsewhere, link, 'dir');
     try {
@@ -425,14 +428,13 @@ describe('mcode profile command', () => {
     }
   });
 
-  // After an upgrade from the `~/.mavis-<name>` layout the current directory may
-  // be gone. Refusing here would strand the user's only remaining copy.
-  it('removes a profile that survives only in the legacy directory', async () => {
+  it('does not remove a profile that exists only in legacy ~/.mavis-<name>', async () => {
     const legacy = path.join(home, '.mavis-old');
     fs.mkdirSync(legacy, { recursive: true });
-    const output = await run({ action: 'remove', name: 'old', confirmed: true });
-    expect(output).toContain('Profile removed: old');
-    expect(fs.existsSync(legacy)).toBe(false);
+    await expect(run({ action: 'remove', name: 'old', confirmed: true })).rejects.toThrow(
+      /no data directory/,
+    );
+    expect(fs.existsSync(legacy)).toBe(true);
   });
 });
 

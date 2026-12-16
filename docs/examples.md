@@ -37,15 +37,15 @@ Before adding a custom provider, set a key in your current shell rather than put
 
 ```bash
 # POSIX shell: read the key interactively without echoing it.
-read -s MCODE_PROVIDER_API_KEY
-export MCODE_PROVIDER_API_KEY
+read -s NCODE_PROVIDER_API_KEY
+export NCODE_PROVIDER_API_KEY
 ```
 
 In PowerShell, use a process environment variable and treat the input as sensitive:
 
 ```powershell
 $secureKey = Read-Host 'API Key' -AsSecureString
-$env:MCODE_PROVIDER_API_KEY = [System.Net.NetworkCredential]::new('', $secureKey).Password
+$env:NCODE_PROVIDER_API_KEY = [System.Net.NetworkCredential]::new('', $secureKey).Password
 ```
 
 Add, inspect, and test the provider:
@@ -53,7 +53,7 @@ Add, inspect, and test the provider:
 ```bash
 pnpm ncode provider add --name my-provider --base-url https://example.com/v1 \
   --api-format openai-completions --model my-model \
-  --api-key-env MCODE_PROVIDER_API_KEY --use
+  --api-key-env NCODE_PROVIDER_API_KEY --use
 pnpm ncode provider list
 pnpm ncode provider test <provider-id> --model <model-id>
 pnpm ncode exec "Explain this project's test entry points" --model <provider-id>/<model-id>
@@ -66,7 +66,7 @@ For a local server, configure its actual token limits explicitly:
 ```bash
 pnpm ncode provider add --name local-models --base-url http://localhost:8080/v1 \
   --api-format openai-completions --model local-model --model another-model \
-  --api-key-env MCODE_PROVIDER_API_KEY \
+  --api-key-env NCODE_PROVIDER_API_KEY \
   --context-limit 32768 --output-limit 4096 --use
 pnpm ncode provider list --json
 ```
@@ -136,7 +136,7 @@ provider. Use this only if the selected provider endpoint and model accept image
 ```bash
 pnpm ncode provider add --name my-vision-provider --base-url https://example.com/v1 \
   --api-format openai-completions --model my-vision-model \
-  --api-key-env MCODE_PROVIDER_API_KEY --support-image --use
+  --api-key-env NCODE_PROVIDER_API_KEY --support-image --use
 ```
 
 `--support-image` applies to every repeated `--model` and saves
@@ -144,8 +144,8 @@ pnpm ncode provider add --name my-vision-provider --base-url https://example.com
 does not infer image support from its name. `--use` and `provider test` check
 connectivity with a text request; they do not verify vision support.
 
-For an existing provider, close MCode and add the capability to the matching model
-in the active profile's `config.yaml` (normally `~/.minimax/config.yaml`; see
+For an existing provider, close Ncode and add the capability to the matching model
+in the active profile's `config.yaml` (normally `~/.ncode/profiles/default/config.yaml`; see
 [Accounts and data](installation.md#accounts-and-data) for profiles and overrides).
 Merge this fragment into the existing provider and keep its other settings:
 

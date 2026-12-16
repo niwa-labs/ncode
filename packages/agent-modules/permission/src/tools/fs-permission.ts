@@ -10,6 +10,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {
+  LEGACY_MINIMAX_DIR_BASENAME,
+  resolveNcodeHome,
+  resolveNcodeProfileDataDir,
+} from '@mavis/shared/ncode-paths';
 import { logger, backgroundCtx } from '../host-utils.js';
 import type {
   DecisionReason,
@@ -861,9 +866,29 @@ function isProtectedRuntimeRead(
   scope: RuntimeReadScope,
 ): boolean {
   const canonicalPath = resolveExistingPath(filePath);
-  for (const { resolvedRoot, canonicalRoot } of scope.roots()) {
-    if (!isPathWithin(filePath, resolvedRoot) && !isPathWithin(canonicalPath, canonicalRoot))
-      continue;
+  const matchingRoots = scope
+    .roots()
+    .filter(
+      ({ resolvedRoot, canonicalRoot }) =>
+        isPathWithin(filePath, resolvedRoot) || isPathWithin(canonicalPath, canonicalRoot),
+    );
+  if (matchingRoots.length === 0) return false;
+
+  // When a profile directory (`~/.ncode/profiles/<name>`) is nested inside the
+  // enclosing `~/.ncode` root, evaluate paths belonging to the active profile
+  // against that active root alone — otherwise the enclosing root would reject
+  // the active profile's own `skills/`, `ptc/`, or session grants. Paths inside
+  // `~/.ncode` but outside the active profile (sibling profiles, `durable/`,
+  // `run/`) match only the enclosing root and are refused.
+  const activeRoot = scope.activeRoot();
+  const inActiveRoot =
+    activeRoot !== undefined &&
+    (isPathWithin(filePath, activeRoot.resolvedRoot) ||
+      isPathWithin(canonicalPath, activeRoot.canonicalRoot));
+  const rootsToEvaluate = inActiveRoot ? [activeRoot] : matchingRoots;
+
+  for (const { canonicalRoot, enclosingOnly } of rootsToEvaluate) {
+    if (enclosingOnly) return true;
     // Do not resolve the asset subdirectory itself: a skills/ symlink pointing
     // at credentials must not turn its destination into a trusted asset root.
     const readableAsset =
@@ -898,8 +923,8 @@ function isProtectedRuntimeRead(
 }
 
 /**
- * Agent-authored assets inside a private runtime root — user / agent skill
- * directories (where skill-creator writes) and the agent's own workspace.
+ * Agent-authored assets inside the active profile's runtime root — user / agent
+ * skill directories (where skill-creator writes) and the agent's own workspace.
  * They are mutable by design, so a write there keeps the ordinary boundary
  * ask instead of the bypass-immune `privateRuntimeData` one (step 6.5).
  * Canonical match only, like the read side: a symlinked `skills/` cannot
@@ -910,30 +935,54 @@ function isRuntimeAgentAssetMutation(
   agentName: string | undefined,
   scope: RuntimeReadScope,
 ): boolean {
-  return scope
-    .roots()
-    .some(
-      ({ canonicalRoot }) =>
-        isPathWithin(canonicalPath, path.join(canonicalRoot, 'skills')) ||
-        (agentName != null &&
-          (isPathWithin(canonicalPath, path.join(canonicalRoot, 'agents', agentName, 'skills')) ||
-            isPathWithin(
-              canonicalPath,
-              path.join(canonicalRoot, 'agents', agentName, 'workspace'),
-            ))),
-    );
+  const active = scope.activeRoot();
+  if (!active) return false;
+  const { canonicalRoot } = active;
+  return (
+    isPathWithin(canonicalPath, path.join(canonicalRoot, 'skills')) ||
+    (agentName != null &&
+      (isPathWithin(canonicalPath, path.join(canonicalRoot, 'agents', agentName, 'skills')) ||
+        isPathWithin(canonicalPath, path.join(canonicalRoot, 'agents', agentName, 'workspace'))))
+  );
 }
 
-type ProtectedRuntimeRoot = { readonly resolvedRoot: string; readonly canonicalRoot: string };
+type ProtectedRuntimeRoot = {
+  readonly resolvedRoot: string;
+  readonly canonicalRoot: string;
+  /** True for the enclosing `~/.ncode` container: no direct asset exemptions outside the active profile. */
+  readonly enclosingOnly?: boolean;
+};
 
-/** The private runtime roots (`dataDir` and `~/.minimax`), lexical and canonical. */
+/**
+ * The private runtime roots: the active profile (`dataDir` or the default
+ * `~/.ncode/profiles/default`), the enclosing `~/.ncode` root (protecting
+ * sibling profiles and shared durable/run dirs), and legacy `~/.minimax`.
+ */
 function protectedRuntimeRoots(context: PathCheckContext): readonly ProtectedRuntimeRoot[] {
-  const roots = [context.dataDir, path.join(context.homeDir ?? os.homedir(), '.minimax')];
-  return roots.flatMap((root) => {
-    if (!root) return [];
-    const resolvedRoot = path.resolve(root);
-    return [{ resolvedRoot, canonicalRoot: resolveExistingPath(resolvedRoot) }];
-  });
+  const homeDir = context.homeDir ?? os.homedir();
+  const activeDataDir = context.dataDir || resolveNcodeProfileDataDir(null, context.homeDir);
+  const ncodeHome = resolveNcodeHome(context.homeDir);
+  const legacyMinimax = path.join(homeDir, LEGACY_MINIMAX_DIR_BASENAME);
+
+  const candidates: Array<{ root: string; enclosingOnly?: boolean }> = [
+    { root: activeDataDir },
+    { root: ncodeHome, enclosingOnly: true },
+    { root: legacyMinimax, enclosingOnly: true },
+  ];
+  const seen = new Set<string>();
+  const results: ProtectedRuntimeRoot[] = [];
+  for (const candidate of candidates) {
+    if (!candidate.root) continue;
+    const resolvedRoot = path.resolve(candidate.root);
+    if (seen.has(resolvedRoot)) continue;
+    seen.add(resolvedRoot);
+    results.push({
+      resolvedRoot,
+      canonicalRoot: resolveExistingPath(resolvedRoot),
+      ...(candidate.enclosingOnly ? { enclosingOnly: true } : {}),
+    });
+  }
+  return results;
 }
 
 /**
@@ -943,6 +992,8 @@ function protectedRuntimeRoots(context: PathCheckContext): readonly ProtectedRun
  */
 interface RuntimeReadScope {
   roots(): readonly ProtectedRuntimeRoot[];
+  /** The active profile's own runtime root (index 0 of `roots()`). */
+  activeRoot(): ProtectedRuntimeRoot | undefined;
   /** Canonical Session-owned roots that pass `trustedSessionOwnedRoot`. */
   ownedRoots(): readonly string[];
   /** Canonical trusted exact write targets that pass the same invariants. */
@@ -964,6 +1015,7 @@ function lazy<T>(compute: () => T): () => T {
 
 function createRuntimeReadScope(context: PathCheckContext): RuntimeReadScope {
   const roots = lazy(() => protectedRuntimeRoots(context));
+  const activeRoot = lazy(() => roots()[0]);
   const trusted = (paths: readonly string[] | undefined) =>
     (paths ?? []).flatMap((root) => {
       const canonical = trustedSessionOwnedRoot(root, roots());
@@ -971,6 +1023,7 @@ function createRuntimeReadScope(context: PathCheckContext): RuntimeReadScope {
     });
   return {
     roots,
+    activeRoot,
     ownedRoots: lazy(() => trusted(context.sessionOwnedReadablePaths)),
     exactTargets: lazy(() => trusted(context.trustedExactWritePaths)),
   };

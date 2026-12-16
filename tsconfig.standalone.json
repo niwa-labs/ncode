@@ -625,6 +625,9 @@
       "@mavis/shared/drive-assets": [
         "./packages/shared/src/drive-assets.ts"
       ],
+      "@mavis/shared/env": [
+        "./packages/shared/src/env.ts"
+      ],
       "@mavis/shared/eval-meta-info": [
         "./packages/shared/src/eval-meta-info.ts"
       ],
@@ -747,6 +750,9 @@
       ],
       "@mavis/shared/navigation-text": [
         "./packages/shared/src/navigation-text.ts"
+      ],
+      "@mavis/shared/ncode-paths": [
+        "./packages/shared/src/ncode-paths.ts"
       ],
       "@mavis/shared/nested-runtime-guard": [
         "./packages/shared/src/nested-runtime-guard.ts"

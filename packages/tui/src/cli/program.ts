@@ -257,7 +257,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             )
             .option(
               '--no-daemon',
-              'host the runtime in this process without the daemon (overrides MCODE_SERVER_MODE)',
+              'host the runtime in this process without the daemon (overrides NCODE_SERVER_MODE)',
             )
             .option(
               '--no-builtin-tools',
@@ -668,11 +668,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
 
   const daemon = program
     .command('daemon')
-    .description('Run and manage the shared ncoded daemon (MCODE_SERVER_MODE)');
+    .description('Run and manage the shared ncoded daemon (NCODE_SERVER_MODE)');
 
   daemon
     .command('run')
-    .description('Run the ncoded daemon in the foreground; refused while MCODE_SERVER_MODE=off')
+    .description('Run the ncoded daemon in the foreground; refused while NCODE_SERVER_MODE=off')
     .option('--data-dir <dir>', 'serve this data directory instead of the profile default')
     .allowExcessArguments(false)
     .action((commandOptions: { dataDir?: string }, command: Command) =>

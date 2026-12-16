@@ -28,7 +28,7 @@ export interface SessionToolEnv {
 }
 
 /** env prefixes the daemon never accepts from a window (defense in depth). */
-const RESERVED_ENV_PREFIXES = ['MCODE_', 'MINIMAX_'];
+const RESERVED_ENV_PREFIXES = ['NCODE_', 'NCODED_', 'MCODE_', 'MCODED_', 'MINIMAX_'];
 
 /** Strip daemon-reserved names from a window-supplied env snapshot. */
 export function sanitizeSessionToolEnv(env: Readonly<Record<string, string>>): Record<string, string> {

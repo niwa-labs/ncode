@@ -2969,23 +2969,30 @@ describe('LocalPermissionFacade', () => {
         expect(moveHome.reason).toMatch(/this command targets the running Ncode app's own state/);
       });
 
-      it('refuses writes and bash commands targeting ~/.ncode-durable', async () => {
-        const durableRoot = path.join(homedir(), '.ncode-durable');
+      it('refuses writes and bash commands targeting ~/.ncode/durable and profile durable dirs', async () => {
+        const ncodeHome = path.join(homedir(), '.ncode');
         const { facade, dataDir } = freshFacade({ permissionMode: 'off' });
         try {
           const fileWrite = await facade.checkPermission({
             toolName: 'write',
-            input: { path: '~/.ncode-durable/runtime.db', content: 'synthetic' },
+            input: { path: '~/.ncode/durable/runtime.db', content: 'synthetic' },
           });
           expect(fileWrite).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
-          expect(fileWrite.reason).toContain(`under "${durableRoot}"`);
+          expect(fileWrite.reason).toContain(`under "${ncodeHome}"`);
+
+          const profileFileWrite = await facade.checkPermission({
+            toolName: 'write',
+            input: { path: '~/.ncode/profiles/default/durable/runtime.db', content: 'synthetic' },
+          });
+          expect(profileFileWrite).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
+          expect(profileFileWrite.reason).toContain(`under "${ncodeHome}"`);
 
           const bashWrite = await facade.checkPermission({
             toolName: 'bash',
-            input: { command: 'rm -rf ~/.ncode-durable/cas' },
+            input: { command: 'rm -rf ~/.ncode/durable/cas' },
           });
           expect(bashWrite).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
-          expect(bashWrite.reason).toContain(`under "${durableRoot}"`);
+          expect(bashWrite.reason).toContain(`under "${ncodeHome}"`);
         } finally {
           cleanup(dataDir);
         }

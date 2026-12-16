@@ -167,7 +167,9 @@ export function resolveBashEnvPolicy(
 ): BashEnvPolicy {
   let mode: BashEnvSanitizeMode | undefined = overrides?.mode;
   if (mode === undefined) {
-    const explicit = envSource.MAVIS_BASH_ENV_SANITIZE?.trim().toLowerCase();
+    const explicit = (
+      envSource.NCODE_BASH_ENV_SANITIZE?.trim() || envSource.MAVIS_BASH_ENV_SANITIZE?.trim()
+    )?.toLowerCase();
     if (explicit && VALID_MODES.has(explicit)) {
       mode = explicit as BashEnvSanitizeMode;
     } else if (isEnvTruthy(envSource.CI) || isEnvTruthy(envSource.GITHUB_ACTIONS)) {

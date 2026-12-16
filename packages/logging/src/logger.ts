@@ -24,7 +24,10 @@ interface LoggingConfig {
 }
 
 function readConfigFromEnv(env: Record<string, string | undefined>): LoggingConfig {
-  return { filter: parseLogFilter(env.MCODE_LOG), format: parseLogFormat(env.MCODE_LOG_FORMAT) };
+  return {
+    filter: parseLogFilter(env.NCODE_LOG ?? env.MCODE_LOG),
+    format: parseLogFormat(env.NCODE_LOG_FORMAT ?? env.MCODE_LOG_FORMAT),
+  };
 }
 
 // Env is read exactly once, at module initialization (spec §2); tests can

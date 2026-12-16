@@ -128,9 +128,11 @@ const POWERSHELL_UTF8_PREAMBLE =
 
 function runPowerShellScript(script) {
   const configuredExecutable =
-    typeof process.env.MAVIS_TRASH_POWERSHELL === 'string'
-      ? process.env.MAVIS_TRASH_POWERSHELL.trim()
-      : '';
+    (typeof process.env.NCODE_TRASH_POWERSHELL === 'string' &&
+      process.env.NCODE_TRASH_POWERSHELL.trim()) ||
+    (typeof process.env.MAVIS_TRASH_POWERSHELL === 'string' &&
+      process.env.MAVIS_TRASH_POWERSHELL.trim()) ||
+    '';
   const standardPwshExecutables = [
     process.env.ProgramW6432,
     process.env.ProgramFiles,

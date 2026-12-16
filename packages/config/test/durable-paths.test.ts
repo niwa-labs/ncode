@@ -34,21 +34,31 @@ describe("durable root resolution", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it("resolves the unsuffixed root for the default profile", () => {
-    const expected = join(home, DURABLE_ROOT_BASENAME);
+  it("resolves the durable root inside ~/.ncode/profiles/default for the default profile", () => {
+    const expected = join(home, ".ncode", "profiles", "default", DURABLE_ROOT_BASENAME);
     expect(resolveDurableRoot(undefined, home)).toBe(expected);
     expect(resolveDurableRoot(null, home)).toBe(expected);
   });
 
-  it.each(["", "   ", "default"])("maps the absent selector %j to the unsuffixed root", (profile) => {
-    expect(resolveDurableRoot(profile, home)).toBe(join(home, DURABLE_ROOT_BASENAME));
+  it.each(["", "   ", "default"])("maps the absent selector %j to the default profile durable root", (profile) => {
+    expect(resolveDurableRoot(profile, home)).toBe(
+      join(home, ".ncode", "profiles", "default", DURABLE_ROOT_BASENAME),
+    );
   });
 
-  it("suffixes a named profile", () => {
-    expect(resolveDurableRoot("work", home)).toBe(join(home, `${DURABLE_ROOT_BASENAME}-work`));
+  it("isolates a named profile under ~/.ncode/profiles/<name>/durable", () => {
+    expect(resolveDurableRoot("work", home)).toBe(
+      join(home, ".ncode", "profiles", "work", DURABLE_ROOT_BASENAME),
+    );
   });
 
-  // The profile name becomes a directory segment under $HOME, so the same
+  it("honors NCODE_HOME when resolving durable roots", () => {
+    expect(resolveDurableRoot("work", home, { NCODE_HOME: join(home, "custom-ncode") })).toBe(
+      join(home, "custom-ncode", "profiles", "work", DURABLE_ROOT_BASENAME),
+    );
+  });
+
+  // The profile name becomes a directory segment under $NCODE_HOME/profiles, so the same
   // allowlist as the auth profile applies: an unusable name must be refused,
   // not sanitised into some other directory.
   it.each(["../evil", "a/b", "-lead"])("refuses the profile name %j", (profile) => {
@@ -56,7 +66,7 @@ describe("durable root resolution", () => {
   });
 
   it("keeps the durable root separate from the legacy data directory", () => {
-    expect(DURABLE_ROOT_BASENAME).toBe(".ncode-durable");
+    expect(DURABLE_ROOT_BASENAME).toBe("durable");
     expect(LEGACY_ROOT).toBe(join(os.homedir(), ".minimax"));
   });
 });
@@ -221,14 +231,16 @@ describe("profileOfDataDir (dataDir → profile inference)", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it("reads the default profile off the unsuffixed data directory", () => {
-    fs.mkdirSync(join(home, ".minimax"), { recursive: true });
-    expect(profileOfDataDir(home, join(home, ".minimax"))).toEqual({ kind: "default" });
+  it("reads the default profile off ~/.ncode/profiles/default", () => {
+    const defaultDir = join(home, ".ncode", "profiles", "default");
+    fs.mkdirSync(defaultDir, { recursive: true });
+    expect(profileOfDataDir(home, defaultDir)).toEqual({ kind: "default" });
   });
 
   it("names the profile whose primary data directory the path is", () => {
-    fs.mkdirSync(join(home, ".minimax-cedar"), { recursive: true });
-    expect(profileOfDataDir(home, join(home, ".minimax-cedar"))).toEqual({
+    const cedarDir = join(home, ".ncode", "profiles", "cedar");
+    fs.mkdirSync(cedarDir, { recursive: true });
+    expect(profileOfDataDir(home, cedarDir)).toEqual({
       kind: "profile",
       profile: "cedar",
     });
@@ -239,8 +251,10 @@ describe("profileOfDataDir (dataDir → profile inference)", () => {
   it("infers the profile through a symlink onto the profile directory", () => {
     const real = join(home, "real-cedar-data");
     fs.mkdirSync(real, { recursive: true });
-    fs.symlinkSync(real, join(home, ".minimax-cedar"));
-    const viaLink = profileOfDataDir(home, join(home, ".minimax-cedar"));
+    fs.mkdirSync(join(home, ".ncode", "profiles"), { recursive: true });
+    const profileLink = join(home, ".ncode", "profiles", "cedar");
+    fs.symlinkSync(real, profileLink);
+    const viaLink = profileOfDataDir(home, profileLink);
     expect(viaLink).toEqual({ kind: "profile", profile: "cedar" });
     expect(profileOfDataDir(home, real)).toEqual(viaLink);
   });
@@ -248,26 +262,29 @@ describe("profileOfDataDir (dataDir → profile inference)", () => {
   // A profile directory that does not exist yet must infer the same way the
   // daemon's realpath fallback will pin it once created (first-run case).
   it("infers a profile whose directory does not exist yet", () => {
-    expect(profileOfDataDir(home, join(home, ".minimax-work"))).toEqual({
+    expect(profileOfDataDir(home, join(home, ".ncode", "profiles", "work"))).toEqual({
       kind: "profile",
       profile: "work",
     });
   });
 
-  it("reports a genuinely foreign directory", () => {
+  it("reports a genuinely foreign directory (including legacy ~/.minimax)", () => {
     const foreign = join(home, "projects", "project-data");
     fs.mkdirSync(foreign, { recursive: true });
+    fs.mkdirSync(join(home, ".minimax"), { recursive: true });
     expect(profileOfDataDir(home, foreign)).toEqual({ kind: "foreign" });
+    expect(profileOfDataDir(home, join(home, ".minimax"))).toEqual({ kind: "foreign" });
     expect(profileOfDataDir(home, home)).toEqual({ kind: "foreign" });
   });
 
-  // A suffix outside the profile-name allowlist is not a profile directory:
+  // A segment outside the profile-name allowlist is not a profile directory:
   // guessing would redirect the control plane at an unvalidated name.
-  it("reports foreign for suffixes that are not valid profile names", () => {
-    fs.mkdirSync(join(home, ".minimax-"), { recursive: true });
-    expect(profileOfDataDir(home, join(home, ".minimax-"))).toEqual({ kind: "foreign" });
-    fs.mkdirSync(join(home, ".minimax--bad"), { recursive: true });
-    expect(profileOfDataDir(home, join(home, ".minimax--bad"))).toEqual({ kind: "foreign" });
+  it("reports foreign for profile segments that are not valid profile names", () => {
+    const profilesDir = join(home, ".ncode", "profiles");
+    fs.mkdirSync(join(profilesDir, "-bad"), { recursive: true });
+    expect(profileOfDataDir(home, join(profilesDir, "-bad"))).toEqual({ kind: "foreign" });
+    fs.mkdirSync(join(profilesDir, ".hidden"), { recursive: true });
+    expect(profileOfDataDir(home, join(profilesDir, ".hidden"))).toEqual({ kind: "foreign" });
   });
 });
 
@@ -286,18 +303,20 @@ describe("resolveDaemonControlRoot (profile inference from the dataDir)", () => 
   // directory keeps that profile's plain durable root — no dd-<hash> daemon
   // can appear for a profile directory anymore.
   it("keeps the plain root of the profile inferred from the dataDir", () => {
-    fs.mkdirSync(join(home, ".minimax-cedar"), { recursive: true });
-    expect(resolveDaemonControlRoot({ dataDir: join(home, ".minimax-cedar"), homeDir: home })).toBe(
+    const cedarDir = join(home, ".ncode", "profiles", "cedar");
+    fs.mkdirSync(cedarDir, { recursive: true });
+    expect(resolveDaemonControlRoot({ dataDir: cedarDir, homeDir: home })).toBe(
       resolveDurableRoot("cedar", home),
     );
-    expect(resolveDaemonControlRoot({ dataDir: join(home, ".minimax-cedar"), homeDir: home })).toBe(
-      join(home, `${DURABLE_ROOT_BASENAME}-cedar`),
+    expect(resolveDaemonControlRoot({ dataDir: cedarDir, homeDir: home })).toBe(
+      join(cedarDir, DURABLE_ROOT_BASENAME),
     );
   });
 
-  it("keeps the unsuffixed root for the default profile's dataDir", () => {
-    fs.mkdirSync(join(home, ".minimax"), { recursive: true });
-    expect(resolveDaemonControlRoot({ dataDir: join(home, ".minimax"), homeDir: home })).toBe(
+  it("keeps the default profile durable root for the default profile's dataDir", () => {
+    const defaultDir = join(home, ".ncode", "profiles", "default");
+    fs.mkdirSync(defaultDir, { recursive: true });
+    expect(resolveDaemonControlRoot({ dataDir: defaultDir, homeDir: home })).toBe(
       resolveDurableRoot(null, home),
     );
   });
@@ -305,30 +324,34 @@ describe("resolveDaemonControlRoot (profile inference from the dataDir)", () => 
   it("resolves a symlinked spelling of the profile directory to the same root", () => {
     const real = join(home, "real-cedar-data");
     fs.mkdirSync(real, { recursive: true });
-    fs.symlinkSync(real, join(home, ".minimax-cedar"));
-    expect(resolveDaemonControlRoot({ dataDir: join(home, ".minimax-cedar"), homeDir: home })).toBe(
+    fs.mkdirSync(join(home, ".ncode", "profiles"), { recursive: true });
+    const cedarLink = join(home, ".ncode", "profiles", "cedar");
+    fs.symlinkSync(real, cedarLink);
+    expect(resolveDaemonControlRoot({ dataDir: cedarLink, homeDir: home })).toBe(
       resolveDurableRoot("cedar", home),
     );
   });
 
   it("infers a not-yet-created profile directory to its plain root", () => {
-    expect(resolveDaemonControlRoot({ dataDir: join(home, ".minimax-work"), homeDir: home })).toBe(
+    const workDir = join(home, ".ncode", "profiles", "work");
+    expect(resolveDaemonControlRoot({ dataDir: workDir, homeDir: home })).toBe(
       resolveDurableRoot("work", home),
     );
-    expect(fs.existsSync(join(home, ".minimax-work"))).toBe(false);
+    expect(fs.existsSync(workDir)).toBe(false);
   });
 
-  it("keeps dd-<hash> for a genuinely foreign dataDir", () => {
+  it("keeps dd-<hash> under ~/.ncode/durable for a genuinely foreign dataDir", () => {
     const foreign = fs.mkdtempSync(join(home, "project-data-"));
     const controlRoot = resolveDaemonControlRoot({ dataDir: foreign, homeDir: home });
-    expect(controlRoot.startsWith(join(resolveDurableRoot(null, home), "dd-"))).toBe(true);
+    expect(controlRoot.startsWith(join(home, ".ncode", "durable", "dd-"))).toBe(true);
   });
 
   it("an explicit profile still wins its own root, and a foreign dataDir under it stays dd-<hash>", () => {
-    fs.mkdirSync(join(home, ".minimax-cedar"), { recursive: true });
+    const cedarDir = join(home, ".ncode", "profiles", "cedar");
+    fs.mkdirSync(cedarDir, { recursive: true });
     const foreign = fs.mkdtempSync(join(home, "project-data-"));
     expect(
-      resolveDaemonControlRoot({ profile: "cedar", dataDir: join(home, ".minimax-cedar"), homeDir: home }),
+      resolveDaemonControlRoot({ profile: "cedar", dataDir: cedarDir, homeDir: home }),
     ).toBe(resolveDurableRoot("cedar", home));
     expect(
       resolveDaemonControlRoot({ profile: "cedar", dataDir: foreign, homeDir: home }),

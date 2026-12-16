@@ -1414,10 +1414,16 @@ function resolveDefaultBrowserProvider(
   const configured = config?.beta?.browserUseTooling;
   if (configured === false) return undefined;
   const chromePath =
-    process.env.MCODE_CHROME_PATH?.trim() || config?.browser?.chromePath?.trim();
+    process.env.NCODE_CHROME_PATH?.trim() ||
+    process.env.MCODE_CHROME_PATH?.trim() ||
+    config?.browser?.chromePath?.trim();
   const useSwiftShader =
-    process.env.MCODE_BROWSER_USE_SWIFTSHADER?.trim().toLowerCase() === "true";
-  const headlessEnv = process.env.MCODE_BROWSER_HEADLESS?.trim().toLowerCase();
+    (process.env.NCODE_BROWSER_USE_SWIFTSHADER ?? process.env.MCODE_BROWSER_USE_SWIFTSHADER)
+      ?.trim()
+      .toLowerCase() === "true";
+  const headlessEnv = (process.env.NCODE_BROWSER_HEADLESS ?? process.env.MCODE_BROWSER_HEADLESS)
+    ?.trim()
+    .toLowerCase();
   const headless =
     headlessEnv === "true" || headlessEnv === "false"
       ? headlessEnv === "true"

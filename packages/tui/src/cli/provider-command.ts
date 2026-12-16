@@ -54,8 +54,12 @@ export async function runMcodeProviderCommand(
       return formatSnapshot(await context.application.snapshot(), Boolean(request.json));
     }
     if (request.action === 'add') {
-      const envName = request.apiKeyEnv?.trim() || 'MCODE_PROVIDER_API_KEY';
-      const apiKey = (options.environment ?? process.env)[envName]?.trim();
+      const env = options.environment ?? process.env;
+      const explicitEnvName = request.apiKeyEnv?.trim();
+      const envName = explicitEnvName || 'NCODE_PROVIDER_API_KEY';
+      const apiKey = explicitEnvName
+        ? env[explicitEnvName]?.trim()
+        : env.NCODE_PROVIDER_API_KEY?.trim() || env.MCODE_PROVIDER_API_KEY?.trim();
       if (!apiKey) {
         throw new Error(
           `Provider API key is missing. Set ${envName} or pass --api-key-env <name>.`,
@@ -139,8 +143,12 @@ export async function runMcodeProviderCommand(
           });
     }
     if (request.action === 'set-minimax-key') {
-      const envName = request.apiKeyEnv?.trim() || 'MCODE_PROVIDER_API_KEY';
-      const apiKey = (options.environment ?? process.env)[envName]?.trim();
+      const env = options.environment ?? process.env;
+      const explicitEnvName = request.apiKeyEnv?.trim();
+      const envName = explicitEnvName || 'NCODE_PROVIDER_API_KEY';
+      const apiKey = explicitEnvName
+        ? env[explicitEnvName]?.trim()
+        : env.NCODE_PROVIDER_API_KEY?.trim() || env.MCODE_PROVIDER_API_KEY?.trim();
       if (!apiKey) {
         throw new Error(`MiniMax API key is missing. Set ${envName} or pass --api-key-env <name>.`);
       }

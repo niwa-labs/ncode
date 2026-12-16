@@ -66,15 +66,19 @@ export async function mcodedDaemonEntry(
 	// so the v2 handshake rejected with ENV_MISMATCH and `stop` could not
 	// reach the daemon. Pin the same identity here: inherit explicit env,
 	// fall back to the profile preference (tui/cli/environment.ts parity).
-	if (env['MAVIS_REGION'] === undefined || env['MAVIS_BUILD_ENV'] === undefined) {
+	const hasRegion = Boolean(env['NCODE_REGION']?.trim() || env['MAVIS_REGION']?.trim());
+	const hasBuildEnv = Boolean(env['NCODE_BUILD_ENV']?.trim() || env['MAVIS_BUILD_ENV']?.trim());
+	if (!hasRegion || !hasBuildEnv) {
 		try {
 			// Lazy import: the config surface is not on the daemon's hot path.
 			const { readProfileStartupEnvironment } = await import('./startup-env.js');
 			const startup = readProfileStartupEnvironment(env, homeDir);
-			if (env['MAVIS_REGION'] === undefined && startup.region !== undefined) {
+			if (!hasRegion && startup.region !== undefined) {
+				env['NCODE_REGION'] = startup.region;
 				env['MAVIS_REGION'] = startup.region;
 			}
-			if (env['MAVIS_BUILD_ENV'] === undefined && startup.buildEnv !== undefined) {
+			if (!hasBuildEnv && startup.buildEnv !== undefined) {
+				env['NCODE_BUILD_ENV'] = startup.buildEnv;
 				env['MAVIS_BUILD_ENV'] = startup.buildEnv;
 			}
 		} catch {

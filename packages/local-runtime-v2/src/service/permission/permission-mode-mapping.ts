@@ -65,7 +65,10 @@ const EXPOSED_PERMISSION_MODE_VALUES = new Set(['default', 'auto', 'bypassPermis
 export type PermissionModeOptionLocale = 'zhHans' | 'en';
 
 function resolvePermissionModeOptionLocale(): PermissionModeOptionLocale {
-  const fromDesktop = process.env.NEXT_PUBLIC_LOCALE || process.env.MAVIS_ELECTRON_LOCALE;
+  const fromDesktop =
+    process.env.NEXT_PUBLIC_LOCALE ||
+    process.env.NCODE_ELECTRON_LOCALE ||
+    process.env.MAVIS_ELECTRON_LOCALE;
   return normalizePermissionModeOptionLocale(
     fromDesktop || Intl.DateTimeFormat().resolvedOptions().locale || process.env.LANG,
   );

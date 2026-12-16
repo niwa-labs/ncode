@@ -40,7 +40,7 @@ export function readSessionToolEnv(sessionId: string): SessionToolEnvSnapshot | 
 	return provider?.(sessionId);
 }
 
-const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['MCODE_', 'MINIMAX_'] as const;
+const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['NCODE_', 'NCODED_', 'MCODE_', 'MCODED_', 'MINIMAX_'] as const;
 
 /**
  * Overlay a session's attach snapshot onto a bash spawn context BEFORE the env

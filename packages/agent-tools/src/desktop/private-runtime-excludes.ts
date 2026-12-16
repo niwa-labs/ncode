@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  LEGACY_MINIMAX_DIR_BASENAME,
+  resolveNcodeHome,
+} from '@mavis/shared/ncode-paths';
+
 export interface PrivateRuntimeExcludeOptions {
   /** Override case-insensitivity detection (used by unit tests). */
   caseInsensitive?: boolean;
@@ -39,8 +44,9 @@ export function readContextPrivateRuntimeRoots(ctx: unknown): readonly string[] 
  */
 export function resolvePrivateRuntimeRoots(
   privateRuntimeRoots?: readonly string[],
-  homeDir: string = os.homedir(),
+  homeDir?: string,
 ): string[] {
+  const effectiveHome = homeDir ?? os.homedir();
   const candidates: string[] = [];
   if (privateRuntimeRoots && privateRuntimeRoots.length > 0) {
     for (const root of privateRuntimeRoots) {
@@ -48,16 +54,18 @@ export function resolvePrivateRuntimeRoots(
       if (trimmed) candidates.push(path.resolve(trimmed));
     }
   } else {
-    for (const envRoot of [process.env.MINIMAX_DATA_DIR, process.env.MAVIS_DATA_DIR]) {
+    for (const envRoot of [
+      process.env.NCODE_DATA_DIR,
+      process.env.MINIMAX_DATA_DIR,
+      process.env.MAVIS_DATA_DIR,
+    ]) {
       const trimmed = envRoot?.trim();
       if (trimmed) candidates.push(path.resolve(trimmed));
     }
-    if (homeDir) {
-      candidates.push(path.resolve(homeDir, '.ncode'));
-    }
   }
-  if (homeDir) {
-    candidates.push(path.resolve(homeDir, '.minimax'));
+  if (effectiveHome) {
+    candidates.push(resolveNcodeHome(homeDir));
+    candidates.push(path.resolve(effectiveHome, LEGACY_MINIMAX_DIR_BASENAME));
   }
   return Array.from(new Set(candidates));
 }

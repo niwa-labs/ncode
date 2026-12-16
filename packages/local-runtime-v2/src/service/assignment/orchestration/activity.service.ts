@@ -21,17 +21,23 @@ const HUNG_WORK_LIMIT_MS = 60 * 60_000;
  * task still running, is work however long it stays quiet, and nothing closes.
  */
 function hungWorkCloseEnabled(): boolean {
-  return process.env.MCODE_ASSIGNMENT_HUNG_WORK_CLOSE === '1';
+  return (
+    (process.env.NCODE_ASSIGNMENT_HUNG_WORK_CLOSE ??
+      process.env.MCODE_ASSIGNMENT_HUNG_WORK_CLOSE) === '1'
+  );
 }
 
 /**
  * The bound a quiet round's own work is measured against, from
- * `MCODE_ASSIGNMENT_HUNG_WORK_LIMIT_MS` in milliseconds. `undefined` while the close is
- * off, so no caller can apply a bound by accident.
+ * `NCODE_ASSIGNMENT_HUNG_WORK_LIMIT_MS` (or `MCODE_ASSIGNMENT_HUNG_WORK_LIMIT_MS`) in milliseconds.
+ * `undefined` while the close is off, so no caller can apply a bound by accident.
  */
 function hungWorkLimitMs(): number | undefined {
   if (!hungWorkCloseEnabled()) return undefined;
-  const parsed = Number(process.env.MCODE_ASSIGNMENT_HUNG_WORK_LIMIT_MS);
+  const parsed = Number(
+    process.env.NCODE_ASSIGNMENT_HUNG_WORK_LIMIT_MS ??
+      process.env.MCODE_ASSIGNMENT_HUNG_WORK_LIMIT_MS,
+  );
   return Number.isFinite(parsed) && parsed > 0 ? parsed : HUNG_WORK_LIMIT_MS;
 }
 

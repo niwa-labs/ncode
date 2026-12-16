@@ -1378,11 +1378,19 @@ export function resolveLocalMcpDisclosureOptions(
   const serverDisclosure =
     raw?.servers && Object.keys(raw.servers).length > 0 ? { ...raw.servers } : undefined;
   const perServerMaxInlineTools =
-    parseFiniteNumber(env.MAVIS_MCP_TOOL_SEARCH_PER_SERVER_MAX_INLINE) ??
+    parseFiniteNumber(
+      env.NCODE_MCP_TOOL_SEARCH_PER_SERVER_MAX_INLINE ??
+        env.MAVIS_MCP_TOOL_SEARCH_PER_SERVER_MAX_INLINE,
+    ) ??
     raw?.perServerMaxInlineTools ??
     DEFAULT_PER_SERVER_MAX_INLINE_TOOLS;
   const deferExternalToolsOnly =
-    parseBooleanFlag(env.MAVIS_MCP_TOOL_SEARCH_DEFER_EXTERNAL_TOOLS_ONLY ?? env.MCODE_DEFER_MCP) ??
+    parseBooleanFlag(
+      env.NCODE_MCP_TOOL_SEARCH_DEFER_EXTERNAL_TOOLS_ONLY ??
+        env.NCODE_DEFER_MCP ??
+        env.MAVIS_MCP_TOOL_SEARCH_DEFER_EXTERNAL_TOOLS_ONLY ??
+        env.MCODE_DEFER_MCP,
+    ) ??
     raw?.deferExternalToolsOnly ??
     false;
   return {

@@ -52,10 +52,16 @@ export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 77;
 /** Window-agnostic fallback blocking percent (matches the `<= 400K` anchor). */
 export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 92;
 
-/** Env knob: the background (non-blocking) trigger, percent of the window. */
+/** Primary env knob: the background (non-blocking) trigger, percent of the window. */
+export const NCODE_COMPACTION_BG_THRESHOLD_ENV = 'NCODE_COMPACTION_BG_THRESHOLD';
+
+/** Legacy env knob: the background (non-blocking) trigger, percent of the window. */
 export const COMPACTION_BG_THRESHOLD_ENV = 'MCODE_COMPACTION_BG_THRESHOLD';
 
-/** Env knob: the blocking trigger, percent of the window. */
+/** Primary env knob: the blocking trigger, percent of the window. */
+export const NCODE_COMPACTION_BLOCKING_THRESHOLD_ENV = 'NCODE_COMPACTION_BLOCKING_THRESHOLD';
+
+/** Legacy env knob: the blocking trigger, percent of the window. */
 export const COMPACTION_BLOCKING_THRESHOLD_ENV = 'MCODE_COMPACTION_BLOCKING_THRESHOLD';
 
 export interface CompactionThresholdRatios {
@@ -114,7 +120,9 @@ export function resolveCompactionBackgroundThresholdRatio(
   env: Readonly<Record<string, string | undefined>> = process.env,
   contextWindowTokens?: number,
 ): number {
-  const explicit = parseExplicitThresholdRatio(COMPACTION_BG_THRESHOLD_ENV, env);
+  const explicit =
+    parseExplicitThresholdRatio(NCODE_COMPACTION_BG_THRESHOLD_ENV, env) ??
+    parseExplicitThresholdRatio(COMPACTION_BG_THRESHOLD_ENV, env);
   if (explicit !== undefined) return explicit;
   return resolveDefaultCompactionThresholds(contextWindowTokens).backgroundThresholdRatio;
 }
@@ -129,7 +137,9 @@ export function resolveCompactionBlockingThresholdRatio(
   env: Readonly<Record<string, string | undefined>> = process.env,
   contextWindowTokens?: number,
 ): number {
-  const explicit = parseExplicitThresholdRatio(COMPACTION_BLOCKING_THRESHOLD_ENV, env);
+  const explicit =
+    parseExplicitThresholdRatio(NCODE_COMPACTION_BLOCKING_THRESHOLD_ENV, env) ??
+    parseExplicitThresholdRatio(COMPACTION_BLOCKING_THRESHOLD_ENV, env);
   if (explicit !== undefined) return explicit;
   return resolveDefaultCompactionThresholds(contextWindowTokens).blockingThresholdRatio;
 }

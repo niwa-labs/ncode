@@ -49,8 +49,8 @@ Inspect it with `ncode daemon status`, or stop it with `ncode daemon stop`.
 Use the same `--profile` as the client. A normal stop refuses to interrupt
 active work.
 
-Use `MCODE_SERVER_MODE=off` for an in-process session. For JSONL compatibility,
-set `MCODE_HISTORY_PROVIDER=jsonl` in the runtime environment. Stop a running
+Use `NCODE_SERVER_MODE=off` (or legacy `MCODE_SERVER_MODE=off`) for an in-process session. For JSONL compatibility,
+set `NCODE_HISTORY_PROVIDER=jsonl` (or legacy `MCODE_HISTORY_PROVIDER=jsonl`) in the runtime environment. Stop a running
 daemon before changing its history backend.
 [Architecture](architecture.md) describes the storage and routing choices.
 
@@ -58,47 +58,48 @@ daemon before changing its history backend.
 
 Run `/login` in the TUI or `pnpm ncode login`, choosing the region for your account. Token Plan requires an account and available credits. See the root README for BYOK configuration and testing.
 
-Source builds and the published npm CLI use the same default user data directory:
+Ncode keeps all of its user data under its own root directory (`NCODE_HOME`, defaulting to `~/.ncode`), separate from upstream MiniMax Code (`~/.minimax`):
 
 | CLI artifact | Default user data directory |
 | --- | --- |
-| Published npm `@minimax-ai/code@0.6.9` | `~/.minimax` |
-| Build from this repository | `~/.minimax` |
+| Ncode (`@niwa-labs/ncode` / build from this repository) | `~/.ncode/profiles/default` |
+| Named Ncode profile (`--profile <name>`) | `~/.ncode/profiles/<name>` |
+| Upstream MiniMax Code (`@minimax-ai/code`) | `~/.minimax` |
 
-The npm 0.6.9 default was checked against the [public registry artifact](https://registry.npmjs.org/@minimax-ai/code/0.6.9) on 2026-10-13, with its SHA-512 integrity verified. This applies to that published version, including local npm dependencies; do not infer the default of another release from its version label alone. A selected profile uses `~/.minimax-<profile>`. The source default is defined in [`data-dir.ts`](../packages/tui/src/runtime/data-dir.ts). Login state, provider configuration such as `config.yaml`, caches, and sessions belong to the selected data directory.
+Each profile owns its own disjoint directory under `$NCODE_HOME/profiles/` (including its `durable/` state and daemon control plane), so profiles share nothing and can be sandboxed independently. The default resolution is defined in [`ncode-paths.ts`](../packages/shared/src/ncode-paths.ts) and [`data-dir.ts`](../packages/tui/src/runtime/data-dir.ts). Login state, provider configuration such as `config.yaml`, caches, durable state, and sessions all live inside the selected profile directory.
 
-Both accept a non-empty `MINIMAX_DATA_DIR`, falling back to a non-empty `MAVIS_DATA_DIR`, before the default. The [macOS / Linux / WSL installer](https://filecdn.minimax.chat/public/install.sh) installs the npm package under `~/.minimax-code` by default (`MCODE_INSTALL_DIR` changes the installation location). It does not set either data-directory override. Installation files and user data are separate concerns, even when their directories have the same name.
+Ncode accepts `NCODE_HOME` to relocate the `~/.ncode` root, and accepts an explicit non-empty `NCODE_DATA_DIR` (falling back to legacy `MINIMAX_DATA_DIR` and `MAVIS_DATA_DIR`) to point directly at a single data directory. All `NCODE_*` environment variables retain backward-compatible fallback support for their legacy `MINIMAX_*`, `MCODE_*`, `MCODED_*`, and `MAVIS_*` counterparts.
 
-Earlier source builds used `~/.minimax-code` for user data. The new default does not move or merge that data. To keep using an existing source-build data directory, explicitly set `MINIMAX_DATA_DIR` to its path.
+Ncode never migrates, symlinks, or writes into legacy `~/.minimax*` or `~/.mavis*` directories. To keep using an older data directory explicitly, pass `NCODE_DATA_DIR` (or `MINIMAX_DATA_DIR`).
 
 To locate data safely:
 
-1. Identify the launcher you actually use with `command -v ncode` (POSIX) or `Get-Command ncode -All` (PowerShell), and run that launcher's `--version`. For a local npm dependency, use `node_modules/.bin/ncode --version`; a global npm listing does not identify it. A source build may report the same version as the npm release.
-2. Check whether either data-directory override is set in that launcher's environment. Otherwise use the artifact-specific default above. Inspect directory and file names/permissions locally, without printing `config.yaml`, authentication files, or session contents. For builds from this repository, `mcode telemetry status` also reports the selected `configFile` path without printing credentials; npm 0.6.9 does not provide that command.
-3. If both directories exist, their presence alone does not identify the active one. Keep both protected, and include the launcher, version, installation method, and whether overrides are set when requesting help. Redact personal path components; do not attach configuration or authentication files. Changing an override does not migrate existing data, so do not move or delete either directory merely to match these docs.
+1. Identify the launcher you actually use with `command -v ncode` (POSIX) or `Get-Command ncode -All` (PowerShell), and run that launcher's `--version`. For a local npm dependency, use `node_modules/.bin/ncode --version`; a global npm listing does not identify it.
+2. Run `ncode profile current` (or `ncode telemetry status`) to print the resolved profile name and data directory without printing credentials.
+3. Keep profile directories protected, and redact personal path components before sharing diagnostics; do not attach configuration or authentication files. Changing an override does not migrate existing data.
 
-For tests, explicitly set `MINIMAX_DATA_DIR` to a temporary directory to keep normal sessions separate. Use `$env:MINIMAX_DATA_DIR = 'C:\path\to\test-profile'` in PowerShell or `export MINIMAX_DATA_DIR=/path/to/test-profile` in a POSIX shell.
+For tests, explicitly set `NCODE_HOME` (for a full isolated profile tree) or `NCODE_DATA_DIR` (for a single profile directory) to a temporary directory to keep normal sessions separate. Use `$env:NCODE_DATA_DIR = 'C:\path\to\test-profile'` in PowerShell or `export NCODE_DATA_DIR=/path/to/test-profile` in a POSIX shell.
 
 ### Profiles
 
-A named profile selects an entire data directory, and with it a separate account. With no selector, the `default` profile uses the unsuffixed `~/.minimax`; `--profile work` uses `~/.minimax-work`. This is how a personal token plan and a work token plan can both stay signed in without sharing anything.
+A named profile selects an entire disjoint data directory under `~/.ncode/profiles/`, and with it a separate account. With no selector, the `default` profile uses `~/.ncode/profiles/default`; `--profile work` uses `~/.ncode/profiles/work`. This lets a personal token plan and a work token plan both stay signed in and sandboxed without sharing anything.
 
 Two selectors choose a profile, in priority order:
 
 1. `--profile <name>`, accepted on the root command and on every subcommand. Both `--profile work` and `--profile=work` are accepted, so `ncode --profile work exec` and `ncode login --profile work` select the same profile.
-2. `MINIMAX_PROFILE=<name>`, which selects a profile for a whole process tree. The flag wins when both are set.
+2. `NCODE_PROFILE=<name>` (falling back to legacy `MINIMAX_PROFILE=<name>`), which selects a profile for a whole process tree. The flag wins when both are set.
 
-Like `MINIMAX_DATA_DIR`, `MINIMAX_PROFILE` is stripped from child-process environments at the daemon and agent boundary: each runtime is told its own identity instead of inheriting one. A `mcode` started from a shell inside a profile session therefore starts on the `default` profile rather than silently joining the parent's credentials. Pass `--profile` for such a nested invocation instead of exporting the variable.
+Like `NCODE_DATA_DIR`, `NCODE_PROFILE` (and legacy `MINIMAX_DATA_DIR` / `MINIMAX_PROFILE`) is stripped from child-process environments at the daemon and agent boundary: each runtime is told its own identity instead of inheriting one. `NCODE_HOME` is preserved so isolated test roots continue to work across subprocesses. An `ncode` started from a shell inside a profile session therefore starts on the `default` profile rather than silently joining the parent's credentials. Pass `--profile` for such a nested invocation instead of exporting the variable.
 
-A profile owns its whole directory, so two profiles share nothing: OAuth tokens, sessions, `config.yaml` (models and providers), MCP configuration, plugins, skills, and cron or background tasks. Selecting a different profile does not migrate, copy, or merge data; the earlier directory stays exactly where it was. Signing in restarts MCode and keeps the same profile. The `--profile` flag and the `ncode profile` command are available in builds from this repository.
+A profile owns its whole directory, so two profiles share nothing: OAuth tokens, sessions, durable state, `config.yaml` (models and providers), MCP configuration, plugins, skills, and cron or background tasks. Selecting a different profile does not migrate, copy, or merge data; the earlier directory stays exactly where it was. Signing in restarts Ncode and keeps the same profile.
 
-One exception applies to a source build run directly with `pnpm` or from the npm package rather than the installed CLI: the first run against a new profile seeds its `config.yaml` from the default profile's file, including any BYOK API key stored there. That is the same behaviour a derived worktree data directory already had. Edit or delete the new profile's `config.yaml` if it should not carry those settings, and check it before using that profile for a different organisation's work. The installed CLI does not do this; it writes its own defaults.
+One exception applies to a source build run directly with `pnpm` or from the npm package rather than an installed CLI: the first run against a new profile seeds its `config.yaml` from the default profile's file, including any BYOK API key stored there. Edit or delete the new profile's `config.yaml` if it should not carry those settings, and check it before using that profile for a different organisation's work.
 
-Names are validated, never sanitised, because the name becomes a directory segment under `$HOME` and an unchecked value could resolve outside the home directory. A name is 1-64 characters, must start and end with a letter or number, and may otherwise contain only letters, numbers, dots, underscores, and hyphens. `.`, `..`, names containing `/` or whitespace, and names longer than 64 characters are refused with an error and exit code 1. See [`auth-profile.ts`](../packages/config/src/auth-profile.ts) for the allowlist.
+Names are validated, never sanitised, because the name becomes a directory segment under `$NCODE_HOME/profiles` and an unchecked value could resolve outside it. A name is 1-64 characters, must start and end with a letter or number, and may otherwise contain only letters, numbers, dots, underscores, and hyphens. `.`, `..`, names containing `/` or whitespace, and names longer than 64 characters are refused with an error and exit code 1. See [`auth-profile.ts`](../packages/config/src/auth-profile.ts) for the allowlist.
 
-`default` is reserved. `--profile default` is the same as omitting the flag, so it selects the default profile rather than creating a second account in `~/.minimax-default`.
+`default` is reserved. `--profile default` is the same as omitting the flag, so it selects `~/.ncode/profiles/default`.
 
-Selection is resolved once per process, in this order: `--profile`, then `MINIMAX_PROFILE`, then git-branch auto-detection in the `mavis` and `agent-archon` source trees. The flag wins over the environment, and when `--profile` is given more than once the last one wins. Anything after `--` is prompt text and is not read as a profile.
+Selection is resolved once per process, in this order: `--profile`, then `NCODE_PROFILE` (or legacy `MINIMAX_PROFILE`), then git-branch auto-detection in the `mavis` and `agent-archon` source trees. The flag wins over the environment, and when `--profile` is given more than once the last one wins. Anything after `--` is prompt text and is not read as a profile.
 
 Data directories on macOS and Windows are case-insensitive, so `--profile Work` and `--profile work` select the same account. `ncode profile list` shows such a case variant only once.
 
@@ -109,11 +110,11 @@ Manage profiles with `ncode profile`:
 | `ncode profile list` | Tab-separated rows of name, sign-in status, and data directory. `*` marks the active profile, `(default)` labels the default one, and status is one of `signed in`, `signed out`, `authorization pending`, or `not created`. |
 | `ncode profile list --json` | The same profiles as an array of `name`, `dataDir`, `exists`, `authenticated`, and `pendingAuthorization`. |
 | `ncode profile current` | Prints `Current profile: <name>` and `Data directory: <path>`. |
-| `ncode profile remove <name> --yes` | Deletes that profile's data directory, and its legacy `~/.mavis-<profile>` compatibility directory when one exists. |
+| `ncode profile remove <name> --yes` | Deletes that profile's directory under `~/.ncode/profiles/<name>`. |
 
 `ncode profile remove` refuses the `default` profile and tells you to delete its directory manually if that is what you want, refuses an invalid name, and refuses to run without `--yes`. It also fails when the named profile has no data directory. A profile directory that is a symlink is unlinked rather than followed, so a link is never walked into. These checks live in [`profile-command.ts`](../packages/tui/src/cli/profile-command.ts).
 
-None of these commands print credentials: listing reports names, statuses, and paths only. To remove profile data without the command, run `ncode profile current` first to confirm the exact path, then delete only that directory. Do not use wildcard deletion across `~/.minimax*`, and do not delete a profile directory to move it elsewhere; profile data is not migrated between directories.
+None of these commands print credentials: listing reports names, statuses, and paths only. To remove profile data without the command, run `ncode profile current` first to confirm the exact path, then delete only that directory. Do not delete a profile directory to move it elsewhere; profile data is not migrated between directories.
 
 ## macOS terminal shortcuts: Ghostty Option+M
 
@@ -194,7 +195,7 @@ Alternatively, merge this entry into `<data-dir>/tui/keybindings.json`, preservi
 }
 ```
 
-For the default profile this is `~/.minimax/tui/keybindings.json`; [profiles and data-directory overrides](#accounts-and-data) change the path. Create the `tui` directory if needed. After editing the file, run `/reload` while idle with no pending interaction or queued message, or restart MCode. This replaces `Alt+M`; use `["alt+m", "ctrl+x"]` as the value to retain both bindings. `/hotkeys` shows the effective binding.
+For the default profile this is `~/.ncode/profiles/default/tui/keybindings.json`; [profiles and data-directory overrides](#accounts-and-data) change the path. Create the `tui` directory if needed. After editing the file, run `/reload` while idle with no pending interaction or queued message, or restart Ncode. This replaces `Alt+M`; use `["alt+m", "ctrl+x"]` as the value to retain both bindings. `/hotkeys` shows the effective binding.
 
 ### Verify the result
 
@@ -246,16 +247,16 @@ After uninstalling, reopen your terminal (fully restart the editor for integrate
 
 ### Delete user data (optional)
 
-Removing the program leaves separately stored user data in place. To also delete local login state, provider configuration, caches, and sessions, first confirm the selected directory using [Accounts and data](#accounts-and-data) and back up anything you need. Other MCode installations can share this directory. For the default `~/.minimax` directory only:
+Removing the program leaves separately stored user data in place. To also delete local login state, provider configuration, caches, and sessions, first confirm the selected directory using [Accounts and data](#accounts-and-data) and back up anything you need. For the default Ncode data directory (`~/.ncode/profiles/default`) only:
 
 ```bash
-# macOS / Linux / WSL — permanently deletes the default user data
-rm -rf -- "$HOME/.minimax"
+# macOS / Linux / WSL — permanently deletes the default Ncode profile data
+rm -rf -- "$HOME/.ncode/profiles/default"
 ```
 
 ```powershell
-# Windows — permanently deletes the default user data
-Remove-Item -LiteralPath "$env:USERPROFILE\.minimax" -Recurse -Force
+# Windows — permanently deletes the default Ncode profile data
+Remove-Item -LiteralPath "$env:USERPROFILE\.ncode\profiles\default" -Recurse -Force
 ```
 
-A profile uses `~/.minimax-<profile>`; `MINIMAX_DATA_DIR` or `MAVIS_DATA_DIR` can select a different location. Remove only the specific directories you intend to discard, without wildcard deletion. Remove any MCode-specific environment variable assignments you added to shell profiles or user environment settings if you no longer need them.
+A named profile uses `~/.ncode/profiles/<profile>`, and all Ncode data lives under `~/.ncode` (or `$NCODE_HOME`); `NCODE_DATA_DIR` (or legacy `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`) can select a different location. Remove only the specific directories you intend to discard, without wildcard deletion. Remove any Ncode-specific environment variable assignments you added to shell profiles or user environment settings if you no longer need them.

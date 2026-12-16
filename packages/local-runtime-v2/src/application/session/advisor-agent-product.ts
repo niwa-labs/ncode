@@ -112,7 +112,12 @@ export function withAdvisorAgentProduct(
           dependencies.consumePendingAdvisorRequest?.(sessionId)
       : undefined;
   const isAdvisorSurfaceEnabled = (sessionId?: string): boolean => {
-    if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
+    if (
+      (process.env.NCODE_LOCAL_RUNTIME_DISABLE_TOOLS ??
+        process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS) === '1'
+    ) {
+      return false;
+    }
     if (noBuiltinToolsFromEnv(process.env)) return false;
     if (sessionId && dependencies.sessionToolPolicy) {
       const policy = dependencies.sessionToolPolicy.get(sessionId);
@@ -217,7 +222,12 @@ export function withAdvisorAgentProduct(
             }
           : {}),
         isEnabled: () => {
-          if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1') return false;
+          if (
+            (process.env.NCODE_LOCAL_RUNTIME_DISABLE_TOOLS ??
+              process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS) === '1'
+          ) {
+            return false;
+          }
           if (noBuiltinToolsFromEnv(process.env)) return false;
           return true;
         },

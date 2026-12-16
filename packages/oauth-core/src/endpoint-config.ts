@@ -2,6 +2,9 @@ import type { AuthBuildEnv, AuthRegion } from './contracts.js';
 
 export type MCodeOAuthEndpointEnvironment = Partial<
   Record<
+    | 'NCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT'
+    | 'NCODE_OAUTH_TOKEN_ENDPOINT'
+    | 'NCODE_OAUTH_REVOCATION_ENDPOINT'
     | 'MCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT'
     | 'MCODE_OAUTH_TOKEN_ENDPOINT'
     | 'MCODE_OAUTH_REVOCATION_ENDPOINT',
@@ -40,11 +43,15 @@ export function resolveMCodeOAuthEndpointConfig(
   environment: MCodeOAuthEndpointEnvironment,
   context: MCodeOAuthEndpointContext,
 ): MCodeOAuthEndpointConfig {
-  const configuredValues = [
-    environment.MCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT,
-    environment.MCODE_OAUTH_TOKEN_ENDPOINT,
-    environment.MCODE_OAUTH_REVOCATION_ENDPOINT,
-  ];
+  const rawDeviceAuthorization =
+    environment.NCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT?.trim() ||
+    environment.MCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT;
+  const rawToken =
+    environment.NCODE_OAUTH_TOKEN_ENDPOINT?.trim() || environment.MCODE_OAUTH_TOKEN_ENDPOINT;
+  const rawRevocation =
+    environment.NCODE_OAUTH_REVOCATION_ENDPOINT?.trim() ||
+    environment.MCODE_OAUTH_REVOCATION_ENDPOINT;
+  const configuredValues = [rawDeviceAuthorization, rawToken, rawRevocation];
   if (configuredValues.every((value) => !value?.trim())) {
     const accountOrigin = ACCOUNT_ORIGINS[context.region][context.buildEnv];
     return {
@@ -55,11 +62,9 @@ export function resolveMCodeOAuthEndpointConfig(
     };
   }
 
-  const deviceAuthorizationEndpoint = readHttpsEndpoint(
-    environment.MCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT,
-  );
-  const tokenEndpoint = readHttpsEndpoint(environment.MCODE_OAUTH_TOKEN_ENDPOINT);
-  const revocationEndpoint = readHttpsEndpoint(environment.MCODE_OAUTH_REVOCATION_ENDPOINT);
+  const deviceAuthorizationEndpoint = readHttpsEndpoint(rawDeviceAuthorization);
+  const tokenEndpoint = readHttpsEndpoint(rawToken);
+  const revocationEndpoint = readHttpsEndpoint(rawRevocation);
   if (!deviceAuthorizationEndpoint || !tokenEndpoint || !revocationEndpoint) {
     throw new TypeError(
       'Shared MCode OAuth requires all three public OAuth endpoints to be configured.',

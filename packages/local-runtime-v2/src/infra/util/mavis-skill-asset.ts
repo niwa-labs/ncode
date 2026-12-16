@@ -50,7 +50,9 @@ export function readBuiltinMavisSkillFile(
 
 function resolveMavisSkillAssetPath(skillName: string, label: string): string {
   const relative = join('mavis', 'skills', skillName, 'SKILL.md');
-  const configured = process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim();
+  const configured =
+    process.env.NCODE_BUILTIN_AGENTS_V2_DIR?.trim() ||
+    process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim();
   const here = dirname(fileURLToPath(import.meta.url));
   const roots = configured
     ? [configured]

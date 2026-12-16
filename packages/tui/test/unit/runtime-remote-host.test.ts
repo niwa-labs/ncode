@@ -241,13 +241,14 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
       '--profile',
       'cedar',
     ]);
+    expect(spawns[0]?.env['NCODE_DATA_DIR']).toBe('/data/w4');
     expect(spawns[0]?.env['MINIMAX_DATA_DIR']).toBe('/data/w4');
-    expect(spawns[0]?.env['MINIMAX_PROFILE']).toBe('cedar');
+    expect(spawns[0]?.env['NCODE_PROFILE']).toBe('cedar');
     // The caller's own env keeps `off`; only the CHILD is pinned to auto.
-    expect(spawns[0]?.env['MCODE_SERVER_MODE']).toBe('auto');
-    // Design 15: the child learns its own stderr — the MCODED_LOG_FILE
+    expect(spawns[0]?.env['NCODE_SERVER_MODE']).toBe('auto');
+    // Design 15: the child learns its own stderr — the NCODED_LOG_FILE
     // declaration the daemon-side copytruncate (М2) keys on.
-    expect(spawns[0]?.env['MCODED_LOG_FILE']).toBe(join(controlRoot, 'logs', 'ncoded.log'));
+    expect(spawns[0]?.env['NCODED_LOG_FILE']).toBe(join(controlRoot, 'logs', 'ncoded.log'));
   });
 
   // Design 15 (ДИЗАЙН 2): the spawn opens the log through `openDaemonLogFd` —
@@ -277,7 +278,7 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     expect(spawns).toHaveLength(1);
     // The declaration names the exact fresh file; the knobs flow to the child
     // too (the daemon re-reads them for its own М2 ceiling).
-    expect(spawns[0]?.env['MCODED_LOG_FILE']).toBe(join(logDir, 'ncoded.log'));
+    expect(spawns[0]?.env['NCODED_LOG_FILE']).toBe(join(logDir, 'ncoded.log'));
     expect(spawns[0]?.env['MCODED_LOG_MAX_BYTES']).toBe('1024');
     // М3: the 4 KiB backlog moved to `.1`; the child's log starts empty.
     expect(readFileSync(join(logDir, 'ncoded.log.1'), 'utf8')).toBe('x'.repeat(4096));
@@ -290,9 +291,10 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
   // for a profile directory).
   it('carries the profile INFERRED from the dataDir in the child argv and env', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'w4-spawn-infer-')));
-    mkdirSync(join(home, '.minimax-cedar'), { recursive: true });
+    const cedarDir = join(home, '.ncode', 'profiles', 'cedar');
+    mkdirSync(cedarDir, { recursive: true });
     const targets = resolveDaemonTargets({
-      dataDir: join(home, '.minimax-cedar'),
+      dataDir: cedarDir,
       homeDir: home,
       env: {},
     });
@@ -323,7 +325,8 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
       '--profile',
       'cedar',
     ]);
-    expect(spawns[0]?.env['MINIMAX_PROFILE']).toBe('cedar');
+    expect(spawns[0]?.env['NCODE_PROFILE']).toBe('cedar');
+    expect(spawns[0]?.env['NCODE_DATA_DIR']).toBe(targets.dataDir);
     expect(spawns[0]?.env['MINIMAX_DATA_DIR']).toBe(targets.dataDir);
   });
 
@@ -336,12 +339,13 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
   // identity out (`--profile default`) and childEnv carries NO selector.
   it('spawns the default identity EXPLICITLY: --profile default and a stripped profile env', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'w4-spawn-default-')));
-    mkdirSync(join(home, '.minimax'), { recursive: true });
+    const defaultDir = join(home, '.ncode', 'profiles', 'default');
+    mkdirSync(defaultDir, { recursive: true });
     // The window's own resolution: `--profile default` under the cedar env
     // is the implicit profile (the flag wins, 'default' normalizes to null).
     const targets = resolveDaemonTargets({
       profile: 'default',
-      dataDir: join(home, '.minimax'),
+      dataDir: defaultDir,
       homeDir: home,
       env: { MINIMAX_PROFILE: 'cedar' },
     });
@@ -374,6 +378,7 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     ]);
     // Neither profile selector leaks into the child env — the public variable
     // and the gated legacy one are both stripped for the implicit identity.
+    expect(spawns[0]?.env['NCODE_PROFILE']).toBeUndefined();
     expect(spawns[0]?.env['MINIMAX_PROFILE']).toBeUndefined();
     expect(spawns[0]?.env['__MAVIS_RUNTIME_PROFILE']).toBeUndefined();
     expect(spawns[0]?.env['MINIMAX_DATA_DIR']).toBe(targets.dataDir);
@@ -421,7 +426,7 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
       'work',
     ]);
     // The resolved name, not the wrapper's env value.
-    expect(spawns[0]?.env['MINIMAX_PROFILE']).toBe('work');
+    expect(spawns[0]?.env['NCODE_PROFILE']).toBe('work');
   });
 
   it('fails fast when the spawned daemon child exits before becoming ready', async () => {

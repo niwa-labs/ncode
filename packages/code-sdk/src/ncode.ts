@@ -37,7 +37,11 @@ export class Ncode {
 
   private childEnv(): Record<string, string | undefined> {
     const env: Record<string, string | undefined> = { ...(this.options.env ?? process.env) };
-    if (this.options.dataDir !== undefined) env.MINIMAX_DATA_DIR = resolve(this.options.dataDir);
+    if (this.options.dataDir !== undefined) {
+      const resolvedDataDir = resolve(this.options.dataDir);
+      env.NCODE_DATA_DIR = resolvedDataDir;
+      env.MINIMAX_DATA_DIR = resolvedDataDir;
+    }
     return env;
   }
 

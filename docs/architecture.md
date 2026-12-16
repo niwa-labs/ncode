@@ -15,7 +15,7 @@ flowchart TD
     pi <--> provider["Configured model provider"]
 ```
 
-Pass `--no-daemon` on `ncode`, `ncode exec`, or `ncode acp` (or set `MCODE_SERVER_MODE=off`) to host the runtime directly inside the current process instead of connecting to the profile daemon. In-process `--no-daemon` runs execute on the exact same durable turn engine, session store, and tool-policy layer while keeping spawned tool processes inside the caller's process tree. On the terminal welcome screen, **Server online** means the terminal is connected to its local daemon. [Daemon commands](installation.md#local-daemon)
+Pass `--no-daemon` on `ncode`, `ncode exec`, or `ncode acp` (or set `NCODE_SERVER_MODE=off` / legacy `MCODE_SERVER_MODE=off`) to host the runtime directly inside the current process instead of connecting to the profile daemon. In-process `--no-daemon` runs execute on the exact same durable turn engine, session store, and tool-policy layer while keeping spawned tool processes inside the caller's process tree. On the terminal welcome screen, **Server online** means the terminal is connected to its local daemon. [Daemon commands](installation.md#local-daemon)
 
 ## What happens to my prompt?
 
@@ -36,7 +36,7 @@ Beyond history and turn recovery, Ncode's ACP control plane exposes live mid-tur
 To control tool visibility per process or per session:
 
 - Run `ncode acp --no-builtin-tools` to disable every built-in tool while exposing configured profile and workspace MCP servers (the same flag is supported on `ncode exec`).
-- Run `ncode acp --no-builtin-tools --session-mcp-only` to expose only the MCP servers the client passes in `session/new` (and re-supplies in `session/load` after a restart; an empty list exposes no tools). Both flags host the runtime in-process (`--no-daemon`); their environment equivalents are `MCODE_NO_BUILTIN_TOOLS=1` and `MCODE_SESSION_MCP_ONLY=1`.
+- Run `ncode acp --no-builtin-tools --session-mcp-only` to expose only the MCP servers the client passes in `session/new` (and re-supplies in `session/load` after a restart; an empty list exposes no tools). Both flags host the runtime in-process (`--no-daemon`); their environment equivalents are `NCODE_NO_BUILTIN_TOOLS=1` and `NCODE_SESSION_MCP_ONLY=1` (with legacy `MCODE_*` fallbacks).
 - To keep an explicit subset of built-in tools for a session, pass `_meta["minimax-code/toolPolicy"]` (for example `{ "allow": ["read", "bash"] }`, or `{ "allow": [] }` for none) with `session/new`. Names outside Ncode's stable tool catalog are rejected before the session is created. The ceiling persists for the life of the session across restarts (`session/load` and `session/resume` accept it again), inherits automatically on session fork, can only narrow over time, restricts MCP access to client-supplied session servers, and blocks disallowed tools before execution across every route (including programmatic tool execution and MCP invocation). `mcode/session/tools` reports the active policy, stable catalog, and effective tools. [Tool policy tests](../packages/tui/test/unit/acp-tool-policy.test.ts)
 
 ## How does a long conversation fit?

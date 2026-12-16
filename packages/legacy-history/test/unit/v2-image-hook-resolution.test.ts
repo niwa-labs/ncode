@@ -97,9 +97,12 @@ describe('resolveImageHook picks the store', () => {
   it('falls back to the durable root of the current home', async () => {
     const fakeHome = freshDirectory('v2-hook-home-');
     const previousHome = process.env.HOME;
+    const previousNcodeHome = process.env.NCODE_HOME;
     process.env.HOME = fakeHome;
+    delete process.env.NCODE_HOME;
     try {
-      expect(resolveDefaultCasRoot()).toBe(path.join(fakeHome, '.ncode-durable'));
+      const expectedDurableRoot = path.join(fakeHome, '.ncode', 'profiles', 'default', 'durable');
+      expect(resolveDefaultCasRoot()).toBe(expectedDurableRoot);
 
       const hook = await resolveImageHook(undefined);
       expect(hook).toBeDefined();
@@ -107,8 +110,7 @@ describe('resolveImageHook picks the store', () => {
       const reference = await hook!('aGVsbG8=');
       const parsed = parseCasSpillRef(reference!);
       const durableShard = path.join(
-        fakeHome,
-        '.ncode-durable',
+        expectedDurableRoot,
         'cas',
         parsed!.sha256.slice(0, 2),
       );
@@ -118,6 +120,8 @@ describe('resolveImageHook picks the store', () => {
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
+      if (previousNcodeHome === undefined) delete process.env.NCODE_HOME;
+      else process.env.NCODE_HOME = previousNcodeHome;
     }
   });
 });

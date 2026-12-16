@@ -257,7 +257,7 @@ export class TuiFrameTracer {
 export function createTuiFrameTracerFromEnv(
 	env: NodeJS.ProcessEnv = process.env,
 ): TuiFrameTracer | undefined {
-	const tracePath = env.MCODE_TUI_TRACE?.trim();
+	const tracePath = env.NCODE_TUI_TRACE?.trim() || env.MCODE_TUI_TRACE?.trim();
 	if (!tracePath) return undefined;
 	return new TuiFrameTracer({ path: tracePath });
 }

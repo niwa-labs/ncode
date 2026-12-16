@@ -180,7 +180,9 @@ async function capture(
       resourceAgentName: profile.resourceReadRef,
       ...resourceScope,
       builtinCapabilities,
-      toolsDisabled: process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS === '1',
+      toolsDisabled:
+        (process.env.NCODE_LOCAL_RUNTIME_DISABLE_TOOLS ??
+          process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS) === '1',
       noBuiltinTools: noBuiltinToolsFromEnv(process.env),
       // Background Task children never inherit a foreground Plugin reference.
       computerUseActive: false,

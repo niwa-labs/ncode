@@ -16,6 +16,12 @@
  */
 
 import path from 'node:path';
+import {
+  LEGACY_MINIMAX_DIR_BASENAME,
+  NCODE_DURABLE_DIR_BASENAME,
+  NCODE_PROFILES_DIR_BASENAME,
+  resolveNcodeHome,
+} from '@mavis/shared/ncode-paths';
 import { resolveExistingPath } from './fs-permission.js';
 import { isSameResolvedPath } from './path-identity.js';
 
@@ -34,6 +40,7 @@ const SERVICE_STATE_DIRECTORIES: ReadonlySet<string> = new Set([
   'cli-auth',
   'mcp-oauth',
   'credentials',
+  NCODE_DURABLE_DIR_BASENAME,
 ]);
 
 /** First-level files that hold service state. */
@@ -100,8 +107,9 @@ export function isProtectedServiceWriteTool(toolName: string): boolean {
 }
 
 /**
- * The roots that hold service state: the data directory, `~/.minimax`,
- * `~/.ncode-durable`, and any additional whole-tree durable control roots,
+ * The roots that hold service state: the active data directory, `~/.ncode`
+ * (covering every profile under `profiles/<name>/` and `<NCODE_HOME>/durable`),
+ * legacy `~/.minimax`, and any additional whole-tree durable control roots,
  * without duplicates.
  */
 export function protectedServiceRoots(
@@ -109,7 +117,12 @@ export function protectedServiceRoots(
   homeDir: string,
   durableRoots: readonly string[] = [],
 ): ProtectedServiceRoot[] {
-  const dataCandidates = [dataDir, homeDir ? path.join(homeDir, '.minimax') : '']
+  const ncodeHome = homeDir ? resolveNcodeHome(homeDir) : '';
+  const dataCandidates = [
+    dataDir,
+    ncodeHome,
+    homeDir ? path.join(homeDir, LEGACY_MINIMAX_DIR_BASENAME) : '',
+  ]
     .filter((root) => Boolean(root))
     .map((root) => path.resolve(root));
   const uniqueDataRoots = dataCandidates
@@ -121,7 +134,10 @@ export function protectedServiceRoots(
       canonicalRoot: resolveExistingPath(resolvedRoot),
     }));
 
-  const durableCandidates = [homeDir ? path.join(homeDir, '.ncode-durable') : '', ...durableRoots]
+  const durableCandidates = [
+    ncodeHome ? path.join(ncodeHome, NCODE_DURABLE_DIR_BASENAME) : '',
+    ...durableRoots,
+  ]
     .filter((root) => Boolean(root))
     .map((root) => path.resolve(root));
   const uniqueDurableResolved = durableCandidates.filter(
@@ -347,6 +363,9 @@ function isProtectedServiceName(segments: readonly string[]): boolean {
   }
 
   const name = first.toLowerCase();
+  if (name === NCODE_PROFILES_DIR_BASENAME && segments.length >= 3) {
+    return isProtectedServiceName(segments.slice(2));
+  }
   if (name === 'v2') {
     return !V2_WRITABLE_PREFIXES.some((prefix) =>
       prefix.every((segment, index) => segments[index + 1]?.toLowerCase() === segment),

@@ -28,6 +28,7 @@ const PENDING_UPDATE_SCHEMA_VERSION = 1;
 const ACTIVATOR_LEASE_SCHEMA_VERSION = 1;
 const ACTIVATION_STATUS_SCHEMA_VERSION = 1;
 const RESTART_PARENT_WAIT_TIMEOUT_MS = 30_000;
+export const NCODE_UPDATE_PARENT_PID_ENV = 'NCODE_UPDATE_PARENT_PID';
 export const MCODE_UPDATE_PARENT_PID_ENV = 'MCODE_UPDATE_PARENT_PID';
 
 type McodePlatformPath = typeof path.posix | typeof path.win32;
@@ -451,7 +452,9 @@ export async function prepareMcodePrefixProcess(
   entryFile = process.argv[1],
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<McodePrefixProcessPreparation> {
-  const parentPid = Number(environment[MCODE_UPDATE_PARENT_PID_ENV]);
+  const parentPid = Number(
+    environment[NCODE_UPDATE_PARENT_PID_ENV] ?? environment[MCODE_UPDATE_PARENT_PID_ENV],
+  );
   if (Number.isSafeInteger(parentPid) && parentPid > 0) await waitForProcessExit(parentPid);
   return {
     remove: registerMcodePrefixProcess(entryFile) ?? (() => undefined),

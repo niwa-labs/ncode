@@ -468,3 +468,25 @@ export {
 } from './fork-task.js';
 
 export { stableJson, type StableJsonOptions } from './stable-json.js';
+export {
+  readDefinedNcodeEnv,
+  readNcodeEnv,
+  readNcodeEnvWithKey,
+  readTrimmedNcodeEnv,
+  type EnvRecord,
+} from './env.js';
+export {
+  LEGACY_MAVIS_DIR_BASENAME,
+  LEGACY_MINIMAX_DIR_BASENAME,
+  NCODE_DEFAULT_PROFILE_NAME,
+  NCODE_DURABLE_DIR_BASENAME,
+  NCODE_DATA_DIR_ENV_VAR,
+  NCODE_HOME_DIR_BASENAME,
+  NCODE_HOME_ENV_VAR,
+  NCODE_PROFILES_DIR_BASENAME,
+  NCODE_PROFILE_ENV_VAR,
+  resolveNcodeHome,
+  resolveNcodeProfileDataDir,
+  resolveNcodeProfileDurableDir,
+  resolveNcodeProfilesDir,
+} from './ncode-paths.js';

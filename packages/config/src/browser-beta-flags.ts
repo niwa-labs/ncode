@@ -30,7 +30,10 @@ export function resolveBrowserReadV2(
   configured: boolean | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return resolveBrowserSwitch('ARCHON_BETA_BROWSER_READ_V2', configured, env);
+  return (
+    readEnvSwitch(env, 'NCODE_BETA_BROWSER_READ_V2') ??
+    resolveBrowserSwitch('ARCHON_BETA_BROWSER_READ_V2', configured, env)
+  );
 }
 
 /**

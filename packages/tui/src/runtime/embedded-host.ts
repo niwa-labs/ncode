@@ -118,7 +118,10 @@ export async function createEmbeddedRuntimeHost(
   options: EmbeddedRuntimeHostOptions,
   factory: EmbeddedRuntimeHostFactory = createLocalRuntimeHostV2,
 ): Promise<EmbeddedRuntimeHost> {
-  if (process.env.MAVIS_LOCAL_RUNTIME_V2_FORCE_LEGACY === '1') {
+  if (
+    (process.env.NCODE_LOCAL_RUNTIME_V2_FORCE_LEGACY ??
+      process.env.MAVIS_LOCAL_RUNTIME_V2_FORCE_LEGACY) === '1'
+  ) {
     throw new Error(
       'NCode embedded Runtime requires the local-runtime-v2 front door; legacy fallback is disabled.',
     );

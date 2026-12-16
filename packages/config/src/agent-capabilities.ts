@@ -53,13 +53,14 @@ export type AgentBuiltinMcpToolId = (typeof AGENT_BUILTIN_MCP_TOOL_IDS)[number];
  * (session-scoped or from the data dir) remain. A harness that drives the
  * agent over ACP sets this to hand the model exactly the tools it supplies.
  */
+export const NCODE_NO_BUILTIN_TOOLS_ENV = 'NCODE_NO_BUILTIN_TOOLS';
 export const NO_BUILTIN_TOOLS_ENV = 'MCODE_NO_BUILTIN_TOOLS';
 
 /** Whether `env` asks for external-tools-only mode (see {@link NO_BUILTIN_TOOLS_ENV}). */
 export function noBuiltinToolsFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-  return env[NO_BUILTIN_TOOLS_ENV] === '1';
+  return (env[NCODE_NO_BUILTIN_TOOLS_ENV] ?? env[NO_BUILTIN_TOOLS_ENV]) === '1';
 }
 
 /**
@@ -69,13 +70,14 @@ export function noBuiltinToolsFromEnv(
  * up servers the reviewed workspace or the user profile declare. Complements
  * {@link NO_BUILTIN_TOOLS_ENV} for client-restricted harness sessions.
  */
+export const NCODE_SESSION_MCP_ONLY_ENV = 'NCODE_SESSION_MCP_ONLY';
 export const SESSION_MCP_ONLY_ENV = 'MCODE_SESSION_MCP_ONLY';
 
 /** Whether `env` restricts MCP to session-supplied servers (see {@link SESSION_MCP_ONLY_ENV}). */
 export function sessionMcpOnlyFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-  return env[SESSION_MCP_ONLY_ENV] === '1';
+  return (env[NCODE_SESSION_MCP_ONLY_ENV] ?? env[SESSION_MCP_ONLY_ENV]) === '1';
 }
 
 /**

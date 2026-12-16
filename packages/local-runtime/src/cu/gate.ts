@@ -10,7 +10,7 @@ export function isCuModeAvailable(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (gateEnabled !== true) return false;
-  if (env.MAVIS_BUILD_ENV !== 'prod') return true;
+  if ((env.NCODE_BUILD_ENV ?? env.MAVIS_BUILD_ENV) !== 'prod') return true;
   return env.__MAVIS_BUILD_INTERNAL === 'true' || env.__MAVIS_BUILD_INSIDE === 'true';
 }
 

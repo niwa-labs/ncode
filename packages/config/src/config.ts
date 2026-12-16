@@ -156,7 +156,8 @@ import {
   parseAgentRuntimeConfig,
   type AgentRuntimeConfig,
 } from "./agent-runtime-config.js";
-import { resolveDataDir } from "./data-dir.js";
+import { readTrimmedNcodeEnv } from "@mavis/shared/env";
+import { getPrimaryDataDirPath, resolveDataDir } from "./data-dir.js";
 import { normalizeProfileSelector, readProfileEnv } from "./auth-profile.js";
 import type { ProviderAuthMode } from "./provider-auth-mode.js";
 import { parseAgentsConfig, type AgentsConfig } from "./agent-capabilities.js";
@@ -259,7 +260,7 @@ function isValidRuntimeBuildEnv(
 }
 
 export function getRuntimeRegion(): MavisRegion {
-  const val = process.env.MAVIS_REGION;
+  const val = readTrimmedNcodeEnv(process.env, "NCODE_REGION", "MAVIS_REGION");
   if (isValidRuntimeRegion(val)) return val;
 
   if (isElectronProcess()) {
@@ -276,7 +277,7 @@ export function getRuntimeRegion(): MavisRegion {
 }
 
 export function getRuntimeBuildEnv(): MavisBuildEnv {
-  const val = process.env.MAVIS_BUILD_ENV;
+  const val = readTrimmedNcodeEnv(process.env, "NCODE_BUILD_ENV", "MAVIS_BUILD_ENV");
   if (isValidRuntimeBuildEnv(val)) return val;
 
   if (isElectronProcess()) {
@@ -1464,12 +1465,12 @@ export interface NexusConfig {
 // Brand constants — single source of truth for all brand-related strings.
 // ---------------------------------------------------------------------------
 export const BRAND = {
-  /** Data directory basename (e.g. '.minimax'). */
-  APP_DIR: ".minimax",
-  /** Environment variable prefix (e.g. 'minimax'). */
-  ENV_PREFIX: "minimax",
+  /** Data directory basename (e.g. '.ncode'). */
+  APP_DIR: ".ncode",
+  /** Environment variable prefix (e.g. 'ncode'). */
+  ENV_PREFIX: "ncode",
   /** CLI binary name. */
-  CLI_NAME: "minimax",
+  CLI_NAME: "ncode",
 } as const;
 
 /** Legacy runtime env prefix. New runtime identity travels via args/files. */
@@ -1613,8 +1614,11 @@ function parseRepoName(remoteUrl: string): string | null {
 }
 
 function getExplicitPublicDataDirEnv(): string | undefined {
-  return (
-    process.env.MINIMAX_DATA_DIR?.trim() || process.env.MAVIS_DATA_DIR?.trim()
+  return readTrimmedNcodeEnv(
+    process.env,
+    "NCODE_DATA_DIR",
+    "MINIMAX_DATA_DIR",
+    "MAVIS_DATA_DIR",
   );
 }
 
@@ -2096,7 +2100,7 @@ function ensureConfigFile(): ConfigFileWrite {
   }
 
   if (!isManagedRuntime()) {
-    const defaultDataDir = resolveDataDir({ homeDir: os.homedir() });
+    const defaultDataDir = getPrimaryDataDirPath(undefined, null, process.env);
     const defaultConfigPath = path.join(defaultDataDir, "config.yaml");
     if (configPath !== defaultConfigPath && fs.existsSync(defaultConfigPath)) {
       restrictConfigFileSync(defaultConfigPath);
@@ -2561,7 +2565,11 @@ function configuredBetaValue(
   key: keyof BetaConfig,
   obj: Record<string, unknown>,
 ): unknown {
-  if (key === "runCode" && obj.runCode === undefined && process.env.MCODE_CODEMODE === "1") {
+  if (
+    key === "runCode" &&
+    obj.runCode === undefined &&
+    readTrimmedNcodeEnv(process.env, "NCODE_CODEMODE", "MCODE_CODEMODE") === "1"
+  ) {
     return true;
   }
   return obj[key];

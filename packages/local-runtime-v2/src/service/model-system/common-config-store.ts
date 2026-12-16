@@ -154,6 +154,6 @@ function fetchRuntimeCommonConfig(
   return fetchCommonConfigValues(keys, {
     timeoutMs: FETCH_TIMEOUT_MS,
     previewSecret: process.env.PREVIEW_SECRET,
-    lane: process.env.MAVIS_PLUGIN_CLOUD_LANE,
+    lane: process.env.NCODE_PLUGIN_CLOUD_LANE ?? process.env.MAVIS_PLUGIN_CLOUD_LANE,
   });
 }

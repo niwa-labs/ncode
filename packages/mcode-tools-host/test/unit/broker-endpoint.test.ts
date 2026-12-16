@@ -56,7 +56,7 @@ describe.skipIf(process.platform === 'win32')('broker endpoint allocation', () =
     expect(path.dirname(allocated.endpoint)).toBe(path.dirname(allocated.capabilityFile));
     expect(path.basename(allocated.endpoint)).toBe('mcode-auth-lease-v1.sock');
     expect(path.basename(allocated.capabilityFile)).toBe('mcode-auth-lease-v1.cap');
-    expect(path.dirname(path.dirname(allocated.endpoint))).toBe(path.join(home, '.minimax', 'run'));
+    expect(path.dirname(path.dirname(allocated.endpoint))).toBe(path.join(home, '.ncode', 'run'));
     expect((await stat(path.dirname(allocated.endpoint))).mode & 0o777).toBe(0o700);
     expect(os.tmpdir).not.toHaveBeenCalled();
   });
@@ -67,7 +67,7 @@ describe.skipIf(process.platform === 'win32')('broker endpoint allocation', () =
   ] as const)('includes the instance directory in the %s byte budget', async (platform, limit) => {
     const allocated = await allocateBrokerEndpoint(dataDirForBytes(limit), platform, true);
     cleanups.push(allocated.cleanup);
-    expect(path.dirname(path.dirname(allocated.endpoint))).toBe(path.join(home, '.minimax', 'run'));
+    expect(path.dirname(path.dirname(allocated.endpoint))).toBe(path.join(home, '.ncode', 'run'));
     expect(Buffer.byteLength(allocated.endpoint)).toBeLessThanOrEqual(limit);
     expect(path.basename(path.dirname(allocated.endpoint))).toMatch(/^mt-[A-Za-z0-9]{6}$/u);
     expect(os.tmpdir).not.toHaveBeenCalled();
@@ -88,7 +88,7 @@ describe.skipIf(process.platform === 'win32')('broker endpoint allocation', () =
     const first = await allocateBrokerEndpoint(dataDirForBytes(117), 'darwin');
     const second = await allocateBrokerEndpoint(dataDirForBytes(117), 'darwin');
     cleanups.push(first.cleanup, second.cleanup);
-    const root = path.join(home, '.minimax', 'run');
+    const root = path.join(home, '.ncode', 'run');
     expect(path.dirname(path.dirname(first.endpoint))).toBe(root);
     expect((await stat(root)).mode & 0o777).toBe(0o700);
     expect(Buffer.byteLength(first.endpoint)).toBeLessThanOrEqual(103);
@@ -114,7 +114,7 @@ describe.skipIf(process.platform === 'win32')('broker endpoint allocation', () =
       await mkdir(target);
       await chmod(target, 0o755);
       await writeFile(path.join(target, 'keep.txt'), 'user data');
-      const dataDir = path.join(home, '.minimax');
+      const dataDir = path.join(home, '.ncode');
       await mkdir(dataDir);
       await symlink(target, path.join(dataDir, 'run'));
       await expect(
@@ -131,7 +131,7 @@ describe.skipIf(process.platform === 'win32')('broker endpoint allocation', () =
   );
 
   it('fails when the application directory cannot be created', async () => {
-    await writeFile(path.join(home, '.minimax'), 'not a directory');
+    await writeFile(path.join(home, '.ncode'), 'not a directory');
     await expect(allocateBrokerEndpoint(dataDirForBytes(117), 'darwin')).rejects.toThrow();
     expect(os.tmpdir).not.toHaveBeenCalled();
   });

@@ -783,7 +783,7 @@ export function applyInteractiveCliContract(
     .addOption(
       new Option(
         '--no-daemon',
-        'run the agent in this process without the daemon (overrides MCODE_SERVER_MODE)',
+        'run the agent in this process without the daemon (overrides NCODE_SERVER_MODE)',
       ),
     );
   applyPtcCliOptions(configured);
@@ -977,7 +977,7 @@ export function applyExecCliContract(
     .addOption(
       new Option(
         '--no-daemon',
-        'run the agent in this process without the daemon (overrides MCODE_SERVER_MODE)',
+        'run the agent in this process without the daemon (overrides NCODE_SERVER_MODE)',
       ),
     )
     .addOption(

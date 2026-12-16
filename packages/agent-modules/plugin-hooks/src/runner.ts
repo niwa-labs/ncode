@@ -386,8 +386,15 @@ function prepareExecution(
   const env: Record<string, string> = {
     ...(context.remote ? {} : safeHookEnvironment()),
     ...(handler.origin
-      ? { MINIMAX_HOOKS_DIR: handler.pluginRoot, MINIMAX_HOOKS_DATA: pluginDataDir }
+      ? {
+          NCODE_HOOKS_DIR: handler.pluginRoot,
+          NCODE_HOOKS_DATA: pluginDataDir,
+          MINIMAX_HOOKS_DIR: handler.pluginRoot,
+          MINIMAX_HOOKS_DATA: pluginDataDir,
+        }
       : {
+          NCODE_PLUGIN_ROOT: handler.pluginRoot,
+          NCODE_PLUGIN_DATA: pluginDataDir,
           MINIMAX_PLUGIN_ROOT: handler.pluginRoot,
           CLAUDE_PLUGIN_ROOT: handler.pluginRoot,
           CODEX_PLUGIN_ROOT: handler.pluginRoot,
@@ -395,6 +402,7 @@ function prepareExecution(
           CLAUDE_PLUGIN_DATA: pluginDataDir,
           PLUGIN_DATA: pluginDataDir,
         }),
+    NCODE_PROJECT_DIR: input.cwd,
     MINIMAX_PROJECT_DIR: input.cwd,
     CLAUDE_PROJECT_DIR: input.cwd,
     CODEX_PROJECT_DIR: input.cwd,

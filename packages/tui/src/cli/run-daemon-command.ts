@@ -7,8 +7,10 @@ import { setFlightRecorderRole } from '@mavis/logging';
 
 import {
   DEFAULT_PROFILE_NAME,
+  LEGACY_MINIMAX_PROFILE_ENV_VAR,
   LEGACY_PROFILE_ENV_VAR,
   MCODE_SERVER_MODE_ENV,
+  NCODE_SERVER_MODE_ENV,
   PROFILE_ENV_VAR,
   getRuntimeBuildEnv,
   ensureControlRootLayout,
@@ -16,6 +18,7 @@ import {
   resolveDurableRoot,
   resolveMcodedSocketPath,
 } from '@mavis/config';
+import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import {
   DAEMON_BOOT_WAIT_MS,
   MCODED_LOCK_BASENAME,
@@ -220,7 +223,7 @@ async function status(
           env: servedEnv,
           timeoutMs: 2_000,
         });
-  const legacyRoot = resolveDurableRoot(targets.profile, homeDir ?? env['HOME']);
+  const legacyRoot = resolveDurableRoot(targets.profile, homeDir ?? env['HOME'], env);
   const legacyDataPath = legacyDaemonDataPath(legacyRoot);
   const staleLock = staleMcodedLock(targets.controlRoot);
 
@@ -532,23 +535,30 @@ async function restart(
   if (!script) {
     throw new Error('Cannot restart: this process has no entry script (process.argv[1]).');
   }
+  const region = getRuntimeRegion();
+  const buildEnv = getRuntimeBuildEnv();
   const childEnv: NodeJS.ProcessEnv = {
     ...env,
+    NCODE_DATA_DIR: targets.dataDir,
     MINIMAX_DATA_DIR: targets.dataDir,
     // The fresh daemon serves the CALLER's normally-resolved env: the CLI
     // startup chain (cli/environment.ts) has already applied env → preference
-    // → default to MAVIS_REGION before this command ran, so getRuntimeRegion
-    // reads exactly that. Restart is the штатный way to re-region a daemon;
-    // the previous life was stopped under its own manifest identity above.
-    MAVIS_REGION: getRuntimeRegion(),
-    MAVIS_BUILD_ENV: getRuntimeBuildEnv(),
+    // → default to NCODE_REGION/MAVIS_REGION before this command ran, so
+    // getRuntimeRegion reads exactly that. Restart is the standard way to
+    // re-region a daemon; the previous life was stopped under its own manifest
+    // identity above.
+    NCODE_REGION: region,
+    MAVIS_REGION: region,
+    NCODE_BUILD_ENV: buildEnv,
+    MAVIS_BUILD_ENV: buildEnv,
     ...(targets.profile ? { [PROFILE_ENV_VAR]: targets.profile } : {}),
   };
   // The child inherits the RESOLVED identity, never the caller's env: a
-  // default-profile restart under the launcher's MINIMAX_PROFILE would
-  // otherwise pair that profile with the default data directory and refuse
-  // to start. The argv names the profile (`default` for the implicit one)
-  // and both env selectors are dropped for it — the auto-spawn rule.
+  // default-profile restart under the launcher's NCODE_PROFILE / MINIMAX_PROFILE
+  // would otherwise pair that profile with the default data directory and refuse
+  // to start. The argv names the profile (`default` for the implicit one) and
+  // env profile selectors are dropped for it — the auto-spawn rule.
+  delete childEnv[LEGACY_MINIMAX_PROFILE_ENV_VAR];
   if (!targets.profile) {
     delete childEnv[PROFILE_ENV_VAR];
     delete childEnv[LEGACY_PROFILE_ENV_VAR];
@@ -557,8 +567,13 @@ async function restart(
   // pass the §4.8 gate, so an absent or `off` switch is fixed to `auto` for
   // the child only (the caller's own environment is untouched). A live
   // `required` inherits as-is.
-  const childMode = childEnv[MCODE_SERVER_MODE_ENV]?.trim().toLowerCase();
+  const childMode = readTrimmedNcodeEnv(
+    childEnv,
+    NCODE_SERVER_MODE_ENV,
+    MCODE_SERVER_MODE_ENV,
+  )?.toLowerCase();
   if (childMode === undefined || childMode === '' || childMode === 'off') {
+    childEnv[NCODE_SERVER_MODE_ENV] = 'auto';
     childEnv[MCODE_SERVER_MODE_ENV] = 'auto';
   }
   const argv = [

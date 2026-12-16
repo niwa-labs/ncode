@@ -27,6 +27,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
 
+import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { readProfileEnv, resolveProfileDataDirPaths } from '@mavis/config/auth-profile';
 
 export interface ProfileStartupEnvironment {
@@ -55,13 +56,14 @@ export function readProfileStartupEnvironment(
 	env: NodeJS.ProcessEnv = process.env,
 	homeDir: string | undefined = env['HOME'],
 ): ProfileStartupEnvironment {
-	const buildEnv = env['MAVIS_BUILD_ENV'] === 'dev' ? 'dev' : env['MAVIS_BUILD_ENV'] === 'prod' ? 'prod' : undefined;
-	const explicit = env['MAVIS_REGION'];
+	const rawBuildEnv = readTrimmedNcodeEnv(env, 'NCODE_BUILD_ENV', 'MAVIS_BUILD_ENV');
+	const buildEnv = rawBuildEnv === 'dev' ? 'dev' : rawBuildEnv === 'prod' ? 'prod' : undefined;
+	const explicit = readTrimmedNcodeEnv(env, 'NCODE_REGION', 'MAVIS_REGION');
 	if (explicit === 'cn' || explicit === 'en') return { region: explicit, buildEnv };
 
 	const profile = readProfileEnv(env);
 	try {
-		const { dataDir } = resolveProfileDataDirPaths(profile, homeDir);
+		const { dataDir } = resolveProfileDataDirPaths(profile, homeDir, env);
 		// TUI parity (`tui/src/auth/region-preference.ts`): the preference
 		// file is `preferences/mcode-region.json` with a per-buildEnv region.
 		const preferencePath = path.join(dataDir, 'preferences', 'mcode-region.json');

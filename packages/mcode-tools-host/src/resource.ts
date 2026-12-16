@@ -381,7 +381,7 @@ function renderPosixDispatcher(ownRegion?: 'cn' | 'global'): string {
   return [
     '#!/bin/sh',
     'mcode_tools_bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
-    ['mcode_tools_region=$', '{MCODE_REGION:-$', '{MAVIS_REGION:-}}'].join(''),
+    ['mcode_tools_region=$', '{NCODE_REGION:-$', '{MCODE_REGION:-$', '{MAVIS_REGION:-}}}'].join(''),
     'case "$mcode_tools_region" in',
     '  cn) mcode_tools_target="$mcode_tools_bin_dir/mcode-tools-cn" ;;',
     '  en|global) mcode_tools_target="$mcode_tools_bin_dir/mcode-tools-global" ;;',
@@ -407,7 +407,8 @@ function renderWindowsDispatcher(ownRegion?: 'cn' | 'global'): string {
   return [
     '@echo off',
     'setlocal DisableDelayedExpansion',
-    'set "mcode_tools_region=%MCODE_REGION%"',
+    'set "mcode_tools_region=%NCODE_REGION%"',
+    'if not defined mcode_tools_region set "mcode_tools_region=%MCODE_REGION%"',
     'if not defined mcode_tools_region set "mcode_tools_region=%MAVIS_REGION%"',
     'if /i "%mcode_tools_region%"=="cn" goto mcode_tools_cn',
     'if /i "%mcode_tools_region%"=="en" goto mcode_tools_global',
@@ -438,7 +439,7 @@ export function renderPosixLauncher(options: {
 }): string {
   const lines = [
     '#!/bin/sh',
-    'unset MAVIS_ACCESS_TOKEN MAVIS_DATA_DIR MINIMAX_DATA_DIR MINIMAX_PROFILE MAVIS_PORT MAVIS_PROFILE IS_SANDBOX MCODE_API_BASE_URL MCODE_AUTH_BASE_URL MCODE_CLIENT_ID MCODE_SCOPE MCODE_AUTH_PROVIDER MCODE_AUTH_BROKER_ENDPOINT MCODE_AUTH_BROKER_CAPABILITY_FILE MCODE_EXTRA_HEADERS',
+    'unset NCODE_ACCESS_TOKEN NCODE_DATA_DIR NCODE_PROFILE NCODE_REGION NCODE_BUILD_ENV MAVIS_ACCESS_TOKEN MAVIS_DATA_DIR MINIMAX_DATA_DIR MINIMAX_PROFILE MAVIS_PORT MAVIS_PROFILE IS_SANDBOX MCODE_API_BASE_URL MCODE_AUTH_BASE_URL MCODE_CLIENT_ID MCODE_SCOPE MCODE_AUTH_PROVIDER MCODE_AUTH_BROKER_ENDPOINT MCODE_AUTH_BROKER_CAPABILITY_FILE MCODE_EXTRA_HEADERS',
     "for mcode_tools_name in $(env | sed -n 's/^\\([^=]*\\)=.*$/\\1/p'); do",
     '  case "$mcode_tools_name" in',
     '    __MAVIS_PARENT_*|__MAVIS_RUNTIME_*|AGENTARCHON_*|AGENT_ARCHON_*) unset "$mcode_tools_name" ;;',
@@ -475,6 +476,11 @@ export function renderWindowsLauncher(options: {
   const lines = [
     '@echo off',
     'setlocal DisableDelayedExpansion',
+    'set "NCODE_ACCESS_TOKEN="',
+    'set "NCODE_DATA_DIR="',
+    'set "NCODE_PROFILE="',
+    'set "NCODE_REGION="',
+    'set "NCODE_BUILD_ENV="',
     'set "MAVIS_ACCESS_TOKEN="',
     'set "MAVIS_DATA_DIR="',
     'set "MINIMAX_DATA_DIR="',

@@ -158,8 +158,8 @@ function readTransport(value: unknown): LocalMcpServerConfig['type'] | undefined
     : undefined;
 }
 
-function discoveryTimeoutFromEnv(name: string, fallback: number): number {
-  const value = process.env[name]?.trim() ?? '';
+function discoveryTimeoutFromEnv(names: readonly string[], fallback: number): number {
+  const value = names.map((name) => process.env[name]?.trim() ?? '').find((entry) => entry.length > 0) ?? '';
   const timeout = Number(value);
   // Node timers overflow beyond signed int32 and would fire after 1 ms instead.
   return /^\d+$/.test(value) &&
@@ -171,7 +171,10 @@ function discoveryTimeoutFromEnv(name: string, fallback: number): number {
 }
 
 export function stdioDiscoveryTimeoutFromEnv(): number {
-  return discoveryTimeoutFromEnv('MCODE_MCP_STDIO_DISCOVERY_TIMEOUT_MS', 30_000);
+  return discoveryTimeoutFromEnv(
+    ['NCODE_MCP_STDIO_DISCOVERY_TIMEOUT_MS', 'MCODE_MCP_STDIO_DISCOVERY_TIMEOUT_MS'],
+    30_000,
+  );
 }
 
 /**
@@ -180,7 +183,10 @@ export function stdioDiscoveryTimeoutFromEnv(): number {
  * be much slower behind proxies or OAuth, so the default matches stdio.
  */
 export function remoteDiscoveryTimeoutFromEnv(): number {
-  return discoveryTimeoutFromEnv('MCODE_MCP_REMOTE_DISCOVERY_TIMEOUT_MS', 30_000);
+  return discoveryTimeoutFromEnv(
+    ['NCODE_MCP_REMOTE_DISCOVERY_TIMEOUT_MS', 'MCODE_MCP_REMOTE_DISCOVERY_TIMEOUT_MS'],
+    30_000,
+  );
 }
 
 export function configuredTimeout(config: LocalMcpServerConfig): number {

@@ -21,12 +21,20 @@ const savedEnv: Record<string, string | undefined> = {};
 // overrides these tests set themselves — restored so nothing leaks to the
 // next file on this worker.
 const envKeys = [
+  'NCODE_HOME',
+  'NCODE_REGION',
+  'NCODE_BUILD_ENV',
+  'NCODE_DATA_DIR',
+  'NCODE_PROFILE',
   'MAVIS_REGION',
   'MAVIS_BUILD_ENV',
   'MINIMAX_DATA_DIR',
   'MAVIS_DATA_DIR',
   '__MAVIS_RUNTIME_MANAGED',
   'HOME',
+  'NCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT',
+  'NCODE_OAUTH_TOKEN_ENDPOINT',
+  'NCODE_OAUTH_REVOCATION_ENDPOINT',
   'MCODE_OAUTH_DEVICE_AUTHORIZATION_ENDPOINT',
   'MCODE_OAUTH_TOKEN_ENDPOINT',
   'MCODE_OAUTH_REVOCATION_ENDPOINT',

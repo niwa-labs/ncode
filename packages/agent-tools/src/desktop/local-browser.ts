@@ -1446,7 +1446,11 @@ async function capturePostActionVisual(
 ): Promise<PostActionVisualCapture | undefined> {
   // Called synchronously after the provider returned the action result.
   const actionEndedAt = Date.now();
-  if (!preprocessScreenshot || process.env.MAVIS_BROWSER_POST_ACTION_VISUAL_V1 === '0') {
+  if (
+    !preprocessScreenshot ||
+    (process.env.NCODE_BROWSER_POST_ACTION_VISUAL_V1 ??
+      process.env.MAVIS_BROWSER_POST_ACTION_VISUAL_V1) === '0'
+  ) {
     return undefined;
   }
   // 6a: inside a run_code program the next Browser call reads what it needs.

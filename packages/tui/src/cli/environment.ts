@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 
+import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { createAuthNamespace, type AuthStatus } from '@mavis/oauth-core';
 import {
   setLegacyByokProviderMigrationEnabled,
@@ -74,19 +75,24 @@ export function isInheritedParentRuntimeManaged(environment: {
 }
 
 export function isTuiManagedProcessDataDir(environment: {
+  readonly NCODE_DATA_DIR?: string;
   readonly MINIMAX_DATA_DIR?: string;
   readonly MAVIS_DATA_DIR?: string;
 }): boolean {
   if (environment !== process.env || !managedProcessDataDir) return false;
+  const ncode = environment.NCODE_DATA_DIR?.trim();
   const minimax = environment.MINIMAX_DATA_DIR?.trim();
   const mavis = environment.MAVIS_DATA_DIR?.trim();
-  if (!minimax && !mavis) return false;
+  if (!ncode && !minimax && !mavis) return false;
   return (
-    (!minimax || minimax === managedProcessDataDir) && (!mavis || mavis === managedProcessDataDir)
+    (!ncode || ncode === managedProcessDataDir) &&
+    (!minimax || minimax === managedProcessDataDir) &&
+    (!mavis || mavis === managedProcessDataDir)
   );
 }
 
 export function getTuiManagedProcessDataDir(environment: {
+  readonly NCODE_DATA_DIR?: string;
   readonly MINIMAX_DATA_DIR?: string;
   readonly MAVIS_DATA_DIR?: string;
 }): string | undefined {
@@ -113,7 +119,9 @@ export function configureTuiRuntimeEnvironment(
   const sharedAuthScope = dataDir
     ? readSharedAuthScope(dataDir, buildEnvironment.buildEnv)
     : undefined;
-  const inheritedRegion = readRuntimeRegion(target.MAVIS_REGION);
+  const inheritedRegion = readRuntimeRegion(
+    readTrimmedNcodeEnv(target, 'NCODE_REGION', 'MAVIS_REGION'),
+  );
   const environment = resolveMcodeAuthEnvironment({
     ...environmentOptions,
     runtimeRegion:
@@ -126,15 +134,22 @@ export function configureTuiRuntimeEnvironment(
   if (dataDir) {
     const hadExplicitUserDataDir =
       target === process.env &&
-      Boolean(target.MINIMAX_DATA_DIR?.trim() || target.MAVIS_DATA_DIR?.trim()) &&
+      Boolean(
+        target.NCODE_DATA_DIR?.trim() ||
+          target.MINIMAX_DATA_DIR?.trim() ||
+          target.MAVIS_DATA_DIR?.trim(),
+      ) &&
       !isTuiManagedProcessDataDir(target);
+    target.NCODE_DATA_DIR = dataDir;
     target.MINIMAX_DATA_DIR = dataDir;
     target.MAVIS_DATA_DIR = dataDir;
     if (target === process.env && !hadExplicitUserDataDir) {
       managedProcessDataDir = dataDir;
     }
   }
+  target.NCODE_REGION = environment.region;
   target.MAVIS_REGION = environment.region;
+  target.NCODE_BUILD_ENV = environment.buildEnv;
   target.MAVIS_BUILD_ENV = environment.buildEnv;
   target.__MAVIS_RUNTIME_MANAGED = '1';
   return environment;

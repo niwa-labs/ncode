@@ -32,7 +32,7 @@ const OPTIONS_WITH_REQUIRED_VALUES = new Set([
 
 export const DEFAULT_TUI_PROFILE_NAME = 'default';
 
-/** Validates a CLI/env profile name before it becomes a `~/.minimax-<profile>` path segment. */
+/** Validates a CLI/env profile name before it becomes a `<NCODE_HOME>/profiles/<profile>` path segment. */
 export function parseTuiProfileName(raw: string, sourceLabel = '--profile'): string {
   if (
     !PROFILE_NAME_PATTERN.test(raw) ||
@@ -47,7 +47,7 @@ export function parseTuiProfileName(raw: string, sourceLabel = '--profile'): str
   return raw;
 }
 
-/** `default` names the implicit `~/.minimax` directory instead of creating `~/.minimax-default`. */
+/** `default` names the implicit `<NCODE_HOME>/profiles/default` directory. */
 export function normalizeTuiProfile(
   profile: string | null | undefined,
   sourceLabel = '--profile',

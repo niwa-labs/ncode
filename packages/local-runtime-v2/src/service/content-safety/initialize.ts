@@ -69,7 +69,10 @@ export function initializeManagedContentSafetyService(
     await options.authContextInvalidator(rejectedToken, loginEpoch);
     const freshAuth = options.authContextGetter?.();
     if (freshAuth?.loginEpoch !== loginEpoch) return undefined;
-    const freshToken = freshAuth?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+    const freshToken =
+      freshAuth?.accessToken?.trim() ||
+      process.env.NCODE_ACCESS_TOKEN?.trim() ||
+      process.env.MAVIS_ACCESS_TOKEN?.trim();
     if (!freshToken || freshToken === rejectedToken) return undefined;
     return freshAuth;
   };
@@ -81,7 +84,9 @@ export function initializeManagedContentSafetyService(
         const authContext = currentTransport.authContext;
         const loginEpoch = authContext?.loginEpoch;
         const rejectedToken =
-          authContext?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+          authContext?.accessToken?.trim() ||
+          process.env.NCODE_ACCESS_TOKEN?.trim() ||
+          process.env.MAVIS_ACCESS_TOKEN?.trim();
         const result = await callSafetyApi({ ...currentTransport, ...input });
         if (result.errorKind !== 'auth_error') return result;
         try {
@@ -98,7 +103,9 @@ export function initializeManagedContentSafetyService(
         const authContext = currentTransport.authContext;
         const loginEpoch = authContext?.loginEpoch;
         const rejectedToken =
-          authContext?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+          authContext?.accessToken?.trim() ||
+          process.env.NCODE_ACCESS_TOKEN?.trim() ||
+          process.env.MAVIS_ACCESS_TOKEN?.trim();
         try {
           return await callLocalSafetyCheckV2({ ...currentTransport, request });
         } catch (error) {

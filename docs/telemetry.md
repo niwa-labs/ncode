@@ -4,7 +4,7 @@ All automatic telemetry uploads are disabled by default and each requires its ow
 
 ## Turn it on or off
 
-Add this to the active profile's `config.yaml`, then restart MCode. Builds from this repository and the published npm CLI `@minimax-ai/code@0.6.9` default to `~/.minimax/config.yaml` (or `~/.minimax-<profile>/config.yaml` when a profile is selected). Overrides can change this path; see [Accounts and data](installation.md#accounts-and-data) to locate it. The telemetry controls below describe this repository's source build and are not a guarantee of feature parity with that npm release.
+Add this to the active profile's `config.yaml`, then restart Ncode. Ncode defaults to `~/.ncode/profiles/default/config.yaml` (or `~/.ncode/profiles/<profile>/config.yaml` when a profile is selected). Overrides such as `NCODE_HOME` and `NCODE_DATA_DIR` (or legacy `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`) can change this path; see [Accounts and data](installation.md#accounts-and-data) to locate it.
 
 ```yaml
 telemetry:
@@ -13,16 +13,16 @@ telemetry:
   diagnostics: false # Account-linked TUI and LLM error diagnostics
 ```
 
-Remove a setting or set it to `false` to turn that channel off. Either environment variable below turns **all channels** off and takes precedence over the config file:
+Remove a setting or set it to `false` to turn that channel off. Any environment variable below turns **all channels** off and takes precedence over the config file:
 
 ```sh
-MCODE_DISABLE_TELEMETRY=1 mcode
-DO_NOT_TRACK=1 mcode
+NCODE_DISABLE_TELEMETRY=1 ncode
+DO_NOT_TRACK=1 ncode
 ```
 
-Setting `MCODE_DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, or `MCODE_OFFLINE=1` also suppresses automatic startup update checks and background model-catalog refreshes (falling back to the cached or bundled catalog snapshot). Explicit commands such as `mcode update` and `/update` still run when invoked.
+Legacy `MCODE_DISABLE_TELEMETRY=1` and `MCODE_OFFLINE=1` remain supported alongside `NCODE_DISABLE_TELEMETRY=1` and `NCODE_OFFLINE=1`. Setting `NCODE_DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, or `NCODE_OFFLINE=1` also suppresses automatic startup update checks and background model-catalog refreshes (falling back to the cached or bundled catalog snapshot). Explicit commands such as `ncode update` and `/update` still run when invoked.
 
-Inspect the effective setting of every channel with `mcode telemetry status`. Run `mcode telemetry preview` to see a representative decoded usage-event request. Preview does not send a request. When usage telemetry is disabled, preview shows `request: null`, independently of the metrics and diagnostics settings.
+Inspect the effective setting of every channel with `ncode telemetry status`. Run `ncode telemetry preview` to see a representative decoded usage-event request. Preview does not send a request. When usage telemetry is disabled, preview shows `request: null`, independently of the metrics and diagnostics settings.
 
 ## Usage-event data sent
 

@@ -43,64 +43,36 @@ export function resolveMcpDisclosureOptions(
   raw: McpToolSearchSettings | undefined,
   env: Readonly<Record<string, string | undefined>> = {},
 ): McpDisclosureOptions {
-  const configuredRatio = parseNumber(env.MAVIS_MCP_TOOL_SEARCH_THRESHOLD_PCT) ?? raw?.thresholdPct;
+  const readEnv = (suffix: string): string | undefined =>
+    env[`NCODE_MCP_TOOL_SEARCH_${suffix}`] ?? env[`MAVIS_MCP_TOOL_SEARCH_${suffix}`];
+  const configuredRatio = parseNumber(readEnv('THRESHOLD_PCT')) ?? raw?.thresholdPct;
   const deferBudgetTokens =
-    parseNumber(env.MAVIS_MCP_TOOL_SEARCH_DEFER_BUDGET_TOKENS) ??
+    parseNumber(readEnv('DEFER_BUDGET_TOKENS')) ??
     raw?.deferBudgetTokens ??
     (configuredRatio === undefined ? DEFAULT_DEFER_BUDGET_TOKENS : undefined);
   const catalogBudgetTokens =
-    parseNumber(env.MAVIS_MCP_TOOL_SEARCH_CATALOG_BUDGET_TOKENS) ?? raw?.catalogBudgetTokens;
+    parseNumber(readEnv('CATALOG_BUDGET_TOKENS')) ?? raw?.catalogBudgetTokens;
   return {
-    enabled: resolveOption(env.MAVIS_MCP_TOOL_SEARCH_ENABLED, raw?.enabled, true, parseBoolean),
-    modelWhitelist: resolveModelWhitelist(env.MAVIS_MCP_TOOL_SEARCH_WHITELIST, raw),
-    thresholdPct: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_THRESHOLD_PCT,
-      raw?.thresholdPct,
-      0.15,
-      parseNumber,
-    ),
-    minDeferCount: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_MIN_DEFER_COUNT,
-      raw?.minDeferCount,
-      1,
-      parseNumber,
-    ),
-    topKDefault: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_TOP_K_DEFAULT,
-      raw?.topKDefault,
-      5,
-      parseNumber,
-    ),
-    topKMax: resolveOption(env.MAVIS_MCP_TOOL_SEARCH_TOP_K_MAX, raw?.topKMax, 20, parseNumber),
-    systemHint: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_SYSTEM_HINT,
-      raw?.systemHint,
-      true,
-      parseBoolean,
-    ),
+    enabled: resolveOption(readEnv('ENABLED'), raw?.enabled, true, parseBoolean),
+    modelWhitelist: resolveModelWhitelist(readEnv('WHITELIST'), raw),
+    thresholdPct: resolveOption(readEnv('THRESHOLD_PCT'), raw?.thresholdPct, 0.15, parseNumber),
+    minDeferCount: resolveOption(readEnv('MIN_DEFER_COUNT'), raw?.minDeferCount, 1, parseNumber),
+    topKDefault: resolveOption(readEnv('TOP_K_DEFAULT'), raw?.topKDefault, 5, parseNumber),
+    topKMax: resolveOption(readEnv('TOP_K_MAX'), raw?.topKMax, 20, parseNumber),
+    systemHint: resolveOption(readEnv('SYSTEM_HINT'), raw?.systemHint, true, parseBoolean),
     maxSchemaTextLen: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_MAX_SCHEMA_TEXT_LEN,
+      readEnv('MAX_SCHEMA_TEXT_LEN'),
       raw?.maxSchemaTextLen,
       4_096,
       parseNumber,
     ),
     // Default on: ToolSearch-Bench Round 1 (2026-10-28) showed catalog alone halving discovery
     // failures and call errors; the other optional behaviours stay opt-in.
-    catalog: resolveOption(env.MAVIS_MCP_TOOL_SEARCH_CATALOG, raw?.catalog, true, parseBoolean),
-    exactSelect: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_EXACT_SELECT,
-      raw?.exactSelect,
-      false,
-      parseBoolean,
-    ),
-    directCall: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_DIRECT_CALL,
-      raw?.directCall,
-      false,
-      parseBoolean,
-    ),
+    catalog: resolveOption(readEnv('CATALOG'), raw?.catalog, true, parseBoolean),
+    exactSelect: resolveOption(readEnv('EXACT_SELECT'), raw?.exactSelect, false, parseBoolean),
+    directCall: resolveOption(readEnv('DIRECT_CALL'), raw?.directCall, false, parseBoolean),
     carryAcrossCompaction: resolveOption(
-      env.MAVIS_MCP_TOOL_SEARCH_CARRY_ACROSS_COMPACTION,
+      readEnv('CARRY_ACROSS_COMPACTION'),
       raw?.carryAcrossCompaction,
       false,
       parseBoolean,

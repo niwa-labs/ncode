@@ -271,9 +271,12 @@ export async function createTuiRuntime(
   const cliServerMode = options.noDaemon === true ? 'off' : resolveTuiServerMode();
   let ptcProcessOverride: boolean | undefined = options.ptcLaunchOverride;
   if (options.noDaemon === true) {
-    const raw = process.env['MCODE_SERVER_MODE']?.trim();
+    const raw =
+      process.env['NCODE_SERVER_MODE']?.trim() || process.env['MCODE_SERVER_MODE']?.trim();
     if (raw !== undefined && raw !== '' && raw !== 'off') {
-      log.warn('--no-daemon overrides MCODE_SERVER_MODE for this invocation', { env: raw });
+      log.warn('--no-daemon overrides NCODE_SERVER_MODE/MCODE_SERVER_MODE for this invocation', {
+        env: raw,
+      });
     }
   }
   {

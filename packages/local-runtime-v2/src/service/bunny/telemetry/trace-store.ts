@@ -162,6 +162,7 @@ interface SessionWindow {
  * no window. Only dev and test builds (never inside) honour it, and nothing
  * else sets it, so a user's runtime keeps the memory-only window.
  */
+const NCODE_BUNNY_TRACE_JOURNAL_ENV = 'NCODE_BUNNY_TRACE_JOURNAL_DIR';
 const BUNNY_TRACE_JOURNAL_ENV = 'MAVIS_BUNNY_TRACE_JOURNAL_DIR';
 
 export type BunnyTraceJournal = (record: BunnyTraceRecord) => void;
@@ -170,7 +171,7 @@ export function bunnyTraceJournalFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   buildEnv: string = getRuntimeBuildEnv(),
 ): BunnyTraceJournal | undefined {
-  const dir = env[BUNNY_TRACE_JOURNAL_ENV]?.trim();
+  const dir = env[NCODE_BUNNY_TRACE_JOURNAL_ENV]?.trim() || env[BUNNY_TRACE_JOURNAL_ENV]?.trim();
   if (!dir || !['dev', 'test'].includes(buildEnv) || env.__MAVIS_BUILD_INSIDE === 'true') {
     return undefined;
   }

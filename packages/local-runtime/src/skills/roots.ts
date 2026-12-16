@@ -84,6 +84,13 @@ function readExternalWorkspaceSkillRoots(
     return [
       externalSkillRoot(
         'workspace-minimax',
+        join(rootPath, '.ncode', 'skills'),
+        'workspace',
+        skillsConfig,
+        nearestPriorityBonus + 0.0005,
+      ),
+      externalSkillRoot(
+        'workspace-minimax',
         join(rootPath, '.minimax', 'skills'),
         'workspace',
         skillsConfig,

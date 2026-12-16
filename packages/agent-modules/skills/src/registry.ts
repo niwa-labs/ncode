@@ -62,7 +62,10 @@ interface SkillFileCandidate {
  * Windows paths are normalized to forward slashes for cross-platform consistency.
  */
 export function resolveSkillContentVariables(content: string): string {
-  const dataDir = process.env.MINIMAX_DATA_DIR;
+  const dataDir =
+    process.env.NCODE_DATA_DIR?.trim() ||
+    process.env.MINIMAX_DATA_DIR?.trim() ||
+    process.env.MAVIS_DATA_DIR?.trim();
   if (!dataDir || !content.includes('{{DATA_DIR}}')) return content;
   // Normalize Windows backslashes to forward slashes
   const normalizedDir = dataDir.replace(/\\/g, '/');

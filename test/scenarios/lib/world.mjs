@@ -114,7 +114,7 @@ export async function createWorld(t, opts = {}) {
         ? path.join(root, 'd')
         : undefined;
   const dataDir =
-    explicitDataDir ?? path.join(home, profile ? `.minimax-${profile}` : '.minimax');
+    explicitDataDir ?? path.join(home, '.ncode', 'profiles', profile ?? 'default');
 
   for (const dir of [
     root,
@@ -253,7 +253,7 @@ export async function createWorld(t, opts = {}) {
     const targetDataDir = seed.dataDir
       ? path.resolve(seed.dataDir)
       : seed.profile
-        ? path.join(home, seed.profile === 'default' ? '.minimax' : `.minimax-${seed.profile}`)
+        ? path.join(home, '.ncode', 'profiles', seed.profile)
         : dataDir;
     const authRegion = seed.region ?? region;
     const buildEnv = seed.buildEnv ?? 'prod';
@@ -401,7 +401,7 @@ export async function createWorld(t, opts = {}) {
   }
 
   function listBrokerFiles() {
-    const roots = new Set([path.join(dataDir, 'run'), path.join(home, '.minimax', 'run')]);
+    const roots = new Set([path.join(dataDir, 'run'), path.join(home, '.ncode', 'run')]);
     const found = [];
     for (const runDir of roots) {
       if (!existsSync(runDir)) continue;
@@ -677,11 +677,13 @@ export function mergeEnv(baseEnv, overrides) {
 }
 
 function computeControlRoot(home, dataDir, profile) {
-  const baseDurable = path.join(home, profile ? `.ncode-durable-${profile}` : '.ncode-durable');
-  const primary = path.join(home, profile ? `.minimax-${profile}` : '.minimax');
-  if (path.resolve(dataDir) === path.resolve(primary)) return baseDurable;
+  const profileName = profile ?? 'default';
+  const primary = path.join(home, '.ncode', 'profiles', profileName);
+  if (path.resolve(dataDir) === path.resolve(primary)) {
+    return path.join(primary, 'durable');
+  }
   const digest = createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0, 16);
-  return path.join(home, '.ncode-durable', `dd-${digest}`);
+  return path.join(home, '.ncode', 'durable', `dd-${digest}`);
 }
 
 function fingerprintAccessToken(accessToken) {
@@ -789,19 +791,22 @@ function isPlainObject(value) {
 
 function findDaemonManifests(home, primaryControlRoot) {
   const candidates = new Set([path.join(primaryControlRoot, 'daemon.json')]);
+  const ncodeHome = path.join(home, '.ncode');
   try {
-    for (const entry of readdirSync(home, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith('.ncode-durable')) continue;
-      const dir = path.join(home, entry.name);
-      candidates.add(path.join(dir, 'daemon.json'));
-      try {
-        for (const sub of readdirSync(dir, { withFileTypes: true })) {
-          if (sub.isDirectory() && sub.name.startsWith('dd-')) {
-            candidates.add(path.join(dir, sub.name, 'daemon.json'));
-          }
+    const profilesDir = path.join(ncodeHome, 'profiles');
+    if (existsSync(profilesDir)) {
+      for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          candidates.add(path.join(profilesDir, entry.name, 'durable', 'daemon.json'));
         }
-      } catch {
-        // Ignore unreadable subdirs.
+      }
+    }
+    const foreignDurable = path.join(ncodeHome, 'durable');
+    if (existsSync(foreignDurable)) {
+      for (const sub of readdirSync(foreignDurable, { withFileTypes: true })) {
+        if (sub.isDirectory() && sub.name.startsWith('dd-')) {
+          candidates.add(path.join(foreignDurable, sub.name, 'daemon.json'));
+        }
       }
     }
   } catch {
@@ -945,19 +950,22 @@ function collectBrokerFiles(dir, out) {
 function collectDaemonLogTails(home) {
   const sections = [];
   const logPaths = [];
+  const ncodeHome = path.join(home, '.ncode');
   try {
-    for (const entry of readdirSync(home, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith('.ncode-durable')) continue;
-      const dir = path.join(home, entry.name);
-      logPaths.push(path.join(dir, 'logs', 'ncoded.log'));
-      try {
-        for (const sub of readdirSync(dir, { withFileTypes: true })) {
-          if (sub.isDirectory() && sub.name.startsWith('dd-')) {
-            logPaths.push(path.join(dir, sub.name, 'logs', 'ncoded.log'));
-          }
+    const profilesDir = path.join(ncodeHome, 'profiles');
+    if (existsSync(profilesDir)) {
+      for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          logPaths.push(path.join(profilesDir, entry.name, 'durable', 'logs', 'ncoded.log'));
         }
-      } catch {
-        // Ignore.
+      }
+    }
+    const foreignDurable = path.join(ncodeHome, 'durable');
+    if (existsSync(foreignDurable)) {
+      for (const sub of readdirSync(foreignDurable, { withFileTypes: true })) {
+        if (sub.isDirectory() && sub.name.startsWith('dd-')) {
+          logPaths.push(path.join(foreignDurable, sub.name, 'logs', 'ncoded.log'));
+        }
       }
     }
   } catch {

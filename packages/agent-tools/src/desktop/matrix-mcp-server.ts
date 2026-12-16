@@ -109,16 +109,25 @@ export function createMatrixMcpRuntimeFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   options: CreateMatrixMcpRuntimeFromEnvOptions = {},
 ): MatrixMcpRuntime {
-  const workspaceRoot = env.MAVIS_MATRIX_WORKSPACE_ROOT || env.WORKSPACE_ROOT || process.cwd();
+  const workspaceRoot =
+    env.NCODE_MATRIX_WORKSPACE_ROOT ||
+    env.MAVIS_MATRIX_WORKSPACE_ROOT ||
+    env.WORKSPACE_ROOT ||
+    process.cwd();
   // path.delimiter-joined extra input roots (fail-closed: absent env keeps the
   // fence workspace-only).
-  const extraInputRoots = (env.MAVIS_MATRIX_EXTRA_INPUT_ROOTS ?? '')
+  const extraInputRoots = (
+    env.NCODE_MATRIX_EXTRA_INPUT_ROOTS ??
+    env.MAVIS_MATRIX_EXTRA_INPUT_ROOTS ??
+    ''
+  )
     .split(delimiter)
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0);
   const endpoint = getDesktopMatrixEndpoint(env);
   const managedAccessToken =
-    endpoint.managed && (env.MAVIS_MATRIX_ACCESS_TOKEN || env.MATRIX_ACCESS_TOKEN);
+    endpoint.managed &&
+    (env.NCODE_MATRIX_ACCESS_TOKEN || env.MAVIS_MATRIX_ACCESS_TOKEN || env.MATRIX_ACCESS_TOKEN);
   return createMatrixMcpRuntime({
     workspaceRoot,
     ...(extraInputRoots.length > 0 ? { extraInputRoots } : {}),
@@ -128,8 +137,8 @@ export function createMatrixMcpRuntimeFromEnv(
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     routingHeadersGetter: () =>
       managedBackendRoutingHeaders(
-        { bedrockLane: env.MAVIS_MATRIX_BEDROCK_LANE },
-        env.MAVIS_BUILD_ENV,
+        { bedrockLane: env.NCODE_MATRIX_BEDROCK_LANE ?? env.MAVIS_MATRIX_BEDROCK_LANE },
+        env.NCODE_BUILD_ENV ?? env.MAVIS_BUILD_ENV,
       ),
   });
 }

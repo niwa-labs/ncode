@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { LEGACY_DATA_DIR_BASENAME, NEW_DATA_DIR_BASENAME } from '@mavis/config/data-dir';
+import { LEGACY_DATA_DIR_BASENAME, LEGACY_MINIMAX_DIR_BASENAME } from '@mavis/config/data-dir';
 
 import type { LocalSessionRecord } from '../sessions/controller.js';
 import { validateAgentName } from '../agent/contract.js';
@@ -129,9 +129,9 @@ export function isLegacySessionDefaultWorkspaceDir(
   const legacy = parseSessionDefaultWorkspacePath(workspaceDir, sessionId);
   if (!current || !legacy || current.windows !== legacy.windows) return false;
   const sameDataDirBase = current.windows
-    ? current.dataDirBase.toLowerCase() === NEW_DATA_DIR_BASENAME &&
+    ? current.dataDirBase.toLowerCase() === LEGACY_MINIMAX_DIR_BASENAME &&
       legacy.dataDirBase.toLowerCase() === LEGACY_DATA_DIR_BASENAME
-    : current.dataDirBase === NEW_DATA_DIR_BASENAME &&
+    : current.dataDirBase === LEGACY_MINIMAX_DIR_BASENAME &&
       legacy.dataDirBase === LEGACY_DATA_DIR_BASENAME;
   if (!sameDataDirBase) {
     return false;
@@ -167,9 +167,9 @@ export function isAgentInternalDefaultWorkspaceDir(
   const active = parseAgentWorkspacePath(current, agentName);
   if (!legacy || !active || legacy.windows !== active.windows) return false;
   const sameDataDirBase = windows
-    ? active.dataDirBase.toLowerCase() === NEW_DATA_DIR_BASENAME &&
+    ? active.dataDirBase.toLowerCase() === LEGACY_MINIMAX_DIR_BASENAME &&
       legacy.dataDirBase.toLowerCase() === LEGACY_DATA_DIR_BASENAME
-    : active.dataDirBase === NEW_DATA_DIR_BASENAME &&
+    : active.dataDirBase === LEGACY_MINIMAX_DIR_BASENAME &&
       legacy.dataDirBase === LEGACY_DATA_DIR_BASENAME;
   return (
     sameDataDirBase &&

@@ -229,8 +229,12 @@ export function isFrozenSessionDefaultWorkspaceDir(
   }
   const dataDirName = parts.at(-2);
   const pattern = /^\.minimax(?:-.+)?$/u;
+  if (dataDirName !== undefined && pattern.test(windows ? dataDirName.toLowerCase() : dataDirName)) {
+    return true;
+  }
   return (
-    dataDirName !== undefined && pattern.test(windows ? dataDirName.toLowerCase() : dataDirName)
+    samePathPart(parts.at(-3), 'profiles', windows) &&
+    samePathPart(parts.at(-4), '.ncode', windows)
   );
 }
 

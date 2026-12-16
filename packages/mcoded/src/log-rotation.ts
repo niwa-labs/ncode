@@ -32,17 +32,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createLogger, type Logger } from '@mavis/logging';
+import { readNcodeEnvWithKey } from '@mavis/shared/env';
 
 /** Module-level logger for the `mcode:rpc` namespace (spec §9.3). */
 const log = createLogger('mcode:rpc');
 
-/** The spawner's declaration: "your stderr is this file, opened O_APPEND". */
+/** Primary spawner declaration: "your stderr is this file, opened O_APPEND". */
+export const NCODED_LOG_FILE_ENV = 'NCODED_LOG_FILE';
+
+/** Legacy spawner declaration kept as fallback. */
 export const MCODED_LOG_FILE_ENV = 'MCODED_LOG_FILE';
 
-/** Per-generation size ceiling; `0` disables rotation entirely. */
+/** Primary per-generation size ceiling; `0` disables rotation entirely. */
+export const NCODED_LOG_MAX_BYTES_ENV = 'NCODED_LOG_MAX_BYTES';
+
+/** Legacy per-generation size ceiling kept as fallback. */
 export const MCODED_LOG_MAX_BYTES_ENV = 'MCODED_LOG_MAX_BYTES';
 
-/** Retained generations (`<log>.1` … `<log>.<keep>`), 1…10. */
+/** Primary retained generations (`<log>.1` … `<log>.<keep>`), 1…10. */
+export const NCODED_LOG_KEEP_ENV = 'NCODED_LOG_KEEP';
+
+/** Legacy retained generations kept as fallback. */
 export const MCODED_LOG_KEEP_ENV = 'MCODED_LOG_KEEP';
 
 /** The daemon log's basename inside `<controlRoot>/logs`. */
@@ -80,24 +90,24 @@ export function readLogRotationEnv(
 ): LogRotationConfig {
 	let maxBytes = DEFAULT_MCODED_LOG_MAX_BYTES;
 	let keep = DEFAULT_MCODED_LOG_KEEP;
-	const rawMax = env[MCODED_LOG_MAX_BYTES_ENV];
-	if (rawMax !== undefined && rawMax !== '') {
-		const parsed = Number(rawMax);
+	const maxMatch = readNcodeEnvWithKey(env, NCODED_LOG_MAX_BYTES_ENV, MCODED_LOG_MAX_BYTES_ENV);
+	if (maxMatch) {
+		const parsed = Number(maxMatch.value);
 		if (!Number.isInteger(parsed) || parsed < 0) {
-			logger.warn('mcoded: invalid MCODED_LOG_MAX_BYTES, using default', {
-				value: rawMax,
+			logger.warn(`mcoded: invalid ${maxMatch.key}, using default`, {
+				value: maxMatch.value,
 				default: maxBytes,
 			});
 		} else {
 			maxBytes = parsed;
 		}
 	}
-	const rawKeep = env[MCODED_LOG_KEEP_ENV];
-	if (rawKeep !== undefined && rawKeep !== '') {
-		const parsed = Number(rawKeep);
+	const keepMatch = readNcodeEnvWithKey(env, NCODED_LOG_KEEP_ENV, MCODED_LOG_KEEP_ENV);
+	if (keepMatch) {
+		const parsed = Number(keepMatch.value);
 		if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
-			logger.warn('mcoded: invalid MCODED_LOG_KEEP, using default', {
-				value: rawKeep,
+			logger.warn(`mcoded: invalid ${keepMatch.key}, using default`, {
+				value: keepMatch.value,
 				default: keep,
 			});
 		} else {

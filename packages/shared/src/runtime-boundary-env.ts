@@ -23,6 +23,10 @@
  * inheritance never silently take effect inside a fresh daemon.
  */
 export const MANAGED_RUNTIME_KEYS = [
+  'NCODE_ACCESS_TOKEN',
+  'NCODE_REGION',
+  'NCODE_BUILD_ENV',
+  'NCODE_SQLITE3_MODULE_PATH',
   'MAVIS_ACCESS_TOKEN',
   'MAVIS_REGION',
   'MAVIS_BUILD_ENV',
@@ -34,14 +38,17 @@ export const MANAGED_RUNTIME_KEYS = [
 ] as const;
 
 /**
- * Legacy runtime identity vars. Daemon identity now travels via args/files.
+ * Runtime identity vars that must not leak across child-process generations.
  *
- * The public selectors `MINIMAX_DATA_DIR` and `MINIMAX_PROFILE` are listed here
- * for the same reason: they describe which runtime *this* generation belongs
- * to, and a child must be told its own identity rather than inherit one. A
- * parent running `mcode --profile work` therefore passes `--profile` through
- * args, and a `mcode` invoked from a shell inside a profile session starts on
- * the default profile instead of silently joining the parent's credentials.
+ * The public selectors `NCODE_DATA_DIR`, `NCODE_PROFILE`, `MINIMAX_DATA_DIR`
+ * and `MINIMAX_PROFILE` describe which runtime *this* generation belongs to,
+ * and a child must be told its own identity rather than inherit one. A parent
+ * running `ncode --profile work` therefore passes `--profile` through args,
+ * and an `ncode` invoked from a shell inside a profile session starts on the
+ * default profile instead of silently joining the parent's credentials.
+ *
+ * `NCODE_HOME` is intentionally NOT stripped here: like `HOME`, it selects the
+ * root directory holding all profiles rather than pinning a single profile.
  */
 export const LEGACY_RUNTIME_ENV_KEYS = [
   '__MAVIS_RUNTIME_PORT',
@@ -53,6 +60,8 @@ export const LEGACY_RUNTIME_ENV_KEYS = [
   '__MAVIS_RUNTIME_AGENT_NAME',
   '__MAVIS_RUNTIME_SESSION_ID',
   '__MAVIS_RUNTIME_DAEMON_URL',
+  'NCODE_DATA_DIR',
+  'NCODE_PROFILE',
   'MAVIS_PORT',
   'MINIMAX_DATA_DIR',
   'MINIMAX_PROFILE',
@@ -183,6 +192,8 @@ export function findLegacyRuntimeEnvKeys(env: NodeJS.ProcessEnv = process.env): 
   return Object.keys(env).filter(
     (key) =>
       key.startsWith('__MAVIS_RUNTIME_') ||
+      key === 'NCODE_DATA_DIR' ||
+      key === 'NCODE_PROFILE' ||
       key === 'MAVIS_PORT' ||
       key === 'MINIMAX_DATA_DIR' ||
       key === 'MINIMAX_PROFILE' ||
@@ -203,7 +214,10 @@ export function findLegacyRuntimeEnvKeys(env: NodeJS.ProcessEnv = process.env): 
  */
 export const SUBPROCESS_SECRET_SCRUB_KEYS = [
   // Provider / LLM auth — the runtime re-reads these per-request itself
+  'NCODE_PROVIDER_API_KEY',
   'MCODE_PROVIDER_API_KEY',
+  'MINIMAX_API_KEY',
+  'MINIMAX_CN_API_KEY',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'CLAUDE_CODE_OAUTH_TOKEN',

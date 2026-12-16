@@ -38,16 +38,19 @@ export interface RunMcodeProfileCommandOptions {
 export async function runMcodeProfileCommand(
   options: RunMcodeProfileCommandOptions,
 ): Promise<string> {
-  const homeDir = path.resolve(options.homeDir ?? os.homedir());
+  const homeDir = options.homeDir !== undefined ? path.resolve(options.homeDir) : undefined;
+  const environment = options.environment;
   const { request } = options;
   if (request.action === 'list') {
-    const profiles = (options.discoverProfiles ?? listProfiles)(homeDir);
+    const profiles = options.discoverProfiles
+      ? options.discoverProfiles(homeDir ?? os.homedir())
+      : listProfiles(homeDir, environment);
     if (request.json) return JSON.stringify(profiles, null, 2);
     return formatProfileList(profiles, resolveSelectedProfile(options));
   }
   if (request.action === 'current') {
     const profile = resolveSelectedProfile(options);
-    const { dataDir } = resolveProfileDataDirPaths(profile, homeDir);
+    const { dataDir } = resolveProfileDataDirPaths(profile, homeDir, environment);
     return [
       `Current profile: ${profile ?? DEFAULT_PROFILE_NAME}`,
       `Data directory: ${dataDir}`,
@@ -58,15 +61,16 @@ export async function runMcodeProfileCommand(
 
 function removeProfile(
   request: Extract<McodeProfileCliRequest, { action: 'remove' }>,
-  homeDir: string,
+  homeDir: string | undefined,
   options: RunMcodeProfileCommandOptions,
 ): string {
-  // Validate before touching the disk: the name becomes a home-directory
+  // Validate before touching the disk: the name becomes a profiles-directory
   // segment, so an unvalidated `../../etc` would target a directory the user
   // never named.
   const name = assertValidProfileName(request.name.trim());
+  const environment = options.environment;
   if (name === DEFAULT_PROFILE_NAME) {
-    const { dataDir } = resolveProfileDataDirPaths(null, homeDir);
+    const { dataDir } = resolveProfileDataDirPaths(null, homeDir, environment);
     throw new Error(
       `Refusing to remove the default profile. Delete ${dataDir} manually if that is what you want.`,
     );
@@ -76,25 +80,12 @@ function removeProfile(
   }
 
   const removePath = options.removePath ?? removeProfilePath;
-  const { dataDir, legacyDataDir } = resolveProfileDataDirPaths(name, homeDir);
-  // A profile upgraded from the `~/.mavis-<name>` layout may only have the
-  // legacy directory left. Proceed if either exists, otherwise the user's only
-  // remaining copy of that account's data would be unreachable.
-  const hasCurrent = pathExists(dataDir);
-  const hasLegacy = pathExists(legacyDataDir);
-  if (!hasCurrent && !hasLegacy) {
+  const { dataDir } = resolveProfileDataDirPaths(name, homeDir, environment);
+  if (!pathExists(dataDir)) {
     throw new Error(`Profile "${name}" has no data directory: ${dataDir}`);
   }
-  const removed: string[] = [];
-  if (hasCurrent) {
-    removePath(dataDir);
-    removed.push(dataDir);
-  }
-  if (hasLegacy) {
-    removePath(legacyDataDir);
-    removed.push(legacyDataDir);
-  }
-  return [`Profile removed: ${name}`, ...removed.map((target) => `  ${target}`)].join('\n');
+  removePath(dataDir);
+  return [`Profile removed: ${name}`, `  ${dataDir}`].join('\n');
 }
 
 /**

@@ -88,7 +88,7 @@ import {
   getConfig,
   inspectConfigIssues,
   isValidProfileName,
-  PROFILE_ENV_VAR,
+  readProfileEnv,
   readTelemetryConsent,
   resetConfig,
   shouldSuppressDefaultPtcForModel,
@@ -598,8 +598,11 @@ export async function launchTui(
         ...(presentationConfig.programStatus === undefined
           ? {}
           : { programStatus: presentationConfig.programStatus }),
-        ...(process.env[MCODE_TUI_RESULT_PATH_ENV]
-          ? { automationResultPath: process.env[MCODE_TUI_RESULT_PATH_ENV] }
+        ...((process.env.NCODE_TUI_RESULT_PATH || process.env[MCODE_TUI_RESULT_PATH_ENV])
+          ? {
+              automationResultPath:
+                process.env.NCODE_TUI_RESULT_PATH || process.env[MCODE_TUI_RESULT_PATH_ENV],
+            }
           : {}),
         ...(options.workspaceRoots ? { workspaceRoots: options.workspaceRoots } : {}),
         homeDir: homeDirectory,
@@ -846,7 +849,7 @@ export async function launchTui(
         (sessionAgentName === undefined && defaultAgentName === BUNNY_TUI_AGENT_NAME);
       if (resumeProfile === undefined) {
         const profile = snapshot?.account?.profile;
-        resumeProfile = profile === undefined ? process.env[PROFILE_ENV_VAR]?.trim() : profile ?? undefined;
+        resumeProfile = (profile === undefined ? readProfileEnv(process.env) : profile) ?? undefined;
       }
       if (activeSessionId && runtime) {
         exitUsage = await fetchExitUsageWithTimeout(runtime.adapter, activeSessionId);
@@ -1159,7 +1162,9 @@ export function resolveRestartEnvironment(
   environment: NodeJS.ProcessEnv,
   region?: MavisRegion,
 ): NodeJS.ProcessEnv {
-  return region ? markLoginRestartHandoff({ ...environment, MAVIS_REGION: region }) : environment;
+  return region
+    ? markLoginRestartHandoff({ ...environment, NCODE_REGION: region, MAVIS_REGION: region })
+    : environment;
 }
 
 const RESTART_OPTIONS_WITH_REQUIRED_VALUES = new Set([

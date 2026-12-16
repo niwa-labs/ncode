@@ -116,6 +116,7 @@ export function stableTelemetryValue(value: unknown): string {
 
 export function resolveLocale(): string {
   return (
+    process.env.NCODE_ELECTRON_LOCALE?.trim() ||
     process.env.MAVIS_ELECTRON_LOCALE?.trim() ||
     Intl.DateTimeFormat().resolvedOptions().locale ||
     process.env.LANG?.split('.')[0]?.replace('_', '-') ||

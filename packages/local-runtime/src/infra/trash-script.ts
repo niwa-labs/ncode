@@ -377,7 +377,7 @@ trash_file() {
       # The sandbox must move the item in its own restricted process. Neither
       # native recycling API may be used to delegate an unlink outside it.
       local mode="trash"
-      if [ -n "\${MAVIS_TRASH_FORCE_MV:-}" ]; then mode="move"; fi
+      if [ -n "\${NCODE_TRASH_FORCE_MV:-\${MAVIS_TRASH_FORCE_MV:-}}" ]; then mode="move"; fi
       if osascript -l JavaScript -e '
 function moveWithoutOverwrite(source, trashDir) {
   ObjC.import("Foundation");
@@ -447,7 +447,7 @@ function run(argv) {
       # Linux: try gio trash first. Skipped inside the sandbox for the same
       # reason as Finder on macOS — it hands the unlink to a desktop service
       # running outside the cage.
-      if [ -z "\${MAVIS_TRASH_FORCE_MV:-}" ] && command -v gio >/dev/null 2>&1; then
+      if [ -z "\${NCODE_TRASH_FORCE_MV:-\${MAVIS_TRASH_FORCE_MV:-}}" ] && command -v gio >/dev/null 2>&1; then
         if gio trash "$file" 2>/dev/null; then
           return 0
         fi
@@ -471,7 +471,7 @@ Path=$file
 DeletionDate=$(date +%Y-%m-%dT%H:%M:%S)
 TRASHINFO
       mv "$file" "$dest" 2>/dev/null && return 0
-      if [ -n "\${MAVIS_TRASH_FORCE_MV:-}" ]; then
+      if [ -n "\${NCODE_TRASH_FORCE_MV:-\${MAVIS_TRASH_FORCE_MV:-}}" ]; then
         echo "mavis-trash: '$file': the sandbox denied moving this file to the trash (deleting this path is not allowed in the current sandbox mode)" >&2
       else
         echo "mavis-trash: failed to trash '$file'" >&2

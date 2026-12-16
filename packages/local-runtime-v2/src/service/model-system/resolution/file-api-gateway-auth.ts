@@ -33,7 +33,7 @@ export function resolveLocalFileApiGatewayAuth(
 }
 
 function currentBuildEnv(): MavisBuildEnv | undefined {
-  const value = process.env.MAVIS_BUILD_ENV;
+  const value = process.env.NCODE_BUILD_ENV ?? process.env.MAVIS_BUILD_ENV;
   return value === 'dev' || value === 'test' || value === 'staging' || value === 'prod'
     ? value
     : undefined;

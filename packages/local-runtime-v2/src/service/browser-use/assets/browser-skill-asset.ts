@@ -74,7 +74,10 @@ interface BrowserSkillCacheEntry {
 const cacheByEnv = new Map<string, BrowserSkillCacheEntry>();
 
 function currentCacheEntry(): BrowserSkillCacheEntry {
-  const envKey = process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim() ?? '';
+  const envKey =
+    process.env.NCODE_BUILTIN_AGENTS_V2_DIR?.trim() ||
+    process.env.MAVIS_BUILTIN_AGENTS_V2_DIR?.trim() ||
+    '';
   const existing = cacheByEnv.get(envKey);
   if (existing) return existing;
   const loaded = readBuiltinMavisSkillFile(CONTROL_IN_APP_BROWSER_SKILL_NAME, {

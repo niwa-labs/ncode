@@ -192,7 +192,10 @@ function registerLocalBuiltinHooks(
         ...readStringArray(output.metadata['localBuiltin']),
         'office-file-skill-env-gate',
       ];
-      if (process.env.MAVIS_LOCAL_RUNTIME_DISABLE_OFFICE_SKILLS === '1') {
+      if (
+        (process.env.NCODE_LOCAL_RUNTIME_DISABLE_OFFICE_SKILLS ??
+          process.env.MAVIS_LOCAL_RUNTIME_DISABLE_OFFICE_SKILLS) === '1'
+      ) {
         output._abort = {
           reason: `Office file tool use is disabled by local runtime environment: ${filePath}`,
         };

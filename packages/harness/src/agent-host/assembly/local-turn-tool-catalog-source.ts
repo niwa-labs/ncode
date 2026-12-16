@@ -142,7 +142,8 @@ function readTurnBindings(
     // The Session mode alone: the prompt prefix must not change with what started the Turn.
     ...(agentConfig.ptc_enabled === true ? { ptcEnabled: true } : {}),
     ...(!noBuiltinToolsFromEnv(process.env) &&
-    process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS !== '1' &&
+    (process.env.NCODE_LOCAL_RUNTIME_DISABLE_TOOLS ??
+      process.env.MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS) !== '1' &&
     readAdvisorToolBinding(agentConfig.advisor)
       ? { advisorBound: true }
       : {}),

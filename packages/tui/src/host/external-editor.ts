@@ -46,9 +46,13 @@ export function resolveTuiExternalEditorCommand(
   options: ResolveTuiExternalEditorCommandOptions = {},
 ): string | undefined {
   const env = options.env ?? process.env;
-  const configured = [options.configuredCommand, env.MCODE_EDITOR, env.VISUAL, env.EDITOR].find(
-    (value) => value?.trim(),
-  );
+  const configured = [
+    options.configuredCommand,
+    env.NCODE_EDITOR,
+    env.MCODE_EDITOR,
+    env.VISUAL,
+    env.EDITOR,
+  ].find((value) => value?.trim());
   if (configured) return configured.trim();
   return (options.platform ?? process.platform) === 'win32' ? 'notepad' : undefined;
 }

@@ -81,10 +81,11 @@ export function parseMcodedArgs(
  */
 export async function mcodedMain(options: McodedMainOptions = {}): Promise<McodedDaemon> {
 	const sink = options.log ?? ((line: string) => log.info(line));
+	const env = options.env ?? process.env;
 	const args = parseMcodedArgs(options.argv ?? process.argv.slice(2));
 	const root =
 		args.root ??
-		resolveDurableRoot(args.profile ?? null, options.homeDir ?? process.env['HOME']);
+		resolveDurableRoot(args.profile ?? null, options.homeDir ?? env['HOME'], env);
 
 	const daemon = new McodedDaemon({
 		root: path.resolve(root),

@@ -129,7 +129,9 @@ export function buildBuiltinMatrixTokenOverrides(
 }
 
 export function resolveMatrixMcpStdioEntrypoint(baseUrl = import.meta.url): string | undefined {
-  const override = process.env.MAVIS_MATRIX_MCP_STDIO_ENTRYPOINT?.trim();
+  const override =
+    process.env.NCODE_MATRIX_MCP_STDIO_ENTRYPOINT?.trim() ||
+    process.env.MAVIS_MATRIX_MCP_STDIO_ENTRYPOINT?.trim();
   if (override) return safeExistsSync(override) ? override : undefined;
 
   for (const candidate of [
@@ -167,6 +169,7 @@ function resolveMatrixExtraInputRootsEnv(context?: LocalMcpRuntimeContext): Reco
 function resolveMatrixWorkspaceRoot(context?: LocalMcpRuntimeContext): string {
   return (
     context?.workspaceRoot?.trim() ||
+    process.env.NCODE_MATRIX_WORKSPACE_ROOT?.trim() ||
     process.env.MAVIS_MATRIX_WORKSPACE_ROOT?.trim() ||
     process.env.WORKSPACE_ROOT?.trim() ||
     process.cwd()
@@ -179,10 +182,12 @@ function shortStableHash(value: string): string {
 
 function buildBuiltinMatrixRuntimeEnv(): Record<string, string> {
   const buildEnv = getRawRuntimeBuildEnv();
+  const region = getRuntimeRegion();
   return {
     ELECTRON_RUN_AS_NODE: '1',
-    MAVIS_REGION: getRuntimeRegion(),
-    ...(buildEnv ? { MAVIS_BUILD_ENV: buildEnv } : {}),
+    NCODE_REGION: region,
+    MAVIS_REGION: region,
+    ...(buildEnv ? { NCODE_BUILD_ENV: buildEnv, MAVIS_BUILD_ENV: buildEnv } : {}),
   };
 }
 

@@ -100,9 +100,13 @@ export function resolveMcodeAuthEnvironment(
   const buildIdentity = resolveMcodeBuildIdentity(options);
 
   return {
-    // Single region resolution point: explicit option, then the MAVIS_REGION
-    // the startup resolver computed, then the managed-account default `cn`.
-    region: options.runtimeRegion ?? readRuntimeRegion(process.env.MAVIS_REGION) ?? 'cn',
+    // Single region resolution point: explicit option, then NCODE_REGION / MAVIS_REGION
+    // computed by the startup resolver, then the managed-account default `cn`.
+    region:
+      options.runtimeRegion ??
+      readRuntimeRegion(process.env.NCODE_REGION) ??
+      readRuntimeRegion(process.env.MAVIS_REGION) ??
+      'cn',
     buildEnv: startupBuildEnvironment ?? buildIdentity.buildEnv ?? 'test',
   };
 }

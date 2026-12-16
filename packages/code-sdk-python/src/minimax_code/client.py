@@ -53,7 +53,9 @@ class MCode:
     def _child_env(self) -> dict[str, str]:
         env = dict(self._options.env if self._options.env is not None else os.environ)
         if self._options.data_dir is not None:
-            env["MINIMAX_DATA_DIR"] = os.path.abspath(self._options.data_dir)
+            resolved_dir = os.path.abspath(self._options.data_dir)
+            env["NCODE_DATA_DIR"] = resolved_dir
+            env["MINIMAX_DATA_DIR"] = resolved_dir
         return env
 
     async def _prepare_cli(self) -> ResolvedCli:

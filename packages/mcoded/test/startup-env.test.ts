@@ -17,8 +17,7 @@ afterEach(() => {
 
 function profileHome(profile: string | null, regions?: Record<string, string>): string {
   root = mkdtempSync(path.join(tmpdir(), 'startup-env-'));
-  const dataDirName = profile ? `.minimax-${profile}` : '.minimax';
-  const dataDir = path.join(root, dataDirName);
+  const dataDir = path.join(root, '.ncode', 'profiles', profile ?? 'default');
   mkdirSync(path.join(dataDir, 'preferences'), { recursive: true });
   if (regions) {
     writeFileSync(
@@ -57,7 +56,7 @@ describe('readProfileStartupEnvironment (standalone daemon env parity)', () => {
   it('never throws on a broken preference file', () => {
     const home = profileHome('cedar');
     writeFileSync(
-      path.join(home, '.minimax-cedar', 'preferences', 'mcode-region.json'),
+      path.join(home, '.ncode', 'profiles', 'cedar', 'preferences', 'mcode-region.json'),
       'not json',
     );
     const env: NodeJS.ProcessEnv = { HOME: home, MINIMAX_PROFILE: 'cedar' };

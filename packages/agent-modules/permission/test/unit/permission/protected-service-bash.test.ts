@@ -163,21 +163,24 @@ describe('protectedServiceBashWrite: targets the command writes or deletes', () 
     await refuses(`cat <<'EOF' | sh\nrm -rf ~\nEOF`);
   });
 
-  it('refuses bash writes targeting ~/.ncode-durable or an active profile durable root', async () => {
-    const homeDurableDir = path.join(homeDir, '.ncode-durable');
-    expect(await refuses('rm -rf ~/.ncode-durable/cas')).toBe(homeDurableDir);
-    expect(await refuses('echo x > ~/.ncode-durable/runtime.db')).toBe(homeDurableDir);
-    expect(await refuses('sqlite3 ~/.ncode-durable/sessions.g1.db "DELETE FROM turns"')).toBe(
-      homeDurableDir,
+  it('refuses bash writes targeting ~/.ncode/durable, profile durable dirs, or an explicit durable root', async () => {
+    const homeNcodeDir = path.join(homeDir, '.ncode');
+    expect(await refuses('rm -rf ~/.ncode/durable/cas')).toBe(homeNcodeDir);
+    expect(await refuses('echo x > ~/.ncode/durable/runtime.db')).toBe(homeNcodeDir);
+    expect(await refuses('sqlite3 ~/.ncode/durable/sessions.g1.db "DELETE FROM turns"')).toBe(
+      homeNcodeDir,
     );
-    expect(await refuses('cd ~/.ncode-durable && rm -rf cas')).toBe(homeDurableDir);
-    expect(await refuses('cd ~/.ncode-durable && find ./cas -delete')).toBe(homeDurableDir);
-    const profileDurable = path.join(homeDir, '.ncode-durable-work');
+    expect(await refuses('cd ~/.ncode/durable && rm -rf cas')).toBe(homeNcodeDir);
+    expect(await refuses('cd ~/.ncode/durable && find ./cas -delete')).toBe(homeNcodeDir);
+    expect(await refuses('rm -rf ~/.ncode/profiles/work/durable/sessions.g1.db')).toBe(
+      homeNcodeDir,
+    );
+    const customDurable = path.join(homeDir, 'custom-durable-work');
     expect(
-      await refuses(`rm -rf ${profileDurable}/sessions.g1.db`, {
-        durableRoots: [profileDurable],
+      await refuses(`rm -rf ${customDurable}/sessions.g1.db`, {
+        durableRoots: [customDurable],
       }),
-    ).toBe(profileDurable);
+    ).toBe(customDurable);
   });
 
   it('reads a relative target after the cd before it', async () => {

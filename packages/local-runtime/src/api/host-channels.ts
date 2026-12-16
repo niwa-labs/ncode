@@ -143,7 +143,9 @@ const ACCESS_CONTROL_DENY_REPLY_EN = [
 
 function resolveAccessControlDenyLocale(): "zh" | "en" {
   const locale = (
-    process.env.NEXT_PUBLIC_LOCALE ?? process.env.MAVIS_ELECTRON_LOCALE
+    process.env.NEXT_PUBLIC_LOCALE ??
+    process.env.NCODE_ELECTRON_LOCALE ??
+    process.env.MAVIS_ELECTRON_LOCALE
   )
     ?.trim()
     .toLowerCase();

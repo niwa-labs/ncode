@@ -53,8 +53,8 @@ export function normalizeMatrixBaseUrl(value: string): string {
 }
 
 export function getManagedLocalMatrixBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return MANAGED_MATRIX_BASE_URLS[normalizeRegion(env.MAVIS_REGION, env)][
-    normalizeBuildEnv(env.MAVIS_BUILD_ENV, env)
+  return MANAGED_MATRIX_BASE_URLS[normalizeRegion(env.NCODE_REGION ?? env.MAVIS_REGION, env)][
+    normalizeBuildEnv(env.NCODE_BUILD_ENV ?? env.MAVIS_BUILD_ENV, env)
   ];
 }
 

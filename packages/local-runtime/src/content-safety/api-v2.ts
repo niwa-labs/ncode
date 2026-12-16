@@ -51,7 +51,10 @@ export async function callLocalSafetyCheckV2(input: {
 }): Promise<LocalSafetyCheckV2Result> {
   const buildEnv = (input.buildEnv ?? getRuntimeBuildEnv)();
   const region = (input.region ?? getRuntimeRegion)();
-  const token = input.authContext?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+  const token =
+    input.authContext?.accessToken?.trim() ||
+    process.env.NCODE_ACCESS_TOKEN?.trim() ||
+    process.env.MAVIS_ACCESS_TOKEN?.trim();
   const url = `${resolveSafetyApiBase(region, buildEnv, input.testBaseURL)}/mavis/api/v2/content?require_auth=true`;
   const reportFailure = createSafetyFailureReporter(url, 'v2', input.request.scene);
   try {

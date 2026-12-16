@@ -24,10 +24,18 @@ export function resolveTuiBrowserProviderOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): HeadlessChromeBrowserProviderOptions | undefined {
   if (config.beta?.browserUseTooling !== true) return undefined;
-  const chromePath = env.MCODE_CHROME_PATH?.trim() || config.browser?.chromePath?.trim();
-  const useSwiftShader = env.MCODE_BROWSER_USE_SWIFTSHADER?.trim().toLowerCase() === 'true';
-  // MCODE_BROWSER_HEADLESS (true/false) overrides browser.headless for one launch.
-  const headlessEnv = env.MCODE_BROWSER_HEADLESS?.trim().toLowerCase();
+  const chromePath =
+    env.NCODE_CHROME_PATH?.trim() ||
+    env.MCODE_CHROME_PATH?.trim() ||
+    config.browser?.chromePath?.trim();
+  const useSwiftShader =
+    (env.NCODE_BROWSER_USE_SWIFTSHADER ?? env.MCODE_BROWSER_USE_SWIFTSHADER)
+      ?.trim()
+      .toLowerCase() === 'true';
+  // NCODE_BROWSER_HEADLESS / MCODE_BROWSER_HEADLESS (true/false) overrides browser.headless for one launch.
+  const headlessEnv = (env.NCODE_BROWSER_HEADLESS ?? env.MCODE_BROWSER_HEADLESS)
+    ?.trim()
+    .toLowerCase();
   const headless =
     headlessEnv === 'true' || headlessEnv === 'false'
       ? headlessEnv === 'true'

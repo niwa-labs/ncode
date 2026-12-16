@@ -1463,7 +1463,7 @@ export class McodedHub implements RpcConnectionHost {
 			success: true,
 			data: {
 				pid: process.pid,
-				buildId: process.env['MCODE_BUILD_ID'] ?? 'dev',
+				buildId: process.env['NCODE_BUILD_ID']?.trim() || process.env['MCODE_BUILD_ID']?.trim() || 'dev',
 				uptimeMs: Date.now() - this.startedAtMs,
 				protocol: { version: MCODED_PROTOCOL_VERSION, minor: MCODED_PROTOCOL_MINOR },
 			connections: this.clients.size,

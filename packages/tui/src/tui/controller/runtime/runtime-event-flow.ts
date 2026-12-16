@@ -1706,7 +1706,9 @@ type TimedSettlement<T> =
 
 /** An explicit option wins; otherwise `MCODE_TUI_TERMINAL_RECONCILIATION_TIMEOUT_MS`, else the default. */
 function resolveTerminalReconciliationTimeoutMs(extended: boolean): number {
-  const raw = process.env.MCODE_TUI_TERMINAL_RECONCILIATION_TIMEOUT_MS;
+  const raw =
+    process.env.NCODE_TUI_TERMINAL_RECONCILIATION_TIMEOUT_MS ??
+    process.env.MCODE_TUI_TERMINAL_RECONCILIATION_TIMEOUT_MS;
   const parsed = raw === undefined ? Number.NaN : Number(raw);
   if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   return extended ? EXTENDED_TERMINAL_RECONCILIATION_TIMEOUT_MS : TERMINAL_RECONCILIATION_TIMEOUT_MS;

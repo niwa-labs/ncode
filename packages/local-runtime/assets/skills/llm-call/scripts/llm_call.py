@@ -28,11 +28,17 @@ import yaml
 # ---------------------------------------------------------------------------
 
 def _default_data_dir() -> Path:
-    return Path(
+    explicit = (
         os.environ.get('__MAVIS_PARENT_DATA_DIR')
+        or os.environ.get('NCODE_DATA_DIR')
         or os.environ.get('MINIMAX_DATA_DIR')
-        or str(Path.home() / ".minimax")
+        or os.environ.get('MAVIS_DATA_DIR')
     )
+    if explicit:
+        return Path(explicit)
+    ncode_home = os.environ.get('NCODE_HOME')
+    root = Path(ncode_home) if ncode_home else (Path.home() / ".ncode")
+    return root / "profiles" / "default"
 
 DEFAULT_CONFIG_PATH = _default_data_dir() / "config.yaml"
 

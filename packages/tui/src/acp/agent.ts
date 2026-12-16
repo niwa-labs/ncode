@@ -125,7 +125,8 @@ const AUTH_METHOD_ID = 'minimax-code-login';
 const AUTH_METHOD_ID_GLOBAL = 'minimax-code-login-global';
 const AUTH_METHOD_ID_API_KEY = 'minimax-code-api-key';
 const AUTH_METHOD_ID_API_KEY_GLOBAL = 'minimax-code-api-key-global';
-export const ACP_API_KEY_ENV = 'MCODE_PROVIDER_API_KEY';
+export const ACP_API_KEY_ENV = 'NCODE_PROVIDER_API_KEY';
+export const LEGACY_ACP_API_KEY_ENV = 'MCODE_PROVIDER_API_KEY';
 const AUTH_METHODS = [
   {
     type: 'terminal' as const,
@@ -3880,25 +3881,26 @@ function isQuestionnaireContinuation(result: TuiRunResult): boolean {
 }
 
 function currentAcpRegion(): MavisRegion {
-  return process.env.MAVIS_REGION === 'en' ? 'en' : 'cn';
+  return (process.env.NCODE_REGION ?? process.env.MAVIS_REGION) === 'en' ? 'en' : 'cn';
 }
 
 /**
- * Takes `MCODE_PROVIDER_API_KEY` out of the process environment and returns its trimmed value,
- * or `undefined` when it is missing or blank. Only this variable is removed.
+ * Takes `NCODE_PROVIDER_API_KEY` (and legacy `MCODE_PROVIDER_API_KEY`) out of the process
+ * environment and returns its trimmed value, or `undefined` when missing or blank.
  *
  * The embedded Runtime runs model Bash commands as children of this process. Their environment
- * is cleaned by `BASH_SUBPROCESS_SCRUB` only in CI or with `MAVIS_BASH_ENV_SANITIZE`; the
- * interactive default is `off`, so a key left in `process.env` would be readable from any Bash
- * command (`env`, `node -e`). The key is used from memory afterwards.
+ * is cleaned by `BASH_SUBPROCESS_SCRUB` only in CI or with `NCODE_BASH_ENV_SANITIZE` /
+ * `MAVIS_BASH_ENV_SANITIZE`; the interactive default is `off`, so a key left in `process.env`
+ * would be readable from any Bash command (`env`, `node -e`). The key is used from memory afterwards.
  */
 export function takeAcpAuthApiKeyFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const value = env[ACP_API_KEY_ENV];
-  if (value === undefined) return undefined;
+  const primary = env[ACP_API_KEY_ENV];
+  const legacy = env[LEGACY_ACP_API_KEY_ENV];
   delete env[ACP_API_KEY_ENV];
-  return value.trim() || undefined;
+  delete env[LEGACY_ACP_API_KEY_ENV];
+  return primary?.trim() || legacy?.trim() || undefined;
 }
 
 export function takeAcpApiKey(env: NodeJS.ProcessEnv = process.env): string | undefined {

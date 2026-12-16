@@ -69,7 +69,7 @@ describe.skipIf(process.platform === 'win32')('long-profile broker transport', (
     const client = createNodeAuthLeaseClient(broker);
     cleanups.push(async () => client.close());
     expect(path.dirname(path.dirname(broker.endpoint))).toBe(
-      path.join(os.homedir(), '.minimax', 'run'),
+      path.join(os.homedir(), '.ncode', 'run'),
     );
     expect(Buffer.byteLength(broker.endpoint)).toBeLessThanOrEqual(103);
     await expect(client.getStatus()).resolves.toMatchObject({ status: 'authenticated' });
@@ -107,7 +107,7 @@ describe.skipIf(process.platform === 'win32')('long-profile broker transport', (
       );
       expect(first.endpoint).not.toBe(second.endpoint);
       const parent =
-        length === 'short' ? path.join(dataDir, 'run') : path.join(os.homedir(), '.minimax', 'run');
+        length === 'short' ? path.join(dataDir, 'run') : path.join(os.homedir(), '.ncode', 'run');
       expect(path.dirname(path.dirname(first.endpoint))).toBe(parent);
       expect(path.basename(path.dirname(first.endpoint))).toMatch(/^mt-[A-Za-z0-9]{6}$/u);
       expect((await stat(path.dirname(first.endpoint))).mode & 0o777).toBe(0o700);
@@ -158,7 +158,7 @@ describe.skipIf(process.platform === 'win32')('long-profile broker transport', (
       ).rejects.toThrow('watch initialization failed');
       expect(
         await readdir(
-          length === 'short' ? path.join(root, 'run') : path.join(root, '.minimax', 'run'),
+          length === 'short' ? path.join(root, 'run') : path.join(root, '.ncode', 'run'),
         ),
       ).toEqual([]);
     },
@@ -179,7 +179,7 @@ describe.skipIf(process.platform === 'win32')('long-profile broker transport', (
       ).rejects.toThrow('capability write denied');
       expect(
         await readdir(
-          length === 'short' ? path.join(root, 'run') : path.join(root, '.minimax', 'run'),
+          length === 'short' ? path.join(root, 'run') : path.join(root, '.ncode', 'run'),
         ),
       ).toEqual([]);
     },

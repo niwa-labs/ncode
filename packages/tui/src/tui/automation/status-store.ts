@@ -27,14 +27,17 @@ const DELEGATED_HOLD_MAX_MS = 1_800_000;
  * published contract. `MCODE_TUI_STATUS_DELEGATED_HOLD=0` or `=1` overrides it.
  */
 function delegatedHoldEnabled(configured: boolean): boolean {
-  const raw = process.env.MCODE_TUI_STATUS_DELEGATED_HOLD;
+  const raw =
+    process.env.NCODE_TUI_STATUS_DELEGATED_HOLD ?? process.env.MCODE_TUI_STATUS_DELEGATED_HOLD;
   if (raw === '0') return false;
   if (raw === '1') return true;
   return configured;
 }
 
 function delegatedHoldMaxMs(): number {
-  const raw = process.env.MCODE_TUI_STATUS_DELEGATED_HOLD_MAX_MS;
+  const raw =
+    process.env.NCODE_TUI_STATUS_DELEGATED_HOLD_MAX_MS ??
+    process.env.MCODE_TUI_STATUS_DELEGATED_HOLD_MAX_MS;
   const parsed = raw === undefined ? Number.NaN : Number(raw);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DELEGATED_HOLD_MAX_MS;
 }

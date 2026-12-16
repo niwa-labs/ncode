@@ -94,6 +94,7 @@ const WATERMARK_SCHEMA = 1;
 const WATERMARK_TAIL_BYTES = 4096;
 
 /** Env knob for the durable→jsonl replication of this publisher: `on` | `off`. */
+const NCODE_PUBLISH_JSONL_ENV = 'NCODE_PUBLISH_JSONL';
 const PUBLISH_JSONL_ENV = 'MCODE_PUBLISH_JSONL';
 
 /**
@@ -101,11 +102,11 @@ const PUBLISH_JSONL_ENV = 'MCODE_PUBLISH_JSONL';
  * the session's `messages.jsonl` through this publisher. DEFAULT OFF: the
  * durable log alone is the source of truth and every history read (including
  * session/history) serves from it — a durable session needs no jsonl. Set
- * `MCODE_PUBLISH_JSONL=on` only for compatibility with legacy jsonl readers
- * (the old app tailing `messages.jsonl`, external tooling): the publisher
- * then keeps the file byte-identical to what `MCODE_HISTORY_PROVIDER=jsonl`
+ * `NCODE_PUBLISH_JSONL=on` (or legacy `MCODE_PUBLISH_JSONL=on`) only for compatibility
+ * with legacy jsonl readers (the old app tailing `messages.jsonl`, external tooling):
+ * the publisher then keeps the file byte-identical to what `NCODE_HISTORY_PROVIDER=jsonl`
  * produces. An invalid value fails CLOSED to off with a warning (the
- * `MCODE_CACHE_WARMING` knob convention) — never a half-published session
+ * `NCODE_CACHE_WARMING` knob convention) — never a half-published session
  * directory. Existing `messages.jsonl`/watermark files are never touched by
  * the off state; a session started at `on` and continued at `off` simply
  * stops receiving new publications.
@@ -113,11 +114,13 @@ const PUBLISH_JSONL_ENV = 'MCODE_PUBLISH_JSONL';
 export function resolveDurableJsonlPublishingEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const raw = env[PUBLISH_JSONL_ENV]?.trim().toLowerCase();
+  const hasPrimary = Boolean(env[NCODE_PUBLISH_JSONL_ENV]?.trim());
+  const envKey = hasPrimary ? NCODE_PUBLISH_JSONL_ENV : PUBLISH_JSONL_ENV;
+  const raw = env[envKey]?.trim().toLowerCase();
   if (!raw || raw === 'off') return false;
   if (raw === 'on') return true;
   log.warn('durable jsonl publication env invalid; failing closed to off', {
-    env: PUBLISH_JSONL_ENV,
+    env: envKey,
     value: raw,
     supported: "'on', 'off' (default)",
   });

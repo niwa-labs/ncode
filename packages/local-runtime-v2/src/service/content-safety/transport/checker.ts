@@ -42,7 +42,9 @@ export function createContentSafetyChecker(
       const authContext = deps.authContextGetter?.();
       const loginEpoch = authContext?.loginEpoch;
       const rejectedToken =
-        authContext?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+        authContext?.accessToken?.trim() ||
+        process.env.NCODE_ACCESS_TOKEN?.trim() ||
+        process.env.MAVIS_ACCESS_TOKEN?.trim();
       const request = createRequest(deps, content, scene, authContext);
       const result = await callApi(request);
       if (result.errorKind !== 'auth_error' || !rejectedToken || !deps.authContextInvalidator) {
@@ -107,7 +109,10 @@ async function retryAfterAuthRefresh({
     await deps.authContextInvalidator?.(rejectedToken, loginEpoch);
     const freshAuth = deps.authContextGetter?.();
     if (freshAuth?.loginEpoch !== loginEpoch) return result;
-    const freshToken = freshAuth?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+    const freshToken =
+      freshAuth?.accessToken?.trim() ||
+      process.env.NCODE_ACCESS_TOKEN?.trim() ||
+      process.env.MAVIS_ACCESS_TOKEN?.trim();
     if (!freshToken || freshToken === rejectedToken) return result;
     const retryScene =
       result.retryWithV2 && request.scene === SAFETY_SCENE.StreamChunk

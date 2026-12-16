@@ -17,7 +17,10 @@ export async function uploadAvatarForSafety(input: SafetyApiInput) {
     buildEnv,
     input.testBaseURL,
   );
-  const token = input.authContext?.accessToken?.trim() || process.env.MAVIS_ACCESS_TOKEN?.trim();
+  const token =
+    input.authContext?.accessToken?.trim() ||
+    process.env.NCODE_ACCESS_TOKEN?.trim() ||
+    process.env.MAVIS_ACCESS_TOKEN?.trim();
   const response = await input.fetchImpl(
     `${base}/minimax-cloud/api/v1/uploads/prepare?require_auth=true`,
     {
@@ -27,7 +30,7 @@ export async function uploadAvatarForSafety(input: SafetyApiInput) {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...managedBackendRoutingHeaders(
           input.routingContext,
-          input.buildEnv ? buildEnv : process.env.MAVIS_BUILD_ENV,
+          input.buildEnv ? buildEnv : (process.env.NCODE_BUILD_ENV ?? process.env.MAVIS_BUILD_ENV),
         ),
       },
       body: JSON.stringify({

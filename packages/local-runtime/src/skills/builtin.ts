@@ -385,6 +385,7 @@ async function resolveBuiltinAgentsDir(): Promise<string | undefined> {
 export function getBuiltinSkillsDirCandidates(): string[] {
   const here = dirname(fileURLToPath(import.meta.url));
   return dedupePaths([
+    process.env.NCODE_BUILTIN_SKILLS_DIR,
     process.env.MAVIS_BUILTIN_SKILLS_DIR,
     resolve(here, '../../assets/skills'),
     resolve(here, 'assets/skills'),
@@ -396,6 +397,7 @@ export function getBuiltinSkillsDirCandidates(): string[] {
 export function getBuiltinAgentsDirCandidates(): string[] {
   const here = dirname(fileURLToPath(import.meta.url));
   return dedupePaths([
+    process.env.NCODE_BUILTIN_AGENTS_DIR,
     process.env.MAVIS_BUILTIN_AGENTS_DIR,
     resolve(here, '../../assets/agents'),
     resolve(here, 'assets/agents'),

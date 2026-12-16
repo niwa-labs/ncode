@@ -40,13 +40,13 @@ const ACP_AUTH_METHODS = [
     type: 'env_var',
     id: 'minimax-code-api-key',
     name: 'Use a MiniMax API key (Mainland China)',
-    vars: [{ name: 'MCODE_PROVIDER_API_KEY', label: 'MiniMax API key', secret: true }],
+    vars: [{ name: 'NCODE_PROVIDER_API_KEY', label: 'MiniMax API key', secret: true }],
   },
   {
     type: 'env_var',
     id: 'minimax-code-api-key-global',
     name: 'Use a MiniMax API key (Global)',
-    vars: [{ name: 'MCODE_PROVIDER_API_KEY', label: 'MiniMax API key', secret: true }],
+    vars: [{ name: 'NCODE_PROVIDER_API_KEY', label: 'MiniMax API key', secret: true }],
   },
 ];
 
@@ -458,7 +458,7 @@ describe('MiniMax Code ACP agent', () => {
           connection.request(acp.methods.agent.authenticate, {
             methodId: 'minimax-code-api-key',
           }),
-        ).rejects.toThrow('MCODE_PROVIDER_API_KEY');
+        ).rejects.toThrow('NCODE_PROVIDER_API_KEY');
       });
 
       expect(upsertMiniMaxApiKey).not.toHaveBeenCalled();
@@ -627,7 +627,7 @@ describe('MiniMax Code ACP agent', () => {
           connection.request(acp.methods.agent.authenticate, {
             methodId: 'minimax-code-api-key-global',
           }),
-        ).rejects.toThrow('MCODE_PROVIDER_API_KEY');
+        ).rejects.toThrow('NCODE_PROVIDER_API_KEY');
       });
 
       expect(switchRegion).not.toHaveBeenCalled();
@@ -843,7 +843,7 @@ describe('MiniMax Code ACP agent', () => {
           connection.request(acp.methods.agent.authenticate, {
             methodId: 'minimax-code-api-key-global',
           }),
-        ).rejects.toThrow('MCODE_PROVIDER_API_KEY');
+        ).rejects.toThrow('NCODE_PROVIDER_API_KEY');
       });
 
       expect(switchRegion).not.toHaveBeenCalled();
@@ -11381,7 +11381,7 @@ describe('ACP region auth methods and API key login', () => {
         });
         await expect(
           connection.request(acp.methods.agent.authenticate, { methodId: 'minimax-code-api-key' }),
-        ).rejects.toThrow('MiniMax API key is missing. Set MCODE_PROVIDER_API_KEY for this ACP process.');
+        ).rejects.toThrow('MiniMax API key is missing. Set NCODE_PROVIDER_API_KEY for this ACP process.');
 
         process.env.MCODE_PROVIDER_API_KEY = '  sk-test-global-key  ';
         await connection.request(acp.methods.agent.authenticate, {

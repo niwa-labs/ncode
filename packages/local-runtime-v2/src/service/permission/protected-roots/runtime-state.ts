@@ -1,6 +1,12 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 
+import {
+  LEGACY_MINIMAX_DIR_BASENAME,
+  NCODE_DURABLE_DIR_BASENAME,
+  NCODE_PROFILES_DIR_BASENAME,
+  resolveNcodeHome,
+} from '@mavis/shared/ncode-paths';
 import type { Protects } from './canonical-paths.js';
 import type { RuntimeProtectedRoot } from './protected-roots.js';
 
@@ -31,6 +37,7 @@ const STATE_DIRECTORIES: ReadonlySet<string> = new Set([
   'cli-auth',
   'mcp-oauth',
   'credentials',
+  NCODE_DURABLE_DIR_BASENAME,
 ]);
 /** Top-level files only the runtime writes (lower case), besides databases. */
 const STATE_FILES: ReadonlySet<string> = new Set(['local-runtime.auth.json', 'codex-auth.json']);
@@ -95,6 +102,9 @@ function protectsStatePath(segments: readonly string[]): boolean {
     return STATE_NAMES.some((name) => pattern.test(name));
   }
   const name = first.toLowerCase();
+  if (name === NCODE_PROFILES_DIR_BASENAME && segments.length >= 3) {
+    return protectsStatePath(segments.slice(2));
+  }
   if (name === 'v2') {
     return !WRITABLE_V2.some((prefix) =>
       prefix.every((part, index) => segments[index + 1]?.toLowerCase() === part),
@@ -116,7 +126,11 @@ export function runtimeStateProtectedRoots(
   dataDir: string,
   homeDir: string = homedir(),
 ): RuntimeProtectedRoot[] {
-  const directories = [path.resolve(dataDir), path.resolve(homeDir, '.minimax')];
+  const directories = [
+    path.resolve(dataDir),
+    resolveNcodeHome(homeDir),
+    path.resolve(homeDir, LEGACY_MINIMAX_DIR_BASENAME),
+  ];
   return directories
     .filter(
       (directory, index) =>
@@ -144,7 +158,13 @@ export function runtimeStateProtectedRoots(
  * @internal Exported only for focused tests.
  */
 export const protectsPromptOverrides: Protects = (root, target) => {
-  const [first, second] = segmentsBelow(root, target) ?? [];
+  const segments = segmentsBelow(root, target);
+  if (!segments || segments.length === 0) return false;
+  const effective =
+    segments[0]?.toLowerCase() === NCODE_PROFILES_DIR_BASENAME && segments.length >= 3
+      ? segments.slice(2)
+      : segments;
+  const [first, second] = effective;
   if (!first || !matchesSegment(first, 'internal')) return false;
   // `internal` itself holds the prompts directory: moving or deleting it removes them.
   return second === undefined || matchesSegment(second, 'prompts');

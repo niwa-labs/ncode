@@ -62,19 +62,22 @@ class ResolvedCli:
 def resolve_cli(
     bin: str | None, env: Mapping[str, str], platform: str = sys.platform
 ) -> ResolvedCli:
-    """Explicit ``bin`` → ``$MCODE_BIN`` → ``mcode`` on ``PATH``."""
-    explicit = bin or _env(env, "MCODE_BIN", platform) or None
+    """Explicit ``bin`` → ``$NCODE_BIN`` / ``$MCODE_BIN`` → ``ncode`` / ``mcode`` on ``PATH``."""
+    ncode_bin = _env(env, "NCODE_BIN", platform)
+    mcode_bin = _env(env, "MCODE_BIN", platform)
+    explicit = bin or ncode_bin or mcode_bin or None
     if explicit:
         path = os.path.abspath(os.path.expanduser(explicit))
         if not os.path.isfile(path):
-            source = "bin" if bin else "MCODE_BIN"
+            source = "bin" if bin else ("NCODE_BIN" if ncode_bin else "MCODE_BIN")
             raise MCodeNotFoundError(f"mcode CLI from {source} does not exist: {path}")
         return _from_executable(path, platform)
-    found = shutil.which("mcode", path=_env(env, "PATH", platform) or os.defpath)
+    search_path = _env(env, "PATH", platform) or os.defpath
+    found = shutil.which("ncode", path=search_path) or shutil.which("mcode", path=search_path)
     if not found:
         raise MCodeNotFoundError(
-            "Could not find the mcode CLI on PATH. Install it with "
-            f"`{MCODE_INSTALL_HINT}`, set MCODE_BIN, or pass MCodeOptions(bin=...)."
+            "Could not find the ncode/mcode CLI on PATH. Install it with "
+            f"`{MCODE_INSTALL_HINT}`, set NCODE_BIN/MCODE_BIN, or pass MCodeOptions(bin=...)."
         )
     return _from_executable(found, platform)
 

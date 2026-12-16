@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { LEGACY_DATA_DIR_BASENAME, NEW_DATA_DIR_BASENAME } from '@mavis/config/data-dir';
+import { LEGACY_DATA_DIR_BASENAME, LEGACY_MINIMAX_DIR_BASENAME } from '@mavis/config/data-dir';
 
 import type { SessionRunLocation } from '../sessions/repo/contract.js';
 import { normalizeAbsolutePath, pathFlavor } from './path-normalization.js';
@@ -91,12 +91,13 @@ function hasLegacyAgentDataDirectoryAlias(
 ): boolean {
   if (active.windows) {
     return (
-      active.dataDirBase.toLowerCase() === NEW_DATA_DIR_BASENAME &&
+      active.dataDirBase.toLowerCase() === LEGACY_MINIMAX_DIR_BASENAME &&
       legacy.dataDirBase.toLowerCase() === LEGACY_DATA_DIR_BASENAME
     );
   }
   return (
-    active.dataDirBase === NEW_DATA_DIR_BASENAME && legacy.dataDirBase === LEGACY_DATA_DIR_BASENAME
+    active.dataDirBase === LEGACY_MINIMAX_DIR_BASENAME &&
+    legacy.dataDirBase === LEGACY_DATA_DIR_BASENAME
   );
 }
 

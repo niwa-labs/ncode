@@ -27,6 +27,7 @@
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { statSync } from 'node:fs';
+import { resolveNcodeProfileDataDir } from '@mavis/shared/ncode-paths';
 import {
   PermissionEngine,
   registerDefaultCheckers,
@@ -1086,7 +1087,7 @@ export class LocalPermissionFacade implements LocalPermissionService {
 
     const candidates: string[] = [];
     const dataDir = this.deps.configGetter().dataDir;
-    for (const root of [dataDir, path.join(homedir(), '.minimax')]) {
+    for (const root of [dataDir, resolveNcodeProfileDataDir(null, homedir())]) {
       if (!root) continue;
       candidates.push(
         path.resolve(root, 'skills'),

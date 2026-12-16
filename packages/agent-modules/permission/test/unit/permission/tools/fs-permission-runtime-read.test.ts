@@ -450,4 +450,33 @@ describe('runtime-handed paths under the private data directory', () => {
       'deny:safetyCheck:privateRuntimeData',
     );
   });
+
+  it('isolates sibling profiles under ~/.ncode/profiles/ for both reads and agent asset writes', () => {
+    const paths = layout();
+    const defaultProfile = path.join(root, '.ncode', 'profiles', 'default');
+    const workProfile = path.join(root, '.ncode', 'profiles', 'work');
+    const ownSkill = path.join(defaultProfile, 'skills', 'demo', 'SKILL.md');
+    const ownMemory = path.join(defaultProfile, 'agents', 'mavis', 'MEMORY.md');
+    const siblingSkill = path.join(workProfile, 'skills', 'demo', 'SKILL.md');
+    const siblingMemory = path.join(workProfile, 'agents', 'mavis', 'MEMORY.md');
+    const siblingToken = path.join(workProfile, 'auth', 'token.json');
+    for (const file of [ownSkill, ownMemory, siblingSkill, siblingMemory, siblingToken]) {
+      writeFixture(file);
+    }
+
+    const context = contextFor(paths, {
+      workingDirectory: path.join(root, 'project'),
+      dataDir: defaultProfile,
+      homeDir: root,
+    });
+
+    // Own profile skills and MEMORY.md remain accessible.
+    expect(decideIn(ownSkill, 'read', context)).toMatch(/^allow:/);
+    expect(decideIn(ownMemory, 'write', context)).toBe('allow:internalWhitelist');
+
+    // Sibling profile under ~/.ncode/profiles/work is blocked for reads and writes.
+    expect(decideIn(siblingToken, 'read', context)).toBe('deny:safetyCheck:privateRuntimeData');
+    expect(decideIn(siblingSkill, 'read', context)).toBe('deny:safetyCheck:privateRuntimeData');
+    expect(decideIn(siblingMemory, 'write', context)).not.toBe('allow:internalWhitelist');
+  });
 });

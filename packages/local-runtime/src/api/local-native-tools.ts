@@ -33,7 +33,8 @@ import {
   getConfig,
   isBunnyVerdictGateEnabledInConfig,
   resolveAgentCapabilities,
-  resolveDurableRoot,
+  resolveCasRootForDataDir,
+  resolveNcodeHome,
   type AgentBuiltinMcpToolId,
   type AgentBuiltinSkillId,
   type ResolvedAgentCapabilities,
@@ -90,10 +91,10 @@ export type {
  * can externalize inline base64 images through the store's decoded-bytes
  * `putBase64`, without extra in-memory copies.
  */
-function durableCasToolOutputSpill(): CasToolOutputSpill {
+function durableCasToolOutputSpill(dataDir?: string): CasToolOutputSpill {
   let spillPromise: Promise<CasToolOutputSpill | undefined> | undefined;
   const resolveSpill = (): Promise<CasToolOutputSpill | undefined> => {
-    spillPromise ??= openCas(resolveDurableRoot())
+    spillPromise ??= openCas(resolveCasRootForDataDir(dataDir))
       .then((store) => createCasToolOutputSpill(store))
       .catch(() => undefined);
     return spillPromise;
@@ -195,6 +196,7 @@ export function buildLocalNativeRuntimeTools(input: {
     });
   const privateRuntimeRoots = [
     ...(input.dataDir ? [input.dataDir] : []),
+    resolveNcodeHome(),
     path.join(homedir(), ".minimax"),
   ];
   const webSearchAdapter =
@@ -292,7 +294,7 @@ export function buildLocalNativeRuntimeTools(input: {
       // Full-output spill for truncated tool results (SE-F1-007): the CAS
       // store under the durable root (never the legacy `~/.minimax` family)
       // backs the `cas://` references the bash tool and skill tool surface.
-      toolOutputSpill: durableCasToolOutputSpill(),
+      toolOutputSpill: durableCasToolOutputSpill(input.dataDir),
     }).values(),
   ].map((tool) =>
     tool.def.name === "grep" || tool.def.name === "glob"

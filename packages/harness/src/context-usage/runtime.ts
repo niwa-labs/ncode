@@ -34,7 +34,8 @@ export function createContextUsageRuntime(
   const providerDiagnosticCounter =
     getRuntimeBuildEnv() !== 'prod' &&
     (options.contextUsageProviderDiagnosticCounter ||
-      process.env.MAVIS_CONTEXT_USAGE_PROVIDER_DIAGNOSTICS === '1')
+      (process.env.NCODE_CONTEXT_USAGE_PROVIDER_DIAGNOSTICS ??
+        process.env.MAVIS_CONTEXT_USAGE_PROVIDER_DIAGNOSTICS) === '1')
       ? (options.contextUsageProviderDiagnosticCounter ??
         new HttpRemoteTokenCounter({
           timeoutMs: 10_000,

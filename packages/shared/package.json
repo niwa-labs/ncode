@@ -350,6 +350,14 @@
     "./web-fetch-network-guard": {
       "types": "./src/web-fetch-network-guard.ts",
       "import": "./dist/web-fetch-network-guard.js"
+    },
+    "./env": {
+      "types": "./src/env.ts",
+      "import": "./dist/env.js"
+    },
+    "./ncode-paths": {
+      "types": "./src/ncode-paths.ts",
+      "import": "./dist/ncode-paths.js"
     }
   },
   "types": "./src/index.ts",
@@ -522,6 +530,12 @@
       ],
       "nested-runtime-guard": [
         "src/nested-runtime-guard.ts"
+      ],
+      "env": [
+        "src/env.ts"
+      ],
+      "ncode-paths": [
+        "src/ncode-paths.ts"
       ]
     }
   },

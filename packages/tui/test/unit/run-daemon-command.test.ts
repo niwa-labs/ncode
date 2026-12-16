@@ -21,7 +21,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { Command } from 'commander';
 
-import { MCODE_SERVER_MODE_ENV, resolveDurableRoot } from '@mavis/config';
+import {
+  MCODE_SERVER_MODE_ENV,
+  resolveDurableRoot,
+  resolveMcodedSocketPath,
+} from '@mavis/config';
 import type {
   CreateLocalRuntimeHostOptions,
   CreatedLocalRuntimeHost,
@@ -144,7 +148,7 @@ describe('mcode daemon status', () => {
     ) as { running: boolean; controlRoot: string; dataDir: string };
     expect(json.running).toBe(false);
     expect(json.controlRoot).toBe(resolveDurableRoot(null, home));
-    expect(json.dataDir).toBe(path.join(home, '.minimax'));
+    expect(json.dataDir).toBe(path.join(home, '.ncode', 'profiles', 'default'));
   });
 
   it('reports a live daemon as running — the probe carries the full env identity', async () => {
@@ -235,15 +239,19 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
       'daemon',
       'run',
       '--data-dir',
-      path.join(home, '.minimax'),
+      path.join(home, '.ncode', 'profiles', 'default'),
       '--profile',
       'default',
     ]);
     // The env is explicitly fixed for the child (region/buildEnv trap, R6).
-    expect(env['MINIMAX_DATA_DIR']).toBe(path.join(home, '.minimax'));
+    expect(env['NCODE_DATA_DIR']).toBe(path.join(home, '.ncode', 'profiles', 'default'));
+    expect(env['MINIMAX_DATA_DIR']).toBe(path.join(home, '.ncode', 'profiles', 'default'));
+    expect(env['NCODE_REGION']).toBe('en');
     expect(env['MAVIS_REGION']).toBe('en');
+    expect(env['NCODE_BUILD_ENV']).toBe('prod');
     expect(env['MAVIS_BUILD_ENV']).toBe('prod');
     // The fresh daemon must not inherit a mode switch that gates `run`.
+    expect(env['NCODE_SERVER_MODE']).toBeUndefined();
     expect(env[MCODE_SERVER_MODE_ENV]).toBeUndefined();
 
     // The readiness wait really observed the started daemon.
@@ -293,7 +301,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
     const manifest = (state: string) =>
       JSON.stringify({
         pid: process.pid,
-        dataDir: path.join(home, '.minimax'),
+        dataDir: path.join(home, '.ncode', 'profiles', 'default'),
         state,
         startedAt: new Date().toISOString(),
         socketPath: path.join(controlRoot, 'ncoded.sock'),
@@ -361,7 +369,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
             path.join(controlRoot, 'daemon.json'),
             JSON.stringify({
               pid: process.pid,
-              dataDir: path.join(home, '.minimax'),
+              dataDir: path.join(home, '.ncode', 'profiles', 'default'),
               state: 'starting',
               startedAt: new Date(startedAt - 60_000).toISOString(),
               socketPath: path.join(controlRoot, 'ncoded.sock'),
@@ -405,7 +413,7 @@ describe('mcode daemon restart (spawn shape + readiness wait)', () => {
     expect(seen).toHaveLength(1);
     // The child learns its own stderr: the declaration the daemon's М2
     // copytruncate (and only it) trusts; the knobs flow to the child too.
-    expect(seen[0]?.env['MCODED_LOG_FILE']).toBe(path.join(logDir, 'ncoded.log'));
+    expect(seen[0]?.env['NCODED_LOG_FILE']).toBe(path.join(logDir, 'ncoded.log'));
     expect(seen[0]?.env['MCODED_LOG_MAX_BYTES']).toBe('1024');
     expect(Number.isInteger(seen[0]?.logFd)).toBe(true);
     // М3 ran before the fd existed: the 4 KiB backlog moved to `.1`, the
@@ -1132,7 +1140,8 @@ describe('mcode daemon recover (stale-lock debris, owner 2026-11-06)', () => {
     fs.mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
     const dead = deadPid();
     const lockPath = path.join(controlRoot, 'ncoded.lock');
-    const socketPath = path.join(controlRoot, 'ncoded.sock');
+    const socketPath = resolveMcodedSocketPath(controlRoot);
+    fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
     fs.writeFileSync(lockPath, JSON.stringify({ pid: dead, startedAtMs: 0 }));
     fs.writeFileSync(socketPath, 'stale socket debris');
 

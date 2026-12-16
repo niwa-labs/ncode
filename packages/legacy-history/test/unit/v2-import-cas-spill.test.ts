@@ -129,12 +129,14 @@ describe('v2 import with default CAS externalization', () => {
 });
 
 describe('default image CAS lands in the durable root, never the legacy tree', () => {
-  it('fs trace: default import writes ~/.ncode-durable/cas and creates no ~/.minimax', async () => {
+  it('fs trace: default import writes ~/.ncode/profiles/default/durable/cas and creates no ~/.minimax', async () => {
     // The default profile home is os.homedir(); the fs trace runs against a
     // throwaway HOME so the assertion is absolute, not comparative.
     const fakeHome = freshDirectory('v2-default-home-');
     const previousHome = process.env.HOME;
+    const previousNcodeHome = process.env.NCODE_HOME;
     process.env.HOME = fakeHome;
+    delete process.env.NCODE_HOME;
     try {
       const session = await writeTempSession([
         envelopeLine(imageEnvelope('msg-img-5', 'E'.repeat(80 * 1024))),
@@ -149,7 +151,8 @@ describe('default image CAS lands in the durable root, never the legacy tree', (
       // fs trace: nothing in the legacy family was created...
       expect(existsSync(join(fakeHome, '.minimax'))).toBe(false);
       // ...and the blob lives under the durable root.
-      const durableCas = join(fakeHome, '.ncode-durable', 'cas');
+      const durableRoot = join(fakeHome, '.ncode', 'profiles', 'default', 'durable');
+      const durableCas = join(durableRoot, 'cas');
       expect(existsSync(durableCas)).toBe(true);
       const block = entries[0]?.message.content?.[1] as { type: string; blob: string };
       expect(block.type).toBe('image_ref');
@@ -158,7 +161,7 @@ describe('default image CAS lands in the durable root, never the legacy tree', (
       // IC-F1-001: openCas takes the PARENT durable root — blobs live in
       // `<root>/cas/<aa>/<62hex>` (the `resolveCasDirPath` layout), never in
       // a `<root>/cas/cas` double nesting.
-      const cas = await openCas(join(fakeHome, '.ncode-durable'));
+      const cas = await openCas(durableRoot);
       expect(cas.has(digest!)).toBe(true);
 
       // The guard itself agrees: the legacy path is refused, the durable one passes.
@@ -171,6 +174,8 @@ describe('default image CAS lands in the durable root, never the legacy tree', (
       await session.dispose();
     } finally {
       process.env.HOME = previousHome;
+      if (previousNcodeHome === undefined) delete process.env.NCODE_HOME;
+      else process.env.NCODE_HOME = previousNcodeHome;
     }
   }, 30_000);
 });

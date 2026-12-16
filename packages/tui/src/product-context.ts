@@ -20,11 +20,13 @@ export function createTuiProductContext(
 }
 
 function readTuiDefaultAgentName(): string {
-  const value = process.env.MCODE_TUI_DEFAULT_AGENT;
+  const hasPrimary = process.env.NCODE_TUI_DEFAULT_AGENT !== undefined;
+  const envKey = hasPrimary ? 'NCODE_TUI_DEFAULT_AGENT' : 'MCODE_TUI_DEFAULT_AGENT';
+  const value = process.env[envKey];
   if (value === undefined) return MINIMAX_CODE_DEFAULT_AGENT_NAME;
   const agentName = value.trim();
   if (agentName !== MINIMAX_CODE_DEFAULT_AGENT_NAME && agentName !== BUNNY_TUI_AGENT_NAME) {
-    throw new Error('MCODE_TUI_DEFAULT_AGENT must be mavis or bunny. Unset it to use the default.');
+    throw new Error(`${envKey} must be mavis or bunny. Unset it to use the default.`);
   }
   return agentName;
 }

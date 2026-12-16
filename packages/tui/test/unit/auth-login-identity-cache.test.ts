@@ -33,6 +33,11 @@ const GRANT_ACCESS_TOKEN = 'test-access-device';
 const tempHomes: string[] = [];
 const savedEnv: Record<string, string | undefined> = {};
 const envKeys = [
+  'NCODE_HOME',
+  'NCODE_REGION',
+  'NCODE_BUILD_ENV',
+  'NCODE_DATA_DIR',
+  'NCODE_PROFILE',
   'MAVIS_REGION',
   'MAVIS_BUILD_ENV',
   'MINIMAX_DATA_DIR',
@@ -73,7 +78,7 @@ function currentHome(): string {
 }
 
 function dataDir(): string {
-  return path.join(currentHome(), '.minimax');
+  return path.join(currentHome(), '.ncode', 'profiles', 'default');
 }
 
 function identityCachePath(): string {

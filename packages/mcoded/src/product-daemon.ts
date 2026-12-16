@@ -34,9 +34,11 @@ import path from 'node:path';
 import process from 'node:process';
 
 import { createLogger, type Logger } from '@mavis/logging';
+import { readNcodeEnv, readTrimmedNcodeEnv } from '@mavis/shared/env';
 import {
 	DEFAULT_PROFILE_NAME,
 	MCODE_SERVER_MODE_ENV,
+	NCODE_SERVER_MODE_ENV,
 	assertDaemonStartAllowed,
 	ensureControlRootLayout,
 	getConfig,
@@ -84,6 +86,7 @@ import {
 import {
 	MCODED_LOG_BASENAME,
 	MCODED_LOG_FILE_ENV,
+	NCODED_LOG_FILE_ENV,
 	readLogRotationEnv,
 	rotateBeforeSpawn,
 	startLogRotation,
@@ -273,8 +276,7 @@ export function resolveDaemonTargets(options: DaemonTargetsOptions = {}): Daemon
 	const explicitProfile = flagGiven ? normalizeProfileSelector(options.profile) : null;
 	const requested =
 		options.dataDir?.trim() ||
-		env['MINIMAX_DATA_DIR']?.trim() ||
-		env['MAVIS_DATA_DIR']?.trim() ||
+		readTrimmedNcodeEnv(env, 'NCODE_DATA_DIR', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR') ||
 		'';
 	const inferenceHome = homeDir ?? os.homedir();
 	const envProfile = flagGiven ? null : readProfileEnv(env);
@@ -282,7 +284,7 @@ export function resolveDaemonTargets(options: DaemonTargetsOptions = {}): Daemon
 	// complete answer, even when it normalizes to the implicit one).
 	const inferred =
 		!flagGiven && envProfile === null && requested !== ''
-			? profileOfDataDir(inferenceHome, requested)
+			? profileOfDataDir(inferenceHome, requested, env)
 			: undefined;
 	const profile =
 		explicitProfile ??
@@ -298,7 +300,7 @@ export function resolveDaemonTargets(options: DaemonTargetsOptions = {}): Daemon
 	// contradiction.
 	const operatorNamedProfile = flagGiven || envProfile !== null;
 	if (operatorNamedProfile && requested !== '') {
-		const owner = profileOfDataDir(inferenceHome, requested);
+		const owner = profileOfDataDir(inferenceHome, requested, env);
 		const dataDirProfile =
 			owner.kind === 'profile' ? owner.profile : owner.kind === 'default' ? null : undefined;
 		if (dataDirProfile !== undefined && dataDirProfile !== profile) {
@@ -315,10 +317,10 @@ export function resolveDaemonTargets(options: DaemonTargetsOptions = {}): Daemon
 	// Always a realpath: the daemon.json binding, the hub's DATA_DIR_MISMATCH
 	// check and the workspace layout must be symlink-proof, so the default
 	// (not-yet-created) profile dir resolves through the same fallback rule.
-	const dataDir = resolveRealPath(requested || getPrimaryDataDirPath(homeDir, profile));
+	const dataDir = resolveRealPath(requested || getPrimaryDataDirPath(homeDir, profile, env));
 	const controlRoot = options.root
 		? path.resolve(options.root)
-		: resolveDaemonControlRoot({ profile, dataDir: requested || null, homeDir });
+		: resolveDaemonControlRoot({ profile, dataDir: requested || null, homeDir, env });
 	return {
 		profile,
 		dataDir,
@@ -422,9 +424,11 @@ export interface ProductDaemonHandle {
  * (`getRuntimeRegion`/`getRuntimeBuildEnv`); a spawner must fix
  * `MAVIS_REGION`/`MAVIS_BUILD_ENV` before starting the daemon (§4.6.2 п.2).
  */
-/** `MCODE_DETACHED_PERMISSION=wait|deny` (§4.5 п.3); anything else = `wait`. */
+/** `NCODE_DETACHED_PERMISSION` / `MCODE_DETACHED_PERMISSION=wait|deny` (§4.5 п.3); anything else = `wait`. */
 export function resolveDetachedPermission(env: NodeJS.ProcessEnv): 'wait' | 'deny' {
-	return env['MCODE_DETACHED_PERMISSION']?.trim().toLowerCase() === 'deny' ? 'deny' : 'wait';
+	return readTrimmedNcodeEnv(env, 'NCODE_DETACHED_PERMISSION', 'MCODE_DETACHED_PERMISSION')?.toLowerCase() === 'deny'
+		? 'deny'
+		: 'wait';
 }
 
 /**
@@ -456,7 +460,11 @@ export function openDaemonLogFd(
 		logger.warn('ncoded: log pre-rotation skipped', { err: error, path: logPath });
 	}
 	const fd = fs.openSync(logPath, 'a', 0o600);
-	return { fd, logPath, childEnv: { ...env, [MCODED_LOG_FILE_ENV]: logPath } };
+	return {
+		fd,
+		logPath,
+		childEnv: { ...env, [NCODED_LOG_FILE_ENV]: logPath, [MCODED_LOG_FILE_ENV]: logPath },
+	};
 }
 
 /**
@@ -503,6 +511,7 @@ export async function startProductDaemon(
 	// §4.8 gate first, then drop the switch from our environment: child tools
 	// inherit their CALLER's behavior, never the daemon's mode.
 	assertDaemonStartAllowed(env);
+	delete env[NCODE_SERVER_MODE_ENV];
 	delete env[MCODE_SERVER_MODE_ENV];
 
 	// Design 15 (М2): the spawner's log declaration — "your stderr is this
@@ -512,7 +521,8 @@ export async function startProductDaemon(
 	// (foreground `daemon run`, a TTY, a user `>` redirection) the daemon
 	// never rotates: truncating an undeclared fd-2 target would corrupt it.
 	const logRotationConfig = readLogRotationEnv(env);
-	const declaredLogPath = env[MCODED_LOG_FILE_ENV];
+	const declaredLogPath = readNcodeEnv(env, NCODED_LOG_FILE_ENV, MCODED_LOG_FILE_ENV);
+	delete env[NCODED_LOG_FILE_ENV];
 	delete env[MCODED_LOG_FILE_ENV];
 
 	const args = parseMcodedArgs(argv);
@@ -625,7 +635,7 @@ export async function startProductDaemon(
 	const buildEnv = getRuntimeBuildEnv();
 	const manifestBase = {
 		pid: process.pid,
-		buildId: env['MCODE_BUILD_ID'] ?? 'dev',
+		buildId: readTrimmedNcodeEnv(env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID') ?? 'dev',
 		protocol: MCODED_PROTOCOL_VERSION,
 		dataDir,
 		profile: targets.profile,
@@ -724,7 +734,7 @@ export async function startProductDaemon(
 			// be an orphan — the tool-spill CAS lives in the profile durable root
 			// (arch §2.2) and `openCas` creates its layout on demand. The default
 			// branch IS the profile durable root: keep the full durable layout.
-			durableLayout: controlRoot === resolveDurableRoot(targets.profile, homeDir),
+			durableLayout: controlRoot === resolveDurableRoot(targets.profile, homeDir, env),
 			handshake: {
 				token,
 				dataDir,

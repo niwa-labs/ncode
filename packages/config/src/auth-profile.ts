@@ -1,25 +1,27 @@
 /**
  * Named auth profiles.
  *
- * A profile selects an isolated data directory: the default profile uses the
- * unsuffixed `~/.minimax`, and `--profile work` uses `~/.minimax-work`. Every
- * credential, session, and setting stored under that directory is therefore
- * scoped to the profile, which is what keeps two accounts (for example a
- * personal token plan and a work token plan) from sharing state.
+ * Every profile lives as a disjoint sibling directory under
+ * `<NCODE_HOME || ~/.ncode>/profiles/`: the implicit default profile uses
+ * `<NCODE_HOME>/profiles/default`, and `--profile work` uses
+ * `<NCODE_HOME>/profiles/work`. Every credential, session, durable store, and
+ * setting stored under that directory is scoped to that profile, which keeps
+ * accounts isolated both inside Ncode and under capability sandboxes (such as
+ * `nono` in Niwa).
  *
  * Two entry points select a profile, in priority order:
  *
  *   1. `--profile <name>` on the command line.
- *   2. the `MINIMAX_PROFILE` environment variable.
+ *   2. the `NCODE_PROFILE` environment variable (falling back to `MINIMAX_PROFILE`).
  *
  * The legacy `__MAVIS_RUNTIME_PROFILE` remains a last-resort fallback for
  * internal service processes, but it is only honoured when
  * `__MAVIS_ALLOW_LEGACY_RUNTIME_ENV=1`.
  *
- * Profile names become a path segment (`~/.minimax-<name>`), so they are
- * validated against a strict allowlist. This is a security boundary, not a
- * formatting preference: an unvalidated name such as `../../etc` would resolve
- * outside the home directory and redirect the credential store.
+ * Profile names become a path segment (`<NCODE_HOME>/profiles/<name>`), so
+ * they are validated against a strict allowlist. This is a security boundary,
+ * not a formatting preference: an unvalidated name such as `../../etc` would
+ * escape the profiles directory and redirect the credential store.
  *
  * @module
  */
@@ -28,13 +30,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { LEGACY_DATA_DIR_BASENAME, NEW_DATA_DIR_BASENAME } from './data-dir.js';
+import { readNcodeEnvWithKey, type EnvRecord } from '@mavis/shared/env';
+import {
+  NCODE_DEFAULT_PROFILE_NAME,
+  NCODE_PROFILE_ENV_VAR,
+  resolveNcodeProfilesDir,
+} from '@mavis/shared/ncode-paths';
+
+import { getLegacyDataDirPath, getPrimaryDataDirPath } from './data-dir.js';
 
 /** Display name of the implicit profile used when no profile is selected. */
-export const DEFAULT_PROFILE_NAME = 'default';
+export const DEFAULT_PROFILE_NAME = NCODE_DEFAULT_PROFILE_NAME;
 
-/** Public environment variable that selects a profile for the whole process tree. */
-export const PROFILE_ENV_VAR = 'MINIMAX_PROFILE';
+/** Primary public environment variable that selects a profile for the whole process tree. */
+export const PROFILE_ENV_VAR = NCODE_PROFILE_ENV_VAR;
+
+/** Legacy MiniMax profile environment variable kept as a fallback. */
+export const LEGACY_MINIMAX_PROFILE_ENV_VAR = 'MINIMAX_PROFILE';
 
 /** Legacy internal environment variable. Honoured only behind the runtime-env gate. */
 export const LEGACY_PROFILE_ENV_VAR = '__MAVIS_RUNTIME_PROFILE';
@@ -95,16 +107,13 @@ export function assertValidProfileName(value: string): string {
 /**
  * Coerce a user-supplied profile selector into the internal representation.
  *
- * An absent or blank selector means "no profile selected", represented as
- * `null` so that existing callers keep resolving the unsuffixed default data
- * directory. A non-blank selector is validated rather than sanitised: guessing
- * at the user's intent is worse than refusing a name that looks wrong.
+ * An absent, blank, or `default` selector means "default profile", represented
+ * as `null` so callers resolve `<NCODE_HOME>/profiles/default`. A non-blank
+ * selector is validated rather than sanitised: guessing at the user's intent
+ * is worse than refusing a name that looks wrong.
  *
- * `default` is reserved. It is the display name of the implicit profile, and
- * treating it as an ordinary name would make `--profile default` resolve to
- * `~/.minimax-default` — a second, invisible account holding its own token,
- * which is exactly the wrong-account failure this feature exists to prevent.
- * `--profile default` therefore means the same thing as omitting the flag.
+ * `default` is reserved (case-insensitively) so `--profile default` and
+ * `--profile Default` always map to the same default profile.
  *
  * @throws {InvalidProfileNameError} when a non-blank value is not a valid name.
  */
@@ -117,49 +126,43 @@ export function normalizeProfileSelector(value: string | null | undefined): stri
 }
 
 /**
- * Read the public profile environment variable.
+ * Read the public profile environment variable (`NCODE_PROFILE`, falling back
+ * to `MINIMAX_PROFILE`).
  *
- * An invalid value is reported rather than dropped: `MINIMAX_PROFILE=../evil`
+ * An invalid value is reported rather than dropped: `NCODE_PROFILE=../evil`
  * must not quietly fall back to the default profile and send the user to their
  * personal account.
  */
-export function readProfileEnv(environment: NodeJS.ProcessEnv = process.env): string | null {
-  const raw = environment[PROFILE_ENV_VAR];
-  if (raw === undefined) return null;
-  return normalizeProfileSelector(raw);
+export function readProfileEnv(environment: EnvRecord = process.env): string | null {
+  const match = readNcodeEnvWithKey(environment, PROFILE_ENV_VAR, LEGACY_MINIMAX_PROFILE_ENV_VAR);
+  if (!match) return null;
+  return normalizeProfileSelector(match.value);
 }
 
 export interface DataDirProfilePaths {
-  /** Absolute data directory for this profile, without running migration. */
+  /** Absolute data directory for this profile (`<NCODE_HOME>/profiles/<name|default>`). */
   readonly dataDir: string;
-  /** Legacy compat directory for this profile, if one is relevant. */
+  /** Historical pre-MiniMax path retained only for interface compatibility. */
   readonly legacyDataDir: string;
-}
-
-function basenameForProfile(base: string, profile: string | null | undefined): string {
-  return profile ? `${base}-${profile}` : base;
 }
 
 /**
  * Resolve the data directory a profile points at, without touching the disk.
- *
- * `packages/config/src/data-dir.ts` performs the same path arithmetic before
- * migration; this helper exists so callers that only need a path (the profile
- * listing command, for example) do not have to trigger directory creation.
  */
 export function resolveProfileDataDirPaths(
   profile: string | null,
-  homeDir: string = os.homedir(),
+  homeDir?: string,
+  env?: EnvRecord,
 ): DataDirProfilePaths {
-  const home = path.resolve(homeDir);
+  const effectiveHome = homeDir === undefined ? os.homedir() : path.resolve(homeDir);
   return {
-    dataDir: path.join(home, basenameForProfile(NEW_DATA_DIR_BASENAME, profile)),
-    legacyDataDir: path.join(home, basenameForProfile(LEGACY_DATA_DIR_BASENAME, profile)),
+    dataDir: getPrimaryDataDirPath(homeDir, profile, env),
+    legacyDataDir: getLegacyDataDirPath(effectiveHome, profile),
   };
 }
 
 export interface DiscoveredProfile {
-  /** Profile name, or {@link DEFAULT_PROFILE_NAME} for the unsuffixed directory. */
+  /** Profile name, or {@link DEFAULT_PROFILE_NAME} for the default profile directory. */
   readonly name: string;
   /** Absolute data directory backing this profile. */
   readonly dataDir: string;
@@ -267,63 +270,51 @@ function directoryExists(target: string): boolean {
 }
 
 /**
- * List the profiles present in `homeDir`.
+ * List the profiles present under `<NCODE_HOME>/profiles/`.
  *
- * Profiles are discovered by matching the data-directory basenames rather than
- * by keeping a registry file, so a profile that still holds credentials can
- * never become invisible to the user. {@link DEFAULT_PROFILE_NAME} is always
- * reported first and always exists as the fallback even when absent from disk.
+ * Profiles are discovered by listing `<NCODE_HOME>/profiles/` rather than by
+ * keeping a registry file, so a profile that holds credentials can never become
+ * invisible to the user. {@link DEFAULT_PROFILE_NAME} is always reported first
+ * and always exists as the fallback even when absent from disk.
  *
- * Names are deduplicated case-insensitively. A profile name is preserved
- * verbatim in the directory it selects, and on macOS and Windows those
- * directories are case-insensitive, so `Work` and `work` are the same account;
- * listing both would imply two accounts where there is one.
+ * Names are deduplicated case-insensitively so macOS/Windows case-insensitive
+ * filesystems never imply two accounts where there is one.
  */
-export function listProfiles(homeDir: string = os.homedir()): DiscoveredProfile[] {
-  const home = path.resolve(homeDir);
+export function listProfiles(homeDir?: string, env?: EnvRecord): DiscoveredProfile[] {
+  const profilesDir = resolveNcodeProfilesDir(homeDir, env);
   const names = new Map<string, string>([[DEFAULT_PROFILE_NAME, DEFAULT_PROFILE_NAME]]);
-
-  const prefixes = [
-    { prefix: `${NEW_DATA_DIR_BASENAME}-`, strip: (value: string) => value.slice(NEW_DATA_DIR_BASENAME.length + 1) },
-    { prefix: `${LEGACY_DATA_DIR_BASENAME}-`, strip: (value: string) => value.slice(LEGACY_DATA_DIR_BASENAME.length + 1) },
-  ];
 
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(home, { withFileTypes: true });
+    entries = fs.readdirSync(profilesDir, { withFileTypes: true });
   } catch {
     entries = [];
   }
   for (const entry of entries) {
-    for (const { prefix, strip } of prefixes) {
-      if (!entry.name.startsWith(prefix)) continue;
-      const candidate = strip(entry.name);
-      // `~/.mavis-work` is a compat symlink to `~/.minimax-work`, so both map
-      // to the same profile. Only names that are still valid are surfaced.
-      if (isValidProfileName(candidate) && !names.has(candidate.toLowerCase())) {
-        names.set(candidate.toLowerCase(), candidate);
-      }
+    const candidate = entry.name;
+    if (!isValidProfileName(candidate)) continue;
+    const key = candidate.toLowerCase();
+    if (!names.has(key) && directoryExists(path.join(profilesDir, candidate))) {
+      names.set(key, candidate);
     }
   }
 
-  return [...names.values()].sort((left, right) => {
-    if (left === DEFAULT_PROFILE_NAME) return -1;
-    if (right === DEFAULT_PROFILE_NAME) return 1;
-    return left.localeCompare(right);
-  }).map((name) => {
-    const { dataDir, legacyDataDir } = resolveProfileDataDirPaths(
-      name === DEFAULT_PROFILE_NAME ? null : name,
-      home,
-    );
-    // A profile can still live only in the legacy `~/.mavis-<name>` layout
-    // after an upgrade. Reporting it as absent would hide stored credentials
-    // and make `mcode profile remove` refuse to clean it up.
-    const currentExists = directoryExists(dataDir);
-    const legacyExists = name !== DEFAULT_PROFILE_NAME && directoryExists(legacyDataDir);
-    const exists = currentExists || legacyExists;
-    const { authenticated, pendingAuthorization } = exists
-      ? readAuthState(currentExists ? dataDir : legacyDataDir)
-      : { authenticated: false, pendingAuthorization: false };
-    return { name, dataDir, exists, authenticated, pendingAuthorization };
-  });
+  return [...names.values()]
+    .sort((left, right) => {
+      if (left === DEFAULT_PROFILE_NAME) return -1;
+      if (right === DEFAULT_PROFILE_NAME) return 1;
+      return left.localeCompare(right);
+    })
+    .map((name) => {
+      const { dataDir } = resolveProfileDataDirPaths(
+        name === DEFAULT_PROFILE_NAME ? null : name,
+        homeDir,
+        env,
+      );
+      const exists = directoryExists(dataDir);
+      const { authenticated, pendingAuthorization } = exists
+        ? readAuthState(dataDir)
+        : { authenticated: false, pendingAuthorization: false };
+      return { name, dataDir, exists, authenticated, pendingAuthorization };
+    });
 }

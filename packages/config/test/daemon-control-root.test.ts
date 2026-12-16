@@ -39,6 +39,11 @@ describe("resolveServerMode", () => {
     expect(resolveServerMode({ [MCODE_SERVER_MODE_ENV]: "   " })).toBe("auto");
   });
 
+  it("prefers NCODE_SERVER_MODE over legacy MCODE_SERVER_MODE", () => {
+    expect(resolveServerMode({ NCODE_SERVER_MODE: "off", [MCODE_SERVER_MODE_ENV]: "required" })).toBe("off");
+    expect(resolveServerMode({ NCODE_SERVER_MODE: "required" })).toBe("required");
+  });
+
   it.each([
     ["off", "off"],
     ["auto", "auto"],
@@ -47,6 +52,11 @@ describe("resolveServerMode", () => {
     ["REQUIRED", "required"],
   ] as const)("parses %j as %j", (raw, expected) => {
     expect(resolveServerMode({ [MCODE_SERVER_MODE_ENV]: raw })).toBe(expected);
+  });
+
+  it("prefers NCODE_SERVER_MODE over legacy MCODE_SERVER_MODE", () => {
+    expect(resolveServerMode({ NCODE_SERVER_MODE: "off", [MCODE_SERVER_MODE_ENV]: "required" })).toBe("off");
+    expect(resolveServerMode({ NCODE_SERVER_MODE: "required" })).toBe("required");
   });
 
   it.each(["yes", "ON", "1", "0", "production", "requiredd"])("fails closed on %j", (raw) => {
@@ -114,27 +124,33 @@ describe("resolveDaemonControlRoot", () => {
     );
   });
 
+  it("prefers NCODE_SERVER_MODE over legacy MCODE_SERVER_MODE", () => {
+    expect(resolveServerMode({ NCODE_SERVER_MODE: "off", [MCODE_SERVER_MODE_ENV]: "required" })).toBe("off");
+    expect(resolveServerMode({ NCODE_SERVER_MODE: "required" })).toBe("required");
+  });
+
   it.each(["", "   "])("treats the blank dataDir %j as no override", (dataDir) => {
     expect(resolveDaemonControlRoot({ dataDir, homeDir: home })).toBe(resolveDurableRoot(null, home));
   });
 
   it("keeps the default root when the override IS the profile data directory", () => {
-    fs.mkdirSync(join(home, ".minimax"), { recursive: true });
+    const defaultProfileDir = join(home, ".ncode", "profiles", "default");
+    fs.mkdirSync(defaultProfileDir, { recursive: true });
     // A symlinked spelling resolves to the same directory, so the daemon must
-    // stay on the unsuffixed root — no dd- branch for the profile's own dir.
-    const link = join(home, "minimax-link");
-    fs.symlinkSync(join(home, ".minimax"), link);
+    // stay on the profile's own durable root — no dd- branch.
+    const link = join(home, "default-profile-link");
+    fs.symlinkSync(defaultProfileDir, link);
     expect(resolveDaemonControlRoot({ dataDir: link, homeDir: home })).toBe(
       resolveDurableRoot(null, home),
     );
   });
 
-  it("moves the control root to dd-<hash> for a foreign dataDir", () => {
+  it("moves the control root to ~/.ncode/durable/dd-<hash> for a foreign dataDir", () => {
     const dataDir = fs.mkdtempSync(join(home, "project-data-"));
     const controlRoot = resolveDaemonControlRoot({ dataDir, homeDir: home });
-    const defaultRoot = resolveDurableRoot(null, home);
-    expect(controlRoot.startsWith(join(defaultRoot, "dd-"))).toBe(true);
-    const segment = controlRoot.slice(defaultRoot.length + 1);
+    const foreignBase = join(home, ".ncode", "durable");
+    expect(controlRoot.startsWith(join(foreignBase, "dd-"))).toBe(true);
+    const segment = controlRoot.slice(foreignBase.length + 1);
     expect(segment).toMatch(/^dd-[0-9a-f]{16}$/);
     // Two different data dirs never share one control root.
     const other = resolveDaemonControlRoot({ dataDir: join(home, "other"), homeDir: home });

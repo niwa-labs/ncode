@@ -124,24 +124,26 @@ console.log(JSON.stringify(process.env.NCODE_TEST_FAKE_NPM_VERSION));
     availableResult.stdout,
   );
 });
-test("CLI defaults to the shared user config without migrating the old source directory", (t) => {
+test("CLI defaults to ~/.ncode/profiles/default without migrating legacy directories", (t) => {
   const options = fixture(t);
   const home = options.cwd;
-  const config = path.join(home, ".minimax", "config.yaml");
-  const oldConfig = path.join(home, ".minimax-code", "config.yaml");
-  for (const file of [config, oldConfig]) mkdirSync(path.dirname(file));
+  const config = path.join(home, ".ncode", "profiles", "default", "config.yaml");
+  const oldConfig = path.join(home, ".minimax", "config.yaml");
+  for (const file of [config, oldConfig]) mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(config, "telemetry:\n  enabled: true\n", { mode: 0o600 });
   const oldContents = "telemetry:\n  enabled: false\n";
   writeFileSync(oldConfig, oldContents, { mode: 0o600 });
   for (const name of Object.keys(options.env)) {
     if (name.startsWith("__MAVIS_RUNTIME")) delete options.env[name];
   }
+  delete options.env.NCODE_HOME;
+  delete options.env.NCODE_DATA_DIR;
   delete options.env.MINIMAX_DATA_DIR;
   delete options.env.MAVIS_DATA_DIR;
   Object.assign(options.env, {
     HOME: home,
     USERPROFILE: home,
-    MCODE_DISABLE_TELEMETRY: "1",
+    NCODE_DISABLE_TELEMETRY: "1",
   });
   const result = spawnSync(process.execPath, [cli, "telemetry", "status"], {
     ...options,
@@ -387,6 +389,9 @@ function profileFixture(t, environment = process.env) {
   };
   delete env.MINIMAX_DATA_DIR;
   delete env.MAVIS_DATA_DIR;
+  delete env.NCODE_HOME;
+  delete env.NCODE_DATA_DIR;
+  delete env.NCODE_PROFILE;
   delete env.MINIMAX_PROFILE;
   return { home, env: { ...env, cwd: home } };
 }
@@ -394,8 +399,7 @@ function profileFixture(t, environment = process.env) {
 test("--profile selects an isolated account and refuses an unsafe name", (t) => {
   const { home, env } = profileFixture(t);
 
-  // The default profile keeps the unsuffixed directory, so existing installs
-  // are unaffected.
+  // The default profile lives under ~/.ncode/profiles/default.
   const currentDefault = spawnSync(process.execPath, [cli, "profile", "current"], {
     env,
     encoding: "utf8",
@@ -404,7 +408,7 @@ test("--profile selects an isolated account and refuses an unsafe name", (t) => 
   assert.equal(currentDefault.status, 0, currentDefault.stderr);
   assert.match(currentDefault.stdout, /Current profile: default/);
   assert.ok(
-    currentDefault.stdout.includes(path.join(home, ".minimax")),
+    currentDefault.stdout.includes(path.join(home, ".ncode", "profiles", "default")),
     currentDefault.stdout,
   );
 
@@ -416,7 +420,10 @@ test("--profile selects an isolated account and refuses an unsafe name", (t) => 
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Current profile: work/);
-    assert.ok(result.stdout.includes(path.join(home, ".minimax-work")), result.stdout);
+    assert.ok(
+      result.stdout.includes(path.join(home, ".ncode", "profiles", "work")),
+      result.stdout,
+    );
   }
 
   const listed = spawnSync(process.execPath, [cli, "profile", "list", "--json"], {
@@ -444,10 +451,8 @@ test("an unsafe profile name is refused without leaving $HOME", (t) => {
     assert.match(result.stderr, /Invalid (?:--)?profile name/);
   }
   assert.equal(existsSync(outside), false);
-  assert.deepEqual(
-    readdirSync(home).filter((entry) => entry.startsWith(".minimax-") && entry !== ".minimax"),
-    [],
-  );
+  const profilesDir = path.join(home, ".ncode", "profiles");
+  assert.deepEqual(existsSync(profilesDir) ? readdirSync(profilesDir) : [], []);
 });
 
 test("the reserved name default selects the default profile, not a second account", (t) => {
@@ -460,23 +465,27 @@ test("the reserved name default selects the default profile, not a second accoun
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Current profile: default/);
-    assert.ok(result.stdout.includes(path.join(home, ".minimax")), result.stdout);
+    assert.ok(
+      result.stdout.includes(path.join(home, ".ncode", "profiles", "default")),
+      result.stdout,
+    );
   }
-  // A hidden `~/.minimax-default` would be a second account the user never asked
-  // for, holding its own token and invisible to `profile list`.
   assert.equal(existsSync(path.join(home, ".minimax-default")), false);
 });
 
 test("the profile flag outranks the environment", (t) => {
   const { home, env } = profileFixture(t);
   const result = spawnSync(process.execPath, [cli, "--profile", "from-flag", "profile", "current"], {
-    env: { ...env, MINIMAX_PROFILE: "from-env" },
+    env: { ...env, NCODE_PROFILE: "from-env", MINIMAX_PROFILE: "from-legacy-env" },
     encoding: "utf8",
     timeout: 15000,
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Current profile: from-flag/);
-  assert.ok(result.stdout.includes(path.join(home, ".minimax-from-flag")), result.stdout);
+  assert.ok(
+    result.stdout.includes(path.join(home, ".ncode", "profiles", "from-flag")),
+    result.stdout,
+  );
 });
 
 test("text after -- is not read as a profile selector", (t) => {
@@ -487,12 +496,12 @@ test("text after -- is not read as a profile selector", (t) => {
     { env, encoding: "utf8", timeout: 15000 },
   );
   assert.notEqual(result.status, 0, "exec with two positionals should be rejected");
-  assert.equal(existsSync(path.join(home, ".minimax-hijacked")), false);
+  assert.equal(existsSync(path.join(home, ".ncode", "profiles", "hijacked")), false);
 });
 
 test("removing a profile requires confirmation and refuses the default", (t) => {
   const { home, env } = profileFixture(t);
-  const workDir = path.join(home, ".minimax-work");
+  const workDir = path.join(home, ".ncode", "profiles", "work");
   mkdirSync(workDir, { recursive: true });
   writeFileSync(path.join(workDir, "marker.txt"), "keep me");
 

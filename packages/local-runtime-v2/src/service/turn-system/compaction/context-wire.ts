@@ -1119,6 +1119,7 @@ const wireLog = createLogger('mcode:turn');
 const convertLog = createLogger('mcode:convert');
 
 /** Env flag enabling the context-wire turn path. W10 default: follows the durable history mode (on). */
+const NCODE_CONTEXT_WIRE_ENV = 'NCODE_CONTEXT_WIRE';
 const CONTEXT_WIRE_ENV = 'MCODE_CONTEXT_WIRE';
 
 /**
@@ -1132,14 +1133,16 @@ const CONTEXT_WIRE_ENV = 'MCODE_CONTEXT_WIRE';
 export function resolveContextWireEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const raw = env[CONTEXT_WIRE_ENV]?.trim().toLowerCase();
+  const hasPrimary = Boolean(env[NCODE_CONTEXT_WIRE_ENV]?.trim());
+  const envKey = hasPrimary ? NCODE_CONTEXT_WIRE_ENV : CONTEXT_WIRE_ENV;
+  const raw = env[envKey]?.trim().toLowerCase();
   // Unset or blank follows the canonical-history mode (the W10 hybrid
   // default); explicit falsy values are the compatibility switch.
   if (!raw) return resolveHistoryProviderMode(env) === 'durable';
   if (raw === '0' || raw === 'false' || raw === 'off') return false;
   if (raw === '1' || raw === 'true' || raw === 'on') return true;
   throw new Error(
-    `Unsupported ${CONTEXT_WIRE_ENV} value '${raw}' (supported: '1'/'true'/'on', '0'/'false'/'off', or unset to follow MCODE_HISTORY_PROVIDER)`,
+    `Unsupported ${envKey} value '${raw}' (supported: '1'/'true'/'on', '0'/'false'/'off', or unset to follow NCODE_HISTORY_PROVIDER / MCODE_HISTORY_PROVIDER)`,
   );
 }
 

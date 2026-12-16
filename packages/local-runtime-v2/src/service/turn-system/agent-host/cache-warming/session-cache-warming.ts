@@ -60,7 +60,10 @@ import {
 
 const log = createLogger('mcode:cache');
 
-/** Environment switch for prompt-cache warming: `off` | `streaming` | `idle`. */
+/** Primary environment switch for prompt-cache warming: `off` | `streaming` | `idle`. */
+export const NCODE_CACHE_WARMING_ENV = 'NCODE_CACHE_WARMING';
+
+/** Legacy environment switch for prompt-cache warming: `off` | `streaming` | `idle`. */
 export const MCODE_CACHE_WARMING_ENV = 'MCODE_CACHE_WARMING';
 
 /**
@@ -78,11 +81,13 @@ const CACHE_WARMING_MODES: ReadonlySet<string> = new Set(['off', 'streaming', 'i
 const MAX_TRACKED_SESSIONS = 8;
 
 export function resolveCacheWarmingMode(env: NodeJS.ProcessEnv = process.env): CacheWarmingMode {
-  const raw = env[MCODE_CACHE_WARMING_ENV];
+  const hasPrimary = env[NCODE_CACHE_WARMING_ENV] !== undefined && env[NCODE_CACHE_WARMING_ENV] !== '';
+  const envKey = hasPrimary ? NCODE_CACHE_WARMING_ENV : MCODE_CACHE_WARMING_ENV;
+  const raw = env[envKey];
   if (raw === undefined || raw === '') return DEFAULT_CACHE_WARMING_MODE;
   if (CACHE_WARMING_MODES.has(raw)) return raw as CacheWarmingMode;
   log.warn('cache warming mode env invalid; failing safe to off', {
-    env: MCODE_CACHE_WARMING_ENV,
+    env: envKey,
     value: raw,
   });
   return 'off';
