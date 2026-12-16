@@ -92,12 +92,33 @@ function transcriptCellSummary(cell: TranscriptCell): string | undefined {
   }
   if (cell.kind === 'tool') return formatTuiToolSummary(cell.content) || undefined;
   if (cell.kind === 'turn-duration') return formatTuiDuration((cell.durationMs ?? 0) / 1_000);
-  if (
-    cell.kind === 'compaction' &&
-    cell.tokensBefore !== undefined &&
-    cell.tokensAfter !== undefined
-  ) {
-    return `${Math.round(cell.tokensBefore).toLocaleString()} → ${Math.round(cell.tokensAfter).toLocaleString()} tokens`;
+  if (cell.kind === 'compaction') {
+    const parts: string[] = [];
+    if (cell.tokensBefore !== undefined && cell.tokensAfter !== undefined) {
+      const base = `${Math.round(cell.tokensBefore).toLocaleString()} → ${Math.round(cell.tokensAfter).toLocaleString()} tokens`;
+      if (cell.tokensBefore > cell.tokensAfter && cell.tokensBefore > 0) {
+        const savedPct = Math.round(((cell.tokensBefore - cell.tokensAfter) / cell.tokensBefore) * 100);
+        parts.push(`${base} (−${savedPct}%)`);
+      } else {
+        parts.push(base);
+      }
+    }
+    if (cell.stepsBefore !== undefined && cell.stepsAfter !== undefined && cell.stepsBefore > 0) {
+      const before = Math.round(cell.stepsBefore);
+      const after = Math.round(cell.stepsAfter);
+      const compacted = Math.max(0, before - after);
+      parts.push(compacted > 0 ? `${before} → ${after} steps (${compacted} compacted)` : `${before} → ${after} steps`);
+    } else if (
+      cell.messagesBefore !== undefined &&
+      cell.messagesAfter !== undefined &&
+      cell.messagesBefore > 0
+    ) {
+      const before = Math.round(cell.messagesBefore);
+      const after = Math.round(cell.messagesAfter);
+      const compacted = Math.max(0, before - after);
+      parts.push(compacted > 0 ? `${before} → ${after} msgs (${compacted} compacted)` : `${before} → ${after} msgs`);
+    }
+    if (parts.length > 0) return parts.join(' · ');
   }
   if (cell.kind === 'permission') return cell.detail ?? cell.title;
   const first = sanitizeTerminalText(cell.content).split(/\r?\n/u, 1)[0]?.trim();

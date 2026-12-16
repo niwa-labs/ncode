@@ -1333,17 +1333,50 @@ function renderCell(
             ? 'Context compaction failed'
             : 'Context compacted'),
     );
-    const tokenDelta =
-      cell.status === 'succeeded' &&
-      isNonNegativeFinite(cell.tokensBefore) &&
-      isNonNegativeFinite(cell.tokensAfter)
-        ? chalk.hex(colors.muted)(
-            ` · ${formatCompactTokenCount(cell.tokensBefore)} → ${formatCompactTokenCount(
-              cell.tokensAfter,
-            )} tokens`,
-          )
-        : '';
-    return renderToolRow(connectedToNext ? '├' : '└', `${marker} ${label}${tokenDelta}`, width);
+    const details: string[] = [];
+    if (cell.status === 'succeeded') {
+      if (isNonNegativeFinite(cell.tokensBefore) && isNonNegativeFinite(cell.tokensAfter)) {
+        const base = `${formatCompactTokenCount(cell.tokensBefore)} → ${formatCompactTokenCount(
+          cell.tokensAfter,
+        )} tokens`;
+        if (cell.tokensBefore > cell.tokensAfter && cell.tokensBefore > 0) {
+          const saved = cell.tokensBefore - cell.tokensAfter;
+          const savedPct = Math.round((saved / cell.tokensBefore) * 100);
+          details.push(`${base} (−${formatCompactTokenCount(saved)}, −${savedPct}%)`);
+        } else {
+          details.push(base);
+        }
+      }
+      if (
+        isNonNegativeFinite(cell.stepsBefore) &&
+        isNonNegativeFinite(cell.stepsAfter) &&
+        cell.stepsBefore > 0
+      ) {
+        const before = Math.round(cell.stepsBefore);
+        const after = Math.round(cell.stepsAfter);
+        const compacted = Math.max(0, before - after);
+        details.push(
+          compacted > 0
+            ? `${before} → ${after} steps (${compacted} compacted)`
+            : `${before} → ${after} steps`,
+        );
+      } else if (
+        isNonNegativeFinite(cell.messagesBefore) &&
+        isNonNegativeFinite(cell.messagesAfter) &&
+        cell.messagesBefore > 0
+      ) {
+        const before = Math.round(cell.messagesBefore);
+        const after = Math.round(cell.messagesAfter);
+        const compacted = Math.max(0, before - after);
+        details.push(
+          compacted > 0
+            ? `${before} → ${after} msgs (${compacted} compacted)`
+            : `${before} → ${after} msgs`,
+        );
+      }
+    }
+    const suffix = details.length > 0 ? chalk.hex(colors.muted)(` · ${details.join(' · ')}`) : '';
+    return renderToolRow(connectedToNext ? '├' : '└', `${marker} ${label}${suffix}`, width);
   }
 
   if (cell.kind === 'turn-duration') {

@@ -140,7 +140,6 @@ import {
 } from '@mavis/harness';
 import {
   AutomaticContextCompactor,
-  ToolResultArchiver,
   createMainRequestProjection,
   type EarlierFilesResolver,
   type MainRequestProjection,
@@ -171,7 +170,6 @@ import {
   type ProductUnifiedCompaction,
 } from './compaction/product-unified-compaction.js';
 import { TurnImageResidency } from './compaction/turn-image-residency.js';
-import { createToolResultTextOffloader } from './compaction/tool-result-text-offloader.js';
 import {
   ContextStructurerSessionManager,
   STRUCTURER_SESSION_PURPOSE,
@@ -1167,8 +1165,6 @@ export async function createLocalAgentHost<
         requestMessages,
         segmentCompaction,
         contextWire,
-        toolOutputArtifacts,
-        getToolResultCompactionConfig,
         isProactiveCompactionDisabled,
       ),
     ),
@@ -1458,8 +1454,6 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
   requestMessages: RequestMessageFilter,
   segmentCompaction: ProductionSegmentCompaction,
   contextWire: TurnContextWire | undefined,
-  toolOutputArtifacts: ToolOutputArtifactRepository,
-  getToolResultCompactionConfig: () => ToolResultCompactionConfig,
   proactiveCompactionDisabled: (sessionId: string) => boolean,
 ): HostCompactionBinding {
   const adaptedHistory = contextWire
@@ -1467,13 +1461,6 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
         options.sessions.canonicalHistory,
         options.sessions.sessions.historyMutation,
       )
-    : undefined;
-  const toolResultArchiver = contextWire
-    ? new ToolResultArchiver({
-        writeArtifact: (input) => toolOutputArtifacts.write(input),
-        logger: options.product.runner.logger,
-        getConfig: getToolResultCompactionConfig,
-      })
     : undefined;
   return {
     control: options.turnControl,
@@ -1526,19 +1513,6 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
             });
             return contextWire.compactionBarrier(sessionId);
           },
-        }
-      : {}),
-    ...(contextWire && adaptedHistory && toolResultArchiver
-      ? {
-          toolResultOffload: (sessionId: string): Promise<void> =>
-            createToolResultTextOffloader({
-              archiver: toolResultArchiver,
-              readActiveMessages: async (id) => {
-                const snapshot = await adaptedHistory.readActive(id);
-                return snapshot.messages;
-              },
-              offloadToolText: adaptedHistory.offloadToolText,
-            })(sessionId).then(() => undefined),
         }
       : {}),
   };

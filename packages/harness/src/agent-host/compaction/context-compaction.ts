@@ -107,7 +107,6 @@ export type AgentHostCompactionHookDependencies = Pick<
   | 'usageAnchor'
   | 'compactionModel'
   | 'wireCompactionBarrier'
-  | 'toolResultOffload'
   | 'proactiveCompactionDisabled'
 >;
 
@@ -268,20 +267,6 @@ export function createAutomaticContextCompactionHook(
         input,
       );
       if (barrierDecision !== undefined) return barrierDecision;
-    }
-    if (dependencies.toolResultOffload !== undefined) {
-      try {
-        await dependencies.toolResultOffload(input.sessionId);
-      } catch (error) {
-        options.logger?.error?.(
-          {
-            event: 'context_tool_result_offload_failed',
-            session_id: input.sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          '[local-runtime-v2] tool-result text offload pass failed',
-        );
-      }
     }
     if (dependencies.automatic === undefined && !options.segmentTurn) {
       return { type: 'continue' };
@@ -1334,6 +1319,8 @@ async function runWireCompactionBarrier(
       compactionId: checkpoint.compactionId,
       messagesBefore: checkpoint.messagesBefore,
       messagesAfter: checkpoint.messagesAfter,
+      ...(checkpoint.stepsBefore !== undefined ? { stepsBefore: checkpoint.stepsBefore } : {}),
+      ...(checkpoint.stepsAfter !== undefined ? { stepsAfter: checkpoint.stepsAfter } : {}),
       tokensBefore: checkpoint.tokensBefore,
       tokensAfter: checkpoint.tokensAfter,
     });

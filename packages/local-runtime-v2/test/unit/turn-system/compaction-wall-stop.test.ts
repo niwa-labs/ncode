@@ -75,7 +75,6 @@ function hookWithBarrier(barrier: WireCompactionBarrier | undefined) {
       observer: undefined,
       metricsClient: undefined,
       ...(barrier ? { wireCompactionBarrier: () => barrier } : {}),
-      toolResultOffload: undefined,
     },
     { sessionId: 's1', turnId: 't1', turnSequence: 1 },
     'lease-1',

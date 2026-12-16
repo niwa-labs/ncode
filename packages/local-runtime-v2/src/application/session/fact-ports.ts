@@ -52,10 +52,11 @@ export function publishSessionCompactionFact(
   publish: GlobalEventPublisher,
   fact: SessionCompactionFact,
 ): void {
+  const display = fact.display === false ? { display: false as const } : {};
   if (fact.kind === 'started') {
     publish({
       type: 'session.compaction.started',
-      payload: { sessionId: fact.sessionId, compactionId: fact.attemptId },
+      payload: { sessionId: fact.sessionId, compactionId: fact.attemptId, ...display },
     });
     return;
   }
@@ -65,8 +66,11 @@ export function publishSessionCompactionFact(
       payload: {
         sessionId: fact.sessionId,
         compactionId: fact.attemptId,
+        ...display,
         messagesBefore: fact.messagesBefore,
         messagesAfter: fact.messagesAfter,
+        ...(fact.stepsBefore === undefined ? {} : { stepsBefore: fact.stepsBefore }),
+        ...(fact.stepsAfter === undefined ? {} : { stepsAfter: fact.stepsAfter }),
         tokensBefore: fact.tokensBefore,
         tokensAfter: fact.tokensAfter,
         ...(fact.tokenUsage === undefined ? {} : { tokenUsage: fact.tokenUsage }),
@@ -79,6 +83,7 @@ export function publishSessionCompactionFact(
     payload: {
       sessionId: fact.sessionId,
       compactionId: fact.attemptId,
+      ...display,
       ...(fact.tokenUsage === undefined ? {} : { tokenUsage: fact.tokenUsage }),
     },
   });

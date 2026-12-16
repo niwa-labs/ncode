@@ -43,6 +43,7 @@ export class TuiChromeFlow {
   private welcomeTip?: TuiTip;
   private startupHint?: string;
   private compacting = false;
+  private runtimeCompacting = false;
   private llmRetry?: TuiLlmRetryEvent;
   private readonly automationStatus: TuiAutomationStatusStore;
 
@@ -127,6 +128,10 @@ export class TuiChromeFlow {
     this.compacting = active;
   }
 
+  setRuntimeCompacting(active: boolean): void {
+    this.runtimeCompacting = active;
+  }
+
   setLlmRetry(event: TuiLlmRetryEvent | undefined): void {
     this.llmRetry = event;
   }
@@ -208,7 +213,7 @@ export class TuiChromeFlow {
       keybindings: this.options.keybindings,
       activePermission: this.options.activePermission(),
       activeQuestionnaire: this.options.activeQuestionnaire(),
-      compacting: this.compacting,
+      compacting: this.compacting || this.runtimeCompacting,
       transientHint: this.transientHint,
       transientHintTone: this.transientHintTone,
       attachmentCount: this.options.attachmentCount(),
@@ -254,7 +259,7 @@ export class TuiChromeFlow {
       runtimeQueuedCount,
       runtimeQueueHandoffPending: runtimeProjection.queueHandoffPending,
       interaction: agentInteraction,
-      compacting: this.compacting,
+      compacting: this.compacting || this.runtimeCompacting,
       retrying: this.isLlmRetrying(),
       ...(agentCounts ? { agentCounts } : {}),
       ...(backgroundTasks !== undefined ? { backgroundTasks } : {}),

@@ -67,6 +67,7 @@ import {
   type PtcExecutionResult,
   type PtcMediaDelivery,
   type PtcStoreCommit,
+  type PtcToolExecutionMode,
 } from '../execution/ptc/contracts.js';
 import { programWallClock } from '../execution/ptc/program-wall-clock.js';
 import type { PtcReturnArtifactWriter } from '../execution/ptc/return-spill.js';
@@ -117,6 +118,12 @@ const MAX_LISTED_COMPLETED_CHILDREN = 30;
 const COMPLETED_DO_NOT_REDO = '已完成，不要重做';
 /** Excerpt length for a quotable child error message in the outer summary. */
 const FAILURE_EXCERPT_CHARS = 200;
+/**
+ * Bounded cleanup grace period before `finalizeResult` freezes any still-running
+ * child calls as `outcome_unknown`. Normal abortable siblings (`read`, `grep`,
+ * `bash`) settle in a few milliseconds once `scheduler.stop()` fires.
+ */
+const DEFAULT_FINALIZE_CLEANUP_WAIT_MS = 500;
 
 /** Default `@mavis/codemode-host` worker entry beside this compiled module. */
 export function defaultPtcWorkerUrl(): URL {
@@ -140,6 +147,8 @@ export interface PtcRunCodeToolOptions {
   readonly maxComputeMs?: number;
   /** Optional override of the per-program admitted child-call budget (defaults to `PTC_LIMITS.maxToolCalls`). */
   readonly maxToolCalls?: number;
+  /** Optional override of the bounded cleanup grace period before freezing active children in `finalizeResult`. */
+  readonly finalizeCleanupWaitMs?: number;
   /** Directories the program's `import()` may read; absent means no loader. */
   readonly scriptRoots?: PtcScriptRoots;
   /** Session values `store` and `load` work on. */
@@ -343,7 +352,14 @@ export function createPtcRunCodeTool(
         const combinedSignal = anyAbortSignal(signal, stop.signal);
         const childRecords: PtcToolCallRecord[] = [];
         const activeChildRecords = new Map<string, PtcToolCallRecord>();
+        const activeChildExecutionModes = new Map<string, PtcToolExecutionMode>();
         const retainedFacts: PtcRetainedFact[] = [];
+        const finalizeCleanupWaitMs =
+          options.finalizeCleanupWaitMs !== undefined &&
+          Number.isFinite(options.finalizeCleanupWaitMs) &&
+          options.finalizeCleanupWaitMs >= 0
+            ? options.finalizeCleanupWaitMs
+            : DEFAULT_FINALIZE_CLEANUP_WAIT_MS;
         const taskOutputReads: PtcTaskOutputReadRecord[] = [];
         const capturedMedia: PtcMediaDelivery[] = [];
         const failureByChild = new Map<string, ChildFailureNote>();
@@ -517,6 +533,7 @@ export function createPtcRunCodeTool(
                     outcome_unknown: true,
                   };
                   activeChildRecords.set(childToolCallId, pendingRecord);
+                  activeChildExecutionModes.set(childToolCallId, executionMode);
                   timing.queued(childToolCallId);
                   let outcome: PtcToolExecutionOutcome;
                   try {
@@ -533,6 +550,7 @@ export function createPtcRunCodeTool(
                     );
                   } finally {
                     activeChildRecords.delete(childToolCallId);
+                    activeChildExecutionModes.delete(childToolCallId);
                   }
 
                   // Guard late-settling abort-insensitive children from mutating
@@ -631,6 +649,7 @@ export function createPtcRunCodeTool(
                   outcome_unknown: true,
                 };
                 activeChildRecords.set(childToolCallId, pendingRecord);
+                activeChildExecutionModes.set(childToolCallId, executionMode);
                 const { nestedToolEvents: _nestedToolEvents, ...inheritedCtx } = turnCtx;
                 const nestedCtx: ToolExecutionContext = {
                   ...inheritedCtx,
@@ -653,6 +672,7 @@ export function createPtcRunCodeTool(
                   result = await target.impl.execute(nestedCtx, args as never, slotSignal);
                 } catch (error) {
                   activeChildRecords.delete(childToolCallId);
+                  activeChildExecutionModes.delete(childToolCallId);
                   if (programFinalized) {
                     throw error;
                   }
@@ -686,6 +706,7 @@ export function createPtcRunCodeTool(
                   throw error;
                 }
                 activeChildRecords.delete(childToolCallId);
+                activeChildExecutionModes.delete(childToolCallId);
                 const isError = result.isError === true;
                 if (programFinalized) {
                   return {
@@ -801,10 +822,42 @@ export function createPtcRunCodeTool(
           ...resolvedWorker,
           finalizeResult: async (toolCtx, _execInput, output, baseResult) => {
             const finalCtx = toolCtx as LocalRuntimeTurnToolContext;
+            // Signal abort to any remaining queued/active sibling calls and wait
+            // briefly for abortable children to settle cleanly before freezing
+            // `details.ptc`. Otherwise sibling calls cancelled by `Promise.all`
+            // rejection get prematurely stamped `outcome_unknown`.
+            if (!scheduler.isIdle() || activeChildRecords.size > 0) {
+              scheduler.stop('ptc_program_finished');
+              await awaitBoundedDrain(scheduler, finalizeCleanupWaitMs);
+            }
             // Mark finalized BEFORE snapshotting or awaiting artifact spill so
             // late-settling abort-insensitive children cannot mutate details.ptc.
             programFinalized = true;
             for (const pending of activeChildRecords.values()) {
+              const mode = activeChildExecutionModes.get(pending.child_tool_call_id);
+              if (mode === 'parallel') {
+                // Parallel tools are read-only; even if one did not finish draining
+                // within the grace window, it cannot leave unknown side effects.
+                childRecords.push({
+                  child_tool_call_id: pending.child_tool_call_id,
+                  parent_tool_call_id: pending.parent_tool_call_id,
+                  tool_name: pending.tool_name,
+                  status: 'failed',
+                  is_error: true,
+                });
+                retainedFacts.push({
+                  kind: 'child_error',
+                  child_tool_call_id: pending.child_tool_call_id,
+                  code: 'PTC_CANCELLED',
+                  cancelled: true,
+                });
+                failureByChild.set(pending.child_tool_call_id, {
+                  tool: pending.tool_name,
+                  code: 'PTC_CANCELLED',
+                  message: 'Operation cancelled after script ended.',
+                });
+                continue;
+              }
               childRecords.push(pending);
               retainedFacts.push({
                 kind: 'outcome_unknown',
@@ -812,6 +865,7 @@ export function createPtcRunCodeTool(
               });
             }
             activeChildRecords.clear();
+            activeChildExecutionModes.clear();
 
             const snapshotChildCalls = Object.freeze(
               childRecords.map((record) => Object.freeze({ ...record })),
@@ -1520,6 +1574,25 @@ function combineOptionalSignals(
   return first ?? second;
 }
 
+async function awaitBoundedDrain(
+  scheduler: PtcSubcallScheduler,
+  waitMs: number,
+): Promise<void> {
+  if (scheduler.isIdle() || waitMs <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      scheduler.drain(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function releaseProgramAfterDrain(
   scheduler: PtcSubcallScheduler,
   turnIdentity: object,
@@ -1542,7 +1615,7 @@ export function buildPtcRunCodeDescription(
   const parts: string[] = [
     ...hiddenToolsParagraph(childTools),
     'Execute a JavaScript async function body, not TypeScript. Use `await tools.<name>(args)` (or `await tools["<name>"](args)` when a tool name contains characters such as `-`) for the eligible tools below, await every foreground call, and return a JSON-serializable result. Put independent calls in one `Promise.all`: file reads, file searches, and web page fetches run concurrently, while shell commands, edits, writes, and MCP tools run sequentially. Do not call `run_code` or top-level control tools from inside `run_code`.',
-    'Each tool call resolves to the tool output text (a string) and throws on failure — wrap calls whose failure is expected in `try`/`catch`. Only the script return value and console output reach the model.',
+    'Each tool call resolves to the tool output text (a string) and throws on failure — including non-zero `tools.bash` exit codes (such as `grep`/`rg` returning 1 with no matches). Inside `Promise.all`, one rejection aborts the script and cancels sibling calls; use `Promise.allSettled`, `try`/`catch`, or `|| true` when a call may fail. Only the script return value and console output reach the model.',
     options.ptcStore
       ? 'No Node, file system, network, or timers. Variables do not persist between run_code calls; store(key, value, desc) keeps a JSON-serializable value for later run_code calls in this session, with an optional one-line desc of what it is for, and load(key) returns a copy, or undefined if missing. Values stored in a call are saved when it finishes, including when it throws; if it is stopped or times out they are discarded. Stored values last until the app restarts.'
       : 'No Node, file system, network, timers, or persistent state between launches.',

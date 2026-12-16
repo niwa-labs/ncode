@@ -64,6 +64,12 @@ import type { PathValue, ShellFamily } from '../permission-core.js';
 
 import { splitCommand, findHeredocBodies } from './bash-split.js';
 import {
+  findShellCommentLineEnd,
+  isShellCommentStart,
+  readBashExpansion,
+} from './bash-expansion.js';
+import {
+  consumeBashExecutionPrefix,
   consumeShellWrapperPrefix,
   stripTransparentWrappersForRuleMatch,
   unwrapCommandWrappers,
@@ -90,35 +96,275 @@ const SEPARATOR_TO_SCRIPT_RE = new RegExp(
 );
 
 /**
- * Bypass-mode delete-verb sniff.
+ * Bypass-mode delete-verb guard.
  *
- * A QUOTE-BLIND matcher for anything that looks like a destructive
- * delete command at a shell command position. In bypass mode, HARD
- * final-deny already catches the shapes we can positively identify
- * with row-anchored regex (rmdir/rd with drive-letter or /s,
- * del/erase/Remove-Item after a separator) plus what wrapper unwrap
- * exposes. The residual attack surface — PS aliases, .NET direct call,
- * mid-compound delete verbs — cannot be reliably classified without a
- * shell-parser-level quote-aware analyser.
+ * Inspects shell command positions (after quote-aware compound splitting,
+ * wrapper prefix stripping, nested wrapper unwrapping, and executable
+ * expansion/heredoc inspection) for destructive delete verbs and direct
+ * .NET File/Directory Delete calls.
  *
- * Position-aware anchoring: `(?:^|[;&|]\s*)` matches delete verbs only
- * at string start or after a shell separator (`;`, `&`, `|`). This
- * eliminates false positives from branch names (`feat/rm-old-api`),
- * paths (`/tmp/rm-test/`), word-internal matches (`terraform`,
- * `model`), git subcommand arguments (`git worktree remove`), and
- * string literals (`git commit -m "remove foo"`). The `\b` right-side
- * anchor prevents partial-word suffix matches (`alarm`, `preload`).
+ * Quote-aware parsing prevents false positives on quoted arguments that
+ * contain shell metacharacters next to a delete word (for example
+ * `git log --grep='disable\|remove.*tool'`, `rg 'foo|rm|del'`, or
+ * `git commit -m "fix; remove old check"`), while still catching real
+ * compound commands, command substitutions (`$(rm ...)`, backticks),
+ * wrapper payloads (`bash -c`, `powershell -EncodedCommand`, `cmd /c`,
+ * `eval`), executed heredocs, and `find -exec rm`.
  *
- * Accepted gaps: patterns that rely on `unwrapCommandWrappers` to
- * expose the inner verb (positional PS -Command without flag, deeply
- * nested escaped quotes) may miss when the unwrapper can't parse them.
- * HARD patterns cover the most dangerous shapes upstream.
- *
- * Only triggers under `mode === 'bypass'` in `checkBashPermissionCommand`;
+ * Only triggers under `mode === 'bypass'` in `evaluateBashStatic`;
  * default / auto modes are unaffected.
  */
-const BYPASS_DELETE_VERB_SNIFF =
+const BYPASS_DELETE_VERBS: ReadonlySet<string> = new Set([
+  'rm',
+  'ri',
+  'rmdir',
+  'rd',
+  'del',
+  'erase',
+  'remove-item',
+  'remove',
+]);
+
+const BYPASS_DOTNET_DELETE_RE =
+  /\[(?:System\.)?IO\.(?:File|Directory(?:Info)?)\]::Delete\b/i;
+
+const BYPASS_FALLBACK_DELETE_VERB_SNIFF =
   /(?:^|[;&|`]\s*|[$]\(\s*)(?:rm|ri|rmdir|rd|del|erase|remove-item|remove)\b|\[(?:System\.)?IO\.(?:File|Directory(?:Info)?)\]::Delete\b/i;
+
+const BYPASS_PRIVILEGE_WRAPPERS: ReadonlySet<string> = new Set([
+  'sudo',
+  'doas',
+  'pkexec',
+  'time',
+]);
+
+const FIND_EXEC_FLAGS: ReadonlySet<string> = new Set([
+  '-exec',
+  '-execdir',
+  '-ok',
+  '-okdir',
+]);
+
+const MAX_BYPASS_DELETE_SNIFF_DEPTH = 8;
+
+function normalizeBypassCommandWord(token: string): string {
+  const base = token.split(/[\\/]/u).pop() ?? token;
+  return base.toLowerCase().replace(/\.(?:exe|cmd|bat)$/u, '');
+}
+
+function consumeBypassDeletePrefix(tokens: readonly string[]): number {
+  let idx = 0;
+  for (let depth = 0; depth < MAX_BYPASS_DELETE_SNIFF_DEPTH && idx < tokens.length; depth++) {
+    const next = consumeBashExecutionPrefix(tokens.slice(idx));
+    if (next > 0) {
+      idx += next;
+      continue;
+    }
+    const word = normalizeBypassCommandWord(tokens[idx] ?? '');
+    if (BYPASS_PRIVILEGE_WRAPPERS.has(word)) {
+      idx += 1;
+      while (idx < tokens.length && (tokens[idx] ?? '').startsWith('-')) {
+        const flag = tokens[idx]!;
+        idx += 1;
+        if (flag === '--') break;
+        if (/^-[ugChprt]$/u.test(flag) && idx < tokens.length) idx += 1;
+      }
+      continue;
+    }
+    if (word === 'busybox') {
+      idx += 1;
+      if (tokens[idx] === '--') idx += 1;
+      continue;
+    }
+    break;
+  }
+  return idx;
+}
+
+function stripSingleQuotedAndCommentText(input: string): string {
+  let out = '';
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escaped = false;
+  let previousExpansionEnd = -1;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (escaped) {
+      if (!inSingleQuote) out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingleQuote) {
+      escaped = true;
+      out += ch;
+      continue;
+    }
+    if (isShellCommentStart(input, i, inSingleQuote, inDoubleQuote, previousExpansionEnd)) {
+      i = findShellCommentLineEnd(input, i);
+      out += '\n';
+      continue;
+    }
+    const expansion = !inSingleQuote && readBashExpansion(input, i, !inDoubleQuote);
+    if (expansion) {
+      out += input.slice(i, expansion.end);
+      previousExpansionEnd = expansion.end;
+      i = expansion.end - 1;
+      continue;
+    }
+    if (ch === "'" && !inDoubleQuote) {
+      inSingleQuote = !inSingleQuote;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' && !inSingleQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      out += ch;
+      continue;
+    }
+    if (!inSingleQuote) out += ch;
+  }
+  return out;
+}
+
+function extractShellExpansions(
+  input: string,
+  unquotedHeredoc = false,
+): { readonly scripts: readonly string[]; readonly malformed: boolean } {
+  const scripts: string[] = [];
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escaped = false;
+  let previousExpansionEnd = -1;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && (unquotedHeredoc || !inSingleQuote)) {
+      escaped = true;
+      continue;
+    }
+    if (
+      !unquotedHeredoc &&
+      isShellCommentStart(input, i, inSingleQuote, inDoubleQuote, previousExpansionEnd)
+    ) {
+      i = findShellCommentLineEnd(input, i);
+      continue;
+    }
+    if (unquotedHeredoc || !inSingleQuote) {
+      const expansion = readBashExpansion(input, i, !unquotedHeredoc && !inDoubleQuote);
+      if (expansion) {
+        if (expansion.malformed) {
+          return { scripts: [...scripts, expansion.script], malformed: true };
+        }
+        if (expansion.kind === 'command') scripts.push(expansion.script);
+        previousExpansionEnd = expansion.end;
+        i = expansion.end - 1;
+        continue;
+      }
+    }
+    if (!unquotedHeredoc) {
+      if (ch === "'" && !inDoubleQuote) {
+        inSingleQuote = !inSingleQuote;
+      } else if (ch === '"' && !inSingleQuote) {
+        inDoubleQuote = !inDoubleQuote;
+      }
+    }
+  }
+  return { scripts, malformed: false };
+}
+
+function surfaceHasBypassDeleteVerb(surface: string, depth: number, visited: Set<string>): boolean {
+  const trimmed = surface.trim();
+  if (!trimmed || visited.has(trimmed)) return false;
+  if (depth >= MAX_BYPASS_DELETE_SNIFF_DEPTH) {
+    return BYPASS_FALLBACK_DELETE_VERB_SNIFF.test(trimmed);
+  }
+  visited.add(trimmed);
+
+  const heredocBodies = findHeredocBodies(trimmed);
+  for (const body of heredocBodies) {
+    const bodyText = trimmed.slice(body.start, body.end);
+    if (commandHasExecutedHeredocBody(body.header)) {
+      if (surfaceHasBypassDeleteVerb(bodyText, depth + 1, visited)) return true;
+    } else if (!body.quoted) {
+      const expansions = extractShellExpansions(bodyText, true);
+      if (expansions.malformed) {
+        if (expansions.scripts.some((script) => BYPASS_FALLBACK_DELETE_VERB_SNIFF.test(script))) {
+          return true;
+        }
+      }
+      for (const script of expansions.scripts) {
+        if (surfaceHasBypassDeleteVerb(script, depth + 1, visited)) return true;
+      }
+    }
+  }
+
+  const headerOnly = [...heredocBodies]
+    .reverse()
+    .reduce((text, range) => `${text.slice(0, range.start)}\n${text.slice(range.end)}`, trimmed);
+
+  for (const segment of splitCommand(headerOnly)) {
+    if (BYPASS_DOTNET_DELETE_RE.test(stripSingleQuotedAndCommentText(segment))) {
+      return true;
+    }
+
+    const expansions = extractShellExpansions(segment, false);
+    if (expansions.malformed) {
+      if (expansions.scripts.some((script) => BYPASS_FALLBACK_DELETE_VERB_SNIFF.test(script))) {
+        return true;
+      }
+    }
+    for (const script of expansions.scripts) {
+      if (surfaceHasBypassDeleteVerb(script, depth + 1, visited)) return true;
+    }
+
+    const tokens = shellTokenize(segment);
+    if (tokens.length > 0) {
+      const cmdIdx = consumeBypassDeletePrefix(tokens);
+      const cmdToken = tokens[cmdIdx];
+      if (cmdToken !== undefined) {
+        const normalized = normalizeBypassCommandWord(cmdToken);
+        if (BYPASS_DELETE_VERBS.has(normalized) || BYPASS_DOTNET_DELETE_RE.test(cmdToken)) {
+          return true;
+        }
+        if (normalized === 'eval' && cmdIdx + 1 < tokens.length) {
+          const evalStart = tokens[cmdIdx + 1] === '--' ? cmdIdx + 2 : cmdIdx + 1;
+          const evalScript = tokens.slice(evalStart).join(' ');
+          if (evalScript && surfaceHasBypassDeleteVerb(evalScript, depth + 1, visited)) {
+            return true;
+          }
+        }
+        if (normalized === 'find') {
+          for (let i = cmdIdx + 1; i < tokens.length - 1; i++) {
+            if (!FIND_EXEC_FLAGS.has(tokens[i]!)) continue;
+            const innerTokens = tokens.slice(i + 1);
+            const innerIdx = consumeBypassDeletePrefix(innerTokens);
+            const innerToken = innerTokens[innerIdx];
+            if (innerToken && BYPASS_DELETE_VERBS.has(normalizeBypassCommandWord(innerToken))) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+
+    if (depth < 4) {
+      for (const unwrapped of unwrapCommandWrappers(segment)) {
+        if (surfaceHasBypassDeleteVerb(unwrapped, depth + 1, visited)) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function hasBypassDeleteVerb(command: string): boolean {
+  const visited = new Set<string>();
+  const targets = [command, ...unwrapCommandWrappers(command)];
+  return targets.some((target) => surfaceHasBypassDeleteVerb(target, 0, visited));
+}
 
 /**
  * Tokens that, when they appear after the first word and are the ONLY
@@ -1353,41 +1599,16 @@ function evaluateSingleSubcommand(
         reason: { type: 'rmRewrite', rewrittenCommand: command },
       });
     }
-    // bypass-mode delete-verb guard: HARD final-deny already caught the
-    // shapes we can positively identify with quote-aware anchoring
-    // (rmdir /s / drive-letter arg, del/erase/Remove-Item at row-start
-    // after wrapper unwrap). Everything else that MENTIONS a delete verb
-    // — PS aliases rm/ri/remove, .NET direct call [System.IO.File]::Delete,
-    // mid-compound `; rmdir`, positional `-Command` payloads, delete
-    // verbs inside string literals — falls through HARD because we do
-    // not have a shell-parser-level quote-aware analyser (MR #4001
-    // trap). In bypass, "auto-run without asking" applied to a possibly-
-    // destructive command is exactly the risk profile the user does NOT
-    // want; deny with a hint that mavis-trash is the recoverable path.
-    //
-    // Scan BOTH the raw command AND every unwrapped candidate produced
-    // by `unwrapCommandWrappers` (codex CR: EncodedCommand payloads only
-    // reveal their delete verb after base64 decode; if we scan only the
-    // raw command, `powershell -EncodedCommand <base64(rm C:\...)>`
-    // slips through because the raw command is base64 opaque).
-    //
-    // Deliberately quote-blind and word-boundary-only: false positives
-    // (e.g. `git commit -m "remove foo"`) are the accepted cost of a
-    // strong ceiling on bypass. Users who need to run a command whose
-    // text happens to mention a delete verb can unbypass for that call.
-    const bypassSniffTargets = [command, ...unwrapCommandWrappers(command)];
+    // bypass-mode delete-verb guard: inspect quote-aware command positions,
+    // command substitutions, executed heredocs, and unwrapped wrapper
+    // payloads (`bash -c`, `powershell -EncodedCommand`, `cmd /c`, `eval`)
+    // so destructive delete verbs are still blocked while quoted regexes and
+    // text arguments (e.g. `git log --grep='disable\|remove.*tool'`) are
+    // never falsely denied.
     if (
       !bashCtx?.nativeDelete &&
       !recoverableWindowsDelete &&
-      bypassSniffTargets.some((s) => {
-        // Keep interpreter-fed bodies and expanding heredocs under the guard.
-        // Only a quoted body consumed as data is provably non-executed text.
-        const surface = findHeredocBodies(s)
-          .filter((body) => body.quoted && !commandHasExecutedHeredocBody(body.header))
-          .reverse()
-          .reduce((text, range) => `${text.slice(0, range.start)}\n${text.slice(range.end)}`, s);
-        return BYPASS_DELETE_VERB_SNIFF.test(surface);
-      })
+      hasBypassDeleteVerb(command)
     ) {
       return logLayer('bypass-delete-sniff-deny', {
         verdict: 'deny',

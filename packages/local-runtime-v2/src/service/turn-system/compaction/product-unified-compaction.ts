@@ -105,6 +105,7 @@ interface LastCompactionCheckpoint {
   readonly tokensBefore: number;
   readonly tokensAfter: number;
   readonly messagesBefore: number;
+  readonly stepsBefore: number;
   /**
    * The canonical history the turn must receive: the cut as committed, then
    * every delta the turn committed since (a checkpoint can land behind a
@@ -570,6 +571,8 @@ function readLastCheckpoint(sessionLog: SessionCompactionLog): WireCompactionChe
     messagesBefore: checkpoint.messagesBefore,
     // The list a delivery carries: the cut as committed, then every delta since.
     messagesAfter: checkpoint.replacement.length,
+    stepsBefore: checkpoint.stepsBefore,
+    stepsAfter: countModelSteps(checkpoint.replacement),
     // Wave 3 (item 3.2): the wall check after the deterministic
     // fallback judges only fallback commits.
     ...(checkpoint.deterministic ? { deterministic: true as const } : {}),
@@ -1005,6 +1008,7 @@ async function appendCompactionDrafts(
     tokensAfter:
       typeof payload.estimatedTokensAfter === 'number' ? payload.estimatedTokensAfter : 0,
     messagesBefore: sessionLog.entries.length,
+    stepsBefore: countModelSteps(canonical.messages),
     replacement: committedReplacement,
     ...(deterministic ? { deterministic: true } : {}),
   };
@@ -1026,6 +1030,20 @@ async function appendCompactionDrafts(
     deterministic,
     usage_drafts: drafts.filter((draft) => draft.kind === USAGE_ENTRY_KIND).length,
   });
+}
+
+function countModelSteps(messages: readonly unknown[]): number {
+  let steps = 0;
+  for (const message of messages) {
+    if (
+      message &&
+      typeof message === 'object' &&
+      (message as { readonly role?: unknown }).role === 'assistant'
+    ) {
+      steps += 1;
+    }
+  }
+  return steps;
 }
 
 /**

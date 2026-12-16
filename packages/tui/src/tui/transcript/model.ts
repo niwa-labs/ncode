@@ -222,6 +222,10 @@ export interface TranscriptCell {
   outputTokensPerSecondEstimated?: boolean;
   tokensBefore?: number;
   tokensAfter?: number;
+  messagesBefore?: number;
+  messagesAfter?: number;
+  stepsBefore?: number;
+  stepsAfter?: number;
   expanded?: boolean;
   displayMode?: TranscriptDisplayMode;
   structuredPreview?: TuiStructuredPreview;
@@ -264,6 +268,12 @@ export interface CreateTranscriptCellInput {
   durationMs?: number;
   outputTokensPerSecond?: number;
   outputTokensPerSecondEstimated?: boolean;
+  tokensBefore?: number;
+  tokensAfter?: number;
+  messagesBefore?: number;
+  messagesAfter?: number;
+  stepsBefore?: number;
+  stepsAfter?: number;
   expanded?: boolean;
   displayMode?: TranscriptDisplayMode;
   structuredPreview?: TuiStructuredPreview;

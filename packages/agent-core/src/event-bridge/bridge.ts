@@ -1253,8 +1253,17 @@ export class EventBridge {
     const events: BridgedEvents['events'] = [];
     for (const record of ptc.child_calls) {
       const started = this.completedToolCalls.get(record.child_tool_call_id);
+      const isUnknown = record.status === 'unknown';
+      const isCancelledReadOnly =
+        record.status === 'failed' &&
+        ptc.retained_facts.some(
+          (fact) =>
+            fact.kind === 'child_error' &&
+            fact.child_tool_call_id === record.child_tool_call_id &&
+            fact.cancelled === true,
+        );
       if (
-        record.status !== 'unknown' ||
+        (!isUnknown && !isCancelledReadOnly) ||
         record.parent_tool_call_id !== event.toolCallId ||
         started?.parent_tool_call_id !== event.toolCallId ||
         started.tool_name !== record.tool_name ||
@@ -1262,13 +1271,14 @@ export class EventBridge {
       ) {
         continue;
       }
-      const text =
-        'PTC child outcome is unknown after bounded cleanup. The operation may still have side effects; do not replay it automatically.';
+      const text = isUnknown
+        ? 'PTC child outcome is unknown after bounded cleanup. The operation may still have side effects; do not replay it automatically.'
+        : 'PTC child was cancelled after the script ended.';
       const retainedFacts = ptc.retained_facts.filter(
         (fact) =>
           'child_tool_call_id' in fact && fact.child_tool_call_id === record.child_tool_call_id,
       );
-      if (!retainedFacts.some((fact) => fact.kind === 'outcome_unknown')) {
+      if (isUnknown && !retainedFacts.some((fact) => fact.kind === 'outcome_unknown')) {
         retainedFacts.push({
           kind: 'outcome_unknown',
           child_tool_call_id: record.child_tool_call_id,
@@ -1285,7 +1295,9 @@ export class EventBridge {
           details: {
             ptc_child: {
               version: 1,
-              record: { ...record, is_error: true, outcome_unknown: true },
+              record: isUnknown
+                ? { ...record, is_error: true, outcome_unknown: true }
+                : { ...record, is_error: true },
               retained_facts: retainedFacts,
               ...(taskOutputReads.length > 0 ? { task_output_reads: taskOutputReads } : {}),
             },

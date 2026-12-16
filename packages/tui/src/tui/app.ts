@@ -942,6 +942,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       chromeFlow?.setLlmRetry(event);
       updateChrome(controller.snapshot());
     },
+    onCompactingChanged: (active) => {
+      chromeFlow?.setRuntimeCompacting(active);
+      updateChrome(controller.snapshot());
+    },
     onRetryAvailabilityChanged: (sessionId, retryable) =>
       commandFlow.setSessionRetryable(sessionId, retryable),
     goalFlow,

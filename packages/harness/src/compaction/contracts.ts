@@ -63,19 +63,12 @@ export interface CheckpointEarlierFiles {
 
 export type EarlierFilesResolver = (sessionId: string) => Promise<CheckpointEarlierFiles>;
 
-/** Runtime-owned ingress fuses, archive thresholds, and checkpoint request shape switch. */
+/** Runtime-owned ingress fuses and checkpoint request shape switch. */
 export interface ToolResultCompactionConfig {
-  /** Legacy archive toggle read by ToolResultArchiver. */
-  readonly enabled?: boolean;
   /** Per-result pre-History safety fuse. */
   readonly maxInlineBytes?: number;
   /** Raw MCP detail fuse applied after Plugin hooks and before History. */
   readonly mcpDetailsMaxInlineBytes?: number;
-  readonly watermarkBytes?: number;
-  readonly minSavingsBytes?: number;
-  readonly minCandidateBytes?: number;
-  /** Positive count of recent complete tool rounds excluded from archive and trim. */
-  readonly keepRecentRounds?: number;
   /**
    * Rides the same remote compaction document: whether non-managed Providers
    * send the cache-sharing checkpoint request. Only `false` turns it off.

@@ -454,8 +454,6 @@ export interface HostCompactionBinding {
   readonly wireCompactionBarrier?: AgentHostCompactionDependencies['wireCompactionBarrier'];
   /** Resolves the manual route from durable history after a cold session open. */
   readonly prepareManualWireCompaction?: AgentHostCompactionDependencies['prepareManualWireCompaction'];
-  /** Best-effort tool-result text offload pass in wire mode. */
-  readonly toolResultOffload?: AgentHostCompactionDependencies['toolResultOffload'];
   /** Per-session gate disabling proactive compaction (workerCompaction: 'off'). */
   readonly proactiveCompactionDisabled?: AgentHostCompactionDependencies['proactiveCompactionDisabled'];
   /** When true, automatic context triggers are disabled (unified wire scheduler owns them). */

@@ -1444,4 +1444,222 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('drains abortable sibling calls cleanly on Promise.all rejection without stamping outcome_unknown', async () => {
+    const abortableBash: RuntimeTool = {
+      def: {
+        name: 'bash',
+        description: 'Run shell command',
+        schema: Type.Object({ mode: Type.String() }),
+        executionMode: 'sequential',
+      },
+      impl: {
+        execute: async (_ctx, input, signal) => {
+          const { mode } = input as { mode: string };
+          if (mode === 'fail') {
+            return {
+              tool_name: 'bash',
+              text: 'fatal: Needed a single revision\n\nCommand exited with code 128',
+              content: [{ type: 'text', text: 'fatal: Needed a single revision\n\nCommand exited with code 128' }],
+              isError: true,
+            };
+          }
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              setTimeout(() => reject(new Error('Operation aborted')), 15);
+            };
+            if (signal?.aborted) {
+              onAbort();
+              return;
+            }
+            signal?.addEventListener('abort', onAbort, { once: true });
+            const timer = setTimeout(resolve, 5_000);
+            timer.unref?.();
+          });
+          return { tool_name: 'bash', text: 'ok', content: [{ type: 'text', text: 'ok' }] };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCode = createPtcRunCodeTool([abortableBash], {}, [abortableBash]);
+    const capturedResults: Array<{
+      id: string;
+      isError: boolean;
+      text: string;
+      details?: Record<string, unknown>;
+    }> = [];
+    const bridgedEvents: unknown[] = [];
+
+    const runner = new PiTurnRunner();
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-sibling-abort', 'run_code', {
+            code: "return await Promise.all([tools.bash({ mode: 'fail' }), tools.bash({ mode: 'slow' })]);",
+            description: 'fail first bash and abort queued sibling',
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'handled' }], 'stop'),
+    ]);
+
+    await runner.runTurn({
+      sessionId: 'ses-sibling-abort',
+      turnId: 'turn-sibling-abort',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter(bridgedEvents),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: [abortableBash],
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'ses-sibling-abort',
+          turnId: 'turn-sibling-abort',
+          ptcFactCollector: createPtcToolFactCollector(),
+        },
+      },
+      hooks: {
+        afterToolCallHook: [
+          async (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              capturedResults.push({
+                id: ctx.toolCall.id,
+                isError: ctx.isError,
+                text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+                details: ctx.result.details as Record<string, unknown> | undefined,
+              });
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    const result = capturedResults[0];
+    expect(result?.isError).toBe(true);
+    expect(result?.text).not.toContain('status unknown');
+    expect(result?.text).not.toContain('unknown outcome');
+    const ptc = readPtcExecutionDetails({
+      role: 'toolResult',
+      toolName: 'run_code',
+      details: result?.details,
+    });
+    expect(ptc?.child_calls.some((call) => call.status === 'unknown')).toBe(false);
+    expect(ptc?.retained_facts.some((fact) => fact.kind === 'outcome_unknown')).toBe(false);
+    expect(JSON.stringify(bridgedEvents)).not.toContain('PTC child outcome is unknown');
+  }, 20000);
+
+  it('marks abort-insensitive parallel read-only children cancelled instead of outcome_unknown', async () => {
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+
+    const parallelRead: RuntimeTool = {
+      def: {
+        name: 'read',
+        description: 'Read file',
+        schema: Type.Object({ path: Type.String() }),
+        executionMode: 'parallel',
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          const { path: targetPath } = input as { path: string };
+          if (targetPath === 'missing.txt') {
+            return {
+              tool_name: 'read',
+              text: 'ENOENT: no such file',
+              content: [{ type: 'text', text: 'ENOENT: no such file' }],
+              isError: true,
+            };
+          }
+          await readGate;
+          return { tool_name: 'read', text: 'contents', content: [{ type: 'text', text: 'contents' }] };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCode = createPtcRunCodeTool(
+      [parallelRead],
+      { finalizeCleanupWaitMs: 40 },
+      [parallelRead],
+    );
+    const capturedResults: Array<{
+      isError: boolean;
+      text: string;
+      details?: Record<string, unknown>;
+    }> = [];
+    const bridgedEvents: unknown[] = [];
+
+    const runner = new PiTurnRunner();
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-ro-cancel', 'run_code', {
+            code: "return await Promise.all([tools.read({ path: 'slow.txt' }), tools.read({ path: 'missing.txt' })]);",
+            description: 'parallel reads where one fails',
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+
+    try {
+      await runner.runTurn({
+        sessionId: 'ses-ro-cancel',
+        turnId: 'turn-ro-cancel',
+        workspaceDir: '/tmp',
+        systemPrompt: 'sys',
+        userMessage: { text: 'go' },
+        llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+        eventWriter: collectWriter(bridgedEvents),
+        toolConfig: {
+          tools: [runCode],
+          ptcTools: [parallelRead],
+          disableBuiltinToolFallback: true,
+          context: {
+            sessionId: 'ses-ro-cancel',
+            turnId: 'turn-ro-cancel',
+            ptcFactCollector: createPtcToolFactCollector(),
+          },
+        },
+        hooks: {
+          afterToolCallHook: [
+            async (ctx) => {
+              if (ctx.toolCall.name === 'run_code') {
+                capturedResults.push({
+                  isError: ctx.isError,
+                  text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+                  details: ctx.result.details as Record<string, unknown> | undefined,
+                });
+              }
+              return undefined;
+            },
+          ],
+        },
+      });
+    } finally {
+      releaseRead();
+    }
+
+    const result = capturedResults[0];
+    expect(result?.isError).toBe(true);
+    expect(result?.text).not.toContain('status unknown');
+    const ptc = readPtcExecutionDetails({
+      role: 'toolResult',
+      toolName: 'run_code',
+      details: result?.details,
+    });
+    expect(ptc?.child_calls.some((call) => call.status === 'unknown')).toBe(false);
+    expect(ptc?.retained_facts.some((fact) => fact.kind === 'outcome_unknown')).toBe(false);
+    expect(JSON.stringify(bridgedEvents)).not.toContain('PTC child outcome is unknown');
+    expect(JSON.stringify(bridgedEvents)).toContain('PTC child was cancelled after the script ended.');
+  }, 20000);
 });

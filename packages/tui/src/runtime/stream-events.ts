@@ -117,6 +117,10 @@ export interface TuiMessage {
   source?: string;
   origin?: unknown;
   error?: string;
+  messagesBefore?: number;
+  messagesAfter?: number;
+  stepsBefore?: number;
+  stepsAfter?: number;
   tokensBefore?: number;
   tokensAfter?: number;
   /** Structured context rewrite metadata attached when emitted by the companion structurer. */
@@ -477,6 +481,11 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
   // (same shape the legacy v2 parse produces).
   const isCompactionSummary = readString(message, ['role']) === 'compactionSummary';
   const rawMetadata = readRecord(parseJsonValue(message.rawJson ?? message.raw_json)) ?? {};
+  const nestedMetadata = readRecord(message.metadata) ?? readRecord(rawMetadata.metadata);
+  const readCompactionNumber = (keys: readonly string[]): number | undefined =>
+    readNumber(message, keys) ??
+    (nestedMetadata ? readNumber(nestedMetadata, keys) : undefined) ??
+    readNumber(rawMetadata, keys);
   return compact({
     id: readString(message, ['msg_id', 'msgId', 'id']),
     turnId: readString(message, ['turn_id', 'turnId']) ?? fallbackTurnId,
@@ -486,11 +495,15 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
     source: readString(message, ['source']),
     origin: parseJsonValue(message.origin ?? message.originJson ?? message.origin_json),
     error: readString(message, ['error']),
+    messagesBefore: readCompactionNumber(['messagesBefore', 'messages_before']),
+    messagesAfter: readCompactionNumber(['messagesAfter', 'messages_after']),
+    stepsBefore: readCompactionNumber(['stepsBefore', 'steps_before']),
+    stepsAfter: readCompactionNumber(['stepsAfter', 'steps_after']),
     tokensBefore:
-      readNumber(message, ['tokensBefore', 'tokens_before']) ??
+      readCompactionNumber(['tokensBefore', 'tokens_before']) ??
       readContextRewriteNumber(message, 'tokensBefore'),
     tokensAfter:
-      readNumber(message, ['tokensAfter', 'tokens_after']) ??
+      readCompactionNumber(['tokensAfter', 'tokens_after']) ??
       readContextRewriteNumber(message, 'tokensAfter'),
     contextRewrite: normalizeContextRewriteMeta(message),
     content:

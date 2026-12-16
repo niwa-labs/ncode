@@ -1017,6 +1017,8 @@ export class AgentHostCompactionExecutor<
         compactionId: checkpoint.compactionId,
         messagesBefore: checkpoint.messagesBefore,
         messagesAfter: checkpoint.messagesAfter,
+        ...(checkpoint.stepsBefore !== undefined ? { stepsBefore: checkpoint.stepsBefore } : {}),
+        ...(checkpoint.stepsAfter !== undefined ? { stepsAfter: checkpoint.stepsAfter } : {}),
         tokensBefore: checkpoint.tokensBefore,
         tokensAfter: checkpoint.tokensAfter,
         ...(checkpoint.contextUsage ? { contextUsage: checkpoint.contextUsage } : {}),

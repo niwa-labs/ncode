@@ -102,8 +102,11 @@ export type TuiSessionCatalogEvent =
 export type TuiCompactionEvent = TuiRuntimeEventBase & {
   type: 'session.compaction.started' | 'session.compaction.completed' | 'session.compaction.failed';
   compactionId: string;
+  display?: boolean;
   messagesBefore?: number;
   messagesAfter?: number;
+  stepsBefore?: number;
+  stepsAfter?: number;
   tokensBefore?: number;
   tokensAfter?: number;
   tokenUsage?: CompactionTokenUsage;

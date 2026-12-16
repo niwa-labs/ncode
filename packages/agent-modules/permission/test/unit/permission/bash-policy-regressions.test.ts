@@ -110,3 +110,46 @@ describe('permission context rule updates', () => {
     },
   );
 });
+
+describe('bypass mode quote-aware delete-verb guard', () => {
+  it.each([
+    "git log HEAD..origin/master --oneline -i --grep='disable\\|turn off\\|hidden\\|hide\\|remove.*tool\\|dropped'",
+    "rg 'foo|rm|del|remove|rmdir' packages/",
+    'grep -E "a|remove|erase" README.md',
+    'git commit -m "chore: clean up; remove old flag"',
+    "echo 'a && rmdir /tmp/test; remove foo'",
+    "echo '[System.IO.File]::Delete'",
+    "cat <<'EOF'\nrm -rf ./tmp\nEOF",
+  ])('allows quoted delete words in read/text arguments under bypass: %s', (command) => {
+    const result = evaluateBashStatic(command, [], undefined, 'bypass');
+    expect(result.verdict).toBe('allow');
+  });
+
+  it('keeps recoverable rm-rewrite for compound rm under bypass', () => {
+    const result = evaluateBashStatic('echo hi && rm ./old', [], undefined, 'bypass');
+    expect(result.verdict).toBe('allow');
+    expect(result.reason.type).toBe('subcommandResults');
+    if (result.reason.type === 'subcommandResults') {
+      expect(result.reason.reasons.get('rm ./old')?.reason).toMatchObject({ type: 'rmRewrite' });
+    }
+  });
+
+  it.each([
+    'echo hi; rmdir ./old',
+    'echo hi && sudo rm ./old',
+    'echo hi && /bin/rm ./old',
+    'echo "$(rm ./old)"',
+    'echo `rmdir ./old`',
+    'find . -name "*.tmp" -exec rm {} +',
+    'powershell -Command "Get-ChildItem | Remove-Item"',
+    `powershell -EncodedCommand ${Buffer.from('Remove-Item ./old', 'utf16le').toString('base64')}`,
+    'powershell -Command "[System.IO.File]::Delete(\'old.txt\')"',
+    'eval "rmdir ./old"',
+    "eval 'rm ./old'",
+    "bash <<'EOF'\nrm ./old\nEOF",
+    'cat <<EOF\n$(rm ./old)\nEOF',
+  ])('still denies real delete verbs in executable positions under bypass: %s', (command) => {
+    const result = evaluateBashStatic(command, [], undefined, 'bypass');
+    expect(result.verdict).toBe('deny');
+  });
+});

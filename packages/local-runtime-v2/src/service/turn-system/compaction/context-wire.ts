@@ -386,6 +386,8 @@ export interface WireCompactionCheckpoint {
   readonly tokensAfter: number;
   readonly messagesBefore: number;
   readonly messagesAfter: number;
+  readonly stepsBefore?: number;
+  readonly stepsAfter?: number;
   /**
    * Wave 3 (item 3.2): `true` when the summary came from the deterministic
    * fallback producer — the wall check (canon §2.4: still above the hard wall

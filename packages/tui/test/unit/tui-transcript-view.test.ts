@@ -457,7 +457,46 @@ describe('TranscriptView', () => {
       }),
     ]);
 
-    expect(view.render(60).join('\n')).toContain('• Context compacted · 14.2k → 5.1k tokens');
+    const rendered = view.render(60).join('\n');
+    expect(rendered).toContain('• Context compacted · 14.2k → 5.1k tokens (−9.1k, −64%)');
+  });
+
+  it('renders model step counts and message fallback on a completed compaction row', () => {
+    const withSteps = new TranscriptView(() => [
+      createTranscriptCell({
+        id: 'compaction-steps',
+        kind: 'compaction',
+        status: 'succeeded',
+        content: '',
+        tokensBefore: 312_000,
+        tokensAfter: 48_000,
+        stepsBefore: 42,
+        stepsAfter: 6,
+        messagesBefore: 90,
+        messagesAfter: 14,
+        createdAtMs: 1,
+      }),
+    ]);
+    expect(withSteps.render(120).join('\n')).toContain(
+      '• Context compacted · 312k → 48k tokens (−264k, −85%) · 42 → 6 steps (36 compacted)',
+    );
+
+    const withMsgsOnly = new TranscriptView(() => [
+      createTranscriptCell({
+        id: 'compaction-msgs',
+        kind: 'compaction',
+        status: 'succeeded',
+        content: '',
+        tokensBefore: 200_000,
+        tokensAfter: 50_000,
+        messagesBefore: 48,
+        messagesAfter: 12,
+        createdAtMs: 1,
+      }),
+    ]);
+    expect(withMsgsOnly.render(120).join('\n')).toContain(
+      '• Context compacted · 200k → 50k tokens (−150k, −75%) · 48 → 12 msgs (36 compacted)',
+    );
   });
 
   it('reuses an unchanged transcript frame and invalidates it when a cell changes', () => {

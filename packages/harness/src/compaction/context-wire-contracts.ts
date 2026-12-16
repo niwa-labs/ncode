@@ -61,6 +61,8 @@ export interface WireCompactionCheckpoint {
   readonly tokensAfter: number;
   readonly messagesBefore: number;
   readonly messagesAfter: number;
+  readonly stepsBefore?: number;
+  readonly stepsAfter?: number;
   /** `true` when the summary came from the deterministic fallback producer. */
   readonly deterministic?: boolean;
   /** Post-compaction unified measure snapshot, when available. */

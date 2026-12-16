@@ -354,6 +354,8 @@ export type GlobalEventPayloadMap = {
     compactionId: string;
     messagesBefore: number;
     messagesAfter: number;
+    stepsBefore?: number;
+    stepsAfter?: number;
     tokensBefore: number;
     tokensAfter: number;
     tokenUsage?: CompactionTokenUsage;

@@ -122,13 +122,6 @@ export {
   type MainRequestProjection,
   type RequestMessageFilter,
 } from './execution/request-projection/request-projection.js';
-export {
-  ToolResultArchiver,
-  type ToolResultArchiveCandidate,
-  type ToolResultArchiverOptions,
-  type ToolResultCompactionCandidate,
-  type ToolResultTrimCandidate,
-} from './algorithm/tool-result-archiver.js';
 export { ContextUsageAnchorState } from './execution/usage-anchor.js';
 export type {
   ContextWireCommitInput,

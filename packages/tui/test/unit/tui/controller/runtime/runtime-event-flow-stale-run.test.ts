@@ -143,6 +143,8 @@ function createFixture(options?: {
   };
   const settleRuntimeTurnProjection = vi.fn();
   const reconcileOwnerHistory = vi.fn(async () => true);
+  const transcript = new TranscriptStore();
+  const onCompactingChanged = vi.fn();
   const turnStarts = new TuiTurnStartLedger();
   const controller = {
     snapshot: vi.fn(() => ({
@@ -186,7 +188,7 @@ function createFixture(options?: {
     interactionFlow: interactionFlow as never,
     runProjection,
     releaseQueueItem: vi.fn(async () => undefined),
-    transcript: new TranscriptStore(),
+    transcript,
     refreshQueue,
     projectQueueItem: vi.fn(),
     restoreFailedQueueItem: vi.fn(),
@@ -194,6 +196,7 @@ function createFixture(options?: {
       ? { resumeQueueAfterTurnTerminal: options.resumeQueueAfterTurnTerminal }
       : {}),
     onLlmRetryChanged: vi.fn(),
+    onCompactingChanged,
     onRetryAvailabilityChanged: vi.fn(),
     goalFlow: { project: vi.fn(), refresh: vi.fn(async () => undefined) },
     updateFollowUpPanel: vi.fn(),
@@ -224,6 +227,8 @@ function createFixture(options?: {
     refreshQueue,
     settleRuntimeTurnProjection,
     reconcileOwnerHistory,
+    transcript,
+    onCompactingChanged,
   };
 }
 
@@ -716,7 +721,85 @@ it('shows compaction start and replacement locally without reconciling owner his
   }
   expect(fixture.append).toHaveBeenNthCalledWith(1, 'Context compaction started. Preparing a summary.', undefined);
   expect(fixture.append).toHaveBeenNthCalledWith(2, 'Context replaced with the summary and recent messages.', undefined);
+  expect(fixture.onCompactingChanged).toHaveBeenNthCalledWith(1, true);
+  expect(fixture.onCompactingChanged).toHaveBeenNthCalledWith(2, false);
   expect(fixture.reconcileOwnerHistory).not.toHaveBeenCalled();
+  fixture.flow.stop();
+});
+
+it('projects automatic compaction indicator and live transcript cell while a turn is active', async () => {
+  const fixture = createFixture({ currentControllerTurnId: () => 'turn-live' });
+  fixture.reconcileOwnerHistory.mockResolvedValue(false);
+
+  await handle(fixture.flow, {
+    type: 'session.compaction.started',
+    timestampMs: 100,
+    source: 'runtime',
+    sessionId: 'session-1',
+    compactionId: 'cmp-auto-1',
+  });
+  expect(fixture.onCompactingChanged).toHaveBeenCalledWith(true);
+  expect(fixture.transcript.get('compaction:live:cmp-auto-1')).toMatchObject({
+    kind: 'compaction',
+    status: 'running',
+    title: 'Compacting context',
+    turnId: 'turn-live',
+  });
+
+  await handle(fixture.flow, {
+    type: 'session.compaction.completed',
+    timestampMs: 250,
+    source: 'runtime',
+    sessionId: 'session-1',
+    compactionId: 'cmp-auto-1',
+    messagesBefore: 48,
+    messagesAfter: 12,
+    stepsBefore: 22,
+    stepsAfter: 4,
+    tokensBefore: 312_000,
+    tokensAfter: 48_000,
+  });
+  expect(fixture.onCompactingChanged).toHaveBeenLastCalledWith(false);
+  expect(fixture.transcript.get('compaction:live:cmp-auto-1')).toMatchObject({
+    kind: 'compaction',
+    status: 'succeeded',
+    title: 'Context compacted',
+    tokensBefore: 312_000,
+    tokensAfter: 48_000,
+    messagesBefore: 48,
+    messagesAfter: 12,
+    stepsBefore: 22,
+    stepsAfter: 4,
+    turnId: 'turn-live',
+  });
+  fixture.flow.stop();
+});
+
+it('keeps hidden (display: false) compactions silent and clears indicator on turn abort', async () => {
+  const fixture = createFixture({ currentControllerTurnId: () => 'turn-live' });
+  fixture.reconcileOwnerHistory.mockResolvedValue(false);
+
+  await handle(fixture.flow, {
+    type: 'session.compaction.started',
+    timestampMs: 100,
+    source: 'runtime',
+    sessionId: 'session-1',
+    compactionId: 'cmp-hidden',
+    display: false,
+  });
+  expect(fixture.onCompactingChanged).not.toHaveBeenCalled();
+  expect(fixture.transcript.get('compaction:live:cmp-hidden')).toBeUndefined();
+
+  await handle(fixture.flow, {
+    type: 'session.compaction.started',
+    timestampMs: 200,
+    source: 'runtime',
+    sessionId: 'session-1',
+    compactionId: 'cmp-interrupted',
+  });
+  expect(fixture.onCompactingChanged).toHaveBeenLastCalledWith(true);
+  await handle(fixture.flow, lifecycle('session.abort', 'turn-live'));
+  expect(fixture.onCompactingChanged).toHaveBeenLastCalledWith(false);
   fixture.flow.stop();
 });
 

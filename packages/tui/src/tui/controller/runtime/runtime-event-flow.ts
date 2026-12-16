@@ -13,6 +13,7 @@ import type { TuiStreamEvent } from '../../../runtime/stream-events.js';
 import type { ExecResultError } from '../../../application/exec-result.js';
 import { writeTuiAutomationDiagnostic } from '../../../application/automation-diagnostics.js';
 import type {
+  TuiCompactionEvent,
   TuiMcpAuthEvent,
   TuiQueueUpdatedEvent,
   TuiSessionCatalogEvent,
@@ -95,6 +96,7 @@ export interface TuiRuntimeEventFlowOptions {
    */
   readonly resumeQueueAfterTurnTerminal?: () => Promise<boolean>;
   readonly onLlmRetryChanged?: (event: TuiLlmRetryEvent | undefined) => void;
+  readonly onCompactingChanged?: (active: boolean) => void;
   readonly onMcpAuthEvent?: (event: TuiMcpAuthEvent) => void;
   readonly onRetryAvailabilityChanged?: (sessionId: string, retryable: boolean) => void;
   readonly goalFlow?: Pick<TuiGoalFlow, 'project' | 'refresh'>;
@@ -140,6 +142,7 @@ export class TuiRuntimeEventFlow {
       }
     | undefined;
   private readonly llmRetryCalls = new Map<string, TuiLlmRetryEvent>();
+  private readonly activeCompactions = new Set<string>();
   private readonly endedTurnIds = new Set<string>();
   /** The latest Turn content review stopped; its terminal settles as that stop. */
   private reviewStoppedTurn:
@@ -217,6 +220,7 @@ export class TuiRuntimeEventFlow {
 
   stop(): void {
     this.clearLlmRetry();
+    this.clearCompacting();
     this.unsubscribeDaemonReconcile?.();
     this.unsubscribeDaemonReconcile = undefined;
     this.daemonReconcileQueued = false;
@@ -242,6 +246,7 @@ export class TuiRuntimeEventFlow {
     this.abortController = undefined;
     this.usageCommitTask = undefined;
     this.clearLlmRetry();
+    this.clearCompacting();
     void previousTask?.catch(() => undefined);
     this.start();
   }
@@ -250,6 +255,7 @@ export class TuiRuntimeEventFlow {
     this.liveTurn?.controller.abort();
     this.liveTurn = undefined;
     this.clearLlmRetry();
+    this.clearCompacting();
   }
 
   /**
@@ -424,6 +430,7 @@ export class TuiRuntimeEventFlow {
 
   applyActiveSessionProjection(): void {
     this.clearLlmRetry();
+    this.clearCompacting();
     const view = selectActiveSessionView(this.options.stateStore.snapshot());
     const queue = this.options.queueEnabled
       ? [...(view?.execution.queue.values() ?? [])].flatMap((item) =>
@@ -753,12 +760,24 @@ export class TuiRuntimeEventFlow {
       });
     }
     if (matchesCurrentSession && event.type === 'session.compaction.progress') {
+      this.setCompactingKey('progress', event.stage === 'preparing');
       this.options.append(compactionProgressText(event.stage), event.stage === 'failed' ? 'warning' : undefined);
       this.options.onChanged();
       return true;
     }
     if (matchesCurrentSession && isCompactionEvent(event)) {
-      return this.options.controller.reconcileOwnerHistory(false).then(() => {
+      const visible = event.display !== false;
+      if (visible) {
+        this.setCompactingKey(`compaction:${event.compactionId}`, event.type === 'session.compaction.started');
+        if (event.type !== 'session.compaction.started') {
+          this.setCompactingKey('progress', false);
+        }
+        this.options.onChanged();
+      }
+      return this.options.controller.reconcileOwnerHistory(false).then((reconciled) => {
+        if (!reconciled && visible) {
+          this.projectLiveCompactionCell(event);
+        }
         this.options.onChanged();
         return true;
       });
@@ -787,6 +806,7 @@ export class TuiRuntimeEventFlow {
       event.type === 'session.abort'
     ) {
       this.clearLlmRetry();
+      this.clearCompacting();
     }
     return this.options.activeRunFlow.refresh(true).then(async () => {
       if (
@@ -1064,6 +1084,57 @@ export class TuiRuntimeEventFlow {
     if (this.llmRetryCalls.size === 0) return;
     this.llmRetryCalls.clear();
     this.options.onLlmRetryChanged?.(undefined);
+  }
+
+  private setCompactingKey(key: string, active: boolean): void {
+    const wasActive = this.activeCompactions.size > 0;
+    if (active) this.activeCompactions.add(key);
+    else this.activeCompactions.delete(key);
+    const isActive = this.activeCompactions.size > 0;
+    if (wasActive !== isActive) {
+      this.options.onCompactingChanged?.(isActive);
+    }
+  }
+
+  private clearCompacting(): void {
+    if (this.activeCompactions.size === 0) return;
+    this.activeCompactions.clear();
+    this.options.onCompactingChanged?.(false);
+  }
+
+  private projectLiveCompactionCell(event: TuiCompactionEvent): void {
+    const status =
+      event.type === 'session.compaction.started'
+        ? 'running'
+        : event.type === 'session.compaction.failed'
+          ? 'failed'
+          : 'succeeded';
+    const title =
+      event.type === 'session.compaction.started'
+        ? 'Compacting context'
+        : event.type === 'session.compaction.failed'
+          ? 'Context compaction failed'
+          : 'Context compacted';
+    const turnId = this.options.controller.snapshot().activeTurnId ?? this.liveTurn?.turnId;
+    const timestamp = event.timestampMs;
+    const cellId = `compaction:live:${event.compactionId}`;
+    const existing = this.options.transcript.get(cellId);
+    this.options.transcript.upsert({
+      id: cellId,
+      kind: 'compaction',
+      status,
+      title,
+      content: '',
+      ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
+      ...(event.tokensAfter !== undefined ? { tokensAfter: event.tokensAfter } : {}),
+      ...(event.messagesBefore !== undefined ? { messagesBefore: event.messagesBefore } : {}),
+      ...(event.messagesAfter !== undefined ? { messagesAfter: event.messagesAfter } : {}),
+      ...(event.stepsBefore !== undefined ? { stepsBefore: event.stepsBefore } : {}),
+      ...(event.stepsAfter !== undefined ? { stepsAfter: event.stepsAfter } : {}),
+      ...(turnId ? { turnId } : {}),
+      createdAtMs: existing?.createdAtMs ?? timestamp,
+      updatedAtMs: timestamp,
+    });
   }
 
   private handleQueuedDrainStarted(event: TuiSessionLifecycleEvent): void {
@@ -1608,7 +1679,7 @@ function isSessionCatalogEvent(event: TuiRuntimeEvent): event is TuiSessionCatal
   );
 }
 
-function isCompactionEvent(event: TuiRuntimeEvent): boolean {
+function isCompactionEvent(event: TuiRuntimeEvent): event is TuiCompactionEvent {
   return (
     event.type === 'session.compaction.started' ||
     event.type === 'session.compaction.completed' ||

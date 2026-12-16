@@ -255,6 +255,8 @@ export type ContextCompactionObservation = ContextCompactionObservationBase &
         readonly compactionId: string;
         readonly messagesBefore: number;
         readonly messagesAfter: number;
+        readonly stepsBefore?: number;
+        readonly stepsAfter?: number;
         readonly tokensBefore: number;
         /** Where `tokensBefore` came from; absent when the attempt predates the field. */
         readonly tokensBeforeSource?: ContextFootprintSource;

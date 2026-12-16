@@ -362,7 +362,6 @@
       "packages/local-runtime-v2/src/service/turn-system/compaction/context-operation-store.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/compaction/context-wire-turn.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/compaction/context-wire.test.ts",
-      "packages/local-runtime-v2/src/service/turn-system/compaction/tool-result-text-offloader.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/compaction/turn-image-residency.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/compaction/unified-compaction-composition.test.ts",
       "packages/local-runtime-v2/src/service/turn-system/compaction/wire-barrier-measure.test.ts",

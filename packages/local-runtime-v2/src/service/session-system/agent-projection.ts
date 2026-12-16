@@ -391,6 +391,8 @@ export type SessionCompactionFact = (
       readonly snapshotId: string;
       readonly messagesBefore: number;
       readonly messagesAfter: number;
+      readonly stepsBefore?: number;
+      readonly stepsAfter?: number;
       readonly tokensBefore: number;
       readonly tokensAfter: number;
       readonly contextUsage?: SessionPostCompactionContextUsage;
@@ -423,6 +425,8 @@ export type SessionCompactionObservation = {
       readonly compactionId: string;
       readonly messagesBefore: number;
       readonly messagesAfter: number;
+      readonly stepsBefore?: number;
+      readonly stepsAfter?: number;
       readonly tokensBefore: number;
       readonly tokensAfter: number;
       readonly contextUsage?: SessionPostCompactionContextUsage;
@@ -636,6 +640,8 @@ async function projectCompactionObservation(
           compactionId: input.compactionId,
           messagesBefore: input.messagesBefore,
           messagesAfter: input.messagesAfter,
+          ...(input.stepsBefore !== undefined ? { stepsBefore: input.stepsBefore } : {}),
+          ...(input.stepsAfter !== undefined ? { stepsAfter: input.stepsAfter } : {}),
           tokensBefore: input.tokensBefore,
           tokensAfter: input.tokensAfter,
           ...(input.contextUsage ? { contextUsage: input.contextUsage } : {}),
@@ -652,6 +658,8 @@ async function projectCompactionObservation(
       snapshotId: input.compactionId,
       messagesBefore: input.messagesBefore,
       messagesAfter: input.messagesAfter,
+      ...(input.stepsBefore !== undefined ? { stepsBefore: input.stepsBefore } : {}),
+      ...(input.stepsAfter !== undefined ? { stepsAfter: input.stepsAfter } : {}),
       tokensBefore: input.tokensBefore,
       tokensAfter: input.tokensAfter,
       ...(input.contextUsage === undefined ? {} : { contextUsage: input.contextUsage }),
