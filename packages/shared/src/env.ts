@@ -63,3 +63,58 @@ export function readDefinedNcodeEnv(
   }
   return undefined;
 }
+
+const MAINLAND_CHINA_TIME_ZONES: ReadonlySet<string> = new Set([
+  'asia/shanghai',
+  'asia/chongqing',
+  'asia/chungking',
+  'asia/harbin',
+  'asia/urumqi',
+  'asia/kashgar',
+  'prc',
+]);
+
+/**
+ * Returns true when an IANA timezone name identifies Mainland China (`cn`).
+ * Hong Kong, Macau, Taipei, Singapore, and other UTC+8 zones outside Mainland
+ * China map to the Global (`en`) region.
+ */
+export function isMainlandChinaTimeZone(timeZone: string | undefined): boolean {
+  if (!timeZone) return false;
+  const normalized = timeZone.trim().replace(/^:+/u, '').toLowerCase();
+  return MAINLAND_CHINA_TIME_ZONES.has(normalized);
+}
+
+/**
+ * Detect the active IANA timezone name from an explicit `TZ` override or the
+ * host runtime's `Intl.DateTimeFormat` configuration.
+ */
+export function detectSystemTimeZone(
+  env: EnvRecord | undefined = typeof process !== 'undefined' ? process.env : undefined,
+): string | undefined {
+  const envTz = env?.TZ?.trim();
+  if (envTz) return envTz;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the default MiniMax region from a timezone identifier: Mainland China
+ * timezones default to `'cn'`, everywhere else defaults to `'en'` (Global).
+ */
+export function detectDefaultRegionFromTimeZone(
+  timeZone: string | undefined = detectSystemTimeZone(),
+): 'cn' | 'en' {
+  return isMainlandChinaTimeZone(timeZone) ? 'cn' : 'en';
+}
+
+/**
+ * Resolve the default MiniMax region for an environment using its `TZ` or the
+ * host timezone.
+ */
+export function detectDefaultRegion(env?: EnvRecord): 'cn' | 'en' {
+  return detectDefaultRegionFromTimeZone(detectSystemTimeZone(env));
+}

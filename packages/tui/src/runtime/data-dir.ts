@@ -1,4 +1,11 @@
-import { getPrimaryDataDirPath, getProfile } from '@mavis/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  getPrimaryDataDirPath,
+  getProfile,
+  resolveDaemonControlRoot,
+  type MavisRegion,
+} from '@mavis/config';
 import { readNcodeEnvWithKey, readTrimmedNcodeEnv, type EnvRecord } from '@mavis/shared/env';
 import { resolveMcodeDataEnvironment, type McodeDataEnvironment } from '../auth/environment.js';
 import {
@@ -204,4 +211,64 @@ export async function prepareTuiDataDir(options: PrepareTuiDataDirOptions = {}):
     dataDir,
   });
   return dataDir;
+}
+
+/**
+ * Lightweight pre-check for region-switch cleanup (`ncode login`, `/login`,
+ * ACP `authenticate`): inspects `<controlRoot>/daemon.json` without importing
+ * `@mavis/mcoded` or `@mavis/local-runtime-v2` when no mismatched live daemon
+ * exists.
+ */
+export function hasLiveMismatchedDaemonManifest(options: {
+  readonly targetRegion: MavisRegion;
+  readonly profile?: string;
+  readonly dataDir?: string;
+  readonly homeDir?: string;
+  readonly environment?: NodeJS.ProcessEnv;
+}): boolean {
+  const env = options.environment ?? process.env;
+  const homeDir = options.homeDir ?? env['HOME'];
+  const normalizedProfile =
+    options.profile !== undefined
+      ? parseTuiProfileName(options.profile, '--profile') === DEFAULT_TUI_PROFILE_NAME
+        ? null
+        : parseTuiProfileName(options.profile, '--profile')
+      : null;
+  let controlRoot: string;
+  try {
+    controlRoot = resolveDaemonControlRoot({
+      profile: normalizedProfile,
+      ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+      homeDir,
+      env,
+    });
+  } catch {
+    return false;
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(controlRoot, 'daemon.json'), 'utf8');
+  } catch {
+    return false;
+  }
+  let parsed: { pid?: unknown; region?: unknown; state?: unknown };
+  try {
+    parsed = JSON.parse(raw) as { pid?: unknown; region?: unknown; state?: unknown };
+  } catch {
+    return false;
+  }
+  if (parsed.state === 'stopped') return false;
+  if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
+    return false;
+  }
+  if (typeof parsed.region !== 'string' || parsed.region === options.targetRegion) {
+    return false;
+  }
+  try {
+    process.kill(parsed.pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'EPERM';
+  }
 }

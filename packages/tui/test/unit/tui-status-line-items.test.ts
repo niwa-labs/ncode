@@ -116,15 +116,17 @@ describe('TuiStatusLine default items', () => {
     expect(TUI_STATUS_LINE_DEFAULT_ITEMS).not.toContain('cache-read-ratio');
   });
 
-  it('replaces capacity with live context headroom while preserving explicit configuration', () => {
+  it('replaces capacity with live context bar while preserving explicit configuration', () => {
     const state = {
       ...BASE_STATE,
       sessionCacheReadRatio: 0.9,
       contextUsage: { usedTokens: 80_000, contextWindowTokens: 100_000 },
     };
     const lowContext = stripAnsi(render(state));
-    expect(lowContext).toContain('Context 20% left');
+    expect(lowContext).toContain('Context');
+    expect(lowContext).toContain('80k/100k (80%)');
     expect(lowContext).not.toContain('Worker');
+    expect(lowContext).not.toContain('Context 20% left');
     expect(lowContext).not.toContain('Context 100K');
     expect(lowContext).not.toContain('Cache');
 
@@ -134,8 +136,10 @@ describe('TuiStatusLine default items', () => {
         contextUsage: { usedTokens: 50_000, contextWindowTokens: 100_000 },
       }),
     );
-    expect(healthyContext).toContain('Context 50% left');
+    expect(healthyContext).toContain('Context');
+    expect(healthyContext).toContain('50k/100k (50%)');
     expect(healthyContext).not.toContain('Worker');
+    expect(healthyContext).not.toContain('Context 50% left');
     expect(healthyContext).not.toContain('Context 100K');
     expect(render({ ...state, statusLineItems: ['model'] })).not.toContain('Context');
     expect(render({ ...state, statusLineItems: ['cache-read-ratio'] })).toContain('Cache 90%');

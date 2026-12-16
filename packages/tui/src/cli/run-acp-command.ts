@@ -26,7 +26,11 @@ import { takeAcpAuthApiKeyFromEnvironment } from '../acp/agent.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
 import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { writeTuiRegionPreference } from '../auth/region-preference.js';
-import { prepareTuiDataDir, resolveActiveTuiProfile } from '../runtime/data-dir.js';
+import {
+  hasLiveMismatchedDaemonManifest,
+  prepareTuiDataDir,
+  resolveActiveTuiProfile,
+} from '../runtime/data-dir.js';
 import { createDeferredTuiRuntime } from '../runtime/deferred.js';
 import type { AcpLaunchOverrides } from './program.js';
 import type { SystemPromptOverrides } from './system-prompt-options.js';
@@ -57,6 +61,11 @@ export interface RunTuiAcpCommandDependencies {
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly serve?: typeof serveTuiAcpStdio;
+  readonly stopMismatchedDaemon?: (options: {
+    readonly targetRegion: MavisRegion;
+    readonly profile?: string;
+    readonly dataDir?: string;
+  }) => Promise<unknown>;
   readonly loadRuntimeLifecycle?: () => Promise<{
     createTuiRuntime: typeof createTuiRuntime;
     shutdownTuiRuntime: typeof shutdownTuiRuntime;
@@ -236,6 +245,29 @@ export async function runTuiAcpCommand(
         // A failed rebuild must not leave the stopped Runtime for a retry or the final shutdown.
         runtime = undefined;
         if (previousRuntime) await stopRuntime(previousRuntime);
+        if (!hostInProcess) {
+          const stopOptions = {
+            targetRegion: region,
+            ...(profile ? { profile } : {}),
+            dataDir,
+          };
+          if (
+            dependencies.stopMismatchedDaemon ||
+            (!dependencies.createRuntime && hasLiveMismatchedDaemonManifest(stopOptions))
+          ) {
+            const stopMismatchedDaemon =
+              dependencies.stopMismatchedDaemon ??
+              (async (opts) => {
+                const { stopIdleDaemonIfRegionMismatched } = await import('./run-daemon-command.js');
+                return stopIdleDaemonIfRegionMismatched(opts);
+              });
+            try {
+              await stopMismatchedDaemon(stopOptions);
+            } catch {
+              // If an active daemon refuses shutdown, createTuiRuntime surfaces the mismatch clearly.
+            }
+          }
+        }
         process.env.NCODE_REGION = region;
         process.env.MAVIS_REGION = region;
         // Config caches region-derived defaults such as the managed MiniMax gateway.

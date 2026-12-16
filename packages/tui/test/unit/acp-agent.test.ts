@@ -641,32 +641,65 @@ describe('MiniMax Code ACP agent', () => {
     }
   });
 
-  it('keeps the default terminal login on Mainland China when no region is set', async () => {
+  it('uses the timezone-derived default region when no region env is set', async () => {
+    const previousNcodeRegion = process.env.NCODE_REGION;
     const previousRegion = process.env.MAVIS_REGION;
+    const previousTz = process.env.TZ;
+    delete process.env.NCODE_REGION;
     delete process.env.MAVIS_REGION;
     try {
-      const { runtime, getAccountStatus } = createRuntime();
-      const switchRegion = vi.fn(async () => runtime);
-      const agent = createTuiAcpAgent({ runtime, version: '1.2.3', switchRegion });
-      const client = acp.client({ name: 'test-client' });
+      process.env.TZ = 'Asia/Shanghai';
+      {
+        const { runtime, getAccountStatus } = createRuntime();
+        const switchRegion = vi.fn(async () => runtime);
+        const agent = createTuiAcpAgent({ runtime, version: '1.2.3', switchRegion });
+        const client = acp.client({ name: 'test-client' });
 
-      await client.connectWith(agent, async (connection) => {
-        await connection.request(acp.methods.agent.initialize, {
-          protocolVersion: acp.PROTOCOL_VERSION,
-          clientCapabilities: { auth: { terminal: true } },
+        await client.connectWith(agent, async (connection) => {
+          await connection.request(acp.methods.agent.initialize, {
+            protocolVersion: acp.PROTOCOL_VERSION,
+            clientCapabilities: { auth: { terminal: true } },
+          });
+          await expect(
+            connection.request(acp.methods.agent.authenticate, {
+              methodId: 'minimax-code-login',
+            }),
+          ).resolves.toEqual({});
         });
-        await expect(
-          connection.request(acp.methods.agent.authenticate, {
-            methodId: 'minimax-code-login',
-          }),
-        ).resolves.toEqual({});
-      });
 
-      expect(switchRegion).not.toHaveBeenCalled();
-      expect(getAccountStatus).toHaveBeenCalled();
+        expect(switchRegion).not.toHaveBeenCalled();
+        expect(getAccountStatus).toHaveBeenCalled();
+      }
+
+      process.env.TZ = 'Europe/Moscow';
+      {
+        const { runtime, getAccountStatus } = createRuntime();
+        const switchRegion = vi.fn(async () => runtime);
+        const agent = createTuiAcpAgent({ runtime, version: '1.2.3', switchRegion });
+        const client = acp.client({ name: 'test-client' });
+
+        await client.connectWith(agent, async (connection) => {
+          await connection.request(acp.methods.agent.initialize, {
+            protocolVersion: acp.PROTOCOL_VERSION,
+            clientCapabilities: { auth: { terminal: true } },
+          });
+          await expect(
+            connection.request(acp.methods.agent.authenticate, {
+              methodId: 'minimax-code-login-global',
+            }),
+          ).resolves.toEqual({});
+        });
+
+        expect(switchRegion).not.toHaveBeenCalled();
+        expect(getAccountStatus).toHaveBeenCalled();
+      }
     } finally {
+      if (previousNcodeRegion === undefined) delete process.env.NCODE_REGION;
+      else process.env.NCODE_REGION = previousNcodeRegion;
       if (previousRegion === undefined) delete process.env.MAVIS_REGION;
       else process.env.MAVIS_REGION = previousRegion;
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
     }
   });
 
@@ -11250,8 +11283,10 @@ it('shows subscription waiting as an ACP warning then reports automatic resumpti
 
 describe('ACP region auth methods and API key login', () => {
   it('switches region, swaps proxy runtime, aborts old interactions and reattaches new interactions', async () => {
+    const previousNcodeRegion = process.env.NCODE_REGION;
     const previousRegion = process.env.MAVIS_REGION;
-    delete process.env.MAVIS_REGION;
+    delete process.env.NCODE_REGION;
+    process.env.MAVIS_REGION = 'cn';
     try {
       const cn = createRuntime();
       const en = createRuntime();
@@ -11329,14 +11364,18 @@ describe('ACP region auth methods and API key login', () => {
         expect(en.replyPermission).toHaveBeenCalledWith('mcode', 'perm-en-1', 'allowOnce');
       });
     } finally {
+      if (previousNcodeRegion === undefined) delete process.env.NCODE_REGION;
+      else process.env.NCODE_REGION = previousNcodeRegion;
       if (previousRegion === undefined) delete process.env.MAVIS_REGION;
       else process.env.MAVIS_REGION = previousRegion;
     }
   });
 
   it('rejects region change when switchRegion callback is not provided', async () => {
+    const previousNcodeRegion = process.env.NCODE_REGION;
     const previousRegion = process.env.MAVIS_REGION;
-    delete process.env.MAVIS_REGION;
+    delete process.env.NCODE_REGION;
+    process.env.MAVIS_REGION = 'cn';
     try {
       const { runtime } = createRuntime();
       const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
@@ -11352,15 +11391,19 @@ describe('ACP region auth methods and API key login', () => {
         ).rejects.toThrow('Authentication region changed; restart the ACP process before continuing.');
       });
     } finally {
+      if (previousNcodeRegion === undefined) delete process.env.NCODE_REGION;
+      else process.env.NCODE_REGION = previousNcodeRegion;
       if (previousRegion === undefined) delete process.env.MAVIS_REGION;
       else process.env.MAVIS_REGION = previousRegion;
     }
   });
 
   it('handles env_var API key methods by consuming MCODE_PROVIDER_API_KEY, upserting, and remembering region', async () => {
+    const previousNcodeRegion = process.env.NCODE_REGION;
     const previousRegion = process.env.MAVIS_REGION;
     const previousKey = process.env.MCODE_PROVIDER_API_KEY;
-    delete process.env.MAVIS_REGION;
+    delete process.env.NCODE_REGION;
+    process.env.MAVIS_REGION = 'cn';
     delete process.env.MCODE_PROVIDER_API_KEY;
     try {
       const cn = createRuntime();
@@ -11395,6 +11438,8 @@ describe('ACP region auth methods and API key login', () => {
         expect(rememberRegion).toHaveBeenCalledWith('en');
       });
     } finally {
+      if (previousNcodeRegion === undefined) delete process.env.NCODE_REGION;
+      else process.env.NCODE_REGION = previousNcodeRegion;
       if (previousRegion === undefined) delete process.env.MAVIS_REGION;
       else process.env.MAVIS_REGION = previousRegion;
       if (previousKey === undefined) delete process.env.MCODE_PROVIDER_API_KEY;

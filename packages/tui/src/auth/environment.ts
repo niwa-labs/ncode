@@ -10,6 +10,7 @@ import {
   resolveProductBuildIdentity,
   type ProductBuildIdentity,
 } from '@mavis/shared/product-build-identity';
+import { detectDefaultRegion } from '@mavis/shared/env';
 
 export type TuiBuildEnvironment = 'test' | 'staging' | 'prod';
 export type TuiBuildVariant = 'standard' | 'internal';
@@ -101,12 +102,13 @@ export function resolveMcodeAuthEnvironment(
 
   return {
     // Single region resolution point: explicit option, then NCODE_REGION / MAVIS_REGION
-    // computed by the startup resolver, then the managed-account default `cn`.
+    // computed by the startup resolver, then the timezone-derived default (`cn` in
+    // Mainland China timezones, `en` elsewhere).
     region:
       options.runtimeRegion ??
       readRuntimeRegion(process.env.NCODE_REGION) ??
       readRuntimeRegion(process.env.MAVIS_REGION) ??
-      'cn',
+      detectDefaultRegion(process.env),
     buildEnv: startupBuildEnvironment ?? buildIdentity.buildEnv ?? 'test',
   };
 }

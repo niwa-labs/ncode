@@ -17,6 +17,7 @@ import {
   getRuntimeRegion,
   resolveDurableRoot,
   resolveMcodedSocketPath,
+  type MavisRegion,
 } from '@mavis/config';
 import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import {
@@ -40,7 +41,6 @@ import {
 } from '@mavis/mcoded';
 
 import { MINIMAX_CODE_VERSION } from '../build-info.js';
-import { createEmbeddedRuntimeHost } from '../runtime/embedded-host.js';
 
 export type McodeDaemonAction = 'run' | 'status' | 'stop' | 'restart' | 'recover';
 
@@ -165,6 +165,57 @@ export async function runMcodeDaemonCommand(
   }
 }
 
+export interface StopIdleDaemonIfRegionMismatchedOptions {
+  readonly targetRegion: MavisRegion;
+  readonly profile?: string;
+  readonly dataDir?: string;
+  readonly homeDir?: string;
+  readonly environment?: NodeJS.ProcessEnv;
+}
+
+export type StopMismatchedDaemonOutcome = 'stopped' | 'not-needed' | 'refused' | 'failed';
+
+/**
+ * Gracefully stop a live idle daemon on this control root when it serves a
+ * different MiniMax region than `targetRegion` (e.g. after `/login` or
+ * `ncode login` switches between China and Global).
+ *
+ * Uses the same fail-closed drain guard as `ncode daemon stop` (no `--force`):
+ * if another window has active turns in flight on the old daemon, refuses and
+ * leaves it running instead of killing active work.
+ */
+export async function stopIdleDaemonIfRegionMismatched(
+  options: StopIdleDaemonIfRegionMismatchedOptions,
+): Promise<StopMismatchedDaemonOutcome> {
+  const env = options.environment ?? process.env;
+  const homeDir = options.homeDir ?? env['HOME'];
+  const targets = resolveDaemonTargets({
+    profile: options.profile,
+    dataDir: options.dataDir,
+    homeDir,
+    env,
+  });
+  const manifest = readDaemonManifest(targets.controlRoot);
+  if (!manifest || manifest.state === 'stopped' || !isPidAlive(manifest.pid)) return 'not-needed';
+  if (manifest.region === undefined || manifest.region === options.targetRegion) {
+    return 'not-needed';
+  }
+  try {
+    await stop(targets, {
+      request: {
+        action: 'stop',
+        ...(options.profile !== undefined ? { profile: options.profile } : {}),
+        ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+      },
+      homeDir,
+      environment: env,
+    });
+    return 'stopped';
+  } catch (error) {
+    return error instanceof DaemonDrainRefusalError ? 'refused' : 'failed';
+  }
+}
+
 /** `daemon run`: this process becomes the daemon (the §4.8 gate applies). */
 async function runForeground(
   options: RunMcodeDaemonCommandOptions,
@@ -189,13 +240,15 @@ async function runForeground(
     },
     // Arch §4.1: the product composition (host kind 'tui') lives in tui —
     // the daemon serves through the SAME host factory the window uses.
-    createHost: (hostOptions) =>
-      createEmbeddedRuntimeHost({
+    createHost: async (hostOptions) => {
+      const { createEmbeddedRuntimeHost } = await import('../runtime/embedded-host.js');
+      return createEmbeddedRuntimeHost({
         ...hostOptions,
         appVersion: MINIMAX_CODE_VERSION,
         ptcDefaultOn: true,
         ...(mcodeToolsReady ? { productCapabilities: { mcodeTools: true } } : {}),
-      }),
+      });
+    },
   });
   await handle.done;
   return `ncoded stopped (socket ${handle.daemon.socketPath})`;

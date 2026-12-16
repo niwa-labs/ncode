@@ -293,7 +293,7 @@ export async function createTuiRuntime(
         const message =
           `Daemon env mismatch on control root ${daemonTargets.controlRoot}: ${mismatches.join('; ')}. ` +
           `Restart this process with the daemon's env ` +
-          `(e.g. MAVIS_REGION=${manifest.region}) or stop the daemon first: ncode daemon stop.`;
+          `(e.g. NCODE_REGION=${manifest.region}) or stop the daemon first: ncode daemon stop.`;
         // In no-daemon mode this process NEVER talks to that daemon — the
         // mismatch cannot hurt this run, so refusing would only block
         // isolated/wrapper runs that share the profile's home. Warn and go.

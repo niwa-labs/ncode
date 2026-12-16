@@ -9,7 +9,8 @@ import {
   createTuiExternalTargetOpener,
   type TuiExternalTargetOpener,
 } from '../host/open-external.js';
-import { prepareTuiDataDir } from '../runtime/data-dir.js';
+import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
+import { hasLiveMismatchedDaemonManifest, prepareTuiDataDir } from '../runtime/data-dir.js';
 import type { MavisRegion } from '@mavis/config';
 
 interface TuiAuthCommandApplication {
@@ -31,14 +32,25 @@ export interface RunTuiAuthCommandOptions {
   readonly fetchImpl?: typeof fetch;
   /** Optional post-login managed account-hold check override; test seam. */
   readonly checkAccountHold?: (region?: MavisRegion) => Promise<TuiAccountHoldStatus | undefined>;
+  /** Optional hook to stop an idle daemon running on a different region after login. */
+  readonly stopMismatchedDaemon?: (options: {
+    readonly targetRegion: MavisRegion;
+    readonly profile?: string;
+    readonly dataDir?: string;
+  }) => Promise<unknown>;
 }
 
 export async function runTuiLogin(options: RunTuiAuthCommandOptions = {}): Promise<string> {
+  let resolvedDataDir: string | undefined;
   const application = options.createApplication
     ? options.createApplication(options.region)
     : await createAuthApplication(
         options.region,
-        options.prepareDataDir,
+        async (prepareOptions) => {
+          const dir = await (options.prepareDataDir ?? prepareTuiDataDir)(prepareOptions);
+          resolvedDataDir = dir;
+          return dir;
+        },
         options.profile,
         options.fetchImpl,
       );
@@ -57,6 +69,28 @@ export async function runTuiLogin(options: RunTuiAuthCommandOptions = {}): Promi
       writeError("Couldn't open the default browser. Open the authorization URL above manually.\n");
     });
   });
+  const effectiveRegion = options.region ?? resolveMcodeAuthEnvironment().region;
+  const stopOptions = {
+    targetRegion: effectiveRegion,
+    ...(options.profile ? { profile: options.profile } : {}),
+    ...(resolvedDataDir ? { dataDir: resolvedDataDir } : {}),
+  };
+  if (
+    options.stopMismatchedDaemon ||
+    (!options.createApplication && hasLiveMismatchedDaemonManifest(stopOptions))
+  ) {
+    const stopMismatchedDaemon =
+      options.stopMismatchedDaemon ??
+      (async (opts) => {
+        const { stopIdleDaemonIfRegionMismatched } = await import('./run-daemon-command.js');
+        return stopIdleDaemonIfRegionMismatched(opts);
+      });
+    try {
+      await stopMismatchedDaemon(stopOptions);
+    } catch {
+      // Login already succeeded; ignore daemon cleanup failures here.
+    }
+  }
   const accountHold = result.accountHold?.onHold
     ? result.accountHold
     : options.checkAccountHold

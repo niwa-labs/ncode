@@ -46,13 +46,14 @@ import { createTuiProgram } from '../../src/cli/program.js';
 import {
   DaemonDrainRefusalError,
   runMcodeDaemonCommand,
+  stopIdleDaemonIfRegionMismatched,
 } from '../../src/cli/run-daemon-command.js';
 import { createEmbeddedRuntimeHost } from '../../src/runtime/embedded-host.js';
 
 const tempHomes: string[] = [];
 const activeHandles: ProductDaemonHandle[] = [];
 const savedEnv: Record<string, string | undefined> = {};
-const envKeys = ['MAVIS_REGION', 'MAVIS_BUILD_ENV', 'MINIMAX_PROFILE', 'MINIMAX_DATA_DIR'];
+const envKeys = ['NCODE_REGION', 'MAVIS_REGION', 'MAVIS_BUILD_ENV', 'MINIMAX_PROFILE', 'MINIMAX_DATA_DIR'];
 
 beforeEach(() => {
   tempHomes.push(fs.mkdtempSync(path.join(os.tmpdir(), 'mcode-daemon-cmd-')));
@@ -1311,4 +1312,52 @@ describe('embedded host appVersion default', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.appVersion).toBe('9.9.9-test');
   });
+});
+
+describe('stopIdleDaemonIfRegionMismatched (login region switch cleanup)', () => {
+  it('stops a live idle daemon running on another region and ignores a matching region', async () => {
+    const home = tempHomes.at(-1) as string;
+    process.env['NCODE_REGION'] = 'cn';
+    process.env['MAVIS_REGION'] = 'cn';
+    const handle = await startProductDaemon({
+      argv: [],
+      env: {
+        [MCODE_SERVER_MODE_ENV]: 'auto',
+        NCODE_REGION: 'cn',
+        MAVIS_REGION: 'cn',
+        MAVIS_BUILD_ENV: 'prod',
+        HOME: home,
+      } as NodeJS.ProcessEnv,
+      homeDir: home,
+      createHost: makeStubHost(),
+    });
+    activeHandles.push(handle);
+
+    const sameRegion = await stopIdleDaemonIfRegionMismatched({
+      targetRegion: 'cn',
+      homeDir: home,
+      environment: { HOME: home, NCODE_REGION: 'cn', MAVIS_REGION: 'cn', MAVIS_BUILD_ENV: 'prod' },
+    });
+    expect(sameRegion).toBe('not-needed');
+
+    const switched = await stopIdleDaemonIfRegionMismatched({
+      targetRegion: 'en',
+      homeDir: home,
+      environment: { HOME: home, NCODE_REGION: 'en', MAVIS_REGION: 'en', MAVIS_BUILD_ENV: 'prod' },
+    });
+    expect(switched).toBe('stopped');
+
+    const afterStop = await runMcodeDaemonCommand({
+      request: { action: 'status' },
+      ...commandOptions(home),
+    });
+    expect(afterStop).toContain('manifest state: stopped');
+
+    const repeat = await stopIdleDaemonIfRegionMismatched({
+      targetRegion: 'en',
+      homeDir: home,
+      environment: { HOME: home, NCODE_REGION: 'en', MAVIS_REGION: 'en', MAVIS_BUILD_ENV: 'prod' },
+    });
+    expect(repeat).toBe('not-needed');
+  }, 30_000);
 });

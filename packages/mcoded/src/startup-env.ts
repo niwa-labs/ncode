@@ -11,10 +11,9 @@
  * reach the process at all.
  *
  * Resolution order (tui/cli/environment.ts parity):
- * 1. explicit `MAVIS_REGION` in the env wins (caller only asks when absent);
+ * 1. explicit `NCODE_REGION` / `MAVIS_REGION` in the env wins (caller only asks when absent);
  * 2. the profile's `runtime-region` preference file;
- * 3. the shared auth scope recorded beside the credentials;
- * 4. `cn` — the same default the TUI applies for managed accounts.
+ * 3. timezone-derived default (`cn` in Mainland China timezones, `en` elsewhere).
  *
  * `buildEnv` has no profile-side preference today: the TUI pins it from its
  * own startup options, so this helper leaves the ambient default in place
@@ -27,7 +26,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
 
-import { readTrimmedNcodeEnv } from '@mavis/shared/env';
+import { detectDefaultRegion, readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { readProfileEnv, resolveProfileDataDirPaths } from '@mavis/config/auth-profile';
 
 export interface ProfileStartupEnvironment {
@@ -77,7 +76,6 @@ export function readProfileStartupEnvironment(
 	} catch {
 		// Unreadable/absent profile preferences: fall through to the default.
 	}
-	// TUI parity: the managed-account default is `cn`, not the `en` of
-	// `getRuntimeRegion()`'s bare-shell fallback.
-	return { region: 'cn', buildEnv };
+	// TUI parity: default from timezone (`cn` in Mainland China, `en` elsewhere).
+	return { region: detectDefaultRegion(env), buildEnv };
 }

@@ -2969,18 +2969,23 @@ describe("createTuiApp", () => {
       workspaceDir: "/workspace",
     });
 
-    app.start();
-    await app.ready;
-    await app.submit("/checkin");
-    expect(runtime.runDailyCheckin).not.toHaveBeenCalled();
+    vi.stubEnv("NCODE_REGION", "cn");
+    try {
+      app.start();
+      await app.ready;
+      await app.submit("/checkin");
+      expect(runtime.runDailyCheckin).not.toHaveBeenCalled();
 
-    app.interaction.current()?.handleInput("\r");
+      app.interaction.current()?.handleInput("\r");
 
-    await vi.waitFor(() =>
-      expect(runtime.runDailyCheckin).toHaveBeenCalledOnce(),
-    );
-    expect(auth.login).toHaveBeenCalledWith(expect.any(Function), "cn");
-    await app.stop();
+      await vi.waitFor(() =>
+        expect(runtime.runDailyCheckin).toHaveBeenCalledOnce(),
+      );
+      expect(auth.login).toHaveBeenCalledWith(expect.any(Function), "cn");
+      await app.stop();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not resume /checkin when the login picker is cancelled", async () => {
@@ -3079,17 +3084,22 @@ describe("createTuiApp", () => {
       requestRestart,
     });
 
-    app.start();
-    await app.ready;
-    await app.submit("/checkin");
-    app.interaction.current()?.handleInput("\u001b[B");
-    app.interaction.current()?.handleInput("\r");
+    vi.stubEnv("NCODE_REGION", "cn");
+    try {
+      app.start();
+      await app.ready;
+      await app.submit("/checkin");
+      app.interaction.current()?.handleInput("\u001b[B");
+      app.interaction.current()?.handleInput("\r");
 
-    await vi.waitFor(() =>
-      expect(requestRestart).toHaveBeenCalledWith("en", "/checkin"),
-    );
-    expect(runtime.runDailyCheckin).not.toHaveBeenCalled();
-    await app.stopped;
+      await vi.waitFor(() =>
+        expect(requestRestart).toHaveBeenCalledWith("en", "/checkin"),
+      );
+      expect(runtime.runDailyCheckin).not.toHaveBeenCalled();
+      await app.stopped;
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("restarts after cross-region login while keeping the blocked submission", async () => {
@@ -3125,26 +3135,31 @@ describe("createTuiApp", () => {
       notifyAuthContextChanged,
     });
 
-    app.start();
-    await app.ready;
-    terminal.input?.("Keep this through restart");
-    terminal.input?.("\r");
-    await vi.waitFor(() =>
-      expect(app.editor.getText()).toBe("Keep this through restart"),
-    );
+    vi.stubEnv("NCODE_REGION", "cn");
+    try {
+      app.start();
+      await app.ready;
+      terminal.input?.("Keep this through restart");
+      terminal.input?.("\r");
+      await vi.waitFor(() =>
+        expect(app.editor.getText()).toBe("Keep this through restart"),
+      );
 
-    await app.submit("/login");
-    app.interaction.current()?.handleInput("\u001b[B");
-    app.interaction.current()?.handleInput("\r");
+      await app.submit("/login");
+      app.interaction.current()?.handleInput("\u001b[B");
+      app.interaction.current()?.handleInput("\r");
 
-    await vi.waitFor(() => expect(auth.login).toHaveBeenCalledOnce());
-    expect(auth.login).toHaveBeenCalledWith(expect.any(Function), "en");
-    expect(runtime.sendMessage).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(requestRestart).toHaveBeenCalledOnce());
-    expect(requestRestart).toHaveBeenCalledWith("en");
-    expect(notifyAuthContextChanged).not.toHaveBeenCalled();
-    await app.stopped;
-    expect(app.editor.getText()).toBe("Keep this through restart");
+      await vi.waitFor(() => expect(auth.login).toHaveBeenCalledOnce());
+      expect(auth.login).toHaveBeenCalledWith(expect.any(Function), "en");
+      expect(runtime.sendMessage).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(requestRestart).toHaveBeenCalledOnce());
+      expect(requestRestart).toHaveBeenCalledWith("en");
+      expect(notifyAuthContextChanged).not.toHaveBeenCalled();
+      await app.stopped;
+      expect(app.editor.getText()).toBe("Keep this through restart");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("shows ready and runs an unauthenticated builtin BYOK Turn", async () => {
@@ -4711,9 +4726,11 @@ describe("createTuiApp", () => {
         ],
       },
     });
+    const terminal = new FakeTerminal();
+    terminal.rows = 24;
     const app = createTuiApp({
       runtime,
-      terminal: new FakeTerminal(),
+      terminal,
       version: "0.1.0",
       workspaceDir: "/workspace",
     });
@@ -5147,7 +5164,10 @@ describe("createTuiApp", () => {
 
     await vi.waitFor(() => {
       const rendered = app.tui.render(120).join("\n");
-      expect(rendered).toContain("5h 30%");
+      expect(rendered).toContain("5h");
+      expect(rendered).toContain("30% rem");
+      expect(rendered).toContain("Wk");
+      expect(rendered).toContain("64% rem");
       expect(rendered).not.toContain("Worker");
       expect(rendered).not.toContain("Week 64%");
     });
@@ -6559,33 +6579,38 @@ describe("createTuiApp", () => {
       notifyAuthContextChanged,
     });
 
-    app.start();
-    await app.ready;
-    expect(app.tui.render(80).join("\n")).toContain("Sign in with /login");
-    await app.submit("/login");
+    vi.stubEnv("NCODE_REGION", "cn");
+    try {
+      app.start();
+      await app.ready;
+      expect(app.tui.render(80).join("\n")).toContain("Sign in with /login");
+      await app.submit("/login");
 
-    expect(auth.login).not.toHaveBeenCalled();
-    expect(app.interaction.render(80).join("\n")).toContain("China (CN)");
-    expect(app.interaction.render(80).join("\n")).toContain("Global");
-    app.interaction.current()?.handleInput("\u001b[B");
-    app.interaction.current()?.handleInput("\r");
-    await vi.waitFor(() => expect(auth.login).toHaveBeenCalledOnce());
-    await vi.waitFor(() =>
-      expect(app.controller.snapshot().account?.managedTokenPresent).toBe(true),
-    );
-    expect(app.getSurface()).toBe("conversation");
-    expect(app.tui.render(80).join("\n")).not.toContain("Sign in with /login");
-    expect(app.tui.render(80).join("\n")).not.toContain("Login required");
+      expect(auth.login).not.toHaveBeenCalled();
+      expect(app.interaction.render(80).join("\n")).toContain("China (CN)");
+      expect(app.interaction.render(80).join("\n")).toContain("Global");
+      app.interaction.current()?.handleInput("\u001b[B");
+      app.interaction.current()?.handleInput("\r");
+      await vi.waitFor(() => expect(auth.login).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(app.controller.snapshot().account?.managedTokenPresent).toBe(true),
+      );
+      expect(app.getSurface()).toBe("conversation");
+      expect(app.tui.render(80).join("\n")).not.toContain("Sign in with /login");
+      expect(app.tui.render(80).join("\n")).not.toContain("Login required");
 
-    await app.submit("/logout");
-    await vi.waitFor(() =>
-      expect(app.controller.snapshot().account?.managedTokenPresent).toBe(
-        false,
-      ),
-    );
-    expect(app.tui.render(80).join("\n")).toContain("Sign in with /login");
+      await app.submit("/logout");
+      await vi.waitFor(() =>
+        expect(app.controller.snapshot().account?.managedTokenPresent).toBe(
+          false,
+        ),
+      );
+      expect(app.tui.render(80).join("\n")).toContain("Sign in with /login");
 
-    expect(auth.login).toHaveBeenCalledWith(expect.any(Function), "en");
+      expect(auth.login).toHaveBeenCalledWith(expect.any(Function), "en");
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(openedTargets).toEqual([
       "https://account.example.test/device?client_surface=tui&download_source=mcode-internal",
       logoutUrl,

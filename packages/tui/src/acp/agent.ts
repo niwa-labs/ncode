@@ -1,4 +1,5 @@
 import { isAdvisorCooldownSteps, isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
+import { detectDefaultRegion, readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { subscriptionWaitText } from '@mavis/shared/llm-retry-event';
 import { compactionProgressText } from '@mavis/shared/global-events';
 import type { MavisRegion } from '@mavis/config';
@@ -3911,7 +3912,9 @@ function isQuestionnaireContinuation(result: TuiRunResult): boolean {
 }
 
 function currentAcpRegion(): MavisRegion {
-  return (process.env.NCODE_REGION ?? process.env.MAVIS_REGION) === 'en' ? 'en' : 'cn';
+  const raw = readTrimmedNcodeEnv(process.env, 'NCODE_REGION', 'MAVIS_REGION');
+  if (raw === 'en' || raw === 'cn') return raw;
+  return detectDefaultRegion(process.env);
 }
 
 /**

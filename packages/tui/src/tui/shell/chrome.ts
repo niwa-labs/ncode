@@ -117,7 +117,6 @@ export class TuiStatusLine implements Component {
           (this.state.contextStructurerActivity !== undefined &&
             this.state.contextStructurerActivity !== 'idle')));
     const showTelemetry =
-      hasThinkerTelemetry &&
       !items.includes('build-mode') &&
       safeWidth >= 40 &&
       (this.state.statusLineItems === undefined ||
@@ -125,7 +124,9 @@ export class TuiStatusLine implements Component {
           (items.includes('context-meter') ||
             items.includes('context-remaining') ||
             items.includes('token-quota'))));
-    const telemetryLines = showTelemetry ? renderTelemetryBars(this.state, safeWidth) : [];
+    const telemetryLines = showTelemetry
+      ? renderTelemetryBars(this.state, safeWidth, hasThinkerTelemetry)
+      : [];
     const hideInlineTelemetry = telemetryLines.length > 0;
     const segments = items
       .filter((item) => !block || item !== 'custom-command')
@@ -796,6 +797,7 @@ type BarDensity = 'full' | 'compact' | 'minimal';
 function renderTelemetryBars(
   state: TuiShellState,
   width: number,
+  thinkerActive = false,
   nowMs = Date.now(),
 ): string[] {
   const hasWorker =
@@ -803,20 +805,28 @@ function renderTelemetryBars(
     Number.isFinite(state.contextUsage.usedTokens) &&
     contextWindowTokens(state) !== undefined;
   const thinkerBusy =
-    state.contextStructurerActivity !== undefined && state.contextStructurerActivity !== 'idle';
+    thinkerActive &&
+    state.contextStructurerActivity !== undefined &&
+    state.contextStructurerActivity !== 'idle';
   const hasThinker =
-    (state.contextStructurer !== undefined &&
+    thinkerActive &&
+    ((state.contextStructurer !== undefined &&
       state.contextStructurer.usedTokens !== undefined &&
       Number.isFinite(state.contextStructurer.usedTokens)) ||
-    thinkerBusy;
+      thinkerBusy);
   const quota = state.tokenPlanQuotaState === 'available' ? state.tokenPlanQuota : undefined;
   const hasFiveHour = quota !== undefined && hasQuotaWindowData(quota.fiveHour);
   const hasWeekly = quota !== undefined && hasQuotaWindowData(quota.weekly);
 
   if (!hasWorker && !hasThinker && !hasFiveHour && !hasWeekly) return [];
 
-  const buildLeft1 = (density: BarDensity) =>
-    hasWorker ? renderWorkerContextBar(state, density) : renderWorkerStandbyBar(state, density);
+  const buildLeft1 = (density: BarDensity) => {
+    if (hasWorker) return renderWorkerContextBar(state, density, thinkerActive);
+    if (thinkerActive || contextWindowTokens(state) !== undefined) {
+      return renderWorkerStandbyBar(state, density, thinkerActive);
+    }
+    return '';
+  };
   const buildRight1 = (density: BarDensity) =>
     hasFiveHour && quota
       ? renderQuotaPaceBar('5h', quota.fiveHour, FIVE_HOUR_WINDOW_MS, density, nowMs)
@@ -937,7 +947,11 @@ function resolveThinkerEffort(
   return state.thinkerEffort?.trim() || structurer?.effort?.trim() || 'xhigh';
 }
 
-function renderWorkerContextBar(state: TuiShellState, density: BarDensity): string {
+function renderWorkerContextBar(
+  state: TuiShellState,
+  density: BarDensity,
+  thinkerActive = false,
+): string {
   const usage = state.contextUsage;
   const window = contextWindowTokens(state);
   if (!usage || !Number.isFinite(usage.usedTokens) || window === undefined || window <= 0) {
@@ -946,28 +960,35 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
   const used = Math.max(0, usage.usedTokens);
   const pct = Math.min(100, Math.round((used / window) * 100));
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
-  const segments = buildWorkerBarSegments(usage, state.contextStructurer);
+  const segments = buildWorkerBarSegments(usage, thinkerActive ? state.contextStructurer : undefined);
   const bar = renderSegmentedBar(segments, used, window, cells);
-  const prefix =
-    density === 'full'
+  const prefix = thinkerActive
+    ? density === 'full'
       ? chalk.bold.hex(colors.text)('Worker ')
       : density === 'compact'
         ? chalk.bold.hex(colors.text)('W1')
-        : chalk.bold.hex(colors.text)('W');
+        : chalk.bold.hex(colors.text)('W')
+    : density === 'full'
+      ? chalk.bold.hex(colors.text)('Context')
+      : density === 'compact'
+        ? chalk.bold.hex(colors.text)('Ctx')
+        : chalk.bold.hex(colors.text)('C');
   const pctColor = pct >= 85 ? COLOR_PACE_CRIT : pct >= 70 ? COLOR_PACE_WARN : colors.text;
   const numbers =
     density === 'minimal'
       ? chalk.hex(pctColor)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
       : `${chalk.hex(pctColor)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
 
-  const modelSuffix = renderModelEffortSuffix(
-    formatTelemetryModelName(state.model),
-    state.effort,
-    state.thinking,
-    density,
-  );
+  const modelSuffix = thinkerActive
+    ? renderModelEffortSuffix(
+        formatTelemetryModelName(state.model),
+        state.effort,
+        state.thinking,
+        density,
+      )
+    : '';
   const modeLabel = state.contextStructurer?.mode === 'tree_fold' ? 'fold' : 'graph';
-  const structuredTokens = state.contextStructurer?.structuredTokens ?? 0;
+  const structuredTokens = thinkerActive ? (state.contextStructurer?.structuredTokens ?? 0) : 0;
   const reportedRawTokens =
     (state.contextStructurer?.rawKeptTokens ?? 0) + (state.contextStructurer?.rawTailTokens ?? 0);
   const rawTokens =
@@ -975,21 +996,30 @@ function renderWorkerContextBar(state: TuiShellState, density: BarDensity): stri
       ? Math.min(reportedRawTokens, Math.max(0, used - structuredTokens))
       : reportedRawTokens;
   const breakdown =
-    density === 'full' && state.contextStructurer && structuredTokens > 0
+    thinkerActive && density === 'full' && state.contextStructurer && structuredTokens > 0
       ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(structuredTokens)} ${modeLabel}`)}${statusDot()}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens(rawTokens)} raw`)}`
       : '';
   return `${prefix} ${bar} ${numbers}${modelSuffix}${breakdown}`;
 }
 
-function renderWorkerStandbyBar(state: TuiShellState, density: BarDensity): string {
+function renderWorkerStandbyBar(
+  state: TuiShellState,
+  density: BarDensity,
+  thinkerActive = false,
+): string {
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
   const bar = renderTrackBarCells(COLOR_TRACK, cells);
-  const prefix =
-    density === 'full'
+  const prefix = thinkerActive
+    ? density === 'full'
       ? chalk.bold.hex(colors.muted)('Worker ')
       : density === 'compact'
         ? chalk.bold.hex(colors.muted)('W1')
-        : chalk.bold.hex(colors.muted)('W');
+        : chalk.bold.hex(colors.muted)('W')
+    : density === 'full'
+      ? chalk.bold.hex(colors.muted)('Context')
+      : density === 'compact'
+        ? chalk.bold.hex(colors.muted)('Ctx')
+        : chalk.bold.hex(colors.muted)('C');
   const window = contextWindowTokens(state);
   const label =
     window !== undefined
@@ -997,12 +1027,14 @@ function renderWorkerStandbyBar(state: TuiShellState, density: BarDensity): stri
         ? `0/${formatCompactTokens(window)}`
         : `0/${formatCompactTokens(window)} (0%)`
       : 'standby';
-  const modelSuffix = renderModelEffortSuffix(
-    formatTelemetryModelName(state.model),
-    state.effort,
-    state.thinking,
-    density,
-  );
+  const modelSuffix = thinkerActive
+    ? renderModelEffortSuffix(
+        formatTelemetryModelName(state.model),
+        state.effort,
+        state.thinking,
+        density,
+      )
+    : '';
   return `${prefix} ${bar} ${chalk.hex(colors.dim)(label)}${modelSuffix}`;
 }
 

@@ -15,7 +15,7 @@ import { deferProcessWarnings } from './platform/process-warnings.js';
 import { createObservedTerminal } from './platform/observed-terminal.js';
 import { createTuiProcessStopObservation } from './platform/process-stop-observation.js';
 import type { TuiProcessStopCause } from './platform/process-stop-cause.js';
-import { prepareTuiDataDir } from '../runtime/data-dir.js';
+import { hasLiveMismatchedDaemonManifest, prepareTuiDataDir } from '../runtime/data-dir.js';
 import { readTuiPresentationConfig } from './shell/status-line-config.js';
 import { createTuiHostKeybindings } from './shell/keybindings.js';
 import {
@@ -224,6 +224,11 @@ export interface LaunchTuiDependencies {
     region?: MavisRegion,
     initialPrompt?: string,
   ) => Promise<void>;
+  stopMismatchedDaemon?: (options: {
+    readonly targetRegion: MavisRegion;
+    readonly profile?: string;
+    readonly dataDir?: string;
+  }) => Promise<unknown>;
   createBusinessTelemetry?: typeof createMcodeBusinessTelemetry;
   readTelemetryEnabled?: () => boolean;
   createIncidentReporter?: typeof createTuiIncidentReporter;
@@ -960,6 +965,28 @@ export async function launchTui(
     }
   }
   if (restartRequested && stoppedNormally && runtimeInitialized && !runtimeShutdownFailed) {
+    if (restartRegion && options.noDaemon !== true) {
+      const stopOptions = {
+        targetRegion: restartRegion,
+        ...(options.profile ? { profile: options.profile } : {}),
+        dataDir,
+      };
+      if (dependencies.stopMismatchedDaemon || hasLiveMismatchedDaemonManifest(stopOptions)) {
+        const stopMismatchedDaemon =
+          dependencies.stopMismatchedDaemon ??
+          (async (opts) => {
+            const { stopIdleDaemonIfRegionMismatched } = await import(
+              '../cli/run-daemon-command.js'
+            );
+            return stopIdleDaemonIfRegionMismatched(opts);
+          });
+        try {
+          await stopMismatchedDaemon(stopOptions);
+        } catch {
+          // Never block login restart; the next process surfaces any remaining mismatch clearly.
+        }
+      }
+    }
     await (dependencies.restartProcess ?? restartTuiProcess)(
       activeSessionId,
       restartRegion,

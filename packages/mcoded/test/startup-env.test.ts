@@ -41,10 +41,24 @@ describe('readProfileStartupEnvironment (standalone daemon env parity)', () => {
     expect(readProfileStartupEnvironment(env, home)).toEqual({ region: 'en', buildEnv: undefined });
   });
 
-  it('falls back to cn (managed-account default), not the bare-shell en', () => {
+  it('falls back to cn in Mainland China timezones and en elsewhere', () => {
     const home = profileHome(null);
-    const env: NodeJS.ProcessEnv = { HOME: home };
-    expect(readProfileStartupEnvironment(env, home)).toEqual({ region: 'cn', buildEnv: undefined });
+    expect(readProfileStartupEnvironment({ HOME: home, TZ: 'Asia/Shanghai' }, home)).toEqual({
+      region: 'cn',
+      buildEnv: undefined,
+    });
+    expect(readProfileStartupEnvironment({ HOME: home, TZ: 'Asia/Urumqi' }, home)).toEqual({
+      region: 'cn',
+      buildEnv: undefined,
+    });
+    expect(readProfileStartupEnvironment({ HOME: home, TZ: 'Europe/Moscow' }, home)).toEqual({
+      region: 'en',
+      buildEnv: undefined,
+    });
+    expect(readProfileStartupEnvironment({ HOME: home, TZ: 'Asia/Hong_Kong' }, home)).toEqual({
+      region: 'en',
+      buildEnv: undefined,
+    });
   });
 
   it('keeps an explicit buildEnv and pairs it with the preference region', () => {
@@ -59,7 +73,13 @@ describe('readProfileStartupEnvironment (standalone daemon env parity)', () => {
       path.join(home, '.ncode', 'profiles', 'cedar', 'preferences', 'mcode-region.json'),
       'not json',
     );
-    const env: NodeJS.ProcessEnv = { HOME: home, MINIMAX_PROFILE: 'cedar' };
-    expect(readProfileStartupEnvironment(env, home).region).toBe('cn');
+    expect(
+      readProfileStartupEnvironment({ HOME: home, MINIMAX_PROFILE: 'cedar', TZ: 'Asia/Shanghai' }, home)
+        .region,
+    ).toBe('cn');
+    expect(
+      readProfileStartupEnvironment({ HOME: home, MINIMAX_PROFILE: 'cedar', TZ: 'Europe/Moscow' }, home)
+        .region,
+    ).toBe('en');
   });
 });

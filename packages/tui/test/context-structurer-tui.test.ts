@@ -538,7 +538,8 @@ describe('context-structurer TUI surface', () => {
       }),
     ).toBe(false);
 
-    // 1. Default status line renders standard MCode inline context/meter without any Worker bar.
+    // 1. Default status line renders segmented Context bar + pace-marked 5h/Wk quota bars
+    //    without any Worker/Thinker labels when Thinker mode is off.
     const statusLines = new TuiStatusLine({
       version: '0.4.0',
       workspace: '/Users/dev/ncode',
@@ -555,6 +556,12 @@ describe('context-structurer TUI surface', () => {
         'context-meter',
       ],
       contextUsage: { usedTokens: 29_900, contextWindowTokens: 1_000_000 },
+      tokenPlanQuotaState: 'available',
+      tokenPlanQuota: {
+        fetchedAtMs: Date.now(),
+        fiveHour: { remainingPercent: 88, resetAtMs: Date.now() + 3 * 3600_000 },
+        weekly: { remainingPercent: 64, resetAtMs: Date.now() + 4 * 86_400_000 },
+      },
     })
       .render(140)
       .map(stripAnsi)
@@ -562,7 +569,10 @@ describe('context-structurer TUI surface', () => {
     expect(statusLines).not.toContain('Worker');
     expect(statusLines).not.toContain('Thinker');
     expect(statusLines).toContain('Context ');
-    expect(statusLines).toContain('97% left');
+    expect(statusLines).toContain('29.9k/1M (3%)');
+    expect(statusLines).toContain('5h ');
+    expect(statusLines).toContain('Wk ');
+    expect(statusLines).toContain('┃');
 
     // 2. /thinker and /stages stay hidden when thinkerAvailable is off, and appear when enabled.
     const baseCtx = {

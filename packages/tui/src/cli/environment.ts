@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-import { readTrimmedNcodeEnv } from '@mavis/shared/env';
+import { detectDefaultRegion, readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { createAuthNamespace, type AuthStatus } from '@mavis/oauth-core';
 import {
   setLegacyByokProviderMigrationEnabled,
@@ -129,7 +129,7 @@ export function configureTuiRuntimeEnvironment(
       inheritedRegion ??
       preferredRegion ??
       sharedAuthScope?.region ??
-      'cn',
+      detectDefaultRegion(target),
   });
   if (dataDir) {
     const hadExplicitUserDataDir =
