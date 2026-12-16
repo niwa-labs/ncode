@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.5.4 · 2026-12-16
+
+- Redesign context compaction rows in the TUI transcript as a centered full-width divider banner (`─── ◆ Context compacted ───`) with a centered metrics subtitle showing summarized model steps, before→after context tokens, summary token footprint, reduction percentage, and elapsed duration (`took Xs`), plus live `◇ Compacting context` and failure-detail states.
+- Sync with upstream MiniMax Code `main` (`787f87af`), preserving full upstream Git ancestry.
+- Adopt upstream's single-pass `LEFT JOIN (... GROUP BY project_id)` aggregation for `DrizzleProjectRepository.listPage()` while retaining Ncode's indexed SQLite sidebar pagination, `EXISTS ... LIMIT 1` eligibility checks, and per-project session previews.
+- Add upstream's SQLite `EXPLAIN QUERY PLAN` integration test suite (`session-system-project-list-query.integration.test.ts`), verifying both single-pass catalog counts and Ncode's indexed sidebar / project-relist plans, and add the upstream `arXiv:2612.13801` technical report links in `docs/README.md`.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.8.7 features and fixes) and Pi 1.9.0.
+
 ## 0.5.3 · 2026-12-16
 
 - Wire `ncode update`, `/update`, and startup update notices in published npm builds to `@niwa-labs/ncode` on npmjs.org across `npm`, `pnpm` (including `.pnpm` store symlinks), `yarn`, `bun`, and versioned prefix installs, while keeping private repository source checkouts on the safe source-build instruction.

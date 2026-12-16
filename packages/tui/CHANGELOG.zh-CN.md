@@ -1,5 +1,13 @@
 # Ncode 更新日志
 
+## 0.5.4 · 2026-12-16
+
+- 将 TUI 历史记录中的上下文压缩提示重构为全宽居中分隔横幅（`─── ◆ Context compacted ───`），并在下方居中展示压缩的模型步数、压缩前后上下文 Token、摘要体量、压缩比例与耗时（`took Xs`），同时支持进行中（`◇ Compacting context`）与失败原因展示。
+- 同步上游 MiniMax Code `main`（`787f87af`），完整保留上游 Git 历史。
+- 在 `DrizzleProjectRepository.listPage()` 中采用上游的单次 `LEFT JOIN (... GROUP BY project_id)` 聚合统计，同时保留 Ncode 基于 SQLite 索引的侧边栏分页、`EXISTS ... LIMIT 1` 资格检查与按项目会话预览查询。
+- 引入上游 SQLite `EXPLAIN QUERY PLAN` 集成测试（`session-system-project-list-query.integration.test.ts`），同时校验单次目录统计与 Ncode 索引化侧边栏 / 项目重列查询计划，并在 `docs/README.md` 补充上游 `arXiv:2612.13801` 技术报告链接。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.7 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.3 · 2026-12-16
 
 - 将 npm 发布版中的 `ncode update`、TUI `/update` 与启动更新提示完整切换至 npmjs.org 上的 `@niwa-labs/ncode`，支持 `npm`、`pnpm`（含 `.pnpm` 符号链接）、`yarn`、`bun` 及版本化前缀安装；本地源码构建则继续保持安全的源码更新提示。
