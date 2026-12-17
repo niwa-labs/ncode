@@ -1,5 +1,14 @@
 # Ncode changelog
 
+## 0.5.8 · 2026-12-17
+
+- **Parallel read-only tool waves with write barriers**: partition multi-tool turns across both the Pi agent loop and durable foreground turns so contiguous read-only calls (`read`, `glob`, `grep`, `web_search`, `web_fetch`, `tool_search`, `cron_read`) execute concurrently up to 10-wide around exclusive sequential write/shell barriers, speeding up multi-file research without risking write races while preserving model-order results and mid-batch steering.
+- **Atomic multi-file `apply_patch` tool**: add a Codex/DeepSeek-compatible `apply_patch` tool (`input` parameter) supporting file creation, updates, moves, and deletes with two-phase pre-flight validation (zero partial writes on rejected patches), UTF-8 BOM and CRLF/LF preservation, and 4-pass fuzzy hunk matching — enabled alongside `edit` in `full` and `core` prompt tiers (plus `run_code` PTC) and kept out of `mini` mode and read-only subagents.
+- **Resilient PTC (`run_code`) error handling and sibling cleanup**: preserve typed `ToolCallError` (`.toolName` and `instanceof ToolCallError`) across the QuickJS sandbox bridge so scripts can cleanly `try/catch` individual tool failures, and defer queued sequential dispatch after a failure with an extended cleanup drain so unhandled `Promise.all` rejections cancel pending sequential siblings before they spawn unnecessary side effects.
+- **Cleaner DeepSeek and always-thinking model controls**: hide disabled (`off`/`none`) reasoning effort choices and synthetic "Thinking Off" toggles for DeepSeek reasoning routes and explicit `forced_on` models across `/model`, `/effort`, BYOK presets, and headless `--effort`, preventing accidental quality drops while leaving saved sessions and non-reasoning models (`deepseek-chat`) unaffected.
+- **Safer `ncode update` self-updates**: verify at least 200 MB of free disk space on the target filesystem before running npm, pnpm, yarn, or bun global and prefix upgrades, and surface clear recovery commands if a package manager fails mid-install.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.8.8 features and fixes) and Pi 1.9.0.
+
 ## 0.5.7 · 2026-12-17
 
 - Raise `DeepSeek-Flash` reasoning effort to `xhigh` in built-in `default` and `build` modes (keeping `explore` at `high`, `fast` at `low`, and `deep` at `MiniMax-M4 max`), simplify mid-session `/mode` confirmation to a concise Yes/No prompt-cache reset dialog defaulting to in-place switching, and apply full mode settings (model, effort, context window, advisor, prompt tier, and PTC) directly to the active session without creating a new session.

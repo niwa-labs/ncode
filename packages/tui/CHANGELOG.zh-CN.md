@@ -1,5 +1,14 @@
 # Ncode 更新日志
 
+## 0.5.8 · 2026-12-17
+
+- **只读工具并发波次与写入屏障**：在 Pi 代理循环与持久化前台回合中按写入/Shell 屏障拆分多工具批次，使相邻的只读调用（`read`、`glob`、`grep`、`web_search`、`web_fetch`、`tool_search`、`cron_read`）以最高 10 并发成波执行，在避免写竞争的同时显著加速多文件调研，并严格保持模型顺序的结果回传与回合中引导能力。
+- **原子化多文件 `apply_patch` 工具**：新增兼容 Codex / DeepSeek 语法的 `apply_patch` 工具（`input` 参数），支持单次补丁完成文件新增、修改、移动与删除，采用先全量校验再提交的两阶段机制（补丁校验失败时零字节写入）、保留 UTF-8 BOM 与 CRLF/LF 换行符，并内置四阶段模糊 hunk 匹配；在 `full` 与 `core` 提示词档位（及 `run_code` PTC）中随 `edit` 一同启用，在 `mini` 模式与只读子代理中保持关闭以控制上下文开销。
+- **更稳健的 PTC（`run_code`）错误处理与兄弟调用清理**：跨 QuickJS 沙箱桥接保留带类型的 `ToolCallError`（支持 `.toolName` 与 `instanceof ToolCallError`），让脚本可直接通过 `try/catch` 优雅处理单个子工具失败；同时在串行子调用失败后延迟触发队列调度并延长收尾等待窗口，确保未捕获的 `Promise.all` 拒绝能在排队中的后续串行调用启动副作用前将其干净取消。
+- **更清晰的 DeepSeek 与强制思考模型选项**：在 `/model`、`/effort`、BYOK 服务商预设及无头 `--effort` 中，自动隐藏 DeepSeek 推理路由与显式 `forced_on` 模型的禁用推理选项（`off`/`none`）及合成的「关闭思考」开关，防止误关思考导致回答质量骤降，同时保持已有会话记录与非推理模型（如 `deepseek-chat`）不受影响。
+- **更安全的 `ncode update` 自更新保护**：在执行 npm / pnpm / yarn / bun 全局更新或前缀更新前，预先校验目标文件系统至少剩余 200 MB 可用空间；若包管理器在安装中途失败导致状态损坏，自动给出清晰的恢复与重装命令。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.8 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.7 · 2026-12-17
 
 - 将内置 `default` 与 `build` 模式中的 `DeepSeek-Flash` 推理强度提升至 `xhigh`（`explore` 保持 `high`、`fast` 保持 `low`、`deep` 保持 `MiniMax-M4 max`）；将中途 `/mode` 切换确认简化为默认原地切换的「是 / 否」缓存重置提示，并在确认后直接对当前会话应用完整模式设置（模型、推理强度、上下文窗口、顾问、提示词层级与 PTC），不再静默新建会话。

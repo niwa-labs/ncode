@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">Runtime</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="packages/tui/CHANGELOG.md">v0.5.7</a>
+  <a href="packages/tui/CHANGELOG.md">v0.5.8</a>
 </p>
 
 ![Ncode-chan, the Scholar Fox and Space Bunny beside a golden astrolabe framing the Pi core](docs/assets/ncode-hero.jpg)
@@ -56,9 +56,10 @@ These five built-in modes require a MiniMax subscription. For any provider, defi
 
 ### Tune the prompt, advisor and tools
 
-- **Prompt tiers** — `--prompt full|core|mini` selects the full toolset, a focused coding prompt or a minimal prompt for exploration. Use `--prompt lightweight` for conversation without tools.
+- **Prompt tiers** — `--prompt full|core|mini` selects the full toolset, a focused coding prompt (both with `edit` and atomic multi-file `apply_patch`), or a minimal prompt for lean exploration. Use `--prompt lightweight` for conversation without tools.
 - **Advisor routing** — Pair your everyday model with a second reviewer via `/advisor`. Choose when to consult it with `tool`, `proactive`, `guarded` or `adaptive`.
-- **Smart PTC** — Programmatic Tool Calling batches operations in a sandbox with `run_code`, keeping intermediate results out of the prompt. High-effort runs favor direct calls. Override with `--ptc` or `--no-ptc`.
+- **Parallel reads & atomic patches** — Contiguous read-only tool calls (`read`, `glob`, `grep`, `web_search`, `tool_search`) run concurrently up to 10-wide around sequential write/shell barriers, while `apply_patch` validates multi-file diffs up front (zero partial writes on failure) before committing.
+- **Resilient Smart PTC** — Programmatic Tool Calling batches operations inside a QuickJS-WASM sandbox with `run_code`, keeping intermediate results out of the prompt with typed `ToolCallError` recovery and clean sibling cancellation on failure. High-effort runs favor direct calls; override with `--ptc` or `--no-ptc`.
 
 ### Keep context across turns
 
@@ -84,7 +85,7 @@ npm install -g @niwa-labs/ncode
 ncode --version
 ```
 
-Use Node.js 22.19+ on 22.x, 24.2+ on 24.x, 25 or 26. Run `ncode update` (or `/update` in the TUI) to update. See the [installation guide](docs/installation.md) for platform requirements and source builds.
+Use Node.js 22.19+ on 22.x, 24.2+ on 24.x, 25 or 26. Run `ncode update` (or `/update` in the TUI) for disk-checked self-updates with recovery hints. See the [installation guide](docs/installation.md) for platform requirements and source builds.
 
 ### 2. Connect a model
 
@@ -134,8 +135,8 @@ By default, one **daemon per profile** owns active turns and subagents. Close th
 
 ### Separate accounts and projects
 
-- **Bring your own keys (BYOK)** — Connect Anthropic, OpenAI, Google Gemini, MiniMax or compatible self-hosted endpoints. Rotate multiple keys and optionally configure a separate advisor.
-- **Isolate profiles** — `--profile <name>` separates credentials, sessions, daemon state, MCP servers, plugins and skills. See [profiles and daemon management](docs/installation.md#local-daemon).
+- **Bring your own keys (BYOK)** — Connect Anthropic, OpenAI, DeepSeek, Google Gemini, MiniMax or compatible self-hosted endpoints, with model-aware reasoning effort controls, multi-key rotation and an optional separate advisor.
+- **Clean `~/.ncode` profile isolation** — All state lives under `~/.ncode` (`NCODE_HOME`), with `--profile <name>` separating credentials, sessions, daemon state, MCP servers, plugins and skills into disjoint sibling directories without touching `~/.minimax`. See [profiles and daemon management](docs/installation.md#local-daemon).
 
 ### Steer a running task
 

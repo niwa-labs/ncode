@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">运行时</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#文档">文档</a> ·
-  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.7</a>
+  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.8</a>
 </p>
 
 ![Ncode-chan、学者狐和太空兔身旁，金色星盘环绕着 Pi 核心](docs/assets/ncode-hero.jpg)
@@ -56,9 +56,10 @@ npm install -g @niwa-labs/ncode
 
 ### 调整提示词、顾问和工具
 
-- **提示词档位** — `--prompt full|core|mini` 分别对应完整工具集、专注编码和极简探索。纯对话可用 `--prompt lightweight` 关闭工具。
+- **提示词档位** — `--prompt full|core|mini` 分别对应完整工具集、专注编码（均提供 `edit` 与原子化多文件 `apply_patch`）以及精简高效的极简探索。纯对话可用 `--prompt lightweight` 关闭工具。
 - **顾问路由** — 通过 `/advisor` 为日常使用的模型搭配一个复核模型。用 `tool`、`proactive`、`guarded` 或 `adaptive` 控制何时征询顾问意见。
-- **智能 PTC** — 程序化工具调用（Programmatic Tool Calling）通过 `run_code` 在沙箱中批量执行操作，中间结果无需写入提示词。高推理强度下优先直接调用工具，也可用 `--ptc` 或 `--no-ptc` 手动开关。
+- **并发只读与原子补丁** — 相邻的只读工具调用（`read`、`glob`、`grep`、`web_search`、`tool_search`）围绕串行写入与 Shell 屏障以最高 10 并发成波执行；`apply_patch` 会先全量校验多文件补丁（校验失败时零字节写入）再提交改动。
+- **稳健的智能 PTC** — 程序化工具调用（Programmatic Tool Calling）通过 `run_code` 在 QuickJS-WASM 沙箱中批量执行操作，中间结果无需写入提示词，并支持带类型的 `ToolCallError` 捕获恢复与失败时的干净兄弟调用取消。高推理强度下优先直接调用工具，也可用 `--ptc` 或 `--no-ptc` 手动开关。
 
 ### 跨回合保留上下文
 
@@ -84,7 +85,7 @@ npm install -g @niwa-labs/ncode
 ncode --version
 ```
 
-支持 Node.js 22.x（22.19 起）、24.x（24.2 起）、25 或 26。运行 `ncode update`（或在 TUI 中输入 `/update`）即可更新。平台要求和源码构建步骤见[安装指南](docs/installation.md)。
+支持 Node.js 22.x（22.19 起）、24.x（24.2 起）、25 或 26。运行 `ncode update`（或在 TUI 中输入 `/update`）即可执行带磁盘空间预检与恢复指引的自更新。平台要求和源码构建步骤见[安装指南](docs/installation.md)。
 
 ### 2. 连接模型
 
@@ -134,8 +135,8 @@ ncode
 
 ### 隔离账号和项目
 
-- **自带密钥（BYOK）** — 接入 Anthropic、OpenAI、Google Gemini、MiniMax 或自托管的兼容端点。支持轮换多个密钥，也可单独配置顾问模型。
-- **隔离配置档** — `--profile <name>` 将凭证、会话、守护进程状态、MCP 服务器、插件和技能分开管理。详见[配置档与守护进程管理](docs/installation.md#local-daemon)。
+- **自带密钥（BYOK）** — 接入 Anthropic、OpenAI、DeepSeek、Google Gemini、MiniMax 或自托管的兼容端点，支持按模型适配的推理强度控制、多密钥轮换与独立顾问配置。
+- **整洁的 `~/.ncode` 配置档隔离** — 全部状态统一存放于 `~/.ncode`（`NCODE_HOME`），`--profile <name>` 将不同配置档的凭证、会话、守护进程状态、MCP 服务器、插件与技能隔离在互不重叠的兄弟目录中，不改动 `~/.minimax`。详见[配置档与守护进程管理](docs/installation.md#local-daemon)。
 
 ### 在任务执行中调整方向
 
