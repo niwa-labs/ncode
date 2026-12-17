@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.5.7 · 2026-12-17
+
+- Raise `DeepSeek-Flash` reasoning effort to `xhigh` in built-in `default` and `build` modes (keeping `explore` at `high`, `fast` at `low`, and `deep` at `MiniMax-M4 max`), simplify mid-session `/mode` confirmation to a concise Yes/No prompt-cache reset dialog defaulting to in-place switching, and apply full mode settings (model, effort, context window, advisor, prompt tier, and PTC) directly to the active session without creating a new session.
+- Infer the default MiniMax region from the local IANA timezone (`cn` in Mainland China, `en` elsewhere), prioritize the active or inferred region in `/login`, automatically stop an idle mismatched-region daemon when switching regions, and restore the dual-rail Context and pace-marked `5h` / `Wk` quota progress bars in the TUI status bar when Thinker is off.
+- Default proactive background compaction off outside the interactive TUI (ACP and headless `exec`) unless explicitly enabled, and align the 1M-context blocking compaction threshold to 90%.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.8.8 features and fixes) and Pi 1.9.0.
+
 ## 0.5.6 · 2026-12-16
 
 - Fix receiptless npm prefix-install detection in `ncode update` so only `~/.ncode/install`, `~/.ncode`, and legacy `~/.minimax-code` qualify, preventing unrelated `.../install` npm prefixes from being misclassified as managed prefix installs.

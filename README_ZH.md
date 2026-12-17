@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">运行时</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#文档">文档</a> ·
-  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.6</a>
+  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.7</a>
 </p>
 
 ![Ncode-chan、学者狐和太空兔身旁，金色星盘环绕着 Pi 核心](docs/assets/ncode-hero.jpg)
