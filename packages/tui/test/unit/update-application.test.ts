@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   McodeUpdateApplication,
+  NCODE_UPDATE_MIN_FREE_DISK_BYTES,
   type McodeUpdateApplicationDependencies,
 } from '../../src/update/application.js';
 import {
@@ -659,6 +660,207 @@ describe('McodeUpdateApplication', () => {
         message: 'NCode 0.5.4 was installed through npm. Restart NCode to use the installed version.',
       });
       expect(runPackageManager).toHaveBeenCalledWith(plan.command, {});
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts a global update before running npm when free disk space is below the threshold', async () => {
+    const runPackageManager = vi.fn(async () => undefined);
+    const onPhase = vi.fn();
+    const application = createApplication({
+      detectInstallSource: async () => 'npm-global',
+      resolveLatestPackageVersion: async () => '1.2.4',
+      runPackageManager,
+      readAvailableDiskSpaceBytes: () => 128 * 1024 * 1024,
+    });
+
+    const plan = await application.inspect();
+
+    await expect(application.apply(plan, { onPhase })).rejects.toThrow(
+      /Not enough free disk space to update NCode \(128 MB available at .+; at least 200 MB required\)\. The existing installation was not modified\./,
+    );
+    expect(runPackageManager).not.toHaveBeenCalled();
+    expect(onPhase).not.toHaveBeenCalled();
+  });
+
+  it('allows an update when free disk space meets the threshold', async () => {
+    const runPackageManager = vi.fn(async () => undefined);
+    const application = createApplication({
+      detectInstallSource: async () => 'npm-global',
+      resolveLatestPackageVersion: async () => '1.2.4',
+      runPackageManager,
+      readAvailableDiskSpaceBytes: () => NCODE_UPDATE_MIN_FREE_DISK_BYTES,
+    });
+
+    const plan = await application.inspect();
+
+    await expect(application.apply(plan)).resolves.toMatchObject({ applied: true });
+    expect(runPackageManager).toHaveBeenCalledOnce();
+  });
+
+  it('aborts an npm-prefix update before acquiring its lock when free disk space is low', async () => {
+    const acquirePrefixUpdateLock = vi.fn(() => vi.fn());
+    const runPackageManager = vi.fn(async () => undefined);
+    const application = createApplication(
+      {
+        detectInstallSource: async () => 'npm-prefix',
+        resolveLatestPackageVersion: async () => '1.2.4',
+        acquirePrefixUpdateLock,
+        runPackageManager,
+        readAvailableDiskSpaceBytes: () => 100 * 1024 * 1024,
+      },
+      {
+        packageName: '@minimax-ai/code',
+        prefixInstall: {
+          executable: '/opt/minimax/runtime/node/bin/npm',
+          packageName: '@minimax-ai/code',
+          prefix: '/opt/minimax',
+          registry: 'https://registry.npmjs.org/',
+        },
+      },
+    );
+
+    const plan = await application.inspect();
+
+    await expect(application.apply(plan)).rejects.toThrow(
+      /Not enough free disk space to update NCode \(100 MB available at \/opt\/minimax; at least 200 MB required\)/,
+    );
+    expect(acquirePrefixUpdateLock).not.toHaveBeenCalled();
+    expect(runPackageManager).not.toHaveBeenCalled();
+  });
+
+  it('proceeds with the update when free disk space cannot be queried', async () => {
+    const runPackageManager = vi.fn(async () => undefined);
+    const application = createApplication({
+      detectInstallSource: async () => 'npm-global',
+      resolveLatestPackageVersion: async () => '1.2.4',
+      runPackageManager,
+      readAvailableDiskSpaceBytes: () => {
+        throw new Error('ENOTSUP');
+      },
+    });
+
+    const plan = await application.inspect();
+
+    await expect(application.apply(plan)).resolves.toMatchObject({ applied: true });
+    expect(runPackageManager).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'warns and prints a reinstall command when npm fails mid-install and removes the live binary',
+    async () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-npm-enospc-'));
+      try {
+        const packageDir = path.join(root, 'lib', 'node_modules', '@niwa-labs', 'ncode');
+        const binDir = path.join(root, 'bin');
+        mkdirSync(packageDir, { recursive: true });
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(path.join(packageDir, 'cli.js'), '');
+        writeFileSync(
+          path.join(packageDir, 'package.json'),
+          JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.6', bin: { ncode: 'cli.js' } }),
+        );
+        const binEntry = path.join(binDir, 'ncode');
+        symlinkSync('../lib/node_modules/@niwa-labs/ncode/cli.js', binEntry);
+
+        const application = new McodeUpdateApplication(
+          { currentVersion: '0.5.6', entryFile: binEntry, platform: 'darwin' },
+          {
+            resolveLatestPackageVersion: async () => '0.5.7',
+            readAvailableDiskSpaceBytes: () => NCODE_UPDATE_MIN_FREE_DISK_BYTES * 2,
+            runPackageManager: async () => {
+              // Simulate npm retiring the bin symlink before failing with ENOSPC.
+              rmSync(binEntry);
+              throw new Error('npm failed (exit 1): TAR_ENTRY_ERROR ENOSPC: no space left on device, write');
+            },
+          },
+        );
+
+        const plan = await application.inspect();
+        await expect(application.apply(plan)).rejects.toThrow(
+          new RegExp(
+            'ENOSPC: no space left on device.*' +
+              'Warning: npm failed mid-install and the previous NCode installation is no longer available on disk\\..*' +
+              'Free up disk space, then reinstall the previous version with:.*' +
+              'npm install --global @niwa-labs/ncode@0\\.5\\.6',
+            's',
+          ),
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('warns about partial overwrite when npm fails after changing the on-disk package manifest', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-npm-partial-'));
+    try {
+      const packageDir = path.join(root, 'lib', 'node_modules', '@niwa-labs', 'ncode');
+      mkdirSync(packageDir, { recursive: true });
+      const entryFile = path.join(packageDir, 'cli.js');
+      writeFileSync(entryFile, '');
+      writeFileSync(
+        path.join(packageDir, 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.6', bin: { ncode: 'cli.js' } }),
+      );
+
+      const application = new McodeUpdateApplication(
+        { currentVersion: '0.5.6', entryFile, platform: 'darwin' },
+        {
+          resolveLatestPackageVersion: async () => '0.5.7',
+          readAvailableDiskSpaceBytes: () => NCODE_UPDATE_MIN_FREE_DISK_BYTES * 2,
+          runPackageManager: async () => {
+            writeFileSync(
+              path.join(packageDir, 'package.json'),
+              JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.7', bin: { ncode: 'cli.js' } }),
+            );
+            throw new Error('npm failed (exit 1): postinstall script failed');
+          },
+        },
+      );
+
+      const plan = await application.inspect();
+      await expect(application.apply(plan)).rejects.toThrow(
+        new RegExp(
+          'postinstall script failed.*' +
+            'left NCode in a partially updated state \\(found 0\\.5\\.7 on disk instead of 0\\.5\\.6\\)\\..*' +
+            'Reinstall the previous version with:.*' +
+            'npm install --global @niwa-labs/ncode@0\\.5\\.6',
+          's',
+        ),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rethrows the original package-manager error unchanged when the existing installation stays intact', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'ncode-npm-intact-'));
+    try {
+      const packageDir = path.join(root, 'lib', 'node_modules', '@niwa-labs', 'ncode');
+      mkdirSync(packageDir, { recursive: true });
+      const entryFile = path.join(packageDir, 'cli.js');
+      writeFileSync(entryFile, '');
+      writeFileSync(
+        path.join(packageDir, 'package.json'),
+        JSON.stringify({ name: '@niwa-labs/ncode', version: '0.5.6', bin: { ncode: 'cli.js' } }),
+      );
+
+      const networkError = new Error('npm failed (exit 1): ETIMEDOUT registry unreachable');
+      const application = new McodeUpdateApplication(
+        { currentVersion: '0.5.6', entryFile, platform: 'darwin' },
+        {
+          resolveLatestPackageVersion: async () => '0.5.7',
+          readAvailableDiskSpaceBytes: () => NCODE_UPDATE_MIN_FREE_DISK_BYTES * 2,
+          runPackageManager: async () => {
+            throw networkError;
+          },
+        },
+      );
+
+      const plan = await application.inspect();
+      await expect(application.apply(plan)).rejects.toBe(networkError);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

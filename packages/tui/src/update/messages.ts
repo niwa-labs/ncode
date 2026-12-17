@@ -96,3 +96,39 @@ export function mcodePrefixNotStagedMessage(
 ): string {
   return `NCode ${version} was not staged; the active installation is unchanged: ${reason}`;
 }
+
+export function mcodeUpdateInsufficientDiskSpaceMessage(
+  availableBytes: number,
+  requiredBytes: number,
+  targetPath: string,
+): string {
+  return (
+    'Not enough free disk space to update NCode ' +
+    `(${formatDiskSpaceMb(availableBytes)} available at ${targetPath}; ` +
+    `at least ${formatDiskSpaceMb(requiredBytes)} required). ` +
+    'The existing installation was not modified. Free up disk space and retry.'
+  );
+}
+
+export function mcodeGlobalUpdateCorruptedInstallMessage(options: {
+  readonly packageManager: string;
+  readonly reason: string;
+  readonly previousVersion: string;
+  readonly observedVersion?: string;
+  readonly restoreCommand: string;
+}): string {
+  const stateWarning = options.observedVersion
+    ? `Warning: ${options.packageManager} failed mid-install and left NCode in a partially updated state ` +
+      `(found ${options.observedVersion} on disk instead of ${options.previousVersion}).`
+    : `Warning: ${options.packageManager} failed mid-install and the previous NCode installation is no longer available on disk.`;
+  const isDiskFull = /\bENOSPC\b|no space left on device/iu.test(options.reason);
+  const recoveryHint = isDiskFull
+    ? 'Free up disk space, then reinstall the previous version with:'
+    : 'Reinstall the previous version with:';
+  return `${options.reason}\n\n${stateWarning}\n${recoveryHint}\n  ${options.restoreCommand}`;
+}
+
+function formatDiskSpaceMb(bytes: number): string {
+  if (bytes > 0 && bytes < 1024 * 1024) return '<1 MB';
+  return `${String(Math.max(0, Math.floor(bytes / (1024 * 1024))))} MB`;
+}

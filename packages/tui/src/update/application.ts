@@ -1,4 +1,7 @@
 
+import { existsSync, statfsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   buildMcodePackageManagerCommand,
   bindMcodeNpmCommandToRuntime,
@@ -26,6 +29,7 @@ import { stableProcessNodeExecutable } from './homebrew-node-path.js';
 import { compareMcodeVersions } from './release.js';
 import { reportMcodeUpdatePhase } from './progress.js';
 import {
+  mcodeGlobalUpdateCorruptedInstallMessage,
   mcodePrefixNonPrefixPlanMessage,
   mcodePrefixNotStagedMessage,
   mcodePrefixOwnershipMissingMessage,
@@ -33,6 +37,7 @@ import {
   mcodePrefixPendingCleanupMessage,
   mcodePrefixVersionedInstalledMessage,
   mcodePrefixStagedVersionMismatchMessage,
+  mcodeUpdateInsufficientDiskSpaceMessage,
 } from './messages.js';
 import {
   countMcodePrefixUpdateBlockers,
@@ -49,6 +54,8 @@ import {
   prepareMcodeVersionedPrefixStaging,
   type McodeVersionedPrefixActivation,
 } from './versioned-prefix.js';
+
+export const NCODE_UPDATE_MIN_FREE_DISK_BYTES = 200 * 1024 * 1024;
 
 interface McodePackageManagerVersionPlan {
   readonly source: McodePackageManagerInstallSource;
@@ -105,6 +112,7 @@ export interface McodeUpdateApplicationDependencies {
     options?: McodePackageManagerRunOptions,
   ) => Promise<void>;
   readonly readInstalledPackageVersion: () => string | undefined;
+  readonly readAvailableDiskSpaceBytes: (targetPath: string) => number | undefined;
   readonly readPrefixPackageMetadata: (
     prefix: string,
     packageName: McodeNpmPackageName,
@@ -200,6 +208,8 @@ export class McodeUpdateApplication {
       readInstalledPackageVersion:
         dependencies.readInstalledPackageVersion ??
         (() => resolveInstalledMcodePackageVersion(this.entryFile)),
+      readAvailableDiskSpaceBytes:
+        dependencies.readAvailableDiskSpaceBytes ?? readAvailableDiskSpaceBytes,
       readPrefixPackageMetadata:
         dependencies.readPrefixPackageMetadata ??
         ((prefix, packageName) => readMcodePrefixPackageMetadata(prefix, packageName, platform)),
@@ -313,8 +323,14 @@ export class McodeUpdateApplication {
       return this.applyNpmPrefixUpdate(plan, options);
     }
 
+    this.assertSufficientDiskSpace(plan);
+    const versionBeforeUpdate = this.safeReadInstalledPackageVersion();
     reportMcodeUpdatePhase(options, 'installing', false);
-    await this.dependencies.runPackageManager(plan.command, options);
+    try {
+      await this.dependencies.runPackageManager(plan.command, options);
+    } catch (error) {
+      throw this.enrichGlobalPackageManagerFailure(plan, versionBeforeUpdate, error);
+    }
     const installedVersion = this.dependencies.readInstalledPackageVersion();
     if (installedVersion !== plan.latestVersion) {
       throw new Error(
@@ -361,6 +377,7 @@ export class McodeUpdateApplication {
               }),
       };
     }
+    this.assertSufficientDiskSpace(plan);
     const releaseLock = this.dependencies.acquirePrefixUpdateLock(prefixInstall.prefix);
     let stagingPrefix: string | undefined;
     try {
@@ -423,6 +440,110 @@ export class McodeUpdateApplication {
     } finally {
       releaseLock();
     }
+  }
+
+  private assertSufficientDiskSpace(
+    plan: Extract<McodeUpdatePlan, { kind: 'package-manager' }>,
+  ): void {
+    const targetPath =
+      plan.source === 'npm-prefix'
+        ? this.prefixInstall?.prefix
+        : (resolveMcodePackageRoot(this.entryFile) ??
+            (this.entryFile ? path.dirname(this.entryFile) : undefined));
+    const checkPath = targetPath ?? os.tmpdir();
+    let availableBytes: number | undefined;
+    try {
+      availableBytes = this.dependencies.readAvailableDiskSpaceBytes(checkPath);
+    } catch {
+      return;
+    }
+    if (
+      availableBytes !== undefined &&
+      Number.isFinite(availableBytes) &&
+      availableBytes < NCODE_UPDATE_MIN_FREE_DISK_BYTES
+    ) {
+      throw new Error(
+        mcodeUpdateInsufficientDiskSpaceMessage(
+          availableBytes,
+          NCODE_UPDATE_MIN_FREE_DISK_BYTES,
+          checkPath,
+        ),
+      );
+    }
+  }
+
+  private safeReadInstalledPackageVersion(): string | undefined {
+    try {
+      return this.dependencies.readInstalledPackageVersion();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private enrichGlobalPackageManagerFailure(
+    plan: Extract<McodeUpdatePlan, { kind: 'package-manager' }>,
+    versionBeforeUpdate: string | undefined,
+    error: unknown,
+  ): unknown {
+    if (!versionBeforeUpdate) return error;
+    const versionAfterFailure = this.safeReadInstalledPackageVersion();
+    if (versionAfterFailure === versionBeforeUpdate) return error;
+    let restoreCommand: string;
+    try {
+      restoreCommand = buildMcodePackageManagerCommand(
+        plan.source,
+        versionBeforeUpdate,
+        this.platform,
+        this.distribution,
+      ).display;
+    } catch {
+      restoreCommand = buildMcodePackageManagerCommand(
+        plan.source,
+        plan.packageTag,
+        this.platform,
+        this.distribution,
+      ).display;
+    }
+    return new Error(
+      mcodeGlobalUpdateCorruptedInstallMessage({
+        packageManager: packageManagerName(plan.source),
+        reason: errorMessage(error),
+        previousVersion: versionBeforeUpdate,
+        ...(versionAfterFailure ? { observedVersion: versionAfterFailure } : {}),
+        restoreCommand,
+      }),
+      { cause: error },
+    );
+  }
+}
+
+function readAvailableDiskSpaceBytes(targetPath: string): number | undefined {
+  const existingPath = findExistingAncestorPath(targetPath);
+  if (!existingPath) return undefined;
+  try {
+    const stats = statfsSync(existingPath);
+    if (
+      !Number.isFinite(stats.bavail) ||
+      !Number.isFinite(stats.bsize) ||
+      stats.bavail < 0 ||
+      stats.bsize <= 0
+    ) {
+      return undefined;
+    }
+    return stats.bavail * stats.bsize;
+  } catch {
+    return undefined;
+  }
+}
+
+function findExistingAncestorPath(targetPath: string): string | undefined {
+  if (!targetPath) return undefined;
+  let current = targetPath;
+  for (;;) {
+    if (existsSync(current)) return current;
+    const parent = path.dirname(current);
+    if (parent === current || (parent === '.' && current !== '.')) return undefined;
+    current = parent;
   }
 }
 
