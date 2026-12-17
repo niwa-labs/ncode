@@ -104,6 +104,32 @@ export const LocalEditToolDef = {
 } as const satisfies ToolDefinition;
 export type LocalEditToolInput = Static<typeof LocalEditToolDef.schema>;
 
+const LocalApplyPatchToolSchema = Type.Object(
+  {
+    input: Type.String({
+      description:
+        "Patch text starting with '*** Begin Patch' and ending with '*** End Patch'. " +
+        "Use '*** Add File: path' with '+' lines; '*** Update File: path' (optionally followed by '*** Move to: path') " +
+        "with '@@' or '@@ context' and space-prefixed context, '+' added, or '-' removed lines " +
+        "('*** End of File' anchors the last hunk to EOF); '*** Delete File: path' to delete. " +
+        'Paths are workspace-relative or absolute.',
+    }),
+  },
+  { additionalProperties: false },
+);
+
+export const LocalApplyPatchToolDef = {
+  name: 'apply_patch',
+  executionMode: 'sequential',
+  description:
+    'Create, update, delete, or move UTF-8 text files with one patch; prefer it over multiple `edit` calls when a change spans several files or separated regions.\n\n' +
+    '- Give every hunk enough surrounding context lines to match one place in the current file.\n' +
+    '- The entire patch is validated first (syntax, file existence, and hunk matching); a rejected patch changes nothing.\n' +
+    '- Once applying starts, operations run in order and are not rolled back on an I/O failure, so re-read affected files if needed.',
+  schema: LocalApplyPatchToolSchema,
+} as const satisfies ToolDefinition;
+export type LocalApplyPatchToolInput = Static<typeof LocalApplyPatchToolDef.schema>;
+
 // The unit is in the name: models read a bare `timeout` as milliseconds about
 // as often as seconds, since other agent harnesses use both. Unknown keys are
 // rejected, so a call still written with `timeout` fails validation and is

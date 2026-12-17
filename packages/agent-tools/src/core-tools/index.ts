@@ -17,12 +17,14 @@ export type {
 } from './ports.js';
 export {
   createBashToolSchema,
+  LocalApplyPatchToolDef,
   LocalBashToolDef,
   LocalEditToolDef,
   LocalGlobToolDef,
   LocalGrepToolDef,
   LocalReadToolDef,
   LocalWriteToolDef,
+  type LocalApplyPatchToolInput,
   type LocalBashToolInput,
   type LocalEditToolInput,
   type LocalGlobToolInput,
@@ -30,6 +32,16 @@ export {
   type LocalReadToolInput,
   type LocalWriteToolInput,
 } from './defs.js';
+export {
+  applyHunks,
+  parsePatch,
+  PatchParseError,
+  type ApplyHunksResult,
+  type HunkApplyFailure,
+  type PatchHunk,
+  type PatchOperation,
+} from './apply-patch-engine.js';
+export { CoreApplyPatchTool, type ApplyPatchHooks } from './apply-patch-tool.js';
 export { expandHomePath } from './paths.js';
 export { CoreReadTool, type CoreReadContext } from './read-tool.js';
 export { CoreEditTool, CoreWriteTool } from './write-edit-tools.js';

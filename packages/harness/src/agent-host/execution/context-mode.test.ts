@@ -74,6 +74,7 @@ function makeFullToolSuite(): RuntimeTool[] {
     makeTool('read'),
     makeTool('write'),
     makeTool('edit'),
+    makeTool('apply_patch'),
     makeTool('bash'),
     makeTool('grep'),
     makeTool('glob'),
@@ -369,6 +370,7 @@ describe('mini and core tool allowlists', () => {
       'expand_evidence',
       'run_code',
     ]);
+    expect(MINI_ALLOWED_TOOL_NAMES.has('apply_patch')).toBe(false);
     expect(MINI_ALLOWED_TOOL_NAMES.has('todowrite')).toBe(false);
     expect(MINI_ALLOWED_TOOL_NAMES.has('EnterPlanMode')).toBe(false);
     expect(MINI_ALLOWED_TOOL_NAMES.has('ExitPlanMode')).toBe(false);
@@ -388,6 +390,7 @@ describe('mini and core tool allowlists', () => {
       'read',
       'write',
       'edit',
+      'apply_patch',
       'bash',
       'grep',
       'glob',
@@ -409,6 +412,7 @@ describe('mini and core tool allowlists', () => {
       'read',
       'write',
       'edit',
+      'apply_patch',
       'bash',
       'grep',
       'glob',

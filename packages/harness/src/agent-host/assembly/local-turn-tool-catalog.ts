@@ -433,7 +433,7 @@ export function filterLocalTurnCapabilityInventory(input: {
       selector,
       profile,
     });
-  const nativeTools = filterCanonicalNativeToolCeiling(
+  const filteredNativeTools = filterCanonicalNativeToolCeiling(
     input.sources.nativeTools.filter((tool) => {
       if (tool.def.name === ADVISOR_TOOL_NAME && input.advisorBound === false) return false;
       if (!sessionPolicyAllows(input.builtinToolAllowlist, tool.def.name)) return false;
@@ -443,6 +443,16 @@ export function filterLocalTurnCapabilityInventory(input: {
     profile?.canonicalRole,
     profile?.trustedBuiltin === true,
   );
+  // `apply_patch` follows `edit`: omit it whenever `edit` was filtered out unless
+  // the agent or session policy explicitly requested `apply_patch`.
+  const hasEditTool = filteredNativeTools.some((tool) => tool.def.name === 'edit');
+  const explicitApplyPatch =
+    selectsToolExplicitly(profile?.configSelection, 'apply_patch') ||
+    input.builtinToolAllowlist?.has('apply_patch') === true;
+  const nativeTools =
+    hasEditTool || explicitApplyPatch
+      ? filteredNativeTools
+      : filteredNativeTools.filter((tool) => tool.def.name !== 'apply_patch');
   // Selected by name like every tool (`isAgentSelectorMcpToolName`), with no
   // role-specific MCP filter: explore / verifier get MCP tools on the same
   // terms as other Agents. Matrix tools (no `mcp__` prefix) are ordinary tools,

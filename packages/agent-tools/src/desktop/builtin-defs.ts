@@ -3,6 +3,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import type { ToolDefinition } from '@mavis/agent-core/tools';
 
 import {
+  LocalApplyPatchToolDef,
   LocalBashToolDef,
   LocalEditToolDef,
   LocalGlobToolDef,
@@ -28,6 +29,8 @@ import {
 export * from './builtin-browser-defs.js';
 
 export {
+  LocalApplyPatchToolDef,
+  type LocalApplyPatchToolInput,
   LocalBashToolDef,
   type LocalBashToolInput,
   LocalEditToolDef,
@@ -867,6 +870,7 @@ export const LOCAL_BASE_TOOL_DEFS = [
   LocalReadToolDef,
   LocalWriteToolDef,
   LocalEditToolDef,
+  LocalApplyPatchToolDef,
   LocalBashToolDef,
   LocalGrepToolDef,
   LocalGlobToolDef,

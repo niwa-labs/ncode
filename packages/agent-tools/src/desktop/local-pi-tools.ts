@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
+import { CoreApplyPatchTool } from '../core-tools/apply-patch-tool.js';
 import { CoreBashTool } from '../core-tools/bash-tool.js';
 import { CoreReadTool } from '../core-tools/read-tool.js';
 import { CoreEditTool, CoreWriteTool } from '../core-tools/write-edit-tools.js';
@@ -45,6 +46,8 @@ import {
   writeGuardRejectedResult,
 } from '../shared/file-read-ledger.js';
 import {
+  LocalApplyPatchToolDef,
+  type LocalApplyPatchToolInput,
   LocalBashToolDef,
   LocalEditToolDef,
   type LocalEditToolInput,
@@ -388,6 +391,32 @@ export class LocalEditTool implements ToolImpl<
       ...localCoreToolHost,
       fs,
     }).execute(ctx, input, signal);
+  }
+}
+
+@bindTool(LocalApplyPatchToolDef)
+export class LocalApplyPatchTool implements ToolImpl<
+  typeof LocalApplyPatchToolDef.schema,
+  LocalRuntimeToolContext
+> {
+  constructor(private readonly workspaceRoot: string) {}
+
+  async execute(
+    ctx: LocalRuntimeToolContext,
+    input: LocalApplyPatchToolInput,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
+    return new CoreApplyPatchTool<LocalRuntimeToolContext>(
+      this.workspaceRoot,
+      localCoreToolHost,
+      {
+        refreshFile: async (absolutePath) => {
+          if (await isRememberedVersionCurrent(ctx.sessionId, absolutePath)) {
+            await rememberCurrentFileVersion(ctx.sessionId, absolutePath);
+          }
+        },
+      },
+    ).execute(ctx, input, signal);
   }
 }
 

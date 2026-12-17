@@ -2,6 +2,7 @@ export const AGENT_BUILTIN_TOOL_IDS = [
   'read',
   'write',
   'edit',
+  'apply_patch',
   'bash',
   'task_query',
   'task_output',

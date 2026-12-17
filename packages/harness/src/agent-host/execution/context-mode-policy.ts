@@ -17,6 +17,7 @@ export const CORE_TOOL_NAMES = [
   'read',
   'write',
   'edit',
+  'apply_patch',
   'bash',
   'grep',
   'glob',

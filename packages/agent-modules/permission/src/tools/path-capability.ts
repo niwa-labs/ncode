@@ -636,7 +636,8 @@ function inferUnknownAction(toolName: string, field: string): PathCapabilityActi
 function extractApplyPatchPaths(patchText: string): PathCapabilityIntent[] {
   const intents: PathCapabilityIntent[] = [];
   const lines = patchText.split(/\r?\n/);
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
     if (line.startsWith('*** Add File: ')) {
       intents.push({ path: line.slice('*** Add File: '.length).trim(), action: 'write' });
     } else if (line.startsWith('*** Update File: ')) {

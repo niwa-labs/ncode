@@ -12,6 +12,7 @@ const READ_ONLY_CANONICAL_BLOCKED_TOOL_NAMES = new Set([
   'write',
   'ppt_preview',
   'edit',
+  'apply_patch',
   'website_deploy',
   'todowrite',
   'task',

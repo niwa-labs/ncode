@@ -20,6 +20,7 @@ import type { ToolOutputSpill } from '../truncation/spill.js';
 import { LocalAskUserTool } from '../ask-user/local-ask-user.js';
 import { LocalFeatureEnableTool } from '../ask-user/local-feature-enable.js';
 import {
+  LocalApplyPatchTool,
   LocalBashTool,
   LocalEditTool,
   LocalReadTool,
@@ -235,6 +236,7 @@ export function buildLocalToolRegistry(deps: LocalToolRegistryDeps): Map<string,
     toRuntimeTool(new LocalReadTool(deps.workspaceRoot)),
     toRuntimeTool(new LocalWriteTool(deps.workspaceRoot, deps.writeGuardCheckObserver)),
     toRuntimeTool(new LocalEditTool(deps.workspaceRoot)),
+    toRuntimeTool(new LocalApplyPatchTool(deps.workspaceRoot)),
     toRuntimeTool(
       new LocalBashTool(
         deps.workspaceRoot,

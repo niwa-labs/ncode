@@ -44,7 +44,7 @@ export const CORE_SYSTEM_PROMPT = [
   '',
   'Core workflow:',
   '- Inspect the codebase before editing: locate relevant files with `glob` and `grep`, read the surrounding code with `read`, and understand existing conventions, types, and tests.',
-  '- Use `edit` for targeted updates and `write` for new files; reserve `bash` for builds, tests, linters, git, and runtime checks.',
+  '- Use `apply_patch` for multi-file or multi-region changes, `edit` for single targeted replacements, and `write` for new files; reserve `bash` for builds, tests, linters, git, and runtime checks.',
   "- Keep changes minimal, idiomatic, and tightly scoped to the user's request (including their tests). Do not introduce unrelated refactors, dead code, or unrequested abstractions.",
   '- Add or update focused unit/regression tests covering new behavior, edge cases, and bug fixes whenever the repository has test infrastructure, matching existing test patterns.',
   '- Verify every non-trivial change by running targeted tests, typechecks, or linters and inspecting real output. Never claim tests pass without running them.',

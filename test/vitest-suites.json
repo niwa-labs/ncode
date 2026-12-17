@@ -62,6 +62,7 @@
       "packages/agent-modules/runaway-guard/test/guard.test.ts",
       "packages/agent-modules/system-reminder/test/split-static-reminder.test.ts",
       "packages/agent-modules/system-reminder/test/todo-snapshot-key.test.ts",
+      "packages/agent-tools/src/core-tools/apply-patch-tool.test.ts",
       "packages/agent-tools/src/desktop/browser-provider-input.test.ts",
       "packages/agent-tools/src/desktop/edit-diff-bounds.test.ts",
       "packages/agent-tools/src/desktop/local-pi-tool-contract.test.ts",
