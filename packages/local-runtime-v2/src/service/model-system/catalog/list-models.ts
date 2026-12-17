@@ -32,6 +32,8 @@ import {
   minimaxApiModels,
 } from './minimax-api.js';
 import {
+  filterSelectorEffortOptions,
+  isDeepSeekReasoningModel,
   normalizeModelThinkingEffort,
   normalizeModelThinkingEffortOptions,
   resolveDefaultThinkingEffort,
@@ -221,8 +223,11 @@ export function modelThinkingAcceptance(
   model: LocalModelConfig | undefined,
 ): ModelThinkingAcceptance | undefined {
   if (model?.thinking_config?.mode !== 'forced_on') return undefined;
-  const efforts = normalizeModelThinkingEffortOptions(model.thinking?.effortOptions);
   const defaultEffort = normalizeModelThinkingEffort(model.thinking?.defaultEffort);
+  const efforts = filterSelectorEffortOptions(
+    normalizeModelThinkingEffortOptions(model.thinking?.effortOptions),
+    { explicitThinkingMode: 'forced_on', ...(defaultEffort ? { defaultEffort } : {}) },
+  );
   return {
     forcedOn: true,
     ...(efforts === undefined ? {} : { efforts }),
@@ -297,7 +302,7 @@ export function buildModelEntry(input: BuildModelEntryInput): ModelProviderModel
     ...modelLimitFields(model),
     ...modelHintField(model),
     ...modelContextWindowOptionHintFields(input),
-    ...modelCapabilityFields(model, input.providerKind === 'minimax-managed'),
+    ...modelCapabilityFields(input),
     ...modelThinkingFields(input),
     ...modelStatusFields(input.status),
   };
@@ -372,16 +377,31 @@ function normalizeContextWindowOptions(
   return [...value];
 }
 
-function modelCapabilityFields(
-  model: LocalModelConfig,
-  managed: boolean,
-): Partial<ModelProviderModelEntry> {
+function selectorEffortOptionsForEntry(
+  input: BuildModelEntryInput,
+  explicitThinkingMode?: string,
+): string[] | undefined {
+  const rawEffortOptions = normalizeModelThinkingEffortOptions(input.model.thinking?.effortOptions);
+  const mode = explicitThinkingMode ?? normalizeModelThinkingConfig(input.model.thinking_config)?.mode;
+  return filterSelectorEffortOptions(rawEffortOptions, {
+    providerId: input.providerId,
+    modelId: input.modelId,
+    ...(input.model.reasoning !== undefined ? { reasoning: input.model.reasoning } : {}),
+    ...(mode ? { explicitThinkingMode: mode } : {}),
+    ...(input.model.thinking?.defaultEffort
+      ? { defaultEffort: input.model.thinking.defaultEffort }
+      : {}),
+  });
+}
+
+function modelCapabilityFields(input: BuildModelEntryInput): Partial<ModelProviderModelEntry> {
+  const { model } = input;
   const fields: Partial<ModelProviderModelEntry> = {};
   const configurationSource = model.configuration_source;
   if (configurationSource === 'manual' || configurationSource === 'discovered') {
     fields.configurationSource = configurationSource;
   }
-  Object.assign(fields, modelEffortFields(model, managed));
+  Object.assign(fields, modelEffortFields(input));
   if (model.modalities) {
     fields.modalities = {
       ...(model.modalities.input ? { input: [...model.modalities.input] } : {}),
@@ -391,12 +411,11 @@ function modelCapabilityFields(
   return fields;
 }
 
-function modelEffortFields(
-  model: LocalModelConfig,
-  managed: boolean,
-): Partial<ModelProviderModelEntry> {
+function modelEffortFields(input: BuildModelEntryInput): Partial<ModelProviderModelEntry> {
+  const { model } = input;
+  const managed = input.providerKind === 'minimax-managed';
   const fields: Partial<ModelProviderModelEntry> = {};
-  const effortOptions = normalizeModelThinkingEffortOptions(model.thinking?.effortOptions);
+  const effortOptions = selectorEffortOptionsForEntry(input);
   if (effortOptions) {
     fields.effortOptions = effortOptions;
     const defaultEffort = model.thinking?.defaultEffort?.trim();
@@ -421,9 +440,11 @@ function modelThinkingFields(input: BuildModelEntryInput): Partial<ModelProvider
     normalizeModelThinkingConfig(model.thinking_config),
     model.defaultVariant,
   );
-  const implicitThinking = configuredThinking ? undefined : implicitThinkingConfig(input);
+  const effortOptions = selectorEffortOptionsForEntry(input, configuredThinking?.mode);
+  const implicitThinking = configuredThinking
+    ? undefined
+    : implicitThinkingConfig(input, effortOptions);
   const thinkingConfig = configuredThinking ?? implicitThinking;
-  const effortOptions = normalizeModelThinkingEffortOptions(model.thinking?.effortOptions);
   const configuredDefaultEffort = model.thinking?.defaultEffort?.trim();
   const defaultEffort =
     implicitThinking?.mode === 'forced_on' &&
@@ -458,9 +479,12 @@ function withResolvedSwitchableDefault(
   return { ...config, default_value: variant === 'thinking' ? 'true' : 'false' };
 }
 
-function implicitThinkingConfig(input: BuildModelEntryInput): ModelThinkingConfigView | undefined {
+function implicitThinkingConfig(
+  input: BuildModelEntryInput,
+  selectorEffortOptions: readonly string[] | undefined,
+): ModelThinkingConfigView | undefined {
   if (input.providerSource !== 'custom_provider') return undefined;
-  if (normalizeModelThinkingEffortOptions(input.model.thinking?.effortOptions)) {
+  if (selectorEffortOptions) {
     // Effort is the only control surface; there is no separate binary switch.
     return { mode: 'forced_on' };
   }
@@ -471,6 +495,21 @@ function implicitThinkingConfig(input: BuildModelEntryInput): ModelThinkingConfi
   // cannot stand in for "the user chose this". Only `false` is a meaningful
   // opt-out — the model cannot think, so there is nothing to switch.
   if (input.model.reasoning === false) return undefined;
+  // DeepSeek reasoning models degrade severely without thinking; do not offer a
+  // synthetic "Thinking Off" switch for DeepSeek reasoning models in the picker.
+  if (
+    input.model.reasoning === true &&
+    isDeepSeekReasoningModel({
+      providerId: input.providerId,
+      modelId: input.modelId,
+      reasoning: true,
+      ...(input.model.thinking?.defaultEffort
+        ? { defaultEffort: input.model.thinking.defaultEffort }
+        : {}),
+    })
+  ) {
+    return { mode: 'forced_on' };
+  }
   // The synthesized default mirrors the level the resolver would have sent for
   // the same config, so exposing the switch adds control without changing the
   // effective thinking behaviour of any existing model.

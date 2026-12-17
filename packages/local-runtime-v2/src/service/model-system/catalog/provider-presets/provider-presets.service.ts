@@ -3,7 +3,10 @@ import { getRuntimeRegion, isBackgroundNetworkDisabled } from '@mavis/config';
 import type { ByokProviderPresetView, UserModelInputView } from '../../contracts.js';
 import { normalizeProviderBaseUrl } from '../../connectivity/provider-request.js';
 import type { ModelProviderApi } from '../../identity.js';
-import { isGeminiRejectedEffort } from '../../resolution/model-ref.js';
+import {
+  filterSelectorEffortOptions,
+  isGeminiRejectedEffort,
+} from '../../resolution/model-ref.js';
 import {
   fetchModelsDevCatalog,
   fetchPinnedProviderIdsConfig,
@@ -180,7 +183,7 @@ function parseProvider(
   const transport = resolveTransport(providerId, value);
   if (!transport) return undefined;
   const models = Object.entries(value.models)
-    .map(([modelId, model]) => parseModel(modelId, model, transport.apiFormat))
+    .map(([modelId, model]) => parseModel(providerId, modelId, model, transport.apiFormat))
     .filter((model): model is UserModelInputView => model !== undefined)
     .sort((left, right) =>
       (left.displayName ?? left.modelId).localeCompare(right.displayName ?? right.modelId),
@@ -258,6 +261,7 @@ function isUnsupportedGeminiRealtimeModel(modelId: string, apiFormat: ModelProvi
 }
 
 function parseModel(
+  providerId: string,
   modelId: string,
   value: unknown,
   apiFormat: ModelProviderApi,
@@ -274,7 +278,7 @@ function parseModel(
     modelId,
     displayName: stringValue(value.name) ?? modelId,
     ...parseModelCapabilities(value),
-    ...parseModelEffortOptions(value, apiFormat),
+    ...parseModelEffortOptions(value, apiFormat, providerId, modelId),
     ...parseModelModalities(value),
     ...parseModelLimit(value),
   };
@@ -302,11 +306,15 @@ function parseModelCapabilities(value: Record<string, unknown>): Partial<UserMod
 function parseModelEffortOptions(
   value: Record<string, unknown>,
   apiFormat: ModelProviderApi,
+  providerId: string,
+  modelId: string,
 ): Partial<UserModelInputView> {
   if (!Array.isArray(value.reasoning_options)) return {};
+  const reasoning =
+    value.reasoning === false ? false : value.reasoning === true ? true : undefined;
   for (const option of value.reasoning_options) {
     if (!isRecord(option) || option.type !== 'effort' || !Array.isArray(option.values)) continue;
-    const effortOptions = [
+    const rawOptions = [
       ...new Set(
         option.values
           .filter((candidate): candidate is string => typeof candidate === 'string')
@@ -314,7 +322,12 @@ function parseModelEffortOptions(
           .filter((candidate) => candidate && !isGeminiRejectedEffort(apiFormat, candidate)),
       ),
     ];
-    if (effortOptions.length > 0) return { effortOptions };
+    const effortOptions = filterSelectorEffortOptions(rawOptions, {
+      providerId,
+      modelId,
+      ...(reasoning !== undefined ? { reasoning } : {}),
+    });
+    if (effortOptions && effortOptions.length > 0) return { effortOptions };
   }
   return {};
 }

@@ -1271,4 +1271,38 @@ describe('Provider Preset ordering', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('strips off and none reasoning effort options from DeepSeek presets while keeping non-DeepSeek options intact', async () => {
+    const presets = await parsePresetsForTest({
+      deepseek: {
+        name: 'DeepSeek',
+        npm: '@ai-sdk/openai-compatible',
+        api: 'https://api.deepseek.com/v1',
+        models: {
+          'deepseek-v4-flash': {
+            name: 'DeepSeek V4 Flash',
+            tool_call: true,
+            reasoning: true,
+            reasoning_options: [{ type: 'effort', values: ['off', 'none', 'low', 'high'] }],
+          },
+        },
+      },
+      openai: {
+        name: 'OpenAI',
+        npm: '@ai-sdk/openai',
+        models: {
+          'gpt-5.4': {
+            name: 'GPT-5.4',
+            tool_call: true,
+            reasoning: true,
+            reasoning_options: [{ type: 'effort', values: ['none', 'low', 'high'] }],
+          },
+        },
+      },
+    });
+    const deepseek = presets.find((p) => p.providerId === 'deepseek');
+    const openai = presets.find((p) => p.providerId === 'openai');
+    expect(deepseek?.models[0]?.effortOptions).toEqual(['low', 'high']);
+    expect(openai?.models[0]?.effortOptions).toEqual(['none', 'low', 'high']);
+  });
 });

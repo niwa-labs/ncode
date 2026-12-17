@@ -51,6 +51,75 @@ export function isGeminiRejectedEffort(api: string | undefined, effort: string):
     api === 'google-generative-ai' && effort.trim().toLowerCase() === GEMINI_CATALOG_OMITTED_EFFORT
   );
 }
+
+/**
+ * Returns true for DeepSeek provider routes (`deepseek`, `custom_provider:deepseek*`)
+ * or DeepSeek model IDs served via any aggregator/managed route (e.g. `minimax/DeepSeek-Flash`).
+ */
+export function isDeepSeekModelRoute(
+  providerId: string | undefined,
+  modelId: string | undefined,
+): boolean {
+  const normalizedProvider = providerId
+    ?.trim()
+    .toLowerCase()
+    .replace(new RegExp(`^${CUSTOM_PROVIDER_ID_PREFIX}`), '');
+  if (
+    normalizedProvider &&
+    (normalizedProvider === 'deepseek' ||
+      normalizedProvider.startsWith('deepseek-') ||
+      normalizedProvider.startsWith('deepseek_'))
+  ) {
+    return true;
+  }
+  const normalizedModel = modelId?.trim().toLowerCase();
+  return normalizedModel !== undefined && normalizedModel.includes('deepseek');
+}
+
+export interface SelectorEffortFilterInput {
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly reasoning?: boolean;
+  /** Explicit catalog `thinking_config.mode` (not synthesized implicit custom-provider defaults). */
+  readonly explicitThinkingMode?: string;
+  readonly defaultEffort?: string;
+}
+
+/**
+ * DeepSeek reasoning models give significantly degraded results when thinking is disabled,
+ * matching upstream DeepSeek Harness behavior that hides `off`/`none` from selectors unless
+ * the model itself declares `off`/`none` as its default or disables reasoning (`reasoning: false`).
+ */
+export function isDeepSeekReasoningModel(input: SelectorEffortFilterInput): boolean {
+  if (!isDeepSeekModelRoute(input.providerId, input.modelId)) return false;
+  if (input.reasoning === false || input.explicitThinkingMode === 'forced_off') return false;
+  if (isThinkingEffortDisabled(input.defaultEffort)) return false;
+  return true;
+}
+
+/**
+ * Filters `off`/`none` out of selector-facing `effortOptions` for:
+ * - DeepSeek reasoning routes/models (unless `defaultEffort` is itself `off`/`none`), and
+ * - models whose explicit `thinking_config.mode` is `'forced_on'`.
+ *
+ * Raw catalog config and existing saved sessions remain intact so runtime resolution
+ * never crashes on legacy selections.
+ */
+export function filterSelectorEffortOptions(
+  effortOptions: readonly string[] | undefined,
+  input: SelectorEffortFilterInput,
+): string[] | undefined {
+  if (!effortOptions || effortOptions.length === 0) return undefined;
+  const shouldHideDisabled =
+    input.explicitThinkingMode === 'forced_on' || isDeepSeekReasoningModel(input);
+  if (!shouldHideDisabled) return [...effortOptions];
+  const defaultLower = normalizeModelThinkingEffort(input.defaultEffort)?.toLowerCase();
+  const filtered = effortOptions.filter((option) => {
+    if (!isThinkingEffortDisabled(option)) return true;
+    return defaultLower !== undefined && option.trim().toLowerCase() === defaultLower;
+  });
+  return filtered.length > 0 ? filtered : undefined;
+}
 export const MINIMAX_M3_MODEL_ID = 'MiniMax-M3';
 
 const SELECTED_THINKING_EFFORT_CAPABILITY = 'selected_thinking_effort';

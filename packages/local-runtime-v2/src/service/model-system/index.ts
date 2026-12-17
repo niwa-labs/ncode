@@ -113,7 +113,11 @@ export {
 } from '../../infra/config/model-catalog.js';
 export {
   capabilitiesFromModelConfig,
+  filterSelectorEffortOptions,
+  isDeepSeekModelRoute,
+  isDeepSeekReasoningModel,
   isGeminiRejectedEffort,
+  type SelectorEffortFilterInput,
   isMiniMaxM3ModelId,
   isMiniMaxM3ThinkingMode,
   MINIMAX_M3_MODEL_ID,

@@ -585,3 +585,114 @@ describe('TUI BYOK think toggle across persisted model shapes', () => {
     expect(thinkingConfigFor('preset-without-reasoning')).toBeUndefined();
   });
 });
+
+describe('DeepSeek and forced_on disabled-effort suppression in selectors', () => {
+  it('hides off/none from DeepSeek reasoning model effortOptions across managed and BYOK routes', () => {
+    const managedFlash = buildModelEntry({
+      providerId: 'minimax',
+      modelId: 'DeepSeek-Flash',
+      model: {
+        name: 'DeepSeek-Flash',
+        reasoning: true,
+        thinking: {
+          effortOptions: ['off', 'low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'high',
+        },
+        thinking_config: { mode: 'forced_on' },
+      },
+      selected: false,
+      providerSource: 'provider',
+      providerKind: 'minimax-managed',
+      providerName: 'MiniMax',
+    });
+    expect(managedFlash.effortOptions).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(managedFlash.defaultEffort).toBe('high');
+
+    const byokDeepSeek = buildModelEntry({
+      providerId: 'custom_provider:deepseek',
+      modelId: 'deepseek-v4.1-flash',
+      model: {
+        name: 'DeepSeek V4.1 Flash',
+        reasoning: true,
+        thinking: { effortOptions: ['none', 'off', 'low', 'medium', 'high'] },
+      },
+      selected: false,
+      providerSource: 'custom_provider',
+      providerKind: 'custom',
+      providerName: 'DeepSeek',
+      implicitCustomProviderThinking: true,
+    });
+    expect(byokDeepSeek.effortOptions).toEqual(['low', 'medium', 'high']);
+    expect(byokDeepSeek.defaultEffort).toBe('medium');
+    expect(byokDeepSeek.thinkingConfig).toEqual({ mode: 'forced_on' });
+  });
+
+  it('prevents synthetic Thinking Off switch on DeepSeek reasoning models while leaving non-reasoning deepseek-chat untouched', () => {
+    const reasoner = buildModelEntry({
+      providerId: 'custom_provider:deepseek',
+      modelId: 'deepseek-reasoner',
+      model: { name: 'DeepSeek Reasoner', reasoning: true },
+      selected: false,
+      providerSource: 'custom_provider',
+      providerKind: 'custom',
+      providerName: 'DeepSeek',
+      implicitCustomProviderThinking: true,
+    });
+    expect(reasoner.thinkingConfig).toEqual({ mode: 'forced_on' });
+    expect(reasoner.variant).toBe('thinking');
+
+    const chat = buildModelEntry({
+      providerId: 'custom_provider:deepseek',
+      modelId: 'deepseek-chat',
+      model: { name: 'DeepSeek Chat', reasoning: false },
+      selected: false,
+      providerSource: 'custom_provider',
+      providerKind: 'custom',
+      providerName: 'DeepSeek',
+      implicitCustomProviderThinking: true,
+    });
+    expect(chat.thinkingConfig).toBeUndefined();
+  });
+
+  it('preserves off/none when explicitly declared as the model defaultEffort and filters off/none for explicit forced_on models', () => {
+    const explicitOffDefault = buildModelEntry({
+      providerId: 'custom_provider:deepseek',
+      modelId: 'deepseek-custom',
+      model: {
+        reasoning: true,
+        thinking: { effortOptions: ['off', 'high'], defaultEffort: 'off' },
+      },
+      selected: false,
+      providerSource: 'custom_provider',
+      providerKind: 'custom',
+      providerName: 'DeepSeek',
+    });
+    expect(explicitOffDefault.effortOptions).toEqual(['off', 'high']);
+    expect(explicitOffDefault.defaultEffort).toBe('off');
+
+    const forcedOnModel = buildModelEntry({
+      providerId: 'custom_provider:openai',
+      modelId: 'gpt-6.3-astra',
+      model: {
+        reasoning: true,
+        thinking: { effortOptions: ['none', 'low', 'medium', 'high', 'max'] },
+        thinking_config: { mode: 'forced_on' },
+      },
+      selected: false,
+      providerSource: 'custom_provider',
+      providerKind: 'custom',
+      providerName: 'OpenAI',
+    });
+    expect(forcedOnModel.effortOptions).toEqual(['low', 'medium', 'high', 'max']);
+    expect(
+      modelThinkingAcceptance({
+        reasoning: true,
+        thinking: { effortOptions: ['none', 'off', 'low', 'high'] },
+        thinking_config: { mode: 'forced_on' },
+      }),
+    ).toEqual({
+      forcedOn: true,
+      efforts: ['low', 'high'],
+    });
+  });
+});
