@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  CORE_SESSION_PURPOSE,
+  MINI_SESSION_PURPOSE,
+} from "@mavis/shared/mcode-context-mode";
 import { DatabaseClient } from "../../infra/db/client.js";
 import { initializeDatabase } from "../../infra/db/initialize.js";
 import {
@@ -293,5 +297,52 @@ describe("channel session title review", () => {
       }),
     ).resolves.toBe(true);
     expect(review).toHaveBeenCalledWith("Channel title", 205);
+  });
+});
+
+describe("session promptMode mutation", () => {
+  it("switches root conversation promptMode between full, core, and mini in SQLite without touching non-mode purposes", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "session-prompt-mode-"));
+    cleanup.push(() => rm(dataDir, { recursive: true, force: true }));
+    const database = new DatabaseClient({ dataDir });
+    cleanup.push(() => database.close());
+    await initializeDatabase({ database, dataDir });
+    const sessions = createSessionRepository({
+      db: database.db,
+      nowMs: () => 10,
+    });
+    const rootSession: SessionRecord = {
+      ...session,
+      sessionId: "prompt-mode-root",
+      purpose: undefined,
+    };
+    const customPurposeSession: SessionRecord = {
+      ...session,
+      sessionId: "prompt-mode-custom",
+      purpose: "custom-owner:tag",
+    };
+    await sessions.create(rootSession);
+    await sessions.create(customPurposeSession);
+    const { policy } = fixture();
+    const records = new SessionRecordService({
+      sessions,
+      metadata: sessions,
+      agents: { getDefaults: async () => undefined },
+      runLocation: { resolve: async () => undefined },
+      titlePolicy: policy,
+      facts: { handle: vi.fn() },
+    });
+
+    await records.mutateSession(rootSession.sessionId, { promptMode: "core" });
+    expect((await sessions.get(rootSession.sessionId))?.purpose).toBe(CORE_SESSION_PURPOSE);
+
+    await records.mutateSession(rootSession.sessionId, { promptMode: "mini" });
+    expect((await sessions.get(rootSession.sessionId))?.purpose).toBe(MINI_SESSION_PURPOSE);
+
+    await records.mutateSession(rootSession.sessionId, { promptMode: "full" });
+    expect((await sessions.get(rootSession.sessionId))?.purpose).toBeUndefined();
+
+    await records.mutateSession(customPurposeSession.sessionId, { promptMode: "core" });
+    expect((await sessions.get(customPurposeSession.sessionId))?.purpose).toBe("custom-owner:tag");
   });
 });

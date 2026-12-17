@@ -62,7 +62,7 @@ These five built-in modes require a MiniMax subscription. For any provider, defi
 
 ### Keep context across turns
 
-**KV-cache protection.** Before a switch breaks the prompt cache, `/model` and `/mode` ask for confirmation. With `/mode`, you can start fresh or switch in place. Deterministic serialization keeps the prefix stable, and subagents launched with `fork: true` inherit the exact prefix to reuse a warm cache.
+**KV-cache protection.** Before a switch breaks the prompt cache, `/model` and `/mode` ask for confirmation. Deterministic serialization keeps the prefix stable, and subagents launched with `fork: true` inherit the exact prefix to reuse a warm cache.
 
 **Long sessions.** Open `/context` to inspect usage across four tabs. Background compaction keeps the first and most recent user instructions verbatim ahead of the summary. The full transcript stays on disk, with progressive recovery if context overflows.
 

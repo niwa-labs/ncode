@@ -79,6 +79,19 @@ describe("TuiRuntimeAdapter process-local facades", () => {
     expect(setSessionPtcMode).toHaveBeenCalledWith("fast-session", true);
   });
 
+  it("updates both adapter default and active Session promptMode via setContextMode", async () => {
+    const updateSession = vi.fn(async () => ({ session: { sessionId: "sess-1" } }));
+    const adapter = new TuiRuntimeAdapter({ updateSession } as never);
+
+    await adapter.setContextMode("core", "sess-1");
+    expect(adapter.getContextMode()).toBe("core");
+    expect(updateSession).toHaveBeenCalledWith({ id: "sess-1", promptMode: "core" });
+
+    await adapter.setContextMode("full");
+    expect(adapter.getContextMode()).toBe("full");
+    expect(updateSession).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves the persisted mode when reopening Sessions regardless of launch mode", async () => {
     const reopenedLightweight = new TuiRuntimeAdapter({
       getSession: vi.fn(async () => ({

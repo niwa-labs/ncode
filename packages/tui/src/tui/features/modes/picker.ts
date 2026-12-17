@@ -10,29 +10,20 @@ import {
   renderQuestionnaireFrame,
 } from '../interaction/decision-frame.js';
 
-export type ModeApplyTarget = 'current' | 'new-session';
-
 export interface TuiModePickerOptions {
   readonly modes: readonly TaskModeDefinition[];
   readonly activeModeId?: string;
-  /** True when the active session already has user/assistant turns. */
+  /** True when switching requires an explicit cache-reset confirmation step. */
   readonly hasConversationTurns: boolean;
-  /** Optional summary of what breaks KV cache if applied to the current session. */
-  readonly describeCacheImpact?: (mode: TaskModeDefinition) => string | undefined;
-  /** Pre-open directly into the 2-choice mid-session confirmation step for this mode. */
+  /** Pre-open directly into the mid-session confirmation step for this mode. */
   readonly initialConfirmMode?: TaskModeDefinition;
   readonly minimaxSubscribed: boolean;
-  readonly onApply: (mode: TaskModeDefinition, target: ModeApplyTarget) => void;
+  readonly onApply: (mode: TaskModeDefinition) => void;
   readonly onClose: () => void;
 }
 
-const CONFIRM_ACTIONS: readonly {
-  readonly target: ModeApplyTarget;
-  readonly label: string;
-}[] = [
-  { target: 'new-session', label: 'Start fresh session with this mode (recommended)' },
-  { target: 'current', label: 'Apply to current session (model & advisor only)' },
-];
+type ConfirmChoice = 'confirm' | 'cancel';
+const CONFIRM_CHOICES: readonly ConfirmChoice[] = ['confirm', 'cancel'];
 
 const ROW_PREFIX_WIDTH = 4; // '› ' (2) + '● ' (2)
 const DETAIL_INDENT = '    ';
@@ -67,18 +58,22 @@ export class TuiModePicker implements Component {
     if (this.confirmingMode) {
       if (keybindings.matches(data, 'tui.select.up')) {
         this.confirmIndex =
-          this.confirmIndex === 0 ? CONFIRM_ACTIONS.length - 1 : this.confirmIndex - 1;
+          this.confirmIndex === 0 ? CONFIRM_CHOICES.length - 1 : this.confirmIndex - 1;
         return;
       }
       if (keybindings.matches(data, 'tui.select.down')) {
-        this.confirmIndex = (this.confirmIndex + 1) % CONFIRM_ACTIONS.length;
+        this.confirmIndex = (this.confirmIndex + 1) % CONFIRM_CHOICES.length;
         return;
       }
       if (keybindings.matches(data, 'tui.select.confirm')) {
-        const chosen = CONFIRM_ACTIONS[this.confirmIndex];
+        const chosen = CONFIRM_CHOICES[this.confirmIndex];
         const mode = this.confirmingMode;
         this.confirmingMode = undefined;
-        if (chosen) this.options.onApply(mode, chosen.target);
+        if (chosen === 'confirm') {
+          this.options.onApply(mode);
+        } else {
+          this.options.onClose();
+        }
         return;
       }
       if (keybindings.matches(data, 'tui.select.cancel')) {
@@ -115,7 +110,7 @@ export class TuiModePicker implements Component {
         this.confirmIndex = 0;
         return;
       }
-      this.options.onApply(mode, 'current');
+      this.options.onApply(mode);
     }
   }
 
@@ -205,49 +200,31 @@ export class TuiModePicker implements Component {
     safeWidth: number,
     contentWidth: number,
   ): string[] {
-    const impact = this.options.describeCacheImpact?.(mode);
-    const warningLines = [
-      chalk.bold.hex(colors.warning)(
-        truncateToWidth(
-          '⚠ Applying mid-session resets KV prompt cache on the next turn.',
-          contentWidth,
-        ),
+    const modeLabel = sanitizeTerminalText(mode.label);
+    const warningLine = chalk.bold.hex(colors.warning)(
+      truncateToWidth(
+        `⚠ Switching to ${modeLabel} resets the prompt cache on the next turn.`,
+        contentWidth,
       ),
-      ...(impact
-        ? [
-            chalk.hex(colors.muted)(
-              truncateToWidth(`Changes: ${sanitizeTerminalText(impact)}`, contentWidth),
-            ),
-          ]
-        : []),
-    ];
+    );
     const background = chalk.bgHex(colors.userMessageBg);
-    const actionRows = CONFIRM_ACTIONS.flatMap((action, index) => {
+    const actionRows = CONFIRM_CHOICES.map((choice, index) => {
       const focused = index === this.confirmIndex;
       const pointer = focused ? chalk.bold.hex(colors.signal)('› ') : '  ';
-      const label = focused
-        ? chalk.bold.hex(colors.signal)(action.label)
-        : chalk.hex(colors.text)(action.label);
-      const detail =
-        action.target === 'new-session'
-          ? `Full mode: ${formatModeSpec(mode)} on a clean prefix`
-          : `Keeps current chat history; prompt tier (${mode.prompt}) & PTC (${mode.ptc ? 'on' : 'off'}) wait for next new session`;
-      const primaryLine = `${pointer}${truncateToWidth(label, Math.max(1, contentWidth - 2))}`;
-      const detailLine = `    ${chalk.hex(colors.muted)(truncateToWidth(detail, Math.max(1, contentWidth - 4)))}`;
-      return focused
-        ? [
-            applyBackgroundToLine(primaryLine, contentWidth, background),
-            applyBackgroundToLine(detailLine, contentWidth, background),
-          ]
-        : [primaryLine, detailLine];
+      const text = choice === 'confirm' ? `Yes, switch to ${modeLabel}` : 'No, keep current';
+      const label = focused ? chalk.bold.hex(colors.signal)(text) : chalk.hex(colors.text)(text);
+      const line = `${pointer}${truncateToWidth(label, Math.max(1, contentWidth - 2))}`;
+      return focused ? applyBackgroundToLine(line, contentWidth, background) : line;
     });
 
     return renderQuestionnaireFrame(
       {
         title: `Switch mode → ${sanitizeTerminalText(mode.id)}`,
-        meta: sanitizeTerminalText(mode.label),
-        body: [...warningLines, '', ...actionRows],
-        footer: '↑↓ choose · enter confirm · esc back',
+        meta: modeLabel,
+        body: [warningLine, '', ...actionRows],
+        footer: this.options.initialConfirmMode
+          ? '↑↓ choose · enter confirm · esc cancel'
+          : '↑↓ choose · enter confirm · esc back',
       },
       safeWidth,
       'warning',

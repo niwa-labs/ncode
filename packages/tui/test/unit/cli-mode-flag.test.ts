@@ -44,7 +44,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
         expected: {
           mode: 'default',
           model: 'minimax/DeepSeek-Flash',
-          effort: 'high',
+          effort: 'xhigh',
           contextLimit: 1_000_000,
           advisor: 'minimax/MiniMax-M4',
           ptc: false,
@@ -57,7 +57,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
         expected: {
           mode: 'build',
           model: 'minimax/DeepSeek-Flash',
-          effort: 'high',
+          effort: 'xhigh',
           contextLimit: 1_000_000,
           advisor: 'minimax/MiniMax-M4',
           ptc: false,
@@ -133,7 +133,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       mode: 'build',
       contextMode: 'core',
       model: 'minimax/DeepSeek-Flash',
-      effort: 'high',
+      effort: 'xhigh',
       advisor: 'off',
       ptc: true,
     });
@@ -180,7 +180,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
     expect(resolved.mode).toBe('build');
     expect(resolved.contextMode).toBe('core');
     expect(resolved.model).toBe('minimax/DeepSeek-Flash');
-    expect(resolved.effort).toBe('high');
+    expect(resolved.effort).toBe('xhigh');
     expect(resolved.contextLimit).toBe(1_000_000);
     expect(resolved.advisor).toEqual({
       enabled: true,
@@ -247,7 +247,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       mode: 'build',
       prompt: 'core',
       defaultModel: 'minimax/DeepSeek-Flash',
-      defaultEffort: 'high',
+      defaultEffort: 'xhigh',
       defaultContextLimit: 1_000_000,
     });
 
@@ -273,7 +273,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       mode: 'build',
       prompt: 'mini',
       defaultModel: 'minimax/DeepSeek-Flash',
-      defaultEffort: 'high',
+      defaultEffort: 'xhigh',
       defaultContextLimit: 1_000_000,
     });
   });
@@ -335,7 +335,6 @@ describe('TUI /mode slash command & TuiModeFlow', () => {
     const setPtcMode = vi.fn(async (enabled: boolean) => enabled);
     const selectModel = vi.fn(async () => true);
     const selectAdvisor = vi.fn(async () => ({ enabled: false }) as never);
-    const startNewSession = vi.fn(async () => undefined);
     const append = vi.fn();
 
     const flow = new TuiModeFlow({
@@ -351,14 +350,10 @@ describe('TUI /mode slash command & TuiModeFlow', () => {
       },
       transcript: new TranscriptStore(),
       currentSessionId: () => undefined,
-      currentModel: () => undefined,
-      currentEffort: () => undefined,
-      getContextMode: () => 'full',
       setContextMode,
       setPtcMode,
       selectModel,
       refreshModelAndAdvisor: vi.fn(async () => undefined),
-      startNewSession,
       append,
       onChanged: vi.fn(),
       isStopped: () => false,
@@ -383,5 +378,99 @@ describe('TUI /mode slash command & TuiModeFlow', () => {
       undefined,
     );
     expect(flow.activeModeId()).toBe('fast');
+  });
+
+  it('confirms cache reset mid-session and applies full mode settings in place without creating a new session', async () => {
+    const shown: TuiModePicker[] = [];
+    const close = vi.fn();
+    const setContextMode = vi.fn(async () => undefined);
+    const setPtcMode = vi.fn(async (enabled: boolean) => enabled);
+    const selectModel = vi.fn(async () => true);
+    const selectAdvisor = vi.fn(async () => ({ enabled: true }) as never);
+    const selectSessionAdvisor = vi.fn(async () => ({ enabled: true }) as never);
+    const setAdvisorEnabled = vi.fn(async () => true);
+    const refreshModelAndAdvisor = vi.fn(async () => undefined);
+    const append = vi.fn();
+
+    const transcript = new TranscriptStore();
+    transcript.upsert({
+      id: 'u1',
+      kind: 'user',
+      status: 'succeeded',
+      content: 'fix the bug',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    });
+
+    const flow = new TuiModeFlow({
+      runtime: {
+        listModels: vi.fn(async () => []),
+        getAccountStatus: vi.fn(
+          async () => ({ status: 'ready', managedTokenPresent: true, warnings: [] }) as never,
+        ),
+        selectModel,
+        selectAdvisor,
+        selectSessionAdvisor,
+        setAdvisorEnabled,
+      },
+      surface: {
+        show: (panel) => shown.push(panel as TuiModePicker),
+        close,
+      },
+      transcript,
+      currentSessionId: () => 'sess-active',
+      setContextMode,
+      setPtcMode,
+      selectModel,
+      refreshModelAndAdvisor,
+      append,
+      onChanged: vi.fn(),
+      isStopped: () => false,
+    });
+
+    // Mid-session `/mode build` opens the concise Yes/No confirmation frame instead of applying silently.
+    await flow.show('build');
+    expect(shown).toHaveLength(1);
+    expect(selectModel).not.toHaveBeenCalled();
+
+    // Choosing "No, keep current" closes the confirmation and leaves the session untouched.
+    shown[0]!.handleInput('\u001b[B');
+    shown[0]!.handleInput('\r');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(selectModel).not.toHaveBeenCalled();
+    expect(setContextMode).not.toHaveBeenCalled();
+    expect(setPtcMode).not.toHaveBeenCalled();
+
+    // Confirming with Enter (default = Yes) applies model, prompt tier, PTC, and advisor to the active session.
+    await flow.show('build');
+    expect(shown).toHaveLength(2);
+    shown[1]!.handleInput('\r');
+    await vi.waitFor(() => expect(refreshModelAndAdvisor).toHaveBeenCalledWith('sess-active'));
+
+    expect(selectModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'minimax',
+        modelId: 'DeepSeek-Flash',
+        contextLimit: 1_000_000,
+        thinking: { effort: 'xhigh' },
+      }),
+      'sess-active',
+    );
+    expect(setContextMode).toHaveBeenCalledWith('core', 'sess-active');
+    expect(setPtcMode).toHaveBeenCalledWith(false);
+    expect(setPtcMode).toHaveBeenCalledWith(false, 'sess-active');
+    expect(selectSessionAdvisor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        providerId: 'minimax',
+        modelId: 'MiniMax-M4',
+        thinking: { effort: 'max' },
+      }),
+      'sess-active',
+    );
+    expect(flow.activeModeId()).toBe('build');
+    expect(append).toHaveBeenCalledWith(
+      expect.stringContaining('Prompt cache will reset on the next turn.'),
+    );
   });
 });

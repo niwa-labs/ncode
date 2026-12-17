@@ -9,12 +9,7 @@ import type { TuiAdvisorSelection, TuiModel, TuiRuntime } from '../../../runtime
 import type { Component } from '../../rendering/component.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
 import type { TranscriptStore } from '../../transcript/store.js';
-import {
-  formatModeSpec,
-  TuiModePicker,
-  type ModeApplyTarget,
-} from '../../features/modes/picker.js';
-import { formatContextWindow } from '../../features/model/context-window.js';
+import { formatModeSpec, TuiModePicker } from '../../features/modes/picker.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
 export interface TuiModeFlowOptions {
@@ -30,10 +25,7 @@ export interface TuiModeFlowOptions {
   readonly surface: Pick<TuiInteractionSurface, 'show' | 'close'>;
   readonly transcript: Pick<TranscriptStore, 'length' | 'cellAt'>;
   readonly currentSessionId: () => string | undefined;
-  readonly currentModel: () => TuiModel | undefined;
-  readonly currentEffort: () => string | undefined;
-  readonly getContextMode?: () => McodeContextMode;
-  readonly setContextMode?: (mode: McodeContextMode) => void;
+  readonly setContextMode?: (mode: McodeContextMode, sessionId?: string) => void | Promise<void>;
   readonly setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
   readonly selectModel: (
     model: TuiModel,
@@ -41,7 +33,6 @@ export interface TuiModeFlowOptions {
   ) => Promise<boolean>;
   readonly setPendingWelcomeModel?: (model: TuiModel, effort: string | undefined) => void;
   readonly refreshModelAndAdvisor: (sessionId?: string) => Promise<void>;
-  readonly startNewSession: () => Promise<void>;
   readonly append: (content: string, kind?: 'warning' | 'error') => void;
   readonly onChanged: () => void;
   readonly isStopped: () => boolean;
@@ -120,6 +111,7 @@ export class TuiModeFlow {
       models.some((model) => model.providerId === 'minimax' && model.selected === true);
     const modes = resolveAvailableTaskModes(modesConfig, { minimaxSubscribed });
     const hasTurns = this.sessionHasConversationTurns(sessionId);
+    const confirmMidSession = hasTurns && modesConfig?.cacheBreakConfirm !== false;
 
     const requested = args.trim().toLowerCase();
     if (requested) {
@@ -132,15 +124,15 @@ export class TuiModeFlow {
         this.options.append(`Unknown mode "${args.trim()}". ${availableList}`, 'warning');
         return;
       }
-      if (!hasTurns) {
-        await this.apply(match, 'current', models);
+      if (!confirmMidSession) {
+        await this.apply(match, models);
         return;
       }
-      // Mid-session direct `/mode <name>` still requires explicit confirmation.
+      // Mid-session direct `/mode <name>` confirms cache reset before switching.
       this.openPicker({
         modes,
         minimaxSubscribed,
-        hasTurns,
+        confirmMidSession,
         models,
         initialConfirmMode: match,
       });
@@ -150,7 +142,7 @@ export class TuiModeFlow {
     this.openPicker({
       modes,
       minimaxSubscribed,
-      hasTurns,
+      confirmMidSession,
       models,
     });
   }
@@ -158,20 +150,19 @@ export class TuiModeFlow {
   private openPicker(input: {
     readonly modes: readonly TaskModeDefinition[];
     readonly minimaxSubscribed: boolean;
-    readonly hasTurns: boolean;
+    readonly confirmMidSession: boolean;
     readonly models: readonly TuiModel[];
     readonly initialConfirmMode?: TaskModeDefinition;
   }): void {
     const picker = new TuiModePicker({
       modes: input.modes,
       activeModeId: this.activeModeIdValue,
-      hasConversationTurns: input.hasTurns,
+      hasConversationTurns: input.confirmMidSession,
       minimaxSubscribed: input.minimaxSubscribed,
       ...(input.initialConfirmMode ? { initialConfirmMode: input.initialConfirmMode } : {}),
-      describeCacheImpact: (mode) => this.describeCacheImpact(mode),
-      onApply: (mode, target) => {
+      onApply: (mode) => {
         if (this.picker === picker) this.closePicker();
-        void this.apply(mode, target, input.models);
+        void this.apply(mode, input.models);
       },
       onClose: () => {
         if (this.picker === picker) this.closePicker();
@@ -183,7 +174,6 @@ export class TuiModeFlow {
 
   private async apply(
     mode: TaskModeDefinition,
-    target: ModeApplyTarget,
     cachedModels: readonly TuiModel[],
   ): Promise<void> {
     if (this.stopped || this.options.isStopped()) return;
@@ -191,11 +181,10 @@ export class TuiModeFlow {
     const hasTurns = this.sessionHasConversationTurns(activeSessionId);
 
     try {
-      const targetSessionId = target === 'new-session' ? undefined : activeSessionId;
       const models =
         cachedModels.length > 0
           ? cachedModels
-          : await this.options.runtime.listModels(targetSessionId).catch(() => [] as TuiModel[]);
+          : await this.options.runtime.listModels(activeSessionId).catch(() => [] as TuiModel[]);
 
       const [providerId, ...restModel] = mode.model.split('/');
       const modelId = restModel.join('/');
@@ -208,30 +197,13 @@ export class TuiModeFlow {
         displayName: modelId || mode.model,
       };
 
-      const previousPrompt = this.options.getContextMode?.() ?? 'full';
-      const shouldResetSession =
-        target === 'new-session' ||
-        (Boolean(activeSessionId) && !hasTurns && previousPrompt !== mode.prompt);
-
-      // 1. Update next-session prompt tier (`full` | `core` | `mini`).
-      this.options.setContextMode?.(mode.prompt);
-
-      // 2. Update process/adapter PTC default (and apply to an empty session immediately, never mid-conversation).
-      await this.options.setPtcMode?.(mode.ptc);
-      if (!shouldResetSession && !hasTurns && activeSessionId) {
-        await this.options.setPtcMode?.(mode.ptc, activeSessionId);
-      }
-
-      // 3. Apply worker model + effort + context window (globally and to active session when applying in place).
+      // 1. Apply worker model + effort + context window first so a failed selection leaves state intact.
       const resolvedModelSelection: TuiModel = {
         ...modelSelection,
         ...(mode.contextLimit !== undefined ? { contextLimit: mode.contextLimit } : {}),
         ...(mode.effort ? { thinking: { effort: mode.effort } } : {}),
       };
-      const modelSelected = await this.options.selectModel(
-        resolvedModelSelection,
-        shouldResetSession ? undefined : activeSessionId,
-      );
+      const modelSelected = await this.options.selectModel(resolvedModelSelection, activeSessionId);
       if (!modelSelected) {
         this.options.append(
           `Couldn't select model ${mode.model} for mode "${mode.id}". Check your provider login or config.yaml.`,
@@ -240,29 +212,35 @@ export class TuiModeFlow {
         return;
       }
 
+      // 2. Apply prompt tier (`full` | `core` | `mini`) to future sessions and the active session.
+      if (activeSessionId) {
+        await this.options.setContextMode?.(mode.prompt, activeSessionId);
+      } else {
+        await this.options.setContextMode?.(mode.prompt);
+      }
+
+      // 3. Apply PTC setting to future sessions and the active session.
+      await this.options.setPtcMode?.(mode.ptc);
+      if (activeSessionId) {
+        await this.options.setPtcMode?.(mode.ptc, activeSessionId);
+      }
+
       // 4. Apply advisor configuration.
-      await this.applyAdvisor(mode, shouldResetSession ? undefined : activeSessionId);
+      await this.applyAdvisor(mode, activeSessionId);
 
       this.activeModeIdValue = mode.id;
       this.activeModeValue = mode;
 
-      // 5. When starting fresh mid-session (or changing prompt tier on an empty session), open a clean session.
-      if (shouldResetSession) {
-        await this.options.startNewSession();
-      }
-      if (shouldResetSession || !activeSessionId) {
+      if (!activeSessionId) {
         this.options.setPendingWelcomeModel?.(resolvedModelSelection, mode.effort);
       }
 
       await this.options.refreshModelAndAdvisor(this.options.currentSessionId());
       this.options.onChanged();
 
-      const suffix =
-        target === 'new-session'
-          ? 'Started a fresh session with full mode settings.'
-          : hasTurns
-            ? 'Applied model & advisor to this session (KV cache will re-prefill; prompt tier & PTC apply on next /new).'
-            : 'Ready for the next turn.';
+      const suffix = hasTurns
+        ? 'Prompt cache will reset on the next turn.'
+        : 'Ready for the next turn.';
       this.options.append(`Mode "${mode.id}" active: ${formatModeSpec(mode)}. ${suffix}`);
     } catch (error) {
       this.options.append(
@@ -306,33 +284,6 @@ export class TuiModeFlow {
     if (sessionId && runtime.selectSessionAdvisor) {
       await runtime.selectSessionAdvisor(selection, sessionId);
     }
-  }
-
-  private describeCacheImpact(mode: TaskModeDefinition): string | undefined {
-    const reasons: string[] = [];
-    const currentModel = this.options.currentModel();
-    const currentRef = currentModel ? `${currentModel.providerId}/${currentModel.modelId}` : undefined;
-    if (currentRef && currentRef !== mode.model) {
-      reasons.push(`model (${currentModel?.modelId} → ${mode.model.split('/').pop()})`);
-    }
-    const currentEffort = this.options.currentEffort();
-    if (mode.effort && currentEffort && currentEffort !== mode.effort) {
-      reasons.push(`effort (${currentEffort} → ${mode.effort})`);
-    }
-    if (
-      mode.contextLimit !== undefined &&
-      currentModel?.contextLimit !== undefined &&
-      currentModel.contextLimit !== mode.contextLimit
-    ) {
-      reasons.push(
-        `context (${formatContextWindow(currentModel.contextLimit)} → ${formatContextWindow(mode.contextLimit)})`,
-      );
-    }
-    const currentPrompt = this.options.getContextMode?.() ?? 'full';
-    if (currentPrompt !== mode.prompt) {
-      reasons.push(`prompt (${currentPrompt} → ${mode.prompt})`);
-    }
-    return reasons.length > 0 ? reasons.join(', ') : undefined;
   }
 
   private sessionHasConversationTurns(sessionId: string | undefined): boolean {

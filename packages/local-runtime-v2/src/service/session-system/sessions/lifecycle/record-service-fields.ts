@@ -8,6 +8,14 @@ import type {
   ConversationTaskToolEntry,
 } from '@mavis/conversation-contract';
 
+import {
+  CORE_SESSION_PURPOSE,
+  LIGHTWEIGHT_SESSION_PURPOSE,
+  MINI_SESSION_PURPOSE,
+  sessionPurposeForContextMode,
+  type McodeContextMode,
+} from '@mavis/shared/mcode-context-mode';
+
 import type { SessionKind, SessionOrigin, SessionRecord } from '../repo/contract.js';
 import { isTaskSession } from '../repo/drizzle/normalization.js';
 import type {
@@ -43,13 +51,34 @@ function bunnyPlanAfterModelChange(current: SessionRecord, fields: SessionMutati
   return modelChanged ? { bunnyModelPlan: { task: current.bunnyModelPlan.task } } : {};
 }
 
+const CONTEXT_MODE_SESSION_PURPOSES: ReadonlySet<string> = new Set([
+  CORE_SESSION_PURPOSE,
+  MINI_SESSION_PURPOSE,
+  LIGHTWEIGHT_SESSION_PURPOSE,
+]);
+
+function promptModePurposeUpdate(
+  current: SessionRecord,
+  promptMode: McodeContextMode | undefined,
+): { readonly purpose?: string } {
+  if (promptMode === undefined) return {};
+  if (current.sessionKind !== 'conversation' || current.parentSessionId) return {};
+  if (current.purpose !== undefined && !CONTEXT_MODE_SESSION_PURPOSES.has(current.purpose)) {
+    return {};
+  }
+  const nextPurpose = sessionPurposeForContextMode(promptMode);
+  if (nextPurpose === current.purpose) return {};
+  return { purpose: nextPurpose };
+}
+
 export function normalizeSessionMutation(
   current: SessionRecord,
   fields: SessionMutationFields,
 ): SessionMetadataUpdateFields {
-  const { memoryPolicy, preserveBunnyModelPlan, ...rest } = fields;
+  const { memoryPolicy, preserveBunnyModelPlan, promptMode, ...rest } = fields;
   const normalized = {
     ...rest,
+    ...promptModePurposeUpdate(current, promptMode),
     ...(preserveBunnyModelPlan ? {} : bunnyPlanAfterModelChange(current, fields)),
     ...(fields.title !== undefined ? { titleSource: fields.titleSource ?? 'manual' } : {}),
     ...(fields.title !== undefined &&

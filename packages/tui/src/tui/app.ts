@@ -764,9 +764,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     surface: interactionSurface,
     transcript,
     currentSessionId: () => controller.snapshot().session?.sessionId,
-    currentModel: () => featureFlow.selectedModel(),
-    currentEffort: () => featureFlow.selectedEffort(),
-    ...(options.getContextMode ? { getContextMode: options.getContextMode } : {}),
     ...(options.setContextMode ? { setContextMode: options.setContextMode } : {}),
     ...(options.setPtcMode
       ? {
@@ -781,11 +778,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
         featureFlow.refreshSelectedModel(sid),
         featureFlow.refreshAdvisor(sid),
         advisorFlow.refresh(sid),
+        ...(sid ? [controller.refreshSessionMetadata(sid).catch(() => undefined)] : []),
       ]);
       controller.refreshStatusMetricsNow();
-    },
-    startNewSession: async () => {
-      await sessionFlow.startNew();
     },
     append: appendLocalCell,
     onChanged: () => {

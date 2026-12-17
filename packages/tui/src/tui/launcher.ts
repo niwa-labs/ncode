@@ -688,15 +688,10 @@ export async function launchTui(
           return created.setPtcMode?.(enabled, sessionId);
         },
         getContextMode: () => activeContextMode,
-        setContextMode: (mode: McodeContextMode) => {
+        setContextMode: async (mode: McodeContextMode, sessionId?: string) => {
           activeContextMode = mode;
-          if (runtime) {
-            runtime.setContextMode?.(mode);
-          } else {
-            void initializingRuntime
-              .then((created) => created.setContextMode?.(mode))
-              .catch(() => undefined);
-          }
+          const target = runtime ?? (await initializingRuntime.catch(() => undefined));
+          await target?.setContextMode?.(mode, sessionId);
         },
         ...(options.mode ? { initialModeId: options.mode } : {}),
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),

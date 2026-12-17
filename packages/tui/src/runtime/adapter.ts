@@ -918,8 +918,11 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   getContextMode(): McodeContextMode {
     return this.contextMode;
   }
-  setContextMode(mode: McodeContextMode): void {
+  async setContextMode(mode: McodeContextMode, sessionId?: string): Promise<void> {
     this.contextMode = mode;
+    if (sessionId && typeof this.cliService.updateSession === 'function') {
+      await this.cliService.updateSession({ id: sessionId, promptMode: mode });
+    }
   }
   setLocalPtcOverride(enabled: boolean, sessionId?: string): void {
     if (sessionId !== undefined) {

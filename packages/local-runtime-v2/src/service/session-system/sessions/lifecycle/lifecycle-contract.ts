@@ -16,6 +16,7 @@ import type {
   SessionTitleSource,
 } from '../repo/contract.js';
 import type { ConversationModelThinkingSelection } from '@mavis/conversation-contract';
+import type { McodeContextMode } from '@mavis/shared/mcode-context-mode';
 import type { SessionMemoryPolicyPatch } from '../memory-policy.js';
 
 export type SessionCommittedFact =
@@ -72,6 +73,7 @@ export interface SessionMutationFields {
   /** `null` clears the advisor selection. */
   readonly advisor?: SessionRecord['advisor'];
   readonly memoryPolicy?: SessionMemoryPolicyPatch;
+  readonly promptMode?: McodeContextMode;
 }
 
 export interface SessionToolLifecycleCapability {
@@ -79,7 +81,10 @@ export interface SessionToolLifecycleCapability {
   deleteSessionById(sessionId: string): Promise<void>;
 }
 
-export type SessionMetadataUpdateFields = Omit<SessionMutationFields, 'memoryPolicy' | 'preserveBunnyModelPlan'> & {
+export type SessionMetadataUpdateFields = Omit<
+  SessionMutationFields,
+  'memoryPolicy' | 'preserveBunnyModelPlan' | 'promptMode'
+> & {
   readonly memoryPolicy?: SessionRecord['memoryPolicy'];
 };
 

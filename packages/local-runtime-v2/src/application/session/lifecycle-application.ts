@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   SessionKind as DesktopSessionKind,
+  isMcodeContextMode,
   type ArchiveSessionInput as ArchiveSessionReq,
   type ArchiveSessionResult as ArchiveSessionResp,
   type CompressSessionInput as CompressSessionReq,
@@ -282,6 +283,9 @@ export class SessionLifecycleApplication {
       this.options.lifecycle.mutateSession(req.id, {
         ...whenDefined("title", req.title),
         ...whenDefined("memoryPolicy", req.memoryPolicy),
+        ...(req.promptMode !== undefined && isMcodeContextMode(req.promptMode)
+          ? { promptMode: req.promptMode }
+          : {}),
       }),
     );
     return { session: toSessionInfoView(updated) };

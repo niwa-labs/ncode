@@ -1084,6 +1084,7 @@ export interface UpdateSessionInput {
   id: string;
   title?: string;
   memoryPolicy?: SessionMemoryPolicyInput;
+  promptMode?: McodeContextMode;
   projectId?: number;
 }
 

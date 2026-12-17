@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MINIMAX_BUILTIN_TASK_MODES, type TaskModeDefinition } from '@mavis/config';
-import { formatModeSpec, TuiModePicker, type ModeApplyTarget } from './picker.js';
+import { formatModeSpec, TuiModePicker } from './picker.js';
 
 function stripAnsi(value: string): string {
   // eslint-disable-next-line no-control-regex
@@ -46,8 +46,8 @@ describe('TuiModePicker', () => {
     expect(extrasCol).toBeGreaterThan(ctxCol);
 
     for (const [label, prompt, modelPrefix, ctx, extras] of [
-      ['Default', 'full', 'DeepSeek-Flash high', '1M', '+ adv M4 max'],
-      ['Build', 'core', 'DeepSeek-Flash high', '1M', '+ adv M4 max'],
+      ['Default', 'full', 'DeepSeek-Flash xhigh', '1M', '+ adv M4 max'],
+      ['Build', 'core', 'DeepSeek-Flash xhigh', '1M', '+ adv M4 max'],
       ['Deep', 'core', 'MiniMax-M4 max', '1M', '—'],
       ['Explore', 'mini', 'DeepSeek-Flash high', '1M', '—'],
       ['Fast', 'mini', 'DeepSeek-Flash low', '400K', 'PTC'],
@@ -84,7 +84,6 @@ describe('TuiModePicker', () => {
 
     expect(onApply).toHaveBeenCalledTimes(1);
     expect(onApply.mock.calls[0]?.[0]?.id).toBe('build');
-    expect(onApply.mock.calls[0]?.[1]).toBe('current');
   });
 
   it('renders custom modes with both advisor and PTC cleanly aligned', () => {
@@ -112,47 +111,49 @@ describe('TuiModePicker', () => {
     expect(rendered).toContain('+ adv claude-opus-4-6 max · PTC');
   });
 
-  it('requires explicit confirmation with 2 choices mid-session and defaults to fresh session', () => {
-    const applied: Array<{ id: string; target: ModeApplyTarget }> = [];
+  it('asks a simple yes/no cache-reset confirmation mid-session and defaults to switching', () => {
+    const applied: string[] = [];
+    const onClose = vi.fn();
     const picker = new TuiModePicker({
       modes: MINIMAX_BUILTIN_TASK_MODES,
       activeModeId: 'default',
       hasConversationTurns: true,
       minimaxSubscribed: true,
-      describeCacheImpact: () => 'model (MiniMax-M4 → DeepSeek-Flash), prompt (full → core)',
-      onApply: (mode, target) => applied.push({ id: mode.id, target }),
-      onClose: vi.fn(),
+      onApply: (mode) => applied.push(mode.id),
+      onClose,
     });
 
-    // Move to `build` and press Enter -> opens confirmation frame.
+    // Move to `build` and press Enter -> opens concise confirmation frame.
     picker.handleInput('\u001b[B');
     picker.handleInput('\r');
     expect(applied).toHaveLength(0);
 
     const confirmFrame = stripAnsi(picker.render(100).join('\n'));
     expect(confirmFrame).toContain('Switch mode → build');
-    expect(confirmFrame).toContain('resets KV prompt cache');
-    expect(confirmFrame).toContain('Start fresh session with this mode (recommended)');
-    expect(confirmFrame).toContain('Apply to current session (model & advisor only)');
+    expect(confirmFrame).toContain('Switching to Build resets the prompt cache on the next turn.');
+    expect(confirmFrame).toContain('› Yes, switch to Build');
+    expect(confirmFrame).toContain('No, keep current');
+    expect(confirmFrame).not.toContain('Start fresh session');
+    expect(confirmFrame).not.toContain('Changes:');
+    expect(confirmFrame).not.toContain('wait for next new session');
 
     // Esc backs out to the modes table instead of closing or applying.
     picker.handleInput('\u001b');
     expect(stripAnsi(picker.render(100).join('\n'))).toContain('Modes');
     expect(applied).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
 
-    // Confirm default option (`new-session`).
-    picker.handleInput('\r');
-    picker.handleInput('\r');
-    expect(applied).toEqual([{ id: 'build', target: 'new-session' }]);
-
-    // Confirm second option (`current`).
+    // Selecting "No, keep current" closes the picker without switching.
     picker.handleInput('\r');
     picker.handleInput('\u001b[B');
     picker.handleInput('\r');
-    expect(applied).toEqual([
-      { id: 'build', target: 'new-session' },
-      { id: 'build', target: 'current' },
-    ]);
+    expect(applied).toHaveLength(0);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Default option (`Yes, switch to Build`) applies immediately on Enter.
+    picker.handleInput('\r');
+    picker.handleInput('\r');
+    expect(applied).toEqual(['build']);
   });
 
   it('closes directly on Esc when opened in direct mid-session confirmation mode', () => {
@@ -190,7 +191,7 @@ describe('TuiModePicker', () => {
 
   it('formats concise mode spec strings', () => {
     expect(formatModeSpec(MINIMAX_BUILTIN_TASK_MODES[0]!)).toBe(
-      'full · DeepSeek-Flash high (1M) + adv MiniMax-M4 max · PTC off',
+      'full · DeepSeek-Flash xhigh (1M) + adv MiniMax-M4 max · PTC off',
     );
     expect(formatModeSpec(MINIMAX_BUILTIN_TASK_MODES[2]!)).toBe(
       'core · MiniMax-M4 max (1M) solo · PTC off',

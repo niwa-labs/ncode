@@ -232,9 +232,9 @@ export interface CreatedTuiRuntime {
     | { readonly enabled: boolean; readonly launchOverride: boolean }
     | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
   setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
-  /** Current default prompt tier (`full` / `core` / `mini`) applied to newly created Sessions. */
+  /** Current default prompt tier (`full` / `core` / `mini`), optionally applied to an active Session. */
   getContextMode?: () => McodeContextMode;
-  setContextMode?: (mode: McodeContextMode) => void;
+  setContextMode?: (mode: McodeContextMode, sessionId?: string) => void | Promise<void>;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;
   shutdownAuth(): Promise<void>;
   shutdownLogging(): Promise<void>;
@@ -976,7 +976,8 @@ export async function createTuiRuntime(
       host,
       adapter,
       getContextMode: () => adapter.getContextMode(),
-      setContextMode: (mode: McodeContextMode) => adapter.setContextMode(mode),
+      setContextMode: (mode: McodeContextMode, sessionId?: string) =>
+        adapter.setContextMode(mode, sessionId),
       ...(browserProvider ? { browserProvider } : {}),
       ...(serverMode === 'off'
         ? {
