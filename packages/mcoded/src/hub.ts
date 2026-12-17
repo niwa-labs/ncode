@@ -171,6 +171,8 @@ export interface McodedHubOptions {
 	 * Absent: restart answers success but nothing happens (embedders).
 	 */
 	readonly onRestartRequested?: (when: 'idle' | 'now') => void | Promise<void>;
+	/** Build/version identifier reported by `daemon.status` (and mirrored into `daemon.json`). */
+	readonly buildId?: string;
 	/** `daemon.authSync` hook (§4.4: replace in-process `synchronizeAuth`). */
 	readonly onAuthSyncRequested?: () => Promise<void>;
 }
@@ -268,6 +270,7 @@ export class McodedHub implements RpcConnectionHost {
 	private readonly bridge: CliBridge | undefined;
 	private readonly globalEvents: AsyncIterable<unknown> | undefined;
 	private readonly promptMode: string | undefined;
+	private readonly buildId: string | undefined;
 	private readonly detachedPermission: 'wait' | 'deny';
 	/**
 	 * The W4 permission machinery (§4.5): ask push-routing, the per-session
@@ -336,6 +339,7 @@ export class McodedHub implements RpcConnectionHost {
 		this.bridge = options.bridge;
 		this.globalEvents = options.globalEvents;
 		this.promptMode = options.promptMode;
+		this.buildId = options.buildId?.trim() || undefined;
 		this.detachedPermission = options.detachedPermission ?? 'wait';
 		this.streamSinkMaxBytes = options.streamSinkMaxBytes ?? STREAM_SINK_MAX_BYTES;
 		this.defaultStreamCredit = options.defaultStreamCredit ?? DEFAULT_STREAM_CREDIT;
@@ -1463,7 +1467,11 @@ export class McodedHub implements RpcConnectionHost {
 			success: true,
 			data: {
 				pid: process.pid,
-				buildId: process.env['NCODE_BUILD_ID']?.trim() || process.env['MCODE_BUILD_ID']?.trim() || 'dev',
+				buildId:
+					this.buildId ??
+					(process.env['NCODE_BUILD_ID']?.trim() ||
+						process.env['MCODE_BUILD_ID']?.trim() ||
+						'dev'),
 				uptimeMs: Date.now() - this.startedAtMs,
 				protocol: { version: MCODED_PROTOCOL_VERSION, minor: MCODED_PROTOCOL_MINOR },
 			connections: this.clients.size,

@@ -17,6 +17,7 @@ import {
   getRuntimeRegion,
   resolveDurableRoot,
   resolveMcodedSocketPath,
+  resolveNcodeHome,
   type MavisRegion,
 } from '@mavis/config';
 import { readTrimmedNcodeEnv } from '@mavis/shared/env';
@@ -176,6 +177,117 @@ export interface StopIdleDaemonIfRegionMismatchedOptions {
 export type StopMismatchedDaemonOutcome = 'stopped' | 'not-needed' | 'refused' | 'failed';
 
 /**
+ * The build/version identifier stamped into `daemon.json` and `daemon.status`.
+ * Explicit `NCODE_BUILD_ID` / `MCODE_BUILD_ID` overrides win; otherwise use the
+ * installed Ncode CLI package version so upgrades recycle stale daemons cleanly.
+ */
+export function resolveDaemonBuildId(env: NodeJS.ProcessEnv = process.env): string {
+  return readTrimmedNcodeEnv(env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID') || MINIMAX_CODE_VERSION;
+}
+
+export interface StopIdleDaemonIfBuildMismatchedOptions {
+  readonly targetBuildId: string;
+  /** Pre-resolved targets when the caller already resolved them (avoids duplicate resolution). */
+  readonly targets?: DaemonTargets;
+  readonly profile?: string;
+  readonly dataDir?: string;
+  readonly homeDir?: string;
+  readonly environment?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Gracefully stop a live idle daemon on this control root when it runs a
+ * different Ncode build/version than `targetBuildId` (e.g. after `ncode update`
+ * or `npm install -g @niwa-labs/ncode`).
+ *
+ * Fail-closed like `stopIdleDaemonIfRegionMismatched`: active turns refuse the
+ * stop without `--force`, leaving in-flight work undisturbed.
+ */
+export async function stopIdleDaemonIfBuildMismatched(
+  options: StopIdleDaemonIfBuildMismatchedOptions,
+): Promise<StopMismatchedDaemonOutcome> {
+  const env = options.environment ?? process.env;
+  const homeDir = options.homeDir ?? env['HOME'];
+  const targets =
+    options.targets ??
+    resolveDaemonTargets({
+      profile: options.profile,
+      dataDir: options.dataDir,
+      homeDir,
+      env,
+    });
+  const manifest = readDaemonManifest(targets.controlRoot);
+  if (
+    !manifest ||
+    manifest.state === 'stopped' ||
+    !manifest.socketPath ||
+    typeof manifest.buildId !== 'string' ||
+    !isPidAlive(manifest.pid)
+  ) {
+    return 'not-needed';
+  }
+  if (manifest.buildId === options.targetBuildId) {
+    return 'not-needed';
+  }
+  try {
+    await stop(targets, {
+      request: {
+        action: 'stop',
+        ...(options.profile !== undefined ? { profile: options.profile } : {}),
+        ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+      },
+      homeDir,
+      environment: env,
+    });
+    return 'stopped';
+  } catch (error) {
+    return error instanceof DaemonDrainRefusalError ? 'refused' : 'failed';
+  }
+}
+
+export interface StopIdleDaemonsAfterUpdateReport {
+  readonly stoppedProfiles: readonly string[];
+  readonly busyProfiles: readonly string[];
+}
+
+/**
+ * Best-effort stop of idle daemons across known Ncode profiles right after an
+ * upgrade (`ncode update`). Busy daemons with active turns are never forced.
+ */
+export async function stopIdleDaemonsAfterUpdate(
+  targetBuildId: string,
+  options: { readonly homeDir?: string; readonly environment?: NodeJS.ProcessEnv } = {},
+): Promise<StopIdleDaemonsAfterUpdateReport> {
+  const env = options.environment ?? process.env;
+  const homeDir = options.homeDir ?? env['HOME'];
+  const profileNames = new Set<string>([DEFAULT_PROFILE_NAME]);
+  const profilesDir = path.join(resolveNcodeHome(homeDir, env), 'profiles');
+  try {
+    for (const entry of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.trim()) {
+        profileNames.add(entry.name);
+      }
+    }
+  } catch {
+    // No profiles directory yet — checking the default profile is sufficient.
+  }
+  const stoppedProfiles: string[] = [];
+  const busyProfiles: string[] = [];
+  for (const profileName of profileNames) {
+    const profile = profileName === DEFAULT_PROFILE_NAME ? undefined : profileName;
+    const outcome = await stopIdleDaemonIfBuildMismatched({
+      targetBuildId,
+      ...(profile !== undefined ? { profile } : {}),
+      homeDir,
+      environment: env,
+    });
+    if (outcome === 'stopped') stoppedProfiles.push(profileName);
+    else if (outcome === 'refused') busyProfiles.push(profileName);
+  }
+  return { stoppedProfiles, busyProfiles };
+}
+
+/**
  * Gracefully stop a live idle daemon on this control root when it serves a
  * different MiniMax region than `targetRegion` (e.g. after `/login` or
  * `ncode login` switches between China and Global).
@@ -234,6 +346,7 @@ async function runForeground(
       ...(options.request.dataDir ? ['--data-dir', options.request.dataDir] : []),
     ],
     env,
+    buildId: resolveDaemonBuildId(env),
     ...(homeDir !== undefined ? { homeDir } : {}),
     onMcodeToolsReadiness: (readiness) => {
       mcodeToolsReady = readiness.ready;
@@ -313,9 +426,15 @@ async function status(
       served.region === callerEnv.region && served.buildEnv === callerEnv.buildEnv
         ? ''
         : ` (your env: region=${callerEnv.region} buildEnv=${callerEnv.buildEnv})`;
+    const callerBuildId = resolveDaemonBuildId(env);
+    const buildSuffix =
+      manifest.buildId && manifest.buildId !== callerBuildId
+        ? ` (this CLI: ${callerBuildId} — run 'ncode daemon restart')`
+        : '';
     return [
       `ncoded is running (state: ${manifest.state})`,
       `  pid:        ${manifest.pid}`,
+      `  version:    ${manifest.buildId}${buildSuffix}`,
       `  socket:     ${manifest.socketPath}`,
       `  data dir:   ${manifest.dataDir}`,
       `  profile:    ${manifest.profile ?? 'default'}`,

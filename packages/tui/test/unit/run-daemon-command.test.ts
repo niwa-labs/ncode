@@ -45,7 +45,9 @@ import { MINIMAX_CODE_VERSION } from '../../src/build-info.js';
 import { createTuiProgram } from '../../src/cli/program.js';
 import {
   DaemonDrainRefusalError,
+  resolveDaemonBuildId,
   runMcodeDaemonCommand,
+  stopIdleDaemonIfBuildMismatched,
   stopIdleDaemonIfRegionMismatched,
 } from '../../src/cli/run-daemon-command.js';
 import { createEmbeddedRuntimeHost } from '../../src/runtime/embedded-host.js';
@@ -1355,6 +1357,60 @@ describe('stopIdleDaemonIfRegionMismatched (login region switch cleanup)', () =>
 
     const repeat = await stopIdleDaemonIfRegionMismatched({
       targetRegion: 'en',
+      homeDir: home,
+      environment: { HOME: home, NCODE_REGION: 'en', MAVIS_REGION: 'en', MAVIS_BUILD_ENV: 'prod' },
+    });
+    expect(repeat).toBe('not-needed');
+  }, 30_000);
+});
+
+describe('stopIdleDaemonIfBuildMismatched (post-upgrade stale daemon recycle)', () => {
+  it('records real buildId, surfaces it in status, stops idle stale daemons, and skips matching ones', async () => {
+    const home = tempHomes.at(-1) as string;
+    const handle = await startProductDaemon({
+      argv: [],
+      env: {
+        [MCODE_SERVER_MODE_ENV]: 'auto',
+        NCODE_REGION: 'en',
+        MAVIS_REGION: 'en',
+        MAVIS_BUILD_ENV: 'prod',
+        HOME: home,
+      } as NodeJS.ProcessEnv,
+      buildId: '0.5.7',
+      homeDir: home,
+      createHost: makeStubHost(),
+    });
+    activeHandles.push(handle);
+
+    const statusOut = await runMcodeDaemonCommand({
+      request: { action: 'status' },
+      ...commandOptions(home),
+    });
+    expect(statusOut).toContain('version:    0.5.7');
+    expect(statusOut).toContain(`this CLI: ${resolveDaemonBuildId()}`);
+
+    const sameBuild = await stopIdleDaemonIfBuildMismatched({
+      targetBuildId: '0.5.7',
+      homeDir: home,
+      environment: { HOME: home, NCODE_REGION: 'en', MAVIS_REGION: 'en', MAVIS_BUILD_ENV: 'prod' },
+    });
+    expect(sameBuild).toBe('not-needed');
+
+    const upgraded = await stopIdleDaemonIfBuildMismatched({
+      targetBuildId: '0.5.9',
+      homeDir: home,
+      environment: { HOME: home, NCODE_REGION: 'en', MAVIS_REGION: 'en', MAVIS_BUILD_ENV: 'prod' },
+    });
+    expect(upgraded).toBe('stopped');
+
+    const afterStop = await runMcodeDaemonCommand({
+      request: { action: 'status' },
+      ...commandOptions(home),
+    });
+    expect(afterStop).toContain('manifest state: stopped');
+
+    const repeat = await stopIdleDaemonIfBuildMismatched({
+      targetBuildId: '0.5.9',
       homeDir: home,
       environment: { HOME: home, NCODE_REGION: 'en', MAVIS_REGION: 'en', MAVIS_BUILD_ENV: 'prod' },
     });

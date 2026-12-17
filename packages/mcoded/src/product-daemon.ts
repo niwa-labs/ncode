@@ -374,8 +374,9 @@ export interface ProductDaemonOptions {
 		| typeof prepareDaemonMcodeToolsIntegration
 		| ((options: PrepareDaemonMcodeToolsIntegrationOptions) => Promise<DaemonMcodeToolsReadiness>)
 		| null;
-	/**
-	 * Observed right after the readiness resolved (before the host boots):
+	/** Build/version identifier recorded in `daemon.json` and `daemon.status` (overrides default `'dev'`). */
+	readonly buildId?: string;
+	/** Observed right after the readiness resolved (before the host boots):
 	 * the product host factory (`createEmbeddedRuntimeHost` from the TUI
 	 * composition) uses it to pin `productCapabilities.mcodeTools`, so the
 	 * prompt surface reflects the broker the daemon actually owns.
@@ -633,9 +634,13 @@ export async function startProductDaemon(
 
 	const region = getRuntimeRegion();
 	const buildEnv = getRuntimeBuildEnv();
+	const buildId =
+		options.buildId?.trim() ||
+		readTrimmedNcodeEnv(env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID') ||
+		'dev';
 	const manifestBase = {
 		pid: process.pid,
-		buildId: readTrimmedNcodeEnv(env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID') ?? 'dev',
+		buildId,
 		protocol: MCODED_PROTOCOL_VERSION,
 		dataDir,
 		profile: targets.profile,
@@ -746,6 +751,7 @@ export async function startProductDaemon(
 				resyncToken: () => resyncTokenFile('unauthorized-hello'),
 			},
 			hub: {
+				buildId,
 				bridge: new CliBridge({ cliService: () => runtimeAdapter.cliService }),
 				onAuthSyncRequested: () => runtimeAdapter.synchronizeAuthContext(),
 				// W4 (§4.5/D5): the runtime's GlobalEvent bus feeds the v2 subscribe

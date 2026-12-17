@@ -35,6 +35,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 import { createLogger } from '@mavis/logging';
+import { MINIMAX_CODE_VERSION } from '../build-info.js';
 
 import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import {
@@ -1379,7 +1380,9 @@ export async function createRemoteRuntimeHost(
       kind: options.clientKind ?? 'tui',
       pid: process.pid,
       ...(() => {
-        const buildId = readTrimmedNcodeEnv(process.env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID');
+        const buildId =
+          readTrimmedNcodeEnv(process.env, 'NCODE_BUILD_ID', 'MCODE_BUILD_ID') ||
+          MINIMAX_CODE_VERSION;
         return buildId ? { buildId } : {};
       })(),
       cwd: process.cwd(),

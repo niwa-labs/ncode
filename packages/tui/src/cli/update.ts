@@ -80,8 +80,27 @@ export async function runMcodeUpdate(
     });
     progress.stop();
     write(`${outcome.message}\n`);
-    if (outcome.restartRequired && !(await schedulePendingPrefixUpdate())) {
-      throw new Error(mcodePrefixJournalScheduleFailedMessage());
+    if (outcome.restartRequired) {
+      if (!(await schedulePendingPrefixUpdate())) {
+        throw new Error(mcodePrefixJournalScheduleFailedMessage());
+      }
+    } else if (outcome.applied) {
+      try {
+        const { stopIdleDaemonsAfterUpdate } = await import('./run-daemon-command.js');
+        const report = await stopIdleDaemonsAfterUpdate(plan.latestVersion);
+        if (report.stoppedProfiles.length > 0) {
+          write(
+            `Stopped idle background daemon(s) (${report.stoppedProfiles.join(', ')}) so the next session uses NCode ${plan.latestVersion}.\n`,
+          );
+        }
+        if (report.busyProfiles.length > 0) {
+          write(
+            `Background daemon(s) (${report.busyProfiles.join(', ')}) have active turns; run 'ncode daemon restart' after they finish to switch to ${plan.latestVersion}.\n`,
+          );
+        }
+      } catch {
+        // Best-effort only: stale idle daemons are also recycled automatically on next launch.
+      }
     }
   } catch (error) {
     progress.stop();

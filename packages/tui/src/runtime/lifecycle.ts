@@ -833,6 +833,29 @@ export async function createTuiRuntime(
         getConfig(),
       );
     }
+    if (serverMode !== 'off' && !options.managementSurface && daemonTargets) {
+      const { resolveDaemonBuildId, stopIdleDaemonIfBuildMismatched } = await import(
+        '../cli/run-daemon-command.js'
+      );
+      const targetBuildId = resolveDaemonBuildId(process.env);
+      const recycleOutcome = await stopIdleDaemonIfBuildMismatched({
+        targetBuildId,
+        targets: daemonTargets,
+        ...(options.profile ? { profile: options.profile } : {}),
+        dataDir: options.dataDir,
+      });
+      if (recycleOutcome === 'stopped') {
+        log.info('recycled stale idle ncoded daemon before connecting', {
+          targetBuildId,
+          controlRoot: daemonTargets.controlRoot,
+        });
+      } else if (recycleOutcome === 'refused') {
+        log.warn('stale ncoded daemon has active turns; keeping running until idle', {
+          targetBuildId,
+          controlRoot: daemonTargets.controlRoot,
+        });
+      }
+    }
     const host: EmbeddedRuntimeHost | RemoteRuntimeHost = await logging.runDuringStartup(
       (): Promise<EmbeddedRuntimeHost | RemoteRuntimeHost> =>
         serverMode === 'off'
